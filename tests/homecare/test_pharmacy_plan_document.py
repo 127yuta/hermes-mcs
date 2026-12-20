@@ -8,6 +8,7 @@ import homecare_records
 import homecare_store
 import pharmacy_care_plans as care_plans
 import pharmacy_plan_document as plan_document
+from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -45,9 +46,9 @@ def test_issue_records_output(world):
 def test_current_prescriptions_leave_out_voided_ones(world):
     import pharmacy_prescriptions as prescriptions
     db, pharmacist, pid = world
-    kept = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-11-01", "lines": [{"drug_name": "合成錠A"}]},
+    kept = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-11-01", "lines": [line("合成錠A", days=14)]},
                                 actor=pharmacist)
-    voided = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-11-20", "lines": [{"drug_name": "合成錠Z"}]},
+    voided = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-11-20", "lines": [line("合成錠Z", days=14)]},
                                   actor=pharmacist)
     prescriptions.void(db, voided["prescription_id"], "entry_error", "", expected_version=1, actor=pharmacist)
     materials = plan_document.draft_materials(db, REGISTRY, pid)
@@ -93,7 +94,7 @@ def test_issue_checks_the_row_and_contents_the_user_selected(world, draft):
     # A new prescription changes the printout without touching the plan's version.
     import pharmacy_prescriptions
     pharmacy_prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-11-02",
-                                       "lines": [{"drug_name": "合成変更"}]}, actor=actor)
+                                       "lines": [line("合成変更", days=14)]}, actor=actor)
     with pytest.raises(homecare_store.Conflict):
         plan_document.issue(db, REGISTRY, pid, **reviewed)
     assert db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0] == 1

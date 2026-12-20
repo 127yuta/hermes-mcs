@@ -4,6 +4,9 @@ import pytest
 import homecare_catalog
 import homecare_records as records
 import homecare_store
+import pharmacy_api
+from rx_testkit import line as rx_line
+import pharmacy_copy as copying
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 
@@ -28,7 +31,7 @@ def _patient(db, actor):
 
 def _rx(db, patient, actor, institution, department="", issued_on="2026-11-20"):
     return prescriptions.create(db, {"patient_id": patient, "issued_on": issued_on, "institution": institution,
-                                     "department": department, "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
+                                     "department": department, "lines": [rx_line("合成錠A", days=7)]}, actor=actor)
 
 
 def test_folded_spellings_share_one_record_and_empty_stays_apart(db):
@@ -49,6 +52,32 @@ def test_folded_spellings_share_one_record_and_empty_stays_apart(db):
     moved = prescriptions.update(db, four["prescription_id"], {"institution": "合成病院", "department": "内科"},
                                  expected_version=1, actor=actor)
     assert moved["source_id"] == one["source_id"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_pipe_in_institution_and_department_stays_distinct_even_with_an_old_key(db, legacy):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    first = _rx(db, patient, actor, "合成病院｜東", "内科", "2026-10-01")
+    if legacy:
+        db.execute("UPDATE pharmacy_rx_sources SET fold_key=? WHERE source_id=?",
+                   ("合成病院|東|内科", first["source_id"]))
+    def preview_partner(institution, department):
+        values = {"patient_id": patient, "issued_on": "2026-10-04", "institution": institution,
+                  "department": department, "lines": [rx_line("合成錠A", days=7)]}
+        return pharmacy_api.write(db, "prescription.preview", {"values": values},
+                                  actor=actor, registry=REGISTRY)["previous"]
+
+    assert preview_partner("合成病院", "東|内科") is None
+    second = _rx(db, patient, actor, "合成病院", "東|内科", "2026-10-02")
+    assert first["source_id"] != second["source_id"]
+    assert copying.select_comparison(db, second)["state"] == "no_same_source"
+    assert preview_partner("合成病院|東", "内科")["prescription_id"] == first["prescription_id"]
+    assert preview_partner("合成病院", "東｜内科")["prescription_id"] == second["prescription_id"]
+    third = _rx(db, patient, actor, "合成病院|東", "内科", "2026-10-03")
+    assert third["source_id"] == first["source_id"]
+    assert copying.select_comparison(db, third)["previous"]["prescription_id"] == first["prescription_id"]
+    assert len(sources.for_patient(db, patient)) == 2
 
 
 def test_candidates_keep_an_existing_merge_target_at_the_end(db):
@@ -98,6 +127,54 @@ def test_merges_count_as_one_and_unmerge_restores(db):
     assert sources.key_of(db, one) == first
     kinds = [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.source.%'")]
     assert "pharmacy.source.merge" in kinds and "pharmacy.source.unmerge" in kinds
+
+
+def test_registration_and_correction_report_the_source_used_by_previous_do(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    original = _rx(db, patient, actor, "合成A医院")["source_id"]
+    target = _rx(db, patient, actor, "合成医院")["source_id"]
+    sources.merge(db, original, target, "表記を確認", expected_version=1, actor=actor)
+    payload = {"patient_id": patient, "issued_on": "2026-10-01", "institution": "合成Ａ医院",
+               "lines": [rx_line("見本錠", days=7, started_on="2026-10-02")]}
+    created = pharmacy_api.write(db, "prescription.create", {"values": payload, "confirm_periods": True},
+                                 actor=actor, registry=REGISTRY)
+    row = created["record"]
+    assert row["source_id"] == original and row["period_confirmed_by"] == actor
+    assert created["effective_source_id"] == target == sources.previous_for_patient(db, patient)[0]["effective_source_id"]
+    edited = pharmacy_api.write(db, "prescription.update", {
+        "id": row["prescription_id"], "expected_version": row["version"], "values": {"institution": "合成A医院"}},
+        actor=actor, registry=REGISTRY)
+    assert edited["effective_source_id"] == target
+    assert edited["record"] == prescriptions.prescription(db, row["prescription_id"])
+    assert edited["record"]["source_id"] == original
+
+
+def test_unmerge_restores_prescriptions_created_edited_or_backfilled_during_merge(db):
+    actor = _staff(db)
+    patient, other = _patient(db, actor), _patient(db, actor)
+    spelling = "医療法人合成病院"
+    first = _rx(db, patient, actor, spelling, "内科", "2026-10-01")
+    second = _rx(db, patient, actor, "合成病院", "内科", "2026-10-02")
+    earlier = _rx(db, other, actor, spelling, "内科", "2026-10-03")
+    db.execute("UPDATE pharmacy_prescriptions SET source_id=NULL WHERE prescription_id=?", (earlier["prescription_id"],))
+    original, target = first["source_id"], second["source_id"]
+    merged = sources.merge(db, original, target, "表記を確認", expected_version=1, actor=actor)
+    assert sources.backfill(db, actor=actor)["linked"] == 1
+    assert [row["source_id"] for row in sources.for_patient(db, other)] == [target]
+    edited = prescriptions.update(db, first["prescription_id"], {"note": "合成の追記"}, expected_version=1, actor=actor)
+    current = _rx(db, patient, actor, spelling, "内科", "2026-10-04")
+    assert sources.key_of(db, current) == sources.find(db, spelling, "内科") == target
+    assert copying.select_comparison(db, current)["previous"]["prescription_id"] == second["prescription_id"]
+    assert [row["source_id"] for row in sources.for_patient(db, patient)] == [target]
+    assert [row["effective_source_id"] for row in sources.previous_for_patient(db, patient)] == [target]
+    sources.unmerge(db, original, "別の医院と確認", expected_version=merged["version"], actor=actor)
+    assert sources.key_of(db, edited) == sources.key_of(db, current) == original
+    assert [row["source_id"] for row in sources.for_patient(db, other)] == [original]
+    assert copying.select_comparison(db, current)["previous"]["prescription_id"] == first["prescription_id"]
+    assert [row["effective_source_id"] for row in sources.previous_for_patient(db, patient)] == [original, target]
+    assert [row["prescription_id"] for row in sources.previous_for_patient(db, patient)] == [
+        current["prescription_id"], second["prescription_id"]]
 
 
 def test_backfill_links_old_prescriptions_and_reads_do_not_change(db):

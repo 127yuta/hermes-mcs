@@ -463,9 +463,19 @@ def test_real_synthetic_database_export_handoff_round_trip(tmp_path, capsys):
 
 
 def test_legacy_unresolved_delivery_keeps_exit_one_without_resend(inputs, capsys):
-    _, held = _cli(capsys, ["handoff", *_flags(inputs)])
+    code, held = _cli(capsys, ["handoff", *_flags(inputs)])
+    assert code == 0 and held["status"] == "held"
+    journal, = export_delivery.journal_paths(inputs["state"])
+    before = journal.read_bytes()
+    sink_before = _tree(Path(inputs["sink"]))
     code, legacy = _cli(capsys, _flags(inputs))
     assert code == 1 and legacy == held
+    for args in (["--sink-kind", "local", *_flags(inputs)], ["deliver", *_flags(inputs)],
+                 _flags(dict(inputs, sink=inputs["sink"] + "-other"))):
+        code, refused = _cli(capsys, args)
+        assert code == 1 and refused["reason"] == "sink_binding_mismatch"
+    assert journal.read_bytes() == before
+    assert _tree(Path(inputs["sink"])) == sink_before
     assert not (Path(inputs["sink"]) / "acks").exists()
 
 

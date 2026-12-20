@@ -66,9 +66,13 @@ REVIEWED = {
              4: 'a96bd7e03b43d4cb5ab7ad0875461b2863b03f30acb01032f77e641d291a3c05',
              # Generation 5: known attributes include their grounded values; an answer restating
              # a known fact is matched by the sentences its quote covers, category and subject.
+             # _summary_groups and scan_source keep repair indices local to each summary
+             # group and retain grounded replies before a later page stops. scan_plan
+             # locates known quotes in the full source; scan_source reuses those originals
+             # and gives chunk-relative positions only to new answers (test_context_scan_wire).
              # Generations 2 to 5 are unreleased (the latest tag, v1.4.3, ships generation 1), so
              # fixes that change what a scan stores kept generation 5 and recorded its digest again.
-             5: '48f5d09dc802b67eb1acea8ba1e341f1d6e0480552d2e2128dac1fae6a77571e'},
+             5: 'd4f6062e00b382263c031bca0643106cc909d1c37d972bd8238c943eaa834ca1'},
     # Summary reports keep the same 12400-character budget as their own value.
     'summary': {1: '0a72ca59acf2aef19d68ceacdfd066bc3010c46c3025e42f1b9893f1062bd79a'},
 }

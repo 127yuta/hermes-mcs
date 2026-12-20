@@ -137,6 +137,35 @@ def migrations(folder) -> list[tuple[int, str, str]]:
     return [(number, name, sql) for number, name, sql, _digest in _compiled_migrations(folder)]
 
 
+def verified_backup_versions(db) -> dict[str, int] | None:
+    """Check the backup against all installed module definitions, including inactive modules."""
+    import homecare_catalog
+    from homecare_modules import CORE
+
+    return verified_migration_versions(db, (CORE, *homecare_catalog.AVAILABLE.values()))
+
+
+def verified_migration_versions(db, modules) -> dict[str, int] | None:
+    """Validate a snapshot against an unbroken prefix of each shipped module's migrations."""
+    folders = {module.name: module.migrations for module in modules}
+    versions = {}
+    compiled = {}
+    for module, number, name, digest in db.execute(
+            "SELECT module,number,name,sha256 FROM schema_migrations ORDER BY module,number"):
+        if module not in folders or type(number) is not int or number != versions.get(module, 0) + 1:
+            return None
+        if number == 1:
+            compiled[module] = _compiled_migrations(folders[module])
+        known = compiled[module]
+        if number > len(known):
+            return None
+        _, expected_name, _, expected_digest = known[number - 1]
+        if (name, digest) != (expected_name, expected_digest):
+            return None
+        versions[module] = number
+    return versions if "core" in versions else None
+
+
 def connect(path, modules, *, migrate=True) -> sqlite3.Connection:
     """A connection migrated for ``modules`` (core first); applied migrations must be byte-identical.
 

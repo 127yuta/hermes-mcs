@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Strataの選択記録と稼働モデルのずれを環境診断で検出",
+  "summary": "再ログイン後にQwenが3枠で応答していても、Strataの選択記録が残っていれば環境診断で再同期を案内します。",
+  "upgrade": "更新時の追加操作は不要です。診断で指摘された場合は切替設定とサーバーの状態を確認してください。比較中断時は「元のモデルに復旧」、通常の再ログイン後は llm_switch.py qwen で再同期します。",
+  "details": ["管理対象の接続に選択記録がある場合は、同時処理枠の数にかかわらずモデルIDの不一致や確認不能を検出します。複数枠でも実行時と同様に各枠の文脈長を確認します。"],
+  "refs": ["mcs/ops/diagnostics/environment_diagnostics.py", "tests/ops/test_strata_diagnostic_slots.py"]
+}

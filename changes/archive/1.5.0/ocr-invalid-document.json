@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "壊れた文字認識の記録があっても患者別の検索を続けられるように修正",
+  "summary": "添付の文字認識（OCR）の状態やページ情報が壊れていても、患者別の検索で投稿本文やほかの添付を検索できます。読み取れない添付は未検索として数え、詳細画面には古い認識結果を表示しません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "添付の識別番号が整数でない場合も、保存した認識結果をその添付のものとして扱いません。"
+  ],
+  "refs": [
+    "mcs/extract/attachment_ocr.py",
+    "tests/views/test_patient_search_pages.py"
+  ]
+}

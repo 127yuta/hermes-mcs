@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "在宅文書の版・対象・数値の検査をそろえる",
+  "summary": "文書の対象を指定し間違えても入力値をエラーに含めません。無限大や数値でない値を拒み、読み出した明細は元のリストから切り離します。",
+  "details": [
+    "整数以外の版と未登録の版を区別します。整数は浮動小数点数へ変換せずに扱います。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/core/homecare_document_contract.py",
+    "tests/homecare/test_homecare_document_contract.py",
+    "docs/specs/homecare-document-contract.md"
+  ]
+}

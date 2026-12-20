@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "頓用の総量を小数点以下7桁で丸めずに計算",
+  "summary": "頓用の1回量と回数から総量を求めるとき、小さな値が0になったり別の量になったりする問題を修正しました。「1錠まで」「1錠／回」などは単純な数量として自動計算しません。",
+  "upgrade": "画面を再読み込みしてください。保存済みの処方は自動変更しません。",
+  "details": [
+    "「mg」「ｍｇ」「㎎」のように同じ単位を異なる表記で入力した場合も、総量と1回量×回数の一致を確かめます。",
+    "以前の画面で丸めた総量は、同じ処方の訂正で薬剤名・コード・1回量・回数・総量・単位を変えなければ保持できます。新規登録や複製では計算結果を照合します。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_rp.py", "mcs/homecare/pharmacy/pharmacy_prescriptions.py", "mcs/views/local_chat/pharmacy_lines.js", "mcs/views/local_chat/pharmacy_rp_table.js", "mcs/views/local_chat/pharmacy_editor.js", "tests/homecare/test_pharmacy_rp.py", "tests/views/local_chat_dom_checks.js"]
+}

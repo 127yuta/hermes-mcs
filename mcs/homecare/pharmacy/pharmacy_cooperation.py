@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 import time
+import unicodedata
 
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 import homecare_records as records
@@ -25,6 +26,7 @@ CASE_FIELDS = ("patient_id", "status", "requested_at", "needed_by", "reason", "r
                "nonbillable_reason", "note")
 CASE_STATUSES = ("requested", "accepted", "declined", "reported", "settled", "cancelled")
 OPEN_CASE_STATUSES = ("requested", "accepted")
+ACCEPTED_CASE_STATUSES = ("accepted", "reported", "settled")
 URGENCIES = ("unknown", "low", "medium", "high")
 SETTLEMENT_STATUSES = ("unconfirmed", "confirmed", "invoiced", "paid")
 SERVICE_CATEGORIES = ("unknown", "regular_medical_1", "regular_medical_2", "regular_medical_3",
@@ -160,6 +162,12 @@ def enrollment(db, enrollment_id):
     return dict(row)
 
 
+def default_backup_pharmacy_name(db):
+    """The office setting used only at the start of a new enrollment."""
+    return homecare_settings.stored_value(
+        db, pharmacy_settings.SETTINGS, "pharmacy.cooperation.default_backup_pharmacy_name") or ""
+
+
 def save_enrollment_tx(db, values, *, actor, expected_version=None):
     """Create or replace a patient's cooperative-pharmacy enrollment inside a caller's transaction."""
     if not db.in_transaction:
@@ -178,8 +186,7 @@ def save_enrollment_tx(db, values, *, actor, expected_version=None):
         # The office's configured cooperating pharmacy fills a blank at creation, so the agreements
         # and reports carry it without retyping. An update can still clear or replace the value.
         if not row["backup_pharmacy_name"]:
-            row["backup_pharmacy_name"] = homecare_settings.stored_value(
-                db, pharmacy_settings.SETTINGS, "pharmacy.cooperation.default_backup_pharmacy_name") or ""
+            row["backup_pharmacy_name"] = default_backup_pharmacy_name(db)
         enrollment_id = db.execute(
             f"INSERT INTO pharmacy_cooperation_enrollments({','.join(row)},created_at,updated_at) VALUES"
             f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid
@@ -647,14 +654,24 @@ def import_contact_tx(db, values, audit_write):
     return after
 
 
-def list_contacts(db, *, patient_id=None, limit=50, offset=0):
+def _patient_filter(db, patient_id, patient_ids):
+    if patient_ids is not None and not patient_ids:
+        return " WHERE 0", ()
+    clauses, values = [], []
     if patient_id is not None:
         get(db, "patient", patient_id)
-        rows = db.execute("SELECT * FROM pharmacy_cooperation_direct_contacts WHERE patient_id=? "
-                          "ORDER BY contact_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset))
-    else:
-        rows = db.execute("SELECT * FROM pharmacy_cooperation_direct_contacts ORDER BY contact_id DESC LIMIT ? OFFSET ?",
-                          (limit, offset))
+        clauses.append("patient_id=?")
+        values.append(patient_id)
+    if patient_ids is not None:
+        clauses.append("patient_id IN (" + ",".join("?" for _ in patient_ids) + ")")
+        values.extend(sorted(patient_ids))
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), values
+
+
+def list_contacts(db, *, patient_id=None, limit=50, offset=0, patient_ids=None):
+    where, values = _patient_filter(db, patient_id, patient_ids)
+    rows = db.execute("SELECT * FROM pharmacy_cooperation_direct_contacts" + where +
+                      " ORDER BY contact_id DESC LIMIT ? OFFSET ?", (*values, limit, offset))
     return [dict(row) for row in rows]
 
 
@@ -704,6 +721,8 @@ def save_incident(db, values, *, actor, expected_version=None, incident_id=None)
             raise InvalidFields(["values"])
         require_actor(db, actor)
         before = incident(db, incident_id) if incident_id is not None else None
+        if before is not None and values.get("patient_id", before["patient_id"]) != before["patient_id"]:
+            raise InvalidFields(["patient_id"])
         merged = values if before is None else {field: before[field] for field in INCIDENT_FIELDS} | values
         row = _clean_incident(db, merged)
         now = time.time()
@@ -727,18 +746,9 @@ def save_incident(db, values, *, actor, expected_version=None, incident_id=None)
 
 def list_incidents(db, *, patient_id=None, limit=50, offset=0, patient_ids=None):
     """Incidents newest first; ``patient_ids`` bounds the listing like in ``list_cases`` (#1206)."""
-    if patient_ids is not None and not patient_ids:
-        return []
-    clauses, values = [], []
-    if patient_id is not None:
-        get(db, "patient", patient_id)
-        clauses.append("patient_id=?")
-        values.append(patient_id)
-    if patient_ids is not None:
-        clauses.append("patient_id IN (" + ",".join("?" for _ in patient_ids) + ")")
-        values.extend(sorted(patient_ids))
+    where, values = _patient_filter(db, patient_id, patient_ids)
     rows = db.execute("SELECT * FROM pharmacy_cooperation_incidents" +
-                      (" WHERE " + " AND ".join(clauses) if clauses else "") +
+                      where +
                       " ORDER BY incident_id DESC LIMIT ? OFFSET ?", (*values, limit, offset))
     return [dict(row) for row in rows]
 
@@ -791,10 +801,15 @@ def list_enrollments(db, *, status=None):
     return rows
 
 
+def _settlement_cases(cases):
+    # Keep the request and its payment history in the ledger even after a refusal or cancellation.
+    return [row for row in cases if row["status"] not in ("declined", "cancelled")]
+
+
 def settlement_rows(db, month, *, patient_ids=None):
     if not _MONTH.match(month or ""):
         raise ValueError("bad_request")
-    rows = list_cases(db, month=month, limit=None, patient_ids=patient_ids)
+    rows = _settlement_cases(list_cases(db, month=month, limit=None, patient_ids=patient_ids))
     return {"month": month,
             "items": rows,
             "case_count": len(rows),
@@ -864,7 +879,8 @@ def performance_report(db, end_month, *, months=3):
         insurance_counts[(profiles.get(row["patient_id"]) or {}).get("insurance_type", "unknown")] += 1
     category_counts = {key: {"count": 0, "amount": 0} for _key, _label, keys in CATEGORY_REPORT_ORDER for key in keys}
     time_counts = {"unknown": 0, "none": 0, "night": 0, "holiday": 0, "midnight": 0}
-    for row in cases:
+    settlement = _settlement_cases(cases)
+    for row in settlement:
         if row["service_category"] in category_counts:
             category_counts[row["service_category"]]["count"] += 1
             category_counts[row["service_category"]]["amount"] += settlement_amount(row) or 0
@@ -879,13 +895,13 @@ def performance_report(db, end_month, *, months=3):
         "active_patients": len(active), "medical_patients": insurance_counts["medical"],
         "care_patients": insurance_counts["care"], "unknown_insurance_patients": insurance_counts["unknown"],
         "new_registrations": new_count, "ended_registrations": end_count,
-        "request_count": len(cases), "accepted_count": sum(row["status"] in ("accepted", "reported", "settled") for row in cases),
+        "request_count": len(cases), "accepted_count": sum(row["status"] in ACCEPTED_CASE_STATUSES for row in cases),
         "declined_count": sum(row["status"] == "declined" for row in cases),
         "direct_contact_count": len(contacts), "time_band_counts": time_counts,
         "category_counts": category_counts,
         "nonbillable_count": category_counts["nonbillable"]["count"],
-        "transport_total": sum(row["transport_amount"] for row in cases),
-        "settlement_total": sum(settlement_amount(row) or 0 for row in cases),
+        "transport_total": sum(row["transport_amount"] for row in settlement),
+        "settlement_total": sum(settlement_amount(row) or 0 for row in settlement),
         "same_day_reports": same_day, "reported_count": len(reported),
         "same_day_report_rate": round(same_day * 100 / len(reported)) if reported else None,
         "incident_counts": incident_counts,
@@ -936,8 +952,53 @@ MCS共有の当日完了率: {rate}
 ※スタッフの負担、関係職種の声、見直しの目安、事務局の所見は手入力してください。"""
 
 
-def incident_report_text(db, incident_id):
+def _incident_fold(value):
+    """Keep original character positions so matching width, spacing and dakuten variants leaves other text intact."""
+    chars, positions = [], []
+    for index, char in enumerate(value):
+        for part in unicodedata.normalize("NFKD", char).casefold():
+            if not part.isspace():
+                chars.append("-" if part in "−‐‑" else part)
+                positions.append(index)
+    return "".join(chars), positions
+
+
+def _incident_redactor(patient, replacement):
+    secrets = {patient[key] for key in ("name", "kana", "address", "birth_date") if patient and patient[key]}
+    short_dates = set()
+    if patient and calendar_date(patient["birth_date"]):
+        year, mm, dd = patient["birth_date"].split("-")
+        secrets.add(year + mm + dd)
+        for month in {mm, str(int(mm))}:
+            for day in {dd, str(int(dd))}:
+                secrets.add(f"{year}年{month}月{day}日")
+                dates = short_dates if len(day) == 1 else secrets
+                dates.update(sep.join((year, month, day)) for sep in ("-", "/", "."))
+    keys = ({_incident_fold(value)[0] for value in secrets} - {""}) | short_dates
+    pattern = re.compile("|".join(map(re.escape, sorted(keys, key=len, reverse=True)))) if keys else None
+
+    def redact(text):
+        if not text or not pattern:
+            return text or "＿＿"
+        folded, positions = _incident_fold(text)
+        output, start = [], 0
+        for match in pattern.finditer(folded):
+            left, right = positions[match.start()], positions[match.end() - 1] + 1
+            # Check the original text: 1/2 must not consume 1/20, but a space can separate a time.
+            if match.group() in short_dates and text[right:right + 1].isdecimal():
+                continue
+            output.extend((text[start:left], replacement))
+            start = right
+        return "".join(output) + text[start:]
+
+    return redact
+
+
+def incident_report_text(db, incident_id, *, patient_id=None, expected_version=None):
     row = incident(db, incident_id)
+    if patient_id is not None and row["patient_id"] != patient_id:
+        raise ValueError("not_found")
+    records.require_same_version(row, expected_version, optional=True)
     management_no = ""
     backup_pharmacy_name = ""
     patient_row = None
@@ -945,14 +1006,7 @@ def incident_report_text(db, incident_id):
         management_no = (profile_of(db, row["patient_id"]) or {}).get("management_no", "")
         backup_pharmacy_name = (enrollment_of(db, row["patient_id"]) or {}).get("backup_pharmacy_name", "")
         patient_row = get(db, "patient", row["patient_id"])
-    replacement = management_no or "対象患者"
-    def deidentified(text):
-        value = text or "＿＿"
-        if patient_row is not None:
-            for secret in (patient_row["name"], patient_row["address"], patient_row["birth_date"]):
-                if secret:
-                    value = value.replace(secret, replacement)
-        return value
+    deidentified = _incident_redactor(patient_row, management_no or "対象患者")
     kinds = {"accident": "事故", "near_miss": "ヒヤリハット", "complaint": "苦情", "privacy": "個人情報の誤送信・漏洩"}
     scenes = {"request": "依頼・受付", "visit": "訪問・指導", "dispensing": "調剤・交付", "mcs": "MCS共有", "billing": "報告・請求", "other": "その他"}
     impacts = {"none": "なし", "minor": "軽微", "treatment_required": "治療を要した", "unknown": "不明"}
@@ -961,7 +1015,7 @@ def incident_report_text(db, incident_id):
 報告薬局: ＿＿＿＿　報告者: ＿＿＿＿　連絡先: ＿＿＿＿
 
 種別: {kinds[row['incident_kind']]}
-発生日時: {row['occurred_at'] or '＿＿'}
+発生日時: {deidentified(row['occurred_at'])}
 患者（管理番号）: {management_no or '＿＿'}
 関係した薬局: 基幹薬局: ＿＿＿＿／協力薬局: {backup_pharmacy_name or '＿＿＿＿'}
 発生した場面: {scenes[row['scene']]}

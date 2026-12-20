@@ -4,9 +4,10 @@ import math
 import re
 
 from clinical_values import _FLOW_AFTER, _nearest_vital_label, _vital_numbers, fold_width, grounded_vitals
+from clinical_scope import FAMILY_PERSON, OTHER_PERSON, STAFF_PERSON
 from clinical_labs import lab_candidate
 from clinical_dates import measurement_day, written_day
-from patient_context_projection import paired_date_conflict
+from measurement_timeline import measurement_date_conflict
 from mcs_util import valid_hash
 import original_source_keys
 from site_time import JST as _JST
@@ -15,7 +16,16 @@ _FIELDS = ("observation_name", "value", "unit", "condition", "measured_on", "obs
 _RISK = re.compile(r"未確認|未確定|不明|疑い|かもしれ|未測定|未実施|未検査|ない|なし|無し|なく|"
                    r"ありません|認めず|認めません|否定|せず|予定|計画|見込み|明日|翌日|または|あるいは")
 _PATIENT = re.compile(r"(?:ご本人|本人|患者(?:本人|さん|様)?|利用者(?:本人|さん|様)?)(?:の|は|が|を|に|へ|も|、|，|:|：|\s|$)")
-_OTHER = re.compile(r"家族|母|父|他者|友人|夫|妻|息子|娘|配偶者|同居人")
+_OTHER = re.compile(rf"{FAMILY_PERSON}|{OTHER_PERSON}|友人|同居人|(?:別|他)利用者")
+_REPORTER = re.compile(rf"^\s*{STAFF_PERSON}からの報告で[、，,]\s*(?={_PATIENT.pattern})")
+_REPORT_ACTION = re.compile(r"\s*(?:に|の|付で|付けで)?\s*(?:投稿|報告|送信|記載|登録|入力|作成|発行|印刷)")
+_CORRECTION = re.compile(r"訂正|修正(?!年齢|月齢)|誤記|誤り|誤って|誤植|誤報|誤入力|誤測定|測定ミス|間違|取り消し|取消|撤回")
+# Check every reading before either the list parser or the single-value fallback.
+_READING_BOUND = re.compile(
+    r"[<>＜＞≦≧≤≥]=?\s*\d|\d\s*(?:℃|度|[%％]|回[/／]分|mmHg|[a-zμµ]+(?:[/／][a-z]+)?)?\s*"
+    r"(?:以上|以下|未満|超|を(?:超え|下回|切)|[〜～~]|(?:から|[-－–—])\s*\d+(?:[.．]\d+)?\s*(?:℃|度|[%％]|回|[a-z]))",
+    re.I,
+)
 _CONDITION_CUE = re.compile(r"空腹|食前|食後|安静|起立|臥位|坐位|座位|室内気|酸素投与|酸素\s*\d")
 _VITAL_NAMES = {"体温": "bt", "bt": "bt", "spo2": "spo2", "酸素飽和度": "spo2",
                 "脈拍": "hr", "心拍": "hr", "hr": "hr", "呼吸数": "rr", "rr": "rr"}
@@ -69,7 +79,8 @@ def _subject(item):
 
 def _unsafe(item):
     temporal = item.get("temporal")
-    if item.get("unverified") is True or item.get("negated") is True:
+    # A corrected or withdrawn field also invalidates siblings sharing its heading.
+    if item.get("revision_state") or item.get("unverified") is True or item.get("negated") is True:
         return True
     if isinstance(temporal, dict) and (temporal.get("unknown") is True or temporal.get("negated") is True
                                        or temporal.get("period") not in (None, "current", "past")):
@@ -156,9 +167,13 @@ def _supported_vital_list(quote, wanted, condition, date_kind):
 def _supported_item(item, values, date_kind):
     """Require one source quote to bind the person, name, value, unit and time."""
     quote = item.get("quote")
-    if not isinstance(quote, str) or _OTHER.search(quote) or measurement_day(quote) is None:
+    if not isinstance(quote, str) or _CORRECTION.search(quote) or measurement_day(quote) is None:
         return False
     wanted = {field: next(iter(values[field])) for field in ("observation_name", "value", "unit", date_kind)}
+    # The sole written date is not a numeric interval, even before a Latin lab label.
+    before, day, after = quote.partition(wanted[date_kind])
+    if not day or _REPORT_ACTION.match(after) or _READING_BOUND.search(before + " " + after):
+        return False
     condition = next(iter(values["condition"])) if values["condition"] else None
     if condition is not None:
         wanted["condition"] = condition
@@ -166,6 +181,10 @@ def _supported_item(item, values, date_kind):
     if any(not any(isinstance(d, dict) and d.get("key") == key and d.get("value") == value
                        and isinstance(d.get("evidence"), str) and d["evidence"] in quote
                        for d in details) for key, value in wanted.items()):
+        return False
+    # Bind evidence to the full quote before isolating the patient's statement.
+    quote = _REPORTER.sub("", quote)
+    if _OTHER.search(quote):
         return False
     listed = _supported_vital_list(quote, wanted, condition, date_kind)
     if listed is not None:
@@ -182,6 +201,11 @@ def _supported_item(item, values, date_kind):
     person = _PATIENT.search(clause)
     if (person is None or clause.find(wanted["observation_name"]) < person.end()
             or any(value not in clause for value in wanted.values())):
+        return False
+    # A matching unit alone cannot distinguish two readings of the same analyte.
+    label = re.escape(wanted["observation_name"])
+    if (len(re.findall(label + r"(?![a-z])", clause, re.I)) != 1
+            or re.search(r"(?:[\d一二三四五六七八九十数]+\s*(?:日|週間?|か月|ヶ月)\s*[前後]|翌日|前日)", clause)):
         return False
     if condition is not None:
         marker = r"(?:採血|検査|測定|計測|観測|観察)"
@@ -293,7 +317,7 @@ def observation_series(ev, *, source_bodies=None):
                 and type(heading) is int and heading >= 0)
         heading_key = ("heading", mid, identity, heading)
         if has_heading and (subject != "patient" or _unsafe(item)
-                            or paired_date_conflict(str(item.get("quote") or ""), item.get("posted_at_ts"))):
+                            or measurement_date_conflict(str(item.get("quote") or ""), item.get("posted_at_ts"))):
             blocked_groups.add(heading_key)
         if has_heading and subject == "patient":
             key = heading_key
@@ -319,7 +343,7 @@ def observation_series(ev, *, source_bodies=None):
         parsed = written_day(date_text) if date_text else None
         day = parsed[1] if parsed and parsed[0] == "ymd" else None
         posted = _day(items[0].get("posted_at_ts"))
-        conflicted = any(paired_date_conflict(str(item.get("quote") or ""), item.get("posted_at_ts"))
+        conflicted = any(measurement_date_conflict(str(item.get("quote") or ""), item.get("posted_at_ts"))
                          for item in items)
         valid = (key not in blocked_groups
                  and all(_subject(item) == "patient" and not _unsafe(item) and source_identity(item) is not None

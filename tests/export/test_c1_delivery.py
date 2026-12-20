@@ -177,3 +177,39 @@ def test_receipt_bundle_binding_mismatch_applies_nothing(tmp_path, authorization
     assert exporter._journal(eid)["status"] == "sent"
     assert not (sink.root / "acks" / f"{eid}.json").exists()
     assert (sink.root / "envelopes" / f"{eid}.json").exists()
+
+
+@pytest.mark.parametrize("kind", ["local", "handoff", None])
+def test_same_path_requires_original_sink_kind(tmp_path, authorization, kind):
+    envelope = _build(_records((10,)), now=1030.0)[0]
+    eid = envelope["envelope_id"]
+    exporter = export_delivery.GovernedExporter(tmp_path / "state")
+    local = export_delivery.LocalSink(tmp_path / "sink")
+    handoff = export_delivery.HandoffSink(local.root)
+    original, other = (local, handoff) if kind == "local" else (handoff, local)
+    result = exporter.deliver(envelope, original, auth_path=authorization)
+    assert result["status"] == ("acked" if kind == "local" else "held")
+    journal = exporter._journal_path(eid)
+    entry = exporter._journal(eid)
+    assert entry["sink_kind"] == (kind or "handoff")
+    if kind is None:
+        entry.pop("sink_kind")
+        journal.write_text(json.dumps(entry))
+        other = original
+    stored = original.root / "envelopes" / f"{eid}.json"
+    before = stored.read_bytes()
+    assert exporter.deliver(envelope, other, auth_path=authorization)["reason"] == "sink_binding_mismatch"
+    with pytest.raises(export_contract.ContractError, match="sink_binding_mismatch"):
+        exporter.reconcile(eid, other)
+    with pytest.raises(export_contract.ContractError, match="sink_binding_mismatch"):
+        exporter.withdraw(eid, other)
+    with pytest.raises(export_contract.ContractError, match="sink_binding_mismatch"):
+        exporter.withdraw_generation(envelope["snapshot_generation_id"], other)
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(json.dumps({"envelope_id": eid, "deleted_at": 1031}))
+    with pytest.raises(export_contract.ContractError, match="receipt_journal_mismatch"):
+        exporter.import_receipts(receipt, other)
+    assert exporter._journal(eid) == entry
+    assert stored.read_bytes() == before
+    assert not (original.root / "deletions").exists()
+    assert not (original.root / "withdrawals").exists()

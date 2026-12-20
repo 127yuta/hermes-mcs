@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "薬が切れる見込み日を補正した理由を事業所の一覧から除外",
+  "summary": "休み前と処方予定日を過ぎた患者の一覧には、薬剤師が補正した日と計算の根拠を残し、患者ごとに記入した理由は含めません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["患者ごとの記録と補正履歴は変更しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_holiday_prep.py"]
+}

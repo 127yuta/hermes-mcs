@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "報告の確認中に患者名や事業所の注記が変わった場合は確定を停止",
+  "summary": "報告を開いた後に患者名や事業所の注記が変わった場合、画面で確認した内容と一致するまで確定しません。",
+  "upgrade": "画面を開いたままの場合は、再読み込みしてください。",
+  "details": ["確認画面から受け取った照合値を確定処理の中で検査します。確定後の報告を開いたときに患者名と注記を台帳から読む仕組みは変わりません。"],
+  "refs": ["mcs/homecare/core/homecare_document_render.py", "mcs/homecare/pharmacy/pharmacy_records_reports.py"]
+}

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問エピソードの作業項目で意図しない担当変更を防止",
+  "summary": "担当変更の依頼に完了などの別の指示が含まれる場合は、入力エラーとなり、担当者は変わりません。作業名にNUL文字や不正なUnicode文字が含まれる場合や、更新する項目が空の場合も、作業項目の版や履歴は変わりません。",
+  "upgrade": "追加の操作は不要です。担当変更のAPIに指定できるのは操作者、作業項目のID、担当者、更新前の版だけです。",
+  "details": ["エピソードの更新、作業項目の更新と担当変更では、保存前に対象のIDが正の整数か確かめます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_episodes.py", "mcs/homecare/pharmacy/pharmacy_api.py"]
+}

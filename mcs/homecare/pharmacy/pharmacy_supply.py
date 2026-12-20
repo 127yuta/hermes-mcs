@@ -5,12 +5,12 @@
 読取り時に外れる。決まった規則だけで行い、推論は使わない。"""
 from __future__ import annotations
 
-import datetime
 import time
 
-from homecare_records import InvalidFields, get as records_get
+from homecare_records import InvalidFields, calendar_date, get as records_get, text_field
 from homecare_store import Conflict, audit
 from pharmacy_staff import require_pharmacist
+import pharmacy_expected as expected
 import pharmacy_prescriptions as prescriptions
 from pharmacy_sources import group_key, key_of
 
@@ -41,40 +41,34 @@ def adjust_tx(db, values, *, actor, registry):
     kind = _clean_kind(values["kind"])
     patient = records_get(db, "patient", values["patient_id"])
     basis = prescriptions.prescription(db, values["basis_prescription_id"])
-    if basis["patient_id"] != patient["patient_id"]:
+    if (basis["patient_id"] != patient["patient_id"] or basis["voided_at"] is not None
+            or basis["prescription_kind"] == "temporary"
+            or expected.expected_after(basis["lines"], basis["issued_on"]) is None):
         raise InvalidFields(["basis_prescription_id"])
-    if basis["voided_at"] is not None or basis["prescription_kind"] == "temporary":
-        # the read side never applies a correction whose basis is void or temporary — saving one
-        # would only block the correction meant for the same series until somebody clears the dead row
-        raise InvalidFields(["basis_prescription_id"])
-    try:
-        adjusted_on = datetime.date.fromisoformat(str(values["adjusted_on"])).isoformat()
-    except (TypeError, ValueError):
-        raise InvalidFields(["adjusted_on"]) from None
-    reason = str(values["reason"]).strip()
-    if not reason or len(reason) > 200:
-        raise InvalidFields(["reason"])
+    bad = []
+    adjusted_on = values["adjusted_on"]
+    if not calendar_date(adjusted_on):
+        bad.append("adjusted_on")
+    reason = text_field(values, bad, "reason", 200, required=True)
+    if bad:
+        raise InvalidFields(bad)
     source_id = key_of(db, basis)
     key = group_key(source_id, basis["institution"], basis.get("department"))
-    siblings = db.execute(
-        "SELECT adjustment_id, basis_prescription_id FROM pharmacy_supply_adjustments "
-        "WHERE patient_id=? AND kind=? AND cancelled_at IS NULL",
-        (patient["patient_id"], kind)).fetchall()
-    # Only a live correction blocks: one whose basis stopped being the newest of its source no longer
-    # applies at read time either, so refusing the new correction would dead-end the series with no
-    # screen to clear the dead row — the same rule _live_adjustments reads by.
+    # The same order and merge rule as _live_adjustments. Only the newest prescription
+    # of this source can carry a live correction, even after two sources were merged.
     effective = db.execute(
-        f"SELECT prescription_id, institution, department, source_id FROM pharmacy_prescriptions "
-        f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND prescription_kind<>'temporary' "
-        "ORDER BY issued_on, prescription_id", (patient["patient_id"],)).fetchall()
-    newest = {}
-    for row in effective:
-        newest[group_key(key_of(db, row), row["institution"], row["department"])] = row["prescription_id"]
-    for sibling in siblings:
-        other = prescriptions.prescription(db, sibling["basis_prescription_id"])
-        other_key = group_key(key_of(db, other), other["institution"], other.get("department"))
-        if other_key == key and newest.get(other_key) == sibling["basis_prescription_id"]:
-            raise Conflict("supply_adjustment_exists")
+        "SELECT p.prescription_id, p.institution, p.department, COALESCE(s.merged_into, p.source_id) AS source_id "
+        "FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
+        f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} AND p.prescription_kind<>'temporary' "
+        "ORDER BY p.issued_on DESC, p.prescription_id DESC", (patient["patient_id"],))
+    newest = next((row["prescription_id"] for row in effective
+                   if group_key(row["source_id"], row["institution"], row["department"]) == key), None)
+    if db.execute("SELECT 1 FROM pharmacy_supply_adjustments WHERE patient_id=? AND kind=? "
+                  "AND basis_prescription_id=? AND cancelled_at IS NULL",
+                  (patient["patient_id"], kind, newest)).fetchone():
+        raise Conflict("supply_adjustment_exists")
+    if newest != basis["prescription_id"]:
+        raise InvalidFields(["basis_prescription_id"])
     now = time.time()
     adjustment_id = db.execute(
         "INSERT INTO pharmacy_supply_adjustments(patient_id,kind,adjusted_on,reason,basis_prescription_id,"

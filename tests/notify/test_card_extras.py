@@ -201,13 +201,45 @@ def test_unacked_observes_new_content_before_a_card_refresh(led, transport):
     assert notify_task_views.unacked_view(led.db, transport, NOW, [2])["items"] == []
 
 
-@pytest.mark.parametrize("case", ["missing", "pending", "same-scope", "team", "channel", "route", "render-team", "deleted", "project"])
+def test_pending_history_query_is_shared_across_parents(led, monkeypatch):
+    import initial_import_state
+    from notify_testkit import _seed_thread
+
+    _seed_thread(led, mids=(100,))
+    _msg(led, 101)
+    for mid, parent, offset in [(102, 100, -1), (103, 101, -1), (104, 101, 0)]:
+        _msg(led, mid, parent=parent, ts=int(NOW) + offset)
+    with led.db:
+        initial_import_state.start_tx(led, 1, int(NOW), NOW, boundary_source="server")
+    monkeypatch.setattr(notify_task_views, "source_fingerprint", lambda db, row: "same")
+    monkeypatch.setattr(notify_task_views, "render_source_generation", lambda row, fp: fp)
+    rows = [{"project_id": 1, "acknowledged": True, "source_generation": "same",
+             "root_message_id": root, "pending_replies": json.dumps(ids)}
+            for root, ids in [(100, [102]), (101, [103, 104])]]
+    statements = []
+    led.db.set_trace_callback(statements.append)
+    try:
+        cards = notify_task_views._current_unacked(led.db, rows)
+    finally:
+        led.db.set_trace_callback(None)
+    assert [(c["root_message_id"], c["reply_waiting"]) for c in cards] == [(101, True)]
+    assert sum("SELECT initial_import FROM patients" in sql for sql in statements) == 1
+    assert sum("LEFT JOIN message_metadata" in sql for sql in statements) == 1
+
+
+@pytest.mark.parametrize("case", ["missing", "pending", "same-scope", "team", "channel", "route", "render-team", "deleted", "project", "age", "history"])
 def test_unacked_pending_reply_keeps_scope_and_parent_ack(led, case):
     root = _ack_slack_root(led)
     before = [tuple(row) for row in led.db.execute("SELECT * FROM notification_acknowledgements")]
     _msg(led, 102, parent=100, body="合成の未配信返信")
     with led.db:
-        if case in ("deleted", "project"):
+        if case == "age":
+            led.db.execute("UPDATE messages SET notify_age_excluded=1 WHERE message_id=102")
+        elif case == "history":
+            import initial_import_state
+            initial_import_state.start_tx(led, 1, int(NOW), NOW, boundary_source="server")
+            led.db.execute("UPDATE messages SET posted_at_ts=? WHERE message_id=102", (int(NOW) - 1,))
+        elif case in ("deleted", "project"):
             led.db.execute("UPDATE messages SET " + ("body_state='deleted'" if case == "deleted" else "project_id=2")
                            + " WHERE message_id=102")
         elif case != "missing":
@@ -232,7 +264,7 @@ def test_unacked_pending_reply_keeps_scope_and_parent_ack(led, case):
                            + ",".join("?" for _ in sent) + ")", tuple(sent.values()))
     view = notify_task_views.unacked_view(led.db, "slack", NOW, [1])
     waiting = [item for item in view["items"] if "返信（カード準備中）" in item["text"]]
-    assert bool(waiting) is (case not in ("same-scope", "deleted", "project"))
+    assert bool(waiting) is (case not in ("same-scope", "deleted", "project", "age", "history"))
     assert [tuple(row) for row in led.db.execute("SELECT * FROM notification_acknowledgements")] == before
     assert notify_task_views.unacked_view(led.db, "slack", NOW, [2])["items"] == []
 

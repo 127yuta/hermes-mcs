@@ -152,7 +152,16 @@ function profileContactChoice(form, entries) {
   sync();
 }
 
+function patientContactSnapshot(patient) {
+  return {preferred: patient.preferred_contact, order: keypersonEntries(patient).map(row => [row.keyperson_id, row.version])};
+}
+
 function patientEditor(patient, schema, current, section = "", restored = null) {
+  const expectedContacts = patient && patientContactSnapshot(patient);
+  function request(record, values, extra) {
+    if (record && values.preferred_contact === "keyperson") values.expected_contacts = expectedContacts;
+    return recordWrite("patient", record, values, extra);
+  }
   const keypersons = patient ? null : keypersonsEditor();
   const conditions = patientConditionsEditor(patient);
   const profile = profileEditor(schema, patient?.profile);
@@ -199,9 +208,14 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
       throw new Error("invalid patient");
     }
     const before = patientFields(record), saved = patientFields(latest), fields = [...PATIENT_FORM];
+    const contact = ["emergency_name", "emergency_relation", "emergency_phone"];
+    const grouped = contact.every(key => profile.entries.has(key));
     for (const [key, item] of profile.entries) {
       const name = "profile-" + key, empty = item.spec.kind === "multi" ? [] : "";
-      fields.push([name, item.spec.label, item.spec.kind, item.spec.options]);
+      if (grouped && contact.includes(key)) {
+        if (key === contact[0]) fields.push([contact.map(field => "profile-" + field), "緊急連絡先",
+          parts => parts.map((value, i) => ["氏名", "続柄", "電話"][i] + "　" + (value || "（空欄）")).join(" ／ ")]);
+      } else fields.push([name, item.spec.label, item.spec.kind, item.spec.options]);
       before[name] = record.profile[key] ?? empty;
       saved[name] = latest.profile[key] ?? empty;
       draft[name] = item.read();
@@ -209,6 +223,13 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     if (latest.version === record.version && JSON.stringify(before) !== JSON.stringify(saved)) throw new Error("invalid version");
     const {additions, closed} = conditions.differences(latest.conditions, fields, before, saved, draft);
     const differences = patientDifferences(before, saved, draft, fields);
+    if (draft.preferred_contact === "keyperson" &&
+        JSON.stringify(expectedContacts.order) !== JSON.stringify(patientContactSnapshot(latest).order)) {
+      differences.node.append(el("p", "キーパーソンの情報または連絡順が変わりました。最新の連絡順を確認してください。", "state-note"));
+      const list = el("ol");
+      for (const row of keypersonEntries(latest)) list.append(el("li", null, null, keypersonNode(row)));
+      differences.node.append(list.children.length ? list : el("p", "現在、キーパーソンの登録はありません。"));
+    }
     if (additions.length) differences.node.append(el("p", "追加する病名　" + additions.map(row => row.name).join("・")));
     if (closed.length) differences.node.append(el("p", "別の画面で既往歴になったため、次の入力は反映できません。戻ると入力を残せます。　" +
       closed.join("／"), "state-note"));
@@ -250,7 +271,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     }
     await openPatientTab(saved.patient_id, "sheet");
   }, {groups: PATIENT_GROUPS, keypersons, additions: [conditions, profile], arrange, review: conditions.review,
-    compare: patient ? compare : null});
+    request, compare: patient ? compare : null});
   if (restored) {
     for (const [key] of PATIENT_FORM) form.querySelector(`[name="${key}"]`).value = restored.values[key];
     for (const [key, item] of profile.entries) item.fill(restored.values["profile-" + key]);
@@ -267,32 +288,35 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
 function profileAnswer(item) {
   return item.kind === "tel" && !item.key.endsWith("_fax") ? telLink(item.text) : item.text;
 }
-function patientAlerts(patient, sections) {
-  const lines = [], primary = patient.conditions?.find(row => row.primary_flag && !row.ended_on);
-  const allergies = allergyLines(patient.allergies);
-  if (patient.caution_note) lines.push(["注意事項", patient.caution_note]);
-  if (allergies.length) lines.push(["アレルギー・副作用", allergies.join("　／　")]);
-  let reported = false;
+function reportedPatientAlerts(sections) {
   const reports = sections.find(section => section.key === "clinical")?.items || [];
+  const alerts = new Map();
   for (const [key, label] of [["allergy", "アレルギー"], ["reaction", "副作用"]]) {
     const value = reports.find(item => item.key === key);
     const details = reports.find(item => item.key === key + "_details")?.text;
     if (value?.code === "present" || details) {
-      reported = true;
-      lines.push([label + "（申告）", [value?.text, details].filter(Boolean).join("　")]);
+      alerts.set(key, [label + "（申告）", [value?.text, details].filter(Boolean).join("　")]);
     }
   }
+  return alerts;
+}
+function patientAlerts(patient, sections, reported = reportedPatientAlerts(sections)) {
+  const lines = [], primary = patient.conditions?.find(row => row.primary_flag && !row.ended_on);
+  const allergies = allergyLines(patient.allergies);
+  if (patient.caution_note) lines.push(["注意事項", patient.caution_note]);
+  if (allergies.length) lines.push(["アレルギー・副作用", allergies.join("　／　")]);
+  lines.push(...reported.values());
   if (primary) lines.push(["主な病名", primary.name]);
   if (!lines.length) return null;
   const node = kv(lines);
   node.classList.add("profile-alerts");
   node.setAttribute("aria-label", "患者の注意事項と主な病名");
-  if (patient.caution_note || patient.allergies?.items?.length || reported) {
+  if (patient.caution_note || patient.allergies?.items?.length || reported.size) {
     node.classList.add("has-alert");
   }
   return node;
 }
-function patientProfileSections(patient, sections) {
+function patientProfileSections(patient, sections, reported = new Map()) {
   const results = [];
   const conditions = patient.conditions || [];
   const active = conditions.filter(row => !row.ended_on && !row.primary_flag);
@@ -304,7 +328,9 @@ function patientProfileSections(patient, sections) {
   const titles = {basic: "本人・緊急連絡先", clinical: "申告・病状経過"};
   for (const {key, title, items} of sections) {
     if (!items.length) continue;
-    const preview = items.slice(0, 2).map(item => item.label + " " + item.text).join("　");
+    const previewItems = key === "clinical"
+      ? items.filter(item => !reported.has(item.key.replace(/_details$/, ""))) : items;
+    const preview = previewItems.slice(0, 2).map(item => item.label + " " + item.text).join("　");
     const summary = el("summary", null, "", el("strong", titles[key] || title),
       el("span", preview, "profile-preview"), el("span", `${items.length}項目`, "profile-count"), icon("chevron"));
     const values = kv(items.map(item => [item.label, profileAnswer(item)]));

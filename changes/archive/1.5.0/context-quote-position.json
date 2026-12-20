@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "長い投稿の別の箇所に既知の事実を重ねて記録する問題を修正",
+  "summary": "患者コンテキストの作成時に、全角と半角や空白の違いだけで似ている記述が長い投稿の別の箇所にあると、本人についての情報を家族についての記述にも結び付けることがありました。投稿全体で引用元を特定し、その位置にだけ記録します。",
+  "upgrade": "追加操作は不要です。保存済みの記録は変更せず、この修正による再走査はありません。",
+  "details": [
+    "引用が分割位置をまたぐ場合は、引用の開始位置で元の事実を一度だけ記録します。原文から引用元を一つに絞れない場合は、分割後の文章だけを使って位置を決めません。",
+    "分割後の文章で新たに見つかった項目は、引き続き原文と照合します。利用モデル、処理の上限、走査の世代は変わりません。"
+  ],
+  "refs": ["mcs/patients/patient_context_plan.py", "mcs/patients/patient_context_scan.py", "tests/patients/test_context_scan_wire.py", "tests/patients/test_context_contract_split.py"]
+}

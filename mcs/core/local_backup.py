@@ -27,7 +27,7 @@ from time import monotonic
 
 from backup_names import BACKUP_CLASSES, backup_class
 import homecare_content
-from homecare_store import FOUNDATION as HOMECARE_FOUNDATION, default_path as homecare_default_path
+from homecare_store import default_path as homecare_default_path, verified_backup_versions
 from ledger import valid_mcs_db
 from llm_availability import disk_floor_mb
 from maintenance_errors import MaintenanceError
@@ -108,8 +108,11 @@ def _stat_sig(path: str, st: os.stat_result | None = None) -> str | None:
         return None
     if not stat.S_ISREG(st.st_mode) or has_sqlite_sidecars(path):
         return None
-    # Older home-care markers predate the foreign key check.
-    prefix = "fk1 " if backup_class(os.path.basename(path)) == "homecare_daily" else ""
+    # Recheck plain home-care copies made before migration history was checked. Compressed
+    # markers attest only to the sidecar digest; restore checks the decoded database.
+    prefix = ""
+    if backup_class(os.path.basename(path)) == "homecare_daily":
+        prefix = "fk1 " if path.endswith(COMPRESS_SUFFIX) else "fk3 "
     if path.endswith(COMPRESS_SUFFIX):
         # the marker fast path is only valid while the proof the compressed
         # copy is verified against is present and well-formed
@@ -137,15 +140,56 @@ def _valid(path: str, deadline: float | None) -> bool:
     return valid_mcs_db(path, deadline=deadline)
 
 
+# A null count is valid only before the migration that introduced the table.
+# Keep the inventory's fixed allowlist independent of the tables found in a supplied file.
+HOMECARE_TABLE_MIGRATIONS = {
+    "schema_migrations": ("core", 1),
+    "staff": ("core", 1),
+    "staff_qualifications": ("core", 1),
+    "patients": ("core", 1),
+    "care_team": ("core", 1),
+    "patient_mcs_links": ("core", 1),
+    "audit_events": ("core", 1),
+    "visits": ("core", 2),
+    "patient_absences": ("core", 8),
+    "patient_locations": ("core", 3),
+    "facilities": ("core", 5),
+    "pharmacy_prescriptions": ("pharmacy", 1),
+    "pharmacy_prescription_lines": ("pharmacy", 1),
+    "pharmacy_prescription_prep_groups": ("pharmacy", 20),
+    "pharmacy_prescription_prep_members": ("pharmacy", 20),
+    "pharmacy_prescription_mixes": ("pharmacy", 20),
+    "pharmacy_adopted_drugs": ("pharmacy", 21),
+    "pharmacy_supply_adjustments": ("pharmacy", 22),
+    "pharmacy_visit_episodes": ("pharmacy", 24),
+    "pharmacy_episode_events": ("pharmacy", 24),
+    "pharmacy_work_items": ("pharmacy", 24),
+    "pharmacy_usage_presets": ("pharmacy", 25),
+}
+
+
+# File references are part of the ledger schema, not an additional manifest count.
+PATIENT_FILES_VERSION = 20
+
+
 def homecare_migrations(db: sqlite3.Connection) -> dict[str, int] | None:
-    """Highest applied migration per module, or None unless the core foundation is recorded."""
+    """Return applied versions only when the inventory tables agree with the migration record."""
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "schema_migrations" not in tables or db.execute(
-            "SELECT 1 FROM schema_migrations WHERE module='core' AND number=1 AND name=?",
-            (HOMECARE_FOUNDATION,)).fetchone() is None:
+    if "schema_migrations" not in tables:
         return None
-    return {module: number for module, number in db.execute(
-        "SELECT module, MAX(number) FROM schema_migrations GROUP BY module ORDER BY module")}
+    versions = verified_backup_versions(db)
+    if versions is None:
+        return None
+    for table, (module, introduced) in HOMECARE_TABLE_MIGRATIONS.items():
+        if (table in tables) != (versions.get(module, 0) >= introduced):
+            return None
+    if ("patient_files" in tables) != (versions["core"] >= PATIENT_FILES_VERSION):
+        return None
+    if "patient_files" in tables:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(patient_files)")}
+        if not {"sha256", "size"} <= columns:
+            return None
+    return versions
 
 
 def homecare_integrity_ok(db: sqlite3.Connection, *, full: bool) -> bool:
@@ -243,7 +287,7 @@ def _verify_publish_backup(tmp: str, dest: str, deadline: float | None, valid,
     if has_sqlite_sidecars(tmp):
         raise MaintenanceError("backup_static_snapshot_required")
     _require_static_destination(dest)
-    if backup_class(os.path.basename(dest)) == "homecare_daily":
+    if backup_class(os.path.basename(dest)) in ("homecare_daily", "homecare_preupdate"):
         # Invalidate before replacement so a crash cannot pair new rows with a stale manifest.
         Path(str(dest) + ".files").unlink(missing_ok=True)
     publish_tmp(tmp, dest, mode=0o600)
@@ -545,6 +589,21 @@ def _read_compress_proof(xz_path: str) -> str | None:
     return None
 
 
+def _check_backup_deadline(deadline):
+    if deadline is not None and monotonic() >= deadline:
+        raise MaintenanceError("backup_deadline_exceeded")
+
+
+def _decoded_chunks(stream, deadline):
+    """Bound each rotation-copy decode, including temporary probes, by the same deadline."""
+    while True:
+        _check_backup_deadline(deadline)
+        chunk = stream.read(COMPRESS_CHUNK)
+        if not chunk:
+            return
+        yield chunk
+
+
 def _compressed_info(xz_path: str, deadline: float | None) -> tuple[str, int] | None:
     """Streaming (sha256, byte length) of the decoded bytes; None on corrupt
     or absent input. Raises backup_deadline_exceeded when the deadline
@@ -553,12 +612,7 @@ def _compressed_info(xz_path: str, deadline: float | None) -> tuple[str, int] | 
     total = 0
     try:
         with lzma.open(xz_path, "rb") as stream:
-            while True:
-                if deadline is not None and monotonic() >= deadline:
-                    raise MaintenanceError("backup_deadline_exceeded")
-                chunk = stream.read(COMPRESS_CHUNK)
-                if not chunk:
-                    break
+            for chunk in _decoded_chunks(stream, deadline):
                 h.update(chunk)
                 total += len(chunk)
     except (lzma.LZMAError, OSError, EOFError):
@@ -766,12 +820,7 @@ def decompress_rotation_copy(xz_path: str, dest: str, deadline: float | None = N
         written = 0
         try:
             with lzma.open(xz_path, "rb") as stream, open(tmp, "wb") as out:
-                while True:
-                    if deadline is not None and monotonic() >= deadline:
-                        raise MaintenanceError("backup_deadline_exceeded")
-                    chunk = stream.read(COMPRESS_CHUNK)
-                    if not chunk:
-                        break
+                for chunk in _decoded_chunks(stream, deadline):
                     written += len(chunk)
                     if written > size:
                         raise MaintenanceError("backup_compress_verify_failed")
@@ -817,60 +866,78 @@ FILES_BACKUP_DIR = os.path.join(HOME, "data", "backups", "homecare_files")
 HOMECARE_FILES_DIR = os.path.join(HOME, "data", "homecare_files")
 
 
-def _file_rows(path):
+def homecare_file_rows(path, deadline=None, *, active_only=False):
     """Read attachment references from a home-care snapshot."""
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as probe:
-        return probe.execute("SELECT sha256,size FROM patient_files").fetchall()
+    _check_backup_deadline(deadline)
+    timeout = 5.0 if deadline is None else max(0.0, min(5.0, deadline - monotonic()))
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=timeout)) as probe:
+        if deadline is not None:
+            sql_deadline.stop_at(probe, deadline, clock=monotonic)
+        if not probe.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='patient_files'").fetchone():
+            versions = homecare_migrations(probe)
+            if versions is not None and versions["core"] < PATIENT_FILES_VERSION:
+                return []
+            raise sqlite3.DatabaseError("missing patient_files")
+        query = "SELECT sha256,size FROM patient_files"
+        if active_only:
+            query += " WHERE withdrawn_at IS NULL"
+        return probe.execute(query).fetchall()
 
 
-def _referenced_file_hashes(db_path):
+def _referenced_file_hashes(db_path, *, deadline=None):
     """The ``{sha256: size}`` every patient_files row of one home-care copy names; ``None`` when unreadable.
 
     Read once per copy and kept in a ``<copy>.files`` sidecar: the daily pass does not re-open
     a copy it already knows, and a copy whose sidecar is lost or malformed is simply read once more.
     Only well-formed hashes are returned, since each one becomes a file name in the backup store.
     """
+    _check_backup_deadline(deadline)
     sidecar = str(db_path) + ".files"
     if str(db_path).endswith(COMPRESS_SUFFIX):
         uncompressed_sidecar = str(db_path)[:-len(COMPRESS_SUFFIX)] + ".files"
         if os.path.isfile(uncompressed_sidecar):
             sidecar = uncompressed_sidecar
     try:
-        with open(sidecar, encoding="ascii") as handle:
+        # A truncated list can still end on a complete row. Never prune from such a list,
+        # including legacy lists with no checksum: rebuild from the retained database once.
+        length = os.lstat(sidecar).st_size
+        raw = read_regular_nofollow(sidecar, length, ValueError)
+        header, separator, payload = raw.partition(b"\n")
+        if len(raw) == length and separator and header == hashlib.sha256(payload).hexdigest().encode("ascii"):
             known = {}
-            for line in handle.read().splitlines():
-                if line.strip():
-                    sha, size = line.split()
-                    if not valid_hash(sha):
-                        raise ValueError("bad sidecar hash")
-                    known[sha] = int(size)
+            for line in payload.decode("ascii").splitlines():
+                _check_backup_deadline(deadline)
+                sha, size = line.split()
+                if not valid_hash(sha) or not size.isdecimal() or sha in known:
+                    raise ValueError("bad sidecar entry")
+                known[sha] = int(size)
             return known
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError):
         pass
+    _check_backup_deadline(deadline)
     try:
         if str(db_path).endswith(COMPRESS_SUFFIX):
             with tempfile.TemporaryDirectory(prefix="probe-", dir=os.path.dirname(sidecar)) as work:
                 probe = Path(work) / "copy.db"
                 with lzma.open(db_path, "rb") as src, probe.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                rows = _file_rows(probe)
+                    for chunk in _decoded_chunks(src, deadline):
+                        dst.write(chunk)
+                rows = homecare_file_rows(probe, deadline)
         else:
-            rows = _file_rows(Path(db_path))
+            rows = homecare_file_rows(Path(db_path), deadline)
     except (OSError, EOFError, lzma.LZMAError, sqlite3.Error):
+        _check_backup_deadline(deadline)
         return None
-    referenced = {sha: size for sha, size in rows if valid_hash(sha) and type(size) is int and size >= 0}
-    tmp = None
-    try:
-        fd, tmp = tempfile.mkstemp(prefix="files-", dir=os.path.dirname(sidecar))
-        with os.fdopen(fd, "w", encoding="ascii") as handle:
-            for sha, size in sorted(referenced.items()):
-                handle.write(f"{sha} {size}\n")
-        os.replace(tmp, sidecar)
-        tmp = None
-    except OSError:
-        if tmp is not None:
-            with suppress(OSError):
-                os.unlink(tmp)
+    _check_backup_deadline(deadline)
+    referenced = {}
+    for sha, size in rows:
+        if not valid_hash(sha) or type(size) is not int or size < 0 or referenced.setdefault(sha, size) != size:
+            return None  # An incomplete inventory cannot authorize pruning.
+    payload = "".join(f"{sha} {size}\n" for sha, size in sorted(referenced.items())).encode("ascii")
+    header = hashlib.sha256(payload).hexdigest().encode("ascii") + b"\n"
+    _check_backup_deadline(deadline)
+    with suppress(OSError):
+        atomic_write(sidecar, lambda out: out.write(header + payload), mode=0o600, tmp_prefix="files-", binary=True)
     return referenced
 
 
@@ -878,13 +945,15 @@ def _copy_one_file(sha, size, deadline):
     """Copy one content file into the backup store, verifying the copy's hash; skip when already there."""
     if not valid_hash(sha):
         return "failed"  # never a path part: a malformed name could leave the store
+    if deadline is not None and monotonic() >= deadline:
+        return "skipped_deadline"
     dest = os.path.join(FILES_BACKUP_DIR, sha)
     try:
-        if os.path.isfile(dest) and not os.path.islink(dest) and os.path.getsize(dest) == size:
-            return "present"
-    except OSError:
+        homecare_content.read_verified(Path(FILES_BACKUP_DIR), sha, size)
+        return "present"
+    except ValueError:
         pass
-    if deadline is not None and monotonic() > deadline:
+    if deadline is not None and monotonic() >= deadline:
         return "skipped_deadline"
     source = os.path.join(HOMECARE_FILES_DIR, sha)
     if not os.path.isfile(source):
@@ -897,6 +966,22 @@ def _copy_one_file(sha, size, deadline):
         return "failed"
 
 
+def _files_to_check(names, deadline):
+    """Copy missing files before spending the remaining time rechecking existing bytes."""
+    present = []
+    for sha, size in names.items():
+        _check_backup_deadline(deadline)
+        try:
+            info = os.lstat(os.path.join(FILES_BACKUP_DIR, sha))
+        except OSError:
+            info = None
+        if info and stat.S_ISREG(info.st_mode) and info.st_size == size:
+            present.append((sha, size))
+        else:
+            yield sha, size
+    yield from present
+
+
 def daily_homecare_files_backup(*, deadline: float | None = None):
     """Copy the content files the newest home-care copy names, after the ledger copy; prune what no copy names.
 
@@ -906,19 +991,48 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
     backups = _daily_backups("homecare_daily", "homecare")
     if not backups:
         return None
+    return _backup_homecare_files(_homecare_preupdate_backups() + backups, deadline, prune=True)
+
+
+def _backup_homecare_files(backups, deadline, *, prune, missing=None):
+    """Verify the last snapshot's content and optionally prune against all retained snapshots."""
     os.makedirs(FILES_BACKUP_DIR, mode=0o700, exist_ok=True)
+    if not stat.S_ISDIR(os.lstat(FILES_BACKUP_DIR).st_mode):
+        raise OSError("invalid backup store")
     os.chmod(FILES_BACKUP_DIR, 0o700)
-    copies = {backup: _referenced_file_hashes(backup) for backup in backups}
-    unreadable = sum(names is None for names in copies.values())
     counts = {"copied": 0, "present": 0, "missing_source": 0, "failed": 0, "skipped_deadline": 0, "pruned": 0,
-              "unreadable_copies": unreadable, "prune_skipped": int(unreadable > 0)}
-    for sha, size in (copies[backups[-1]] or {}).items():
-        outcome = _copy_one_file(sha, size, deadline)
-        counts[outcome] = counts.get(outcome, 0) + 1
-    if unreadable:
-        # an unreadable copy may name files no other copy does: keep everything rather than guess
+              "unreadable_copies": 0, "prune_skipped": 0}
+    keep = set()
+    try:
+        # Copy the newest files first. Old manifests are needed only for pruning.
+        for backup in reversed(backups):
+            names = _referenced_file_hashes(backup, deadline=deadline)
+            if names is None:
+                counts["unreadable_copies"] += 1
+                continue
+            keep.update(names)
+            if backup != backups[-1]:
+                continue
+            for index, (sha, size) in enumerate(_files_to_check(names, deadline)):
+                outcome = _copy_one_file(sha, size, deadline)
+                if outcome == "skipped_deadline":
+                    counts["skipped_deadline"] = len(names) - index
+                    counts["prune_skipped"] = 1
+                    return counts
+                if outcome == "missing_source" and missing is not None:
+                    missing.add(sha)
+                counts[outcome] += 1
+        _check_backup_deadline(deadline)
+    except MaintenanceError as error:
+        if str(error) != "backup_deadline_exceeded":
+            raise
+        counts["skipped_deadline"] = 1
+    if counts["unreadable_copies"] or counts["skipped_deadline"]:
+        # A copy we could not check may be the only one naming a file.
+        counts["prune_skipped"] = 1
         return counts
-    keep = set().union(*copies.values())
+    if not prune:
+        return counts
     for entry in os.listdir(FILES_BACKUP_DIR):
         if entry.startswith("copy-") or entry in keep:
             continue
@@ -1214,7 +1328,24 @@ def preupdate_homecare_backup(*, deadline: float | None = None) -> str | None:
     attempt discards its own copy when it fails and rotates when it succeeds."""
     if not os.path.isfile(HOMECARE_DB):
         return None
-    return _stamped_copy(HOMECARE_DB, "homecare-preupdate", _valid_homecare, deadline)
+    path = _stamped_copy(HOMECARE_DB, "homecare-preupdate", _valid_homecare, deadline)
+    try:
+        missing = set()
+        counts = _backup_homecare_files([path], deadline, prune=False, missing=missing)
+        if counts["skipped_deadline"]:
+            raise MaintenanceError("backup_deadline_exceeded")
+        if counts["unreadable_copies"] or counts["failed"]:
+            raise MaintenanceError("backup_files_failed")
+        # Cleanup leaves withdrawn rows behind. A later retention change cannot restore deleted bytes.
+        if missing and any(sha in missing for sha, _ in homecare_file_rows(Path(path), deadline, active_only=True)):
+            raise MaintenanceError("backup_files_failed")
+    except BaseException as error:
+        discard_homecare_preupdate(path)
+        if isinstance(error, (OSError, sqlite3.Error)):
+            _check_backup_deadline(deadline)
+            raise MaintenanceError("backup_files_failed") from error
+        raise
+    return path
 
 
 def _homecare_preupdate_backups() -> list[str]:
@@ -1226,15 +1357,19 @@ def discard_homecare_preupdate(path: str | None) -> None:
     """Remove the copy a failed apply attempt made, so it never takes the
     place of a copy that predates a successful update."""
     if path and os.path.abspath(path) in map(os.path.abspath, _homecare_preupdate_backups()):
-        with suppress(OSError):
-            os.unlink(path)
+        _remove_homecare_preupdate(path)
+
+
+def _remove_homecare_preupdate(path):
+    with suppress(OSError):
+        os.unlink(path)
+        os.unlink(path + ".files")
 
 
 def rotate_homecare_preupdate() -> None:
     """After a successful apply, keep the newest BACKUP_KEEP home-care copies."""
     for old in _homecare_preupdate_backups()[:-BACKUP_KEEP]:
-        with suppress(OSError):
-            os.unlink(old)
+        _remove_homecare_preupdate(old)
 
 
 def reset_backup(db_path: str) -> str:

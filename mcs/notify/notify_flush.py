@@ -394,7 +394,7 @@ def _record_dispatch_outcome(ledger, ev, cfg, res, outcome, *, sealed):
         res["batched"] += 1
     elif outcome.get("suppressed"):
         res["suppressed"] += 1
-    elif not outcome.get("skipped"):
+    elif outcome.get("dispatched") and not outcome.get("skipped"):
         res["dispatched"] = res.get("dispatched", 0) + 1
 
 

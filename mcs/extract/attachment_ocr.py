@@ -225,11 +225,11 @@ def _latest(db, source):
 def _matching(doc, source):
     return (isinstance(doc, dict) and doc.get("schema") == SCHEMA
             and doc.get("runtime_contract") == RUNTIME_CONTRACT
-            and doc.get("attachment_id") == source["attachment_id"]
+            and type(doc.get("attachment_id")) is int and doc["attachment_id"] == source["attachment_id"]
             and doc.get("input_sha256") == source["sha256"] and valid_hash(source["sha256"])
             and type(doc.get("input_bytes")) is int and doc["input_bytes"] == source["bytes"]
             and 0 <= doc["input_bytes"] <= MAX_INPUT
-            and doc.get("state") in _STATES)
+            and isinstance(doc.get("state"), str) and doc["state"] in _STATES)
 
 
 def _valid_pages(pages):
@@ -256,10 +256,15 @@ def tables_unrecovered(pages):
 
 
 def _completed(doc):
-    return (doc.get("state") in ("complete", "empty")
-            and doc.get("engine") == "yomitoku" and doc.get("engine_version") == ENGINE_VERSION
-            and _valid_pages(doc.get("pages"))
-            and doc.get("text_hash") == _hash(json.dumps(doc["pages"], ensure_ascii=False, sort_keys=True))
+    if (doc.get("state") not in ("complete", "empty") or doc.get("engine") != "yomitoku"
+            or doc.get("engine_version") != ENGINE_VERSION or not _valid_pages(doc.get("pages"))):
+        return False
+    try:
+        # The document hash covers extra page fields as well as the validated text.
+        digest = _hash(json.dumps(doc["pages"], ensure_ascii=False, sort_keys=True))
+    except (UnicodeError, RecursionError):
+        return False
+    return (doc.get("text_hash") == digest
             and (doc["state"] == "empty") == (not any(p["text"].strip() for p in doc["pages"])))
 
 
@@ -344,17 +349,18 @@ def view(db, attachment_id, project_id=None, include_text=False, *, cfg=None):
     rejection = rejected_failure(db, attachment_id, project_id, cfg=cfg)
     if rejection is not None:
         return rejection
-    prior = _latest(db, source)
     if source['state'] == 'pruned':
         # A pruned original without any OCR record, or whose latest record is a
         # table-overlap failure only a re-run could replace, is settled; another
         # recorded failure or mismatch stays unavailable (pending) and a format the
         # runtime already refused stays unsupported.
+        prior = _latest(db, source)
         matching = _matching(prior, source)
         state = ('original_pruned' if prior is None or matching and _predates_table_recovery(prior)
                  else 'unsupported' if matching and prior['state'] == 'unsupported'
                  else 'unavailable')
         return {'state': state, 'page_count': 0, 'original_available': False}
+    prior = _retry_basis(db, source)
     return {"state": prior["state"] if _matching(prior, source) and prior["state"] not in ("complete", "empty")
             else "unprocessed", "page_count": 0}
 
@@ -723,7 +729,7 @@ def _output_limit_attempts(doc, source, occurrence):
 
 
 def _retry_basis(db, source):
-    """An identical file downloaded again must not inherit a previous stop."""
+    """For a downloaded source, a previous acquisition's limit failure is history only."""
     prior = _latest(db, source)
     if (_matching(prior, source) and prior["state"] == "failed"
             and prior.get("reason") in ("input_limits", "output_limits")

@@ -372,7 +372,7 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
     # and the probe would then see the latest id as already stored
     window = None
     retry = frontier_retry.for_snapshot(
-        ledger, snapshot, enabled=self_posts and not args.no_backfill and outage_since is None)
+        ledger, snapshot, result=result, enabled=self_posts and not args.no_backfill and outage_since is None)
     if self_posts:
         window = session_recovery.with_relogin(adapter, ledger, result, "self_probe",
                       collection_stages.stage_self_probe, adapter, ledger, result,

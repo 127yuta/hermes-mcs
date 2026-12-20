@@ -9,6 +9,7 @@ come from notify_render.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from datetime import datetime
@@ -103,7 +104,10 @@ def _analysis_line(sources) -> str:
     return "解析未完了（背景情報）" + ("　" + " / ".join(counts) if counts else "")
 
 
-_NEXT_RUN_REASONS = {"interval": "作成の間隔", "daily_limit": "1日の作成回数の上限"}
+_NEXT_RUN_REASONS = {
+    "interval": ("作成の間隔", "全資料がそろった後の初回更新や、同じ内容での再開"),
+    "daily_limit": ("1日の作成回数の上限", "同じ内容での再開"),
+}
 
 
 def _next_run_line(db, project_id, now) -> str:
@@ -119,8 +123,15 @@ def _next_run_line(db, project_id, now) -> str:
     if state == "open":
         return "次の作成予定: 新しい記録があれば次の順番で作成します"
     if state in _NEXT_RUN_REASONS:
-        stamp = _stamp_time(datetime.fromtimestamp(upcoming["at"], JST), now)
-        return f"次の作成予定: {stamp} 以降（{_NEXT_RUN_REASONS[state]}）"
+        # Only a whole minute is shown. Never advertise one that starts before the limit lifts.
+        minute = math.ceil(upcoming["at"] / 60) * 60
+        try:
+            stamp = _stamp_time(datetime.fromtimestamp(minute, JST), now)
+        except (OverflowError, OSError, ValueError):  # rounding beyond the last representable year
+            return "次の作成予定: 不明"
+        # The read-only estimate has no input key. Only a resume reuses an existing daily slot.
+        reason, exception = _NEXT_RUN_REASONS[state]
+        return f"次の作成予定: 通常は {stamp} 以降（{reason}）。{exception}は早まることがあります。"
     return "次の作成予定: 不明"
 
 
@@ -130,13 +141,14 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run
     coverage — the status lines every patient-context view ends with."""
     status = []
     context_coverage = ev["coverage"].get("context") or ev["coverage"].get("nightly") or {}
+    inference = ev["coverage"].get("inference") or {}
     if ev.get("as_of"):
         status.append("患者コンテキストの反映時点: " + _stamp_time(datetime.fromtimestamp(ev["as_of"], JST), now))
     if next_run:
-        status.append(_next_run_line(db, project_id, now))
+        stopped = inference.get("status") in ("off", "out_of_scope")
+        status.append("次の作成予定: なし" if stopped else _next_run_line(db, project_id, now))
     if history:
         status.append(_coverage_line(db, project_id))
-    inference = ev["coverage"].get("inference") or {}
     if analysis_incomplete(ev):
         status.append(_analysis_line(inference.get("sources")))
         # every coverage state has wording; an unrecognised one is shown as unknown, never dropped
@@ -211,6 +223,15 @@ def patient_context_list(db, project_id, section, *, cfg, since, now, role="", p
         return result
 
 
+_MEASUREMENT_NAMES = {"bt": "体温", "hr": "脈拍", "rr": "呼吸数", "sbp": "収縮期血圧",
+                      "dbp": "拡張期血圧", "spo2": "SpO₂", "bs": "血糖"}
+
+
+def measurement_name(item):
+    """Use the verified lab name or the same vital label in cards and the source table."""
+    return item.get("name") or _MEASUREMENT_NAMES.get(item.get("key"), item.get("key")) or "測定値"
+
+
 def _measurement_list(db, project_id, measurement):
     """Render only the prepared page; patient scope is still checked by the caller."""
     import measurement_reader
@@ -221,12 +242,10 @@ def _measurement_list(db, project_id, measurement):
                 "empty": "この記録を確認できません。", "page": 0, "pages": 1}
     page = measurement if isinstance(measurement, dict) and measurement.get("project_id") == project_id else {}
     rows = []
-    labels = {"bt": "体温", "hr": "脈拍", "rr": "呼吸数", "sbp": "収縮期血圧",
-              "dbp": "拡張期血圧", "spo2": "SpO₂", "bs": "血糖"}
     for item in page.get("items") or []:
         if not isinstance(item, dict) or item.get("project_id") != project_id:
             continue
-        name = item.get("name") or labels.get(item.get("key"), item.get("key")) or "測定値"
+        name = measurement_name(item)
         value = str(item.get("value"))
         unit = item.get("unit") or ""
         condition = item.get("condition")

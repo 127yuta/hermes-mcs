@@ -137,6 +137,24 @@ def test_over_weekly_guide_flags_over_40(world):
     assert "請求" in result["staff_load"]["note"]
 
 
+def test_staff_weekly_guide_identifies_its_kinds_and_counts_overnight_work_once(world):
+    db, actor, pid = world
+    values = {"patient_id": pid, "staff_id": actor, "visit_date": "2026-05-31", "kind": "pharmacy.home_visit"}
+    # Sunday is the last day of both the week and the month. Earlier plans are still in this week's load.
+    for _ in range(40):
+        homecare_visits.create(db, REGISTRY, {**values, "visit_date": "2026-05-25", "status": "planned"}, actor=actor)
+    homecare_visits.create(db, REGISTRY, {**values, "status": "done", "actual_start_time": "23:40",
+                                          "actual_end_time": "00:25", "actual_end_next_day": 1}, actor=actor)
+    homecare_visits.create(db, REGISTRY, {**values, "kind": "pharmacy.online", "status": "done"}, actor=actor)
+    homecare_visits.create(db, REGISTRY, {**values, "status": "cancelled"}, actor=actor)
+    load = _read(db, "2026-05-31")["staff_load"]
+    assert load["weekly_guide_kinds"] == ["pharmacy.home_visit"]
+    assert load["items"][0]["week_count"] == 42
+    assert load["over_weekly_guide"][0]["week_count"] == 41
+    following = _read(db, "2026-06-01")["staff_load"]
+    assert following["items"][0]["week_count"] == 0 and following["over_weekly_guide"] == []
+
+
 def test_stats_is_a_pure_read(world):
     db, actor, pid = world
     tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]

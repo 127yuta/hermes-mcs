@@ -7,6 +7,7 @@ import homecare_store
 import pharmacy_previsit as previsit
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
+from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -23,6 +24,10 @@ def world(tmp_path):
 
 
 
+def _morning_dose(amount):
+    return line("合成薬A", amount=amount, unit="mg", single=amount, per_day=1, usage="合成朝食後", days=14)
+
+
 def test_diff_and_expected_and_carryover(world):
     db, actor, pid = world
     import homecare_visits as visits
@@ -30,11 +35,11 @@ def test_diff_and_expected_and_carryover(world):
     with homecare_store.transaction(db):
         prescriptions.create_tx(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成病院",
                                              "prescription_kind": "regular",
-                                             "lines": [{"drug_name": "合成薬A", "dose": "5mg", "usage": "朝食後", "days": 14}]},
+                                             "lines": [_morning_dose("5")]},
                                         actor=actor)
         prescriptions.create_tx(db, {"patient_id": pid, "issued_on": "2026-01-15", "institution": "合成病院",
                                               "prescription_kind": "regular",
-                                              "lines": [{"drug_name": "合成薬A", "dose": "10mg", "usage": "朝食後", "days": 14}]},
+                                              "lines": [_morning_dose("10")]},
                                          actor=actor)
     sheet = previsit.sheet(db, pid)
     assert sheet["prescription_diff"]["state"] == "ok"
@@ -87,7 +92,7 @@ def test_empty_states_are_explicit(world):
 def _rx(db, pid, actor, issued_on, institution, kind="regular", lines=None):
     return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": institution,
                                      "prescription_kind": kind,
-                                     "lines": lines or [{"drug_name": "合成薬A", "dose": "5mg", "days": 14}]},
+                                     "lines": lines or [_morning_dose("5")]},
                                 actor=actor)
 
 
@@ -95,8 +100,8 @@ def test_sheet_compares_within_one_source_across_another_sources_noise(world):
     """合成A1→B1→A2: the sheet compares A2 against A1, never the newer B1 (#630, #931-A)."""
     db, actor, pid = world
     a1 = _rx(db, pid, actor, "2026-01-01", "合成A院")
-    _rx(db, pid, actor, "2026-02-01", "合成Bクリニック", lines=[{"drug_name": "合成薬B", "days": 7}])
-    a2 = _rx(db, pid, actor, "2026-03-01", "合成A院", lines=[{"drug_name": "合成薬A", "dose": "10mg", "days": 14}])
+    _rx(db, pid, actor, "2026-02-01", "合成Bクリニック", lines=[line("合成薬B", days=7)])
+    a2 = _rx(db, pid, actor, "2026-03-01", "合成A院", lines=[_morning_dose("10")])
     diff = previsit.sheet(db, pid)["prescription_diff"]
     assert diff["state"] == "ok" and len(diff["evidence"]) == 2
     assert diff["evidence"][0]["prescription_id"] == a2["prescription_id"]
@@ -131,8 +136,8 @@ def test_sheet_states_for_first_and_unlinked(world):
 def test_sheet_skips_temporary_for_the_regular_course(world):
     db, actor, pid = world
     a1 = _rx(db, pid, actor, "2026-01-01", "合成A院")
-    _rx(db, pid, actor, "2026-02-20", "合成A院", kind="temporary", lines=[{"drug_name": "合成頓服薬", "days": 3}])
-    a2 = _rx(db, pid, actor, "2026-02-10", "合成A院", lines=[{"drug_name": "合成薬A", "dose": "10mg", "days": 14}])
+    _rx(db, pid, actor, "2026-02-20", "合成A院", kind="temporary", lines=[line("合成頓服薬", form="2", times=3)])
+    a2 = _rx(db, pid, actor, "2026-02-10", "合成A院", lines=[_morning_dose("10")])
     diff = previsit.sheet(db, pid)["prescription_diff"]
     assert diff["state"] == "ok"
     assert diff["evidence"][0]["prescription_id"] == a2["prescription_id"]

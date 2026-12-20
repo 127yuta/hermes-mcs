@@ -6,7 +6,6 @@
 import datetime
 import hashlib
 import json
-import math
 
 import homecare_availability as availability
 import homecare_locations as locations
@@ -38,13 +37,6 @@ def _minutes(clock):
 
 def _clock(minutes):
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
-
-
-def _distance_km(a, b):
-    lon1, lat1 = math.radians(a[1]), math.radians(a[0])
-    lon2, lat2 = math.radians(b[1]), math.radians(b[0])
-    central = math.acos(min(1.0, math.sin(lat1) * math.sin(lat2) + math.cos(lat1) * math.cos(lat2) * math.cos(lon1 - lon2)))
-    return 6371.0 * central
 
 
 def check_conditions(db, registry, patient_id, day, staff_id, kind):
@@ -123,6 +115,8 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
     """One staff member's order and times for one day. Writes nothing; the confirm does the writing."""
     if not records.calendar_date(day) or not records.clock_time(depart_time) or kind not in registry.visit_kinds:
         raise ValueError("bad_request")
+    if origin is not None and not locations.valid_coordinates(*origin):
+        raise ValueError("bad_request")
     patient_ids = list(patient_ids)
     if (not patient_ids or any(type(pid) is not int or pid < 1 for pid in patient_ids)
             or len(patient_ids) != len(set(patient_ids))):
@@ -138,27 +132,18 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
         else:
             lon, lat = point
             positions[patient_id] = (lat, lon)
-    # 直線の距離での最近傍の並び。外の最適化（道の時間）は homecare_route.plan が既に入った予定に使う。
-    ordered = []
-    remaining = list(positions)
-    anchor = origin
-    while remaining:
-        if anchor is None:
-            ordered.extend(remaining)
-            break
-        nearest = min(remaining, key=lambda pid: _distance_km(anchor, positions[pid]))
-        ordered.append(nearest)
-        remaining.remove(nearest)
-        anchor = positions[nearest]
     windows = _windows(db, registry, day, staff_id, kind)
     cursor = _minutes(depart_time)
     items = []
     previous = origin
-    for patient_id in ordered:
-        # 移動の時間は置けたときだけ進める。見送った患者への移動で次の患者が遅れないように。
+    while positions:
+        # 見送った訪問先には移動しない。出発地を指定しないときは最後まで患者の追加順を保つ。
+        patient_id = (next(iter(positions)) if origin is None else
+                      min(positions, key=lambda pid: locations.distance_km(previous, positions[pid])))
+        point = positions.pop(patient_id)
         tentative = cursor
         if previous is not None:
-            tentative += max(MIN_TRAVEL_MINUTES, round(_distance_km(previous, positions[patient_id]) / SPEED_KMH * 60))
+            tentative += max(MIN_TRAVEL_MINUTES, round(locations.distance_km(previous, point) / SPEED_KMH * 60))
         pref = preferences.of_patient(db, patient_id)
         start_min = _start_in_windows(windows, tentative, pref)
         if start_min is None:
@@ -168,7 +153,7 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
         end_min = start_min + VISIT_MINUTES
         items.append({"patient_id": patient_id, "start_time": _clock(start_min), "end_time": _clock(end_min)})
         cursor = end_min
-        previous = positions[patient_id]
+        previous = point
     proposal_id = hashlib.sha256(json.dumps(
         {"day": day, "patients": patient_ids, "staff": staff_id, "kind": kind, "depart": depart_time},
         ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]

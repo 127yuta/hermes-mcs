@@ -425,13 +425,9 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         error_out.pop("llm_failure", None)
         error_out.pop("llm_failure_detail", None)
 
-    answered = [False]
-
     def result(value, reason: str | None = None, validation_code=None):
         if error_out is not None and validation_code is not None:
             error_out["code"] = validation_code
-        if validation_code is not None and answered[0]:
-            semantic_transport.record_cloud_validation_failure(validation_code)
         return (value, reason) if return_reason else value
 
     target = next((m for m in bundle["members"]
@@ -457,65 +453,109 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
     model = semantic_transport.llm_model()
     local_per_part = chunks.facts_per_part(semantic_transport.LLM_SUMMARY_MAX_TOKENS)
     fixed_parts = single_part or parts is not None
-    pending = ([list(p) for p in parts] if parts is not None
-               else [list(range(len(facts)))] if single_part
-               else chunks.plan_parts(facts, chunks.facts_per_part(semantic_transport.summary_output_cap())))
+
+    def plan():
+        if parts is not None:
+            return [list(p) for p in parts]
+        if single_part:
+            return [list(range(len(facts)))]
+        return chunks.plan_parts(facts, chunks.facts_per_part(semantic_transport.summary_output_cap()))
+
+    pending = plan()
+    out_start = len(parts_out) if parts_out is not None else 0
+    local_only = False
     answers = []
     providers = []
     restored_parts = []
+
+    def subdivide(key, part, limit=None):
+        children = chunks.split_part(part, limit)
+        if part_store is not None:
+            part_store.save_split(key, len(children[0]))
+        pending[0:0] = children
+
     while pending:
         part = pending.pop(0)
-        if answers and deadline is not None and time.monotonic() > deadline:
+        if deadline is not None and time.monotonic() >= deadline:
             return result(None, "deadline")
         prompt = chunks.SUMMARY_SYSTEM + chunks.SUMMARY_PART % (
             _part_label(part, len(facts)), target_text, ctx,
             _facts_brief(facts, part), verdict_text) + suffix
-        if len(prompt) > PROMPT_CHAR_LIMIT:
-            if not fixed_parts and len(part) > 1:
-                pending[0:0] = chunks.split_part(part)
-                continue
-            return result(_oversize_stub(bundle, target_id))
         cap = semantic_transport.summary_output_cap(local_llm_chars=len(prompt))
-        if not fixed_parts and len(part) > chunks.facts_per_part(cap):
-            # a smaller slot left less output room than the plan assumed
-            pending[0:0] = chunks.split_part(part, chunks.facts_per_part(cap))
-            continue
         schema = chunks.part_schema(part, CLAIM_SECTIONS, CLAIM_KINDS, FACT_STATUSES, POLARITIES)
         key = chunks.part_key(model, prompt, cap, schema)
-        stored = part_store.load(key) if part_store is not None else None
+        stored = part_store.load(key, bundle=bundle, prompt=prompt) if part_store is not None else None
+        saved_prompt = prompt
         if stored is None and part_store is not None and format_repair:
             # a format repair re-asks only the parts that never answered: a
             # part the first pass already answered in form is reused as is
-            plain = prompt[:len(prompt) - len(suffix)]
-            stored = part_store.load(chunks.part_key(
-                model, plain, semantic_transport.summary_output_cap(local_llm_chars=len(plain)), schema))
+            saved_prompt = prompt[:len(prompt) - len(suffix)]
+            # Persist validated progress (including subdivisions) under the
+            # original request so a normal retry can resume a spent repair.
+            key = chunks.part_key(
+                model, saved_prompt, semantic_transport.summary_output_cap(local_llm_chars=len(saved_prompt)), schema)
+            stored = part_store.load(key, bundle=bundle, prompt=saved_prompt)
+        if local_only and stored and stored.get("providers") not in (None, ["local"]):
+            stored = None
+        if stored is not None and "split_size" in stored:
+            if not fixed_parts and len(part) > 1:
+                pending[0:0] = chunks.split_part(part, stored["split_size"])
+                continue
+            stored = None
         if stored is not None:
             answers.append((part, stored["claims"], stored["limitations"]))
             providers.extend(stored["providers"])
             restored_parts.append((stored.get("requests") or [], stored.get("model")))
             continue
+        if len(prompt) > PROMPT_CHAR_LIMIT:
+            if not fixed_parts and len(part) > 1:
+                subdivide(key, part)
+                continue
+            return result(_oversize_stub(bundle, target_id))
+        if not fixed_parts and len(part) > chunks.facts_per_part(cap):
+            # a smaller slot left less output room than the plan assumed
+            subdivide(key, part, chunks.facts_per_part(cap))
+            continue
         failure_before = semantic_transport.llm_failure_state()
+        cloud_part = semantic_transport.inference_provider() != "local"
+        rejected = False
         try:
             with semantic_transport.summary_request(system=chunks.SUMMARY_SYSTEM, schema=schema), \
                     semantic_transport.trace_inference() as observed:
                 kwargs = {"max_tokens": cap} if runtime.accepts_keyword(llm_fn, "max_tokens") else {}
                 response = llm_fn(prompt, **kwargs)
         except runtime.LLMRejected:
-            # the backend refused the prompt (context window): a smaller
-            # part may fit; one candidate that cannot is the terminal
-            # oversize outcome, reached without burning a retry
+            rejected = True
+        if cloud_part and semantic_transport.inference_provider() == "local":
+            # A local takeover replaces all earlier cloud parts of this input,
+            # including answers obtained during this pass. Reuse the new
+            # local reply only if its part still belongs to the new plan.
+            local_only = True
+            key = chunks.part_key(
+                model, saved_prompt, semantic_transport.summary_output_cap(local_llm_chars=len(saved_prompt)), schema)
+            if any(p != "local" for p in providers):
+                answers.clear()
+                providers.clear()
+                restored_parts.clear()
+                if parts_out is not None:
+                    del parts_out[out_start:]
+                pending = plan()
+                if part not in pending:
+                    continue
+                pending.remove(part)
+        if rejected:
+            # Split a rejected request only after resolving any change of producer.
             if not fixed_parts and len(part) > 1:
-                pending[0:0] = chunks.split_part(part)
+                subdivide(key, part)
                 continue
             return result(_oversize_stub(bundle, target_id))
         failure_after = semantic_transport.llm_failure_state()
         failed = failure_after[0] != failure_before[0] and failure_after[1] is not None
-        answered[0] = answered[0] or isinstance(response, str)
         if (not fixed_parts and response is None and failed and len(part) > 1
                 and failure_after[1] in ("length_stop", "long_ceiling")):
             detail = failure_after[2] if isinstance(failure_after[2], dict) else {}
             local = detail.get("backend") == "local" or failure_after[1] == "long_ceiling"
-            pending[0:0] = chunks.split_part(part, local_per_part if local else None)
+            subdivide(key, part, local_per_part if local else None)
             continue
         if error_out is not None:
             if response is None and failed:
@@ -529,17 +569,19 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         # (_obtain_summary._output_overlong_failure), exactly as before parts
         answer, claims_in, limitations_in, code = _part_answer(response, facts, part)
         if code is not None:
+            if isinstance(response, str):
+                semantic_transport.record_cloud_validation_failure(code)
             return result(None, "model", code)
         if chunks.answer_at_bound(claims_in, limitations_in, part):
             if not fixed_parts and len(part) > 1:
-                pending[0:0] = chunks.split_part(part)
+                subdivide(key, part)
                 continue
             return result(_output_overlong_stub(bundle, target_id))
         provider = observed[-1] if observed else None
         if provider is not None:
             providers.append(provider)
         if part_store is not None:
-            part_store.save(key, answer["claims"], answer["limitations"], provider)
+            part_store.save(key, answer["claims"], answer["limitations"], provider, prompt=prompt)
         answers.append((part, answer["claims"], answer["limitations"]))
         if parts_out is not None:
             parts_out.append((list(part), hashlib.sha256(prompt.encode("utf-8")).hexdigest()))

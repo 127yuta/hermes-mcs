@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "処方の確認後に患者情報が変わっていたら入力を残して登録を停止",
+  "summary": "処方の入力画面で、患者名・注意事項・アレルギー・副作用歴を確認できない場合や、確認後に変更があった場合は保存を止めます。入力は残るので、患者情報を読み直してから登録し直せます。",
+  "details": [
+    "処方の訂正・服用期間の確定でも、表示した患者情報を照合します。取消しと復元では処方の患者と台帳の版を照合します。",
+    "履歴の「内容」に台帳の注意事項を表示します。再読込だけでは処方を送信しません。"
+  ],
+  "upgrade": "更新後にケアボードを再読み込みしてください。患者名が変わった場合は、台帳を開き直して患者を確かめてください。",
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/record_forms.js",
+    "mcs/views/local_chat/clinical.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

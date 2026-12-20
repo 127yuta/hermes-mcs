@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "用法や薬が変わったら残っている指示をその場で確認",
+  "summary": "用法を選び直したときや剤の最後の薬を外して別の薬を入れたとき、前の補足や服用時点などが残ると該当の欄が開きます。残すか修正してから登録に進めます。",
+  "details": [
+    "内服と頓服を切り替える途中で剤形欄を空にしても、1日量を確認なしで1回量には転用できません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_lines.js"
+  ]
+}

@@ -208,12 +208,14 @@ def _run_batch_call(tups, target, deadline: float,
             out.pop(tups[i][0], None)
             continue
         seen.add(i)
-        if not _response_has_required_fields(item):
-            continue
         index, r = tups[i][0], tups[i][1]
         drops: dict = {}
-        v = extract_validation.validate({k: val for k, val in item.items() if k != "i"},
-                      r["body_text"], drops)
+        v = None
+        if _response_has_required_fields(item):
+            v = extract_validation.validate({k: val for k, val in item.items() if k != "i"},
+                                            r["body_text"], drops)
+        if v is None or drops:
+            extract_quality.record_validation_issues(meta, drops, invalid=v is None)
         # an item with a drop a repair can fix joins the residue: the
         # single lane's repair pass gets one feedback re-ask at recovering
         # the lost evidence/items — batch items must not settle for the
@@ -1569,6 +1571,8 @@ class _ExtractPass:
                     self.metas[index] = meta
                     row_meta = {**meta, "completeness_chunks": 1,
                         "completeness": {"0": _hint_coverage(results[index], hints, r["body_text"])}}
+                    # Batch-wide issues belong to the call statistics, not to each accepted row.
+                    row_meta.pop("repair_issues", None)
                     self._handle(r, ctx, results[index], row_meta, lease, {}, qc)
             elif transport == "expired":
                 # Every row was sent in the batch; a residue retry would

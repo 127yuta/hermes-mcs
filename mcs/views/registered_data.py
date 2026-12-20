@@ -125,6 +125,7 @@ def registered_data(db, scope, project_id, limit, *, unfetched_items=False,
     for target in targets:
         result = target.pop("_result", None) or get_project_metadata(
             db, target["project_id"], target["dataset"], item_id=target["item_id"], now=now,
+            name_failed_item=scope == "detail" and unfetched_items and target["dataset"] == "observation_values",
             index=indexes[target["project_id"]])
         if result["definition"] is None and target.get("_item_row") is not None:
             # no values attempt carries a definition yet: the validated item list names the item

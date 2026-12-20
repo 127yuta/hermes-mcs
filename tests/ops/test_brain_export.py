@@ -713,6 +713,10 @@ def test_permission_lost_patient_page_removed_and_signals_excluded(
     assert all(r["type"] != "signal" for r in machine)
     assert all(r["type"] != "message" for r in machine)
     assert all(r["type"] != "attachment" for r in machine)
+    activity = next(r["value"] for r in machine if r.get("name") == "patient_activity")
+    for days in (7, 14, 30):
+        window = activity["windows"][f"last_{days}d"]
+        assert window["total"] == 0 and window["items"] == []
     coverage = next(r for r in machine if r["type"] == "coverage")["coverage"]
     assert coverage["collection"]["patients"] == 0
     assert coverage["collection"]["messages"] == 0
@@ -722,6 +726,36 @@ def test_permission_lost_patient_page_removed_and_signals_excluded(
     # 2回目のexportでも同じ結果（再選択で復活しない）
     res2 = brain_export.run(out, snap)
     assert res2["excluded"] == 1 and not (out / "patients/p1.md").exists()
+
+
+def test_export_stats_exclude_lost_projects_before_ranking_and_counting(env):
+    snap, out = env
+    with sqlite3.connect(snap) as db:
+        db.execute("INSERT INTO patients(project_id, fetch_reason) VALUES (2,'access_revoked')")
+        db.executemany("INSERT INTO messages(message_id,project_id,posted_at_ts) VALUES (?,2,?)",
+                       [(101, SNAP_TS - 60), (102, SNAP_TS - 120)])
+        db.execute("INSERT INTO requests(request_id,project_id,status) VALUES (1,2,'open')")
+        db.execute("CREATE TABLE daily_closings(close_date,version,counts_json,unconfirmed_json,uncounted_json)")
+        args = {"stat": "patient_activity", "limit": 1}
+        raw = brain_export.mcs_stats.run_stats(db, SNAP_TS, args)
+        assert raw["stats"]["patient_activity"]["windows"]["last_7d"]["items"][0]["project_id"] == 2
+        scoped = brain_export.mcs_stats.ExportStatsReader(db, {2})
+        ranked = brain_export.mcs_stats.run_stats(scoped, SNAP_TS, args)
+        assert ranked["stats"]["patient_activity"]["windows"]["last_7d"]["items"][0]["project_id"] == 1
+
+    brain_export.run(out, snap)
+    stats = {r["name"]: r["value"] for r in _jsonl(out) if r["type"] == "stat"}
+    for days in (7, 14, 30):
+        window = stats["patient_activity"]["windows"][f"last_{days}d"]
+        assert window["total"] == window["returned"] == 1
+        assert [(r["project_id"], r["posts"]) for r in window["items"]] == [(1, 1)]
+    assert stats["data_quality"]["stages"]["fetched"]["denominator"] == 1
+    assert stats["open_loop_aging"]["formal_open_requests"]["total"] == 0
+    assert stats["daily_closing"]["status"] == "unavailable"
+    lines = (out / "stats/latest.md").read_text().splitlines()
+    for metric in ("patients.total", "messages.total", "messages.24h", "messages.7d"):
+        row, = (line for line in lines if f"| mcs.{metric} |" in line)
+        assert "| 1 | count |" in row
 
 
 def test_permission_regained_regenerates_page_and_signals(env):

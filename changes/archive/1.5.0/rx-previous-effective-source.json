@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前回の処方候補で統合済みの処方元を識別",
+  "summary": "前回の処方を続けて写すときに同じ処方元を見分けられるよう、候補には統合先を反映した処方元の番号も含めます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["候補の並び順や元の処方に記録した処方元は変えません。処方元と結び付けていない旧処方では番号は空です。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_sources.py", "tests/homecare/test_pharmacy_sources.py"]
+}

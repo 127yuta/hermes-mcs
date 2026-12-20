@@ -95,6 +95,23 @@ def test_changed_clinical_blob_cannot_reuse_a_current_measurement_reference(tmp_
         assert result["records"] == [] and result["coverage"]["unprocessed"] == 1
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("血圧132/80 mmHg。", "mmHg"),
+    ("血圧１３２ ／ ８０ ｍｍＨｇ。", "mmHg"),
+    ("血圧132/80。", None),
+    ("血圧132/80。血圧計はmmHg表示です。", None),
+])
+def test_pressure_pair_shares_only_its_own_explicit_unit(text, expected):
+    message = {"project_id": 1, "message_id": 1, "content_hash": "b" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": "本人の2026-10-02測定で" + text}
+    values = {"sbp": 132, "dbp": 80}
+    rows, invalid = measurement_sources._vitals(message, {"vitals": values}, 1, True)
+    assert not invalid and len(rows) == 2
+    projected = measurement_timeline.project_measurements(rows, source_complete=False)["items"]
+    assert {item["key"]: (item["value"], item["unit"], item["state"]) for item in projected} == {
+        key: (value, expected, "observed") for key, value in values.items()}
+
+
 def test_lab_source_context_rejects_negation_or_uncertainty_outside_quote():
     quote = "2026-10-01の採血 Cr 1.0 mg/dL"
     for suffix in ("ではない。", "かもしれない。", "の可能性がある。", "か？"):
@@ -118,6 +135,9 @@ def test_lab_source_context_rejects_negation_or_uncertainty_outside_quote():
     "その数値は正しいですか、血圧の値は誤りです。",
     "その数値は正しいか確認中です。", "その数値は誤りではないか確認中です。",
     "その体温の値は誤りです。",
+    "上記の体温は正しくは38.4℃です。", "体温は誤入力です。",
+    "その測定値は入力ミスでした。", "体温は正しくはありません。",
+    "正しくは38.4℃でした。", "正しくは体温38.4℃です。", "実際は38.4℃です。",
     "血圧の値は誤りです、体温の値も誤りです。",
     "その数値は正しいですが、血圧と体温の値は誤りです。",
     "その数値は正しいですが、家族の数値は誤りで、本人の体温も誤りです。",
@@ -144,6 +164,9 @@ def test_adjacent_correction_never_confirms_a_vital(suffix):
     "その数値は誤りではありませんが、別の日の体温は誤りです。",
     "血圧の値は誤りです。",
     "家族の体温は誤りです。",
+    "家族の体温は正しくは38.4℃です。", "血圧は正しくは120/80です。",
+    "予定は誤入力です。", "体温は誤入力ではありません。", "体温は訂正しません。",
+    "正しくは14時でした。", "正しくは血圧120/80 mmHgです。", "正しくは120/80 mmHgです。",
 ])
 def test_adjacent_unrelated_or_negated_correction_preserves_vital(suffix):
     body = "本人の2026-10-02測定で体温36.4℃でした。" + suffix
@@ -351,6 +374,74 @@ def test_named_spo2_correction_does_not_confirm_oxygen_saturation():
                "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
     [record], invalid = measurement_sources._vitals(message, {"vitals": {"spo2": 97}}, 1, True)
     assert invalid == 0 and record["verification"] == "unverified"
+
+
+@pytest.mark.parametrize("tail,expected", [
+    ("（前日の採血）。", None), ("（翌日の採血）。", None),
+    ("、前日より低下。", "2026-10-02"), ("、前日と同じ。", "2026-10-02"),
+    ("。前日の検査は別にお送りします。", "2026-10-02"),
+])
+def test_sampling_date_uses_the_whole_source_sentence(tail, expected):
+    quote = "2026-10-02受診時の検査結果 CRP 5.2 mg/dL"
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": quote + tail}
+    lab = {**_lab(quote, 5.2), "name": "CRP", "measured_on": "2026-10-02"}
+    [record], invalid = measurement_sources._labs(message, {"labs": [lab]}, 1, None, True)
+    [item] = measurement_timeline.project_measurements([record], source_complete=True)["items"]
+    assert invalid == 0 and item["measured_on"] == expected
+
+
+@pytest.mark.parametrize("tail,held", [
+    ("。正しくは、CRP 0.5 mg/dLです。", True), ("。正しくはCRP 0.5 mg/dLです。", True),
+    ("。正しくは、0.5 mg/dLです。", True), ("、正しくは、0.5 mg/dLです。", True),
+    ("。正しくはCr 0.5 mg/dLです。", False),
+    ("、正しくは0.5です。", True), ("。正しくは、０．５でした。", True),
+    ("、正しくは14時です。", False), ("、正しくは14:30です。", False),
+    ("、正しくは14時に訂正。", False),
+    ("、脈拍85、正しくは89。", False),
+])
+def test_corrected_lab_is_bound_to_its_name_or_unit(tail, held):
+    quote = "2026-10-02受診時の検査結果 CRP 5.2 mg/dL"
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": quote + tail}
+    lab = {**_lab(quote, 5.2), "name": "CRP", "measured_on": "2026-10-02"}
+    [record], invalid = measurement_sources._labs(message, {"labs": [lab]}, 1, None, True)
+    assert invalid == 0 and (record["verification"] == "unverified") is held
+
+
+@pytest.mark.parametrize("reading,tail", [
+    ("体温36.4", "、正しくは38.4℃です。"),
+    ("体温36.4℃", "。正しくは、38.4でした。"),
+    ("体温36.4℃", "、実際は38.4。"),
+    ("体温36.4", "。正しくは３８．４です。"),
+    ("体温36.4度", "、正しくは38.4。"),
+    ("体温36.4℃", "、正しくは38.4度です。"),
+])
+def test_immediate_vital_correction_may_omit_a_unit(reading, tail):
+    body = "本人の2026-10-02測定で" + reading + tail
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 36.4}}, 1, True)
+    assert invalid == 0 and record["verification"] == "unverified"
+    assert measurement_sources.unretracted_vitals(body, {"bt": 36.4}) == {}
+
+
+@pytest.mark.parametrize("tail", ["、正しくは0.5。", "。正しくは0.5 mg/dLです。"])
+def test_correction_reads_the_written_unit_if_the_extraction_omits_it(tail):
+    quote = "2026-10-02受診時の検査結果 CRP 5.2 mg/dL"
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": quote + tail}
+    lab = {**_lab(quote, 5.2), "name": "CRP", "unit": None, "measured_on": "2026-10-02"}
+    [record], invalid = measurement_sources._labs(message, {"labs": [lab]}, 1, None, True)
+    assert invalid == 0 and record["verification"] == "unverified"
+
+
+def test_same_unit_does_not_assign_one_labs_correction_to_another():
+    quote = "2026-10-02受診時の検査結果 CRP 5.2 mg/dL"
+    body = quote + "、Cr 1.1 mg/dL、正しくは0.5 mg/dL。"
+    assert not measurement_sources.measurement_retracted(body, (0, len(quote)), target="CRP", unit="mg/dL")
+    assert measurement_sources.measurement_retracted(
+        body, (body.index("Cr "), body.index("、正しく")), target="Cr", unit="mg/dL")
 
 
 def test_named_lab_correction_does_not_confirm_the_old_value():

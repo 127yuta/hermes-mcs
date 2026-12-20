@@ -21,6 +21,7 @@ Responsibilities:
 """
 import json
 
+import frontier_retry
 import history_walk
 import time
 from dataclasses import dataclass
@@ -835,6 +836,7 @@ def run_discovery(adapter, ledger, result, deadline,
     new_n = 0
     write_failed = ""          # type name of the first per-patient failure
     active_ids = {p.project_id for p in projects}
+    frontier_retry.clear_listed(ledger, active_ids, result)
     for p in projects:
         try:
             created, _ = ledger.upsert_patient_info(p, is_archived=False, notify_new=True,

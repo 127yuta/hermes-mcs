@@ -529,6 +529,46 @@ def test_pending_of_a_newer_generation_does_not_hide_legacy_pass(world):
     assert summary is not None and summary["artifact_id"] == copied["summary"]
 
 
+@pytest.mark.parametrize("generation,alter", [
+    (2, None), (1, None), (True, None), (999, None), (2, "reference"),
+    (2, "hash"), (2, "same"), (2, "unknown_pass"), (2, "terminal"), (2, "binding"),
+])
+def test_enforce_pending_requires_verified_newer_meaning(world, generation, alter):
+    db, event, payload, bundle, ids = world
+    key = "summary_meaning_generation"
+    if alter in ("same", "unknown_pass"):
+        db.db.execute("UPDATE artifacts SET meta=json_set(meta, '$.summary_meaning_generation', ?) "
+                      "WHERE artifact_id=?", (2 if alter == "same" else 0, ids["summary"]))
+    meta = json.loads(db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
+                                    (ids["audit"],)).fetchone()["meta"])
+    status = "NEEDS_REVIEW" if alter == "terminal" else "PENDING"
+    meta["audit_status"] = status
+    if alter == "binding":
+        meta["claim_input_binding"] = "0" * 64
+    summary = {"audit_status": status, "claims": [{"text": "合成の要約"}], "limitations": []}
+    sid = db.artifact_add(semantic_policy.KIND_SUMMARY, json.dumps(summary), project_id=1,
+                          message_id=1, meta={**meta, key: generation})
+    audit = {"status": status, "findings": [{"code": "fact_dropped"}], "target_message_id": 1}
+    meta.update(summary_artifact_id=ids["summary"] if alter == "reference" else sid,
+                summary_hash="0" * 64 if alter == "hash" else mcs_util.payload_hash(summary),
+                audit_content_hash=mcs_util.payload_hash(audit))
+    db.artifact_add(semantic_policy.KIND_AUDIT, json.dumps(audit), project_id=1, message_id=1, meta=meta)
+    policy = payload["policy_fingerprint"]
+    coverage = gate.usable_summary_verification(db.db, 1, 1, meta["target_revision"], "enforce",
+                                                bundle=bundle, policy=policy, for_coverage=True)
+    assert gate.current_summary(db.db, 1, 1, bundle, policy) is None
+    if generation == 2 and alter is None:
+        assert coverage[0]["artifact_id"] == ids["summary"]
+        with pytest.raises(gate.DeferredSend, match="summary_unverified"):
+            gate.semantic_gate(db.db, event, payload, _cfg("enforce"))
+        with pytest.raises(gate.FreezeSend, match="summary_unverified"):
+            gate.semantic_gate(db.db, event, payload, _cfg("enforce"), in_progress=True)
+        assert not gate.passed_summary_current(db.db, 1, 1, bundle["source_fingerprint"], policy,
+                                               meta["target_revision"], "enforce", bundle=bundle)
+    else:
+        assert coverage is None
+
+
 def test_pending_of_the_same_generation_hides_that_generation(world):
     db, _, payload, bundle, ids = world
     copied = _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])

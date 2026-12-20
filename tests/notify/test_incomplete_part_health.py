@@ -203,6 +203,57 @@ def _split_repair(db, *, new_group='m:100', changed=False):
     return old, new
 
 
+def test_gc_keeps_face_only_root_out_of_split_reply_receipts(led):
+    import notify_card_maintenance
+    import notify_parts
+    from notify_testkit import _seed_thread
+
+    _seed_thread(led)
+    db = led.db
+    # Older cards could show a short root on the face and post only the long reply in the thread.
+    with db:
+        card_id, delivery = _render(db, [('body_part', 'delivered', None)] * 2)
+        db.execute('UPDATE notification_cards SET project_id=1, root_message_id=100, layout=3 WHERE card_id=?',
+                   (card_id,))
+        manifest = db.execute(
+            'INSERT INTO notification_view_manifests(card_id,render_rev,source_generation,'
+            'presentation_generation,shown,created_at) VALUES(?,1,1,1,?,?)',
+            (card_id, '[100,101]', NOW)).lastrowid
+        db.execute('UPDATE notification_renders SET manifest_id=? WHERE delivery_id=?', (manifest, delivery))
+        db.execute("UPDATE notification_render_parts SET name=CASE idx WHEN 0 THEN 'm:101:header#1' "
+                   "ELSE 'm:101#1' END WHERE delivery_id=?", (delivery,))
+        _seal_body_plan(db, delivery, ['header', 'reply'], retain=True)
+    card = notify_scope.card_row(db, card_id)
+    assert notify_parts.delivered_members(db, card, legacy=False) == {101}
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
+    assert notify_scope.render_row(db, delivery)['spec_json'] is None
+    assert notify_parts.delivered_members(db, card, legacy=False) == {101}
+    # If the root grows too long for the face, it still needs its own thread post.
+    prior = notify_parts.prior_body_posts(db, card)
+    assert notify_parts._body_groups(db, card, [100, 101], prior) == [('m:100', [100]), ('m:101', [101])]
+
+
+def test_split_body_receipts_are_looked_up_by_card_and_only_after_delivery(stored):
+    old, new = _split_repair(stored)
+    stored.execute("UPDATE notification_renders SET state='queued' WHERE delivery_id=?", (new,))
+    statements = []
+    stored.set_trace_callback(statements.append)
+    try:
+        unresolved = list(notify_delivery_health._incomplete_part_rows(stored, SLACK))
+        assert len(unresolved) == 2 and {row["delivery_id"] for row in unresolved} == {old}
+        assert not any("idx_nrenders_card" in sql for sql in statements)
+        stored.execute("UPDATE notification_renders SET state='delivered' WHERE delivery_id=?", (new,))
+        assert not list(notify_delivery_health._incomplete_part_rows(stored, SLACK))
+    finally:
+        stored.set_trace_callback(None)
+    # Fetch both the new receipt and the original rejected groups within that card.
+    reads = [sql for sql in statements if "INDEXED BY idx_nrenders_card" in sql]
+    assert len(reads) == 2
+    for sql in reads:
+        plan = [step[3] for step in stored.execute("EXPLAIN QUERY PLAN " + sql)]
+        assert any("idx_nrenders_card" in step and "card_id=?" in step for step in plan), plan
+
+
 def test_split_group_proof_survives_gc_without_body_or_replay(led):
     import notify_card_maintenance
     import notify_spool

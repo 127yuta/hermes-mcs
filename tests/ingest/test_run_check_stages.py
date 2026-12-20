@@ -278,7 +278,8 @@ def test_incomplete_fetch_or_ack_never_becomes_confirmed(tmp_path, failure):
         # the mark is two GETs now (list read = the mark, detail = confirm);
         # empty_ack returns {} for both -> unknown, lost_ack raises on the
         # first -> same unknown outcome
-        assert 1 <= len(calls) <= 2
+        assert len(calls) == (2 if failure == "lost_ack" else 3)
+        assert calls[-1][1] == "/projects/1/messages/latest"
         assert db.db.execute(
             "SELECT status FROM read_marks WHERE project_id=1 AND snapshot_ts=123"
         ).fetchone()[0] == "unknown"

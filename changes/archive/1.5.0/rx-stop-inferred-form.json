@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "以前の推定値を処方の再入力に使わない",
+  "summary": "以前の用法の解析や医薬品辞書から推定した剤形は、訂正・前回Do・複製で選び直します。自動で読み取った服用時点・間隔も入力欄に移しません。",
+  "details": [
+    "以前の用量が1日分か1回分かを決めつけず、入力された文字と区分・間隔は「登録時の原文」で確認できます。",
+    "過去に手入力した区分や頓用の回数は残します。新しい登録では推定値を表す旧区分を受け付けません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_rp.py",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_lines.js"
+  ]
+}

@@ -50,13 +50,23 @@ def prev_health() -> dict:
     return prev if isinstance(prev, dict) else {}
 
 
+def _fetch_deferred(result: dict) -> bool:
+    """The run exhausted its budget before entering the fetch stage at all."""
+    return "fetch" in (result.get("deferred_stages") or ())
+
+
+def _unread_failed(result: dict, status: str) -> bool:
+    """An unsuccessful run or an account gate invalidates the last successful verdict."""
+    return status in ("failed", "session_expired") or bool(result.get("collection_skipped"))
+
+
 def unread_collected(result: dict, status: str) -> bool:
     """Whether this tick ran the unread collection at all. A --jobs-only
     deep run, a failed tick and a tick that skipped collection (e.g. a
     signed-in account other than the configured one) did not."""
-    return (status not in ("failed", "session_expired")
+    return (not _unread_failed(result, status)
             and not result.get("jobs_only")
-            and not result.get("collection_skipped"))
+            and not _fetch_deferred(result))
 
 
 def unread_at(result: dict, status: str, now: float) -> float | None:
@@ -229,27 +239,31 @@ def db_maintenance_ages(data: str, now: float) -> dict:
     return out
 
 
-def collection(result: dict) -> dict:
+def collection(result: dict, status: str = "ok") -> dict:
     """Collection verdict: a stalled history_head or an incomplete
     unread fetch or a deferred missing room is 'incomplete'; lag alone is information.
     A missing room set aside for a person (frontier_review) stays listed as
     unread but no longer makes the verdict incomplete.
-    --jobs-only runs collect nothing, so they carry the last full
-    tick's verdict forward instead of resetting it to 'ok'."""
-    keys = ("collection", "incomplete_projects", "coverage_lagging",
-            "coverage_stalled", "frontier_waiting", "frontier_review")
-    if result.get("jobs_only"):
-        prev = prev_health()
-        if prev.get("collection") in ("ok", "incomplete"):
-            return {k: prev.get(k) for k in keys}
+    Runs without an unread check retain the last observations. Only a
+    jobs-only or deferred run may carry a previous successful verdict;
+    a failure or an account mismatch needs a new successful check."""
+    collected = unread_collected(result, status)
+    prev = {} if collected else prev_health()
+    may_carry_ok = (not _unread_failed(result, status)
+                    and prev.get("collection") == "ok" and finite_number(prev.get("unread_at")))
     gaps = result.get("coverage_gaps") or []
     stalled = [g.get("pid") for g in result.get("coverage_stalled") or []]
-    return dict(zip(keys, (
-        "incomplete" if result.get("incomplete") or stalled else "ok",
-        result.get("incomplete") or [],
-        {"count": len(gaps),
-         "max_lag_s": max((g.get("lag_s") or 0 for g in gaps), default=0)},
-        stalled, result.get("frontier_waiting", 0), result.get("frontier_review") or [])))
+    complete = (collected or may_carry_ok) and not result.get("incomplete") and not stalled
+    return {
+        "collection": "ok" if complete else "incomplete",
+        "incomplete_projects": result.get("incomplete") or prev.get("incomplete_projects") or [],
+        "coverage_lagging": (not gaps and prev.get("coverage_lagging")) or {
+            "count": len(gaps),
+            "max_lag_s": max((g.get("lag_s") or 0 for g in gaps), default=0)},
+        "coverage_stalled": stalled or prev.get("coverage_stalled") or [],
+        "frontier_waiting": result.get("frontier_waiting", prev.get("frontier_waiting", 0)),
+        "frontier_review": result.get("frontier_review", prev.get("frontier_review") or []),
+    }
 
 
 # identity marker: a run that crashed before _config() has no backup evidence
@@ -1204,7 +1218,7 @@ def _last_ok_at(overall: str, now: float) -> float | None:
     return last_ok_at
 
 
-def _state_reasons(status: str, errors: list, real_errors: list, coll: dict, notify: dict,
+def _state_reasons(status: str, errors: list, real_errors: list, collection_issue: bool, notify: dict,
                    ocr: dict, stalls: list, *, run_overdue: bool, guard_violations: bool,
                    backup_bad: bool, ocr_bad: bool, disk_low: bool, backup_deferred: bool,
                    backup_local_overdue: bool, access_bad: bool, heartbeat_bad: bool) -> list:
@@ -1220,7 +1234,7 @@ def _state_reasons(status: str, errors: list, real_errors: list, coll: dict, not
             ("ledger_relation_violations", guard_violations),
             ("backup_not_verified", backup_bad),
             (ocr.get("reason"), ocr_bad),
-            ("collection_incomplete", coll["collection"] != "ok"),
+            ("collection_incomplete", collection_issue),
             ("notification_failed", bool(notify_res.get("failed"))),
             ("notification_deferred", bool(notify_res.get("skipped"))),
             ("notification_parked", bool(notify_res.get("parked"))),
@@ -1305,7 +1319,7 @@ def build_health(db, result: dict, status: str,
     queue_rows = _queue_rows(db, remaining)
     semantic_detail = semantic_stall_detail(db, now, seconds=remaining())
     source = ledger_key(db)
-    coll = collection(result)
+    coll = collection(result, status)
     unstored_state, diagnostic_unpersisted = _intake_section(db, result, coll, source, remaining)
     free_mb = attachment_free_mb()
     attention = _attention_items(db, now, notify["cards"], remaining)
@@ -1381,8 +1395,13 @@ def build_health(db, result: dict, status: str,
                                      or backup_deferred or backup_local_overdue or access_bad
                                      or heartbeat_bad or recovery_bad))
     last_ok_at = _last_ok_at(overall, now)
+    # A failed run already has its own alert. Report a separate gap only
+    # when there is evidence beyond the run failure itself.
+    collection_issue = coll["collection"] != "ok" and (
+        overall != "failed" or bool(coll["incomplete_projects"] or coll["coverage_stalled"])
+        or unstored_state != "none_observed")
     state_reasons = _state_reasons(
-        status, errors, real_errors, coll, notify, ocr, stalls, run_overdue=run_overdue,
+        status, errors, real_errors, collection_issue, notify, ocr, stalls, run_overdue=run_overdue,
         guard_violations=guard_violations, backup_bad=backup_bad, ocr_bad=ocr_bad,
         disk_low=disk_low, backup_deferred=backup_deferred,
         backup_local_overdue=backup_local_overdue, access_bad=access_bad,

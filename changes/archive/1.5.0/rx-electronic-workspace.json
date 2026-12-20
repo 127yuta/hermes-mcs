@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "処方入力を電子処方せんの用法・分量に統一",
+  "summary": "新規登録、訂正、前回Do、複製では、薬品コードと剤形を確認し、公式の用法を選びます。分量は内服で1日量、頓服で1回量、それ以外は総量として入力します。",
+  "details": [
+    "用法マスタにない指示に限り、候補から未収載を明示して原文を記入できます。事業所の番号は候補検索に使います。",
+    "旧方式の自由記載と算出値は転記用に折りたたみます。薬品や剤形が変わった場合は、引き継ぐ分量の確認が必要です。",
+    "確認画面と保存結果を照らし合わせます。登録結果が届かないときは、対応ブラウザーで同じ受付番号に限って再送できます。",
+    "患者情報と調剤指示の確認、薬剤師による服用期間の確定は維持します。電子処方箋管理サービスへの送信は行いません。"
+  ],
+  "upgrade": "更新後は画面を読み直してください。過去の処方を訂正・複製するときは、原本で用法と分量を確認し、入力し直します。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_history.js"
+  ]
+}

@@ -440,7 +440,7 @@ def skipped_summary_current(db, project_id, message_id, fingerprint, policy, rev
 
 
 def _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mode, status,
-                   bundle, fact_source, *, audit_row=None, input_cache=None):
+                   bundle, fact_source, *, audit_row=None, input_cache=None, for_coverage=False):
     if (not isinstance(bundle, dict)
             or not semantic_store.fingerprint_input_matches(db, project_id, bundle, fingerprint,
                                                             cache=input_cache)):
@@ -457,12 +457,15 @@ def _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mo
             return None
         pair = _paired_summary(db, project_id, message_id, fingerprint, policy, revision, mode, status,
                                audit_row=audit_row)
+        # A pending summary repair still needs PASS evidence for the underlying
+        # canonical facts. Only coverage can inspect it, never publication.
+        fact_status = "PASS" if for_coverage and status == "PENDING" else status
         if (pair is None or status == "SKIPPED" and not skipped_summary_current(
                 db, project_id, message_id, fingerprint, policy, revision, mode, audit_row=audit_row)
                 or not _claim_binding_current(db, project_id, message_id, fingerprint, policy,
                                               revision, *pair, target, resolved_source)
                 or resolved_source == "canonical" and not _canonical_chain_current(
-                    db, project_id, message_id, fingerprint, policy, target, status)):
+                    db, project_id, message_id, fingerprint, policy, target, fact_status)):
             return None
         return pair
     except (sqlite3.Error, ValueError, TypeError, UnicodeError, KeyError, RecursionError, OverflowError):
@@ -470,7 +473,7 @@ def _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mo
 
 
 def usable_summary_verification(db, project_id, message_id, revision, mode, *,
-                                bundle, fact_source=None, status=None, policy=None):
+                                bundle, fact_source=None, status=None, policy=None, for_coverage=False):
     """Newest verified PASS/SKIPPED pair whose input generation is unchanged.
 
     ``policy`` (the caller's own policy fingerprint) bounds adoption across
@@ -483,11 +486,12 @@ def usable_summary_verification(db, project_id, message_id, revision, mode, *,
                input_cache=None):
         return _verified_pair(db, project_id, message_id, fp, candidate_policy,
                               candidate_revision, candidate_mode, candidate_status,
-                              bundle, fact_source, audit_row=audit_row, input_cache=input_cache)
+                              bundle, fact_source, audit_row=audit_row, input_cache=input_cache,
+                              for_coverage=for_coverage)
 
     return semantic_store.usable_summary_pair(
         db, project_id, message_id, bundle, revision, mode, verify, status=status,
-        policy=policy, registry=semantic_jev.REGISTRY_VERSION)
+        policy=policy, registry=semantic_jev.REGISTRY_VERSION, for_coverage=for_coverage)
 
 
 def _status_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode, status, *,

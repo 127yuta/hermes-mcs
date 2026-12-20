@@ -346,7 +346,7 @@ def _patient_rooms(db, sources):
     Automatic registration supports display. Only staff-confirmed sources may change pharmacy records.
     """
     rooms = {}
-    confirmed = homecare_links.confirmed_sources(db)
+    confirmed = homecare_links.confirmed_sources(db, rooms=sources)
     for row in homecare_links.current_rows(db, rooms=sources):
         if row["kind"] == "patient_room" and (row["patient_id"], row["project_id"]) in confirmed:
             rooms.setdefault(row["project_id"], []).append(row["patient_id"])
@@ -382,17 +382,17 @@ def _audit_apply_failure(db, registry, event_id, patient_id, error, source):
                  {"patient_id": patient_id, "error": error, "match_state": "unlinked"}, source=source)
 
 
-def _insert_event(db, row, parsed, patient_id, case_id, match_state, now, source_karte_id):
+def _insert_event(db, row, parsed, patient_id, case_id, match_state, now, source_karte_id, source_shared):
     cursor = db.execute(
         "INSERT INTO pharmacy_cooperation_events(case_id,patient_id,project_id,message_id,template_no,event_kind,"
         "match_state,parent_id,sender_id,sender_name,organization,posted_at,posted_at_ts,body_text,parsed_json,imported_at,"
-        "source_karte_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "source_karte_id,source_shared) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (case_id, patient_id, row["project_id"], row["message_id"], parsed["template_no"], parsed["event_kind"],
          match_state, row["parent_id"], row["sender_id"],
          (row["sender_name"] or "")[:EVENT_TEXT_LIMITS["sender_name"]],
          (row["organization"] or "")[:EVENT_TEXT_LIMITS["organization"]],
          _message_posted_at(row), row["posted_at_ts"], row["body_text"],
-         json.dumps(parsed, ensure_ascii=False, sort_keys=True), now, source_karte_id))
+         json.dumps(parsed, ensure_ascii=False, sort_keys=True), now, source_karte_id, source_shared))
     return cursor.lastrowid
 
 
@@ -400,16 +400,11 @@ def _enrollment_text(field, parsed):
     return cooperation.clip_text({field: parsed.get(field) or ""}, cooperation.ENROLLMENT_TEXT_LIMITS)[field]
 
 
-def _enrollment_row(db, patient_id):
-    row = db.execute("SELECT * FROM pharmacy_cooperation_enrollments WHERE patient_id=?", (patient_id,)).fetchone()
-    return None if row is None else dict(row)
-
-
 def _apply_plan_share(db, registry, patient_id, parsed, source, now):
     checklist = parsed.get("checklist") or {}
     complete = all(checklist.get(key) for key in
                    ("contracted", "patient_explained", "professions_explained", "initial_document_delivered"))
-    before = _enrollment_row(db, patient_id)
+    before = cooperation.enrollment_of(db, patient_id)
     if before is None:
         contracted_on = _japanese_date(parsed.get("contracted_on_text"), source.get("posted_at") or "")
         delivered_on = _japanese_date(parsed.get("initial_document_delivered_on_text"), source.get("posted_at") or "")
@@ -421,8 +416,9 @@ def _apply_plan_share(db, registry, patient_id, parsed, source, now):
             (patient_id, "active" if complete else "preparing", int(bool(checklist.get("contracted"))), contracted_on,
              int(bool(checklist.get("patient_explained"))), int(bool(checklist.get("professions_explained"))),
              int(bool(checklist.get("initial_document_delivered"))), delivered_on,
-             _enrollment_text("professions_explained_detail", parsed), "", "MCSの共有から取り込み", now, now)).lastrowid
-        after = _enrollment_row(db, patient_id)
+             _enrollment_text("professions_explained_detail", parsed), cooperation.default_backup_pharmacy_name(db),
+             "MCSの共有から取り込み", now, now)).lastrowid
+        after = cooperation.enrollment_of(db, patient_id)
         system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.create", enrollment_id,
                      None, after, source=source)
         return
@@ -445,7 +441,7 @@ def _apply_plan_share(db, registry, patient_id, parsed, source, now):
     db.execute("UPDATE pharmacy_cooperation_enrollments SET " + ",".join(f"{field}=?" for field in changes) +
                ",version=version+1,updated_at=? WHERE enrollment_id=?",
                (*changes.values(), now, before["enrollment_id"]))
-    after = _enrollment_row(db, patient_id)
+    after = cooperation.enrollment_of(db, patient_id)
     system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.update", before["enrollment_id"],
                  before, after, source=source)
 
@@ -455,7 +451,7 @@ def _apply_termination(db, registry, patient_id, parsed, source, now):
         raise UnverifiedTerminationSender("unverified_termination_sender")
     ended_on = _japanese_date(parsed.get("ended_on_text"), source.get("posted_at") or "")
     reason = _enrollment_text("end_reason", parsed)
-    before = _enrollment_row(db, patient_id)
+    before = cooperation.enrollment_of(db, patient_id)
     if before is None:
         enrollment_id = db.execute(
             "INSERT INTO pharmacy_cooperation_enrollments(patient_id,status,contracted,contracted_on,patient_explained,"
@@ -463,7 +459,7 @@ def _apply_termination(db, registry, patient_id, parsed, source, now):
             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (patient_id, "ended", 0, None, 0, 0, 0, "", "MCSの終了連絡から取り込み",
              ended_on, reason, now, now)).lastrowid
-        after = _enrollment_row(db, patient_id)
+        after = cooperation.enrollment_of(db, patient_id)
         system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.create", enrollment_id,
                      None, after, source=source)
         return
@@ -477,7 +473,7 @@ def _apply_termination(db, registry, patient_id, parsed, source, now):
     db.execute("UPDATE pharmacy_cooperation_enrollments SET " + ",".join(f"{field}=?" for field in changes) +
                ",version=version+1,updated_at=? WHERE enrollment_id=?",
                (*changes.values(), now, before["enrollment_id"]))
-    after = _enrollment_row(db, patient_id)
+    after = cooperation.enrollment_of(db, patient_id)
     system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.update", before["enrollment_id"],
                  before, after, source=source)
 
@@ -565,7 +561,7 @@ def _case_values(values):
 def _apply_case_event(db, registry, patient_id, parsed, source, now):
     kind = parsed["event_kind"]
     if kind == "request":
-        enrollment = _enrollment_row(db, patient_id)
+        enrollment = cooperation.enrollment_of(db, patient_id)
         if enrollment and enrollment["status"] == "ended":
             return None
         values = _case_values({"needed_by": parsed.get("needed_by") or "", "reason": parsed.get("reason") or "",
@@ -593,7 +589,7 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
                                 "planned_visit_at": parsed.get("planned_visit_at") or "",
                                 "visitor_name": parsed.get("visitor_name") or ""})
         if before is None:
-            enrollment = _enrollment_row(db, patient_id)
+            enrollment = cooperation.enrollment_of(db, patient_id)
             if enrollment and enrollment["status"] == "ended":
                 return None
             before = _insert_case(db, registry, patient_id, {**changes, "requested_at": source.get("posted_at") or ""}, source, now)
@@ -633,7 +629,7 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
                     and reported["report_summary"] == changes["report_summary"]
                     and (not parsed.get("visitor_name") or reported["visitor_name"] == changes["visitor_name"])):
                 return reported["case_id"]
-            enrollment = _enrollment_row(db, patient_id)
+            enrollment = cooperation.enrollment_of(db, patient_id)
             if enrollment and enrollment["status"] == "ended":
                 return None
             before = _insert_case(db, registry, patient_id, {**changes, "requested_at": reported_at}, source, now)
@@ -693,7 +689,7 @@ def _relink_unlinked(ledger_db, db, registry, rooms, now, *, charts, last_seq, l
         "WHERE (e.required_chart IS NULL OR e.required_chart=current.chart) "
         "AND (e.parent_patient_id IS NULL OR e.parent_patient_id=current.patient) "
         "AND NOT EXISTS(SELECT 1 FROM pharmacy_cooperation_pending_messages p "
-        "WHERE p.project_id=e.project_id AND p.message_id<e.message_id "
+        "WHERE p.project_id=e.project_id AND p.message_id<e.message_id AND p.source_shared=0 "
         "AND (p.source_karte_id IS NULL OR p.source_karte_id=current.chart)) "
         "ORDER BY message_id LIMIT ?", (json.dumps(projects), limit)).fetchall()
     relinked = 0
@@ -728,16 +724,21 @@ def _relink_unlinked(ledger_db, db, registry, rooms, now, *, charts, last_seq, l
     return relinked
 
 
-def _import_post(db, registry, patient_id, row, parsed, now, *, source_karte_id, blocked_thread_request=False):
+def _import_post(db, registry, patient_id, row, parsed, now, *, source_karte_id, source_shared,
+                 blocked_thread_request=False):
     """Record one template post and apply it to its patient's ledger; returns the stored match state."""
     source = {"project_id": row["project_id"], "message_id": row["message_id"],
                   "parent_id": row["parent_id"], "sender_id": row["sender_id"], "posted_at": _message_posted_at(row)}
     case_id = error = None
-    if patient_id is not None and row["parent_id"] and db.execute(
-            "SELECT 1 FROM pharmacy_cooperation_events WHERE project_id=? AND message_id=? "
-            "AND ((source_karte_id IS NOT NULL AND source_karte_id IS NOT ?) "
-            "OR (patient_id IS NOT NULL AND patient_id!=?))",
-            (row["project_id"], row["parent_id"], source_karte_id, patient_id)).fetchone():
+    if row["parent_id"]:
+        parent = db.execute(
+            "SELECT source_shared,source_karte_id,patient_id FROM pharmacy_cooperation_events "
+            "WHERE project_id=? AND message_id=?", (row["project_id"], row["parent_id"])).fetchone()
+        if parent:
+            source_shared = source_shared or parent["source_shared"]
+            if parent["source_karte_id"] not in (None, source_karte_id) or parent["patient_id"] not in (None, patient_id):
+                patient_id = None
+    if source_shared:
         patient_id = None
     if parsed["event_kind"] != "settlement_confirmation" and patient_id is not None and db.execute(
             "SELECT 1 FROM pharmacy_cooperation_waiting_events WHERE project_id=? "
@@ -755,7 +756,7 @@ def _import_post(db, registry, patient_id, row, parsed, now, *, source_karte_id,
     else:
         # A post that could not be applied keeps its patient but stays unlinked, visible for a person to review.
         stored_patient_id, match_state = patient_id, "linked" if patient_id is not None and error is None else "unlinked"
-    event_id = _insert_event(db, row, parsed, stored_patient_id, case_id, match_state, now, source_karte_id)
+    event_id = _insert_event(db, row, parsed, stored_patient_id, case_id, match_state, now, source_karte_id, source_shared)
     system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.event.import", event_id,
                  None, {"template_no": parsed["template_no"], "event_kind": parsed["event_kind"],
                         "patient_id": stored_patient_id, "case_id": case_id, "match_state": match_state},
@@ -803,13 +804,15 @@ def _body_acquisition_pending(row):
     return state == "snippet" or (state == "unknown" and bool(row["parent_id"]))
 
 
-def _mark_pending_message(homecare_db, row, now, source_karte_id):
+def _mark_pending_message(homecare_db, row, now, source_karte_id, source_shared):
     homecare_db.execute(
-        "INSERT INTO pharmacy_cooperation_pending_messages(message_id,project_id,first_seen_at,last_seen_at,source_karte_id) "
-        "VALUES(?,?,?,?,?) ON CONFLICT(message_id) DO UPDATE SET "
+        "INSERT INTO pharmacy_cooperation_pending_messages("
+        "message_id,project_id,first_seen_at,last_seen_at,source_karte_id,source_shared) "
+        "VALUES(?,?,?,?,?,?) ON CONFLICT(message_id) DO UPDATE SET "
         "project_id=excluded.project_id,last_seen_at=excluded.last_seen_at,"
-        "source_karte_id=COALESCE(source_karte_id,excluded.source_karte_id)",
-        (row["message_id"], row["project_id"], now, now, source_karte_id))
+        "source_karte_id=COALESCE(source_karte_id,excluded.source_karte_id),"
+        "source_shared=MAX(source_shared,excluded.source_shared)",
+        (row["message_id"], row["project_id"], now, now, source_karte_id, source_shared))
 
 
 def _clear_pending_message(homecare_db, message_id):
@@ -851,13 +854,14 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
     remaining = max(0, boundary - legacy_cursor) + max(0, maximum_seq - last_seq)
     sources = patient_channels.rooms(ledger_db, None) if table_exists(ledger_db, "patients") else []
     charts = {r["project_id"]: r["karte_id"] for r in sources if valid_id(r["karte_id"])}
+    shared_rooms = {r["project_id"] for r in sources if r.get("project_type") == "group"}
     # Rotate the retry window. A permanently incomplete body must not starve
     # a different room beyond the batch boundary. Apply the chosen rows in ID order.
-    pending_charts = dict(homecare_db.execute(
-        "SELECT message_id,source_karte_id FROM pharmacy_cooperation_pending_messages "
+    pending_sources = {mid: (chart, shared) for mid, chart, shared in homecare_db.execute(
+        "SELECT message_id,source_karte_id,source_shared FROM pharmacy_cooperation_pending_messages "
         "ORDER BY last_seen_at,message_id LIMIT ?",
-        (max(1, limit // 2),)))
-    pending_ids = sorted(pending_charts)
+        (max(1, limit // 2),))}
+    pending_ids = sorted(pending_sources)
     pending_rows = _messages_by_ids(ledger_db, pending_ids)
     if remaining == 0 and not pending_ids:
         with transaction(homecare_db):
@@ -896,14 +900,16 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
         blocked_sources = set()
         for row in rows:
             project = row["project_id"]
-            chart = pending_charts.get(row["message_id"]) or charts.get(project)
+            first_chart, was_shared = pending_sources.get(row["message_id"], (None, False))
+            chart = first_chart or charts.get(project)
+            shared = was_shared or project in shared_rooms
             if homecare_db.execute("SELECT 1 FROM pharmacy_cooperation_events WHERE message_id=?",
                                    (row["message_id"],)).fetchone():
                 _clear_pending_message(homecare_db, row["message_id"])
                 continue
             if _body_acquisition_pending(row):
-                _mark_pending_message(homecare_db, row, now, chart)
-                blocked_sources.add((project, chart))
+                _mark_pending_message(homecare_db, row, now, chart, shared)
+                blocked_sources.add((project, chart, shared))
                 pending += 1
                 continue
             try:
@@ -917,25 +923,26 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
                     continue
                 thread_state = _thread_request_state(ledger_db, homecare_db, row, parsed, last_seq, legacy_cursor, boundary)
                 if thread_state == "wait":
-                    _mark_pending_message(homecare_db, row, now, chart)
+                    _mark_pending_message(homecare_db, row, now, chart, shared)
                     pending += 1
                     continue
-                earlier_pending = (project, chart) in blocked_sources or homecare_db.execute(
-                    "SELECT 1 FROM pharmacy_cooperation_pending_messages WHERE project_id=? AND message_id<? "
+                earlier_pending = (project, chart, shared) in blocked_sources or homecare_db.execute(
+                    "SELECT 1 FROM pharmacy_cooperation_pending_messages "
+                    "WHERE project_id=? AND message_id<? AND source_shared=? "
                     "AND (source_karte_id IS NULL OR source_karte_id=?) LIMIT 1",
-                    (project, row["message_id"], chart)).fetchone() is not None
+                    (project, row["message_id"], shared, chart)).fetchone() is not None
                 if earlier_pending:
                     # A template whose own body is complete still waits behind an older
                     # unresolved predecessor in the same room; request → answer order cannot
                     # be reconstructed if the newer one overtakes it.
-                    _mark_pending_message(homecare_db, row, now, chart)
+                    _mark_pending_message(homecare_db, row, now, chart, shared)
                     pending += 1
                     continue
                 _clear_pending_message(homecare_db, row["message_id"])
                 with _savepoint(homecare_db):
                     patient = rooms.get(project) if chart == charts.get(project) else None
                     match_state = _import_post(homecare_db, registry, patient, row, parsed, now, source_karte_id=chart,
-                                               blocked_thread_request=thread_state == "stale")
+                                               source_shared=shared, blocked_thread_request=thread_state == "stale")
             except Exception as error:  # e.g. a post without a room id cannot even be recorded as an event
                 system_audit(homecare_db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.event.import_failed",
                              row["message_id"], None, {"error": type(error).__name__},

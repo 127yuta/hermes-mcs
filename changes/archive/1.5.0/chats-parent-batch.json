@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "チャットの返信先をまとめて一度だけ取得",
+  "summary": "チャットを開くとき、返信先の本文と投稿の有無を同じ照会で確かめます。",
+  "details": [
+    "対象の部屋、削除された投稿、取得できない投稿の扱いは変わりません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat_view.py",
+    "tests/views/test_local_chat.py"
+  ]
+}

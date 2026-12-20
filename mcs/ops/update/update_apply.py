@@ -395,7 +395,7 @@ class _ApplyRun:
         try:
             for step in (self._lock_update, self._local_checks, self._verify_target,
                          self._tag_checks, self._refuse_unsafe_source, self._backup,
-                         self._lock_run, self._exit_if_applied, self._journal_applying,
+                         self._lock_run, self._locked_snapshot, self._exit_if_applied, self._journal_applying,
                          self._quiesce, self._merge, self._post_merge):
                 rc = step()
                 if rc is not None or self.delegated:
@@ -552,20 +552,6 @@ class _ApplyRun:
             self.bpath = local_backup.preupdate_backup(LEDGER, **self.before_args)
         except local_backup.MaintenanceError as e:
             return self.bail(str(e))
-        # Restoring the home-care records stays manual. After a rollback the
-        # older code refuses a database the new version migrated; this is its
-        # copy, with its own room check. A re-run that will exit as already
-        # applied makes none, so it neither needs that room nor rotates the
-        # copies that still predate the real update.
-        if _head_sha(**self.before_args) != self.sha and not (
-                self.command_id and self.state.get("executed", {}).get(self.command_id)):
-            try:
-                self.homecare_copy = local_backup.preupdate_homecare_backup(**self.before_args)
-            except local_backup.MaintenanceError as e:
-                return self.bail(f"homecare_{e}")
-        self.snap = _read_manifest_snapshot(**self.before_args)
-        self.state["baseline_check"] = _baseline_check(self.cfg, **self.before_args)
-        journal_store.save_state(STATE_PATH, self.state)
         return None
 
     def _lock_run(self):
@@ -585,8 +571,27 @@ class _ApplyRun:
             if self.expected_runtime is not None \
                     and mcs_util.load_config().get('runtime_mode') != self.expected_runtime:
                 return self.bail('runtime_mode_changed')
-            return self._migrate_settings()
         return None
+
+    def _locked_snapshot(self):
+        # Daily maintenance also owns run.lock. It must not prune new files
+        # with a list of retained snapshots taken before this copy existed.
+        import local_backup
+        # Restoring the home-care records stays manual. After a rollback the
+        # older code refuses a database the new version migrated; this is its
+        # copy, with its own room check. A re-run that will exit as already
+        # applied makes none, so it neither needs that room nor rotates the
+        # copies that still predate the real update.
+        if _head_sha(**self.before_args) != self.sha and not (
+                self.command_id and self.state.get("executed", {}).get(self.command_id)):
+            try:
+                self.homecare_copy = local_backup.preupdate_homecare_backup(**self.before_args)
+            except local_backup.MaintenanceError as e:
+                return self.bail(f"homecare_{e}")
+        self.snap = _read_manifest_snapshot(**self.before_args)
+        self.state["baseline_check"] = _baseline_check(self.cfg, **self.before_args)
+        journal_store.save_state(STATE_PATH, self.state)
+        return self._migrate_settings() if self.borrowed is None else None
 
     def _migrate_settings(self):
         # The old watchdog treats this applying-free journal as pre-merge.

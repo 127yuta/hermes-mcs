@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "空白で区切った投与時刻を一つずつ確認する",
+  "summary": "「8:00 20:00」のように空白で並べた時刻を区別し、同じ時刻の重複や回数の過不足を見逃さないようにしました。",
+  "details": [
+    "時分や午前・午後の中の空白と時刻の境目を区別します。間隔を指定した文章から投与時刻を推測しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_directions.py",
+    "tests/homecare/test_pharmacy_direction_constraints.py"
+  ]
+}

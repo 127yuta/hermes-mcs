@@ -14,6 +14,7 @@ import homecare_records as records
 import homecare_store
 import pharmacy_api
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import historical
 from medications_testkit import _source_document
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -42,7 +43,7 @@ def search():
     return pharmacy_drug_search
 
 
-def _cfg(tmp_path, products=PRODUCTS, approved=True):
+def _cfg(tmp_path, products=PRODUCTS, approved=True, unit="錠"):
     document = _source_document()
     if not approved:
         document["source"].pop("approved_by")
@@ -50,7 +51,7 @@ def _cfg(tmp_path, products=PRODUCTS, approved=True):
         "id": f"mhlw:medicine:{code}", "kind": "product", "display": label, "aliases": [],
         "codes": {"medicine": code}, "forms": [],
         "source_codes": [{"medicine": code, "drug_price": None, "general_name": None}],
-        "products": [{"medicine": code, "name": label, "unit": "錠", "form_code": "1"}]}
+        "products": [{"medicine": code, "name": label, "unit": unit, "form_code": "1"}]}
         for code, label in products]
     raw = json.dumps(document, ensure_ascii=False).encode()
     path = tmp_path / "catalog.json"
@@ -77,12 +78,41 @@ def _adopt(db, actor, code, removed=False):
 
 def _prescribe(db, actor, patient, codes, days_ago, system="mhlw_medicine"):
     lines = [{"drug_name": f"合成薬{code}", "code_system": system, "drug_code": code} for code in codes]
-    return prescriptions.create(db, {"patient_id": patient, "issued_on": (TODAY - timedelta(days=days_ago)).isoformat(),
-                                     "lines": lines}, actor=actor)
+    return historical(db, {"patient_id": patient, "issued_on": (TODAY - timedelta(days=days_ago)).isoformat(),
+                           "lines": lines}, actor=actor)
 
 
 def _codes(result):
     return [item["code"] for item in result["items"]]
+
+
+def test_prescription_search_matches_display_and_dictionary_units(db, search, tmp_path):
+    code = "622007102"
+    cfg = _cfg(tmp_path, [(code, "合成薬"), (_code(0), "合成薬")], unit="瓶")
+    page = search.search(db, cfg, "合成薬 キット", today=TODAY, prescription=True)
+    assert _codes(page) == [code]
+    assert page["items"][0]["unit"] == "キット"
+    item = page["items"][0]
+    assert item["selection_digest"] == search.products.selection_digest(
+        "mhlw_medicine", code, dict(item, unit="瓶"))
+    assert "selection_digest" not in search.search(db, cfg, "合成薬", today=TODAY)["items"][0]
+    assert not page["items"][0]["ambiguous"]
+    assert set(_codes(search.search(db, cfg, "合成薬 瓶", today=TODAY, prescription=True))) == {code, _code(0)}
+    assert not search.search(db, cfg, "合成薬 キット", today=TODAY)["items"]
+
+
+def test_prescription_exclusions_apply_before_cut_but_not_to_adoption(db, search, tmp_path, monkeypatch):
+    import pharmacy_rx_exclusions
+    cfg = _cfg(tmp_path)
+    actor, _patient = _ledger(db)
+    _adopt(db, actor, _code(29))
+    monkeypatch.setattr(pharmacy_rx_exclusions, "unavailable_codes", lambda: frozenset({_code(29), _code(0)}))
+    monkeypatch.setattr(search, "config", lambda: cfg)
+    raw = pharmacy_api.read(db, "drug-search", {"q": "見本 5"}, registry=REGISTRY)
+    assert raw["more"] == 10 and _codes(raw)[:2] == [_code(29), _code(0)]
+    page = pharmacy_api.read(db, "drug-search", {"q": "見本 5", "prescription": "1"}, registry=REGISTRY)
+    assert _codes(page) == [_code(n) for n in range(1, 21)]
+    assert page["more"] == 8
 
 
 def test_adopted_then_recent_by_count_then_the_rest_and_adopted_stay_first_past_the_cut(db, search, tmp_path):
@@ -114,6 +144,22 @@ def test_adopted_then_recent_by_count_then_the_rest_and_adopted_stay_first_past_
     assert {"code", "code_system", "name", "generic_name", "unit", "form_code", "adopted", "recent",
             "generic"} <= set(first)
     assert result["status"] == "active"
+
+
+def test_recent_covers_ninety_calendar_days_through_today(db, search):
+    actor, patient = _ledger(db)
+    for index, days in enumerate((-1, 0, 89, 90)):
+        _prescribe(db, actor, patient, [_code(index)], days_ago=days)
+    assert search.preferred(db, today=TODAY)["recent"] == {_code(1): 1, _code(2): 1}
+    assert search.preferred(db, today=TODAY + timedelta(days=1))["recent"] == {_code(0): 1, _code(1): 1}
+
+
+def test_unnamed_ledgers_do_not_share_recent_counts(db, search, monkeypatch):
+    monkeypatch.setattr(search, "_ledger_file", lambda connection: "")
+    actor, patient = _ledger(db)
+    assert search.preferred(db, today=TODAY)["recent"] == {}
+    _prescribe(db, actor, patient, [_code(1)], days_ago=0)
+    assert search.preferred(db, today=TODAY)["recent"] == {_code(1): 1}
 
 
 def test_the_recent_set_is_kept_for_five_minutes_but_adoption_shows_at_once(db, search, tmp_path, monkeypatch):
@@ -177,3 +223,39 @@ def test_api_drugs_never_carries_ledger_marks(db, tmp_path, monkeypatch):
     assert set(answer) == {"status", "items"}
     assert answer["items"] and all(set(item) == set(local_chat_view.DRUG_FIELDS) for item in answer["items"])
     assert _codes(answer)[0] == _code(0), "the name order: the adopted drug is not moved for api/drugs"
+
+
+def test_summary_catalog_search_counts_the_candidates_beyond_the_cut(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import local_chat_view
+    import notify_drug_views
+
+    cfg = _cfg(tmp_path)
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: (cfg, None))
+    monkeypatch.setattr(notify_drug_views, "drug_search_view", lambda *args: {"head": [], "empty": "切替中"})
+    answer = local_chat_view.drug_search(SimpleNamespace(db=None), "見本 5")
+    assert _codes(answer) == [_code(i) for i in range(20)]
+    assert answer["more"] == 10
+    assert all(set(item) == set(local_chat_view.DRUG_FIELDS) for item in answer["items"])
+
+
+def test_hidden_duplicate_blocks_only_within_current_search(db, search, tmp_path):
+    products = PRODUCTS[:19] + [("900000691", "見本錠zz 5mg"), ("900000692", "見本錠zz 5mg")]
+    cfg = _cfg(tmp_path, products)
+    page = search.search(db, cfg, "見本", today=TODAY)
+    assert page["more"] == 1
+    assert [item["code"] for item in page["items"] if item["ambiguous"]] == ["900000691"]
+    narrowed = search.search(db, cfg, "900000691", today=TODAY)
+    assert narrowed["items"][0]["ambiguous"] is False
+
+
+def test_candidates_and_status_share_one_dictionary_read(db, search, tmp_path, monkeypatch):
+    import drug_catalog
+
+    cfg = _cfg(tmp_path)
+    snapshots = iter([drug_catalog._dictionary(cfg), (None, "invalid")])
+    monkeypatch.setattr(drug_catalog, "_dictionary", lambda cfg: next(snapshots))
+    page = search.search(db, cfg, "見本 5", today=TODAY)
+    assert page["status"] == "active" and len(page["items"]) == 20
+    assert page["catalog_sha256"] == cfg["drug_map"]["sha256"]
+    assert search.search(db, cfg, "見本 5", today=TODAY) == {"status": "invalid", "items": [], "more": 0}

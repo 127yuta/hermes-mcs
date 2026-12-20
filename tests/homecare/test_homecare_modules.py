@@ -18,6 +18,7 @@ import mcs_local_chat as chat
 import mcs_util
 import pharmacy_prescriptions as prescriptions
 import remote_access_setup as remote
+from rx_testkit import line as rx_line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 HOST = "mac.example.ts.net"
@@ -61,6 +62,24 @@ def test_the_configuration_check_and_the_start_refuse_the_same_lists(modules):
         assert "unknown" in errors[0] and "unknown" in homecare_catalog.refusal(cfg)
 
 
+@pytest.mark.parametrize("block", [False, None, [], {"module": []}, {"modules": ["pharmacy"], "extra": 1}])
+def test_bad_homecare_blocks_never_select_the_default_importer(block, tmp_path, monkeypatch):
+    import run_derive
+    cfg = {"remote_access": {"tailnet_host": HOST}, "homecare": block}
+    monkeypatch.setattr(run_derive, "HOME", str(tmp_path))
+    errors = [error for error in mcs_config.validate_config(cfg)[0] if error.startswith("homecare")]
+    assert len(errors) == 1 and errors[0] in homecare_catalog.refusal(cfg)
+    with pytest.raises(ValueError, match="homecare_modules_invalid"):
+        chat.resident_argv(cfg, tmp_path)
+    with pytest.raises(ValueError, match="homecare_modules_invalid"):
+        run_derive._homecare_cooperation_target(cfg)
+
+
+@pytest.mark.parametrize("cfg", [None, {}, {"homecare": {}}, {"homecare": {"modules": ["pharmacy"]}}])
+def test_default_and_explicit_pharmacy_both_remain_available(cfg):
+    assert homecare_catalog.configured(cfg) == ("pharmacy",)
+
+
 def test_a_multi_module_list_keeps_its_order_in_the_resident_arguments(nursing):
     cfg = {"remote_access": {"tailnet_host": HOST}, "homecare": {"modules": ["nursing", "pharmacy"]}}
     assert mcs_config.validate_config({**cfg, "mcs_login_id": "u", "notify_target": "local"})[0] == []
@@ -98,17 +117,23 @@ def test_a_manual_start_uses_the_configured_list_and_the_flag_only_overrides_it(
         with pytest.raises(SystemExit):
             chat.main(argv + extra)
     assert started == [("nursing",), ["pharmacy"]]
+    monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: {"homecare": False})
+    with pytest.raises(SystemExit, match="homecare"):
+        chat.main(argv)
+    with pytest.raises(SystemExit):
+        chat.main(argv + ["--homecare-module", "nursing"])
+    assert started == [("nursing",), ["pharmacy"], ["nursing"]]
     monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: {"homecare": {"modules": ["合成不明"]}})
     with pytest.raises(SystemExit, match="合成不明"):
         chat.main(argv)
     monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: None)
     with pytest.raises(SystemExit, match="config.json を読めない"):
         chat.main(argv)
-    assert len(started) == 2
+    assert len(started) == 3
     # Without a home-care ledger no module is used, so the same unusable config does not stop the chat viewer.
     with pytest.raises(SystemExit):
         chat.main(plain)
-    assert started[2:] == [None]
+    assert started[3:] == [None]
 
 
 def _enroll_ledger(tmp_path, monkeypatch, cfg):
@@ -129,6 +154,7 @@ def test_enrollment_uses_the_configured_list(tmp_path, monkeypatch, capsys):
 
 @pytest.mark.parametrize("cfg, message", [({"homecare": {"modules": ["合成不明"]}}, "合成不明"),
                                           ({"homecare": {"modules": []}}, "homecare.modules"),
+                                          ({"homecare": False}, "homecare: modulesだけ"),
                                           (None, "config.json を読み取れません")])
 def test_enrollment_stops_on_a_bad_or_unreadable_list(tmp_path, monkeypatch, capsys, cfg, message):
     args = _enroll_ledger(tmp_path, monkeypatch, cfg)
@@ -244,7 +270,8 @@ def test_inner_record_functions_check_their_input(db):
 def test_inner_prescription_functions_check_their_input_and_keep_the_patient(db):
     me = first_staff(db)
     one, other = patient(db, me["staff_id"]), patient(db, me["staff_id"])
-    values = {"patient_id": one["patient_id"], "issued_on": "2026-11-20", "lines": [{"drug_name": "合成錠A"}]}
+    values = {"patient_id": one["patient_id"], "issued_on": "2026-11-20",
+              "lines": [rx_line("合成錠A", days=7, code_system="yj", drug_code="9999999Z1001")]}
     with homecare_store.transaction(db):
         with pytest.raises(records.InvalidFields):
             prescriptions.create_tx(db, ["合成"], actor=me["staff_id"])
@@ -303,7 +330,7 @@ def test_the_pharmacy_error_codes_reach_the_browser_unchanged_from_the_modules_d
 
 def test_core_screen_text_and_names_do_not_name_a_profession():
     script = "".join((ROOT / "mcs/views/local_chat" / name).read_text(encoding="utf-8")
-                     for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat.js"))
+                     for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js"))
     strings = re.findall(r'"((?:[^"\\\n]|\\.)*)"', script)
     assert [text for text in strings if _PROFESSION.search(text)] == []
     assert not _PROFESSION.search(str(homecare_profile_fields.PAGES))

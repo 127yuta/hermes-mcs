@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "薬ごとの用量入力と剤の詳細を分け、狭い画面の分量欄を修正",
+  "summary": "「内訳」は選んだ薬の直下に開き、「詳細」は剤ごとの服用時点や期間を表示します。画面が狭くても分量と単位の入力欄がつぶれません。",
+  "details": [
+    "内服の1回量と不均等量は必要な方だけを開きます。不均等量は指定の回数に合わせて表示し、入力済みの値を隠しません。",
+    "単位換算、空のメモ、キー操作の説明は初めは閉じておきます。採用薬は薬名の横に表示します。",
+    "処方日と医療機関を薬剤の列見出しの上へ移しました。スマートフォンで新規登録を制限する条件は変わりません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/homecare.css"
+  ]
+}

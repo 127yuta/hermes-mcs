@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "用法補足と1回使用量・回数・間隔の食い違いを確認",
+  "summary": "薬が1種類の剤では、補足に同じ単位で書いた1回使用量を内服・頓服の分量と照合します。隔日と間隔の矛盾、マスタにない用法の1日回数と補足の矛盾も登録前に知らせます。",
+  "details": [
+    "補足から分量や日数を推定しません。複数の薬に対する補足は、薬ごとの1回量として扱いません。",
+    "訂正箇所を押すと、折りたたんだ入力欄に移動します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_directions.py",
+    "mcs/homecare/pharmacy/pharmacy_dosage.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_editor.js"
+  ]
+}

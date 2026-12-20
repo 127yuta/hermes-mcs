@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "ログインのどの段階で確認が止まったかを閲覧記録で区別",
+  "summary": "パスキーの開始時と、端末から届いた応答の確認時、共用PCの利用継続の確認時で、拒否の記録を分けました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "認証データやエラーの内容は記録しません。端末に本人確認画面が表示されたかどうかは記録の対象外です。",
+    "個人端末で有効なログインに戻る案内は認証失敗に数えません。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/local_chat_passkeys.py",
+    "tests/ops/test_local_chat_passkeys.py"
+  ]
+}

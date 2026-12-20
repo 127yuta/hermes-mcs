@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "施設巡回の実績時刻と、予定に戻す訪問の担当や時刻を確認",
+  "summary": "施設巡回のカードで、入居者ごとの実際の開始・終了時刻と、翌日に終了したかどうかを確認できます。予定の訪問と巡回で日付・担当・開始時刻が異なるときは、まとめて実施済みにできません。",
+  "upgrade": "追加設定は不要です。登録済みの訪問は自動で変更しません。巡回と異なる予定が残っている場合は、個別の訪問を確認するか、「巡回を編集」で予定をそろえてください。",
+  "details": [
+    "実施や中止から予定に戻すとき、巡回と予定が合わない場合や巡回が実施済み・中止の場合は、確認画面で巡回から外れることを示し、個別の予定として保存します。",
+    "不在期間中の一括取り消しを元に戻すときも、巡回と予定が合わない訪問は個別に戻します。実施済みや中止の巡回は、これまでどおり一括復元の対象外です。",
+    "確認後に巡回から外れるかどうかが変わった場合は、保存を止めます。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_visits.py", "mcs/homecare/core/homecare_rounds.py", "mcs/homecare/core/homecare_visit_batches.py", "mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/patient_visits.js", "mcs/views/local_chat/schedule.js"]
+}

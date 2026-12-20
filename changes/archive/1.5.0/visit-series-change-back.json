@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "繰り返し条件の変更時に対象外の予定を残さず、元に戻した日を再び予定にする",
+  "summary": "訪問の曜日・終了日・除外日を変更すると、変更前の条件だけに合う未編集の予定を取り消します。条件を戻すと、その変更で取り消した予定だけを元に戻します。",
+  "details": [
+    "過去の実績、手で変更した予定、入院や個別の操作で取り消した訪問は変えません。",
+    "予定の点検では、除外日や取り消した日だけで「訪問予定あり」と判断しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/core/homecare_series.py",
+    "mcs/homecare/core/homecare_checks.py",
+    "tests/homecare/test_homecare_series.py",
+    "tests/homecare/test_homecare_checks.py"
+  ]
+}

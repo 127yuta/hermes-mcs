@@ -264,12 +264,11 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False, c
     if mids:
         import confirmation_view
         shared = {}
-        for mid in mids:
-            for record in confirmation_view.confirmations(db, [mid], as_of=time.time()).get(mid, []):
-                if record["source"] in ("local_round", "outside"):
-                    key = record.get("state") or record.get("kind") or record["source"]
-                    if key not in shared or record["at"] > shared[key]["at"]:
-                        shared[key] = record
+        for records in confirmation_view.shared_records(db, mids, as_of=time.time()).values():
+            for record in records:
+                key = record.get("state") or record.get("kind") or record["source"]
+                if key not in shared or record["at"] > shared[key]["at"]:
+                    shared[key] = record
         staff_names = homecare_actor_names(record["actor_ref"] for record in shared.values())
 
         def shared_actor_label(ref):

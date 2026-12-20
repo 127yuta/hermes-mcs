@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "一部の部屋だけを締め直してもほかの未確認を翌日に引き継ぐ",
+  "summary": "日次締めの対象を部屋ごとに記録し、各部屋で最後に締めた時点の未確認を翌日へ引き継ぎます。未確認がなくなった部屋は繰越から外れます。",
+  "details": [
+    "対象範囲を記録していない旧版では、最新の旧記録に残った未確認を使います。すでに確認した投稿を古い版から復活させません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/core/ledger_table_ddl.py",
+    "mcs/ops/commands/mcs_operations.py",
+    "mcs/ops/local_chat/local_chat_closing.py",
+    "mcs/views/closing_view.py",
+    "tests/views/test_closing_carryover.py"
+  ]
+}

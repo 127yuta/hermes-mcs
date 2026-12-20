@@ -1,6 +1,7 @@
 """担当タスク・未確認カード・患者検索の一覧表示を組み立てる。"""
 from __future__ import annotations
 
+import json
 import re
 import time
 from datetime import datetime
@@ -8,6 +9,7 @@ from mcs_contract import project_url
 from mcs_queries import JST
 from mcs_util import fold_map, search_fold
 from stamp_format import stamp_counts
+import initial_import_state
 import notify_render
 from followup_queue import assignee_matches, norm_name
 from notify_render import render_source_generation, source_fingerprint
@@ -103,6 +105,26 @@ def _card_link(card) -> str | None:
 UNACKED_WINDOW_S = 7 * 86400
 
 
+def _current_unacked(db, rows):
+    """Check pending replies once per scoped project, preserving card order."""
+    candidates = []
+    by_project = {}
+    # A click on another card can observe new source material before sweep
+    # persists this card's generation. Its older acknowledgement is stale.
+    for row in rows:
+        pending = set()
+        if row["acknowledged"] and render_source_generation(row, source_fingerprint(db, row)) == row["source_generation"]:
+            pending = set(json.loads(row["pending_replies"] or "[]"))
+            if not pending:
+                continue
+            by_project.setdefault(row["project_id"], set()).update(pending)
+        candidates.append((row, pending))
+    quiet = {pid: initial_import_state.quiet_notification_ids(db, pid, ids)
+             for pid, ids in by_project.items()}
+    return [{**row, "reply_waiting": bool(pending)} for row, pending in candidates
+            if not pending or pending - quiet[row["project_id"]]]
+
+
 def unacked_view(db, transport, now=None, projects=None,
                  member_names=None) -> dict:
     """🗂 delivered thread/signal cards created or content-rendered within the window whose
@@ -123,12 +145,13 @@ def unacked_view(db, transport, now=None, projects=None,
                  AND m.shown=(SELECT shown FROM notification_view_manifests
                               WHERE card_id=c.card_id
                               ORDER BY manifest_id DESC LIMIT 1)) AS acknowledged,
-               (c.transport='slack' AND c.kind='thread'
+               CASE WHEN c.transport='slack' AND c.kind='thread'
                 AND CASE WHEN json_valid(c.anchor_key)
                          THEN json_extract(c.anchor_key,'$.source') END IS NULL
-                AND EXISTS (SELECT 1 FROM messages pending
+                THEN (SELECT json_group_array(pending.message_id) FROM messages pending
                     WHERE pending.project_id=c.project_id AND pending.parent_id=c.root_message_id
                       AND pending.body_state IS NOT 'deleted'
+                      AND COALESCE(pending.notify_age_excluded,0)=0
                       AND NOT EXISTS (SELECT 1 FROM notification_cards reply
                           WHERE reply.card_key=c.card_key || '|reply:' || pending.message_id
                             AND reply.kind='thread' AND reply.transport=c.transport
@@ -149,7 +172,7 @@ def unacked_view(db, transport, now=None, projects=None,
                                      THEN json_extract(reply.anchor_key,'$.source') END=pending.message_id
                             AND reply.message_id IS NOT NULL AND reply.thread_id=c.thread_id
                             AND reply.thread_state='created'
-                            AND reply.delivery_state IN ('delivered','update_failed')))) AS pending_replies
+                            AND reply.delivery_state IN ('delivered','update_failed'))) END AS pending_replies
            FROM notification_cards c
            LEFT JOIN notification_triage t
              ON t.card_id=c.card_id AND t.state='assigned'
@@ -162,14 +185,7 @@ def unacked_view(db, transport, now=None, projects=None,
            ORDER BY c.created_at, c.card_id""",
         (transport, now - UNACKED_WINDOW_S, now - UNACKED_WINDOW_S)).fetchall()
     rows = _in_scope(rows, projects)
-    # A click on another card can observe new source material before sweep
-    # persists this card's generation. Its older acknowledgement is stale.
-    current = []
-    for row in rows:
-        changed = bool(row["acknowledged"]) and render_source_generation(row, source_fingerprint(db, row)) != row["source_generation"]
-        if not row["acknowledged"] or changed or row["pending_replies"]:
-            current.append({**row, "reply_waiting": bool(row["acknowledged"] and not changed and row["pending_replies"])})
-    rows = current
+    rows = _current_unacked(db, rows)
     groups: dict = {}
     for r in rows:
         groups.setdefault(r["project_id"], []).append(r)

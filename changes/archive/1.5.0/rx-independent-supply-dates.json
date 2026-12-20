@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "別の処方元に対する有効な日付補正を保持",
+  "summary": "直近の処方で期間を計算できなくても、別の処方元に対する薬剤師の次回日・薬切れ日の補正を確認できます。",
+  "details": [
+    "薬切れ日の補正だけがある場合は、休日準備で次回日を計算できない患者に含めます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_expected.py",
+    "mcs/homecare/pharmacy/pharmacy_holiday_prep.py",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_previsit.js",
+    "tests/homecare/test_pharmacy_expected_acceptance.py"
+  ]
+}

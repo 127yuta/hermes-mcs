@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "薬局の直接連絡と訪問作業の一覧を閲覧範囲に限定",
+  "summary": "閲覧できるルームを限定している場合、直接連絡と訪問作業の一覧には、そのルームに紐づく患者の記録だけを表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["一覧をページに分ける前に閲覧範囲外の記録を除きます。事業所全体での表示は変わりません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_api.py", "mcs/homecare/pharmacy/pharmacy_cooperation.py", "mcs/homecare/pharmacy/pharmacy_episodes.py"]
+}

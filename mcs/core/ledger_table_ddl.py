@@ -386,6 +386,9 @@ CREATE TABLE IF NOT EXISTS daily_closings(
   uncounted_json TEXT NOT NULL,
   at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_daily_closings_date ON daily_closings(close_date,version);
+CREATE TABLE IF NOT EXISTS daily_closing_scopes(
+  closing_id INTEGER PRIMARY KEY REFERENCES daily_closings(closing_id),
+  project_ids_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS round_confirmations(
   confirmation_id INTEGER PRIMARY KEY AUTOINCREMENT,
   message_id INTEGER NOT NULL,

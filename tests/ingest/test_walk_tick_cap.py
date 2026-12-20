@@ -8,10 +8,11 @@ import pytest
 import collection_stages
 import frontier_retry
 import health_report
+import job_ops
 import session_recovery
 import mcs_contract
 import run_check
-from ingest_testkit import _ledger, _message
+from ingest_testkit import _ledger, _message, _unread_patient
 
 ROTATION = [[1, 2, 3], [4, 5, 6], [7, 1, 2]]
 
@@ -222,6 +223,64 @@ def test_long_missing_room_is_set_aside_for_review_without_incomplete_collection
     assert health_report.collection(result)["frontier_review"] == []
 
 
+@pytest.mark.parametrize("advance", [0, -60])
+def test_review_hold_survives_repeated_or_earlier_snapshot_time(missing_walk, advance):
+    _reach_review(missing_walk)
+    seen, result = missing_walk(advance=advance)
+    assert not seen and result["frontier_review"] == [1]
+    assert missing_walk(listed=True, probe=None, history=None)[0] == ["probe", "backfill"]
+
+
+def test_discovery_releases_review_before_next_unlisted_walk(db, missing_walk):
+    _reach_review(missing_walk)
+    job_ops.seed_discovery(db)
+    result = {"errors": [], "frontier_review": [1]}
+    adapter = SimpleNamespace(list_projects=lambda: [_unread_patient(1)])
+    job_ops.run_discovery(adapter, db, result, time.monotonic() + 600)
+    assert not result["errors"] and result["frontier_review"] == []
+    assert missing_walk()[0] == ["probe", "backfill"]
+
+
+def test_return_is_persisted_even_if_session_ends_before_finish(db, missing_walk):
+    _reach_review(missing_walk)
+    snapshot = mcs_contract.UnreadSnapshot(1800200000, [], [_unread_patient(1)])
+    assert frontier_retry.for_snapshot(db, snapshot) is not None
+    # An expired session aborts the probe without calling finish().
+    assert missing_walk()[0] == ["probe", "backfill"]
+
+
+def test_return_survives_interruption_during_unread_fetch(db):
+    db.artifact_add(frontier_retry.KIND, '{"1":[15,1800000000],"2":[15,1800000000]}')
+    room = _unread_patient(1)
+    snap = mcs_contract.UnreadSnapshot(1800200000, [room], [room])
+
+    def interrupted(*args, **kwargs):
+        raise InterruptedError()
+
+    adapter = SimpleNamespace(list_unread=lambda: snap, fetch_unread_messages=interrupted)
+    with pytest.raises(InterruptedError):
+        collection_stages.stage_unread(adapter, db, {"errors": [], "incomplete": []},
+                                       time.monotonic() + 60, db.begin_run(None))
+    next_snapshot = mcs_contract.UnreadSnapshot(1800200480, [], [_unread_patient(3)])
+    assert frontier_retry.for_snapshot(db, next_snapshot).review == {2}
+
+
+@pytest.mark.parametrize("elapsed", [frontier_retry.WAIT_S - 1, frontier_retry.WAIT_S])
+def test_missing_room_outside_the_walk_window_still_counts_as_incomplete(db, missing_walk, elapsed):
+    for _ in range(frontier_retry.STRIKES):
+        missing_walk()
+    snapshot = mcs_contract.UnreadSnapshot(1800000000 + frontier_retry.STRIKES * 480 + elapsed, [],
+                                           [SimpleNamespace(project_id=2)])
+    retry = frontier_retry.for_snapshot(db, snapshot)
+    assert retry.window([{"project_id": 2}]) == [{"project_id": 2}]
+    result = {"incomplete": [], "snapshot_ts": snapshot.timestamp}
+    retry.finish(result)
+    assert result["incomplete"] == [1]
+    assert result.get("frontier_waiting", 0) == int(elapsed < frontier_retry.WAIT_S)
+    assert health_report.collection(result)["collection"] == "incomplete"
+    assert missing_walk(advance=frontier_retry.WAIT_S, probe=None, history=None)[1]["incomplete"] == []
+
+
 def test_review_record_is_dropped_once_the_patient_is_archived(db, missing_walk):
     _reach_review(missing_walk)
     assert missing_walk()[1]["frontier_review"] == [1]
@@ -236,7 +295,33 @@ def test_review_record_is_dropped_once_the_patient_is_archived(db, missing_walk)
 def test_review_hold_survives_a_walk_without_a_usable_listing(db, missing_walk):
     # An unusable listing (as after an outage) restarts the streaks, not a room already set aside.
     _reach_review(missing_walk)
-    assert missing_walk(empty=True)[0] == ["probe", "backfill"]
+    seen, result = missing_walk(empty=True)
+    assert seen == ["probe", "backfill"]
+    assert health_report.collection(result)["frontier_review"] == [1]
     seen, result = missing_walk()
     assert not seen and result["frontier_review"] == [1]
     assert health_report.collection(result)["collection"] == "ok"
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_return_during_outage_catchup_clears_only_the_returning_rooms_hold(db, missing_walk, listed):
+    _reach_review(missing_walk)
+    # The catch-up uses a real listing but does not count paired failures.
+    snapshot = mcs_contract.UnreadSnapshot(1800200000, [], [SimpleNamespace(project_id=1 if listed else 2)])
+    caught_up = {"incomplete": []}
+    assert frontier_retry.for_snapshot(db, snapshot, enabled=False, result=caught_up) is None
+    assert health_report.collection(caught_up)["frontier_review"] == ([] if listed else [1])
+    seen, result = missing_walk(advance=200000, probe=None, history=None)
+    assert seen == (["probe", "backfill"] if listed else [])
+    assert result.get("frontier_review", []) == ([] if listed else [1])
+
+
+def test_no_paired_walk_drops_archived_review_room(db, missing_walk):
+    _reach_review(missing_walk)
+    with db.db:
+        db.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    result = {"incomplete": []}
+    assert frontier_retry.for_snapshot(db, mcs_contract.UnreadSnapshot(1800200000, [], []),
+                                       enabled=False, result=result) is None
+    assert health_report.collection(result)["frontier_review"] == []
+    assert db.artifacts(frontier_retry.KIND)[0]["content"] == "{}"

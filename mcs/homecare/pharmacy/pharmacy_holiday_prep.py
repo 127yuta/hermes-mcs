@@ -15,10 +15,17 @@ def _basis(expectation):
 
 
 def _row(patient_id, name, expectation):
-    return {"patient_id": patient_id, "name": name, "expected": expectation["expected"],
-            "adjusted": expectation.get("adjusted"), "label": expectation.get("label", ""),
-            "pairs": expectation.get("pairs"), "basis": expectation.get("basis"),
-            "first_runout": expectation.get("first_runout")}
+    row = {"patient_id": patient_id, "name": name, "expected": expectation["expected"],
+           "adjusted": expectation.get("adjusted"), "label": expectation.get("label", ""),
+           "pairs": expectation.get("pairs"), "basis": expectation.get("basis"),
+           "first_runout": expectation.get("first_runout")}
+    # Keep the calculated basis of either correction, without the patient record's free-text reason.
+    first = row["first_runout"]
+    if first and first.get("human_adjustment"):
+        row["first_runout"] = {**first, "human_adjustment": {"calculated": first["human_adjustment"]["calculated"]}}
+    if correction := expectation.get("human_adjustment"):
+        row["human_adjustment"] = {"calculated": correction["calculated"]}
+    return row
 
 
 def _expectations(db):
@@ -35,7 +42,7 @@ def _expectations(db):
     computed, uncomputable = [], []
     for patient_id, name in active:
         expectation = expectations.get(patient_id)
-        if expectation is None:
+        if expectation is None or _basis(expectation) is None:
             uncomputable.append({"patient_id": patient_id, "name": name})
         else:
             computed.append(_row(patient_id, name, expectation))

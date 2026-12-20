@@ -261,6 +261,19 @@ def test_comm_concentration_opens_when_two_professions_newly_enter_below_the_vol
     assert "医師・薬剤師" in sig["note"]
 
 
+def test_comm_concentration_compares_each_profession_in_both_windows(led):
+    _msg(led.db, 5100, ts=NOW - 10 * DAY, chash="base1", prof="看護師")
+    _msg(led.db, 5101, ts=NOW - 3600, chash="new1", prof=" 医師, 薬剤師 , , 医師 ")
+    led.ensure_patient(2)
+    _msg(led.db, 5102, pid=2, ts=NOW - 10 * DAY, chash="base2", prof="看護師, 医師")
+    _msg(led.db, 5103, pid=2, ts=NOW - 3600, chash="known1", prof="看護師")
+    _msg(led.db, 5104, pid=2, ts=NOW - 3500, chash="known2", prof="医師")
+
+    assert _ev(led)["open"] == 1
+    sig = mcs_signals.current_open(led.db)["items"][0]
+    assert sig["project_id"] == 1 and sig["type"] == "comm_concentration"
+    assert sig["context"]["new_professions"] == ["医師", "薬剤師"]
+
 
 @pytest.mark.parametrize("gap", ["job", "head_failed", "head_stalled", "partial_body", "reply_gap"])
 def test_posting_silence_excludes_recorded_acquisition_gaps(led, gap):

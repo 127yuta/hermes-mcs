@@ -20,15 +20,24 @@ def _mark(kind, count, refs):
             "refs": refs[:MAX_REFS], "ref_count": len(refs)}
 
 
-def _add_mark(day_marks, kind, count, refs):
-    # same-kind marks of one day stay a single chip; ``ref_count`` keeps the full number
-    mark = next((item for item in day_marks if item["kind"] == kind), None)
+def add_mark(marks, kind, count, refs, *, ref_count=None):
+    """Combine same-kind marks without expanding the board's bounded list of jump targets."""
+    mark = next((item for item in marks if item["kind"] == kind), None)
     if mark is None:
-        day_marks.append(_mark(kind, count, refs))
-    else:
-        mark["count"] += count
-        mark["ref_count"] += len(refs)
-        mark["refs"].extend(refs[:MAX_REFS - len(mark["refs"])])
+        mark = _mark(kind, 0, [])
+        marks.append(mark)
+    mark["count"] += count
+    mark["ref_count"] += len(refs) if ref_count is None else ref_count
+    mark["refs"].extend(refs[:MAX_REFS - len(mark["refs"])])
+
+
+def status_text(counts, visit):
+    """Summarize the open items and the next planned visit once per displayed row."""
+    parts = [f"{label}{counts[kind]}" for kind, label in ITEM_KINDS.items() if counts.get(kind)]
+    if visit:
+        month, day = int(visit[5:7]), int(visit[8:10])
+        parts.append(f"次回訪問 {month}/{day}")
+    return "・".join(parts)
 
 
 def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
@@ -40,6 +49,12 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     ``state`` is ``incomplete`` whenever the patient's fetch is incomplete, so an empty cell can
     never be read as proof that nothing changed there.
     """
+    result, _, _ = board_and_visits(view, allowed, homecare_db=homecare_db, now=now, patient_ids=patient_ids)
+    return result
+
+
+def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
+    """Return the public board, upcoming visits and usable links for the facility board."""
     now = time.time() if now is None else now
     today = datetime.fromtimestamp(now, JST).date()
     days = [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
@@ -56,6 +71,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
         import homecare_links
         current, _, pairs = homecare_links.snapshot_pairs(homecare_db, patients, allowed=allowed)
     else:
+        current = []
         pairs = patient_channels.pairs(patients, separate=getattr(view, "separate_projects", ()))
 
     def primary(project_id):
@@ -93,7 +109,15 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
             day_marks = marks.setdefault(primary(row["project_id"]), {}).setdefault(row["day"], [])
             if row["project_id"] in pairs:
                 refs = [{**ref, "project_id": row["project_id"]} if isinstance(ref, dict) else ref for ref in refs]
-            _add_mark(day_marks, row["kind"], row["count"], refs)
+            add_mark(day_marks, row["kind"], row["count"], refs)
+    next_visits, upcoming = {}, {}
+    if homecare_db is not None:
+        # An unlinked resident can have a scheduled visit even when there are no MCS rooms.
+        for patient_id, visit_date in homecare_db.execute(
+                """SELECT patient_id,MIN(visit_date) FROM visits
+                   WHERE visit_date>=? AND status='planned' GROUP BY patient_id""", (days[-1],)):
+            if patient_ids is None or patient_id in patient_ids:
+                upcoming[patient_id] = visit_date
     if homecare_db is not None and patients:
         links = {}
         for row in current:
@@ -106,30 +130,11 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
         project_ids = {patient["project_id"] for patient in patients}
         for row in rows:
             for project_id in links.get(row["patient_id"], set()) & project_ids:
-                _add_mark(marks.setdefault(project_id, {}).setdefault(row["visit_date"], []),
-                          "visit", 1, [{"visit_id": row["visit_id"]}])
-        # the next planned visit may lie beyond the seven-day window, so it is read on its own
-        next_visits = {}
-        for row in homecare_db.execute(
-                """SELECT patient_id,MIN(visit_date) AS visit_date FROM visits
-                   WHERE visit_date>=? AND status='planned' GROUP BY patient_id""", (today.isoformat(),)):
-            for project_id in links.get(row["patient_id"], set()) & project_ids:
-                next_visits[project_id] = min(row["visit_date"], next_visits.get(project_id, row["visit_date"]))
-    else:
-        next_visits = {}
-
-    def status_for(project_id):
-        parts = []
-        counts = open_counts.get(project_id, {})
-        for kind, label in ITEM_KINDS.items():
-            count = counts.get(kind, 0)
-            if count:
-                parts.append(f"{label}{count}")
-        visit = next_visits.get(project_id)
-        if visit:
-            month, day = int(visit[5:7]), int(visit[8:10])
-            parts.append(f"次回訪問 {month}/{day}")
-        return "・".join(parts)
+                day_marks = marks.setdefault(project_id, {}).setdefault(row["visit_date"], [])
+                add_mark(day_marks, "visit", 1, [{"visit_id": row["visit_id"]}])
+        for patient_id, visit_date in upcoming.items():
+            for project_id in links.get(patient_id, set()) & project_ids:
+                next_visits[project_id] = min(visit_date, next_visits.get(project_id, visit_date))
 
     items = []
     by_id = {patient["project_id"]: patient for patient in patients}
@@ -156,10 +161,10 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
             cells.append({"date": day, "marks": by_day.get(day, []), "state": state})
         items.append({"project_id": patient["project_id"], "patient_name": patient["patient_name"],
                       "is_archived": bool(patient["is_archived"]), "fetch_state": state_row["fetch_state"],
-                      "fetch_reason": state_row["fetch_reason"], "status": status_for(project_id),
+                      "fetch_reason": state_row["fetch_reason"], "status": status_text(open_counts.get(project_id, {}), next_visits.get(project_id)),
                       "open": dict(open_counts.get(project_id, {})) if open_computed else None,
                       "next_visit": next_visits.get(project_id),
                       **({"project_ids": list(sources)} if len(sources) > 1 else {}),
                       "days": cells})
     return {"snapshot": view.meta, "days": days, "items": items, "computed": marks_computed,
-            "open_computed": open_computed}
+            "open_computed": open_computed}, upcoming, current

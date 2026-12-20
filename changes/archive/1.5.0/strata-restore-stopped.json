@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Strata 比較中にサーバーが停止した場合の復旧を修正",
+  "summary": "比較中にサーバーが異常終了して登録だけが残った場合も、管理対象の停止とポートの空きを確認できれば、比較前のモデルに戻せます。",
+  "upgrade": "設定変更は不要です。復旧待ちの場合は復旧を再実行してください。",
+  "details": ["停止状態や登録先を確認できない場合は復旧を中断します。", "比較前のモデルが応答し、処理中でないことを確認するまで復旧記録を保持します。"],
+  "refs": ["mcs/llm/transport/llm_switch.py", "scripts/evaluation/compare_local_backends.py"]
+}

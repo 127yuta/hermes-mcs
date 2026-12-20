@@ -107,6 +107,8 @@ TABLES = {
     # Derived or operational state: rebuildable or transient, carrying no audit contract.
     "patient_locations": Table(PROJECTION),
     "facility_locations": Table(PROJECTION),
+    # Disputed chart membership derived from complete MCS observations.
+    "mcs_chart_reviews": Table(PROJECTION),
     "notification_sync_state": Table(PROJECTION),
     # Answered create requests kept for a day so a resent form returns the same answer.
     "write_requests": Table(PROJECTION),

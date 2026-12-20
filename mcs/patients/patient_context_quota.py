@@ -190,8 +190,20 @@ def next_generation(db, pid, *, now):
     if type(pid) is not int or not 0 < pid < 2**63 or not _time(now):
         return unknown
     try:
-        decision = _decision(_history(db, pid, now), None, now, False)
-    except (sqlite3.Error, ValueError, TypeError, KeyError):
+        history = _history(db, pid, now)
+        decision = _decision(history, None, now, False)
+        # Midnight lifts the daily cap, but the last generation's interval can last longer.
+        if decision["reason"] == "patient_context_generation_daily_limit":
+            at_reset = _decision(history, None, decision["next_at"], False)
+            if at_reset["reason"] == "patient_context_generation_interval":
+                decision = at_reset
+        # After a clock rollback, a future row can become readable before the estimated
+        # slot and move the interval. Verify only estimates that used unresolved rows.
+        _, unresolved = history
+        at = decision["next_at"]
+        if unresolved and _time(at) and not _decision(_history(db, pid, at), None, at, False)["allowed"]:
+            return unknown
+    except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError):
         return unknown
     state = {"patient_context_generation_active": "active",
              "patient_context_generation_interval": "interval",

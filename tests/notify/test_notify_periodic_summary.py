@@ -553,6 +553,47 @@ def test_a_summary_proven_undelivered_is_carried_into_the_next_window(led):
     assert "新着 2件" in text and "一度伝えた内容" in text and "新しい内容" in text
 
 
+def test_delivery_history_read_once_and_newest_match_wins(led):
+    db = led.db
+    with db:
+        for i in range(1, 401):
+            record = {"slot": str(i), "since": i, "until": i + 1, "content_ids": [i]}
+            db.execute("INSERT INTO artifacts(artifact_id,kind,content) VALUES(?,?,?)",
+                       (i, summary.KIND, json.dumps(record)))
+            db.execute("INSERT INTO notify_outbox(kind,payload,state) VALUES(?,?,'failed')",
+                       (summary.KIND, json.dumps({"record_id": i, "slot": str(i)})))
+        db.executemany("INSERT INTO notify_outbox(kind,payload,state) VALUES(?,?,?)", [
+            (summary.KIND, '{"slot":"1"}', "sent"),
+            (summary.KIND, '{"record_id":2}', "pending"),
+            (summary.KIND, '{', "failed"),
+        ])
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        deliveries = summary._latest_deliveries(db)
+        assert summary._reported_until(db, deliveries) == 301
+        assert summary._missed_delivery_content_ids(db, deliveries) == set(range(3, 401))
+    finally:
+        db.set_trace_callback(None)
+    assert sum("notify_outbox" in sql.lower() for sql in queries) == 1
+
+
+def test_late_terminal_failure_survives_an_empty_slot_and_is_recovered_once(led):
+    _patient(led)
+    _post(led, 100, T - 600, facts={"summary": "合成の繰越", "meds": [{"name": "合成薬A"}]})
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    with led.db:
+        led.db.execute("UPDATE notify_outbox SET state='failed',next_try=?", (T + 7200,))
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 13, 1)) == 1
+    assert _records(led)[-1]["content_ids"] == []
+    with led.db:
+        led.db.execute("UPDATE notify_outbox SET next_try=NULL WHERE state='failed'")
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 14, 1)) == 1
+    assert _records(led)[-1]["content_ids"] == [100]
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 15, 1)) == 1
+    assert _records(led)[-1]["content_ids"] == []
+
+
 def test_a_carried_post_resolved_in_a_proven_undelivered_summary_is_carried_by_id(led):
     """A carried post can be older than the failed record's window; its first readable summary
     must still reach the next chat copy, whether it is listed or only counted."""

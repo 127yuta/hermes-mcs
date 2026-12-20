@@ -292,8 +292,10 @@ def test_chats_feed_is_newest_first_across_patients_and_processed(snapshot):
     assert times == sorted(times, reverse=True)
     row = next(item for item in page["items"] if item["message_id"] == 123)
     assert row["patient_name"] == "非対象 太郎"
+    assert row["source_hash"] == f"{123:064x}"
     first = next(item for item in page["items"] if item["project_id"] == 1)
     assert first["patient_name"] == "合成 花子"
+    assert first["generation_id"] == page["snapshot"]["generation_id"]
     # The same processing as the room timeline: summary lines, stamps and states ride on every card.
     for key in ("summary_lines", "summary_zones", "stamp_line", "summary_state", "body_text"):
         assert key in first
@@ -471,6 +473,26 @@ def test_chats_reply_pages_reach_every_reply_once_in_order(tmp_path, count, same
     assert all(row["reply_card"]["parent_id"] == row["parent_id"] for page in pages for row in page["replies"])
 
 
+def test_chats_parent_availability_reuses_room_bound_cards(tmp_path):
+    posts = [(1, 1, None, FEED_TS - 1, "deleted"), (2, 2, None, FEED_TS - 1, "full")]
+    posts += [(100 + parent, 1, parent, FEED_TS + parent, "full") for parent in (1, 2, 3)]
+    view = mcs_view.View(_feed_snapshot(tmp_path, posts))
+    statements = []
+    try:
+        view.db.set_trace_callback(statements.append)
+        replies = local_chat_view.chats(view, {1, 2})["replies"]
+    finally:
+        view.close()
+    by_parent = {row["parent_id"]: row for row in replies}
+    assert by_parent[1]["parent_available"] is True
+    assert by_parent[1]["reply_card"]["snippet"] is None
+    for parent in (2, 3):
+        assert by_parent[parent]["parent_available"] is False
+        assert by_parent[parent]["reply_card"] is None
+    assert not any(sql.startswith("SELECT project_id,message_id FROM messages WHERE project_id IN")
+                   for sql in statements)
+
+
 def test_chats_reply_cursor_is_bound_to_scope_kind_and_generation(tmp_path):
     posts = [(1, 1, None, FEED_TS, "full"), (2, 2, None, FEED_TS, "full")]
     posts += [(1000 + n, 1, 1, FEED_TS + n, "full") for n in range(35)]
@@ -568,6 +590,7 @@ def test_deleted_post_hides_retained_body_and_attachment(snapshot):
 def test_shared_summary_and_stamp_projection(snapshot, monkeypatch):
     monkeypatch.setattr(local_chat_view, "tiered_summary", lambda db, mid, **kwargs: ([f"合成要約 {mid}"], None, ()))
     result = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]
+    assert result["generation_id"] == chat.response(snapshot, {1}, "timeline", "project=1")["snapshot"]["generation_id"]
     assert result["summary_lines"] == ["合成要約 1"]
     assert result["stamp_line"] == "スタンプ 未取得"
     assert result["profession"] == "看護師"
@@ -881,7 +904,7 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
 
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
-                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat.js")
+                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
 
 
 def test_resident_static_page_preserves_script_and_style_order_with_two_requests():
@@ -896,6 +919,11 @@ def test_resident_static_page_preserves_script_and_style_order_with_two_requests
     assert js == b"\n;\n".join((chat.ASSETS / name).read_bytes() for name in _SCRIPT_ORDER)
     css, mime, _ = assets.content("workspace.css", True, [])
     assert mime.startswith("text/css")
+    assert b'img.src = "mcs-reactions.png"' in js
+    for resident in (True, False):
+        strip, media, _ = assets.content("mcs-reactions.png", resident, [])
+        assert media == "image/png" and strip.startswith(b"\x89PNG\r\n\x1a\n")
+        assert (int.from_bytes(strip[16:20], "big"), int.from_bytes(strip[20:24], "big")) == (266, 32)
     assert css == b"\n".join((chat.ASSETS / name).read_bytes() for name in ("style.css", "mcs.css", "homecare.css", "patient_profile.css"))
     assert assets.content("", False, ["gzip"])[0] == (chat.ASSETS / "index.html").read_bytes()
     assert assets.content("app.js", True, ["gzip"])[0] == (chat.ASSETS / "app.js").read_bytes()
@@ -1018,6 +1046,16 @@ def test_browser_dom_contracts():
                              env={**os.environ, "MCS_LOCAL_CHAT_VOCABULARY": json.dumps(local_chat_vocabulary.payload())})
         # The failing checks name themselves on stderr; the report carries them.
         assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
+
+
+@pytest.mark.parametrize("script", ["office_status_race.cjs", "clinical_editor_race.cjs", "emergency_contact_race.cjs"])
+def test_panel_refresh_preserves_latest_state(script):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is optional; panel refresh checks require it")
+    run = subprocess.run([node, str(Path(__file__).with_name(script))],
+                         cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
 
 
 def test_patient_header_context_is_scoped_grounded_and_readonly(snapshot):
@@ -1443,7 +1481,10 @@ def test_patient_drawer_outside_press_and_chat_column_flow():
     assert 'document.addEventListener("pointerdown"' in app
     assert 'shell.openList(false);' in app
     assert 'const keepListOpen = !mobileColumns() && document.body.classList.contains("list-open");' in chat_js
-    assert '「一覧」ボタンか、投稿の患者帯を押すと' in chat_js
+    invite = chat_js.split("function chatDeckInvite(deck) {", 1)[1].split("\n}", 1)[0]
+    assert 'el("button", "患者の列を追加"' in invite
+    assert 'shell.openList(true)' in invite
+    assert '$("patient-search")?.focus' in invite
 
 
 def test_account_menu_actions_restore_keyboard_focus():
@@ -1461,6 +1502,14 @@ def test_stale_patient_sheet_layout_hooks_are_removed():
     assert "usesPatientSheet" not in sources
     assert "patientSheet" not in sources
     assert "#viewer-tools { display: grid" not in sources
+
+
+def test_shared_post_styles_preserve_body_lines_and_summary_links():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/mcs.css").read_text(encoding="utf-8")
+    body = re.search(r"^\.post-body {([^}]+)}", css, re.M)
+    assert body and "white-space: pre-wrap" in body.group(1) and "overflow-wrap: anywhere" in body.group(1)
+    assert '.zone-source[aria-pressed="true"]' in css and ".source-mark {" in css
+    assert ".post-original > summary" in css and ".post-heading { display: flex" in css
 
 
 def test_chat_columns_use_available_width_before_scrolling_horizontally():
@@ -1481,3 +1530,35 @@ def test_patient_header_grid_has_a_real_patient_list_track():
     assert '"list name meta refresh edit"' in css
     assert '"list name refresh edit" "meta meta meta meta"' in css
     assert "grid-template-columns: auto minmax(8rem, 20rem) minmax(0, 1fr) auto auto" in css
+
+
+def test_stamp_actions_use_same_own_observation_as_admission(tmp_path):
+    import stamp_write
+    from contextlib import closing
+    path = tmp_path / "ledger.db"
+    cases = [[], ["viewed"], ["viewed", "accepted"], ["future_kind"]]
+    with closing(ledger.Ledger(str(path))) as store:
+        with store.db as db:
+            db.executemany("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(?, '合成', ?)",
+                           [(1, 0), (2, 1)])
+            for mid, kinds in enumerate(cases, 1):
+                project = 2 if mid == 1 else 1
+                db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                           "VALUES(?,?,'full',?,'合成本文')", (mid, project, f"{mid:064x}"))
+                reactions = [{"type": kind, "count": 1, "self_reacted": True} for kind in kinds]
+                raw = json.dumps({"reactions": {"value": reactions, "observed_at": 1700000000}})
+                db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) "
+                           "VALUES(?,'capture',?,1700000000)", (mid, raw))
+    snapshot = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    with closing(mcs_view.View(snapshot)) as view:
+        for mid in range(1, 5):
+            project = 2 if mid == 1 else 1
+            row = chat.response(snapshot, {1, 2}, "evidence", f"project={project}&message={mid}")["message"]
+            stamps = row["stamps"]
+            own, error = stamp_write.live_post_state(view.db, row)
+            assert stamps["state"] == "observed"
+            if mid == 1:
+                assert stamps["archived"] and error == "stamp_target_invalid"
+            else:
+                assert error is None
+                assert stamps["own_state"] == own["state"] == ("observed" if mid == 2 else "unknown")

@@ -8,7 +8,6 @@ under the collector's run lock. External attempt witnesses survive DB restoratio
 from __future__ import annotations
 
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -23,12 +22,14 @@ from message_observations import decode_metadata, get_message_metadata
 import notify_scope
 from safe_io import (STAGING_PREFIXES, STAGING_SUFFIX, atomic_write, fsync_dir,
                      publish_new_bytes, read_private_bytes)
-from stamp_contract import REACTION_LABELS, STAMP_EMOJI, normalize_reactions, options
+from site_time import observation_timestamp
+from stamp_contract import REACTION_LABELS, STAMP_EMOJI, options, own_observation as _own
 import stamp_contract
+import stamp_read
 import mcs_account
 
 KIND = "mcs_stamp_operation_v1"
-INSTANCE_KIND = "mcs_stamp_instance_v1"
+INSTANCE_KIND = stamp_read.INSTANCE_KIND
 MAX_SCOPE_OPERATIONS = 512
 MAX_FORM_POSTS = 20
 INTENT_MAX_AGE_S = 1200  # One 10-minute collection interval plus bounded collection time.
@@ -74,21 +75,6 @@ def enabled(cfg, actor=None):
     if not allowed:
         return False
     return actor is None or actor in allowed
-
-
-def _own(metadata):
-    at = metadata.get("reactions_observed_at")
-    if (metadata.get("reactions_status") != "observed" or metadata.get("last_error")
-            or type(at) not in (int, float) or not math.isfinite(at) or at <= 0):
-        return {"type": None, "state": "unknown", "observed_at": None}
-    try:
-        rows = normalize_reactions(metadata.get("reactions"))
-    except ValueError:
-        return {"type": None, "state": "unknown", "observed_at": None}
-    own = [r["type"] for r in rows if r["self_reacted"]]
-    if len(own) > 1 or any(k not in REACTION_LABELS for k in own):
-        return {"type": None, "state": "unknown", "observed_at": at}
-    return {"type": own[0] if own else None, "state": "observed", "observed_at": at}
 
 
 def _latest(db, mid):
@@ -176,21 +162,17 @@ def _validate_intent(req, *, allow_legacy_time=False):
     at = req.get("confirmed_at")
     # Only older chat envelopes predate confirmed_at. Explicit null is always invalid.
     if not allow_legacy_time or "confirmed_at" in req:
-        if type(at) not in (int, float) or not math.isfinite(at) or at <= 0:
+        if observation_timestamp(at) is None:
             return "stamp_target_invalid"
     own = req.get("expected_own")
     if (not isinstance(own, dict) or set(own) != {"type", "observed_at"}
             or (own["type"] is not None and (not isinstance(own["type"], str)
                                              or own["type"] not in REACTION_LABELS))
-            or type(own["observed_at"]) not in (int, float)
-            or not math.isfinite(own["observed_at"]) or own["observed_at"] <= 0):
+            or observation_timestamp(own["observed_at"]) is None):
         return "stamp_observation_required"
-    if req.get("op") == "add":
-        return (None if isinstance(req.get("reaction_type"), str)
-                and req["reaction_type"] in REACTION_LABELS else "stamp_type_invalid")
-    if req.get("op") == "cancel" and "reaction_type" not in req and own["type"] is not None:
-        return None
-    return "stamp_operation_invalid"
+    if req.get("op") == "cancel" and own["type"] is None:
+        return "stamp_operation_invalid"
+    return stamp_contract.operation_error(req)
 
 
 def form(db, card, cfg, actor, now, token) -> dict:
@@ -511,6 +493,32 @@ def _approved(db, req):
         return False
 
 
+def _local_snapshot_due(db, req, state):
+    """A rejection can also leave the board showing a stale stamp from before the live check."""
+    if state == "confirmed":
+        return True
+    own = _own(get_message_metadata(db, req["message_id"]))
+    return own["state"] == "observed" and own["type"] != req["expected_own"]["type"]
+
+
+def _mark_local_confirmation(db, artifact_id):
+    """Publish the final local observation with its receipt, even without a notification card."""
+    from notify_card_state import mark_snapshot_dirty
+
+    # The receipt and the capture can both change in place. Only the instance's optional metadata
+    # changes here; never edit the namespace or try to repair an unreadable object during settlement.
+    instance = stamp_read.instance_metadata(db.execute)
+    if instance is not None:
+        instance_id, meta = instance
+        meta[stamp_read.LOCAL_CONFIRMATION] = artifact_id
+        db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=? AND kind=?",
+                   (json.dumps(meta, separators=(",", ":")), instance_id, INSTANCE_KIND))
+    # Older, stamp-only databases may lack the notification publisher's dirty flag.
+    columns = {row[1]: row[5] for row in db.execute("PRAGMA table_info(notification_meta)")}
+    if "notify_dirty" in columns and columns.get("singleton") == 1:
+        mark_snapshot_dirty(db)
+
+
 def _save_outcome(ledger, artifact_id, value, state, error=None):
     settled = state in TERMINAL and value.get("state") != state
     value = {**value, "state": state, "error": error, "updated_at": time.time(),
@@ -535,6 +543,11 @@ def _save_outcome(ledger, artifact_id, value, state, error=None):
                 receipt["stamp_account_check"] = value["stamp_account_check"]
             ledger.db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
                               (canonical(receipt).decode(), req["command_id"]))
+            # Only the first terminal transition marks this artifact. A retry of result
+            # publication must not schedule another copy of the same snapshot.
+            if (settled and req["cmd"] == "ops.mcs_reaction_local"
+                    and _local_snapshot_due(ledger.db, req, state)):
+                _mark_local_confirmation(ledger.db, artifact_id)
     return value
 
 
@@ -607,7 +620,7 @@ def _publish_state(value, now):
     due = value.get("publish_next_at")
     if due is None:
         eligible = True                     # old rows are due from creation time
-    elif type(due) in (int, float) and math.isfinite(due) and 0 <= due <= now + PUBLISH_BACKOFF_CAP_S:
+    elif type(due) in (int, float) and 0 <= due <= now + PUBLISH_BACKOFF_CAP_S:
         eligible = due <= now
     else:
         eligible, repaired = True, True
@@ -772,7 +785,7 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
     desired = req.get("reaction_type") if req["op"] == "add" else None
     path = scope / (req["command_id"] + ".json")
     attempted_at = prior.get("attempted_at") if prior else None
-    if type(attempted_at) not in (int, float) or not math.isfinite(attempted_at):
+    if observation_timestamp(attempted_at) is None:
         attempted_at = now
     witness = {"command_id": req["command_id"], "payload_hash": digest,
                "namespace": namespace, "scope": [req[k] for k in ("project_id", "message_id", "mcs_user_id")],

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "隔日服用の薬切れ見込みを修正",
+  "summary": "隔日や間隔指定のある薬は、服用終了日が未入力のときに連日服用として薬切れを計算しません。",
+  "details": [
+    "終了日が入力されていれば、その日を見込みの計算に使います。",
+    "通常の処方と一緒に計算した場合は、終了日がなく除外した件数を表示します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_expected.py",
+    "mcs/views/local_chat/pharmacy.js",
+    "tests/homecare/test_pharmacy_interval_expected.py"
+  ]
+}

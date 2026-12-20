@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "別の患者の繰り返し予定に訪問が紐づくのを防止",
+  "summary": "訪問の登録と編集で、別の患者の繰り返し予定を指定した場合は保存しません。繰り返しを停止するときに別の患者の予定まで取り消されるのを防ぎます。",
+  "upgrade": "追加操作は不要です。保存済みの訪問の紐づけは自動では変更しません。",
+  "details": ["訪問と繰り返し予定の患者が一致しない場合、登録や更新は入力エラーになります。"],
+  "refs": ["mcs/homecare/core/homecare_visits.py", "tests/homecare/test_homecare_series.py"]
+}

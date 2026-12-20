@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "訪問日まで投稿を取得できていない部屋を未取得に数える",
+  "summary": "訪問記録の候補を探すとき、投稿の取得範囲が訪問日に届かない場合や取得が途中の部屋は未取得件数に含めます。取得済みの投稿は引き続き候補に使います。",
+  "details": [
+    "履歴の下限が未記録のときも、投稿がなかったとは扱いません。閲覧範囲と個別の部屋の判定は従来どおりです。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "tests/homecare/test_homecare_post_suggestions.py",
+    "tests/views/test_patient_channels.py"
+  ]
+}

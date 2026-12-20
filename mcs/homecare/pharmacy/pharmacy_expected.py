@@ -4,8 +4,10 @@
 差は過去の見込みと実際の処方日を患者ごとに数え、中央値を「幅」として添える。
 決まった計算だけで行い、推論は使わない。"""
 import datetime
+import json
 import statistics
 
+import pharmacy_directions
 from pharmacy_prescriptions import EFFECTIVE
 import pharmacy_sources as sources
 
@@ -13,6 +15,11 @@ import pharmacy_sources as sources
 # A line whose kind is not recorded yet ('') still counts, as before kinds existed.
 _COUNTED_KINDS = ("regular", "")
 _FORECAST = f"{EFFECTIVE} AND prescription_kind <> 'temporary'"
+
+
+def _interval_without_end(line):
+    """An interval or a 181 alternate-day instruction is not a count of consecutive calendar days."""
+    return not line["ended_on"] and any(pharmacy_directions.spacing(line))
 
 
 def _period_end(row):
@@ -28,6 +35,8 @@ def _line_end(line, issued_on):
     is entered — the issue day standing in for it. The substitution is named, never silent."""
     if line["ended_on"]:
         return {"end": datetime.date.fromisoformat(line["ended_on"]), "derivation": "entered_end", "days": line["days"]}
+    if _interval_without_end(line):
+        return None
     end = _period_end({**dict(line), "issued_on": issued_on})
     if end is None:
         return None
@@ -55,23 +64,28 @@ def _counted_ends(lines, issued_on):
     for line in lines:
         if (line["line_kind"] or "") not in _COUNTED_KINDS:
             continue
-        found = _line_end(line, issued_on)
+        try:
+            found = _line_end(line, issued_on)
+        except (ValueError, OverflowError):
+            return None
         if found:
+            # Neither date can be inferred safely if a counted period or its following
+            # day is out of range. Never substitute a shorter line from the same day.
+            if found["end"] == datetime.date.max:
+                return None
             ends.append({**found, "drug_name": line.get("drug_name") or "", "position": line.get("position")})
     return ends
 
 
-def _first_runout(lines, issued_on):
+def _first_runout(ends):
     """The first day any counted line's supply can be out: a short line must not sink under the longest one.
 
     The date is the day after the earliest end, same reading as the next-prescription expectation, but it is a
     physical supply fact — the patient's pickup trend never adjusts it."""
-    ends = _counted_ends(lines, issued_on)
-    if not ends:
-        return None
-    first = min(ends, key=lambda item: item["end"])
+    first, owner = min(ends, key=lambda pair: pair[0]["end"])
     return {"date": (first["end"] + datetime.timedelta(days=1)).isoformat(), "end": first["end"].isoformat(),
-            "derivation": first["derivation"], "drug_name": first["drug_name"], "position": first["position"]}
+            "derivation": first["derivation"], "drug_name": first["drug_name"], "position": first["position"],
+            "prescription_id": owner["prescription_id"], "institution": owner.get("institution") or ""}
 
 
 def _effective_many(db, patient_ids):
@@ -87,10 +101,15 @@ def _effective_many(db, patient_ids):
         "ORDER BY patient_id, issued_on, prescription_id", ids)]
     lines = {row["prescription_id"]: [] for row in prescriptions}
     for line in db.execute(
-            "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind "
+            "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,l.interval_days,"
+            "CASE WHEN l.ended_on IS NULL AND json_array_length(l.direction,'$.supplements')>0 "
+            "THEN l.direction END AS direction "
             "FROM pharmacy_prescription_lines l "
             f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id IN ({marks}) AND {_FORECAST}", ids):
-        lines[line["prescription_id"]].append(dict(line))
+        item = dict(line)
+        if item["direction"]:
+            item["direction"] = json.loads(item["direction"])
+        lines[item["prescription_id"]].append(item)
     # Source merges resolve once for every patient: the grouping key follows one hop like key_of does.
     merges = {row["source_id"]: row["merged_into"] for row in db.execute(
         "SELECT source_id,merged_into FROM pharmacy_rx_sources WHERE merged_into IS NOT NULL")}
@@ -131,24 +150,37 @@ def _next_detail(prescriptions):
     latest = prescriptions[-1]
     latest_issued = latest["issued_on"]
     latest_rows = [row for row in prescriptions if row["issued_on"] == latest_issued]
-    latest_lines = [line for row in latest_rows for line in row["lines"]]
     # Two prescriptions can share one issue day (two hospitals the same day): the expectation reads
     # every line of that day, but the provenance belongs to the prescription the longest line came from —
     # never the day's other prescription wearing an end date it did not write.
-    ends = [(item, row) for row in latest_rows for item in _counted_ends(row["lines"], latest_issued)]
+    ends = []
+    for row in latest_rows:
+        counted = _counted_ends(row["lines"], latest_issued)
+        if counted is None:
+            return None, None
+        ends.extend((item, row) for item in counted)
     if not ends:
         return None, None
     longest, owner = max(ends, key=lambda pair: pair[0]["end"])
     expected = longest["end"] + datetime.timedelta(days=1)
-    counted_without_days = sum(1 for line in latest_lines
-                               if (line["line_kind"] or "") in _COUNTED_KINDS
-                               and not line["ended_on"] and type(line["days"]) is not int)
+    # Keep missing day counts distinct from interval courses excluded for lack of an end date.
+    counted_without_days = interval_without_end = 0
+    for row in latest_rows:
+        for line in row["lines"]:
+            if (line["line_kind"] or "") not in _COUNTED_KINDS or line["ended_on"]:
+                continue
+            if _interval_without_end(line):
+                interval_without_end += 1
+            elif type(line["days"]) is not int:
+                counted_without_days += 1
     basis = {"prescription_id": owner["prescription_id"], "issued_on": latest["issued_on"],
              "institution": owner.get("institution") or "", "end": longest["end"].isoformat(),
              "derivation": longest["derivation"], "days": longest["days"],
              "period_confirmed": owner.get("period_confirmed_by") is not None,
              "counted_without_days": counted_without_days,
-             "first_runout": _first_runout(latest_lines, latest_issued)}
+             "first_runout": _first_runout(ends)}
+    if interval_without_end:
+        basis["interval_without_end"] = interval_without_end
     return expected.isoformat(), basis
 
 
@@ -159,17 +191,14 @@ def _by_source(prescriptions):
     spelling, marked so the reader can tell a confirmed link from a bare text."""
     groups = {}
     for row in prescriptions:
-        if row["_source_key"] is not None:
-            key, linked = f"source:{row['_source_key']}", True
-        else:
-            key, linked = f"text:{row['institution']}|{row.get('department') or ''}", False
-        groups.setdefault((key, linked), []).append(row)
+        groups.setdefault(_source_group_key(row), []).append(row)
     out = []
-    for (key, linked), rows in sorted(groups.items()):
+    for key, rows in sorted(groups.items()):
         expected, basis = _next_detail(rows)
         if expected is None:
             continue
-        out.append({"key": key, "linked": linked, "institution": rows[-1].get("institution") or "",
+        out.append({"key": key, "linked": rows[-1]["_source_key"] is not None,
+                    "institution": rows[-1].get("institution") or "",
                     "expected": expected, "basis": basis})
     return out
 
@@ -182,18 +211,25 @@ def _next(prescriptions):
 def variance(db, patient_id):
     """The median gap in days between expected and actual prescription dates of the past, per patient.
 
-    Pairs each prescription with the one before it: expectation from the earlier one's lines,
-    actual is the later one's issued_on. Needs at least two pairs to say anything."""
+    Pair consecutive issue days. As for the current expectation, the longest counted line
+    of the entire earlier day sets its expectation. Needs at least two pairs to say anything."""
     return _variance(_effective(db, patient_id))
 
 
 def _variance(prescriptions):
+    by_day = {}
+    for row in prescriptions:  # already ordered by issue day
+        by_day.setdefault(row["issued_on"], []).extend(row["lines"])
     gaps = []
-    for previous, current in zip(prescriptions, prescriptions[1:]):
-        expected = _expected_after(previous["lines"], previous["issued_on"])
+    days = list(by_day)
+    for previous, current in zip(days, days[1:]):
+        expected = _expected_after(by_day[previous], previous)
         if expected is None:
             continue
-        actual = datetime.date.fromisoformat(current["issued_on"])
+        try:
+            actual = datetime.date.fromisoformat(current)
+        except ValueError:
+            continue
         gaps.append((actual - expected).days)
     if len(gaps) < 2:
         return None
@@ -219,7 +255,11 @@ def _live_adjustments(adjustment_rows, prescriptions):
     live = []
     for adjustment in adjustment_rows:
         basis = by_id.get(adjustment["basis_prescription_id"])
-        if basis is not None and newest.get(_source_group_key(basis)) == adjustment["basis_prescription_id"]:
+        if basis is None or newest.get(_source_group_key(basis)) != adjustment["basis_prescription_id"]:
+            continue
+        # An edit may have removed the last countable line. A different source's
+        # calculable supply must not revive a correction with no basis of its own.
+        if expected_after(basis["lines"], basis["issued_on"]) is not None:
             live.append(adjustment)
     return live
 
@@ -234,9 +274,9 @@ def _apply_adjustments(result, adjustments):
     pretends to be a calculation, and the pickup trend never bends the pharmacist's own word."""
     if not adjustments or result is None:
         return result
-    for kind, apply in (("next", True), ("runout", bool(result.get("first_runout")))):
+    for kind in ("next", "runout"):
         live = sorted((a for a in adjustments if a["kind"] == kind), key=lambda a: a["adjusted_on"])
-        if not live or not apply:
+        if not live:
             continue
         adjustment = live[0]
         correction = {"adjustment_id": adjustment["adjustment_id"], "kind": adjustment["kind"],
@@ -252,24 +292,28 @@ def _apply_adjustments(result, adjustments):
             # calculated line's identity stays with the calculation it replaces, inside the correction,
             # so the corrected date never stands next to a drug it says nothing about (a correction
             # written from one hospital's supply must not read as another hospital's drug running out).
-            correction["calculated"] = dict(result["first_runout"])
+            correction["calculated"] = result["first_runout"]
             result["first_runout"] = {"date": adjustment["adjusted_on"], "human_adjustment": correction}
     return result
 
 
 def _with_width(prescriptions, adjustments=()):
-    """The width-adjusted expectation of one already-read history; None when nothing is computable."""
+    """Keep live corrections even when the newest supply has no computable end."""
     expected, basis = _next_detail(prescriptions)
-    if expected is None:
+    live = _live_adjustments(adjustments, prescriptions) if adjustments else []
+    if expected is None and not live:
         return None
-    stats = _variance(prescriptions)
-    result = {"expected": expected, "basis": basis, "first_runout": basis["first_runout"],
+    stats = _variance(prescriptions) if expected is not None else None
+    result = {"expected": expected, "basis": basis, "first_runout": basis["first_runout"] if basis else None,
               "by_source": _by_source(prescriptions)}
     if stats:
-        day = datetime.date.fromisoformat(expected) + datetime.timedelta(days=int(stats["median_gap"]))
-        result.update({"adjusted": day.isoformat(), "median_gap": stats["median_gap"], "pairs": stats["pairs"],
-                       "label": stats["label"]})
-    return _apply_adjustments(result, _live_adjustments(adjustments, prescriptions))
+        try:
+            day = datetime.date.fromisoformat(expected) + datetime.timedelta(days=int(stats["median_gap"]))
+        except OverflowError:
+            pass  # The unadjusted date and any live pharmacist's correction are still valid.
+        else:
+            result.update({"adjusted": day.isoformat(), **stats})
+    return _apply_adjustments(result, live)
 
 
 def expected_with_width(db, patient_id):
@@ -279,8 +323,8 @@ def expected_with_width(db, patient_id):
 
 def expected_with_width_many(db, patient_ids):
     """The same reading for many patients in a constant number of queries, however many are asked for (#624)."""
-    import pharmacy_supply  # deferred: supply does not depend on this module
+    import pharmacy_supply  # deferred: adjustment writes use expected_after
     histories = _effective_many(db, patient_ids)
-    adjustments = pharmacy_supply.uncancelled(db, patient_ids)
+    adjustments = pharmacy_supply.uncancelled(db, histories)
     return {patient_id: _with_width(rows, adjustments.get(patient_id, ()))
             for patient_id, rows in histories.items()}

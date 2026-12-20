@@ -2,6 +2,7 @@
 import pytest
 
 import homecare_catalog
+import homecare_links
 import homecare_records
 import homecare_store
 import homecare_suggestions as suggestions
@@ -74,6 +75,7 @@ def test_accept_runs_target_op_in_same_entry(world):
     """採用は homecare_api.write と同じ入口を通し、束ねられた書込みと候補の決定が同じ取引に入る。"""
     import homecare_api
     db, actor, pid = world
+    homecare_links.link(db, pid, 11, actor=actor)
     payload = {"op": "visit.create",
                "body": {"values": {"patient_id": pid, "kind": "pharmacy.home_visit",
                                    "visit_date": "2026-01-12", "start_time": "10:00"}}}
@@ -85,7 +87,7 @@ def test_accept_runs_target_op_in_same_entry(world):
                                  "overrides": {"values": {"patient_id": pid, "kind": "pharmacy.home_visit",
                                                           "visit_date": "2026-01-12", "start_time": "11:00",
                                                           "staff_id": actor}}},
-                                registry=REGISTRY, allowed=set(), mcs_patients=[])
+                                registry=REGISTRY, allowed={11}, mcs_patients=[])
     assert result["record"]["status"] == "adopted"
     import json
     reference = json.loads(result["record"]["adopted_record_json"])
@@ -96,13 +98,14 @@ def test_accept_runs_target_op_in_same_entry(world):
     with pytest.raises(Exception):
         homecare_api.write(db, "suggestion.accept",
                            {"id": sid, "expected_version": 2, "actor": actor},
-                           registry=REGISTRY, allowed=set(), mcs_patients=[])
+                           registry=REGISTRY, allowed={11}, mcs_patients=[])
 
 
 def test_accept_failure_writes_nothing(world):
     """採用の書込みが検査で止まったとき、候補は確認待ちのままで台帳にも何も残らない（同じ取引）。"""
     import homecare_api
     db, actor, pid = world
+    homecare_links.link(db, pid, 11, actor=actor)
     payload = {"op": "visit.create",
                "body": {"values": {"patient_id": pid, "kind": "pharmacy.home_visit",
                                    "visit_date": "2026-01-12", "start_time": "10:00"}}}
@@ -114,7 +117,7 @@ def test_accept_failure_writes_nothing(world):
                            {"id": sid, "expected_version": 1, "actor": actor,
                             "overrides": {"values": {"patient_id": pid, "kind": "pharmacy.home_visit",
                                                      "visit_date": "not-a-date"}}},
-                           registry=REGISTRY, allowed=set(), mcs_patients=[])
+                           registry=REGISTRY, allowed={11}, mcs_patients=[])
     assert db.execute("SELECT COUNT(*) AS c FROM visits WHERE patient_id=?", (pid,)).fetchone()["c"] == 0
     row = db.execute("SELECT status FROM suggestions WHERE suggestion_id=?", (sid,)).fetchone()
     assert row["status"] == "pending"

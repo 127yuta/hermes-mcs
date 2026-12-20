@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "測定値を表示できない理由を区別",
+  "summary": "患者の経過で、原文の取得失敗と解析途中、照合上限による省略を区別できるようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "部屋を統合した場合も、それぞれで発生した理由を残します。"
+  ],
+  "refs": [
+    "mcs/views/patient_review_view.py",
+    "tests/views/test_patient_review_view.py"
+  ]
+}

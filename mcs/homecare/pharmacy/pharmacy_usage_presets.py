@@ -16,28 +16,23 @@ from homecare_store import Conflict, audit, read_snapshot, transaction
 from mcs_util import positive
 from patient_name_search import patient_name_key
 import pharmacy_prescriptions as prescriptions
-import pharmacy_rp as rp
-import pharmacy_usage as usage_rules
 from pharmacy_staff import require_master_editor
 
 KIND_CREATE = "pharmacy.usage-preset.create"
 KIND_UPDATE = "pharmacy.usage-preset.update"  # a restore is recorded as an update
 KIND_REMOVE = "pharmacy.usage-preset.remove"
 KIND_REORDER = "pharmacy.usage-preset.reorder"
-FIELDS = ("number", "text", "reading", "line_kind", "timings", "per_day", "interval_days")
-BREAKDOWN = ("line_kind", "timings", "per_day", "interval_days")
-LIST_FIELDS = ("preset_id", *FIELDS, "sort_order", "active", "version", "use_count", "updated_at", "updated_by_name")
-CANDIDATE_FIELDS = ("preset_id", "number", "text", *BREAKDOWN, "source")
+FIELDS = ("number", "text", "reading")
+_RETIRED = ("line_kind", "timings", "per_day", "interval_days")
+_RECORD_FIELDS = ("preset_id", *FIELDS, "sort_order", "active", "version", "created_at", "updated_at", "created_by", "updated_by")
+LIST_FIELDS = ("preset_id", *FIELDS, "sort_order", "active", "version", "updated_at", "updated_by_name")
 MAX_NUMBER = 999
 MAX_TEXT = 100
 MAX_READING = 40
-# Bounds a prescription line accepts for the same fields (pharmacy_prescriptions._clean).
-PER_DAY = (1, 24)
-INTERVAL_DAYS = (1, 31)
 # One CSV import: at most this many lines, each at most this long (design 3.7, as the adopted drugs' 3.12).
 MAX_LINES = 500
 MAX_LINE = 100
-MAX_QUERY = 100
+MAX_QUERY = 150
 LIMIT = 20
 RECENT_DAYS = 90
 # The use counts read the prescription lines of 90 days; they are kept this long per ledger and day.
@@ -48,12 +43,12 @@ _RECENT: dict = {}  # (ledger file, first day) -> (read at, {usage key: prescrip
 
 
 def _key(text):
-    """One usage however it is spaced or widened, kana in katakana: the key counts, matches and repeats use."""
+    """One usage however it is spaced or widened, kana in katakana: used for counts and matching."""
     return patient_name_key(text) or ""
 
 
 def _shown(row):
-    return {**dict(row), "timings": json.loads(row["timings"] or "[]")}
+    return {field: row[field] for field in _RECORD_FIELDS}
 
 
 def get(db, preset_id):
@@ -63,56 +58,31 @@ def get(db, preset_id):
     return _shown(row)
 
 
-def _bounded(value, bounds):
-    return value is None or (type(value) is int and bounds[0] <= value <= bounds[1])
+def _trimmed(value):
+    # SQLite length() stops at NUL and unpaired surrogates cannot be written or returned as UTF-8.
+    if not isinstance(value, str) or re.search(r"[\x00\ud800-\udfff]", value):
+        return None
+    return value.strip()
 
 
 def clean(values):
     """The stored fields of one preset; every bad field is named at once (invalid_fields)."""
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
-    bad = []
+    bad = records.unknown_fields(values, (*FIELDS, *_RETIRED))
+    bad.extend(key for key in _RETIRED if key in values)
     number = values.get("number")
     if type(number) is not int or not 1 <= number <= MAX_NUMBER:
         bad.append("number")
-    text = values.get("text")
-    text = text.strip() if isinstance(text, str) else ""
+    text = _trimmed(values.get("text")) or ""
     if not 1 <= len(text) <= MAX_TEXT:
         bad.append("text")
-    reading = values.get("reading", "")
-    reading = reading.strip() if isinstance(reading, str) else None
+    reading = _trimmed(values.get("reading", ""))
     if reading is None or len(reading) > MAX_READING:
         bad.append("reading")
-    kind = values.get("line_kind", "")
-    if not isinstance(kind, str) or kind and kind not in usage_rules.LINE_KINDS:
-        bad.append("line_kind")
-    timings = values.get("timings", [])
-    if not isinstance(timings, list) or any(not isinstance(item, str) or item not in usage_rules.TIMING_WORDS
-                                            for item in timings):
-        bad.append("timings")
-    per_day, interval_days = values.get("per_day"), values.get("interval_days")
-    if not _bounded(per_day, PER_DAY):
-        bad.append("per_day")
-    if not _bounded(interval_days, INTERVAL_DAYS):
-        bad.append("interval_days")
     if bad:
         raise InvalidFields(bad)
-    # Timings are stored as a prescription line stores them: the sorted keys.
-    return {"number": number, "text": text, "reading": reading, "line_kind": kind,
-            "timings": json.dumps(sorted(set(timings)), ensure_ascii=False), "per_day": per_day,
-            "interval_days": interval_days}
-
-
-def _read_breakdown(text):
-    """What the usage rules read from a text, kept only where a preset accepts it; never guessed."""
-    read = usage_rules.read("", text)
-    return {"line_kind": read["line_kind"], "timings": sorted(read["timings"]),
-            "per_day": read["per_day"] if _bounded(read["per_day"], PER_DAY) else None,
-            "interval_days": read["interval_days"] if _bounded(read["interval_days"], INTERVAL_DAYS) else None}
-
-
-def _has_breakdown(item):
-    return bool(item["line_kind"] or item["timings"]) or item["per_day"] is not None or item["interval_days"] is not None
+    return {"number": number, "text": text, "reading": reading}
 
 
 def _require_free_number(db, number, preset_id=None):
@@ -124,15 +94,15 @@ def _require_free_number(db, number, preset_id=None):
 
 def _insert(db, row, actor, now):
     return db.execute(
-        "INSERT INTO pharmacy_usage_presets(number,text,reading,line_kind,timings,per_day,interval_days,sort_order,"
-        "created_at,updated_at,created_by,updated_by) VALUES(?,?,?,?,?,?,?,"
+        "INSERT INTO pharmacy_usage_presets(number,text,reading,sort_order,"
+        "created_at,updated_at,created_by,updated_by) VALUES(?,?,?,"
         "(SELECT COALESCE(MAX(sort_order),0)+1 FROM pharmacy_usage_presets),?,?,?,?)",
         (*(row[field] for field in FIELDS), now, now, actor, actor)).lastrowid
 
 
 def _rewrite(db, preset_id, row, actor, now):
-    db.execute("UPDATE pharmacy_usage_presets SET number=?,text=?,reading=?,line_kind=?,timings=?,per_day=?,"
-               "interval_days=?,version=version+1,updated_at=?,updated_by=? WHERE preset_id=?",
+    db.execute("UPDATE pharmacy_usage_presets SET number=?,text=?,reading=?,"
+               "version=version+1,updated_at=?,updated_by=? WHERE preset_id=?",
                (*(row[field] for field in FIELDS), now, actor, preset_id))
 
 
@@ -256,7 +226,7 @@ def listing(db, *, today=None):
     """Every preset, removed ones last, with its use in the last 90 days and the digest a reorder sends back."""
     rows = _ordered(db)
     counts = use_counts(db, today=today)
-    items = [{**{field: row[field] for field in LIST_FIELDS if field in row}, "timings": json.loads(row["timings"]),
+    items = [{**{field: row[field] for field in LIST_FIELDS},
               "use_count": counts.get(_key(row["text"]), 0)} for row in rows]
     return {"items": items, "digest": _order_digest(rows)}
 
@@ -299,81 +269,15 @@ def _matcher(query):
     return lambda item: folded in _key(item["text"])
 
 
-def _previous_lines(db, patient_id, code_system, drug_code, rp_index, exclude_id=None, today=None):
-    """The patient's last lines of this drug, then the rp at this position in the last prescription.
-
-    ``exclude_id`` is the prescription being corrected: it is never its own previous one. A prescription dated
-    after today is still to come, not a previous one."""
-    found = []
-    if patient_id is None:
-        return found
-    last_day = _today(today).isoformat()
-
-    def latest(drug_join, drug_where, args):
-        row = db.execute(
-            f"SELECT p.prescription_id FROM pharmacy_prescriptions p {drug_join}"
-            f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} AND p.issued_on<=? AND p.prescription_id IS NOT ? "
-            f"{drug_where}ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT 1",
-            (patient_id, last_day, exclude_id, *args)).fetchone()
-        return None if row is None else prescriptions.prescription(db, row[0])["lines"]
-
-    if code_system and drug_code:
-        lines = latest("JOIN pharmacy_prescription_lines l ON l.prescription_id=p.prescription_id ",
-                       "AND l.code_system=? AND l.drug_code=? ", (code_system, drug_code))
-        if lines is not None:
-            found.extend(line for line in lines if line["code_system"] == code_system and line["drug_code"] == drug_code)
-    if rp_index is not None:
-        records.get(db, "patient", patient_id)  # an unknown patient is refused, as reading the prescriptions would
-        lines = latest("", "", ())
-        if lines is not None:
-            found.extend([line for line, number in zip(lines, rp.rp_numbers(lines)) if number == rp_index][:1])
-    return [line for line in found if (line["usage"] or "").strip()]
-
-
-def _candidate(text, preset, line, source):
-    """One candidate: a preset's row when the text is one, the line's or the preset's breakdown, else the rules'."""
-    breakdown = None
-    for origin in (line, preset):
-        if origin is not None:
-            given = {field: origin[field] for field in BREAKDOWN}
-            if _has_breakdown(given):
-                breakdown = {**given, "timings": sorted(given["timings"] or [])}
-                break
-    return {"preset_id": preset["preset_id"] if preset else None, "number": preset["number"] if preset else None,
-            "text": text, "reading": preset["reading"] if preset else "",
-            **(breakdown or _read_breakdown(text)), "source": source}
-
-
-def candidates(db, query, *, patient_id=None, code_system=None, drug_code=None, rp_index=None, exclude_id=None,
-               today=None):
-    """Up to 20 usages for a field: the patient's previous, the office's frequent, then the presets by number.
-
-    A text offered once is not offered again; a removed preset is not offered (a previous line using its
-    text comes as a free text). ``more`` counts the matches past the first 20."""
+def candidates(db, query):
+    """Active search shortcuts only. Neither past prescriptions nor stored details are suggested."""
     query = "" if query is None else query
     if not isinstance(query, str) or len(query) > MAX_QUERY:
         raise ValueError("bad_request")
     match = _matcher(query)
-    presets = [_shown(row) for row in db.execute(
-        "SELECT * FROM pharmacy_usage_presets WHERE active=1 ORDER BY number")]
-    by_key = {_key(preset["text"]): preset for preset in presets}
-    offered = []
-    for line in _previous_lines(db, patient_id, code_system, drug_code, rp_index, exclude_id, today):
-        text = line["usage"].strip()
-        offered.append(_candidate(text, by_key.get(_key(text)), line, "previous"))
-    counts = use_counts(db, today=today)
-    frequent = sorted((preset for preset in presets if counts.get(_key(preset["text"]))),
-                      key=lambda preset: (-counts[_key(preset["text"])], preset["number"]))
-    offered.extend(_candidate(preset["text"], preset, None, "frequent") for preset in frequent)
-    offered.extend(_candidate(preset["text"], preset, None, "preset") for preset in presets)
-    # Matched first, then a repeated text is folded: a number asked for is never hidden by an earlier row of the same text.
-    seen, items = set(), []
-    for item in offered:
-        item_key = _key(item["text"])
-        if item_key in seen or not match(item):
-            continue
-        seen.add(item_key)
-        items.append({field: item[field] for field in CANDIDATE_FIELDS})
+    rows = db.execute("SELECT number, text, reading FROM pharmacy_usage_presets WHERE active=1 "
+                      "ORDER BY sort_order, number")
+    items = [item for item in map(dict, rows) if match(item)]
     return {"items": items[:LIMIT], "more": max(0, len(items) - LIMIT)}
 
 
@@ -392,8 +296,8 @@ def _csv_fields(number, text, reading):
     number = unicodedata.normalize("NFKC", number.strip()) if isinstance(number, str) else number
     if isinstance(number, str) and number.isdecimal():
         number = int(number)
-    text = text.strip() if isinstance(text, str) else ""
-    reading = reading.strip() if isinstance(reading, str) else None
+    text = _trimmed(text) or ""
+    reading = _trimmed(reading)
     if type(number) is not int or not 1 <= number <= MAX_NUMBER:
         return None, text, reading or "", "number"
     if not 1 <= len(text) <= MAX_TEXT:
@@ -450,11 +354,11 @@ def _preview_rows(db, lines):
 def import_rows(db, rows, digest, *, actor):
     """Write the reviewed rows in one transaction, an audit row per change; a changed list or table is refused.
 
-    A new number is created with the breakdown the usage rules read from its text; a used number is
-    overwritten (a new version, the breakdown read again when the text changed); an identical row is left."""
+    The three shortcut fields never overwrite historical dosage instructions."""
     with transaction(db):
         require_master_editor(db, actor)
-        if not isinstance(rows, list) or len(rows) > MAX_LINES or any(not isinstance(row, dict) for row in rows):
+        if not isinstance(rows, list) or len(rows) > MAX_LINES or any(
+                not isinstance(row, dict) or row.keys() - {*FIELDS, "line", "existing"} for row in rows):
             raise InvalidFields(["rows"])
         checked = [_csv_fields(row.get("number"), row.get("text"), row.get("reading", "")) for row in rows]
         numbers = [number for number, _text, _reading, _error in checked]
@@ -469,8 +373,8 @@ def import_rows(db, rows, digest, *, actor):
         now = time.time()
         for number, text, reading in values:
             existing = db.execute("SELECT * FROM pharmacy_usage_presets WHERE number=?", (number,)).fetchone()
+            row = clean({"number": number, "text": text, "reading": reading})
             if existing is None:
-                row = clean({"number": number, "text": text, "reading": reading, **_read_breakdown(text)})
                 preset_id = _insert(db, row, actor, now)
                 audit(db, actor, KIND_CREATE, preset_id, None, get(db, preset_id))
                 result["created"] += 1
@@ -479,8 +383,6 @@ def import_rows(db, rows, digest, *, actor):
             if before["text"] == text and before["reading"] == reading:
                 result["unchanged"] += 1
                 continue
-            breakdown = {field: before[field] for field in BREAKDOWN} if before["text"] == text else _read_breakdown(text)
-            row = clean({"number": number, "text": text, "reading": reading, **breakdown})
             _rewrite(db, before["preset_id"], row, actor, now)
             audit(db, actor, KIND_UPDATE, before["preset_id"], before, get(db, before["preset_id"]))
             result["updated"] += 1

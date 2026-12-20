@@ -29,8 +29,8 @@ def batch(db, batch_id):
         raise ValueError("not_found")
     answer = dict(row)
     answer["items"] = [dict(item) for item in db.execute(
-        "SELECT i.*, v.visit_date, v.start_time, v.status, v.kind, v.staff_id, v.version AS current_version, "
-        "r.status AS round_status, p.name AS patient_name "
+        "SELECT i.*, v.visit_date, v.start_time, v.status, v.kind, v.staff_id, v.round_id, v.version AS current_version, "
+        "v.actual_start_time, v.actual_end_time, v.actual_end_next_day, r.status AS round_status, p.name AS patient_name "
         "FROM visit_batch_items i JOIN visits v USING(visit_id) JOIN patients p USING(patient_id) "
         "LEFT JOIN visit_rounds r ON r.round_id=v.round_id "
         "WHERE batch_id=? ORDER BY item_order", (batch_id,))]
@@ -89,6 +89,31 @@ def _existing(db, request_key):
     return None if row is None else batch(db, row["batch_id"])
 
 
+def _replay(db, found, kind, operations, actor, source):
+    """A proposal id describes its inputs, not the patient order and times finally confirmed."""
+    original = json.loads(found["source_json"]) if found["source_json"] is not None else None
+    if (found["actor_staff_id"] != actor or found["kind"] != kind or source != original
+            or len(found["items"]) != len(operations)):
+        raise records.InvalidFields(["request_key"])
+    if found["status"] != "confirmed" or any(
+            item["current_version"] != item["after_version"] for item in found["items"]):
+        raise homecare_store.Conflict("batch_stale")
+    rows = [visits.visit(db, item["visit_id"]) for item in found["items"]]
+    for operation, item, row in zip(operations, found["items"], rows):
+        if (not isinstance(operation, dict) or operation.get("op") != item["operation"]
+                or not isinstance(operation.get("values"), dict)):
+            raise records.InvalidFields(["request_key"])
+        if item["operation"] == "create":
+            if operation["values"].get("patient_id") != row["patient_id"]:
+                raise records.InvalidFields(["request_key"])
+        elif operation.get("visit_id") != row["visit_id"]:
+            raise records.InvalidFields(["request_key"])
+        if kind == "core.proposal" and any(row[key] != operation["values"].get(key)
+                                           for key in ("staff_id", "kind", "visit_date", "start_time")):
+            raise records.InvalidFields(["request_key"])
+    return {"batch": found, "reused": True, "visits": rows}
+
+
 def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=None, recheck=None):
     """The checked batch application inside a caller's transaction; every visit write uses the one-visit checks."""
     if not db.in_transaction:
@@ -101,8 +126,7 @@ def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=
         raise records.InvalidFields(["request_key"])
     found = _existing(db, request_key)
     if found is not None:
-        return {"batch": found, "reused": True,
-                "visits": [visits.visit(db, item["visit_id"]) for item in found["items"]]}
+        return _replay(db, found, kind, operations, actor, source)
     if recheck is not None and not recheck(db):
         raise homecare_store.Conflict("batch_stale")
     source_json = None if source is None else json.dumps(source, ensure_ascii=False, separators=(",", ":"))
@@ -155,11 +179,12 @@ def revert_plan(db, registry, batch_id):
     rows = []
     for item in current["items"]:
         reason = None
-        if item["current_version"] != item["after_version"]:
+        if item["status"] == "done":
+            # Recording a completed visit also changes its version. Show the more specific reason.
+            reason = "already_done"
+        elif item["current_version"] != item["after_version"]:
             # This also covers an item an earlier partial revert of the same batch already restored.
             reason = "changed_after_batch"
-        elif item["status"] == "done":
-            reason = "already_done"
         elif item["round_status"] not in (None, "planned"):
             reason = "round_not_planned"
         elif item["operation"] == "update":
@@ -169,8 +194,13 @@ def revert_plan(db, registry, batch_id):
             elif before["staff_id"] != item["staff_id"] and not visits.staff_allowed(
                     db, before["staff_id"], item["staff_id"]):
                 reason = "restore_staff_unavailable"
+            elif visits.leaves_round(db, item, before):
+                item["leaves_round"] = True
         rows.append({**item, "revertible": reason is None, "skip_reason": reason})
     scope = ["revert", batch_id]
+    detached = [item["visit_id"] for item in rows if item.get("leaves_round")]
+    if detached:
+        scope.append(detached)
     period = None
     if current["kind"] == "core.absence":
         period = db.execute(

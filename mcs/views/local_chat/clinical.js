@@ -205,19 +205,35 @@ function allergyNotice(allergies, cls = "hc-caution") {
   return lines.length ? el("p", lines.join("　／　"), cls) : null;
 }
 
-// This read follows the prescription's actual target, including a draft copied to another patient.
-function prescriptionAllergies(patientId, initial) {
+// Keep the safety band on this patient and discard older reads after a copy or a clinical update.
+function prescriptionAllergies(patientId, initial, onPatient) {
   const notice = el("div", null, "rx-allergies", {role: "status"});
   let turn = 0;
   const load = async () => {
     const request = ++turn;
+    notice.ready = false;
     notice.replaceChildren(el("span", "アレルギー・副作用歴を確認しています。", "hc-quiet"));
     const data = await api("hc/patient", {patient: patientId}).catch(() => null);
-    if (request === turn) notice.updateFor(patientId, data?.patient?.allergies ?? undefined);
+    if (request === turn) notice.updatePatient(data?.patient);
+  };
+  notice.reload = load;
+  notice.updatePatient = patient => {
+    if (patient?.patient_id !== patientId) {
+      notice.updateFor(patientId, undefined);
+      return;
+    }
+    if (onPatient?.(patient) === false) {
+      ++turn;
+      notice.ready = false;
+      notice.replaceChildren(el("span", "患者の情報が変わりました。台帳を読み直してください。", "state-note"));
+      return;
+    }
+    notice.updateFor(patientId, patient.allergies ?? undefined);
   };
   notice.updateFor = (id, allergies) => {
     if (patientId !== id) return;
     ++turn;
+    notice.ready = false;
     if (allergies === null) {
       notice.replaceChildren(el("span", "アレルギー・副作用歴を更新しています。", "hc-quiet"));
       return;
@@ -227,6 +243,7 @@ function prescriptionAllergies(patientId, initial) {
         el("button", "読み直す", "text-button", {type: "button", onclick: load}));
       return;
     }
+    notice.ready = true;
     notice.replaceChildren();
     for (const [kind, label] of Object.entries(ALLERGY_KINDS)) {
       const items = allergies.items.filter(row => row.kind === kind);
@@ -350,6 +367,16 @@ function renderAllergies(patient, allergies, reload) {
     return group;
   });
 }
+// Keep dirty groups mounted so a refresh of the other kind cannot blur or reset a draft.
+function refreshAllergyGroups(body, patient, state, reload, problem) {
+  const fresh = state && renderAllergies(patient, state, reload);
+  const labels = Object.values(ALLERGY_KINDS);
+  const groups = Array.from(body.children);
+  groups.forEach((group, index) => {
+    if (preserveEditors(group, reload, labels[index], !fresh)) return;
+    group.replaceChildren(...(fresh ? Array.from(fresh[index].children) : [el("h4", labels[index]), problem()]));
+  });
+}
 function newAllergy(patient, currentMarkers, saved, refresh) {
   return recordForm("allergy", ALLERGY_FORM, null, saved, {
     fixed: {patient_id: patient.patient_id},
@@ -372,10 +399,13 @@ function clinicalSections(patient, current) {
       render: renderConditions,
       makeForm: saved => recordForm("condition", CONDITION_FORM, null, saved, {fixed: {patient_id: id}})}),
     patientRecordSection(patient, current, {key: "allergies", title: "アレルギー・副作用歴", label: "＋ アレルギー・副作用歴を登録する",
-      rows: state => state?.items, render: renderAllergies,
+      rows: state => state?.items, render: renderAllergies, refreshGroups: refreshAllergyGroups,
       makeForm: (saved, state, reload) => newAllergy(patient, () => state()?.none, saved, reload),
-      notify: (body, state) => {
-        for (const notice of body.closest(".hc-register")?.querySelectorAll(".rx-allergies") || []) notice.updateFor(id, state);
+      notify: (body, state, fresh) => {
+        for (const notice of body.closest(".hc-register")?.querySelectorAll(".rx-allergies") || []) {
+          if (fresh) notice.updatePatient(fresh);
+          else notice.updateFor(id, state);
+        }
       }}),
   ];
 }

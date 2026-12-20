@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "更新前の台帳から添付ファイルも復元できるようにする",
+  "summary": "日次のコピーより後に追加した添付も更新前に保管し、更新前の台帳が参照している間は日次の整理で削除しません。",
+  "details": [
+    "日次の整理と更新前の台帳コピーを同時に実行しません。利用中の添付を保管できなければ更新を中止します。取り下げ済みの参照しかない添付の欠落は更新を止めません。",
+    "更新後に残す世代数と手動での復元手順は変わりません。"
+  ],
+  "upgrade": "更新が添付の保管エラーで止まった場合は、台帳の添付ファイルとバックアップ先の空き容量を確認してください。",
+  "refs": [
+    "mcs/core/local_backup.py",
+    "mcs/ops/update/update_apply.py",
+    "tests/ops/test_mcs_update_apply.py",
+    "tests/core/test_local_backup_homecare.py",
+    "docs/guides/BACKUP.md"
+  ]
+}

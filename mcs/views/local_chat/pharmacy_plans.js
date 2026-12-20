@@ -66,7 +66,6 @@ function planSources(plan) {
     const view = el("div", null, "plan-compare", el("h4", "直近の処方と前回の処方"),
       data.prescription && kv([["直近", rxComparisonLabel(data.prescription)],
         ["比較元", rxComparisonLabel(data.previous)]]),
-      data.previous && el("p", "比較元は同じ処方元を優先します。", "hc-quiet"),
       el("p", data.prescription_diff, "hc-note"), el("h4", "計画の更新後に作成した訪問記録"),
       el("p", `${postTime(plan.updated_at)} より後に入力した服薬・体調・残薬・指導の要点です。`, "hc-quiet"));
     if (!data.record_highlights.length) view.append(el("p", "該当する訪問記録はありません。", "hc-quiet"));

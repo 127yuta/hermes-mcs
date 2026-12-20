@@ -229,8 +229,20 @@ class CooperationChannelsTest(unittest.TestCase):
         for attempt in (1, 2):
             with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
                 homecare_mcs_import.sync(db, self.sources(), registry=REGISTRY, generation="test")
-                self.assertEqual(homecare_links.projects_of(db, patient), [11, 22])
+                self.assertEqual(homecare_links.projects_of(db, patient), [22] if attempt == 1 else [11, 22])
                 self.assertEqual(homecare_links.confirmed_sources(db), {(patient, 22)})
+                if attempt == 1:
+                    self.assertFalse(importing._patient_rooms(db, self.sources()))
+                    held = importing.scan_messages(self.ledger, db, REGISTRY, now=1700000000)
+                    self.assertEqual(held["relinked"], 0)
+                    details = homecare_api.read(db, "patient", {"patient": str(patient)},
+                                                registry=REGISTRY, mcs_patients=self.sources)
+                    body = {"actor": actor, "patient": patient, "project": 22, "confirm_current": True,
+                            "expected_room": details["mcs"]["confirm_revision"],
+                            "expected_history": details["history"][0]["link_id"],
+                            "expected_patient_version": details["patient"]["version"]}
+                    homecare_api.write(db, "link", body, registry=REGISTRY, allowed=None, mcs_patients=self.sources)
+                self.assertEqual(importing._patient_rooms(db, self.sources()), {22: patient})
                 outcome = importing.scan_messages(self.ledger, db, REGISTRY, now=1700000000)
                 self.assertEqual(outcome["relinked"], int(attempt == 1))
                 self.assertEqual([tuple(row) for row in db.execute(
@@ -250,6 +262,66 @@ class CooperationChannelsTest(unittest.TestCase):
         self.assertEqual(self.scan()["relinked"], 1)
         self.assertEqual(self.events()[-1][1:], (patient, "linked", 71))
         self.assertEqual(self.scan()["relinked"], 0)
+
+    def turn_personal_room_into_group(self):
+        with self.ledger:
+            self.ledger.execute("UPDATE patients SET karte_id=NULL WHERE project_id=22")
+        patient = homecare_records.create(self.hc, "patient", {"name": "合成 検証", "phone": "000"},
+                                          actor=self.staff, registry=REGISTRY)["patient_id"]
+        homecare_links.link(self.hc, patient, 22, actor=self.staff)
+        self.assertEqual(importing._patient_rooms(self.hc, self.sources()), {22: patient})
+        with self.ledger:
+            self.ledger.execute("UPDATE patients SET project_type='group' WHERE project_id=22")
+        return patient
+
+    def test_an_unpinned_room_needs_review_of_the_chart_before_attaching_posts(self):
+        patient = homecare_records.create(self.hc, "patient", {"name": "合成 検証", "phone": "000"},
+                                          actor=self.staff, registry=REGISTRY)["patient_id"]
+        homecare_links.link(self.hc, patient, 22, actor=self.staff)
+        review = self.review(patient)
+        self.chart(72)
+        self.post(1)
+        self.assertEqual(self.scan()["unlinked"], 1)
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.confirm(review)
+        self.chart(71)
+        self.confirm(review)
+        self.assertEqual(self.scan()["relinked"], 0)
+        self.assertEqual(importing._patient_rooms(self.hc, self.sources()), {22: patient})
+        self.chart(72)
+        self.assertFalse(importing._patient_rooms(self.hc, self.sources()))
+        self.assertEqual(self.scan()["relinked"], 0)
+        self.assertEqual(self.events(), [(1, None, "unlinked", 72)])
+
+    def test_personal_room_without_chart_turning_shared_does_not_update_the_patient(self):
+        patient = self.turn_personal_room_into_group()
+        self.post(1)
+        self.assertEqual(self.scan()["unlinked"], 1)
+        self.assertEqual(self.events(), [(1, None, "unlinked", None)])
+        self.assertEqual(self.scan()["relinked"], 0)
+        self.assertEqual(cooperation.list_cases(self.hc, patient_id=patient), [])
+        self.assertEqual(homecare_links.confirmed_sources(self.hc), {(patient, 22)})
+
+    def test_shared_templates_and_pending_bodies_do_not_follow_the_room_back_to_a_patient(self):
+        patient = self.turn_personal_room_into_group()
+        self.post(1)
+        self.post(2, state="snippet")
+        self.assertEqual(self.scan()["pending"], 1)
+        with self.ledger:
+            self.ledger.execute("UPDATE patients SET project_type='patient' WHERE project_id=22")
+        self.post(3, body=REPLY, parent=1)
+        self.post(4)
+        self.assertEqual(self.scan()["relinked"], 0)
+        self.assertEqual(self.events(), [(1, None, "unlinked", None), (3, None, "unlinked", None),
+                                         (4, patient, "linked", None)])
+        with self.ledger:
+            self.ledger.execute("UPDATE messages SET body_state='full' WHERE message_id=2")
+        self.assertEqual(self.scan()["unlinked"], 1)
+        self.assertEqual(self.scan()["relinked"], 0)
+        self.assertEqual(self.events()[1], (2, None, "unlinked", None))
+        self.assertEqual(len(cooperation.list_cases(self.hc, patient_id=patient)), 1)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
+            self.hc.execute("UPDATE pharmacy_cooperation_events SET source_shared=0 WHERE message_id=1")
 
     def test_current_collection_supersedes_stale_channel_without_disabling_its_other_side(self):
         patient = self.confirmed_patient()

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "確認した薬品の一般名や単位が保存前に変わった場合は再確認する",
+  "summary": "処方の確認から保存までの間に、選んだ薬品の一般名や単位、剤形などが医薬品マスターで変わった場合は、保存を止めて再確認を求めます。",
+  "details": [
+    "マスターの版だけが変わり、選んだ製品の情報が同じ場合はそのまま保存できます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_rx_products.py",
+    "tests/homecare/test_pharmacy_rp.py"
+  ]
+}

@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 
 from mcs_util import loads_dict
-from site_time import JST
+from site_time import JST, observation_timestamp
 from snapshot_access import table_exists
 from stamp_contract import REACTION_LABELS, valid_stored_reactions
 
@@ -146,12 +146,6 @@ def metadata_watch_targets(db, limit=None, *, now=None):
           METADATA_REFRESH_TIERS[-1][1],
           now, METADATA_SHADOW_BACKOFF_S, now, METADATA_SHADOW_BACKOFF_S,
           activity_share, priority_share, limit)).fetchall()
-
-
-def observation_timestamp(value):
-    """Return a valid stored observation time, otherwise unknown (None)."""
-    return (value if type(value) in (int, float)
-            and 0 < value < 253402214400 else None)
 
 
 def _valid_mentions(value) -> bool:

@@ -212,25 +212,14 @@ def _base(db: sqlite3.Connection, row: sqlite3.Row, now) -> tuple:
     return None, None
 
 
-def _confirmed(db, mid, as_of):
-    import confirmation_view
-    return bool(confirmation_view.confirmations(db, [mid], as_of=as_of)[mid])
-
-
 def _engagement(db, row, cfg, now):
+    import confirmation_view
+
     mid, pid = row["message_id"], row["project_id"]
-    # 担当中・保留（期限内）のthread cardが投稿を含むなら人が引き受け済み
-    if db.execute("""
-            SELECT 1 FROM notification_cards c
-            JOIN notification_triage t ON t.card_id=c.card_id
-            JOIN messages m ON m.message_id=? AND m.project_id=c.project_id
-            WHERE c.kind='thread' AND c.delivery_state!='revoked'
-              AND c.root_message_id IN (m.message_id, m.parent_id)
-              AND (t.state='assigned'
-                   OR (t.state='deferred' AND t.defer_until>?))
-            LIMIT 1""", (mid, now)).fetchone():
+    records = confirmation_view.confirmations(db, [mid], as_of=now)[mid]
+    if any(record["source"] == "card_assign" for record in records):
         return "triage_claimed"
-    if _confirmed(db, mid, now):
+    if records:
         return "confirmation_observed"
     if signal_evidence_queries.request_registered(db, mid):
         return "request_registered"

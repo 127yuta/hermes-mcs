@@ -2,7 +2,7 @@
   "version": "1.5.0",
   "sections": {
     "features": {
-      "notes": "未リリースの変更記録255件（changes/archive/1.5.0/）とローカル画面のガイドを照合しました。訪問薬剤管理はガイドに正式な手順があり「開発中」の扱いがないため外し、巡回と1日の締め・MCS外対応の記録、訪問の計画と記録、処方と薬学的管理指導計画、在宅協力薬局（薬局モジュールとhomecare.dbがある環境だけ取込み）、個人用HTTPSでの台帳の編集を機能表に加えました。まとめ配信と時間窓のまとめが既定オフで、緊急・依頼・未判定・自事業所宛ては即時通知であることを USER_GUIDE と照合して「急ぎと通常」の行を直しました。在宅協力薬局を説明する利用者ガイドの節はまだありません。",
+      "notes": "v1.5.0の変更記録1,079件を収録した変更履歴と機能表を照合しました。新規導入時に外部通知を送らないこと、まとめ配信を設定しても即時に送る依頼の範囲、在宅協力薬局の記録と患者の対応付けを修正しました。訪問の記録、処方入力、服用期間、個人端末からの台帳の編集も案内しています。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
@@ -14,33 +14,50 @@
         "changes/archive/1.5.0/v150-homecare-cooperation-pharmacy.json",
         "changes/archive/1.5.0/restore-coop-loop-ui-20261216.json",
         "changes/archive/1.5.0/personal-https-ledger-edit.json",
-        "changes/archive/1.5.0/v160-round-closing-board.json"
+        "changes/archive/1.5.0/v160-round-closing-board.json",
+        "mcs/ops/setup/setup_wizard.py",
+        "mcs/notify/notify_levels.py",
+        "mcs/notify/notify_batch.py",
+        "mcs/homecare/pharmacy/pharmacy_cooperation_import.py",
+        "mcs/views/local_chat/pharmacy_lines.js",
+        "mcs/homecare/core/homecare_devices.py",
+        "docs/releases/v1.5.0/changes-1.5.0.md"
       ]
     },
     "demos": {
-      "notes": "Slackを先頭に、既存の合成画像（Slack 14枚、Discord 2枚、LINE WORKS 3枚、訪問薬剤管理 7枚、ローカル画面・診断）を維持しました。朝ブリーフとまとめ配信の説明に、まとめ配信が既定オフであることを加えました。訪問薬剤管理の節には「今日」の説明文を加えました。v150-homecare の合成説明図（01-today.svg など）は設計説明のラベルを含むため、README には載せていません。在宅協力薬局・統計・巡回の画面例はまだなく、今回は作っていません。",
+      "notes": "新規導入の標準であるケアボードを先頭にしました。合成データでチャット、今日、患者・施設、処方、訪問、連絡・タスクを操作してPC幅とスマートフォン幅の計15画面を確認し、依頼を読んでから申し送るまでを図と表で案内しました。外部通知の例はサービス別に折りたたみ、本人に返す回答と人が確定する操作を確認しました。Slackの合成図14点とLINE WORKSの合成図3点は生成スクリプトで原稿と照合しました。",
       "sources": [
         "README.md",
         "docs/screenshots/slack-gallery/README.md",
         "docs/screenshots/lineworks-gallery/README.md",
         "docs/screenshots/v150-homecare/README.md",
         "docs/guides/HOMECARE_DEMO_SCREENS.md",
-        "docs/guides/USER_GUIDE.md"
+        "docs/guides/USER_GUIDE.md",
+        "scripts/development/generate_slack_gallery.py",
+        "scripts/development/generate_lineworks_gallery.py",
+        "mcs/views/local_chat/today.js",
+        "docs/screenshots/careboard/README.md",
+        "docs/screenshots/careboard/careboard-day.svg",
+        "mcs/views/local_chat/chat.js",
+        "mcs/views/local_chat/homecare.js",
+        "mcs/views/local_chat/pharmacy_rp_table.js"
       ]
     },
     "quickstart": {
-      "notes": "macOS 13以降・Xcode Command Line Tools・Homebrew・Apple silicon推奨、preflightと導入の2コマンド、mcs setup postinstall を EASY_SETUP・INSTALLATION と照合し、一致を確認しました。空き容量は基本6GBに選ばれたモデルの容量を足す閾値（Qwen3.5-9Bで約12GB）なので「約12GB以上（選ばれるローカルモデルで増えます）」に直しました。AIエージェント向けの導線は AGENT_START のままです。",
+      "notes": "macOSの要件、事前検査と単独運用での導入、固定URLの準備を後回しにする選択肢、最初の管理者の登録、導入後の確認を照合しました。初期設定の再開と外部通知の設定には、インストールしたコマンドの場所を明記しました。",
       "sources": [
         "README.md",
         "docs/guides/EASY_SETUP.md",
         "docs/guides/INSTALLATION.md",
         "docs/guides/AGENT_START.md",
         "mcs/ops/update/update_preflight.py",
-        "scripts/mcs"
+        "scripts/mcs",
+        "mcs/ops/setup/setup_wizard.py",
+        "docs/guides/UPGRADE_AGENT.md"
       ]
     },
     "safety": {
-      "notes": "外部AIの行に、費用上限がある間は再抽出と意味解析の未処理分も既定で送ること（breaking の変更記録）と、意味解析は semantic.judge=local の間は送らないこと、provider=auto の振り分けと切り替え、合計の上限が共通であることを CLOUD_LLM と照合して加えました。在宅台帳の推論はローカルが既定であることと、送らない項目の「入り方のメモ」を SECURITY・COMPLIANCE に合わせて加えました。個人用HTTPSの書込み条件（Tailscaleアカウントとログインの一致・職員セッション・Origin・CSRF）と、証明書の発行で端末名が公開の証明書台帳に残ることを新しい行に書きました。Macへの保存、通知先とロック画面、人承認、暫定集約、既読化の行は現行と一致しています。",
+      "notes": "Macに保存する記録と添付、通知先やロック画面での表示、外部AIへ送る範囲と再処理の条件、既読化の前提、暫定集計の限界を照合しました。ケアボードで許可された職員がスタンプを押すと、確認画面を挟まずMCSへ送信・切替・取消を行うことを明記しました。共用PCの承認と本人確認、台帳を編集できる条件も確認しました。",
       "sources": [
         "README.md",
         "SECURITY.md",
@@ -51,18 +68,27 @@
         "changes/archive/1.5.0/cloud-provider-cap-failover.json",
         "changes/archive/1.5.0/cloud-provider-circuit-failover.json",
         "changes/archive/1.5.0/cloud-patient-provider-distribution.json",
-        "changes/archive/1.5.0/personal-https-ledger-edit.json"
+        "changes/archive/1.5.0/personal-https-ledger-edit.json",
+        "mcs/ops/cloud_cli.py",
+        "mcs/homecare/core/homecare_devices.py",
+        "mcs/homecare/core/homecare_links.py",
+        "docs/guides/USER_GUIDE.md"
       ]
     },
     "docs": {
-      "notes": "冒頭の導線に訪問薬剤管理（#homecare）を加え、ドキュメント表に常駐画面・訪問薬剤管理・自分の端末から使うための LOCAL_CHAT を加えました。README の相対リンクとアンカーは readme_release.py --check で確認しました。LOCAL_CHAT には、暗号化外部バックアップが在宅台帳をまだ含まないという v1.4.3 以前の記述が残っています（README の範囲外のため未修正）。",
+      "notes": "導入・更新の分岐、利用者ガイド、ケアボード、画像の案内へのリンクを確認しました。リリース欄は変更履歴から生成し、公開版の説明から変更ごとの補足と技術詳細をたどれるようにしました。",
       "sources": [
         "README.md",
         "docs/README.md",
         "docs/guides/LOCAL_CHAT.md",
         "docs/development/README_MAINTENANCE.md",
         "docs/development/readme-review.json",
-        "scripts/development/readme_release.py"
+        "scripts/development/readme_release.py",
+        "docs/guides/AGENT_START.md",
+        "docs/guides/USER_GUIDE.md",
+        "docs/development/RELEASE_NOTES.md",
+        "docs/releases/v1.5.0/release-notes-1.5.0.md",
+        "docs/releases/v1.5.0/changelog-1.5.0.md"
       ]
     }
   }

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "不正な座標で距離を範囲内と表示しない",
+  "summary": "事業所の緯度や経度が不正なとき、薬局から患者までの距離を範囲内と表示したり、移動時間を短く見積もった訪問案を出したりする問題を修正しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["緯度と経度の片方だけを指定した場合や範囲外の値を指定した場合は入力エラーになります。両方とも指定しないときの扱いは従来どおりです。"],
+  "refs": ["mcs/homecare/core/homecare_locations.py", "mcs/homecare/pharmacy/pharmacy_requirements.py", "mcs/homecare/core/homecare_proposals.py"]
+}

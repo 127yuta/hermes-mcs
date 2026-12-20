@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "受診日の前日や翌日の測定値を受診日と区別",
+  "summary": "「受診日の前日に測定」などの記載では、基準となる日を測定日として扱わず、測定日を未確認とします。",
+  "upgrade": "保存済みの患者集計は次回の集計時に再計算します。意味解析の候補指紋が変わります。fact_source=canonical の環境では承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されません。",
+  "details": ["前日・翌日から測定日を推定しません。年月日に「昨日」などを併記した場合は、従来どおり投稿日時との整合を確認します。"],
+  "refs": ["mcs/patients/observation_series.py", "mcs/patients/measurement_timeline.py", "mcs/patients/rollup_builder.py", "mcs/patients/rollup_vitals.py", "mcs/semantic/semantic_candidate.py"]
+}

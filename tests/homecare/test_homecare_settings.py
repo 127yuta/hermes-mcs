@@ -8,9 +8,11 @@ import homecare_catalog
 import homecare_api
 import homecare_modules
 import homecare_records
+import homecare_series
 import homecare_settings
 import homecare_store
 import pharmacy_module
+import pharmacy_requirements
 import pharmacy_settings
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -69,6 +71,18 @@ def test_defaults_merge_and_versions(db, staff):
     assert homecare_settings.value(db, REGISTRY, "core.tasks.default_due_days") == 14
 
 
+def test_first_week_deadline_is_distinct_from_unsaved_schema_value(db, staff):
+    admin, _ = staff
+    key = "core.tasks.default_due_days"
+    for version, days in enumerate((7, 4)):
+        _update(db, admin, [{"key": key, "value": days, "expected_version": version}])
+        entry = homecare_settings.read(db, REGISTRY)["settings"][key]
+        assert (entry["version"], entry["value"]) == (version + 1, days)
+    latest, first = homecare_settings.history(db, REGISTRY)["items"]
+    assert (first["before_version"], first["before"], first["after"]) == (0, 7, 7)
+    assert (latest["before_version"], latest["before"], latest["after"]) == (1, 7, 4)
+
+
 def test_multi_key_update_is_atomic(db, staff):
     admin, _ = staff
     with pytest.raises(ValueError, match="version_conflict"):
@@ -76,6 +90,28 @@ def test_multi_key_update_is_atomic(db, staff):
             {"key": "core.tasks.default_due_days", "value": 14, "expected_version": 0},
             {"key": "core.schedule.generation_horizon_days", "value": 60, "expected_version": 9}])
     assert homecare_settings.value(db, REGISTRY, "core.tasks.default_due_days") == 7  # nothing written
+
+
+@pytest.mark.parametrize("version", [False, True, 0.0, 1.0])
+def test_module_settings_require_integer_versions_even_for_the_default(db, staff, version):
+    admin, _ = staff
+    key = "pharmacy.report.footer_note"
+    if version:
+        _update(db, admin, [{"key": key, "value": "初版", "expected_version": 0}])
+    before = homecare_settings.read(db, REGISTRY)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _update(db, admin, [{"key": "core.tasks.default_due_days", "value": 14, "expected_version": 0},
+                            {"key": key, "value": "新版", "expected_version": version}])
+    assert homecare_settings.read(db, REGISTRY) == before
+    assert len(homecare_settings.history(db, REGISTRY)["items"]) == int(version)
+
+
+@pytest.mark.parametrize("key", [[], {}, None])
+def test_non_text_setting_keys_are_bad_requests(db, staff, key):
+    admin, _ = staff
+    with pytest.raises(ValueError, match="bad_request"):
+        _update(db, admin, [{"key": key, "value": "合成", "expected_version": 0}])
+    assert not homecare_settings.history(db, REGISTRY)["items"]
 
 
 def test_unknown_and_disabled_module_keys_are_refused_and_values_kept(db, staff):
@@ -147,6 +183,51 @@ def test_huge_integers_are_invalid_fields_not_a_crash(db, staff):
     # Within range integers still store.
     _update(db, admin, [{"key": key, "value": 35, "expected_version": 0}])
     assert homecare_settings.value(db, REGISTRY, key) == 35
+
+
+@pytest.mark.parametrize("key", ["core.schedule.show_staff_names", "pharmacy.spacing.six_days_for_all",
+                                 "pharmacy.filing.filed"])
+def test_wrong_type_does_not_turn_on_a_setting(db, staff, key):
+    admin, _ = staff
+    _update(db, admin, [{"key": key, "value": False, "expected_version": 0}])
+    db.execute("UPDATE homecare_settings SET value_json=? WHERE key=?", (json.dumps("false"), key))
+    entry = homecare_settings.read(db, REGISTRY)["settings"][key]
+    assert entry["value"] is None and entry["version"] == 1
+    assert homecare_settings.value(db, REGISTRY, key) is None
+    if key == "pharmacy.filing.filed":
+        assert pharmacy_requirements.filing_state(db, REGISTRY)["filed"] is False
+    _update(db, admin, [{"key": key, "value": True, "expected_version": 1}])
+    assert homecare_settings.value(db, REGISTRY, key) is True
+    assert json.loads(db.execute("SELECT before_json FROM audit_events WHERE kind='settings.update' "
+                                 "ORDER BY event_id DESC LIMIT 1").fetchone()[0])["value"] == "false"
+
+
+def test_unreadable_setting_is_distinct_from_missing_and_can_be_repaired(db, staff):
+    admin, _ = staff
+    key = "core.security.upload_free_floor_mb"
+    _update(db, admin, [{"key": key, "value": 80, "expected_version": 0}])
+    db.execute("UPDATE homecare_settings SET value_json='not-json' WHERE key=?", (key,))
+    snapshot = homecare_settings.read(db, REGISTRY)["settings"]
+    assert snapshot[key]["invalid"] is True and snapshot[key]["value"] is None
+    assert snapshot["core.security.output_retention_days"]["value"] == 30
+    _update(db, admin, [{"key": key, "value": 100, "expected_version": 1}])
+    assert homecare_settings.value(db, REGISTRY, key) == 100
+    changed = homecare_settings.history(db, REGISTRY)["items"][0]
+    assert changed["before_invalid"] is True and changed["after"] == 100
+
+
+@pytest.mark.parametrize("invalid", [True, 6, 181, "7"])
+def test_invalid_stored_horizon_cannot_generate_a_series(db, staff, monkeypatch, invalid):
+    admin, _ = staff
+    key = "core.schedule.generation_horizon_days"
+    monkeypatch.setattr(homecare_series.visits, "site_today", lambda: "2026-12-20")
+    _update(db, admin, [{"key": key, "value": 7, "expected_version": 0}])
+    patient = homecare_records.create(db, "patient", {"name": "合成", "phone": "0"}, actor=admin, registry=REGISTRY)
+    params = {"rule": "weekly", "weekday": 6, "start_date": "2026-12-20", "end_date": ""}
+    assert len(homecare_series.preview(db, REGISTRY, patient["patient_id"], params)["days"]) == 2
+    db.execute("UPDATE homecare_settings SET value_json=? WHERE key=?", (json.dumps(invalid), key))
+    with pytest.raises(ValueError, match="invalid_fields"):
+        homecare_series.preview(db, REGISTRY, patient["patient_id"], params)
 
 
 def test_office_coordinates_survive_a_hand_edited_out_of_range_store(db, staff):

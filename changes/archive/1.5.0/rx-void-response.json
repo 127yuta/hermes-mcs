@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "処方の取消しと復元の保存結果を照合する",
+  "summary": "処方の取消しや復元で、患者・処方・版・取消状態が意図した内容と一致しない応答を成功として扱いません。画面を読み直して結果を確認できます。",
+  "details": [
+    "取消時は操作者と理由のメモを照合します。復元時は取消情報が解除されたことを確認します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_history.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

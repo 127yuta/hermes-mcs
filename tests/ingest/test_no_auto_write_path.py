@@ -479,17 +479,31 @@ class _RecordingWorker:
 _CLEARED = {"project": {"is_archived": False, "oldest_unread_message": None}}
 
 
+@pytest.mark.parametrize("status", [302, 408, 429, 500, 502, 503, 504])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_mark_read_never_replays_on_other_http_errors(status, fallback):
+    worker = _RecordingWorker([(status, {})])
+    adapter = mcs_adapter.MCSAdapter(worker=worker)
+    adapter._token = "synthetic-token"
+    adapter._sleep_bounded = lambda _: pytest.fail("unexpected mark retry")
+    with pytest.raises(mcs_contract.MCSError) as exc:
+        adapter.mark_patient_read(7, 123, fallback_plain=fallback)
+    assert exc.value.status == status and exc.value.kind == "http_error"
+    assert len(worker.calls) == 1
+
+
 @pytest.mark.parametrize("fallback", [False, True], ids=["strict", "fallback_plain"])
 def test_mark_read_is_gets_only_on_the_wire(fallback, monkeypatch):
     """The one state-changing operation (read clearing) sends only GETs,
     gated on the snapshot timestamp — no POST reaches the worker."""
-    replies = ([(500, {})] * 3 if fallback else []) + [
+    replies = ([(400, {})] if fallback else []) + [
         (200, {"messages": [], "paginate": {"has_next": False}}), (200, _CLEARED)]
     worker = _RecordingWorker(replies)
     adapter = mcs_adapter.MCSAdapter(worker=worker)
     adapter._token = "synthetic-token"
     adapter._sleep_bounded = lambda _s: None
     adapter.mark_patient_read(7, 1_700_000_000, fallback_plain=fallback)
+    assert len(worker.calls) == (3 if fallback else 2)
     assert worker.calls and all(c["operation"] == "api" for c in worker.calls)
     assert {c["method"] for c in worker.calls} == {"GET"}
     assert all(c["data"] is None for c in worker.calls)

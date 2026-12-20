@@ -10,6 +10,7 @@ from datetime import date, timedelta
 import json
 
 import homecare_catalog
+from homecare_facilities import RESIDENT_ON_VISIT
 from office_report import UNREAD, average, day_at, middle, ratio
 from snapshot_access import table_exists
 
@@ -25,9 +26,8 @@ def _visit_where(r):
     if r.kind in ("staff", "patient"):
         return " AND v." + r.kind + "_id=?", [r.value]
     if r.kind == "facility":
-        return (""" AND EXISTS(SELECT 1 FROM patient_residencies x WHERE x.patient_id=v.patient_id
-                    AND x.facility_id=? AND x.started_on<=v.visit_date
-                    AND (x.ended_on IS NULL OR x.ended_on>=v.visit_date))""", [r.value])
+        return (f""" AND EXISTS(SELECT 1 FROM patient_residencies r WHERE r.patient_id=v.patient_id
+                    AND r.facility_id=? AND {RESIDENT_ON_VISIT})""", [r.value])
     return "", []
 
 

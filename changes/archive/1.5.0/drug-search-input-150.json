@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "処方入力で薬品候補を早く表示",
+  "summary": "薬品名の入力が止まってから検索を始めるまでの待ち時間を300ミリ秒から120ミリ秒に短縮しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "日本語の変換中は検索しません。変換確定後に同じ入力が届いても、検索中や表示中の候補を破棄しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

@@ -34,7 +34,7 @@ function staffForm(person, refresh, first = false) {
   } else if (self) {
     box.append(el("p", "自分の管理権限や在籍状態、登録済みのログイン名を変更するには、別の管理者に依頼してください。", "hc-quiet"));
   }
-  const review = async (values, before) => {
+  const review = async (values, before, form) => {
     const fields = before ? [staffRef(before)] : [];
     const changes = [];
     const controls = [];
@@ -50,26 +50,31 @@ function staffForm(person, refresh, first = false) {
     let endDutiesBox = null, endIdentitiesBox = null;
     if (before && before.active && !values.active) {
       changes.push("退職扱いになり、操作者の一覧から外れます。");
-      const summary = await api("hc/staff-offboarding", {staff_id: before.staff_id}).catch(() => null);
-      if (summary) {
-        const warns = [];
-        if (summary.upcoming_visits > 0) warns.push(`今後の予定訪問 ${summary.upcoming_visits}件`);
-        if (summary.open_tasks > 0) warns.push(`未完了タスク ${summary.open_tasks}件`);
-        if (summary.active_care_team > 0) warns.push(`担当中の患者 ${summary.active_care_team}件（先に引き継ぎが必要）`);
-        if (summary.active_duties > 0) warns.push(`有効な当番 ${summary.active_duties}件`);
-        if (summary.active_identities > 0) warns.push(`有効な外部ID ${summary.active_identities}件`);
-        fields.push(["退職前の残存状況", warns.length ? warns.join(" ／ ") : "残存する予定・タスク・当番・外部IDはありません"]);
-        if (warns.length) changes.push("残存する予定やタスクを確認してから退職処理を行ってください。");
-        if (summary.active_duties > 0) {
-          endDutiesBox = el("input", null, "", {type: "checkbox", checked: true});
-          controls.push(el("label", null, "hc-check", endDutiesBox, el("span", `有効な当番（${summary.active_duties}件）を同時に終了する`)));
-        }
-        if (summary.active_identities > 0) {
-          endIdentitiesBox = el("input", null, "", {type: "checkbox", checked: true});
-          controls.push(el("label", null, "hc-check", endIdentitiesBox, el("span", `有効な外部ID（${summary.active_identities}件）を同時に終了する`)));
-        }
-      } else {
-        fields.push(["退職前の残存状況", "確認できませんでした"]);
+      const actor = hc.actor;
+      const summary = await api("hc/staff-offboarding", {actor, staff_id: before.staff_id}).catch(() => null);
+      if (hc.actor !== actor || !form.isConnected) return false;
+      if (!summary) throw new Error("退職前の残存状況を取得できませんでした。もう一度「保存」を押して確認してください。");
+      values.expected_offboarding = summary;
+      const warns = [];
+      if (summary.upcoming_visits > 0) warns.push(`今後の予定訪問 ${summary.upcoming_visits}件`);
+      if (summary.open_tasks > 0) warns.push(`未完了タスク ${summary.open_tasks}件`);
+      for (const work of summary.module_work_items || []) {
+        if (work.open > 0) warns.push(`${work.label}の未完了作業 ${work.open}件`);
+        if (work.unavailable > 0) warns.push(`${work.label}の担当変更ができない作業 ${work.unavailable}件（訪問の中止・種別変更）`);
+        if (work.open || work.unavailable) changes.push(`${work.label}の作業は退職後も担当が変わりません。`);
+      }
+      if (summary.active_care_team > 0) warns.push(`担当中の患者 ${summary.active_care_team}件（先に引き継ぎが必要）`);
+      if (summary.active_duties > 0) warns.push(`有効な当番 ${summary.active_duties}件`);
+      if (summary.active_identities > 0) warns.push(`有効な外部ID ${summary.active_identities}件`);
+      fields.push(["退職前の残存状況", warns.length ? warns.join(" ／ ") : "残存する予定・タスク・当番・外部IDはありません"]);
+      if (warns.length) changes.push("残存する予定やタスクを確認してから退職処理を行ってください。");
+      if (summary.active_duties > 0) {
+        endDutiesBox = el("input", null, "", {type: "checkbox", checked: true});
+        controls.push(el("label", null, "hc-check", endDutiesBox, el("span", `有効な当番（${summary.active_duties}件）を同時に終了する`)));
+      }
+      if (summary.active_identities > 0) {
+        endIdentitiesBox = el("input", null, "", {type: "checkbox", checked: true});
+        controls.push(el("label", null, "hc-check", endIdentitiesBox, el("span", `有効な外部ID（${summary.active_identities}件）を同時に終了する`)));
       }
     }
     if (before && !before.active && values.active) changes.push("在籍に戻ります。終了していない外部IDと当番は再び有効になります。終了済みのものは無効のままなので、必要なら改めて登録してください。");
@@ -106,38 +111,47 @@ function showStaff(initialView = "staff") {
   const first = !hc.staff.length;
   shell.heading(first ? "職員の初回登録" : "職員", first ? "事業所の管理者を登録します" : "職員の資格・権限・当番・関係機関");
   const root = el("section", null, "staff-directory");
+  const directory = {query: "", status: "all", view: "staff"};
+  let request = 0;
   const refresh = async (id, task = "profile") => {
+    const turn = ++request;
     const reload = () => refresh(id, task);
     if (!current() || preserveEditors(hc.page, reload, "職員の一覧")) return;
     let rows;
-    try {rows = (await api("hc/staff")).items;}
-    catch (error) {
-      if (current() && !preserveEditors(hc.page, reload, "職員の一覧")) {
+    try {
+      rows = (await api("hc/staff"))?.items;
+      if (!Array.isArray(rows)) throw new Error("職員一覧の応答を読み取れませんでした。");
+    } catch (error) {
+      if (current() && turn === request && directory.view === "staff" && !preserveEditors(hc.page, reload, "職員の一覧")) {
         const problem = readProblem("最新の職員一覧を取得できませんでした。もう一度読み込んでから操作してください。", error, reload);
         problem.tabIndex = -1; root.replaceChildren(problem); problem.focus();
       }
       return;
     }
-    if (!current() || preserveEditors(hc.page, reload, "職員の一覧")) return;
+    if (!current() || turn !== request) return;
+    // Keep the next visit to the directory fresh without taking over another tab.
+    if (directory.view === "staff" && preserveEditors(hc.page, reload, "職員の一覧")) return;
     installStaff(rows);
+    if (directory.view !== "staff") return;
     hc.openStaffId = id;
     if (first) return showStaff();
-    renderStaffWorkspace(root, "staff", task, refresh, current);
+    renderStaffWorkspace(root, "staff", task, refresh, current, directory);
   };
   if (first) root.append(staffForm(null, saved => refresh(saved.staff_id), true));
-  else renderStaffWorkspace(root, initialView, "profile", refresh, current);
+  else renderStaffWorkspace(root, initialView, "profile", refresh, current, directory);
   hcMain(officePage("staff", root));
 }
 
-function renderStaffWorkspace(root, view, task, refresh, current) {
+function renderStaffWorkspace(root, view, task, refresh, current, directory) {
   const manage = staffCanManage();
   const choices = [["staff", "職員一覧"], ["organizations", "関係機関"]];
   if (manage) choices.push(["audit", "監査ログ"]);
   const activeView = choices.some(([k]) => k === view) ? view : "staff";
+  directory.view = activeView;
   const content = el("div", null, "staff-workspace-body", {id: "staff-workspace-body", role: "tabpanel"});
   const strip = tabs(choices, activeView, next => {
     if (next === activeView) return;
-    leaveEditors(content, () => renderStaffWorkspace(root, next, "profile", refresh, current));
+    leaveEditors(content, () => renderStaffWorkspace(root, next, "profile", refresh, current, directory));
   }, {label: "テナント管理の切替", controls: content.id});
   const restoreTabs = captureTabStripFocus(root);
   root.replaceChildren(strip, content);
@@ -147,16 +161,17 @@ function renderStaffWorkspace(root, view, task, refresh, current) {
   } else if (activeView === "audit") {
     renderAuditLog(content, current);
   } else {
-    renderStaffDirectory(content, task, refresh);
+    renderStaffDirectory(content, task, refresh, directory);
   }
 }
 
-function renderStaffDirectory(root, task, refresh) {
+function renderStaffDirectory(root, task, refresh, directory) {
   const manage = staffCanManage();
   const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "氏名・フリガナ・職員ID",
     "aria-label": "職員を探す"});
   const status = pickList([["all", "全員"], ["active", "在籍中"], ["admin", "在籍中の管理者"], ["ended", "退職"]]);
-  status.value = "all"; status.setAttribute("aria-label", "職員の絞り込み");
+  search.value = directory.query;
+  status.value = directory.status; status.setAttribute("aria-label", "職員の絞り込み");
   const tools = el("div", null, "staff-tools", search, status);
   root.replaceChildren(tools);
   if (manage) {
@@ -180,6 +195,8 @@ function renderStaffDirectory(root, task, refresh) {
   });
   root.append(count, list);
   const filter = () => {
+    directory.query = search.value;
+    directory.status = status.value;
     const key = directoryKey(search.value);
     let shown = 0, retained = 0;
     for (const row of rows) {
@@ -765,9 +782,19 @@ function csvSafeCell(value) {
 
 // What the device and output tabs record, in the words of the screen; an unknown value is not shown raw.
 const AUDIT_SOURCES = {local: "事業所のMacで操作", enroll: "登録コードで登録", upgrade: "以前の方式から引継ぎ"};
-const AUDIT_FIELDSETS = {standard: "標準", address: "住所つき", contact: "連絡先つき"};
+const AUDIT_FIELDSETS = {standard: "標準", address: "住所つき", contact: "連絡先つき", document: "書面",
+  patient: "患者向け", facility: "施設向け", organization: "関係機関向け",
+  full: "処方の全体", diff: "前回との違い", line: "1行だけ"};
 const AUDIT_FORMATS = {print: "印刷", csv: "CSV"};
-const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧"};
+const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧", "care-plan-document": "薬学的管理指導計画書",
+  "meeting-answer-document": "照会回答書", "schedule-patient": "訪問予定表", "schedule-facility": "訪問予定表",
+  "schedule-organization": "訪問予定表", "pharmacy.prescription.copy-text": "処方"};
+// A prescription text is recorded as print before the clipboard is used. Its count covers the whole prescription.
+function auditOutput(row) {
+  const copy = row.report === "pharmacy.prescription.copy-text";
+  return {title: AUDIT_REPORTS[row.report], format: copy ? "コピー用テキスト" : auditWord(AUDIT_FORMATS, row.format),
+    fields: auditWord(AUDIT_FIELDSETS, row.fieldset), count: copy ? `処方全体: ${row.row_count}行` : `件数: ${row.row_count}件`};
+}
 const AUDIT_TABS = {audit: "監査イベント", output: "出力履歴", device: "端末イベント"};
 const auditWord = (words, value) => words[value] || "その他";
 
@@ -787,7 +814,8 @@ function renderAuditLog(root, current) {
   const toInput = el("input", null, "", {type: "date", id: "audit-to"});
   const dateProblem = el("p", "", "state-note", {id: "audit-range-problem", role: "alert", hidden: true});
   const applyBtn = el("button", "絞り込み", "button button-primary", {type: "submit"});
-  const csvBtn = el("button", "表示中の記録をCSV出力", "button", {type: "button", disabled: true});
+  const csvLabel = "表示中の記録をCSV出力";
+  const csvBtn = el("button", csvLabel, "button", {type: "button", disabled: true});
   const filterForm = el("form", null, "staff-tools", kindSelect, staffSelect,
     el("label", null, "", {htmlFor: fromInput.id}, "期間（開始）", fromInput),
     el("label", null, "", {htmlFor: toInput.id}, "期間（終了）", toInput), applyBtn, csvBtn, dateProblem);
@@ -805,6 +833,7 @@ function renderAuditLog(root, current) {
       next => {
         if (next === activeTab) return;
         activeTab = next;
+        pinThrough = null;
         offset = 0;
         kindSelect.hidden = activeTab !== "audit";
         renderTabs();
@@ -828,8 +857,10 @@ function renderAuditLog(root, current) {
       rows = lastItems.map(r => [fmt(r.at), r.kind_label, r.kind, r.actor, r.entity_id ?? "", r.summary || ""]);
     } else if (tab === "output") {
       headers = ["日時", "操作者", "帳票", "形式", "項目", "件数", "範囲"];
-      rows = lastItems.map(r => [fmt(r.at), r.actor, AUDIT_REPORTS[r.report] || r.report, auditWord(AUDIT_FORMATS, r.format),
-        auditWord(AUDIT_FIELDSETS, r.fieldset), r.row_count, r.scope_json]);
+      rows = lastItems.map(r => {
+        const item = auditOutput(r);
+        return [fmt(r.at), r.actor, item.title || r.report, item.format, item.fields, r.row_count, r.scope_json];
+      });
     } else {
       headers = ["日時", "端末名", "端末ID", "種別", "職員", "経路"];
       rows = lastItems.map(r => [fmt(r.at), r.device_label || "", String(r.device_key || "").slice(0, 16),
@@ -846,7 +877,29 @@ function renderAuditLog(root, current) {
   }
   csvBtn.onclick = exportCsv;
 
+  // A page offset and its through boundary belong to the applied filters only.
+  function filtersMatch(query) {
+    return query.tab === activeTab && query.kind === (activeTab === "audit" ? kindSelect.value : "") &&
+      query.staff === staffSelect.value && query.from === fromInput.value && query.to === toInput.value;
+  }
+  function updatePager() {
+    if (!lastQuery) return;
+    const changed = !filtersMatch(lastQuery);
+    prevBtn.disabled = changed || offset <= 0;
+    nextBtn.disabled = changed || !lastQuery.more;
+    status.textContent = changed ? "条件を変更しました。「絞り込み」で一覧を更新してください。" : lastQuery.status;
+  }
+  filterForm.oninput = filterForm.onchange = updatePager;
+
   async function load() {
+    // Retire the previous page even when the next tab or filter cannot start a read.
+    const request = ++loadSeq;
+    lastItems = [];
+    lastQuery = null;
+    tableWrap.replaceChildren();
+    status.textContent = "";
+    csvBtn.textContent = csvLabel;
+    csvBtn.disabled = prevBtn.disabled = nextBtn.disabled = true;
     // A period that ends before it starts reads nothing; say so next to the dates instead.
     const reversed = fromInput.value && toInput.value && fromInput.value > toInput.value;
     dateProblem.hidden = !reversed;
@@ -856,10 +909,7 @@ function renderAuditLog(root, current) {
       else {input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");}
     }
     if (reversed) {fromInput.focus(); return;}
-    const request = ++loadSeq;
     status.textContent = "監査ログを読み込んでいます…";
-    csvBtn.disabled = true;
-    prevBtn.disabled = nextBtn.disabled = true;
     const params = {};
     if (hc.actor) params.actor = hc.actor;
     if (activeTab !== "audit") params.tab = activeTab;
@@ -867,12 +917,9 @@ function renderAuditLog(root, current) {
     if (activeTab === "audit" && kindSelect.value) params.kind_label = kindSelect.value;
     if (staffSelect.value) params.staff = staffSelect.value;
     if (fromInput.value || toInput.value) params.range = `${fromInput.value || ""}..${toInput.value || ""}`;
-    if (offset > 0) {
-      params.offset = offset;
-      // Pages after the first pin the boundary the first page was read at: rows appended while
-      // the reader pages down never shift what page 2 means. The pin is server-side (through).
-      if (pinThrough) params.through = pinThrough;
-    }
+    if (offset > 0) params.offset = offset;
+    // The first page is still pinned when returning from page two. Only a new search or tab starts over.
+    if (pinThrough) params.through = pinThrough;
 
     const query = {tab: activeTab, kind: params.kind_label || "", kindLabel: params.kind_label || "",
       staff: params.staff || "", staffLabel: staffSelect.selectedOptions?.[0]?.textContent || params.staff || "",
@@ -881,7 +928,10 @@ function renderAuditLog(root, current) {
     if (request !== loadSeq || !current() || !root.isConnected) return;
     if (!data || !Array.isArray(data.items)) {
       status.textContent = "";
-      tableWrap.replaceChildren(readProblem("監査ログを読み込めませんでした。", null, load));
+      tableWrap.replaceChildren(readProblem("監査ログを読み込めませんでした。", null, () => {
+        if (!filtersMatch(query)) {offset = 0; pinThrough = null;}
+        return load();
+      }));
       return;
     }
     if (offset === 0) pinThrough = data.through || null;
@@ -893,18 +943,14 @@ function renderAuditLog(root, current) {
       kindSelect.value = prev;
     }
     lastItems = data.items;
-    lastQuery = query;
     csvBtn.disabled = !lastItems.length;
-    csvBtn.textContent = lastItems.length ? `表示中の${lastItems.length}件をCSV出力` : "表示中の記録をCSV出力";
-    prevBtn.disabled = offset <= 0;
-    nextBtn.disabled = !data.more;
-    status.textContent = lastItems.length
+    if (lastItems.length) csvBtn.textContent = `表示中の${lastItems.length}件をCSV出力`;
+    const message = lastItems.length
       ? `${offset + 1}〜${offset + lastItems.length}件を表示` + (data.more ? "（続きあり）" : "")
       : "該当する記録はありません。";
-    if (!lastItems.length) {
-      tableWrap.replaceChildren(el("p", "条件に一致するログはありません。", "hc-quiet"));
-      return;
-    }
+    lastQuery = {...query, more: data.more, status: message};
+    updatePager();
+    if (!lastItems.length) return;
     const list = el("ul", null, "staff-assignments-list audit-log-rows");
     for (const row of lastItems) {
       if (activeTab === "audit") {
@@ -913,9 +959,10 @@ function renderAuditLog(root, current) {
           el("span", `操作者: ${row.actor}` + (row.entity_id != null ? ` ／ 対象ID: ${row.entity_id}` : ""), "hc-quiet"),
           row.summary ? el("p", row.summary, "hc-quiet") : null));
       } else if (activeTab === "output") {
+        const item = auditOutput(row);
         list.append(el("li", null, "audit-log-row",
-          el("strong", `${fmt(row.at)}　${AUDIT_REPORTS[row.report] || "帳票"}（${auditWord(AUDIT_FORMATS, row.format)}）`),
-          el("span", `操作者: ${row.actor} ／ 件数: ${row.row_count}件 ／ 項目: ${auditWord(AUDIT_FIELDSETS, row.fieldset)}`, "hc-quiet")));
+          el("strong", `${fmt(row.at)}　${item.title || "帳票"}（${item.format}）`),
+          el("span", `操作者: ${row.actor} ／ ${item.count} ／ 項目: ${item.fields}`, "hc-quiet")));
       } else {
         list.append(el("li", null, "audit-log-row",
           el("strong", `${fmt(row.at)}　${row.device_label || String(row.device_key || "").slice(0, 16)}（${deviceModeLabel(row.mode)}）`),
@@ -928,6 +975,7 @@ function renderAuditLog(root, current) {
   filterForm.onsubmit = event => {
     event.preventDefault();
     offset = 0;
+    pinThrough = null;
     load();
   };
   prevBtn.onclick = () => {offset = Math.max(0, offset - limit); load();};

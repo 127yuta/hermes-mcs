@@ -81,6 +81,24 @@ def test_a_declaration_that_is_not_a_schema_is_refused():
         pharmacy_like(documents=({"pharmacy.care_plan": "計画書"},))
 
 
+def test_the_browser_and_resolver_keep_the_same_versions_after_a_list_edit():
+    documents = [care_plan()]
+    registry = homecare_modules.Registry([pharmacy_like(documents=documents)])
+    documents.append(care_plan(version=2))
+    assert registry.describe()["documents"] == {"pharmacy.care_plan": [1]}
+    assert registry.document_contract.versions("pharmacy.care_plan") == [1]
+    for invalid in (iter(documents), "", None):
+        with pytest.raises(ValueError, match="document schemas"):
+            pharmacy_like(documents=invalid)
+
+
+def test_invalid_confirmation_is_refused_before_registry_looks_up_qualifications():
+    bad = Schema("pharmacy.plan", 1, "manual", (Field("x", "text"),), confirmation=None)
+    with pytest.raises(ContractError) as err:
+        homecare_modules.Registry([pharmacy_like(documents=(bad,))])
+    assert err.value.code == "invalid_confirmation"
+
+
 def test_a_structurally_invalid_schema_is_refused_at_registration():
     bad = Schema(kind="pharmacy.care_plan", version=1, generation="magic", fields=(Field("x", "text"),))
     with pytest.raises(ContractError) as err:

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "薬剤名から用量へ進む操作と処方の再計算を改善",
+  "summary": "薬剤の検索中にEnterキーを押すと、入力した名前を保って用量欄に進みます。前回との比較に失敗したときは、入力を変えずに「もう一度計算する」で再試行できます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["候補を選ばずに進んだ場合は薬剤コードを自動で付けません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_lines.js", "mcs/views/local_chat/pharmacy_editor.js", "tests/views/local_chat_dom_checks.js"]
+}

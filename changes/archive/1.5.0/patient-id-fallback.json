@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "氏名のないMCSの部屋をIDの一部だけで拾う問題を修正",
+  "summary": "患者一覧で「ID部分一致」がオフのとき、氏名の代わりに表示するMCS IDは全桁が一致した場合だけ検索結果に出ます。氏名に含まれる数字は引き続き一部でも検索できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["入力中の絞り込みと検索確定後の一覧で、表示用のMCS IDを氏名から区別します。閲覧範囲や「ID部分一致」の設定は変わりません。"],
+  "refs": ["mcs/views/patient_directory.py", "mcs/views/local_chat/homecare.js", "tests/views/test_patient_channels.py"]
+}

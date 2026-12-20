@@ -188,6 +188,11 @@ def _sealed_body_bytes(render, rows, groups):
         return {}
 
 
+_BODY_RENDER_FIELDS = (
+    'delivery_id', 'card_id', 'op', 'render_rev', 'manifest_id', 'route_epoch', 'correlation',
+    'transport', 'profile', 'application_id', 'guild_id', 'team_id', 'channel_id', 'payload_hash')
+
+
 def _body_render_identity(render):
     if (render is None or render['transport'] != 'slack'
             or render['state'] != 'delivered' or render['guild_id'] is not None
@@ -198,9 +203,7 @@ def _body_render_identity(render):
             or any(not valid_text(render[key], 128)
                    for key in ('delivery_id', 'correlation', *scope_fields('slack')))):
         return None
-    return {key: render[key] for key in (
-        'delivery_id', 'card_id', 'op', 'render_rev', 'manifest_id', 'route_epoch', 'correlation',
-        'transport', 'profile', 'application_id', 'guild_id', 'team_id', 'channel_id', 'payload_hash')}
+    return {key: render[key] for key in _BODY_RENDER_FIELDS}
 
 
 def _body_delivery_coverage(db, render, cache):
@@ -212,13 +215,14 @@ def _body_delivery_coverage(db, render, cache):
     if key not in cache:
         old_groups = []
         for old in db.execute(
-                "SELECT r.* FROM notification_renders r WHERE r.card_id=? "
+                f"SELECT state,{','.join(_BODY_RENDER_FIELDS)} FROM notification_renders r "
+                "INDEXED BY idx_nrenders_card WHERE r.card_id=? "
                 "AND r.transport='slack' AND r.state='delivered' AND r.guild_id IS NULL "
                 "AND r.profile=? AND r.application_id=? AND r.team_id=? AND r.channel_id=? "
                 "AND EXISTS(SELECT 1 FROM notification_render_parts p WHERE p.delivery_id=r.delivery_id "
                 "AND p.kind='body_part' AND p.state='not_sent' "
                 "AND p.error_code IN ('msg_too_long','body_part_wire_too_long'))",
-                (render['card_id'], *scope)).fetchall():
+                (render['card_id'], *scope)):
             if _body_render_identity(old) is None:
                 continue
             rows = _body_part_rows(db, old['delivery_id'])
@@ -343,9 +347,10 @@ def _discord_group_covered(db, row):
     proof = _discord_group_proof(db, old['delivery_id'], group)
     if proof is None:
         return False
-    for newer in db.execute("SELECT * FROM notification_renders WHERE card_id=? AND render_rev>? "
-                            "AND transport='discord' AND state='delivered'",
-                            (old['card_id'], old['render_rev'])):
+    for newer in db.execute(
+            f"SELECT delivery_id,{','.join(fields)} FROM notification_renders INDEXED BY idx_nrenders_card "
+            "WHERE card_id=? AND render_rev>? AND transport='discord' AND state='delivered'",
+            (old['card_id'], old['render_rev'])):
         if any(newer[k] != old[k] for k in fields):
             continue
         for candidate in db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? "

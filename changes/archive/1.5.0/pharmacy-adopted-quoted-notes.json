@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "採用薬CSVの備考の改行を別の薬として扱わない",
+  "summary": "採用薬のCSVで引用符に囲まれた備考に改行があっても、続きの行を採用薬に加えません。確認画面で品名と単位を見比べられます。",
+  "details": [
+    "見返すときに元の行をたどれるように、空行や備考の改行を含む行番号を表示します。引用符の不備や先頭列の改行は取り込む前に知らせます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_adopted.py",
+    "tests/homecare/test_pharmacy_adopted.py",
+    "mcs/views/local_chat/pharmacy_drugs.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

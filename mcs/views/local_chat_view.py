@@ -1,6 +1,8 @@
 """Project authorized patient timelines from an existing published local snapshot."""
 import base64
 import binascii
+from collections import Counter
+from functools import cached_property
 import hashlib
 import hmac
 import json
@@ -14,14 +16,15 @@ from mcs_contract import project_url
 import generation_store
 from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_search_fold
 from message_metadata import flags, mentions_own_station
+from notify_preview import extraction_failures
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
-                           project_identity, summary_empty_state)
+                           project_identity, summary_empty_reason)
 from notify_render_ocr import original_post_text
 import patient_channels
 import patient_channel_view
 from self_identity import is_self_message, own_station_ids
 from snapshot_access import table_exists
-from stamp_contract import STAMP_EMOJI
+from stamp_contract import STAMP_EMOJI, own_observation
 from stamp_format import self_stamps, stamp_counts, thread_stamp_line
 from stamp_read import reaction_actor_summaries
 from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, source_rows, tiered_summary
@@ -234,10 +237,10 @@ def _patient_order(sort):
     return ("_activity", "_key"), False
 
 
-def directory_activity(view, allowed, rooms, pairs, *, sort, filters, station):
+def directory_activity(view, allowed, rooms, pairs, *, sort, filters, station, matched=None):
     """Rank authorized channels once for the directory, without opening or paging their full records."""
     scope = None if allowed is None else sorted(allowed)
-    sql, params, _ = _patient_query(view, scope, rooms, pairs, _settings(), sort, filters, station)
+    sql, params, _ = _patient_query(view, scope, rooms, pairs, _settings(), sort, filters, station, matched)
     fields, ascending = _patient_order(sort)
     order = ",".join(key + (" ASC" if ascending else " DESC") for key in fields)
     columns = "project_id,latest_at,message_count,_waiting_known,_waiting"
@@ -527,7 +530,7 @@ def review_posts(view, allowed, project, messages):
         raise ValueError("bad_arguments")
     marks = ",".join("?" for _ in ids)
     rows = view.db.execute(
-        "SELECT project_id,message_id,posted_at_ts,sender_name,body_text,body_state FROM messages "
+        "SELECT project_id,message_id,posted_at_ts,sender_name,body_text,body_state,content_hash AS source_hash FROM messages "
         f"WHERE project_id=? AND message_id IN ({marks}) AND body_state='full'", (project, *ids))
     found = {row["message_id"]: dict(row) for row in rows}
     if len(found) != len(ids):
@@ -688,19 +691,23 @@ class _PageReads:
     parents present, newest replies, observed edits, who pressed each stamp, attachment OCR states and the
     settings the summary state reads. Parents and replies stay bound to the post's own room."""
 
-    def __init__(self, view, rows):
+    def __init__(self, view, rows, *, parent_cards=None):
         db = view.db
         ids = [row["message_id"] for row in rows]
         marks = ",".join("?" * len(ids))
         projects = sorted({row["project_id"] for row in rows})
         room_marks = ",".join("?" * len(projects))
-        self.senders = {r[0]: (r[1], r[2], r[3]) for r in db.execute(
-            f"SELECT message_id,profession,organization,sender_id FROM messages WHERE message_id IN ({marks})", ids)}
-        parents = sorted({row["parent_id"] for row in rows if row.get("parent_id")})
-        # (room, message) of each parent that is stored in that room
-        self.parents = {(r[0], r[1]) for r in db.execute(
-            f"SELECT project_id,message_id FROM messages WHERE project_id IN ({room_marks}) "
-            f"AND message_id IN ({','.join('?' * len(parents))})", [*projects, *parents])} if parents else set()
+        self.posts = {r["message_id"]: r for r in db.execute(
+            "SELECT m.message_id,m.profession,m.organization,m.sender_id,m.content_hash,p.is_archived "
+            f"FROM messages m LEFT JOIN patients p USING(project_id) WHERE m.message_id IN ({marks})", ids)}
+        if parent_cards is not None:
+            # The feed already selects each stored parent in its own room, including deleted roots.
+            self.parents = parent_cards.keys()
+        else:
+            parents = sorted({row["parent_id"] for row in rows if row.get("parent_id")})
+            self.parents = {(r[0], r[1]) for r in db.execute(
+                f"SELECT project_id,message_id FROM messages WHERE project_id IN ({room_marks}) "
+                f"AND message_id IN ({','.join('?' * len(parents))})", [*projects, *parents])} if parents else set()
         roots = [row["message_id"] for row in rows if not row.get("parent_id")]
         root_marks = ",".join("?" * len(roots))
         # (room, root) -> the root's newest stored reply in the same room
@@ -733,6 +740,7 @@ class _PageReads:
         # displayable lines need the much more expensive progress checks.
         visible = [row["message_id"] for row in rows if row.get("body_state") != "deleted"]
         candidates = message_extraction_candidates(db, visible) if len(visible) > 1 else set(visible)
+        self._extraction_candidates = candidates
         sources = source_rows(db, [mid for mid in visible if mid in candidates])
         self.summaries = {}
         self._progress_ids = []
@@ -751,6 +759,11 @@ class _PageReads:
             self._cfg = _settings()
         return self._cfg[0]
 
+    @cached_property
+    def failures(self):
+        """Current-body failures for visible posts without summary lines."""
+        return extraction_failures(self._db, self._progress_ids)
+
     def progress_state(self, mid):
         """The post's extraction progress, evaluated for the page at once on first use."""
         if self._progresses is None:
@@ -759,7 +772,8 @@ class _PageReads:
             found = {r["message_id"]: r for r in self._db.execute(
                 f"SELECT * FROM messages WHERE message_id IN ({marks})", self._progress_ids)}
             rows = [found[mid] for mid in self._progress_ids if mid in found]
-            self._progresses = extraction_progress.message_progresses(self._db, rows, cfg=self.cfg())
+            self._progresses = extraction_progress.message_progresses(
+                self._db, rows, cfg=self.cfg(), extraction_candidates=self._extraction_candidates)
         return self._progresses.get(mid)
 
 
@@ -801,20 +815,30 @@ def _message(view, row, reads):
     result["body_text"] = _post_text(db, row)
     result["summary_lines"], urgency, zones = reads.summaries.pop(mid, ([], None, ()))
     result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")
-    sender = reads.senders[mid]
-    result.update(profession=sender[0], organization=sender[1], sender_key=_sender_key(sender[2]),
+    post = reads.posts[mid]
+    if row.get("body_state") == "full":
+        result["source_hash"] = post["content_hash"]
+    result.update(profession=post["profession"], organization=post["organization"], sender_key=_sender_key(post["sender_id"]),
                   sender_self=row["is_self_sender"], sender_own_station=row["is_own_station_sender"])
     own = row["is_self_sender"]
     metadata = {**row["message_metadata"], "own_post": own}
     # Who pressed each stamp, for every post as on the chat thread (one's own post counts others only).
     actors = row.get("reaction_actors") or reads.actors[mid]
-    result["stamp_line"] = (thread_stamp_line(metadata, actors)
-                            if stamp_counts(metadata) != {} or metadata["last_error"] else "")
-    result["stamps"] = _stamps(metadata, actors)
+    stamps = _stamps(metadata, actors)
+    result["stamps"] = stamps
+    # A later actor fetch can reflect a different count. Keep the captured totals and the separately
+    # dated list, without attaching those names to the capture's observation time.
+    mismatch = stamps["actors"].get("count_mismatch")
+    result["stamp_line"] = (thread_stamp_line(metadata, {**actors, "actors": []} if mismatch else actors)
+                            if stamps["counts"] != [] or metadata["last_error"] or mismatch else "")
+    # The stamp approval must refer to this read, even if a newer snapshot is adopted before the click.
+    result["generation_id"] = _generation_id(view)
+    if post["is_archived"]:
+        result["stamps"]["archived"] = True
     result["flags"] = flags(metadata, view._identity()[0])
     # True / False only on observed mentions and known own stations; None is "cannot tell", never "no".
     result["mention_own_station"] = mentions_own_station(metadata, reads.stations)
-    result["summary_state"] = None if deleted else "done" if result["summary_lines"] else _summary_state(db, mid, reads)
+    result["summary_state"] = None if deleted else "done" if result["summary_lines"] else _summary_state(mid, reads)
     confirmation_state = reads.confirmations.get(mid, {})
     result["confirmations"] = confirmation_state.get("confirmations", [])
     result["confirmation_indeterminate"] = confirmation_state.get("indeterminate", False)
@@ -847,11 +871,13 @@ def _sender_key(sender_id):
     return hmac.new(_SENDER_KEY_SECRET, str(sender_id).encode(), hashlib.sha256).hexdigest()[:16]
 
 
-def _summary_state(db, mid, reads):
+def _summary_state(mid, reads):
     """Why a post has no summary, by the chat card's rule (failed, attention, pending), or "unknown" when the
     settings that rule reads cannot be read."""
     cfg = reads.cfg()
-    return "unknown" if cfg is None else summary_empty_state(db, mid, reads.progress_state(mid))
+    if cfg is None:
+        return "unknown"
+    return summary_empty_reason(reads.progress_state(mid), failed=mid in reads.failures)
 
 
 def _attachments_ocr(db, project, attachment_ids, reads):
@@ -881,18 +907,26 @@ def _stamps(metadata, actors):
     observed = metadata["reactions_status"] == "observed"
     actors = actors or {}
     complete_at = actors.get("complete_at")
+    names = {"state": actors.get("state") or "not_fetched",
+             "observed_at": complete_at if type(complete_at) in (int, float) else None,
+             "items": []}
+    if names["observed_at"] is not None:
+        names["items"] = [{"emoji": STAMP_EMOJI.get(actor.get("reaction_type"), "❔"),
+                           "name": actor.get("name") if isinstance(actor.get("name"), str) else None,
+                           "profession": actor.get("profession") if isinstance(actor.get("profession"), str) else None,
+                           "self": actor.get("self") is True}
+                          for actor in actors.get("actors") or []]
+        if observed and names["state"] != "not_fetched":
+            # Match the scope of stamp_counts: your own reaction is shown separately on your posts.
+            listed = Counter(item["emoji"] for item in names["items"]
+                             if not (metadata.get("own_post") and item["self"]))
+            if listed != counts:
+                names["count_mismatch"] = True
     return {"state": metadata["reactions_status"], "refresh_failed": bool(metadata["last_error"]),
             "observed_at": metadata["reactions_observed_at"],
             "counts": None if counts is None else [{"emoji": emoji, "count": n} for emoji, n in counts.items()],
             "self": self_stamps(metadata) if observed else None,
-            "actors": {"state": actors.get("state") or "not_fetched",
-                       "observed_at": complete_at if type(complete_at) in (int, float) else None,
-                       "items": [{"emoji": STAMP_EMOJI.get(actor.get("reaction_type"), "❔"),
-                                  "name": actor.get("name") if isinstance(actor.get("name"), str) else None,
-                                  "profession": actor.get("profession") if isinstance(actor.get("profession"), str)
-                                  else None, "self": actor.get("self") is True}
-                                 for actor in actors.get("actors") or []]
-                       if type(complete_at) in (int, float) else []}}
+            "own_state": own_observation(metadata)["state"], "actors": names}
 
 
 def _urgency(details):
@@ -929,14 +963,21 @@ def _last_reply(view, row, reads):
 DRUG_FIELDS = ("code", "code_system", "name", "generic_name", "unit")
 
 
+def _catalog_products(cfg, query):
+    """Project catalog results without ledger-specific marks, keeping the count past the cut."""
+    import drug_catalog
+
+    page = drug_catalog.search_page(cfg, query, limit=20, include_status=True)
+    return {"status": page["status"], "more": page["more"],
+            "items": [{key: item[key] for key in DRUG_FIELDS} for item in page["items"]]}
+
+
 def drugs(query):
     """Products in the approved medicine dictionary for a prescription line, and why there may be none."""
     from mcs_util import load_config
-    import drug_catalog
 
-    cfg = load_config()
-    items = drug_catalog.search(cfg, query, limit=20)
-    return {"status": drug_catalog.status(cfg), "items": [{key: item[key] for key in DRUG_FIELDS} for item in items]}
+    page = _catalog_products(load_config(), query)
+    return {"status": page["status"], "items": page["items"]}
 
 
 def sections():
@@ -1025,6 +1066,41 @@ def _signals(view, project):
     import patient_brief
 
     return patient_brief.open_signals(view.db, project)
+
+
+def care_review(view, allowed, project):
+    """The patient review queues of one linked channel, merged across its integrated rooms."""
+    require_project(project, allowed)
+    import patient_review_view
+
+    from mcs_util import load_config
+
+    projects = patient_channels.view_projects(view, allowed, project)
+    cfg = load_config()
+    records = [patient_review_view.review(view.db, pid, cfg=cfg) for pid in projects]
+    if len(records) == 1:
+        return {"snapshot": view.meta, "review": records[0]}
+    sections = []
+    for index, (key, label) in enumerate(patient_review_view.REVIEW_SECTIONS):
+        rows = []
+        total = 0
+        for record in records:
+            part = record["sections"][index]
+            rows.extend(part["items"])
+            total += part["total"]
+        rows.sort(key=lambda row: (row.get("posted_at_ts") or 0, row.get("message_id") or 0), reverse=True)
+        rows = rows[:patient_review_view.REVIEW_LIMIT]
+        sections.append({"key": key, "label": label, "items": rows, "total": total,
+                         "truncated": total > len(rows), "limit": patient_review_view.REVIEW_LIMIT})
+    status = []
+    for pid, record in zip(projects, records, strict=True):
+        status.extend(f"MCS ID {pid}: {line}" for line in record["status"])
+    as_of = [record.get("as_of") for record in records if record.get("as_of") is not None]
+    review = {"project_id": projects[0], "as_of": max(as_of) if as_of else None,
+              "analysis_incomplete": any(record["analysis_incomplete"] for record in records),
+              "measurements": patient_review_view.merge_measurements([r["measurements"] for r in records]),
+              "status": status, "sections": sections}
+    return {"snapshot": view.meta, "project_ids": list(projects), "review": review}
 
 
 def counts(view, allowed, project):
@@ -1339,6 +1415,7 @@ def _measurements_panel(view, project, page, cfg):
     all_items = rendered.get("items") or []
     src_items = measurement.get("items") or []
     for rendered_row, src_row in zip(all_items, src_items):
+        src_row["name"] = notify_views.measurement_name(src_row)
         if src_row.get("message_id") is not None:
             rendered_row["message_id"] = src_row["message_id"]
     total = len(all_items)
@@ -1350,44 +1427,28 @@ def _measurements_panel(view, project, page, cfg):
             "page": cur, "pages": pages, "more": max(0, total - end)}
 
 
-def _fold_indexed(text):
-    """The whitespace-stripped casefold of ``text`` with, for each folded character, its index
-    in the original: folding removes and expands characters, so a match position in the folded
-    string is not a position in the display string without this map."""
-    import unicodedata
-
-    parts = []
-    positions = []
-    for idx, ch in enumerate(text):
-        for sub in unicodedata.normalize("NFKC", ch).casefold():
-            if sub.isspace():
-                continue
-            parts.append(sub)
-            positions.append(idx)
-    return "".join(parts), positions
-
-
 def _excerpt(text, terms, *, width=160):
-    """Build a bounded plain-text excerpt around the first matched term."""
-    clean = " ".join((text or "").split())
-    if len(clean) <= width:
-        return clean
-    folded, positions = _fold_indexed(clean)
-    pos = -1
-    for term in terms:
-        idx = folded.find(term)
-        if idx >= 0 and (pos < 0 or idx < pos):
-            pos = idx
-    if pos < 0:
-        return clean[:width] + "…"
-    # The match position belongs to the folded string; slice the display string at the
-    # mapped display position or the excerpt can miss the term it advertises.
-    display_pos = positions[pos]
-    start = max(0, display_pos - width // 3)
-    end = min(len(clean), start + width)
-    prefix = "…" if start > 0 else ""
-    suffix = "…" if end < len(clean) else ""
-    return prefix + clean[start:end] + suffix
+    """Bound the display text and locate its first match in the original post or OCR page."""
+    from mcs_util import fold_map
+
+    folded, starts, ends = fold_map(text, casefold=True)
+    first = min(((i, len(term)) for term in terms if (i := folded.find(term)) >= 0), default=None)
+    clean = " ".join(text.split())
+    if first is None:
+        return {"excerpt": clean[:width] + ("…" if len(clean) > width else "")}
+    i, size = first
+    start, end = starts[i], ends[i + size - 1]
+    # searchMark checks both the source offset and the displayed spelling after opening a fresh snapshot.
+    quote = " ".join(text[start:end].split())
+    if len(quote) > QUERY_LIMIT:
+        end = start + QUERY_LIMIT
+        quote = " ".join(text[start:end].rstrip().split())
+        end = start + len(text[start:end].rstrip())
+    offset = len(clean) - len(" ".join(text[start:].split()))
+    left = 0 if len(clean) <= width else max(0, offset - min(width // 3, max(0, width - len(quote))))
+    right = left + width
+    return {"excerpt": ("…" if left else "") + clean[left:right] + ("…" if right < len(clean) else ""),
+            "source_span": [start, end], "match_text": quote.replace("<", "＜").replace(">", "＞")}
 
 
 def _ocr_match_page(pages, terms):
@@ -1424,9 +1485,8 @@ def search_all(view, allowed, query, *, limit=50):
             "scan_interrupted": True, "items": [], "coverage": coverage}
 
 
-def _search_all_coverage(view, patient_sql, scope_sql, ocr_enabled):
+def _search_all_coverage(view, patient_sql, scope_sql, ocr_pending):
     """Best-effort counts of material the cross-patient search could not inspect."""
-    import attachment_ocr
     patient_columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     history_sql = " OR COALESCE(p.history_floor, 0) != -1" if "history_floor" in patient_columns else ""
     rooms_incomplete = view.db.execute(
@@ -1438,28 +1498,6 @@ def _search_all_coverage(view, patient_sql, scope_sql, ocr_enabled):
         "AND (m.body_state IS NOT 'full' OR m.body_text IS NULL) "
         f"AND {patient_sql}"
         f"{scope_sql}").fetchone()[0]
-    ocr_pending = 0
-    if ocr_enabled and table_exists(view.db, "artifacts") and table_exists(view.db, "attachments"):
-        ocr_pending = view.db.execute(
-            "SELECT count(*) FROM attachments att "
-            "JOIN messages m ON m.message_id = att.message_id "
-            "JOIN patients p ON p.project_id = m.project_id "
-            "WHERE att.state IN ('downloaded', 'pruned') AND m.body_state IS NOT 'deleted' "
-            f"AND {patient_sql}"
-            f"{scope_sql} "
-            "AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.kind = ? "
-            "AND a.project_id = m.project_id AND a.message_id = m.message_id AND json_valid(a.meta) "
-            "AND json_extract(a.meta, '$.attachment_id') = att.attachment_id "
-            "AND json_extract(a.content, '$.input_sha256') = att.sha256 "
-            "AND json_extract(a.content, '$.input_bytes') = att.bytes "
-            "AND json_extract(a.content, '$.schema') = ? "
-            "AND json_extract(a.content, '$.runtime_contract') = ? "
-            "AND json_extract(a.content, '$.state') IN ('complete', 'empty') "
-            "AND NOT EXISTS (SELECT 1 FROM artifacts newer WHERE newer.kind = a.kind "
-            "AND newer.project_id = a.project_id AND newer.message_id = a.message_id "
-            "AND newer.artifact_id > a.artifact_id AND json_valid(newer.meta) "
-            "AND json_extract(newer.meta, '$.attachment_id') = att.attachment_id))",
-            [attachment_ocr.KIND, attachment_ocr.SCHEMA, attachment_ocr.RUNTIME_CONTRACT]).fetchone()[0]
     return {"range_complete": not (rooms_incomplete or body_unavailable or ocr_pending),
             "rooms_incomplete": rooms_incomplete, "body_unavailable": body_unavailable,
             "ocr_pending": ocr_pending}
@@ -1484,10 +1522,15 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
     register_search_fold(view.db)
     from patient_read_scope import patient_available_sql
     patient_sql = patient_available_sql("p")
-    cfg = _settings()[0] or {}
     import attachment_ocr
-    ocr_enabled = (isinstance(cfg.get("attachment_ocr"), dict)
-                   and cfg["attachment_ocr"].get("enabled") is True and not attachment_ocr.config_error(cfg))
+    cfg = _settings()[0]
+    ocr_skipped = None
+    if cfg is None or attachment_ocr.config_error(cfg):
+        ocr_skipped = "settings"
+    elif cfg.get("attachment_ocr", {}).get("enabled") is not True:
+        ocr_skipped = "disabled"
+    elif not table_exists(view.db, "artifacts") or not table_exists(view.db, "attachments"):
+        ocr_skipped = "unavailable"
     scope_sql = ""
     if allowed is not None:
         import scope_temp
@@ -1515,56 +1558,53 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
             "sender_name": row["sender_name"],
             "posted_at": row["posted_at"],
             "posted_at_ts": row["posted_at_ts"],
-            "excerpt": _excerpt(row["body_text"], terms),
+            **_excerpt(row["body_text"], terms),
             "page": None,
             "artifact_id": None,
         })
     ocr_truncated = False
-    if ocr_enabled and table_exists(view.db, "artifacts") and table_exists(view.db, "attachments"):
-        # Each term must hit the text of one page (as _ocr_match_page reads it), never the artifact
-        # JSON around it: a term found only in a hash or a byte count would otherwise use up the
-        # candidate limit before the artifacts whose text really matches.
-        page_conds = " AND ".join("instr(mcs_fold(json_extract(pg.value, '$.text')), ?) > 0" for _ in terms)
-        # Currency is the reader's condition (attachment_ocr.current): the attachment still holds or
-        # held its text, only its newest artifact counts, and only a completed one. A stale complete
-        # artifact behind a newer failed one, or of a withdrawn attachment, must not be returned.
+    ocr_pending = 0
+    if not ocr_skipped:
+        # Sort by the newest artifact's id without reading its untrusted content in SQL.
+        # Even a failed or malformed result supersedes all earlier text for that attachment.
         ocr_rows = view.db.execute(
-            "SELECT a.artifact_id, a.project_id, a.message_id, att.attachment_id, "
-            "m.sender_name, m.posted_at, m.posted_at_ts, p.patient_name "
-            "FROM artifacts a "
-            "JOIN messages m ON m.message_id = a.message_id AND m.project_id = a.project_id "
-            "JOIN patients p ON p.project_id = a.project_id "
-            "JOIN attachments att ON att.attachment_id = json_extract(a.content, '$.attachment_id') "
-            "AND att.message_id = a.message_id "
-            "AND json_extract(a.content, '$.input_sha256') = att.sha256 "
-            "AND json_extract(a.content, '$.input_bytes') = att.bytes "
-            "WHERE a.kind = ? AND json_valid(a.meta) "
-            "AND json_extract(a.meta, '$.attachment_id') = att.attachment_id "
-            "AND NOT EXISTS (SELECT 1 FROM artifacts newer WHERE newer.kind = a.kind "
-            "AND newer.project_id = a.project_id AND newer.message_id = a.message_id "
-            "AND newer.artifact_id > a.artifact_id AND json_valid(newer.meta) "
-            "AND json_extract(newer.meta, '$.attachment_id') = att.attachment_id) "
-            "AND att.state IN ('downloaded', 'pruned') "
-            "AND json_extract(a.content, '$.schema') = ? "
-            "AND json_extract(a.content, '$.runtime_contract') = ? "
-            "AND json_extract(a.content, '$.state') IN ('complete', 'empty') "
-            "AND m.body_state IS NOT 'deleted' "
-            f"AND {patient_sql} "
-            f"{scope_sql} AND EXISTS (SELECT 1 FROM json_each(a.content, '$.pages') pg WHERE {page_conds}) "
-            # Tie-breaks mirror the final ordering (message id first): a truncated candidate set
-            # must keep the rows the merged result would have preferred.
-            f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, m.message_id DESC, a.artifact_id DESC LIMIT ?",
-            [attachment_ocr.KIND, attachment_ocr.SCHEMA, attachment_ocr.RUNTIME_CONTRACT, *terms, limit + 1],
-        ).fetchall()
-        ocr_truncated = len(ocr_rows) > limit
-        for row in ocr_rows[:limit]:
-            # The reader's own check settles validity (engine, page hashes, patient scope).
-            document = attachment_ocr.current(view.db, row["attachment_id"], row["project_id"])
+            "SELECT att.attachment_id, m.project_id, m.message_id, m.sender_name, "
+            "m.posted_at, m.posted_at_ts, p.patient_name, "
+            "(SELECT a.artifact_id FROM artifacts a WHERE a.kind=? AND a.project_id=m.project_id "
+            "AND a.message_id=m.message_id AND CASE WHEN json_valid(a.meta) "
+            # Unary + removes column affinity, matching the reader's integer parameter.
+            "THEN json_extract(a.meta,'$.attachment_id') END = +att.attachment_id "
+            "ORDER BY a.artifact_id DESC LIMIT 1) AS artifact_id "
+            "FROM attachments att JOIN messages m ON m.message_id=att.message_id "
+            "JOIN patients p ON p.project_id=m.project_id "
+            "WHERE att.state IN ('downloaded', 'pruned') AND m.body_state IS NOT 'deleted' "
+            f"AND {patient_sql}{scope_sql} "
+            f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, m.message_id DESC, artifact_id DESC",
+            (attachment_ocr.KIND,),
+        )
+        ocr_hits = 0
+        for row in ocr_rows:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise sqlite3.OperationalError("interrupted")
+            # Use the reader's validation for both coverage and hits, before applying the limit.
+            document = None
+            if row["artifact_id"] is not None:
+                try:
+                    document = attachment_ocr.current(view.db, row["attachment_id"], row["project_id"])
+                except (TypeError, ValueError, RecursionError, OverflowError):
+                    pass  # Unreadable stored fields do not invalidate other attachments or chat hits.
             if document is None or document["artifact_id"] != row["artifact_id"]:
+                ocr_pending += 1
+                continue
+            if ocr_truncated:
                 continue
             page_num, page_text = _ocr_match_page(document["pages"], terms)
             if not page_text:
                 continue
+            if ocr_hits == limit:
+                ocr_truncated = True
+                continue
+            ocr_hits += 1
             hits.append({
                 "source": "attachment_ocr",
                 "project_id": row["project_id"],
@@ -1573,10 +1613,12 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
                 "sender_name": row["sender_name"],
                 "posted_at": row["posted_at"],
                 "posted_at_ts": row["posted_at_ts"],
-                "excerpt": _excerpt(page_text, terms),
+                **_excerpt(page_text, terms),
                 "page": page_num,
                 "artifact_id": row["artifact_id"],
             })
+        if deadline is not None and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError("interrupted")
     hits.sort(key=lambda item: (item["posted_at_ts"] if type(item["posted_at_ts"]) in (int, float) else UNKNOWN_TIME,
                                 item["message_id"] or 0), reverse=True)
     truncated = chat_truncated or ocr_truncated or len(hits) > limit
@@ -1586,12 +1628,14 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
     import sql_deadline
     sql_deadline.stop_at(view.db, coverage_deadline, steps=1000, clock=time.monotonic)
     try:
-        coverage = _search_all_coverage(view, patient_sql, scope_sql, ocr_enabled)
+        coverage = _search_all_coverage(view, patient_sql, scope_sql, ocr_pending)
     except sqlite3.OperationalError as error:
         if "interrupted" not in str(error).lower():
             raise
         coverage = {"range_complete": False, "rooms_incomplete": 0, "body_unavailable": 0,
-                    "ocr_pending": 0, "scan_interrupted": True}
+                    "ocr_pending": ocr_pending, "scan_interrupted": True}
+    if ocr_skipped:
+        coverage.update(range_complete=False, ocr_pending=None, ocr_skipped=ocr_skipped)
     return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": truncated,
             "items": hits[:limit], "coverage": coverage}
 
@@ -1619,14 +1663,16 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
         from patient_read_scope import patient_available_sql
         projects = [row["project_id"] for row in view.db.execute(
             "SELECT project_id FROM patients WHERE " + patient_available_sql() + " ORDER BY project_id")]
-    if projects:
-        # Scope selection names rooms directly: a revoked room never reads through any branch. An archived
-        # room stays out of every feed, while a directly opened column keeps its already collected history.
+    if rooms is not None:
+        # A directly opened column retains archived history, but never revoked rooms.
+        revoked = {row["project_id"] for row in rooms
+                   if patient_channels.inactive({**row, "is_archived": False})}
+        projects = [pid for pid in projects if pid not in revoked]
+    elif projects and allowed is not None:
+        from patient_read_scope import patient_available_sql
         excluded = {row[0] for row in view.db.execute(
-            "SELECT project_id FROM patients WHERE (fetch_state = 'forbidden' OR COALESCE(fetch_reason, '') IN "
-            "('forbidden', 'permission_denied', 'access_revoked') OR (? IS NULL AND is_archived != 0))"
-            " AND project_id IN (" + ",".join("?" for _ in projects) + ")",
-            (project, *projects))}
+            "SELECT project_id FROM patients WHERE NOT " + patient_available_sql()
+            + " AND project_id IN (" + ",".join("?" for _ in projects) + ")", projects)}
         projects = [pid for pid in projects if pid not in excluded]
     if project is not None:
         # The column names the rooms it reads; empty only when every room was closed to it. A room the
@@ -1636,10 +1682,13 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     if not projects:
         return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False,
                 "replies_next_cursor": None, **column}
+    # A filter or a linked pair may contain only old posts. Keep selective room
+    # scans for them instead of walking the entire global time index.
+    indexed_chat = len(projects) == 1 or (project is None and allowed is None)
     rows, next_cursor = [], None
     if replies_cursor is None:
         page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,
-                              projects=tuple(projects), chat_page=True)
+                              projects=tuple(projects), chat_page=indexed_chat)
         rows, next_cursor = page["items"], page["next_cursor"]
     # Late answers to old roots never enter the roots-only feed, so the first page carries
     # the scope's newest replies independently and ``replies_next_cursor`` continues them.
@@ -1647,11 +1696,12 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     reply_rows, replies_next_cursor = [], None
     if cursor is None:
         reply_page = view._messages("replies", projects[0], CHATS_REPLIES_LIMIT, replies_cursor, None, None, None,
-                                    None, projects=tuple(projects), chat_page=True)
+                                    None, projects=tuple(projects), chat_page=indexed_chat)
         reply_rows, replies_next_cursor = reply_page["items"], reply_page["next_cursor"]
     both = rows + reply_rows
     # One read of the page's per-post details for every room on it, not one per room.
-    reads = _PageReads(view, both)
+    excerpts = _reply_parent_excerpts(view.db, reply_rows)
+    reads = _PageReads(view, both, parent_cards=excerpts)
     # Names, units and kinds come from the rooms read once: the column's own rooms, or for the feed the
     # scope's rooms paired once per page, so a feed row's unit is the first room of its own column.
     if project is not None:
@@ -1676,7 +1726,6 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
 
     messages = [build(row) for row in rows]
     replies = [build(row) for row in reply_rows]
-    excerpts = _reply_parent_excerpts(view.db, reply_rows)
     for row, message in zip(reply_rows, replies):
         message["reply_card"] = excerpts.get((row["project_id"], row["parent_id"]))
     return {"snapshot": view.meta, "items": messages, "next_cursor": next_cursor,
@@ -1721,7 +1770,7 @@ def digest(view, allowed, *, days=1, actor=None):
 
 
 def drug_search(view, query):
-    """Search the active approved drug dictionary, falling back to the bundled drug catalog."""
+    """Search the active approved drug dictionary, falling back to approved products from the same settings."""
     import notify_drug_views
 
     if not isinstance(query, str) or len(query) > QUERY_LIMIT:
@@ -1730,7 +1779,10 @@ def drug_search(view, query):
     if not trimmed:
         return {"query": "", "source": "none", "head": [], "items": [], "more": 0,
                 "empty": "検索する薬名を入力してください。"}
-    cfg = _settings()[0] or {}
+    cfg = _settings()[0]
+    if cfg is None:
+        return {"query": trimmed, "source": "none", "head": [], "items": [], "more": 0,
+                "empty": "設定を読み取れないため、薬剤辞書を検索できません。"}
     res = notify_drug_views.drug_search_view(view.db, cfg, 0, trimmed)
     if res.get("head"):
         return {
@@ -1743,13 +1795,14 @@ def drug_search(view, query):
             "empty": res.get("empty"),
         }
     try:
-        cat = drugs(trimmed)
+        cat = _catalog_products(cfg, trimmed)
     except ValueError:
         return {"query": trimmed, "source": "none", "head": [], "items": [], "more": 0,
                 "empty": "検索する薬名を入力してください。"}
     head = []
     if res.get("empty"):
-        head.append(f"薬剤辞書の状態: {res['empty']}この検索は医薬品マスター側を使いました。")
+        suffix = "この検索は医薬品マスター側を使いました。" if cat["status"] == "active" else ""
+        head.append(f"薬剤辞書の状態: {res['empty']}{suffix}")
     catalog_state = {
         "active": "医薬品マスター: 承認済み辞書を使用しています。",
         "unconfigured": "医薬品マスター: 設定されていないため、候補はありません。",
@@ -1764,6 +1817,7 @@ def drug_search(view, query):
         "status": cat["status"],
         "head": head,
         "items": cat["items"],
-        "more": 0,
-        "empty": "一致する候補はありません。一般名・製品名など別の表記でも試してください。",
+        "more": cat["more"],
+        "empty": ("一致する候補はありません。一般名・製品名など別の表記でも試してください。"
+                  if cat["status"] == "active" else "利用できる辞書がないため検索していません。"),
     }

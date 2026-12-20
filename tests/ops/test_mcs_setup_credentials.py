@@ -329,6 +329,21 @@ def test_control_characters_never_reach_credential_writers(tmp_path, monkeypatch
     assert lifecycle_io.store_keychain("synthetic", secret) is False
 
 
+@pytest.mark.parametrize("key", ["TYPESAFE_API_KEY", "MCS_ANTHROPIC_API_KEY", "MCS_OPENAI_API_KEY"])
+def test_init_malformed_key_stops_before_password_writes(monkeypatch, capsys, key):
+    from types import SimpleNamespace
+
+    for name in ("TYPESAFE_API_KEY", "MCS_ANTHROPIC_API_KEY", "MCS_OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(key, "invalid synthetic")
+    monkeypatch.setenv("MCS_SETUP_PASSWORD", "synthetic-password")
+    monkeypatch.setattr(lifecycle_io, "store_keychain", lambda *a: pytest.fail("unexpected keychain write"))
+    monkeypatch.setattr(lifecycle_io, "write_env", lambda *a: pytest.fail("unexpected file write"))
+    assert mcs_setup._init_store_secrets(SimpleNamespace(yes=True), "synthetic") == 1
+    out = capsys.readouterr().out
+    assert "APIキーの形式" in out and "invalid synthetic" not in out and "synthetic-password" not in out
+
+
 def test_init_secrets_from_env_not_argv(monkeypatch, tmp_path):
     """FIX-SU1: secrets come from env vars; no --password/--typesafe-key
     flags exist on the CLI."""

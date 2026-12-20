@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "事業所内の連絡で返信の本文も検索できるように修正",
+  "summary": "「メッセージ」で検索した言葉が返信にしかない場合も、元の連絡が見つかります。同じ連絡に一致する返信が複数あっても、検索結果には1件だけ表示します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "閲覧できる連絡のうち、同じスレッドに表示される返信だけを検索します。アーカイブした返信は対象外です。",
+    "次のページに進むときや連絡を操作した後も同じ条件で絞り込みます。通知の検索や配信先は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_messages.py",
+    "mcs/views/local_chat/collab.js",
+    "tests/homecare/test_homecare_messages.py"
+  ]
+}

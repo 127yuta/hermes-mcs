@@ -14,6 +14,7 @@ import homecare_records as records
 import homecare_scope
 import homecare_store
 import homecare_visits
+from mcs_util import positive
 
 FIELDSETS = {
     "standard": ("時刻", "患者", "種類", "状態", "担当", "施設・部屋"),
@@ -34,18 +35,37 @@ class OutputPayload:
     headers: tuple[tuple[str, str], ...] = ()
 
 
+def _expected_visits(body):
+    """A missing list is a legacy request. An empty list explicitly expects an empty day."""
+    if "expected_visits" not in body:
+        return None
+    items = body["expected_visits"]
+    if not isinstance(items, list):
+        raise records.InvalidFields(["expected_visits"])
+    versions = {}
+    for item in items:
+        if (not isinstance(item, dict) or item.keys() != {"visit_id", "version"}
+                or not positive(item["visit_id"]) or not positive(item["version"])
+                or item["visit_id"] in versions):
+            raise records.InvalidFields(["expected_visits"])
+        versions[item["visit_id"]] = item["version"]
+    return versions
+
+
 def _clean(body):
     if not isinstance(body, dict):
         raise records.InvalidFields(["values"])
-    bad = records.unknown_fields(body, ("report", "format", "fieldset", "scope", "encoding", "actor"))
+    bad = records.unknown_fields(body, ("report", "format", "fieldset", "scope", "encoding", "actor", "expected_visits"))
     report = body.get("report")
-    spec = REPORTS.get(report)
+    spec = REPORTS.get(report) if isinstance(report, str) else None
     if spec is None:
         raise ValueError("output_unknown")
     fmt = body.get("format")
     if fmt not in spec["formats"]:
         bad.append("format")
-    fieldset = body.get("fieldset") or "standard"
+    fieldset = body.get("fieldset")
+    if fieldset in (None, ""):
+        fieldset = "standard"
     if fieldset not in spec["fieldsets"]:
         bad.append("fieldset")
     scope = body.get("scope")
@@ -54,7 +74,9 @@ def _clean(body):
         scope = {}
     elif records.unknown_fields(scope, ("date", "staff_id", "patient_scope")):
         bad.append("scope")
-    day = scope.get("date") or homecare_visits.site_today()
+    day = scope.get("date")
+    if day in (None, ""):
+        day = homecare_visits.site_today()
     if not records.calendar_date(day):
         bad.append("scope")
     staff_id = scope.get("staff_id")
@@ -66,7 +88,9 @@ def _clean(body):
         except ValueError:
             bad.append("scope")
             staff_id = None
-    encoding = body.get("encoding") or "utf-8-sig"
+    encoding = body.get("encoding")
+    if encoding in (None, ""):
+        encoding = "utf-8-sig"
     if encoding not in ("utf-8-sig", "cp932"):
         bad.append("encoding")
     if bad:
@@ -74,10 +98,10 @@ def _clean(body):
     selected = {"date": day, "staff_id": staff_id}
     if scope.get("patient_scope", "all") != "all":
         selected["patient_scope"] = scope["patient_scope"]
-    return report, fmt, fieldset, selected, encoding
+    return report, fmt, fieldset, selected, encoding, _expected_visits(body)
 
 
-def _daily_rows(db, registry, scope, *, actor):
+def _daily_rows(db, registry, scope, *, actor, expected_visits=None):
     patients = homecare_scope.visit_filter(db, scope.get("patient_scope", "all"), actor=actor)
     params = [scope["date"]]
     staff = ""
@@ -91,6 +115,9 @@ def _daily_rows(db, registry, scope, *, actor):
             "WHERE v.visit_date=? " + staff +
             " ORDER BY v.start_time IS NULL,v.start_time,p.kana,p.name,v.visit_id", params)
              if patients is None or row["patient_id"] in patients]
+    # Compare the filtered rows we will actually print, including completed and cancelled visits.
+    if expected_visits is not None and expected_visits != {row["visit_id"]: row["version"] for row in found}:
+        raise homecare_store.Conflict("version_conflict")
     residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in found], scope["date"])
     keypersons = homecare_keypersons.first_of(db, [row["patient_id"] for row in found])
     rows = []
@@ -140,12 +167,12 @@ def record_output(db, actor, report, scope, fmt, fieldset, row_count):
 
 def output(db, registry, body, *, actor):
     """One registered report after writing its output record: CSV bytes, or the rows the screen prints."""
-    report, fmt, fieldset, scope, encoding = _clean(body)
+    report, fmt, fieldset, scope, encoding, expected_visits = _clean(body)
     columns = FIELDSETS[fieldset]
     title = REPORTS[report]["label"]
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
-        rows = _daily_rows(db, registry, scope, actor=actor)
+        rows = _daily_rows(db, registry, scope, actor=actor, expected_visits=expected_visits)
         if fmt == "csv":
             data = _csv(rows, columns, fieldset, encoding)
             mime = "text/csv; charset=" + ("utf-8" if encoding == "utf-8-sig" else "shift_jis")

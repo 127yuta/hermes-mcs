@@ -648,9 +648,11 @@ def _init_standalone_grants(cfg: dict, args, standalone_projects) -> None:
                 transport != "discord"
                 and key in ("allowed_chat_ids", "allowed_role_ids")):
             ignored.append("--plugin-" + flag[7:].replace("_", "-"))
+        elif key == "project_ids":
+            # As in Hermes, an explicit list replaces the automatic grant.
+            scope.update(project_ids=standalone_projects, project_ids_auto=False)
         else:
-            scope[key] = standalone_projects if key == "project_ids" \
-                else _csv_list([value])
+            scope[key] = _csv_list([value])
     if ignored:
         print(f"init: {', '.join(ignored)} は standalone では適用されません"
               " — カード権限は config.json の notify.<transport> に設定してください")
@@ -671,6 +673,10 @@ _ENV_REFUSALS = {
 
 def _init_store_secrets(args, login_id) -> int | None:
     """Store the MCS password in Keychain and the .env fallback; return 1 on failure."""
+    # Reject malformed environment keys before changing the Keychain password alone.
+    # The keys themselves are still written only after config.json holds the scope.
+    if _init_api_key_updates() is None:
+        return 1
     updates = {}
     # secrets come from the environment (or getpass) — never argv flags,
     # which persist in shell history and `ps` (FIX-SU1)
@@ -706,9 +712,6 @@ def _init_store_secrets(args, login_id) -> int | None:
         else:
             print(f"Keychain: '{KEYCHAIN_SERVICE}' を登録しました")
 
-    # Validate the API keys now; they are written only after config.json holds the scope.
-    if _init_api_key_updates() is None:
-        return 1
     if _init_write_env(updates):
         return 1
     if keychain_failed:

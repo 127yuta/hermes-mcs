@@ -181,6 +181,18 @@ function configSummaryCard(summary, notes) {
   return card("運用構成のサマリ", [kv(rows), cli]);
 }
 
+function stampSystemStatus() {
+  const problem = stampRestriction()?.message;
+  if (!problem) return "利用可";
+  if (!hc.staffAdmin || !opsAvailable()) return problem;
+  if (hc.stamps === "not_operator" && Number.isSafeInteger(hc.user.staff_id)) {
+    return `利用不可。現在の職員を許可する場合は、stamps.operators に homecare:${hc.user.staff_id} を追加してください。`;
+  }
+  if (hc.stamps === "sending_disabled") return "利用不可。stamps.enabled と mcs_account_user_id を確認してください。";
+  if (hc.stamps === "intake_unavailable") return "利用不可。設定の読み込みとコマンド取込先（cmd_int）を確認してください。";
+  return problem;
+}
+
 function systemDetails(data) {
   const operation = data.operation || {}, patients = data.patients || {}, files = data.homecare_files;
   const notes = [];
@@ -231,7 +243,7 @@ function systemDetails(data) {
       el("p", "日付と検証記録は台帳の写しに関する情報です。ファイル一覧だけでは添付ファイルの保存完了は確認できません。", "hc-quiet")]),
     card("この画面で使える機能", [kv([["ケアボードの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
-      ["スタンプ送信", hc.stamps === true ? "利用可" : "利用不可"], ["まとめ配信", hc.summary ? "有効" : "無効"],
+      ["スタンプ送信", stampSystemStatus()], ["まとめ配信", hc.summary ? "有効" : "無効"],
       ["訪問ルートの計算", hc.routes ? "利用可" : "利用不可"]])]),
     configCard);
   const lines = Array.isArray(operation.lines) ? operation.lines : [];
@@ -255,8 +267,13 @@ async function showOfficeSystem() {
   } catch {if (current()) officeReadProblem("system");}
 }
 
+const modelPanelRequests = new WeakMap();
+
 async function loadModelPanel(panel, current) {
   if (!current()) return;
+  const request = Symbol();
+  modelPanelRequests.set(panel, request);
+  const latest = () => current() && modelPanelRequests.get(panel) === request;
   const names = {qwen: "Qwen3.5 9B", inkling: "Inkling 2 Mini SQ-10", profile: "プロファイル"};
   const fmt = (v, unit = "") => Number.isFinite(v) ? v.toFixed(2) + unit : "未計測";
   const gib = value => fmt(value / 1073741824, " GiB");
@@ -264,28 +281,30 @@ async function loadModelPanel(panel, current) {
   let data;
   try {data = await api("ops/model.status");}
   catch {
-    if (current()) panel.replaceChildren(el("p", "ローカルAIの状態を取得できません。", "hc-quiet"));
+    if (latest()) panel.replaceChildren(el("p", "ローカルAIの状態を取得できません。", "hc-quiet"));
     return;
   }
-  if (!current()) return;
+  if (!latest()) return;
   const {active, job, metrics: m, results} = data;
   if (data.preset && data.preset !== "inkling") names.inkling = data.preset;
   const running = job.state === "running";
   const stages = {...names, compare: "集計中", restore: "開始時のモデルに復帰中"};
   const cohort = job.corpus === "extract_cases_safety_history.json" ? "安全履歴" : "通常";
   const progress = job.total ? "・" + cohort + " " + job.done + " / " + job.total + "件完了" : "";
-  const message = job.target === "check" && !data.recovery ?
+  const message = !running && data.recovery ? "元のモデルへの復帰を確認できません。通常のAI処理は保留中です。" :
+    !running && data.pending ? "切替中断。Qwenへの復旧を確認してください。" :
+    job.target === "check" ?
     (running ? "起動設定・容量・応答を確認中" : job.state === "ready" ? "事前確認に合格しました。" :
       "事前確認未完了。モデルファイル、空き容量、サーバーの応答を確認してください。") :
     running && job.target === "auto" ?
     (job.stopping ? "中止受付済み・復帰待ち" : "比較中　" + (stages[job.stage] || "事前確認") + progress) :
     running && job.target === "recover" ? "復旧中" :
-    !running && data.recovery ? "元のモデルへの復帰を確認できません。通常のAI処理は保留中です。" :
     !running && job.state === "cancelled" ? "比較中止・復帰確認済み" :
     !running && job.target === "auto" && job.state === "failed" ? "比較未完了。以前の集計を維持しています。" :
     !running && job.target === "auto" && job.state === "ready" ? "比較完了・復帰確認済み" :
-    running ? names[job.target] + " へ切替中" : data.pending ? "切替中断。Qwenへの復旧を確認してください。" :
+    running ? names[job.target] + " へ切替中" :
     job.state === "failed" ? "切替に失敗しました。起動状態と空き容量を確認してください。" :
+    job.state === "stale" ? "切替先が変更されました。更新してモデルを確認し、もう一度操作してください。" :
     job.state === "busy" ? "処理中のため切替を見送りました。" : names[active] || "未確認・処理中";
   const note = el("p", message);
   note.setAttribute("role", "status");
@@ -326,7 +345,9 @@ async function loadModelPanel(panel, current) {
       yes.onclick = async () => {
         yes.disabled = no.disabled = true;
         try {
-          const response = await csrfPost("api/ops/model.switch", {target, confirm: true}, hc.csrf);
+          const body = {target, confirm: true};
+          if (target === "inkling" || target === "auto") body.preset = data.preset || "inkling";
+          const response = await csrfPost("api/ops/model.switch", body, hc.csrf);
           if (!response.ok) throw new Error();
           await reload();
         } catch {
@@ -420,15 +441,19 @@ async function loadModelPanel(panel, current) {
   if (data.recent?.length) {
     const history = el("details", null, "system-notes", el("summary", "最近の操作"));
     const labels = {...names, auto: "自動比較", recover: "復旧", check: "事前確認"};
-    const states = {ready: "完了", failed: "失敗", cancelled: "中止", busy: "見送り", recovery: "要復旧"};
-    for (const entry of data.recent) history.append(el("p", postTime(entry.finished) + "　" +
-      labels[entry.target] + "　" + states[entry.state]));
+    const states = {ready: "完了", failed: "失敗", cancelled: "中止", busy: "見送り", stale: "切替先変更で見送り", recovery: "要復旧"};
+    for (const entry of data.recent) {
+      const comparison = entry.preset === "inkling" ? "Inkling 2 Mini SQ-10" : entry.preset;
+      const label = entry.target === "inkling" ? comparison || "比較先モデル"
+        : [labels[entry.target], comparison].filter(Boolean).join("・");
+      history.append(el("p", postTime(entry.finished) + "　" + label + "　" + states[entry.state]));
+    }
     blocks.push(history);
   }
   panel.replaceChildren(card("ローカルAI", blocks));
   if (running || mon) {
     const poll = () => {
-      if (!current() || !panel.isConnected || !panel.contains(note)) return;
+      if (!latest() || !panel.isConnected || !panel.contains(note)) return;
       if (!running && (panel.contains(document.activeElement) || panel.querySelector("details[open]") ||
           !controls.contains(refresh))) {
         setTimeout(poll, 60000);

@@ -10,6 +10,7 @@ import cloud_backlog_codes
 import semantic_fact_stages as facts
 import semantic_job_assessment
 import semantic_job_run
+import semantic_summary_chunks as chunks
 import semantic_summary_stages as summary
 from inference_version import CURRENT_VERSION, VERSION_KEY
 
@@ -21,12 +22,12 @@ def empty_candidate(monkeypatch):
     db.execute('CREATE TABLE artifacts (artifact_id INTEGER PRIMARY KEY,kind,project_id,message_id,content,meta)')
     content = {'target_message_id': 1, 'claims': [{'synthetic': True}]}
     marker = {VERSION_KEY: CURRENT_VERSION, 'fingerprint': 'fp', 'empty_repair': True,
-              'policy_fingerprint': 'policy', 'repair_count': 1}
+              'policy_fingerprint': 'policy', 'repair_count': 1, **chunks.generation_meta()}
     meta = {VERSION_KEY: CURRENT_VERSION, 'schema': summary.SCHEMA_VERSION, 'stage': 'empty_repair',
             'fingerprint': 'fp', 'policy_fingerprint': 'policy', 'publication_mode': 'assist',
             'target_revision': 'revision', 'repair_artifact_id': 1, 'claim_input_binding': 'binding',
             'prior': [], 'provider_provenance': {'synthetic': True}, 'audit_state': 'ready',
-            'partial_answers': {}}
+            'partial_answers': {}, **chunks.generation_meta()}
     calls = []
     monkeypatch.setattr(summary, '_summary_producer', lambda *_: calls.append('producer') or {'synthetic': True})
     monkeypatch.setattr(summary, '_claim_input_binding', lambda *_: calls.append('binding') or 'binding')
@@ -86,6 +87,33 @@ def test_empty_repair_first_failed_gate_is_read_only(empty_candidate, where, key
     expected = 2 if (where == 'marker' and key != 'repair_count') or key == 'repair_artifact_id' else 3
     assert len(statements) == expected and all(s.startswith('SELECT ') for s in statements)
     assert 'synthetic-private-detail' not in json.dumps(diag)
+
+
+@pytest.mark.parametrize('reservation,candidate,reason,held', [
+    (None, None, 'candidate_binding', False),  # Generation 1 did not write the key.
+    (1, 1, 'candidate_binding', False),
+    (2, 1, 'marker_link', True),
+    (1, 2, 'marker_link', True),
+    (3, 3, 'candidate_binding', True),
+    (True, 1, 'marker_link', True),
+    (2, 2.0, 'marker_link', True),
+    (0, 0, 'marker_link', True),
+])
+def test_empty_repair_generation_is_checked_before_recovery(
+        empty_candidate, monkeypatch, reservation, candidate, reason, held):
+    db, content, meta, marker, calls, seed = empty_candidate
+    monkeypatch.setattr(chunks, 'SUMMARY_MEANING_GENERATION', 2)
+    for record, value in ((marker, reservation), (meta, candidate)):
+        if value is None:
+            record.pop(chunks.META_KEY, None)
+        else:
+            record[chunks.META_KEY] = value
+    seed(content, meta, marker_meta=marker)
+    before, diag = db.total_changes, {}
+    assert summary._empty_repair_candidate(db, 1, 1, 'fp', 'policy', 'revision', 'assist', [],
+                                         reason_out=diag) == (None, held)
+    assert diag == {'code': 'empty_repair_' + reason}
+    assert not calls and db.total_changes == before
 
 
 @pytest.mark.parametrize('case,reason,reserved', [

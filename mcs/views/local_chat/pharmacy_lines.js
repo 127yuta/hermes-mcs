@@ -1,45 +1,32 @@
 "use strict";
-// #1084 group 2: the rules of one prescription line and of an rp (剤), and the drug row of the rp table.
-// The server keeps the same rules (pharmacy_rp.py); a value the screen cannot read is left empty, never guessed.
-// The table says 内服; the select that chooses a kind says 内服（定時） (design 3.9, owner decision 3).
+// The prescription form and the product dictionary use different form codes.
+// Pharmacy collections still group lines by the existing kind for visit and period calculations.
 const RX_LINE_KINDS = {regular: "内服", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
-const RX_KIND_CHOICES = {"": "選ぶ", regular: "内服（定時）", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
-// The 761–899px table shows the kind in one letter.
-const RX_KIND_SHORT = {regular: "内", prn: "頓", topical: "外", injection: "注", other: "他"};
-const RX_KIND_SOURCES = {master: "マスターから", usage: "用法から", manual: "手で変更"};
+const RX_EP_FORMS = {"1": "内服", "2": "頓服", "3": "外用", "4": "内服滴剤", "5": "注射", "6": "医療材料", "9": "不明"};
+const RX_EP_SUPPLEMENTS = {"1": "漸減", "2": "一包化", "3": "隔日", "4": "粉砕", "5": "用法の続き", "6": "部位", "7": "1回使用量"};
+function rxSupplementText({kind, text}) {
+  const label = RX_EP_SUPPLEMENTS[kind] || "補足";
+  return text && text !== label ? label + " " + text : label;
+}
+const RX_EP_KINDS = {"1": "regular", "2": "prn", "3": "topical", "4": "other", "5": "injection", "6": "other", "9": "other"};
+const RX_CODE_SYSTEMS = {mhlw_medicine: "医薬品", yj: "YJ", general_name: "一般名", mhlw_material: "医療材料"};
+// Only these non-receipt code systems have an identifier intended for display.
+const rxPublicDrugCode = line => ["yj", "general_name"].includes(line.code_system) ? line.drug_code || line.code : "";
+const RX_EP_BASIS = form => form === "1" ? "1日量" : form === "2" ? "1回量" : form ? "総量" : "分量";
 const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
 // The provisional lists of pharmacy_rp.py: codes are stored, names are shown.
 const RX_ROUTES = {subcutaneous: "皮下", intravenous: "静脈", intramuscular: "筋肉", continuous_sc: "持続皮下", central_venous: "中心静脈", other: "その他"};
 const RX_PACK_EXCLUSIONS = {moisture: "吸湿", light: "遮光", size: "大きさ", shape: "形", physician: "医師の指示",
   preference: "本人や家族の希望", prn: "頓用", other: "その他"};
 const RX_PREP_KINDS = {one_pack: "一包化", crush: "粉砕", separate: "別包"};
-// A total is written for what is not taken every day; a daily line's amount follows from its days.
-const RX_TOTAL_KINDS = ["prn", "topical", "injection", "other"];
 // The fields every line of one rp shares (pharmacy_rp.RP_SHARED).
 const RX_SHARED = ["usage", "line_kind", "kind_source", "timings", "per_day", "interval_days", "days", "times",
-  "started_on", "ended_on", "route", "administration"];
-// Form codes of the bundled master (design 3.8). 3 and 8 have no meaning in the repository: a person chooses.
-const RX_FORM_KINDS = {1: "regular", 4: "injection", 6: "topical"};
+  "started_on", "ended_on", "route", "administration", "direction"];
 const RX_INPUT = {
-  drug_name: {maxLength: 100}, dose: {maxLength: 60}, usage: {maxLength: 100}, comment: {maxLength: 200},
-  days: {min: "1", max: "365"}, times: {min: "1", max: "999"}, per_day: {min: "1", max: "24"},
-  daily_quantity: {min: "0", step: "any"}, quantity_unit: {maxLength: 10}, interval_days: {min: "1", max: "31"},
-  total_quantity: {min: "0", step: "any"}, total_unit: {maxLength: 10}, administration: {maxLength: 100},
+  drug_name: {maxLength: 180}, usage: {maxLength: 150}, comment: {maxLength: 200},
+  days: {min: "1", max: "999"}, times: {min: "1", max: "999"}, per_day: {min: "1", max: "99"},
+  interval_days: {min: "1", max: "31"}, administration: {maxLength: 100},
 };
-
-// The kind of an rp (design 3.8). Every drug with a code and one form decides it from the master (form 1 is 内服, or
-// 頓用 when the usage says so); a drug without a code leaves it to the usage; anything else is chosen by a person.
-function rxDecideKind(drugs, usageKind = "") {
-  const none = {kind: "", source: ""};
-  const coded = drugs.length > 0 && drugs.every(drug => drug.code && drug.form);
-  if (coded) {
-    const forms = new Set(drugs.map(drug => String(drug.form)));
-    const kind = forms.size === 1 ? RX_FORM_KINDS[[...forms][0]] : "";
-    if (!kind) return none;
-    return {kind: kind === "regular" && usageKind === "prn" ? "prn" : kind, source: "master"};
-  }
-  return usageKind ? {kind: usageKind, source: "usage"} : none;
-}
 // The rp of each line as stored, else neighbours whose shared fields are equal (pharmacy_rp.rp_numbers).
 function rxRpNumbers(lines) {
   if (lines.length && lines.every(line => Number.isInteger(line.rp_no))) return lines.map(line => line.rp_no);
@@ -51,10 +38,11 @@ function rxRpNumbers(lines) {
     return current;
   });
 }
-// ``{amount, unit}`` of a plain dose such as 「1錠」 or 「0.5 錠」; null for anything else (pharmacy_rp.dose_amount).
-function rxDoseAmount(dose) {
-  const match = String(dose || "").normalize("NFKC").trim().match(/^([0-9]+(?:\.[0-9]+)?)\s*([^\s0-9.]{1,10})$/);
-  return match ? {amount: Number(match[1]), unit: match[2]} : null;
+// Keep the same decimal notation for the fields, the confirmation and the history.
+const RX_QUANTITY = new Intl.NumberFormat("ja-JP", {useGrouping: false, maximumSignificantDigits: 17});
+function rxQuantity(amount, unit) {
+  const gap = /^[\p{N}.．,，]/u.test(unit || "") ? " " : "";
+  return RX_QUANTITY.format(amount) + gap + (unit || "");
 }
 const rxNumber = value => String(value ?? "").trim() === "" ? null : Number(value);
 // A value changed by the screen tells the form it changed, as typing would (dirty tracking and problems listen).
@@ -72,7 +60,8 @@ function rxNotify(node, {byStaff = false} = {}) {
 const rxByStaff = event => !event?.rxFilled || event.rxByStaff === true;
 const rxInput = (row, key) => row.querySelector(`[name="${key}"]`);
 function rxControl(name, value, label, attrs = {}) {
-  const input = el("input", null, "", {name, value: value == null ? "" : String(value), autocomplete: "off", ...attrs});
+  const text = typeof value === "number" && attrs.inputMode === "decimal" ? rxQuantity(value) : String(value ?? "");
+  const input = el("input", null, "", {name, value: text, autocomplete: "off", ...attrs});
   input.setAttribute("aria-label", label);
   Object.assign(input, RX_INPUT[name] || {});
   return input;
@@ -83,12 +72,31 @@ function rxEnter(control) {control.dataset.enter = "1"; return control;}
 function drugPicker(row, name, line) {
   const current = el("p", "", "rx-code hc-quiet", {role: "status"});
   const choices = el("div", null, "rx-choices", {id: name.id + "-choices", role: "listbox", "aria-label": "薬剤の候補"});
+  const {drug_code: code, code_system: system, unit} = row.inputs;
+  // A chosen or saved receipt identifier stays in the model. Only mount the manual
+  // controls while specifying a drug by hand, never as a readout of a receipt number.
+  const entry = el("div", null, "rx-product-entry");
+  const fields = el("div", null, "rx-product-codes", system, code);
+  const manual = el("button", "候補にない薬", "text-button", {type: "button"});
+  const showManual = () => {
+    if (entry.firstChild !== fields) entry.replaceChildren(fields);
+  };
+  const showEntry = () => {
+    if (system.value && code.value && !rxPublicDrugCode({code_system: system.value, drug_code: code.value})) entry.replaceChildren();
+    else if (code.value || system.value) showManual();
+    else if (name.value.trim()) entry.replaceChildren(manual);
+    else entry.replaceChildren();
+  };
+  row.manualEntry = () => entry.firstChild === fields;
+  row.productEntry = entry;
+  manual.onclick = () => {close(); showManual(); system.focus();};
   name.setAttribute("role", "combobox");
   name.setAttribute("aria-autocomplete", "list");
   name.setAttribute("aria-controls", choices.id);
-  let token = 0, timer, pending, active = -1, composing = false;
+  let token = 0, timer, pending, active = -1, composing = false, searchFor = "";
   const close = () => {
     token++;
+    searchFor = "";
     if (timer) clearTimeout(timer);
     timer = null;
     pending?.abort();
@@ -97,70 +105,108 @@ function drugPicker(row, name, line) {
     choices.replaceChildren();
     name.removeAttribute("aria-activedescendant");
     name.setAttribute("aria-expanded", "false");
-    current.textContent = rxAdoptedState(row.dataset.code, row.dataset.adopted);
+    current.textContent = "";
   };
-  const select = item => {
-    row.dataset.code = item.code || "";
-    row.dataset.system = item.code_system || "";
+  const select = (item, picked = false) => {
+    const priorDigest = row.selectionDigest;
+    row.selectionDigest = typeof item.selection_digest === "string" && /^[a-f0-9]{64}$/.test(item.selection_digest)
+      ? item.selection_digest : null;
+    row.selectedIngredient = row.selectionDigest ? item.generic_name : null;
+    row.selectedProduct = picked ? {generic: item.generic, form_code: item.form_code} : null;
+    const prior = row.dataset.code;
+    const next = item.code || "";
+    // A copied prescription retains the recorded name, not a live search digest.
+    const revised = priorDigest && row.selectionDigest ? priorDigest !== row.selectionDigest :
+      picked && rxDrugKey(row.dataset.name) !== rxDrugKey(item.name);
+    if (prior && (prior !== next || row.dataset.system !== item.code_system || revised)) row.checkAmount("薬品を変更");
+    // Keep a recorded amount and its unit together when changing products.
+    // Doses typed before picking a drug still get that drug's missing unit.
+    if (row.masterUnitFilled && !row.hasAmount()) unit.value = "";
+    row.setMasterUnit(item.unit);
+    code.value = next;
+    system.value = RX_CODE_SYSTEMS[item.code_system] ? item.code_system : "";
+    row.dataset.code = next;
+    row.dataset.system = system.value;
     row.dataset.name = item.name || "";
     row.dataset.form = item.form_code == null ? "" : String(item.form_code);
-    // Only a candidate from the ledger-aware search knows whether the office adopted it.
     row.dataset.adopted = item.adopted === true ? "1" : item.adopted === false ? "0" : "";
+    showEntry();
     close();
+    row.refreshMarks();
     row.drugChanged?.();
   };
-  select({code: line.drug_code, code_system: line.code_system, name: line.drug_name, form_code: line.form_code});
+  select({code: line.drug_code, code_system: line.code_system, name: line.drug_name, form_code: line.form_code,
+    unit: line.masterUnit, adopted: line.adopted});
   const lookup = async () => {
     close();
     const query = name.value.trim(), version = token;
     if (!query) {current.textContent = "薬剤名の一部を入力してください。"; return;}
+    searchFor = query;
     pending = new AbortController();
     const fresh = () => version === token && row.isConnected && name.value.trim() === query;
     current.textContent = "薬剤マスターを検索しています…";
     try {
       // Adopted and recently used drugs first, ranked before the cut (design 3.12); api/drugs stays ledger-free.
-      const data = await api("hc/pharmacy/drug-search", {q: query}, {signal: pending.signal});
+      const data = await api("hc/pharmacy/drug-search", {q: query, prescription: "1"}, {signal: pending.signal});
       if (!fresh()) return;
+      if (data.status !== "active") {
+        current.textContent = {unapproved: "辞書未承認", unconfigured: "辞書未設定"}[data.status] || "辞書を確認できません。";
+        return;
+      }
       for (const item of data.items) {
-        const choice = rxDrugChoice(item, choices.id + "-" + choices.children.length);
+        const choice = rxDrugChoice(item, choices.id + "-" + choices.children.length, data.items);
         // Keep focus on the text field so a pointer selection survives blur.
         choice.onmousedown = event => event.preventDefault();
         choice.onclick = () => {
-          if (!fresh()) return;
+          if (choice.disabled || !fresh()) return;
           name.value = item.name;
-          select(item);
+          select(item, true);
           rxNotify(name, {byStaff: true});
-          // A chosen drug goes on to its dose.
-          (rxInput(row, "dose") || name).focus();
+          (row.amountTarget?.() || row.inputs.amount).focus();
         };
         choices.append(choice);
       }
       name.setAttribute("aria-expanded", String(data.items.length > 0));
-      current.textContent = data.items.length ? rxDrugCount(data) :
-        data.status === "active" ? "一致する薬剤がありません。薬剤名だけでも登録できます。" :
-          "薬剤マスターは利用できません。薬剤名だけで登録できます。";
+      current.textContent = data.items.length ? rxDrugCount(data) : "候補なし";
     } catch {
-      if (fresh()) current.textContent = "薬剤マスターを検索できませんでした。入力した薬剤名は残っています。";
+      if (fresh()) current.textContent = "薬品を検索できません。";
     } finally {if (version === token) pending = null;}
   };
   const changed = event => {
-    if (row.dataset.code && name.value.trim() !== row.dataset.name) select({});
+    // A cancelled composition can restore the spelling of the selected drug.
+    if (composing || event?.isComposing) {close(); return;}
+    // Some IMEs send the committed input again, even after the reply has arrived.
+    const query = name.value.trim();
+    if (!event?.rxFilled && query && query === searchFor && (timer || pending || choices.children.length)) return;
+    if (row.dataset.name && query !== row.dataset.name) select({});
+    else if (!row.dataset.name && row.dataset.code) row.dataset.name = name.value.trim();
     else close();
-    if (composing || event?.isComposing || event?.rxFilled || !name.value.trim() || row.dataset.code) return;
+    if (!row.dataset.code && !system.value && !event?.rxFilled) showEntry();
+    if (event?.rxFilled || !query || row.dataset.code) return;
+    searchFor = query;
     const turn = token;
     timer = setTimeout(() => {
       if (turn === token && row.isConnected) return lookup();
-    }, 300);
+    }, 120);
+  };
+  row.reselectDrug = () => {
+    name.focus();
+    name.select?.();
+    return lookup();
   };
   name.addEventListener("compositionstart", () => {composing = true; close();});
   name.addEventListener("compositionend", () => {composing = false; changed();});
   name.addEventListener("input", changed);
   name.addEventListener("blur", close);
   name.addEventListener("keydown", event => {
-    if (composing || event.isComposing || event.keyCode === 229) return;
-    const options = choices.children;
-    if (event.key === "Escape" && (options.length || timer || pending)) {
+    if (composing || event.isComposing || event.keyCode === 229 || event.key === "Enter" && event.shiftKey) return;
+    const options = [...choices.children].filter(item => !item.disabled);
+    if (event.key === "Escape" && (choices.children.length || timer || pending)) {
       event.preventDefault(); event.stopPropagation(); close();
+    } else if (event.key === "ArrowDown" && name.value.trim() && !choices.children.length && !pending && !timer) {
+      event.preventDefault();
+      if (row.dataset.code) row.reselectDrug();
+      else lookup();
     } else if (options.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       const down = event.key === "ArrowDown";
@@ -169,16 +215,36 @@ function drugPicker(row, name, line) {
       options[active].setAttribute("aria-selected", "true");
       name.setAttribute("aria-activedescendant", options[active].id);
       options[active].scrollIntoView({block: "nearest"});
-    } else if (event.key === "Enter" && options.length && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    } else if (event.key === "Enter" && (timer || pending) && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
+      close();
+      if (!row.dataset.code) (row.manualEntry() ? system : manual).focus();
+    } else if (event.key === "Enter" && choices.children.length && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (!options.length) return;
       if (active >= 0) options[active].click();
       else close();
-    } else if (event.key === "Tab" && (options.length || timer || pending)) {
-      // Tab moves on without choosing: the typed name stays as free input.
+    } else if (event.key === "Tab" && (choices.children.length || timer || pending)) {
+      // Leaving the lookup without a selection never commits a candidate.
       close();
     }
   });
   row.closeDrugPicker = close;
+  for (const field of [row.inputs.drug_code, row.inputs.code_system]) field.addEventListener("input", () => {
+    row.selectionDigest = row.selectedIngredient = row.selectedProduct = null;
+    showManual();
+    if (row.dataset.code === row.inputs.drug_code.value.trim() && row.dataset.system === row.inputs.code_system.value) return;
+    if (row.dataset.code) row.checkAmount("薬品の指定を変更");
+    if (row.masterUnitFilled && !row.hasAmount()) row.inputs.unit.value = "";
+    row.setMasterUnit("");
+    row.dataset.code = row.inputs.drug_code.value.trim();
+    row.dataset.system = row.inputs.code_system.value;
+    row.dataset.name = name.value.trim();
+    row.dataset.adopted = row.dataset.form = "";
+    close();
+    row.refreshMarks();
+    row.drugChanged?.();
+  });
   return el("div", null, "rx-search", current, choices);
 }
 
@@ -202,54 +268,260 @@ function rxMenuButton(label) {
   return button;
 }
 
+// A drug's optional 241 single amount and 221 portions are mutually exclusive.
+// Never erase a filled one on a view change or hide an extra amount after the count falls.
+function rxAmountDetails(row, id, toggle, summary) {
+  const {single, standard_unit: standard, conversion, comment} = row.more;
+  const unitInput = row.inputs.unit;
+  const unitText = el("span", "", "rx-master-unit");
+  row.unitBox = el("div", null, "rx-unit-box", unitInput, unitText);
+  row.unitBox.revealField = () => {if (unitInput.hidden) lockUnit(false);};
+  const changeUnit = el("button", "単位を変更", "text-button rx-unit-change", {type: "button"});
+  const useMaster = el("button", "", "text-button rx-unit-reset", {type: "button"});
+  function lockUnit(locked) {
+    row.masterUnitFilled = locked;
+    unitInput.readOnly = locked;
+    unitInput.hidden = locked;
+    unitText.hidden = !locked;
+    unitText.textContent = locked ? unitInput.value : "";
+    unitText.classList.toggle("rx-long-unit", locked && unitInput.value.length >= 4);
+    changeUnit.hidden = !locked;
+    useMaster.hidden = locked || !row.dataset.masterUnit;
+  }
+  row.setMasterUnit = value => {
+    const unit = (value || "").trim();
+    row.dataset.masterUnit = unit;
+    if (unit && !unitInput.value.trim()) unitInput.value = unit;
+    row.syncUnit();
+    row.unitBox.title = unit ? "処方の単位　" + unit : "";
+    useMaster.textContent = unit ? unit + " に戻す" : "";
+    lockUnit(Boolean(unit && unitInput.value.trim().normalize("NFKC") === unit.normalize("NFKC")));
+    refresh();
+  };
+  changeUnit.onclick = () => {
+    lockUnit(false);
+    unitInput.focus();
+    unitInput.select();
+  };
+  useMaster.onclick = () => {
+    if (!row.dataset.masterUnit) return;
+    unitInput.value = row.dataset.masterUnit;
+    lockUnit(true);
+    refresh();
+    rxNotify(unitInput, {byStaff: true});
+    row.inputs.amount.focus();
+  };
+  const portions = row.portions;
+  const singleField = rxLabeled("1回量", single);
+  const divided = portions.map((input, n) => rxLabeled((n + 1) + "回目", input));
+  const group = el("div", null, "rx-portions", {id: id + "-portions"}, ...divided);
+  const switcher = el("button", "不均等", "text-button rx-portion-toggle", {type: "button", "aria-controls": group.id});
+  const problem = el("span", "", "hc-caution rx-portion-problem", {role: "status"});
+  const split = el("div", null, "rx-portion-fields", singleField, group, switcher, problem);
+  const units = el("details", null, "rx-units", el("summary", "単位換算"), changeUnit, useMaster,
+    el("div", null, "rx-conversion", rxLabeled("標準単位", standard), rxLabeled("単位変換係数", conversion)));
+  units.open = Boolean(standard.value || conversion.value);
+  row.moreLabel = el("span", "", "rx-more-name");
+  row.moreBox = el("section", null, "rx-more", row.moreLabel, split, rxLabeled("コメント", comment), units);
+  const panel = el("tr", null, "rx-detail rx-amount-row", {id: id + "-detail", hidden: true},
+    el("td", null, "", {colSpan: 6}, row.moreBox));
+  row.amountRow = panel;
+  panel.drug = row;
+  let uneven = portions.some(input => input.value);
+  const refresh = () => {
+    const parts = rxPortions(row);
+    const unit = row.inputs.unit.value.trim();
+    const daily = row.dailyCount;
+    const count = Number.isInteger(daily) && daily >= 2 && daily <= 5 ? daily : 5;
+    const value = single.value.trim();
+    split.hidden = row.epForm !== "1" && !value && !parts.length;
+    if (parts.length) uneven = true;
+    else if (value || daily && (daily < 2 || daily > 5)) uneven = false;
+    group.hidden = !uneven;
+    singleField.hidden = uneven && !value;
+    divided.forEach((label, n) => {label.hidden = n >= Math.max(count, parts.length);});
+    switcher.hidden = !uneven && Boolean(daily && (daily < 2 || daily > 5));
+    switcher.textContent = uneven ? "1回量に戻す" : "不均等";
+    switcher.setAttribute("aria-expanded", String(uneven));
+    const amount = value => value && rxRecordedQuantity(value, unit);
+    summary.textContent = [value && "1回 " + amount(value), parts.length && parts.map(text => amount(text) || "—").join("・"),
+      (standard.value || conversion.value) && "換算", comment.value.trim() && "コメント"].filter(Boolean).join(" ／ ");
+    toggle.setAttribute("aria-label", row.drugLabel + "の用量内訳とコメント");
+    problem.textContent = "";
+  };
+  switcher.onclick = () => {
+    const filled = (uneven ? portions : [single]).find(input => input.value.trim());
+    if (filled) {
+      problem.textContent = (uneven ? "各回の量" : "1回量") + "を空にしてから切り替えてください。";
+      filled.focus();
+      return;
+    }
+    uneven = !uneven;
+    refresh();
+    (uneven ? portions[0] : single).focus();
+  };
+  const expand = show => {
+    panel.hidden = !show;
+    toggle.setAttribute("aria-expanded", String(show));
+    toggle.textContent = show ? "閉じる" : "内訳";
+  };
+  panel.revealField = () => expand(true);
+  toggle.setAttribute("aria-controls", panel.id);
+  expand(false);
+  row.openMore = () => {
+    expand(true);
+    (split.hidden ? comment : uneven ? portions[0] : single).focus();
+  };
+  toggle.onclick = () => panel.hidden ? row.openMore() : expand(false);
+  for (const input of [single, ...portions, standard]) input.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    const next = portions[portions.indexOf(input) + 1];
+    if (input === standard) conversion.focus();
+    else if (input !== single && next && rxShown(next, panel)) next.focus();
+    else comment.focus();
+  });
+  panel.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    expand(false);
+    toggle.focus();
+  });
+  return refresh;
+}
+
 let rxRowSerial = 0;
-// One drug of an rp: a row of the rp table. Its own values (name, dose, total) sit in the row; what the rp shares sits
-// in the usage row. ``line`` is the saved line: what this screen does not edit (groups' marks, a mix, the pack
-// exclusion) is carried as it was read, for group 3 to edit.
+// Each medicine owns a 201 amount. A per-administration amount and 221 subdivisions
+// are entered separately and can never replace that amount.
 function rxLineRow(line = {}) {
   const row = el("tr", null, "rx-drug");
   row.line = {...line};
   row.dataset.key = String(++rxRowSerial);
-  const name = rxEnter(rxControl("drug_name", line.drug_name, "薬剤名", {id: `rx-drug-${row.dataset.key}`}));
-  const dose = rxEnter(rxControl("dose", line.dose, "1回量"));
-  const total = rxEnter(rxControl("total_quantity", line.total_quantity, "総量", {type: "number", inputMode: "decimal"}));
-  const totalUnit = rxEnter(rxControl("total_unit", line.total_unit, "総量の単位"));
+  const id = "rx-drug-" + row.dataset.key;
+  const dose = line.dosage || {};
+  const name = rxEnter(rxControl("drug_name", line.drug_name, "薬剤名", {id, placeholder: "薬品名・規格"}));
+  const system = rxEnter(rxSelect("code_system", {"": "コード種別", ...RX_CODE_SYSTEMS}, line.code_system));
+  const code = rxEnter(rxControl("drug_code", line.drug_code, "薬品コード", {placeholder: "薬品コード", spellcheck: false}));
+  const amount = rxEnter(rxControl("amount", dose.amount, "分量", {inputMode: "decimal"}));
+  const unit = rxEnter(rxControl("unit", dose.unit, "単位", {placeholder: "単位"}));
+  const potency = rxEnter(rxSelect("potency", {"": "選択", "1": "非力価", "2": "力価"}, dose.potency));
   const marks = el("span", null, "rx-marks chips");
-  const was = el("span", "", "rx-was");
-  const auto = el("span", "", "rx-auto hc-quiet");
-  const totalBox = el("div", null, "rx-cell rx-total", total, totalUnit, auto);
-  totalBox.hidden = true;
+  const basis = el("span", "分量", "rx-amount-label");
   const prep = el("div", null, "rx-prep-cell");
   const op = rxMenuButton("薬剤の操作");
-  // What the rp detail shows for each drug: the daily amount and the comment.
-  row.more = {
-    daily_quantity: rxControl("daily_quantity", line.daily_quantity, "1日の量", {type: "number", inputMode: "decimal"}),
-    quantity_unit: rxControl("quantity_unit", line.quantity_unit, "1日の量の単位"),
-    comment: rxControl("comment", line.comment, "コメント（200字まで）"),
+  const detail = el("button", "内訳", "text-button rx-amount-detail", {type: "button"});
+  const extra = el("span", "", "rx-amount-summary");
+  const changed = el("span", "");
+  const confirm = el("button", "用量を確認", "text-button", {type: "button"});
+  const check = el("div", null, "rx-review-note", changed, confirm);
+  check.hidden = true;
+  const portions = Array.from({length: 5}, (_, n) =>
+    rxControl("portion_" + (n + 1), dose.portions?.[n], (n + 1) + "回目", {inputMode: "decimal"}));
+  const single = rxControl("single", dose.single, "1回量", {placeholder: "分数可"});
+  const standard = rxControl("standard_unit", dose.standard_unit, "標準単位");
+  const conversion = rxControl("conversion", dose.conversion, "単位変換係数", {inputMode: "decimal"});
+  const comment = rxControl("comment", line.comment, "コメント");
+  row.inputs = {drug_name: name, code_system: system, drug_code: code, amount, unit, potency};
+  row.more = {single, ...Object.fromEntries(portions.map(input => [input.name, input])),
+    standard_unit: standard, conversion, comment};
+  row.portions = portions;
+  const update = rxAmountDetails(row, id, detail, extra);
+  row.hasAmount = () => [amount, potency, single, ...portions, standard, conversion].some(input => input.value.trim());
+  // Keep the last accepted basis on the medicine through a blank form, move or undo.
+  let acceptedForm = "", pendingChange = "";
+  const currentUnit = () => unit.value.trim().normalize("NFKC");
+  let acceptedUnit = currentUnit();
+  const amountWarning = () => {
+    const changedUnit = acceptedUnit && row.hasAmount() && currentUnit() !== acceptedUnit;
+    const changedForm = row.epForm && acceptedForm && row.epForm !== acceptedForm;
+    changed.textContent = pendingChange || (changedUnit ? "単位を変更" : "") || (changedForm ? "剤形を変更" : "");
+    check.hidden = !changed.textContent;
+    row.amountCheck = check.hidden ? null : confirm;
   };
-  row.append(el("th", null, "rx-c-no", {scope: "rowgroup"}),
-    el("td", null, "rx-c-name", el("div", null, "rx-name", marks, name), drugPicker(row, name, line)),
-    el("td", null, "rx-c-qty", el("div", null, "rx-cell", dose, was)),
-    el("td", null, "rx-c-usage rx-join", {"aria-hidden": "true"}),
-    el("td", null, "rx-c-total", totalBox),
-    el("td", null, "rx-c-prep", prep),
-    el("td", null, "rx-c-kind"), el("td", null, "rx-c-period"),
-    el("td", null, "rx-c-op", op));
+  row.checkAmount = reason => {
+    if (!row.hasAmount()) return;
+    pendingChange = reason;
+    amountWarning();
+  };
+  row.syncUnit = () => {
+    if (!row.hasAmount() || !acceptedUnit) acceptedUnit = currentUnit();
+    amountWarning();
+  };
+  confirm.onclick = () => {
+    if (!currentUnit()) return;
+    acceptedUnit = currentUnit();
+    pendingChange = "";
+    if (row.epForm) acceptedForm = row.epForm;
+    amountWarning();
+    rxNotify(amount, {byStaff: true});
+    amount.focus();
+  };
+  const amountFields = [amount, unit, potency, single, ...portions, standard, conversion];
+  // Accept a first manual unit after the whole edit (e.g. m → mL).
+  unit.addEventListener("blur", row.syncUnit);
+  for (const input of [...amountFields, comment]) input.addEventListener("input", event => {
+    if (input === unit && !event.rxFilled) row.masterUnitFilled = false;
+    if (input === unit && document.activeElement === unit && row.hasAmount()) amountWarning();
+    else if (input !== comment) row.syncUnit();
+    if (input !== comment && input !== unit && acceptedForm && acceptedForm !== row.epForm && !pendingChange) {
+      row.checkAmount("剤形を変更");
+    }
+    update();
+  });
+  row.showBasis = (form, count) => {
+    row.dailyCount = Number(count) || 0;
+    row.epForm = form || "";
+    if (!row.hasAmount() || !acceptedForm) acceptedForm = row.epForm;
+    amountWarning();
+    const text = RX_EP_BASIS(row.epForm);
+    basis.textContent = text;
+    amount.setAttribute("aria-label", row.drugLabel + " " + text);
+    update();
+  };
+  row.refreshMarks = () => {
+    const list = [];
+    if (row.dataset.adopted === "1") list.push(chip("採用薬", "muted"));
+    if (row.dataset.adopted === "0") list.push(chip("未採用", "warn"));
+    if (row.review && !row.review.done) list.push(chip("要確認", "warn"));
+    if (row.copiedComment && comment.value.trim()) list.push(chip("コメントを写した", "muted"));
+    marks.replaceChildren(...list);
+  };
+  comment.addEventListener("input", row.refreshMarks);
+  const picker = drugPicker(row, name, line);
+  const codes = row.productEntry;
+  const nameCell = el("td", null, "rx-c-name", el("div", null, "rx-name", marks, name), picker, codes);
+  if (line.drug_name && !line.direction) {
+    const history = [RX_LINE_KINDS[line.line_kind], line.usage, line.dose && "用量 " + line.dose,
+      line.daily_quantity != null && "1日量 " + rxQuantity(line.daily_quantity, line.quantity_unit),
+      line.total_quantity != null && "総量 " + rxQuantity(line.total_quantity, line.total_unit),
+      line.per_day && "1日" + line.per_day + "回", rxTimings(line.timings),
+      line.interval_days && "間隔 " + line.interval_days + "日"].filter(Boolean).join(" ／ ");
+    if (history) nameCell.append(el("details", null, "rx-recorded-text", el("summary", "登録時の原文"), el("p", history)));
+  }
+  row.append(el("th", null, "rx-c-no", {scope: "rowgroup"}), nameCell,
+    el("td", null, "rx-c-qty", el("div", null, "rx-amount", basis, amount, row.unitBox,
+      el("div", null, "rx-amount-meta", detail, extra)), check),
+    el("td", null, "rx-c-potency", potency), el("td", null, "rx-c-prep", prep), el("td", null, "rx-c-op", op));
   row.op = op;
-  row.inputs = {drug_name: name, dose, total_quantity: total, total_unit: totalUnit};
-  row.parts = {marks, was, auto, totalBox, prep};
+  row.parts = {marks, prep, codes, detail};
   return row;
 }
-// What a drug row contributes to its line; the rp adds what it shares.
+// Preserve a hole in the middle. The validator must report it, not shift a later dose to an earlier slot.
+function rxPortions(row) {
+  const parts = row.portions.map(input => input.value.trim());
+  while (parts.at(-1) === "") parts.pop();
+  return parts;
+}
 function rxDrugValues(row) {
-  const value = input => String(input.value ?? "").trim();
-  const {drug_name, dose} = row.inputs;
-  const line = {drug_name: value(drug_name), dose: value(dose),
-    daily_quantity: rxNumber(row.more.daily_quantity.value), quantity_unit: value(row.more.quantity_unit),
-    comment: value(row.more.comment), one_pack: row.line.one_pack === true || null, mixing: row.line.mixing === true || null,
+  const text = input => input.value.trim();
+  const {drug_name, drug_code, code_system, amount, unit, potency} = row.inputs;
+  const {comment, single, standard_unit, conversion} = row.more;
+  return {drug_name: text(drug_name), code_system: code_system.value, drug_code: text(drug_code),
+    ...(row.selectionDigest ? {selection_digest: row.selectionDigest} : {}),
+    dosage: {amount: text(amount), unit: text(unit), potency: potency.value, single: text(single),
+      portions: rxPortions(row), standard_unit: text(standard_unit), conversion: text(conversion)},
+    comment: text(comment), one_pack: row.line.one_pack === true || null, mixing: row.line.mixing === true || null,
     mix_no: Number.isInteger(row.line.mix_no) ? row.line.mix_no : null,
-    pack_exclusion: row.line.pack_exclusion || "", pack_exclusion_note: row.line.pack_exclusion_note || "",
-    code_system: null, drug_code: null};
-  if (row.dataset.code && row.dataset.name === line.drug_name) {line.code_system = row.dataset.system; line.drug_code = row.dataset.code;}
-  return line;
+    pack_exclusion: row.line.pack_exclusion || "", pack_exclusion_note: row.line.pack_exclusion_note || ""};
 }

@@ -1,0 +1,8 @@
+{
+  "category":"fixed",
+  "title":"通常の返信に「返信の検索結果」と表示される問題を修正",
+  "summary":"チャットの患者側の部屋で、投稿の一覧やカード内に開いた返信に検索結果の表示が混ざることがありました。通常の返信には「返信」と表示します。",
+  "upgrade":"追加操作は不要です。",
+  "details":["投稿者名の検索結果では、引き続き「返信の検索結果」と表示します。"],
+  "refs":["mcs/views/local_chat/chat.js","mcs/views/local_chat/app.js","mcs/views/local_chat/panels.js"]
+}

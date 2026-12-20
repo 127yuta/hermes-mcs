@@ -124,11 +124,25 @@ def test_excerpt_positions_track_the_display_text_after_folding(view):
     # Folding strips whitespace: the match position in the folded string is not a position in
     # the display string. The excerpt must still contain the term it advertises.
     wide = "a " * 150 + "薬剤"
-    excerpt = local_chat_view._excerpt(wide, ["薬剤"])
+    excerpt = local_chat_view._excerpt(wide, ["薬剤"])["excerpt"]
     assert "薬剤" in excerpt
     long_text = "　".join(["先頭"] * 120) + "薬剤"
-    excerpt = local_chat_view._excerpt(long_text, ["薬剤"])
+    excerpt = local_chat_view._excerpt(long_text, ["薬剤"])["excerpt"]
     assert "薬剤" in excerpt
+
+
+@pytest.mark.parametrize("spelling", ["ｶﾞｲﾄﾞ", "カ\u3099イト\u3099"])
+def test_combining_marks_keep_the_matched_spelling_in_chat_and_ocr_excerpts(view, spelling):
+    text = "前" * 200 + spelling + "後" * 200
+    view.db.execute("UPDATE messages SET body_text=?", (text,))
+    _add_ocr_artifact(view.db, text)
+    hits = local_chat_view.search_all(view, None, "ガイド")["items"]
+    assert [hit["source"] for hit in hits] == ["chat", "attachment_ocr"]
+    for hit in hits:
+        assert hit["source_span"] == [200, 200 + len(spelling)]
+        assert hit["match_text"] == spelling
+        assert spelling in hit["excerpt"]
+        assert len(hit["excerpt"].strip("…")) == 160
 
 
 def test_a_withdrawn_attachment_text_is_not_searched(view):
@@ -145,6 +159,41 @@ def test_an_older_complete_artifact_behind_a_newer_failure_is_not_searched(view)
     _add_ocr_artifact(view.db, "合成 OCRだけの語句を含むページ", artifact_id=7)
     _add_ocr_artifact(view.db, "", artifact_id=8, state="failed")
     assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
+
+
+@pytest.mark.parametrize("damage", [
+    None, {"pages": ["broken"]}, {"pages": []}, {"state": []}, {"engine": "other"},
+    {"engine_version": "other"}, {"text_hash": "b" * 64}, {"attachment_id": 99},
+])
+def test_unreadable_latest_ocr_preserves_chat_and_counts_the_attachment_once(view, damage):
+    _add_ocr_artifact(view.db, "合成の本文", artifact_id=7)
+    _add_ocr_artifact(view.db, "合成の本文", artifact_id=8, extra=damage)
+    if damage is None:
+        view.db.execute("UPDATE artifacts SET content='{' WHERE artifact_id=8")
+    result = local_chat_view.search_all(view, {1}, "合成の本文")
+    assert [item["source"] for item in result["items"]] == ["chat"]
+    assert result["coverage"]["ocr_pending"] == 1
+    assert result["coverage"]["range_complete"] is False
+    outside = local_chat_view.search_all(view, {2}, "合成の本文")
+    assert outside["items"] == [] and outside["coverage"]["ocr_pending"] == 0
+
+
+def test_unreadable_matches_do_not_displace_a_valid_match_at_the_limit(view):
+    _add_ocr_artifact(view.db, "合成 OCRだけの語句", artifact_id=7)
+    view.db.execute("INSERT INTO attachments VALUES(12, 10, 1000, ?, 'pruned')", ("a" * 64,))
+    view.db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)",
+                    (8, attachment_ocr.KIND, 1, 10,
+                     _artifact_content("合成 OCRだけの語句", extra={"attachment_id": 12, "engine": "other"}),
+                     json.dumps({"attachment_id": 12}), 1008.0))
+    result = local_chat_view.search_all(view, None, "OCRだけの語句", limit=1)
+    assert [item["artifact_id"] for item in result["items"]] == [7]
+    assert result["truncated"] is False and result["coverage"]["ocr_pending"] == 1
+
+
+def test_verified_empty_ocr_counts_as_searched(view):
+    _add_ocr_artifact(view.db, "", state="empty")
+    result = local_chat_view.search_all(view, None, "OCRだけの語句")
+    assert result["items"] == [] and result["coverage"]["range_complete"] is True
 
 
 def test_matches_only_in_artifact_metadata_do_not_use_up_the_candidate_limit(view):
@@ -173,13 +222,24 @@ def test_revoked_access_reasons_stay_out(view):
     assert len(local_chat_view.search_all(view, None, "OCRだけの語句")["items"]) == 1
 
 
-def test_ocr_disabled_or_broken_configuration_is_not_searched(view, monkeypatch):
+@pytest.mark.parametrize(("cfg", "error", "reason"), [
+    ({"attachment_ocr": {"enabled": False}}, None, "disabled"),
+    ({"attachment_ocr": {"enabled": True}}, "synthetic_error", "settings"),
+    (None, None, "settings"),
+    ({"attachment_ocr": {"enabled": True}}, None, "unavailable"),
+])
+def test_ocr_disabled_or_broken_configuration_is_not_searched(view, monkeypatch, cfg, error, reason):
     _add_ocr_artifact(view.db, "合成 OCRだけの語句を含むページ")
-    monkeypatch.setattr(local_chat_view, "_settings", lambda: ({"attachment_ocr": {"enabled": False}}, "synthetic"))
-    assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
-    monkeypatch.setattr(local_chat_view, "_settings", lambda: ({"attachment_ocr": {"enabled": True}}, "synthetic"))
-    monkeypatch.setattr(attachment_ocr, "config_error", lambda _cfg: "synthetic_error")
-    assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: (cfg, "synthetic"))
+    monkeypatch.setattr(attachment_ocr, "config_error", lambda _cfg: error)
+    if reason == "unavailable":
+        view.db.execute("DROP TABLE artifacts")
+    result = local_chat_view.search_all(view, None, "OCRだけの語句")
+    assert result["items"] == []
+    assert result["coverage"]["range_complete"] is False
+    assert result["coverage"]["ocr_skipped"] == reason
+    assert result["coverage"]["ocr_pending"] is None
+    assert [hit["source"] for hit in local_chat_view.search_all(view, None, "合成")["items"]] == ["chat"]
 
 
 def _interrupting_progress(monkeypatch, interrupt_call):
@@ -211,6 +271,23 @@ def test_an_interrupted_scan_is_not_reported_as_a_zero_match(view, monkeypatch):
     assert result["items"] == []
     assert result["truncated"] is True and result["scan_interrupted"] is True
     assert result["coverage"]["scan_interrupted"] is True
+    assert result["coverage"]["range_complete"] is False
+
+
+def test_ocr_validation_outlasting_the_deadline_interrupts_even_the_last_row(view, monkeypatch):
+    _add_ocr_artifact(view.db, "合成")
+    now = [1000.0]
+    current = attachment_ocr.current
+
+    def slow_read(*args):
+        document = current(*args)
+        now[0] += local_chat_view.SEARCH_ALL_SECONDS + 1
+        return document
+
+    monkeypatch.setattr(local_chat_view.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(attachment_ocr, "current", slow_read)
+    result = local_chat_view.search_all(view, None, "合成")
+    assert result["items"] == [] and result["scan_interrupted"] is True
     assert result["coverage"]["range_complete"] is False
 
 

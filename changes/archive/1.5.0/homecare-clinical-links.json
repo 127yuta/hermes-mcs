@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "事業所の範囲を絞ったときに患者ごとの処方や記録を照合する",
+  "summary": "別の事業所の患者や紐付けが保留中の患者を指定しても、処方や訪問履歴、添付ファイルを開けないようにしました。",
+  "details": [
+    "処方を新しく入力したとき、訂正するとき、過去の処方を写したときも、確認画面を出す前に対象患者と参照元を照合します。",
+    "MCSの部屋を確認できなかった場合は、投稿と一緒に患者名や生年月日を返しません。添付の読込み中に紐付けが解除された場合は、閲覧記録を残す前に照合し直します。",
+    "事業所を絞らずに使う場合や、患者の紐付けを確認する操作の権限は変わりません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_files.py",
+    "mcs/homecare/core/homecare_links.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "tests/homecare/test_patient_scope_guard.py",
+    "tests/homecare/test_pharmacy_episode_assignments.py",
+    "tests/views/test_patient_channels.py"
+  ]
+}

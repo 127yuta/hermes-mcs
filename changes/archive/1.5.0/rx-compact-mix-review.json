@@ -1,0 +1,24 @@
+{
+  "category": "fixed",
+  "title": "混合比や指示の変更を処方の比較と保存前の確認に反映する",
+  "summary": "混合比だけを変更しても、前回との差が登録確認、写し、訪問前の1枚、計画の見直しに表示されます。",
+  "details": [
+    "混合する薬と順序も比較します。同じ組み合わせで比率や指示だけが変わるときは、変更前と変更後を一行に並べます。",
+    "辞書照合の結果などによって確認後に比較内容が変わった場合、再確認を求めます。",
+    "剤の先頭へ薬を追加したときも、解除する用法補足を確認できます。一包化や粉砕など補足の名称と内容が同じときは一度だけ表示します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_previsit.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_plans.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "tests/homecare/test_pharmacy_copy.py",
+    "tests/homecare/test_pharmacy_rp.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

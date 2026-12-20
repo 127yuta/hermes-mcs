@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の前回比較で用量・用法の数字の区切りを保持",
+  "summary": "用量や用法で数字の区切りが変わったときや、1日量の数値が空欄で単位だけが変わったときも、前回との違いを表示します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["入力中の比較、前回との違いの写し、訪問前の1枚に反映します。薬剤名や規格の比較方法は変わりません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_copy.py", "tests/homecare/test_pharmacy_prep.py"]
+}

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の用法と回数の見出しを小さい画面でも正しく表示",
+  "summary": "処方履歴や確認画面で、用法の横には「用法」、頓用の回数には「回数」と表示します。コメントや投与方法が見出しの下で細長く折り返される問題も修正しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["広い画面では剤番号の列を狭め、薬剤名と用法を読む幅を広げました。"],
+  "refs": ["mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/homecare.css", "tests/views/local_chat_dom_checks.js"]
+}

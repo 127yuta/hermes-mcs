@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "UTF-16の台帳で圧縮済みの解析結果と通常の文字列を正しく判定",
+  "summary": "UTF-16の台帳で、通常の文字列が不正と判定されたり、圧縮済みの解析結果の展開後サイズが0と読まれたりする問題を直しました。ケアの経過と測定値の読み取りに反映されます。",
+  "upgrade": "追加操作は不要です。保存済みのデータは書き換えません。",
+  "meaning_contract": "unchanged",
+  "details": ["圧縮結果のヘッダーを台帳の文字コードと区別して読みます。サイズ上限、壊れたヘッダーや文字列中のNULを拒否する検査は維持します。"],
+  "refs": ["mcs/core/ledger/artifact_content.py", "mcs/patients/care_event_sources.py", "mcs/patients/measurement_reader.py"]
+}

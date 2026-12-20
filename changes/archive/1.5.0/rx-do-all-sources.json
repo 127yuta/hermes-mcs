@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前回Doですべての処方元を選択可能に",
+  "summary": "処方元が10か所以上あるときも、前回Doの一覧からすべての処方元を選べます。先頭の9か所は従来どおり数字キーでも選べます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["登録後に処方元が4か所以上残ったときは、先頭の3か所に続く「ほかの処方元」を開くと、残りの処方元からも続けて登録できます。"],
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/homecare.css"]
+}

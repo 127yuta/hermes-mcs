@@ -164,6 +164,10 @@ function feedControls(isTask, composer, change, canChange = () => true) {
   return {bar: el("div", null, "feed-controls", composer, search.form, groups), sync, showCounts};
 }
 
+function taskFeedScope(params) {
+  return collabState.taskScopeOnly && hc.scope && hc.scope !== "all" ? scopeParams(params) : params;
+}
+
 function feedQuery(isTask) {
   const s = collabState;
   if (isTask) {
@@ -173,7 +177,7 @@ function feedQuery(isTask) {
       due_bucket: s.taskDueBucket || null, sort: s.taskSort !== "default" ? s.taskSort : null,
       bookmarked: s.taskBookmarkedOnly ? "1" : null, q: s.taskQuery,
     };
-    return s.taskScopeOnly && hc.scope && hc.scope !== "all" ? scopeParams(params) : params;
+    return taskFeedScope(params);
   }
   return {channel: s.msgChannel, limit: 30, q: s.msgQuery, mentions: s.msgMentionsOnly ? "1" : null,
     unacked: s.msgUnackedOnly ? "1" : null, unresolved: s.msgUnresolvedOnly ? "1" : null,
@@ -223,7 +227,11 @@ function feedRowContent(item, isTask, staffName) {
   const heading = el("span", null, "feed-heading", el("strong", subject, "feed-subject"));
   const preview = isTask ? item.detail : item.body;
   if (item.title && preview) heading.append(el("span", preview.replace(/\s+/g, " ").trim().slice(0, 100), "feed-snippet"));
-  return [meta, heading, info];
+  const lines = [meta, heading, info];
+  if (isTask && item.visit) lines.push(el("span", null, "feed-row-info",
+    el("span", taskVisitLabel(item.visit, true), item.visit.status === "cancelled" ? "feed-alert" : "",
+      {title: taskVisitLabel(item.visit)})));
+  return lines;
 }
 
 function mountCollabFeed(container, section, patient = null) {
@@ -613,7 +621,7 @@ function mountCollabFeed(container, section, patient = null) {
   async function refreshCounts() {
     const req = ++countRequest;
     try {
-      const data = await api("hc/tasks", {actor, overview: "1", ...(patient && {patient: patient.patient_id})});
+      const data = await api("hc/tasks", taskFeedScope({actor, overview: "1", ...(patient && {patient: patient.patient_id})}));
       if (active() && countRequest === req) controls.showCounts(data.counts);
     } catch {
       if (active() && countRequest === req) controls.showCounts(null);
@@ -621,9 +629,6 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function patch(id, record, opts = {}) {
-    const sent = opts.sentCommentText ?? opts.sentReplyText;
-    const key = draftKey(id);
-    if (sent && drafts.get(key)?.trim() === sent) drafts.delete(key);
     if (opts.sentStepText && stepDrafts.get(id)?.trim() === opts.sentStepText) stepDrafts.delete(id);
     if (!sameTab()) return;
     const row = rows.get(id);
@@ -662,11 +667,13 @@ function mountCollabFeed(container, section, patient = null) {
       {type: "button", onclick: retry}));
   }
 
-  async function load({append = false, background = false, reset = false, created = null} = {}) {
+  async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
     if (!active() || (background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
+    const slot = selection && reviewSlot === draftKey(selection) ? reviewSlot : null;
+    const blocked = slot && collabState.pendingReplies.get(slot);
     const {req, signal} = beginCollabListFetch();
-    const current = () => active() && req === collabState.request;
     const focus = collabState.focusId;
+    const current = () => active() && req === collabState.request && (append || focus === collabState.focusId);
     const button = append ? nextButton : null;
     const showLoading = reset || !rows.size;
     const spinner = !showLoading && !append ? buildRevalidateBar(label + "を更新しています…") : null;
@@ -675,6 +682,11 @@ function mountCollabFeed(container, section, patient = null) {
     if (showLoading) {
       rememberEntry();
       rows.clear();
+      if (isTask) {
+        countRequest++;
+        controls.showCounts(null);
+        syncBulkBar();
+      }
       showCard(null);
       list.replaceChildren(buildLoadingSkeleton(3, {compact: true, label: label + "を読み込んでいます…"}));
     } else if (spinner) container.prepend(spinner);
@@ -684,7 +696,8 @@ function mountCollabFeed(container, section, patient = null) {
       if (append) params.before = before;
       const data = await api("hc/" + section, params, {signal});
       if (!current()) return;
-      const page = data.items || [];
+      if (!Array.isArray(data?.items)) throw new Error(label + "の一覧を取得できませんでした。");
+      const page = data.items;
       if (!page.every(inScope)) throw new Error("一覧の患者を照合できませんでした。");
       const target = !append && focus && !page.some(item => itemId(item) === focus);
       let linked = null;
@@ -749,6 +762,9 @@ function mountCollabFeed(container, section, patient = null) {
         const selected = rows.has(previous) && !reset ? previous
           : rows.has(created) ? created : focus || rows.keys().next().value;
         const keep = selected === previous && rows.has(selected);
+        // Only an explicit refresh of this record can release an unrepeatable write.
+        if (keep && slot === draftKey(selected) && blocked && !blocked.busy && !blocked.key &&
+            collabState.pendingReplies.get(slot) === blocked) collabState.pendingReplies.delete(slot);
         showCard(selected, {restore: keep});
         index.scrollTop = keep ? indexTop : 0;
         list.classList.toggle("feed-reading", rows.has(selected) && (keep ? reading : selected === focus));

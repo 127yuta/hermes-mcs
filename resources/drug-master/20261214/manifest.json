@@ -1,0 +1,33 @@
+{
+  "schema": "mcs-official-drug-bundle/1",
+  "edition": "20261214",
+  "layout": "R08rec3-medicine-42",
+  "archive": "y_20261214.zip",
+  "member": "y_20261214.csv",
+  "archive_bytes": 840595,
+  "archive_sha256": "2f49ee9313b749de730a1549d6fe2de2377fcbb62fe1c207965e4aabd71c2c69",
+  "csv_bytes": 6148500,
+  "csv_sha256": "c65784d8af22e64f2e6ebeecc2fed3970b13edf647b12a79feb406f80ff0f79c",
+  "rows": 19466,
+  "source": {
+    "name": "厚生労働省 診療報酬情報提供サービス 医薬品マスター",
+    "url": "https://shinryohoshu.mhlw.go.jp/shinryohoshu/downloadMenu/yFile",
+    "menu": "https://shinryohoshu.mhlw.go.jp/shinryohoshu/downloadMenu/",
+    "spec": "https://shinryohoshu.mhlw.go.jp/shinryohoshu/file/spec/R08rec3.pdf",
+    "status_spec": "https://shinryohoshu.mhlw.go.jp/shinryohoshu/file/spec/R08rec1.pdf"
+  },
+  "attribution": "出典：厚生労働省 診療報酬情報提供サービス（https://shinryohoshu.mhlw.go.jp/shinryohoshu/downloadMenu/）",
+  "packaging": {
+    "original_bytes": true,
+    "notice": "公開ZIPの内容を変更せず、同梱用のファイル名のみ変更。manifestと検証ツールはhermes-mcsが作成。",
+    "introduced_version": "1.5.0"
+  },
+  "terms": {
+    "url": "https://www.mhlw.go.jp/chosakuken/index.html",
+    "reference_checked_on": "2026-12-21",
+    "license_reference": "公共データ利用規約 第1.0版（PDL1.0）。個別の利用条件・第三者権利等の例外は利用者が確認する。",
+    "operator_review_required": true
+  },
+  "activation": false,
+  "operator_approval_required": true
+}

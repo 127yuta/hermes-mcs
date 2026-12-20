@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "MCSの個人の部屋と施設グループの種類が変わったときに連携を保留",
+  "summary": "手動で対応付けたMCSの部屋が個人の部屋から施設グループに変わった場合や、その逆の場合に、変更前の患者の画面に別の部屋の投稿が表示される問題を修正しました。",
+  "upgrade": "追加操作は不要です。対応付けの履歴は残ります。",
+  "details": [
+    "カルテIDがない部屋も、現在の種類と対応付けたときの種類が異なる間は、施設別の患者の絞り込みや在宅協力の案件への自動反映に使いません。",
+    "連携を保留している間も対応付けを解除できます。施設グループの入居者のうち1人の対応付けを解除しても、ほかの入居者の対応付けは残ります。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_links.py", "tests/homecare/test_mcs_patient_import.py", "tests/homecare/test_mcs_cooperation_channels.py"]
+}

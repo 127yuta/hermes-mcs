@@ -91,7 +91,8 @@ class View:
                FROM patients p WHERE 1=1""",
             [], ("p.project_id",), ["link-hints"], limit, cursor)
 
-    def _page(self, sql, params, columns, scope, limit, cursor, *, key_fields=None, ascending=False):
+    def _page(self, sql, params, columns, scope, limit, cursor, *, key_fields=None, ascending=False,
+              first_chat=False):
         """One keyset page in ``columns`` order (descending unless ``ascending``); ``key_fields``
         names the row fields that hold those column values when they are not the message or ``_key`` columns."""
         if type(limit) is not int or not 1 <= limit <= 200:
@@ -116,8 +117,20 @@ class View:
             sql += f" AND {left} {'>' if ascending else '<'} {right}"
             params += key
         direction = "ASC" if ascending else "DESC"
-        sql += " ORDER BY " + ",".join(c + " " + direction for c in columns) + " LIMIT ?"
-        rows = [dict(r) for r in self.db.execute(sql, (*params, limit + 1))]
+
+        def fetch(order):
+            statement = sql + " ORDER BY " + ",".join(c + " " + direction for c in order) + " LIMIT ?"
+            return [dict(r) for r in self.db.execute(statement, (*params, limit + 1))]
+
+        if first_chat:
+            # INTEGER PRIMARY KEY breaks ties in both time indexes. SQLite puts NULL last,
+            # while the cursor order interleaves it with INT64_MIN by message_id.
+            rows = fetch(("m.posted_at_ts", "m.message_id"))
+            if any(isinstance(r["posted_at_ts"], (int, float)) and r["posted_at_ts"] <= UNKNOWN_TIME
+                   for r in rows[:limit]) and (len(rows) > limit or rows[-1]["posted_at_ts"] is None):
+                rows = fetch(columns)
+        else:
+            rows = fetch(columns)
         more = len(rows) > limit
         rows = rows[:limit]
         next_cursor = None
@@ -213,16 +226,35 @@ class View:
             files.setdefault(r["message_id"], []).append({"state": r["state"], "count": r["count"]})
         return replies, files
 
+    def _chat_time_index(self, room_count):
+        """Reuse snapshot metadata across the root and reply queries."""
+        if not hasattr(self, "_chat_indexes"):
+            self._chat_indexes = {r[0] for r in self.db.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='messages'")}
+        if room_count == 1:
+            return "idx_messages_project_time" in self._chat_indexes
+        if "idx_messages_posted_ts" not in self._chat_indexes:
+            return False
+        if not hasattr(self, "_chat_room_count"):
+            self._chat_room_count = self.db.execute("SELECT count(*) FROM patients").fetchone()[0]
+        # Keep selective room scans for narrow scopes, even with many messages elsewhere.
+        return room_count * 2 >= self._chat_room_count > 0
+
     def _messages(self, kind, pid, limit, cursor, query, message_id, since, until, *, projects=(), chat_page=False):
         sources = projects or (pid,)
+        first_chat = (chat_page and not cursor and kind in ("timeline", "replies")
+                      and self._chat_time_index(len(sources)))
         params = list(sources)
         sql = """SELECT m.message_id,m.project_id,m.parent_id,m.sender_id,m.sender_name,m.posted_at,
           m.posted_at_ts,m.body_text,m.body_state,m.content_hash,m.reply_count,
           m.first_seen,m.updated_seen,p.url AS source_url
-          FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id IN ("""
-        sql += ",".join("?" for _ in sources) + ")"
+          FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id WHERE """
+        rooms = "m.project_id IN (" + ",".join("?" for _ in sources) + ")"
+        if first_chat and len(sources) > 1:
+            rooms = f"likely({rooms})"
+        sql += rooms
         if kind == "timeline":
-            sql += " AND m.parent_id IS NULL"
+            sql += " AND likely(m.parent_id IS NULL)" if first_chat else " AND m.parent_id IS NULL"
         if kind == "replies":
             # Newest-first replies regardless of their root's age: a late answer to an old
             # post is new activity the roots-only timeline never surfaces.
@@ -259,7 +291,8 @@ class View:
         if since is not None and until is not None and since > until:
             raise ValueError("bad_time_range")
         page = self._page(sql, params, [f"COALESCE(m.posted_at_ts,{UNKNOWN_TIME})", "m.message_id"],
-                          [kind, sources if len(sources) > 1 else pid, query, message_id, since, until], limit, cursor)
+                          [kind, sources if len(sources) > 1 else pid, query, message_id, since, until], limit, cursor,
+                          first_chat=first_chat)
         page["scope"] = "roots_only" if kind == "timeline" else "stored_messages"
         counts = self._page_counts({row["message_id"]: row["project_id"] for row in page["items"]})
         self_id = self._identity()[0]

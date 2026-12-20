@@ -79,7 +79,10 @@ SYSTEM_ACTOR_LABEL = "仕組み"
 
 
 def _row(entry):
-    before = json.loads(entry["before_json"]) if entry["before_json"] else None
+    # Reversal stores a full batch snapshot for auditing, including earlier visit notes
+    # and request metadata. Only the outcome belongs in the change history.
+    before = (json.loads(entry["before_json"])
+              if entry["kind"] != "visit_batch.revert" and entry["before_json"] else None)
     after = json.loads(entry["after_json"]) if entry["after_json"] else None
     changed = []
     if before is None and after is not None:
@@ -114,8 +117,9 @@ def _entries(db, where, params, *, limit=50, offset=0):
     return {"items": page, "more": len(rows) > limit, "offset": offset + limit}
 
 
-def _attach_batches(db, result, visit_ids, *, match_version=False):
-    """Batch kind labels onto the visits written by a batch, so the history can move across the batch (#693 design 6)."""
+def _attach_batches(db, result):
+    """Attach each batch to the exact visit version it wrote (#693 design 6)."""
+    visit_ids = {item["entity_id"] for item in result["items"]}
     if not visit_ids:
         return result
     marks = ",".join("?" * len(visit_ids))
@@ -124,11 +128,11 @@ def _attach_batches(db, result, visit_ids, *, match_version=False):
         f"WHERE i.visit_id IN ({marks})", tuple(visit_ids)).fetchall()
     by_visit = {}
     for row in rows:
-        key = (row["visit_id"], row["after_version"] if match_version else None)
+        key = (row["visit_id"], row["after_version"])
         by_visit.setdefault(key, []).append(
             {"batch_id": row["batch_id"], "kind": row["kind"], "kind_label": BATCH_KIND_LABELS.get(row["kind"], row["kind"])})
     for item in result["items"]:
-        batches = by_visit.get((item["entity_id"], item["version"] if match_version else None))
+        batches = by_visit.get((item["entity_id"], item["version"]))
         if batches:
             item["batches"] = batches
     return result
@@ -137,7 +141,7 @@ def _attach_batches(db, result, visit_ids, *, match_version=False):
 def of_visit(db, visit_id, *, limit=50, offset=0):
     """One visit's history, newest first; a fixed number of queries however many visits exist."""
     result = _entries(db, "a.kind IN ('visit.create','visit.update') AND a.entity_id=?", (visit_id,), limit=limit, offset=offset)
-    return _attach_batches(db, result, [visit_id])
+    return _attach_batches(db, result)
 
 
 def of_patient(db, patient_id, *, limit=50, offset=0, through=None):
@@ -150,8 +154,7 @@ def of_patient(db, patient_id, *, limit=50, offset=0, through=None):
         return {"items": [], "more": False, "offset": 0}
     result = _entries(db, f"{scope} AND a.event_id<=?", (patient_id, through), limit=limit, offset=offset)
     result["through"] = through
-    visit_ids = {item["entity_id"] for item in result["items"]}
-    return _attach_batches(db, result, visit_ids, match_version=True)
+    return _attach_batches(db, result)
 
 
 def of_day(db, day, *, limit=50, offset=0):

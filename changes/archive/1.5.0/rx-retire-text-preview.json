@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "自由文から用量を推定する処理を登録経路から削除",
+  "summary": "旧画面から用法・用量を送っても、自動で推定した結果を処方登録に使えなくなりました。",
+  "details": [
+    "旧式の用法解析を呼び出す二つの経路を削除しました。過去の処方とその原文は引き続き確認できます。"
+  ],
+  "upgrade": "ケアボードを再読み込みしてから処方を登録してください。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "tests/homecare/test_homecare.py",
+    "tests/homecare/test_pharmacy_usage.py"
+  ]
+}

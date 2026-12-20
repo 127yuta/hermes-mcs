@@ -1,5 +1,6 @@
 """繰り返しの訪問の系列: 展開・生成・例外日・停止・過去の保護 — 完全合成。"""
 import datetime
+import json
 
 import pytest
 
@@ -65,6 +66,59 @@ def test_create_generates_future_visits_and_skips_exceptions(db, world):
     assert again["created"] == 0
 
 
+def test_a_visit_cannot_join_another_patients_series_on_create_or_update(db, world):
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 別患者", "phone": "0"},
+                                    actor=actor, registry=REGISTRY)["patient_id"]
+    start = (datetime.date.fromisoformat(homecare_visits.site_today()) + datetime.timedelta(days=7)).isoformat()
+    common = {"kind": "pharmacy.home_visit", "staff_id": actor}
+    made = series.create(db, REGISTRY, {**common, "patient_id": pid, **_weekly(start)}, actor=actor)
+    link = {"series_id": made["series_id"]}
+    values = {**common, "patient_id": other, "visit_date": start}
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_visits.create(db, REGISTRY, {**values, **link}, actor=actor)
+    visit = homecare_visits.create(db, REGISTRY, values, actor=actor)
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_visits.update(db, REGISTRY, visit["visit_id"], link, expected_version=visit["version"], actor=actor)
+    series.stop(db, REGISTRY, made["series_id"], expected_version=1, actor=actor)
+    assert homecare_visits.visit(db, visit["visit_id"]) == visit
+    assert len(homecare_visits.for_patient(db, other)) == 1
+
+
+def test_legacy_series_link_to_another_patient_is_ignored_throughout(db, world):
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 別患者", "phone": "0"},
+                                    actor=actor, registry=REGISTRY)["patient_id"]
+    start = (datetime.date.fromisoformat(homecare_visits.site_today()) + datetime.timedelta(days=7)).isoformat()
+    made = series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                       **_weekly(start)}, actor=actor)
+    sid = made["series_id"]
+    # Simulate an existing row whose patient differs from the owner of the series.
+    db.execute("UPDATE visits SET patient_id=? WHERE series_id=? AND visit_date=?", (other, sid, start))
+    db.commit()
+    foreign = homecare_visits.for_patient(db, other)
+    assert len(foreign) == 1
+    preview = series.preview(db, REGISTRY, pid, {"id": sid, "action": "generate"})
+    assert [item["date"] for item in preview["days"]] == [start]
+    generated = series.generate(db, REGISTRY, sid, actor=actor, expected_days=preview["days"])
+    assert generated["created"] == 1
+    moved = series.update(db, REGISTRY, sid, {"start_time": "14:00"}, expected_version=1, actor=actor)
+    assert moved["moved"] == made["created"]
+    preview = series.preview(db, REGISTRY, pid, {"id": sid, "action": "stop"})
+    assert len(preview["future"]) == made["created"]
+    assert all(item["visit_id"] != foreign[0]["visit_id"] for item in preview["future"])
+    stopped = series.stop(db, REGISTRY, sid, actor=actor, expected_version=2, expected_digest=preview["digest"])
+    assert stopped["cancelled"] == made["created"]
+    assert homecare_visits.for_patient(db, other) == foreign
+    visit = foreign[0]
+    edited = homecare_visits.update(db, REGISTRY, visit["visit_id"], {"note": "合成メモ"},
+                                    expected_version=visit["version"], actor=actor)
+    cancelled = homecare_visits.update(db, REGISTRY, visit["visit_id"], {"status": "cancelled"},
+                                       expected_version=edited["version"], actor=actor)
+    assert cancelled["status"] == "cancelled" and cancelled["note"] == "合成メモ"
+    assert cancelled["patient_id"] == other and cancelled["series_id"] == sid
+
+
 def test_update_moves_only_untouched_future_and_stop_protects_the_past(db, world):
     actor, pid = world
     next_monday = (datetime.date.today() + datetime.timedelta(days=(7 - datetime.date.today().weekday()) % 7 or 7)).isoformat()
@@ -91,6 +145,58 @@ def test_update_moves_only_untouched_future_and_stop_protects_the_past(db, world
     assert rows[first["visit_id"]]["status"] == "cancelled" or rows[first["visit_id"]]["start_time"] == "09:00"
     with pytest.raises(homecare_store.Conflict):
         series.stop(db, REGISTRY, out["series_id"], expected_version=3, actor=actor)
+
+
+def test_series_update_keeps_kind_and_staff_consistent_through_generation_and_audit(db, world):
+    actor, pid = world
+    start = datetime.date.fromisoformat(homecare_visits.site_today()) + datetime.timedelta(days=7)
+    first, second, third = [(start + datetime.timedelta(days=n)).isoformat() for n in (0, 7, 14)]
+
+    def write(op, **fields):
+        return homecare_api.write(db, "series." + op, {"actor": actor, **fields}, registry=REGISTRY,
+                                  allowed=set(), mcs_patients=list)["record"]
+
+    made = write("create", values={"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                   **_weekly(first), "end_date": first})
+    sid = made["series_id"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("update", id=sid, expected_version=True, values={"kind": "pharmacy.delivery"})
+    updated = write("update", id=sid, expected_version=1,
+                    values={"kind": "pharmacy.delivery", "staff_id": None, "end_date": third, "exceptions": [second]})
+    assert updated["moved"] == updated["created"] == 1
+    rule, = series.of_patient(db, pid)
+    assert rule["kind"] == "pharmacy.delivery" and rule["staff_id"] is None and rule["exceptions"] == [second]
+    assert [(row["visit_date"], row["kind"], row["staff_id"]) for row in homecare_visits.for_patient(db, pid)] == [
+        (third, "pharmacy.delivery", None), (first, "pharmacy.delivery", None)]
+    event = db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='series.update'").fetchone()
+    before, after = json.loads(event["before_json"]), json.loads(event["after_json"])
+    assert (before["kind"], before["staff_id"], before["exceptions"]) == ("pharmacy.home_visit", actor, [])
+    assert after == {key: rule[key] for key in before}
+
+
+def test_repeated_rule_edits_follow_only_the_last_automatic_version(db, world, monkeypatch):
+    actor, pid = world
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-06-01")
+    other = homecare_records.create(db, "staff", {"name": "合成 次担当"}, actor=actor, registry=REGISTRY)["staff_id"]
+    made = series.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                        **_weekly("2026-06-01"), "end_date": "2026-06-29"}, actor=actor)
+    sid = made["series_id"]
+    ids = [r[0] for r in db.execute("SELECT visit_id FROM visits ORDER BY visit_date")]
+    assert len(ids) == 5
+    assert series.update(db, REGISTRY, sid, {"start_time": "12:00"}, expected_version=1, actor=actor)["moved"] == 5
+    protected = [
+        homecare_visits.update(db, REGISTRY, vid, values, actor=actor, expected_version=2)
+        for vid, values in zip(ids[:3], [{"status": "done", "actual_start_time": "12:05", "actual_end_time": "13:00"},
+                                          {"status": "cancelled"}, {"visit_date": "2026-06-17"}])]
+    assert series.preview(db, REGISTRY, pid, {"id": sid, "action": "generate"})["days"] == []
+    assigned = series.update(db, REGISTRY, sid, {"staff_id": other}, expected_version=2, actor=actor)
+    assert assigned["moved"] == 2 and assigned["created"] == 0
+    for vid in ids[3:]:
+        row = homecare_visits.visit(db, vid)
+        assert (row["staff_id"], row["start_time"], row["version"]) == (other, "12:00", 3)
+    assert series.update(db, REGISTRY, sid, {"kind": "pharmacy.delivery"}, expected_version=3, actor=actor)["moved"] == 2
+    assert [homecare_visits.visit(db, vid) for vid in ids[:3]] == protected
+    assert all(homecare_visits.visit(db, vid)["kind"] == "pharmacy.delivery" for vid in ids[3:])
 
 
 def test_generation_uses_the_batch_and_audit_links(db, world):
@@ -194,3 +300,28 @@ def test_series_writes_need_an_actor_and_existing_references(db, world):
     created = series.create(db, REGISTRY, values, actor=actor)
     with pytest.raises(ValueError, match="actor_required"):
         series.stop(db, REGISTRY, created["series_id"], expected_version=1, actor=None)
+
+
+def test_weekday_change_cancels_obsolete_occurrences(db, world, monkeypatch):
+    actor, pid = world
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2027-01-01")
+    made = series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                        **_weekly("2027-01-04"), "end_date": "2027-01-17"}, actor=actor)
+    sid = made["series_id"]
+    series.update(db, REGISTRY, sid, {"weekday": 1}, expected_version=1, actor=actor)
+    assert sorted((v["visit_date"], v["status"]) for v in homecare_visits.for_patient(db, pid)) == [
+        ("2027-01-04", "cancelled"), ("2027-01-05", "planned"),
+        ("2027-01-11", "cancelled"), ("2027-01-12", "planned")]
+    assert series.generate(db, REGISTRY, sid, actor=actor)["created"] == 0
+    # Putting the old rule back must not silently leave holes or duplicate cancelled occurrences.
+    series.update(db, REGISTRY, sid, {"weekday": 0}, expected_version=2, actor=actor)
+    visits = homecare_visits.for_patient(db, pid)
+    assert len(visits) == 4
+    assert sorted(v["visit_date"] for v in visits if v["status"] == "planned") == ["2027-01-04", "2027-01-11"]
+    manual = next(v for v in visits if v["visit_date"] == "2027-01-04")
+    homecare_visits.update(db, REGISTRY, manual["visit_id"], {"status": "cancelled"},
+                           expected_version=manual["version"], actor=actor)
+    series.update(db, REGISTRY, sid, {"exceptions": ["2027-01-11"]}, expected_version=3, actor=actor)
+    assert not any(v["status"] == "planned" for v in homecare_visits.for_patient(db, pid))
+    series.update(db, REGISTRY, sid, {"exceptions": []}, expected_version=4, actor=actor)
+    assert [v["visit_date"] for v in homecare_visits.for_patient(db, pid) if v["status"] == "planned"] == ["2027-01-11"]

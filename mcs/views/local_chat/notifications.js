@@ -36,8 +36,17 @@ const NOTIF_MAX_BACKOFF_MS = 180000;
 const NOTIF_TAB_DEDUP_MS = 12000;
 let baseDocTitle = "";
 
+const DRAWER_NOTIF_DEFAULTS = Object.freeze({
+  drawerFilter: "unread", // "unread" | "snoozed" | "bookmarked" | "dismissed" | "all"
+  category: "",
+  severity: "",
+  query: "",
+  sort: "newest", // "newest" | "oldest" | "severity"
+});
+
 const notifState = {
   actor: null,
+  filterActor: null,
   initialized: false,
   latestId: 0,
   listLatestId: 0,
@@ -51,11 +60,7 @@ const notifState = {
   quietActive: false,
   browserNotify: false,
   open: false,
-  drawerFilter: "unread", // "unread" | "snoozed" | "bookmarked" | "dismissed" | "all"
-  category: "",
-  severity: "",
-  query: "",
-  sort: "newest", // "newest" | "oldest" | "severity"
+  ...DRAWER_NOTIF_DEFAULTS,
   showSettings: false,
   busy: false,
   queuedForce: false,
@@ -266,12 +271,19 @@ function collabStaffNames() {
   };
 }
 
-function buildMentionCandidates(query) {
+function mentionStaff(participants) {
+  return collabStaff().filter(s => s.id !== hc.actor && (!participants || participants.has(s.id)));
+}
+
+function buildMentionCandidates(query, participants) {
   const q = String(query || "").trim().toLowerCase();
-  const base = [
+  const groups = participants ? [] : [
     {token: "@当番", sub: "現在当番中の職員へ通知"},
     {token: "@全員", sub: "在籍職員全員へ通知"},
-    ...collabStaff().filter(s => s.id !== hc.actor).map(s => ({
+  ];
+  const base = [
+    ...groups,
+    ...mentionStaff(participants).map(s => ({
       token: "@" + s.label, sub: s.kana || "在籍職員",
       search: [s.label, s.compact, s.kana].join(" ").toLowerCase(),
     })),
@@ -280,7 +292,7 @@ function buildMentionCandidates(query) {
 }
 
 // Inline @mention autocomplete popup attached to a textarea wrapper.
-function attachMentionAutocomplete(textarea) {
+function attachMentionAutocomplete(textarea, participants) {
   const host = el("div", null, "mention-autocomplete-wrap");
   const popup = el("div", null, "mention-suggest", {role: "listbox", "aria-label": "メンション候補", hidden: true});
   let items = [];
@@ -334,6 +346,7 @@ function attachMentionAutocomplete(textarea) {
         },
       );
       opt.addEventListener("pointerdown", ev => {
+        if (ev.pointerType === "touch") return;
         ev.preventDefault();
         applyChoice(idx);
       });
@@ -359,7 +372,7 @@ function attachMentionAutocomplete(textarea) {
     const query = m[2] || "";
     matchStart = pos - rawToken.length;
     matchEnd = pos;
-    items = buildMentionCandidates(query);
+    items = buildMentionCandidates(query, participants);
     activeIndex = 0;
     renderPopup();
   };
@@ -410,17 +423,18 @@ function attachMentionAutocomplete(textarea) {
   return host;
 }
 
-function mentionQuickBar(textarea) {
+function mentionQuickBar(textarea, participants) {
+  const people = mentionStaff(participants).slice(0, 8);
+  if (participants && !people.length) return "";
   const bar = el("div", null, "collab-quick-tokens", el("span", "宛先挿入:", "hc-quiet"));
-  for (const token of ["@当番", "@全員"]) {
+  for (const token of participants ? [] : ["@当番", "@全員"]) {
     bar.append(el("button", token, "chip chip-info", {
       type: "button",
       title: token === "@当番" ? "現在当番中の職員をメンション" : "在籍職員全員をメンション",
       onclick: () => insertAtCursor(textarea, token),
     }));
   }
-  for (const {id, label} of collabStaff().slice(0, 8)) {
-    if (id === hc.actor) continue;
+  for (const {label} of people) {
     const token = "@" + label;
     bar.append(el("button", token, "chip chip-muted", {type: "button", onclick: () => insertAtCursor(textarea, token)}));
   }
@@ -652,6 +666,7 @@ function bindActivityWatchers() {
 }
 
 function applyPollSummary(actor, data, {preserveDeliveryCursor = false} = {}) {
+  const {unreadTotal, unreadUrgent, snoozedTotal, bookmarkedTotal} = notifState;
   notifState.actor = actor;
   notifState.initialized = true;
   const reportedLatest = Number(data.latest_id || 0);
@@ -668,6 +683,8 @@ function applyPollSummary(actor, data, {preserveDeliveryCursor = false} = {}) {
   notifState.quietActive = Boolean(data.quiet_active);
   notifState.browserNotify = Boolean(data.browser_notify);
   updateBellBadge();
+  return unreadTotal !== notifState.unreadTotal || unreadUrgent !== notifState.unreadUrgent ||
+    snoozedTotal !== notifState.snoozedTotal || bookmarkedTotal !== notifState.bookmarkedTotal;
 }
 
 function refreshVisibleNotifViews() {
@@ -710,8 +727,6 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
   const actor = hc.actor;
   const wasInit = notifState.initialized && notifState.actor === actor;
   const prevAfterId = notifState.latestId;
-  const prevUnreadTotal = notifState.unreadTotal;
-  const prevSnoozedTotal = notifState.snoozedTotal;
   notifState.busy = true;
   try {
     const query = {actor, after_id: prevAfterId};
@@ -736,8 +751,7 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
     }
     const nextLatest = Number(data.latest_id || 0);
     if (nextLatest !== prevAfterId) notifState.pollEtag = "";
-    applyPollSummary(actor, data, {preserveDeliveryCursor: bgBadgeOnly});
-    const unreadChanged = wasInit && (notifState.unreadTotal !== prevUnreadTotal || notifState.snoozedTotal !== prevSnoozedTotal);
+    const countsChanged = applyPollSummary(actor, data, {preserveDeliveryCursor: bgBadgeOnly});
     const incoming = bgBadgeOnly ? [] : (Array.isArray(data.new_items) ? data.new_items : []);
     // Always surface due snooze reminders even on initial load; suppress only historical non-snooze backlog.
     const alertItems = wasInit ? incoming : incoming.filter(item => item.snoozed_due);
@@ -785,7 +799,7 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
       for (const item of regularAlerts.slice(0, 3)) showBrowserNotification(item);
       if (regularAlerts.length > 3) showAggregateBrowserNotification(regularAlerts.length - 3);
       refreshVisibleNotifViews();
-    } else if (unreadChanged) {
+    } else if (wasInit && countsChanged) {
       refreshVisibleNotifViews();
     }
     if (!bgBadgeOnly && data.has_more_new && (!document.hidden || canDeliverBackgroundOsAlert())) {
@@ -815,13 +829,21 @@ function startNotificationCenter() {
     };
   }
   bindActivityWatchers();
+  // Polling can stop temporarily for the same operator without ending their search.
+  if (notifState.filterActor !== hc.actor) {
+    notifState.filterActor = hc.actor;
+    Object.assign(notifState, DRAWER_NOTIF_DEFAULTS);
+    if (typeof resetCollabActor === "function") resetCollabActor();
+  }
   if (!notifEnabled() || notifState.actor !== hc.actor) {
+    $("notif-toasts")?.replaceChildren();
     if (typeof collabState !== "undefined") {
       collabState.notifItems = [];
       collabState.notifNextBefore = null;
     }
     notifState.items = [];
     notifState.nextBefore = null;
+    notifState.onDuty = notifState.quietActive = notifState.browserNotify = false;
   }
   if (!notifEnabled()) {
     clearNotifPollTimer();
@@ -872,16 +894,13 @@ function startNotificationCenter() {
         }
         if (data.kind === "poll-sync" && data.summary) {
           const prevLatest = notifState.latestId;
-          const prevUnread = notifState.unreadTotal;
-          const prevSnoozed = notifState.snoozedTotal;
           const wasInitialized = notifState.initialized;
           const nextLatest = Number(data.summary.latest_id || 0);
           if (Boolean(data.isInitial) && wasInitialized) {
             // Another newly opened tab performed an initial baseline poll without delivering backlog alerts;
             // keep this tab's delivery cursor intact, refresh views if counts or alerts changed, and poll unseen IDs.
-            applyPollSummary(hc.actor, data.summary, {preserveDeliveryCursor: true});
-            const unreadChanged = notifState.unreadTotal !== prevUnread || notifState.snoozedTotal !== prevSnoozed;
-            if (Boolean(data.hasNewAlerts) || unreadChanged) {
+            const countsChanged = applyPollSummary(hc.actor, data.summary, {preserveDeliveryCursor: true});
+            if (Boolean(data.hasNewAlerts) || countsChanged) {
               refreshVisibleNotifViews();
             }
             if (nextLatest > prevLatest) {
@@ -890,9 +909,8 @@ function startNotificationCenter() {
             }
             return;
           }
-          applyPollSummary(hc.actor, data.summary);
-          const unreadChanged = wasInitialized && (notifState.unreadTotal !== prevUnread || notifState.snoozedTotal !== prevSnoozed);
-          if (Boolean(data.hasNewAlerts) || unreadChanged || (wasInitialized && nextLatest > prevLatest)) {
+          const countsChanged = applyPollSummary(hc.actor, data.summary);
+          if (Boolean(data.hasNewAlerts) || (wasInitialized && (countsChanged || nextLatest > prevLatest))) {
             refreshVisibleNotifViews();
           }
           scheduleNextNotifPoll();
@@ -923,6 +941,16 @@ document.addEventListener?.("visibilitychange", () => {
     pollNotifications({force: true});
   }
 });
+
+// A refresh must not replace a card while its write is settling. Coalesce refreshes
+// on that card, and fetch again if the write finished after the read began.
+function deferNotificationRefresh(list, refresh, revision) {
+  const pending = [...list.querySelectorAll(".notif-item")].find(card => card.getAttribute("aria-busy") === "true");
+  if (pending) pending.refreshAfterWrite = refresh;
+  else if (revision !== list.notificationRevision) refresh();
+  else return false;
+  return true;
+}
 
 function notificationRows(data, actor, {sort = "newest"} = {}) {
   if (!Array.isArray(data?.items)) {
@@ -1048,7 +1076,7 @@ function notificationReadAllButton(refresh, narrowed = null) {
     else {scope = null; button.disabled = true;}
   };
   button.onclick = async () => {
-    if (!scope || button.disabled || scope.actor !== hc.actor || !button.isConnected) return;
+    if (!scope || button.disabled || scope.actor !== hc.actor || !button.isConnected || isNarrowed()) return;
     const {actor, category, id} = scope;
     setButtonBusy(button, true);
     try {
@@ -1127,7 +1155,8 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
   const live = () => actor === hc.actor && actor === item.recipient_staff_id && card.isConnected;
   const timeEl = el("span", notifTime(item.created_at), "notif-time");
   if (item.created_at) timeEl.title = postTime(item.created_at);
-  const task = item.entity_type === "tenant_task" ? item.quick_task : null;
+  const task = !item.dismissed_at && item.entity_type === "tenant_task" && !item.dedupe_key?.startsWith("task_unassign:")
+    ? item.quick_task : null;
   const top = el("span", null, "notif-item-head",
     chip(meta.label, meta.tone),
     item.snoozed_active ? chip("後で " + postTime(item.snoozed_until), "planned") : (!item.read ? chip("未読", "info") : null),
@@ -1138,7 +1167,8 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
   const summary = item.summary ? el("span", item.summary, "notif-item-summary") : null;
   const open = el("button", null, "notif-open", {type: "button", title: item.title,
     onclick: () => live() && openNotificationTarget(item)},
-    top, el("span", null, "notif-copy", text, summary),
+    top, el("span", null, "notif-copy", text,
+      item.visit ? el("span", taskVisitLabel(item.visit), item.visit.status === "cancelled" ? "hc-caution" : "hc-quiet") : null, summary),
     el("span", "を開く", "sr-only"), icon("chevron"));
   const actions = el("div", null, "notif-item-actions");
   const status = el("div", null, "notif-item-status", {role: "status"});
@@ -1155,12 +1185,15 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     lock(true);
     try {
       const saved = await write();
+      if (live() && card.parentNode) card.parentNode.notificationRevision = Symbol();
       if (actor === hc.actor) await collabChanged();
       if (live()) success(saved);
     } catch (err) {
       if (!live()) return;
       const review = ["outcome_unknown", "version_conflict", "not_found"].includes(err?.code);
-      status.replaceChildren(el("span", err?.message || "更新できませんでした。"));
+      const message = err?.message || "更新できませんでした。";
+      status.replaceChildren(el("span", message));
+      if (card.refreshAfterWrite) showNotice(message, "warn");
       if (review) {
         status.append(el("button", "再読み込み", "text-button", {
           type: "button", onclick: () => live() && onChanged?.(),
@@ -1172,6 +1205,8 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     } finally {
       card.removeAttribute("aria-busy");
       if (!busy) lock(false);
+      if (card.refreshAfterWrite && live()) card.refreshAfterWrite();
+      delete card.refreshAfterWrite;
     }
   };
   const change = () => onRemovedFromFilter
@@ -1184,7 +1219,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     actions.append(button);
     return button;
   };
-  if (item.entity_type === "tenant_message" && item.can_ack === true && item.summary) {
+  if (!item.dismissed_at && item.entity_type === "tenant_message" && item.can_ack === true && item.summary) {
     card.classList.add("can-confirm");
     add("確認", "送信者に確認済みと伝える", () => acknowledgeCollab(item.entity_id, id), change);
   } else if (task && task.task_id === item.entity_id && Number.isSafeInteger(task.version) && task.version > 0
@@ -1495,7 +1530,8 @@ function syncDrawerHeaderChips() {
   const pin = drawer.querySelector(".notif-urgent-pin");
   if (pin) syncUrgentPin(pin, {unread: notifState.drawerFilter === "unread", urgent: notifState.unreadUrgent,
     newest: notifState.sort === "newest",
-    narrowed: Boolean(notifState.category || notifState.severity || notifState.query.trim())});
+    narrowed: Boolean(notifState.category || notifState.severity || notifState.query.trim() ||
+      drawer.querySelector(".notif-drawer-list")?.waitingForQuery)});
 }
 
 // Unread urgent notifications do not sink under newer ordinary ones: on the unread list in newest-first order a fixed
@@ -1518,13 +1554,19 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   const drawer = $("notif-drawer");
   if (!drawer || !notifState.open || !notifEnabled()) return;
   const list = drawer.querySelector(".notif-drawer-list");
-  if (!list) return;
+  if (!list || list.waitingForQuery) return;
+  if (append && (!notifState.nextBefore || !list.contains(moreBtn))) return;
+  const revision = list.notificationRevision;
+  if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
   const req = ++notifState.drawerRequest;
   const actor = hc.actor;
   const bulk = drawer.querySelector(".notif-bulk");
-  if (!append) bulk?.bindPage(notifState.drawerFilter, notifState.category);
   let progressBar = null;
   if (!append) {
+    bulk?.bindPage(notifState.drawerFilter, notifState.category);
+    // Only a successful first page may offer a continuation for its own filters.
+    notifState.nextBefore = null;
+    list.querySelector(".load-more")?.remove();
     const hasCards = list.querySelectorAll(".notif-item").length > 0;
     if (hasCards) {
       progressBar = buildRevalidateBar("通知を更新しています…");
@@ -1547,6 +1589,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     const data = await api("hc/notifications", params);
     if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
     progressBar?.remove();
+    if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
     const fetched = notificationRows(data, actor, {sort: notifState.sort});
     const newlyAdded = [];
     if (append) {
@@ -1628,6 +1671,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   } catch {
     progressBar?.remove();
     if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
+    if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
     if (append) {
       setButtonBusy(moreBtn, false);
       if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
@@ -1677,7 +1721,7 @@ function renderNotifDrawer() {
       onclick: () => {
         if (notifState.drawerFilter === key) return;
         notifState.drawerFilter = key;
-        notifState.nextBefore = null;
+        resetPage();
         for (const sibling of filterChips.querySelectorAll("button")) {
           const active = sibling.dataset?.filterKey === key;
           sibling.className = active ? "chip chip-info" : "chip chip-muted";
@@ -1694,14 +1738,26 @@ function renderNotifDrawer() {
   const searchInput = el("input", null, "notif-drawer-search", {
     type: "search", placeholder: "通知を検索…", value: notifState.query, "aria-label": "通知を検索",
   });
-  let searchTimer = null;
-  searchInput.addEventListener("input", () => {
-    notifState.query = searchInput.value;
+  // Retire old cards and their read-all boundary immediately, even during the debounce.
+  function resetPage() {
+    ++notifState.drawerRequest;
+    notifState.items = [];
     notifState.nextBefore = null;
-    if (searchTimer != null && globalThis.clearTimeout) clearTimeout(searchTimer);
-    if (globalThis.setTimeout) searchTimer = setTimeout(() => loadNotifDrawer(), 220);
-    else loadNotifDrawer();
-  });
+    readAllBtn.bindPage(notifState.drawerFilter, notifState.category);
+    list.replaceChildren();
+    syncDrawerHeaderChips();
+  }
+  function waitForQuery() {
+    list.waitingForQuery = true;
+    resetPage();
+  }
+  searchInput.addEventListener("compositionstart", waitForQuery);
+  searchInput.addEventListener("input", waitForQuery);
+  bindDebouncedSearch(searchInput, () => list.waitingForQuery ? null : notifState.query, query => {
+    list.waitingForQuery = false;
+    notifState.query = query;
+    loadNotifDrawer();
+  }, {enabled: () => notifState.open && drawer.contains(searchInput)});
   const sevSelect = el("select", null, "notif-drawer-select", {"aria-label": "重要度で絞り込み"},
     new Option("すべての重要度", ""),
     new Option("緊急", "urgent"),
@@ -1712,7 +1768,7 @@ function renderNotifDrawer() {
   sevSelect.value = notifState.severity;
   sevSelect.onchange = () => {
     notifState.severity = sevSelect.value;
-    notifState.nextBefore = null;
+    resetPage();
     loadNotifDrawer();
   };
   const sortSelect = el("select", null, "notif-drawer-select", {"aria-label": "並び替え"},
@@ -1723,7 +1779,7 @@ function renderNotifDrawer() {
   sortSelect.value = notifState.sort;
   sortSelect.onchange = () => {
     notifState.sort = sortSelect.value;
-    notifState.nextBefore = null;
+    resetPage();
     loadNotifDrawer();
   };
   const bar = el("div", null, "notif-drawer-bar", filterChips, readAllBtn);
@@ -1811,8 +1867,10 @@ function postCollabButtons(row, room) {
   // The paired channel's first room may not own this post. Quote its original MCS id.
   const projectId = row.project_id || room?.project_id || state.project;
   if (!projectId) return null;
-  const patientName = room?.patient_name || state.openPatient?.patient_name || "";
-  const preview = String(row.body_text || "").trim().slice(0, 48);
+  const patient = postPatient(row, room);
+  const patientName = patient?.heading || patient?.patient_name || "";
+  // The reference is local to the dialog. Do not copy patient text into a shared title.
+  const source = () => postOriginal(row, postBody(row), true);
   const wrap = el("span", null, "post-collab-actions");
   const msgBtn = el("button", null, "text-button", icon("chat"), el("span", "事業所内で連絡"), {
     type: "button",
@@ -1822,7 +1880,8 @@ function postCollabButtons(row, room) {
       projectId,
       mcsMessageId: row.message_id,
       patientName,
-      defaultTitle: preview ? `MCS投稿 #${row.message_id} の確認` : "",
+      source,
+      defaultTitle: row.body_text ? `MCS投稿 #${row.message_id} の確認` : "",
     }),
   });
   const taskBtn = el("button", null, "text-button", icon("task"), el("span", "タスク化"), {
@@ -1832,7 +1891,8 @@ function postCollabButtons(row, room) {
       projectId,
       mcsMessageId: row.message_id,
       patientName,
-      defaultTitle: preview ? `【MCS対応】${preview}` : `MCS投稿 #${row.message_id} への対応`,
+      source,
+      defaultTitle: `MCS投稿 #${row.message_id} への対応`,
     }),
   });
   wrap.append(msgBtn, taskBtn);

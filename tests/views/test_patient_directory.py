@@ -5,7 +5,7 @@ import mcs_view
 import patient_directory
 
 
-def test_people_unions_linked_register_and_mcs_rows_once(tmp_path):
+def test_people_unions_linked_register_and_mcs_rows_once(tmp_path, monkeypatch):
     import homecare_catalog
     import homecare_records
     import homecare_store
@@ -35,6 +35,17 @@ def test_people_unions_linked_register_and_mcs_rows_once(tmp_path):
                 matches = local_chat_view.patients(view, None, query=query, sort=sort)
                 assert [row["project_id"] for row in matches["items"]] == [2]
                 assert not local_chat_view.patients(view, {1}, query=query, sort=sort)["items"]
+            ranked = []
+            activity = local_chat_view.directory_activity
+
+            def capture_activity(*args, **kwargs):
+                ranked.append(kwargs["matched"])
+                return activity(*args, **kwargs)
+
+            monkeypatch.setattr(local_chat_view, "directory_activity", capture_activity)
+            waiting = patient_directory.people(view, None, hc, query=query, sort="waiting")
+            assert [row["project_id"] for row in waiting["items"]] == [2]
+            assert ranked == [[2]]
             by_id = patient_directory.people(view, None, hc, query="２")
             assert [row["patient_id"] for row in by_name["items"]] == [linked["patient_id"]]
             assert {row["key"] for row in by_id["items"]} == {"hc:2", "mcs:2"}
@@ -95,3 +106,26 @@ def test_people_hides_which_room_a_link_names_when_it_is_outside_the_scope(tmp_p
     assert hidden["mcs_state"] == "out_of_scope" and hidden["mcs"] is False
     assert hidden["project_id"] is None and hidden["linked_project_id"] is None and hidden["link_kind"] is None
     assert found["counts"]["mcs_only"] == 0
+
+
+def test_directory_dates_match_next_planned_for_visible_patients():
+    import sqlite3
+    from contextlib import closing
+    import homecare_visits
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE visits(visit_id INTEGER PRIMARY KEY, patient_id INTEGER, "
+                   "visit_date TEXT, start_time TEXT, status TEXT)")
+        db.executemany("INSERT INTO visits(patient_id,visit_date,start_time,status) VALUES(?,?,?,?)", [
+            (1, "2026-01-01", None, "planned"), (1, "2026-01-02", None, "planned"),
+            (1, "2026-01-02", "09:00", "planned"), (2, "2026-01-02", None, "cancelled"),
+            (2, "2026-01-03", None, "done"), (3, "2026-01-04", None, "planned"),
+            (2001, "2026-01-05", None, "planned")])
+        today = "2026-01-02"
+        planned = homecare_visits.next_planned(db, today)
+        assert planned[1]["start_time"] == "09:00"
+        assert homecare_visits.next_planned_dates(db, today, []) == {}
+        visible = [1, 2, *range(4, 2002)]
+        assert homecare_visits.next_planned_dates(db, today, visible) == {
+            pid: planned[pid]["visit_date"] for pid in (1, 2001)}

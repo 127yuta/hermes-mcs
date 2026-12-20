@@ -8,6 +8,7 @@ import pytest
 import extract_validation
 import inference_version as inference
 import patient_context_projection
+import measurement_timeline
 import rollup
 from extract_testkit import _hash, _ledger, _message
 
@@ -98,6 +99,27 @@ POSTED_DAY = datetime.fromisoformat("2026-10-02T10:00:00+09:00").timestamp()
 ])
 def test_relative_weekday_requires_direct_consistent_pair(text, expected):
     assert patient_context_projection.paired_date_conflict(text, POSTED_DAY) is expected
+
+
+@pytest.mark.parametrize("suffix,usable,conflict", [
+    ("の前日", False, True),
+    ("の翌日", False, True),
+    ("（昨日）", True, False),
+    ("（本日）", True, True),
+    ("", True, False),
+])
+def test_measurement_date_requires_a_consistent_anchor(suffix, usable, conflict):
+    posted = datetime.fromisoformat("2026-10-03T10:00:00+09:00").timestamp()
+    quote = f"本人の体温36.4℃、受診日2026-10-02{suffix}に測定。"
+    saved = "2026-10-02"
+    expected = saved if usable else None
+    assert measurement_timeline.measurement_display_dates(quote, saved, saved) == (expected, expected)
+    assert measurement_timeline.measurement_date_conflict(quote, posted) is conflict
+
+
+def test_previous_day_comparison_preserves_explicit_measurement_date():
+    quote = "本人の体温36.4℃、2026-10-02に測定（前日比変化なし）。"
+    assert not measurement_timeline.measurement_date_conflict(quote, POSTED_DAY)
 
 
 def test_relative_weekday_uses_jst_and_requires_observed_posting_time():

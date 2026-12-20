@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "処方の訪問候補から過去と不在日を除き最初の空きを示す",
+  "summary": "交付翌日から服用開始日までのうち、今日以降の最大7日間から、薬剤師の空きを日時順に探します。処方の変更や取消しがあれば、処方を読み直せます。",
+  "details": [
+    "開始日が空欄なら交付翌日を検索期限にしたことを表示します。不在日にかかる場合は、その日を除外したことを示します。",
+    "有効な担当薬剤師の割り当てがあれば担当内で、なければ薬剤師全体から探します。候補を開いても予定は登録されません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_visit_candidates.py",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "tests/homecare/test_pharmacy_visit_candidates.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

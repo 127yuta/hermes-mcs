@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "優先連絡先の保存時にキーパーソンの変更を確認",
+  "summary": "患者情報を開いた後に別の端末でキーパーソンの情報や連絡順が変わった場合、キーパーソンを優先連絡先として保存する前に最新の連絡順を確認できます。",
+  "upgrade": "変更前から開いている患者情報の画面は読み直してください。",
+  "details": ["患者情報の保存時に、画面で確認したキーパーソンの順序と各人の版を照合します。"],
+  "refs": ["mcs/homecare/core/homecare_records.py", "mcs/views/local_chat/patient_profile.js"]
+}

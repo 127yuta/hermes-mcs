@@ -7,6 +7,7 @@ comes from the fully synthetic evaluation fixture.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import homecare_absences
@@ -20,6 +21,7 @@ import homecare_store
 import homecare_visits as visits
 import mcs_contract
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import line as rx_line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 FIXTURE_PATH = Path(__file__).resolve().parents[2] / "evaluation" / "v150_homecare" / "facility_synthetic.json"
@@ -92,26 +94,36 @@ def _post_message(post, data, *, body=None, body_state="full"):
     )
 
 
+def _fixture_rooms(data):
+    """The listed rooms and their identities, independent of which rooms have posts."""
+    rooms = {}
+    for group_id, facility in enumerate(data["facilities"], 1):
+        for ref in facility["mcs_rooms"]:
+            rooms[ref] = mcs_contract.UnreadPatient(
+                project_id=room_project_id(ref, data), project_type="group",
+                patient_name="", disease="", station_name="合成施設", url="",
+                group_id=group_id, group_name=facility["name"], group_id_present=True, group_name_present=True)
+    names = {resident["resident_id"]: resident["display_name"] for resident in data["residents"]}
+    for link in data["resident_room_links"]:
+        ref = link["room_ref"]
+        rooms[ref] = mcs_contract.UnreadPatient(
+            project_id=room_project_id(ref, data), project_type="medical",
+            patient_name=names[link["resident_id"]], disease="", station_name="合成施設", url="")
+    return rooms
+
+
 def load_posts_into_ledger(ledger_db, data):
     """Load the fixture's synthetic posts into a temporary original ledger, grouped by room."""
+    # As in a history import, listing a room says nothing about fetch completion.
+    for room in _fixture_rooms(data).values():
+        ledger_db.upsert_patient_info(room)
     grouped = {}
     for post in data["posts"]:
         message = _post_message(post, data)
         grouped.setdefault(message.project_id, []).append(message)
     for project_id, messages in grouped.items():
-        ledger_db.ensure_patient(project_id)
         ledger_db.save_messages(messages, project_id=project_id)
     return grouped
-
-
-def _failed_room(event, data):
-    """The collector's patient block for a room whose fetch failed: no posts, the reason code kept."""
-    room_ref = event["room_ref"]
-    return mcs_contract.UnreadPatient(
-        project_id=room_project_id(room_ref, data),
-        project_type="group" if room_ref.startswith("facility_group:") else "medical",
-        patient_name="", disease="", station_name="合成施設", url="",
-        fetch_state="incomplete", fetch_reason=event["fetch_reason"])
 
 
 def apply_source_events(ledger_db, data):
@@ -123,11 +135,13 @@ def apply_source_events(ledger_db, data):
     ``load_posts_into_ledger``.
     """
     posts = {post["post_id"]: post for post in data["posts"]}
+    rooms = _fixture_rooms(data)
     for event in data["source_events"]:
         if event["kind"] == "fetch_failure":
             # observed_on is a fixture label, not the ledger's observation time: no snapshot
             # timestamp or notify intent is passed, so nothing is announced or acknowledged.
-            ledger_db.save_patient(_failed_room(event, data))
+            ledger_db.save_patient(replace(rooms[event["room_ref"]], fetch_state="incomplete",
+                                           fetch_reason=event["fetch_reason"]))
             continue
         message = _post_message(posts[event["post_id"]], data, body=event["body"], body_state=event["body_state"])
         ledger_db.save_messages([message], project_id=message.project_id)
@@ -205,12 +219,9 @@ def load_facility_fixture(db, actor, *, ledger_db=None, fixture_path=FIXTURE_PAT
             "issued_on": prescription["issued_on"],
             "institution": prescription["institution"],
             "prescriber": "医師記号D-01",
-            "lines": [{
-                "drug_name": f"合成薬F-{index:02d}",
-                "usage": "朝食後",
-                "days": prescription["days"],
-                "started_on": prescription["issued_on"],
-            }],
+            "lines": [rx_line(f"合成薬F-{index:02d}", days=prescription["days"], started_on=prescription["issued_on"],
+                              code_system="yj", drug_code=f"9999999Z{index:04d}",
+                              usage="１日１回朝食後　服用", code="1011000400000000")],
         }, actor=actor)
         prescription_ids[f"{prescription['resident_id']}:{prescription['issued_on']}"] = made["prescription_id"]
 

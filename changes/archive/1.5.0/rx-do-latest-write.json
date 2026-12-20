@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前回Doの登録時に処方元ごとの最新の処方を再確認",
+  "summary": "前回Doで選んだ処方より新しい処方を別の職員が登録した場合や、処方元の統合で比較先が変わった場合に、古い選択のまま登録するのを防ぎます。",
+  "upgrade": "更新後にケアボードを再読み込みしてください。",
+  "details": ["処方元を指定する前回Doの登録では、同じ患者の処方元、処方番号、版を保存直前にも照合します。履歴から特定の過去処方を選ぶ操作や従来の形式では、最新の処方に限定しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_prescriptions.py", "mcs/homecare/pharmacy/pharmacy_api.py"]
+}

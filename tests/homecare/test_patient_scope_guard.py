@@ -1,7 +1,6 @@
 """Restricted launches refuse patient-specific endpoints for patients outside their scope (#1147)."""
 import pytest
 
-
 import homecare_api
 import homecare_files
 import homecare_links as links
@@ -9,7 +8,7 @@ import homecare_catalog
 import homecare_records as records
 import homecare_store
 import homecare_visits as visits
-import pharmacy_prescriptions as prescriptions
+from rx_testkit import historical
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -22,7 +21,6 @@ def _jpeg():
     out += b"\xff\xda" + (len(sos) + 2).to_bytes(2, "big") + sos
     out += b"\x11\x22\x33\xff\x00\x44\xff\xd9"
     return bytes(out)
-
 
 
 @pytest.fixture
@@ -69,7 +67,6 @@ def linked(db):
 
 
 def test_direct_patient_reads_follow_the_launch_scope(db, linked):
-    # 臨床系経路（visits）で: スコープ内は読める、スコープ外とリンクなしは project_not_allowed
     scope, other = {11}, {12}
     answer = _read(db, "visits", {"patient": str(linked["inside"])}, scope)
     assert "items" in answer
@@ -101,13 +98,27 @@ def test_writes_are_not_part_of_this_guard(db, linked):
     assert answer is not None
 
 
-def test_the_register_stays_scope_aware_instead_of_refusing(db, linked):
-    # 登録系は独自の scrubbing 設計（mcs_state）— ガードは拒否せず既存の答えを残す
-    answer = _read(db, "patient", {"patient": str(linked["outside"])}, {11})
-    assert answer["patient"]["patient_id"] == linked["outside"]
+def test_held_room_does_not_grant_clinical_access(db, linked):
+    db.execute("""INSERT INTO mcs_patient_channels(project_id, karte_id, project_type, created_at, hold_reason)
+                  VALUES(11, 11, 'patient', 0, 'inactive')""")
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "visits", {"patient": str(linked["inside"])}, {11})
 
 
-def test_file_serving_is_refused_outside_the_scope(db, linked, tmp_path):
+def test_register_and_sheet_keep_link_decisions_but_no_clinical_details(db, linked):
+    for subject in ("outside", "unlinked"):
+        pid = linked[subject]
+        for route in ("sheet", "patient"):
+            answer = _read(db, route, {"patient": str(pid), "register": "1", "profile": "1"}, {11})
+            assert answer["clinical_restricted"] and answer["patient"]["patient_id"] == pid
+            assert set(answer["patient"]) <= {"patient_id", "version", "name"}
+            assert not ({"team", "files", "modules", "recent_visits", "absences", "register"} & answer.keys())
+        assert "history" in answer and "candidates" in answer
+    inside = _read(db, "patient", {"patient": str(linked["inside"]), "register": "1"}, {11})
+    assert "pharmacy/prescriptions" in inside["register"]
+
+
+def test_file_serving_is_refused_outside_the_scope(db, linked, monkeypatch):
     pid_in, pid_out = linked["inside"], linked["outside"]
     actor = linked["actor"]
     record_in = homecare_files.add(db, {"patient_id": pid_in, "kind": "document", "title": "合成書類"},
@@ -119,6 +130,17 @@ def test_file_serving_is_refused_outside_the_scope(db, linked, tmp_path):
     with pytest.raises(ValueError, match="project_not_allowed"):
         _read(db, "file", {"id": str(record_out["file_id"]), "actor": str(actor)}, {11})
 
+    read_content = homecare_files.read_verified
+
+    def unlink_while_reading(*args):
+        content = read_content(*args)
+        links.unlink(db, pid_in, 11, actor=actor)
+        return content
+
+    monkeypatch.setattr(homecare_files, "read_verified", unlink_while_reading)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "file", {"id": str(record_in["file_id"]), "actor": str(actor)}, {11})
+
 
 def test_pharmacy_endpoints_follow_the_guard_through_the_core_dispatch(db, linked):
     actor = linked["actor"]
@@ -126,7 +148,7 @@ def test_pharmacy_endpoints_follow_the_guard_through_the_core_dispatch(db, linke
     rx_body = {"actor": actor,
                "values": {"patient_id": linked["outside"], "issued_on": "2026-01-01",
                           "lines": [{"drug_name": "合成薬"}]}}
-    rx = _write(db, "pharmacy/prescription.create", rx_body, None)["record"]
+    rx = historical(db, rx_body["values"], actor=actor)
     with pytest.raises(ValueError, match="project_not_allowed"):
         _read(db, "pharmacy/prescriptions", {"patient": str(linked["outside"])}, {11})
     with pytest.raises(ValueError, match="project_not_allowed"):
@@ -145,6 +167,17 @@ def test_scope_enforcement_is_silent_for_office_wide_launches(db, linked):
             _read(db, route, params, None)
         except ValueError as error:
             assert "project_not_allowed" not in str(error)
+
+
+def test_all_clinical_routes_reject_direct_references_before_dispatch(db, linked):
+    import pharmacy_api
+    routes = {route for route, spec in homecare_api.READS.items() if spec["subject"] != "self"}
+    routes.update(f"pharmacy/{route}" for route in pharmacy_api.READS)
+    for route in sorted(routes):
+        for keys in (("patient",), ("patient_id",), ("patient", "patient_id")):
+            with pytest.raises(ValueError, match="project_not_allowed"):
+                _read(db, route, {key: str(linked["outside"]) for key in keys}, {11})
+
 
 def test_no_pharmacy_read_route_returns_an_out_of_scope_patients_data(db, linked):
     """The structural completion check of #1147: every pharmacy read route is probed through the core
@@ -170,6 +203,7 @@ def test_no_pharmacy_read_route_returns_an_out_of_scope_patients_data(db, linked
     assert unprobeable == {}
     # 少なくとも患者キーを持つ代表経路がプローブで成功応答を返していないことを固定する
     assert not {"prescriptions", "previsit-sheet", "coverages"} & set(answered)
+
 
 def test_no_core_read_route_returns_an_out_of_scope_patients_data(db, linked):
     """The same structural probe for the core reads: every route outside the scope-aware exemption set
@@ -215,7 +249,7 @@ def test_self_scoped_reads_are_exactly_the_scrubbing_register_and_collab_routes(
     """``self`` skips the central refusal, so the set is pinned: adding one is a conscious, reviewed decision."""
     import pharmacy_api
     assert {route for route, spec in homecare_api.READS.items() if spec["subject"] == "self"} == {
-        "patient", "patients", "sheet", "linked", "link-candidates", "mcs-context", "scope",
+        "patient", "patients", "sheet", "patient-workspace", "linked", "link-candidates", "mcs-context", "scope",
         "tasks", "task", "patient-collab", "messages", "message", "professional-candidates"}
     # A module's clinical data never reaches outside the launch scope on its own.
     assert not {route for route, spec in pharmacy_api.READS.items() if spec["subject"] == "self"}
@@ -224,20 +258,24 @@ def test_self_scoped_reads_are_exactly_the_scrubbing_register_and_collab_routes(
 def test_indirect_id_reads_follow_the_same_rule(db, linked):
     """Record-id references resolve to their patient: prescription, visit, absence and copy review."""
     actor = linked["actor"]
-    rx = _write(db, "pharmacy/prescription.create",
-                {"actor": actor, "values": {"patient_id": linked["outside"], "issued_on": "2026-01-01",
-                                            "lines": [{"drug_name": "合成薬"}]}}, None)["record"]
+    rx = historical(db, {"patient_id": linked["outside"], "issued_on": "2026-01-01",
+                            "lines": [{"drug_name": "合成薬"}]}, actor=actor)
     visit = visits.create(db, REGISTRY, {"patient_id": linked["outside"], "kind": "pharmacy.home_visit",
                                          "visit_date": "2026-11-24", "staff_id": actor}, actor=actor)
     absence = homecare_api.write(db, "absence.start",
                                  {"actor": actor, "values": {"patient_id": linked["outside"], "kind": "hospital",
                                                              "started_on": "2026-11-20"}},
                                  registry=REGISTRY, allowed=None, mcs_patients=lambda: ROOMS)["record"]
+    for body in ({"id": rx["prescription_id"]}, {"values": {"patient_id": linked["outside"]}},
+                 {"values": {"patient_id": linked["inside"], "copied_from": rx["prescription_id"]}}):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _write(db, "pharmacy/prescription.preview", body, {11})
     probes = (
         ("pharmacy/prescription-copy", {"id": str(rx["prescription_id"]), "format": "full"}),
         ("pharmacy/visit-candidates", {"prescription_id": str(rx["prescription_id"])}),
         ("pharmacy/episodes", {"visit": str(visit["visit_id"])}),
         ("history/visit", {"id": str(visit["visit_id"])}),
+        ("visit-move-preview", {"id": str(visit["visit_id"])}),
         ("visit-batches", {"visit": str(visit["visit_id"])}),
         ("absence-visits", {"absence": str(absence["absence_id"])}),
     )
@@ -245,9 +283,8 @@ def test_indirect_id_reads_follow_the_same_rule(db, linked):
         with pytest.raises(ValueError, match="project_not_allowed"):
             _read(db, route, params, {11})
     # スコープ内患者の同じ参照は通ること（誤拒否がないこと）を処方で確認
-    rx_in = _write(db, "pharmacy/prescription.create",
-                   {"actor": actor, "values": {"patient_id": linked["inside"], "issued_on": "2026-01-01",
-                                               "lines": [{"drug_name": "合成薬"}]}}, None)["record"]
+    rx_in = historical(db, {"patient_id": linked["inside"], "issued_on": "2026-01-01",
+                            "lines": [{"drug_name": "合成薬"}]}, actor=actor)
     answer = _read(db, "pharmacy/prescription-copy", {"id": str(rx_in["prescription_id"]), "format": "full"}, {11})
     assert answer is not None
 
@@ -257,13 +294,16 @@ def test_office_wide_patient_lists_are_filtered_to_the_launch_scope(db, linked):
     import pharmacy_cooperation as cooperation
     actor = linked["actor"]
     for pid in (linked["inside"], linked["outside"]):
-        prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01",
+        historical(db, {"patient_id": pid, "issued_on": "2026-01-01",
                                   "lines": [{"drug_name": "合成薬"}]}, actor=actor)
         cooperation.save_enrollment(db, {"patient_id": pid, "status": "active"}, actor=actor)
         cooperation.create_case(db, {"patient_id": pid, "status": "reported", "requested_at": "2026-01-04T09:00:00+09:00",
                                      "reported_at": "2026-01-04T11:00:00+09:00",
                                      "service_category": "emergency_1", "time_band": "night",
                                      "physician_requested": True, "physician_name": "合成"}, actor=actor)
+        cooperation.save_contact(db, {"patient_id": pid, "received_at": "1月4日 9時",
+                                      "caller_kind": "patient", "subject": "合成相談", "response_kind": "advice"},
+                                 actor=actor)
         cooperation.save_incident(db, {"patient_id": pid, "incident_kind": "near_miss",
                                        "occurred_at": "1月4日 10時", "scene": "mcs", "summary": "合成の文面"}, actor=actor)
     scoped = {11}
@@ -276,12 +316,13 @@ def test_office_wide_patient_lists_are_filtered_to_the_launch_scope(db, linked):
         assert {row["patient_id"] for row in office_rows} == {inside, outside}, route
 
     for route in ("pharmacy/cooperation/cases", "pharmacy/cooperation/incidents",
-                  "pharmacy/cooperation/enrollments"):
+                  "pharmacy/cooperation/enrollments", "pharmacy/cooperation/contacts"):
         rows = _read(db, route, {}, scoped)["items"]
         assert rows and all(row["patient_id"] == inside for row in rows), route
         office_rows = _read(db, route, {}, None)["items"]
         assert {row["patient_id"] for row in office_rows} == {inside, outside}, route
 
+    assert _read(db, "pharmacy/cooperation/contacts", {"offset": "1"}, scoped)["items"] == []
     settlement = _read(db, "pharmacy/cooperation/settlement", {"month": "2026-01"}, scoped)
     assert settlement["items"] and all(row["patient_id"] == inside for row in settlement["items"])
     assert settlement["case_count"] == len(settlement["items"])
@@ -291,7 +332,7 @@ def test_office_wide_patient_lists_are_filtered_to_the_launch_scope(db, linked):
     # 範囲内に患者がいない起動では全経路が空を返す
     for route in ("pharmacy/missing-starts", "pharmacy/pending-periods", "pharmacy/usage-review",
                   "pharmacy/cooperation/cases", "pharmacy/cooperation/incidents",
-                  "pharmacy/cooperation/enrollments"):
+                  "pharmacy/cooperation/enrollments", "pharmacy/cooperation/contacts"):
         assert _read(db, route, {}, {13})["items"] == [], route
     empty_settlement = _read(db, "pharmacy/cooperation/settlement", {"month": "2026-01"}, {13})
     assert empty_settlement["items"] == [] and empty_settlement["case_count"] == 0
@@ -311,7 +352,7 @@ def test_holiday_prep_lists_drop_out_of_scope_rows(db, linked, monkeypatch):
     """#1206: holiday-prep and expected-overdue remove out-of-scope rows instead of blanking their names."""
     actor = linked["actor"]
     for pid in (linked["inside"], linked["outside"]):
-        prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成医院",
+        historical(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成医院",
                                   "lines": [{"drug_name": "合成薬", "days": 28, "started_on": "2026-12-01"}]},
                              actor=actor)
     inside, outside = linked["inside"], linked["outside"]
@@ -325,4 +366,3 @@ def test_holiday_prep_lists_drop_out_of_scope_rows(db, linked, monkeypatch):
     monkeypatch.setattr(visits, "site_today", lambda: "2027-01-10")
     overdue = _read(db, "pharmacy/expected-overdue", {}, {11})["overdue"]
     assert [row["patient_id"] for row in overdue["patients"]] == [inside]
-

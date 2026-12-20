@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "処方の保存結果を待つ間に画面を閉じるときは確認する",
+  "summary": "入力を変更せずに訂正を保存したときや、履歴から服用期間を確定したときも、結果が届く前に別の画面へ移ると確認が出ます。",
+  "details": [
+    "画面に残って結果を待つか、結果を待たずに閉じるかを選べます。保存完了後はこの確認を外します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

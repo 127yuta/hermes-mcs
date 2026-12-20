@@ -112,6 +112,29 @@ REPORT = """患者: 合成 花子 様
 """
 
 
+@pytest.mark.parametrize("name,field", [("enrollment", "note"), ("profile", "management_no")])
+def test_first_registration_conflicts_with_another_first_save_and_keeps_the_first_record(db, name, field):
+    actor = pharmacist(db)["staff_id"]
+    patient_id = patient(db, actor)["patient_id"]
+    route = f"cooperation/{name}"
+
+    def save(version, text):
+        return pharmacy_api.write(db, route + ".save", {
+            "values": {"patient_id": patient_id, field: text}, "expected_version": version}, actor=actor)["record"]
+
+    first = save(0, "合成先行")
+    assert first["version"] == 1
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        save(0, "合成後発")
+    for bad in (None, "0", False):
+        with pytest.raises(records.InvalidFields) as error:
+            save(bad, "合成不正")
+        assert error.value.fields == ["expected_version"]
+    stored = pharmacy_api.read(db, route, {"patient": str(patient_id)})["record"]
+    assert stored["version"] == 1 and stored[field] == "合成先行"
+    assert save(1, "合成更新")["version"] == 2
+
+
 def test_manual_enrollment_case_and_settlement_are_validated_versioned_and_audited(db):
     actor = pharmacist(db)
     row = patient(db, actor["staff_id"])
@@ -455,6 +478,25 @@ def test_plan_share_updates_the_start_checklist_without_guessing_the_contract_da
     assert enrollment["contracted_on"] is None
 
 
+def test_plan_share_uses_office_default_only_when_starting_an_enrollment(db, ledger):
+    actor = pharmacist(db)["staff_id"]
+    patient_id = patient(db, actor)["patient_id"]
+    links.link(db, patient_id, 11, actor=actor)
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,version,updated_by,updated_at,created_at) "
+               "VALUES(?,?,?,1,?,?,?)", ("pharmacy.cooperation.default_backup_pharmacy_name",
+                                         "pharmacy", '"合成協力薬局"', actor, 1.0, 1.0))
+    add_message(ledger, 1, 11, "■ 開始手続きの完了状況\n・患者との契約: 済\n■ 薬学的管理指導計画")
+    assert importing.scan_messages(ledger, db, REGISTRY, now=1700000000)["imported"] == 1
+    created = cooperation.enrollment_of(db, patient_id)
+    assert created["backup_pharmacy_name"] == "合成協力薬局"
+    cooperation.save_enrollment(db, {"patient_id": patient_id, "backup_pharmacy_name": ""},
+                                actor=actor, expected_version=created["version"])
+    add_message(ledger, 2, 11, "■ 開始手続きの完了状況\n・関係職種への説明: 済\n■ 薬学的管理指導計画")
+    assert importing.scan_messages(ledger, db, REGISTRY, now=1700000001)["imported"] == 1
+    updated = cooperation.enrollment_of(db, patient_id)
+    assert updated["professions_explained"] == 1 and updated["backup_pharmacy_name"] == ""
+
+
 def test_generated_settlement_confirmation_is_recognized_by_the_importer_and_uses_only_management_numbers(db):
     actor = pharmacist(db)
     row = patient(db, actor["staff_id"])
@@ -694,6 +736,55 @@ def test_profile_contact_incident_and_performance_api_roundtrip(db):
     assert api_report["record"]["request_count"] == 1 and "緊急訪問1: 1件" in api_report["text"]
     template = pharmacy_api.read(db, "cooperation/template", {"kind": "incident_report", "incident": str(incident["incident_id"])})
     assert "ヒヤリハット" in template["text"]
+
+
+def test_incident_copy_checks_patient_and_version_and_keeps_original_text(db):
+    actor = pharmacist(db)["staff_id"]
+    person = records.create(db, "patient", {"name": "合成 花子", "kana": "ゴウセイ ハナコ", "phone": "0",
+                                           "birth_date": "1981-02-03", "address": "合成町9-8"},
+                            actor=actor, registry=REGISTRY)["patient_id"]
+    other = patient(db, actor, name="合成 別人")["patient_id"]
+    cooperation.save_profile(db, {"patient_id": person, "management_no": "A001"}, actor=actor)
+    values = {"patient_id": person, "summary": "合成　花子、合成花子の合成町９−８を確認（Ａ錠）",
+              "response": "本人 ｺﾞｳｾｲ ﾊﾅｺ 1981/02/03", "cause": "１９８１年２月３日",
+              "prevention": "1981.2.3、1981-02-03", "occurred_at": "合成 花子 12時"}
+    saved = cooperation.save_incident(db, values, actor=actor)
+    target = {"kind": "incident_report", "incident": str(saved["incident_id"]),
+              "patient": str(person), "version": str(saved["version"])}
+
+    def read(**changes):
+        return pharmacy_api.read(db, "cooperation/template", target | changes)
+
+    report = read()
+    assert (report["incident_id"], report["patient_id"], report["version"]) == (saved["incident_id"], person, 1)
+    assert "A001、A001のA001を確認（Ａ錠）" in report["text"]
+    assert "本人 A001 A001" in report["text"] and "発生日時: A001 12時" in report["text"]
+    assert "再発防止策: A001、A001" in report["text"] and "１９８１" not in report["text"]
+    assert cooperation.incident_report_text(db, saved["incident_id"]) == report["text"]
+    with pytest.raises(ValueError, match="not_found"):
+        read(patient=str(other))
+    for wrong in (other, None):
+        with pytest.raises(records.InvalidFields):
+            cooperation.save_incident(db, {"patient_id": wrong}, incident_id=saved["incident_id"],
+                                      expected_version=1, actor=actor)
+    assert cooperation.incident(db, saved["incident_id"]) == saved
+    cooperation.save_incident(db, {"summary": "合成の訂正"}, incident_id=saved["incident_id"], expected_version=1, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        read()
+    assert "合成の訂正" in read(version="2")["text"]
+
+
+def test_incident_birth_date_does_not_replace_part_of_another_date(db):
+    actor = pharmacist(db)["staff_id"]
+    person = records.create(db, "patient", {"name": "合成 太郎", "phone": "0", "birth_date": "2001-01-02"},
+                            actor=actor, registry=REGISTRY)["patient_id"]
+    saved = cooperation.save_incident(db, {
+        "patient_id": person, "occurred_at": "2001/1/20 15:30",
+        "summary": "２００１．１．２１、2001/1/2 10:00、2001-01-0210時",
+    }, actor=actor)
+    report = cooperation.incident_report_text(db, saved["incident_id"])
+    assert "発生日時: 2001/1/20 15:30" in report
+    assert "２００１．１．２１、対象患者 10:00、対象患者10時" in report
 
 
 def test_cooperation_rows_survive_upgrade_to_profiles(tmp_path):
@@ -979,7 +1070,7 @@ def test_a_snippet_template_waits_for_the_complete_body_behind_the_checkpoint(db
     pending = db.execute("SELECT * FROM pharmacy_cooperation_pending_messages").fetchall()
     assert [dict(item) for item in pending] == [
         {"message_id": 1, "project_id": 11, "first_seen_at": 1700000000, "last_seen_at": 1700000000,
-         "source_karte_id": None}]
+         "source_karte_id": None, "source_shared": 0}]
     assert cooperation.list_cases(db, patient_id=row["patient_id"]) == []
 
     ledger.execute("UPDATE messages SET body_text=?,body_state='full' WHERE message_id=1", (REQUEST,))

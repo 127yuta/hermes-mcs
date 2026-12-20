@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "登録結果の再送時も処方元の統合と解除を反映する",
+  "summary": "登録結果を受け取れずに再送した間に処方元が統合された場合も、前回Doで現在の処方元を照合し直します。",
+  "details": [
+    "同じ受付番号では新たに登録しません。登録当時の表記と処方元の記録を保ちます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "tests/homecare/test_pharmacy_create_once.py"
+  ]
+}

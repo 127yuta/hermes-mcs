@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "削除した薬を戻すときに元の日数と指示を保つ",
+  "summary": "薬を削除した後、同じ剤の別の薬で日数や投与方法を変えて移動しても、戻した薬には削除時の指示が残ります。",
+  "details": [
+    "元の剤が画面から消えた場合も、削除時の内容と比較し、異なる指示の薬を分けて復元します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

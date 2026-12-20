@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方で選んだ薬の表示内容を初回確認時にも照合",
+  "summary": "候補を選んだ後に辞書が切り替わり、一般名や単位、剤形、後発区分などが変わった場合は、処方の確認に進む前に薬の選び直しを求めます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["候補を選ぶと、確認画面で薬品名と重複しない一般名を併記します。", "辞書が使えなくなった場合や選んだコードが見つからない場合も再選択が必要です。表示内容が同じ版への更新や、従来の手入力には影響しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_rx_products.py", "mcs/homecare/pharmacy/pharmacy_drug_search.py", "mcs/homecare/pharmacy/pharmacy_prescriptions.py", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_lines.js", "mcs/views/local_chat/pharmacy_history.js"]
+}

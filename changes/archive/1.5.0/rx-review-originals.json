@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "未分類の処方は用法と用量の原文で確認",
+  "summary": "薬局の確認リストに、剤形が未入力の薬剤を表示します。「原文」を開くと記録された用量と用法を確認できます。文字から用量や回数を推定する処理を廃止しました。",
+  "details": [
+    "選んだ範囲の外にある患者の氏名・薬剤名・用法・用量は、確認リストの応答に含めません。",
+    "過去の記録はそのまま保持し、確認リストで読み取った内容は保存しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_usage.py",
+    "mcs/views/local_chat/pharmacy.js"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "用法と剤形・回数・時点の食い違いを確認する",
+  "summary": "注射の用法を内服で登録したり、朝の指示に夕方を指定したりする入力を防ぎます。",
+  "details": [
+    "公式用法に明示された条件に沿って回数を照合し、補足に必要な時刻や左右の指定がない場合も該当欄を示します。",
+    "この照合は処方内容の医学的な妥当性を判断するものではありません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_directions.py",
+    "mcs/homecare/pharmacy/pharmacy_usage_master.py",
+    "tests/homecare/test_pharmacy_direction_constraints.py",
+    "tests/homecare/test_pharmacy_directions.py"
+  ]
+}

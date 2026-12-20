@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前回の処方と比べるときに1日量や単位の違いを表示",
+  "summary": "用量や用法の文章が同じでも、1日量の数値や単位が変われば、入力中と保存後の比較に変更前と変更後の値を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["総量と同じように、1日量も保存した精度で表示します。数字や小数点で始まる単位の前には空白を入れます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_copy.py", "tests/homecare/test_pharmacy_prep.py"]
+}

@@ -5,12 +5,44 @@ import re
 import unicodedata
 
 from clinical_scope import FAMILY_PERSON, OTHER_PERSON, source_assertion_span, source_axes
-from clinical_values import _VITAL_CLASS, _nearest_vital_label, _vital_numbers, _bp_number, fold_width, grounded_vitals, patient_item_scope
+from clinical_values import (_BP_PAIR, _VITAL_CLASS, _nearest_vital_label, _vital_numbers,
+                             _bp_number, fold_width, grounded_vitals, patient_item_scope)
 from clinical_medication_text import fold_surface
 from clinical_labs import lab_analyte, lab_candidate
 from clinical_dates import written_day
 from patient_context_projection import paired_date_conflict
 from site_time import JST
+
+
+_MEASUREMENT_END = re.compile(r"[。！？!?;；\n]")
+_EVENT_DAY = re.compile(r"翌日|前日(?![ 　]*(?:比|より|と(?:同じ|同様|比較|比べ|変わら)))")
+
+
+def measurement_sentence(body, span):
+    """Expand a located measurement to its source sentence, including any trailing qualifier."""
+    if not span or not isinstance(body, str):
+        return None
+    start, end = span
+    left = max((body.rfind(mark, 0, start) for mark in "。！？!?;；\n"), default=-1) + 1
+    right = _MEASUREMENT_END.search(body, max(start, end - 1))
+    return body[left:right.end() if right else len(body)]
+
+
+def _has_event_relative_day(quote: str) -> bool:
+    """A comparison with the previous day does not move the measurement date."""
+    return _EVENT_DAY.search(quote) is not None
+
+
+def measurement_display_dates(evidence, measured_on, reported_time):
+    """Do not show a written reference day as a sampling date; retain imprecise wording."""
+    if isinstance(evidence, str) and _has_event_relative_day(evidence):
+        return None, None if written_day(reported_time) is not None else reported_time
+    return measured_on, reported_time
+
+
+def measurement_date_conflict(quote, posted_at_ts):
+    """Check the original when reading both new and previously extracted measurements."""
+    return _has_event_relative_day(quote) or paired_date_conflict(quote, posted_at_ts)
 
 
 _OTHER_PERSON_CUE = re.compile(rf"(?:{FAMILY_PERSON}|{OTHER_PERSON})(?:さん|様)?(?:の|に|は|が|も|を)")
@@ -122,6 +154,17 @@ def _condition_binds_measurement(body, assertion, evidence, condition, anchor, k
                         re.IGNORECASE) is not None
 
 
+def vital_unit_tail(text, token, key):
+    """An explicit mmHg after a BP pair belongs to both numbers, never to a nearby reading."""
+    if key == "sbp":
+        pair = _BP_PAIR.match(text, token.start())
+        if pair and pair.end(1) == token.end():
+            suffix = text[pair.end():].lstrip()
+            if re.match(r"mmHg(?![A-Za-z])", suffix, re.I):
+                return suffix
+    return text[token.end():].lstrip()
+
+
 def _vital_token_matches(quote, base, day, key, value, unit):
     """Number tokens in `quote` written as `value`, located in the source body.
 
@@ -138,7 +181,7 @@ def _vital_token_matches(quote, base, day, key, value, unit):
         if written_day(quote[piece.start():piece.end()]) != ("ymd", day):
             continue
         for match in _vital_numbers(clause):
-            tail = clause[match.end():].lstrip()
+            tail = vital_unit_tail(clause, match, key)
             unit_ok = (unit is None or unicodedata.normalize("NFKC", tail).casefold().startswith(
                 unicodedata.normalize("NFKC", unit).casefold()))
             if (_bp_number(match[0]) == value and _nearest_vital_label(clause, *match.span()) == vital_class
@@ -181,7 +224,8 @@ def _candidate(record):
     verified_source = (record.get("verification") == "quote_supported" and record.get("subject") == "patient"
                        and record.get("negated") is False and record.get("status") in ("current", "past", "planned", "conditional")
                        and valid_span and value_ok and source_ok
-                       and not paired_date_conflict(evidence, _posted_timestamp(record.get("posted_at"))))
+                       and not measurement_date_conflict(measurement_sentence(body, span),
+                                                         _posted_timestamp(record.get("posted_at"))))
     name, condition = record.get("name"), record.get("condition")
     if record.get("kind") == "lab" and (not isinstance(name, str) or not 0 < len(name.strip()) <= 40):
         verified_source = False

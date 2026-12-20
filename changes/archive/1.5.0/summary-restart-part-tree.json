@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "長い要約の再開時に回答済みの部分を再利用",
+  "summary": "長い要約の出力が途中で止まった場合、分割位置と確認済みの回答を使って、残りの部分から処理を再開します。",
+  "details": [
+    "修復のため分けた場合も同じ入力と世代の回答だけを再利用します。モデル・費用上限・公開条件は変更しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/semantic/semantic_llm.py",
+    "mcs/semantic/semantic_summary_chunks.py",
+    "tests/semantic/test_summary_split_resume.py"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "訪問保存前に同日の予定と患者の閲覧範囲を再確認",
+  "summary": "訪問の確認後に同日の訪問や入院が変わったら、変更を保存する前に再確認できます。",
+  "details": [
+    "患者の閲覧範囲が変わった場合は範囲外の登録・変更・再送を拒否します。",
+    "会議と重なるときは確認画面と保存結果に警告します。他の患者名や会議名は表示しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_schedule.py",
+    "mcs/homecare/core/homecare_write_requests.py",
+    "mcs/views/local_chat/patient_visits.js",
+    "mcs/views/local_chat/schedule.js",
+    "tests/homecare/test_homecare_availability.py",
+    "tests/homecare/test_homecare_route_registry.py",
+    "tests/homecare/test_homecare_suggestions.py"
+  ]
+}

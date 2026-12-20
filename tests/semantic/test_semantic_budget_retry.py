@@ -422,7 +422,35 @@ def test_periodic_revive_gives_failed_jobs_one_bounded_attempt(tmp_path):
         db.close()
 
 
-@pytest.mark.parametrize("failure", ["budget_short", "not_sent", "post_dispatch"])
+@pytest.mark.parametrize("sent", [False, True])
+def test_format_repair_deadline_preserves_only_dispatched_reservation(tmp_path, monkeypatch, sent):
+    import semantic_job_summary as job
+    import semantic_llm
+
+    def observe(fn, *args, **kwargs):
+        if "format_repair" not in kwargs:
+            kwargs["error_out"]["code"] = "invalid"
+            return (None, "model"), {}
+        if sent:
+            fn()  # An earlier part already received an answer.
+        return semantic_llm.summarize(fn, *args, **kwargs), {}
+
+    monkeypatch.setattr(job, "_summarize_observed", observe)
+    monkeypatch.setattr(job.semantic_transport, "llm_model", lambda: "stub")
+    bundle = {"members": [{"message_id": 1, "revision": 1, "body_original": "stub",
+                           "posted_at": 1, "sender": "stub"}]}
+    db = _seeded(tmp_path)
+    try:
+        result = job._obtain_summary(
+            db, {"summary_mode": "assist"}, bundle, lambda: "stub", lambda *_: None,
+            1, 1, "fp", "policy", [], {}, None, -1, diagnostics={})
+        assert result[1] == "deadline" and result[3] is None
+        assert len(db.artifacts(job.KIND_SUMMARY_FORMAT_REPAIR, message_id=1)) == int(sent)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("failure", ["budget_short", "not_sent", "partial", "post_dispatch"])
 def test_summary_repair_reservation_tracks_actual_dispatch(tmp_path, monkeypatch, failure):
     import semantic_drain
     import semantic_runtime as runtime
@@ -431,7 +459,9 @@ def test_summary_repair_reservation_tracks_actual_dispatch(tmp_path, monkeypatch
     patient.messages = [_message(1)]
     db.save_patient(patient, notify={"source": "unread"}, semantic=True)
     calls = []
-    failure_type = {"budget_short": runtime.RuntimeBudgetShort,
+    spent = failure in ("partial", "post_dispatch")
+    failure_type = {"partial": runtime.RuntimeBudgetShort,
+                    "budget_short": runtime.RuntimeBudgetShort,
                     "not_sent": runtime.LLMNotSent,
                     "post_dispatch": runtime.RuntimeBudget}[failure]
     real_summarize = semantic_drain.summarize
@@ -444,6 +474,17 @@ def test_summary_repair_reservation_tracks_actual_dispatch(tmp_path, monkeypatch
             assert db.artifacts('semantic_repair', message_id=1)
             calls.append("repair")
             if blocked[0]:
+                if failure == "partial":
+                    llm, bundle, mid, facts, verdicts = args
+                    responses = []
+
+                    def part(prompt):
+                        if responses:
+                            raise failure_type("llm_next_call")
+                        responses.append(llm(prompt))
+                        return responses[0]
+
+                    return real_summarize(part, bundle, mid, facts * 15, verdicts, **kwargs)
                 raise failure_type("llm_result" if failure == "post_dispatch" else "llm_next_call")
         return real_summarize(*args, **kwargs)
 
@@ -457,18 +498,18 @@ def test_summary_repair_reservation_tracks_actual_dispatch(tmp_path, monkeypatch
         assert calls == ["repair"]
         assert out["deferred"] == 1 and not out["done"]
         reservations = db.artifacts("semantic_repair", message_id=1)
-        assert bool(reservations) == (failure == "post_dispatch")
+        assert bool(reservations) == spent
         pending = db.artifacts("semantic_audit", message_id=1)[-1]
         assert json.loads(pending["content"])["status"] == "PENDING"
         assert "claim_not_supported" in {f["code"] for f in json.loads(pending["content"])["findings"]}
-        assert json.loads(pending["meta"])["repair_count"] == (failure == "post_dispatch")
+        assert json.loads(pending["meta"])["repair_count"] == spent
         blocked[0] = False
         with db.db:
             db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
         resumed = semantic_drain.run_due(db, _cfg("shadow"), {"errors": []},
                                    time.monotonic() + 300, jev_client=_FakeJev(), llm_fn=_llm)
         assert resumed["done"] == 1
-        assert calls == ["repair"] * (1 if failure == "post_dispatch" else 2)
+        assert calls == ["repair"] * (1 if spent else 2)
         assert len(db.artifacts("semantic_repair", message_id=1)) == 1
     finally:
         db.close()
@@ -761,3 +802,32 @@ def test_capped_semantic_revival_returns_once_per_execution_generation(tmp_path,
         assert db.db.execute("SELECT state FROM fetch_jobs WHERE job_id=?", (qc,)).fetchone()[0] == "failed"
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+def test_repair_admission_after_format_refusal(monkeypatch, rejected):
+    import semantic_transport as transport
+
+    attempts = []
+
+    def send(*args, **kwargs):
+        attempts.append(kwargs["response_format"])
+        if rejected and len(attempts) == 1:
+            return {"status": 400}
+        return {"admission": "hold"}
+
+    monkeypatch.setattr(transport, "llm_conf", lambda: ("synthetic", "model"))
+    monkeypatch.setattr(transport, "_summary_target", lambda: True)
+    monkeypatch.setattr(transport, "_SUMMARY_FMT_CACHE", {})
+    monkeypatch.setattr(transport, "_long_marks", lambda: {})
+    monkeypatch.setattr(transport.local_llm, "admission_enabled", lambda: True)
+    monkeypatch.setattr(transport.local_llm, "admitted_chat", send)
+    monkeypatch.setattr(transport.local_llm, "request_slot", lambda: 0)
+    dispatch = semantic_runtime.RepairDispatch(transport.llm_chat)
+    with pytest.raises(semantic_runtime.LLMNotSent) as stopped:
+        dispatch("synthetic", timeout=60)
+    assert len(attempts) == 1 + rejected
+    assert stopped.value.stage == "llm_admission:hold"
+    assert not semantic_runtime.llm_request_was_dispatched(stopped.value)
+    assert dispatch.sent is rejected
+    assert dispatch.refundable(stopped.value) is (not rejected)

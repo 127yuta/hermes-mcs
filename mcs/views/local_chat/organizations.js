@@ -204,6 +204,14 @@ function organizationSection(patient, current, mcs, readPart = api) {
   return card("関係機関", [add.area, body, professionals.box], {wide: true, actions: [add.button]});
 }
 
+// The picker and the directory must not show contacts from another organization.
+async function organizationContacts(org) {
+  const result = await api("hc/organization", {id: org.organization_id, contacts_only: 1}).catch(() => null);
+  const rows = result?.contacts;
+  return Array.isArray(rows) && rows.every(row => row?.organization_id === org.organization_id &&
+    Number.isSafeInteger(row?.contact_id) && row.contact_id > 0) ? rows : null;
+}
+
 // A directory entry may have been stored even if its response never reached this browser.
 // A match is a choice, not proof of which user's request created the entry.
 async function chooseSharedEntry(org, values, fields, active) {
@@ -297,20 +305,28 @@ function organizationEditor(patient, context) {
 
 function organizationLinkForm(patient, directory, {links, close: complete, reload, current}) {
   const container = el("div"), form = el("form", null, "organization-link"), panel = el("div", null, "organization-new");
-  let pending = null;
+  let pending = null, reading = 0;
   const {box, controls, message, submit} = recordActions("関係機関の紐付け", async () => {
+    const read = ++reading;
     const latest = await reload();
-    if (!current() || !form.isConnected || !latest || !pending) return;
+    if (!current() || !form.isConnected || !latest || !pending || read !== reading) return;
     if (latest.some(row => Object.entries(pending).every(([key, value]) => row[key] === value))) {
       reset(); complete();
       showNotice("同じ内容の紐付けを台帳で確認しました。", "done");
     } else {
+      const fresh = await api("hc/organizations", {picker: 1});
+      if (!current() || !form.isConnected || !pending || read !== reading) return;
+      if (!Array.isArray(fresh?.items) || !fresh.kinds || !fresh.relations || !Array.isArray(fresh.facilities)) {
+        throw new Error("関係機関を読み込めませんでした。");
+      }
+      directory = fresh;
+      search.value = "";
+      filter("");
       controls.disabled = false;
-      message.textContent = "同じ内容の登録は確認できませんでした。入力は残しています。最新の期間を確かめてください。";
+      message.textContent = "同じ登録は見つかりません。期間とメモを残しました。機関と担当者を選び直してください。";
       message.focus();
     }
   });
-  const orgs = directory.items;
   const identity = org => `${org.name}（事業所ID ${org.organization_id}）`;
   const fields = [
     ["relation", "患者との関係（必須）", "select", {"": "関係を選んでください", ...directory.relations}],
@@ -334,7 +350,7 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
     el("div", null, "org-dates", parts[4], parts[5]), period, parts[6], action);
   form.append(box); container.append(form, panel);
   let turn = 0, contacts = [];
-  const selected = () => orgs.find(entry => entry.organization_id === Number(org.value));
+  const selected = () => directory.items.find(entry => entry.organization_id === Number(org.value));
   const selectedContact = () => contacts.find(entry => entry.contact_id === Number(contact.value));
   function periodInfo() {
     end.min = start.value;
@@ -365,22 +381,22 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
     contact.disabled = addContact.disabled = action.disabled = true;
     contactsInfo.replaceChildren();
     if (!target) {
-      location.textContent = !orgs.length ? "登録済みの機関はありません。「機関を登録」から追加できます。" :
+      location.textContent = !directory.items.length ? "登録済みの機関はありません。「機関を登録」から追加できます。" :
         org.options.length === 1 ? "該当する機関がありません。絞り込みを変えるか、機関を登録してください。" : "";
       return;
     }
     location.textContent = [identity(target), directory.kinds[target.kind], target.phone, target.address].filter(Boolean).join(" ／ ");
     contactsInfo.textContent = "担当者を読み込んでいます…";
-    const result = await api("hc/organization", {id: target.organization_id, contacts_only: 1}).catch(() => null);
+    const rows = await organizationContacts(target);
     if (!current() || !form.isConnected || read !== turn) return;
-    if (!result?.contacts) {
+    if (!rows) {
       contactsInfo.replaceChildren(readProblem("担当者を読み込めませんでした。", null, choose)); return;
     }
-    renderContacts(result.contacts);
+    renderContacts(rows);
   }
   function filter(id) {
     const query = directoryKey(search.value);
-    const options = orgs.filter(o => !query || [o.name, o.kana].some(key => directoryKey(key).includes(query)));
+    const options = directory.items.filter(o => !query || [o.name, o.kana].some(key => directoryKey(key).includes(query)));
     org.replaceChildren(new Option(`機関を選んでください（${options.length}件）`, ""),
       ...options.map(o => new Option(`${identity(o)} ／ ${directory.kinds[o.kind]}`, String(o.organization_id))));
     const kept = id && options.some(entry => String(entry.organization_id) === id);
@@ -402,9 +418,9 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
       if (!current() || !createForm.isConnected) return;
       if (target) renderContacts([...contacts.filter(c => c.contact_id !== item.contact_id), item], item.contact_id);
       else {
-        const known = orgs.find(o => o.organization_id === item.organization_id);
+        const known = directory.items.find(o => o.organization_id === item.organization_id);
         if (known) Object.assign(known, item);
-        else orgs.push(item);
+        else directory.items.push(item);
         if (item.facility_id) directory.facilities = directory.facilities.filter(f => f.facility_id !== item.facility_id);
         search.value = ""; filter(String(item.organization_id)); choose();
       }
@@ -427,15 +443,16 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
     if (!target || contact.value && !person) return;
     const values = {patient_id: patient.patient_id, relation: relation.value, organization_id: target.organization_id,
       contact_id: person?.contact_id || null, started_on: start.value, ended_on: end.value || null, note: note.value.trim()};
+    const versions = {organization_version: target.version ?? null, contact_version: person?.version ?? null};
     submit(async () => {
       const latest = await reload();
       if (!latest) return {notice: "登録済みの期間を確認できませんでした。入力は残っています。もう一度お試しください。"};
       const overlap = overlappingRelation(latest, values);
       if (overlap) return {notice: relationConflict(overlap) + "開始日か終了日を変更してください。"};
       pending = values;
-      return {op: "patient-organization.link", body: {values}, clearDraft: () => {reset(); complete();},
+      return {op: "patient-organization.link", body: {values: {...values, ...versions}}, clearDraft: () => {reset(); complete();},
         verify: ({record}) => Number.isSafeInteger(record?.link_id) && record.link_id > 0 && record.version === 1 &&
-          ["patient_id", "organization_id", "relation", "started_on", "ended_on"].every(key => record[key] === values[key]),
+          ["patient_id", "organization_id", "contact_id", "relation", "started_on", "ended_on"].every(key => record[key] === values[key]),
         review: {title: "紐付けの内容を確認", fields: [patientRef(patient), ["患者との関係", directory.relations[values.relation]],
           ["機関", identity(target)], ["代表電話", target.phone], ["所在地", target.address],
           ["担当者", person ? orgContactChoice(person) : "指定なし"], ["期間", relationPeriod(values)], ["メモ", values.note]],
@@ -577,8 +594,8 @@ function organizationDirectoryEntry(org, directory, reload) {
   const inner = el("div", null, "staff-inner");
   entry.append(summary, inner);
   let loaded = false;
-  async function loadDetails() {
-    inner.replaceChildren();
+  const contactsBox = el("div", null, "organization-dir-contacts");
+  function loadDetails() {
     const info = kv([
       ["種類", directory.kinds[org.kind] || org.kind],
       ["代表電話", org.phone || "未登録"],
@@ -602,25 +619,29 @@ function organizationDirectoryEntry(org, directory, reload) {
       saved: org.active ? `${org.name}を無効にしました。` : `${org.name}を有効に戻しました。`,
     });
     toggleWrap.controls.append(toggleBtn);
-    const contactsBox = el("div", null, "organization-dir-contacts", el("p", "担当者を読み込んでいます…", "hc-quiet"));
     inner.append(info, el("div", null, "staff-tools", edit.button, toggleWrap.box), edit.area, contactsBox);
-    const res = await api("hc/organization", {id: org.organization_id, contacts_only: 1}).catch(() => null);
+    loadContacts();
+  }
+  async function loadContacts() {
+    if (preserveEditors(contactsBox, loadContacts, "担当者一覧")) return;
+    contactsBox.replaceChildren(el("p", "担当者を読み込んでいます…", "hc-quiet"));
+    const contacts = await organizationContacts(org);
     if (!entry.isConnected) return;
-    if (!res?.contacts) {
-      contactsBox.replaceChildren(readProblem("担当者を読み込めませんでした。", null, loadDetails));
+    if (!contacts) {
+      contactsBox.replaceChildren(readProblem("担当者を読み込めませんでした。", null, loadContacts));
       return;
     }
-    const heading = el("h4", `担当者（${res.contacts.length}件）`);
-    const addContact = adder("＋ 担当者を登録", () => directoryForm(directory, org, () => loadDetails()));
+    const heading = el("h4", `担当者（${contacts.length}件）`);
+    const addContact = adder("＋ 担当者を登録", () => directoryForm(directory, org, loadContacts));
     const list = el("ul", null, "staff-assignments-list");
-    for (const c of res.contacts) {
-      const cEdit = adder("編集", () => organizationContactEditForm(org, c, () => loadDetails()));
+    for (const c of contacts) {
+      const cEdit = adder("編集", () => organizationContactEditForm(org, c, loadContacts));
       list.append(el("li", null, "",
         el("strong", orgContactName(c)),
         el("span", [c.phone, c.hours].filter(Boolean).join(" ／ ") || "連絡先未登録", "hc-quiet"),
         cEdit.button, cEdit.area));
     }
-    contactsBox.replaceChildren(heading, res.contacts.length ? list : el("p", "登録済みの担当者はありません。", "hc-quiet"),
+    contactsBox.replaceChildren(heading, contacts.length ? list : el("p", "登録済みの担当者はありません。", "hc-quiet"),
       addContact.button, addContact.area);
   }
   entry.ontoggle = () => {
@@ -637,7 +658,10 @@ async function renderOrganizationDirectory(root, current) {
     root.replaceChildren(readProblem("関係機関の一覧を読み込めませんでした。", null, () => renderOrganizationDirectory(root, current)));
     return;
   }
-  const reload = () => renderOrganizationDirectory(root, current);
+  const reload = () => {
+    if (!current() || !root.isConnected) return;
+    if (!preserveEditors(root, reload, "関係機関一覧")) return renderOrganizationDirectory(root, current);
+  };
   const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "機関名・ふりがな・電話・所在地・事業所ID",
     "aria-label": "関係機関を探す"});
   const kindFilter = pickList([["all", "すべての種類"], ...Object.entries(data.kinds)]);
@@ -645,7 +669,7 @@ async function renderOrganizationDirectory(root, current) {
   const statusFilter = pickList([["active", "有効のみ"], ["all", "すべて"], ["inactive", "無効のみ"]]);
   statusFilter.value = "active";
   statusFilter.setAttribute("aria-label", "状態で絞り込み");
-  const add = adder("＋ 機関を登録", () => directoryForm(data, null, reload));
+  const add = sectionAdder("＋ 機関を登録", saved => directoryForm(data, null, saved), reload);
   const tools = el("div", null, "staff-tools", search, kindFilter, statusFilter, add.button);
   const count = el("p", null, "hc-quiet", {role: "status"});
   const list = el("div", null, "staff-rows");

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の訂正・取消し・復元・服用期間の確定で患者を再確認",
+  "summary": "画面で確認した患者と処方の患者が違う場合や、確認後に患者情報が変更された場合は、処方の変更を止めます。",
+  "upgrade": "ケアボードを再読み込みしてください。",
+  "details": ["患者IDと患者情報の版を受け取った場合、処方の版と同じ書き込み処理の中で照合します。従来の呼び出し方法と操作権限は変わりません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_api.py", "mcs/homecare/pharmacy/pharmacy_prescriptions.py", "tests/homecare/test_pharmacy_voids.py"]
+}

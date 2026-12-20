@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "確認後に薬品の照合結果や処方内容が変わったら保存を止める",
+  "summary": "患者、用法・用量、未照合の薬、調剤指示を確認画面と保存直前で照合します。内容が変わった場合は入力を残し、もう一度確認できます。",
+  "details": [
+    "訂正中に版が進んだ処方や取り消された処方は、確認の段階で止めます。",
+    "用量の全角と半角、分数の先頭のゼロ、換算係数の丸め、服用時点の並び順は、保存時の表記に合わせて照合します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_editor.js"
+  ]
+}

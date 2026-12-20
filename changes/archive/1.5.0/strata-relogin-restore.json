@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "再ログイン後にローカルモデルの自動比較から復旧できない問題を修正",
+  "summary": "Strataでの比較が中断し、再ログインでQwenが起動した場合に、古い切替記録が残っていても比較開始時のモデルに戻せるようにしました。",
+  "upgrade": "追加の設定は不要です。比較の中断後は従来の復旧操作を行ってください。",
+  "details": ["元の起動設定、ポートを所有するプロセス、モデル、空き状態を確認してから切替記録を更新します。"],
+  "refs": ["scripts/evaluation/compare_local_backends.py", "tests/llm/test_compare_preset_identity.py"]
+}

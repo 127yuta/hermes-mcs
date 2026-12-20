@@ -286,6 +286,7 @@ def _hydrate(db, rows, *, actor, today, now_hhmm=None, allowed_projects=None):
         }
         item.pop("checklist_json", None)
         out.append(item)
+    notifications.attach_task_visits(db, out)
     return out
 
 
@@ -374,6 +375,8 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         if src is None:
             bad.append("source_message_id")
         else:
+            if visit_row is not None and src["patient_id"] not in (None, visit_row["patient_id"]):
+                bad.append("source_message_id")
             if patient_id is None:
                 patient_id = src["patient_id"]
             if project_id is None:
@@ -381,6 +384,8 @@ def create_tx(db, values, *, actor, allowed_projects=None):
             if mcs_message_id is None:
                 mcs_message_id = src["mcs_message_id"]
 
+    if visit_row is not None and patient_id is None and "patient_id" not in bad:
+        patient_id = visit_row["patient_id"]
     if "patient_id" not in bad and "project_id" not in bad:
         patient_id, project_id = notifications.resolve_patient_and_project(
             db, patient_id, project_id, allowed_projects=allowed_projects)
@@ -406,6 +411,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     audit(db, actor, "tenant_task.create", task_id, None, {
         "title": title, "priority": priority, "assignee_staff_id": assignee,
         "patient_id": patient_id, "project_id": project_id, "source_message_id": source_message_id,
+        **({"visit_id": visit_id} if visit_id is not None else {}),
         "checklist_count": len(checklist), "due_date": due_date,
     })
 
@@ -855,6 +861,30 @@ def _valid_cursor_due(ad, sort):
     return ad == "9999-12-31" or records.calendar_date(ad)
 
 
+def open_counts(db, *, actor, today, now_hhmm, scope_sql, scope_args):
+    """Count all open tasks in the supplied visibility scope before applying view or page filters."""
+    return dict(db.execute(
+        f"SELECT COUNT(*) FILTER (WHERE t.assignee_staff_id=?) AS mine_open, "
+        f"COUNT(*) FILTER (WHERE t.assignee_staff_id IS NULL) AS unassigned_open, "
+        f"COUNT(*) FILTER (WHERE t.due_date IS NOT NULL AND {OVERDUE_SQL}) AS overdue, "
+        f"COUNT(*) FILTER (WHERE t.due_date=? AND NOT (t.due_time != '' AND t.due_time < ?)) AS due_today, "
+        f"COUNT(*) AS total_open "
+        f"FROM tenant_tasks t WHERE t.status IN ('open','in_progress') AND {scope_sql}",
+        (actor, today, today, now_hhmm, today, now_hhmm, *scope_args),
+    ).fetchone())
+
+
+def default_rank_sql(today, now_hhmm):
+    """Order overdue and remaining same-day tasks first in lists and summaries (ranks 0 and 1)."""
+    return (
+        f"CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {OVERDUE_SQL} THEN 0 "
+        f"     WHEN t.status IN ('open','in_progress') AND t.due_date=? THEN 1 "
+        f"     WHEN t.status IN ('open','in_progress') AND t.priority='urgent' THEN 2 "
+        f"     WHEN t.status IN ('open','in_progress') AND t.priority='high' THEN 3 "
+        f"     WHEN t.status IN ('open','in_progress') THEN 4 ELSE 5 END"
+    ), (today, today, now_hhmm, today)
+
+
 def listing(
     db,
     *,
@@ -944,17 +974,8 @@ def listing(
             scope_args += tuple(pr_ids)
         scope_sql += f" AND ({' OR '.join(parts)})" if parts else " AND 1=0"
 
-    # The toolbar counts all open work in this scope, independently of view,
-    # status, free text, bookmarks or the current page.
-    counts = dict(db.execute(
-        f"SELECT COUNT(*) FILTER (WHERE t.assignee_staff_id=?) AS mine_open, "
-        f"COUNT(*) FILTER (WHERE t.assignee_staff_id IS NULL) AS unassigned_open, "
-        f"COUNT(*) FILTER (WHERE t.due_date IS NOT NULL AND {OVERDUE_SQL}) AS overdue, "
-        f"COUNT(*) FILTER (WHERE t.due_date=? AND NOT (t.due_time != '' AND t.due_time < ?)) AS due_today, "
-        f"COUNT(*) AS total_open "
-        f"FROM tenant_tasks t WHERE t.status IN ('open','in_progress') AND {scope_sql}",
-        (actor, today, today, now_hhmm, today, now_hhmm, *scope_args),
-    ).fetchone())
+    counts = open_counts(db, actor=actor, today=today, now_hhmm=now_hhmm,
+                         scope_sql=scope_sql, scope_args=scope_args)
     if overview:
         return {"counts": counts}
 
@@ -1040,14 +1061,7 @@ def listing(
         rank_args = ()
         sort_due_expr = "'9999-12-31'"
     else:
-        rank_expr = (
-            f"CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {OVERDUE_SQL} THEN 0 "
-            f"     WHEN t.status IN ('open','in_progress') AND t.due_date=? THEN 1 "
-            f"     WHEN t.status IN ('open','in_progress') AND t.priority='urgent' THEN 2 "
-            f"     WHEN t.status IN ('open','in_progress') AND t.priority='high' THEN 3 "
-            f"     WHEN t.status IN ('open','in_progress') THEN 4 ELSE 5 END"
-        )
-        rank_args = (today, today, now_hhmm, today)
+        rank_expr, rank_args = default_rank_sql(today, now_hhmm)
         sort_due_expr = "COALESCE(t.due_date, '9999-12-31')"
 
     cursor_where = ""

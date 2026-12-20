@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "検査値の直後の採血日も確認",
+  "summary": "検査値の直後に「前日の採血」とある場合に、受診日が測定表や投稿の要約、検査値の比較に残る不具合を修正しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "引用を含む一文で採血日を確認します。「前日より低下」「前日と同じ」などの比較や、次の文で前日に触れた場合は、明記された測定日を残します。"
+  ],
+  "refs": [
+    "mcs/patients/measurement_timeline.py",
+    "mcs/views/project_metadata_view.py",
+    "tests/patients/test_measurement_sources.py"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "category":"fixed",
+  "title":"施設ボードで取得を確認できない日付を表示",
+  "summary":"スマートフォンの施設ボードで、印がない日にMCS投稿を最後まで取得できたか分からない場合も、該当する期間を入居者ごとに表示します。",
+  "details":["確認項目が未集計で投稿の取得も不完全な場合は、取得不足も表示します。"],
+  "upgrade":"ケアボードを再読み込みしてください。",
+  "refs":["mcs/views/local_chat/facilities.js","mcs/views/local_chat/homecare.js"]
+}

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問エピソードの患者指定を照合し、作業期限の誤消去を防止",
+  "summary": "訪問と患者を一緒に指定したときは、両方が一致するエピソードだけを返します。作業期限に日付と異なる形式の値が送られたとき、登録済みの期限を消さずに入力エラーを返します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["訪問だけを指定する検索と、空文字またはnullで期限を外す操作は引き続き利用できます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_episodes.py", "mcs/homecare/pharmacy/pharmacy_api.py"]
+}

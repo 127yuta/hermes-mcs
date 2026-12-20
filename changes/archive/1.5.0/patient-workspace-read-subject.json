@@ -1,0 +1,16 @@
+{
+  "category": "security",
+  "title": "患者別画面と添付の閲覧範囲を統一",
+  "summary": "閲覧する部屋を制限したときは、患者別画面で表示できる情報と添付を開くときの両方で対象を確認します。用法検索に患者を指定したときも、対象外の患者は受け付けません。",
+  "upgrade": "更新後にケアボードを読み直してください。",
+  "details": [
+    "患者別画面を追加し、旧用法の経路を廃止したため、対象を宣言する読取りは共通機能69経路、薬局機能48経路です。",
+    "用法検索では患者の処方履歴を参照しません。患者を指定しない用法検索には引き続き対応します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_links.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "tests/homecare/test_patient_scope_guard.py"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "取り消した訪問への作業項目の追加や変更を防止",
+  "summary": "訪問を取り消したり、「定期の訪問」から別の種別に変えたりした場合、その訪問の作業項目の追加・編集・担当変更と、エピソードの同行情報の変更を受け付けません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["登録済みの作業項目と履歴はそのままです。訪問を元の予定に戻すと再び編集できます。訪問の完了後も、引き続き報告などの作業を記録できます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_episodes.py", "tests/homecare/test_pharmacy_episodes.py"]
+}

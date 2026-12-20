@@ -34,7 +34,7 @@ function visitDescription(visit) {
   return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id)].join("　");
 }
 
-async function reviewPatientVisit(patient, values, record, form) {
+async function reviewPatientVisit(patient, values, record, form, reviewed = {}) {
   if (!hc.actor) throw new Error(HC_ERRORS.actor_required);
   const actor = hc.actor;
   values.start_time ||= null;
@@ -51,15 +51,22 @@ async function reviewPatientVisit(patient, values, record, form) {
   // Only a note changes without a review; a correction of the actual times is reviewed like any other change.
   if (record && !moved && record.kind === values.kind && record.status === values.status && sameVisitActual(record, actual)) return true;
   const fields = [patientRef(patient)];
-  if (record) fields.push(["変更前", `${visitWhen(record)}　${visitDescription(record)}`]);
+  if (record) {
+    fields.push(["変更前", visitDescription(record)]);
+    if (record.status === "done" && values.status === "done" && !sameVisitActual(record, actual)) {
+      fields.push(["変更前の実際の時刻", visitActualText(record) || "未入力"]);
+    }
+  }
   fields.push([record ? "変更後" : "登録内容", visitDescription(values)]);
   if (values.status === "done") fields.push(["実際の時刻", visitActualText(values) || "未入力"]);
   if (values.note) fields.push(["申し送り", values.note]);
   const detached = moved && record.round_id;
   const controls = [];
-  if (values.status === "planned") {
+  if (values.status === "planned" || (record?.round_id && record.status === "cancelled" && values.status === "done")) {
     const plan = await visitPreview(record, patient.patient_id, values);
     if (!form.isConnected || hc.actor !== actor) return false;
+    reviewed.expected_day_token = plan.day_token;
+    if (record?.round_id && typeof plan.leaves_round === "boolean") reviewed.expected_leaves_round = plan.leaves_round;
     controls.push(...visitChecks(plan, detached));
   } else if (detached) controls.push(el("p", "この訪問は施設の巡回から外れます。", "state-note"));
   // Leaving 実施 clears the actual times on the server; the change history keeps them.
@@ -78,9 +85,18 @@ function patientVisitForm(patient, record, saved, date = "") {
     ["kind", "種類（必須）", "select", {...(kind || record ? {} : {"": "選択してください"}), ...kinds}],
     ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", VISIT_STATUS], ...VISIT_ACTUAL_SPEC,
     ["note", "記録・申し送り", "textarea"]];
+  let reviewed;
   const form = recordForm("visit", spec, record, saved, {
     fixed: {patient_id: patient.patient_id}, defaults: {kind, status: "planned", visit_date: date}, createLabel: "登録内容を確認",
-    review: (values, current, form) => reviewPatientVisit(patient, values, current, form),
+    review: (values, current, form) => {
+      reviewed = {};
+      return reviewPatientVisit(patient, values, current, form, reviewed);
+    },
+    request: (current, values) => {
+      const write = recordWrite("visit", current, values);
+      Object.assign(write.body, reviewed);
+      return write;
+    },
   });
   form.classList.add("patient-visit-form");
   const name = record ? `${visitWhen(record)}の訪問の編集` : "訪問の登録";
@@ -91,7 +107,7 @@ function patientVisitForm(patient, record, saved, date = "") {
   const status = form.querySelector('[name="status"]');
   const actual = visitActualGroup(VISIT_ACTUAL_SPEC.map(([key]) => form.querySelector(`[name="${key}"]`).closest(".hc-field")));
   status.closest(".hc-field").after(actual);
-  const sync = () => {actual.hidden = status.value !== "done";};
+  const sync = () => {actual.hidden = actual.disabled = status.value !== "done";};
   status.addEventListener("change", sync); sync();
   return form;
 }
@@ -151,7 +167,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
         const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, reload));
         if (notifEnabled()) {
           editor.prepend(el("div", null, "schedule-buttons",
-            visitQuickTaskButton({patient_id: patient.patient_id, ...visit, patient_name: patient.name})));
+            visitQuickTaskButton({...visit, patient_id: patient.patient_id, patient_name: patient.name})));
         }
         return editor;
       }, 5);
@@ -165,7 +181,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   const heading = el("p", date ? longDay(date) : "すべての訪問（新しい順）", "hc-quiet", {tabIndex: -1, role: "status"});
   const tools = el("div", null, "visit-list-tools", heading, update);
   box.replaceChildren(nextVisitLine(data), visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
-    historyPages(body, data, visitRow, offset => api("hc/visits", {...params, offset}), "以前の訪問を表示", current));
+    historyPages(body, data, visitRow, offset => api("hc/visits", {...params, offset}), "以前の訪問を表示", current, reload));
   if (target) {
     if (landing?.toggle) {
       landing.open();

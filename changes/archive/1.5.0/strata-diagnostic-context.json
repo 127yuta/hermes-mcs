@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Strataの文脈長が不明な場合や不足する場合の診断を修正",
+  "summary": "Strataを1枠で使うとき、文脈長が確認できない場合と16,384トークンに満たない場合を環境診断で区別してお知らせします。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["使用中のStrataモデルとサーバーのモデルが一致した場合に、同時処理枠のn_ctxを確認します。"],
+  "refs": ["mcs/ops/diagnostics/environment_diagnostics.py", "mcs/llm/transport/llm_switch.py"]
+}

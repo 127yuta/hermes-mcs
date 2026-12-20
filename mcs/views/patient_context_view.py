@@ -247,6 +247,27 @@ def _evidence_key(db, project_id, cfg):
             path, stat.st_mtime_ns, stat.st_size)
 
 
+def _revision_state(fact):
+    """Only the target is superseded. A lost dependency affects the source instead."""
+    fid = fact.get("id")
+    if not fid:
+        return None
+    states = set()
+    for relation in fact.get("relations") or ():
+        if not isinstance(relation, dict):
+            continue
+        kind = relation.get("type")
+        if relation.get("target_fact_id") == fid and kind in ("corrects", "retracts"):
+            states.add(kind)
+        elif relation.get("source_fact_id") == fid and kind == "source_withdrawn":
+            states.add(kind)
+    if "retracts" in states:
+        return "retracted"
+    if "corrects" in states:
+        return "corrected"
+    return "source_withdrawn" if states else None
+
+
 def _evidence(db, project_id, *, cfg=None) -> dict:
     """The shared evidence list every view projects from.
 
@@ -318,6 +339,9 @@ def _evidence(db, project_id, *, cfg=None) -> dict:
         extra = {"temporality": fact.get("temporality"), "discovery": fact.get("discovery"),
                  **{key: fact.get(key) for key in ("evidence", "evidence_span", "reference_context", "assertion", "temporal", "view_bucket", "relations")},
                  "found_workday_id": fact.get("found_workday_id") or fact.get("found_night_id"), "found_at": fact.get("found_at")}
+        revision = _revision_state(fact)
+        if revision:
+            extra["revision_state"] = revision
         entry = {"category": fact.get("category"), "text": fact.get("text"),
                  "quote": fact.get("quote"), "subject": fact.get("subject"),
                  "reported_subject": fact.get("reported_subject"), "details": fact.get("details") or [],

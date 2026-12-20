@@ -502,7 +502,7 @@ _FRESHNESS_SQL = (
     "SELECT pid, made IS NULL, (SELECT MIN(m.posted_at_ts) FROM messages m "
     "WHERE m.project_id=pid AND (made IS NULL OR m.posted_at_ts>made)) FROM ("
     "SELECT p.project_id AS pid, (SELECT MAX(a.created_at) FROM artifacts a "
-    "WHERE a.kind=? AND a.project_id=p.project_id) AS made "
+    "WHERE a.kind IN (?,?) AND a.project_id=p.project_id) AS made "
     "FROM patients p WHERE p.project_id>0 AND COALESCE(p.is_archived,0)=0)")
 
 
@@ -528,7 +528,8 @@ def _freshness(ledger, home, now):
         home, now, ledger.db, prepare=lambda db: sql_deadline.stop_at(db, ledger.deadline, clock=ledger.clock))
     ledger.check()
     first, other, never = [], [], 0
-    for pid, unmade, oldest in ledger.each(ledger.rows(_FRESHNESS_SQL, (patient_context_refresh_state.KIND,))):
+    kinds = (patient_context_refresh_state.KIND, patient_context_refresh_state.LEGACY_KIND)
+    for pid, unmade, oldest in ledger.each(ledger.rows(_FRESHNESS_SQL, kinds)):
         wait = None if oldest is None else max(0, int(now - oldest))
         never += wait is not None and unmade == 1
         (first if priority is not None and pid in priority else other).append(wait)

@@ -2,6 +2,7 @@
 import re
 
 from mcs_util import positive, valid_text
+from site_time import observation_timestamp
 
 # Known display kinds do not restrict forward-compatible read tokens.
 STAMP_TYPES = {
@@ -19,6 +20,16 @@ def reaction_kind_ok(kind) -> bool:
     """A concrete reaction kind: a short token, never the 'all' aggregate."""
     return isinstance(kind, str) and bool(_REACTION_KIND.fullmatch(kind)) \
         and kind != "all"
+
+
+def operation_error(request):
+    """An add specifies one known kind. A cancel must never specify a kind."""
+    if request.get("op") == "add":
+        kind = request.get("reaction_type")
+        return None if isinstance(kind, str) and kind in REACTION_LABELS else "stamp_type_invalid"
+    if request.get("op") == "cancel" and "reaction_type" not in request:
+        return None
+    return "stamp_operation_invalid"
 
 
 def reaction_label(kind):
@@ -50,6 +61,21 @@ def normalize_reactions(value) -> list[dict]:
         seen.add(reaction["type"])
         normalized.append({key: reaction[key] for key in ("type", "count", "self_reacted")})
     return normalized
+
+
+def own_observation(metadata):
+    """Resolve a single supported own reaction or an observed absence before offering a write."""
+    at = observation_timestamp(metadata.get("reactions_observed_at"))
+    if (metadata.get("reactions_status") != "observed" or metadata.get("last_error") or at is None):
+        return {"type": None, "state": "unknown", "observed_at": None}
+    try:
+        rows = normalize_reactions(metadata.get("reactions"))
+    except ValueError:
+        return {"type": None, "state": "unknown", "observed_at": None}
+    own = [r["type"] for r in rows if r["self_reacted"]]
+    if len(own) > 1 or any(k not in REACTION_LABELS for k in own):
+        return {"type": None, "state": "unknown", "observed_at": at}
+    return {"type": own[0] if own else None, "state": "observed", "observed_at": at}
 
 
 ACTOR_FORMAT = re.compile(r"(?:discord:[^:\s]+|(?:slack|lineworks):[^:\s]+:[^:\s]+|homecare:[0-9]{1,19})")

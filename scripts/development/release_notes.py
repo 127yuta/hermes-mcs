@@ -246,6 +246,86 @@ def _item_details(item):
             "- 根拠: " + "、".join(item["refs"])]
 
 
+_SUPPLEMENT_PATH = re.compile(r"(?:^|/)changes-[0-9]+\.[0-9]+\.[0-9]+\.md")
+
+
+def _supplement_file_link(release_version):
+    return _details_file_link(release_version).replace("/changelog-", "/changes-")
+
+
+def _change_sections(items, level):
+    out = []
+    for category, label in GROUPS.items():
+        entries = [item for item in items if item["category"] == category
+                   or (category == "fixed" and item["category"] == "security")]
+        if entries:
+            out += [f"{level} {label}", ""]
+            for item in entries:
+                out += _item_entry(item) + [""]
+    out += [f"{level} 更新時の注意", ""]
+    for upgrade in dict.fromkeys(item["upgrade"] for item in items):
+        out += [f"- {upgrade}", ""]
+    return out
+
+
+def render_supplement(items, release_version):
+    """ファイル名順の記録から、当時の説明と更新時の注意を再現する。"""
+    version(release_version)
+    if not items or len({item["title"] for item in items}) != len(items):
+        raise ValueError("補足の変更記録が空またはタイトルが重複しています")
+    out = [f"# v{release_version} の変更記録", "",
+           "以下は変更当時の記録です。現行の仕様と更新手順は"
+           f"[リリース本文](https://github.com{REPOSITORY_PATH}/releases/tag/v{release_version})"
+           "を参照してください。", ""]
+    out += _change_sections(items, "##")
+    return "\n".join(out)
+
+
+def _check_supplement(text, v, records, supplement, copy):
+    body = section(text, v)
+    link = _supplement_file_link(v)
+    public = release_body(text, v).split("\n### 技術詳細\n", 1)[0]
+    if (len(_SUPPLEMENT_PATH.findall(body)) != 1 or not re.search(
+            rf"(?<!!)\[[^\]\n]+\]\({re.escape(link)}\)", public)):
+        raise ValueError(f"v{v}: 技術詳細の前に補足への固定リンクが1個必要です")
+    heading = re.search(rf"^## \[{re.escape(v)}\].*$", text, re.M)[0]
+    for actual, expected in ((supplement, render_supplement(records, v)),
+                             (copy, heading + "\n\n" + body)):
+        if len(actual) >= DETAILS_FILE_LIMIT or actual != expected.encode("utf-8"):
+            raise ValueError(f"v{v}: 版別文書が1MB以上または正本と一致しません")
+    visible, technical = body.split("\n### 技術詳細\n", 1)
+    titles = re.findall(r"^- \*\*(.+)\*\*$", visible, re.M)
+    if len(titles) != len(set(titles)):
+        raise ValueError(f"v{v}: 本文のタイトルが重複しています")
+    headings = re.findall(r"^#### (.+)$", technical.split("</details>", 1)[0], re.M)
+    if len(headings) != len(set(headings)) or {i["title"] for i in records} - set(headings):
+        raise ValueError(f"v{v}: 技術詳細のタイトルが不足または重複しています")
+
+
+def _head_records(root, candidate):
+    """作業ツリーを経由せず、候補版の全blobを一括で取得する。"""
+    directory = f"changes/archive/{candidate}"
+    names = subprocess.check_output(
+        ["git", "ls-tree", "-z", "--name-only", f"HEAD:{directory}"], cwd=root)
+    paths = [directory + "/" + name for name in names.decode().split("\0") if name.endswith(".json")]
+    if any("\n" in path for path in paths):
+        raise ValueError("記録のファイル名に改行があります")
+    data = subprocess.run(["git", "cat-file", "--batch"], cwd=root, check=True,
+                          input="".join(f"HEAD:{p}\n" for p in paths).encode(),
+                          capture_output=True).stdout
+    records = {}
+    offset = 0
+    for path in paths:
+        end = data.index(b"\n", offset)
+        _, kind, size = data[offset:end].split()
+        if kind != b"blob":
+            raise ValueError("変更記録がファイルではありません")
+        offset = end + 1 + int(size)
+        records[path] = validate(json.loads(data[end + 1:offset]))
+        offset += 1
+    return records
+
+
 def render(items, headline, summary):
     if not headline.strip() or not summary.strip() or len(headline) > 100:
         raise ValueError("headline・summaryは必須です。headlineは100文字以内です")
@@ -254,20 +334,10 @@ def render(items, headline, summary):
     if any(x in summary for x in ("\r", "<", ">")):
         raise ValueError("summaryはHTMLなしで指定してください")
     out = [f"**{headline}**", "", summary, ""]
-    upgrades = list(dict.fromkeys(item["upgrade"] for item in items))
     critical = [item for item in items if item["category"] in ("security", "breaking")]
     if critical:
         out += ["> 更新前の確認：" + critical[0]["upgrade"], ""]
-    for category, label in GROUPS.items():
-        entries = [item for item in items if item["category"] == category
-                   or (category == "fixed" and item["category"] == "security")]
-        if entries:
-            out += [f"### {label}", ""]
-            for item in entries:
-                out += _item_entry(item) + [""]
-    out += ["### 更新時の注意", ""]
-    for x in upgrades:
-        out += [f"- {x}", ""]
+    out += _change_sections(items, "###")
     out += ["### 技術詳細", "", "<details>", "<summary>技術詳細・根拠を表示</summary>", ""]
     for item in items:
         out += _item_details(item) + [""]
@@ -279,36 +349,128 @@ def _git(root, *args):
     return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
 
 
-def _candidate_fragments(root, base, candidate, old, current):
-    # CI fetches all history and tags. A version tag freezes its archive.
+def _sections(body):
+    parts = re.split(r"^### ([^\n]+)\n", body, flags=re.M)
+    return {name: "\n" + "\n".join(line for line in content.splitlines() if line.strip()) + "\n"
+            for name, content in zip(parts[1::2], parts[2::2])}
+
+
+def _blocks(content, marker):
+    return [block.strip("\n") for block in re.split(rf"(?=^{marker} )", content, flags=re.M)
+            if block.startswith(marker + " ")]
+
+
+def _preserved_blocks(body, records):
+    """導入文を除き、補足から復元できない本文と技術詳細を見出し別に返す。"""
+    sections = _sections(body)
+    generated = {"\n".join(_item_entry(item)) for item in records}
+    upgrades = {"- " + item["upgrade"] for item in records}
+    result = {}
+    for name in GROUPS.values():
+        result[name] = [b for b in _blocks(sections.get(name, ""), "-") if b not in generated]
+    result["更新時の注意"] = [b for b in _blocks(sections.get("更新時の注意", ""), "-")
+                           if b not in upgrades]
+    result["技術詳細"] = _blocks(sections.get("技術詳細", "").split("</details>", 1)[0], "####")
+    return result
+
+
+def _candidate_fragments(root, base, candidate, old, current, *, supplement=False):
     if (_git(root, "rev-parse", "--is-shallow-repository").strip() != "false"
             or _git(root, "tag", "--list", f"v{candidate}").strip()):
         return False
-    paths = _git(root, "diff", "--no-renames", "--diff-filter=A", "--name-only", base, "HEAD",
-                 "--", f":(glob)changes/archive/{candidate}/*.json").splitlines()
-    if not paths:
+    paths = _git(root, "diff", "-z", "--no-renames", "--diff-filter=A", "--name-only", base, "HEAD",
+                 "--", f":(glob)changes/archive/{candidate}/*.json").split("\0")[:-1]
+    if not paths and not supplement:
         return False
-    seen_headings = set(section(old, candidate).splitlines())
+    previous = section(old, candidate) if re.search(rf"^## \[{re.escape(candidate)}\]", old, re.M) else ""
+    seen_headings = set(previous.splitlines())
     body = section(current, candidate)
-    parts = re.split(r"^### ([^\n]+)\n", body, flags=re.M)
-    # Ignore blank lines between bullets in hand-edited release notes.
-    sections = {name: "\n" + "\n".join(filter(None, content.splitlines())) + "\n"
-                for name, content in zip(parts[1::2], parts[2::2])}
+    sections = _sections(body)
+    records = None
+    if not supplement and _SUPPLEMENT_PATH.search(body):
+        return False
+    if supplement:
+        if _git(root, "diff", "--no-renames", "--diff-filter=a", "--name-only", base, "HEAD",
+                "--", f":(glob)changes/archive/{candidate}/*.json"):
+            return False
+        records = _head_records(root, candidate)
+        directory = f"docs/releases/v{candidate}"
+        extra = f"{directory}/changes-{candidate}.md"
+        copy = f"{directory}/changelog-{candidate}.md"
+        files = _git(root, "ls-tree", "--name-only", "HEAD", "--", extra, copy).splitlines()
+        if set(files) != {extra, copy}:
+            return False
+        _check_supplement(current, candidate, list(records.values()),
+                          subprocess.check_output(["git", "show", f"HEAD:{extra}"], cwd=root),
+                          subprocess.check_output(["git", "show", f"HEAD:{copy}"], cwd=root))
+        added = set(paths)
+        required = _preserved_blocks(previous, [r for p, r in records.items() if p not in added])
+        actual = _preserved_blocks(body, [])
+        for name, blocks in required.items():
+            if set(blocks) - set(actual[name]):
+                raise ValueError(f"v{candidate}: {name}の既存の記述が欠落または変更されています")
+        technical = {b.split("\n", 1)[0][5:]: b for b in actual["技術詳細"]}
     for path in paths:
-        item = validate(json.loads(_git(root, "show", f"HEAD:{path}")))
+        item = (records[path] if records is not None
+                else validate(json.loads(_git(root, "show", f"HEAD:{path}"))))
         entry = _item_entry(item)
         details = _item_details(item)
-        group = GROUPS.get(item["category"], GROUPS["fixed"])  # security is listed in fixes
-        if (entry[0] in seen_headings or details[0] in seen_headings
-                or "\n" + "\n".join(entry) + "\n" not in sections.get(group, "")
-                or f"\n- {item['upgrade']}\n" not in sections.get("更新時の注意", "")
-                or "\n" + "\n".join(filter(None, details)) + "\n" not in sections.get("技術詳細", "")):
+        if entry[0] in seen_headings or details[0] in seen_headings:
             return False
+        expected = "\n".join(filter(None, details))
+        if records is not None:
+            if technical.get(item["title"]) != expected:
+                return False
+        else:
+            group = GROUPS.get(item["category"], GROUPS["fixed"])
+            if ("\n" + "\n".join(entry) + "\n" not in sections.get(group, "")
+                    or f"\n- {item['upgrade']}\n" not in sections.get("更新時の注意", "")
+                    or "\n" + expected + "\n" not in sections.get("技術詳細", "")):
+                return False
         seen_headings.update((entry[0], details[0]))
     return True
 
 
-def _released_fragment(root, base, paths):
+def _check_archive_changes(root, base, paths):
+    """実行時変更の有無にかかわらず、補足を使う各版と記録の移動を検査する。"""
+    if not any(p == "CHANGELOG.md" or p.startswith(("changes/archive/", "docs/releases/"))
+               for p in paths):
+        return set()
+    base = _git(root, "merge-base", base, "HEAD").strip()
+    if any(p.startswith("changes/archive/") for p in paths):
+        removed, added = {}, {}
+        raw = _git(root, "diff", "--raw", "--no-abbrev", "--no-renames", "-z",
+                   base, "HEAD", "--", "changes").split("\0")
+        for meta, path in zip(raw[::2], raw[1::2]):
+            _, _, before, after, status = meta.split()
+            if status == "D" and re.fullmatch(r"changes/[^/]+\.json", path):
+                removed[Path(path).name] = before
+            if status == "A" and re.fullmatch(r"changes/archive/[^/]+/[^/]+\.json", path):
+                added[Path(path).name] = after
+        if removed.items() - added.items():
+            raise ValueError("移動した変更記録のファイル名または内容が一致しません")
+    extras = set()
+    for ref in (base, "HEAD"):
+        for path in _git(root, "ls-tree", "-r", "--name-only", ref, "--", "docs/releases").splitlines():
+            if m := re.fullmatch(r"docs/releases/v(\d+\.\d+\.\d+)/changes-\1\.md", path):
+                extras.add(m[1])
+    if not extras:
+        return set()
+    old = _git(root, "show", f"{base}:CHANGELOG.md")
+    current = _git(root, "show", "HEAD:CHANGELOG.md")
+    for v in sorted(extras):
+        heading = rf"^## \[{re.escape(v)}\].*$"
+        if (any(p.startswith(f"changes/archive/{v}/") or p in {
+                f"docs/releases/v{v}/changes-{v}.md", f"docs/releases/v{v}/changelog-{v}.md"}
+                for p in paths)
+                or re.findall(heading, old, re.M) != re.findall(heading, current, re.M)
+                or section(old, v) != section(current, v)):
+            if not _candidate_fragments(root, base, v, old, current, supplement=True):
+                raise ValueError(f"v{v}: タグ済みの版または補足の変更記録が不正です")
+    return extras
+
+
+def _released_fragment(root, base, paths, supplements):
     """Count newly built releases or additions documented in the current untagged candidate."""
     archived = [(m[1], p) for p in paths
                 if (m := re.fullmatch(r"changes/archive/([0-9]+\.[0-9]+\.[0-9]+)/[^/]+\.json", p))
@@ -321,18 +483,23 @@ def _released_fragment(root, base, paths):
     heading = re.compile(r"^## \[([0-9]+\.[0-9]+\.[0-9]+)\]", re.M)
     previous, versions = heading.findall(old), heading.findall(current)
     released = set(versions) - set(previous)
+    if any(v in released & supplements for v, _ in archived):
+        return True
     records = [p for version, p in archived if version in released]
     if records:
         for path in records:
             validate(json.loads(_git(root, "show", f"HEAD:{path}")))
         return True
     return bool(versions and previous and versions[0] == previous[0]
-                and _candidate_fragments(root, base, versions[0], old, current))
+                and (any(v == versions[0] for v, _ in archived) if versions[0] in supplements
+                     else _candidate_fragments(root, base, versions[0], old, current)))
 
 
 def require_fragment(root, base):
     # base is passed as argv, never interpolated into a shell command.
-    paths = _git(root, "diff", "--name-only", f"{base}...HEAD").splitlines()
+    changed = _git(root, "diff", "-z", "--no-renames", "--name-only", f"{base}...HEAD")
+    paths = changed.rstrip("\0").split("\0") if "\0" in changed else changed.splitlines()
+    supplements = _check_archive_changes(root, base, paths)
     runtime = any((p.startswith(("mcs/", "hermes_plugin/", "adapters/", "lineworks_adapter/", "mcs_standalone/", "deployment/"))
                    and not p.endswith(".md")) or p in {
                        "install.sh", "scripts/mcs", "scripts/install_local.py",
@@ -340,7 +507,7 @@ def require_fragment(root, base):
     new_fragment = any(re.fullmatch(r"changes/[^/]+\.json", p)
                        and (root / p).is_file() for p in paths)
     if runtime and not new_fragment:
-        new_fragment = _released_fragment(root, base, paths)
+        new_fragment = _released_fragment(root, base, paths, supplements)
     if runtime and not new_fragment:
         raise ValueError("実行時の変更にはchanges/*.jsonの日本語変更記録が必要です")
 
@@ -372,10 +539,21 @@ def main(argv=None):
             for p in sorted((args.root / "docs" / "releases").glob("v*/changelog-*.md")):
                 if p.stat().st_size >= DETAILS_FILE_LIMIT:
                     raise ValueError(f"{p} が1MBを超えています")
+            releases = args.root / "docs" / "releases"
+            extras = set(releases.glob("v*/changes-*.md"))
             for v in versions:
+                directory = releases / f"v{v}"
+                extra = directory / f"changes-{v}.md"
+                if extra in extras or _SUPPLEMENT_PATH.search(section(text, v)):
+                    extras.discard(extra)
+                    records = load_fragments(args.root / "changes" / "archive" / v)
+                    _check_supplement(text, v, [item for _, item in records], extra.read_bytes(),
+                                      (directory / f"changelog-{v}.md").read_bytes())
                 if len(section(text, v)) > BODY_LIMIT and not (
                         args.root / "docs" / "releases" / f"v{v}" / f"changelog-{v}.md").is_file():
                     raise ValueError(f"v{v}: 上限超過の版に版別詳細ファイルがありません")
+            if extras:
+                raise ValueError("対応する版がない補足があります")
             if args.base:
                 require_fragment(args.root, args.base)
         elif args.command == "export":

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方比較で薬品名の数字の区切りを保持",
+  "summary": "前回と今回の薬剤コードが同じでも、薬品名の「1 2mg」が「12mg」に変わった場合は、変更前後の薬品名を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["数字の間にある空白の幅や数、全角と半角の違いは引き続き無視します。処方のコピーでも、数字の区切りが異なる薬品名を同名として扱いません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_copy.py", "tests/homecare/test_pharmacy_copy.py"]
+}

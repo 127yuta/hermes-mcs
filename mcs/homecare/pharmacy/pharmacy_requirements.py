@@ -1,7 +1,6 @@
 """算定要件の確認の補助（#442）。点数の計算・算定の可否の決定はしない。事実と「要確認」だけを出す。"""
 from __future__ import annotations
 
-import math
 import re
 import unicodedata
 
@@ -114,16 +113,13 @@ def distance_km(db, patient_id, office):
     """Straight-line kilometres patient↔office when both positions exist, else None (未取得).
 
     Straight line understates the road; the 16km check stays a human confirmation either way."""
-    if office is None:
+    if office is None or not locations.valid_coordinates(*office):
         return None
     point = locations.patient_point(db, patient_id)
     if point is None:
         return None
-    lon1, lat1 = map(math.radians, point)
-    lon2, lat2 = math.radians(office[1]), math.radians(office[0])
-    central = math.acos(min(1.0, math.sin(lat1) * math.sin(lat2)
-                            + math.cos(lat1) * math.cos(lat2) * math.cos(lon1 - lon2)))
-    return round(6371.0 * central, 2)
+    lon, lat = point
+    return round(locations.distance_km((lat, lon), office), 2)
 
 
 def check(db, registry, patient_id, month, *, office=None):

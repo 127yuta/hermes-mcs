@@ -183,6 +183,73 @@ def _output(db, actor, **body):
     return _write(db, "output", {"actor": actor, "report": "daily-visits", "scope": {"date": DAY}, **body})
 
 
+def test_bad_output_selection_cannot_fall_back_to_today_or_log_an_output(db):
+    actor = _staff(db)
+    for value in (False, 0, [], {}):
+        with pytest.raises(ValueError, match="output_unknown"):
+            _output(db, actor, format="print", report=value)
+        for field in ("fieldset", "encoding", "date"):
+            body = {"scope": {"date": value}} if field == "date" else {field: value}
+            with pytest.raises(records.InvalidFields):
+                _output(db, actor, format="csv", **body)
+    for prefix in ("person", "facility", "unit"):
+        with pytest.raises(ValueError, match="bad_scope"):
+            _output(db, actor, format="print", scope={"date": DAY, "patient_scope": f"{prefix}:{2**63}"})
+    assert not db.execute("SELECT 1 FROM output_events").fetchone()
+    assert _output(db, actor, format="print", scope={})["date"] == visits.site_today()
+
+
+def test_output_checks_the_visible_visits_even_when_the_count_does_not_change(db):
+    actor = _staff(db)
+    other = _staff(db, actor, name="合成 二")
+    first = _visit(db, actor, _patient(db, actor, name="合成 一郎"), "09:00")
+    second = _visit(db, actor, _patient(db, actor, name="合成 二郎"), "10:00", staff_id=other)
+    scope = {"date": DAY, "staff_id": actor}
+
+    def shown():
+        rows = homecare_api.read(db, "visits", {"date": DAY}, registry=REGISTRY)["items"]
+        return [{"visit_id": v["visit_id"], "version": v["version"]} for v in rows if v["staff_id"] == actor]
+
+    initial = shown()
+    assert len(initial) == 1
+    for visit, staff in ((first, other), (second, actor)):
+        visits.update(db, REGISTRY, visit["visit_id"], {"staff_id": staff}, expected_version=visit["version"], actor=actor)
+    replacement = shown()
+    assert len(replacement) == 1
+    for fmt in ("print", "csv"):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            _output(db, actor, format=fmt, scope=scope, expected_visits=initial)
+    visits.update(db, REGISTRY, second["visit_id"], {"start_time": "11:00"},
+                  expected_version=replacement[0]["version"], actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _output(db, actor, format="print", scope=scope, expected_visits=replacement)
+    assert not db.execute("SELECT 1 FROM output_events").fetchone()
+    _visit(db, actor, first["patient_id"], "12:00", status="cancelled")
+    _visit(db, actor, first["patient_id"], "14:00", status="done")
+    expected = shown()[::-1]
+    assert len(expected) == 3
+    printed = _output(db, actor, format="print", scope=scope, expected_visits=expected)
+    assert printed["count"] == 3 and printed["rows"][0][:2] == ["11:00", "合成 二郎"]
+    assert len(_output(db, actor, format="csv", scope=scope, expected_visits=expected).data.splitlines()) == 4
+    events = db.execute("SELECT scope_json FROM output_events").fetchall()
+    assert [json.loads(row[0]) for row in events] == [scope, scope]
+
+
+def test_output_distinguishes_empty_visits_from_missing_or_invalid_expectations(db):
+    actor = _staff(db)
+    assert _output(db, actor, format="print", expected_visits=[])["count"] == 0
+    visit = _visit(db, actor, _patient(db, actor), "09:00")
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _output(db, actor, format="print", expected_visits=[])
+    item = {"visit_id": visit["visit_id"], "version": visit["version"]}
+    for invalid in (None, {}, [None], [item, item], [{**item, "visit_id": True}], [{**item, "version": True}],
+                    [{**item, "extra": 1}], [{"visit_id": 1}]):
+        with pytest.raises(records.InvalidFields):
+            _output(db, actor, format="csv", expected_visits=invalid)
+    assert db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0] == 1
+    assert _output(db, actor, format="print")["count"] == 1
+
+
 def test_output_follows_the_staff_filter_and_records_it(db):
     actor = _staff(db)
     other = _staff(db, actor, name="合成 二")

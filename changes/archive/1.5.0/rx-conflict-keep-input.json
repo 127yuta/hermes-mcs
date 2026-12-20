@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "他の職員が訂正した処方を入力を残したまま確認できるようにする",
+  "summary": "処方を編集中に別の職員が訂正・取消したとき、最新の処方を確認できます。「戻る」で入力を残し、明示的に選んだときだけ最新の記録を開きます。",
+  "details": [
+    "保存や服用期間の確定を自動でやり直しません。最新の記録を開くと、処方履歴内の各操作も同じ版に切り替わります。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

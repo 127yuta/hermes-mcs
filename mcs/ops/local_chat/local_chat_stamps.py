@@ -14,8 +14,9 @@ import stamp_contract
 import stamp_write
 from local_chat_requests import staff_actor
 from mcs_util import ProviderSettingsUnreadable
+from snapshot_access import snapshot_meta
 
-STAMP_FIELDS = frozenset({"project_id", "message_id", "op", "reaction_type", "reason"})
+STAMP_FIELDS = frozenset({"project_id", "message_id", "op", "reaction_type", "reason", "generation_id"})
 _STATUS_QUERY = re.compile(r"id=([0-9a-fA-F-]{36})")
 
 
@@ -84,34 +85,24 @@ def status(handler, query):
     if command_id is None:
         handler._error(400, "bad_request")
         return
-    if handler.server.cmd_int is None:
+
+    def unavailable(state="unknown"):
         if not _audit_status(handler):
             handler._error(503, "access_log_unavailable")
             return
-        handler._json(200, {"state": "unknown"})
-        return
+        handler._json(200, {"state": state})
+
+    if handler.server.cmd_int is None:
+        return unavailable()
     try:
         raw = (handler.server.cmd_int.parent / "cmd_results" / (command_id + ".json")).read_bytes()
-    except OSError:
-        if not _audit_status(handler):
-            handler._error(503, "access_log_unavailable")
-            return
-        handler._json(200, {"state": "queued"})
-        return
-    try:
         receipt = json.loads(raw)
-    except ValueError:
-        if not _audit_status(handler):
-            handler._error(503, "access_log_unavailable")
-            return
-        handler._json(200, {"state": "unknown"})
-        return
+    except FileNotFoundError:
+        return unavailable("queued")
+    except (OSError, ValueError, RecursionError):
+        return unavailable()
     if not isinstance(receipt, dict):
-        if not _audit_status(handler):
-            handler._error(503, "access_log_unavailable")
-            return
-        handler._json(200, {"state": "unknown"})
-        return
+        return unavailable()
     project_id = receipt.get("project_id")
     if handler.server.allowed is not None and project_id is not None:
         if type(project_id) is not int or project_id not in handler.server.allowed:
@@ -130,11 +121,8 @@ def status(handler, query):
 
 
 def _body_valid(body):
-    pid, mid, op, reason = body.get("project_id"), body.get("message_id"), body.get("op"), body.get("reason")
-    return not (not mcs_util.positive(pid) or not mcs_util.positive(mid)
-                or op not in ("add", "cancel")
-                or op == "add" and body.get("reaction_type") not in stamp_contract.REACTION_LABELS
-                or not isinstance(reason, str) or not reason.strip() or len(reason) > 200)
+    return (mcs_util.positive(body.get("project_id")) and mcs_util.positive(body.get("message_id"))
+            and mcs_util.valid_text(body.get("reason"), 200) and stamp_contract.operation_error(body) is None)
 
 
 def _command(handler, snap, body, account):
@@ -143,6 +131,12 @@ def _command(handler, snap, body, account):
     allowed = handler.server.allowed
     if allowed is not None and pid not in allowed:
         return None, "stamp_target_invalid"
+    # A stale page must not approve a changed post or cancel a different own stamp.
+    meta = snapshot_meta(snap)
+    if not meta["published"]:
+        return None, "snapshot_unavailable"
+    if body.get("generation_id") != meta["generation_id"]:
+        return None, "stamp_snapshot_changed"
     # The same target check (post of this unarchived patient) the drain re-runs on the live ledger.
     own, error = stamp_write.live_post_state(snap, {"project_id": pid, "message_id": mid})
     if error is not None:
@@ -171,7 +165,7 @@ def _command(handler, snap, body, account):
 def queue(handler, body):
     """Queue one stamp operation an authenticated staff member approved on the resident screen.
 
-    The browser names only the target, the operation and its reason.  The actor is the
+    The browser names the displayed generation, target, operation and reason.  The actor is the
     session's staff member, the account the configured execution account, and the evidence
     (source hash, own-stamp observation) is read on the server from the snapshot — never
     from what the page sends.  The answer is the queued state, never a sent one."""
@@ -205,6 +199,7 @@ def queue(handler, body):
     try:
         snap = local_chat_rounds.open_readonly_sqlite(server.snapshot)
         try:
+            snap.execute("BEGIN")
             req, error = _command(handler, snap, body, account)
         finally:
             snap.close()
@@ -212,7 +207,7 @@ def queue(handler, body):
         handler._error(503, "snapshot_unavailable")
         return
     if error is not None:
-        handler._error(400, error)
+        handler._error(503 if error == "snapshot_unavailable" else 400, error)
         return
     pid = body["project_id"]
     if not handler._audit("stamp", "ops.mcs_reaction_local", project_id=pid, outcome="submit"):
@@ -223,6 +218,8 @@ def queue(handler, body):
                                   json.dumps(req, ensure_ascii=False).encode())
     except OSError:
         handler._audit("stamp", "ops.mcs_reaction_local", project_id=pid, outcome="enqueue_failed")
-        handler._error(503, "stamp_unavailable")
+        # Directory sync can fail after the rename, even after the consumer took the file.
+        # No error code: older clients treat a 5xx with one as a definite refusal and unlock.
+        handler._json(503, {"outcome": "unknown", "command_id": req["command_id"]})
         return
     handler._json(200, {"outcome": "queued", "command_id": req["command_id"]})

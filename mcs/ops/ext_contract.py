@@ -202,7 +202,7 @@ def _build_parser():
                              help="explicit local outbox or fake consumer directory")
         if action in ("deliver", "reconcile", "withdraw"):
             command.add_argument("--sink-kind", choices=("local", "handoff"),
-                                 default="local" if action == "deliver" else "handoff",
+                                 default=None if action == "deliver" else "handoff",
                                  help="local self-acks as a fake consumer; handoff never self-acks")
         if action == "reconcile":
             target = command.add_mutually_exclusive_group(required=True)
@@ -386,10 +386,12 @@ def _cmd_deliver(args, ap, legacy) -> int:
             res.update({k: selection[k] for k in ("dropped_types", "messages_dropped")})
         _print_json(res)
         return 0
-    kind = "handoff" if args.action == "handoff" else args.sink_kind
+    kind = "handoff" if args.action == "handoff" else (args.sink_kind or "local")
     sink = _sink_for(args, kind)
     exporter = export_delivery.GovernedExporter(args.state)
-    results = [exporter.deliver(e, sink, auth_path=args.auth) for e in envelopes]
+    implicit_legacy_sink = legacy and args.sink_kind is None
+    results = [exporter.deliver(e, sink, auth_path=args.auth,
+                                implicit_legacy_sink=implicit_legacy_sink) for e in envelopes]
     if args.c1:
         assert selection is not None
         res = {"envelopes": [{

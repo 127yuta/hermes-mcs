@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "先頭にゼロが付いた用法番号をEnterで選べるよう修正",
+  "summary": "処方入力で「004」「００４」のように用法番号を入力してEnterを押すと、CSV取込時と同じ番号の用法と内訳が入ります。候補が表示される前に押しても選べます。",
+  "upgrade": "追加操作は不要です。登録済みの用法や処方は変わりません。",
+  "details": ["該当する番号がないときは入力した文字を残します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_rp_table.js", "tests/views/local_chat_dom_checks.js"]
+}

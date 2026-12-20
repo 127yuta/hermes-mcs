@@ -44,6 +44,22 @@ def test_missing_label_can_be_customized():
     assert "—" in out["html"] and "未登録" not in out["html"]
 
 
+def test_only_whitespace_is_missing_but_indentation_and_lines_are_preserved():
+    text = "　合成の記録\n  続き\n"
+    for missing in ("未登録", "—"):
+        out = sample(fields=[("空欄", "　 \t\n" * 100), ("経過", text)], missing=missing)
+        assert out["fields"] == [("空欄", missing), ("経過", text)]
+        assert f"<td>{missing}</td>" in out["html"] and f"<td>{text}</td>" in out["html"]
+
+
+def test_zero_counts_and_rates_are_distinct_from_missing_in_both_outputs():
+    for draft in (False, True):
+        out = sample(fields=[("回数", 0), ("割合", 0.0), ("空欄", ""), ("未入力", None)], draft=draft, missing="—")
+        assert out["fields"] == [("回数", "0"), ("割合", "0.0"), ("空欄", "—"), ("未入力", "—")]
+        assert "<td>0</td>" in out["html"] and "<td>0.0</td>" in out["html"]
+        assert out["html"].count("<td>—</td>") == 2
+
+
 def test_present_values_are_not_missing():
     out = sample(fields=[("項目", "値あり")])
     assert "値あり" in out["html"]
@@ -80,6 +96,19 @@ def test_long_text_passes_through_untruncated():
     long_text = "あ" * 5000
     out = sample(fields=[("長文", long_text)])
     assert long_text in out["html"]
+
+
+def test_print_layout_reserves_value_column_and_allows_long_rows_to_span_pages():
+    text = "\n".join(f"合成の記録 {i}" for i in range(108))
+    for draft in (False, True):
+        out = sample(fields=[("経過", text), ("末尾", "合成の注記")], draft=draft)
+        page = out["html"]
+        # A fixed-layout table takes widths from its first row, which spans both columns.
+        assert "<colgroup><col><col></colgroup><thead>" in page
+        assert "col:first-child{width:30%}" in page
+        assert "break-inside:avoid" not in page
+        assert f'<th colspan="2">{("下書き" if draft else "確定済み")}</th>' in page
+        assert f"<td>{text}</td>" in page and "<td>合成の注記</td>" in page
 
 
 def test_non_string_values_are_rendered_as_text():

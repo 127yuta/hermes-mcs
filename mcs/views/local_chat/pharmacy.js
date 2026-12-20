@@ -9,7 +9,7 @@ Object.assign(HC_ERRORS, {
   already_ended: "この期間はすでに終わっています。",
   pharmacist_required: "この確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
-  copy_not_allowed: "別の患者の処方からは作れません。",
+  copy_not_allowed: "別の患者の処方や、患者の取り違えで取り消した処方からは作れません。",
   stale_client: "画面が古い版です。再読み込みしてからやり直してください。",
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
@@ -49,44 +49,77 @@ function pharmacyPatientOpen(patientId, section) {
 }
 function pharmacyPatientCell(row, section = "prescriptions") {
   const cell = el("td");
-  const allowed = scopeAllowsPatient(row.patient_id);
+  const allowed = row.name !== null && scopeAllowsPatient(row.patient_id);
   const label = (allowed && (ledgerPatient(row.patient_id)?.name || row.name)) || `患者ID ${row.patient_id}`;
-  cell.append(...coopScopedOpen(label, allowed, pharmacyPatientOpen(row.patient_id, section)));
+  if (row.name === null) cell.textContent = label;
+  else cell.append(...coopScopedOpen(label, allowed, pharmacyPatientOpen(row.patient_id, section)));
   return cell;
 }
 // A prescription is named the way the office reads it: issue date and institution, never an internal number.
 function pharmacyRxLabel(row, position = null) {
-  return [row.issued_on ? dayLabel(row.issued_on) : "処方日なし", row.institution || "医療機関の登録なし",
+  const source = scopeAllowsPatient(row.patient_id) && row.institution !== null && (row.institution || "医療機関の登録なし");
+  return [row.issued_on ? dayLabel(row.issued_on) : "処方日なし", source,
     position != null && `${position}行目`].filter(Boolean).join("・");
 }
 // The next-prescription expectation, drawn the same way on the one-page review and the office lists: the trend-adjusted
 // day leads when the patient's history gives one (the office lists select and sort by it), the plain calculation follows.
 // The trend's wording stays even when no adjusted day came with it.
 function expectedNextNodes(width, computed = width?.expected) {
+  const inScope = !width?.patient_id || scopeAllowsPatient(width.patient_id);
   const main = (label, day) => el("p", null, "expected-next-main", el("span", label, "hc-quiet"), " ", el("strong", longDay(day)));
+  const derivation = source => {
+    if (source.derivation === "entered_end") return "入力された服用終了日";
+    if (source.derivation === "issue_day_substituted") return "開始日の入力がないため交付日から計算";
+    return source.derivation === "started_days" ? "服用開始日と日数から計算" : "";
+  };
   // The day is never bare: the prescription and the derivation it comes from are named next to it.
   const provenance = () => {
     const basis = width?.basis;
-    if (!basis) return [];
-    const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, basis.institution || null].filter(Boolean).join(" ");
-    const how = basis.derivation === "entered_end" ? "入力された服用終了日" :
-      basis.derivation === "issue_day_substituted" ? "開始日の入力がないため交付日から計算" : "服用開始日と日数から計算";
-    const lines = [el("p", `計算のもと　${where ? where + "の処方" : "直近の処方"}・服用は${dayLabel(basis.end)}まで（${how}）`, "hc-quiet rx-expected-basis")];
-    if (width.pairs) lines.push(el("p", `傾向の補正は、過去${width.pairs}回分の見込みと処方日のずれの中央値です。`, "hc-quiet rx-expected-basis"));
+    const lines = [];
+    const first = width?.first_runout;
+    if (first?.human_adjustment) {
+      lines.push(el("p", `薬が切れる見込み（薬剤師が補正） ${longDay(first.date)}`, "rx-expected-basis"));
+    } else if (first?.date && first.date < (width?.adjusted || computed)) {
+      const other = first.prescription_id && basis?.prescription_id && first.prescription_id !== basis.prescription_id;
+      const source = other && (inScope && first.institution && first.institution !== basis.institution ? first.institution : "別の処方");
+      const detail = [source, first.position && `${first.position}行目`, inScope && first.drug_name].filter(Boolean).join("・");
+      const how = derivation(first);
+      const early = el("p", null, "rx-expected-basis rx-early",
+        el("span", "先に切れる可能性　" + longDay(first.date)));
+      if (detail || how) early.append(el("span", detail + (how ? `（${how}）` : "")));
+      lines.push(early);
+    }
+    if (!basis) return lines;
+    if (basis.counted_without_days) {
+      lines.push(el("p", `日数・終了日が未入力の${basis.counted_without_days}件は計算外です。`, "hc-caution rx-expected-basis"));
+    }
+    if (basis.interval_without_end) {
+      lines.push(el("p", "間隔指定のある" + basis.interval_without_end + "件は終了日未入力のため計算外です。", "hc-caution rx-expected-basis"));
+    }
+    const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, inScope && basis.institution].filter(Boolean).join(" ");
+    const how = derivation(basis);
+    const substitute = basis.derivation === "issue_day_substituted";
+    const source = el("details", null, "rx-estimate-source",
+      el("summary", substitute ? "計算のもと（交付日を代用）" : "計算のもと"),
+      el("p", `${where ? where + "の処方" : "直近の処方"}・服用は${dayLabel(basis.end)}まで${how ? `（${how}）` : ""}`, "hc-quiet rx-expected-basis"));
+    if (width.pairs) source.append(el("p", `傾向の補正は、過去${width.pairs}回分の見込みと処方日のずれの中央値です。`, "hc-quiet rx-expected-basis"));
+    lines.push(source);
     return lines;
   };
   if (width?.human_adjustment) {
     // A pharmacist's correction is never dressed as a calculation: their date leads under its own
     // name, and the day the calculation would have given stays visible next to the reason.
     const correction = width.human_adjustment;
-    return [main("薬剤師が直した見込み日", computed),
-      el("p", `服用期間からの計算日 ${longDay(correction.calculated)}・直した理由　${correction.reason}`, "hc-quiet"), ...provenance()];
+    const reason = correction.reason ? `・直した理由　${correction.reason}` : "";
+    const source = correction.calculated ? "服用期間からの計算日 " + longDay(correction.calculated) : "直近の処方からは計算できません";
+    return [main("薬剤師が直した見込み日", computed), el("p", source + reason, "hc-quiet"), ...provenance()];
   }
   if (width?.adjusted) {
     return [main("見込み日（傾向で補正）", width.adjusted),
       el("p", `服用期間からの計算日 ${longDay(width.expected)}${width.label ? `・${width.label}` : ""}`, "hc-quiet"), ...provenance()];
   }
-  if (!computed) return [];
+  if (!computed) return width?.first_runout?.human_adjustment
+    ? [el("p", "直近の処方からは計算できません", "hc-quiet"), ...provenance()] : [];
   return [main("服用期間からの計算日", computed), ...(width?.label ? [el("p", `これまでの傾向・${width.label}`, "hc-quiet")] : []), ...provenance()];
 }
 
@@ -112,8 +145,16 @@ function uncomputableList(patients) {
   const list = el("details", null, "pharmacy-uncomputable", el("summary", `見込み日を計算できない患者（${patients.length}人）`));
   const rows = rowTable(["患者"], {label: "見込み日を計算できない患者"});
   for (const row of patients) {const line = el("tr"); line.append(pharmacyPatientCell(row)); rows.body.append(line);}
-  list.append(el("p", "直近の処方に、日数か終了日の入った定期の薬がありません。処方歴で日数と薬の種類を確かめてください。", "hc-quiet"), rows.table);
+  list.append(el("p", "処方歴で薬の区分・日数・終了日を確認してください。間隔指定のある内服は終了日が必要です。", "hc-quiet"), rows.table);
   return list;
+}
+function expectedRow(row, tail, label, cls = "") {
+  const line = el("tr", null, "rx-estimate-row", {role: "row"});
+  const name = pharmacyPatientCell(row);
+  name.setAttribute("role", "cell");
+  line.append(name, el("td", null, "rx-estimate-date", {role: "cell"}, ...expectedNextNodes(row)),
+    el("td", null, "rx-estimate-extra " + cls, {role: "cell"}, el("span", label, "hc-quiet", {"aria-hidden": "true"}), tail));
+  return line;
 }
 // A table of patients with an expected day, followed by those whose day could not be calculated. Those are never
 // counted as "none": an empty table only speaks for the patients that could be calculated, and points to the list.
@@ -124,7 +165,8 @@ function expectedTable(rows, shown, uncomputable, none, noneAmongComputed, colum
       ? `${noneAmongComputed}見込み日を計算できない患者が ${missing} 人います（下の「見込み日を計算できない患者」を確認）。`
       : none, columns));
   }
-  const result = el("div", null, "", rows.table);
+  rows.table.classList.add("rx-estimate-table");
+  const result = el("div", null, "rx-estimates", rows.table);
   if (missing) {
     if (shown) result.append(el("p", `見込み日を計算できない患者が ${missing} 人います。この表には含まれていません。`, "visit-caution"));
     result.append(uncomputableList(uncomputable));
@@ -142,15 +184,19 @@ function holidayPrepCard(current, options = {}) {
   // The live region exists before any read so its text change is announced.
   const status = el("p", "", "hc-quiet", {role: "status"});
   let turn = 0;
-  const load = async () => {
-    if (!start.value || !end.value || start.value > end.value) {
-      status.textContent = "";
-      box.replaceChildren(el("p", "期間の開始日と終了日を確かめてください。", "state-note"));
-      return;
-    }
-    const now = ++turn;
-    status.textContent = "休日準備を読み込んでいます…";
+  const reset = message => {
+    // An edit supersedes the displayed list and any pending read, even before the next submit.
+    turn++;
     box.replaceChildren();
+    const valid = isDayValue(start.value) && isDayValue(end.value) && start.value <= end.value;
+    status.className = valid ? "hc-quiet" : "state-note";
+    status.textContent = valid ? message : "期間の開始日と終了日を確かめてください。";
+    return valid;
+  };
+  start.oninput = end.oninput = () => reset("変更した期間の一覧を見るには「期間を表示」を押してください。");
+  const load = async () => {
+    if (!reset("休日準備を読み込んでいます…")) return;
+    const now = turn;
     const done = node => {status.textContent = ""; box.replaceChildren(node);};
     try {
       const {prep} = await api("hc/pharmacy/holiday-prep", {start: start.value, end: end.value});
@@ -162,12 +208,11 @@ function holidayPrepCard(current, options = {}) {
       pharmacyHolidayPeriod = {start: prep.start, end: prep.end};
       const rows = rowTable(["患者", "次回処方の見込み", "期間内の予定"], {label: "休日準備"});
       for (const row of prep.patients) {
-        const line = el("tr");
-        const expected = el("td");
-        expected.append(...expectedNextNodes(row));
-        const visits = (row.visits_in_period || []).map(visit => `${dayLabel(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}`).join("、");
-        line.append(pharmacyPatientCell(row), expected, el("td", visits || "期間内の訪問予定なし", visits ? null : "hc-quiet"));
-        rows.body.append(line);
+        const visits = (row.visits_in_period || []).map(({visit_date, start_time}) =>
+          el("time", [dayLabel(visit_date), start_time].filter(Boolean).join(" "), "",
+            {dateTime: [visit_date, start_time].filter(Boolean).join("T")}));
+        rows.body.append(visits.length ? expectedRow(row, el("span", null, "rx-estimate-visits", ...visits), "訪問 ") :
+          expectedRow(row, "期間内の訪問予定なし", "", "hc-quiet"));
       }
       done(expectedTable(rows, prep.patients.length, prep.uncomputable, "この期間に見込み日が来る患者はいません。",
         "この期間に見込み日が来る患者はいません。ただし", 3));
@@ -178,9 +223,7 @@ function holidayPrepCard(current, options = {}) {
   };
   form.onsubmit = event => {event.preventDefault(); load();};
   load();
-  return card("休日準備", [
-    el("p", "休みの間に次回処方の見込み日が来る患者です。見込み日は服用期間からの計算で、予約日とは異なります。前倒しの依頼や訪問の調整は人が行います。", "hc-note"),
-    form, status, box], {wide: true});
+  return card("休日準備", [form, status, box], {wide: true});
 }
 // A list reply is drawn only when it says whether it was cut; an unexpected shape is a failed read, not an empty list.
 function officeListProblem(data, title, reload) {
@@ -199,15 +242,11 @@ function overdueCard(current) {
       if (!Array.isArray(overdue?.patients) || !Array.isArray(overdue.uncomputable)) return readProblem(`${title}を読み込めませんでした。`, null, reload);
       const rows = rowTable(["患者", "次回処方の見込み", "過ぎた日数"], {label: title});
       for (const row of overdue.patients) {
-        const line = el("tr"), expected = el("td");
-        expected.append(...expectedNextNodes(row));
-        line.append(pharmacyPatientCell(row), expected, el("td", `${row.days_past}日`));
-        rows.body.append(line);
+        rows.body.append(expectedRow(row, `${row.days_past}日`, "経過 "));
       }
       return el("div", null, "",
-        el("p", "見込み日を過ぎても新しい処方が登録されていない患者です。古い順に並べています。" +
-          "過ぎた日数は、傾向で補正した見込み日から数えています（補正できない患者は服用期間からの計算日から）。" +
-          "見込み日は計算による目安で、処方の確認や連絡は人が行います。", "hc-note"),
+        el("details", null, "rx-estimate-source", el("summary", "見込み日の優先順"),
+          el("p", "過ぎた日数は、薬剤師が直した日、傾向で補正した日、服用期間からの計算日の順で優先して数えます。", "hc-note")),
         expectedTable(rows, overdue.patients.length, overdue.uncomputable, "見込み日を過ぎた患者はいません。",
           "見込み日を計算できた患者の中には、見込み日を過ぎた患者はいません。", 3));
     });
@@ -240,25 +279,21 @@ function usageReviewCard(current) {
     (data, reload) => {
       const problem = officeListProblem(data, title, reload);
       if (problem) return problem;
-      const rows = rowTable(["患者", "処方・行", "用法の記載", "用法から読み取った内容（保存されません）"], {label: title});
+      const rows = rowTable(["患者", "処方・行", "剤形未入力の薬剤"], {label: title});
       for (const row of data.items) {
         const line = el("tr");
-        const place = el("td");
-        place.append(...coopScopedOpen(pharmacyRxLabel(row, row.position), scopeAllowsPatient(row.patient_id), pharmacyPatientOpen(row.patient_id, "prescriptions")));
-        const read = row.read || {};
-        const bits = [];
-        if (read.line_kind) bits.push(RX_LINE_KINDS[read.line_kind] || read.line_kind);
-        if (read.per_day) bits.push(`1日${read.per_day}回`);
-        if (read.timings?.length) bits.push(read.timings.map(key => RX_TIMINGS[key] || key).join("・"));
-        const verdict = el("td");
-        verdict.append(el("span", bits.join("・") || "読み取れません", row.readable ? "hc-quiet" : "visit-caution"));
-        line.append(pharmacyPatientCell(row), place, el("td", row.usage || "—"), verdict);
+        const place = el("td"), allowed = scopeAllowsPatient(row.patient_id);
+        place.append(...coopScopedOpen(pharmacyRxLabel(row, row.position), allowed, pharmacyPatientOpen(row.patient_id, "prescriptions")));
+        const drug = el("td", allowed && row.drug_name || "—");
+        if (allowed && (row.dose || row.usage)) {
+          drug.append(el("details", null, "rx-recorded-text", el("summary", "原文"),
+            el("div", [row.dose, row.usage].filter(Boolean).join("　"))));
+        }
+        line.append(pharmacyPatientCell(row), place, drug);
         rows.body.append(line);
       }
-      if (!data.items.length) rows.body.append(emptyRow("内服・頓服などの種類が未入力の行はありません。", 4));
-      return el("div", null, "",
-        el("p", "内服・頓服などの種類が未入力の行です。読み取った内容は決まった規則によるもので、保存はしません。内容は処方の編集で確かめてください。", "hc-note"),
-        officeListCut(data), rows.table);
+      if (!data.items.length) return el("p", "剤形が未入力の薬剤はありません。", "hc-quiet");
+      return el("div", null, "", officeListCut(data), rows.table);
     });
   return card(title, [part.box], {wide: true});
 }
@@ -304,6 +339,7 @@ function pharmacyPart(title, current, read, render) {
 }
 
 hc.modules.pharmacy = {
+  reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
   // The wording of this module's schedule-check findings; their labels come from the declaration (meta.check_rules).

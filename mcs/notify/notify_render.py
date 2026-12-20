@@ -43,7 +43,7 @@ from mcs_config import positive_number_problem
 from message_observations import get_message_metadata
 from message_metadata import is_self_sender, mentions_self
 from processing_route import PROCESSING_STATUS_LABELS as PROCESSING_STATUS_LABELS
-from stamp_format import stamp_counts, thread_stamp_line, actor_line
+from stamp_format import thread_stamp_line, actor_line
 import structured_view
 from notify_scope import latest_signals, notify_cfg
 from signal_store import _signal_tier
@@ -84,9 +84,8 @@ def thread_stamp_row(db, mid, sender_id, *, observed_time=True) -> str:
     unfetched and failed still show."""
     meta = get_message_metadata(db, mid)
     meta["own_post"] = is_self_sender(db, sender_id)
-    if stamp_counts(meta) == {} and not meta["last_error"]:
-        return ""
-    return thread_stamp_line(meta, reaction_actor_summary(db, mid), observed_time=observed_time)
+    return thread_stamp_line(meta, reaction_actor_summary(db, mid), observed_time=observed_time,
+                             notification=True)
 
 
 def _sender_tag(m, db=None) -> str:
@@ -245,7 +244,12 @@ def summary_empty_state(db, mid, progress) -> str:
     """Why a post has no usable summary: ``failed`` (retries exhausted on the current body),
     ``attention``/``completeness`` (verified progress or quality evidence needs review)
     or ``pending``; SUMMARY_EMPTY_LABELS words it."""
-    if extraction_failed(db, mid):
+    return summary_empty_reason(progress, failed=extraction_failed(db, mid))
+
+
+def summary_empty_reason(progress, *, failed) -> str:
+    """Prioritize final extraction failure over uncertain or pending progress."""
+    if failed:
         return "failed"
     if progress and progress["state"] == "attention":
         return ("completeness" if progress.get("attention_reason") == "completeness_unconfirmed"
@@ -946,8 +950,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
             if failed:
                 reactions.append((mid, "stamp_error", *failed))
         else:
-            stamp = (thread_stamp_line(meta, actors, observed_time=stamp_time)
-                     if stamp_counts(meta) != {} or meta["last_error"] else "")
+            stamp = thread_stamp_line(meta, actors, observed_time=stamp_time, notification=True)
             reactions.append((mid, actor_line(actors) if stamp_time else "", stamp))
     actor_fp = payload_hash(reactions)
     content = {"containers": containers, "footer": footer,

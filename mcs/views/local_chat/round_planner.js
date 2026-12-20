@@ -28,7 +28,7 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
     const count = selected().length;
     submit.disabled = !seen || count < 1 || count > 200;
     status.textContent = seen && picks.length ? `${count} / ${picks.length}人を選択` +
-      (!count ? "　訪問する方を選んでください。" : count > 200 ? "　1回の巡回は200人までです。" : "") : "";
+      (!count ? "　訪問する方を選んでください。" : count > 200 ? "　一度に選べるのは200人までです。" : "") : "";
   };
   const matches = data => data?.digest && data.round_date === date.value && data.unit_id === Number(unit.value) &&
     data.facility_id === facility.facility_id && data.facility_name === facility.name &&

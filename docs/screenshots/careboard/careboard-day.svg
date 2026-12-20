@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1008" height="256" viewBox="0 0 1008 256" role="img" aria-labelledby="careboard-day-title careboard-day-desc" id="careboard-day-root">
+  <defs>
+      <style>
+      #careboard-day-root { color: #202124; font-family: "Hiragino Sans","Noto Sans CJK JP",sans-serif; }
+      #careboard-day-root figure { margin:0;overflow-x:auto }</style>
+  </defs>
+  <title id="careboard-day-title">残薬の確認を依頼されたら</title>
+  <desc id="careboard-day-desc">チャットで依頼の原文を読み、患者情報で薬と次の予定を確認します。訪問先で薬袋と照らし合わせたら記録を残し、次の担当者に申し送ります。</desc>
+  <rect width="1008" height="256" rx="12" fill="#f6f4ef"/>
+  <g fill="none" stroke="#087f5b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M224 84h48m-8-8 8 8-8 8M476 84h48m-8-8 8 8-8 8M728 84h48m-8-8 8 8-8 8"/>
+  </g>
+  <g stroke="#202124" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(126 84)">
+      <path d="M-24-8h68q12 0 12 12v20q0 12-12 12h-2v14L24 36h-48q-12 0-12-12V4q0-12 12-12Z" fill="#d5dcd7"/>
+      <path d="M-46-44h64q12 0 12 12v30q0 12-12 12h-38l-20 16V10h-6q-12 0-12-12v-30q0-12 12-12Z" fill="#fff"/>
+      <path d="M-42-26h54m-54 14h30" fill="none"/>
+      <circle cx="12" cy="8" r="20" fill="#edf0ee" stroke="#087f5b" stroke-width="4"/>
+      <path d="M27 23l16 16" stroke="#087f5b" stroke-width="7"/>
+      <path d="M4 8l6 6L21 1" stroke="#087f5b" stroke-width="3" fill="none"/>
+    </g>
+    <g transform="translate(378 84)">
+      <rect x="-40" y="-44" width="76" height="92" rx="7" fill="#fff"/>
+      <path d="M-30-16h52M-30 0h36M-30 16h24M-30 32h16" fill="none"/>
+      <rect x="-20" y="-52" width="36" height="16" rx="5" fill="#087f5b" stroke="#087f5b"/>
+      <g transform="translate(28 18) rotate(28)">
+        <rect x="-19" y="-32" width="38" height="68" rx="6" fill="#edf0ee"/>
+        <circle cy="-13" r="10" fill="#087f5b" stroke="#087f5b"/>
+        <circle cy="14" r="10" fill="#fff"/>
+        <path d="M-7 21 7 7" fill="none"/>
+      </g>
+    </g>
+    <g transform="translate(630 84)">
+      <path d="M-48-4 0-40 44-4V42h-92Z" fill="#fff"/>
+      <path d="M-58-2 0-48 56-2" fill="none" stroke="#087f5b" stroke-width="6"/>
+      <path d="M-36 42V6h22v36m20-48h22v20H6Z" fill="#edf0ee"/>
+      <path d="M-19 24h1M-58 42H56" fill="none"/>
+      <rect x="12" y="6" width="24" height="18" rx="6" fill="#fff"/>
+      <rect x="-6" y="16" width="60" height="36" rx="7" fill="#087f5b" stroke="#087f5b"/>
+      <path d="M14 34h20M24 24v20" stroke="#fff" stroke-width="5"/>
+    </g>
+    <g transform="translate(882 84)">
+      <path d="M-46-46h66l16 16v76h-82Z" fill="#fff"/>
+      <path d="M20-46v16h16M-12-16h32M-12 4h32M-12 24H0" fill="none"/>
+      <path d="M-36-18l5 5 9-10M-36 2l5 5 9-10M-36 22l5 5 9-10" fill="none" stroke="#087f5b" stroke-width="3"/>
+      <path d="M16 12h32q12 0 12 12v8q0 12-12 12h-6l-14 10V44H16Q4 44 4 32v-8q0-12 12-12Z" fill="#087f5b" stroke="#087f5b"/>
+      <path d="M18 28h1m12 0h1m12 0h1" stroke="#fff" stroke-width="5"/>
+    </g>
+  </g>
+  <g text-anchor="middle" font-family="Hiragino Sans, Noto Sans CJK JP, Yu Gothic, sans-serif">
+    <g fill="#202124" font-size="23" font-weight="600">
+      <text x="126" y="180">依頼を読む</text>
+      <text x="378" y="180">訪問に備える</text>
+      <text x="630" y="180">残薬を確かめる</text>
+      <text x="882" y="180">申し送る</text>
+    </g>
+    <g fill="#087f5b" font-size="18" font-weight="500">
+      <text x="126" y="216">チャットの原文</text>
+      <text x="378" y="216">患者情報と処方歴</text>
+      <text x="630" y="216">訪問のメモ</text>
+      <text x="882" y="216">連絡・タスク</text>
+    </g>
+  </g>
+</svg>

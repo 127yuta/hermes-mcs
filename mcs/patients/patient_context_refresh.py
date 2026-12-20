@@ -28,6 +28,7 @@ import patient_context_refresh_state
 import cloud_send_admission
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
+import patient_context_status
 import writer_lock as writer_lock
 from patient_context_refresh_state import (
     CALL_SECONDS as CALL_SECONDS,
@@ -259,12 +260,6 @@ STATUS_RECORD_SLICE_S = 10
 _STATUS_COUNT = "_patient_context_status_count"
 
 
-def _stored_count_fresh(db, wall):
-    computed_at = patient_context_refresh_state._latest(db, patient_context_refresh_state.WORK_COUNTS, 0)[0].get(
-        "computed_at")
-    return type(computed_at) in (int, float) and 0 <= wall - computed_at < STATUS_RECORD_INTERVAL_S
-
-
 def record_status(ledger, cfg, *, deadline):
     """Advance this worker's count of every patient's work state by one slice, storing it once complete.
 
@@ -286,7 +281,8 @@ def record_status(ledger, cfg, *, deadline):
     if clock.monotonic() - count["since"] < STATUS_RECORD_INTERVAL_S:
         return "waiting"
     if "started" not in count:
-        if _stored_count_fresh(db, clock.time()):
+        age = patient_context_status.recorded_work_counts(db, clock.time())["age_s"]
+        if age is not None and age < STATUS_RECORD_INTERVAL_S:
             return "fresh"
         counts, archived = patient_context_refresh_readiness.empty_status_counts()
         count.update(started=clock.time(), after=None, checked=0, counts=counts, archived=archived, content=None)
@@ -322,10 +318,15 @@ def record_status(ledger, cfg, *, deadline):
                 if not extract_llm._writer_current(full=True):
                     db.rollback()
                     return "refused"
-                newer = patient_context_refresh_state._latest(db, patient_context_refresh_state.WORK_COUNTS, 0)[0].get(
-                    "computed_at")
-                # a count another worker started later stays
-                if not (type(newer) in (int, float) and newer >= count["content"]["computed_at"]):
+                wall = clock.time()
+                if not patient_context_status.valid_work_count_time(count["started"], wall):
+                    # A clock correction during the scan invalidated its oldest reading.
+                    db.rollback()
+                    ledger.__dict__[_STATUS_COUNT] = {"since": count["since"]}
+                    return "counting"
+                # Preserve a later worker's count only if the doctor can read it.
+                newer = patient_context_status.recorded_work_counts(db, wall)["computed_at"]
+                if newer is None or newer < count["started"]:
                     patient_context_refresh_state._replace(
                         ledger, patient_context_refresh_state.WORK_COUNTS, 0, count["content"], {})
                 db.commit()

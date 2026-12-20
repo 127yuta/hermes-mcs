@@ -1,50 +1,68 @@
 """届いた処方から、次の訪問・配達の予定の候補を規則で出す（#690）。
 
 決まった規則だけ: 服用が始まる日までに、担当の薬剤師の空き（#694 の読取り）がある最初の日。
-患者の都合・入院は外す。推論は使わない。採用は人が確かめてから行う。"""
+記録された入院・外泊などの不在日は外す。推論は使わない。採用は人が確かめてから行う。"""
 import datetime
 
+from homecare_records import require_same_version
 import homecare_schedule as schedule
+import homecare_visits as visits
+
+_UNREVIEWED = object()
 
 
-def candidates(db, registry, prescription_id, *, days=7, minutes=60):
+def candidates(db, registry, prescription_id, *, days=7, minutes=60, expected_version=_UNREVIEWED):
     """Date candidates for the next visit or delivery after a prescription arrived.
 
-    Rule: the visit should happen before the dosing starts (or within the first days of it),
-    in a free window of a pharmacist of the patient's care team. Without a computable start,
-    the candidate window opens the day after the issue."""
+    Look from the day after issue through the first start, never in the past. Without a
+    recorded start the day after issue is only a search bound, not a recorded dosing day."""
     row = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
+    if row["voided_at"] is not None:
+        raise ValueError("prescription_voided")
+    if expected_version is not _UNREVIEWED:
+        require_same_version(row, expected_version)
     patient_id = row["patient_id"]
-    lines = db.execute(
-        "SELECT started_on,days FROM pharmacy_prescription_lines WHERE prescription_id=? ORDER BY position",
-        (prescription_id,)).fetchall()
-    starts = [line["started_on"] for line in lines if line["started_on"]]
-    first_day = min(starts) if starts else (
-        datetime.date.fromisoformat(row["issued_on"]) + datetime.timedelta(days=1)).isoformat()
+    start = db.execute(
+        "SELECT MIN(started_on) FROM pharmacy_prescription_lines WHERE prescription_id=? AND started_on<>''",
+        (prescription_id,)).fetchone()[0]
+    issued = datetime.date.fromisoformat(row["issued_on"])
+    following = issued + datetime.timedelta(days=1) if issued < datetime.date.max else None
+    first_day = datetime.date.fromisoformat(start) if start else following
+    result = {"prescription_id": prescription_id, "patient_id": patient_id, "version": row["version"],
+              "first_dosing_day": first_day.isoformat() if first_day else None,
+              "derived_from_issue": not start and following is not None,
+              "candidates": [], "patient_absent": False, "note": "規則の候補。採用は人が確かめる"}
+    if following is None:
+        return result
+    now = visits.site_now()
+    first = max(following, now.date())
+    # free_slots covers up to seven days including the first. Bound before adding near date.max.
+    horizon = min(days, 7, (first_day - first).days + 1)
+    if horizon <= 0:
+        return result
+    until = first + datetime.timedelta(days=horizon - 1)
+    absences = db.execute(
+        "SELECT started_on,ended_on FROM patient_absences WHERE patient_id=? AND started_on<=? "
+        "AND (ended_on IS NULL OR ended_on>=?)", (patient_id, until.isoformat(), first.isoformat())).fetchall()
+    result["patient_absent"] = bool(absences)
     # 担当の薬剤師（ケアチーム）の空きを調べる。担当がいなければ全員から。
-    team = [r[0] for r in db.execute(
-        "SELECT staff_id FROM care_team WHERE patient_id=? AND role LIKE '%pharmacist%' AND ended_at IS NULL",
-        (patient_id,))]
-    open_day = (datetime.date.fromisoformat(row["issued_on"]) + datetime.timedelta(days=1)).isoformat()
-    until = min(first_day, (datetime.date.fromisoformat(open_day) + datetime.timedelta(days=days)).isoformat())
-    absence = db.execute(
-        "SELECT 1 FROM patient_absences WHERE patient_id=? AND started_on<=? AND coalesce(ended_on,'9999-12-31')>=?",
-        (patient_id, until, open_day)).fetchone()
-    # Only staff qualified for a pharmacist's visit are offered, team or not.
-    slots = schedule.free_slots(db, registry, open_day, minutes, kind="pharmacy.home_visit",
-                                staff_ids=set(team) if team else None,
-                                horizon_days=(datetime.date.fromisoformat(until)
-                                              - datetime.date.fromisoformat(open_day)).days + 1)
-    out = []
-    for staff_id, windows in sorted(slots["staff"].items()):
-        for window in windows:
-            if window["date"] <= first_day:
-                out.append({"date": window["date"], "start": window["start"], "staff_id": staff_id})
-                break
-        if out:
-            break
-    return {"prescription_id": prescription_id, "patient_id": patient_id, "first_dosing_day": first_day,
-            "candidates": out[:3], "patient_absent": bool(absence),
-            "note": "規則の候補。採用は人が確かめる"}
+    team = {r[0] for r in db.execute(
+        "SELECT staff_id FROM care_team WHERE patient_id=? AND role='pharmacy.primary_pharmacist' AND ended_at IS NULL",
+        (patient_id,))}
+    # Windows use whole minutes. The last minute cannot fit a visit before the latest closing time.
+    if (now.second or now.microsecond) and now.time() < datetime.time(23, 59):
+        now += datetime.timedelta(minutes=1)
+    slots = schedule.free_slots(db, registry, first.isoformat(), minutes, kind="pharmacy.home_visit",
+                                staff_ids=team or None, horizon_days=horizon,
+                                not_before=now.strftime("%H:%M") if first == now.date() else None)
+    available = ((window["date"], window["start"], staff_id)
+                 for staff_id, windows in slots["staff"].items() for window in windows
+                 if not any(begin <= window["date"] and (end is None or window["date"] <= end)
+                            for begin, end in absences))
+    earliest = min(available, default=None)
+    if earliest:
+        day, clock, staff_id = earliest
+        result["candidates"].append({"date": day, "start": clock, "staff_id": staff_id})
+    return result

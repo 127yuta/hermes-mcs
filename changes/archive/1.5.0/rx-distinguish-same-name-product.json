@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "同じ名前の別製品に変更した行を保存前に示す",
+  "summary": "処方を写したあとや訂正時に同名の別製品へ選び直した場合、確認画面に行番号と変更した薬を示します。",
+  "details": [
+    "前回との比較がない臨時処方でも表示します。レセ電番号は表示しません。調剤指示も引き継ぐ場合は従来どおり確認が必要です。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

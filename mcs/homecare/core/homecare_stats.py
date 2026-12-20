@@ -124,7 +124,7 @@ def _staff_load(db, registry, today):
                     "week_target": weekdays * target_day})
         if guide_count > 40:
             over_weekly.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": guide_count})
-    return {"items": out, "over_weekly_guide": over_weekly,
+    return {"items": out, "weekly_guide_kinds": sorted(weekly_kinds), "over_weekly_guide": over_weekly,
             "note": "週40回は目安の確認で、請求や算定の判断ではありません"}
 
 

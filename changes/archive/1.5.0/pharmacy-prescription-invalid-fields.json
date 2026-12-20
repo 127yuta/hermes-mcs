@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の明細で不正な値を空欄として保存する問題を修正",
+  "summary": "服用期間の日付、薬剤コード、区分、用法の読取方法に不正な型の値が届いた場合は、登録・訂正を止めて元の処方を保ちます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["従来どおり空欄と未設定の値は受け付けます。処方の取消区分に一覧やオブジェクトが指定された場合も入力エラーとして返します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_prescriptions.py", "tests/homecare/test_pharmacy_rp.py", "tests/homecare/test_pharmacy_voids.py"]
+}

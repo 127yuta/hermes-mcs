@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方入力で薬品名を検索するときの負荷を軽減",
+  "summary": "薬品名を繰り返し検索するときや、多くの候補が見つかるときの処理を減らしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["薬品名の照合と並べ替えを簡略化し、同名判定で表示文字列の正規化結果を再利用します。表示件数を超えた候補も同名判定に含めます。"],
+  "refs": ["mcs/medications/drug_catalog.py", "mcs/homecare/pharmacy/pharmacy_drug_search.py"]
+}

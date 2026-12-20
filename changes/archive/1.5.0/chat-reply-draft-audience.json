@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "返信の編集中に入力が消える問題と宛先の誤選択を修正",
+  "summary": "事業所内の返信で「編集」を再度押しても、書きかけの内容を残します。",
+  "details": [
+    "個別連絡の返信では参加者に通知先を絞り、候補をスクロールしただけでは宛先を挿入しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/collab.js",
+    "mcs/views/local_chat/notifications.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

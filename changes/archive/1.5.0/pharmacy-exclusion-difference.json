@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "一包化から外す理由の補足も前回の処方と比較",
+  "summary": "一包化から外す理由の区分が同じでも、補足が変わった場合は前回と今回の内容を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["処方を写すときと同じ形式で理由と補足を表示します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_copy.py"]
+}

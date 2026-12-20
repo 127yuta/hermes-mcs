@@ -5,7 +5,7 @@ import hmac
 import json
 from pathlib import Path
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import threading
 import time
 from datetime import datetime, timedelta
@@ -303,13 +303,13 @@ def _related_rooms(view, allowed, projects):
     return by_id.values()
 
 
-def sheet_reader(snapshot, allowed):
+def sheet_reader(snapshot, allowed, *, pinned=None):
     """Pin the published room identities and the sheet's MCS cards to one read-only view."""
     @contextmanager
     def read(projects):
-        with closing(View(snapshot)) as view:
+        with (closing(View(snapshot)) if pinned is None else nullcontext(pinned)) as view:
             def render(link, *, timeline=False, cursor=None, section=None, page=None,
-                       part=None, source=None, message=None):
+                       part=None, source=None, message=None, review=False):
                 from patient_brief import VISIT_SECTIONS
                 project, since = link["project_id"], link["since"]
                 ids = tuple(link.get("project_ids", [project]))
@@ -319,13 +319,17 @@ def sheet_reader(snapshot, allowed):
                 scope = frozenset(ids)
                 if patient_channels.view_projects(view, scope, project) != ids:
                     raise ValueError("project_not_allowed")
+                if review:
+                    return local_chat_view.care_review(view, scope, project)
                 if timeline:
                     return local_chat_view.read(view, scope, "timeline", project, cursor=cursor)
                 if part is not None:
                     # A post id from the other half of a merged channel must not redirect this read.
                     local_chat_view.require_project(source, scope)
-                    if len(ids) > 1:
+                    if len(ids) > 1 or part == "original":
                         view._require_message(source, message)
+                    if part == "original":
+                        return
                     if part == "meds":
                         return local_chat_view.panel(view, scope, source, part, page=page, message_id=message)
                     return local_chat_view.read(view, scope, part, source, message_id=message, cursor=cursor)
@@ -395,12 +399,16 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
                     return {"state": "missing", "posts": []}
                 # Restrict before paging. A busy room can have hundreds of *newer* posts.
                 marks = ",".join("?" for _ in channel)
-                incomplete = view.db.execute(
+                since_ts = int(start.timestamp())
+                covered = view.db.execute(
+                    f"SELECT count(*) FROM patients WHERE project_id IN ({marks}) AND fetch_state='complete' "
+                    "AND (history_floor=-1 OR history_floor BETWEEN 1 AND ?)", (*channel, since_ts)).fetchone()[0]
+                incomplete = covered != len(channel) or view.db.execute(
                     f"SELECT 1 FROM messages WHERE project_id IN ({marks}) AND parent_id IS NULL AND posted_at_ts IS NULL "
                     "AND body_state!='deleted' LIMIT 1", channel).fetchone() is not None
                 posts, cursor = [], None
                 for _ in range(10):
-                    page = view.read("timeline", project=channel[0], since=int(start.timestamp()),
+                    page = view.read("timeline", project=channel[0], since=since_ts,
                                      channel_projects=tuple(channel) if len(channel) > 1 else (),
                                      until=int(end.timestamp()) - 1, cursor=cursor)
                     for item in page["items"]:
@@ -543,19 +551,18 @@ def _open_urgent_followups(view, allowed, *, after_cursor=None, batch_limit=100)
         cur_ts, cur_item = float(after_cursor[0]), str(after_cursor[1] or "")
         clauses.append("(f.first_seen_at > ? OR (f.first_seen_at = ? AND f.item_id > ?))")
         args.extend([cur_ts, cur_ts, cur_item])
-    try:
-        rows = view.db.execute(
-            "SELECT f.item_id, f.project_id, f.message_id, f.first_seen_at, "
-            "m.sender_id, m.sender_name, m.body_text, m.body_state, p.patient_name "
-            "FROM followup_items f "
-            "LEFT JOIN messages m ON m.message_id=f.message_id "
-            "LEFT JOIN patients p ON p.project_id=f.project_id "
-            f"WHERE {' AND '.join(clauses)} "
-            "ORDER BY f.first_seen_at ASC, f.item_id ASC LIMIT ?",
-            (*args, batch_limit + 1),
-        ).fetchall()
-    except sqlite3.Error:
-        return [], False, after_cursor
+    # A failed read is not an empty page. Let sync_notifications retry this generation
+    # without committing a cursor or caching its snapshot signature.
+    rows = view.db.execute(
+        "SELECT f.item_id, f.project_id, f.message_id, f.first_seen_at, "
+        "m.sender_id, m.sender_name, m.body_text, m.body_state, p.patient_name "
+        "FROM followup_items f "
+        "LEFT JOIN messages m ON m.message_id=f.message_id "
+        "LEFT JOIN patients p ON p.project_id=f.project_id "
+        f"WHERE {' AND '.join(clauses)} "
+        "ORDER BY f.first_seen_at ASC, f.item_id ASC LIMIT ?",
+        (*args, batch_limit + 1),
+    ).fetchall()
     more_urgent = len(rows) > batch_limit
     page = rows[:batch_limit]
     last_cursor = (
@@ -578,11 +585,8 @@ def _open_urgent_followups(view, allowed, *, after_cursor=None, batch_limit=100)
 
 
 def _snapshot_has_first_seen(view):
-    try:
-        cols = {row[1] for row in view.db.execute("PRAGMA table_info(messages)")}
-        return "first_seen" in cols
-    except sqlite3.Error:
-        return False
+    # Only a successful schema read distinguishes an older snapshot from a transient failure.
+    return any(row[1] == "first_seen" for row in view.db.execute("PRAGMA table_info(messages)"))
 
 
 def _project_max_cursors(view, allowed, *, has_first_seen):
@@ -932,7 +936,8 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patient-organizations":
         ids = list(dict.fromkeys(_ids(result.get("professionals"))))
         return (None, ids) if ids else None
-    if method == "GET" and route in ("patient", "sheet", "sheet-brief", "sheet-timeline", "sheet-post"):
+    if method == "GET" and route in ("patient", "sheet", "patient-workspace",
+                                     "sheet-brief", "sheet-timeline", "sheet-post"):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
         channel = result.get("mcs") or {}
@@ -1002,6 +1007,8 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
+    "sheet": frozenset({"patient", "part", "scope", "actor"}),
     "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
     "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
@@ -1028,7 +1035,7 @@ _READ_FIELDS = {
     "staff-offboarding": frozenset({"actor", "staff_id"}),
     "settings-history": frozenset({"actor", "module", "limit", "offset"}),
     # A usage field's candidates: the search word, the patient, the drug, the rp position, the prescription being corrected.
-    "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id"}),
+    "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),
 }
 
 
@@ -1164,7 +1171,7 @@ def clear_session_headers():
 
 # Only routes that combine or mutate MCS patient/room linkages need a synchronous import refresh.
 _MCS_IMPORT_ROUTES = frozenset({
-    "patients", "patient", "sheet", "sheet-brief", "sheet-timeline", "sheet-post",
+    "patients", "patient", "sheet", "patient-workspace", "sheet-brief", "sheet-timeline", "sheet-post",
     "linked", "link-candidates", "link", "unlink", "link.bulk",
     "scope", "mcs-context", "participation", "professional-candidates",
     "patient-organizations", "suggestions", "pharmacy/cooperation/events/unlinked",

@@ -6,16 +6,19 @@ from datetime import date
 import math
 import time
 
+from clinical_display import lab_retracted
 from mcs_contract import SchemaError
 from project_metadata_contract import ARTIFACT_KIND, CLINICAL_DATASETS, JSON, MAX_ROWS, accepted_reasons, attempt_state, clinical_definition_fingerprint, metadata_target, normalize_rows
 import mcs_queries
+from mcs_util import locate_quote_span
+from measurement_timeline import measurement_display_dates, measurement_sentence
 
 
 def _text(value) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= 600
 
 
-def _chat_item(item, *, medication: bool, rule: bool) -> dict[str, JSON] | None:
+def _chat_item(item, *, medication: bool, rule: bool, body=None) -> dict[str, JSON] | None:
     """Allowlist stored candidates; no master identity, unit conversion or authority."""
     from medication_queries import item_unverified
 
@@ -55,11 +58,16 @@ def _chat_item(item, *, medication: bool, rule: bool) -> dict[str, JSON] | None:
         row["source_unverified"] = row["source_unverified"] or (
             item.get("subject") in ("family", "other") or item.get("status") == "planned"
             or bool(item.get("condition")))
-        row["reported_time"] = item.get("measured_on")
         # The extraction's persisted date is not the message posting date.
         # Keep its label separate; do not run a new normalizer or infer units.
         normalized = item.get("normalized")
         sampled = normalized.get("measured_on") if isinstance(normalized, dict) else None
+        evidence = item.get("evidence")
+        span = locate_quote_span(body, evidence) if isinstance(body, str) and isinstance(evidence, str) else None
+        if lab_retracted(item, body, span):
+            return None
+        sampled, row["reported_time"] = measurement_display_dates(
+            measurement_sentence(body, span) or evidence, sampled, item.get("measured_on"))
         if isinstance(sampled, str):
             try:
                 if date.fromisoformat(sampled).isoformat() != sampled:
@@ -77,17 +85,18 @@ def _chat_candidates(db, project_id: int, dataset: str, now: float,
     """Bounded same-snapshot candidates with existing current-generation selection."""
     from structured_view import fact_generations
 
+    medication = dataset == "medication_periods"
     messages = db.execute(
-        "SELECT message_id,posted_at,posted_at_ts,content_hash FROM messages "
-        "WHERE project_id=? ORDER BY posted_at_ts DESC,message_id DESC LIMIT ?",
-        (project_id, MAX_ROWS + 1)).fetchall()
+        "SELECT message_id,posted_at,posted_at_ts,content_hash,"
+        "CASE WHEN ? THEN NULL WHEN length(CAST(body_text AS BLOB))<=20000 THEN body_text END AS lab_source "
+        "FROM messages WHERE project_id=? ORDER BY posted_at_ts DESC,message_id DESC LIMIT ?",
+        (medication, project_id, MAX_ROWS + 1)).fetchall()
     truncated = len(messages) > MAX_ROWS
     messages = messages[:MAX_ROWS]
     generations = fact_generations(db, [message["message_id"] for message in messages])
     rows: list[JSON] = []
     sources: list[JSON] = []
     missing, excluded = 0, 0
-    medication = dataset == "medication_periods"
     for message in messages:
         mid = message["message_id"]
         kinds = generations.get(mid, {})
@@ -121,7 +130,8 @@ def _chat_candidates(db, project_id: int, dataset: str, now: float,
         if len(items) > MAX_ROWS:
             truncated = True
         for item in items[:MAX_ROWS]:
-            candidate = _chat_item(item, medication=medication, rule=kind == "extract_v1")
+            candidate = _chat_item(item, medication=medication, rule=kind == "extract_v1",
+                                   body=message["lab_source"])
             if candidate is None:
                 excluded += 1
                 continue
@@ -192,7 +202,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
                          include_chat: bool = False,
                          now: float | None = None, max_age_s: float = 86400,
                          care_team_as_of: float | None = None,
-                         index: MetadataIndex | None = None) -> dict[str, JSON]:
+                         index: MetadataIndex | None = None,
+                         name_failed_item: bool = False) -> dict[str, JSON]:
     """Show last complete data as historical after failures/expiry, never as current.
 
     Reads ledger or snapshot only. Empty is a complete empty acquisition; unknown
@@ -202,12 +213,14 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
     omitted/False never inspects chat. No identity matching or authority is assigned.
     Attempts are selected through a MetadataIndex (built here, or ``index``, one of this connection and
     patient, to share across many targets of one patient); care_team_as_of and consultations keep their own
-    queries, whose predicates differ.
+    queries, whose predicates differ. For a list that already displays the item definitions,
+    name_failed_item also names a never-successful read when its stored pin still matches.
     """
     from mcs_contract import valid_id as _valid_id
 
     try:
         invalid = (type(show_names) is not bool or type(include_chat) is not bool
+            or type(name_failed_item) is not bool or (name_failed_item and dataset != "observation_values")
             or (include_chat and dataset not in CLINICAL_DATASETS)
             or type(max_age_s) not in (int, float)
             or not math.isfinite(max_age_s) or max_age_s < 0
@@ -394,6 +407,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
                 provenance["complete_artifact_id"] = complete["artifact_id"]
             if care_team_as_of is not None:
                 result["complete_artifact_id"] = complete["artifact_id"]
+        elif name_failed_item and result["state"] == "failed":
+            result["definition"] = _failed_item_definition(index, target, item_id, latest["content"], now, max_age_s)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError, SchemaError):
         result.update(state="unknown", reason="artifact_invalid", rows=[],
                       definition=None, http_status=None, attempted_at=None,
@@ -409,6 +424,22 @@ def _check_roster_scope(record, entity_id):
             or record["entity_id"] != entity_id
             or record.get("item_id") is not None):
         raise SchemaError("metadata view: roster scope invalid")
+
+
+def _failed_item_definition(index, target, item_id, content, now, max_age_s):
+    """Name a failed attempt only from its verified item list, never from a failed response."""
+    from mcs_contract import valid_id
+    from mcs_util import strict_json
+    try:
+        attempt = strict_json(content)
+        pin = attempt.get("definition_source_artifact_id")
+        if not valid_id(pin) or not _definition_pin_mapped(
+                index.db, index.project_id, target, item_id, attempt, pin, index=index, now=now, max_age_s=max_age_s):
+            return None
+        matches = [row for row in index.definition(now, max_age_s)["rows"] if row["lab_test_item"]["id"] == item_id]
+        return matches[0] if len(matches) == 1 else None
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError, SchemaError):
+        return None  # A damaged reference does not erase the failed attempt or its reason.
 
 
 def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, index, now, max_age_s):

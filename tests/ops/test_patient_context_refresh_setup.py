@@ -548,6 +548,46 @@ def test_malformed_stored_count_is_unknown_not_zero(stored_ledger, monkeypatch, 
     assert '作成の処理が保存した値も読めません' in setup_doctor._context_refresh_lines(report)[0]
 
 
+@pytest.mark.parametrize('stored_time', [1_800_003_600.0, 10**400])
+def test_worker_replaces_an_unreadable_future_count(stored_ledger, monkeypatch, stored_time):
+    clock = _Clock(wall=1_800_000_000.0)
+    _past_startup(stored_ledger, monkeypatch, clock)
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'recorded'
+    [stored] = _stored_rows(stored_ledger)
+    stored_ledger.db.execute("UPDATE artifacts SET content=? WHERE kind=?",
+                             (json.dumps({**stored, 'computed_at': stored_time}), patient_context_refresh_state.WORK_COUNTS))
+    stored_ledger.db.commit()
+    assert patient_context_status.recorded_work_counts(stored_ledger.db, clock.wall)['state'] == 'invalid'
+    _patients(stored_ledger, 1)
+    clock.mono += patient_context_refresh.STATUS_RECORD_INTERVAL_S
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'recorded'
+    report = patient_context_status.recorded_work_counts(stored_ledger.db, clock.wall)
+    assert report['state'] == 'fresh' and report['patients'] == 1 and report['computed_at'] == clock.wall
+
+
+def test_clock_correction_during_a_count_restarts_it_without_waiting_an_interval(stored_ledger, monkeypatch):
+    clock = _Clock(wall=1_800_000_000.0)
+    _past_startup(stored_ledger, monkeypatch, clock)
+    # This unit starts the count but has no time for its first read.
+    deadline = clock.mono + patient_context_refresh_state.COMMIT_MARGIN
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=deadline) == 'busy'
+    clock.wall -= 3600
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'counting'
+    assert _stored_rows(stored_ledger) == []
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'recorded'
+    assert _stored_rows(stored_ledger)[0]['computed_at'] == clock.wall
+
+
+def test_a_count_within_reader_clock_skew_is_preserved(stored_ledger, monkeypatch):
+    clock = _Clock(wall=1_800_000_000.0)
+    _past_startup(stored_ledger, monkeypatch, clock)
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'recorded'
+    clock.wall -= 300
+    clock.mono += patient_context_refresh.STATUS_RECORD_INTERVAL_S
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'fresh'
+    assert _stored_rows(stored_ledger)[0]['computed_at'] == clock.wall + 300
+
+
 def test_a_count_too_long_for_one_unit_finishes_over_later_units(stored_ledger, monkeypatch):
     _patients(stored_ledger, 24, archived=3)
     whole = patient_context_refresh_readiness.status(stored_ledger.db, {})

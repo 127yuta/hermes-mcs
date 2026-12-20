@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "巡回に入居者を追加するときに訪問種別を確認できるように修正",
+  "summary": "巡回に入居者を追加するとき、中止した訪問の種別が誤って使われることがありました。中止以外の訪問の種別が1つなら、その種別を初めに表示します。複数ある場合や訪問が残っていない場合は、種別を選んで追加できます。",
+  "upgrade": "追加の設定は不要です。既存の訪問は変更しません。",
+  "details": [
+    "追加する方と訪問種別を確認画面に表示します。訪問をすべて個別の予定に移した巡回にも追加できます。",
+    "種別を省略する従来のAPIでは、対象の種別が複数あると保存せずに選択を求めます。全件中止の場合は、従来の呼び出しに限り、中止した訪問の種別が1つなら引き継ぎます。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_rounds.py", "mcs/views/local_chat/schedule.js", "tests/homecare/test_homecare_rounds.py", "tests/views/local_chat_dom_checks.js"]
+}

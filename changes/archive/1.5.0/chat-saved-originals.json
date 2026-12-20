@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "「あとで確認」の一覧と比較で原文より先に要約を表示",
+  "summary": "一時保存の一覧には要約か取得状況を表示します。2件を比較するときは、それぞれの原文を初めは閉じ、比較したまま片方ずつ開けます。長い投稿も下までスクロールできます。",
+  "upgrade": "追加の操作は不要です。従来の「原文を開く」から詳細を開くこともできます。",
+  "details": ["比較する投稿の再照合と権限確認は従来どおりです。要約が未完成の場合も、一覧に本文を抜き出しません。"],
+  "refs": ["mcs/views/local_chat/app.js", "mcs/views/local_chat/chat.js", "mcs/views/local_chat/mcs.css", "tests/views/local_chat_dom_checks.js"]
+}

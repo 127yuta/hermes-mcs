@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "点眼・点耳・点鼻と記入した部位の食い違いを知らせる",
+  "summary": "点眼に「右耳」など、用法と異なる部位を記入した場合は登録を止め、該当する補足欄へ移動できます。",
+  "details": [
+    "左右だけの記載や注意文から部位を推測しません。明確に部位だけが書かれた補足を照合します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_directions.py",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "tests/homecare/test_pharmacy_direction_constraints.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

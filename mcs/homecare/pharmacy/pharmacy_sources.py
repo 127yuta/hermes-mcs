@@ -13,10 +13,24 @@ from mcs_util import positive, search_fold
 STRIP_WORDS = ("医療法人", "一般社団法人", "社団法人", "公益財団法人", "財団法人", "株式会社", "有限会社", "法人")
 
 
+def _spelling_keys(name, department):
+    """The write key, followed by the old ambiguous key only for spellings containing a pipe."""
+    folded = search_fold(name or "")
+    if not folded:
+        return ()
+    dept = search_fold(department or "")
+    legacy = f"{folded}|{dept}"
+    if legacy.count("|") == 1:
+        return (legacy,)
+    # Every old key has a literal pipe. Escaping it in JSON keeps the two formats disjoint.
+    encoded = json.dumps([folded, dept], ensure_ascii=False, separators=(",", ":")).replace("|", r"\u007c")
+    return encoded, legacy
+
+
 def fold_of(name, department=""):
     """The key two spellings share when they mean the same source; empty name folds to empty."""
-    folded = search_fold(name or "")
-    return f"{folded}|{search_fold(department or '')}" if folded else ""
+    keys = _spelling_keys(name, department)
+    return keys[0] if keys else ""
 
 
 def group_key(source_key, institution, department):
@@ -46,12 +60,19 @@ def get(db, source_id):
     return dict(row)
 
 
+def _spelling(db, keys):
+    """An old joined key can refer to a different split between institution and department."""
+    for key in keys:
+        row = db.execute("SELECT source_id, merged_into, name, department FROM pharmacy_rx_sources WHERE fold_key=?",
+                         (key,)).fetchone()
+        if row and (key == keys[0] or fold_of(row["name"], row["department"]) == keys[0]):
+            return row
+    return None
+
+
 def find(db, name, department=""):
     """The surviving source id of this spelling without creating one; None without a spelling or a record."""
-    key = fold_of(name, department)
-    if not key:
-        return None
-    found = db.execute("SELECT source_id, merged_into FROM pharmacy_rx_sources WHERE fold_key=?", (key,)).fetchone()
+    found = _spelling(db, _spelling_keys(name, department))
     return (found["merged_into"] or found["source_id"]) if found else None
 
 
@@ -59,20 +80,23 @@ def link_or_create_tx(db, name, department=""):
     """The source record for this spelling inside a caller's transaction: linked when folded equal, else created."""
     if not db.in_transaction:
         raise RuntimeError("source write outside transaction")
-    key = fold_of(name, department)
-    if not key:
+    keys = _spelling_keys(name, department)
+    if not keys:
         return None
-    found = find(db, name, department)
+    # Store the entered spelling. Readers follow merged_into until the merge is undone.
+    found = _spelling(db, keys)
     if found is not None:
-        return found
+        return found["source_id"]
     now = time.time()
     try:
         return db.execute("INSERT INTO pharmacy_rx_sources(name,department,fold_key,created_at,updated_at) VALUES(?,?,?,?,?)",
-                          (name.strip(), (department or "").strip(), key, now, now)).lastrowid
+                          (name.strip(), (department or "").strip(), keys[0], now, now)).lastrowid
     except sqlite3.IntegrityError:
         # A concurrent write won the unique key; use its row.
-        found = db.execute("SELECT source_id, merged_into FROM pharmacy_rx_sources WHERE fold_key=?", (key,)).fetchone()
-        return found["merged_into"] or found["source_id"]
+        found = _spelling(db, keys)
+        if found is None:
+            raise
+        return found["source_id"]
 
 
 def for_office(db):
@@ -85,21 +109,39 @@ def for_patient(db, patient_id):
     """The sources one patient's effective prescriptions used, for picking first in the input."""
     from pharmacy_prescriptions import EFFECTIVE  # deferred: prescriptions imports this module
     return [dict(row) for row in db.execute(
-        "SELECT DISTINCT s.* FROM pharmacy_rx_sources s JOIN pharmacy_prescriptions p ON p.source_id=s.source_id "
+        "SELECT DISTINCT s.* FROM pharmacy_prescriptions p JOIN pharmacy_rx_sources a ON p.source_id=a.source_id "
+        "JOIN pharmacy_rx_sources s ON s.source_id=coalesce(a.merged_into, a.source_id) "
         f"WHERE p.patient_id=? AND {EFFECTIVE} ORDER BY s.source_id DESC", (patient_id,))]
 
 
-def previous_for_patient(db, patient_id):
+def previous_for_patient(db, patient_id, *, used=()):
     """Latest usable draft source per institution/department, even beyond the first history page.
 
     Follow merged sources in the same way as key_of. Unlinked history keeps the recorded spelling.
     Read only the choice labels and versions here, never every prescription's lines.
     """
     from pharmacy_prescriptions import EFFECTIVE
+
+    def key(row):
+        return group_key(row["effective_source_id"], row["institution"], row["department"])
+
+    excluded = set()
+    if used:
+        # A source may have been merged since the last save. Its latest record need
+        # not be one of the records used in this sitting. Resolve all of them at once.
+        rows = db.execute("""
+            SELECT coalesce(s.merged_into,p.source_id) AS effective_source_id,p.institution,p.department
+            FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING (source_id)
+            WHERE p.patient_id=? AND p.prescription_id IN (SELECT value FROM json_each(?))""",
+                          (patient_id, json.dumps(sorted(used)))).fetchall()
+        if len(rows) != len(used):
+            raise ValueError("not_found")
+        excluded = {key(row) for row in rows}
     return [dict(row) for row in db.execute(f"""
-        SELECT patient_id, prescription_id, version, issued_on, institution, department, prescription_kind
+        SELECT patient_id, prescription_id, version, issued_on, institution, department, prescription_kind,
+               effective_source_id
         FROM (
-          SELECT p.*, row_number() OVER (
+          SELECT p.*, coalesce(s.merged_into, p.source_id) AS effective_source_id, row_number() OVER (
             PARTITION BY coalesce(s.merged_into, p.source_id),
                          CASE WHEN p.source_id IS NULL THEN p.institution END,
                          CASE WHEN p.source_id IS NULL THEN p.department END
@@ -107,7 +149,8 @@ def previous_for_patient(db, patient_id):
           ) AS rank
           FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING (source_id)
           WHERE p.patient_id=? AND {EFFECTIVE}
-        ) WHERE rank=1 ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))]
+        ) WHERE rank=1 ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))
+            if not excluded or key(row) not in excluded]
 
 
 def institution_names(db, patient_id):

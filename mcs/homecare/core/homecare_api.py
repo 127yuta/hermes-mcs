@@ -4,12 +4,14 @@ Module routes will live under api/hc/<module>/ and reach core records only throu
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import functools
 import hashlib
 from itertools import islice
 import json
 import sqlite3
 
+import homecare_locations
 import homecare_registry
 import patient_channels
 import homecare_links as links
@@ -70,14 +72,14 @@ import homecare_tasks
 import homecare_urgent
 
 # Fixed, non-clinical codes the browser may see; a module declares its own in ``Module.errors`` (#1025).
-ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already_assigned", "actor_required",
+ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
                     "project_not_allowed", "patient_not_linked", "patient_link_ambiguous", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
-                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
+                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "upload_floor_invalid", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive", "stale_client"})
 
@@ -121,8 +123,8 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
     if route == "file":
         # Serving writes the view record first; a file whose view cannot be recorded is never returned.
         viewer = params.get("actor")
-        links.require_row_patient_scope(db, "patient_files", "file_id", _id(params.get("id")), allowed)
-        row, content = homecare_files.serve(db, _id(params.get("id")), actor=int(viewer) if viewer else None)
+        file_id = _id(params.get("id"))
+        row, content = homecare_files.serve(db, file_id, actor=int(viewer) if viewer else None, allowed=allowed)
         return homecare_outputs.OutputPayload(content, homecare_files.MIMES[row["format"]],
                                      (("Content-Disposition", f"inline; filename=\"file.{row['format']}\""),))
     with read_snapshot(db):
@@ -220,9 +222,7 @@ def _check_proposal_scope(db, params, ids):
 
 
 def _read_visit_proposal(db, params, ctx):
-    origin = None
-    if params.get("origin_lat") and params.get("origin_lon"):
-        origin = (float(params["origin_lat"]), float(params["origin_lon"]))
+    origin = homecare_locations.optional_coordinates(params.get("origin_lat"), params.get("origin_lon"))
     ids = [int(p) for p in str(params.get("patients") or "").split(",") if p.strip()]
     _check_proposal_scope(db, params, ids)
     return {"proposal": proposals.propose(db, ctx.registry, params.get("day") or "", ids,
@@ -327,6 +327,22 @@ def _read_free_slots(db, params, ctx):
     return {"slots": homecare_schedule.free_slots(db, ctx.registry, day, minutes, kind=kind)}
 
 
+def _visit_day(db, row):
+    patient, day = row["patient_id"], row["visit_date"]
+    others = [v for v in visits.for_dates(db, patient, [day])[day] if v["visit_id"] != row["visit_id"]]
+    absence = homecare_absences.active_on(db, day, [patient]).get(patient)
+    kind = absence["kind"] if absence else None
+    snapshot = json.dumps([patient, day, others, kind], sort_keys=True).encode()
+    return {"same_day": others, "absence_kind": kind, "day_token": hashlib.sha256(snapshot).hexdigest()}
+
+
+def _check_saved_visit(db, body, record, allowed):
+    links.require_patient_scope(db, record["patient_id"], allowed)
+    # Older clients and edits without a preview omit the token.
+    if "expected_day_token" in body and body["expected_day_token"] != _visit_day(db, record)["day_token"]:
+        raise homecare_store.Conflict("version_conflict")
+
+
 def _read_visit_move_preview(db, params, ctx):
     """Preview a new or existing planned visit. A note or other free text never belongs in this URL."""
     if ("id" in params) == ("patient" in params):
@@ -339,6 +355,7 @@ def _read_visit_move_preview(db, params, ctx):
                "status": "planned", "visit_date": None, "start_time": None, "staff_id": None}
     else:
         row = visits.visit(db, _id(params["id"]))
+        links.require_patient_scope(db, row["patient_id"], ctx.allowed)
     day = params.get("visit_date") or row["visit_date"]
     if not records.calendar_date(day):
         raise ValueError("bad_request")
@@ -363,17 +380,14 @@ def _read_visit_move_preview(db, params, ctx):
     hypothetical = dict(row, visit_date=day, staff_id=staff, start_time=start_time)
     if params.get("as_planned") == "1":
         hypothetical["status"] = "planned"
-    separate = creating or (row["visit_date"], row["staff_id"]) != (day, staff) or visits.leaves_round(row, hypothetical)
+    detached = visits.leaves_round(db, row, hypothetical)
+    separate = creating or (row["visit_date"], row["staff_id"]) != (day, staff) or detached
     if not separate and row["status"] != "planned" and hypothetical["status"] == "planned":
         # Restoring the last cancelled or completed member adds one stop, rejoining a live round adds none.
         separate = row["round_id"] is None or db.execute(
             "SELECT 1 FROM visits WHERE round_id=? AND status='planned' AND staff_id=? AND visit_date=? LIMIT 1",
             (row["round_id"], staff, day)).fetchone() is None
-    patient = row["patient_id"]
-    others = visits.for_dates(db, patient, [day])[day]
-    absence = homecare_absences.active_on(db, day, [patient]).get(patient)
-    return {"same_day": [v for v in others if v["visit_id"] != row["visit_id"]],
-            "absence_kind": absence["kind"] if absence else None,
+    return {**_visit_day(db, hypothetical), "leaves_round": detached,
             "preview": {key: hypothetical[key] for key in
                         ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
             "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)}
@@ -428,20 +442,39 @@ def _read_history_batch(db, params, ctx):
     return homecare_history.of_batch(db, _id(params.get("id")))
 
 
+def _day_cards(db, items, day, allowed, *, schedule):
+    """Enrich only visible visits. The schedule needs display fields, not editable records."""
+    scope = links.in_scope_patient_ids(db, allowed)
+    if scope is not None:
+        items = [row for row in items if row["patient_id"] in scope]
+    ids = [row["patient_id"] for row in items]
+    residencies = homecare_facilities.residencies_on(db, ids, day)
+    conditions = homecare_conditions.primary_of(db, ids)
+    allergies = homecare_conditions.allergies_of(db, ids)
+    if schedule:
+        residencies = {pid: {"label": stay["label"]} for pid, stay in residencies.items()}
+        allergies = {pid: {
+            "items": [{key: item[key] for key in ("kind", "cause", "symptom")} for item in data["items"]],
+            "none": {kind: {"confirmed_on": marker["confirmed_on"]} for kind, marker in data["none"].items()},
+        } for pid, data in allergies.items()}
+    else:
+        memos = homecare_memos.for_visits(db, [row["visit_id"] for row in items])
+        for row in items:
+            row["memo"] = memos.get(row["visit_id"])
+    for row in items:
+        pid = row["patient_id"]
+        row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
+                   allergies=allergies.get(pid))
+    return items
+
+
 def _read_visits(db, params, ctx):
     visit_id = _id(params["visit"]) if "visit" in params else None
     if params.get("date"):
         if visit_id is not None or "on" in params:
             raise ValueError("bad_request")
         items = visits.for_day(db, params["date"])
-        residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in items], params["date"])
-        conditions = homecare_conditions.primary_of(db, [row["patient_id"] for row in items])
-        allergies = homecare_conditions.allergies_of(db, [row["patient_id"] for row in items])
-        memos = homecare_memos.for_visits(db, [row["visit_id"] for row in items])
-        return {"items": [{**row, "current_residency": residencies.get(row["patient_id"]),
-                           "primary_condition": conditions.get(row["patient_id"]),
-                           "allergies": allergies.get(row["patient_id"]),
-                           "memo": memos.get(row["visit_id"])} for row in items]}
+        return {"items": _day_cards(db, items, params["date"], ctx.allowed, schedule=False)}
     patient_id = _id(params.get("patient"))
     conditions = homecare_conditions.primary_of(db, [patient_id])
     allergies = homecare_conditions.allergies_of(db, [patient_id])
@@ -456,6 +489,8 @@ def _read_visits(db, params, ctx):
                  "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id),
                  "memo": memos.get(row["visit_id"])} for row in rows]
     result = records.page(_visit_page, params, size=50)
+    if visit_id is None:
+        result["history_revision"] = visits.history_revision(db, patient_id)
     if visit_id is None and str(params.get("offset", 0)) == "0":
         # The first page carries the next planned visit, whatever day the list is narrowed to.
         upcoming = visits.upcoming(db, patient_id, visits.site_today(), limit=1)
@@ -477,10 +512,19 @@ def _read_days(db, params, ctx):
 
 
 def _read_sheet(db, params, ctx):
-    return sheet(db, _id(params.get("patient")), registry=ctx.registry, mcs_patients=ctx.mcs_patients, allowed=ctx.allowed)
+    patient_id = _id(params.get("patient"))
+    part = params.get("part")
+    if part not in (None, "overview", "details"):
+        raise ValueError("bad_request")
+    scope, actor = _ledger_scope(params)
+    today = visits.site_today()
+    if scope != "all" and patient_id not in homecare_scope.scope_patients(db, scope, actor=actor, today=today):
+        raise ValueError("bad_scope")
+    return sheet(db, patient_id, registry=ctx.registry, mcs_patients=ctx.mcs_patients,
+                 allowed=ctx.allowed, today=today, part=part)
 
 
-def _sheet_sources(db, params, ctx):
+def _sheet_sources(db, params, ctx, *, workspace=False):
     """Check the currently selected patient filter and look up the possible links on each page.
 
     The chat deck's columns know the MCS room but not the ledger patient; with only ``project``
@@ -499,13 +543,15 @@ def _sheet_sources(db, params, ctx):
     project = _id(params.get("project")) if "project" in params else None
     if project is not None and ctx.allowed is not None and project not in ctx.allowed:
         raise ValueError("project_not_allowed")
-    if patient_id is None:
-        rows = links.reserved_rows(db, project=project) if project is not None else []
+    if project is not None and (patient_id is None or workspace):
+        rows = links.reserved_rows(db, project=project)
         patients = sorted({row["patient_id"] for row in rows})
         if len(patients) > 1:
             raise ValueError("patient_link_ambiguous")
         if not patients:
-            raise ValueError("patient_not_linked")
+            raise ValueError("patient_not_linked" if patient_id is None else "project_not_allowed")
+        if workspace and (patient_id not in (None, patients[0]) or any(row["kind"] != "patient_room" for row in rows)):
+            raise ValueError("project_not_allowed")
         patient_id = patients[0]
     if visible is not None and patient_id not in visible:
         raise ValueError("bad_scope")
@@ -522,12 +568,8 @@ def _read_sheet_timeline(db, params, ctx):
     shortcut = "shortcut" in params
     if shortcut and (params["shortcut"] != "1" or cursor is not None or expected is None):
         raise ValueError("bad_request")
-    if cursor or shortcut:
-        patient = {"patient_id": patient_id}
-    else:
-        row = records.get(db, "patient", patient_id)
-        patient = {key: row[key] for key in ("patient_id", "name", "kana", "status", "birth_date")}
-    missing = {"patient": patient, "mcs": {"project_id": None}}
+    # Echo only the caller's own identifier until the current room has been verified.
+    missing = {"patient": {"patient_id": patient_id} if "patient" in params else {}, "mcs": {"project_id": None}}
     if not projects or expected is not None and expected not in projects:
         return missing
     with ctx.sheet_reader(projects) as (rooms, render):
@@ -536,6 +578,10 @@ def _read_sheet_timeline(db, params, ctx):
         if not project or expected is not None and project != expected:
             return missing
         timeline = render(channel, timeline=True, cursor=cursor)
+        patient = {"patient_id": patient_id}
+        if not cursor and not shortcut:
+            row = records.get(db, "patient", patient_id)
+            patient = {key: row[key] for key in ("patient_id", "name", "kana", "status", "birth_date")}
         if shortcut:
             channel = {key: channel[key] for key in ("project_id", "project_ids", "kind") if key in channel}
         # The browser checks the envelope's generation before it accepts any part of an MCS response.
@@ -549,25 +595,80 @@ def _sheet_page(page):
     return int(page)
 
 
-def _read_sheet_post(db, params, ctx):
-    """Read a post from its original room, only while the chart still displays that room."""
-    patient_id, projects = _sheet_sources(db, params, ctx)
+@contextmanager
+def _sheet_post_source(db, params, ctx, *, chat=False):
+    patient_id, projects = _sheet_sources(db, params, ctx, workspace=chat)
     source, message = _id(params.get("project")), _id(params.get("message"))
-    part = params.get("part")
-    if (part not in ("evidence", "thread", "attachments", "meds")
-            or "cursor" in params and (part not in ("thread", "attachments") or not params["cursor"])
-            or "page" in params and part != "meds"):
-        raise ValueError("bad_request")
     if source not in projects or ctx.allowed is not None and source not in ctx.allowed:
         raise ValueError("project_not_allowed")
     with ctx.sheet_reader(projects) as (rooms, render):
         channel = _sheet_channel(db, patient_id, rooms, (), ctx.allowed)
         if source not in channel.get("project_ids", (channel.get("project_id"),)):
             raise ValueError("project_not_allowed")
+        if chat and channel.get("kind") != "patient_room":
+            raise ValueError("project_not_allowed")
+        yield patient_id, channel, render, source, message
+
+
+def require_sheet_attachment(db, params, *, allowed, sheet_reader, projects, chat):
+    """Recheck the displayed patient and complete channel before opening an original."""
+    ctx = homecare_registry.context(allowed=allowed, sheet_reader=sheet_reader)
+    with read_snapshot(db):
+        links.require_params_in_scope(db, allowed, params)
+        with _sheet_post_source(db, params, ctx, chat=chat) as (_, channel, render, source, message):
+            if tuple(channel.get("project_ids", [channel["project_id"]])) != projects:
+                raise ValueError("project_not_allowed")
+            render(channel, part="original", source=source, message=message)
+
+
+def _read_sheet_post(db, params, ctx):
+    """Read a post from its original room, only while the chart still displays that room."""
+    part = params.get("part")
+    if (part not in ("evidence", "thread", "attachments", "meds")
+            or "cursor" in params and (part not in ("thread", "attachments") or not params["cursor"])
+            or "page" in params and part != "meds"):
+        raise ValueError("bad_request")
+    with _sheet_post_source(db, params, ctx) as (patient_id, channel, render, source, message):
         data = render(channel, part=part, source=source, message=message,
                       cursor=params.get("cursor"), page=_sheet_page(params.get("page", "0")))
         return {"patient_id": patient_id, "mcs": channel, "data": data,
                 "snapshot": data["snapshot"], "warnings": data.get("warnings")}
+
+
+def _read_patient_workspace(db, params, ctx):
+    """The care-board chat workspace: the ledger sheet, module material and source-linked MCS review queues."""
+    part = params.get("part")
+    if part not in (None, "chat"):
+        raise ValueError("bad_request")
+    patient_id, projects = _sheet_sources(db, params, ctx, workspace=True)
+    project = _id(params["project"]) if "project" in params else None
+    with ctx.sheet_reader(projects) as (rooms, render):
+        rooms = tuple(rooms)
+        if project is not None:
+            channel = _sheet_channel(db, patient_id, rooms, (), ctx.allowed)
+            if (channel.get("kind") != "patient_room"
+                    or project not in channel.get("project_ids", [channel["project_id"]])
+                    or not links.patient_in_scope(db, patient_id, ctx.allowed)):
+                raise ValueError("project_not_allowed")
+        result = sheet(db, patient_id, registry=ctx.registry, mcs_patients=lambda: rooms, allowed=ctx.allowed,
+                       part=part)
+        if result.get("clinical_restricted") is True:
+            return result
+        hook = "compact_chat_workspace" if part == "chat" else "chat_workspace"
+        result["workspace_modules"] = {
+            module.name: read(db, patient_id)
+            for module in ctx.registry.modules if (read := getattr(module.api, hook, None)) is not None
+        }
+        result["review"] = None
+        channel = result["mcs"]
+        if channel.get("kind") != "patient_room" or channel["project_id"] is None:
+            return result
+        data = render(channel, review=True)
+        result["review"] = data["review"]
+        result["snapshot"] = data["snapshot"]
+        if data.get("project_ids"):
+            result["review_project_ids"] = data["project_ids"]
+    return result
 
 
 def _read_sheet_brief(db, params, ctx):
@@ -621,7 +722,10 @@ def _read_facility_candidates(db, params, ctx):
 
 
 def _read_schedule(db, params, ctx):
-    return homecare_schedule.for_day(db, params.get("date") or visits.site_today())
+    day = params.get("date") or visits.site_today()
+    result = homecare_schedule.for_day(db, day)
+    result["visits"] = _day_cards(db, result["visits"], day, ctx.allowed, schedule=True)
+    return result
 
 
 def _read_rounds(db, params, ctx):
@@ -763,33 +867,37 @@ def _read_patient(db, params, ctx):
             and not channel.get("on_hold") and not channel.get("restricted")
             and any(module.name == "pharmacy" for module in ctx.registry.modules)):
         ids = links.channel_projects(db, project)
-        confirmed = links.confirmed_sources(db, patient_id=patient_id)
+        confirmed = links.confirmed_sources(db, patient_id=patient_id, rooms=patient_channels.related(scope, ids))
         if all(pid in scope for pid in ids) and any((patient_id, pid) not in confirmed for pid in ids):
             channel["confirm_revision"] = _room_preview(scope, project, link["kind"], ids)["revision"]
     # Keep the version pin for a stale write, never the hidden source or a staff note about it.
     history = [entry if (entry["project_id"] in scope or ctx.allowed is None and entry["link_id"] > 0)
                else {"link_id": entry["link_id"]} for entry in history]
+    # A staff member can still link an unlinked patient or review a hold. That
+    # workflow needs the identity and revision, never the clinical sections.
+    link_data = {
+        "mcs": {"project_id": project, **_link_shape(db, link, count_residents=(
+            link is not None and (ctx.allowed is None or link["project_id"] in ctx.allowed))), **channel},
+        "history": history,
+        "candidates": [] if link else links.candidates(db, patient_id, scope.values()),
+    }
+    if not links.patient_in_scope(db, patient_id, ctx.allowed):
+        keys = ("patient_id", "version") if channel.get("out_of_scope") else ("patient_id", "version", "name")
+        return {"patient": {key: row[key] for key in keys}, "clinical_restricted": True, **link_data}
     row = {**row, "current_residency": homecare_facilities.residencies_on(db, [patient_id], visits.site_today()).get(patient_id)}
     row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
     row["conditions"] = homecare_conditions.for_patient(db, patient_id)
     row["allergies"] = homecare_conditions.allergies_for_patient(db, patient_id)
+    row["allergies_digest"] = homecare_conditions.allergies_digest(patient_id, row["allergies"])
     if params.get("profile") == "1":
         row["profile"] = homecare_profiles.for_patient(db, patient_id)
     sections = None
     if params.get("register") == "1" or params.get("visits") == "1":
         sections = _register_sections(db, ctx, patient_id, visits_only=params.get("register") != "1")
-    return {"patient": row,
+    return {"patient": row, **link_data,
             **({"register": sections} if sections is not None else {}),
-            # A group room's resident count aggregates the room's other residents: it is only built
-            # while the room is inside the viewer's launch scope.
-            "mcs": {"project_id": project,
-                    **_link_shape(db, link, count_residents=(
-                        link is not None and (ctx.allowed is None or link["project_id"] in ctx.allowed))),
-                    **channel},
-            "history": history,
             "team": team.current(db, patient_id),
-            "absences": homecare_absences.for_patient(db, patient_id),
-            "candidates": [] if link else links.candidates(db, patient_id, scope.values())}
+            "absences": homecare_absences.for_patient(db, patient_id)}
 
 
 def _read_profile_fields(db, params, ctx):
@@ -981,7 +1089,8 @@ def _read_staff_offboarding(db, params, ctx):
     # one staff member's remaining visits, tasks and duties across every patient.
     actor = _id(params.get("actor"))
     records.require_actor(db, actor, admin=True)
-    return records.staff_offboarding_summary(db, _id(params.get("staff_id")), today=visits.site_today())
+    staff_id = _id(params.get("staff_id"))
+    return records.staff_offboarding_summary(db, staff_id, registry=ctx.registry)
 
 
 def _read_audit_log(db, params, ctx):
@@ -1053,6 +1162,7 @@ READS = {
     "visits": homecare_registry.read(_read_visits, subject="office"),
     "days": homecare_registry.read(_read_days, subject="office"),
     "sheet": homecare_registry.read(_read_sheet, subject="self"),
+    "patient-workspace": homecare_registry.read(_read_patient_workspace, subject="self"),
     "sheet-brief": homecare_registry.read(_read_sheet_brief, subject="patient"),
     "sheet-timeline": homecare_registry.read(_read_sheet_timeline, subject="patient"),
     "sheet-post": homecare_registry.read(_read_sheet_post, subject="patient"),
@@ -1117,11 +1227,12 @@ def _check_link(db, project, scope, allowed, request, *, index=None):
     """Check both single and batch confirmations inside the link transaction."""
     kind = _link_kind(project, allowed, scope)
     ids = _check_channel_scope(db, project, allowed)
-    links.require_available(db, ids, rooms=patient_channels.related(scope, ids, index=index))
+    rooms = patient_channels.related(scope, ids, index=index)
+    links.require_available(db, ids, rooms=rooms)
     preview = _room_preview(scope, project, kind, ids)
     if "expected_room" in request and request["expected_room"] != preview["revision"]:
         raise homecare_store.Conflict("version_conflict")
-    return kind, ids if "expected_room" in request else ()
+    return kind, ids if "expected_room" in request else (), rooms
 
 
 def _patient_channel(db, patient_id, scope, *, allowed=None):
@@ -1210,7 +1321,9 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
         return spec["handler"](db, body, op, ctx)
     module, _, sub_op = op.partition("/")
     if sub_op:
-        return registry.module(module).api.write(db, sub_op, body, actor=body.get("actor"), registry=registry)
+        api = registry.module(module).api
+        return api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
+                         staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
     raise ValueError("bad_request")
 
 
@@ -1794,14 +1907,25 @@ def _write_notice_unack(db, body, op, ctx):
 
 def _write_visit_create(db, body, op, ctx):
     actor = body.get("actor")
-    created = visits.create(db, ctx.registry, body.get("values"), actor=actor)
+    with transaction(db):
+        values = body.get("values")
+        if isinstance(values, dict):
+            links.require_patient_scope(db, values.get("patient_id"), ctx.allowed)
+        created = visits.create(db, ctx.registry, values, actor=actor)
+        _check_saved_visit(db, body, created, ctx.allowed)
     return {"record": created, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, created)}
 
 
 def _write_visit_update(db, body, op, ctx):
     actor = body.get("actor")
-    updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
-                            expected_version=body.get("expected_version"), actor=actor)
+    with transaction(db):
+        visit_id = _id(body.get("id"))
+        if ctx.allowed is not None:
+            links.require_patient_scope(db, visits.visit(db, visit_id)["patient_id"], ctx.allowed)
+        updated = visits.update(db, ctx.registry, visit_id, body.get("values"),
+                                expected_version=body.get("expected_version"), actor=actor,
+                                expected_leaves_round=body.get("expected_leaves_round"))
+        _check_saved_visit(db, body, updated, ctx.allowed)
     return {"record": updated, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, updated)}
 
 
@@ -1946,7 +2070,7 @@ def _write_link(db, body, op, ctx):
     patient = _id(body.get("patient"))
     with transaction(db):
         if op == "link":
-            kind, reviewed = _check_link(db, project, scope, ctx.allowed, body)
+            kind, reviewed, rooms = _check_link(db, project, scope, ctx.allowed, body)
             confirm = body.get("confirm_current", False)
             pins = {"expected_history", "expected_patient_version", "expected_room"}
             if type(confirm) is not bool or confirm and not pins.issubset(body):
@@ -1960,7 +2084,7 @@ def _write_link(db, body, op, ctx):
         _check_patient_decision(db, patient, body)
         if op == "link":
             links.link_tx(db, patient, project, actor=actor, reason=body.get("reason", ""), kind=kind,
-                          reviewed=reviewed, confirm_current=confirm)
+                          reviewed=reviewed, confirm_current=confirm, rooms=rooms)
         else:
             links.unlink_tx(db, patient, project, actor=actor, reason=body.get("reason", ""))
     return {"ok": True}
@@ -1983,9 +2107,9 @@ def _write_link_bulk(db, body, op, ctx):
                 raise ValueError("bad_request")
             patient, project = _id(item.get("patient")), _id(item.get("project"))
             with transaction(db):
-                kind, reviewed = _check_link(db, project, scope, ctx.allowed, item, index=index)
+                kind, reviewed, rooms = _check_link(db, project, scope, ctx.allowed, item, index=index)
                 _check_patient_decision(db, patient, item)
-                links.link_tx(db, patient, project, actor=actor, reason=reason, kind=kind, reviewed=reviewed)
+                links.link_tx(db, patient, project, actor=actor, reason=reason, kind=kind, reviewed=reviewed, rooms=rooms)
             results.append({"patient": patient, "project": project, "ok": True})
         except homecare_store.Conflict as error:
             results.append({"patient": patient, "project": project, "ok": False, "error": str(error)})
@@ -2284,23 +2408,45 @@ def _sheet_channel(db, patient_id, rooms, recent, allowed):
             **_link_shape(db, link), **channel}
 
 
-def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, allowed=None):
+def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, allowed=None, part=None):
     """What to have in hand on a visit: the record, care team, recent and next visits, each module's part and
     the linked MCS room when it is inside the launch scope."""
-    patient = records.get(db, "patient", patient_id)
+    if part == "chat":
+        patient = db.execute("SELECT patient_id, name, caution_note, version FROM patients WHERE patient_id=?",
+                             (patient_id,)).fetchone()
+        if patient is None:
+            raise ValueError("not_found")
+        patient = dict(patient)
+    else:
+        patient = records.get(db, "patient", patient_id)
+    if not links.patient_in_scope(db, patient_id, allowed):
+        return {"patient": {"patient_id": patient_id}, "clinical_restricted": True,
+                "mcs": _sheet_channel(db, patient_id, mcs_patients(), [], allowed)}
     today = today or visits.site_today()
-    patient = {**patient, "current_residency": homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id),
-               "keypersons": homecare_keypersons.for_patient(db, patient_id),
-               "conditions": homecare_conditions.for_patient(db, patient_id),
-               "allergies": homecare_conditions.allergies_for_patient(db, patient_id)}
+    result = {"patient": {"patient_id": patient_id, "version": patient["version"]}}
+    if part in ("overview", "details"):
+        result["sheet_revision"] = f"{homecare_scope.ledger_version(db)}:{today}"
+    if part != "details":
+        if part != "chat":
+            patient["current_residency"] = homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id)
+            patient["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
+        result["patient"] = {
+            **patient,
+            "conditions": homecare_conditions.for_patient(db, patient_id),
+            "allergies": homecare_conditions.allergies_for_patient(db, patient_id),
+        }
+        result["profile_sections"] = homecare_profiles.on_sheet(db, patient_id, alerts_only=part == "chat")
+    if part in ("overview", "chat"):
+        # Keep the verified room for view auditing without reading visit history.
+        result["mcs"] = _sheet_channel(db, patient_id, mcs_patients(), [], allowed)
+        return result
     recent = visits.done(db, patient_id)
-    return {"patient": patient, "team": team.current(db, patient_id),
+    return {**result, "team": team.current(db, patient_id),
             "professionals": homecare_professionals.active(db, patient_id, allowed=allowed),
-            "profile_sections": homecare_profiles.on_sheet(db, patient_id),
             "files": homecare_files.of_patient(db, patient_id),
             "file_rules": {"kinds": homecare_files.KINDS, "types": homecare_files.MIMES,
                            "max_bytes": homecare_files.MAX_SIZE, "limit": homecare_files.MAX_PER_PATIENT},
-            "next_visits": visits.upcoming(db, patient_id, today or visits.site_today()),
+            "next_visits": visits.upcoming(db, patient_id, today),
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)
                         for module in registry.modules if getattr(module.api, "sheet", None) is not None},
@@ -2324,4 +2470,3 @@ def error_body(exc):
     if getattr(exc, "request_key_unused", False):
         body["request_key_unused"] = True
     return body
-

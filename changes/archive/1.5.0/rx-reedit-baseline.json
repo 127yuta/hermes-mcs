@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の登録直後も、用法を変えたときに内訳を確認",
+  "summary": "登録した処方をそのまま編集するときも、用法を読み直せなかった場合や手入力の回数が新しい用法と合わない場合に、内訳を確認してから保存するようにしました。",
+  "upgrade": "登録済みの処方は変更しません。",
+  "details": ["薬剤と用法が同じまま1回量を訂正しても、薬品マスターで決まった区分を保ちます。処方を開き直した後も注射薬の投与経路、投与方法、総量が残ります。"],
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_rp_table.js", "mcs/views/local_chat/pharmacy_lines.js"]
+}

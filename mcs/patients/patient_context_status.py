@@ -16,10 +16,10 @@ itself; it is counted for display only, with releasability unclassified.
 """
 import json
 from functools import lru_cache
-import math
 import sqlite3
 
 from inference_version import CURRENT_VERSION, current_meta_pred
+from stats_math import finite_number
 
 # Every status `_inference_coverage` can return (drift-tested against its source).
 COVERAGE_STATES = (
@@ -368,6 +368,11 @@ WORK_COUNTS_STALE_S = 7200
 _WORK_COUNTS_SKEW_S = 300
 
 
+def valid_work_count_time(computed_at, now):
+    """The count's start must be readable on the current clock, allowing minor skew."""
+    return finite_number(computed_at) and 0 <= computed_at <= now + _WORK_COUNTS_SKEW_S
+
+
 def recorded_work_counts(db, now):
     """Read the worker's last stored work-state counts, validated to fixed keys and counts.
 
@@ -391,8 +396,7 @@ def recorded_work_counts(db, now):
     except (ValueError, TypeError, KeyError, RecursionError):
         return {"state": "invalid", **empty}
     if (not all(_count(n) for n in (*counts.values(), *archived.values(), patients))
-            or type(computed_at) not in (int, float) or not math.isfinite(computed_at)
-            or computed_at - now > _WORK_COUNTS_SKEW_S):
+            or not valid_work_count_time(computed_at, now)):
         return {"state": "invalid", **empty}
     age = max(0, int(now - computed_at))
     return {"state": "stale" if age > WORK_COUNTS_STALE_S else "fresh", "computed_at": computed_at,

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "担当別の作業一覧でページをまたぐ見落としや重複を防止",
+  "summary": "薬局の作業項目を50件ずつ取得するAPIで、前のページの末尾にある作業番号を指定して続きを読めます。すでに読んだ範囲で担当者が変わったり、新しい作業が追加されたりしても、古い作業が一覧から抜けたり重複したりしません。",
+  "upgrade": "従来のoffsetによる取得を続ける場合は変更不要です。新しい方法では、最初のページはoffsetを省き、次のページからは応答のnext_beforeをbeforeに指定します。next_beforeがnullなら最終ページです。",
+  "details": ["beforeとoffsetは同時に指定できません。途中で追加された作業を確認するには、最初のページから再取得が必要です。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_api.py", "mcs/homecare/pharmacy/pharmacy_episodes.py", "tests/homecare/test_pharmacy_episodes.py"]
+}

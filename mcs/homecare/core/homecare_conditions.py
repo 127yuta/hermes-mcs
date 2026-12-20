@@ -4,7 +4,7 @@ import uuid
 
 import homecare_store
 import homecare_records as records
-from mcs_util import positive
+from mcs_util import payload_hash, positive
 
 # Where a registration comes from; required so a registered name is never read as a diagnosis.
 SOURCES = {"prescription": "処方箋", "doctor_document": "医師の指示・情報提供の文書",
@@ -52,6 +52,11 @@ def allergies_for_patient(db, patient_id):
     none = {row["kind"]: dict(row) for row in db.execute(
         "SELECT * FROM patient_allergy_none WHERE patient_id=?", (patient_id,))}
     return {"items": rows, "none": none}
+
+
+def allergies_digest(patient_id, allergies):
+    """Identify exactly the active rows and checked-none markers shown for this patient."""
+    return payload_hash({"patient_id": patient_id, "allergies": allergies})
 
 
 def _clean_condition(values):

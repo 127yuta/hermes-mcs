@@ -82,52 +82,37 @@ def _summary_provenance(producer, fp, policy, revision, summary, jev="unknown"):
 
 
 def _summary_cloud_producer_verified(db, bundle, pid, mid, generation, meta) -> bool:
-    """Match a cloud-only summary producer to its settled semantic reservation."""
+    """Require a settled summary reservation for each contributing cloud provider."""
     requests = meta.get("inference_requests")
-    members = bundle.get("members") if isinstance(bundle, dict) else None
-    if (not isinstance(requests, list) or not all(isinstance(item, str) for item in requests)
-            or not isinstance(members, list) or not members or not isinstance(generation, str)):
+    expected_owner = semantic_summary_chunks.summary_owner(db, bundle, pid, mid, generation)
+    if expected_owner is None or not isinstance(requests, list) or not all(isinstance(item, str) for item in requests):
         return False
-    # The root is structural, not the selection role: a bundle built with target
-    # ids masks the root member's role to "target", so role cannot find it and
-    # every cross-pass verification of a cloud-produced summary would fail.
-    roots = [m.get("message_id") for m in members if isinstance(m, dict) and m.get("parent_id") is None]
-    if len(roots) != 1:
-        return False
-    from inference_dependency_loss import source_binding
-    occurrences = []
-    for member in sorted((m for m in members if isinstance(m, dict)), key=lambda m: m.get("message_id")):
-        member_id = member.get("message_id")
-        if type(member_id) is not int:
-            return False
-        binding = source_binding(db, pid, member_id)
-        if binding is None:
-            return False
-        occurrences.append((member_id, binding))
-    expected_owner = {"semantic_target_id": mid, "semantic_thread_root": roots[0],
-                      "semantic_source": mcs_util.payload_hash(occurrences),
-                      "semantic_generation": generation, "semantic_phase": "summary"}
     import cloud_policy
     proof = meta.get("provider_provenance")
     providers = proof.get("providers") if isinstance(proof, dict) else None
-    if not isinstance(providers, list) or len(providers) != 1:
+    if (not isinstance(providers, list) or not providers
+            or any(not isinstance(p, str) or p not in cloud_policy.PROVIDERS for p in providers)
+            or len(set(providers)) != len(providers)):
         return False
+    missing = set(providers)
     try:
         rows = db.execute(
-            "SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_reserve' "
+            "SELECT artifact_id,json_extract(meta,'$.reservation_id') AS rid FROM artifacts "
+            "WHERE kind='cloud_usage_reserve' "
             "AND project_id=? AND message_id=? AND CASE WHEN json_valid(meta) THEN "
             "json_extract(meta,'$.reservation_id') END IN (SELECT value FROM json_each(?)) "
             "ORDER BY artifact_id", (pid, mid, json.dumps(requests)))
         for row in rows:
             try:
-                reservation = cloud_policy.reservation_evidence(db, row["artifact_id"])["reservation"]
+                reservation = semantic_summary_chunks.summary_reservation(db, row["artifact_id"], row["rid"])
             except ValueError:
                 continue
             provider = cloud_policy._price_definition(
                 reservation["model"], reservation["price_version"])["provider"]
-            if (reservation["route"] == "semantic_backlog" and reservation.get("owner") == expected_owner
-                    and providers == [provider]):
-                return True
+            if reservation["route"] == "semantic_backlog" and reservation.get("owner") == expected_owner:
+                missing.discard(provider)
+                if not missing:
+                    return True
     except sqlite3.Error:
         return False
     return False
@@ -730,6 +715,20 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
                     and repair_meta.get('fingerprint') == fp
                     and type(repair_meta.get('repair_artifact_id')) is int
                     and repair_meta['repair_artifact_id'] == marker['artifact_id']):
+                if unreadable is not None:
+                    break
+                # Only a matching older pair belongs wholly to an earlier
+                # budget. Leave its answers intact and start a fresh audit.
+                key = semantic_summary_chunks.META_KEY
+                reserved = marker_meta.get(key, 1)
+                produced = repair_meta.get(key, 1)
+                if (type(reserved) is not int or type(produced) is not int
+                        or reserved != produced or reserved < 1):
+                    return held('empty_repair_marker_link')
+                if reserved < semantic_summary_chunks.summary_meaning_generation():
+                    return held('empty_repair_candidate_binding', False)
+                if not semantic_summary_chunks.row_current(repair_meta):
+                    return held('empty_repair_candidate_binding')
                 bound = (repair_content, repair_meta, repair_row)
                 if (isinstance(repair_content, dict)
                         and _empty_repair_consumed(db, pid, mid, fp, policy, repair_row['artifact_id'],
@@ -917,9 +916,21 @@ def _current_pair_newest(db, pid, mid, fp, policy, audit) -> bool:
             and audit['meta'].get('summary_artifact_id') == newest[0])
 
 
+def _set_pending_repair(db, pid, mid, audit_id, *, reserved):
+    """Change only the repair budget of the identified pending audit, or abort the transaction."""
+    changed = db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.repair_count',?) "
+        "WHERE artifact_id=? AND kind=? AND project_id=? AND message_id=? "
+        "AND json_extract(meta,'$.audit_status')='PENDING' "
+        "AND json_type(meta,'$.repair_count')='integer' AND json_extract(meta,'$.repair_count')=?",
+        (int(reserved), audit_id, KIND_AUDIT, pid, mid, int(not reserved)))
+    if changed.rowcount != 1:
+        raise RuntimeError("pending_repair_reservation_changed")
+
+
 def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
                   members: dict, final_status: str, policy: str, publication_mode: str,
-                  *, model=None) -> None:
+                  *, model=None, reserve_repair=False) -> int | None:
     """Summary + audit artifact pair for one evaluated target — the
     durable record of this generation's outcome. The repair_count meta
     is the INV-10 budget: it survives restarts AND mid-job deferrals
@@ -998,19 +1009,31 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
     if (prev_sum is not None and prev_aud is not None
             and _current_pair_newest(ledger.db, pid, mid, fp, policy, prev_aud)
             and prev_sum["content"] == summary and prev_aud["content"] == audit_content
-            and _receipt_matches(prev_sum["meta"], summary_meta)
-            and _receipt_matches(prev_aud["meta"], audit_meta)):
-        return
+            and _receipt_matches(prev_sum["meta"], summary_meta)):
+        stored = prev_aud["meta"]
+        if not reserve_repair and _receipt_matches(stored, audit_meta):
+            return None
+        # A pre-dispatch refusal leaves the original audit intact. Reuse
+        # its ID only for the exact same verdict and bound input.
+        if (reserve_repair and final_status == "PENDING" and r["repaired"]
+                and audit_meta["claim_input_binding"] and not stored.get("stale")
+                and stored.get("claim_audit") == audit_meta["claim_audit"]
+                and type(stored.get("repair_count")) is int
+                and _receipt_matches(stored, {**audit_meta, "repair_count": 0})):
+            audit_id = semantic_store.current_row_id(ledger.db, KIND_AUDIT, mid, fp, policy)
+            _set_pending_repair(ledger.db, pid, mid, audit_id, reserved=True)
+            return audit_id
     summary_id = ledger.artifact_add_tx(
         KIND_SUMMARY,
         json.dumps(summary, ensure_ascii=False),
         project_id=pid, message_id=mid, model=source_receipt["model"],
         meta=summary_meta)
-    ledger.artifact_add_tx(
+    audit_id = ledger.artifact_add_tx(
         KIND_AUDIT,
         json.dumps(audit_content, ensure_ascii=False),
         project_id=pid, message_id=mid, model=model or jev.default_model(),
         meta={**audit_meta, "summary_artifact_id": summary_id})
+    return audit_id if reserve_repair else None
 
 
 # Receipt fields that vary per attempt without changing the recorded outcome.

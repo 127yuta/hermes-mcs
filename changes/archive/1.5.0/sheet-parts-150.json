@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "患者の基本情報を先に表示",
+  "summary": "訪問予定や処方、書類の読み込みを待たずに、患者の基本情報や病名、アレルギー、申告された副作用を確認できます。",
+  "upgrade": "追加操作は不要です。閲覧権限と既定の取得範囲は変わりません。",
+  "details": ["概要と詳細の取得時にそれぞれ閲覧範囲を確認し、台帳の更新や日付の変更を判別できるようにしました。"],
+  "refs": ["mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/homecare.js"]
+}

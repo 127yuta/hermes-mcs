@@ -49,7 +49,7 @@ class RoundBatchTest(unittest.TestCase):
         for mid, item in zip(ids, result["items"], strict=True):
             single = server.response(self.snapshot, {11}, "evidence", f"project=11&message={mid}")["message"]
             self.assertEqual(set(item), {"message_id", "project_id", "sender_name", "posted_at_ts",
-                                         "body_text", "body_state", "body_complete"})
+                                         "body_text", "body_state", "body_complete", "source_hash"})
             self.assertEqual(item, {key: single[key] for key in item})
 
     def test_incomplete_hidden_duplicated_and_cross_room_posts_never_open_a_partial_review(self):

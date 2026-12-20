@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "別のカルテや確認前の部屋の投稿を在宅協力の案件に反映しない",
+  "summary": "カルテを確認できていない過去の対応付けでは、新たにカルテIDが得られても職員が確認するまで定型投稿の反映を保留します。",
+  "details": [
+    "医療者側と患者側の氏名が異なるときは、未登録でも該当するカルテと部屋のIDだけを保留用に記録します。片方だけを閲覧する状態で、自動登録や単件・一括の対応付けが進むのを防ぎます。",
+    "職員が確認した部屋のカルテIDと種類を記録し、変わった部屋だけを保留します。後で増えた部屋は別途確認が必要です。既存の対応付けと投稿履歴は残します。"
+  ],
+  "upgrade": "従来の対応付けにカルテIDがない場合は、患者の登録内容で「対応付けを確認」を選んでください。更新前に記録されなかった氏名の不一致は、次に両方の部屋を取り込んだときに確認します。",
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_links.py",
+    "mcs/homecare/core/homecare_mcs_import.py",
+    "mcs/homecare/core/migrations/0050_mcs_chart_reviews.sql",
+    "mcs/homecare/pharmacy/pharmacy_cooperation_import.py",
+    "tests/homecare/test_homecare.py",
+    "tests/homecare/test_homecare_visit_actual_times.py",
+    "tests/homecare/test_mcs_chart_reviews.py",
+    "tests/homecare/test_mcs_cooperation_channels.py",
+    "tests/homecare/test_mcs_patient_import.py"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "チャットの起動と画面の切替を改善",
+  "summary": "全体のチャットは施設の選択肢を待たずに開きます。取得中の欄には短い待ち時間の後に小さな回転表示を出し、画面を移った後も入力や選択を保ちます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "範囲を指定したリンクでは引き続き対象を照合してから表示します。端末で動きを減らしている場合は回転させません。",
+    "患者を切り替えたときは前の患者の保存通知を消し、移動前に始めた保存の結果で現在の画面を上書きしません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/chat.js"
+  ]
+}

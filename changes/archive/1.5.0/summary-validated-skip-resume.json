@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "過去の監査結果を検証してから新しい世代の解析を再開",
+  "summary": "要約の再作成で任意の照合を利用できない場合、以前の照合省略や長さ超過の記録を確認して処理を再開します。",
+  "details": [
+    "元の入力や監査内容が一致しない場合と、否定する判定が残る場合は保留します。監査の承認条件・モデル・費用上限は変更しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/semantic/semantic_job_audit.py",
+    "mcs/semantic/semantic_job_summary.py",
+    "tests/semantic/test_optional_jev.py"
+  ]
+}
