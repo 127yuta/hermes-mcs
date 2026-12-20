@@ -103,3 +103,37 @@ def test_every_meal_and_the_prn_ceiling():
         limited = pharmacy_usage.read("1回1錠", ceiling)
         assert limited["per_day"] is None and limited["daily_quantity"] is None
         assert limited["unread"]
+
+
+def test_quantity_limits_and_conditional_usage_are_left_for_review(db):
+    before = db.total_changes
+    for text, unread in (
+            ("1日3錠まで 疼痛時頓用", "1日3錠まで"),
+            ("頓服 1日2錠", "1日2錠"),
+            ("最大 1日2回", "最大1日2回"),
+            ("1日2回を限度に不眠時", "1日2回を限度"),
+            ("1日3回まで", "1日3回まで"),
+            ("1日2〜3回に分けて", "1日2〜3回に分けて"),
+            ("発熱時 1日2回", "1日2回"),
+            ("必要に応じて 1日3錠", "1日3錠"),
+            ("1日1.5mL 以内", "1日1.5mL以内"),
+            ("1日3錠（上限）", "1日3錠（上限）")):
+        result = pharmacy_api.write(db, "usage.preview", {"dose": "1回1錠", "usage": text}, actor=None, registry=REGISTRY)
+        read = result["read"]
+        assert read["per_day"] is None and read["daily_quantity"] is None and read["quantity_unit"] == ""
+        assert unread in "".join(read["unread"])
+    assert db.total_changes == before
+
+
+def test_a_limited_amount_is_not_multiplied_or_replaced_by_a_derived_daily_amount():
+    for dose, text in (("1回2錠まで", "1日3回"), ("1回2錠を上限", "1日3回"), ("1回2錠", "1日3回 1日5錠を上限")):
+        read = usage.read(dose, text)
+        assert read["per_day"] == 3 and read["daily_quantity"] is None
+        assert read["quantity_unit"] == "" and read["unread"]
+    daily = usage.read("1日4錠", "2回に分けて")
+    assert daily["daily_quantity"] == 4 and daily["quantity_unit"] == "錠" and daily["per_day"] == 2
+    limited = usage.read("1回1錠", "朝食後 発熱時のみ 1日1回")
+    assert limited["timings"] == ["morning"] and limited["line_kind"] == "" and not limited["per_day"]
+
+    mixed = usage.read("1日2錠", "1日2回 1日3錠まで")
+    assert mixed["daily_quantity"] == 2 and mixed["per_day"] == 2 and mixed["unread"] == ["1日3錠まで"]
