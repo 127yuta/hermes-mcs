@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "AIの優先処理が長引いても通常の再処理が進むよう修正",
+  "summary": "優先する投稿の検索や判定で毎回時間切れになる場合も、残り時間の半分を通常の再処理に確保します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "時間切れになった優先候補は、判定途中の結果で再投入しません。モデル、判定基準、日次の上限、通知条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_reprocess.py"
+  ],
+  "meaning_contract": "unchanged"
+}
