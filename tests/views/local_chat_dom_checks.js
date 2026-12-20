@@ -24590,6 +24590,29 @@ async function checkPrescriptionPrepFollows() {
     await settle();
     assert.equal(carry(h.reviews.at(-1)), undefined, "saving the same drug again does not ask twice");
 
+    for (const copy of [false, true]) {
+      const source = rxPreviousRecord({period_confirmed_at: null, prescription_kind: "temporary",
+        lines: [rxElectronicLine("合成別錠"), rxElectronicLine("合成同名錠", {drug_code: "690000002",
+          comment: copy ? "" : "合成指示"})], rp_numbers: [1], prep_groups: [], mixes: []});
+      const edit = h.run("rxForm")(1, source, () => {}, copy ? {copiedFrom: {id: 7, version: 3,
+        issued_on: source.issued_on, patient: {patient_id: 1, name: "合成 患者", version: 1}}} : {});
+      const row = edit.grid.rows()[1];
+      h.type(edit, "690000001", row.inputs.drug_code);
+      if (row.amountCheck && !row.amountCheck.hidden) row.amountCheck.onclick();
+      h.review(() => null);
+      await settle();
+      const count = h.reviews.length;
+      await edit.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.reviews.length, count + 1, content(edit));
+      const review = h.reviews.at(-1), text = JSON.stringify(review.fields);
+      assert.equal(text.split("同名の別製品に変更").length, 2, text);
+      assert.match(text, /2行目.*合成同名錠（同名の別製品に変更）/);
+      assert.doesNotMatch(text, /69000000[12]/);
+      assert.equal(Boolean(carry(review)?.required), !copy);
+    }
+    h.review(options => options.collect());
+
     for (const insert of [false, true]) {
       const supplements = [{kind: "2", text: "合成包装"}, {kind: "4", text: "合成粉砕"}];
       const source = rxPreviousRecord({period_confirmed_at: null, lines: [rxElectronicLine("見本錠A", {supplements})],
@@ -24609,6 +24632,7 @@ async function checkPrescriptionPrepFollows() {
       assert.equal(h.updated().length, count, "supplements require approval on a different drug");
       const review = h.reviews.at(-1);
       assert.ok(carry(review)?.required && !carry(review).checked);
+      assert.doesNotMatch(JSON.stringify(review.fields), /同名の別製品に変更/);
       assert.match(JSON.stringify(review.fields), /見本錠B.*一包化 合成包装.*粉砕 合成粉砕/);
     }
   } finally {h.restore();}

@@ -883,8 +883,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   }
 
   // A row starts from the last approved identity even when groups change position.
-  function carriedPrep(rows, input) {
+  function drugChanges(rows, input) {
     const fields = [];
+    let needsCarry = false;
     rows.forEach((row, index) => {
       const was = row.line, line = input.lines[index];
       if (was.drug_name === line.drug_name && (was.drug_code || null) === line.drug_code &&
@@ -896,12 +897,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
           carried.push(rxSupplementText(item));
         }
       }
-      if (!carried.length) return;
       const label = drug => [drug.drug_name, rxPublicDrugCode(drug)].filter(Boolean).join("　");
-      const change = !was.drug_name ? label(line) : label(was) === label(line) ? label(line) + "（同名の別製品）" : label(was) + " → " + label(line);
-      fields.push([`剤${line.rp_no}　引継ぎ`, change + "　" + carried.join("／")]);
+      const sameName = was.drug_name && was.drug_code && line.drug_code &&
+        was.drug_code !== line.drug_code && label(was) === label(line);
+      if (!sameName && !carried.length) return;
+      const change = !was.drug_name ? label(line) : label(was) !== label(line) ? label(was) + " → " + label(line) :
+        label(line) + (sameName ? "（同名の別製品に変更）" : "（同名の別製品）");
+      const title = "剤" + line.rp_no + (sameName ? "　" + (index + 1) + "行目" : "");
+      if (carried.length) {
+        needsCarry = true;
+        fields.push([title + "　引継ぎ", change + "　" + carried.join("／")]);
+      } else fields.push([title, change]);
     });
-    return fields;
+    return {fields, needsCarry};
   }
 
   // The new form never drops incompatible draft values. A deliberate removal
@@ -1031,10 +1039,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
         };
         controls.unshift(el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）")));
       }
-      const carried = carriedPrep(rows, input);
-      const carry = carried.length ? el("input", null, "", {type: "checkbox", name: "carry_prep", required: true}) : null;
+      const changes = drugChanges(rows, input);
+      details.push(...changes.fields);
+      const carry = changes.needsCarry ? el("input", null, "", {type: "checkbox", name: "carry_prep", required: true}) : null;
       if (carry) {
-        details.push(...carried);
         controls.unshift(el("label", null, "rx-confirm-periods", carry, el("span", "変更後の薬にも適用する")));
       }
       const release = plan.changes.size ? el("input", null, "", {type: "checkbox", name: "release_mixes", required: true}) : null;
