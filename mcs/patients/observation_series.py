@@ -7,7 +7,7 @@ from clinical_values import _FLOW_AFTER, _nearest_vital_label, _vital_numbers, f
 from clinical_scope import FAMILY_PERSON, OTHER_PERSON, STAFF_PERSON
 from clinical_labs import lab_candidate
 from clinical_dates import measurement_day, written_day
-from patient_context_projection import paired_date_conflict
+from patient_context_projection import measurement_date_conflict
 from mcs_util import valid_hash
 import original_source_keys
 from site_time import JST as _JST
@@ -317,7 +317,7 @@ def observation_series(ev, *, source_bodies=None):
                 and type(heading) is int and heading >= 0)
         heading_key = ("heading", mid, identity, heading)
         if has_heading and (subject != "patient" or _unsafe(item)
-                            or paired_date_conflict(str(item.get("quote") or ""), item.get("posted_at_ts"))):
+                            or measurement_date_conflict(str(item.get("quote") or ""), item.get("posted_at_ts"))):
             blocked_groups.add(heading_key)
         if has_heading and subject == "patient":
             key = heading_key
@@ -343,7 +343,7 @@ def observation_series(ev, *, source_bodies=None):
         parsed = written_day(date_text) if date_text else None
         day = parsed[1] if parsed and parsed[0] == "ymd" else None
         posted = _day(items[0].get("posted_at_ts"))
-        conflicted = any(paired_date_conflict(str(item.get("quote") or ""), item.get("posted_at_ts"))
+        conflicted = any(measurement_date_conflict(str(item.get("quote") or ""), item.get("posted_at_ts"))
                          for item in items)
         valid = (key not in blocked_groups
                  and all(_subject(item) == "patient" and not _unsafe(item) and source_identity(item) is not None

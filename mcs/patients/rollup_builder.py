@@ -43,9 +43,10 @@ STALE_DAYS = 21          # message unseen this long while siblings refresh
 # 15: re-evaluate clinical assertions under the updated scope rules;
 # 16: attachment coverage and missing message bodies are checked;
 # 17: adjacent source retractions cannot confirm a vital value;
-# 18: recheck stored medication dose uncertainty and self/other owners).
+# 18: recheck stored medication dose uncertainty and self/other owners;
+# 19: recheck explicitly corrected measurements and event-relative dates).
 # Rebuilds rewrite artifacts; automatic card rendering does not read patient_rollup.
-PERIOD_CHECK_VERSION = 18
+PERIOD_CHECK_VERSION = 19
 
 
 # Pre-9 rollup keys and their current names. Nothing reads this map any more;
@@ -557,7 +558,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
                     sentence = m["body_text"][left:span[1] + right.start() if right else len(m["body_text"])]
                     verified = (not invalid and len(checked) == 1
                                 and checked[0].get("verification") == "quote_supported"
-                                and not context_state.paired_date_conflict(sentence, m["posted_at_ts"]))
+                                and not context_state.measurement_date_conflict(sentence, m["posted_at_ts"]))
                     candidate = lab_candidate(lb["name"], lb.get("value", ""), lb.get("unit"), lb["evidence"],
                                               measured_on=lb.get("measured_on"), subject=lb.get("subject"),
                                               status=lb.get("status"), patient_name=patient_name)

@@ -95,7 +95,7 @@ def _dated_vitals(m, values, patient_name):
     if (len(marker) != 1 or day is None or day[0] != "ymd"
             or clause[marker[0].end():min(s for s, _ in spans) - start].strip()
             or written_day(marker[0].group(1)) != day
-            or context_state.paired_date_conflict(clause, m["posted_at_ts"])):
+            or context_state.measurement_date_conflict(clause, m["posted_at_ts"])):
         return True, None
     # The date can carry a different owner from the measurement label:
     # "家族の2026-09-19測定でP72" must not become the patient's pulse.

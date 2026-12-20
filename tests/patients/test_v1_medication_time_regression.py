@@ -100,6 +100,27 @@ def test_relative_weekday_requires_direct_consistent_pair(text, expected):
     assert patient_context_projection.paired_date_conflict(text, POSTED_DAY) is expected
 
 
+@pytest.mark.parametrize("suffix,usable,conflict", [
+    ("の前日", False, True),
+    ("の翌日", False, True),
+    ("（昨日）", True, False),
+    ("（本日）", True, True),
+    ("", True, False),
+])
+def test_measurement_date_requires_a_consistent_anchor(suffix, usable, conflict):
+    posted = datetime.fromisoformat("2026-10-03T10:00:00+09:00").timestamp()
+    quote = f"本人の体温36.4℃、受診日2026-10-02{suffix}に測定。"
+    saved = "2026-10-02"
+    expected = saved if usable else None
+    assert patient_context_projection.measurement_display_dates(quote, saved, saved) == (expected, expected)
+    assert patient_context_projection.measurement_date_conflict(quote, posted) is conflict
+
+
+def test_previous_day_comparison_preserves_explicit_measurement_date():
+    quote = "本人の体温36.4℃、2026-10-02に測定（前日比変化なし）。"
+    assert not patient_context_projection.measurement_date_conflict(quote, POSTED_DAY)
+
+
 def test_relative_weekday_uses_jst_and_requires_observed_posting_time():
     utc_late = datetime.fromisoformat("2026-10-01T15:30:00+00:00").timestamp()
     assert not patient_context_projection.paired_date_conflict("本日（金）に中止。", utc_late)

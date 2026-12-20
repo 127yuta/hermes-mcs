@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "直後の文で訂正された測定値の表示を修正",
+  "summary": "測定値の直後に「上記の体温は正しくは38.4℃です」「体温は誤入力です」などとある場合、訂正前の値を確認済みとして表示しないようにしました。",
+  "upgrade": "意味解析の候補指紋が変わります。fact_source=canonical の環境では承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されません。",
+  "details": ["訂正文から新しい値を自動で補うことはありません。"],
+  "refs": ["mcs/patients/measurement_sources.py", "tests/patients/test_measurement_sources.py"]
+}

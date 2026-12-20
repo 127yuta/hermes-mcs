@@ -75,6 +75,23 @@ def _day(posted):
         return None
 
 
+def _has_event_relative_day(quote: str) -> bool:
+    """The day before/after an event is not the written anchor date. 前日比 is a comparison."""
+    return "翌日" in quote or re.search(r"前日(?!比)", quote) is not None
+
+
+def measurement_display_dates(evidence, measured_on, reported_time):
+    """Do not show a written reference day as a sampling date; retain imprecise wording."""
+    if isinstance(evidence, str) and _has_event_relative_day(evidence):
+        return None, None if written_day(reported_time) is not None else reported_time
+    return measured_on, reported_time
+
+
+def measurement_date_conflict(quote, posted_at_ts):
+    """Check the original when reading both new and previously extracted measurements."""
+    return _has_event_relative_day(quote) or paired_date_conflict(quote, posted_at_ts)
+
+
 def paired_date_conflict(quote, posted_at_ts):
     """Detect contradictory or unbound weekday and relative-date references."""
     posted_day = _day(posted_at_ts)

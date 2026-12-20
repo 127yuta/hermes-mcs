@@ -49,6 +49,12 @@ _UNCERTAIN = re.compile(r"(?:では|じゃ|で)?(?:ない|ありません)|認�
                         r"(?:採血|測定|検査)(?:は|が|を)?(?:していない|していません|されていない|せず|しない|なし|ありません)|[?？]")
 _SENTENCE = re.compile(r"[。！？!?;；\n]")
 _UNIT = re.compile(r"^(℃|mmHg|mg/dL|回/分|回／分|%|％)", re.I)
+_VALUE_CORRECTION = re.compile(
+    r"正しくは(?:ない|ありません|なく)|"
+    r"(?:誤入力|入力ミス|転記ミス)(?!(?:では|じゃ)(?:ない|ありません|なく)|して(?:いない|いません))|"
+    r"正しくは\s*[:：]?\s*(?=(?:体温|血圧|脈拍|呼吸数|血糖|SpO[2₂]|酸素飽和度)?\s*[+＋−-]?[0-9０-９])", re.I)
+_REPLACEMENT_VALUE = re.compile(
+    r"(?:正しくは|実際は)\s*[:：]?\s*[+＋−-]?\d+(?:[.．]\d+)?(?:\s*[/／]\s*\d+)?\s*")
 _CORRECTION = re.compile(
     r"誤り(?!では(?:ない|ありません|なく))|誤記|正しく(?:ない|ありません|なく)|"
     r"間違(?!いでは(?:ない|ありません|なく)|って(?:いない|いません))|"
@@ -131,11 +137,13 @@ def _instrument_failure(sentence, target_class):
     return False
 
 
-def _correction_candidate(body):
+def _correction_candidate(body, *, measurement_context=False):
     if not isinstance(body, str):
         return False
     for sentence in _SENTENCE.split(body):
         matches = list(_CORRECTION.finditer(sentence))
+        if measurement_context:
+            matches.extend(_VALUE_CORRECTION.finditer(sentence))
         other = _OTHER_MEASUREMENT.search(sentence)
         if not matches:
             continue
@@ -183,9 +191,14 @@ def _adjacent_measurement_retraction(body, span, *, target=None):
         target_label = re.compile(left + re.escape(target) + right, re.I)
     if _clearly_separate_followup(sentence, target_label):
         return False
+    replacement = _REPLACEMENT_VALUE.match(sentence)
+    if replacement:
+        unit = _UNIT.match(sentence[replacement.end():])
+        if unit and unit[0].casefold() in body[span[0]:boundary.start()].casefold():
+            return True
     if target_label:
         for clause in re.split(r"[、,]", sentence):
-            corrected = _correction_candidate(clause)
+            corrected = _correction_candidate(clause, measurement_context=True)
             candidate = corrected or _ADJACENT_UNCERTAIN.search(clause)
             if not candidate:
                 continue
@@ -229,7 +242,7 @@ def _adjacent_measurement_retraction(body, span, *, target=None):
     if (distinct and re.fullmatch(r"(?:正しい(?:です|でした|ですが)|誤りでは(?:ない|ありません)(?:が)?|"
                                   r"間違って(?:いない|いません)(?:が)?)", first[reference.end():].strip())):
         sentence = first
-    return bool(_correction_candidate(sentence) or _ADJACENT_UNCERTAIN.search(sentence))
+    return bool(_correction_candidate(sentence, measurement_context=True) or _ADJACENT_UNCERTAIN.search(sentence))
 
 
 def _source_record(message, ref, kind, key, value, unit, evidence, span, *, name=None,
@@ -292,7 +305,7 @@ def _labs(message, doc, ref, patient_name, verified):
                          and subject == axes[0] == "patient" and period == axes[1]
                          and scope in ("patient", "past", "planned", "conditional")
                          and context and not _UNCERTAIN.search(context) and not ambiguous_patient_context(body, anchor)
-                         and not _correction_candidate(context)
+                         and not _correction_candidate(context, measurement_context=True)
                          and not _adjacent_measurement_retraction(body, span, target=name) and condition_ok)
         observed = clinical_dates.measurement_day(actual) if planned else None
         measured_on = (observed[1].isoformat() if observed and observed[0] == "ymd" else
@@ -335,7 +348,7 @@ def _vitals(message, doc, ref, verified):
             span = quote = measured = unit = None
             subject = period = "unknown"
         source_ok = bool(verified and match and subject == "patient" and period in ("current", "past")
-                         and quote and not _UNCERTAIN.search(quote) and not _correction_candidate(quote)
+                         and quote and not _UNCERTAIN.search(quote) and not _correction_candidate(quote, measurement_context=True)
                          and not _adjacent_measurement_retraction(folded, span, target=key)
                          and not ambiguous_patient_context(folded, match.start()))
         out.append(_source_record(message, ref, "vital", key, value, unit, quote, span,
