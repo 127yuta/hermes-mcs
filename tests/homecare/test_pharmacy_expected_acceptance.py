@@ -203,6 +203,10 @@ def test_the_runout_kind_overrides_only_the_runout(world):
     assert "drug_name" not in reading["first_runout"], \
         "the corrected date names no drug — the calculated line stays inside the correction"
     assert reading["expected"] == "2026-01-29", "the next-prescription expectation is untouched"
+    for listing in (prep.overdue(db, "2026-01-30"), prep.due_during(db, "2026-01-29", "2026-01-29")):
+        row, = listing["patients"]
+        assert row["first_runout"] == {"date": "2026-01-10", "human_adjustment": {"calculated": calculated}}
+    assert reading["first_runout"]["human_adjustment"]["reason"] == "残薬を確認し2日分多い"
 
 
 def test_a_newer_prescription_detaches_the_adjustment_at_read_time(world):

@@ -19,8 +19,11 @@ def _row(patient_id, name, expectation):
            "adjusted": expectation.get("adjusted"), "label": expectation.get("label", ""),
            "pairs": expectation.get("pairs"), "basis": expectation.get("basis"),
            "first_runout": expectation.get("first_runout")}
+    # Keep the calculated basis of either correction, without the patient record's free-text reason.
+    first = row["first_runout"]
+    if first and first.get("human_adjustment"):
+        row["first_runout"] = {**first, "human_adjustment": {"calculated": first["human_adjustment"]["calculated"]}}
     if correction := expectation.get("human_adjustment"):
-        # The office list needs the provenance, not the free-text reason from the patient record.
         row["human_adjustment"] = {"calculated": correction["calculated"]}
     return row
 
