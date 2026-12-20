@@ -92,12 +92,14 @@ def host_metrics(settings):
     return result
 
 
-def summary(preset="inkling"):
+def summary(settings):
     try:
         path = sw.ROOT / "comparison.json"
         with path.open("rb") as stream:
             data = json.loads(stream.read(32768))
-        if data.get("preset", "inkling") != preset:
+        identity = sw.comparison_key(settings)
+        if (not identity or data.get("comparison_key") != identity
+                or data.get("preset") != settings.get("preset", "inkling")):
             return {}
         keys = ("n", "errors", "forbidden", "p50", "p95", "recall", "precision", "rss")
         scores = {name: {key: row[key] for key in keys if type(row.get(key)) in (int, float)
@@ -121,9 +123,13 @@ def recent_operations():
                 try:
                     row = json.loads(line)
                     if (row.get("target") in (*_TARGETS, "check", "auto", "recover", "profile")
-                            and row.get("state") in ("ready", "failed", "busy", "cancelled", "recovery")
+                            and row.get("state") in ("ready", "failed", "busy", "cancelled", "recovery", "stale")
                             and type(row.get("finished")) is int and 0 < row["finished"] < 10**10):
-                        records.append({k: row[k] for k in ("target", "state", "finished")})
+                        entry = {k: row[k] for k in ("target", "state", "finished")}
+                        preset = row.get("preset")
+                        if isinstance(preset, str) and re.fullmatch("[a-z0-9_-]{1,40}", preset):
+                            entry["preset"] = preset
+                        records.append(entry)
                 except (ValueError, AttributeError):
                     continue
                 if len(records) == 5:
@@ -192,7 +198,7 @@ def status(handler):
     pending = (sw.ROOT / "pending").exists()
     if sys.platform == "darwin" and settings and not pending and job["state"] != "running":
         try:
-            model = sw.verified_backend()
+            model = sw.verified_backend(require_idle=False)
             active = next((key for key in _TARGETS if settings.get(key) == model), "unknown")
         except Exception:
             pass  # no process paths, probe bodies or exceptions on the wire
@@ -210,10 +216,10 @@ def status(handler):
                         "profiles": presets(settings), "recovery": recovery,
                         "benchmark": settings.get("web_benchmark") is True and _SCRIPT.is_file(), "pending": pending, "job": job,
                         "enabled": sys.platform == "darwin" and settings.get("web_switch") is True,
-                        "metrics": host_metrics(settings), "results": summary(preset), "recent": recent_operations()})
+                        "metrics": host_metrics(settings), "results": summary(settings), "recent": recent_operations()})
 
 
-def paired_job(target):
+def paired_job(target, preset):
     global _RUN
     with tempfile.TemporaryDirectory(dir=sw.ROOT) as directory:
         with _MUTEX:
@@ -221,11 +227,16 @@ def paired_job(target):
             if _JOB.get("stopping"):
                 (_RUN / "cancel").touch()
         try:
-            result = subprocess.run([sys.executable, str(_SCRIPT), target, directory],
+            args = [sys.executable, str(_SCRIPT), target, directory]
+            if target == "auto":
+                args.append("--expected-preset=" + (preset or "inkling"))
+            result = subprocess.run(args,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, check=False, start_new_session=True)
             if (sw.ROOT / "restore.json").exists():
                 return "recovery"
+            if result.returncode == 21:
+                return "stale"
             if result.returncode == 20:
                 return "cancelled"
             return "ready" if not result.returncode else "failed"
@@ -238,13 +249,16 @@ def worker(target, actor, preset=None):
     state = "failed"
     try:
         if target in ("auto", "recover"):
-            state = paired_job(target)
+            state = paired_job(target, preset)
             return
         with sw.guard(sw.ROOT / "operation"), sw.guard(sw.ROOT / "lock"):
             if (sw.ROOT / "restore.json").exists():
                 raise sw.SwitchBusy("recovery needed")
             settings = profile()
             if settings.get("web_switch") is not True:
+                return
+            if target == "inkling" and settings.get("preset", "inkling") != preset:
+                state = "stale"
                 return
             if target == "profile":
                 sw.choose_profile(preset)
@@ -285,6 +299,12 @@ def change(handler, body):
                 (_RUN / "cancel").touch()
         return handler._json(202, {"ok": True})
     preset = None
+    if isinstance(body, dict) and body.get("target") in ("inkling", "auto"):
+        # Older clients only knew the original Inkling target.
+        preset = body.get("preset", "inkling")
+        if preset not in presets(profile()):
+            return handler._send(400)
+        body = {key: value for key, value in body.items() if key != "preset"}
     if isinstance(body, dict) and body.get("target") == "profile":
         if set(body) != {"target", "confirm", "preset"} or body.get("preset") not in presets(profile()):
             return handler._send(400)
@@ -304,6 +324,8 @@ def change(handler, body):
             return handler._json(409, {"error": "busy"})
         _JOB.clear()
         _JOB.update(state="running", id=secrets.token_hex(12), target=target, started=int(time.time()))
+        if preset:
+            _JOB["preset"] = preset
         try:
             threading.Thread(target=worker, args=(target, actor, preset), daemon=False).start()
         except RuntimeError:

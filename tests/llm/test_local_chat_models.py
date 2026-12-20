@@ -105,6 +105,32 @@ class PanelTests(unittest.TestCase):
             self.h._json.assert_called_with(409, {"error": "busy"})
             thread.assert_called_once()
 
+    def test_confirmed_preset_survives_queue_and_rejects_changed_selection(self):
+        entry = dict(model="S", config="c", weights="w", draft="d")
+        (self.root / "profile.json").write_text(json.dumps(dict(web_switch=True, profiles={"strata": entry})))
+        selected = self.root / "preset"
+        selected.write_text("strata")
+        with patch.object(panel.threading, "Thread") as thread:
+            panel.change(self.h, dict(self.body, preset="strata"))
+            args = thread.call_args.kwargs["args"]
+            self.assertEqual(args[-1], "strata")
+        selected.write_text("inkling")
+        with patch.object(sw, "switch") as switch:
+            panel.worker(*args)
+            switch.assert_not_called()
+            self.assertEqual(panel._JOB["state"], "stale")
+
+    def test_status_keeps_monitor_for_processing_model(self):
+        monitor = Mock()
+        settings = dict(qwen="Q", inkling="S", preset="strata", monitor=True)
+        with patch.dict(sys.modules, llm_monitor=monitor), patch.object(panel, "profile", return_value=settings), \
+                patch.object(panel, "host_metrics", return_value={}), \
+                patch.object(sw, "verified_backend", return_value="S") as verify:
+            panel.status(self.h)
+        verify.assert_called_once_with(require_idle=False)
+        monitor.snapshot.assert_called_once_with("strata")
+        self.assertEqual(self.h._json.call_args.args[1]["active"], "inkling")
+
     def test_audit(self):
         with patch.object(sw, "switch") as switch:
             panel.worker("qwen", "test")
@@ -121,8 +147,13 @@ class PanelTests(unittest.TestCase):
     def test_summary(self):
         row = dict(errors=1, forbidden=0, fields={"meds": dict(tp=8, fn=2, fp=0)},
                    latency={"p50_s": 1, "p95_s": 3}, private="secret")
-        bench.publish_summary({k: dict(n=10, qwen=row, inkling=row) for k in bench.CORPORA}, self.root)
-        data = panel.summary()
+        profile = dict(qwen="Q", inkling="S", preset="strata")
+        results = {k: dict(n=10, qwen=dict(row, model="Q", preset="strata"),
+                           inkling=dict(row, model="S", preset="strata")) for k in bench.CORPORA}
+        bench.publish_summary(results, self.root, profile)
+        self.assertEqual(panel.summary(dict(profile, inkling="other")), {})
+        self.assertEqual(panel.summary(dict(profile, preset="other")), {})
+        data = panel.summary(profile)
         self.assertEqual(data["qwen"]["recall"], 0.8)
         self.assertNotIn("secret", str(data))
         self.assertNotIn("rss", data["inkling"])
@@ -170,6 +201,12 @@ class RoundTripTests(unittest.TestCase):
                     patch.object(bench, "publish_summary", side_effect=lambda *_: self.published.append(self.active))):
             ctx.start()
             self.addCleanup(ctx.stop)
+
+    def test_auto_rechecks_confirmed_profile_before_touching_backend(self):
+        with self.assertRaises(bench.ChangedPreset):
+            bench.supervised(sw, self.root, "auto", expected_preset="strata")
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.root / "restore.json").exists())
 
     def test_either_origin(self):
         for original in ("qwen", "inkling"):

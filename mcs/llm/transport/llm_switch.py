@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -73,6 +74,14 @@ def read_profile(preset=None):
     return dict(settings, inkling=entry.pop("model"), **entry, preset=preset)
 
 
+def comparison_key(profile):
+    """Bind an aggregate to both configured model identities without exposing local paths."""
+    models = [profile.get("qwen"), profile.get("inkling")]
+    if not all(isinstance(model, str) and model.strip() for model in models) or models[0] == models[1]:
+        return None
+    return hashlib.sha256(json.dumps(models, ensure_ascii=True).encode()).hexdigest()
+
+
 def choose_profile(key):
     if any((ROOT / f).exists() for f in ("restore.json", "pending", "active")):
         raise Refused("return to Qwen first")
@@ -99,7 +108,7 @@ def selected_model(endpoint, default):
     return model
 
 
-def verified_backend():
+def verified_backend(*, require_idle=True):
     profile = read_profile()
     service = current()
     label = profile["label"]
@@ -110,7 +119,7 @@ def verified_backend():
             Path.home() / "Library/LaunchAgents" / (label + ".plist"))
     model = profile["inkling" if inkling else "qwen"]
     if (service[1] != path or selected_model(ENDPOINT, profile["qwen"]) != model
-            or not idle(model)):
+            or not (idle(model) if require_idle else model_matches(model))):
         raise Refused("stale or busy backend")
     return model
 
@@ -160,11 +169,16 @@ def probe(path):
         client.close()
 
 
-def idle(model):
+def model_matches(model):
     data = probe("/v1/models")["data"]
+    return len(data) == 1 and data[0]["id"] == model
+
+
+def idle(model):
+    if not model_matches(model):
+        return False
     slots = probe("/slots")
-    return (len(data) == 1 and data[0]["id"] == model
-            and isinstance(slots, list) and bool(slots)
+    return (isinstance(slots, list) and bool(slots)
             and all(s.get("is_processing") is False and s.get("n_ctx", 0) >= 16384
                     for s in slots))
 
@@ -392,15 +406,14 @@ def main():
         service = current()
         print("job:", service and service[1].name, "pending:", (ROOT / "pending").exists())
         return
-    profile = read_profile()
     if action == "check":
-        preflight(profile)
+        preflight(read_profile())
         print("local files ready")
         return
     with guard(ROOT / "operation"), guard(ROOT / "lock"):
         if (ROOT / "restore.json").exists():
             raise Refused("recover the benchmark first")
-        switch(action, profile)
+        switch(action, read_profile())
         print("ready:", action)
 
 

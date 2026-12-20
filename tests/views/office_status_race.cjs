@@ -44,5 +44,17 @@ async function check() {
   requests[5].reject(new Error());
   await new Promise(resolve => setImmediate(resolve));
   assert.match(panel.children[0].text, /取得できません/);
+  const ready = load(panel);
+  requests[6].resolve({...status("qwen"), job: {state: "idle"}, enabled: true,
+    metrics: {disk: 6e9, models: 6e9}, preset: "strata"});
+  await ready;
+  const controls = panel.children[0].children.find(c => c.tag === "div");
+  controls.children.find(c => c.text === "strata に切替").onclick();
+  assert.match(controls.children[0].text, /strata/);
+  context.hc = {csrf: "synthetic"};
+  let posted;
+  context.csrfPost = async (_, body) => { posted = body; return {ok: false}; };
+  await controls.children[1].onclick();
+  assert.deepEqual({...posted}, {target: "inkling", confirm: true, preset: "strata"});
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

@@ -13,6 +13,9 @@ sw = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(sw)
 
 
+_idle = sw.idle
+
+
 class SwitchTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -79,6 +82,20 @@ class SwitchTests(unittest.TestCase):
         with self.assertRaises(sw.Refused):
             self.change("inkling")
         self.assertFalse(self.events)
+
+    def test_processing_model_is_identifiable_but_cannot_switch(self):
+        sw.probe.side_effect = {"/v1/models": {"data": [{"id": "Qwen"}]},
+                                "/slots": [{"is_processing": True, "n_ctx": 16384}]}.__getitem__
+        sw.idle.side_effect = _idle
+        self.assertEqual(sw.verified_backend(require_idle=False), "Qwen")
+        with self.assertRaises(sw.Refused):
+            sw.verified_backend()
+        with self.assertRaises(sw.Refused):
+            self.change("inkling")
+        self.assertFalse(self.events)
+        sw.owns_port.return_value = False
+        with self.assertRaises(sw.Refused):
+            sw.verified_backend(require_idle=False)
 
     def test_request_and_switch_lock(self):
         self.change("inkling")

@@ -291,18 +291,20 @@ async function loadModelPanel(panel, current) {
   const stages = {...names, compare: "集計中", restore: "開始時のモデルに復帰中"};
   const cohort = job.corpus === "extract_cases_safety_history.json" ? "安全履歴" : "通常";
   const progress = job.total ? "・" + cohort + " " + job.done + " / " + job.total + "件完了" : "";
-  const message = job.target === "check" && !data.recovery ?
+  const message = !running && data.recovery ? "元のモデルへの復帰を確認できません。通常のAI処理は保留中です。" :
+    !running && data.pending ? "切替中断。Qwenへの復旧を確認してください。" :
+    job.target === "check" ?
     (running ? "起動設定・容量・応答を確認中" : job.state === "ready" ? "事前確認に合格しました。" :
       "事前確認未完了。モデルファイル、空き容量、サーバーの応答を確認してください。") :
     running && job.target === "auto" ?
     (job.stopping ? "中止受付済み・復帰待ち" : "比較中　" + (stages[job.stage] || "事前確認") + progress) :
     running && job.target === "recover" ? "復旧中" :
-    !running && data.recovery ? "元のモデルへの復帰を確認できません。通常のAI処理は保留中です。" :
     !running && job.state === "cancelled" ? "比較中止・復帰確認済み" :
     !running && job.target === "auto" && job.state === "failed" ? "比較未完了。以前の集計を維持しています。" :
     !running && job.target === "auto" && job.state === "ready" ? "比較完了・復帰確認済み" :
-    running ? names[job.target] + " へ切替中" : data.pending ? "切替中断。Qwenへの復旧を確認してください。" :
+    running ? names[job.target] + " へ切替中" :
     job.state === "failed" ? "切替に失敗しました。起動状態と空き容量を確認してください。" :
+    job.state === "stale" ? "切替先が変更されました。更新してモデルを確認し、もう一度操作してください。" :
     job.state === "busy" ? "処理中のため切替を見送りました。" : names[active] || "未確認・処理中";
   const note = el("p", message);
   note.setAttribute("role", "status");
@@ -343,7 +345,9 @@ async function loadModelPanel(panel, current) {
       yes.onclick = async () => {
         yes.disabled = no.disabled = true;
         try {
-          const response = await csrfPost("api/ops/model.switch", {target, confirm: true}, hc.csrf);
+          const body = {target, confirm: true};
+          if (target === "inkling" || target === "auto") body.preset = data.preset || "inkling";
+          const response = await csrfPost("api/ops/model.switch", body, hc.csrf);
           if (!response.ok) throw new Error();
           await reload();
         } catch {
@@ -437,9 +441,13 @@ async function loadModelPanel(panel, current) {
   if (data.recent?.length) {
     const history = el("details", null, "system-notes", el("summary", "最近の操作"));
     const labels = {...names, auto: "自動比較", recover: "復旧", check: "事前確認"};
-    const states = {ready: "完了", failed: "失敗", cancelled: "中止", busy: "見送り", recovery: "要復旧"};
-    for (const entry of data.recent) history.append(el("p", postTime(entry.finished) + "　" +
-      labels[entry.target] + "　" + states[entry.state]));
+    const states = {ready: "完了", failed: "失敗", cancelled: "中止", busy: "見送り", stale: "切替先変更で見送り", recovery: "要復旧"};
+    for (const entry of data.recent) {
+      const comparison = entry.preset === "inkling" ? "Inkling 2 Mini SQ-10" : entry.preset;
+      const label = entry.target === "inkling" ? comparison || "比較先モデル"
+        : [labels[entry.target], comparison].filter(Boolean).join("・");
+      history.append(el("p", postTime(entry.finished) + "　" + label + "　" + states[entry.state]));
+    }
     blocks.push(history);
   }
   panel.replaceChildren(card("ローカルAI", blocks));

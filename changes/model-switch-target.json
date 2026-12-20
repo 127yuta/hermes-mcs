@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "確認したモデルと切替先が異なる場合は切替を見送る",
+  "summary": "ケアボードで確認した切替先が待機中に変わった場合は、別のモデルを起動せず再確認を案内します。コマンドでの切替も操作権を取得してから設定を読みます。稼働モデルを確認できれば、処理中もモデル名と監視警告を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "details": ["自動比較でも開始直前に比較先を照合します。復旧が必要なときには、以前の成功表示より復旧案内を優先します。", "操作履歴にはその時点で選んだ比較先を表示します。記録がない場合は、現在の比較先を当てはめません。"],
+  "refs": ["mcs/llm/transport/llm_switch.py", "mcs/ops/local_chat/local_chat_models.py", "mcs/views/local_chat/office_status.js"]
+}
