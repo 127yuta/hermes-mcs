@@ -28,7 +28,11 @@ def _total(line):
         return ""
     # The text also determines whether two totals differ. Preserve the stored precision without exponents.
     amount = format(Decimal(str(quantity)), "f").removesuffix(".0")
-    return amount + (line.get("total_unit") or "")
+    unit = line.get("total_unit") or ""
+    # Keep a package size or decimal point in the unit from extending the quantity.
+    if unit[:1].isdigit() or unit.startswith((".", "．", ",", "，")):
+        return f"{amount} {unit}"
+    return amount + unit
 
 
 def _count(line):

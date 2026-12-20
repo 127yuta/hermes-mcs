@@ -167,6 +167,19 @@ def test_differences_name_counts_totals_route_and_exclusions():
     assert copying.compare_lines([prn, drip, tablet], [prn, drip, tablet]) == []
 
 
+@pytest.mark.parametrize("before, after, old_text, new_text", [
+    ((1, "25mL瓶"), (12, "5mL瓶"), "1 25mL瓶", "12 5mL瓶"),
+    ((1, ".5g"), (1.5, "g"), "1 .5g", "1.5g"),
+    ((1.2, "5g"), (1.25, "g"), "1.2 5g", "1.25g"),
+    ((2, "０．５g包"), (2, "．５g包"), "2 ０．５g包", "2 ．５g包"),
+])
+def test_numeric_units_stay_separate_from_the_quantity(before, after, old_text, new_text):
+    old, new = rx.draft_lines([_topical("合成薬", 1, total_quantity=amount, total_unit=unit)
+                               for amount, unit in (before, after)])
+    assert copying.line_text({"voided_at": None, "lines": [old]}, 1).endswith(" " + old_text)
+    assert copying.compare_lines([old], [new]) == [f"変更 合成薬（総量 {old_text} → {new_text}）"]
+
+
 def test_exclusion_note_alone_is_a_difference():
     before = dict(drug_name="合成錠", dose="", usage="", pack_exclusion="other", pack_exclusion_note="理由甲")
     after = dict(before, pack_exclusion_note="理由乙")
