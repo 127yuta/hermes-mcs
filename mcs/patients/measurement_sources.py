@@ -13,7 +13,7 @@ import clinical_medication_text
 import extract_llm
 import inference_dependency_loss
 import initial_import_state
-from measurement_timeline import ambiguous_patient_context
+from measurement_timeline import ambiguous_patient_context, vital_unit_tail
 from clinical_scope import FAMILY_PERSON, OTHER_PERSON, source_assertion_span, source_axes
 from mcs_queries import (current_extract_pred, current_fact_pred, decode_current_extractions,
                          extraction_consumer_content, item_unverified)
@@ -342,7 +342,7 @@ def _vitals(message, doc, ref, verified):
             subject, period = source_axes(folded, *match.span())
             date_value = clinical_dates.measurement_day(quote)
             measured = date_value[1].isoformat() if date_value and date_value[0] == "ymd" else None
-            suffix = _UNIT.match(body[match.end():].lstrip())
+            suffix = _UNIT.match(vital_unit_tail(folded if key in ("sbp", "dbp") else body, match, key))
             unit = suffix[0] if suffix else None
         else:
             span = quote = measured = unit = None

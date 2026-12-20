@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "血圧の上下に共通の単位を表示",
+  "summary": "血圧が「132/80 mmHg」のようにまとめて記載されているとき、収縮期と拡張期の両方に原文の単位を表示します。",
+  "upgrade": "意味解析の候補指紋が変わります。fact_source=canonical の環境では承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されません。",
+  "details": [
+    "同じ血圧の組に続く mmHg だけを照合し、単位の記載がない場合や別の文だけにある場合は補いません。"
+  ],
+  "refs": [
+    "mcs/patients/measurement_timeline.py",
+    "mcs/patients/measurement_sources.py",
+    "tests/patients/test_measurement_sources.py"
+  ]
+}

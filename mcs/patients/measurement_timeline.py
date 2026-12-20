@@ -5,7 +5,8 @@ import re
 import unicodedata
 
 from clinical_scope import FAMILY_PERSON, OTHER_PERSON, source_assertion_span, source_axes
-from clinical_values import _VITAL_CLASS, _nearest_vital_label, _vital_numbers, _bp_number, fold_width, grounded_vitals, patient_item_scope
+from clinical_values import (_BP_PAIR, _VITAL_CLASS, _nearest_vital_label, _vital_numbers,
+                             _bp_number, fold_width, grounded_vitals, patient_item_scope)
 from clinical_medication_text import fold_surface
 from clinical_labs import lab_analyte, lab_candidate
 from clinical_dates import written_day
@@ -122,6 +123,17 @@ def _condition_binds_measurement(body, assertion, evidence, condition, anchor, k
                         re.IGNORECASE) is not None
 
 
+def vital_unit_tail(text, token, key):
+    """An explicit mmHg after a BP pair belongs to both numbers, never to a nearby reading."""
+    if key == "sbp":
+        pair = _BP_PAIR.match(text, token.start())
+        if pair and pair.end(1) == token.end():
+            suffix = text[pair.end():].lstrip()
+            if re.match(r"mmHg(?![A-Za-z])", suffix, re.I):
+                return suffix
+    return text[token.end():].lstrip()
+
+
 def _vital_token_matches(quote, base, day, key, value, unit):
     """Number tokens in `quote` written as `value`, located in the source body.
 
@@ -138,7 +150,7 @@ def _vital_token_matches(quote, base, day, key, value, unit):
         if written_day(quote[piece.start():piece.end()]) != ("ymd", day):
             continue
         for match in _vital_numbers(clause):
-            tail = clause[match.end():].lstrip()
+            tail = vital_unit_tail(clause, match, key)
             unit_ok = (unit is None or unicodedata.normalize("NFKC", tail).casefold().startswith(
                 unicodedata.normalize("NFKC", unit).casefold()))
             if (_bp_number(match[0]) == value and _nearest_vital_label(clause, *match.span()) == vital_class

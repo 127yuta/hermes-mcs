@@ -95,6 +95,23 @@ def test_changed_clinical_blob_cannot_reuse_a_current_measurement_reference(tmp_
         assert result["records"] == [] and result["coverage"]["unprocessed"] == 1
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("血圧132/80 mmHg。", "mmHg"),
+    ("血圧１３２ ／ ８０ ｍｍＨｇ。", "mmHg"),
+    ("血圧132/80。", None),
+    ("血圧132/80。血圧計はmmHg表示です。", None),
+])
+def test_pressure_pair_shares_only_its_own_explicit_unit(text, expected):
+    message = {"project_id": 1, "message_id": 1, "content_hash": "b" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": "本人の2026-10-02測定で" + text}
+    values = {"sbp": 132, "dbp": 80}
+    rows, invalid = measurement_sources._vitals(message, {"vitals": values}, 1, True)
+    assert not invalid and len(rows) == 2
+    projected = measurement_timeline.project_measurements(rows, source_complete=False)["items"]
+    assert {item["key"]: (item["value"], item["unit"], item["state"]) for item in projected} == {
+        key: (value, expected, "observed") for key, value in values.items()}
+
+
 def test_lab_source_context_rejects_negation_or_uncertainty_outside_quote():
     quote = "2026-10-01の採血 Cr 1.0 mg/dL"
     for suffix in ("ではない。", "かもしれない。", "の可能性がある。", "か？"):
