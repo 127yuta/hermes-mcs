@@ -297,6 +297,9 @@ def _claim_audit(run, t, attempt):
         known, unbound = _prior_pending_findings(ledger.db, pid, mid, fp, policy,
                                                  t.revision, scfg["summary_mode"], t.repaired, t.prev_audit,
                                                  summary, t.claim_input_binding)
+        if t.prev_audit and t.prev_audit["meta"].get("audit_status") == "SKIPPED":
+            known.extend(semantic_audit.claim_answers_findings(
+                t.prev_audit["meta"].get("claim_audit", {}), scfg["match_threshold"]))
         unbound = unbound or t.pass_unverified
         prior_blocked = bool(known) or unbound or attempt > 0
         if known:
@@ -350,12 +353,13 @@ def _repair(run, t):
     t.repaired = True
     if empty_repair:
         t.empty_repair_id = repair_id
+    dispatch = runtime.RepairDispatch(llm_fn)
     repair_answers = []
     repair_parts = []
 
     def summary_repair_llm(prompt):
         previous_requests = set(semantic_transport.inference_requests())
-        value = llm_fn(prompt)
+        value = dispatch(prompt)
         record = (None if empty_repair else
                   semantic_transport.repair_answer_record(prompt, value, previous_requests))
         if record is not None:
@@ -371,7 +375,7 @@ def _repair(run, t):
                           for f in t.code_f + t.jev_f],
                 parts_out=repair_parts)
     except runtime.RuntimeGuardError as error:
-        if not runtime.llm_request_was_dispatched(error):
+        if dispatch.refundable(error):
             # A proven pre-dispatch stop did not spend the one
             # repair. A crash or post-dispatch stop still does.
             with ledger.db:

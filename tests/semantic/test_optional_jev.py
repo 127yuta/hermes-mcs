@@ -589,3 +589,133 @@ def test_local_judge_opt_in_alone_enables_assist_without_a_jev_key():
     assert scfg["mode"] == "assist"
     assert scfg["project_ids"] is None
     assert semantic_policy.judge_available(scfg, False) is True
+
+
+def _limit_claim_audit(monkeypatch):
+    import semantic_audit
+    from semantic_testkit import _FakeJev
+
+    def limited(client, *args):
+        client.last_error = JevError("rate_limited", "http_429", retryable=True)
+        return [{"code": "support_unevaluated"}], False
+
+    monkeypatch.setattr(semantic_audit, "audit_claims", limited)
+    return _FakeJev()
+
+
+@pytest.mark.parametrize("damage", [None, "binding", "negative"])
+@pytest.mark.parametrize("late_limit", [False, True])
+def test_generation_change_accepts_only_verified_prior_skip(tmp_path, monkeypatch, damage, late_limit):
+    import json
+    import time
+    import semantic_drain
+    import semantic_jev
+    import semantic_summary_chunks as chunks
+    from semantic_testkit import _cfg, _ledger, _llm, _message, _patient
+
+    monkeypatch.setattr(semantic_jev, "api_key", lambda *a, **kw: None)
+    cfg = _cfg("assist", budget=100 if late_limit else 0, loop_mode="off")
+    db = _ledger(tmp_path)
+
+    def drain(client=None):
+        return semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                      jev_client=client, llm_fn=_llm)
+
+    try:
+        monkeypatch.setattr(chunks, "SUMMARY_MEANING_GENERATION", 1)
+        _patient(db)
+        db.save_messages([_message(1)], project_id=1, semantic=True)
+        assert drain()["done"] == 1
+        assert json.loads(db.artifacts("semantic_audit")[-1]["content"])["status"] == "SKIPPED"
+        monkeypatch.setattr(chunks, "SUMMARY_MEANING_GENERATION", 2)
+        for _ in range(32):
+            if semantic_drain.reprocess_step(db, cfg).get("phase") in ("waiting", "complete"):
+                break
+        if damage == "binding":
+            with db.db:
+                db.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.claim_input_binding') "
+                              "WHERE kind='semantic_audit'")
+        elif damage == "negative":
+            claim = json.loads(db.artifacts("semantic_summary")[-1]["content"])["claims"][0]
+            answers = {claim["claim_id"]: {"choice": "contradicts", "confidence": 0.9}}
+            with db.db:
+                db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.claim_audit',json(?)) "
+                              "WHERE kind='semantic_audit'", (json.dumps(answers),))
+        out = drain(_limit_claim_audit(monkeypatch) if late_limit else None)
+        if damage:
+            assert out["done"] == 0 and out["deferred"] == 1
+        else:
+            assert out["done"] == 1
+            if late_limit:
+                meta = json.loads(db.artifacts("semantic_audit")[-1]["meta"])
+                assert meta["jev_skip_reason"] == "service_unavailable"
+            summary = db.artifacts("semantic_summary")[-1]
+            assert json.loads(summary["meta"])[chunks.META_KEY] == 2
+            assert json.loads(summary["content"])["audit_status"] == "SKIPPED"
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("stub_name", ["_output_overlong_stub", "_oversize_stub"])
+@pytest.mark.parametrize("damage", [None, "missing", "id", "negative", "verdict"])
+@pytest.mark.parametrize("late_limit", [False, True])
+def test_generation_change_requires_verified_size_stub(tmp_path, monkeypatch, stub_name, damage, late_limit):
+    import json
+    import time
+    import semantic_drain
+    import mcs_util
+    import semantic_llm
+    import semantic_summary_stages as stages
+    import semantic_jev
+    import semantic_summary_chunks as chunks
+    from semantic_testkit import _cfg, _ledger, _llm, _message, _patient
+
+    monkeypatch.setattr(semantic_jev, "api_key", lambda *a, **kw: None)
+    cfg = _cfg("assist", budget=100 if late_limit else 0, loop_mode="off")
+    db = _ledger(tmp_path)
+
+    def drain(client=None):
+        return semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                      jev_client=client, llm_fn=_llm)
+
+    try:
+        monkeypatch.setattr(chunks, "SUMMARY_MEANING_GENERATION", 1)
+        _patient(db)
+        db.save_messages([_message(1)], project_id=1, semantic=True)
+        stub = getattr(semantic_llm, stub_name)
+        with monkeypatch.context() as patch:
+            patch.setattr(stages, "summarize", lambda fn, bundle, mid, *a, **kw: (stub(bundle, mid), None))
+            assert drain()["done"] == 1
+        row = db.artifacts("semantic_audit")[-1]
+        content, meta = json.loads(row["content"]), json.loads(row["meta"])
+        assert content["status"] == "NEEDS_REVIEW"
+        monkeypatch.setattr(chunks, "SUMMARY_MEANING_GENERATION", 2)
+        for _ in range(32):
+            if semantic_drain.reprocess_step(db, cfg).get("phase") in ("waiting", "complete"):
+                break
+        if damage == "negative":
+            content["findings"].append({"code": "claim_contradicts"})
+            meta["audit_content_hash"] = mcs_util.payload_hash(content)
+        elif damage == "id":
+            meta.pop("summary_artifact_id")
+        elif damage == "verdict":
+            meta["claim_audit"] = {"claim_1": "contradicts"}
+        with db.db:
+            if damage == "missing":
+                db.db.execute("DELETE FROM artifacts WHERE kind='semantic_audit'")
+            elif damage:
+                db.db.execute("UPDATE artifacts SET content=?, meta=? WHERE kind='semantic_audit'",
+                              (json.dumps(content), json.dumps(meta)))
+        out = drain(_limit_claim_audit(monkeypatch) if late_limit else None)
+        if damage:
+            assert out["done"] == 0 and out["deferred"] == 1
+        else:
+            assert out["done"] == 1
+            if late_limit:
+                meta = json.loads(db.artifacts("semantic_audit")[-1]["meta"])
+                assert meta["jev_skip_reason"] == "service_unavailable"
+            summary = db.artifacts("semantic_summary")[-1]
+            assert json.loads(summary["meta"])[chunks.META_KEY] == 2
+            assert json.loads(summary["content"])["audit_status"] == "SKIPPED"
+    finally:
+        db.close()
