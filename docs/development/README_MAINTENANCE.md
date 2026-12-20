@@ -19,7 +19,7 @@ READMEはMCS通知を使うスタッフ・導入を判断する責任者・導�
 ## 自動生成する部分
 
 `<!-- BEGIN GENERATED:release -->`から`<!-- END GENERATED:release -->`の間は
-最新のCHANGELOGから対象版を読み、CHANGELOGとGitHub Releaseへのリンクを生成する。変更点・比較表・更新時の注意・リリースの説明図はCHANGELOGとRelease本文に掲載する。生成部分は手で編集しない。
+最新のCHANGELOGから対象版を読み、CHANGELOGとGitHub Releaseへのリンクを生成する。対象版に補足の変更記録がある場合は、GitHubで読める版別の変更履歴にもリンクする。変更点・比較表・更新時の注意・リリースの説明図はCHANGELOGとRelease本文に掲載する。生成部分は手で編集しない。
 
 ```bash
 python3 scripts/development/readme_release.py          # READMEの対象版とリンクを同期
