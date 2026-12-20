@@ -8924,6 +8924,9 @@ async function checkPharmacyVisitActualTimes() {
       assert.equal(lost.querySelector(".record-actions").disabled, true, `${code}: the controls stay off`);
       await lost.onsubmit({preventDefault() {}}); await settle();
       assert.equal(writes.length, 2, `${code}: nothing more is sent`);
+      assert.ok(sandbox.hasEditors(lost), "the unconfirmed body remains protected");
+      await button(lost, "画面を読み直す").onclick();
+      assert.equal(sandbox.hasEditors(lost), false, "explicitly leaving releases the protected form");
     }
     // A record lists its visit without the times: its form reads the visit and edits only what changed.
     recordError = null; writes.length = 0;
