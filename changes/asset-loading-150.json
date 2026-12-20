@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "手動起動のケアボードでも画面ファイルをまとめて配信",
+  "summary": "手動起動でも画面の読み込みに必要なJavaScriptとCSSを各1件にまとめ、gzip対応ブラウザーでは圧縮して送ります。",
+  "upgrade": "更新後にケアボードを起動し直すと反映されます。",
+  "details": ["手動起動の専用URLは引き続きブラウザーに保存させません。常駐版では結合ファイルの更新確認に使うETagを圧縮の有無ごとに一度だけ計算します。"],
+  "refs": ["mcs/ops/local_chat/local_chat_assets.py", "mcs/ops/mcs_local_chat.py"]
+}
