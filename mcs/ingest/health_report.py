@@ -50,12 +50,18 @@ def prev_health() -> dict:
     return prev if isinstance(prev, dict) else {}
 
 
+def _fetch_deferred(result: dict) -> bool:
+    """The run exhausted its budget before entering the fetch stage at all."""
+    return "fetch" in (result.get("deferred_stages") or ())
+
+
 def unread_collected(result: dict, status: str) -> bool:
     """Whether this tick ran the unread collection at all. A --jobs-only
     deep run, a failed tick and a tick that skipped collection (e.g. a
     signed-in account other than the configured one) did not."""
     return (status not in ("failed", "session_expired")
             and not result.get("jobs_only")
+            and not _fetch_deferred(result)
             and not result.get("collection_skipped"))
 
 
@@ -234,18 +240,19 @@ def collection(result: dict) -> dict:
     unread fetch or a deferred missing room is 'incomplete'; lag alone is information.
     A missing room set aside for a person (frontier_review) stays listed as
     unread but no longer makes the verdict incomplete.
-    --jobs-only runs collect nothing, so they carry the last full
-    tick's verdict forward instead of resetting it to 'ok'."""
+    --jobs-only runs and runs that deferred fetch collect nothing. Keep
+    the last full tick's verdict instead of resetting it to 'ok'."""
     keys = ("collection", "incomplete_projects", "coverage_lagging",
             "coverage_stalled", "frontier_waiting", "frontier_review")
-    if result.get("jobs_only"):
+    deferred = _fetch_deferred(result)
+    if result.get("jobs_only") or deferred:
         prev = prev_health()
         if prev.get("collection") in ("ok", "incomplete"):
             return {k: prev.get(k) for k in keys}
     gaps = result.get("coverage_gaps") or []
     stalled = [g.get("pid") for g in result.get("coverage_stalled") or []]
     return dict(zip(keys, (
-        "incomplete" if result.get("incomplete") or stalled else "ok",
+        "incomplete" if deferred or result.get("incomplete") or stalled else "ok",
         result.get("incomplete") or [],
         {"count": len(gaps),
          "max_lag_s": max((g.get("lag_s") or 0 for g in gaps), default=0)},

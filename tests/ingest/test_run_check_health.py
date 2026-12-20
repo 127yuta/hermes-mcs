@@ -546,6 +546,23 @@ def test_skipped_collection_health_keeps_last_unread_time(tmp_path, monkeypatch)
         db.close()
 
 
+def test_deferred_fetch_does_not_refresh_unread_or_clear_collection_gaps(monkeypatch):
+    previous = {"unread_at": 1000, "collection": "incomplete", "incomplete_projects": [3], "frontier_waiting": 1}
+    monkeypatch.setattr(health_report, "prev_health", lambda: previous)
+    result = {}
+    run_check._run_stage(result, "fetch", -1, lambda: pytest.fail("fetch should be deferred"))
+    assert health_report.unread_at(result, "partial", 2000) == 1000
+    carried = health_report.collection(result)
+    assert carried["collection"] == "incomplete" and carried["incomplete_projects"] == [3]
+    assert carried["frontier_waiting"] == 1
+    previous.clear()
+    assert health_report.unread_at(result, "partial", 2000) is None
+    assert health_report.collection(result)["collection"] == "incomplete"
+    later = {"deferred_stages": ["jobs"]}
+    assert health_report.unread_at(later, "partial", 2000) == 2000
+    assert health_report.collection(later)["collection"] == "ok"
+
+
 def test_jobs_only_health_keeps_last_unread_time(tmp_path, monkeypatch):
     """A --jobs-only deep run refreshes `at` but not `unread_at`, so the
     health watcher still sees a stopped unread check as stale."""
