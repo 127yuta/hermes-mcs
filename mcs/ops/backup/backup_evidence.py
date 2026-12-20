@@ -23,9 +23,6 @@ import time
 from typing import TypedDict
 
 from ledger import SCHEMA_VERSION, valid_mcs_db
-import homecare_catalog
-import homecare_modules
-import homecare_store
 import local_backup
 from ledger_static_contract import static_contract_ok
 from maintenance_errors import MaintenanceError
@@ -1233,34 +1230,12 @@ def homecare_inventory_snapshot(path: Path, *, max_steps: int | None = None,
         if not local_backup.homecare_integrity_ok(db, full=True):
             raise BackupError("backup_integrity_failed")
         migrations = local_backup.homecare_migrations(db)
-        known_modules = {"core", *homecare_catalog.AVAILABLE}
-        if (migrations is None or any(
-                module not in known_modules
-                or re.fullmatch(r"[a-z][a-z0-9]{1,30}", module) is None
-                or type(number) is not int or number < 1
-                for module, number in migrations.items())):
+        if migrations is None:
             raise BackupError("backup_homecare_schema_invalid")
         tables = {row[0] for row in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         counts = {table: db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
                   if table in tables else None for table in HOMECARE_COUNT_TABLES}
-        rows = db.execute("SELECT module,number,name,sha256 FROM schema_migrations").fetchall()
-        migration_sql = {"core": homecare_store.migrations(homecare_modules.CORE.migrations),
-                         **{name: homecare_store.migrations(module.migrations)
-                            for name, module in homecare_catalog.AVAILABLE.items()}}
-        seen = set()
-        for module, number, name, digest in rows:
-            known = migration_sql.get(module, [])
-            if (type(number) is not int or not 1 <= number <= len(known)
-                    or (module, number) in seen):
-                raise BackupError("backup_homecare_schema_invalid")
-            seen.add((module, number))
-            expected_name, sql = known[number - 1][1:]
-            if (name, digest) != (expected_name, hashlib.sha256(sql.encode()).hexdigest()):
-                raise BackupError("backup_homecare_schema_invalid")
-        for module, highest in migrations.items():
-            if {number for row_module, number in seen if row_module == module} != set(range(1, highest + 1)):
-                raise BackupError("backup_homecare_schema_invalid")
         return {"migrations": migrations, "counts": counts}
 
 

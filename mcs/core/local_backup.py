@@ -27,7 +27,7 @@ from time import monotonic
 
 from backup_names import BACKUP_CLASSES, backup_class
 import homecare_content
-from homecare_store import FOUNDATION as HOMECARE_FOUNDATION, default_path as homecare_default_path
+from homecare_store import default_path as homecare_default_path, verified_migration_versions
 from ledger import valid_mcs_db
 from llm_availability import disk_floor_mb
 from maintenance_errors import MaintenanceError
@@ -108,11 +108,11 @@ def _stat_sig(path: str, st: os.stat_result | None = None) -> str | None:
         return None
     if not stat.S_ISREG(st.st_mode) or has_sqlite_sidecars(path):
         return None
-    # Recheck plain home-care copies made before table presence was checked. Compressed
+    # Recheck plain home-care copies made before migration history was checked. Compressed
     # markers attest only to the sidecar digest; restore checks the decoded database.
     prefix = ""
     if backup_class(os.path.basename(path)) == "homecare_daily":
-        prefix = "fk1 " if path.endswith(COMPRESS_SUFFIX) else "fk2 "
+        prefix = "fk1 " if path.endswith(COMPRESS_SUFFIX) else "fk3 "
     if path.endswith(COMPRESS_SUFFIX):
         # the marker fast path is only valid while the proof the compressed
         # copy is verified against is present and well-formed
@@ -174,13 +174,14 @@ PATIENT_FILES_VERSION = 20
 
 def homecare_migrations(db: sqlite3.Connection) -> dict[str, int] | None:
     """Return applied versions only when the inventory tables agree with the migration record."""
+    import homecare_catalog
+    from homecare_modules import CORE
+
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "schema_migrations" not in tables or db.execute(
-            "SELECT 1 FROM schema_migrations WHERE module='core' AND number=1 AND name=?",
-            (HOMECARE_FOUNDATION,)).fetchone() is None:
+    if "schema_migrations" not in tables:
         return None
-    versions = dict(db.execute("SELECT module, MAX(number) FROM schema_migrations GROUP BY module ORDER BY module"))
-    if any(type(number) is not int or number < 1 for number in versions.values()):
+    versions = verified_migration_versions(db, (CORE, *homecare_catalog.AVAILABLE.values()))
+    if versions is None:
         return None
     for table, (module, introduced) in HOMECARE_TABLE_MIGRATIONS.items():
         if (table in tables) != (versions.get(module, 0) >= introduced):

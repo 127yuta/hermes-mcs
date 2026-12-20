@@ -1,0 +1,8 @@
+{
+ "category":"fixed",
+ "title":"移行履歴が欠けた台帳の復元を防止",
+ "summary":"訪問台帳の移行履歴に抜けや不一致がある場合、日次バックアップの検証と復元を停止します。",
+ "upgrade":"更新後、以前の日次バックアップは次の検証時に移行履歴も確認します。",
+ "details":["暗号化バックアップと共通の方法で、適用順、ファイル名、内容のハッシュを照合します。この版で扱える古い台帳は引き続き復元できます。"],
+ "refs":["mcs/core/local_backup.py","mcs/homecare/core/homecare_store.py","mcs/ops/backup/backup_evidence.py"]
+}

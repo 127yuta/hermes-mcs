@@ -265,6 +265,10 @@ def test_restore_refuses_a_copy_without_the_foundation_migration(world, capsys):
 
 
 @pytest.mark.parametrize("damage", [
+    "DELETE FROM schema_migrations WHERE module='core' AND number=2",
+    "UPDATE schema_migrations SET name='other.sql' WHERE module='pharmacy' AND number=1",
+    "UPDATE schema_migrations SET sha256='bad' WHERE module='core' AND number=1",
+    "UPDATE schema_migrations SET module='unknown' WHERE module='pharmacy'",
     "DROP TABLE pharmacy_work_items",
     "DROP TABLE patient_files",
     "ALTER TABLE patient_files RENAME COLUMN size TO other_size",
@@ -274,11 +278,12 @@ def test_missing_inventory_invalidates_the_old_marker_and_blocks_restore(world, 
     _records(homecare, "合成").close()
     with closing(sqlite3.connect(homecare)) as db:
         db.execute(damage)
+        db.commit()
     backups.mkdir(mode=0o700)
     copy = backups / "homecare-20261101.db"
     shutil.copyfile(homecare, copy)
     st = copy.stat()
-    copy.with_suffix(".db.ok").write_text(f"fk1 {st.st_size} {st.st_mtime_ns}")
+    copy.with_suffix(".db.ok").write_text(f"fk2 {st.st_size} {st.st_mtime_ns}")
     _stamp(monkeypatch, "20261101")
     assert not local_backup.marker_matches(str(copy))
     with pytest.raises(local_backup.MaintenanceError, match="backup_verify_failed"):
