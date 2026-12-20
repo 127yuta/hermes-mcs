@@ -12114,7 +12114,7 @@ async function checkPrescriptionEntry() {
     sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
     sandbox.AbortController = AbortController;
 
-    // ---- 1. Typeahead: candidates appear without the search button, after the 300ms debounce.
+    // ---- 1. Typeahead: candidates appear without the search button, after the 120ms debounce.
     const scheduled = [];
     const pendingTimers = new Map();
     let timerSerial = 0;
@@ -12147,7 +12147,7 @@ async function checkPrescriptionEntry() {
     type(name, "合成");
     assert.equal(searches.length, 0, "no search before the debounce");
     assert.equal(pendingTimers.size, 1, "typing again inside the delay resets the debounce instead of piling up timers");
-    assert.equal(scheduled.at(-1), 300);
+    assert.equal(scheduled.at(-1), 120);
     fireLastTimer();
     assert.deepEqual(searches.map(([q]) => q), ["合成"], "only the latest input is searched, without any button");
     type(name, "合成薬");
@@ -12155,7 +12155,7 @@ async function checkPrescriptionEntry() {
     await settle();
     const stale = row.querySelector(".rx-choices");
     assert.equal(stale.children.length, 0, "a response for older input never appears");
-    assert.equal(scheduled.at(-1), 300);
+    assert.equal(scheduled.at(-1), 120);
     fireLastTimer();
     searches[1][1]({items: [
       {name: "合成薬A錠5mg", generic_name: "合成一般名", code: "690000001", code_system: "mhlw_medicine", unit: "錠"},
@@ -19770,12 +19770,23 @@ async function checkPrescriptionDrugSearch() {
     row.dispatchEvent = () => {};
     const name = row.inputs.drug_name, dose = row.inputs.amount;
     name.dispatchEvent = () => {};
+    name.listeners.compositionstart();
+    type(name, "みほ");
+    assert.equal(timers.size, 0, "composition never searches an unfinished name");
+    name.value = "見本 5";
+    name.listeners.compositionend();
+    const scheduled = serial;
     type(name, "見本 5");
+    assert.equal(serial, scheduled, "an identical commit event does not postpone search");
     fire();
+    type(name, "見本 5");
+    assert.equal(timers.size, 0, "the matching in-flight request stays active");
     assert.deepEqual(reads.map(([kind, q]) => [kind, q]), [["hc/pharmacy/drug-search", "見本 5"]]);
     reads[0][2]({status: "active", items, more: 25});
     await settle();
     const choices = row.querySelector(".rx-choices");
+    type(name, "見本 5");
+    assert.equal(timers.size, 0, "a late IME event does not remove the returned matches");
     assert.equal(choices.children.length, 3, "only the candidates sit in the listbox");
     assert.ok(choices.children.every(option => option.getAttribute("role") === "option"));
     const first = content(choices.children[0]), second = content(choices.children[1]), third = content(choices.children[2]);

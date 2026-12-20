@@ -93,9 +93,10 @@ function drugPicker(row, name, line) {
   name.setAttribute("role", "combobox");
   name.setAttribute("aria-autocomplete", "list");
   name.setAttribute("aria-controls", choices.id);
-  let token = 0, timer, pending, active = -1, composing = false;
+  let token = 0, timer, pending, active = -1, composing = false, searchFor = "";
   const close = () => {
     token++;
+    searchFor = "";
     if (timer) clearTimeout(timer);
     timer = null;
     pending?.abort();
@@ -132,6 +133,7 @@ function drugPicker(row, name, line) {
     close();
     const query = name.value.trim(), version = token;
     if (!query) {current.textContent = "薬剤名の一部を入力してください。"; return;}
+    searchFor = query;
     pending = new AbortController();
     const fresh = () => version === token && row.isConnected && name.value.trim() === query;
     current.textContent = "薬剤マスターを検索しています…";
@@ -162,15 +164,19 @@ function drugPicker(row, name, line) {
   const changed = event => {
     // A cancelled composition can restore the spelling of the selected drug.
     if (composing || event?.isComposing) {close(); return;}
-    if (row.dataset.name && name.value.trim() !== row.dataset.name) select({});
+    // Some IMEs send the committed input again, even after the reply has arrived.
+    const query = name.value.trim();
+    if (!event?.rxFilled && query && query === searchFor && (timer || pending || choices.children.length)) return;
+    if (row.dataset.name && query !== row.dataset.name) select({});
     else if (!row.dataset.name && row.dataset.code) row.dataset.name = name.value.trim();
     else close();
     if (!row.dataset.code && !system.value && !event?.rxFilled) showEntry();
-    if (event?.rxFilled || !name.value.trim() || row.dataset.code) return;
+    if (event?.rxFilled || !query || row.dataset.code) return;
+    searchFor = query;
     const turn = token;
     timer = setTimeout(() => {
       if (turn === token && row.isConnected) return lookup();
-    }, 300);
+    }, 120);
   };
   row.reselectDrug = () => {
     name.focus();
