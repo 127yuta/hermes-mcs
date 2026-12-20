@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "シート製剤の分量と日数を照合",
+  "summary": "単位の指定に例外があるシート製剤で、端数のシートや規定に合わない錠数・日数の登録を防ぎます。",
+  "details": [
+    "厚生労働省の別紙にある対象について、シート単位の記録と個数での記録を区別しました。",
+    "別紙によって単位の記載が異なる製品は、入力した単位を別の単位に置き換えません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_rx_products.py",
+    "tests/homecare/test_pharmacy_rx_products.py"
+  ]
+}

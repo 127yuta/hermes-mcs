@@ -4,6 +4,7 @@ import pharmacy_rx_products as products
 
 def _line(code="900000001", system="mhlw_medicine", *, form="1", name="合成名", unit="錠", standard="", factor=""):
     return {"drug_name": name, "drug_code": code, "code_system": system, "direction": {"form": form},
+            "per_day": 1, "days": 28,
             "dosage": {"amount": "1", "unit": unit, "standard_unit": standard, "conversion": factor,
                        "potency": "1", "portions": [], "single": ""}}
 
@@ -91,3 +92,24 @@ def test_published_unit_exceptions_take_priority_over_the_billing_unit(monkeypat
     monkeypatch.setattr(products, "_FIXED_UNITS", {"900000003": "枚"})
     assert not _errors(_line("900000003", unit="枚"))
     assert _errors(_line("900000003")) == ["lines.1.dosage.conversion"]
+
+
+def test_whole_sheets_or_explicit_cycles(monkeypatch):
+    _stub(monkeypatch, {})
+    monkeypatch.setattr(products, "_SHEETS", {"900000001"})
+    monkeypatch.setattr(products, "_STARTER", {"900000002"})
+    for code, period, unit in (("900000001", 28, "錠"), ("900000002", 7, "カプセル"), ("900000002", 7, "錠")):
+        row = _line(code, unit="シート")
+        for amount in ("1", "2", "10"):
+            row["dosage"]["amount"] = amount
+            assert not _errors(row)
+        row["dosage"]["amount"] = "0.5"
+        assert _errors(row) == ["lines.1.dosage.amount.sheet"]
+        row = _line(code, unit=unit)
+        for days in (period, period * 2):
+            assert not _errors({**row, "days": days})
+        bad = [f"lines.1.dosage.amount.cycle{period}"]
+        for fields in ({"days": None}, {"days": period - 1}, {"per_day": 2}, {"per_day": None},
+                       {"direction": {"form": "2"}}, {"dosage": {**row["dosage"], "amount": "2"}}):
+            assert _errors({**row, **fields}) == bad
+    assert _errors(_line(unit="カプセル")) == ["lines.1.dosage.unit"]

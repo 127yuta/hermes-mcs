@@ -23,7 +23,8 @@ _FIXED_UNITS = {
     "2439403A1020": "筒", "622923201": "筒",
     "2646729S2035": "枚", "620007608": "枚",
 }
-_SHEETS = {"2482011F1020", "621982201", "2482011F1039", "622915701", "2482013F1020", "622978101"}
+_SHEETS = {"2482011F1020", "621982201", "2482011F1039", "622915701",
+           "2482011F1047", "623003101", "2482013F1020", "622978101"}
 _STARTER = {"2399019X1024", "622980301"}
 _ENZYMES = {"7990002B2036", "610444134", "7990002B2044", "621201302"}
 
@@ -46,21 +47,31 @@ def _product(line, prefix, bad):
     return name_valid
 
 
+def _sheet_error(line, starter):
+    """The published alternatives are whole sheets or one unit once daily for whole cycles."""
+    dose = line["dosage"]
+    # Both publications prohibit 211. They disagree on the starter pack's individual unit.
+    if dose["conversion"]:
+        return "conversion"
+    if dose["unit"] == "シート":
+        # 201 amounts have already been normalized, including removal of trailing zeros.
+        return None if dose["amount"].isdigit() else "amount.sheet"
+    if dose["unit"] != "錠" and not (starter and dose["unit"] == "カプセル"):
+        return "unit"
+    cycle = 7 if starter else 28
+    if (line["direction"]["form"] != "1" or line.get("per_day") != 1 or dose["amount"] != "1"
+            or not line.get("days") or line["days"] % cycle):
+        return f"amount.cycle{cycle}"
+    return None
+
+
 def _unit_error(line, item):
     """Return the conflicting dosage field. The enclosing dosage validator checks decimal syntax."""
     dosage = line["dosage"]
     unit, standard, conversion = dosage["unit"], dosage["standard_unit"], dosage["conversion"]
     code = line["drug_code"]
     if code in _SHEETS or code in _STARTER or line["drug_name"].startswith("ドロエチ配合錠"):
-        # Both publications prohibit 211. They disagree on the starter pack's individual unit.
-        if conversion:
-            return "conversion"
-        allowed = {"シート", "錠"}
-        if code in _STARTER:
-            allowed.add("カプセル")
-        if unit not in allowed:
-            return "unit"
-        return None
+        return _sheet_error(line, code in _STARTER)
     if code in _ENZYMES:
         # The annex's 20,000 is written without a comma in a record field.
         if unit == "g":
