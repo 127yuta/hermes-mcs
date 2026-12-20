@@ -26,7 +26,7 @@ def _ledger_file(db):
     return next((row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"), "")
 
 
-def _recent(db, system, first_day):
+def _recent(db, system, first_day, last_day):
     key = (_ledger_file(db), first_day)
     kept = _RECENT.get(key)
     if kept is not None and _clock() - kept[0] < RECENT_SECONDS:
@@ -34,8 +34,8 @@ def _recent(db, system, first_day):
     counts = {row[0]: row[1] for row in db.execute(
         "SELECT l.drug_code, count(DISTINCT p.prescription_id) FROM pharmacy_prescription_lines l "
         "JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
-        f"WHERE p.{prescriptions.EFFECTIVE} AND p.issued_on>=? AND l.code_system=? AND l.drug_code IS NOT NULL "
-        "GROUP BY l.drug_code", (first_day, system))}
+        f"WHERE p.{prescriptions.EFFECTIVE} AND p.issued_on BETWEEN ? AND ? AND l.code_system=? AND l.drug_code IS NOT NULL "
+        "GROUP BY l.drug_code", (first_day, last_day, system))}
     # This ledger's older days and any expired set are dropped when the set is read again.
     now = _clock()
     for entry, (read_at, _) in list(_RECENT.items()):
@@ -55,7 +55,8 @@ def preferred(db, *, today=None):
         import homecare_visits  # deferred: the site's calendar day only matters for the recent window
         today = date.fromisoformat(homecare_visits.site_today())
     first_day = (today - timedelta(days=RECENT_DAYS - 1)).isoformat()  # today is the 90th day
-    return {"adopted": adopted, "recent": dict(_recent(db, system, first_day))}
+    # A prescription dated after today is still to come, so the window ends today (as in pharmacy_usage_presets).
+    return {"adopted": adopted, "recent": dict(_recent(db, system, first_day, today.isoformat()))}
 
 
 def search(db, cfg, query, *, today=None):
