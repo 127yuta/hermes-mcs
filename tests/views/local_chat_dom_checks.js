@@ -12326,8 +12326,15 @@ async function checkHomecareCreateOutcomeUnknown() {
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
   const forms = [["patient", () => run('recordForm("patient", PATIENT_FORM, null, () => {})'), () => run('recordForm("patient", PATIENT_FORM, {patient_id: 1, version: 1, name: "合成"}, () => {})')]];
   const previousReview = sandbox.reviewAction;
+  const model = run("hc"), previousPatient = {patient: model.patient, patientIdentity: model.patientIdentity, scope: model.scope,
+    scopeResolved: model.scopeResolved};
   const prescriptionEditor = existing => {
+    const patient = {patient_id: 1, name: "合成", version: 2, allergies: {items: [], none: {}}, allergies_digest: "a".repeat(64)};
+    Object.assign(model, {patient: 1, patientIdentity: patient, scope: "all", scopeResolved: null});
+    const priorApi = sandbox.api;
+    sandbox.api = async kind => kind === "hc/patient" ? {patient} : {items: [], previous: []};
     const form = run("rxForm")(1, existing, () => {});
+    sandbox.api = priorApi;
     form.querySelector('[name="issued_on"]').value = "2026-12-01";
     form.querySelector('[name="drug_name"]').value = "合成薬剤A";
     return form;
@@ -12379,6 +12386,7 @@ async function checkHomecareCreateOutcomeUnknown() {
       }
     }
   }
+  Object.assign(model, previousPatient);
   // With a request key the server stores a create once per key, so the same request can be resent as is.
   {
     const keys = ["synthetic-request-key-0001", "synthetic-request-key-0002"], sent = [], previousCrypto = sandbox.crypto;
@@ -19553,7 +19561,7 @@ function rxWorkspaceHarness({pharmacist = false} = {}) {
   // Runs the waiting timers once (a debounce that has come due); timers they start wait for the next flush.
   const flush = () => {const due = [...timers.values()]; timers.clear(); for (const callback of due) callback();};
   const reads = [], posts = [], reviews = [], answers = {}, writes = {};
-  const patient = {patient_id: 1, name: "合成 花子", version: 2, allergies: {items: [], none: {}}};
+  const patient = {patient_id: 1, name: "合成 花子", version: 2, allergies: {items: [], none: {}}, allergies_digest: "a".repeat(64)};
   sandbox.api = async (kind, params = {}) => {
     reads.push([kind, {...params}]);
     if (Object.hasOwn(answers, kind)) return typeof answers[kind] === "function" ? answers[kind](params) : answers[kind];
@@ -19899,6 +19907,78 @@ async function checkPrescriptionLatestDo() {
     await pick(); await settle();
     assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成薬C");
     assert.equal(h.created().length, 1, "a refresh never resubmits");
+  } finally {h.restore();}
+}
+
+async function checkPrescriptionPatientReview() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const submit = form => form.onsubmit({preventDefault() {}});
+  try {
+    const fresh = {...h.patient, version: 3, allergies_digest: "b".repeat(64), caution_note: "合成の更新後の注意",
+      allergies: {items: [{kind: "side_effect", cause: "合成の原因"}], none: {}}};
+    const create = h.run("rxForm")(1, null, () => {});
+    await settle();
+    h.type(create, "合成錠", create.querySelector('[name="drug_name"]'));
+    h.type(create, "2026-12-19", create.querySelector('[name="issued_on"]'));
+    h.writes["pharmacy/prescription.create"] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+    await submit(create);
+    const first = h.created()[0][1];
+    assert.equal(first.expected_patient_version, 2);
+    assert.equal(first.expected_allergies_digest, h.patient.allergies_digest);
+    assert.equal(first.values.patient_id, 1);
+    assert.ok(!("allergies" in first.values));
+    h.answers["hc/patient"] = {patient: fresh};
+    await button(create, "患者情報を読み直す").onclick();
+    assert.equal(h.created().length, 1, "reading the patient cannot retry a write");
+    assert.match(content(create), /合成の更新後の注意/);
+    assert.match(content(create), /合成の原因/);
+    assert.equal(create.querySelector('[name="drug_name"]').value, "合成錠");
+    delete h.writes["pharmacy/prescription.create"];
+    await submit(create);
+    assert.equal(h.created()[1][1].expected_patient_version, 3);
+    assert.equal(h.created()[1][1].expected_allergies_digest, fresh.allergies_digest);
+
+    const editing = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+    await settle();
+    h.type(editing, "再確認中", editing.querySelector('[name="note"]'));
+    h.review(() => {
+      editing.querySelector(".rx-allergies").updatePatient({...fresh, allergies_digest: "c".repeat(64)});
+      return true;
+    });
+    await submit(editing);
+    assert.equal(h.updated().length, 0, "a new allergy during approval needs a new decision");
+    assert.match(content(editing), /患者情報が変わりました/);
+    h.review(() => true);
+    await submit(editing);
+    const update = h.updated()[0][1];
+    assert.deepEqual([update.id, update.expected_version, update.expected_patient_id, update.expected_patient_version], [7, 3, 1, 3]);
+    assert.equal(update.expected_allergies_digest, "c".repeat(64));
+    assert.ok(!("patient_id" in update.values));
+
+    for (const patient of [null, {...fresh, patient_id: 2}, {...fresh, name: "別の氏名"}, {...fresh, version: null},
+      {...fresh, allergies: undefined}]) {
+      h.answers["hc/patient"] = {patient};
+      const form = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+      await settle();
+      await submit(form);
+      assert.equal(h.updated().length, 1);
+      assert.match(content(form), /患者情報を確認できません/);
+    }
+    h.model.patientIdentity = fresh;
+    const source = rxPreviousRecord();
+    const cancel = h.run("rxVoidForm")(source, () => {});
+    cancel.querySelector("select").value = "entry_error";
+    h.writes["pharmacy/prescription.void"] = () => ({ok: true, data: {record: {...source, version: 4}}});
+    await submit(cancel);
+    const restore = h.run("rxRestore")({...source, version: 4, void_kind: "entry_error"}, () => {});
+    h.review(() => "合成の理由");
+    h.writes["pharmacy/prescription.restore"] = () => ({ok: true, data: {record: {...source, version: 5}}});
+    await button(restore, "取消しを戻す").onclick();
+    for (const op of ["void", "restore"]) {
+      const body = h.posts.find(([path]) => path.endsWith("prescription." + op))[1];
+      assert.deepEqual([body.expected_patient_id, body.expected_patient_version], [1, 3]);
+      assert.ok(!("expected_allergies_digest" in body));
+    }
   } finally {h.restore();}
 }
 
@@ -20782,6 +20862,8 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
       [["保存済みの服用期間を確認", "服用期間を確定"]], "one review before the confirmation");
     assert.equal(confirms.length, 1, "the acceptance writes the confirmation once");
     assert.deepEqual([confirms[0].id, confirms[0].expected_version], [7, 3]);
+    assert.deepEqual([confirms[0].expected_patient_id, confirms[0].expected_patient_version, confirms[0].expected_allergies_digest],
+      [1, h.patient.version, h.patient.allergies_digest]);
     assert.match(content(status), /服用期間を確定しました/);
     assert.equal(reloads, 1);
 
@@ -22998,6 +23080,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKeyboardEntry", checkPrescriptionKeyboardEntry);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionReception", checkPrescriptionReception);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPatientReview", checkPrescriptionPatientReview);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionCopySafety", checkPrescriptionCopySafety);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionLatestDo", checkPrescriptionLatestDo);

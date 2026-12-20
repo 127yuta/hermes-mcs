@@ -119,7 +119,9 @@ function rxVoidForm(rx, reload) {
     if (note.required && !note.value.trim()) {
       note.setCustomValidity("理由を入力してください。"); note.reportValidity(); return;
     }
-    const body = {id: rx.prescription_id, kind: kind.value, note: note.value.trim(), expected_version: rx.version};
+    const review = rxPatientReview(rx.patient_id, ledgerPatient(rx.patient_id), false);
+    if (!review) {actions.message.textContent = RX_PATIENT_CHANGED; return;}
+    const body = {id: rx.prescription_id, kind: kind.value, note: note.value.trim(), expected_version: rx.version, ...review};
     return actions.submit({op: "pharmacy/prescription.void", body, review: {
       title: "この処方を取り消しますか？",
       fields: [...rxIdentity(rx), ["理由", RX_VOID_KINDS[body.kind]], ["メモ", body.note]],
@@ -133,13 +135,17 @@ function rxVoidForm(rx, reload) {
 function rxRestore(rx, reload) {
   const actions = recordActions("処方の取消しを戻す", reload);
   const go = el("button", "取消しを戻す", "button", {type: "button"});
-  go.onclick = () => actions.submit({op: "pharmacy/prescription.restore",
-    body: note => ({id: rx.prescription_id, expected_version: rx.version, note}),
-    review: {title: "処方の取消しを戻しますか？", fields: [...rxIdentity(rx),
-      ["取消しの理由", RX_VOID_KINDS[rx.void_kind]], ["理由のメモ", rx.void_note]],
-    description: "見込み日やお知らせの計算に再び含めます。", controls: [rxTable(rx.lines, rx)],
-    reason: {label: "戻す理由（必須）", limit: 200}, accept: "取消しを戻す"},
-    saved: "処方の取消しを戻しました。"});
+  go.onclick = () => {
+    const review = rxPatientReview(rx.patient_id, ledgerPatient(rx.patient_id), false);
+    if (!review) {actions.message.textContent = RX_PATIENT_CHANGED; return;}
+    return actions.submit({op: "pharmacy/prescription.restore",
+      body: note => ({id: rx.prescription_id, expected_version: rx.version, note, ...review}),
+      review: {title: "処方の取消しを戻しますか？", fields: [...rxIdentity(rx),
+        ["取消しの理由", RX_VOID_KINDS[rx.void_kind]], ["理由のメモ", rx.void_note]],
+      description: "見込み日やお知らせの計算に再び含めます。", controls: [rxTable(rx.lines, rx)],
+      reason: {label: "戻す理由（必須）", limit: 200}, accept: "取消しを戻す"},
+      saved: "処方の取消しを戻しました。"});
+  };
   actions.controls.append(go);
   return actions.box;
 }
@@ -239,7 +245,7 @@ function rxDraftFrom(rx, reload) {
     try {
       const {patient} = await api("hc/patient", {patient: id});
       if (!box.isConnected || actor !== hc.actor) return;
-      if (!rxCopyPatientMatches(selected, patient)) {
+      if (!rxPatientMatches(selected, patient)) {
         note.textContent = "患者の情報が変わりました。台帳を読み直してください。"; return;
       }
       const draft = {...rx, prescription_id: null, issued_on: "", period_confirmed_at: null, period_confirmed_by: null,

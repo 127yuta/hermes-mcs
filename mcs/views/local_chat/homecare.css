@@ -1452,6 +1452,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 /* The rail: the next step first, then what changes and what comes after. */
 .rx-next { display: grid; gap: 7px; padding: 11px 13px; border: 1px solid var(--info-line); border-radius: var(--radius); background: var(--info-bg); color: var(--info-ink); }
 .rx-next p { margin: 0; font-size: var(--fs-sm); }
+.rx-next .rx-reload-person { display: block; min-height: var(--control); padding-inline: 0; }
 .rx-next .button-primary { min-height: 44px; font-size: var(--fs); }
 .rx-next-text.hc-caution { color: var(--warn-ink); }
 .rx-outlook:empty, .rx-after:empty { display: none; }

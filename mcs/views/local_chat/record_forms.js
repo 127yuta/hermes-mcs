@@ -191,7 +191,7 @@ function patientRecordSection(patient, current, {key, title, label, render, make
     if (turn !== request || !current()) return;
     state = fresh?.patient?.[key];
     if (fresh?.patient) sync?.(patient, fresh.patient);
-    notify?.(body, state ?? undefined);
+    notify?.(body, state ?? undefined, fresh?.patient);
     if (preserveEditors(body, reload, title)) return;
     draw();
     const target = body.closest(".card")?.querySelector("h3");

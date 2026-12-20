@@ -211,21 +211,29 @@ function prescriptionAllergies(patientId, initial, onPatient) {
   let turn = 0;
   const load = async () => {
     const request = ++turn;
+    notice.ready = false;
     notice.replaceChildren(el("span", "アレルギー・副作用歴を確認しています。", "hc-quiet"));
     const data = await api("hc/patient", {patient: patientId}).catch(() => null);
     if (request === turn) notice.updatePatient(data?.patient);
   };
+  notice.reload = load;
   notice.updatePatient = patient => {
     if (patient?.patient_id !== patientId) {
       notice.updateFor(patientId, undefined);
       return;
     }
+    if (onPatient?.(patient) === false) {
+      ++turn;
+      notice.ready = false;
+      notice.replaceChildren(el("span", "患者の情報が変わりました。台帳を読み直してください。", "state-note"));
+      return;
+    }
     notice.updateFor(patientId, patient.allergies ?? undefined);
-    onPatient?.(patient);
   };
   notice.updateFor = (id, allergies) => {
     if (patientId !== id) return;
     ++turn;
+    notice.ready = false;
     if (allergies === null) {
       notice.replaceChildren(el("span", "アレルギー・副作用歴を更新しています。", "hc-quiet"));
       return;
@@ -235,6 +243,7 @@ function prescriptionAllergies(patientId, initial, onPatient) {
         el("button", "読み直す", "text-button", {type: "button", onclick: load}));
       return;
     }
+    notice.ready = true;
     notice.replaceChildren();
     for (const [kind, label] of Object.entries(ALLERGY_KINDS)) {
       const items = allergies.items.filter(row => row.kind === kind);
@@ -382,8 +391,11 @@ function clinicalSections(patient, current) {
     patientRecordSection(patient, current, {key: "allergies", title: "アレルギー・副作用歴", label: "＋ アレルギー・副作用歴を登録する",
       rows: state => state?.items, render: renderAllergies,
       makeForm: (saved, state, reload) => newAllergy(patient, () => state()?.none, saved, reload),
-      notify: (body, state) => {
-        for (const notice of body.closest(".hc-register")?.querySelectorAll(".rx-allergies") || []) notice.updateFor(id, state);
+      notify: (body, state, fresh) => {
+        for (const notice of body.closest(".hc-register")?.querySelectorAll(".rx-allergies") || []) {
+          if (fresh) notice.updatePatient(fresh);
+          else notice.updateFor(id, state);
+        }
       }}),
   ];
 }

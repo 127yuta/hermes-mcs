@@ -12,13 +12,19 @@ function rxPatient(patientId) {
   const person = ledgerPatient(patientId);
   return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
 }
-// A copy carries the version just read. Do not attach a new version to the old name on the chart.
-function rxCopyPatientMatches(selected, patient) {
+// Do not attach a new version to the old name on the chart.
+function rxPatientMatches(selected, patient) {
   const id = selected?.patient_id;
   return !!id && hc.patient === id && patient?.patient_id === id &&
     typeof selected.name === "string" && selected.name === patient.name && ledgerPatient(id)?.name === selected.name &&
     Number.isSafeInteger(patient.version) && patient.version > 0;
 }
+function rxPatientReview(patientId, patient = ledgerPatient(patientId), includeAllergies = true) {
+  if (!rxPatientMatches(ledgerPatient(patientId), patient)) return null;
+  return {expected_patient_id: patientId, expected_patient_version: patient.version,
+    ...(includeAllergies && patient.allergies_digest ? {expected_allergies_digest: patient.allergies_digest} : {})};
+}
+const RX_PATIENT_CHANGED = "患者情報を確認できません。台帳を読み直してください。";
 function rxPatientHeading(patientId) {
   return el("p", rxPatient(patientId)[1], "rx-person");
 }
@@ -141,18 +147,25 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null) {
   if (missing) return area;
   const confirm = el("button", "服用期間を確定する（薬剤師）", "button", {type: "button"});
   const ready = () => !confirm.disabled && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
+  const patientReview = () => form.reviewPatient ? form.reviewPatient() : rxPatientReview(patientId);
   confirm.onclick = async () => {
     if (confirm.disabled) return;
     if (!ready()) {label.textContent = "編集中の処方を保存してから、服用期間を確定してください。"; return;}
+    const review = patientReview();
+    if (!review) {label.textContent = RX_PATIENT_CHANGED; return;}
     const actor = hc.actor;
     const accepted = await reviewAction({title: "保存済みの服用期間を確認", fields: [rxPatient(patientId), ["処方日", record.issued_on],
       ["薬剤", `${record.lines.length}件`]], controls: [rxTable(record.lines, record)], accept: "服用期間を確定"});
     if (!accepted || !confirm.isConnected || actor !== hc.actor || !ready()) return;
+    if (JSON.stringify(review) !== JSON.stringify(patientReview())) {
+      label.textContent = "患者情報が変わりました。もう一度確認してください。";
+      return;
+    }
     confirm.disabled = true;
     lock?.(true);
     try {
       const {record: saved} = await hcPost("pharmacy/prescription.confirm-periods",
-        {id: record.prescription_id, expected_version: record.version}, {verify: ({record: item}) =>
+        {id: record.prescription_id, expected_version: record.version, ...review}, {verify: ({record: item}) =>
           item?.prescription_id === record.prescription_id && item.patient_id === patientId &&
           Number.isSafeInteger(item.version) && item.version > record.version &&
           item.period_confirmed_by === actor && Number.isFinite(item.period_confirmed_at)});
@@ -184,12 +197,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const form = el("form", null, "rx-form rx-workspace", {noValidate: true});
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
   const identity = () => rxPatient(patientId);
-  const updatePatient = patient => {
-    if (!Object.hasOwn(patient, "caution_note")) return;
+  const opened = ledgerPatient(patientId);
+  let reviewedPatient = copiedFrom?.patient;
+  const showCaution = patient => {
+    if (!patient || !Object.hasOwn(patient, "caution_note")) return;
     form.querySelector(".rx-patient-caution")?.remove();
     if (patient.caution_note) allergies.after(el("p", `患者の注意事項　${patient.caution_note}`, "rx-patient-caution"));
   };
-  const allergies = prescriptionAllergies(patientId, copiedFrom?.patient.allergies, updatePatient);
+  const allergies = prescriptionAllergies(patientId, reviewedPatient?.allergies, patient => {
+    if (!rxPatientMatches(opened, patient)) return false;
+    reviewedPatient = patient;
+    showCaution(patient);
+  });
+  form.reviewPatient = () => allergies.ready && rxPatientMatches(opened, reviewedPatient) ?
+    rxPatientReview(patientId, reviewedPatient) : null;
   let current = record?.prescription_id && !copiedFrom ? record : null;
   const usedSources = new Set(options.used || []);
   // The table reports changes while it is built; the rail listens once it exists.
@@ -254,8 +275,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // The safety band (design 3.1): the allergies and the patient's own cautions, above every line being entered.
   form.append(el("p", identity()[1], "rx-person"), allergies,
     problems.summary, el("div", null, "rx-layout", main, rail));
-  const initialPatient = copiedFrom?.patient || ledgerPatient(patientId);
-  if (initialPatient) updatePatient(initialPatient);
+  showCaution(reviewedPatient || opened);
 
   const reset = guardForm(form, "処方");
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
@@ -461,7 +481,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
         return;
       }
-      if (!rxCopyPatientMatches(selected, patient)) {
+      if (!rxPatientMatches(selected, patient) || !rxPatientMatches(opened, patient)) {
         message.textContent = "患者の情報が変わったため写していません。台帳を読み直してください。";
         return;
       }
@@ -642,6 +662,22 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return onSaved(current, {remaining});
   }, form, lock);
   if (current) after.append(confirmation([]));
+  function recheckPatient() {
+    const retry = el("button", "患者情報を読み直す", "text-button rx-reload-person", {type: "button"});
+    retry.onclick = async () => {
+      if (busy || retry.disabled) return;
+      retry.disabled = true;
+      await allergies.reload();
+      if (!retry.isConnected) return;
+      retry.disabled = false;
+      if (form.reviewPatient()) {
+        message.dataset.tone = "";
+        message.textContent = "患者情報を読み直しました。入力内容を確認してください。";
+      }
+      allergies.scrollIntoView?.({block: "center"});
+    };
+    message.append(retry);
+  }
   const submit = async () => {
     if (busy || save.disabled) {if (held()) message.textContent = nextText.textContent; return;}
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
@@ -655,6 +691,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
       await Promise.all(grid.rps().map(rp => rp.settleReads()));
       if (actor !== hc.actor) {message.textContent = "操作者が変わりました。もう一度、入力内容を確認してください。"; lock(false); return;}
       if (problems.show(rxProblems(form)) || !form.isConnected) {lock(false); return;}
+      const review = form.reviewPatient();
+      if (!review) {
+        message.textContent = "患者情報を確認できません。";
+        recheckPatient();
+        lock(false);
+        return;
+      }
       const plan = grid.mixPlan();
       input = values(plan);
       const before = JSON.stringify(input);
@@ -708,16 +751,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
         collect: () => (release && !release.checked) || (carry && !carry.checked) ? null : {confirm: box?.checked},
       });
       const unchanged = form.isConnected && actor === hc.actor && before === JSON.stringify(values());
-      if (!choice || !unchanged) {
+      const samePatient = JSON.stringify(review) === JSON.stringify(form.reviewPatient());
+      if (!choice || !unchanged || !samePatient) {
         lock(false);
-        if (choice) message.textContent = "入力内容か操作者が変わりました。もう一度確かめてください。";
+        if (choice) message.textContent = samePatient ? "入力内容か操作者が変わりました。もう一度確かめてください。" :
+          "患者情報が変わりました。もう一度確かめてください。";
         if (form.isConnected) save.focus();
         return;
       }
       const op = current ? "pharmacy/prescription.update" : "pharmacy/prescription.create";
-      const body = current ? {id: current.prescription_id, values: input, expected_version: current.version} : {
+      const body = current ? {id: current.prescription_id, values: input, expected_version: current.version, ...review} : {
         values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom.id} : {})},
-        ...(copiedFrom ? {expected_source_version: copiedFrom.version, expected_patient_version: copiedFrom.patient.version} : {}),
+        expected_patient_version: review.expected_patient_version,
+        ...(review.expected_allergies_digest ? {expected_allergies_digest: review.expected_allergies_digest} : {}),
+        ...(copiedFrom ? {expected_source_version: copiedFrom.version} : {}),
         ...(selectedSource ? {expected_previous_key: rxDoSourceKey(selectedSource)} : {}),
       };
       if (!current && choice?.confirm) body.confirm_periods = true;
@@ -731,6 +778,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!current && selectedSource && error.code === "version_conflict") {
         await loadSources();
         message.textContent = "患者または前回の処方が変わったため、登録していません。入力を残しています。" + sourceAdvice();
+      }
+      if (error.code === "version_conflict") {
+        if (!current && !copiedFrom) message.textContent = "患者情報が変わったため、登録していません。入力は残っています。";
+        recheckPatient();
       }
       lock(false);
       problems.show(rxProblems(form, error.fields));

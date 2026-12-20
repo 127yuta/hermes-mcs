@@ -906,7 +906,9 @@ function patientTabs(patientId, tab, projectId = null) {
   return strip;
 }
 function patientHeading(patient, tab, projectId = null) {
-  hc.patientIdentity = {patient_id: patient.patient_id, name: patient.name};
+  // Prescription history reads the same cautions and version as this patient's heading.
+  const {patient_id, name, version, caution_note, allergies_digest} = patient;
+  hc.patientIdentity = {patient_id, name, version, caution_note, allergies_digest};
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana, patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
   if (tab === "profile") {
