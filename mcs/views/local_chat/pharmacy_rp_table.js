@@ -208,7 +208,9 @@ function rxGrid(record, options = {}) {
   function drugRow(line = {}) {
     const row = rxLineRow(line);
     row.dataset.key = String(++serial);
+    const showName = () => {row.moreLabel.textContent = `薬剤${row.number}　${row.inputs.drug_name.value.trim() || "（未入力）"}`;};
     row.relabel = (rpLabel, index) => {
+      row.number = index;
       const name = `${rpLabel} 薬剤${index}`;
       row.inputs.drug_name.setAttribute("aria-label", `${name} 薬剤名`);
       row.inputs.dose.setAttribute("aria-label", `${name} 1回量`);
@@ -219,7 +221,7 @@ function rxGrid(record, options = {}) {
       row.more.comment.setAttribute("aria-label", `${name} コメント`);
       row.op.setAttribute("aria-label", `${name}の操作`);
       row.firstChild.textContent = index === 1 ? rpLabel.replace("新しい剤", "新") : "";
-      row.moreLabel.textContent = `薬剤${index}　${row.inputs.drug_name.value.trim() || "（未入力）"}`;
+      showName();
     };
     row.moreLabel = el("span", "", "rx-more-name");
     row.op.onclick = () => openRowMenu(row, row.inputs.drug_name);
@@ -232,7 +234,10 @@ function rxGrid(record, options = {}) {
     };
     row.refreshMarks = marks;
     row.drugChanged = () => {marks(); grid.rpOf(row)?.decide();};
-    row.inputs.drug_name.addEventListener("input", () => {if (row.line.mix_no) drawPreparation();});
+    row.inputs.drug_name.addEventListener("input", () => {
+      showName();
+      if (row.line.mix_no) drawPreparation();
+    });
     // A typed dose is what the totals and the daily amount are read from; a typed total is the person's own.
     row.inputs.dose.addEventListener("input", event => {if (!event?.rxFilled) grid.rpOf(row)?.doseChanged?.(row);});
     row.inputs.dose.addEventListener("blur", () => grid.rpOf(row)?.syncRead());
@@ -564,9 +569,10 @@ function rxGrid(record, options = {}) {
     };
 
     // ---- Usage candidates: by number, kana or text, the patient's previous first (design 3.7).
-    let candidateTimer = null, candidateTurn = 0, active = -1, composing = false, items = [];
+    let candidateTimer = null, candidateTurn = 0, searching = false, active = -1, composing = false, items = [];
     const closeChoices = () => {
       candidateTurn++;
+      searching = false;
       if (candidateTimer) clearTimeout(candidateTimer);
       candidateTimer = null;
       active = -1; items = [];
@@ -583,15 +589,24 @@ function rxGrid(record, options = {}) {
       lastRead = readKey(item.text);
       readTurn++;
       fill({line_kind: item.line_kind, timings: item.timings, per_day: item.per_day, interval_days: item.interval_days});
-      usageNote.textContent = item.number ? `用法の候補 ${item.number} を使いました。内訳を確かめてください。` : "前回の用法を使いました。内訳を確かめてください。";
+      // A previous prescription may share the text of a preset whose breakdown has since changed.
+      const previous = item.source === "previous";
+      const source = previous ? "前回の用法" : `用法の候補 ${item.number}`;
+      usageNote.textContent = `${source}を使いました。${manual.size ? "手入力の内訳を残しています。" : ""}内訳を確かめてください。`;
+      if (previous) detail.revealField();
       if (lostReading()) requireReview("候補にない内訳があります。必要な項目を入力してください。");
       rp.refreshPeriod(true);
       rxNotify(usage, {byStaff: true});
     };
     const candidates = async query => {
-      const turn = ++candidateTurn;
+      // An immediate lookup (arrow or Enter) replaces the one queued by typing, including its highlight.
+      closeChoices();
+      searching = true;
+      const turn = candidateTurn;
       const coded = named(rp).find(row => row.dataset.code);
-      const params = {q: query, patient_id: options.patientId, rp_index: rp.number || rps().length + 1, exclude_id: options.excludeId?.()};
+      // Saving skips empty rps. This one may still be waiting for its first drug.
+      const position = rps().filter(body => body === rp || named(body).length).indexOf(rp) + 1;
+      const params = {q: query, patient_id: options.patientId, rp_index: position, exclude_id: options.excludeId?.()};
       if (coded) Object.assign(params, {code_system: coded.dataset.system, drug_code: coded.dataset.code});
       try {
         const data = await api("hc/pharmacy/usage-candidates", params);
@@ -601,10 +616,10 @@ function rxGrid(record, options = {}) {
           const source = {previous: "前回", frequent: "よく使う"}[item.source];
           const option = el("div", null, "rx-usage-choice", {role: "option", id: `${choices.id}-${index}`, "aria-selected": "false"},
             source ? el("span", source, "chip chip-info") : null,
-            item.number ? el("span", String(item.number), "rx-usage-number") : null,
+            item.number && item.source !== "previous" ? el("span", String(item.number), "rx-usage-number") : null,
             el("span", item.text, "rx-usage-text"));
           option.onmousedown = event => event.preventDefault();
-          option.onclick = () => choose(item);
+          option.onclick = () => {if (turn === candidateTurn && rp.isConnected) choose(item);};
           return option;
         }));
         usage.setAttribute("aria-expanded", String(items.length > 0));
@@ -613,14 +628,14 @@ function rxGrid(record, options = {}) {
         if (turn !== candidateTurn) return false;
         usageNote.textContent = "用法の候補を読み込めませんでした。用法は文字のまま入れられます。";
         return true;
-      }
+      } finally {if (turn === candidateTurn) searching = false;}
     };
     const typed = () => {
       if (candidateTimer) clearTimeout(candidateTimer);
       const query = usage.value.trim();
       candidateTimer = setTimeout(() => {candidateTimer = null; if (rp.isConnected && usage.value.trim() === query) candidates(query);}, 150);
     };
-    usage.addEventListener("compositionstart", () => {composing = true;});
+    usage.addEventListener("compositionstart", () => {composing = true; closeChoices();});
     usage.addEventListener("compositionend", () => {composing = false; typed();});
     usage.addEventListener("input", event => {
       // A chosen candidate already set its breakdown; only typing makes the breakdown stale.
@@ -649,7 +664,7 @@ function rxGrid(record, options = {}) {
         if (!shown.length) {candidates(usage.value.trim()); return;}
         const down = event.key === "ArrowDown";
         mark(active < 0 ? (down ? 0 : shown.length - 1) : (active + (down ? 1 : -1) + shown.length) % shown.length);
-      } else if (event.key === "Escape" && (shown.length || candidateTimer)) {
+      } else if (event.key === "Escape" && (shown.length || candidateTimer || searching)) {
         event.preventDefault(); event.stopPropagation(); closeChoices();
       } else if (plain && shown.length) {
         // A number typed alone takes the candidate of that number; the arrows take the marked one. Enter goes on.
@@ -658,8 +673,6 @@ function rxGrid(record, options = {}) {
       } else if (plain && /^\d+$/.test(text)) {
         // A number and Enter before the list came: wait for it, take that number if it is there, then go on.
         event.preventDefault(); event.stopPropagation();
-        if (candidateTimer) clearTimeout(candidateTimer);
-        candidateTimer = null;
         const typedNow = usage.value;
         // Only the latest answer takes the number: an older one (Enter pressed twice) leaves the list to the newer.
         candidates(usage.value.trim()).then(latest => {

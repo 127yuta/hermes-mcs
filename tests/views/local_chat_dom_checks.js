@@ -18333,6 +18333,55 @@ async function checkPrescriptionConfirmOnRegister() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionUsageLookup() {
+  const h = rxWorkspaceHarness();
+  try {
+    const previous = {preset_id: 101, number: 101, text: "合成用法", line_kind: "regular", timings: ["morning"], per_day: 1, source: "previous"};
+    const now = {...previous, timings: ["evening"], per_day: 2, source: "preset"};
+    const requests = [];
+    h.answers["hc/pharmacy/usage-candidates"] = params => {
+      requests.push(params);
+      return {items: requests.length === 1 ? [previous] : [now]};
+    };
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    // Leave the first rp empty; it is skipped when the prescription is saved.
+    h.type(form, "合成薬", form.grid.pendingRow().inputs.drug_name);
+    const rp = form.grid.rps().at(-1);
+    h.type(form, "合成薬変更後", rp.querySelector(".rx-drug").inputs.drug_name);
+    const usage = rp.inputs.usage, list = rp.querySelector(".rx-usage-choices");
+    usage.focus();
+    h.type(form, "合成");
+    h.press(form, "ArrowDown");
+    await settle();
+    h.press(form, "ArrowDown");
+    h.flush();
+    await settle();
+    assert.equal(requests.length, 1, "an immediate lookup supersedes the queued one");
+    assert.equal(requests[0].rp_index, form.grid.collect().lines[0].rp_no);
+    assert.equal(requests[0].rp_index, 1);
+    assert.equal(list.firstChild.getAttribute("aria-selected"), "true");
+    assert.doesNotMatch(content(list), /101/, "the previous breakdown is not today's numbered preset");
+    h.press(form, "Enter");
+    assert.equal(usage.value, previous.text);
+    assert.equal(rp.inputs.per_day.value, "1");
+    assert.ok(rp.querySelector('[name="timing-morning"]').checked);
+    assert.equal(rp.detail.hidden, false);
+    assert.match(content(rp.detail.querySelector(".rx-more-name")), /合成薬変更後/);
+    assert.match(content(rp.querySelector(".rx-unread")), /前回の用法/);
+    let finish;
+    h.answers["hc/pharmacy/usage-candidates"] = () => new Promise(resolve => {finish = resolve;});
+    usage.focus();
+    h.press(form, "ArrowDown");
+    await settle();
+    h.press(form, "Escape");
+    finish({items: [now]});
+    await settle();
+    assert.equal(usage.getAttribute("aria-expanded"), "false");
+    assert.equal(list.children.length, 0, "an answer after Escape cannot reopen the list");
+  } finally {h.restore();}
+}
+
 // Design 3.7: the usage field offers presets by number, kana or text; a chosen one fills the breakdown except what was
 // typed by hand.
 async function checkPrescriptionUsagePresets() {
@@ -20289,6 +20338,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionReception", checkPrescriptionReception);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionConfirmOnRegister", checkPrescriptionConfirmOnRegister);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageLookup", checkPrescriptionUsageLookup);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsagePresets", checkPrescriptionUsagePresets);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindDecision", checkPrescriptionKindDecision);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOldData", checkPrescriptionOldData);
