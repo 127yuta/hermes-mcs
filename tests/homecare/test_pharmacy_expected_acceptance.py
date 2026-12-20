@@ -239,9 +239,10 @@ def test_adjustment_needs_a_computable_period_on_its_own_prescription(world, kin
     prescriptions.create(db, {"patient_id": pid, "issued_on": "2028-02-28", "institution": "合成B院",
                               "lines": [line("別の合成薬", days=2, started_on="2028-02-28")]}, actor=actor)
     for target in ("next", "runout"):
-        with pytest.raises(homecare_records.InvalidFields):
+        with pytest.raises(homecare_records.InvalidFields) as refused:
             supply.adjust(db, {"patient_id": pid, "kind": target, "adjusted_on": "2028-02-29", "reason": "合成",
                                "basis_prescription_id": basis["prescription_id"]}, actor=actor, registry=REGISTRY)
+        assert refused.value.fields == ["basis_prescription_id"]
     assert not supply.uncancelled(db, [pid])
     assert expected.expected_with_width(db, pid)["expected"] == "2028-03-01"
 
@@ -264,7 +265,7 @@ def test_editing_out_the_last_period_detaches_only_its_corrections(world):
         # 日数なしに変更するときは、日数が任意の外用に切り替える。
         drug = (line("合成薬", days=days, started_on="2028-02-27") if days is not None else
                 line("合成薬", form="3", unit="g", started_on="2028-02-27"))
-        prescriptions.update(db, basis_id, {"lines": [drug]},
+        prescriptions.update(db, basis_id, {"lines": [drug], "prep_groups": [], "mixes": []},
                              expected_version=current["version"], actor=actor)
 
     def dates():
@@ -329,7 +330,7 @@ def test_clearing_keeps_the_row_and_reverts_the_reading(world):
     assert expected.expected_with_width(db, pid)["expected"] == "2026-01-15"
     kinds = [row["kind"] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.supply%'")]
     assert kinds == ["pharmacy.supply.adjust", "pharmacy.supply.clear"]
-    with pytest.raises(homecare_store.Conflict):
+    with pytest.raises(homecare_store.Conflict, match="already_cancelled"):
         supply.clear(db, adjustment["adjustment_id"], actor=actor, registry=REGISTRY)
 
 
@@ -430,9 +431,10 @@ def test_stale_correction_is_refused_even_on_the_same_day(world):
               "lines": [line("合成薬", days=14, started_on="2026-01-01")]}
     first, latest = [prescriptions.create(db, values, actor=actor) for _ in range(2)]
     correction = {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20", "reason": "合成"}
-    with pytest.raises(homecare_records.InvalidFields):
+    with pytest.raises(homecare_records.InvalidFields) as refused:
         supply.adjust(db, {**correction, "basis_prescription_id": first["prescription_id"]},
                       actor=actor, registry=REGISTRY)
+    assert refused.value.fields == ["basis_prescription_id"]
     assert not supply.uncancelled(db, [pid])
     supply.adjust(db, {**correction, "basis_prescription_id": latest["prescription_id"]},
                   actor=actor, registry=REGISTRY)
@@ -448,16 +450,18 @@ def test_a_voided_or_temporary_basis_is_refused_at_write_time(world):
     temporary = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-03", "institution": "合成医院",
                                           "prescription_kind": "temporary",
                                           "lines": [line("合成薬", days=5, started_on="2026-01-03")]}, actor=actor)
-    with pytest.raises(homecare_records.InvalidFields):
+    with pytest.raises(homecare_records.InvalidFields) as refused:
         supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
                            "reason": "臨時を基準", "basis_prescription_id": temporary["prescription_id"]},
                       actor=actor, registry=REGISTRY)
+    assert refused.value.fields == ["basis_prescription_id"]
     prescriptions.void(db, rx["prescription_id"], "other", "合成の取消し",
                        expected_version=rx["version"], actor=actor)
-    with pytest.raises(homecare_records.InvalidFields):
+    with pytest.raises(homecare_records.InvalidFields) as refused:
         supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
                            "reason": "無効化済みを基準", "basis_prescription_id": rx["prescription_id"]},
                       actor=actor, registry=REGISTRY)
+    assert refused.value.fields == ["basis_prescription_id"]
 
 
 def test_adjustment_input_is_validated_and_needs_a_pharmacist(world):
@@ -475,15 +479,17 @@ def test_adjustment_input_is_validated_and_needs_a_pharmacist(world):
                    {"adjusted_on": 20260115}, {"reason": "  "}, {"reason": ""}, {"reason": False}, {"reason": ["x"]}):
         values = {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
                   "reason": "合成", "basis_prescription_id": rx["prescription_id"]} | broken
-        with pytest.raises(homecare_records.InvalidFields):
+        with pytest.raises(homecare_records.InvalidFields) as refused:
             supply.adjust(db, values, actor=actor, registry=REGISTRY)
+        assert refused.value.fields == list(broken)
     # 他の患者の処方を根拠にはできない
     other_pid = homecare_records.create(db, "patient", {"name": "合成 患者2", "phone": "0"},
                                         actor=actor, registry=REGISTRY)["patient_id"]
-    with pytest.raises(homecare_records.InvalidFields):
+    with pytest.raises(homecare_records.InvalidFields) as refused:
         supply.adjust(db, {"patient_id": other_pid, "kind": "next", "adjusted_on": "2026-01-20",
                            "reason": "合成", "basis_prescription_id": rx["prescription_id"]},
                       actor=actor, registry=REGISTRY)
+    assert refused.value.fields == ["basis_prescription_id"]
 
 
 def test_the_api_route_maps_the_body_and_holds_the_same_rules(world):
@@ -500,10 +506,11 @@ def test_the_api_route_maps_the_body_and_holds_the_same_rules(world):
     assert record["adjusted_on"] == "2026-01-20" and record["basis_prescription_id"] == rx["prescription_id"]
     assert expected.expected_with_width(db, pid)["expected"] == "2026-01-20"
     # パディングのない日付は CHECK 制約の IntegrityError ではなく InvalidFields として拒否される
-    with pytest.raises(homecare_records.InvalidFields):
+    with pytest.raises(homecare_records.InvalidFields) as refused:
         pharmacy_api.write(db, "supply.adjust", {"patient": str(pid), "kind": "runout", "date": "2026-1-5",
                                                  "reason": "合成", "basis_prescription": str(rx["prescription_id"])},
                            actor=actor, registry=REGISTRY)
+    assert refused.value.fields == ["adjusted_on"]
     pharmacy_api.write(db, "supply.adjust", {"patient": str(pid), "kind": "runout", "date": "2026-01-05",
                                              "reason": "合成", "basis_prescription": str(rx["prescription_id"])},
                        actor=actor, registry=REGISTRY)

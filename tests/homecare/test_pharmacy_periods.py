@@ -48,8 +48,9 @@ def test_confirmations_are_pharmacist_only_and_edits_drop_them(db):
     with pytest.raises(ValueError, match="pharmacist_required"):
         prescriptions.confirm_periods(db, rx["prescription_id"], expected_version=1, actor=clerk, registry=REGISTRY)
     # the version the pharmacist looked at is required and must still be current
-    with pytest.raises(records.InvalidFields):
+    with pytest.raises(records.InvalidFields) as refused:
         prescriptions.confirm_periods(db, rx["prescription_id"], expected_version=None, actor=pharmacist, registry=REGISTRY)
+    assert refused.value.fields == ["expected_version"]
     edited = prescriptions.update(db, rx["prescription_id"], {"note": "見た後の編集"}, expected_version=1, actor=clerk)
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         prescriptions.confirm_periods(db, rx["prescription_id"], expected_version=1, actor=pharmacist, registry=REGISTRY)
@@ -63,7 +64,8 @@ def test_confirmations_are_pharmacist_only_and_edits_drop_them(db):
     assert kept["period_confirmed_by"] == pharmacist
     # editing a line's dates or days drops it
     dropped = prescriptions.update(db, rx["prescription_id"],
-                                   {"lines": [line("合成錠", days=7, started_on="2026-11-21")]},
+                                   {"lines": [line("合成錠", days=7, started_on="2026-11-21")],
+                                    "prep_groups": [], "mixes": []},
                                    expected_version=kept["version"], actor=pharmacist)
     assert dropped["period_confirmed_by"] is None and dropped["period_confirmed_at"] is None
     # a voided prescription cannot be confirmed
@@ -71,7 +73,7 @@ def test_confirmations_are_pharmacist_only_and_edits_drop_them(db):
     with pytest.raises(ValueError, match="prescription_voided"):
         prescriptions.confirm_periods(db, rx["prescription_id"], expected_version=dropped["version"] + 1,
                                       actor=pharmacist, registry=REGISTRY)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="prescription write outside transaction"):
         prescriptions.confirm_periods_tx(db, rx["prescription_id"], expected_version=dropped["version"] + 1,
                                          actor=pharmacist, registry=REGISTRY)
 

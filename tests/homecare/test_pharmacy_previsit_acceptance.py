@@ -71,10 +71,11 @@ def test_confirmation_requires_content_so_a_bare_confirmed_record_cannot_exist(w
     db, actor, pid = world
     visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                          "visit_date": "2026-01-10", "status": "done"}, actor=actor)
-    with pytest.raises(homecare_records.InvalidFields):
+    with pytest.raises(homecare_records.InvalidFields) as refused:
         with homecare_store.transaction(db):
             row = records_reports.create_tx(db, {"patient_id": pid, "visit_id": visit["visit_id"]}, actor=actor)
             records_reports.confirm_tx(db, REGISTRY, row["record_id"], expected_version=row["version"], actor=actor)
+    assert refused.value.fields == ["patient_specific"]
     carry = previsit.sheet(db, pid)["carryover"]
     assert carry["state"] == "none", "the refused confirmation left no record the sheet would use"
 
@@ -104,6 +105,7 @@ def test_diff_evidence_pins_versions_so_a_corrected_record_is_reread(world):
         assert source["prescription_id"] and isinstance(source["version"], int) and source["version"] >= 1
     current = sheet["prescription_diff"]["evidence"][0]
     assert current["prescription_id"] == second["prescription_id"]
-    updated = prescriptions.update(db, second["prescription_id"], {"lines": [line("合成薬B", days=7)]},
+    updated = prescriptions.update(db, second["prescription_id"],
+                                   {"lines": [line("合成薬B", days=7)], "prep_groups": [], "mixes": []},
                                    expected_version=second["version"], actor=actor)
     assert updated["version"] != current["version"], "a corrected prescription no longer matches the pinned evidence"

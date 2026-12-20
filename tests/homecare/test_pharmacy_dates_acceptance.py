@@ -56,9 +56,10 @@ def test_acceptance_start_unknown_cannot_be_confirmed(world):
     db, actor, pid = world
     rx = _rx(db, actor, pid, "2026-01-01", [line("合成薬", days=7, started_on="")])
     assert rx["period_confirmed_at"] is None
-    with pytest.raises(homecare_records.InvalidFields):
+    with pytest.raises(homecare_records.InvalidFields) as refused:
         prescriptions.confirm_periods(db, rx["prescription_id"], expected_version=rx["version"],
                                       actor=actor, registry=REGISTRY)
+    assert refused.value.fields == ["lines.1.started_on"]
 
 
 def test_acceptance_confirm_then_edit_invalidates_confirmation(world):
@@ -69,7 +70,8 @@ def test_acceptance_confirm_then_edit_invalidates_confirmation(world):
                                               actor=actor, registry=REGISTRY)
     assert confirmed["period_confirmed_at"] is not None
     edited = prescriptions.update(db, rx["prescription_id"],
-                                  {"lines": [line("合成薬", days=5, started_on="2026-01-01")]},
+                                  {"lines": [line("合成薬", days=5, started_on="2026-01-01")],
+                                   "prep_groups": [], "mixes": []},
                                   expected_version=confirmed["version"], actor=actor)
     assert edited["period_confirmed_at"] is None
     # 再入力した残日数に見込み日も従う
