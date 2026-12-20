@@ -67,6 +67,13 @@ def _bounded(value, bounds):
     return value is None or (type(value) is int and bounds[0] <= value <= bounds[1])
 
 
+def _trimmed(value):
+    # SQLite length() stops at NUL and unpaired surrogates cannot be written or returned as UTF-8.
+    if not isinstance(value, str) or re.search(r"[\x00\ud800-\udfff]", value):
+        return None
+    return value.strip()
+
+
 def clean(values):
     """The stored fields of one preset; every bad field is named at once (invalid_fields)."""
     if not isinstance(values, dict):
@@ -75,12 +82,10 @@ def clean(values):
     number = values.get("number")
     if type(number) is not int or not 1 <= number <= MAX_NUMBER:
         bad.append("number")
-    text = values.get("text")
-    text = text.strip() if isinstance(text, str) else ""
+    text = _trimmed(values.get("text")) or ""
     if not 1 <= len(text) <= MAX_TEXT:
         bad.append("text")
-    reading = values.get("reading", "")
-    reading = reading.strip() if isinstance(reading, str) else None
+    reading = _trimmed(values.get("reading", ""))
     if reading is None or len(reading) > MAX_READING:
         bad.append("reading")
     kind = values.get("line_kind", "")
@@ -292,7 +297,8 @@ def _matcher(query):
     digits = unicodedata.normalize("NFKC", text)
     if digits.isdecimal():
         number = int(digits)
-        return lambda item: item["number"] == number
+        # Calling a number selects today's preset, even if a previous line has the same text but other timings.
+        return lambda item: item["number"] == number and item["source"] != "previous"
     folded = _key(text)
     if _KATAKANA_ONLY.fullmatch(folded):
         return lambda item: _key(item["reading"]).startswith(folded)
@@ -392,8 +398,8 @@ def _csv_fields(number, text, reading):
     number = unicodedata.normalize("NFKC", number.strip()) if isinstance(number, str) else number
     if isinstance(number, str) and number.isdecimal():
         number = int(number)
-    text = text.strip() if isinstance(text, str) else ""
-    reading = reading.strip() if isinstance(reading, str) else None
+    text = _trimmed(text) or ""
+    reading = _trimmed(reading)
     if type(number) is not int or not 1 <= number <= MAX_NUMBER:
         return None, text, reading or "", "number"
     if not 1 <= len(text) <= MAX_TEXT:

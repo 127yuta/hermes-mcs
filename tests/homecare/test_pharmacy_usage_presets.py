@@ -328,6 +328,31 @@ def test_a_number_finds_its_preset_even_when_another_number_has_the_same_text(db
     assert [item["number"] for item in presets.candidates(db, "同じ書き方", today=TODAY)["items"]] == [501], "one text is offered once"
 
 
+def test_an_explicit_number_uses_the_current_breakdown_even_when_the_patient_used_the_same_text(db, presets):
+    actor = _people(db)["pharmacist"]
+    patient = _patient(db, actor)
+    original = dict(VALUES, text="合成 共通用法", timings=["morning"], per_day=1)
+    row = presets.create(db, original, actor=actor)
+    _prescribe(db, actor, patient, [dict(_line(original["text"], code="D1"), line_kind="regular",
+                                        timings=["morning"], per_day=1)])
+    current = presets.update(db, row["preset_id"], dict(original, timings=["evening"], per_day=2),
+                             expected_version=row["version"], actor=actor)
+
+    def choices(query):
+        params = {"q": query, "patient_id": str(patient), "code_system": "demo", "drug_code": "D1", "rp_index": "1"}
+        return pharmacy_api.read(db, "usage-candidates", params, registry=REGISTRY)["items"]
+
+    for query in ("101", "１０１"):
+        selected, = choices(query)
+        assert selected["preset_id"] == row["preset_id"] and selected["source"] != "previous"
+        assert selected["timings"] == ["evening"] and selected["per_day"] == 2
+    for query in ("", "共通", "ごうせい"):
+        previous = choices(query)[0]
+        assert previous["source"] == "previous" and previous["timings"] == ["morning"] and previous["per_day"] == 1
+    presets.remove(db, row["preset_id"], expected_version=current["version"], actor=actor)
+    assert choices("101") == [] and choices("")[0]["number"] is None
+
+
 def test_the_frequent_order_is_kept_for_five_minutes(db, presets, monkeypatch):
     actor = _people(db)["pharmacist"]
     patient = _patient(db, actor)
@@ -364,6 +389,27 @@ def test_preview_reads_number_usage_reading_and_marks_each_bad_line_without_savi
 def test_preview_refuses_more_than_500_lines_and_bad_shapes(db, presets, lines):
     with pytest.raises(InvalidFields):
         presets.preview(db, lines)
+
+
+@pytest.mark.parametrize("field, value", [
+    ("text", "\x00合成"), ("text", "合成\ud800"), ("reading", "ご\x00う"), ("reading", "\udfff"),
+])
+def test_unwritable_text_is_refused_before_preview_or_save(db, presets, field, value):
+    actor = _people(db)["clerk"]
+    row = presets.create(db, VALUES, actor=actor)
+    bad = {**VALUES, field: value}
+    with pytest.raises(InvalidFields) as error:
+        presets.update(db, row["preset_id"], bad, expected_version=row["version"], actor=actor)
+    assert error.value.fields == [field] and presets.get(db, row["preset_id"]) == row
+    preview = presets.preview(db, [f"101,{bad['text']},{bad['reading']}", "102,合成𠮷"])
+    assert preview["rows"][0]["error"] == field
+    json.dumps(preview, ensure_ascii=False).encode("utf-8")
+    with pytest.raises(InvalidFields) as invalid:
+        presets.import_rows(db, [bad], preview["digest"], actor=actor)
+    assert invalid.value.fields == ["rows"]
+    result = presets.import_rows(db, preview["rows"][1:], preview["digest"], actor=actor)
+    assert result == {"created": 1, "updated": 0, "unchanged": 0}
+    assert _row(db, 102)["text"] == "合成𠮷"
 
 
 def test_import_writes_once_audits_each_row_and_overwrites_a_used_number(db, presets):
