@@ -810,6 +810,7 @@ class ChatServer(ThreadingHTTPServer):
         while not self._service_stop.wait(SERVICE_TICK_SECONDS):
             try:
                 self.run_service_pass()
+                local_chat_models.sample_host(self)
             except Exception:
                 # The passes guard their own steps; this backstop guards the loop itself.
                 self.record_service_error()

@@ -67,7 +67,8 @@ def measure(directory, backend, progress=None):
     import extract_llm
     import llm_switch as sw
 
-    profile = json.loads((sw.ROOT / "profile.json").read_text())
+    os.environ["MCS_SYNTHETIC_EVALUATION"] = "1"
+    profile = sw.read_profile()
     model = profile[backend]
     with sw.guard(sw.ROOT / "lock", False), sw.guard(sw.ROOT / "benchmark"):
         if ((sw.ROOT / "pending").exists() or sw.verified_backend() != model
@@ -116,6 +117,8 @@ def publish_summary(results, root):
                             precision=tp / (tp + fp) if tp + fp else None,
                             recall=tp / (tp + fn) if tp + fn else None,
                             rss=max(usage) * 1024 if usage else None)
+    preset = root / "preset"
+    summary["preset"] = preset.read_text().strip() if preset.is_file() else "inkling"
     summary["recorded"] = int(time.time())
     summary["regressions"] = sum(len(pair.get("regressions", [])) for pair in results.values())
     with tempfile.TemporaryDirectory(dir=root) as staging:
@@ -158,7 +161,7 @@ def restore(sw, settings):
 
 def supervised(sw, directory, action):
     """Run in an isolated process holding operation lock, with a durable recovery record."""
-    settings = json.loads((sw.ROOT / "profile.json").read_text())
+    settings = sw.read_profile()
     if settings.get("web_switch") is not True:
         raise sw.Refused("disabled")
     journal = sw.ROOT / "restore.json"
@@ -213,6 +216,10 @@ def supervised(sw, directory, action):
     if (directory / "cancel").exists():
         raise Cancelled()
     publish_summary(results, sw.ROOT)
+    if settings.get("monitor") is True:
+        import llm_monitor
+        if llm_monitor.owner(settings):
+            llm_monitor.quality(settings, json.loads((sw.ROOT / "comparison.json").read_text()))
 
 
 def main():

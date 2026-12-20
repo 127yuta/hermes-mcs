@@ -46,6 +46,45 @@ def guard(path, exclusive=True):
         yield
 
 
+def read_profile(preset=None):
+    """Only local operators can register files. UI selects a fixed identifier."""
+    settings = json.loads((ROOT / "profile.json").read_text())
+    if not isinstance(settings, dict):
+        raise Refused("invalid profile")
+    selected = ROOT / "preset"
+    if preset is None:
+        preset = selected.read_text().strip() if selected.is_file() else "inkling"
+    if preset == "inkling":
+        return settings
+    catalog = settings.get("profiles", {})
+    if not isinstance(catalog, dict) or len(catalog) > 16:
+        raise Refused("invalid profile catalog")
+    seen = {settings.get("qwen"), settings.get("inkling")}
+    for key, item in catalog.items():
+        if (not re.fullmatch(r"[a-z0-9_-]{1,40}", key) or key in ("qwen", "inkling")
+                or not isinstance(item, dict) or set(item) != {"model", "config", "weights", "draft"}
+                or not all(isinstance(v, str) and v.strip() for v in item.values())
+                or item["model"] in seen):
+            raise Refused("invalid profile entry")
+        seen.add(item["model"])
+    if not isinstance(preset, str) or preset not in catalog:
+        raise Refused("unknown profile")
+    entry = dict(catalog[preset])
+    return dict(settings, inkling=entry.pop("model"), **entry, preset=preset)
+
+
+def choose_profile(key):
+    if any((ROOT / f).exists() for f in ("restore.json", "pending", "active")):
+        raise Refused("return to Qwen first")
+    settings = read_profile(key)
+    if verified_backend() != settings["qwen"]:
+        raise Refused("not on Qwen")
+    preflight(settings)
+    staged = ROOT / "preset.next"
+    staged.write_text(key)
+    staged.replace(ROOT / "preset")
+
+
 def selected_model(endpoint, default):
     """Resolve the model for fingerprints, extraction and transport together."""
     marker = ROOT / "active"
@@ -61,7 +100,7 @@ def selected_model(endpoint, default):
 
 
 def verified_backend():
-    profile = json.loads((ROOT / "profile.json").read_text())
+    profile = read_profile()
     service = current()
     label = profile["label"]
     if not service or service[0] != label or not service[2] or not owns_port(service[2]):
@@ -92,7 +131,7 @@ def wire(endpoint, body):
                 raise SwitchBusy("missing profile")
             yield body
             return
-        profile = json.loads((ROOT / "profile.json").read_text())
+        profile = read_profile()
         if body.get("model") != selected_model(endpoint, profile["qwen"]):
             raise SwitchBusy("stale model")
         if not (ROOT / "active").exists():
@@ -236,9 +275,14 @@ def preflight(profile):
     settings = json.loads(config.read_text())
     if settings.get("api_monitor") or settings.get("open_browser") or settings.get("lazy_load"):
         raise Refused("turn off request monitoring, browser and lazy load")
-    if "inkling" not in json.dumps(settings).lower() or "sq-10" not in json.dumps(settings).lower():
+    if profile.get("preset"):
+        if Path(profile["weights"]).name not in json.dumps(settings):
+            raise Refused("profile weights mismatch")
+    elif "inkling" not in json.dumps(settings).lower() or "sq-10" not in json.dumps(settings).lower():
         raise Refused("expected an Inkling SQ-10 run profile")
     for key, minimum in (("weights", 10_000_000_000), ("draft", 500_000_000)):
+        if profile.get("preset"):
+            minimum = 1
         path = Path(profile[key])
         if (not path.is_absolute() or not path.is_file() or path.stat().st_size < minimum
                 or not os.access(path, os.R_OK)):
@@ -348,7 +392,7 @@ def main():
         service = current()
         print("job:", service and service[1].name, "pending:", (ROOT / "pending").exists())
         return
-    profile = json.loads((ROOT / "profile.json").read_text())
+    profile = read_profile()
     if action == "check":
         preflight(profile)
         print("local files ready")

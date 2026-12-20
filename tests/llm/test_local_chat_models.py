@@ -30,6 +30,11 @@ class PanelTests(unittest.TestCase):
         self.root = Path(directory.name)
         self.h = Mock(user={"admin": True, "staff_id": "synthetic"})
         self.h.server.tailnet_host = "test"
+        self.h.server.allowed = None
+        self.h.server.access_log_dir = self.root / "data"
+        scope = patch.object(panel, "tenant", return_value=True)
+        scope.start()
+        self.addCleanup(scope.stop)
         self.h.server.read_only = False
         self.h._csrf_ok.return_value = True
         self.body = {"target": "inkling", "confirm": True}
@@ -189,6 +194,10 @@ class RoundTripTests(unittest.TestCase):
         h = Mock(user={"admin": True, "staff_id": "synthetic"})
         h.server.read_only = False
         h.server.tailnet_host = "test"
+        h.server.allowed = None
+        scope = patch.object(panel, "tenant", return_value=True)
+        scope.start()
+        self.addCleanup(scope.stop)
         h._csrf_ok.return_value = True
         job = dict(state="running", target="auto", id="current")
         with patch.object(panel.sys, "platform", "darwin"), patch.object(panel, "_RUN", self.root), \

@@ -918,6 +918,9 @@ def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
                 if record["finish_reason"] == "length" and isinstance(text, str):
                     # a number only: no piece of the answer leaves this function
                     record["repeat_ratio"] = repeat_ratio(text)
+    with suppress(Exception):
+        import llm_monitor
+        llm_monitor.track(body, record)
     try:
         _emit_call_record(record)
     except Exception:

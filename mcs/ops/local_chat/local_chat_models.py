@@ -21,7 +21,7 @@ _SCRIPT = Path(__file__).resolve().parents[3] / "scripts/evaluation/compare_loca
 
 
 def allowed(handler):
-    if getattr(handler.server, "read_only", False):
+    if getattr(handler.server, "allowed", None) is not None or getattr(handler.server, "read_only", False):
         return False
     if handler.server.tailnet_host:
         return bool(handler.user and handler.user.get("admin"))
@@ -30,10 +30,19 @@ def allowed(handler):
 
 def profile():
     try:
-        data = json.loads((sw.ROOT / "profile.json").read_text())
+        data = sw.read_profile()
         return data if isinstance(data, dict) else {}
-    except (ValueError, OSError):
+    except (ValueError, OSError, sw.Refused):
         return {}
+
+
+def presets(settings):
+    catalog = settings.get("profiles")
+    result = ["inkling"]
+    if isinstance(catalog, dict) and len(catalog) <= 16:
+        result.extend(k for k in catalog if re.fullmatch("[a-z0-9_-]{1,40}", k)
+                      and k not in ("inkling", "qwen"))
+    return result
 
 
 def system_value(*args):
@@ -70,11 +79,13 @@ def host_metrics(settings):
     return result
 
 
-def summary():
+def summary(preset="inkling"):
     try:
         path = sw.ROOT / "comparison.json"
         with path.open("rb") as stream:
             data = json.loads(stream.read(32768))
+        if data.get("preset", "inkling") != preset:
+            return {}
         keys = ("n", "errors", "forbidden", "p50", "p95", "recall", "precision", "rss")
         scores = {name: {key: row[key] for key in keys if type(row.get(key)) in (int, float)
                        and 0 <= row[key] < 10**15}
@@ -96,7 +107,7 @@ def recent_operations():
             for line in stream.read(8192).splitlines()[::-1]:
                 try:
                     row = json.loads(line)
-                    if (row.get("target") in (*_TARGETS, "check", "auto", "recover")
+                    if (row.get("target") in (*_TARGETS, "check", "auto", "recover", "profile")
                             and row.get("state") in ("ready", "failed", "busy", "cancelled", "recovery")
                             and type(row.get("finished")) is int and 0 < row["finished"] < 10**10):
                         records.append({k: row[k] for k in ("target", "state", "finished")})
@@ -109,10 +120,43 @@ def recent_operations():
     return records
 
 
+def tenant(server, settings):
+    import llm_monitor
+    directory = getattr(server, "access_log_dir", None)
+    return llm_monitor.owner(settings) and (not server.tailnet_host or
+        (directory is not None and Path(directory).resolve() == llm_monitor.home() / "data"))
+
+
+def sample_host(server):
+    """Called from the resident service loop, at most once per five minutes."""
+    now = time.time()
+    if (server.allowed is not None or getattr(server, "read_only", False)
+            or now < getattr(server, "_model_sample_after", 0)):
+        return
+    server._model_sample_after = now + 300
+    settings = profile()
+    if settings.get("monitor") is not True or not tenant(server, settings):
+        return
+    import llm_monitor
+    import operational_status
+    report = operational_status.stored_status(llm_monitor.home(), {}, now=now)
+    pressure = system_value("/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level").strip()
+    metrics = host_metrics(settings)
+    active = None
+    if not any((sw.ROOT / key).exists() for key in ("pending", "restore.json")):
+        active = settings.get("preset", "inkling") if (sw.ROOT / "active").exists() else "qwen"
+    llm_monitor.sample(now, int(pressure) if pressure in ("1", "2", "4") else None,
+                       metrics.get("swap"), report, active)
+
+
 def status(handler):
     if not allowed(handler):
         return handler._send(403)
     settings = profile()
+    if not tenant(handler.server, settings):
+        return handler._send(403)
+    if handler.server.tailnet_host and not handler._audit("view", "system_status", outcome="ok"):
+        return handler._send(503)
     active = "unknown"
     with _MUTEX:
         job = dict(_JOB)
@@ -134,10 +178,20 @@ def status(handler):
         except Exception:
             pass  # no process paths, probe bodies or exceptions on the wire
     recovery = (sw.ROOT / "restore.json").exists()
-    handler._json(200, {"active": active, "recovery": recovery,
+    preset = settings.get("preset", "inkling")
+    monitoring = None
+    if settings.get("monitor") is True:
+        try:
+            import llm_monitor
+            monitoring = llm_monitor.snapshot(preset if active == "inkling" else
+                                              "qwen" if active == "qwen" else None)
+        except Exception:
+            monitoring = {"unavailable": True}
+    handler._json(200, {"active": active, "monitor": monitoring, "preset": preset,
+                        "profiles": presets(settings), "recovery": recovery,
                         "benchmark": settings.get("web_benchmark") is True and _SCRIPT.is_file(), "pending": pending, "job": job,
                         "enabled": sys.platform == "darwin" and settings.get("web_switch") is True,
-                        "metrics": host_metrics(settings), "results": summary(), "recent": recent_operations()})
+                        "metrics": host_metrics(settings), "results": summary(preset), "recent": recent_operations()})
 
 
 def paired_job(target):
@@ -161,7 +215,7 @@ def paired_job(target):
                 _RUN = None
 
 
-def worker(target, actor):
+def worker(target, actor, preset=None):
     state = "failed"
     try:
         if target in ("auto", "recover"):
@@ -173,7 +227,9 @@ def worker(target, actor):
             settings = profile()
             if settings.get("web_switch") is not True:
                 return
-            if target == "check":
+            if target == "profile":
+                sw.choose_profile(preset)
+            elif target == "check":
                 sw.preflight(settings)
                 sw.verified_backend()
             else:
@@ -198,6 +254,8 @@ def change(handler, body):
     if (not allowed(handler) or not handler._csrf_ok() or sys.platform != "darwin"
             or profile().get("web_switch") is not True):
         return handler._send(403)
+    if not tenant(handler.server, profile()):
+        return handler._send(403)
     if isinstance(body, dict) and set(body) == {"cancel"}:
         with _MUTEX:
             if (_JOB.get("state") != "running" or _JOB.get("target") != "auto"
@@ -207,8 +265,14 @@ def change(handler, body):
             if _RUN is not None:
                 (_RUN / "cancel").touch()
         return handler._json(202, {"ok": True})
+    preset = None
+    if isinstance(body, dict) and body.get("target") == "profile":
+        if set(body) != {"target", "confirm", "preset"} or body.get("preset") not in presets(profile()):
+            return handler._send(400)
+        preset = body["preset"]
+        body = {"target": "profile", "confirm": body["confirm"]}
     if (not isinstance(body, dict) or set(body) != {"target", "confirm"}
-            or body["target"] not in (*_TARGETS, "auto", "recover", "check") or body["confirm"] is not True):
+            or body["target"] not in (*_TARGETS, "auto", "recover", "check", "profile") or body["confirm"] is not True):
         return handler._send(400)
     target = body["target"]
     if target == "auto" and profile().get("web_benchmark") is not True:
@@ -222,7 +286,7 @@ def change(handler, body):
         _JOB.clear()
         _JOB.update(state="running", id=secrets.token_hex(12), target=target, started=int(time.time()))
         try:
-            threading.Thread(target=worker, args=(target, actor), daemon=False).start()
+            threading.Thread(target=worker, args=(target, actor, preset), daemon=False).start()
         except RuntimeError:
             _JOB["state"] = "failed"
             return handler._send(503)

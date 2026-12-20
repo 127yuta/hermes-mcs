@@ -257,7 +257,7 @@ async function showOfficeSystem() {
 
 async function loadModelPanel(panel, current) {
   if (!current()) return;
-  const names = {qwen: "Qwen3.5 9B", inkling: "Inkling 2 Mini SQ-10"};
+  const names = {qwen: "Qwen3.5 9B", inkling: "Inkling 2 Mini SQ-10", profile: "プロファイル"};
   const fmt = (v, unit = "") => Number.isFinite(v) ? v.toFixed(2) + unit : "未計測";
   const gib = value => fmt(value / 1073741824, " GiB");
   const reload = () => loadModelPanel(panel, current);
@@ -269,6 +269,7 @@ async function loadModelPanel(panel, current) {
   }
   if (!current()) return;
   const {active, job, metrics: m, results} = data;
+  if (data.preset && data.preset !== "inkling") names.inkling = data.preset;
   const running = job.state === "running";
   const stages = {...names, compare: "集計中", restore: "開始時のモデルに復帰中"};
   const cohort = job.corpus === "extract_cases_safety_history.json" ? "安全履歴" : "通常";
@@ -345,7 +346,56 @@ async function loadModelPanel(panel, current) {
   if (names[active]) rows.unshift(["現在のモデル", names[active]]);
   if (names[job.original]) rows.unshift(["復帰先", names[job.original]]);
   if (job.started) rows.push(["最終操作の開始", postTime(job.started)]);
-  const blocks = [note, kv(rows), controls];
+  const blocks = [note];
+  const mon = data.monitor;
+  if (mon && !mon.unavailable) {
+    const pressure = {1: "正常", 2: "警告", 4: "重大"};
+    const flags = {pressure: "メモリ負荷が高い", swap: "スワップが512 MiB以上増加",
+      errors: "直近の失敗・出力上限到達が10%以上", speed: "生成速度が基準より35%以上低下"};
+    rows.push(["メモリプレッシャー", pressure[mon.pressure] || "未計測"],
+      ["スワップ増減（最長1時間）", Number.isFinite(mon.swap_delta) ? gib(mon.swap_delta) : "未計測"],
+      ["AI処理待ち（要約・品質確認）", observedCount(mon.pending)],
+      ["解消までの目安", mon.eta === 0 ? "待ちなし" : mon.eta > 0 ? "約" + Math.ceil(mon.eta / 60) + "分" : "推定できません"]);
+    if (mon.sampled) rows.push(["監視記録", postTime(mon.sampled)]);
+    if (mon.flags.length) blocks.push(el("p", mon.flags.map(k => flags[k]).join(" ／ ")));
+    if (mon.suggest) blocks.push(el("p", "通常業務への影響が続く場合はQwenへの復帰を検討してください。自動切替は行いません。"));
+    const trend = el("details", null, "system-notes", el("summary", "モデル別の処理履歴"));
+    for (const item of mon.series) trend.append(el("p", postTime(item.at) + "　" + item.model +
+      "　" + item.n + "件　平均" + fmt(item.seconds, "秒") + "　" + fmt(item.tps, " tok/s") +
+      "　失敗・上限 " + fmt(item.failure * 100, "%")));
+    if (!mon.series.length) trend.append(el("p", "通常処理の記録はまだありません。"));
+    const quality = el("details", null, "system-notes", el("summary", "モデル別の品質評価履歴"));
+    for (const [at, model, n, errors, forbidden, recall, precision, p95] of mon.scores) {
+      quality.append(el("p", postTime(at) + "　" + model + "　" + n + "件　エラー" + errors +
+        "件　禁止違反" + forbidden + "件　薬剤再現率 " + fmt(recall == null ? null : recall * 100, "%") +
+        "　適合率 " + fmt(precision == null ? null : precision * 100, "%") + "　P95 " + fmt(p95, "秒")));
+    }
+    if (!mon.scores.length) quality.append(el("p", "品質評価は未記録です。"));
+    blocks.push(trend, quality);
+  } else if (mon) blocks.push(el("p", "監視記録を確認できません。"));
+  blocks.push(kv(rows), controls);
+  if (data.enabled && !running && !data.recovery && data.profiles?.length > 1) {
+    const picker = el("select");
+    picker.setAttribute("aria-label", "比較・切替先のプロファイル");
+    for (const id of data.profiles) {
+      const option = el("option", id === "inkling" ? "Inkling 2 Mini SQ-10" : id);
+      option.value = id;
+      picker.append(option);
+    }
+    picker.value = data.preset;
+    const apply = el("button", "切替先に設定", "text-button");
+    apply.type = "button";
+    apply.disabled = picker.disabled = active !== "qwen";
+    apply.onclick = async () => {
+      apply.disabled = true;
+      try {
+        const reply = await csrfPost("api/ops/model.switch", {target: "profile", preset: picker.value, confirm: true}, hc.csrf);
+        if (!reply.ok) throw new Error();
+        await reload();
+      } catch {note.textContent = "設定を確認できません。更新してください。";}
+    };
+    blocks.push(el("p", "Qwen使用中に比較・切替先を指定できます。起動は別操作です。", "hc-quiet"), picker, apply);
+  }
   if (running && job.total) {
     const meter = el("progress");
     meter.max = job.total;
@@ -359,9 +409,9 @@ async function loadModelPanel(panel, current) {
   const q = results.qwen, i = results.inkling;
   if (q && i) {
     if (results.recorded) blocks.push(el("p", "前回集計 " + postTime(results.recorded), "hc-quiet"));
-    if (results.regressions) blocks.push(el("p", "要確認：Inklingで悪化した項目 " + results.regressions + " 件"));
+    if (results.regressions) blocks.push(el("p", "要確認：" + names.inkling + "で悪化した項目 " + results.regressions + " 件"));
     const both = fn => [fn(q), fn(i)].join(" ／ ");
-    blocks.push(el("h3", "合成データの比較"), el("p", "Qwen ／ Inkling の順。時間は通常症例のみ。", "hc-quiet"),
+    blocks.push(el("h3", "合成データの比較"), el("p", "Qwen ／ " + names.inkling + " の順。時間は通常症例のみ。", "hc-quiet"),
       kv([["評価件数", both(x => observedCount(x.n))], ["抽出エラー", both(x => observedCount(x.errors))],
         ["禁止事項違反", both(x => observedCount(x.forbidden))], ["薬剤の適合率", both(x => fmt(x.precision * 100, "%"))],
         ["薬剤の再現率", both(x => fmt(x.recall * 100, "%"))], ["処理時間の中央値", both(x => fmt(x.p50, "秒"))],
@@ -376,5 +426,16 @@ async function loadModelPanel(panel, current) {
     blocks.push(history);
   }
   panel.replaceChildren(card("ローカルAI", blocks));
-  if (running) setTimeout(() => {if (current() && panel.isConnected) reload();}, 3000);
+  if (running || mon) {
+    const poll = () => {
+      if (!current() || !panel.isConnected || !panel.contains(note)) return;
+      if (!running && (panel.contains(document.activeElement) || panel.querySelector("details[open]") ||
+          !controls.contains(refresh))) {
+        setTimeout(poll, 60000);
+        return;
+      }
+      reload();
+    };
+    setTimeout(poll, running ? 3000 : 60000);
+  }
 }

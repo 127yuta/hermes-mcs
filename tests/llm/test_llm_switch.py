@@ -198,3 +198,19 @@ class ComparisonTests(unittest.TestCase):
         self.right["cases"] = [{"id": "fiction", "error": True, "forbid_counts": {"meds": 1},
                                 "fields": {"meds": {"fn": 1, "fp": 1}}}]
         self.assertEqual(len(self.bench.compare(self.left, self.right)["regressions"]), 4)
+
+
+class RegistryTests(unittest.TestCase):
+    def test_only_registered_profile_and_no_command_override(self):
+        with TemporaryDirectory() as folder, patch.object(sw, "ROOT", Path(folder)):
+            extra = dict(model="approved", config="/c", weights="/w", draft="/d")
+            data = dict(qwen="q", inkling="i", profiles={"extra": extra})
+            path = sw.ROOT / "profile.json"
+            path.write_text(json.dumps(data))
+            self.assertEqual(sw.read_profile("extra")["inkling"], "approved")
+            with self.assertRaises(sw.Refused):
+                sw.read_profile("missing")
+            extra["strata"] = "/x"
+            path.write_text(json.dumps(data))
+            with self.assertRaises(sw.Refused):
+                sw.read_profile("extra")
