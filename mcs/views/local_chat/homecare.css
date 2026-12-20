@@ -548,6 +548,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 
 /* ---------- 訪問時の情報 ---------- */
 .hc-sheet { grid-template-columns: minmax(0, 1fr); }
+.sheet-jumps { display: flex; flex-wrap: wrap; gap: 6px; }
+.sheet-jumps button { min-height: 36px; padding-inline: 11px; }
+@media (pointer: coarse) { .sheet-jumps button { min-height: 44px; } }
 .sheet-overview {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 288px), 1fr));
   gap: 1px; align-items: stretch; container: sheet-overview / inline-size;

@@ -1298,15 +1298,29 @@ function sheetView(data, current, pending) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
   const alerts = patientAlerts(patient, data.profile_sections || []);
   if (alerts) grid.append(alerts);
+  // Jump within the checked patient sheet without starting any more reads.
+  const jumps = el("nav", null, "sheet-jumps", {"aria-label": "患者情報内の移動"});
+  const jump = (label, target) => {
+    const button = el("button", label, "chip chip-link", {type: "button"});
+    button.onclick = () => {
+      if (!current() || !target.isConnected) return;
+      const heading = target.querySelector("h3") || target;
+      heading.tabIndex = -1;
+      heading.focus({preventScroll: true});
+      target.scrollIntoView({block: "start"});
+    };
+    jumps.append(button);
+  };
+  grid.append(jumps);
   grid.append(...patientProfileSections(patient, data.profile_sections || []));
   const overview = el("div", null, "sheet-overview");
   const go = (section, label) => el("button", label, "text-button",
     {type: "button", onclick: () => showHcPatient(patient.patient_id, "edit", section)});
   const contact = contactPairs(patient);
   const contacts = contact.some(([, value]) => value) ? [kv(contact)] : [];
-  overview.append(card("連絡と訪問先", contacts, {actions: [
+  const contactCard = card("連絡と訪問先", contacts, {actions: [
     !contacts.length ? chip("未登録", "muted") : null, go("basic", "登録内容を開く"),
-  ].filter(Boolean)}));
+  ].filter(Boolean)});
   const visits = [];
   if (data.next_visits.length) {
     visits.push(el("h4", "次の予定"));
@@ -1317,10 +1331,11 @@ function sheetView(data, current, pending) {
     for (const visit of data.recent_visits) visits.push(visitItem(visit));
   }
   const missing = [!data.next_visits.length && "予定", !data.recent_visits.length && "実施記録"].filter(Boolean);
-  overview.append(card("訪問", visits, {actions: [
+  const visitCard = card("訪問", visits, {actions: [
     ...(missing.length ? [chip(missing.join("・") + "なし", "muted")] : []),
     el("button", "訪問・業務", "text-button", {type: "button", onclick: () => openPatientTab(patient.patient_id, "visits")}),
-  ]}));
+  ]});
+  overview.append(contactCard, visitCard);
   const team = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))
     : el("p", "事業所の担当未登録", "hc-quiet");
   const teamNotes = [team];
@@ -1329,14 +1344,21 @@ function sheetView(data, current, pending) {
     go("team", "担当職員"), go("organizations", "関係機関"),
     actionHelp("担当と連携", "訪問担当は訪問ごとに表示します。主治医・訪問看護・ケアマネジャーは「関係機関」で確認できます。"),
   ]}));
-  grid.append(overview, mcsCard(data.mcs, current, patient.patient_id, pending));
+  const conversations = mcsCard(data.mcs, current, patient.patient_id, pending);
+  grid.append(overview, conversations);
+  if (conversations.querySelector(".sheet-brief")) jump("MCSの変化", conversations);
+  jump("訪問", visitCard);
+  jump("連絡先", contactCard);
   if (typeof patientCollabCard === "function") {
     const collab = patientCollabCard(patient, current);
     if (collab) grid.append(collab);
   }
   const related = el("div", null, "sheet-related");
   for (const [name, part] of Object.entries(data.modules)) {
-    if (hc.modules[name]?.sheet) related.append(hc.modules[name].sheet(part, go));
+    if (!hc.modules[name]?.sheet) continue;
+    const section = hc.modules[name].sheet(part, go);
+    if (name === "pharmacy") jump("処方", section);
+    related.append(section);
   }
   const tools = el("div", null, "sheet-tools",
     filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
@@ -2851,6 +2873,9 @@ function markMode(mode) {
     button.setAttribute("aria-current", picked ? "page" : "false");
   }
 }
+function linkedPatientHeader(projectId) {
+  return patientApi("hc/linked", scopeParams({project: projectId, header: 1}));
+}
 async function showLinkedPharmacyPatient(projectId) {
   if (!hc.enabled) return;
   // Only the latest selection draws its chip, even when the same patient is selected twice in a row.
@@ -2858,7 +2883,7 @@ async function showLinkedPharmacyPatient(projectId) {
   const current = () => request === hc.linkRequest && state.project === projectId;
   if (current()) $("patient-chips").querySelectorAll(".hc-linked").forEach(node => node.remove());
   try {
-    const data = await patientApi("hc/linked", scopeParams({project: projectId, header: 1}));
+    const data = await linkedPatientHeader(projectId);
     if (!current()) return;
     const patients = (data.patients || (data.patient ? [data.patient] : [])).filter(person => scopeAllowsPatient(person.patient_id));
     if (data.kind === "facility_group") {

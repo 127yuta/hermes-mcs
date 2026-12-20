@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "チャットから患者情報を直接開き、処方や訪問へ移動しやすくする",
+  "summary": "患者のチャット列から「患者情報」を開けます。注意事項の下から、表示中のMCSの変化・訪問・連絡先・処方に移動できます。",
+  "details": [
+    "押した時に現在の対応付けを確認します。施設の共有部屋や未連携の部屋から個人を開くことはありません。",
+    "チャットに戻るときの患者別表示で同じ投稿を続けて描画する処理を省きました。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/chat.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

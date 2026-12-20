@@ -2844,7 +2844,9 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     // The entries a patient column carries for when the feed is off the screen (syncChatArrangement).
     const entries = chatDeckEntries();
     entries.hidden = true;
-    head.append(chatDensityControl(cs), full, close, entries, chatArrangeControls(cs));
+    head.append(chatDensityControl(cs));
+    if (hc.enabled) head.append(chatPatientInfoButton(cs));
+    head.append(full, close, entries, chatArrangeControls(cs));
     chatWireArrangement(section, head, cs);
   }
   // Quick filters: one tap narrows the loaded window by structured kinds. The first row holds
@@ -3287,14 +3289,14 @@ function rekeyChatColumns() {
   }
   return changed;
 }
-function syncChatRows() {
+function syncChatRows({renderFeed = true} = {}) {
   // A newer server's answers decide keys and rooms (chatAdoptUnit); the list only names the columns.
   const listDecides = chatServerUnits !== true;
   if (listDecides) rekeyChatColumns();
   // Patient grouping keys sharpen as the list resolves: regroup the feed in place, even when
   // no column key changed (a feed-only deck has nothing to rekey but everything to regroup).
   const feed = chatColumnState.get("feed");
-  if (feed?.loaded && feed.feedView === "patient" && feed.el) renderChatPosts(feed);
+  if (renderFeed && feed?.loaded && feed.feedView === "patient" && feed.el) renderChatPosts(feed);
   for (const key of chatWorkspace.columns) {
     const cs = chatColumnState.get(key);
     if (!cs || cs.feed) continue;
@@ -4098,6 +4100,29 @@ function syncChatFlowBars({focus = false} = {}) {
 // From the schedule, the rounds and the residents: open this ledger patient's chat. A patient
 // without an allowed MCS link says why beside the button instead of opening anything.
 let chatOpenTurn = 0;
+function chatPatientInfoButton(cs) {
+  const button = el("button", "患者情報", "chip chip-link chat-patient-info", {type: "button"});
+  button.onclick = async () => {
+    if (button.disabled || !scopeAllowsProject(cs.project)) return;
+    const turn = ++chatOpenTurn, scope = chatScopeSig(), project = cs.project, request = hc.linkRequest;
+    const current = () => turn === chatOpenTurn && button.isConnected && chatColumnShown(cs) &&
+      request === hc.linkRequest && chatScopeSig() === scope && cs.project === project && scopeAllowsProject(project);
+    button.disabled = true;
+    try {
+      const data = await linkedPatientHeader(project);
+      if (!current()) return;
+      if (data.kind === "facility_group") return showNotice("施設の共有部屋です。患者一覧から入居者を選んでください。");
+      const id = data.patient?.patient_id;
+      if (data.kind !== "patient_room" || !Number.isSafeInteger(id) || id < 1 || !scopeAllowsPatient(id)) {
+        return showNotice("患者との対応付けを確認できません。");
+      }
+      await openPatient(id);
+    } catch {
+      if (current()) showNotice("患者情報を開けません。もう一度お試しください。");
+    } finally {button.disabled = false;}
+  };
+  return button;
+}
 function chatOpenButton(patientId, name) {
   const wrap = el("span", null, "chat-open-from");
   const button = el("button", null, "text-button chat-open-chat", {type: "button"});
@@ -4233,7 +4258,7 @@ async function showChats(options = {}) {
   writeScreenHash({cols: state.chatCols.length ? state.chatCols.join(",") : null, project: null});
   for (const key of chatWorkspace.columns) mountChatColumn(deck, chatColumn(key), {render: false});
   chatDeckInvite(deck);
-  syncChatRows();
+  syncChatRows({renderFeed: false});
   syncChatMobileVisibility();
   for (const key of chatWorkspace.columns) {
     const cs = chatColumn(key);
