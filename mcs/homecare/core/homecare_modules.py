@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
+import homecare_document_contract as document_contract
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
 from homecare_tables import TABLES as CORE_TABLES
@@ -86,6 +87,10 @@ class Module:
     # Labels of the module's schedule-check finding kinds (#1025). The kinds keep their historical spelling
     # ``<name>_...`` (findings are stored by it), so this slot is checked for that prefix rather than ``<name>.``.
     check_rules: dict[str, str] = field(default_factory=dict)
+    # Typed document kinds the module declares (#1101): a tuple of homecare_document_contract.Schema, every
+    # kind namespaced ``<module>.``. The registry loads them into one contract that resolves kinds and versions;
+    # creation and confirmation paths are the later document issues' work.
+    documents: tuple = ()
     api: object = None
     statistics: object = None
 
@@ -116,6 +121,11 @@ class Module:
             raise ValueError(f"{self.name} declares a schedule-check kind outside its namespace")
         if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
             raise ValueError(f"{self.name} declares a malformed error code")
+        for schema in self.documents:
+            if not isinstance(schema, document_contract.Schema):
+                raise ValueError(f"{self.name} declares a document that is not a schema")
+            if not schema.kind.startswith(self.name + "."):
+                raise ValueError(f"{self.name} declares a document kind outside its namespace: {schema.kind}")
 
 
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
@@ -166,6 +176,19 @@ class Registry:
         for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
             if not set(codes) <= set(self.qualifications):
                 raise ValueError("a role or visit kind requires an unknown qualification")
+        # Typed document declarations (#1101): one contract for every module this edition ships, so a confirmed
+        # document keeps its reading even when its module is later disabled — disabling never deletes data.
+        # Confirmation may name only a qualification or role some bundled module declares.
+        known_qualifications = {code for module in self.bundled for code in module.qualifications}
+        known_roles = {code for module in self.bundled for code in module.roles}
+        for module in self.bundled:
+            for schema in module.documents:
+                if schema.confirmation.qualification and schema.confirmation.qualification not in known_qualifications:
+                    raise ValueError(f"{schema.kind} confirms with an unknown qualification")
+                if schema.confirmation.role and schema.confirmation.role not in known_roles:
+                    raise ValueError(f"{schema.kind} confirms with an unknown role")
+        self.document_contract = document_contract.Contract(
+            [schema for module in self.bundled for schema in module.documents])
 
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""
@@ -185,7 +208,16 @@ class Registry:
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
                 "check_rules": self.check_rules,
+                "documents": self._document_kinds(),
                 "unavailable_events": sorted(self.unavailable_events)}
+
+    def _document_kinds(self):
+        """The enabled modules' document kinds and the versions each may be written at, for the browser."""
+        kinds = {}
+        for module in self.modules:
+            for schema in module.documents:
+                kinds.setdefault(schema.kind, set()).add(schema.version)
+        return {kind: sorted(versions) for kind, versions in sorted(kinds.items())}
 
     def system_actor(self, code, kind):
         """The label of a declared non-human actor whose declaration covers ``kind``; nothing else may write it."""
