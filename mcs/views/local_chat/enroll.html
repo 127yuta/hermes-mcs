@@ -288,9 +288,12 @@ function staffId(data) {
 }
 // Only automatic reopens consume the server's one-per-minute allowance.
 async function readSession(automatic = false) {
-  const options = {method: "GET", mode: "same-origin", redirect: "error",
-    credentials: "same-origin", cache: "no-store", signal: globalThis.AbortSignal?.timeout?.(30000)};
-  const response = automatic ? await fetch("api/session?resume", options) : await fetch("api/session", options);
+  const signal = globalThis.AbortSignal?.timeout?.(30000);
+  const response = automatic
+    ? await fetch("api/session?resume", {method: "GET", mode: "same-origin", redirect: "error",
+      credentials: "same-origin", cache: "no-store", signal})
+    : await fetch("api/session", {method: "GET", mode: "same-origin", redirect: "error",
+      credentials: "same-origin", cache: "no-store", signal});
   const session = await response.json();
   if (!response.ok || session.resident !== true) throw Error("session");
   if (session.authenticated === false) return null;
