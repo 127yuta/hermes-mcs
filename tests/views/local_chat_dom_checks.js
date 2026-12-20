@@ -19510,8 +19510,8 @@ async function checkPrescriptionUsageRecovery() {
     }
 
     // A preset names its kind even if the parser does not recognise its text after a dose correction.
-    h.writes["pharmacy/usage.preview"] = read({});
-    h.answers["hc/pharmacy/usage-candidates"] = {items: [{preset_id: 17, number: 17, text: "不眠時", line_kind: "prn",
+    h.writes["pharmacy/usage.preview"] = read({line_kind: "regular", per_day: 3, daily_quantity: 3, quantity_unit: "錠"});
+    h.answers["hc/pharmacy/usage-candidates"] = {items: [{preset_id: 17, number: 17, text: "不眠時 1日3回まで", line_kind: "prn",
       timings: [], per_day: null, interval_days: null, source: "preset"}], more: 0};
     const fresh = h.run("rxForm")(1, null, () => {}), prn = rxRps(fresh)[0];
     h.type(fresh, "合成薬B", fresh.grid.rows()[0].inputs.drug_name);
@@ -19519,10 +19519,25 @@ async function checkPrescriptionUsageRecovery() {
     h.press(fresh, "ArrowDown"); h.press(fresh, "Enter"); await settle();
     assert.equal(prn.kind, "prn");
     h.type(fresh, "10", prn.inputs.times);
-    h.type(fresh, "1錠", fresh.grid.rows()[0].inputs.dose);
+    h.type(fresh, "1回1錠", fresh.grid.rows()[0].inputs.dose);
     fresh.querySelector('[name="issued_on"]').value = "2026-12-01";
     await save(fresh);
     assert.equal(h.created().at(-1)[1].values.lines[0].times, 10);
+    const saved = h.created().at(-1)[1].values.lines[0];
+    assert.equal(saved.per_day, null);
+    assert.equal(saved.daily_quantity, null);
+    const reopened = editing(saved);
+    h.type(reopened, "1回2錠", reopened.grid.rows()[0].inputs.dose);
+    await save(reopened);
+    const revised = h.updated().at(-1)[1].values.lines[0];
+    assert.equal(revised.line_kind, "prn");
+    assert.equal(revised.times, 10);
+    assert.equal(revised.per_day, null);
+    assert.equal(revised.daily_quantity, null);
+    const changed = editing(saved);
+    h.type(changed, "毎食後 1日3回", rxRps(changed)[0].inputs.usage);
+    await save(changed);
+    assert.equal(h.updated().at(-1)[1].values.lines[0].line_kind, "regular");
   } finally {h.restore();}
 }
 

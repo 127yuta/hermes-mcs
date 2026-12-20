@@ -527,7 +527,12 @@ function rxGrid(record, options = {}) {
         // An answer for another first drug, dose or usage is not laid over this one.
         if (!rp.isConnected || turn !== readTurn || named(rp)[0] !== drug || readKey(usage.value.trim()) !== asked) return;
         if (!ok || !Array.isArray(data?.read?.timings)) throw new Error();
-        fill(data.read);
+        // A dose-only edit must not turn the ceiling of a chosen PRN usage into a fixed daily schedule.
+        const prior = first.kind_source === "usage" && text === first.usage?.trim() ? first.line_kind : "";
+        const prn = (rp.kindSource === "manual" ? rp.kind : chosenKind || prior) === "prn";
+        const reading = prn && data.read.line_kind !== "prn" ?
+          {...data.read, line_kind: "prn", per_day: null, daily_quantity: null, quantity_unit: ""} : data.read;
+        fill(reading);
         const notes = [];
         if (automatic.size) notes.push("読み取った内訳を確かめてください。");
         if (manual.size) notes.push("手入力の内訳を残しています。");

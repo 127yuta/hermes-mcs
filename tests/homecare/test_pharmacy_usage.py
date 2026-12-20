@@ -99,3 +99,7 @@ def test_every_meal_and_the_prn_ceiling():
     assert every["line_kind"] == "regular"
     prn = pharmacy_usage.read("1回1錠", "頓服 1日3回まで")
     assert prn["line_kind"] == "prn" and prn["per_day"] is None and prn["daily_quantity"] is None
+    for ceiling in ("不眠時 1日3回まで", "1日3回 以内", "1日3回以下", "1日3回を上限"):
+        limited = pharmacy_usage.read("1回1錠", ceiling)
+        assert limited["per_day"] is None and limited["daily_quantity"] is None
+        assert limited["unread"]

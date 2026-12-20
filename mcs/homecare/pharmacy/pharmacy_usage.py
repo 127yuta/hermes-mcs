@@ -40,7 +40,8 @@ def read(dose, usage):
     out["timings"] = times
     per_day = _PER_DAY.search(text)
     # On an as-needed line "1日3回まで" is a ceiling, not how many times a day it is taken.
-    if per_day and out["line_kind"] != "prn":
+    # A ceiling can appear without the word 頓用, for example in a preset with its own kind.
+    if per_day and out["line_kind"] != "prn" and not re.match(r"\s*(?:まで|以内|以下|を上限)", text[per_day.end():]):
         out["per_day"] = int(next(group for group in per_day.groups() if group))
     if _INTERVAL_SPARSE.search(text):
         out["interval_days"] = 2
