@@ -17696,6 +17696,8 @@ async function checkCollabSearchConsistency(run) {
     assert.ok(fitsMessage({body: "合成 A_50%\\"}));
     assert.ok(fitsTask({...task, checklist: [{text: "A_50%\\"}]}));
     assert.equal(fitsTask({...task, title: "AX500"}), false);
+    assert.ok(fitsMessage({body: "合成", replies: [{body: "別件"}, {body: "合成 A_50%\\"}]}));
+    assert.equal(fitsMessage({body: "合成", replies: [{body: "AX500\\"}]}), false);
     state.msgQuery = "Ä";
     assert.equal(fitsMessage({title: "ä"}), false);
 

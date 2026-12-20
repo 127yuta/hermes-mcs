@@ -697,7 +697,9 @@ function messageMatchesActiveFilters(msg) {
   if (collabState.msgUnackedOnly && (msg.author_staff_id === hc.actor || msg.acked_by_me)) return false;
   if (collabState.msgUnresolvedOnly && !(msg.needs_resolution && !msg.resolved)) return false;
   if (collabState.msgBookmarkedOnly && !msg.bookmarked) return false;
-  if (collabState.msgQuery && !collabSearchMatches(collabState.msgQuery, [msg.title, msg.body, msg.patient_name])) return false;
+  if (collabState.msgQuery && !collabSearchMatches(collabState.msgQuery, [
+    msg.title, msg.body, msg.patient_name, ...(msg.replies || []).map(reply => reply.body),
+  ])) return false;
   return true;
 }
 
