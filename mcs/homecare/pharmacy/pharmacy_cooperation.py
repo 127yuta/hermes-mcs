@@ -26,6 +26,7 @@ CASE_FIELDS = ("patient_id", "status", "requested_at", "needed_by", "reason", "r
                "nonbillable_reason", "note")
 CASE_STATUSES = ("requested", "accepted", "declined", "reported", "settled", "cancelled")
 OPEN_CASE_STATUSES = ("requested", "accepted")
+ACCEPTED_CASE_STATUSES = ("accepted", "reported", "settled")
 URGENCIES = ("unknown", "low", "medium", "high")
 SETTLEMENT_STATUSES = ("unconfirmed", "confirmed", "invoiced", "paid")
 SERVICE_CATEGORIES = ("unknown", "regular_medical_1", "regular_medical_2", "regular_medical_3",
@@ -784,10 +785,15 @@ def list_enrollments(db, *, status=None):
     return rows
 
 
+def _settlement_cases(cases):
+    # Keep the request and its payment history in the ledger even after a refusal or cancellation.
+    return [row for row in cases if row["status"] not in ("declined", "cancelled")]
+
+
 def settlement_rows(db, month):
     if not _MONTH.match(month or ""):
         raise ValueError("bad_request")
-    rows = list_cases(db, month=month, limit=None)
+    rows = _settlement_cases(list_cases(db, month=month, limit=None))
     return {"month": month,
             "items": rows,
             "case_count": len(rows),
@@ -857,7 +863,8 @@ def performance_report(db, end_month, *, months=3):
         insurance_counts[(profiles.get(row["patient_id"]) or {}).get("insurance_type", "unknown")] += 1
     category_counts = {key: {"count": 0, "amount": 0} for _key, _label, keys in CATEGORY_REPORT_ORDER for key in keys}
     time_counts = {"unknown": 0, "none": 0, "night": 0, "holiday": 0, "midnight": 0}
-    for row in cases:
+    settlement = _settlement_cases(cases)
+    for row in settlement:
         if row["service_category"] in category_counts:
             category_counts[row["service_category"]]["count"] += 1
             category_counts[row["service_category"]]["amount"] += settlement_amount(row) or 0
@@ -872,13 +879,13 @@ def performance_report(db, end_month, *, months=3):
         "active_patients": len(active), "medical_patients": insurance_counts["medical"],
         "care_patients": insurance_counts["care"], "unknown_insurance_patients": insurance_counts["unknown"],
         "new_registrations": new_count, "ended_registrations": end_count,
-        "request_count": len(cases), "accepted_count": sum(row["status"] in ("accepted", "reported", "settled") for row in cases),
+        "request_count": len(cases), "accepted_count": sum(row["status"] in ACCEPTED_CASE_STATUSES for row in cases),
         "declined_count": sum(row["status"] == "declined" for row in cases),
         "direct_contact_count": len(contacts), "time_band_counts": time_counts,
         "category_counts": category_counts,
         "nonbillable_count": category_counts["nonbillable"]["count"],
-        "transport_total": sum(row["transport_amount"] for row in cases),
-        "settlement_total": sum(settlement_amount(row) or 0 for row in cases),
+        "transport_total": sum(row["transport_amount"] for row in settlement),
+        "settlement_total": sum(settlement_amount(row) or 0 for row in settlement),
         "same_day_reports": same_day, "reported_count": len(reported),
         "same_day_report_rate": round(same_day * 100 / len(reported)) if reported else None,
         "incident_counts": incident_counts,
