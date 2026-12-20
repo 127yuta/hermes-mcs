@@ -694,8 +694,8 @@ class _PageReads:
         marks = ",".join("?" * len(ids))
         projects = sorted({row["project_id"] for row in rows})
         room_marks = ",".join("?" * len(projects))
-        self.senders = {r[0]: (r[1], r[2], r[3]) for r in db.execute(
-            f"SELECT message_id,profession,organization,sender_id FROM messages WHERE message_id IN ({marks})", ids)}
+        self.posts = {r["message_id"]: r for r in db.execute(
+            f"SELECT message_id,profession,organization,sender_id,content_hash FROM messages WHERE message_id IN ({marks})", ids)}
         parents = sorted({row["parent_id"] for row in rows if row.get("parent_id")})
         # (room, message) of each parent that is stored in that room
         self.parents = {(r[0], r[1]) for r in db.execute(
@@ -801,8 +801,10 @@ def _message(view, row, reads):
     result["body_text"] = _post_text(db, row)
     result["summary_lines"], urgency, zones = reads.summaries.pop(mid, ([], None, ()))
     result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")
-    sender = reads.senders[mid]
-    result.update(profession=sender[0], organization=sender[1], sender_key=_sender_key(sender[2]),
+    post = reads.posts[mid]
+    if row.get("body_state") == "full":
+        result["source_hash"] = post["content_hash"]
+    result.update(profession=post["profession"], organization=post["organization"], sender_key=_sender_key(post["sender_id"]),
                   sender_self=row["is_self_sender"], sender_own_station=row["is_own_station_sender"])
     own = row["is_self_sender"]
     metadata = {**row["message_metadata"], "own_post": own}

@@ -10686,6 +10686,18 @@ async function checkRequestCreate() {
     if (route === "api/ops/request.confirm") return confirmAnswer();
     return reply({receipt: {outcome: "not_processed"}});
   };
+  payload.source_hash = "b".repeat(64);
+  await sandbox.requestCreateButton({project_id: 101, message_id: 5, body_state: "full", source_hash: "c".repeat(64)}).onclick();
+  const changed = requestForm();
+  changed.title.value = "合成の依頼"; changed.reason.value = "合成の理由";
+  await changed.send();
+  assert.match(changed.outcome.textContent, /起点の投稿が変わっています/);
+  assert.equal(changed.title.value, "合成の依頼");
+  assert.equal(changed.title.disabled, false);
+  assert.equal(dialog, "");
+  assert.deepEqual(calls.map(([route]) => route), ["api/ops/request.preview"]);
+  assert.ok(!("source_hash" in calls[0][1]), "the server still chooses the request hash");
+  calls = [];
   run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
   let page = requestForm();
   page.title.value = "合成の依頼"; page.reason.value = "合成の理由";

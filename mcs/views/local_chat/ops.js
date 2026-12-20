@@ -404,7 +404,8 @@ function requestCreateButton(row) {
       } catch (error) {fail(error); return;}
       finally {button.disabled = false;}
     }
-    return leaveRequestPage(() => requestFormPanel({mode: "create", project: row.project_id, sourceMessageId: row.message_id}));
+    return leaveRequestPage(() => requestFormPanel({mode: "create", project: row.project_id, sourceMessageId: row.message_id,
+      sourceHash: row.source_hash}));
   };
   return button;
 }
@@ -545,7 +546,7 @@ function requestSourceDetails(project, messageId) {
   });
   return box;
 }
-function requestFormPanel({mode, project, sourceMessageId = null, item = null, loop = null, evidence = null}) {
+function requestFormPanel({mode, project, sourceMessageId = null, sourceHash = null, item = null, loop = null, evidence = null}) {
   if (!opsAvailable() || !inCurrentChannel(project)) return;
   const form = el("form", null, "request-form");
   form.autocomplete = "off";
@@ -605,7 +606,7 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null, l
   form.append(submit, outcome, check);
   const resetDraft = guardForm(form, mode === "create" ? "依頼の作成" : "依頼の編集");
   // `unconfirmed` holds a confirmed payload whose answer was lost; only it may be sent again.
-  const request = {mode, project, sourceMessageId, item, loop, loopConfirmed, title, assignee, due, reason, status, submit, check, outcome, unconfirmed: null, resetDraft};
+  const request = {mode, project, sourceMessageId, sourceHash, item, loop, loopConfirmed, title, assignee, due, reason, status, submit, check, outcome, unconfirmed: null, resetDraft};
   form.onsubmit = event => {
     event.preventDefault();
     return submitRequest(request);
@@ -692,6 +693,11 @@ async function submitRequest(request) {
       if (payload?.project_id !== body.project_id || payload.cmd !== `request.${body.action}` ||
           (body.action === "create" ? payload.source_message_id !== body.source_message_id : payload.request_id !== body.request_id)) {
         edit("確認対象が一致しません。一覧を開き直してください。");
+        return;
+      }
+      // Compare with the post the reader started from. Only the server builds the command.
+      if (request.sourceHash && request.sourceHash !== payload.source_hash) {
+        edit(requestErrors.source_changed);
         return;
       }
       const approved = await reviewRequest(request, payload);

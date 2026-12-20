@@ -292,6 +292,7 @@ def test_chats_feed_is_newest_first_across_patients_and_processed(snapshot):
     assert times == sorted(times, reverse=True)
     row = next(item for item in page["items"] if item["message_id"] == 123)
     assert row["patient_name"] == "非対象 太郎"
+    assert row["source_hash"] == f"{123:064x}"
     first = next(item for item in page["items"] if item["project_id"] == 1)
     assert first["patient_name"] == "合成 花子"
     assert first["generation_id"] == page["snapshot"]["generation_id"]
