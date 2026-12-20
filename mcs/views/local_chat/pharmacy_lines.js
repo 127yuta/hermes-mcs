@@ -274,6 +274,7 @@ function rxAmountDetails(row, id, toggle, summary) {
     const unit = (value || "").trim();
     row.dataset.masterUnit = unit;
     if (unit && !unitInput.value.trim()) unitInput.value = unit;
+    row.syncUnit();
     row.unitBox.title = unit ? "処方の単位　" + unit : "";
     useMaster.textContent = unit ? unit + " に戻す" : "";
     lockUnit(Boolean(unit && unitInput.value.trim().normalize("NFKC") === unit.normalize("NFKC")));
@@ -286,7 +287,6 @@ function rxAmountDetails(row, id, toggle, summary) {
   };
   useMaster.onclick = () => {
     if (!row.dataset.masterUnit) return;
-    if (unitInput.value !== row.dataset.masterUnit) row.checkAmount("単位を変更");
     unitInput.value = row.dataset.masterUnit;
     lockUnit(true);
     refresh();
@@ -412,9 +412,12 @@ function rxLineRow(line = {}) {
   row.hasAmount = () => [amount, potency, single, ...portions, standard, conversion].some(input => input.value.trim());
   // Keep the last accepted basis on the medicine through a blank form, move or undo.
   let acceptedForm = "", pendingChange = "";
+  const currentUnit = () => unit.value.trim().normalize("NFKC");
+  let acceptedUnit = currentUnit();
   const amountWarning = () => {
+    const changedUnit = acceptedUnit && row.hasAmount() && currentUnit() !== acceptedUnit;
     const changedForm = row.epForm && acceptedForm && row.epForm !== acceptedForm;
-    changed.textContent = pendingChange || (changedForm ? "剤形を変更" : "");
+    changed.textContent = pendingChange || (changedUnit ? "単位を変更" : "") || (changedForm ? "剤形を変更" : "");
     check.hidden = !changed.textContent;
     row.amountCheck = check.hidden ? null : confirm;
   };
@@ -423,7 +426,13 @@ function rxLineRow(line = {}) {
     pendingChange = reason;
     amountWarning();
   };
+  row.syncUnit = () => {
+    if (!row.hasAmount() || !acceptedUnit) acceptedUnit = currentUnit();
+    amountWarning();
+  };
   confirm.onclick = () => {
+    if (!currentUnit()) return;
+    acceptedUnit = currentUnit();
     pendingChange = "";
     if (row.epForm) acceptedForm = row.epForm;
     amountWarning();
@@ -431,14 +440,13 @@ function rxLineRow(line = {}) {
     amount.focus();
   };
   const amountFields = [amount, unit, potency, single, ...portions, standard, conversion];
-  let previousUnit = unit.value;
-  unit.addEventListener("focus", () => {previousUnit = unit.value;});
+  // Accept a first manual unit after the whole edit (e.g. m → mL).
+  unit.addEventListener("blur", row.syncUnit);
   for (const input of [...amountFields, comment]) input.addEventListener("input", event => {
-    if (input === unit && !event.rxFilled) {
-      row.masterUnitFilled = false;
-      if ((previousUnit || row.dataset.masterUnit) && unit.value !== previousUnit) row.checkAmount("単位を変更");
-    }
-    if (input !== comment && acceptedForm && acceptedForm !== row.epForm && !pendingChange) {
+    if (input === unit && !event.rxFilled) row.masterUnitFilled = false;
+    if (input === unit && document.activeElement === unit && row.hasAmount()) amountWarning();
+    else if (input !== comment) row.syncUnit();
+    if (input !== comment && input !== unit && acceptedForm && acceptedForm !== row.epForm && !pendingChange) {
       row.checkAmount("剤形を変更");
     }
     update();

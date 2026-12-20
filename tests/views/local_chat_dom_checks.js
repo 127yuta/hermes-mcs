@@ -20115,7 +20115,10 @@ function rxElectronicLine(drug_name = "合成錠", fields = {}) {
 async function rxFillLine(h, form, line = rxElectronicLine(), row = form.grid.rows()[0]) {
   const rp = form.grid.rpOf(row);
   for (const key of ["drug_name", "code_system", "drug_code"]) h.type(form, line[key], row.inputs[key]);
-  for (const key of ["amount", "unit", "potency"]) h.type(form, line.dosage[key], row.inputs[key]);
+  for (const key of ["amount", "unit", "potency"]) {
+    if (key === "unit" && row.masterUnitFilled) assert.equal(row.inputs.unit.value, line.dosage.unit);
+    else h.type(form, line.dosage[key], row.inputs[key]);
+  }
   h.type(form, line.direction.form, rp.inputs.form);
   const control = rp.inputs.usage;
   h.type(form, line.usage, control);
@@ -21834,6 +21837,7 @@ async function checkPrescriptionAddDrugKeys() {
     assert.ok(same.amountCheck, "editing a unit manually requires checking the amount");
     same.amountRow.querySelector(".rx-unit-reset").click();
     assert.ok(same.inputs.unit.hidden && same.masterUnitFilled);
+    assert.ok(!same.amountCheck, "returning to the accepted master unit clears the warning");
   } finally {h.restore();}
 }
 
@@ -22891,7 +22895,17 @@ async function checkPrescriptionTotalBadInput() {
     h.type(form, "3.1", total);
     h.type(form, "", row.inputs.unit);
     assert.ok(h.run("rxProblems")(form).some(issue => issue.input === row.inputs.unit));
+    assert.ok(!row.dataset.masterUnit);
+    row.amountCheck.onclick();
+    h.type(form, "g", row.inputs.unit);
+    assert.ok(row.amountCheck, "confirming an empty unit cannot approve a different unit");
     h.type(form, "mL", row.inputs.unit);
+    assert.ok(!row.amountCheck, "restoring the recorded unit clears the warning");
+    h.type(form, "g", row.inputs.unit);
+    row.amountCheck.onclick();
+    h.type(form, "mL", row.inputs.unit);
+    assert.ok(row.amountCheck, "compare with the most recently confirmed unit");
+    row.amountCheck.onclick();
     h.writes["pharmacy/prescription.preview"] = rxChecked;
     await form.onsubmit({preventDefault() {}});
     assert.equal(h.updated()[0][1].values.lines[0].dosage.amount, "3.1");
