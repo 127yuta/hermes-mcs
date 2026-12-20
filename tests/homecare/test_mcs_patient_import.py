@@ -339,13 +339,14 @@ class PatientImportTest(unittest.TestCase):
     def test_unregistered_dispute_cannot_expand_a_standalone_decision(self):
         actor = self.staff()
         patient = self.manual(actor, "合成 花子")
+        # A pre-existing decision has no saved chart identity.
+        links.link(self.db, patient, 11, actor=actor)
         rows = [room(11), room(22, "patient", name="合成 別人")]
         self.assertEqual(self.sync(*rows)["deferred"], 1)
+        self.assertEqual(links.projects_of(self.db, patient), [])
         with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
             homecare_api.write(self.db, "link", {"actor": actor, "patient": patient, "project": 11},
                                registry=REGISTRY, allowed=None, mcs_patients=lambda: rows)
-        # A pre-existing decision has no saved chart identity.
-        links.link(self.db, patient, 11, actor=actor)
         moved = room(11, chart=91)
         for snapshot in ([moved], [moved, room(33, "patient", chart=91)]):
             self.assertEqual(self.sync(*snapshot)["deferred"], 1)

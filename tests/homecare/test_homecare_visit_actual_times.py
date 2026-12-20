@@ -391,7 +391,9 @@ def test_a_visit_ending_on_the_next_day_counts_once_on_its_start_day_week_and_mo
     (entry,) = may["patients"]
     assert (entry["planned"], entry["done"], entry["cancelled"]) == (0, 1, 0)
     assert [item["visit_id"] for item in entry["visits"]] == [made["visit_id"]]
-    assert set(entry["visits"][0]) == {"visit_id", "date", "status", "kind", "staff", "staff_id", "start_time"}
+    assert set(entry["visits"][0]) == {
+        "visit_id", "date", "status", "kind", "staff", "staff_id", "start_time", *ACTUAL}
+    assert _actual(entry["visits"][0]) == ("23:40", "00:25", 1)
     assert entry["visits"][0]["date"] == start and entry["visits"][0]["start_time"] == "10:00"
     assert may["tallies"]["by_week"] == {"2026-05-25": 1}
     assert sum(may["tallies"]["by_staff"].values()) == 1

@@ -372,9 +372,11 @@ class PatientChannelsTest(unittest.TestCase):
 
         def change_during_read(reader, **options):
             self.assertTrue(reader.in_transaction)
+            # A deferred BEGIN pins the SQLite snapshot only on the first read.
+            decisions = original(reader, **options)
             writer.execute("UPDATE mcs_patient_channels SET hold_reason='identity_changed' WHERE project_id=22")
             writer.commit()
-            return original(reader, **options)
+            return decisions
 
         with patch.object(homecare_links, "_active", side_effect=change_during_read):
             before = server.response(app.snapshot, None, "people", "q=22", homecare_path=app.homecare)

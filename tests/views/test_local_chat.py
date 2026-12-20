@@ -1481,7 +1481,10 @@ def test_patient_drawer_outside_press_and_chat_column_flow():
     assert 'document.addEventListener("pointerdown"' in app
     assert 'shell.openList(false);' in app
     assert 'const keepListOpen = !mobileColumns() && document.body.classList.contains("list-open");' in chat_js
-    assert '「一覧」ボタンか、投稿の患者帯を押すと' in chat_js
+    invite = chat_js.split("function chatDeckInvite(deck) {", 1)[1].split("\n}", 1)[0]
+    assert 'el("button", "患者の列を追加"' in invite
+    assert 'shell.openList(true)' in invite
+    assert '$("patient-search")?.focus' in invite
 
 
 def test_account_menu_actions_restore_keyboard_focus():

@@ -109,8 +109,12 @@ def test_enabled_modules_have_one_configured_source():
     argv = chat.resident_argv(cfg, "/合成/root")
     assert argv.count("--homecare-module") == 1 and "pharmacy" in argv
     # A config that names no modules (every install before this setting existed) is pharmacy only, not an error.
-    for unset in ({}, {"homecare": {}}, {"homecare": None}, None):
+    for unset in ({}, {"homecare": {}}, None):
         assert homecare_catalog.configured(unset) == ("pharmacy",)
+    malformed = {**cfg, "homecare": None}
+    assert any(error.startswith("homecare") for error in mcs_config.validate_config(malformed)[0])
+    with pytest.raises(ValueError, match="homecare_modules_invalid"):
+        homecare_catalog.configured(malformed)
     plain = {key: value for key, value in cfg.items() if key != "homecare"}
     assert chat.resident_argv(plain, "/合成/root").count("--homecare-module") == 1
     for modules in ([], ["pharmacy", "pharmacy"], ["unknown"], "pharmacy"):
@@ -707,9 +711,10 @@ def test_only_prescription_entry_accepts_a_full_sixty_line_body(server, rx_catal
     try:
         actor = first_staff(db)["staff_id"]
         pid = patient(db, actor)["patient_id"]
+        links.link(db, pid, 1, actor=actor)
     finally:
         db.close()
-    line = rx_line("合成" * 30, usage="仮" * 50, days=14, comment="仮" * 200)
+    line = rx_line("合成" * 30, usage="仮" * 50, days=14, per_day=1, comment="仮" * 200)
     values = {"patient_id": pid, "issued_on": "2026-12-01", "lines": [line] * 60}
     payload = json.dumps({"actor": actor, "values": values}, ensure_ascii=False).encode()
     assert chat.MAX_BODY < len(payload) < chat.MAX_PRESCRIPTION_BODY
@@ -748,6 +753,7 @@ def test_write_route_saves_and_maps_errors(server):
 
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     row = patient(db, 1)
+    links.link(db, row["patient_id"], 1, actor=1)
     db.close()
     for bad_time in (False, "10:00\n", "１０:００"):
         status, data, _mime = post(server, {"actor": 1, "values": visit_values(row["patient_id"], start_time=bad_time)},
@@ -1989,6 +1995,12 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     conf = tmp_path / "config.json"
     conf.write_text(json.dumps(cfg))
     monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
+
+    def load_config(path):
+        assert path == conf
+        return json.loads(conf.read_text())
+
+    monkeypatch.setattr(mcs_util, "load_config", load_config)
     body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました",
             "generation_id": "published-1"}
     # No session, bad CSRF, or an operator outside stamps.operators never queues anything.
