@@ -782,9 +782,19 @@ function csvSafeCell(value) {
 
 // What the device and output tabs record, in the words of the screen; an unknown value is not shown raw.
 const AUDIT_SOURCES = {local: "事業所のMacで操作", enroll: "登録コードで登録", upgrade: "以前の方式から引継ぎ"};
-const AUDIT_FIELDSETS = {standard: "標準", address: "住所つき", contact: "連絡先つき"};
+const AUDIT_FIELDSETS = {standard: "標準", address: "住所つき", contact: "連絡先つき", document: "書面",
+  patient: "患者向け", facility: "施設向け", organization: "関係機関向け",
+  full: "処方の全体", diff: "前回との違い", line: "1行だけ"};
 const AUDIT_FORMATS = {print: "印刷", csv: "CSV"};
-const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧"};
+const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧", "care-plan-document": "薬学的管理指導計画書",
+  "meeting-answer-document": "照会回答書", "schedule-patient": "訪問予定表", "schedule-facility": "訪問予定表",
+  "schedule-organization": "訪問予定表", "pharmacy.prescription.copy-text": "処方"};
+// A prescription text is recorded as print before the clipboard is used. Its count covers the whole prescription.
+function auditOutput(row) {
+  const copy = row.report === "pharmacy.prescription.copy-text";
+  return {title: AUDIT_REPORTS[row.report], format: copy ? "コピー用テキスト" : auditWord(AUDIT_FORMATS, row.format),
+    fields: auditWord(AUDIT_FIELDSETS, row.fieldset), count: copy ? `処方全体: ${row.row_count}行` : `件数: ${row.row_count}件`};
+}
 const AUDIT_TABS = {audit: "監査イベント", output: "出力履歴", device: "端末イベント"};
 const auditWord = (words, value) => words[value] || "その他";
 
@@ -823,6 +833,7 @@ function renderAuditLog(root, current) {
       next => {
         if (next === activeTab) return;
         activeTab = next;
+        pinThrough = null;
         offset = 0;
         kindSelect.hidden = activeTab !== "audit";
         renderTabs();
@@ -846,8 +857,10 @@ function renderAuditLog(root, current) {
       rows = lastItems.map(r => [fmt(r.at), r.kind_label, r.kind, r.actor, r.entity_id ?? "", r.summary || ""]);
     } else if (tab === "output") {
       headers = ["日時", "操作者", "帳票", "形式", "項目", "件数", "範囲"];
-      rows = lastItems.map(r => [fmt(r.at), r.actor, AUDIT_REPORTS[r.report] || r.report, auditWord(AUDIT_FORMATS, r.format),
-        auditWord(AUDIT_FIELDSETS, r.fieldset), r.row_count, r.scope_json]);
+      rows = lastItems.map(r => {
+        const item = auditOutput(r);
+        return [fmt(r.at), r.actor, item.title || r.report, item.format, item.fields, r.row_count, r.scope_json];
+      });
     } else {
       headers = ["日時", "端末名", "端末ID", "種別", "職員", "経路"];
       rows = lastItems.map(r => [fmt(r.at), r.device_label || "", String(r.device_key || "").slice(0, 16),
@@ -904,12 +917,9 @@ function renderAuditLog(root, current) {
     if (activeTab === "audit" && kindSelect.value) params.kind_label = kindSelect.value;
     if (staffSelect.value) params.staff = staffSelect.value;
     if (fromInput.value || toInput.value) params.range = `${fromInput.value || ""}..${toInput.value || ""}`;
-    if (offset > 0) {
-      params.offset = offset;
-      // Pages after the first pin the boundary the first page was read at: rows appended while
-      // the reader pages down never shift what page 2 means. The pin is server-side (through).
-      if (pinThrough) params.through = pinThrough;
-    }
+    if (offset > 0) params.offset = offset;
+    // The first page is still pinned when returning from page two. Only a new search or tab starts over.
+    if (pinThrough) params.through = pinThrough;
 
     const query = {tab: activeTab, kind: params.kind_label || "", kindLabel: params.kind_label || "",
       staff: params.staff || "", staffLabel: staffSelect.selectedOptions?.[0]?.textContent || params.staff || "",
@@ -919,7 +929,7 @@ function renderAuditLog(root, current) {
     if (!data || !Array.isArray(data.items)) {
       status.textContent = "";
       tableWrap.replaceChildren(readProblem("監査ログを読み込めませんでした。", null, () => {
-        if (!filtersMatch(query)) offset = 0;
+        if (!filtersMatch(query)) {offset = 0; pinThrough = null;}
         return load();
       }));
       return;
@@ -940,10 +950,7 @@ function renderAuditLog(root, current) {
       : "該当する記録はありません。";
     lastQuery = {...query, more: data.more, status: message};
     updatePager();
-    if (!lastItems.length) {
-      tableWrap.replaceChildren(el("p", "条件に一致するログはありません。", "hc-quiet"));
-      return;
-    }
+    if (!lastItems.length) return;
     const list = el("ul", null, "staff-assignments-list audit-log-rows");
     for (const row of lastItems) {
       if (activeTab === "audit") {
@@ -952,9 +959,10 @@ function renderAuditLog(root, current) {
           el("span", `操作者: ${row.actor}` + (row.entity_id != null ? ` ／ 対象ID: ${row.entity_id}` : ""), "hc-quiet"),
           row.summary ? el("p", row.summary, "hc-quiet") : null));
       } else if (activeTab === "output") {
+        const item = auditOutput(row);
         list.append(el("li", null, "audit-log-row",
-          el("strong", `${fmt(row.at)}　${AUDIT_REPORTS[row.report] || "帳票"}（${auditWord(AUDIT_FORMATS, row.format)}）`),
-          el("span", `操作者: ${row.actor} ／ 件数: ${row.row_count}件 ／ 項目: ${auditWord(AUDIT_FIELDSETS, row.fieldset)}`, "hc-quiet")));
+          el("strong", `${fmt(row.at)}　${item.title || "帳票"}（${item.format}）`),
+          el("span", `操作者: ${row.actor} ／ ${item.count} ／ 項目: ${item.fields}`, "hc-quiet")));
       } else {
         list.append(el("li", null, "audit-log-row",
           el("strong", `${fmt(row.at)}　${row.device_label || String(row.device_key || "").slice(0, 16)}（${deviceModeLabel(row.mode)}）`),
@@ -967,6 +975,7 @@ function renderAuditLog(root, current) {
   filterForm.onsubmit = event => {
     event.preventDefault();
     offset = 0;
+    pinThrough = null;
     load();
   };
   prevBtn.onclick = () => {offset = Math.max(0, offset - limit); load();};

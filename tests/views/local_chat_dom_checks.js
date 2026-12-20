@@ -16376,6 +16376,27 @@ async function checkStaffSecurityScreens() {
       assert.doesNotMatch(content(root.children.find(node => node.className === "audit-log-list")), raw);
     }
 
+    const beforeTypes = sandbox.api;
+    const kindsOfOutput = [["care-plan-document", "document", "薬学的管理指導計画書", "書面"],
+      ["meeting-answer-document", "document", "照会回答書", "書面"],
+      ...[["patient", "患者向け"], ["facility", "施設向け"], ["organization", "関係機関向け"]]
+        .map(([key, name]) => ["schedule-" + key, key, "訪問予定表", name]),
+      ["pharmacy.prescription.copy-text", "line", "処方", "1行だけ"]];
+    sandbox.api = async () => ({...output, items: kindsOfOutput.map(([report, fieldset]) =>
+      ({...output.items[0], report, format: "print", fieldset}))});
+    await form.onsubmit({preventDefault() {}});
+    await tick(); await tick();
+    const entries = root.querySelectorAll(".audit-log-row");
+    csv.onclick();
+    for (const [index, [report, , title, item]] of kindsOfOutput.entries()) {
+      const format = report === "pharmacy.prescription.copy-text" ? "コピー用テキスト" : "印刷";
+      assert.ok(content(entries[index]).includes(title + "（" + format + "）"));
+      assert.ok(content(entries[index]).includes("項目: " + item));
+      assert.ok(files.at(-1)[0].includes('"' + [title, format, item].join('","') + '"'));
+    }
+    assert.match(content(entries.at(-1)), /処方全体: 4行/);
+    sandbox.api = beforeTypes;
+
     // Rejecting the period also retires the previous tab's rows, export and paging controls.
     const results = root.querySelector(".audit-log-list");
     const tab = label => root.querySelectorAll("button").find(node => node.textContent === label);
@@ -16425,6 +16446,10 @@ async function checkStaffSecurityScreens() {
     // Retrying a failed second page uses the same boundary only for the same filters.
     tab("前へ").click();
     await tick(); await tick();
+    assert.equal(reads.at(-1)[1].through, output.through, "even page one is pinned when navigating back");
+    await form.onsubmit({preventDefault() {}});
+    await tick(); await tick();
+    assert.equal(reads.at(-1)[1].through, undefined, "an explicit re-read starts a new boundary");
     sandbox.api = async () => {throw new Error("合成の失敗");};
     tab("次へ").click();
     await tick(); await tick();
