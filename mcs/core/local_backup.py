@@ -27,7 +27,7 @@ from time import monotonic
 
 from backup_names import BACKUP_CLASSES, backup_class
 import homecare_content
-from homecare_store import default_path as homecare_default_path, verified_migration_versions
+from homecare_store import default_path as homecare_default_path, verified_backup_versions
 from ledger import valid_mcs_db
 from llm_availability import disk_floor_mb
 from maintenance_errors import MaintenanceError
@@ -174,13 +174,10 @@ PATIENT_FILES_VERSION = 20
 
 def homecare_migrations(db: sqlite3.Connection) -> dict[str, int] | None:
     """Return applied versions only when the inventory tables agree with the migration record."""
-    import homecare_catalog
-    from homecare_modules import CORE
-
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "schema_migrations" not in tables:
         return None
-    versions = verified_migration_versions(db, (CORE, *homecare_catalog.AVAILABLE.values()))
+    versions = verified_backup_versions(db)
     if versions is None:
         return None
     for table, (module, introduced) in HOMECARE_TABLE_MIGRATIONS.items():

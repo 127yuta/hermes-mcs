@@ -676,15 +676,17 @@ def test_malformed_file_hashes_are_never_used_as_paths(world, monkeypatch, tmp_p
     try:
         _file_row(homecare, "../escaped", 3)
         _stamp(monkeypatch, "20261101")
-        assert local_backup.daily_homecare_backup() is None
+        assert local_backup.daily_homecare_backup() == "skipped_files_unreadable"
     finally:
         live.close()
-    assert local_backup._referenced_file_hashes(backups / "homecare-20261101.db") == {}
+    assert local_backup._referenced_file_hashes(backups / "homecare-20261101.db") is None
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["unreadable_copies"] == 1 and counts["prune_skipped"] == 1
     assert local_backup._copy_one_file("../escaped", 3, None) == "failed"
     assert not (backups / "escaped").exists()
     # a sidecar carrying a malformed name is not trusted; the copy is read again
     (backups / "homecare-20261101.db.files").write_text("../escaped 3\n", encoding="ascii")
-    assert local_backup._referenced_file_hashes(backups / "homecare-20261101.db") == {}
+    assert local_backup._referenced_file_hashes(backups / "homecare-20261101.db") is None
     out = mcs_local_backup.restore("homecare-20261101.db", destination=str(parent / "restored"))
     assert out["files_restored"] == 0 and out["files_missing"] == 1
     assert not (parent / "escaped").exists() and not (parent / "restored" / "homecare_files").exists()

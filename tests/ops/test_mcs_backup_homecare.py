@@ -337,16 +337,24 @@ def test_invalid_homecare_member_fails_before_publication(world, monkeypatch):
     assert list(Path(world[3].destination).iterdir()) == []
 
 
+def _assert_invalid_migration_rejected(world, live, paired):
+    with pytest.raises(local_backup.MaintenanceError, match="^backup_verify_failed$"):
+        local_backup.daily_homecare_backup()
+    assert not paired.exists()
+
+    # Simulate a corrupt snapshot arriving independently of the daily publisher.
+    local_backup._copy_backup(str(live), str(paired), None)
+    with pytest.raises(backup_evidence.BackupError, match="backup_homecare_schema_invalid"):
+        backup.offsite(str(world[0]), world[3], lambda: KEY)
+    assert list(Path(world[3].destination).iterdir()) == []
+
+
 def test_invalid_homecare_migration_identity_is_rejected(world, monkeypatch):
     live, paired = _paired_homecare(world, monkeypatch)
     paired.unlink()
     with sqlite3.connect(live) as db:
         db.execute("INSERT INTO schema_migrations VALUES('bad!',1,'x','x',0)")
-    assert local_backup.daily_homecare_backup() is None
-
-    with pytest.raises(backup_evidence.BackupError, match="backup_homecare_schema_invalid"):
-        backup.offsite(str(world[0]), world[3], lambda: KEY)
-    assert list(Path(world[3].destination).iterdir()) == []
+    _assert_invalid_migration_rejected(world, live, paired)
 
 
 def test_gapped_homecare_module_migrations_are_rejected(world, monkeypatch):
@@ -354,11 +362,7 @@ def test_gapped_homecare_module_migrations_are_rejected(world, monkeypatch):
     paired.unlink()
     with sqlite3.connect(live) as db:
         db.execute("DELETE FROM schema_migrations WHERE module='pharmacy' AND number=1")
-    assert local_backup.daily_homecare_backup() is None
-
-    with pytest.raises(backup_evidence.BackupError, match="backup_homecare_schema_invalid"):
-        backup.offsite(str(world[0]), world[3], lambda: KEY)
-    assert list(Path(world[3].destination).iterdir()) == []
+    _assert_invalid_migration_rejected(world, live, paired)
 
 
 def test_changed_homecare_migration_hash_is_rejected(world, monkeypatch):
@@ -366,11 +370,7 @@ def test_changed_homecare_migration_hash_is_rejected(world, monkeypatch):
     paired.unlink()
     with sqlite3.connect(live) as db:
         db.execute("UPDATE schema_migrations SET sha256='changed' WHERE module='core' AND number=1")
-    assert local_backup.daily_homecare_backup() is None
-
-    with pytest.raises(backup_evidence.BackupError, match="backup_homecare_schema_invalid"):
-        backup.offsite(str(world[0]), world[3], lambda: KEY)
-    assert list(Path(world[3].destination).iterdir()) == []
+    _assert_invalid_migration_rejected(world, live, paired)
 
 
 def test_unknown_homecare_migration_module_is_rejected(world, monkeypatch):

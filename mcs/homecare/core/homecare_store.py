@@ -137,6 +137,14 @@ def migrations(folder) -> list[tuple[int, str, str]]:
     return [(number, name, sql) for number, name, sql, _digest in _compiled_migrations(folder)]
 
 
+def verified_backup_versions(db) -> dict[str, int] | None:
+    """Check the backup against all installed module definitions, including inactive modules."""
+    import homecare_catalog
+    from homecare_modules import CORE
+
+    return verified_migration_versions(db, (CORE, *homecare_catalog.AVAILABLE.values()))
+
+
 def verified_migration_versions(db, modules) -> dict[str, int] | None:
     """Validate a snapshot against an unbroken prefix of each shipped module's migrations."""
     folders = {module.name: module.migrations for module in modules}

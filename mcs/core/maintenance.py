@@ -31,7 +31,7 @@ import history_retention
 import json_state
 from history_retention import PRUNE_BATCH, _quote, _tables
 import sql_deadline
-import stamp_read
+import stamp_instance
 
 SNAPSHOT_DIR = os.path.join(HOME, "data", "snapshots")
 LOGFILE = os.path.join(HOME, "data", "mcs.log")
@@ -433,9 +433,9 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
             # A local stamp may settle after its queued receipt was already published. Both changes
             # are in place, so MAX(rowid) alone cannot tell the board when to reload that post.
             if "artifacts" in sig:
-                instance = stamp_read.instance_metadata(execute)
+                instance = stamp_instance.instance_metadata(execute)
                 if instance is not None:
-                    confirmed = instance[1].get(stamp_read.LOCAL_CONFIRMATION)
+                    confirmed = instance[1].get(stamp_instance.LOCAL_CONFIRMATION)
                     if positive(confirmed):
                         sig["artifacts@local_confirmation"] = confirmed
             check_deadline()

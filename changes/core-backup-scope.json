@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "在宅台帳のバックアップ検査と患者の照合保留を整合",
+  "summary": "患者の紐付けを保留した台帳も、正しい構成として検査できるようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "更新履歴に欠落や不一致がある台帳は日次バックアップに採用しません。",
+    "スタンプの確定状態をスナップショットに反映する処理を共通化しました。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_tables.py",
+    "mcs/homecare/core/homecare_store.py",
+    "mcs/core/local_backup.py",
+    "mcs/core/ledger/stamp_instance.py"
+  ]
+}
