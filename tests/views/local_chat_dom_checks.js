@@ -7809,7 +7809,25 @@ async function checkChatC5EntriesEverywhere() {
     chatBreakpoint.change(true);
     a1Run('setActiveChatColumn("p101")');
     assert.equal(a1Col("feed").inert, true, "the phone shows one column");
+    const phone = a1Col("p101");
+    const toggle = phone.querySelector(".chat-filter-toggle");
+    const filters = phone.querySelector(".chat-filters");
+    assert.equal(toggle.getAttribute("aria-controls"), filters.id);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(filters.hidden, true);
+    assert.equal(phone.querySelector(".chat-quick-filters").hidden, true);
+    assert.equal(filters.contains(entries("p101")), true);
+    assert.ok(filters.querySelector(".chat-density") && filters.querySelector(".chat-timeline-link"));
+    toggle.onclick();
+    assert.equal(filters.hidden, false);
     opens("phone", "p101");
+    const escape = {key: "Escape", preventDefault() {}, stopPropagation() {}};
+    filters.listeners.keydown(escape);
+    assert.equal(filters.hidden, true);
+    assert.equal(document.activeElement, toggle);
+    chatBreakpoint.change(false);
+    assert.ok(phone.querySelector(".chat-col-head").contains(entries("p101")));
+    assert.equal(phone.querySelectorAll(".chat-density").length, 1);
   } finally {
     chatBreakpoint.change(false);
     await a1Close(saved);

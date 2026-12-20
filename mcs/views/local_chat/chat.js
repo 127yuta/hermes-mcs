@@ -715,6 +715,22 @@ function chatFilterButton(cs, key, label, title) {
   return button;
 }
 const CHAT_QUICK = [["medication", "薬剤"], ["condition", "状態"], ["measurements", "測定"], ["action", "依頼"], ["review", "要確認"]];
+// Keep one set of controls and listeners when rotating a phone or resizing a desktop.
+function syncChatFilterLayout(cs, mobile) {
+  const els = cs.filterEls;
+  if (!els || els.mobile === mobile) return;
+  els.mobile = mobile;
+  if (mobile) {
+    els.tools.append(...els.moves.map(move => move.node));
+    els.bar.hidden = true;
+  } else {
+    for (const {node, next} of [...els.moves].reverse()) els.head.insertBefore(node, next);
+  }
+  els.tools.hidden = !mobile;
+  els.toggle.textContent = mobile ? "絞込み・表示" : "絞込み";
+  els.toggle.setAttribute("aria-expanded", String(!els.bar.hidden));
+  syncChatFilterBar(cs);
+}
 // The bar's state and counts follow the loaded window; a condition no loaded post can decide is
 // disabled with the reason. The head shows what is applied, with a one-tap 解除.
 function syncChatFilterBar(cs) {
@@ -753,7 +769,7 @@ function syncChatFilterBar(cs) {
     button.title = decidable ? title : "読込み済みの投稿には、この条件を判定できる情報がありません。";
     if (!decidable) undecidable.push(chatFilterLabel(key));
   }
-  els.quick.hidden = !els.bar.hidden || ![...els.shortcuts.values()].some(button => !button.hidden);
+  els.quick.hidden = els.mobile || !els.bar.hidden || ![...els.shortcuts.values()].some(button => !button.hidden);
   const quickOnly = !els.quick.hidden && [...cs.filters].every(key => els.shortcuts.has(key));
   const host = quickOnly ? els.quick : els.head;
   if (els.active.parentNode !== host) host.append(els.active);
@@ -2843,7 +2859,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     head.append(chatDeckEntries(), chatDensityControl(cs), fold);
   }
   if (!cs.feed) {
-    const full = el("button", "タイムライン", "chip chip-link", {type: "button"});
+    const full = el("button", "タイムライン", "chip chip-link chat-timeline-link", {type: "button"});
     full.title = "患者ごとの画面で投稿・背景・検索を開く";
     full.onclick = () => setScreen("patients", {view: "mcs", project: cs.project});
     const close = el("button", null, "chat-col-close", {type: "button"});
@@ -2878,15 +2894,25 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   // Conditions the loaded posts cannot decide, by name and why, in words (#1069; a tooltip alone is not read).
   const reasons = el("p", null, "chat-filter-reasons state-note");
   reasons.hidden = true;
-  filters.append(mainRow, moreRow, reasons);
+  const tools = el("div", null, "chat-display-options", {role: "group", "aria-label": "表示と保存"});
+  filters.id = "chat-filters-" + cs.key;
+  filters.append(mainRow, moreRow, tools, reasons);
   filters.hidden = !cs.filters.size;  // opened from the header button; closed by default to keep posts dense
   const toggle = el("button", "絞込み", "chip chip-link chat-filter-toggle", {type: "button"});
+  toggle.setAttribute("aria-controls", filters.id);
   toggle.setAttribute("aria-expanded", String(!filters.hidden));
   toggle.onclick = () => {
     filters.hidden = !filters.hidden;
     toggle.setAttribute("aria-expanded", String(!filters.hidden));
     syncChatFilterBar(cs);
   };
+  filters.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || filters.hidden || event.defaultPrevented || event.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggle.click();
+    toggle.focus();
+  });
   head.append(toggle);
   // What is applied stays in the head while the bar is folded, with a one-tap release.
   const activeText = el("span", null, "chat-filter-active-text");
@@ -2896,8 +2922,12 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   head.append(active);
   const shortcuts = new Map(CHAT_QUICK.map(([key, label]) => [key, chatFilterButton(cs, key, label)]));
   const quick = el("div", null, "chat-quick-filters", {role: "group", "aria-label": "読込み済みの投稿を絞り込み"}, ...shortcuts.values());
-  cs.filterEls = {bar: filters, more: moreFilters, moreRow, active, activeText, reasons, quick, shortcuts, head};
-  syncChatFilterBar(cs);
+  const density = head.querySelector(".chat-density");
+  const moves = [...head.children].filter(node => node === density ||
+    node.matches(".chat-feed-views") || node.matches(".chat-deck-entries") || node.matches(".chat-timeline-link"))
+    .map(node => ({node, next: node.nextElementSibling}));
+  cs.filterEls = {bar: filters, more: moreFilters, moreRow, active, activeText, reasons, quick, shortcuts, head, tools, toggle, moves};
+  syncChatFilterLayout(cs, mobileColumns());
   // 「前回の訪問からの変化」: the visit sheet's own read, reused inside the column. The
   // evidence posts open in the detail reader; a shared facility room never attributes
   // other residents' notes to this patient.
@@ -2938,7 +2968,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   deck.append(section);
   cs.el = section;
   cs.postsEl = posts;
-  cs.headEls = {title: titleButton, name: titleName, sub: titleSub, density: head.querySelector(".chat-density")};
+  cs.headEls = {title: titleButton, name: titleName, sub: titleSub, density};
   if (cs.width) chatApplyWidth(cs, cs.width);
   if (render && (cs.items.length || cs.loaded)) renderChatPosts(cs);
   syncChatNewPill(cs);
@@ -3006,6 +3036,7 @@ function syncChatMobileVisibility() {
     const wasHidden = cs.el.classList.contains("chat-col-hidden");
     cs.el.classList.toggle("chat-col-hidden", Boolean(hide));
     cs.el.inert = Boolean(hide);
+    syncChatFilterLayout(cs, mobile);
     if (wasHidden && !hide) chatShowPlace(cs);
     // The heading opens the switcher only on a phone (#1062): there it announces the dialog.
     if (mobile) cs.headEls?.title.setAttribute("aria-haspopup", "dialog");
