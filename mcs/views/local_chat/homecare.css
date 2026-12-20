@@ -1410,6 +1410,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-popup { position: absolute; right: 4px; top: calc(100% - 2px); z-index: 8; width: 19em; display: grid; gap: 1px; padding: 4px; background: var(--bg);
   border: 1px solid var(--line-strong); border-radius: var(--radius-sm); box-shadow: 0 8px 22px rgb(16 47 60 / .16); font-size: var(--fs-sm); }
 .rx-do-menu, .rx-screen-menu { left: 10px; right: auto; width: min(26em, 90%); }
+.rx-do-menu { max-height: min(27em, 55vh); overflow-y: auto; }
 .rx-menu-item { display: flex; justify-content: space-between; gap: 12px; width: 100%; min-height: 34px; padding: 5px 8px; border-radius: 5px; text-align: start; }
 .rx-menu-item:is(:hover, :focus-visible) { background: var(--accent-soft); outline: 2px solid var(--focus); outline-offset: -2px; }
 .rx-menu-item:disabled { color: var(--muted); }

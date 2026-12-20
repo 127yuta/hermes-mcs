@@ -19137,6 +19137,59 @@ function rxPreviousRecord(extra = {}) {
     mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:1", note: ""}], ...extra};
 }
 
+async function checkPrescriptionLatestDo() {
+  const h = rxWorkspaceHarness();
+  try {
+    const original = rxPreviousRecord({effective_source_id: 31});
+    let latest = original;
+    let unavailable = false;
+    const pick = () => form.querySelector(".rx-do").onclick();
+    h.answers["hc/pharmacy/prescriptions"] = params => {
+      if (unavailable) throw new Error("synthetic refresh failure");
+      assert.equal(params.previous, "1");
+      const selected = params.id === original.prescription_id ? original : latest;
+      return {items: [selected], previous: [latest], more: false};
+    };
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const note = form.querySelector('[name="note"]');
+    h.type(form, "入力したメモ", note);
+    latest = rxPreviousRecord({prescription_id: 8, issued_on: "2026-12-01", effective_source_id: 31});
+    latest.lines[0].drug_name = "合成新薬";
+    await pick(); await settle();
+    assert.match(content(form), /前回の処方が変わったため写していません/);
+    assert.equal(note.value, "入力したメモ");
+    assert.equal(form.grid.rows()[0].inputs.drug_name.value, "");
+    assert.match(content(form.querySelector(".rx-do")), /12\/1/);
+    latest = {...latest, effective_source_id: 35};
+    await pick(); await settle();
+    assert.equal(note.value, "入力したメモ", "a merge can change the source without changing the prescription");
+    await pick(); await settle();
+    assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成新薬");
+    h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+    h.type(form, "競合時のメモ", note);
+    h.writes["pharmacy/prescription.create"] = () => {
+      latest = rxPreviousRecord({prescription_id: 9, issued_on: "2026-12-15", effective_source_id: 35});
+      latest.lines[0].drug_name = "合成薬C";
+      unavailable = true;
+      return {ok: false, status: 409, data: {error: "version_conflict"}};
+    };
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(h.created()[0][1].expected_previous_key, "source:35");
+    assert.equal(h.created()[0][1].values.copied_from, 8);
+    assert.equal(note.value, "競合時のメモ");
+    assert.match(content(form), /登録していません/);
+    assert.match(content(form.querySelector(".rx-do")), /もう一度読み込む/);
+    unavailable = false;
+    await pick(); await settle();
+    assert.match(content(form.querySelector(".rx-do")), /12\/15/);
+    assert.equal(note.value, "競合時のメモ", "retry only refreshes the choices");
+    await pick(); await settle();
+    assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成薬C");
+    assert.equal(h.created().length, 1, "a refresh never resubmits");
+  } finally {h.restore();}
+}
+
 // Design 3.6: 前回Do copies every rp, group, mix and comment; only the issue date is left; entered rows are replaced
 // only after asking; two sources make a menu; after the save the other source is offered.
 async function checkPrescriptionDoPrevious() {
@@ -19150,7 +19203,7 @@ async function checkPrescriptionDoPrevious() {
     const refs = record => ({patient_id: 1, prescription_id: record.prescription_id, version: record.version, issued_on: record.issued_on,
       institution: record.institution, department: record.department, prescription_kind: record.prescription_kind});
     let sources = [refs(previous)];
-    h.answers["hc/pharmacy/prescriptions"] = params => params.id ? {items: [[previous, other].find(rx => rx.prescription_id === Number(params.id))], more: false} :
+    h.answers["hc/pharmacy/prescriptions"] = params => params.id ? {items: [[previous, other].find(rx => rx.prescription_id === Number(params.id))], more: false, previous: sources} :
       {items: [previous, other], more: false, previous: sources};
     const form = h.run("rxForm")(1, null, () => {});
     await settle();
@@ -19627,7 +19680,7 @@ async function checkPrescriptionDoKeepsTyping() {
       institution: previous.institution, department: previous.department, prescription_kind: previous.prescription_kind};
     let release = null;
     h.answers["hc/pharmacy/prescriptions"] = params => !params.id ? {items: [previous], more: false, previous: [source]} :
-      release === false ? {items: [previous], more: false} : new Promise(resolve => {release = () => resolve({items: [previous], more: false});});
+      release === false ? {items: [previous], more: false, previous: [source]} : new Promise(resolve => {release = () => resolve({items: [previous], more: false, previous: [source]});});
     const form = h.run("rxForm")(1, null, () => {});
     await settle();
     const reading = form.querySelector(".rx-do").onclick();
@@ -19936,8 +19989,7 @@ async function checkPrescriptionKindEstimateNote() {
     const doWith = async (previous, before = null) => {
       const refs = {patient_id: 1, prescription_id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
         institution: previous.institution, department: previous.department, prescription_kind: previous.prescription_kind};
-      h.answers["hc/pharmacy/prescriptions"] = params => params.id ? {items: [previous], more: false} :
-        {items: [previous], more: false, previous: [refs]};
+      h.answers["hc/pharmacy/prescriptions"] = {items: [previous], more: false, previous: [refs]};
       const opened = h.run("rxForm")(1, null, () => {});
       await settle();
       const field = opened.querySelector('[name="prescription_kind"]');
@@ -20020,7 +20072,7 @@ async function checkPrescriptionBandAndDo() {
       institution: previous.institution, department: previous.department, prescription_kind: previous.prescription_kind};
     let release = null;
     h.answers["hc/pharmacy/prescriptions"] = params => !params.id ? {items: [previous], more: false, previous: [source]} :
-      new Promise(resolve => {release = () => resolve({items: [previous], more: false});});
+      new Promise(resolve => {release = () => resolve({items: [previous], more: false, previous: [source]});});
     h.answers["hc/pharmacy/sources"] = {items: [{source_id: 3, name: "合成病院", department: "外科"}], patient_items: [], institutions: []};
     const removing = h.run("rxForm")(1, null, () => {});
     await settle();
@@ -20051,7 +20103,7 @@ async function checkPrescriptionBandAndDo() {
     assert.match(content(picking), /前回Do を写していません/, "a source chosen while 前回Do read is not overwritten");
     assert.equal(picking.querySelector('[name="institution"]').value, "合成病院");
     // A used source is not offered again.
-    h.answers["hc/pharmacy/prescriptions"] = params => !params.id ? {items: [previous], more: false, previous: [source]} : {items: [previous], more: false};
+    h.answers["hc/pharmacy/prescriptions"] = {items: [previous], more: false, previous: [source]};
     const once = h.run("rxForm")(1, null, () => {});
     await settle();
     const doButton = once.querySelector(".rx-do");
@@ -20248,7 +20300,7 @@ async function checkPrescriptionRowsKeepFilledValues() {
       institution: record.institution, department: record.department, prescription_kind: record.prescription_kind});
     const held = [];
     h.answers["hc/pharmacy/prescriptions"] = params => !params.id ? {items: [previous, other], more: false, previous: [refs(previous), refs(other)]} :
-      new Promise(resolve => held.push(() => resolve({items: [params.id === 8 || params.id === "8" ? other : previous], more: false})));
+      new Promise(resolve => held.push(() => resolve({items: [params.id === 8 || params.id === "8" ? other : previous], more: false, previous: [refs(previous), refs(other)]})));
     const two = h.run("rxForm")(1, null, () => {});
     await settle();
     const twoDo = two.querySelector(".rx-do");
@@ -20408,7 +20460,7 @@ async function checkPrescriptionDoAfterSave() {
       institution: previous.institution, department: previous.department, prescription_kind: previous.prescription_kind};
     let release = null;
     h.answers["hc/pharmacy/prescriptions"] = params => !params.id ? {items: [previous], more: false, previous: [source]} :
-      new Promise(resolve => {release = () => resolve({items: [previous], more: false});});
+      new Promise(resolve => {release = () => resolve({items: [previous], more: false, previous: [source]});});
     const form = h.run("rxForm")(1, null, () => {});
     await settle();
     h.type(form, "見本錠Z 10mg", form.querySelector('[name="drug_name"]'));
@@ -20428,6 +20480,37 @@ async function checkPrescriptionDoAfterSave() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionAllDoSources() {
+  const h = rxWorkspaceHarness();
+  try {
+    const options = Array.from({length: 11}, (_, index) => rxPreviousRecord({prescription_id: index + 1,
+      institution: "合成医院" + (index + 1), effective_source_id: index + 100}));
+    h.answers["hc/pharmacy/prescriptions"] = params => ({items: params.id ? [options[params.id - 1]] : options, previous: options, more: false});
+    const holder = new Element("div"), form = h.run("rxForm")(1, null, () => {});
+    holder.append(form);
+    await settle();
+    await form.querySelector(".rx-do").onclick();
+    const menu = form.querySelector(".rx-do-menu");
+    assert.equal(menu.querySelectorAll(".rx-menu-item").length, 11);
+    assert.equal(menu.querySelectorAll("kbd").length, 9);
+    h.press(form, "ArrowUp");
+    h.press(form, "Enter"); await settle();
+    assert.equal(form.querySelector('[name="institution"]').value, "合成医院11");
+    h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+    await form.onsubmit({preventDefault() {}}); await settle();
+    const continued = form.querySelectorAll(".rx-do-next");
+    assert.equal(continued.length, 10);
+    assert.equal(continued[2].closest("details"), null);
+    const rest = continued[3].closest("details");
+    assert.ok(rest && !rest.open);
+    assert.match(content(rest), /ほかの処方元（7か所）/);
+    rest.open = true;
+    assert.ok(!continued[9].disabled);
+    await continued[9].onclick(); await settle();
+    assert.equal(holder.querySelector('[name="institution"]').value, "合成医院10");
+  } finally {h.restore();}
+}
+
 // Review (second model) 2026-12-20: 前回Do asks before it replaces a heading typed by hand, even with no drug entered yet.
 async function checkPrescriptionDoAsksForTypedHeading() {
   const h = rxWorkspaceHarness();
@@ -20435,7 +20518,7 @@ async function checkPrescriptionDoAsksForTypedHeading() {
     const previous = rxPreviousRecord();
     const source = {patient_id: 1, prescription_id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
       institution: previous.institution, department: previous.department, prescription_kind: previous.prescription_kind};
-    h.answers["hc/pharmacy/prescriptions"] = params => params.id ? {items: [previous], more: false} : {items: [previous], more: false, previous: [source]};
+    h.answers["hc/pharmacy/prescriptions"] = {items: [previous], more: false, previous: [source]};
     const form = h.run("rxForm")(1, null, () => {});
     await settle();
     const institution = form.querySelector('[name="institution"]'), issued = form.querySelector('[name="issued_on"]');
@@ -21716,6 +21799,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionReception", checkPrescriptionReception);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionLatestDo", checkPrescriptionLatestDo);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionConfirmOnRegister", checkPrescriptionConfirmOnRegister);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageLookup", checkPrescriptionUsageLookup);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsagePresets", checkPrescriptionUsagePresets);
@@ -21748,6 +21832,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionTotalBadInput", checkPrescriptionTotalBadInput);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoAfterSave", checkPrescriptionDoAfterSave);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoAsksForTypedHeading", checkPrescriptionDoAsksForTypedHeading);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAllDoSources", checkPrescriptionAllDoSources);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowReadKept", checkPrescriptionRowReadKept);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindFollowsDrugMoves", checkPrescriptionKindFollowsDrugMoves);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery);
