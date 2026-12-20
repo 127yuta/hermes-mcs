@@ -100,17 +100,23 @@ function adoptedDrugsPanel(current, readPart = api) {
   const failure = error => error.code === "not_qualified" ? RX_ADOPTED_EDITORS :
     error.code === "version_conflict" ? "確認の後にマスターか採用薬が変わりました。変更は保存していません。もう一度お試しください。" :
       error.code === "invalid_fields" ? "内容を確認できませんでした。ファイルや選んだ薬を確かめてください。" : error.message;
+  const reload = () => {
+    if (searched && searched === term.value.trim()) lookup(searched);
+    return load();
+  };
   const write = async (op, body, done) => {
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; return null;}
     try {
       const result = await hcPost(op, body, {quiet: true});
       if (!box.isConnected || !current()) return null;
       message.textContent = done(result.record);
-      if (searched && searched === term.value.trim()) lookup(searched);
-      await load();
+      await reload();
       return result;
     } catch (error) {
-      if (box.isConnected) message.textContent = failure(error);
+      if (box.isConnected && current()) {
+        message.textContent = failure(error);
+        if (op === "pharmacy/adopted-drug.add" && error.code === "version_conflict") await reload();
+      }
       return null;
     }
   };
@@ -121,8 +127,15 @@ function adoptedDrugsPanel(current, readPart = api) {
     if (!await write(op, body, done)) button.disabled = false;
   };
 
+  const adopt = (button, item, sha256, again = false) => {
+    const expected = {sha256, name: item.name, unit: item.unit};
+    return writeOnce(button, "pharmacy/adopted-drug.add", {code: item.code || item.drug_code, expected_product: expected},
+      () => `${rxDrugLabel(item)}を${again ? "もう一度" : ""}採用しました。`);
+  };
+
   const render = () => {
     const matches = rxAdoptedFilter(filter);
+    const catalog = data.catalog || {};
     const rows = data.items.filter(row => (include.checked || !row.removed_at) && matches(row));
     const table = rowTable(["薬剤名", "一般名・剤形", "コード", "後発", "入れた人・日", ""], {label: "採用薬の一覧", className: "hc-table rx-adopted-rows"});
     if (!rows.length) {
@@ -137,9 +150,9 @@ function adoptedDrugsPanel(current, readPart = api) {
         name.append(el("small", row.removed_at ? "辞書にないため採用できません。後継の薬を採用してください。" :
           "今の医薬品マスターに無い薬です。外すか、後継の薬を採用してください。", "rx-adopted-gone"));
       }
-      const action = row.removed_at && row.in_master === false ? "" : row.removed_at ?
+      const action = row.removed_at && (!row.in_master || !catalog.sha256) ? "" : row.removed_at ?
         el("button", "もう一度採用する", "text-button", {type: "button", "aria-label": `${label}をもう一度採用する`,
-          onclick: () => writeOnce(action, "pharmacy/adopted-drug.add", {code: row.drug_code}, () => `${label}をもう一度採用しました。`)}) :
+          onclick: () => adopt(action, row, catalog.sha256, true)}) :
         el("button", "外す", "text-button", {type: "button", "aria-label": `${label}を外す`,
           onclick: () => writeOnce(action, "pharmacy/adopted-drug.remove", {id: row.adopted_id, expected_version: row.version},
             () => `${label}を外しました。処方の候補では先頭に出なくなります。`)});
@@ -149,7 +162,6 @@ function adoptedDrugsPanel(current, readPart = api) {
     }
     const active = data.items.filter(row => !row.removed_at).length;
     list.replaceChildren(el("p", `採用中 ${active}件${data.items.length > active ? `・外した薬 ${data.items.length - active}件` : ""}`, "hc-quiet"), table.table);
-    const catalog = data.catalog || {};
     const edition = catalog.as_of ? `${catalog.as_of.replaceAll("-", "/")} 版・` : "";
     const rebuild = catalog.status === "active" && catalog.search_file && catalog.search_file !== "active" ?
       "検索用のファイルの作り直しを推奨します（運用者が mcs drug build-search で作ります）。" : "";
@@ -190,11 +202,15 @@ function adoptedDrugsPanel(current, readPart = api) {
     try {
       const result = await readPart("hc/pharmacy/drug-search", {q: text});
       if (!latest()) return;
+      if (result.items.length && (result.status !== "active" || !result.catalog_sha256)) {
+        note.textContent = "マスターの版を確認できません。画面を再読み込みしてください。";
+        return;
+      }
       for (const item of result.items) {
         const choice = rxDrugChoice(item, "");
         choice.disabled = Boolean(item.adopted);
         choice.onclick = () => {
-          if (latest()) return writeOnce(choice, "pharmacy/adopted-drug.add", {code: item.code}, () => `${rxDrugLabel(item)}を採用しました。`);
+          if (latest()) return adopt(choice, item, result.catalog_sha256);
         };
         found.append(choice);
       }

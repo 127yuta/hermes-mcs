@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "採用する薬の品名と単位を保存前に再確認",
+  "summary": "薬を選んでから採用するまでに医薬品マスターの版、品名、単位が変わったときは、採用を止めて候補と一覧を読み直します。一度外した薬を再び採用するときも同じです。",
+  "upgrade": "ケアボードを再読み込みしてください。",
+  "details": [
+    "採用薬の一覧では、現在のマスターの品名と単位を組み合わせて表示します。マスターから消えた薬は採用時の品名を残します。過去の処方と監査記録は変わりません。",
+    "コードだけを送る従来のAPI呼び出しは、引き続き承認済みのマスターにそのコードがあるかを確認します。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_adopted.py", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/homecare/pharmacy/pharmacy_drug_search.py", "mcs/views/local_chat/pharmacy_drugs.js", "tests/homecare/test_pharmacy_adopted.py", "tests/views/local_chat_dom_checks.js"]
+}

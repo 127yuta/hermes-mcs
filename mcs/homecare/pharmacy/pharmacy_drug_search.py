@@ -74,5 +74,9 @@ def search(db, cfg, query, *, today=None):
         if str(exc) == "drug_catalog_query":
             raise ValueError("bad_request") from None
         raise
-    return {"status": drug_catalog.status(cfg), "items": [{key: item[key] for key in FIELDS} for item in page["items"]],
-            "more": page["more"]}
+    result = {"status": drug_catalog.status(cfg), "items": [{key: item[key] for key in FIELDS} for item in page["items"]],
+              "more": page["more"]}
+    if page["items"]:
+        # Bind adoption to the dictionary that actually yielded the displayed candidates.
+        result["catalog_sha256"] = page["items"][0]["source_edition"]["sha256"]
+    return result

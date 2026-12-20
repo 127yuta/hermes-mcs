@@ -122,6 +122,45 @@ def test_add_remove_and_readopt_keep_one_row_and_audit_each_step(db, adopted, tm
     assert len(_rows(db)) == 1
 
 
+def test_single_adoption_checks_the_product_seen_in_search_and_in_the_removed_list(db, adopted, tmp_path, monkeypatch):
+    import mcs_util
+    cfg, people = _cfg(tmp_path), _people(db)
+    monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
+    actor = people["clerk"]
+    search = pharmacy_api.read(db, "drug-search", {"q": "900000501"}, registry=REGISTRY)
+    product, = search["items"]
+    code = product["code"]
+    expected = {"sha256": search["catalog_sha256"], "name": product["name"], "unit": product["unit"]}
+
+    def add(review):
+        return pharmacy_api.write(db, "adopted-drug.add", {"code": code, "expected_product": review},
+                                  actor=actor, registry=REGISTRY)["record"]
+
+    for change in ({"unit": "管"}, {"name": "別の合成薬"}, {"sha256": "0" * 64}):
+        with pytest.raises(Conflict):
+            add({**expected, **change})
+    with pytest.raises(InvalidFields):
+        add(None)
+    assert not _rows(db)
+    original = add(expected)
+    adopted.remove(db, original["adopted_id"], expected_version=1, actor=actor)
+    cfg = _cfg(tmp_path, products=[(code, "合成の新しい品名")], name="newer.json")
+    with pytest.raises(Conflict):
+        add(expected)
+    assert len(_audits(db, adopted.KIND_ADD)) == 1
+    page = adopted.listing(db, cfg)
+    row, = page["items"]
+    assert row["removed_at"] and row["name"] == "合成の新しい品名"
+    assert adopted.get(db, row["adopted_id"])["name"] == product["name"]
+    current = {"sha256": page["catalog"]["sha256"], "name": row["name"], "unit": row["unit"]}
+    active = cfg
+    cfg = {}
+    with pytest.raises(Conflict):
+        add(current)
+    cfg = active
+    assert add(current)["name"] == row["name"]
+
+
 def test_listing_shows_removed_rows_and_marks_a_drug_gone_from_the_master(db, adopted, tmp_path):
     cfg, people = _cfg(tmp_path), _people(db)
     actor = people["clerk"]

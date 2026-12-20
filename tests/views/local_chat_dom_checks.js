@@ -19338,13 +19338,13 @@ async function checkPrescriptionDrugSearch() {
       {adopted_id: 2, code_system: "mhlw_medicine", drug_code: "6200000Q1", name: "見本錠Q 10mg", generic_name: null,
         form_code: "1", generic: null, in_master: false, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
         removed_at: null, removed_by: null, version: 1},
-      {adopted_id: 3, code_system: "mhlw_medicine", drug_code: "6200000L1", name: "見本軟膏L 0.1%", generic_name: null,
+      {adopted_id: 3, code_system: "mhlw_medicine", drug_code: "6200000L1", name: "見本軟膏L 0.1%", unit: "g", generic_name: null,
         form_code: "6", generic: null, in_master: true, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
         removed_at: 1796100000, removed_by: 2, version: 2},
       {adopted_id: 4, code_system: "mhlw_medicine", drug_code: "6200000G1", name: "見本錠G 1mg", generic_name: null,
         form_code: "1", generic: null, in_master: false, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
         removed_at: 1796100000, removed_by: 2, version: 2}],
-      catalog: {status: "active", as_of: "2026-12-03", search_file: "stale"}};
+      catalog: {status: "active", as_of: "2026-12-03", search_file: "stale", sha256: "a".repeat(64)}};
     const sameName = ["10mL1瓶", "20mL1瓶", "110mL1瓶"].map((unit, index) =>
       ({...listing.items[0], adopted_id: 5 + index, drug_code: index === 2 ? "900000010" : "90000000" + index, name: "見本液", unit}));
     listing.items.push(...sameName);
@@ -19353,7 +19353,7 @@ async function checkPrescriptionDrugSearch() {
     sandbox.api = async (kind, params) => {
       if (kind === "hc/pharmacy/drug-search") {
         if (searchFails) throw new Error("offline");
-        return {items: [{...items[1], adopted: saved}], status: "active"};
+        return {items: [{...items[1], adopted: saved}], status: "active", catalog_sha256: "b".repeat(64)};
       }
       panelReads.push(kind);
       if (kind === "hc/pharmacy/adopted-drugs") return listing;
@@ -19396,6 +19396,16 @@ async function checkPrescriptionDrugSearch() {
     assert.match(text, /辞書にないため採用できません/);
     assert.equal(primaries(panel).length, 1);
 
+    const success = answer;
+    answer = () => ({ok: false, data: {error: "version_conflict"}});
+    const readsBefore = panelReads.length;
+    await button(panel, "もう一度採用する").onclick();
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.add", {actor: 1, code: "6200000L1",
+      expected_product: {sha256: "a".repeat(64), name: "見本軟膏L 0.1%", unit: "g"}}]);
+    assert.equal(panelReads.length, readsBefore + 1);
+    assert.match(content(panel.querySelector(".rx-adopted-message")), /保存していません/);
+    answer = success;
+
     // ---- 5. Removing goes through the write with its version.
     await button(panel, "外す").onclick();
     await settle();
@@ -19423,6 +19433,8 @@ async function checkPrescriptionDrugSearch() {
     await confirmed.onclick();
     await adding;
     assert.equal(posts.length, beforeAdd + 1, "a double-click only adopts once");
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.add", {actor: 1, code: items[1].code,
+      expected_product: {sha256: "b".repeat(64), name: items[1].name, unit: items[1].unit}}]);
     assert.equal(panel.querySelector(".rx-adopted-found").children[0].disabled, true, "refresh adopted marks");
     term.value = "";
     term.oninput();

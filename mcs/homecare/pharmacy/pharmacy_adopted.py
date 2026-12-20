@@ -61,13 +61,17 @@ def _adopt_tx(db, item, actor):
     return "readopted", before["adopted_id"]
 
 
-def add(db, cfg, code, *, actor):
+def add(db, cfg, code, *, actor, expected_product=None):
     """Adopt one product of the approved dictionary by its official code; adding an adopted one changes nothing."""
     with transaction(db):
         require_master_editor(db, actor)
         if not isinstance(code, str) or not code.strip() or len(code) > 64:
             raise InvalidFields(["drug_code"])
         item = _catalog().lookup_many(cfg, [code.strip()]).get(code.strip())
+        # Code-only callers predate product review. Check the same lookup that the transaction will adopt.
+        if expected_product is not None and (item is None or expected_product != {
+                "sha256": item["source_edition"]["sha256"], "name": item["name"], "unit": item["unit"]}):
+            raise Conflict("version_conflict")
         if item is None:
             raise InvalidFields(["drug_code"])
         _, adopted_id = _adopt_tx(db, item, actor)
@@ -98,17 +102,21 @@ def listing(db, cfg):
     catalog = _catalog()
     rows = [dict(row) for row in db.execute(
         "SELECT a.*, s.name AS adopted_by_name FROM pharmacy_adopted_drugs a "
-        "LEFT JOIN staff s ON s.staff_id=a.adopted_by ORDER BY a.removed_at IS NOT NULL, a.name, a.adopted_id")]
+        "LEFT JOIN staff s ON s.staff_id=a.adopted_by")]
     state = catalog.edition(cfg)
     known = catalog.lookup_many(cfg, {row["drug_code"] for row in rows if row["code_system"] == catalog.CODE_SYSTEM})
     for row in rows:
         item = known.get(row["drug_code"]) if row["code_system"] == catalog.CODE_SYSTEM else None
         row["in_master"] = None if state["status"] != "active" else item is not None
+        # Keep the historical spelling in the ledger, but never pair it with a newer product's unit.
+        if item:
+            row["name"] = item["name"]
         row["generic_name"] = item["generic_name"] if item else None
         row["unit"] = item["unit"] if item else None
         row["form_code"] = item["form_code"] if item else None
         row["generic"] = item["generic"] if item else None
-    return {"items": rows, "catalog": {key: state[key] for key in ("status", "as_of", "search_file")}}
+    rows.sort(key=lambda row: (row["removed_at"] is not None, row["name"], row["adopted_id"]))
+    return {"items": rows, "catalog": {key: state[key] for key in ("status", "as_of", "search_file", "sha256")}}
 
 
 def _strings(values, field, limit):
