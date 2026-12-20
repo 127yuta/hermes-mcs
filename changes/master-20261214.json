@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "同梱の医薬品マスターを2026年12月14日版に更新",
+  "summary": "厚生労働省の医薬品マスターに2件が加わり、同梱版が19,466件になりました。現在使っている薬局の辞書と承認状態はそのままです。",
+  "upgrade": "運用中の辞書に取り込む際は、mcs drug status で版を確認し、利用条件と更新内容を確認してから所定の手順で辞書を作成・承認してください。",
+  "details": [
+    "処方候補から除く患者希望用のコードは、前の版と同じ776件です。"
+  ],
+  "refs": [
+    "resources/drug-master/20261214/manifest.json",
+    "docs/specs/official-drug-master.md",
+    "mcs/ops/import_drug_master.py",
+    "resources/rx-products/exclusions.json"
+  ]
+}

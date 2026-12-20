@@ -1,10 +1,10 @@
 {
-  "edition": "20261203",
+  "edition": "20261214",
   "source": "厚生労働省 診療報酬情報提供サービス 医薬品マスター",
   "url": "https://shinryohoshu.mhlw.go.jp/shinryohoshu/downloadMenu/yFile",
   "definition": "https://shinryohoshu.mhlw.go.jp/shinryohoshu/file/info/ymente240906.pdf",
-  "archive_sha256": "78a5dd7167d4155d974da06bd041048718819b782d3985f99d161ad289e1f0bb",
-  "csv_sha256": "22962d6aaf80898908d13eff8a21f8f0f3bf44c4a9f358e0cff910124ac8cb0d",
+  "archive_sha256": "2f49ee9313b749de730a1549d6fe2de2377fcbb62fe1c207965e4aabd71c2c69",
+  "csv_sha256": "c65784d8af22e64f2e6ebeecc2fed3970b13edf647b12a79feb406f80ff0f79c",
   "processing": "hermes-mcsが長期収載品の患者希望用（第42欄が2）の医薬品コードだけを抽出し、昇順に整列。",
   "codes": [
     "670000063",

@@ -7,6 +7,7 @@ import pytest
 
 import drug_catalog
 import drug_search_file
+import import_drug_master
 import mcs_drug
 from test_drug_catalog import _cfg, _products_document
 from test_import_drug_master import _row
@@ -120,7 +121,7 @@ def test_search_works_without_a_usable_or_current_file(tmp_path, monkeypatch, da
     # another edition still marks the products whose codes match; a broken file marks nothing
     assert items[0]["generic"] is (True if damage == "foreign" else None)
     expected = {"missing": "missing", "garbage": "invalid", "shared": "invalid", "foreign": "stale"}
-    bundled_id = drug_search_file.dict_id("20261203", "f" * 64)
+    bundled_id = drug_search_file.dict_id(import_drug_master.EDITION, "f" * 64)
     assert drug_search_file.state(bundled_id, target)["state"] == expected[damage]
 
 

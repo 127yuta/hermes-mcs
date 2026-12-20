@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 _PATH = Path(__file__).resolve().parents[3] / "resources/rx-products/exclusions.json"
-_SHA256 = "d675c72993de667cd441fa02e3226c861fe38cd700be8d72f56ffb9ffd0dc434"
+_SHA256 = "eb40ff25701a032d61a18a996835add430995dec424ea3486fa45bdb4af40f7f"
 
 
 @cache
