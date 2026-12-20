@@ -10894,6 +10894,50 @@ async function checkRequestListFollowsPatient() {
   await end;
   assert.equal(button(view, "さらに表示"), null);
   assert.match(content(document.activeElement), /表示できる依頼はここまで/);
+  await checkNotifyLevelFromList();
+}
+async function checkNotifyLevelFromList() {
+  const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
+  const {api, opsPost, reviewAction} = sandbox, user = run("hc.user");
+  const calls = [], receipt = {command_id: "synthetic-notify", payload_hash: "synthetic-hash"};
+  sandbox.api = async kind => {
+    if (kind === "ops/receipt") {calls.push(kind); return {receipt: {...receipt, outcome: "applied"}};}
+    return {items: [], next_cursor: null};
+  };
+  sandbox.opsPost = async (path, body) => {
+    calls.push(path);
+    if (path.endsWith(".preview")) {
+      return {payload: {...body, command_id: receipt.command_id, cmd: "ops.patient_notify_level_set"}, payload_hash: receipt.payload_hash};
+    }
+    return {receipt: {...receipt, outcome: "queued"}};
+  };
+  const setting = async () => {
+    await run("openRequestsPanel(101)");
+    button(view, "通知レベルの設定").onclick();
+    const form = view.querySelector(".notify-level-form");
+    form.querySelector("select").value = "reduced";
+    form.querySelector("input").value = "14";
+    form.querySelector("textarea").value = "合成の理由";
+    return form;
+  };
+  try {
+    const form = await setting();
+    sandbox.reviewAction = async review => {calls.push(review.title); return true;};
+    await form.onsubmit({preventDefault() {}});
+    assert.deepEqual(calls, ["api/ops/notify-level.preview", "通知レベルを変更しますか", "api/ops/notify-level.confirm", "ops/receipt"]);
+    assert.equal(form.querySelector(".request-outcome").dataset.state, "applied");
+    for (const replace of [() => run("openRequestsPanel(101, 'done')"), () => run("hc.user = {staff_id: 2}")]) {
+      calls.length = 0;
+      const active = await setting();
+      sandbox.reviewAction = async () => {await replace(); return true;};
+      await active.onsubmit({preventDefault() {}});
+      assert.deepEqual(calls, ["api/ops/notify-level.preview"], "a replaced page or user cannot confirm a previous preview");
+    }
+  } finally {
+    sandbox.__notifyUser = user;
+    run("hc.user = __notifyUser; delete globalThis.__notifyUser");
+    Object.assign(sandbox, {api, opsPost, reviewAction});
+  }
 }
 async function checkRegisterReads() {
   const read = vm.runInContext("registerReader", sandbox);

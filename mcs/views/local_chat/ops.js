@@ -476,8 +476,10 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   const loading = el("p", "依頼を読み込んでいます…", "context-empty");
   loading.setAttribute("role", "status");
   shell.main(loading);
-  const turn = state.mainRequest;
-  const current = () => turn === state.mainRequest && state.project === project;
+  const user = hc.user;
+  let turn = state.mainRequest;
+  const current = () => turn === state.mainRequest && state.project === project &&
+    !closingSession && opsAvailable() && hc.user === user;
   const channel = currentChannel();
   const page = async cursor => {
     const result = await api("requests", {project, status, cursor});
@@ -504,6 +506,8 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   more.setAttribute("aria-label", "依頼をさらに表示");
   let cursor = data.next_cursor;
   requestPage("依頼一覧", strip, notifyLevelControl(project, current), list, feedback, ...(cursor ? [more] : []));
+  // The list replaces the loading screen. Bind its notification form to the newly displayed page.
+  turn = state.mainRequest;
   if (focusTab) strip.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
   if (!cursor) return;
   listContinuation({more, feedback}, () => page(cursor), next => {
