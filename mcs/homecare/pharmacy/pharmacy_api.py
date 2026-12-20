@@ -528,8 +528,8 @@ def _read_work_items(db, params, ctx):
 
 
 READS = {
-    "requirements": homecare_registry.read(_read_requirements, subject="patient"),
-    "building-candidates": homecare_registry.read(_read_building_candidates, subject="patient"),
+    "requirements": homecare_registry.read(_read_requirements, subject="office"),
+    "building-candidates": homecare_registry.read(_read_building_candidates, subject="office"),
     "filing": homecare_registry.read(_read_filing, subject="office"),
     "visit-counts": homecare_registry.read(_read_visit_counts, subject="patient"),
     "coverages": homecare_registry.read(_read_coverages, subject="patient"),
@@ -576,7 +576,7 @@ READS = {
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
     "prescription-copy": homecare_registry.read(_read_prescription_copy, subject="patient"),
     "episodes": homecare_registry.read(_read_episodes, subject="patient"),
-    "work-items": homecare_registry.read(_read_work_items, subject="patient"),
+    "work-items": homecare_registry.read(_read_work_items, subject="office"),
 }
 
 
