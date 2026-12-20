@@ -7,14 +7,15 @@
 版の約束: 確定した文書は種別と版を記録し、読むときはその版のスキーマで読む。項目の追加・変更は
 新しい版として登録し、登録済みの版は変えない。こうして、雛形を直しても過去の確定文書の読み方は変わらない。
 """
+import math
 import re
 import datetime
 from dataclasses import dataclass
 
 # 項目ID・種別の名前面はモジュール契約（docs/specs/homecare-module-contract.md）と同じ形。
-_SYMBOL = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+_SYMBOL = re.compile(r"[a-z][a-z0-9_]{0,62}")
 # 種別は `<module>.<name>` の名前空間つき。名前空間の検査は Registry（A03）が行うので、ここでは形だけを見る。
-_KIND = re.compile(r"^[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}$")
+_KIND = re.compile(r"[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}")
 
 # 項目の型。未知の型は定義時に拒む。
 FIELD_TYPES = ("text", "multiline", "date", "integer", "number", "boolean", "choice", "lines")
@@ -41,7 +42,7 @@ class Field:
     """文書の1項目。item はスキーマ内で一意のID、type は FIELD_TYPES のいずれか。
 
     required は確定のときに値が要るかどうか。choice では choices が許容値、
-    text・multiline・lines では max_length が1要素の上限（既定は DEFAULT_MAX_LENGTH）。"""
+    text・multiline・lines では max_length が1要素の上限（既定は500）。"""
     item: str
     type: str
     required: bool = True
@@ -81,18 +82,19 @@ class Subject:
 
 def validate_subject(subject):
     """初期実装の許可: 単一患者だけ。将来の種類は語彙に既にあり、ここの検査を緩めるだけで足せる。"""
-    if not isinstance(subject, Subject) or subject.kind not in SUBJECT_KINDS:
-        raise ContractError("unknown_subject_kind", getattr(subject, "kind", repr(subject)))
+    # 入力値は例外に含めない: 患者名の入った辞書や名前そのものが誤って渡されても、記録へ出さない。
+    if not isinstance(subject, Subject) or not isinstance(subject.kind, str) or subject.kind not in SUBJECT_KINDS:
+        raise ContractError("unknown_subject_kind")
     if subject.kind != "patient":
         raise ContractError("unsupported_subject", subject.kind)
-    if not isinstance(subject.ident, int) or subject.ident < 1:
-        raise ContractError("invalid_subject", repr(subject.ident))
+    if type(subject.ident) is not int or subject.ident < 1:
+        raise ContractError("invalid_subject")
 
 
 def _check_field(kind, version, seen, f):
     if not isinstance(f, Field):
         raise ContractError("invalid_field", f"{kind} v{version}: {type(f).__name__}")
-    if not _SYMBOL.match(f.item):
+    if not _SYMBOL.fullmatch(f.item):
         raise ContractError("invalid_item_id", f"{kind} v{version}: {f.item!r}")
     if f.item in seen:
         raise ContractError("duplicate_item", f"{kind} v{version}: {f.item}")
@@ -110,16 +112,16 @@ def _check_field(kind, version, seen, f):
 def _check_schema(schema):
     if not isinstance(schema, Schema):
         raise ContractError("invalid_schema", type(schema).__name__)
-    if not _KIND.match(schema.kind):
+    if not _KIND.fullmatch(schema.kind):
         raise ContractError("invalid_document_kind", repr(schema.kind))
-    if not isinstance(schema.version, int) or schema.version < 1:
+    if type(schema.version) is not int or schema.version < 1:
         raise ContractError("invalid_version", f"{schema.kind}: {schema.version!r}")
     if schema.generation not in GENERATION_METHODS:
         raise ContractError("unknown_generation", f"{schema.kind}: {schema.generation!r}")
     if not schema.fields:
         raise ContractError("invalid_schema", f"{schema.kind} v{schema.version}: 項目が無い")
     for code in (schema.confirmation.qualification, schema.confirmation.role):
-        if code and not _KIND.match(code):
+        if code and not _KIND.fullmatch(code):
             raise ContractError("invalid_confirmation", f"{schema.kind} v{schema.version}: {code!r}")
     unknown_subjects = [kind for kind in schema.subjects if kind not in SUBJECT_KINDS]
     if unknown_subjects:
@@ -156,6 +158,8 @@ class Contract:
 
     def schema(self, kind, version):
         """確定文書の読み方: 記録された種別と版のスキーマ。未知の種別・版は拒む。"""
+        if type(version) is not int:
+            raise ContractError("invalid_version", f"{kind}: 版は整数で指定する")
         try:
             return self._schemas[(kind, version)]
         except KeyError:
@@ -184,7 +188,8 @@ class Contract:
                 problems.append(f"{f.item}: {problem}")
         if problems:
             raise ContractError("invalid_instance", f"{kind} v{version}: {problems[0]}")
-        return {f.item: values[f.item] for f in schema.fields if f.item in values}
+        return {f.item: list(values[f.item]) if f.type == "lines" else values[f.item]
+                for f in schema.fields if f.item in values}
 
 
 def _check_value(f, value):
@@ -204,6 +209,8 @@ def _check_value(f, value):
     if f.type == "date":
         if not isinstance(value, str):
             return "日付の文字列でない"
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return "YYYY-MM-DD の形でない"
         try:
             datetime.date.fromisoformat(value)
         except ValueError:
@@ -212,7 +219,12 @@ def _check_value(f, value):
     if f.type == "integer":
         return "" if isinstance(value, int) and not isinstance(value, bool) else "整数でない"
     if f.type == "number":
-        return "" if isinstance(value, (int, float)) and not isinstance(value, bool) else "数値でない"
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return "数値でない"
+        # 整数は常に有限。float への変換は巨大な整数で OverflowError になるため、有限の検査は浮動小数だけに行う。
+        if isinstance(value, int):
+            return ""
+        return "" if math.isfinite(value) else "有限でない"
     if f.type == "boolean":
         return "" if isinstance(value, bool) else "真偽でない"
     if f.type == "choice":
