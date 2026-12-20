@@ -885,9 +885,9 @@ function buildMessageCard(msg, handlers) {
   const reactionBar = buildReactionBar(msg, () => reloadCard());
 
   const ackNames = (msg.acks || []).map(a => staffName(a.staff_id, a.name)).join("、");
-  const ackSummary = el("p", msg.ack_count
-    ? `確認済み ${msg.ack_count}名（${ackNames}）`
-    : "確認済み 0名", "hc-quiet");
+  const ackSummary = msg.ack_count === 0 ? null : el("p", msg.ack_count
+    ? `確認済み ${msg.ack_count}名${ackNames ? "（" + ackNames + "）" : ""}`
+    : "確認状況は未取得です", "hc-quiet");
 
   // Thread replies section (declared before actionRow so "引用返信" can target replyInput directly)
   const replies = msg.replies || [];
@@ -1008,7 +1008,16 @@ function buildMessageCard(msg, handlers) {
       onCreated: () => reloadCard(),
     }),
   });
-  actionRow.append(quoteBtn, pinBtn, bmBtn, taskFromMsgBtn);
+  const extraId = "collab-message-actions-" + msg.message_id;
+  const extras = el("div", null, "card-actions collab-message-extras", {id: extraId, hidden: true}, pinBtn, bmBtn);
+  const more = el("button", null, "text-button", icon("more"), el("span", "その他"), {
+    type: "button", "aria-controls": extraId, "aria-expanded": "false", "aria-label": "その他の操作",
+    onclick: () => {
+      extras.hidden = !extras.hidden;
+      more.setAttribute("aria-expanded", String(!extras.hidden));
+    },
+  });
+  actionRow.append(quoteBtn, taskFromMsgBtn, more);
 
   if (msg.author_staff_id === hc.actor) {
     const editBtn = el("button", null, "text-button", icon("edit"), el("span", "編集"), {
@@ -1050,7 +1059,7 @@ function buildMessageCard(msg, handlers) {
         bIn.focus();
       },
     });
-    actionRow.append(editBtn);
+    extras.append(editBtn);
   }
 
   if (msg.author_staff_id === hc.actor || hc.staffAdmin) {
@@ -1067,7 +1076,7 @@ function buildMessageCard(msg, handlers) {
         }
       },
     });
-    actionRow.append(archiveBtn);
+    extras.append(archiveBtn);
   }
 
   for (const rep of replies) {
@@ -1142,7 +1151,7 @@ function buildMessageCard(msg, handlers) {
     kind: "message", id: msg.message_id, onSaved: text => reloadCard({forceThreadOpen: true, sentReplyText: text})});
   thread.append(replyList, replyForm);
 
-  card.append(...[head, bodyBox, mentionRow, linkedTasksRow, reactionBar, ackSummary, actionRow, status, thread].filter(Boolean));
+  card.append(...[head, bodyBox, mentionRow, linkedTasksRow, reactionBar, ackSummary, actionRow, extras, status, thread].filter(Boolean));
   return card;
 }
 

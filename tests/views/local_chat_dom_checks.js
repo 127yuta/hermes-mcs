@@ -19618,6 +19618,29 @@ async function checkTenantCollabAndNotifications() {
     composerInputs[0].value = "書きかけの下書き";
     composerInputs[0].listeners.input({});
 
+    const messageCard = panelView.querySelector(".collab-msg-card");
+    const moreActions = findBtn(messageCard, "その他");
+    const extras = messageCard.querySelector(".collab-message-extras");
+    assert.doesNotMatch(content(messageCard), /確認済み 0名/);
+    assert.equal(moreActions.getAttribute("aria-controls"), extras.id);
+    assert.equal(moreActions.getAttribute("aria-expanded"), "false");
+    assert.equal(extras.hidden, true);
+    for (const label of ["引用返信", "タスク化", "確認しました"]) {
+      assert.ok(findBtn(messageCard, label));
+      assert.equal(findBtn(extras, label), undefined);
+    }
+    moreActions.onclick();
+    assert.equal(moreActions.getAttribute("aria-expanded"), "true");
+    assert.equal(extras.hidden, false);
+    assert.ok(findBtn(extras, "ピン留め"));
+    assert.ok(findBtn(extras, "しおり"));
+    assert.equal(findBtn(extras, "編集"), undefined);
+    moreActions.onclick();
+    assert.equal(extras.hidden, true);
+    assert.equal(moreActions.getAttribute("aria-expanded"), "false");
+    assert.equal(listCalls, 1);
+    assert.equal(singleCalls, 0);
+
     // Zero-GET reaction stamp update
     const stampBtn = findBtn(panelView, "承知");
     await Promise.all([stampBtn.onclick(), stampBtn.onclick()]);
