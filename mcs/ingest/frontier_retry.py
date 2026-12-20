@@ -63,30 +63,22 @@ class FrontierRetry:
             count, at = entry
             # a room set aside for review is never rechecked, so its record does not expire
             if (type(count) is int and 1 <= count <= REVIEW_STRIKES and valid_id(at)
-                    and 0 < self.at - at and (count == REVIEW_STRIKES or self.at - at < FORGET_S)
+                    and (count == REVIEW_STRIKES or 0 < self.at - at < FORGET_S)
                     and int(pid) not in self.listed):
                 self.previous[int(pid)] = (count, at)
         self.due = set()
-        self.waiting = set()
-        self.review = set()
+        # A tick walks only a slice of the active rooms. A cooldown outside that slice still
+        # means collection is incomplete, just as a review hold stays visible across slices.
+        self.waiting = {pid for pid, (count, at) in self.previous.items()
+                        if STRIKES <= count < REVIEW_STRIKES and self.at - at < WAIT_S}
+        self.review = {pid for pid, (count, _) in self.previous.items() if count == REVIEW_STRIKES}
         self.probes = set()
         self.history = set()
 
     def window(self, order):
         # A session replay starts a fresh attempt, never a second strike.
         self.probes.clear()
-        self.due.clear()
-        self.waiting.clear()
-        self.review.clear()
-        for row in order:
-            pid = row["project_id"]
-            count, at = self.previous.get(pid, (0, 0))
-            if count == REVIEW_STRIKES:
-                self.review.add(pid)
-            elif count >= STRIKES and self.at - at < WAIT_S:
-                self.waiting.add(pid)
-            else:
-                self.due.add(pid)
+        self.due = {row["project_id"] for row in order} - self.review - self.waiting
         return [row for row in order if row["project_id"] in self.due]
 
     def probe_failed(self, pid, error):
@@ -111,9 +103,10 @@ class FrontierRetry:
         for pid in self.history & self.due:
             count = self.previous.get(pid, (0, 0))[0]
             counts[pid] = (min(REVIEW_STRIKES, count + 1), self.at)
-        if self.waiting:
-            result["frontier_waiting"] = len(self.waiting)
-            result["incomplete"].extend(sorted(self.waiting.difference(result["incomplete"])))
+        waiting = self.waiting & active
+        if waiting:
+            result["frontier_waiting"] = len(waiting)
+            result["incomplete"].extend(sorted(waiting.difference(result["incomplete"])))
         # unread rooms a person has to check; never part of the incomplete verdict
         review = sorted(pid for pid, (count, _) in counts.items() if count == REVIEW_STRIKES)
         if review:

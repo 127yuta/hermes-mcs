@@ -222,6 +222,27 @@ def test_long_missing_room_is_set_aside_for_review_without_incomplete_collection
     assert health_report.collection(result)["frontier_review"] == []
 
 
+@pytest.mark.parametrize("advance", [0, -60])
+def test_review_hold_survives_repeated_or_earlier_snapshot_time(missing_walk, advance):
+    _reach_review(missing_walk)
+    seen, result = missing_walk(advance=advance)
+    assert not seen and result["frontier_review"] == [1]
+    assert missing_walk(listed=True, probe=None, history=None)[0] == ["probe", "backfill"]
+
+
+def test_room_in_cooldown_outside_the_walk_window_still_counts_as_incomplete(db, missing_walk):
+    for _ in range(frontier_retry.STRIKES):
+        missing_walk()
+    snapshot = mcs_contract.UnreadSnapshot(1800000000 + (frontier_retry.STRIKES + 1) * 480, [],
+                                           [SimpleNamespace(project_id=2)])
+    retry = frontier_retry.for_snapshot(db, snapshot)
+    assert retry.window([{"project_id": 2}]) == [{"project_id": 2}]
+    result = {"incomplete": []}
+    retry.finish(result)
+    assert result == {"incomplete": [1], "frontier_waiting": 1}
+    assert health_report.collection(result)["collection"] == "incomplete"
+
+
 def test_review_record_is_dropped_once_the_patient_is_archived(db, missing_walk):
     _reach_review(missing_walk)
     assert missing_walk()[1]["frontier_review"] == [1]
