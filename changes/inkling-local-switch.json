@@ -1,8 +1,13 @@
 {
   "category": "added",
   "title": "MacでローカルAIをQwenとInklingの間で切替",
-  "summary": "既存のQwenを残し、準備済みのInkling 2 Mini SQ-10を同じMacで交互に使えます。容量不足や処理中は切替を見送ります。",
-  "upgrade": "意味契約の更新で候補指紋が変わります。canonical環境は再承認まで意味解析が停止し、shadow環境では旧結果と品質合格記録を再利用できません。試用する場合だけ、docs/guides/INKLING_SWITCH.md に従って設定し、切替対応版を全ワーカーに反映してください。",
-  "details": ["元の起動設定を維持し、Inklingへの切替失敗時にQwenの復旧を試みます。"],
-  "refs": ["mcs/llm/transport/llm_switch.py"]
+  "summary": "システムの状態でMacの空き容量・メモリ・スワップと合成評価結果を確認し、準備済みのQwenとInklingを交互に使えます。",
+  "upgrade": "Qwenの設定・解釈規則は維持。Inklingは別のモデルIDにより既存の承認を継承しません。画面操作は導入後にprofile.jsonのweb_switchを有効にしてください。",
+  "details": [
+    "元の起動設定を維持し、Inklingへの切替失敗時にQwenの復旧を試みます。"
+  ],
+  "refs": [
+    "mcs/llm/transport/llm_switch.py"
+  ],
+  "meaning_contract": "unchanged"
 }

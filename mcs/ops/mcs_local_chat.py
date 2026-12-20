@@ -40,6 +40,7 @@ import local_chat_closing
 import local_chat_rounds
 import local_chat_stamps
 import local_chat_system
+import local_chat_models
 import local_chat_view
 import local_chat_vocabulary
 import periodic_summary_view
@@ -84,7 +85,8 @@ ENROLL_STYLE_HASH = _enrollment_hash("style")
 # Only these fixed, non-clinical MCS read refusals reach the browser; every other one is bad_request.
 MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allowed", "bad_search_filter",
                         "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required", "item_not_found"})
-REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
+REQUEST_OPS = {"api/ops/model.switch": local_chat_models.change,
+               "api/ops/request.preview": local_chat_requests.preview,
                "api/ops/request.confirm": local_chat_requests.confirm,
                "api/ops/round.preview": local_chat_rounds.preview,
                "api/ops/round.confirm": local_chat_rounds.confirm,
@@ -1320,6 +1322,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_system.statistics(self, query, period=True)
         elif route == "api/ops/statistics":
             local_chat_system.statistics(self, query)
+        elif route == "api/ops/model.status":
+            local_chat_models.status(self)
         elif route == "api/ops/system.status":
             local_chat_system.status(self, query)
         elif route == "api/ops/requests-all":

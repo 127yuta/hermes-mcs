@@ -247,6 +247,78 @@ async function showOfficeSystem() {
   officeLoading("system");
   try {
     const data = await api("ops/system.status");
-    if (current()) hcMain(officePage("system", ...systemDetails(data)));
+    if (current()) {
+      const panel = el("div");
+      hcMain(officePage("system", ...systemDetails(data), panel));
+      if (!hc.resident || hc.user?.admin || hc.staffAdmin) loadModelPanel(panel, current);
+    }
   } catch {if (current()) officeReadProblem("system");}
+}
+
+async function loadModelPanel(panel, current) {
+  if (!current()) return;
+  const names = {qwen: "Qwen3.5 9B", inkling: "Inkling 2 Mini SQ-10"};
+  const fmt = (v, unit = "") => Number.isFinite(v) ? v.toFixed(2) + unit : "未計測";
+  const gib = value => fmt(value / 1073741824, " GiB");
+  const reload = () => loadModelPanel(panel, current);
+  let data;
+  try {data = await api("ops/model.status");}
+  catch {
+    if (current()) panel.replaceChildren(el("p", "ローカルAIの状態を取得できません。", "hc-quiet"));
+    return;
+  }
+  if (!current()) return;
+  const {active, job, metrics: m, results} = data;
+  const running = job.state === "running";
+  const message = running ? names[job.target] + " へ切替中" : data.pending ? "切替中断。Qwenへの復旧を確認してください。" :
+    job.state === "failed" ? "切替に失敗しました。起動状態と空き容量を確認してください。" :
+    job.state === "busy" ? "処理中のため切替を見送りました。" : names[active] || "未確認・処理中";
+  const note = el("p", message);
+  note.setAttribute("role", "status");
+  const controls = el("div", null, "hc-actions");
+  const refresh = el("button", "更新", "text-button");
+  refresh.type = "button";
+  refresh.onclick = reload;
+  controls.append(refresh);
+  if (data.enabled) for (const target of Object.keys(names)) {
+    const button = el("button", names[target] + " に切替", "text-button");
+    button.type = "button";
+    button.disabled = running || target === active || (target === "inkling" &&
+      (data.pending || active !== "qwen" || m.disk < 5368709120 || !(m.models >= 5368709120)));
+    button.onclick = () => {
+      const yes = el("button", "切替を実行", "text-button");
+      const no = el("button", "キャンセル", "text-button");
+      yes.type = no.type = "button";
+      no.onclick = reload;
+      yes.onclick = async () => {
+        yes.disabled = no.disabled = true;
+        try {
+          const response = await csrfPost("api/ops/model.switch", {target, confirm: true}, hc.csrf);
+          if (!response.ok) throw new Error();
+          await reload();
+        } catch {
+          note.textContent = "受付結果を確認できません。更新して状態を確認してください。";
+          controls.replaceChildren(refresh);
+        }
+      };
+      controls.replaceChildren(el("p", names[target] + " に切替えます。読み込み中はAI処理が一時停止します。"), yes, no);
+    };
+    controls.append(button);
+  }
+  const rows = [["ホームの空き", gib(m.disk)], ["モデル保存先の空き", gib(m.models)],
+    ["物理メモリ", gib(m.ram)], ["未使用メモリ（空きページ）", gib(m.free)], ["スワップ使用量", gib(m.swap)]];
+  const blocks = [note, kv(rows), controls];
+  if (job.audit_failed) blocks.push(el("p", "切替履歴を保存できませんでした。"));
+  if (!data.enabled) blocks.push(el("p", "画面からの切替は無効です。", "hc-quiet"));
+  const q = results.qwen, i = results.inkling;
+  if (q && i) {
+    const both = fn => [fn(q), fn(i)].join(" ／ ");
+    blocks.push(el("h3", "合成データの比較"), el("p", "Qwen ／ Inkling の順。時間は通常症例のみ。", "hc-quiet"),
+      kv([["評価件数", both(x => observedCount(x.n))], ["抽出エラー", both(x => observedCount(x.errors))],
+        ["禁止事項違反", both(x => observedCount(x.forbidden))], ["薬剤の適合率", both(x => fmt(x.precision * 100, "%"))],
+        ["薬剤の再現率", both(x => fmt(x.recall * 100, "%"))], ["処理時間の中央値", both(x => fmt(x.p50, "秒"))],
+        ["処理時間の95％点", both(x => fmt(x.p95, "秒"))], ["開始・終了時の最大RSS", both(x => gib(x.rss))]]));
+  } else blocks.push(el("p", "比較結果はまだ登録されていません。", "hc-quiet"));
+  panel.replaceChildren(card("ローカルAI", blocks));
+  if (running) setTimeout(() => {if (current() && panel.isConnected) reload();}, 3000);
 }

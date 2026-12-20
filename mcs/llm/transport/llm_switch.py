@@ -308,7 +308,9 @@ def switch(target, profile):
 def publish(target, model):
     marker = ROOT / "active"
     if target == "inkling":
-        marker.write_text(model)
+        staged = ROOT / "active.next"
+        staged.write_text(model)
+        staged.replace(marker)
     else:
         marker.unlink(missing_ok=True)
     (ROOT / "pending").unlink(missing_ok=True)

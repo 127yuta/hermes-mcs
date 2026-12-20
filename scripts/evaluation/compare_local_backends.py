@@ -96,10 +96,34 @@ def measure(directory, backend):
             os.link(staged, output)
 
 
+def publish_summary(results, root):
+    """Publish only numeric aggregates. No case IDs, message text or model paths."""
+    summary = {}
+    for key in ("qwen", "inkling"):
+        rows = [pair[key] for pair in results.values()]
+        meds = [row["fields"].get("meds", {}) for row in rows]
+        tp, fp, fn = (sum(item.get(metric, 0) for item in meds) for metric in ("tp", "fp", "fn"))
+        usage = [v for row in rows for v in row.get("server_rss_kib") or [] if type(v) is int]
+        main = results[CORPORA[0]][key]["latency"]
+        summary[key] = dict(n=sum(pair["n"] for pair in results.values()),
+                            errors=sum(row["errors"] for row in rows),
+                            forbidden=sum(row["forbidden"] for row in rows),
+                            p50=main.get("p50_s"), p95=main.get("p95_s"),
+                            precision=tp / (tp + fp) if tp + fp else None,
+                            recall=tp / (tp + fn) if tp + fn else None,
+                            rss=max(usage) * 1024 if usage else None)
+    with tempfile.TemporaryDirectory(dir=root) as staging:
+        file = Path(staging) / "summary"
+        file.write_text(json.dumps(summary, allow_nan=False))
+        file.chmod(0o600)
+        os.replace(file, root / "comparison.json")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("qwen", "inkling", "compare"))
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--publish", action="store_true", help="更新した比較集計を管理画面に表示")
     args = parser.parse_args()
     if args.action != "compare":
         measure(args.directory, args.action)
@@ -107,6 +131,8 @@ def main():
     left, right = [json.loads((args.directory / (key + ".json")).read_text())
                    for key in ("qwen", "inkling")]
     results = {name: compare(left[name], right[name]) for name in CORPORA}
+    if args.publish:
+        publish_summary(results, Path.home() / ".mcs-llm-switch")
     print(json.dumps(results, ensure_ascii=False, indent=2))
     if any(r["regressions"] or r["inkling"]["errors"] or r["inkling"]["forbidden"]
            or r["qwen"]["errors"] for r in results.values()):
