@@ -594,7 +594,9 @@ async function showCooperationScreen(options = {}) {
       // confirmed or not, the table shows what the ledger actually holds now
       await loadSettlement();
     };
-    settlementBox.replaceChildren(el("p", `合計 ${data.case_count}件・精算額 ${coopYen(data.settlement_total)}（交通費 ${coopYen(data.transport_total)}を含む）・未確認 ${data.unconfirmed}件`, "hc-note"), rows.table, copy, confirmAll);
+    // A restricted launch tallies only its in-scope rows: say so, or the partial sum reads as the month total.
+    const scoped = hc.officeWide ? "" : "（この起動の範囲内だけの集計です）";
+    settlementBox.replaceChildren(el("p", `合計 ${data.case_count}件・精算額 ${coopYen(data.settlement_total)}（交通費 ${coopYen(data.transport_total)}を含む）・未確認 ${data.unconfirmed}件${scoped}`, "hc-note"), rows.table, copy, confirmAll);
   };
   month.onchange = loadSettlement;
   loadSettlement();

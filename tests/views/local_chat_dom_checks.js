@@ -11810,6 +11810,7 @@ async function checkCooperationScreens() {
   assert.match(screen, /合成の代行依頼/);
   assert.match(screen, /契約・患者説明・職種説明・初回文書・管理番号/);
   assert.match(screen, /合計 1件・精算額 7,800円（交通費 300円を含む）・未確認 1件/);
+  assert.ok(!/範囲内だけの集計/.test(screen), "an unrestricted launch states no partial tally");
   assert.match(screen, /登録患者 1人（医療1・介護0・不明0）[\s\S]*合成の実績報告/);
   assert.deepEqual(main.querySelectorAll(".tab").map(node => node.textContent), ["対応", "利用患者", "精算・報告"]);
   // A patient name opens the register through the same screen change as other patient links.
@@ -11835,6 +11836,7 @@ async function checkCooperationScreens() {
   assert.equal(button(main, "実績報告の下書きを写す"), null);
   assert.match(content(main), /精算の確認文は事業所全体の文書のため、範囲を限定した起動では写せません/);
   assert.match(content(main), /実績報告の下書きは事業所全体の文書のため、範囲を限定した起動では写せません/);
+  assert.match(content(main), /未確認 1件（この起動の範囲内だけの集計です）/, "a restricted launch marks the partial tally");
   run('hc.officeWide = true');
   sandbox.setScreen = savedSetScreen;
   // A refused clipboard write leaves the fetched text selectable by hand.
