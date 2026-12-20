@@ -518,19 +518,14 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             continue
         failure_before = semantic_transport.llm_failure_state()
         cloud_part = part_store is not None and semantic_transport.inference_provider() != "local"
+        rejected = False
         try:
             with semantic_transport.summary_request(system=chunks.SUMMARY_SYSTEM, schema=schema), \
                     semantic_transport.trace_inference() as observed:
                 kwargs = {"max_tokens": cap} if runtime.accepts_keyword(llm_fn, "max_tokens") else {}
                 response = llm_fn(prompt, **kwargs)
         except runtime.LLMRejected:
-            # the backend refused the prompt (context window): a smaller
-            # part may fit; one candidate that cannot is the terminal
-            # oversize outcome, reached without burning a retry
-            if not fixed_parts and len(part) > 1:
-                subdivide(key, part)
-                continue
-            return result(_oversize_stub(bundle, target_id))
+            rejected = True
         if cloud_part and semantic_transport.inference_provider() == "local":
             # The transport replaced cloud work. Never combine its restored
             # parts with local replies. Keep the reply just obtained when
@@ -548,6 +543,12 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
                 if part not in pending:
                     continue
                 pending.remove(part)
+        if rejected:
+            # Split a rejected request only after resolving any change of producer.
+            if not fixed_parts and len(part) > 1:
+                subdivide(key, part)
+                continue
+            return result(_oversize_stub(bundle, target_id))
         failure_after = semantic_transport.llm_failure_state()
         failed = failure_after[0] != failure_before[0] and failure_after[1] is not None
         if (not fixed_parts and response is None and failed and len(part) > 1

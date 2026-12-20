@@ -35,7 +35,7 @@ def paid_parts(cloud, monkeypatch, tmp_path):
 
     monkeypatch.setattr(anthropic_client.AnthropicClient, "request", request)
 
-    def run(*, interrupt=False, repair=False, replay=False, fallback=None):
+    def run(*, interrupt=False, repair=False, replay=False, fallback=None, split=False):
         store = chunks.PartStore(led, 1, 1, bundle["source_fingerprint"], "synthetic-policy",
                                  bundle["members"][0]["revision"], publication_mode="shadow")
         route = nullcontext() if replay else legacy_cloud_routes()
@@ -48,14 +48,15 @@ def paid_parts(cloud, monkeypatch, tmp_path):
                     return fallback(prompt)
                 if replay:
                     pytest.fail("restored part reached the model")
-                if interrupt and _numbers(prompt) == [1]:
+                if interrupt and _numbers(prompt)[0] > 0:
                     raise semantic_runtime.RuntimeBudgetShort("synthetic_interrupt")
                 return chat(prompt, max_tokens=max_tokens)
 
+            count = 4 if split else 2
             summary, producer = _summarize_observed(
-                ask, bundle, 1, _facts(2), {}, parts=[[0], [1]], part_store=store,
+                ask, bundle, 1, _facts(count), {}, parts=None if split else [[0], [1]], part_store=store,
                 format_repair="claims_not_list" if repair else False)
-            assert [claim["fact_refs"] for claim in summary["claims"]] == [[0], [1]]
+            assert [claim["fact_refs"] for claim in summary["claims"]] == [[i] for i in range(count)]
             if fallback is not None:
                 assert producer["providers"] == ["local"]
                 return summary
@@ -81,10 +82,14 @@ def test_resume_pays_only_for_missing_part_then_plain_replay_is_free(cloud, paid
     assert len(results) == 2 and all(float(json.loads(r["meta"])["cost_usd"]) > 0 for r in results)
 
 
-def test_local_replacement_discards_restored_cloud_answers(cloud, paid_parts):
+@pytest.mark.parametrize("reject", [False, True])
+def test_local_replacement_discards_restored_cloud_answers(cloud, paid_parts, monkeypatch, reject):
     led, _, _, calls = cloud
+    if reject:
+        cap = chunks.FRAME_TOKENS + chunks.LIMITATION_TOKENS + 2 * chunks.TOKENS_PER_FACT
+        monkeypatch.setattr(transport, "summary_output_cap", lambda **kwargs: cap)
     with pytest.raises(semantic_runtime.RuntimeBudgetShort):
-        paid_parts(interrupt=True)
+        paid_parts(interrupt=True, split=reject)
     reservation = json.loads(rows(led, "cloud_usage_reserve")[0]["meta"])
     local_calls = []
 
@@ -97,12 +102,14 @@ def test_local_replacement_discards_restored_cloud_answers(cloud, paid_parts):
         transport._job_model.set(None)
         transport._record_inference("local")
         local_calls.append(_numbers(prompt))
+        if reject and len(local_calls) == 1:
+            raise semantic_runtime.LLMRejected("context")
         return _answer(local_calls[-1]).replace("合成の要約", "合成ローカル")
 
-    summary = paid_parts(fallback=replace)
-    assert local_calls == [[1], [0]]
+    summary = paid_parts(fallback=replace, split=reject)
+    assert local_calls == ([[2, 3], [2], [3], [0, 1]] if reject else [[1], [0]])
     assert all(c["text"].startswith("合成ローカル") for c in summary["claims"])
-    assert calls == [[0]]
+    assert calls == ([[0, 1]] if reject else [[0]])
     assert len(rows(led, "cloud_usage_reserve")) == 1
 
 
