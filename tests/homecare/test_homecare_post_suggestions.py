@@ -201,3 +201,40 @@ def test_unqualified_staff_cannot_adopt(world):
                            registry=REGISTRY, allowed=None, mcs_patients=lambda: [])
     assert db.execute("SELECT status FROM visits").fetchone()["status"] == "planned"
     assert db.execute("SELECT status FROM suggestions").fetchone()["status"] == "pending", "失敗は何も書かない"
+
+
+@pytest.mark.parametrize("fetch,floor,expected", [
+    ("complete", -1, "ok"), ("complete", 0, "partial"), ("complete", None, "partial"),
+    ("complete", "start", "ok"), ("complete", "later", "partial"), ("incomplete", -1, "partial"),
+])
+def test_visit_post_coverage(world, monkeypatch, fetch, floor, expected):
+    import sqlite3
+    from types import SimpleNamespace
+
+    import local_chat_homecare as chat
+
+    db, actor, pid = world
+    _link(db, pid, actor)
+    day = "2026-01-08"
+    _visit(db, actor, pid, day)
+    start = int(chat.datetime.fromisoformat(day).replace(tzinfo=chat.SITE_TIME).timestamp())
+    floor = {"start": start, "later": start + 1}.get(floor, floor)
+    source = sqlite3.connect(":memory:")
+    try:
+        source.execute("CREATE TABLE patients(project_id, fetch_state, history_floor)")
+        source.execute("INSERT INTO patients VALUES(101, ?, ?)", (fetch, floor))
+        source.execute("CREATE TABLE messages(project_id, parent_id, posted_at_ts, body_state)")
+        items = []
+        view = SimpleNamespace(db=source, meta={"generation_id": 1}, close=lambda: None,
+                               read=lambda *a, **kw: {"items": items})
+        monkeypatch.setattr(chat, "View", lambda snapshot: view)
+        monkeypatch.setattr(chat.homecare_links, "unavailable_sources", lambda *a, **kw: set())
+        read = chat.room_posts_reader(db, None, {101})
+        assert read(pid, day, day) == {"state": expected, "posts": []}
+        items.append({"project_id": 101, "message_id": 81, "posted_at_ts": start, "body_state": "full",
+                      "body_text": "合成 薬剤師が実施しました"})
+        result = post_suggestions.generate(db, REGISTRY, upto_day="2026-01-09", room_posts=read, actor=actor)
+        assert result["missing"] == int(expected == "partial")
+        assert result["made"] == 1
+    finally:
+        source.close()

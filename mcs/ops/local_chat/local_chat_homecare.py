@@ -395,12 +395,16 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
                     return {"state": "missing", "posts": []}
                 # Restrict before paging. A busy room can have hundreds of *newer* posts.
                 marks = ",".join("?" for _ in channel)
-                incomplete = view.db.execute(
+                since_ts = int(start.timestamp())
+                covered = view.db.execute(
+                    f"SELECT count(*) FROM patients WHERE project_id IN ({marks}) AND fetch_state='complete' "
+                    "AND (history_floor=-1 OR history_floor BETWEEN 1 AND ?)", (*channel, since_ts)).fetchone()[0]
+                incomplete = covered != len(channel) or view.db.execute(
                     f"SELECT 1 FROM messages WHERE project_id IN ({marks}) AND parent_id IS NULL AND posted_at_ts IS NULL "
                     "AND body_state!='deleted' LIMIT 1", channel).fetchone() is not None
                 posts, cursor = [], None
                 for _ in range(10):
-                    page = view.read("timeline", project=channel[0], since=int(start.timestamp()),
+                    page = view.read("timeline", project=channel[0], since=since_ts,
                                      channel_projects=tuple(channel) if len(channel) > 1 else (),
                                      until=int(end.timestamp()) - 1, cursor=cursor)
                     for item in page["items"]:

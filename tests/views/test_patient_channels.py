@@ -764,7 +764,7 @@ class PatientChannelsTest(unittest.TestCase):
             read = local_chat_homecare.room_posts_reader(
                 self.hc, self.snapshot, allowed, record_access=lambda room: recorded.append(room) is None)
             page = read(pid, "2026-11-03", "2026-11-03")
-            self.assertEqual(page["state"], "ok" if expected else "missing")
+            self.assertEqual(page["state"], "partial" if expected else "missing")
             self.assertEqual({row["project_id"] for row in page["posts"]}, set(expected))
             self.assertEqual(len(page["posts"]), 27 * len(expected))
             self.assertEqual(read(pid, "2026-11-03", "2026-11-03"), page)
