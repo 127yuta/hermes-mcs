@@ -106,20 +106,23 @@ async function readSettingsHistory(offset = 0) {
 
 function settingsHistoryCard(initial, settings, current) {
   const box = el("div", null, "settings-history");
-  const {table, body} = rowTable(["日時", "操作者", "項目", "変更前", "変更後", "理由"], {label: "設定の変更履歴"});
+  const headers = ["日時", "操作者", "項目", "変更前", "変更後", "理由"];
+  const {table, body} = rowTable(headers, {label: "設定の変更履歴", className: "output-table"});
   const status = el("p", "", "hc-quiet", {role: "status"});
   const moreBox = el("div", null, "settings-history-more");
   const appendItems = items => {
     for (const row of items) {
       const meta = settings[row.key] || null;
-      body.append(plainRow([
+      const entry = plainRow([
         Number.isFinite(row.at) ? postTime(row.at) : "時刻未取得",
         row.actor || "仕組み",
         row.label || row.key,
         formatSettingValue(row.before, meta),
         formatSettingValue(row.after, meta),
         row.reason || "—",
-      ]));
+      ]);
+      headers.forEach((name, index) => {entry.children[index].dataset.label = name;});
+      body.append(entry);
     }
   };
   const setupMore = (hasMore, offset) => {
@@ -195,7 +198,7 @@ async function showOfficeSettings() {
 
   const settings = data.settings;
   const reload = () => leaveEditors(form, () => showOfficeSettings());
-  const actions = recordActions("事業所の設定", () => showOfficeSettings());
+  const actions = recordActions("事業所の設定", reload);
   const form = el("form", null, "settings-form", actions.box);
   const controls = new Map();
 

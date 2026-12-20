@@ -8987,6 +8987,59 @@ async function checkSettingsHistory() {
     await failed.querySelector("button").onclick();
     assert.match(content(failed), /合成再読/);
   } finally {sandbox.api = api;}
+  await checkOfficeReloads();
+}
+
+async function checkOfficeReloads() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home};
+  const previous = {api: sandbox.api, staffEntry: sandbox.staffEntry, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  try {
+    const staff = [{staff_id: 31, name: "合成の職員", kana: "ゴウセイ", admin: true, active: true, qualifications: []}];
+    Object.assign(home, {staff, actor: 31, openStaffId: null, mode: "office", view: 1, resident: false});
+    let refresh;
+    sandbox.staffEntry = (...args) => {refresh = args[2]; return previous.staffEntry(...args);};
+    sandbox.api = async () => ({items: staff});
+    run("showStaff()");
+    const tools = () => home.page.querySelector(".staff-tools");
+    const input = tools().querySelector("input"), status = tools().querySelector("select");
+    input.value = "ごうせい"; input.oninput();
+    status.value = "admin"; status.onchange();
+    await refresh(31);
+    assert.equal(tools().querySelector("input").value, "ごうせい");
+    assert.equal(tools().querySelector("select").value, "admin");
+    sandbox.api = async () => ({items: null});
+    await refresh(31);
+    assert.match(content(home.page), /最新の職員一覧を取得できません/);
+    sandbox.api = async () => ({items: staff});
+    await home.page.querySelector(".read-problem").querySelector("button").onclick();
+    assert.equal(tools().querySelector("input").value, "ごうせい");
+    let release;
+    sandbox.api = async kind => kind === "hc/staff" ? new Promise(resolve => {release = resolve;}) : {items: []};
+    const pending = refresh(31);
+    home.page.querySelectorAll("button").find(node => node.textContent === "監査ログ").click();
+    release({items: staff});
+    await pending;
+    assert.ok(home.page.querySelector(".audit-log-list"), "a late refresh cannot return to the staff list");
+
+    sandbox.api = async kind => kind === "hc/settings" ?
+      {settings:{key:{label:"合成設定", type:"int", value:1, version:1}}} : {items:[], more:false};
+    let confirmations = 0;
+    sandbox.reviewAction = async () => ++confirmations === 1 ? "合成変更" : false;
+    sandbox.hcPost = async () => {throw Object.assign(new Error("合成の更新競合"), {code:"version_conflict"});};
+    await run("showOfficeSettings()");
+    const form = home.page.querySelector(".settings-form"), field = form.querySelector("input");
+    field.value = "2"; form.listeners.input();
+    await form.onsubmit({preventDefault() {}});
+    await new Promise(setImmediate);
+    await form.querySelector(".record-result").querySelector("button").onclick();
+    assert.equal(confirmations, 2, "a conflict reload must confirm the unsaved edit");
+    assert.equal(home.page.querySelector(".settings-form"), form);
+    assert.equal(field.value, "2");
+    run("trackEditor")(form, false);
+  } finally {
+    Object.assign(sandbox, previous);
+    Object.assign(home, savedHome);
+  }
 }
 
 // ---------- Facility board and the facility directory's waiting counts and next round (facilities.js) ----------

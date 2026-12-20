@@ -106,38 +106,47 @@ function showStaff(initialView = "staff") {
   const first = !hc.staff.length;
   shell.heading(first ? "職員の初回登録" : "職員", first ? "事業所の管理者を登録します" : "職員の資格・権限・当番・関係機関");
   const root = el("section", null, "staff-directory");
+  const directory = {query: "", status: "all", view: "staff"};
+  let request = 0;
   const refresh = async (id, task = "profile") => {
+    const turn = ++request;
     const reload = () => refresh(id, task);
     if (!current() || preserveEditors(hc.page, reload, "職員の一覧")) return;
     let rows;
-    try {rows = (await api("hc/staff")).items;}
-    catch (error) {
-      if (current() && !preserveEditors(hc.page, reload, "職員の一覧")) {
+    try {
+      rows = (await api("hc/staff"))?.items;
+      if (!Array.isArray(rows)) throw new Error("職員一覧の応答を読み取れませんでした。");
+    } catch (error) {
+      if (current() && turn === request && directory.view === "staff" && !preserveEditors(hc.page, reload, "職員の一覧")) {
         const problem = readProblem("最新の職員一覧を取得できませんでした。もう一度読み込んでから操作してください。", error, reload);
         problem.tabIndex = -1; root.replaceChildren(problem); problem.focus();
       }
       return;
     }
-    if (!current() || preserveEditors(hc.page, reload, "職員の一覧")) return;
+    if (!current() || turn !== request) return;
+    // Keep the next visit to the directory fresh without taking over another tab.
+    if (directory.view === "staff" && preserveEditors(hc.page, reload, "職員の一覧")) return;
     installStaff(rows);
+    if (directory.view !== "staff") return;
     hc.openStaffId = id;
     if (first) return showStaff();
-    renderStaffWorkspace(root, "staff", task, refresh, current);
+    renderStaffWorkspace(root, "staff", task, refresh, current, directory);
   };
   if (first) root.append(staffForm(null, saved => refresh(saved.staff_id), true));
-  else renderStaffWorkspace(root, initialView, "profile", refresh, current);
+  else renderStaffWorkspace(root, initialView, "profile", refresh, current, directory);
   hcMain(officePage("staff", root));
 }
 
-function renderStaffWorkspace(root, view, task, refresh, current) {
+function renderStaffWorkspace(root, view, task, refresh, current, directory) {
   const manage = staffCanManage();
   const choices = [["staff", "職員一覧"], ["organizations", "関係機関"]];
   if (manage) choices.push(["audit", "監査ログ"]);
   const activeView = choices.some(([k]) => k === view) ? view : "staff";
+  directory.view = activeView;
   const content = el("div", null, "staff-workspace-body", {id: "staff-workspace-body", role: "tabpanel"});
   const strip = tabs(choices, activeView, next => {
     if (next === activeView) return;
-    leaveEditors(content, () => renderStaffWorkspace(root, next, "profile", refresh, current));
+    leaveEditors(content, () => renderStaffWorkspace(root, next, "profile", refresh, current, directory));
   }, {label: "テナント管理の切替", controls: content.id});
   const restoreTabs = captureTabStripFocus(root);
   root.replaceChildren(strip, content);
@@ -147,16 +156,17 @@ function renderStaffWorkspace(root, view, task, refresh, current) {
   } else if (activeView === "audit") {
     renderAuditLog(content, current);
   } else {
-    renderStaffDirectory(content, task, refresh);
+    renderStaffDirectory(content, task, refresh, directory);
   }
 }
 
-function renderStaffDirectory(root, task, refresh) {
+function renderStaffDirectory(root, task, refresh, directory) {
   const manage = staffCanManage();
   const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "氏名・フリガナ・職員ID",
     "aria-label": "職員を探す"});
   const status = pickList([["all", "全員"], ["active", "在籍中"], ["admin", "在籍中の管理者"], ["ended", "退職"]]);
-  status.value = "all"; status.setAttribute("aria-label", "職員の絞り込み");
+  search.value = directory.query;
+  status.value = directory.status; status.setAttribute("aria-label", "職員の絞り込み");
   const tools = el("div", null, "staff-tools", search, status);
   root.replaceChildren(tools);
   if (manage) {
@@ -180,6 +190,8 @@ function renderStaffDirectory(root, task, refresh) {
   });
   root.append(count, list);
   const filter = () => {
+    directory.query = search.value;
+    directory.status = status.value;
     const key = directoryKey(search.value);
     let shown = 0, retained = 0;
     for (const row of rows) {
