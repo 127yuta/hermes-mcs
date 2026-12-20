@@ -48,7 +48,9 @@ def test_strict_ack_checks_post_ack_gap(tmp_path, latest_id, gap):
     db.close()
 
 
-@pytest.mark.parametrize("failure", ["short", "detail_denied", "denied"])
+@pytest.mark.parametrize("failure", [
+    "short", "detail_denied", "denied", 400, 408, 429, 500, 502, 504, "plain_504",
+])
 def test_ack_failure_checks_gap_only_for_possible_effect(tmp_path, failure):
     calls = []
 
@@ -58,6 +60,10 @@ def test_ack_failure_checks_gap_only_for_possible_effect(tmp_path, failure):
             response = SimpleNamespace(status=200, length=1, read=lambda n: b"{}")
             mcs_worker._read_json_body(response)
         status = 200 if failure == "detail_denied" and len(calls) == 1 else 401
+        if isinstance(failure, int):
+            status = failure
+        elif failure == "plain_504":
+            status = 400 if len(calls) == 1 else 504
         return {"status": status, "headers": {}, "body": "e30="}
 
     wire = mcs_adapter.MCSAdapter(worker=worker)
@@ -65,6 +71,10 @@ def test_ack_failure_checks_gap_only_for_possible_effect(tmp_path, failure):
     wire._sleep_bounded = lambda _: pytest.fail("unexpected mark retry")
     adapter = _strict_adapter(9, [])
     adapter.mark_patient_read = wire.mark_patient_read
+    if failure == "plain_504":
+        snapshot = adapter.list_unread()
+        snapshot.patients[0].ack_fallback = True
+        adapter.list_unread = lambda: snapshot
     probes = []
     adapter.fetch_latest = lambda pid: probes.append(pid) or {"message_id": 9}
     db = _ledger(tmp_path)
@@ -72,11 +82,16 @@ def test_ack_failure_checks_gap_only_for_possible_effect(tmp_path, failure):
               "new_messages": 0, "marked_read": []}
     collection_stages.stage_unread(adapter, db, result, time.monotonic() + 30,
                                    db.begin_run(None), mark_read=True)
-    assert len(calls) == (2 if failure == "detail_denied" else 1)
+    assert len(calls) == (2 if failure in ("detail_denied", "plain_504") else 1)
+    if failure == "plain_504":
+        assert "timestamp=123" in calls[1] and "unread=" not in calls[1]
+    if isinstance(failure, int) or failure == "plain_504":
+        status = 504 if failure == "plain_504" else failure
+        assert any(f"mark 1: http_error(status={status})" in err for err in result["errors"])
     assert "timestamp=123" in calls[0]
     assert not result["marked_read"] and not db.was_marked(1, 123)
     job = db.job_pending("history_head", 1)
-    if failure == "denied":
+    if failure in ("denied", 400, 429):
         assert not probes and job is None
     else:
         assert probes == [1] and "mark 1: post_ack_gap" in result["errors"]

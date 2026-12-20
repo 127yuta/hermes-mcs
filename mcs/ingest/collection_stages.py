@@ -363,8 +363,13 @@ def stage_unread(adapter, ledger, result, deadline, run_id, *,
             except MCSError as e:
                 result["errors"].append(
                     f"mark {p.project_id}: {describe_error(e)}")
-                if not (e.kind in {"network_error", "deadline_exceeded", "timeout",
-                                   "response_too_large", "schema_error", "mark_result_unknown"}
+                # A gateway failure, redirect or missing status cannot prove
+                # the mark was rejected. Keep the original diagnostic above.
+                uncertain_http = e.kind == "http_error" and (
+                    e.status == 408 or not 400 <= (e.status or 0) < 500)
+                if not (uncertain_http
+                        or e.kind in {"network_error", "deadline_exceeded", "timeout",
+                                      "response_too_large", "schema_error", "mark_result_unknown"}
                         or (e.kind == "session_expired" and e.status is None)):
                     continue
             else:

@@ -531,7 +531,7 @@ class MCSAdapter(MCSReadMixin, MCSAuthenticationMixin):
         except MCSError as e:
             # Only a rejected unread filter on a verified cap-cleared
             # snapshot permits a plain mark. Never replay an uncertain GET.
-            if not (fallback_plain and e.kind == "http_error"):
+            if not (fallback_plain and e.kind == "http_error" and e.status == 400):
                 raise
             self._get(path, params, retries=0)
         try:
