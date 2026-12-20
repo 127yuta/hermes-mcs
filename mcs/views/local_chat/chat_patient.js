@@ -40,6 +40,7 @@ async function openChatReview(cs, opener, restore = {}) {
     cs.generation === generation && ids.includes(cs.project) && ids.join(",") === cs.unit?.join(",") &&
     visibleChannel(room) && (ctx.patient == null || scopeAllowsPatient(ctx.patient));
   if (!active()) return;
+  ++chatOpenTurn; // This choice supersedes any pending patient-info navigation.
   const panel = el("div", null, "chat-review",
     el("p", "経過を読込中…", "hc-quiet is-loading", {role: "status"}));
   const request = openItemPanel(panel, opener);
@@ -56,7 +57,7 @@ async function openChatReview(cs, opener, restore = {}) {
   };
   const linked = candidate => ctx.current() && candidate?.kind === room.kind && sameChannel(candidate, room);
   const get = (kind, params, signal) => patientApi(kind, scopeParams({patient: ctx.patient, ...params}), signal);
-  ctx.sheet = {chatPatient: ctx, room, current: ctx.current, read: async (...args) => {
+  ctx.sheet = {chatPatient: ctx, room, scope: hc.scope, current: ctx.current, read: async (...args) => {
     try {
       return await readLinkedPost(room, ctx.patient, linked, get, ...args);
     } catch (error) {
@@ -94,17 +95,15 @@ async function openChatReview(cs, opener, restore = {}) {
   };
   ctx.sourceTurn = 0;
   try {
-    const data = await chatQueueSideRead(cs, async signal => {
-      const combined = combineSignals(signal, controller?.signal);
-      try {return await get("hc/patient-workspace", {project: cs.project, part: "chat"}, combined.signal);}
-      finally {combined.release();}
-    }, live);
+    // The detail panel stays visible even when the user maximizes another column.
+    const data = await chatQueueSideRead(null,
+      () => get("hc/patient-workspace", {project: cs.project, part: "chat"}, controller?.signal), live);
     if (!live()) return;
     if (!chatReviewMatches(data, ctx)) {
       panel.replaceChildren(el("p", "患者と投稿元を照合できませんでした。", "state-note", {role: "alert"}));
       return;
     }
-    ctx.patient = data.patient.patient_id;
+    ctx.patient = ctx.sheet.patient = data.patient.patient_id;
     ctx.name = data.patient.name;
     $("detail-title").textContent = ctx.name;
     $("detail-position").textContent = "患者ID " + ctx.patient + " ・ " + ids.map(id => "MCS ID " + id).join(" / ");

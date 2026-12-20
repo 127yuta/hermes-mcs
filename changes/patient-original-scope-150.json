@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "患者の経過から添付原本を開くときに担当範囲と部屋を再確認",
+  "summary": "チャットの患者経過や患者別タイムラインを表示した後に、患者が選択中の担当範囲から外れたり、紐付く部屋が変わったりした場合は、一覧から添付原本を開けなくなります。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["原本を開く直前に患者と部屋の紐付け、元の投稿と添付の一致を確認します。通常のMCSの部屋から原本を開く操作は変わりません。", "原本を開けない閲覧専用モードでは、ケアボード内の原本へのリンクを表示しません。", "原文からMCSの詳細に移るときも、経過を表示した患者を引き継ぎます。別の列を最大化しても、原文を閉じれば確認していた項目に戻れます。"],
+  "refs": ["mcs/ops/local_chat/local_chat_files.py", "mcs/ops/local_chat/local_chat_homecare.py", "mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/app.js", "mcs/views/local_chat/chat_patient.js"]
+}

@@ -5,7 +5,7 @@ import hmac
 import json
 from pathlib import Path
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import threading
 import time
 from datetime import datetime, timedelta
@@ -303,11 +303,11 @@ def _related_rooms(view, allowed, projects):
     return by_id.values()
 
 
-def sheet_reader(snapshot, allowed):
+def sheet_reader(snapshot, allowed, *, pinned=None):
     """Pin the published room identities and the sheet's MCS cards to one read-only view."""
     @contextmanager
     def read(projects):
-        with closing(View(snapshot)) as view:
+        with (closing(View(snapshot)) if pinned is None else nullcontext(pinned)) as view:
             def render(link, *, timeline=False, cursor=None, section=None, page=None,
                        part=None, source=None, message=None, review=False):
                 from patient_brief import VISIT_SECTIONS
@@ -326,8 +326,10 @@ def sheet_reader(snapshot, allowed):
                 if part is not None:
                     # A post id from the other half of a merged channel must not redirect this read.
                     local_chat_view.require_project(source, scope)
-                    if len(ids) > 1:
+                    if len(ids) > 1 or part == "original":
                         view._require_message(source, message)
+                    if part == "original":
+                        return
                     if part == "meds":
                         return local_chat_view.panel(view, scope, source, part, page=page, message_id=message)
                     return local_chat_view.read(view, scope, part, source, message_id=message, cursor=cursor)

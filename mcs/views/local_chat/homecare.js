@@ -998,7 +998,7 @@ function showPatientTimeline(patientId, room, current, first) {
     return null;
   }
   const readPost = (...args) => readLinkedPost(room, patientId, linked, readLinked, ...args);
-  return loadTimeline({room, current, readPage, readPost});
+  return loadTimeline({room, patient: patientId, current, readPage, readPost});
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current, section = "", listed = null, fullSheet = false) {

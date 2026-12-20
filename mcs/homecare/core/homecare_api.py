@@ -4,6 +4,7 @@ Module routes will live under api/hc/<module>/ and reach core records only throu
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import functools
 import hashlib
 from itertools import islice
@@ -596,21 +597,40 @@ def _sheet_page(page):
     return int(page)
 
 
-def _read_sheet_post(db, params, ctx):
-    """Read a post from its original room, only while the chart still displays that room."""
-    patient_id, projects = _sheet_sources(db, params, ctx)
+@contextmanager
+def _sheet_post_source(db, params, ctx, *, chat=False):
+    patient_id, projects = _sheet_sources(db, params, ctx, workspace=chat)
     source, message = _id(params.get("project")), _id(params.get("message"))
-    part = params.get("part")
-    if (part not in ("evidence", "thread", "attachments", "meds")
-            or "cursor" in params and (part not in ("thread", "attachments") or not params["cursor"])
-            or "page" in params and part != "meds"):
-        raise ValueError("bad_request")
     if source not in projects or ctx.allowed is not None and source not in ctx.allowed:
         raise ValueError("project_not_allowed")
     with ctx.sheet_reader(projects) as (rooms, render):
         channel = _sheet_channel(db, patient_id, rooms, (), ctx.allowed)
         if source not in channel.get("project_ids", (channel.get("project_id"),)):
             raise ValueError("project_not_allowed")
+        if chat and channel.get("kind") != "patient_room":
+            raise ValueError("project_not_allowed")
+        yield patient_id, channel, render, source, message
+
+
+def require_sheet_attachment(db, params, *, allowed, sheet_reader, projects, chat):
+    """Recheck the displayed patient and complete channel before opening an original."""
+    ctx = homecare_registry.context(allowed=allowed, sheet_reader=sheet_reader)
+    with read_snapshot(db):
+        _require_patient_params_in_scope(db, allowed, params)
+        with _sheet_post_source(db, params, ctx, chat=chat) as (_, channel, render, source, message):
+            if tuple(channel.get("project_ids", [channel["project_id"]])) != projects:
+                raise ValueError("project_not_allowed")
+            render(channel, part="original", source=source, message=message)
+
+
+def _read_sheet_post(db, params, ctx):
+    """Read a post from its original room, only while the chart still displays that room."""
+    part = params.get("part")
+    if (part not in ("evidence", "thread", "attachments", "meds")
+            or "cursor" in params and (part not in ("thread", "attachments") or not params["cursor"])
+            or "page" in params and part != "meds"):
+        raise ValueError("bad_request")
+    with _sheet_post_source(db, params, ctx) as (patient_id, channel, render, source, message):
         data = render(channel, part=part, source=source, message=message,
                       cursor=params.get("cursor"), page=_sheet_page(params.get("page", "0")))
         return {"patient_id": patient_id, "mcs": channel, "data": data,

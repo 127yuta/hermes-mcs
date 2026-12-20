@@ -1731,12 +1731,12 @@ function timelineMatches(channel, data) {
 }
 // Both patient views read the same page of parent posts. Keep the cursor on this
 // view, never on a different patient or on a newly selected tab.
-function loadTimeline({room = null, current = () => true, readPage = null, readPost = null, firstPage = null} = {}) {
+function loadTimeline({room = null, patient = null, current = () => true, readPage = null, readPost = null, firstPage = null} = {}) {
   const project = room ? room.project_id : state.project;
   if (!project) return;
   const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status"), signal = replaceRead("main");
   const active = () => request === state.mainRequest && current();
-  const sheet = room ? {room, current: active, read: readPost} : null;
+  const sheet = room ? {room, patient, scope: hc.scope, current: active, read: readPost} : null;
   const tools = $("timeline-tools"), older = $("older");
   let cursor = null;
   timeline.classList.toggle("timeline-embed", Boolean(room));
@@ -1862,7 +1862,8 @@ function detailTools(row, access, info, selected) {
   if (access.room) {
     const jump = el("button", "MCSの詳細で開く", "text-button");
     jump.type = "button";
-    jump.onclick = () => access.current() && openLinkedMessage(row.project_id, row.message_id, {patient: hc.patient, room: access.room});
+    jump.onclick = () => access.current() && openLinkedMessage(row.project_id, row.message_id,
+      {patient: access.sheet.patient, room: access.room});
     actions.append(jump);
   }
   tools.append(actions, medsBody);
@@ -1995,7 +1996,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
     const info = el("div"); info.id = "message-info"; info.initialRow = row;
-    const access = {request, current, project, read, room: sheet?.room, root: source};
+    const access = {request, current, project, read, sheet, room: sheet?.room, root: source};
     original.append(post(source, true, access.room), detailTools(source, access, info, root === row.message_id));
     const selected = row.message_id !== root ? detailReply(row, access, info, true) : null;
     // Only an explicit zero in both counts rules out a missing reply or an incomplete thread.
@@ -2090,7 +2091,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       feedback.replaceChildren();
       let mark;
       for (const file of page.items) {
-        const entry = attachmentEntry(file, source);
+        const entry = attachmentEntry(file, source, row.message_id, access?.sheet);
         list.append(entry);
         mark ||= attachmentSearchMark(entry, file, row.message_id, hit);
       }
@@ -2149,7 +2150,24 @@ const ocrStates = {complete: "作成済み", empty: "文字なし（読み取れ
 const fileErrors = {download_failed: "ダウンロードに失敗", download_too_large: "サイズの上限を超えています", download_empty: "空のファイルでした", disk_full: "保存領域が不足しています", url_not_allowed: "許可されていない取得先です", deadline_exceeded: "時間内に終わりませんでした", network_error: "通信エラー", http_error: "MCS サーバーのエラー", session_expired: "ログインの期限切れ", no_token: "ログインしていません", forbidden: "閲覧が許可されていません", response_too_large: "応答が大きすぎます", db_write_failed: "保存に失敗", rate_limited: "MCS サーバーから時間をおくよう求められました"};
 // Collector error codes in Japanese; an HTTP status keeps its number, anything else is never shown raw.
 const fileErrorText = code => fileErrors[code] || (/^http_\d{3}$/.test(code) ? `MCS サーバーのエラー（HTTP ${code.slice(5)}）` : "理由を判別できません");
-function attachmentEntry(file, project = file?.project_id ?? null) {
+function attachmentOriginalUrl(file, project, message, sheet) {
+  if (!hc.resident || hc.readOnly || !hc.user || file.state !== "downloaded" || file.ocr?.original_available === false) return null;
+  const id = Number(file.attachment_id), valid = value => Number.isSafeInteger(value) && value > 0;
+  if (!valid(id) || !valid(project)) return null;
+  const params = new URLSearchParams({id, project});
+  if (sheet) {
+    const projects = channelIds(sheet.room);
+    if (!valid(sheet.patient) || !valid(message) || !projects.includes(project) || !sheet.scope ||
+        sheet.scope !== hc.scope || (file.message_id != null && file.message_id !== message)) return null;
+    params.set("patient", sheet.patient);
+    params.set("message", message);
+    params.set("projects", projects.join(","));
+    params.set("scope", sheet.scope);
+    params.set("chat", sheet.chatPatient ? "1" : "0");
+  }
+  return "/api/mcs-attachment?" + params;
+}
+function attachmentEntry(file, project = file?.project_id ?? null, message = null, sheet = null) {
   // Every recorded attachment fact: file state and reason, size, OCR state, OCR pages and what was found in them.
   const entry = el("details"), ocr = file.ocr || {}, stored = ["downloaded", "pruned"].includes(file.state);
   entry.append(el("summary", file.name || `添付 ${file.attachment_id}`));
@@ -2160,12 +2178,10 @@ function attachmentEntry(file, project = file?.project_id ?? null) {
       : chip(`文字記録: ${ocrStates[ocr.state] || "状態を確認できません"}`, ["failed", "rejected_by_policy", "unprocessed"].includes(ocr.state) ? "warn" : "muted"));
   if (stored && file.bytes > 0) states.append(chip(fileSize(file.bytes), "muted"));
   entry.append(states);
-  const projectId = Number(project), attachmentId = Number(file.attachment_id);
-  if (file.state === "downloaded" && ocr.original_available !== false &&
-      Number.isSafeInteger(projectId) && projectId > 0 &&
-      Number.isSafeInteger(attachmentId) && attachmentId > 0) {
+  const original = attachmentOriginalUrl(file, Number(project), message, sheet);
+  if (original) {
     const openOriginal = el("a", "原本を開く（新しいタブ）", "text-button", {
-      href: `/api/mcs-attachment?id=${encodeURIComponent(String(attachmentId))}&project=${encodeURIComponent(String(projectId))}`,
+      href: original,
       target: "_blank",
       rel: "noreferrer noopener",
     });
@@ -2173,8 +2189,7 @@ function attachmentEntry(file, project = file?.project_id ?? null) {
   }
   if (file.state !== "downloaded" && file.error && file.error !== "not_recorded") entry.append(el("p", `理由: ${fileErrorText(file.error)}`, "state-note"));
   // An original that cannot be opened here (excluded reading, not fetched, failed, past retention) is checked in its MCS room.
-  const local = file.state === "downloaded" && ocr.original_available !== false;
-  const room = ocr.state === "rejected_by_policy" ? ocr.original_project_url : local ? null : file.mcs_url;
+  const room = ocr.state === "rejected_by_policy" ? ocr.original_project_url : original ? null : file.mcs_url;
   const inMcs = externalLink(room, "MCS で原本を確認する（新しいタブ）", "text-button");
   if (inMcs) entry.append(inMcs);
   if (ocr.state === "complete" && ocr.original_available === false) entry.append(el("p", "原本ファイルは保持期間を過ぎています。文字記録だけが残っています。", "state-note"));

@@ -6265,19 +6265,26 @@ async function checkChatPatientReview() {
   const data = {patient, mcs, review, review_project_ids: [101, 102],
     workspace_modules: {pharmacy: {prescription_events: {items: [rx], total: 1}}}};
   let answer = data, linkedId = 31, column;
+  const oldOpen = sandbox.openLinkedMessage;
+  const auth = {resident: home.resident, user: home.user, readOnly: home.readOnly};
+  const opened = [];
   try {
     a2ForgetUnits();
     home.meta = {...previous, modules: [{name: "pharmacy"}]};
     await a1Open(async (kind, params) => {
-      if (kind === "chats") return a2Column([101, 102], [a2Post(9, 101)]);
+      if (kind === "chats") return params.project === 103 ? a2Column([103], [a2Post(10, 103)]) :
+        a2Column([101, 102], [a2Post(9, 101)]);
       if (kind === "hc/patient-workspace") {calls.push({...params}); return answer;}
       if (kind === "hc/sheet-post") {
         evidence.push({...params});
-        const message = a2Post(params.message, params.project, {reply_count: 0, stored_replies: 0});
-        return {patient_id: linkedId, mcs, data: {message, project_id: params.project, items: []}};
+        const items = [{attachment_id: 84, message_id: params.message, state: "downloaded", name: "合成書類"}];
+        const message = a2Post(params.message, params.project, {reply_count: 0, stored_replies: 0, attachments: items});
+        return {patient_id: linkedId, mcs, data: {message, project_id: params.project, items}};
       }
       return {items: [], next_cursor: null};
-    }, {cols: [101]});
+    }, {cols: [101, 103]});
+    Object.assign(home, {resident: true, user: {staff_id: 7}, readOnly: false});
+    sandbox.openLinkedMessage = (project, id, source) => opened.push([project, id, source.patient]);
     column = a1Col("p101");
     const button = column.querySelector(".chat-review-open"), detail = byId("detail-content");
     assert.equal(calls.length, 0, "no panel reads while opening the deck");
@@ -6319,15 +6326,30 @@ async function checkChatPatientReview() {
     group.open = true;
     group.ontoggle();
     await group.querySelector(".chat-review-source").onclick();
-    assert.equal(evidence.length, 1);
+    assert.deepEqual(evidence.map(item => item.part), ["evidence", "attachments"]);
     assert.equal(evidence[0].project, 102);
     assert.equal(evidence[0].message, 14);
     assert.equal(evidence[0].part, "evidence");
     assert.equal(evidence[0].patient, 31);
     assert.ok(detail.querySelector(".post-original").open);
     assert.equal(byId("detail-title").textContent, patient.name);
+    const action = label => find(detail, item => item.tagName === "button" && item.textContent === label);
+    const previousPatient = home.patient;
+    for (const selected of [null, 42]) {
+      home.patient = selected;
+      await action("MCSの詳細で開く").onclick();
+    }
+    home.patient = previousPatient;
+    assert.deepEqual(opened, [[102, 14, 31], [102, 14, 31]]);
+    assert.ok(action("添付・記録の状態"));
+    const href = find(byId("message-info"), item => item.tagName === "a" && item.href.includes("mcs-attachment"))?.href;
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(href.split("?")[1])),
+      {id: "84", project: "102", patient: "31", message: "14", projects: "101,102", scope: "all", chat: "1"});
+    a1Run('chatMaximize("p103")');
     a1Run("closeDetailByReader()");
     await a1Flush();
+    assert.ok(detail.querySelector(".chat-review-source"), "a maximized sibling must not stall the visible panel");
+    a1Run("chatRestoreLayout({focus:false})");
     assert.equal(calls.at(-1).patient, 31, "return is pinned to the original ledger patient");
     assert.equal(document.activeElement, detail.querySelector(".chat-review-source"));
     const reply = detail.querySelector(".review-replies");
@@ -6363,6 +6385,8 @@ async function checkChatPatientReview() {
     assert.doesNotMatch(content(detail), /合成の注意|合成の記載/);
   } finally {
     home.meta = previous;
+    sandbox.openLinkedMessage = oldOpen;
+    Object.assign(home, auth);
     await a2Close(saved);
   }
 }
@@ -6374,7 +6398,7 @@ async function checkChatPatientInfo() {
     sandbox.openPatient = id => picked.push(id);
     await a1Open(async (kind, params) => {
       if (kind === "hc/linked") {calls.push([params.project, params.header]); return header;}
-      if (kind === "chats") return {items: [a1Post(9)], next_cursor: null, replies: []};
+      if (kind === "chats") return a2Column([101], [a2Post(9, 101)]);
       return {items: [], next_cursor: null};
     }, {cols: [101]});
     const button = a1Col("p101").querySelector(".chat-patient-info");
@@ -6394,6 +6418,13 @@ async function checkChatPatientInfo() {
     await pending;
     assert.deepEqual(picked, [31], "a shared room, missing link or superseded request cannot select a person");
     assert.equal(button.disabled, false);
+    header = new Promise(done => {resolve = done;});
+    const delayed = button.onclick();
+    await a1Col("p101").querySelector(".chat-review-open").onclick();
+    resolve({kind: "patient_room", patient: {patient_id: 32}});
+    await delayed;
+    assert.deepEqual(picked, [31], "a late patient link must not displace the user's review panel");
+    a1Run("closeDetail()");
   } finally {
     sandbox.openPatient = original;
     await a2Close(saved);
@@ -15185,7 +15216,8 @@ async function checkSheetPost(patient) {
     body_state: "full", patient_context: [], stored_replies: 0, reply_count: 1, attachments: []};
   const answer = data => ({patient_id: patient.patient_id, mcs: room, data: {project_id: 102, ...data}});
   const timeline = byId("timeline"), detail = byId("detail-content"), requests = [];
-  const previous = run("state.project");
+  const previous = run("state.project"), home = run("hc");
+  const auth = {resident: home.resident, user: home.user, readOnly: home.readOnly};
   let change = "", unblock;
   sandbox.api = async (kind, params) => {
     assert.equal(params.patient, patient.patient_id);
@@ -15197,7 +15229,7 @@ async function checkSheetPost(patient) {
       {...post, message_id: 27, parent_id: 23, body_text: "合成の返信", attachments: [{state: "failed", count: 1}]}
     ]});
     if (params.part === "attachments") return answer({items: [
-      {attachment_id: 30, message_id: params.message, state: "failed", name: "合成の添付.pdf"}
+      {attachment_id: 30, message_id: params.message, state: "downloaded", name: "合成の添付.pdf"}
     ]});
     if (params.part === "meds") return answer({panel: {title: "返信の薬剤", items: []}});
     const data = answer({message: {...post, body_text: "照合済みの投稿"}});
@@ -15235,7 +15267,12 @@ async function checkSheetPost(patient) {
     await detail.querySelector(".read-problem").querySelector("button").onclick();
     const reply = detail.querySelector(".thread-reply");
     assert.match(content(reply), /合成の返信/);
+    Object.assign(home, {resident: true, user: {staff_id: 7}, readOnly: false});
     await button(reply, "添付・記録の状態").onclick();
+    const href = find(byId("message-info"), item => item.tagName === "a" && item.href.includes("mcs-attachment"))?.href;
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(href.split("?")[1])),
+      {id: "30", project: "102", patient: String(patient.patient_id), message: "27", projects: "101,102",
+        scope: home.scope, chat: "0"});
     assert.match(content(byId("message-info")), /合成の添付.pdf/);
     await button(reply, "この返信の薬剤").onclick();
     assert.match(content(reply), /返信の薬剤/);
@@ -15247,7 +15284,7 @@ async function checkSheetPost(patient) {
     assert.doesNotMatch(content(detail), /照合済みの投稿/);
     assert.deepEqual(requests, [["evidence", 23]], "a closed detail cannot trigger further reads");
     checkPostReference(post, room);
-  } finally {run("closeDetail()");}
+  } finally {Object.assign(home, auth); run("closeDetail()");}
 }
 function checkPostReference(post, room) {
   const {notifEnabled, openQuickMessageDialog, openQuickTaskDialog} = sandbox;
@@ -17018,7 +17055,20 @@ async function checkAdminUx() {
   // Attachments: the original opens in a new tab, and one that cannot be opened here points to its MCS room.
   const entry = file => run("attachmentEntry")(file, 1);
   const linkOf = node => find(node, item => item.tagName === "a");
-  assert.equal(linkOf(entry({attachment_id: 1, state: "downloaded", ocr: {}})).textContent, "原本を開く（新しいタブ）");
+  const session = run("hc"), file = {attachment_id: 1, state: "downloaded", ocr: {}};
+  const savedAuth = {resident: session.resident, user: session.user, readOnly: session.readOnly};
+  try {
+    Object.assign(session, {resident: true, user: {staff_id: 7}, readOnly: false});
+    assert.equal(linkOf(entry(file)).textContent, "原本を開く（新しいタブ）");
+    assert.equal(linkOf(entry(file)).href, "/api/mcs-attachment?id=1&project=1");
+    const original = run("attachmentOriginalUrl");
+    assert.equal(original(file, 1, 2, {room: {project_id: 1}, scope: session.scope}), null);
+    assert.equal(original(file, 1, 2, {patient: 7, room: {project_id: 3}, scope: session.scope}), null);
+    session.readOnly = true;
+    assert.equal(linkOf(entry(file)), null);
+    Object.assign(session, {resident: false, readOnly: false});
+    assert.equal(linkOf(entry(file)), null);
+  } finally {Object.assign(session, savedAuth);}
   for (const state of ["failed", "pending", "pruned"]) {
     const link = linkOf(entry({attachment_id: 2, state, mcs_url: "https://example.invalid/projects/medical/1", ocr: {}}));
     assert.equal(link?.textContent, "MCS で原本を確認する（新しいタブ）", state);

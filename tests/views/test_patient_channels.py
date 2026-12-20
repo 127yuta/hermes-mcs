@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import dataclasses
+from io import BytesIO
 import json
 from pathlib import Path
 import shutil
@@ -9,7 +10,7 @@ import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 import attachment_ocr
@@ -20,9 +21,11 @@ import homecare_mcs_import
 import homecare_modules
 import homecare_records
 import homecare_store
+import homecare_team
 import homecare_visits
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import ledger
+import local_chat_files
 import local_chat_homecare
 import local_chat_view as chat
 import mcs_local_chat as server
@@ -973,6 +976,48 @@ class PatientChannelsTest(unittest.TestCase):
         homecare_mcs_import.sync(db, patient_channels.rooms(self.view.db, None),
                                  registry=registry, generation="synthetic")
         return app, db, homecare_links.patient_of(db, 11)
+
+    def test_original_rechecks_patient_scope_channel_and_exact_attachment_before_open(self):
+        app, db, patient = self._sheet_app()
+        app.tailnet_host = "synthetic"
+        actor = homecare_records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                                        actor=None, registry=app.homecare_registry)["staff_id"]
+        assignment = homecare_team.assign(db, app.homecare_registry, patient, actor, "pharmacy.primary_pharmacist",
+                                          expected_assignments=[], actor=actor)
+        handler = Mock(server=app, user={"staff_id": actor})
+        handler._view.side_effect = lambda: closing(mcs_view.View(app.snapshot))
+        opened = self.enterContext(patch.object(local_chat_files, "_open_mcs_file",
+                                               side_effect=lambda *_: (BytesIO(b"%PDF-"), b"%PDF-")))
+        params = dict(id=2, project=22, patient=patient, projects="11,22", message=4, chat=1, scope="mine")
+
+        def check(code, query):
+            opened.reset_mock()
+            handler.reset_mock()
+            local_chat_files.mcs_attachment(handler, query)
+            if code == 200:
+                opened.assert_called_once()
+                handler._audit.assert_called_once()
+                self.assertEqual(handler._send.call_args.args[0], code)
+            else:
+                opened.assert_not_called()
+                self.assertEqual(handler._error.call_args.args[0], code)
+
+        check(200, urlencode(params))
+        check(200, urlencode(dict(params, chat=0)))
+        for key in params:
+            check(400, urlencode({k: v for k, v in params.items() if k != key}))
+        for extra in ({"chat": 2}, {"scope": ""}, {"actor": actor}, {"projects": "22,22"},
+                      {"projects": "11,22,33"}, {"message": 0}):
+            check(400, urlencode({**params, **extra}))
+        check(400, urlencode(params) + "&scope=all")
+        for extra in ({"message": 2}, {"project": 11}, {"projects": "22"}, {"patient": homecare_links.patient_of(db, 33)}):
+            check(404, urlencode({**params, **extra}))
+        homecare_team.end(db, app.homecare_registry, assignment, actor=actor)
+        check(404, urlencode(params))
+        homecare_links.unlink(db, patient, 11, actor=actor)
+        check(404, urlencode(dict(params, scope="all", chat=0)))
+        check(200, "id=2&project=22")
+        check(200, "id=2")
 
     def test_sheet_post_reads_both_origins_in_place_and_records_the_visible_channel(self):
         app, _, patient = self._sheet_app()
