@@ -127,6 +127,71 @@ def test_known_and_repeated_items_are_counted_and_dropped():
     assert echo == 0 and len(quoted['patient_context']) == 2
 
 
+@pytest.mark.parametrize("variant", ["居室は101号。", "居室は １０１号。"])
+def test_known_quote_belongs_only_to_its_source_position_across_chunks(variant):
+    quote = "居室は１０１号。"
+    body = "本人の状況。" + quote + "\n\n" + "合成の記録。" * 520 + "\n\n家族の状況。" + variant
+    item = {"category": "living", "subject": "patient", "text": quote, "evidence": quote}
+    source = _source(body, [item])
+    requests = []
+
+    def empty(payload):
+        requests.append(payload)
+        return {"new": []}
+
+    saved, facts = {}, []
+    for _ in plan.scan_chunks(body):
+        previous = saved
+        saved = patient_context_scan.scan_source(source, previous, "w", answer_for=empty, clock=lambda: 1)
+        facts.extend(saved["facts"])
+    assert saved["complete"] and len(requests) > 1
+    assert requests[0]["known"] == [[1, "living", "patient", []]]
+    assert all(not payload["known"] for payload in requests[1:])
+    assert facts == plan.source_facts(source, [item], workday_id="w", discovery="new_report", found_at=1)
+    assert len(facts) == 1 and facts[0]["evidence_span"] == [body.index(quote), body.index(quote) + len(quote)]
+
+    # A real answer at the other position still has its own subject, span and ID.
+    def family(payload):
+        index = next(i for i, text in payload["units"] if text.strip() == variant)
+        return {"new": [{"u": [index], "category": "living", "subject": "family", "details": []}]}
+
+    retried = patient_context_scan.scan_source(source, previous, "w", answer_for=family, clock=lambda: 2)
+    fact, = retried["facts"]
+    assert fact["reported_subject"] == "family" and fact["id"] != facts[0]["id"]
+    assert fact["evidence_span"] == [body.index(variant), len(body)]
+    assert plan.validated_source_facts(source, [fact]) == [fact]
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_split_does_not_reassign_a_crossing_or_ambiguous_original(ambiguous):
+    quote = "合成の記述。"
+    body = quote * 2
+    evidence = quote if ambiguous else body
+    item = {"category": "living", "subject": "patient", "text": evidence, "evidence": evidence}
+    source = _source(body, [item])
+
+    def answer(payload):
+        if len(payload["units"]) > 1:
+            raise ValueError("patient_context_length_stop")
+        assert not payload["known"]
+        return {"new": []}
+
+    def step(saved):
+        return patient_context_scan.scan_source(source, saved, "w", answer_for=answer, clock=lambda: 1)
+
+    split = step({})
+    first = step(split)
+    last = step(first)
+    assert not split["complete"] and first["chunk_span"] == [0, len(quote)]
+    assert last["complete"] and last["facts"] == [] and step(first) == last
+    if ambiguous:
+        assert first["facts"] == []
+    else:
+        fact, = first["facts"]
+        assert fact["evidence_span"] == [0, len(body)] and fact["discovery"] == "new_report"
+        assert plan.validated_source_facts(source, [fact]) == [fact]
+
+
 def test_known_item_quoting_part_of_a_sentence_is_an_echo_of_that_sentence():
     units = plan.scan_units(BODY)
     # LLM-extracted evidence may quote most of a sentence but not all of it (rule extraction quotes

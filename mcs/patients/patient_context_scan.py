@@ -237,7 +237,6 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
     if any(stops):
         # a single sentence whose answer stopped: its grounded items stay, the rest is a gap
         add_dropped({"truncated": 1})
-    items += checked
     if metrics is not None:
         metrics.setdefault("rejected", 0)
         metrics["repairs"] = repairs - prior_repairs
@@ -245,7 +244,8 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
         metrics["detail_cut"] = cut_total
     facts = {f["id"]: f for f in original if offset <= f["evidence_span"][0] < offset + len(chunk)}
     known = {f["id"] for f in original}
-    for fact in context_plan.source_facts(source, items, workday_id=workday_id, discovery="backfill_found", offset=offset, chunk=chunk, found_at=clock()):
+    # The originals already have source positions. Only new answers use chunk-relative positions.
+    for fact in context_plan.source_facts(source, checked, workday_id=workday_id, discovery="backfill_found", offset=offset, chunk=chunk, found_at=clock()):
         if source_repair is not None and fact["id"] in source_repair.get("historical_by_id", {}):
             # A Karte moving into history changes display placement, not the
             # meaning of an existing support question or its original answer.
