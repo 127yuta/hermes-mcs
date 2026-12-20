@@ -234,6 +234,15 @@ def test_unknown_kind_shrinkage_carries_the_wrong_partner_caution(db):
     assert "比べる相手が違うためかもしれません" not in text
 
 
+def test_total_difference_survives_six_significant_digits():
+    line = {"drug_name": "合成薬", "dose": "", "usage": "", "line_kind": "topical",
+            "total_quantity": 1.000001, "total_unit": "g"}
+    change, = copying.compare_lines([line], [{**line, "total_quantity": 1.000002}])
+    assert "1.000001g" in change and "1.000002g" in change
+    assert copying._line_text({**line, "total_quantity": 1e-7}).endswith("0.0000001g")
+    assert copying._line_text({**line, "total_quantity": 10.0}).endswith("10g")
+
+
 def test_reordered_identical_lines_are_no_difference(db):
     actor = _staff(db)
     patient = _patient(db, actor)

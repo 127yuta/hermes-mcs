@@ -1,6 +1,7 @@
 """処方の内容を決まった書式の文字にする。同じ処方からは同じ文字が出る。推論は使わない。"""
 from __future__ import annotations
 
+from decimal import Decimal
 import hashlib
 import json
 
@@ -22,7 +23,12 @@ def _voided_head(rx):
 
 
 def _total(line):
-    return f"{line['total_quantity']:g}{line.get('total_unit') or ''}" if line.get("total_quantity") is not None else ""
+    quantity = line.get("total_quantity")
+    if quantity is None:
+        return ""
+    # The text also determines whether two totals differ. Preserve the stored precision without exponents.
+    amount = format(Decimal(str(quantity)), "f").removesuffix(".0")
+    return amount + (line.get("total_unit") or "")
 
 
 def _count(line):

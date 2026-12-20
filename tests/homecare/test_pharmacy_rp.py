@@ -166,6 +166,10 @@ def test_rp_numbers_are_all_or_none_consecutive_and_share_the_usage(ledger):
 
 
 @pytest.mark.parametrize("line, field", [
+    *[(_rp_line("合成錠", 1, daily_quantity=n, quantity_unit="錠"), "lines.1.daily_quantity")
+      for n in (float("nan"), float("inf"), 10**350)],
+    *[(_prn_line("合成頓", 1, total_quantity=n), "lines.1.total_quantity")
+      for n in (float("nan"), float("inf"), 10**350)],
     (_rp_line("合成錠", 1, times=3), "lines.1.times"),                                 # 回数は頓用だけ
     (_rp_line("合成錠", 1, total_quantity=14, total_unit="錠"), "lines.1.total_quantity"),  # 定時の内服に総量は無い
     (_rp_line("合成錠", 1, route="intravenous"), "lines.1.route"),                    # 経路は注射だけ

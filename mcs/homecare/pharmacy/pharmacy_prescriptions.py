@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 
@@ -115,22 +116,26 @@ def _clean_line(line, bad, where):
     row["per_day"] = line.get("per_day")
     if row["per_day"] is not None and (type(row["per_day"]) is not int or not 1 <= row["per_day"] <= 24):
         errors.append("per_day")
-    row["daily_quantity"] = line.get("daily_quantity")
-    if row["daily_quantity"] is not None:
-        if isinstance(row["daily_quantity"], bool) or not isinstance(row["daily_quantity"], (int, float)) or row["daily_quantity"] <= 0:
-            errors.append("daily_quantity")
-        else:
-            row["daily_quantity"] = float(row["daily_quantity"])
+    for field in ("daily_quantity", "total_quantity"):
+        amount = line.get(field)
+        row[field] = None
+        if amount is None:
+            continue
+        if type(amount) not in (int, float) or amount <= 0:
+            errors.append(field)
+            continue
+        try:
+            number = float(amount)
+        except OverflowError:
+            errors.append(field)
+            continue
+        if not math.isfinite(number):
+            errors.append(field)
+            continue
+        row[field] = number
     row["quantity_unit"] = text_field(line, errors, "quantity_unit", 10)
     if row["daily_quantity"] is not None and not row["quantity_unit"]:
         errors.append("quantity_unit")
-    row["total_quantity"] = line.get("total_quantity")
-    if row["total_quantity"] is not None:
-        if isinstance(row["total_quantity"], bool) or not isinstance(row["total_quantity"], (int, float)) or row["total_quantity"] <= 0:
-            errors.append("total_quantity")
-            row["total_quantity"] = None
-        else:
-            row["total_quantity"] = float(row["total_quantity"])
     for field, limit in (("total_unit", 10), ("route", 20), ("administration", 100), ("pack_exclusion", 20),
                          ("pack_exclusion_note", 100), ("kind_source", 10)):
         row[field] = text_field(line, errors, field, limit)
