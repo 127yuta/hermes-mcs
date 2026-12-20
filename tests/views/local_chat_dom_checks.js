@@ -21900,6 +21900,47 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
     assert.ok(again.disabled && !uncertain.querySelector(".rx-main-area").inert);
     assert.equal(reloads, 1, "an incomplete receipt is not a confirmed record");
 
+    const holder = new Element("div");
+    const stale = h.run("rxForm")(1, waiting, () => {});
+    holder.append(stale);
+    await settle();
+    const rejected = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+    h.writes["pharmacy/prescription.confirm-periods"] = rejected;
+    h.answers["hc/pharmacy/prescriptions"] = {items: [waiting]};
+    const retry = button(stale, "服用期間を確定する（薬剤師）");
+    await retry.onclick(); await settle();
+    assert.equal(retry.disabled, false);
+    const latest = {...waiting, version: 4, note: "合成の訂正"};
+    for (const key of ["patient", "actor", "view"]) {
+      let finish;
+      h.answers["hc/pharmacy/prescriptions"] = () => new Promise(resolve => {finish = resolve;});
+      const before = h.reviews.length, previous = h.model[key];
+      const pending = retry.onclick(); await settle();
+      h.model[key] = 99;
+      finish({items: [latest]});
+      await pending; await settle();
+      h.model[key] = previous;
+      assert.equal(h.reviews.length, before + 1, "no stale conflict dialog after changing " + key);
+    }
+    h.answers["hc/pharmacy/prescriptions"] = {items: [latest]};
+    h.writes["pharmacy/prescription.update"] = rejected;
+    const note = stale.querySelector('[name="note"]');
+    h.type(stale, "合成の入力", note);
+    h.review(options => options.collect ? options.collect() : false);
+    await stale.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(h.reviews.at(-1).accept, "入力を破棄して最新を開く");
+    assert.equal(note.value, "合成の入力");
+    assert.equal(holder.firstChild, stale);
+    assert.equal(h.updated().length, 1);
+    h.review(options => options.collect ? options.collect() : true);
+    await stale.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(holder.firstChild.querySelector('[name="note"]').value, latest.note);
+    assert.equal(h.updated().length, 2);
+    h.answers["hc/pharmacy/prescriptions"] = {items: [{...latest, version: 5, voided_at: 1796000000}]};
+    await button(holder.firstChild, "服用期間を確定する（薬剤師）").onclick(); await settle();
+    assert.match(content(holder), /取消済みの処方/);
+    assert.equal(holder.querySelector(".rx-form"), null);
+
     // A line without its start: guidance with the count, and no confirmation button.
     const partial = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
     partial.lines[3].started_on = null;

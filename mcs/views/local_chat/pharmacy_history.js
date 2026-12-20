@@ -438,8 +438,16 @@ function rxVisitCandidates(rx, reload) {
   return box;
 }
 
-function rxEntry(rx, reload) {
+function rxEntry(rx, reload, initial = "read") {
   const item = el("details", null, "rx-record");
+  // Replace this entire history entry: all its actions close over the same reviewed version.
+  const openLatest = latest => {
+    const next = rxEntry(latest, reload, latest.voided_at ? "read" : "edit");
+    item.parentNode.insertBefore(next, item);
+    item.remove();
+    next.open = true;
+    next.querySelector("summary")?.focus();
+  };
   const actor = hc.staff.find(person => person.staff_id === rx.voided_by);
   const reason = RX_VOID_KINDS[rx.void_kind] || rx.void_kind;
   const headline = rxHeadline(rx, reason);
@@ -453,10 +461,10 @@ function rxEntry(rx, reload) {
     ].filter(Boolean).join(" ／ "), "hc-caution"));
     const panels = new Map([["read", ["内容", () => {
       const view = rxReadView(rx);
-      if (!rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view));
+      if (!rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);
-    if (!rx.voided_at) panels.set("edit", ["直す", () => rxForm(rx.patient_id, rx, reload)]);
+    if (!rx.voided_at) panels.set("edit", ["直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})]);
     // The draft is a create path, so it shares the create entries' CSS gate: hidden on narrow
     // screens and back when the tablet rotates — a one-time script decision could not do both.
     if (rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => {
@@ -468,7 +476,7 @@ function rxEntry(rx, reload) {
     if (!rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx, reload)]);
     if (rx.voided_at) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
     else panels.set("void", ["取り消す", () => rxVoidForm(rx, reload)]);
-    recordTasks(content, `処方ID ${rx.prescription_id}`, "rx", panels, "read", reload);
+    recordTasks(content, `処方ID ${rx.prescription_id}`, "rx", panels, initial, reload);
   };
   return item;
 }

@@ -286,7 +286,33 @@ function rxProfession() {
 function rxPeriodConfirmed(record, actor) {
   return record.period_confirmed_by === actor && Number.isFinite(record.period_confirmed_at) && record.period_confirmed_at > 0;
 }
-function rxConfirmation(patientId, record, onSaved, form, lock = null) {
+function rxConflictScope(form, patientId) {
+  const {actor, user, scope, scopeResolved, view, mode, patient} = hc;
+  return () => form.isConnected && rxShown(form) && actor === hc.actor && user === hc.user &&
+    scope === hc.scope && scopeResolved === hc.scopeResolved && view === hc.view && mode === hc.mode &&
+    patient === hc.patient && (!patient || patient === patientId) && scopeAllowsPatient(patientId);
+}
+async function rxResolveConflict(record, active, label, open, sameVersion, editing = false) {
+  if (!active()) return;
+  const {patient_id: patient, prescription_id: id} = record;
+  const result = await api("hc/pharmacy/prescriptions", {patient, id}).catch(() => null);
+  if (!active()) return;
+  const latest = result?.items?.[0];
+  if (latest?.patient_id !== patient || latest.prescription_id !== id ||
+      !Number.isSafeInteger(latest.version) || latest.version < record.version || !Array.isArray(latest.lines)) {
+    label.textContent = "最新の処方を確認できませんでした。入力を残しています。もう一度お試しください。";
+    return;
+  }
+  if (!latest.voided_at && latest.version === record.version) return sameVersion();
+  label.textContent = (latest.voided_at ? "処方が取り消されました。" : "処方が変更されました。") +
+    (editing ? "入力は保存していません。" : "今回の確定操作は反映されていません。");
+  const fields = [...rxIdentity(latest), ["版", `第${record.version}版 → 第${latest.version}版`]];
+  if (latest.note) fields.push(["最新のメモ", latest.note]);
+  const accepted = await reviewAction({title: latest.voided_at ? "取り消された処方" : "最新の処方を確認",
+    fields, controls: [rxTable(latest.lines, latest)], accept: editing ? "入力を破棄して最新を開く" : "最新を開く"});
+  if (accepted && active()) await open(latest);
+}
+function rxConfirmation(patientId, record, onSaved, form, lock = null, open = onSaved) {
   const area = el("div", null, "rx-period-status");
   if (record.period_confirmed_at) {
     area.append(el("p", "服用期間は確定済みです。日付・日数・服用間隔の変更後は再確定が必要です。", "hc-quiet"));
@@ -308,9 +334,10 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null) {
     const review = form.reviewPatient();
     if (!review) {label.textContent = RX_PATIENT_CHANGED; return;}
     const actor = hc.actor;
+    const active = rxConflictScope(area, patientId);
     const accepted = await reviewAction({title: "保存済みの服用期間を確認", fields: [...rxIdentity(record), ...form.allergyFields()],
       controls: [rxTable(record.lines, record)], accept: "服用期間を確定"});
-    if (!accepted || !confirm.isConnected || actor !== hc.actor || !ready()) return;
+    if (!accepted || !active() || !ready()) return;
     if (JSON.stringify(review) !== JSON.stringify(form.reviewPatient())) {
       label.textContent = "患者情報が変わりました。もう一度確認してください。";
       return;
@@ -325,8 +352,13 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null) {
       label.textContent = "服用期間を確定しました。";
       if (confirm.isConnected) await refreshAfterWrite(() => onSaved(saved));
     } catch (error) {
+      if (!active()) {confirm.disabled = error.code === "outcome_unknown"; return;}
       label.textContent = error.message;
-      confirm.disabled = ["version_conflict", "outcome_unknown"].includes(error.code);
+      if (["version_conflict", "prescription_voided"].includes(error.code)) await rxResolveConflict(record, active, label, open, async () => {
+        label.textContent = "患者情報を読み直します。内容を確認してから再度確定してください。";
+        await form.querySelector(".rx-allergies").reload();
+      });
+      confirm.disabled = error.code === "outcome_unknown";
     } finally {lock?.(false);}
   };
   area.append(restrictToActor(confirm, rxProfession));
@@ -891,12 +923,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
     form.setAttribute("aria-busy", String(state));
     refreshNext();
   };
+  const openLatest = latest => {
+    trackEditor(form, false);
+    if (options.openLatest) return options.openLatest(latest);
+    const next = latest.voided_at ? rxReadView(latest) : rxForm(patientId, latest, onSaved, {used: [...usedSources]});
+    if (latest.voided_at) next.prepend(el("p", "取消済みの処方", "hc-caution"));
+    form.parentNode.insertBefore(next, form);
+    form.remove();
+    next.querySelector("input:not([disabled])")?.focus();
+  };
   // Confirmation is another write of this prescription. A continuation stays open and must
   // edit the confirmed version even when refreshing the history fails.
   const confirmation = remaining => rxConfirmation(patientId, current, confirmed => {
     current = confirmed;
     return onSaved(current, {remaining});
-  }, form, lock);
+  }, form, lock, openLatest);
   if (current) after.append(confirmation([]));
   function recheckPatient() {
     const retry = el("button", "患者情報を読み直す", "text-button rx-reload-person", {type: "button"});
@@ -918,6 +959,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (busy || save.disabled) {if (held()) message.textContent = nextText.textContent; return;}
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
     const actor = hc.actor;
+    const active = rxConflictScope(form, patientId);
     menu.close(false);
     problems.clear(); message.textContent = ""; message.dataset.tone = "";
     const review = form.reviewPatient();
@@ -1013,21 +1055,24 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const key = !current && newRequestKey();
       const at = Date.now();
       if (key) body.request_key = at + "-" + key;
-      return send({op, body, actor, before, review, checked, at});
+      return send({op, body, active, actor, before, review, checked, at});
     } catch (error) {
-      return reportFailure(error);
+      return reportFailure(error, active);
     }
   };
-  const reportFailure = async error => {
+  const reportFailure = async (error, active) => {
+    const conflict = error.code === "version_conflict" || (current && error.code === "prescription_voided");
+    if (conflict && !active()) {lock(false); return;}
     saveFailed(error, save, message, !current);
     blocked = save.disabled;
     if (!current && selectedSource && error.code === "version_conflict") {
       await loadSources();
       message.textContent = "患者または前回の処方が変わったため、登録していません。入力を残しています。" + sourceAdvice();
     }
-    if (error.code === "version_conflict") {
+    if (conflict) {
       if (!current && !copiedFrom) message.textContent = "患者情報が変わったため、登録していません。入力は残っています。";
-      recheckPatient();
+      if (current) await rxResolveConflict(current, active, message, openLatest, recheckPatient, true);
+      else recheckPatient();
     }
     if (error.fields?.includes("expected_digest")) {
       message.textContent = "処方内容・薬品の照合結果・比較先のいずれかが変わりました。入力を残しています。もう一度確認してください。";
@@ -1069,7 +1114,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         pending = null;
         resend.hidden = true;
       }
-      if (!pending && !(error.code === "outcome_unknown" && body.request_key)) return reportFailure(error);
+      if (!pending && !(error.code === "outcome_unknown" && body.request_key)) return reportFailure(error, approved.active);
       pending = approved;
       blocked = true;
       resend.hidden = !["outcome_unknown", "storage_unavailable", "access_log_unavailable"].includes(error.code);
