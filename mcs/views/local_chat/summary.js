@@ -12,14 +12,15 @@ function summaryDayLabel(ts) {
   const near = summaryDay(ts) === summaryDay(now) ? "今日" : summaryDay(ts) === summaryDay(now - 86400) ? "昨日" : "";
   return near ? `${near}　${label}` : label;
 }
-function summaryOpen(entry) {
+function summaryOpen(entry, hit = null) {
   const id = mcsIds(entry), name = entry.name || "名前未登録";
-  const post = entry.message_id != null, action = post ? "元の投稿を開く" : "タイムラインを開く";
+  const post = entry.message_id != null;
+  const action = isOcrHit(hit) ? `添付の${hit.page}ページを開く` : post ? "元の投稿を開く" : "タイムラインを開く";
   const who = el("button", name, "text-button summary-who");
   who.type = "button";
   who.title = action;
   who.setAttribute("aria-label", `${name}（${id}）${action}${post ? " " + entry.message_id : ""}`);
-  who.onclick = () => (post ? openLinkedMessage(entry.project_id, entry.message_id) : openMcs(entry.project_id)).catch(fail);
+  who.onclick = () => (post ? openLinkedMessage(entry.project_id, entry.message_id, null, hit) : openMcs(entry.project_id)).catch(fail);
   return el("span", null, "summary-person", who, el("small", id));
 }
 // A section's icon as a badge: the icon alone is shown, and the section's full name is its tooltip and its spoken name.
@@ -260,7 +261,7 @@ function summarySearchAllSection(current) {
     const list = el("ul", null, "summary-rows");
     for (const item of items) {
       const badge = chip(item.source === "attachment_ocr" ? "添付OCR" : "投稿", item.source === "attachment_ocr" ? "info" : "");
-      const who = summaryOpen({project_id: item.project_id, message_id: item.message_id, name: item.patient_name});
+      const who = summaryOpen({project_id: item.project_id, message_id: item.message_id, name: item.patient_name}, item);
       const meta = el("span", [item.sender_name, item.page != null ? `p.${item.page}` : ""].filter(Boolean).join(" · "), "hc-quiet");
       list.append(el("li", null, "summary-row", badge, el("time", postTime(item.posted_at_ts), "summary-time"), who, meta, el("span", item.excerpt || "", "summary-text")));
     }

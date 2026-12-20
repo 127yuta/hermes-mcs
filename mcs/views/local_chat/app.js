@@ -1525,7 +1525,7 @@ function searchMark(node, hit) {
   if (end > letters.length) return null;
   const quote = letters.slice(start, end).join("");
   const shown = quote.replace(/[\s\u001c-\u001f]+/gu, " ").replaceAll("<", "＜").replaceAll(">", "＞");
-  if (shown !== hit.excerpt?.[1]) return null;
+  if (shown !== (hit.match_text ?? hit.excerpt?.[1])) return null;
   const offset = letters.slice(0, start).join("").length;
   return markBody(node, text, [[offset, offset + quote.length]]);
 }

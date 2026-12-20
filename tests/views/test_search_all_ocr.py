@@ -124,10 +124,10 @@ def test_excerpt_positions_track_the_display_text_after_folding(view):
     # Folding strips whitespace: the match position in the folded string is not a position in
     # the display string. The excerpt must still contain the term it advertises.
     wide = "a " * 150 + "薬剤"
-    excerpt = local_chat_view._excerpt(wide, ["薬剤"])
+    excerpt = local_chat_view._excerpt(wide, ["薬剤"])["excerpt"]
     assert "薬剤" in excerpt
     long_text = "　".join(["先頭"] * 120) + "薬剤"
-    excerpt = local_chat_view._excerpt(long_text, ["薬剤"])
+    excerpt = local_chat_view._excerpt(long_text, ["薬剤"])["excerpt"]
     assert "薬剤" in excerpt
 
 
@@ -139,6 +139,8 @@ def test_combining_marks_keep_the_matched_spelling_in_chat_and_ocr_excerpts(view
     hits = local_chat_view.search_all(view, None, "ガイド")["items"]
     assert [hit["source"] for hit in hits] == ["chat", "attachment_ocr"]
     for hit in hits:
+        assert hit["source_span"] == [200, 200 + len(spelling)]
+        assert hit["match_text"] == spelling
         assert spelling in hit["excerpt"]
         assert len(hit["excerpt"].strip("…")) == 160
 

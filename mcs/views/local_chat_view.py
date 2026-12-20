@@ -1351,28 +1351,27 @@ def _measurements_panel(view, project, page, cfg):
 
 
 def _excerpt(text, terms, *, width=160):
-    """Build a bounded plain-text excerpt around the first matched term."""
+    """Bound the display text and locate its first match in the original post or OCR page."""
     from mcs_util import fold_map
 
-    clean = " ".join((text or "").split())
-    if len(clean) <= width:
-        return clean
-    folded, positions, _ = fold_map(clean, casefold=True)
-    pos = -1
-    for term in terms:
-        idx = folded.find(term)
-        if idx >= 0 and (pos < 0 or idx < pos):
-            pos = idx
-    if pos < 0:
-        return clean[:width] + "…"
-    # The match position belongs to the folded string; slice the display string at the
-    # mapped display position or the excerpt can miss the term it advertises.
-    display_pos = positions[pos]
-    start = max(0, display_pos - width // 3)
-    end = min(len(clean), start + width)
-    prefix = "…" if start > 0 else ""
-    suffix = "…" if end < len(clean) else ""
-    return prefix + clean[start:end] + suffix
+    folded, starts, ends = fold_map(text, casefold=True)
+    first = min(((i, len(term)) for term in terms if (i := folded.find(term)) >= 0), default=None)
+    clean = " ".join(text.split())
+    if first is None:
+        return {"excerpt": clean[:width] + ("…" if len(clean) > width else "")}
+    i, size = first
+    start, end = starts[i], ends[i + size - 1]
+    # searchMark checks both the source offset and the displayed spelling after opening a fresh snapshot.
+    quote = " ".join(text[start:end].split())
+    if len(quote) > QUERY_LIMIT:
+        end = start + QUERY_LIMIT
+        quote = " ".join(text[start:end].rstrip().split())
+        end = start + len(text[start:end].rstrip())
+    offset = len(clean) - len(" ".join(text[start:].split()))
+    left = 0 if len(clean) <= width else max(0, offset - min(width // 3, max(0, width - len(quote))))
+    right = left + width
+    return {"excerpt": ("…" if left else "") + clean[left:right] + ("…" if right < len(clean) else ""),
+            "source_span": [start, end], "match_text": quote.replace("<", "＜").replace(">", "＞")}
 
 
 def _ocr_match_page(pages, terms):
@@ -1482,7 +1481,7 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
             "sender_name": row["sender_name"],
             "posted_at": row["posted_at"],
             "posted_at_ts": row["posted_at_ts"],
-            "excerpt": _excerpt(row["body_text"], terms),
+            **_excerpt(row["body_text"], terms),
             "page": None,
             "artifact_id": None,
         })
@@ -1537,7 +1536,7 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
                 "sender_name": row["sender_name"],
                 "posted_at": row["posted_at"],
                 "posted_at_ts": row["posted_at_ts"],
-                "excerpt": _excerpt(page_text, terms),
+                **_excerpt(page_text, terms),
                 "page": page_num,
                 "artifact_id": row["artifact_id"],
             })

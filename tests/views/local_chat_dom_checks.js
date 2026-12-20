@@ -1238,6 +1238,10 @@ async function checkMcsData() {
   const raw = "🙂前Ａ\nＢ後";
   const target = new Element("p");
   target.textContent = raw;
+  const cross = {...source, match_text: "Ａ Ｂ", excerpt: "🙂前Ａ Ｂ後"};
+  const crossTarget = new Element("p");
+  crossTarget.textContent = raw;
+  assert.equal(run("searchMark")(crossTarget, cross).textContent, "Ａ\nＢ");
   const mark = run("searchMark")(target, source);
   assert.equal(mark.textContent, "Ａ\nＢ");
   assert.equal(target.children.map(part => part.textContent).join(""), raw);
@@ -1249,6 +1253,7 @@ async function checkMcsData() {
   }
   target.textContent = "🙂前Ａ\nＣ後";
   assert.equal(run("searchMark")(target, source), null);
+  assert.equal(run("searchMark")(target, cross), null);
   assert.match(view, /合成のOCR[\s\S]*合成の続き\n\n添付OCR\n/); assert.equal(run("state.search.more").hidden, true);
   // Sender matches come from api/senders, with their own 続きを表示.
   const senders = find(byId("panel-view"), node => node.className === "sender-matches");
@@ -11170,6 +11175,13 @@ async function checkDirectPatientTargets() {
     assert.deepEqual(opened, [], "a late response must not open over another patient's record");
     assert.equal(run("state.project"), 2);
     assert.equal(byId("error").hidden, true);
+    const hit = {source: "attachment_ocr", project_id: 2, message_id: 4, page: 3, artifact_id: 8};
+    sandbox.openDetail = (message, options) => opened.push(options.hit);
+    const selected = run("openLinkedMessage")(2, 4, null, hit);
+    await new Promise(setImmediate);
+    complete({message: {project_id: 2, message_id: 4}});
+    await selected;
+    assert.deepEqual(opened, [hit]);
   } finally {Object.assign(sandbox, previous);}
 }
 
@@ -11557,6 +11569,17 @@ async function checkSummaryScreen() {
     searchBox.querySelector("form").onsubmit({preventDefault() {}});
     await tick(); await tick();
     assert.match(content(searchBox), /1件表示[\s\S]*本文を取得できていない投稿1件/);
+    const results = [77, 78].map(artifact_id => ({...sandbox.searchAnswer.items[0], source: "attachment_ocr",
+      page: 1, artifact_id, source_span: [0, 2], match_text: "合成"}));
+    sandbox.searchAnswer = {items: results};
+    sandbox.openLinkedMessage = async (_id, _mid, _from, hit) => {opened.push(hit);};
+    searchBox.querySelector("form").onsubmit({preventDefault() {}});
+    await tick(); await tick();
+    for (const link of searchBox.querySelectorAll(".summary-who")) {
+      assert.match(link.getAttribute("aria-label"), /添付の1ページを開く/);
+      await link.onclick();
+    }
+    assert.deepEqual(opened.slice(-2), results);
   } finally {sandbox.openMcs = realOpen; sandbox.openLinkedMessage = realMessage; delete sandbox.searchAnswer;}
 }
 async function checkPatientScope() {
