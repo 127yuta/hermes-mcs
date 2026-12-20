@@ -17381,6 +17381,31 @@ async function checkPrescriptionKindEstimateNote() {
     const saved = h.run("rxForm")(1, rxPreviousRecord(), () => {});
     await settle();
     assert.equal(noteOf(saved).textContent, "", "a prescription with its kind carries no note");
+    h.run("trackEditor")(saved, false);
+
+    // Review 2026-12-20: 前回Do (and 「続けて …をDo」, the same path) writes the kind without an input event; the note
+    // follows it both ways.
+    const doWith = async (previous, before = null) => {
+      const refs = {patient_id: 1, prescription_id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
+        institution: previous.institution, department: previous.department, prescription_kind: previous.prescription_kind};
+      h.answers["hc/pharmacy/prescriptions"] = params => params.id ? {items: [previous], more: false} :
+        {items: [previous], more: false, previous: [refs]};
+      const opened = h.run("rxForm")(1, null, () => {});
+      await settle();
+      const field = opened.querySelector('[name="prescription_kind"]');
+      if (before !== null) h.type(opened, before, field);
+      await opened.querySelector(".rx-do").onclick();
+      await settle();
+      return [opened, field];
+    };
+    const [regular, regularKind] = await doWith(rxPreviousRecord());
+    assert.equal(regularKind.value, "regular", "前回Do copies 定期");
+    assert.equal(noteOf(regular).textContent, "", "a kind copied by 前回Do removes the note");
+    h.run("trackEditor")(regular, false);
+    const [unset, unsetKind] = await doWith(rxPreviousRecord({prescription_kind: ""}), "regular");
+    assert.equal(unsetKind.value, "", "前回Do copies 未入力 over a chosen kind");
+    assert.equal(noteOf(unset).textContent, text, "an unset kind copied by 前回Do brings the note back");
+    h.run("trackEditor")(unset, false);
   } finally {h.restore();}
 }
 
