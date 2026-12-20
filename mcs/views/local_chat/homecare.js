@@ -1168,9 +1168,12 @@ function contactPairs(patient) {
 function visitItem(visit, big = false) {
   const item = el("div", null, big ? "sheet-visit sheet-visit-next" : "sheet-visit"), head = el("div", null, "sheet-visit-head");
   head.append(el("span", big ? longDay(visit.visit_date) : dayLabel(visit.visit_date), "sheet-visit-date"));
-  if (visit.start_time) head.append(el("span", visit.start_time, "sheet-visit-time"));
+  const actual = visitActualText(visit);
+  if (visit.start_time) head.append(el("span", actual ? `予定 ${visit.start_time}` : visit.start_time, "sheet-visit-time"));
   head.append(visitChip(visit));
-  item.append(head, el("p", [kindLabel(visit.kind), visit.staff_name ? `訪問担当 ${visit.staff_name}` : "訪問担当 未定"].join(" · "), "hc-quiet"));
+  item.append(head);
+  if (actual) item.append(el("p", actual, "visit-actual-time"));
+  item.append(el("p", [kindLabel(visit.kind), visit.staff_name ? `訪問担当 ${visit.staff_name}` : "訪問担当 未定"].join(" · "), "hc-quiet"));
   if (visit.note) item.append(el("p", visit.note, "hc-note"));
   return item;
 }

@@ -8313,6 +8313,11 @@ async function checkVisitActualTimesDisplay() {
     const box = run('el("div")');
     const items = [{...base, visit_id: 21, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1},
       {...base, visit_id: 22, actual_start_time: null, actual_end_time: null, actual_end_next_day: null}];
+    assert.match(content(sandbox.visitItem(items[0])), /予定 23:30[\s\S]*実際 23:40〜翌 00:25/);
+    assert.doesNotMatch(content(sandbox.visitItem(items[1])), /実際|予定 23:30/);
+    const withoutPlan = content(sandbox.visitItem({...items[0], start_time: null}));
+    assert.match(withoutPlan, /実際 23:40〜翌 00:25/);
+    assert.doesNotMatch(withoutPlan, /予定/);
     await run("patientVisits")(box, {patient_id: 3, name: "合成 三"}, async () => {}, () => true, true, "", async () => {},
       async () => ({items, more: false, next_visit: null}));
     const toggles = box.querySelectorAll(".hc-toggle");
