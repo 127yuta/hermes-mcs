@@ -40,7 +40,8 @@ function revealEditorField(input) {
   for (let parent = input.parentElement; parent; parent = parent.parentElement) {
     if (parent.tagName === "DETAILS") parent.open = true;
     if (parent.classList.contains("tabbed-panel")) parent.reveal?.();
-    if (parent.classList.contains("rx-line-detail")) parent.reveal?.();
+    // A part that hides its own fields (a closed rp detail row) opens itself.
+    parent.revealField?.();
   }
 }
 async function leaveEditors(root, proceed, {closing = false, reloading = false} = {}) {

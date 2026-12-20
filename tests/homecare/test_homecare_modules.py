@@ -280,7 +280,7 @@ _PROFESSION = re.compile(r"薬剤師|薬局")
 
 
 PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap",
-                   "source_merged")
+                   "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned")
 
 
 @pytest.mark.parametrize("code", PHARMACY_ERRORS)

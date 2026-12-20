@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 TIMING_WORDS = {"morning": "朝", "noon": "昼", "evening": "夕", "bedtime": "眠前", "waking": "起床時"}
-LINE_KINDS = {"regular": "毎日使う薬", "prn": "頓用", "topical": "外用", "injection": "注射", "other": "その他"}
+LINE_KINDS = {"regular": "内服", "prn": "頓用", "topical": "外用", "injection": "注射", "other": "その他"}
 
 _PRN = re.compile(r"頓服|頓用|必要時|疼痛時|症状時|発作時|その都度|臨時")
 _TOPICAL = re.compile(r"貼付|貼る|塗布|塗る|点眼|点鼻|吸入|坐剤|浣腸|うがい|湿布|外用")

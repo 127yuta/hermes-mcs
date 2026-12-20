@@ -40,7 +40,7 @@ MODULE = Module(
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
     errors=frozenset({"prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
-                      "coverage_overlap", "source_merged"}),
+                      "coverage_overlap", "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned"}),
     # The finding kinds pharmacy_checks writes; stored by these strings, so they keep the ``pharmacy_`` spelling (#1025).
     check_rules={"pharmacy_weekly_limit": "週の訪問回数が目安を超過", "pharmacy_no_coverage": "保険の別が未登録",
                  "pharmacy_spacing_medical_weekly": "訪問の間隔を確認（医療）",
