@@ -17,21 +17,26 @@ FORGET_S = 12 * 3600
 REVIEW_STRIKES = STRIKES + 12
 
 
+def _listed_ids(snapshot):
+    return {p.project_id for group in (snapshot.listed_patients, snapshot.patients) for p in group}
+
+
 def for_snapshot(ledger, snapshot, *, enabled=True):
-    """Reset the streaks if either walk is disabled or the listing is unusable; review holds stay."""
+    """A usable listing clears returning rooms' holds even when paired retries are disabled."""
     if not isinstance(snapshot, UnreadSnapshot):
         return None
     row = ledger.db.execute(
         "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
         (KIND,)).fetchone()
-    if (enabled and valid_id(snapshot.timestamp) and snapshot.listed_patients
-            and all(valid_id(p.project_id) for p in snapshot.listed_patients)):
+    usable = (valid_id(snapshot.timestamp) and snapshot.listed_patients
+              and all(valid_id(p.project_id) for p in snapshot.listed_patients))
+    if enabled and usable:
         return FrontierRetry(ledger, snapshot, row)
     if row:
-        # Only the streaks restart; a room already set aside for review stays set aside until it
-        # is listed again or archived, which a later usable walk observes.
+        # An outage catch-up resets streaks but may be the only tick to see the room again.
+        returned = {str(pid) for pid in _listed_ids(snapshot)} if usable else set()
         kept = {pid: entry for pid, entry in (loads_dict(row["content"]) or {}).items()
-                if isinstance(entry, list) and len(entry) == 2 and entry[0] == REVIEW_STRIKES}
+                if pid not in returned and isinstance(entry, list) and len(entry) == 2 and entry[0] == REVIEW_STRIKES}
         value = json.dumps(kept, sort_keys=True, separators=(",", ":"))
         if row["content"] != value:
             with ledger.db:
@@ -50,8 +55,7 @@ class FrontierRetry:
     def __init__(self, ledger, snapshot, row):
         self.ledger = ledger
         self.at = snapshot.timestamp
-        self.listed = {p.project_id for p in snapshot.listed_patients}
-        self.listed.update(p.project_id for p in snapshot.patients)
+        self.listed = _listed_ids(snapshot)
         self._row = row
         self.previous = {}
         stored = loads_dict(self._row["content"]) if self._row else None

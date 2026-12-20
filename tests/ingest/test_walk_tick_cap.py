@@ -261,3 +261,14 @@ def test_review_hold_survives_a_walk_without_a_usable_listing(db, missing_walk):
     seen, result = missing_walk()
     assert not seen and result["frontier_review"] == [1]
     assert health_report.collection(result)["collection"] == "ok"
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_return_during_outage_catchup_clears_only_the_returning_rooms_hold(db, missing_walk, listed):
+    _reach_review(missing_walk)
+    # The catch-up uses a real listing but does not count paired failures.
+    snapshot = mcs_contract.UnreadSnapshot(1800200000, [], [SimpleNamespace(project_id=1 if listed else 2)])
+    assert frontier_retry.for_snapshot(db, snapshot, enabled=False) is None
+    seen, result = missing_walk(advance=200000, probe=None, history=None)
+    assert seen == (["probe", "backfill"] if listed else [])
+    assert result.get("frontier_review", []) == ([] if listed else [1])
