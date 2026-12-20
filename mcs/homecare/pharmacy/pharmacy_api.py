@@ -158,10 +158,9 @@ def _read_coverage_on(db, params, ctx):
 
 
 def _read_visit_candidates(db, params, ctx):
-    rx = params.get("prescription_id")
-    if not rx:
-        raise ValueError("bad_request")
-    return {"candidates": pharmacy_visit_candidates.candidates(db, ctx.registry, int(rx))}
+    rx = _id(params.get("prescription_id"))
+    review = {"expected_version": _id(params["expected_version"])} if "expected_version" in params else {}
+    return {"candidates": pharmacy_visit_candidates.candidates(db, ctx.registry, rx, **review)}
 
 
 def _read_holiday_prep(db, params, ctx):

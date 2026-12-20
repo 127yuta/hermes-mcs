@@ -15381,18 +15381,53 @@ async function checkPharmacyExpectationAndCandidates() {
       assert.equal(h.posts.length, 0);
     } finally {h.restore();}
     sandbox.setScreen = (key, options) => {moves.push([key, options]);};
-    let candidates = [{date: "2026-12-22", start: "10:00", staff_id: null}];
+    const rx = {prescription_id: 5, patient_id: 1, version: 3};
+    let reloads = 0, failure, override = {};
+    const show = () => run("rxVisitCandidates")(rx, () => {reloads++;});
+    let candidates = [{date: "2026-12-22", start: "10:00", staff_id: 1}];
     sandbox.api = async (kind, params) => {
       assert.equal(kind, "hc/pharmacy/visit-candidates");
-      return {candidates: {prescription_id: 5, patient_id: 1, first_dosing_day: "2099-01-05", candidates, patient_absent: false}};
+      assert.deepEqual({...params}, {prescription_id: 5, expected_version: 3});
+      if (failure) throw {code: failure};
+      return {candidates: {...rx, first_dosing_day: "2099-01-05", candidates, ...override}};
     };
-    let box = run("rxVisitCandidates")({prescription_id: 5, patient_id: 1}); await settle();
+    let box = show(); await settle();
+    assert.doesNotMatch(content(box), /交付翌日/);
     button(box, "この日で予定表を開く").onclick();
     candidates = [];
-    box = run("rxVisitCandidates")({prescription_id: 5, patient_id: 1}); await settle();
+    override = {derived_from_issue: true, patient_absent: true};
+    box = show(); await settle();
+    assert.match(content(box), /未入力.*交付翌日.*不在日は除外/);
     assert.match(content(box), /空きの候補はありませんでした/);
     button(box, "予定表で別の日を探す").onclick();
     assert.equal(JSON.stringify(moves), JSON.stringify([["visits", {date: "2026-12-22"}], ["visits", {date: "2099-01-05"}]]));
+    for (override of [{patient_id: 2}, {prescription_id: 6}, {version: 4}, {version: undefined}]) {
+      box = show(); await settle();
+      assert.doesNotMatch(content(box), /空きの候補はありませんでした/);
+      await button(box, "もう一度読み込む").onclick();
+    }
+    for (failure of ["version_conflict", "prescription_voided", "not_found"]) {
+      box = show(); await settle();
+      await button(box, "もう一度読み込む").onclick();
+    }
+    assert.equal(reloads, 7);
+    failure = "network";
+    override = {candidates: [{date: "2026-02-31", start: "25:00", staff_id: 1}]};
+    box = show(); await settle();
+    failure = null;
+    await button(box, "もう一度読み込む").onclick();
+    assert.match(content(box), /訪問候補を読み込めませんでした/);
+    override = {};
+    await button(box, "もう一度読み込む").onclick();
+    assert.match(content(box), /空きの候補はありませんでした/);
+    assert.equal(reloads, 7);
+    for (override of [{candidates: null}, {candidates: [null]}, {first_dosing_day: "不明"}]) {
+      box = show(); await settle();
+      assert.match(content(box), /訪問候補を読み込めませんでした/);
+    }
+    override = {first_dosing_day: "2001-01-01"};
+    box = show(); await settle();
+    assert.match(content(box), /対象期間は過ぎています/);
   } finally {Object.assign(sandbox, prior);}
 }
 function checkElectronicHistory() {

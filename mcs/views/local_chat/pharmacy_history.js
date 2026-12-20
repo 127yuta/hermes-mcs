@@ -366,7 +366,7 @@ function scheduleDayButton(label, day, accessible = label) {
   button.onclick = () => setScreen("visits", {date: day});
   return button;
 }
-function rxVisitCandidates(rx) {
+function rxVisitCandidates(rx, reload) {
   const box = el("div", null, "rx-visit-candidates");
   // The live region is in place before the read so the loading text is announced.
   const status = el("p", "", "hc-quiet", {role: "status"}), result = el("div");
@@ -377,26 +377,35 @@ function rxVisitCandidates(rx) {
     status.textContent = "訪問候補を読み込んでいます…";
     result.replaceChildren();
     try {
-      const reply = await api("hc/pharmacy/visit-candidates", {prescription_id: rx.prescription_id});
+      const reply = await api("hc/pharmacy/visit-candidates", {prescription_id: rx.prescription_id, expected_version: rx.version});
       if (turn !== now || !box.isConnected) return;
       status.textContent = "";
       const data = reply?.candidates;
-      if (data?.prescription_id !== rx.prescription_id || data?.patient_id !== rx.patient_id) {
-        result.replaceChildren(readProblem("処方と候補を照合できませんでした。処方の記録を読み直してください。", null, load));
+      const validDay = day => typeof day === "string" && Number.isFinite(dayOf(day).getTime()) && shiftDay(day, 0) === day;
+      if (!Array.isArray(data?.candidates) || (data.first_dosing_day !== null && !validDay(data.first_dosing_day)) ||
+          !data.candidates.every(slot => validDay(slot?.date) && slot.date <= data.first_dosing_day &&
+            /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(slot.start) && Number.isSafeInteger(slot.staff_id) && slot.staff_id > 0)) {
+        result.replaceChildren(readProblem("訪問候補を読み込めませんでした。", null, load));
         return;
       }
-      const nodes = [];
-      nodes.push(el("p", `服用開始の見込みは ${data.first_dosing_day ? longDay(data.first_dosing_day) : "未定"} です。決まった規則で出した空きの候補で、患者の都合や入院は考慮していません。採用は人が確かめてから行います。`, "hc-note"));
-      if (data.patient_absent) nodes.push(el("p", "この期間は不在期間と重なります。訪問の予定は不在の記録を確かめてから入れてください。", "visit-caution"));
-      const candidates = data.candidates || [];
+      if (data.prescription_id !== rx.prescription_id || data.patient_id !== rx.patient_id ||
+          !Number.isInteger(data.version) || data.version !== rx.version) {
+        result.replaceChildren(readProblem("処方と候補を照合できませんでした。処方の記録を読み直してください。", null, reload));
+        return;
+      }
+      const start = data.first_dosing_day ? dayLabel(data.first_dosing_day) : "未定";
+      const basis = data.derived_from_issue ? `開始日未入力　交付翌日（${start}）まで` : `服用開始　${start}`;
+      const nodes = [el("p", basis + (data.patient_absent ? "　不在日は除外" : ""), "hc-note")];
+      const candidates = data.candidates;
       if (!candidates.length) {
         const day = data.first_dosing_day && data.first_dosing_day > siteToday() ? data.first_dosing_day : siteToday();
-        nodes.push(el("p", "担当の薬剤師に空きの候補はありませんでした。", "hc-quiet"),
+        const past = data.first_dosing_day && data.first_dosing_day < siteToday();
+        nodes.push(el("p", past ? "候補の対象期間は過ぎています。" : "空きの候補はありませんでした。", "hc-quiet"),
           scheduleDayButton("予定表で別の日を探す", day, `予定表で別の日を探す（${longDay(day)}から）`));
       } else {
         const list = el("ul", null, "hc-list");
         for (const candidate of candidates) {
-          list.append(el("li", null, "", [longDay(candidate.date), candidate.start || "時刻未定", staffLabel(candidate.staff_id)].join("　"), " ",
+          list.append(el("li", null, "", [dayLabel(candidate.date), candidate.start, staffLabel(candidate.staff_id)].join("　"), " ",
             scheduleDayButton("この日で予定表を開く", candidate.date, `${longDay(candidate.date)}の予定表を開く`)));
         }
         nodes.push(list);
@@ -405,7 +414,11 @@ function rxVisitCandidates(rx) {
     } catch (error) {
       if (turn !== now || !box.isConnected) return;
       status.textContent = "";
-      result.replaceChildren(readProblem("訪問候補を読み込めませんでした。", error, load));
+      if (["version_conflict", "prescription_voided", "not_found"].includes(error?.code)) {
+        result.replaceChildren(readProblem("処方が変更または取り消された可能性があります。処方の記録を読み直してください。", null, reload));
+      } else {
+        result.replaceChildren(readProblem("訪問候補を読み込めませんでした。", error, load));
+      }
     }
   };
   load();
@@ -439,7 +452,7 @@ function rxEntry(rx, reload) {
       return el("div", null, "", el("p", "この処方から作る登録は、画面の広い端末で行えます。", "hc-quiet rx-mobile-note"), draft);
     }]);
     panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
-    if (!rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx)]);
+    if (!rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx, reload)]);
     if (rx.voided_at) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
     else panels.set("void", ["取り消す", () => rxVoidForm(rx, reload)]);
     recordTasks(content, `処方ID ${rx.prescription_id}`, "rx", panels, "read", reload);
