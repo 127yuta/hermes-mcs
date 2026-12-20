@@ -10647,16 +10647,20 @@ async function checkLocalStampControls() {
   } finally {cs.density = oldDensity;}
   // The snapshot names one's own stamp by its emoji: that kind is not offered again, and it can be taken back.
   const menu = run("localStampControls")(observed);
-  assert.equal(menu.querySelector("summary").querySelectorAll(".stamp-image").length, 5);
+  assert.equal(menu.querySelector("details"), null, "all five actions are one tap from the post");
+  assert.equal(menu.querySelectorAll(".stamp-image").length, 5);
+  assert.match(content(menu), /押すと送信/);
   const kinds = ["viewed", "accepted", "thanked", "good", "completed"];
   const icons = ["👀", "🙆", "🙏", "👍", "✅"];
   for (const [i, self] of icons.entries()) {
     const selected = run("localStampControls")({...observed, stamps: {...observed.stamps, self}});
-    assert.ok(selected.querySelector("summary").querySelector(".stamp-" + kinds[i]));
-    assert.match(content(selected.querySelector("summary")), /✓/);
+    assert.match(content(selected.querySelector(".stamp-hint")), /選択中/);
     const options = selected.querySelectorAll(".stamp-button");
     assert.deepEqual(options.map(option => option.dataset.stampKind), kinds);
     assert.equal(options[i].textContent, "取り消し");
+    assert.ok(options[i].querySelector(".stamp-" + kinds[i]));
+    assert.equal(options[i].getAttribute("aria-pressed"), "true");
+    assert.equal(options.filter(item => item.getAttribute("aria-pressed") === "true").length, 1);
     assert.ok(options[i].getAttribute("aria-label").includes(buttonTexts(controls(""))[i]));
   }
   const viewed = buttonTexts(controls("👀"));
@@ -10671,19 +10675,7 @@ async function checkLocalStampSend() {
   residentSession();
   const previousReview = sandbox.reviewAction, previousApi = sandbox.api;
   run('state.project = 101; state.openPatient = {project_id: 101, heading: "合成 花子"}');
-  sandbox.reviewAction = async ({fields}) => {
-    assert.match(fields[0][1], /合成 花子.*MCS ID 101/);
-    assert.equal(fields[1][0], "投稿 5");
-    if (fields[3][0] === "取り消す種類") {
-      assert.match(content(fields[3][1]), /見ました/);
-      assert.equal(fields.length, 4);
-    } else {
-      assert.equal(fields[3][0], "現在");
-      assert.equal(fields[4][0], "送信する種類");
-      assert.ok(fields[4][1].querySelector(".stamp-image"));
-    }
-    return "合成の理由";
-  };
+  sandbox.reviewAction = async () => {throw new Error("a stamp press is the approval");};
   sandbox.api = realApi;
   const row = {project_id: 101, message_id: 5, generation_id: "shown", body_state: "full", stamps: {state: "observed", self: ""}};
   const statusOf = box => box.children.filter(child => child.className === "stamp-status");
@@ -10695,7 +10687,7 @@ async function checkLocalStampSend() {
   };
   await press.onclick(); await settle();
   assert.equal(posted.generation_id, "shown");
-  assert.deepEqual([posted.op, posted.reaction_type, posted.reason], ["add", "viewed", "合成の理由"]);
+  assert.deepEqual([posted.op, posted.reaction_type, posted.reason], ["add", "viewed", "ケアボードのスタンプ操作：「見ました」を送信"]);
   assert.equal(press.disabled, true, "an accepted stamp is not sent twice from the same button");
   assert.match(statusOf(box)[0].textContent, /拒否/);
   assert.doesNotMatch(statusOf(box)[0].textContent, /stamp_own_changed/, "staff read words, not error codes");
@@ -10733,6 +10725,22 @@ async function checkLocalStampSend() {
     assert.ok(statusOf(box)[0].textContent.includes(detail));
   }
   run("stampAttempts.clear()");
+  // Switch directly. A fast second press while admission is pending must not queue another operation.
+  box = run("localStampControls")({...row, stamps: {state: "observed", self: "🙆"}});
+  const sent = [];
+  sandbox.fetch = async (route, options) => {
+    if (route === "api/hc/stamp") {
+      sent.push(JSON.parse(options.body));
+      return reply({command_id: "11111111-1111-4111-8111-111111111111"});
+    }
+    return reply({state: "confirmed"});
+  };
+  await Promise.all([button(box, "感謝").onclick(), button(box, "完了").onclick()]);
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.deepEqual([sent[0].project_id, sent[0].message_id, sent[0].op, sent[0].reaction_type], [101, 5, "add", "thanked"]);
+  assert.equal(sent[0].reason, "ケアボードのスタンプ操作：「承知」から「感謝」に変更");
+  run("stampAttempts.clear()");
   // 取り消し sends a cancel without a kind; the poll reports a confirmed send, and says when it stops following.
   box = run("localStampControls")({...row, stamps: {state: "observed", self: "👀"}}); press = button(box, "取り消し");
   let states = ["queued", "confirmed"];
@@ -10742,6 +10750,7 @@ async function checkLocalStampSend() {
   await press.onclick(); await settle();
   assert.equal(posted.generation_id, "shown");
   assert.equal(posted.op, "cancel"); assert.equal("reaction_type" in posted, false);
+  assert.equal(posted.reason, "ケアボードのスタンプ操作：「見ました」を取り消し");
   await runTimers();
   assert.equal(statusOf(box)[0].textContent, "送信確認済み");
   run("stampAttempts.clear()");
@@ -10814,7 +10823,7 @@ async function checkStampPermissionRefresh() {
     reopen();
     assert.ok(thread.querySelector(".stamp-picker"), "a closed reply also gets the current controls");
     const card = feed().querySelector(".stamp-picker");
-    card.querySelector("summary").focus();
+    card.querySelector(".stamp-button").focus();
     stamps = "not_operator";
     assert.equal(await run("checkResidentSession({fresh: true})"), true);
     assert.equal(feed().querySelector(".stamp-picker"), null);

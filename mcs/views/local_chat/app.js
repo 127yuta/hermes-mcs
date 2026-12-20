@@ -326,7 +326,7 @@ function snapshotEditing() {
 // decision. The small generation check can still run without requesting any rows.
 function readingSnapshot() {
   if (snapshotEditing() || $("detail").classList.contains("open") || document.body.classList.contains("list-open")) return true;
-  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .stamp-picker details[open], .today-history[open], .hc-acked-notices:not([hidden]), [data-keep-snapshot]")) return true;
+  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .stamp-picker:focus-within, .today-history[open], .hc-acked-notices:not([hidden]), [data-keep-snapshot]")) return true;
   if (globalThis.getSelection?.()?.isCollapsed === false) return true;
   const active = document.activeElement;
   if (active && active !== $("patient-name") && [$("workspace"), $("sidebar")].some(area => area.contains(active))) return true;

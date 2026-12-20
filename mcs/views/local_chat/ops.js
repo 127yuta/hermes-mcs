@@ -1,7 +1,7 @@
 "use strict";
 // Resident-screen operations: sending stamps (#463) and creating or updating MCS requests (#467). Needs ui_kit.js and homecare.js's hc at call time.
 // Resident-screen stamp sending (#463): the browser names only the displayed generation, the target, the operation and
-// its reason; the server derives the actor from the staff session and the evidence from the
+// the automatic reason for that press; the server derives the actor from the staff session and the evidence from the
 // snapshot.  The answer is the queued state — the outcome arrives later through stamp-status.
 // Kind → [label, emoji], as mcs/stamps/stamp_contract.py STAMP_TYPES; the snapshot names one's own stamps by emoji.
 const stampKinds = {viewed: ["見ました", "👀"], accepted: ["承知", "🙆"], thanked: ["感謝", "🙏"], good: ["いいね", "👍"], completed: ["完了", "✅"]};
@@ -24,6 +24,8 @@ function renderStampAttempt(box, attempt) {
   const recheck = stampRechecks.get(attempt);
   const choices = box.querySelector(".stamp-controls");
   for (const button of choices.querySelectorAll("button")) button.disabled = attempt.locked;
+  // The previous selection is no longer a usable action once the operator has pressed.
+  choices.hidden = attempt.locked;
   const status = box.querySelector(".stamp-status");
   status.replaceChildren();
   status.textContent = attempt.message;
@@ -36,9 +38,8 @@ function renderStampAttempt(box, attempt) {
   }
   status.dataset.state = attempt.state;
   status.hidden = false;
-  const toggle = box.querySelector("summary");
-  toggle.textContent = `スタンプ（${attempt.label}）`;
-  toggle.setAttribute("aria-label", `${toggle.textContent} ${box.dataset.subject}`);
+  const hint = box.querySelector(".stamp-hint");
+  if (attempt.locked) hint.textContent = attempt.label;
 }
 
 function stampRestriction() {
@@ -73,7 +74,7 @@ function syncStampControls(root) {
     if (replacement) controls.before(replacement);
     controls.remove();
     if (focused && replacement) {
-      const toggle = replacement.querySelector("summary");
+      const toggle = replacement.querySelector("summary") || replacement.querySelector(".stamp-button");
       if (!toggle) replacement.tabIndex = -1;
       (toggle || replacement).focus({preventScroll: true});
     }
@@ -98,18 +99,9 @@ function stampValue(emoji, count) {
   return el("span", null, "stamp-value", {title: known.label}, stampIcon(known.kind),
     count == null ? null : el("span", known.label, "stamp-count-name sr-only"), el("span", text));
 }
-function stampSummary(box, self) {
-  const toggle = box.querySelector("summary");
-  const selected = stampByEmoji.get(self);
-  box.classList.toggle("stamp-selected", Boolean(selected));
-  toggle.replaceChildren(el("span", "スタンプ"));
-  if (selected) {
-    toggle.append(stampIcon(selected.kind), el("span", selected.label + " ✓"));
-  } else {
-    toggle.append(el("span", null, "stamp-preview", Object.keys(stampKinds).map(stampIcon)));
-  }
-  const hint = selected ? `、自分のスタンプは「${selected.label}」` : "";
-  toggle.setAttribute("aria-label", `スタンプを選ぶ（${box.dataset.subject}${hint}）`);
+function stampHint(self) {
+  const previous = stampByEmoji.get(self);
+  return previous ? `${previous.label}を選択中・変更／取消` : "押すと送信";
 }
 function buildStampControls(row, room) {
   // A session restriction repeats on every card. Leave the cause in view and fold the instructions.
@@ -126,25 +118,32 @@ function buildStampControls(row, room) {
   else if (row.stamps.own_state === "unknown") problem = "自分のスタンプを特定できません。MCSの元の投稿で確認してください。";
   else if (!row.generation_id) problem = "投稿の取得時点が不明です。画面を読み直してからスタンプを選んでください。";
   if (problem) return el("span", problem, "stamp-unavailable");
-  const box = el("div", null, "stamp-picker"), options = el("details"), toggle = el("summary");
+  const box = el("div", null, "stamp-picker", {role: "group", tabIndex: -1});
   const choices = el("div", null, "stamp-controls"), status = el("div", null, "stamp-status");
   const key = `${row.project_id}/${row.message_id}`;
   box.dataset.stampKey = key;
   box.dataset.subject = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
   status.hidden = true; status.setAttribute("role", "status");
-  options.append(toggle, choices);
-  box.append(options, status);
   const self = row.stamps.self || "";
-  stampSummary(box, self);
+  box.classList.toggle("stamp-selected", stampByEmoji.has(self));
+  box.setAttribute("aria-label", `MCSスタンプ（MCS ID ${row.project_id}、${box.dataset.subject}）`);
+  box.append(el("div", null, "stamp-heading", el("strong", "MCSスタンプ"), el("span", stampHint(self), "stamp-hint")),
+    choices, status);
   function add(kind, name, cancel) {
     const label = cancel ? "取り消し" : name;
     const button = el("button", label, cancel ? "button stamp-button stamp-cancel" : "button stamp-button");
     button.type = "button";
-    if (kind) button.dataset.stampKind = kind;
+    if (kind) {
+      button.dataset.stampKind = kind;
+      button.prepend(stampIcon(kind));
+    }
+    button.setAttribute("aria-pressed", String(cancel));
     if (cancel) {
       button.setAttribute("aria-label", name ? `押した「${name}」を取り消し` : "自分のスタンプを取り消し");
-      button.title = button.getAttribute("aria-label");
+    } else {
+      button.setAttribute("aria-label", self ? `MCSスタンプを「${name}」に変更` : `MCSに「${name}」を送信`);
     }
+    button.title = button.getAttribute("aria-label");
     button.onclick = () => sendLocalStamp(row, cancel ? null : kind, label, box, room);
     choices.append(button);
   }
@@ -171,38 +170,33 @@ function syncStampAttempt(box) {
   status.replaceChildren();
   status.hidden = true;
   delete status.dataset.state;
+  box.querySelector(".stamp-controls").hidden = false;
   for (const button of box.querySelectorAll(".stamp-button")) button.disabled = false;
-  stampSummary(box, stampSources.get(box)?.row.stamps?.self);
+  box.querySelector(".stamp-hint").textContent = stampHint(stampSources.get(box)?.row.stamps?.self);
 }
 
 async function sendLocalStamp(row, kind, label, box, room) {
-  const key = box.dataset.stampKey, user = hc.user, view = hc.view;
+  const key = box.dataset.stampKey, user = hc.user;
   const current = () => box.isConnected &&
     (room ? channelIds(room).includes(row.project_id) : inCurrentChannel(row.project_id)) &&
-    view === hc.view && user === hc.user && hc.stamps === true;
+    !stampRestriction();
   if (!current() || stampAttempts.get(key)?.locked) return;
   const op = kind ? "add" : "cancel", previous = row.stamps.self;
-  const subject = box.dataset.subject;
-  const action = kind ? `「${label}」を送信` : "スタンプを取り消す";
-  const reason = await reviewAction({
-    title: action, accept: action,
-    fields: [["患者", patientIdentity(row.project_id, postPatient(row, room))],
-      [subject, [row.sender_name, postTime(row.posted_at_ts)].filter(Boolean).join("　")],
-      ["操作者", user.name], [kind ? "現在" : "取り消す種類", previous ? stampValue(previous) : "なし"],
-      ...(kind ? [["送信する種類", stampValue(stampKinds[kind][1])]] : [])],
-    description: "共有のMCSアカウントで操作します。理由と操作者が記録に残ります。",
-    reason: {label: "理由（必須・200文字以内）", limit: 200},
-  });
-  if (!reason || !current() || stampAttempts.get(key)?.locked) return;
+  // The direct press is the staff member's approval. Record only the operation and
+  // the selected kinds. No post, patient name or free text belongs in the reason.
+  const prior = stampByEmoji.get(previous)?.label || "スタンプ";
+  const action = !kind ? `「${prior}」を取り消し` :
+    previous ? `「${prior}」から「${label}」に変更` : `「${label}」を送信`;
+  const reason = `ケアボードのスタンプ操作：${action}`;
   const update = (status, message, pending = false, recheck = null) => {
-    const attempt = {message, state: status, label, pending, locked: status !== "refused", generation: state.generation};
+    const attempt = {message, state: status, label: action, pending, locked: status !== "refused", generation: state.generation};
     if (recheck) stampRechecks.set(attempt, recheck);
     if (attempt.locked) stampAttempts.set(key, attempt);
     else stampAttempts.delete(key);
     const copies = new Set([box, ...document.querySelectorAll(".stamp-picker")]);
     for (const copy of copies) if (copy.dataset.stampKey === key) renderStampAttempt(copy, attempt);
   };
-  box.querySelector("summary").focus({preventScroll: true});
+  box.focus({preventScroll: true});
   update("pending", "送信を受け付けたか確認しています…", true);
   const body = {project_id: row.project_id, message_id: row.message_id, generation_id: row.generation_id, op, reason};
   if (kind) body.reaction_type = kind;
