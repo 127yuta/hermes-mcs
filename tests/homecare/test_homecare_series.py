@@ -7,6 +7,7 @@ import pytest
 import homecare_absences
 import homecare_api
 import homecare_catalog
+import homecare_links
 import homecare_records
 import homecare_series as series
 import homecare_store
@@ -149,12 +150,13 @@ def test_update_moves_only_untouched_future_and_stop_protects_the_past(db, world
 
 def test_series_update_keeps_kind_and_staff_consistent_through_generation_and_audit(db, world):
     actor, pid = world
+    homecare_links.link(db, pid, 11, actor=actor)
     start = datetime.date.fromisoformat(homecare_visits.site_today()) + datetime.timedelta(days=7)
     first, second, third = [(start + datetime.timedelta(days=n)).isoformat() for n in (0, 7, 14)]
 
     def write(op, **fields):
         return homecare_api.write(db, "series." + op, {"actor": actor, **fields}, registry=REGISTRY,
-                                  allowed=set(), mcs_patients=list)["record"]
+                                  allowed={11}, mcs_patients=list)["record"]
 
     made = write("create", values={"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                    **_weekly(first), "end_date": first})
@@ -244,6 +246,7 @@ def test_series_fields_are_checked(db, world, values, fields):
 
 def test_review_matches_same_day_absence_exception_and_stop(db, world):
     actor, pid = world
+    homecare_links.link(db, pid, 11, actor=actor)
     today = datetime.date.fromisoformat(homecare_visits.site_today())
 
     def day(offset):
@@ -257,7 +260,7 @@ def test_review_matches_same_day_absence_exception_and_stop(db, world):
 
     def post(action, **fields):
         return homecare_api.write(db, "series." + action, {"actor": actor, **fields},
-                                  registry=REGISTRY, allowed=set(), mcs_patients=list)["record"]
+                                  registry=REGISTRY, allowed={11}, mcs_patients=list)["record"]
 
     values = {"patient_id": pid, "kind": "pharmacy.home_visit", **_weekly(day(0)), "end_date": day(15)}
     first = dates()
@@ -323,5 +326,82 @@ def test_weekday_change_cancels_obsolete_occurrences(db, world, monkeypatch):
                            expected_version=manual["version"], actor=actor)
     series.update(db, REGISTRY, sid, {"exceptions": ["2027-01-11"]}, expected_version=3, actor=actor)
     assert not any(v["status"] == "planned" for v in homecare_visits.for_patient(db, pid))
-    series.update(db, REGISTRY, sid, {"exceptions": []}, expected_version=4, actor=actor)
-    assert [v["visit_date"] for v in homecare_visits.for_patient(db, pid) if v["status"] == "planned"] == ["2027-01-11"]
+    series.update(db, REGISTRY, sid, {"staff_id": None}, expected_version=4, actor=actor)
+    series.update(db, REGISTRY, sid, {"exceptions": []}, expected_version=5, actor=actor)
+    assert [(v["visit_date"], v["staff_id"]) for v in homecare_visits.for_patient(db, pid)
+            if v["status"] == "planned"] == [("2027-01-11", None)]
+
+
+@pytest.mark.parametrize("unassigned", [False, True])
+def test_retired_series_staff_replaced_only_for_new_visits(db, world, monkeypatch, unassigned):
+    actor, pid = world
+    homecare_links.link(db, pid, 11, actor=actor)
+    old = homecare_records.create(db, "staff", {"name": "合成 前担当"}, actor=actor, registry=REGISTRY)["staff_id"]
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2027-01-04")
+    made = series.create(db, REGISTRY, {"patient_id": pid, "staff_id": old, "kind": "pharmacy.home_visit",
+                                       **_weekly("2027-01-04")}, actor=actor)
+    sid = made["series_id"]
+    previous = homecare_visits.for_patient(db, pid)
+    assert previous
+    db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (old,))
+    db.commit()
+    assert series.of_patient(db, pid)[0]["staff_active"] is False
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2027-01-11")
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        series.preview(db, REGISTRY, pid, {"id": sid, "action": "generate"})
+    assert error.value.fields == ["staff_id"]
+    with pytest.raises(homecare_records.InvalidFields):
+        series.generate(db, REGISTRY, sid, actor=actor)
+    assert series.preview(db, REGISTRY, pid, {"id": sid, "action": "stop"})["version"] == 1
+    replacement = None if unassigned else actor
+    with pytest.raises(homecare_records.InvalidFields):
+        series.update(db, REGISTRY, sid, {"staff_id": old, "new_visits_only": True}, expected_version=1, actor=actor)
+    with pytest.raises(homecare_records.InvalidFields):
+        series.update(db, REGISTRY, sid, {"staff_id": replacement, "new_visits_only": True, "start_time": "08:00"},
+                      expected_version=1, actor=actor)
+    db.execute("UPDATE staff SET active=1 WHERE staff_id=?", (old,))
+    db.commit()
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        series.update(db, REGISTRY, sid, {"staff_id": replacement, "new_visits_only": True}, expected_version=1, actor=actor)
+    db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (old,))
+    db.commit()
+    result = homecare_api.write(db, "series.update", {
+        "actor": actor, "id": sid, "expected_version": 1,
+        "values": {"staff_id": replacement, "new_visits_only": True},
+    }, registry=REGISTRY, allowed={11}, mcs_patients=list)["record"]
+    assert result["created"] == result["moved"] == 0
+    assert homecare_visits.for_patient(db, pid) == previous
+    plan = series.preview(db, REGISTRY, pid, {"id": sid, "action": "generate"})
+    assert series.generate(db, REGISTRY, sid, actor=actor, expected_days=plan["days"])["created"] == 1
+    added = [v for v in homecare_visits.for_patient(db, pid) if v not in previous]
+    assert [v["staff_id"] for v in added] == [replacement]
+    assert series.of_patient(db, pid)[0]["staff_active"] is True
+    series.update(db, REGISTRY, sid, {"start_time": "14:00"}, expected_version=2, actor=actor)
+    by_id = {v["visit_id"]: v for v in homecare_visits.for_patient(db, pid)}
+    assert all(by_id[v["visit_id"]]["staff_id"] == old for v in previous)
+    assert by_id[added[0]["visit_id"]]["staff_id"] == replacement
+    assert by_id[added[0]["visit_id"]]["start_time"] == "14:00"
+
+
+def test_series_writes_and_retries_follow_current_patient_scope(db, world):
+    actor, pid = world
+    homecare_links.link(db, pid, 11, actor=actor)
+    values = {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit", **_weekly(homecare_visits.site_today())}
+    body = {"values": values, "request_key": "synthetic-series-create-1"}
+
+    def write(action, allowed, **inputs):
+        return homecare_api.write(db, "series." + action, {"actor": actor, **inputs}, registry=REGISTRY, allowed=allowed)
+
+    with pytest.raises(ValueError, match="^project_not_allowed$"):
+        write("create", set(), **body)
+    created = write("create", {11}, **body)
+    assert write("create", {11}, **body) == created
+    target = {"id": created["record"]["series_id"], "expected_version": 1}
+    homecare_links.unlink(db, pid, 11, actor=actor)
+    original = homecare_visits.for_patient(db, pid)
+    for action, fields in (("create", body), ("update", {**target, "values": {"note": "合成"}}),
+                           ("generate", target), ("stop", target)):
+        with pytest.raises(ValueError, match="^project_not_allowed$"):
+            write(action, {11}, **fields)
+    assert homecare_visits.for_patient(db, pid) == original
+    assert series.of_patient(db, pid)[0]["version"] == 1

@@ -1727,26 +1727,26 @@ def _write_availability_update(db, body, op, ctx):
 def _write_series_create(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_series.create(db, ctx.registry, body.get("values"), actor=actor,
-                                              expected_days=body.get("expected_days"))}
+                                              allowed=ctx.allowed, expected_days=body.get("expected_days"))}
 
 
 def _write_series_update(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_series.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
-                                             expected_version=body.get("expected_version"), actor=actor)}
+                                             expected_version=body.get("expected_version"), actor=actor, allowed=ctx.allowed)}
 
 
 def _write_series_stop(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_series.stop(db, ctx.registry, _id(body.get("id")),
                                            expected_version=body.get("expected_version"), actor=actor,
-                                           expected_digest=body.get("expected_digest"))}
+                                           allowed=ctx.allowed, expected_digest=body.get("expected_digest"))}
 
 
 def _write_series_generate(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_series.generate(db, ctx.registry, _id(body.get("id")), actor=actor,
-                                               expected_version=body.get("expected_version"),
+                                               allowed=ctx.allowed, expected_version=body.get("expected_version"),
                                                expected_days=body.get("expected_days"))}
 
 

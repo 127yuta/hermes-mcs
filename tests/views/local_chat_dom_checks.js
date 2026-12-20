@@ -17628,8 +17628,60 @@ async function checkRoundFailures() {
     sandbox.submitExternalDoneAction = prevSubmitExternal;
   }
 }
+async function checkSeriesReassignment() {
+  const workspace = vm.runInContext("hc", sandbox);
+  const previous = {staff: workspace.staff, actor: workspace.actor, review: sandbox.reviewAction, post: sandbox.csrfPost};
+  const root = document.createElement("div");
+  document.body.append(root);
+  const patient = {patient_id: 6, name: "合成対象"};
+  const row = {staff_id: 18, kind: "pharmacy.home_visit", series_id: 9, version: 3, rule: "weekly",
+    start_date: "2026-01-06", weekday: 1, exceptions: []};
+  const read = async () => ({items: [row]});
+  const render = () => sandbox.patientSeries(root, patient, render, () => true, read);
+  const button = label => root.querySelectorAll("button").find(node => node.textContent === label);
+  try {
+    workspace.actor = 17;
+    workspace.staff = [{staff_id: 17, name: "合成在籍", active: true}, {staff_id: 18, name: "合成退職", active: false}];
+    const saved = [], reviews = [];
+    sandbox.reviewAction = async review => {reviews.push(review); return reviews.length > 1;};
+    sandbox.csrfPost = async (url, body, token) => {
+      assert.equal(token, workspace.csrf);
+      saved.push([url, JSON.parse(JSON.stringify(body))]);
+      row.staff_id = body.values.staff_id;
+      row.staff_active = true;
+      return {ok: true, data: {record: {created: 0, moved: 0}}};
+    };
+    for (const selected of ["17", "none"]) {
+      row.staff_id = 18;
+      // A different terminal retired the assignee after this directory was loaded.
+      workspace.staff[1].active = selected === "none";
+      row.staff_active = selected === "none" ? false : undefined;
+      saved.length = reviews.length = 0;
+      await render();
+      const picker = root.querySelector("select"), change = button("担当を変更");
+      assert.ok(change.disabled && button("繰り返しを終了") && !button("次の予定を確認"));
+      assert.deepEqual(picker.querySelectorAll("option").map(item => item.value), ["", "none", "17"]);
+      picker.value = selected;
+      picker.onchange();
+      assert.equal(change.disabled, false);
+      await change.onclick();
+      assert.match(reviews[0].description, /登録済みの訪問は変わりません/);
+      assert.equal(saved.length, 0, "declining the change preserves the original assignment");
+      await change.onclick();
+      assert.deepEqual(saved, [["api/hc/series.update", {actor: 17, id: 9, expected_version: 3,
+        values: {staff_id: selected === "none" ? null : 17, new_visits_only: true}}]]);
+      assert.ok(button("次の予定を確認") && !button("担当を変更"));
+    }
+  } finally {
+    root.remove();
+    workspace.staff = previous.staff; workspace.actor = previous.actor;
+    sandbox.reviewAction = previous.review; sandbox.csrfPost = previous.post;
+  }
+}
+
 // The member's login list, the revoke-all result and the administrator's audit log, all on synthetic records.
 async function checkStaffVisitAssignments() {
+  await checkSeriesReassignment();
   const workspace = vm.runInContext("hc", sandbox);
   const saved = {actor: workspace.actor, api: sandbox.api, review: sandbox.reviewAction, csrfPost: sandbox.csrfPost};
   const member = {staff_id: 18, name: "合成職員", active: true, admin: false, version: 2, tailscale_login: ""};

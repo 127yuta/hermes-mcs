@@ -115,7 +115,7 @@ def _without_plans(db, start, end, visits, findings, patient_ids):
         if pid in have_visit or patient_ids is not None and pid not in patient_ids:
             continue
         for row in series.of_patient(db, pid):
-            if row.get("stopped_at") or row["start_date"] > end or row["end_date"] and row["end_date"] < start:
+            if not row["staff_active"] or row.get("stopped_at") or row["start_date"] > end or row["end_date"] and row["end_date"] < start:
                 continue
             days = series.pending_dates(db, row, start, horizon_days=horizon, series_id=row["series_id"])
             if any(day <= end for day in days):

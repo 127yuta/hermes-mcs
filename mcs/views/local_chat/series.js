@@ -66,7 +66,26 @@ async function patientSeries(box, patient, reload, current, readPart = api) {
     if (row.note) entry.append(el("p", row.note, "hc-note"));
     if (!row.stopped_at) {
       const actions = recordActions(`${label}の訪問`, reload);
-      if (!past) actions.controls.append(el("button", "次の予定を確認", "button", {type: "button",
+      const retired = row.staff_active === false ||
+        (row.staff_active == null && hc.staff.some(s => s.staff_id === row.staff_id && !s.active));
+      if (!past && retired) {
+        entry.append(el("p", "担当職員が退職しています。次の予定を作る前に担当を変更してください。"));
+        const picker = pickList([["", "担当を選択"], ["none", "未定"],
+          ...hc.staff.filter(s => s.active && s.staff_id !== row.staff_id).map(s => [s.staff_id, staffLabel(s.staff_id)])]);
+        picker.setAttribute("aria-label", "新しい担当職員");
+        const change = el("button", "担当を変更", "button", {type: "button", onclick: () => {
+          if (!picker.value) return;
+          const staff_id = picker.value === "none" ? null : Number(picker.value);
+          return actions.submit({op: "series.update",
+            body: {id: row.series_id, expected_version: row.version, values: {staff_id, new_visits_only: true}},
+            review: {title: "繰り返しの担当を変更しますか", fields: [...seriesFields(patient, row), ["新しい担当", staffLabel(staff_id)]],
+              description: "これから追加する訪問に適用します。登録済みの訪問は変わりません。", accept: "担当を変更"},
+            saved: "担当を変更しました。次の予定を確認してください。"});
+        }});
+        change.disabled = true;
+        picker.onchange = () => {change.disabled = !picker.value;};
+        actions.controls.append(picker, change);
+      } else if (!past) actions.controls.append(el("button", "次の予定を確認", "button", {type: "button",
         onclick: () => actions.submit(() => seriesDecision(patient, row, "generate"))}));
       actions.controls.append(el("button", "繰り返しを終了", "text-button", {type: "button",
         onclick: () => actions.submit(() => seriesDecision(patient, row, "stop"))}));

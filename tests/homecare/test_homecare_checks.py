@@ -76,6 +76,10 @@ def test_series_pending_is_not_no_visits(db, world):
     end = (datetime.date.fromisoformat(far) + datetime.timedelta(days=30)).isoformat()
     result = homecare_checks.run(db, REGISTRY, far, end)
     assert not any(f["rule"] == "no_visits_in_period" and f["detail"]["patient_id"] == pid for f in result["findings"])
+    # A retired assignee makes this series unavailable for generation.
+    db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (actor,))
+    result = homecare_checks.run(db, REGISTRY, far, end)
+    assert any(f["rule"] == "no_visits_in_period" and f["detail"]["patient_id"] == pid for f in result["findings"])
 
 
 def test_dismiss_reappears_when_visit_changes(db, world):
