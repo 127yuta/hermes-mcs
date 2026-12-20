@@ -13349,6 +13349,14 @@ function checkPostReference(post, room) {
     sandbox.openQuickTaskDialog = data => presets.push(data);
     for (const control of sandbox.postCollabButtons(post, room).querySelectorAll("button")) control.click();
     assert.deepEqual(presets.map(preset => [preset.projectId, preset.mcsMessageId]), [[102, 23], [102, 23]]);
+    const root = {project_id: 703, patient_name: "合成返信先"};
+    const response = {...post, project_id: 703, parent_id: 42, patient_name: null};
+    const named = sandbox.namedPost(response, root);
+    assert.equal(sandbox.patientIdentity(703, sandbox.postPatient(named, room)), "合成返信先　MCS ID 703");
+    for (const control of sandbox.postCollabButtons(named, room).querySelectorAll("button")) control.click();
+    assert.deepEqual(presets.slice(2).map(preset => preset.patientName), ["合成返信先", "合成返信先"]);
+    assert.equal(sandbox.namedPost(response, room), response, "a different room supplies no label");
+    assert.equal(sandbox.postPatient(response, room), null, "never substitute a different patient's name");
   } finally {Object.assign(sandbox, {notifEnabled, openQuickMessageDialog, openQuickTaskDialog});}
 }
 async function checkPatientChannel() {

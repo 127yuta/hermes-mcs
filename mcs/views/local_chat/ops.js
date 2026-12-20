@@ -109,8 +109,7 @@ async function sendLocalStamp(row, kind, label, box, room) {
   const action = kind ? `「${label}」を送信` : "スタンプを取り消す";
   const reason = await reviewAction({
     title: action, accept: action,
-    fields: [["患者", patientIdentity(row.project_id,
-      room || state.openPatient || (row.patient_name ? {project_id: row.project_id, patient_name: row.patient_name} : null))],
+    fields: [["患者", patientIdentity(row.project_id, postPatient(row, room))],
       [subject, [row.sender_name, postTime(row.posted_at_ts)].filter(Boolean).join("　")],
       ["操作者", user.name], ["現在のスタンプ", previous || "なし"]],
     description: "共有のMCSアカウントで操作します。理由と操作者が記録に残ります。",

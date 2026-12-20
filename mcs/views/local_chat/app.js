@@ -428,6 +428,17 @@ function checkPatientRead(project, data) {
 }
 const mcsIds = patient => "MCS ID " + channelIds(patient).join(" / ");
 const roomSource = row => ({medical: "医療者側", patient: "患者側"})[row.room_kind] || "";
+// A thread read can omit the name that its card supplied. Carry only the label, never the access route.
+function namedPost(row, source) {
+  return !row.patient_name && source?.patient_name && source.project_id === row.project_id ?
+    {...row, patient_name: source.patient_name} : row;
+}
+function postPatient(row, room) {
+  const belongs = patient => patient && channelIds(patient).includes(row.project_id) && (patient.heading || patient.patient_name);
+  if (belongs(room)) return room;
+  if (belongs(state.openPatient)) return state.openPatient;
+  return row.patient_name ? {project_id: row.project_id, patient_name: row.patient_name} : null;
+}
 function patientIdentity(project, patient = state.openPatient) {
   const name = channelIds(patient).includes(project) ? (patient.heading || patient.patient_name) : "";
   return [name, `MCS ID ${project}`].filter(Boolean).join("　");
@@ -1832,7 +1843,7 @@ function detailTools(row, access, info, selected) {
 function detailReply(row, access, info, selected) {
   const box = el("div", null, "thread-reply");
   box.append(el("h4", `${selected ? "選択した返信" : "返信"} ${row.message_id}`),
-    post(row, true, access.room), detailTools(row, access, info, selected));
+    post(namedPost(row, access.root), true, access.room), detailTools(row, access, info, selected));
   if (selected) {box.dataset.selected = "true"; box.tabIndex = -1;}
   return box;
 }
@@ -1933,7 +1944,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
     const opening = !sheet && !fromEvidence && !row.parent_id && row.project_id === project &&
       row.stored_replies > 0 && visibleChannel(currentChannel())
       ? pendingPage(read("thread", {project, message: root, cursor: null})) : null;
-    const source = evidence ? await evidence : row;
+    const source = evidence ? namedPost(await evidence, row) : row;
     if (!current()) return;
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));

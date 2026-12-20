@@ -1852,7 +1852,8 @@ function postCollabButtons(row, room) {
   // The paired channel's first room may not own this post. Quote its original MCS id.
   const projectId = row.project_id || room?.project_id || state.project;
   if (!projectId) return null;
-  const patientName = room?.patient_name || state.openPatient?.patient_name || "";
+  const patient = postPatient(row, room);
+  const patientName = patient?.heading || patient?.patient_name || "";
   const preview = String(row.body_text || "").trim().slice(0, 48);
   const wrap = el("span", null, "post-collab-actions");
   const msgBtn = el("button", null, "text-button", icon("chat"), el("span", "事業所内で連絡"), {

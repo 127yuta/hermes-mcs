@@ -351,7 +351,7 @@ function chatDensityLabel(key) {return CHAT_DENSITIES.find(([value]) => value ==
 // column as its scroll panel. An opened thread is column state: a re-render re-attaches the
 // same section instead of reading it again, and a new snapshot generation reads it afresh.
 function chatInlineReply(reply, root = null) {
-  const card = post(reply, false);
+  const card = post(namedPost(reply, root), false);
   card.className += " chat-inline-reply";
   const stray = card.querySelector(".chip-info");
   if (stray?.textContent === "返信の検索結果") stray.textContent = "返信";
