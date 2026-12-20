@@ -126,7 +126,7 @@ class View:
             # INTEGER PRIMARY KEY breaks ties in both time indexes. SQLite puts NULL last,
             # while the cursor order interleaves it with INT64_MIN by message_id.
             rows = fetch(("m.posted_at_ts", "m.message_id"))
-            if any(r["posted_at_ts"] is not None and r["posted_at_ts"] <= UNKNOWN_TIME
+            if any(isinstance(r["posted_at_ts"], (int, float)) and r["posted_at_ts"] <= UNKNOWN_TIME
                    for r in rows[:limit]) and (len(rows) > limit or rows[-1]["posted_at_ts"] is None):
                 rows = fetch(columns)
         else:

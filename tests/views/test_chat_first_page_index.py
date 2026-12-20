@@ -22,6 +22,7 @@ def test_first_chat_order_and_scope(tmp_path):
                 ((i, i % 8 + 1, i - 8 if i % 3 == 0 else None,
                   (None, -(2**63), 42, 42, None)[i % 5], "deleted" if i % 17 == 0 else "full")
                  for i in range(1, 961)))
+            store.db.execute("UPDATE messages SET posted_at_ts='bad' WHERE message_id=1")
         snapshot = ledger.publish_snapshot(path, str(tmp_path / "snapshots"))
     finally:
         store.close()
@@ -29,7 +30,7 @@ def test_first_chat_order_and_scope(tmp_path):
     reference = _ReferenceView(snapshot)
     view = mcs_view.View(snapshot)
     try:
-        for allowed in (None, {1}, {1, 2}, {7, 8}, {99}):
+        for allowed in (None, {1}, {1, 2}, {1, 2, 3, 4}, {7, 8}, {99}):
             statements = []
             view.db.set_trace_callback(statements.append)
             page = local_chat_view.chats(view, allowed)
@@ -41,7 +42,7 @@ def test_first_chat_order_and_scope(tmp_path):
                 assert sum("FROM sqlite_master WHERE type='index'" in s for s in statements) == 1
                 assert len(queries) == 2
                 assert all("ORDER BY m.posted_at_ts DESC" in s for s in queries)
-            elif allowed == {1, 2}:
+            elif allowed in ({1, 2}, {1, 2, 3, 4}):
                 assert queries and all("ORDER BY COALESCE" in s for s in queries)
             for field, arg in (("next_cursor", "cursor"), ("replies_next_cursor", "replies_cursor")):
                 if page[field]:

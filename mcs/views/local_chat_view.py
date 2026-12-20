@@ -1680,10 +1680,13 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     if not projects:
         return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False,
                 "replies_next_cursor": None, **column}
+    # A filter or a linked pair may contain only old posts. Keep selective room
+    # scans for them instead of walking the entire global time index.
+    indexed_chat = len(projects) == 1 or (project is None and allowed is None)
     rows, next_cursor = [], None
     if replies_cursor is None:
         page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,
-                              projects=tuple(projects), chat_page=True)
+                              projects=tuple(projects), chat_page=indexed_chat)
         rows, next_cursor = page["items"], page["next_cursor"]
     # Late answers to old roots never enter the roots-only feed, so the first page carries
     # the scope's newest replies independently and ``replies_next_cursor`` continues them.
@@ -1691,7 +1694,7 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     reply_rows, replies_next_cursor = [], None
     if cursor is None:
         reply_page = view._messages("replies", projects[0], CHATS_REPLIES_LIMIT, replies_cursor, None, None, None,
-                                    None, projects=tuple(projects), chat_page=True)
+                                    None, projects=tuple(projects), chat_page=indexed_chat)
         reply_rows, replies_next_cursor = reply_page["items"], reply_page["next_cursor"]
     both = rows + reply_rows
     # One read of the page's per-post details for every room on it, not one per room.
