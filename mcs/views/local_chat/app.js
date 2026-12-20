@@ -801,6 +801,7 @@ function resetDetail() {
   // Whatever closes or replaces the detail drops the way back; only the reader's own closing uses it.
   state.detailReturn = null;
   state.detailProject = null;
+  state.detailPatient = null;
   ++state.detailRequest;
   stopPostLookup();
   detailReads?.abort();
@@ -1969,10 +1970,11 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
   const linked = () => sheet ? sheet.current() && channelIds(sheet.room).includes(project)
     : hc.mode === "chats" ? project != null && scopeAllowsProject(project) : inCurrentChannel(project);
   if (!linked()) return;
-  $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
+  $("detail-title").textContent = sheet?.chatPatient?.name || $("patient-name").textContent || "投稿の詳細";
   detailPosition(row);
   const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty", {role: "status"}), opener);
   state.detailReturn = onReaderClose;
+  state.detailPatient = sheet?.chatPatient || null;
   // The room of the post shown: what the detail belongs to, whoever opened it (a card, the comparison).
   state.detailProject = project;
   const controller = detailReads = globalThis.AbortController ? new AbortController() : null;

@@ -243,6 +243,38 @@ function rxComparisonLabel(other, state) {
     unlinked: "処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。"};
   return reasons[state] || "比べる前回の処方はありません。";
 }
+// Use the same effective history and comparison selection as the prescription screen.
+// An issue date identifies the day only. It cannot establish when a medicine was started.
+function rxReviewEvents(data, target) {
+  const events = data?.prescription_events;
+  if (!Array.isArray(events?.items)) {
+    target.append(el("p", "処方歴は未取得です。", "state-note"));
+    return [];
+  }
+  if (events.truncated) target.append(el("p", "処方 " + events.total + "件のうち最新" + events.items.length + "件", "hc-quiet"));
+  if (!events.items.length) target.append(el("p", "有効な処方の記録なし", "hc-quiet"));
+  return events.items.map(rx => ({day: rx.issued_on || "", node: () => {
+    const source = [rx.institution, rx.department].filter(Boolean).join(" ・ ");
+    const node = el("article", null, "review-entry review-rx",
+      el("div", null, "review-entry-top", el("strong", "処方発行"),
+        el("span", source, "review-context")));
+    const changes = rx.differences || [];
+    const compared = rx.comparison_state === "ok" && rx.previous;
+    if (compared) {
+      node.append(el("small", dayLabel(rx.previous.issued_on) + " 発行分と比較", "review-origin"));
+      if (!changes.length) node.append(el("p", "比較項目の変更なし"));
+    }
+    if (rx.comparison_caution) node.append(el("p", rx.comparison_caution, "state-note"));
+    const lines = changes.length ? changes : rx.lines || [];
+    const count = changes.length ? rx.difference_count : rx.body_line_count;
+    const list = rows => el("ul", null, "review-rx-lines", rows.map(text => el("li", text)));
+    if (lines.length) node.append(list(lines.slice(0, 2)));
+    if (lines.length > 2) node.append(el("details", null, "", el("summary", "ほか" + (lines.length - 2) + "件"), list(lines.slice(2))));
+    if (count > lines.length) node.append(el("small", count + "件中" + lines.length + "件を表示", "review-origin"));
+    if (!compared) node.append(el("small", rxComparisonLabel(null, rx.comparison_state), "review-origin"));
+    return node;
+  }}));
+}
 function rxLineLabel(line, i, rx = {}) {
   return [`${i + 1}行目　${line.drug_name}`, rxDose(line), line.direction && rxShownForm(line), line.usage, ...rxUsageDetails(line), rxLineCount(line),
     ...rxPrepDetails(line, i + 1, rx, "line")].filter(Boolean).join(" ・ ");

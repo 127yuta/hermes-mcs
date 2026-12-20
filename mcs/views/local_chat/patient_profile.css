@@ -118,11 +118,11 @@
 @media (max-height: 530px) {
   .profile-tabs.tabs { position: static; }
 }
-.hc-sheet > .profile-alerts.kv {
+:is(.hc-sheet, .chat-review) > .profile-alerts.kv {
   display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; margin: 0; padding: 7px 12px;
   gap: 4px 12px; color: var(--ink); background: var(--accent-soft); border-left: 4px solid var(--accent);
 }
-.hc-sheet > .profile-alerts.has-alert { background: var(--warn-bg); border-color: var(--warn-ink); }
+:is(.hc-sheet, .chat-review) > .profile-alerts.has-alert { background: var(--warn-bg); border-color: var(--warn-ink); }
 .profile-alerts.kv > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 10px; min-width: 0; }
 .profile-alerts.kv dt { font-size: var(--fs-sm); font-weight: 650; color: var(--ink-2); }
 .profile-alerts.kv dd { font-weight: 550; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

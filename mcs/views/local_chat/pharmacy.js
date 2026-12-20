@@ -339,6 +339,7 @@ function pharmacyPart(title, current, read, render) {
 }
 
 hc.modules.pharmacy = {
+  reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
   // The wording of this module's schedule-check findings; their labels come from the declaration (meta.check_rules).

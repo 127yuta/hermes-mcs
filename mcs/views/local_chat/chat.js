@@ -283,6 +283,7 @@ function chatDropQueuedRead(cs) {
 }
 // A hidden column skips 「更新」 and only carries a mark; it reads when it is shown again.
 function chatSetStale(cs, on) {
+  if (on && state.detailPatient?.cs === cs) closeDetail();
   cs.stale = on;
   if (!cs.el) return;
   if (on) cs.el.dataset.stale = "true";
@@ -1676,6 +1677,7 @@ function chatResetWindow(cs) {
 //   their next first-page read replaces it and searches for the reader's post; reading
 //   position and expansions belong to the same staff and scope, so they stay.
 function chatForgetState(reason) {
+  if (state.detailPatient) closeDetail();
   const everything = reason !== "generation";
   // Units are named per scope and generation: the next answers name them again.
   chatRoomUnits.clear();
@@ -1810,6 +1812,7 @@ function refreshChatDeck(ready = null) {
   return chatQueueSideRead(null, () => chatPerformRefresh(screen, ready));
 }
 async function refreshChatDetail() {
+  if (state.detailPatient) return state.detailPatient.refresh();
   const content = $("detail-content"), info = $("message-info");
   if (!$("detail").classList.contains("open") || !info || !content.contains(info)) return;
   const row = info.initialRow, project = state.detailProject;
@@ -2848,7 +2851,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     const entries = chatDeckEntries();
     entries.hidden = true;
     head.append(chatDensityControl(cs));
-    if (hc.enabled) head.append(chatPatientInfoButton(cs));
+    if (hc.enabled) head.append(chatReviewButton(cs), chatPatientInfoButton(cs));
     head.append(full, close, entries, chatArrangeControls(cs));
     chatWireArrangement(section, head, cs);
   }
@@ -3188,6 +3191,7 @@ function chatLearnUnits(data, column) {
 // goes. Nothing the patient owns is dropped (saved posts, the open detail, the visit flow), unlike
 // closing. Returns false when this column is the one that went.
 function chatAdoptUnit(cs, unit) {
+  if (state.detailPatient?.cs === cs && cs.unit?.join(",") !== unit.join(",")) closeDetail();
   cs.unit = unit;
   if (!unit.length) return true;
   const key = "p" + unit[0];
@@ -3222,6 +3226,7 @@ function chatAdoptUnit(cs, unit) {
 }
 // Take a column off the deck without the closing side effects: its reads stop and its frame goes.
 function chatDropColumn(cs) {
+  if (state.detailPatient?.cs === cs) closeDetail();
   const at = chatWorkspace.columns.indexOf(cs.key);
   if (at >= 0) chatWorkspace.columns.splice(at, 1);
   chatCancelRead(cs);

@@ -961,6 +961,16 @@ function patientHeading(patient, tab, projectId = null) {
   }
   shell.fitReadingArea?.();
 }
+// Every detail read, including a later page of replies or attachments, rechecks the ledger link.
+async function readLinkedPost(room, patientId, linked, read, kind, {project, message, cursor, section, page}, signal) {
+  const part = kind === "panel" ? section : kind;
+  if (!linked(room) || !channelIds(room).includes(project)) throw new Error("患者の部屋を確認できません。");
+  const result = await read("hc/sheet-post", {project, message, part, cursor, page}, signal);
+  if (result.patient_id !== patientId || !linked(result.mcs) || result.data?.project_id !== project) {
+    throw Object.assign(new Error("患者と投稿元を照合できませんでした。"), {code: "patient_link_changed"});
+  }
+  return result.data;
+}
 function showPatientTimeline(patientId, room, current, first) {
   hcMain();
   const linked = channel => current() && hc.patient === patientId && sameChannel(channel, room) &&
@@ -987,16 +997,7 @@ function showPatientTimeline(patientId, room, current, first) {
     await openPatientTab(patientId, "sheet");
     return null;
   }
-  // Details live on this timeline. Even a later page of attachments must go through the patient link.
-  async function readPost(kind, {project, message, cursor, section, page}, signal) {
-    const part = kind === "panel" ? section : kind;
-    if (!linked(room) || !channelIds(room).includes(project)) throw new Error("患者の部屋を確認できません。");
-    const result = await readLinked("hc/sheet-post", {project, message, part, cursor, page}, signal);
-    if (result.patient_id !== patientId || !linked(result.mcs) || result.data?.project_id !== project) {
-      throw new Error("患者と投稿元を照合できませんでした。タイムラインを開き直してください。");
-    }
-    return result.data;
-  }
+  const readPost = (...args) => readLinkedPost(room, patientId, linked, readLinked, ...args);
   return loadTimeline({room, current, readPage, readPost});
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
