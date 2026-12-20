@@ -1972,8 +1972,10 @@ def sync_mcs_posts(
     return emitted
 
 
-def _open_task_rows(db, *, today, allowed_projects, limit, patient_id=None):
+def _open_task_rows(db, *, today, now_hhmm, allowed_projects, limit, patient_id=None):
     """Use one deadline and priority order for the shift and patient summaries."""
+    import homecare_tasks
+    rank_sql, rank_args = homecare_tasks.default_rank_sql(today, now_hhmm)
     scope, args = project_scope_sql("t.project_id", allowed_projects)
     fields, join = "t.detail, p.name AS patient_name, ", "LEFT JOIN patients p ON p.patient_id=t.patient_id "
     if patient_id is not None:
@@ -1983,21 +1985,21 @@ def _open_task_rows(db, *, today, allowed_projects, limit, patient_id=None):
     rows = db.execute(
         f"SELECT t.task_id, t.title, {fields}t.status, t.priority, t.assignee_staff_id, t.created_by, "
         f"t.patient_id, t.project_id, t.mcs_message_id, t.due_date, t.due_time, t.version, t.updated_at, "
-        f"json_array_length(t.checklist_json) AS checklist_total, "
+        f"json_array_length(t.checklist_json) AS checklist_total, ({rank_sql}) AS sort_rank, "
         f"a.name AS assignee_name, c.name AS creator_name FROM tenant_tasks t "
         f"LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
         f"JOIN staff c ON c.staff_id=t.created_by {join}"
         f"WHERE t.status IN ('open', 'in_progress') AND {scope} "
-        f"ORDER BY CASE WHEN t.due_date<? THEN 0 WHEN t.due_date=? THEN 1 "
-        f"WHEN t.priority='urgent' THEN 2 WHEN t.priority='high' THEN 3 ELSE 4 END, "
-        f"COALESCE(t.due_date, '9999-12-31'), t.updated_at DESC, t.task_id DESC LIMIT ?",
-        (*args, today, today, limit),
+        f"ORDER BY sort_rank, COALESCE(t.due_date, '9999-12-31'), t.updated_at DESC, t.task_id DESC LIMIT ?",
+        (*rank_args, *args, limit),
     )
-    return [
-        {**dict(r), "overdue": bool(r["due_date"] and r["due_date"] < today),
-         "due_today": r["due_date"] == today}
-        for r in rows
-    ]
+    items = []
+    for row in rows:
+        item = dict(row)
+        rank = item.pop("sort_rank")
+        item.update(overdue=rank == 0, due_today=rank == 1)
+        items.append(item)
+    return items
 
 
 def _brief_messages(db, where, args, *, actor, limit, handover=False):
@@ -2029,13 +2031,14 @@ def _brief_messages(db, where, args, *, actor, limit, handover=False):
 
 def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
     """Compact summary of open tasks and recent/unresolved tenant messages for one patient sheet."""
+    import homecare_tasks
     records.require_actor(db, actor)
-    today = today or site_today()
+    today, now_hhmm = homecare_tasks._site_reference(today)
     visible, args = visible_threads_sql(actor, allowed_projects)
     message_limit, task_limit = 8, 10
     messages = _brief_messages(db, f"m.patient_id=? AND {visible}", (int(patient_id), *args),
                                actor=actor, limit=message_limit + 1)
-    tasks = _open_task_rows(db, today=today, allowed_projects=allowed_projects,
+    tasks = _open_task_rows(db, today=today, now_hhmm=now_hhmm, allowed_projects=allowed_projects,
                             patient_id=int(patient_id), limit=task_limit + 1)
     return {
         "patient_id": int(patient_id),
@@ -2048,8 +2051,9 @@ def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
 
 def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, overview=False):
     """Shift handover summary: unacknowledged/unresolved messages, due/overdue tasks, and recent MCS activity."""
+    import homecare_tasks
     records.require_actor(db, actor)
-    today = today or site_today()
+    today, now_hhmm = homecare_tasks._site_reference(today)
     now = time.time()
     since = now - max(1, min(int(hours or 24), 168)) * 3600
 
@@ -2069,25 +2073,20 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
     ).fetchone()
 
     t_scope_sql, t_scope_args = project_scope_sql("t.project_id", allowed_projects)
-    task_agg = db.execute(
-        f"SELECT COUNT(*) AS open_n, "
-        f"COALESCE(SUM(CASE WHEN t.due_date<? THEN 1 ELSE 0 END), 0) AS overdue_n, "
-        f"COALESCE(SUM(CASE WHEN t.due_date=? THEN 1 ELSE 0 END), 0) AS today_n "
-        f"FROM tenant_tasks t WHERE t.status IN ('open', 'in_progress') AND {t_scope_sql}",
-        (today, today, *t_scope_args),
-    ).fetchone()
+    task_agg = homecare_tasks.open_counts(
+        db, actor=actor, today=today, now_hhmm=now_hhmm, scope_sql=t_scope_sql, scope_args=t_scope_args)
     counts = {
         "unacked_messages": msg_agg["unacked_n"],
         "unresolved_messages": msg_agg["unres_n"],
-        "overdue_tasks": task_agg["overdue_n"],
-        "due_today_tasks": task_agg["today_n"],
-        "open_tasks": task_agg["open_n"],
+        "overdue_tasks": task_agg["overdue"],
+        "due_today_tasks": task_agg["due_today"],
+        "open_tasks": task_agg["total_open"],
     }
     if overview:
         return {"counts": counts}
 
     messages = _brief_messages(db, msg_where, msg_args, actor=actor, limit=30, handover=True)
-    tasks = _open_task_rows(db, today=today, allowed_projects=allowed_projects, limit=40)
+    tasks = _open_task_rows(db, today=today, now_hhmm=now_hhmm, allowed_projects=allowed_projects, limit=40)
 
     n_scope_sql, n_scope_args = project_scope_sql("project_id", allowed_projects)
     mcs_agg = db.execute(
