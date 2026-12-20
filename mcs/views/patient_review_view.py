@@ -167,6 +167,7 @@ def merge_measurements(parts):
     total = sum(part["total"] for part in parts)
     return {"items": rows[:REVIEW_LIMIT], "total": total, "truncated": total > REVIEW_LIMIT,
             "unconfirmed": sum(part["unconfirmed"] for part in parts),
+            "reasons": sorted({reason for part in parts for reason in part.get("reasons", ())}),
             "incomplete": any(part["incomplete"] for part in parts)}
 
 
@@ -174,12 +175,17 @@ def _measurements(db, ev, cfg, incomplete):
     try:
         result = views.observations(db, ev, cfg=cfg)
     except (sqlite3.Error, OSError):
-        return {"items": [], "total": 0, "truncated": False, "unconfirmed": 0, "incomplete": True}
+        return {"items": [], "total": 0, "truncated": False, "unconfirmed": 0,
+                "reasons": ["read_failed"], "incomplete": True}
     checks = result["source_checks"]
     context = ev["coverage"].get("context") or {}
-    incomplete = bool(incomplete or context.get("unscanned") or context.get("incomplete")
-                      or ev.get("unanalysed_posts") or not result["scope_valid"] or result["scope_rejected"]
-                      or checks["limited"] or checks["unavailable"])
+    reasons = []
+    if incomplete or context.get("unscanned") or context.get("incomplete") or ev.get("unanalysed_posts"):
+        reasons.append("analysis_incomplete")
+    if not result["scope_valid"] or result["scope_rejected"] or checks["unavailable"]:
+        reasons.append("source_unavailable")
+    if checks["limited"]:
+        reasons.append("source_limit")
     rows = []
     for group in result["series"]:
         for record in group["records"]:
@@ -196,8 +202,8 @@ def _measurements(db, ev, cfg, incomplete):
             if source["source"] == "attachment_ocr":
                 row.update(attachment_id=source["attachment_id"], page=source["page"])
             rows.append(row)
-    return merge_measurements([{"items": rows, "total": len(rows), "incomplete": incomplete,
-                                "unconfirmed": len(result["unconfirmed"])}])
+    return merge_measurements([{"items": rows, "total": len(rows), "incomplete": bool(reasons),
+                                "reasons": reasons, "unconfirmed": len(result["unconfirmed"])}])
 
 
 def review(db, project_id, *, cfg=None) -> dict:

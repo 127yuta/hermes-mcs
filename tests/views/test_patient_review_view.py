@@ -105,7 +105,8 @@ def test_care_review_merges_integrated_rooms_in_time_order_with_room_status(monk
     for pid, rows in ((11, rows11), (22, rows22)):
         items = [{**row, "day": "2026-10-02" if pid == 11 else "2026-10-01"} for row in rows]
         records[pid]["measurements"] = {"items": items, "total": len(items), "truncated": False,
-                                        "unconfirmed": 1, "incomplete": pid == 22}
+                                        "unconfirmed": 1, "incomplete": pid == 22,
+                                        "reasons": ["analysis_incomplete", "source_limit"] if pid == 22 else []}
     monkeypatch.setattr(patient_channels, "view_projects", lambda view, allowed, project: (11, 22))
     monkeypatch.setattr(mcs_util, "load_config", lambda: {})
     monkeypatch.setattr(patient_review_view, "review", lambda db, pid, cfg=None: records[pid])
@@ -117,6 +118,7 @@ def test_care_review_merges_integrated_rooms_in_time_order_with_room_status(monk
     measured = review["measurements"]
     assert measured["total"] == 25 and measured["truncated"] and len(measured["items"]) == 20
     assert measured["unconfirmed"] == 2 and measured["incomplete"]
+    assert measured["reasons"] == ["analysis_incomplete", "source_limit"]
     assert [item["project_id"] for item in measured["items"]] == [11] * 10 + [22] * 10
     assert review["as_of"] is None
     assert review["status"] == ["MCS ID 11: 合成状態11", "MCS ID 22: 合成状態22"]
@@ -191,6 +193,7 @@ def test_review_preserves_condition_when_original_unavailable(context_db, monkey
     monkeypatch.setattr(patient_context_view, "observations", unavailable)
     out = patient_review_view.review(context_db.db, 1, cfg={})
     assert out["measurements"]["incomplete"] and not out["measurements"]["items"]
+    assert out["measurements"]["reasons"] == ["read_failed"]
     assert out["sections"][-1]["items"][0]["message_id"] == 4
 
 
@@ -210,6 +213,7 @@ def test_measurements_keep_multiple_values_on_one_ocr_page(context_db, monkeypat
     monkeypatch.setattr(patient_context_view, "observations", lambda *args, **kwargs: checked)
     result = patient_review_view.review(context_db.db, 1, cfg={})["measurements"]
     assert result["total"] == 2 and result["incomplete"]
+    assert "source_limit" in result["reasons"]
     assert {row["label"] for row in result["items"]} == {"体温", "体重"}
     assert all((row["message_id"], row["attachment_id"], row["page"], row["day"])
                == (9, 7, 2, "2026-10-01") for row in result["items"])
