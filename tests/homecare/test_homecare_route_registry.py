@@ -3,6 +3,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_links
 import homecare_records
 import homecare_registry
 import homecare_store
@@ -73,23 +74,24 @@ def test_unknown_routes_and_ops_answer_bad_request_like_before(db, actor):
 
 def test_missing_actor_and_version_mismatch_keep_their_error_codes(db, actor):
     pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
     # actorなし: 訪問の作成は actor_required のまま
     with pytest.raises(Exception) as missing:
         homecare_api.write(db, "visit.create",
                            {"values": {"patient_id": pid, "kind": "pharmacy.home_visit",
                                        "visit_date": "2026-01-12", "start_time": "10:00"}},
-                           registry=REGISTRY, allowed=set(), mcs_patients=list)
+                           registry=REGISTRY, allowed={11}, mcs_patients=list)
     assert "actor" in str(missing.value)
     # 版の不一致: version_conflict のまま
     made = homecare_api.write(db, "visit.create",
                               {"actor": actor, "values": {"patient_id": pid, "kind": "pharmacy.home_visit",
                                                           "visit_date": "2026-01-12", "start_time": "10:00"}},
-                              registry=REGISTRY, allowed=set(), mcs_patients=list)
+                              registry=REGISTRY, allowed={11}, mcs_patients=list)
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         homecare_api.write(db, "visit.update",
                            {"actor": actor, "id": made["record"]["visit_id"], "expected_version": 9,
                             "values": {"start_time": "11:00"}},
-                           registry=REGISTRY, allowed=set(), mcs_patients=list)
+                           registry=REGISTRY, allowed={11}, mcs_patients=list)
     # error_body の変換も既存どおり
     body = homecare_api.error_body(homecare_store.Conflict("version_conflict"))
     assert body == {"error": "version_conflict"}
@@ -97,6 +99,7 @@ def test_missing_actor_and_version_mismatch_keep_their_error_codes(db, actor):
 
 def test_representative_payload_shapes_are_fixed(db, actor):
     pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
     patient = homecare_api.read(db, "patient", {"patient": str(pid)}, registry=REGISTRY, mcs_patients=list)
     assert {"patient", "mcs", "history", "team", "absences", "candidates"} <= set(patient)
     assert {"patient_id", "name"} <= set(patient["patient"])
@@ -112,13 +115,13 @@ def test_representative_payload_shapes_are_fixed(db, actor):
     created = homecare_api.write(db, "visit.create",
                                  {"actor": actor, "values": {"patient_id": pid, "kind": "pharmacy.home_visit",
                                                              "visit_date": "2026-01-12", "start_time": "10:00"}},
-                                 registry=REGISTRY, allowed=set(), mcs_patients=list)
+                                 registry=REGISTRY, allowed={11}, mcs_patients=list)
     assert {"record", "warnings"} <= set(created)
     assert {"visit_id", "version"} <= set(created["record"])
     updated = homecare_api.write(db, "visit.update",
                                  {"actor": actor, "id": created["record"]["visit_id"], "expected_version": 1,
                                   "values": {"start_time": "11:00"}},
-                                 registry=REGISTRY, allowed=set(), mcs_patients=list)
+                                 registry=REGISTRY, allowed={11}, mcs_patients=list)
     assert {"record", "warnings"} <= set(updated)
 
 

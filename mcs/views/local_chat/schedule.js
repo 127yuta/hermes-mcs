@@ -680,7 +680,8 @@ async function changeVisit(visit, button, status, reload) {
       if (!current()) return;
       if (!accepted) continue;
       status.textContent = "変更を保存しています…";
-      const response = await hcPost("visit.update", {id: visit.visit_id, expected_version: plan.preview.version, values}, {quiet: true});
+      const response = await hcPost("visit.update", {id: visit.visit_id, expected_version: plan.preview.version, values,
+        expected_day_token: plan.day_token}, {quiet: true});
       locked = true;
       if (!current()) return;
       const note = warningText(response.record, response.warnings || []);

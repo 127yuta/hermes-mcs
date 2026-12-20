@@ -13,6 +13,7 @@ import json
 import re
 import time
 
+import homecare_links as links
 import homecare_records as records
 from homecare_store import transaction
 
@@ -78,6 +79,8 @@ def once(db, op, body, run, *, staff_id=None, allowed=None):
             answer, scope = _read_answer(row["answer_json"])
             if scope != "legacy" and allowed is not None and (scope is None or not set(scope) <= set(allowed)):
                 raise ValueError("project_not_allowed")
+            if op == "visit.create":
+                links.require_patient_scope(db, answer["record"]["patient_id"], allowed)
             return answer
         if op in DATED_MODULE_OPS:
             # Once a receipt is pruned, even a browser clock ahead by the maximum skew must

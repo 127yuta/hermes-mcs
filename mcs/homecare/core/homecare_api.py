@@ -347,6 +347,22 @@ def _read_free_slots(db, params, ctx):
     return {"slots": homecare_schedule.free_slots(db, ctx.registry, day, minutes, kind=kind)}
 
 
+def _visit_day(db, row):
+    patient, day = row["patient_id"], row["visit_date"]
+    others = [v for v in visits.for_dates(db, patient, [day])[day] if v["visit_id"] != row["visit_id"]]
+    absence = homecare_absences.active_on(db, day, [patient]).get(patient)
+    kind = absence["kind"] if absence else None
+    snapshot = json.dumps([patient, day, others, kind], sort_keys=True).encode()
+    return {"same_day": others, "absence_kind": kind, "day_token": hashlib.sha256(snapshot).hexdigest()}
+
+
+def _check_saved_visit(db, body, record, allowed):
+    links.require_patient_scope(db, record["patient_id"], allowed)
+    # Older clients and edits without a preview omit the token.
+    if "expected_day_token" in body and body["expected_day_token"] != _visit_day(db, record)["day_token"]:
+        raise homecare_store.Conflict("version_conflict")
+
+
 def _read_visit_move_preview(db, params, ctx):
     """Preview a new or existing planned visit. A note or other free text never belongs in this URL."""
     if ("id" in params) == ("patient" in params):
@@ -391,11 +407,7 @@ def _read_visit_move_preview(db, params, ctx):
         separate = row["round_id"] is None or db.execute(
             "SELECT 1 FROM visits WHERE round_id=? AND status='planned' AND staff_id=? AND visit_date=? LIMIT 1",
             (row["round_id"], staff, day)).fetchone() is None
-    patient = row["patient_id"]
-    others = visits.for_dates(db, patient, [day])[day]
-    absence = homecare_absences.active_on(db, day, [patient]).get(patient)
-    return {"same_day": [v for v in others if v["visit_id"] != row["visit_id"]],
-            "absence_kind": absence["kind"] if absence else None, "leaves_round": detached,
+    return {**_visit_day(db, hypothetical), "leaves_round": detached,
             "preview": {key: hypothetical[key] for key in
                         ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
             "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)}
@@ -1827,15 +1839,25 @@ def _write_notice_unack(db, body, op, ctx):
 
 def _write_visit_create(db, body, op, ctx):
     actor = body.get("actor")
-    created = visits.create(db, ctx.registry, body.get("values"), actor=actor)
+    with transaction(db):
+        values = body.get("values")
+        if isinstance(values, dict):
+            links.require_patient_scope(db, values.get("patient_id"), ctx.allowed)
+        created = visits.create(db, ctx.registry, values, actor=actor)
+        _check_saved_visit(db, body, created, ctx.allowed)
     return {"record": created, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, created)}
 
 
 def _write_visit_update(db, body, op, ctx):
     actor = body.get("actor")
-    updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
-                            expected_version=body.get("expected_version"), actor=actor,
-                            expected_leaves_round=body.get("expected_leaves_round"))
+    with transaction(db):
+        visit_id = _id(body.get("id"))
+        if ctx.allowed is not None:
+            links.require_patient_scope(db, visits.visit(db, visit_id)["patient_id"], ctx.allowed)
+        updated = visits.update(db, ctx.registry, visit_id, body.get("values"),
+                                expected_version=body.get("expected_version"), actor=actor,
+                                expected_leaves_round=body.get("expected_leaves_round"))
+        _check_saved_visit(db, body, updated, ctx.allowed)
     return {"record": updated, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, updated)}
 
 
