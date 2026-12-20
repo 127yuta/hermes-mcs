@@ -385,7 +385,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const editor = (task ? taskEditor : messageEditor)(draft, patient, changed);
   const raw = () => ({...editor.read(), patientId: patient?.value || null});
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const dirty = () => Object.entries(raw()).some(([key, v]) => !same(v, initial[key]));
+  const dirty = () => Boolean(draft.expired) || Object.entries(raw()).some(([key, v]) => !same(v, initial[key]));
   const active = () => owner.isConnected && hc.actor === actor && (!quick || owner.open);
   const notice = task ? "タスクを登録しました。" : "メッセージを送信しました。";
   const sending = task ? "作成中…" : "送信中…";
@@ -412,14 +412,14 @@ function buildComposer(kind, {onCreated, preset = null}) {
     // post would drop the only handle that can confirm or deduplicate the first one. The
     // resend stays visible regardless of the current input because it resends that original.
     const keyed = Boolean(draft.uncertain && draft.uncertainKey);
-    submit.disabled = Boolean(draft.pending || keyed || submit.dataset.expired === "1");
+    submit.disabled = Boolean(draft.pending || keyed || draft.expired);
     resend.hidden = !(keyed && !draft.pending);
   }
   function changed() {
     if (!active()) return;
     Object.assign(draft, raw());
     if (!quick) draft.open = owner.open;
-    if (!draft.uncertain) draft.error = "";
+    if (!draft.uncertain && !draft.expired) draft.error = "";
     refresh();
   }
   async function discardChanges() {
@@ -431,7 +431,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (quick) {owner.close(); return;}
     Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
     Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null, uncertainKey: null, uncertainAt: null});
-    delete submit.dataset.expired;
+    draft.expired = false;
     editor.fill(draft); patient?.reset(); refresh(); editor.first.focus();
   }
   discard.onclick = discardChanges;
@@ -445,10 +445,13 @@ function buildComposer(kind, {onCreated, preset = null}) {
       const data = await hcPost(op, body, {quiet: true,
         verify: result => Number.isSafeInteger(result?.record?.[kind + "_id"]) && result.record[kind + "_id"] > 0});
       if (active()) Object.assign(draft, raw());
-      const edited = Object.keys(current).some(key => !same(draft[key], current[key]));
-      if (edited) {
+      // A retry sends the original payload, not the fields present when retry was pressed.
+      // Keep the new draft intact when it differs from the message or task just confirmed.
+      const edited = reuseKey ? !same(payload(draft), values)
+        : Object.keys(current).some(key => !same(draft[key], current[key]));
+      if (edited && !reuseKey) {
         for (const key of editor.text) if (draft[key] === current[key]) draft[key] = "";
-      } else {
+      } else if (!edited) {
         Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
         Object.assign(draft, initial);
       }
@@ -510,7 +513,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (draft.uncertainAt && Date.now() - draft.uncertainAt > RESEND_WINDOW_MS) {
       // Past the server's retention the key is gone, so a resend would store a second copy.
       draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null;
-      submit.dataset.expired = "1";
+      draft.expired = true;
       draft.error = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
       refresh();
       return;

@@ -15087,6 +15087,42 @@ async function checkCollabWriteSafety(run) {
     sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-" + String(++keyCounter).padStart(12, "0")};
     run(`hc.meta = {...(hc.meta || {}), request_key_ops: ["message.create", "task.comment", "task.create"]}`);
 
+    // A confirmed retry sends the original exactly once and preserves a subsequent edit.
+    {
+      const composer = run("buildComposer")("message", {});
+      host.append(composer);
+      composer.open = true;
+      const body = composer.querySelector('[name="body"]'), sent = [];
+      sandbox.hcPost = async (op, data) => {
+        sent.push(data);
+        if (sent.length !== 2) throw Object.assign(new Error(), {code: "outcome_unknown"});
+        return {record: {message_id: 991}};
+      };
+      const submit = () => composer.querySelector("form").onsubmit({preventDefault() {}});
+      const retry = () => composer.querySelectorAll("button").find(b => content(b).trim() === "同じ内容で再送").onclick();
+      body.value = "合成の送信分";
+      body.listeners.input({});
+      await submit();
+      body.value = "続きの下書き";
+      body.listeners.input({});
+      await retry();
+      assert.equal(sent[1].values.body, "合成の送信分");
+      assert.equal(sent[1].request_key, sent[0].request_key);
+      assert.equal(body.value, "続きの下書き");
+      assert.equal(composer.open, true);
+      await submit();
+      run("getActorMessageDraft().uncertainAt = 1");
+      await retry();
+      composer.remove();
+      const restored = run("buildComposer")("message", {});
+      host.append(restored);
+      await restored.querySelector("form").onsubmit({preventDefault() {}});
+      assert.equal(sent.length, 3, "reopening cannot bypass the expired retry window");
+      assert.match(content(restored), /時間がたった/);
+      restored.remove();
+      run("pageDrafts.clear(); collabState.msgDraftsByActor.clear(); getActorMessageDraft()");
+    }
+
     // ---- Reply form: no double submit in flight, keyed uncertain owns the form ----
     const msg = {
       message_id: 77, channel: "general", priority: "normal", body: "合成本文",
