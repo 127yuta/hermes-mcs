@@ -19,5 +19,5 @@
   ],
   "renderer": "macOS sips, 760x780 (arrowheads drawn as polygons)",
   "visual_check": "Generated at 760x780; the full-size PNG and a 390px-wide copy were inspected for missing or overlapping labels and visible arrowheads.",
-  "publication": "tag公開前のため releases/download/v1.5.0/ への到達・表示は未確認。公開後に確認する"
+  "publication": "リポジトリに合成図を保管。GitHub Release には添付しない。"
 }
