@@ -1,6 +1,7 @@
 """Visits to a patient: planned, done or cancelled, with a module-declared kind, a version check and an audit trail."""
 from __future__ import annotations
 
+import json
 import time
 from datetime import date, datetime, timedelta
 
@@ -281,6 +282,17 @@ def upcoming(db, patient_id, today, *, limit=3):
     return [dict(row) for row in db.execute(
         _LISTED + f"AND v.status='planned' AND v.visit_date>=? ORDER BY v.visit_date, {_IN_DAY} LIMIT ?",
         (patient_id, today, limit))]
+
+
+def next_planned_dates(db, today, patient_ids):
+    """Look up only the directory's dates via visits_patient, using one bind for all IDs."""
+    if not patient_ids:
+        return {}
+    rows = db.execute(
+        "SELECT ids.value, (SELECT MIN(v.visit_date) FROM visits v "
+        "WHERE v.patient_id=ids.value AND v.status='planned' AND v.visit_date>=?) "
+        "FROM json_each(?) ids", (today, json.dumps(patient_ids)))
+    return {pid: day for pid, day in rows if day is not None}
 
 
 def next_planned(db, today):

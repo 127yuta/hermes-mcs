@@ -237,10 +237,10 @@ def _patient_order(sort):
     return ("_activity", "_key"), False
 
 
-def directory_activity(view, allowed, rooms, pairs, *, sort, filters, station):
+def directory_activity(view, allowed, rooms, pairs, *, sort, filters, station, matched=None):
     """Rank authorized channels once for the directory, without opening or paging their full records."""
     scope = None if allowed is None else sorted(allowed)
-    sql, params, _ = _patient_query(view, scope, rooms, pairs, _settings(), sort, filters, station)
+    sql, params, _ = _patient_query(view, scope, rooms, pairs, _settings(), sort, filters, station, matched)
     fields, ascending = _patient_order(sort)
     order = ",".join(key + (" ASC" if ascending else " DESC") for key in fields)
     columns = "project_id,latest_at,message_count,_waiting_known,_waiting"

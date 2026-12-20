@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者一覧の検索後に集計する部屋と訪問予定を絞り込み",
+  "summary": "患者一覧で検索したときに、該当する患者の部屋だけで活動状況や確認項目を集計し、一覧に残った患者だけの次回訪問日を取得するようにしました。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "統合した部屋は両方の情報を集計します。閲覧範囲、検索条件、並び順は変わりません。",
+    "次回訪問日は当日以降の予定から取得します。開始時刻も表示する画面の処理は変わりません。"
+  ],
+  "refs": ["mcs/views/patient_directory.py", "mcs/homecare/core/homecare_visits.py", "tests/views/test_patient_directory.py"]
+}
