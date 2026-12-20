@@ -2052,6 +2052,16 @@ def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path
     # nothing published yet: the operation still waits for its drain
     status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
     assert status == 200 and json.loads(data)["state"] == "queued"
+    # A published path that cannot be read is not evidence the operation is still waiting.
+    result = results / (command_id + ".json")
+    result.mkdir()
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+    assert status == 200 and json.loads(data) == {"state": "unknown"}
+    result.rmdir()
+    for malformed in (b"[]", b"\xff", b"[" * 2000 + b"]" * 2000):
+        result.write_bytes(malformed)
+        status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+        assert status == 200 and json.loads(data) == {"state": "unknown"}
     for outcome, expected in (("confirmed", "confirmed"), ("rejected", "rejected"), ("unknown", "unknown"),
                               ("queued", "queued")):
         (results / (command_id + ".json")).write_text(json.dumps({"stamp_state": outcome, "error": "x"}))

@@ -84,34 +84,24 @@ def status(handler, query):
     if command_id is None:
         handler._error(400, "bad_request")
         return
-    if handler.server.cmd_int is None:
+
+    def unavailable(state="unknown"):
         if not _audit_status(handler):
             handler._error(503, "access_log_unavailable")
             return
-        handler._json(200, {"state": "unknown"})
-        return
+        handler._json(200, {"state": state})
+
+    if handler.server.cmd_int is None:
+        return unavailable()
     try:
         raw = (handler.server.cmd_int.parent / "cmd_results" / (command_id + ".json")).read_bytes()
-    except OSError:
-        if not _audit_status(handler):
-            handler._error(503, "access_log_unavailable")
-            return
-        handler._json(200, {"state": "queued"})
-        return
-    try:
         receipt = json.loads(raw)
-    except ValueError:
-        if not _audit_status(handler):
-            handler._error(503, "access_log_unavailable")
-            return
-        handler._json(200, {"state": "unknown"})
-        return
+    except FileNotFoundError:
+        return unavailable("queued")
+    except (OSError, ValueError, RecursionError):
+        return unavailable()
     if not isinstance(receipt, dict):
-        if not _audit_status(handler):
-            handler._error(503, "access_log_unavailable")
-            return
-        handler._json(200, {"state": "unknown"})
-        return
+        return unavailable()
     project_id = receipt.get("project_id")
     if handler.server.allowed is not None and project_id is not None:
         if type(project_id) is not int or project_id not in handler.server.allowed:
