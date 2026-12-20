@@ -1342,7 +1342,7 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
     const files = attachmentChip(row.attachments, row.attachments_ocr);
     if (files) {files.classList.add("post-primary"); footer.append(files);}
     if (row.parent_id) footer.append(chip("返信の検索結果", "info"));
-    const latest = lastReplyChip(row.last_reply);
+    const latest = lastReplyChip(row.last_reply, row.reply_count, row.stored_replies);
     if (latest) footer.append(latest);
   }
   const summary = summaryStateChip(row);
@@ -1356,7 +1356,7 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   if (stampLine && !foldActors) footer.append(stampLine);
   if (row.stamps?.self) footer.append(chip(`自分のスタンプ ${row.stamps.self}`, "info"));
   if (row.body_text && !row.body_complete && row.body_state !== "deleted") footer.append(chip("本文は一部未取得です", "warn"));
-  if (row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
+  if ((detailed || !row.last_reply) && row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
   const viewed = physicianChip(row.physician_viewed, detailed);
   if (viewed) footer.append(viewed);
   if (footer.children.length) content.append(footer);
@@ -1418,11 +1418,15 @@ function urgencyDetail(urgency) {
   else if (urgency.level || urgency.label) lines.push(el("p", "緊急度の根拠の記載は記録されていません。", "post-note"));
   return lines;
 }
-function lastReplyChip(reply) {
+function lastReplyChip(reply, total, stored) {
   if (!reply) return null;
   const who = [reply.sender_name ? `${reply.sender_name}${reply.self ? "（自分）" : ""}` : "投稿者未取得", reply.profession].filter(Boolean).join("・");
-  const text = `最新返信 ${reply.posted_at_ts == null ? "時刻未取得" : postTime(reply.posted_at_ts)} ${who}`;
-  return chip(reply.complete ? text : `${text}（未取得の返信あり）`, reply.complete ? "muted" : "warn");
+  const text = `${reply.posted_at_ts == null ? "時刻未取得" : postTime(reply.posted_at_ts)} ${who}`;
+  if (reply.complete) return chip(`最新返信 ${text}`, "muted");
+  // The server also marks the result incomplete when the count or a timestamp is unknown.
+  const reason = !Number.isSafeInteger(total) || !Number.isSafeInteger(stored) ? "返信総数不明" :
+    total > stored ? "未取得の返信あり" : "時刻不明の返信あり";
+  return chip(`取得済みの返信 ${text}（${reason}）`, "warn");
 }
 function flagChips(flags) {
   // Only what was observed as set is a chip; 未取得 states are listed in the detail (記録の状態).

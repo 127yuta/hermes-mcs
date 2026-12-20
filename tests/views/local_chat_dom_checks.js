@@ -1070,7 +1070,14 @@ async function checkMcsData() {
   assert.match(plain, /至急？/); assert.match(plain, /要確認/); assert.doesNotMatch(plain, /AI|判定/);
   assert.match(detailed, /緊急度の根拠: 「合成の根拠」/);
   assert.match(plain, /要約 作成失敗/); assert.doesNotMatch(plain, /要約なし/);
-  assert.match(plain, /最新返信 .* 合成 薬剤・薬剤師（未取得の返信あり）/);
+  assert.match(plain, /取得済みの返信 .* 合成 薬剤・薬剤師（返信総数不明）/);
+  const replyText = (total, complete) => content(run("post")({...row, reply_count: total, stored_replies: 2,
+    last_reply: {...row.last_reply, complete}}));
+  assert.match(replyText(2, true), /最新返信 .* 合成 薬剤・薬剤師/);
+  assert.match(replyText(2, false), /時刻不明の返信あり/);
+  assert.doesNotMatch(replyText(2, false), /最新返信|未取得の返信/);
+  assert.match(replyText(3, false), /取得済みの返信 .* 合成 薬剤・薬剤師（未取得の返信あり）/);
+  assert.equal(replyText(3, false).split("未取得の返信").length, 2);
   assert.match(plain, /@自分宛て/); assert.doesNotMatch(plain, /ピン留め|ブックマーク/);
   assert.match(plain, /変更を検知（取得側の観測 /); assert.doesNotMatch(plain, /削除を観測/);
   assert.match(plain, /自分のスタンプ 👍/);
