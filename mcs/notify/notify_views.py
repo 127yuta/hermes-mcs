@@ -223,6 +223,15 @@ def patient_context_list(db, project_id, section, *, cfg, since, now, role="", p
         return result
 
 
+_MEASUREMENT_NAMES = {"bt": "体温", "hr": "脈拍", "rr": "呼吸数", "sbp": "収縮期血圧",
+                      "dbp": "拡張期血圧", "spo2": "SpO₂", "bs": "血糖"}
+
+
+def measurement_name(item):
+    """Use the verified lab name or the same vital label in cards and the source table."""
+    return item.get("name") or _MEASUREMENT_NAMES.get(item.get("key"), item.get("key")) or "測定値"
+
+
 def _measurement_list(db, project_id, measurement):
     """Render only the prepared page; patient scope is still checked by the caller."""
     import measurement_reader
@@ -233,12 +242,10 @@ def _measurement_list(db, project_id, measurement):
                 "empty": "この記録を確認できません。", "page": 0, "pages": 1}
     page = measurement if isinstance(measurement, dict) and measurement.get("project_id") == project_id else {}
     rows = []
-    labels = {"bt": "体温", "hr": "脈拍", "rr": "呼吸数", "sbp": "収縮期血圧",
-              "dbp": "拡張期血圧", "spo2": "SpO₂", "bs": "血糖"}
     for item in page.get("items") or []:
         if not isinstance(item, dict) or item.get("project_id") != project_id:
             continue
-        name = item.get("name") or labels.get(item.get("key"), item.get("key")) or "測定値"
+        name = measurement_name(item)
         value = str(item.get("value"))
         unit = item.get("unit") or ""
         condition = item.get("condition")

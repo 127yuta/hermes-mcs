@@ -1532,6 +1532,21 @@ async function checkMcsData() {
   await assert.rejects(run("api")("senders"), error => error.code === "bad_request");
   sandbox.fetch = () => new Promise(() => {});
   assert.match(run("errorTexts.search_query_empty"), /語句[\s\S]*資料: 分類: 開始: 終了:/);
+  // The measurement table keeps the sampling day separate from the posting date.
+  const measurements = run("renderPanel")({title: "測定値の原文記録", measurements: [
+    {kind: "vital", name: "収縮期血圧", key: "sbp", value: 132, unit: "mmHg", measured_on: "2026-10-02",
+      posted_at: "2026-10-03", message_id: 5, project_id: 101, room_kind: "medical"},
+    {kind: "vital", key: "dbp", value: 0, posted_at: "2026-10-03", room_kind: "patient", message_id: 6, project_id: 102},
+  ]});
+  assert.match(content(measurements).replace(/\s+/g, " "), /測定日.*収縮期血圧.*132 mmHg.*未確認.*0 単位未確認/);
+  assert.doesNotMatch(content(measurements), /2026-10-03|vital|条件/);
+  assert.deepEqual(measurements.querySelectorAll("button").map(b => b.getAttribute("aria-label")),
+    ["医療者側の投稿を開く（投稿 5）", "患者側の投稿を開く（投稿 6）"]);
+  const singleRoom = run("renderPanel")({section: "measurements", items: [
+    {message_id: 7, name: "体温", value: 36.4, unit: "℃", condition: "朝", measured_on: "2026-10-04"},
+  ]});
+  assert.match(content(singleRoom).replace(/\s+/g, " "), /条件.*36\.4 ℃.*朝.*投稿を開く/);
+
   // 8. MCS登録データ: separate record, states, compact rows and 他N件.
   const registered = data => content(run("renderRegistered")(data));
   assert.match(registered({state: "unavailable", collection_enabled: true}), /チャットの投稿とは別の記録[\s\S]*読み取れません/);

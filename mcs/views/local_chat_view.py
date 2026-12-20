@@ -1415,6 +1415,7 @@ def _measurements_panel(view, project, page, cfg):
     all_items = rendered.get("items") or []
     src_items = measurement.get("items") or []
     for rendered_row, src_row in zip(all_items, src_items):
+        src_row["name"] = notify_views.measurement_name(src_row)
         if src_row.get("message_id") is not None:
             rendered_row["message_id"] = src_row["message_id"]
     total = len(all_items)

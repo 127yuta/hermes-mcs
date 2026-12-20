@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "測定表で血圧の上下や出典の部屋を確認",
+  "summary": "ケアボードの測定表で収縮期血圧・拡張期血圧・体温などの項目名を表示します。値と単位を並べ、医療者側と患者側の部屋がある場合は出典を区別します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "測定日がない場合に投稿日時を代用しません。単位がない場合は未確認と表示し、測定条件があるときだけ条件欄を表示します。",
+    "出典を開く際には従来どおり部屋と投稿の対応を確認します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/panels.js",
+    "mcs/views/local_chat_view.py",
+    "mcs/notify/notify_views.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ],
+  "meaning_contract": "unchanged"
+}

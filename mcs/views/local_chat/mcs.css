@@ -434,6 +434,9 @@ button.chip-urgent:hover { background: #82241d; }
   .table-wrap .measurements.split-values td { min-width: 0; white-space: normal; text-align: left; border: 0; }
   .measurement-label { display: block; font-size: var(--fs-xs); color: var(--muted); }
 }
+@container registered (width >= 15rem) and (width < 30rem) {
+  .table-wrap .split-values[data-values="3"] tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @container registered (width >= 15rem) and (width < 24rem) {
   .table-wrap .split-values[data-values="5"] tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

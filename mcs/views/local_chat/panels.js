@@ -139,17 +139,18 @@ function panelNotes(notes) {
   return box;
 }
 function renderMeasurementsTable(title, rows) {
-  const headers = ["日時", "項目", "値", "単位", "条件", "出典"];
+  const hasCondition = rows.some(row => row.condition);
+  const headers = ["測定日", "項目", "測定値", ...(hasCondition ? ["条件"] : []), "出典"];
   const cells = rows.map(row => {
-    const when = row.measured_on || (typeof row.posted_at_ts === "number" ? postTime(row.posted_at_ts) : row.posted_at || row.issued_at || "");
-    const name = row.name || row.label || row.kind || row.key || "測定値";
-    const value = row.value ?? row.raw_value ?? "";
-    const unit = row.unit || "";
-    const condition = row.condition || "";
-    const source = row.message_id ? openPostButton(row.message_id, row) : (row.source || "");
-    return [when, name, value, unit, condition, source];
+    const when = row.measured_on || "未確認";
+    const name = row.name || row.label || row.key || "測定値";
+    const value = row.value ?? row.raw_value;
+    const reading = value == null || value === "" ? "" : el("span", null, "measurement-reading",
+      el("strong", value), " ", el("span", row.unit || "単位未確認", row.unit ? "" : "hc-quiet"));
+    const source = row.message_id ? openPostButton(row.message_id, row, roomSource(row)) : (row.source || "");
+    return [when, name, reading, ...(hasCondition ? [row.condition] : []), source];
   });
-  return registeredTable(title || "測定値", headers, cells, "measurements");
+  return registeredTable(title || "測定値", headers, cells, "measurements", headers[0]);
 }
 function renderPanel(view, onPage) {
   // Panels are built detached and inserted by the caller; sweep only observers orphaned by an
@@ -235,12 +236,12 @@ async function openPost(project, message, hit = null, opener = null) {
   } catch (error) {if (current()) fail(error);}
   finally {if (state.postLookup === lookup) stopPostLookup();}
 }
-function openPostButton(message, hit = null) {
+function openPostButton(message, hit = null, room = "") {
   const label = isOcrHit(hit) ? "添付を開く" : "投稿を開く";
-  const open = el("button", label, "text-button"), project = state.project;
+  const open = el("button", room || label, "text-button"), project = state.project;
   const page = isOcrHit(hit) && hit.page ? `、${hit.page}ページ` : "";
   open.type = "button";
-  open.setAttribute("aria-label", `${label}（投稿 ${message}${page}）`);
+  open.setAttribute("aria-label", `${room ? room + "の" : ""}${label}（投稿 ${message}${page}）`);
   open.setAttribute("aria-controls", "detail");
   open.setAttribute("aria-expanded", "false");
   open.onclick = () => {

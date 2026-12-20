@@ -855,6 +855,21 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual(patient_channel_view.combined_panel((11, 22), panels, "確認")["head"],
                          ["医療者側　同じ期間", "医療者側　別の条件", "患者側　同じ期間"])
 
+    def test_measurement_panel_uses_the_same_vital_names_as_the_source_card(self):
+        rows = [{"project_id": 11, "message_id": 92, "state": "observed", "subject": "patient",
+                 "verification": "quote_supported", "kind": "vital", "key": key, "unit": "mmHg",
+                 "measured_on": "2026-10-02", "posted_at": "2026-10-03T06:32:00+09:00", "value": value}
+                for key, value in (("sbp", 132), ("dbp", 80))]
+        rows.append({**rows[0], "kind": "lab", "key": "creatinine", "name": "Cr", "unit": "mg/dL", "value": 1.1})
+        rows.append({**rows[0], "subject": "family"})
+        raw = {"coverage": {"reader_state": "bounded", "scope_state": "observed"}, "records": rows}
+        with patch("measurement_reader.patient_scope_valid", return_value=True), \
+                patch("measurement_reader.read_measurements", return_value=raw):
+            data = chat._measurements_panel(self.view, 11, 0, {})
+        names = ["収縮期血圧", "拡張期血圧", "Cr"]
+        self.assertEqual([row["name"] for row in data["measurements"]], names)
+        self.assertEqual([item["text"].split(":")[0] for item in data["items"]], names)
+
     def test_two_room_measurements_keep_their_table_rows(self):
         def measured(view, project, page, cfg):
             row = {"project_id": project, "message_id": project * 10, "name": "合成 体温", "value": "36.5"}
