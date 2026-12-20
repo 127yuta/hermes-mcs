@@ -1069,6 +1069,7 @@ def test_split_runtime_switch_transitional_targets_follow_their_own_transport(tm
     assert config.read_bytes() == before
     deliverable = _runtime_production_common(runtime_mode='hermes', notify_target='slack:C0123456789',
                                              notify_system_target='discord:123456789012345678', notify=scope)
+    (tmp_path / 'deliverable').mkdir()
     _, data, config, base = _runtime_split_fixture(tmp_path / 'deliverable', deliverable)
     token = install_options.runtime_edit_decision(config, data / 'install_options.json', base,
                                                   '1', 'standalone', '')
