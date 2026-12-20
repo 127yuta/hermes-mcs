@@ -99,6 +99,21 @@ def _clock_key(match):
     return period, hour, minute
 
 
+def _compact_clock_text(text):
+    # Preserve whitespace only between clocks. Joining first would merge 8:00 20:00.
+    parts = unicodedata.normalize("NFKC", text).split()
+    compact = "".join(parts)
+    cuts = [0]
+    offset = 0
+    for part in parts[:-1]:
+        offset += len(part)
+        if (re.search(r"(?:時|分|半|正午|:[0-9]{2})$", compact[:offset])
+                and _CLOCK.match(compact, offset)):
+            cuts.append(offset)
+    cuts.append(len(compact))
+    return "、".join(compact[a:b] for a, b in zip(cuts, cuts[1:]))
+
+
 def _has_clock_details(extra, count):
     clocks = set()
     prose = False
@@ -136,7 +151,8 @@ def _check_details(entry, supplements, errors):
         errors.append("direction.site")
     if not any(entry[key] for key in ("guide", "condition", "timing", "clock", "interval")):
         return
-    extra = [_compact(item["text"]) for item in supplements if item["kind"] == "5"]
+    normalize = _compact_clock_text if entry["clock"] else _compact
+    extra = [normalize(item["text"]) for item in supplements if item["kind"] == "5"]
     usable = [text for text in extra if text != _compact(entry["name"]) and not _UNRESOLVED.search(text)]
     if entry["condition"]:
         # Repeating the same placeholder or a preparation instruction alone does not specify a condition.
