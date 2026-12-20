@@ -346,8 +346,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     require_actor(db, actor)
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                                     expected_allergies_digest=expected_allergies_digest)
-    _check_carry_over(before, values)
-    row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values)
+    row, lines, prep = _clean_correction(db, before, values)
     _review_draft(db, expected_digest, prescription_id, None, row, lines, prep)
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},source_id=?,"
@@ -384,10 +383,12 @@ def _supplied(line, field):
     return False
 
 
-def _matching_products(candidates, line):
-    """Prefer matching codes among homonyms, retaining the name fallback for uncoded or edited products."""
-    return [item for item in candidates if item["drug_code"] and item["drug_code"] == line.get("drug_code")
-            and item["code_system"] == line.get("code_system")] or candidates
+def _matching_products(previous, line):
+    """Use the product code across spelling changes and the name to distinguish repeated codes."""
+    coded = [item for item in previous if item["drug_code"] and item["drug_code"] == line.get("drug_code")
+             and item["code_system"] == line.get("code_system")]
+    name = line["drug_name"].strip()
+    return [item for item in coded or previous if item["drug_name"] == name] or coded
 
 
 def _check_line_fields(previous, lines):
@@ -396,34 +397,47 @@ def _check_line_fields(previous, lines):
     Rp numbers change on a move. When several rows could be the retained drug, require an explicit
     value (including a blank) for every previously used field. Never reassign the old instructions.
     """
-    fields = ("times", "route", "administration", "pack_exclusion", "pack_exclusion_note", "kind_source")
+    fields = ("times", "route", "administration", "kind_source")
     schedule = ("timings", "per_day", "interval_days")
     for line in lines:
         if not isinstance(line, dict) or not isinstance(line.get("drug_name"), str):
             continue  # The regular field validator reports malformed rows.
-        name = line["drug_name"].strip()
-        old = [item for item in previous if item["drug_name"] == name]
+        old = _matching_products(previous, line)
         # Legacy kinds can change during transcription. Preparation instructions
         # and comments still belong to the drug, even across that change.
-        for item in _matching_products(old, line):
-            for key in ("one_pack", "mixing", "mix_no", "comment"):
+        for item in old:
+            for key in ("one_pack", "mixing", "mix_no", "comment", "pack_exclusion", "pack_exclusion_note"):
                 if key == "mixing" and line.get("mix_no") is not None:
                     continue  # clean_prep derives the mark from validated membership.
                 if item[key] and key not in line:
                     raise ValueError("stale_client")
         same_kind = [item for item in old if item["line_kind"] == line.get("line_kind", item["line_kind"])]
-        for item in _matching_products(same_kind, line):
+        for item in same_kind:
             # Historical inferences are not instructions to transfer to a transcription.
             relevant = (*fields, *schedule) if item["direction"] else fields
             if any(item[key] and not _supplied(line, key) for key in relevant):
                 raise ValueError("stale_client")
 
 
+def _pack_members(groups):
+    return {(group["group_no"], position) for group in groups if group["kind"] == "one_pack"
+            for position in group["positions"]}
+
+
+def _clean_correction(db, before, values):
+    """Only a correction with explicit rows can transfer their one-pack marks."""
+    _check_carry_over(before, values)
+    row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values)
+    if "lines" not in values and _pack_members(prep["prep_groups"]) != _pack_members(before["prep_groups"]):
+        raise ValueError("stale_client")
+    return row, lines, prep
+
+
 def _check_carry_over(before, values, *, copying=False):
     """What an update takes over from before (the table of design 2.8), judged on what was sent.
 
-    No lines: everything carries over. Lines with rp numbers: groups and mixes are sent too, never filled from
-    before. Lines without: an old screen, refused once the record has the rp form."""
+    Without lines, one-pack membership must stay unchanged. Lines with rp numbers require groups
+    and mixes too, never filled from before. Lines without: an old screen, refused once the record has the rp form."""
     lines = values.get("lines")
     if not isinstance(lines, list):
         return
@@ -466,9 +480,9 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
             raise ValueError("prescription_voided")
         if expected_version is not UNREVIEWED:
             require_same_version(before, expected_version)
-        _check_carry_over(before, values)
-        values = {field: before[field] for field in FIELDS} | values
-    row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
+        row, lines, prep = _clean_correction(db, before, values)
+    else:
+        row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
     copied_from = _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
                                      expected_previous_key=expected_previous_key)
     source_id, selection = _draft_comparison(db, prescription_id, row)

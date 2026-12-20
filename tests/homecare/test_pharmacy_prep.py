@@ -299,3 +299,59 @@ def test_exclusion_note_alone_is_a_difference():
     after = dict(before, pack_exclusion_note="理由乙")
     assert copying.compare_lines([before], [after]) == ["変更 合成錠（包外 その他・理由甲 → その他・理由乙）"]
     assert copying.compare_lines([before, after], [after, before]) == []
+
+
+@pytest.fixture
+def prep_ledger(ledger, monkeypatch):
+    import drug_catalog
+    import pharmacy_drug_search
+
+    monkeypatch.setattr(pharmacy_drug_search, "config", lambda: {})
+    monkeypatch.setattr(drug_catalog, "lookup_many", lambda *_: {})
+    return ledger
+
+
+@pytest.mark.parametrize("missing", ["mix_no", "pack_exclusion", "pack_exclusion_note"])
+def test_product_instructions_survive_renaming_or_form_change(prep_ledger, missing):
+    db, actor, pid = prep_ledger
+    if missing == "mix_no":
+        lines = [_line(name, 1, drug_code=str(690000001 + i), mix_no=1) for i, name in enumerate("ABC")]
+        values = _values(pid, lines, mixes=[{"mix_no": 1, "rp_no": 1}])
+        replacement = dict(lines[1], drug_name="Ｂ", mixing=True)
+    else:
+        values = _values(pid, [_line("B", 1, pack_exclusion="moisture", pack_exclusion_note="合成指示")])
+        replacement = _topical("B", 1, pack_exclusion="moisture") if missing == "pack_exclusion_note" else _topical("B", 1)
+    saved = rx.create(db, values, actor=actor)
+    key = saved["prescription_id"]
+    replacement.pop(missing, None)
+    values["lines"][1 if missing == "mix_no" else 0] = replacement
+    patch = {field: values[field] for field in ("lines", "prep_groups", "mixes")}
+    copy = dict(values, copied_from=key)
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.draft(db, patch, prescription_id=key)
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.update(db, key, patch, actor=actor, expected_version=1)
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.draft(db, copy, expected_source_version=1)
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.create(db, copy, actor=actor, expected_source_version=1)
+    assert rx.prescription(db, key) == saved
+
+
+def test_pack_move_requires_lines_but_note_edit_does_not(prep_ledger):
+    db, actor, pid = prep_ledger
+    values = _values(pid, [_line("A", 1), _line("B", 1)], [_group(1, "one_pack", [1])])
+    saved = rx.create(db, values, actor=actor)
+    key = saved["prescription_id"]
+    move = {"prep_groups": [_group(1, "one_pack", [2])]}
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.draft(db, move, prescription_id=key)
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.update(db, key, move, actor=actor, expected_version=1)
+    assert rx.prescription(db, key) == saved
+    note = {"prep_groups": [_group(1, "one_pack", [1], note="合成指示")]}
+    edited = rx.update(db, key, note, actor=actor, expected_version=1)
+    assert edited["prep_groups"] == note["prep_groups"]
+    move.update(lines=[dict(values["lines"][0], one_pack=False), values["lines"][1]], mixes=[])
+    moved = rx.update(db, key, move, actor=actor, expected_version=2)
+    assert [line["one_pack"] for line in moved["lines"]] == [None, True]
