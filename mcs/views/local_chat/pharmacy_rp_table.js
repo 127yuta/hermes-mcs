@@ -503,6 +503,21 @@ function rxGrid(record, options = {}) {
       rp.decide();
       if (!rp.kind) {kindSelect.hidden = false; applyKind();}
     };
+    // The persisted manual flag covers both the drug amount and the shared breakdown.
+    // Keep edits, but never silently pair a changed usage with a different saved schedule.
+    const checkBreakdown = (values, missing) => {
+      if (manual.size && usage.value.trim() !== (first.usage || "").trim()) {
+        const timingsChanged = timingBoxes.some(box => manual.has(box)) && timingBoxes.some(box =>
+          box.checked !== Boolean(values?.timings?.includes(box.name.slice(7))));
+        const countChanged = breakdown.some(input => manual.has(input) &&
+          rxNumber(input.value) !== (values?.[input.name] ?? null));
+        if (timingsChanged || countChanged) {
+          requireReview("用法の変更前の内訳を残しています。服用時点、回数、間隔を確認してください。");
+          return;
+        }
+      }
+      if (lostReading()) requireReview(missing);
+    };
     const invalidate = () => {
       readTurn++;
       lastRead = null;
@@ -538,7 +553,7 @@ function rxGrid(record, options = {}) {
         if (manual.size) notes.push("手入力の内訳を残しています。");
         if (data.read.unread?.length) notes.push(`読めなかった部分　${data.read.unread.join("、")}`);
         usageNote.textContent = notes.join(" ");
-        if (lostReading()) requireReview("前に読み取った内訳を引き継げません。必要な項目を入力してください。");
+        checkBreakdown(reading, "前に読み取った内訳を引き継げません。必要な項目を入力してください。");
         rp.refreshPeriod(true);
         options.changed?.();
       } catch {
@@ -547,8 +562,8 @@ function rxGrid(record, options = {}) {
         rp.usageKind = chosenKind;
         rp.decide();
         const reason = "用法を読み取れませんでした。内訳を確かめて入れてください。";
-        if (lostReading()) requireReview(reason);
-        else {lastRead = null; usageNote.textContent = reason;}
+        checkBreakdown(null, reason);
+        if (!rp.usageCheck) {lastRead = null; usageNote.textContent = reason;}
         options.changed?.();
       }
     };
@@ -560,7 +575,7 @@ function rxGrid(record, options = {}) {
       if (!text) {
         rp.usageKind = "";
         rp.decide();
-        if (lostReading()) requireReview("用法が空欄です。必要な項目を入力してください。");
+        checkBreakdown(null, "用法が空欄です。必要な項目を入力してください。");
         options.changed?.();
         return;
       }
@@ -599,7 +614,7 @@ function rxGrid(record, options = {}) {
       const source = previous ? "前回の用法" : `用法の候補 ${item.number}`;
       usageNote.textContent = `${source}を使いました。${manual.size ? "手入力の内訳を残しています。" : ""}内訳を確かめてください。`;
       if (previous) detail.revealField();
-      if (lostReading()) requireReview("候補にない内訳があります。必要な項目を入力してください。");
+      checkBreakdown(item, "候補にない内訳があります。必要な項目を入力してください。");
       rp.refreshPeriod(true);
       rxNotify(usage, {byStaff: true});
     };

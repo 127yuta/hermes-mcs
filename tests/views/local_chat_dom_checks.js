@@ -19509,6 +19509,29 @@ async function checkPrescriptionUsageRecovery() {
       assert.equal(line.usage_read, manual ? "manual" : "rule");
     }
 
+    // A saved manual flag can come from the daily quantity alone. Do not silently keep the old timing.
+    const morning = editing({...original, timings: ["morning"]});
+    h.type(morning, "4", morning.grid.rows()[0].more.daily_quantity);
+    await save(morning);
+    const corrected = h.updated().at(-1)[1].values.lines[0];
+    assert.equal(corrected.usage_read, "manual");
+    const evening = editing(corrected), eveningRp = rxRps(evening)[0];
+    h.writes["pharmacy/usage.preview"] = read({line_kind: "regular", timings: ["evening"]});
+    h.type(evening, "毎夕", eveningRp.inputs.usage);
+    const before = h.updated().length;
+    await save(evening);
+    assert.equal(h.updated().length, before, "changing the text to evening cannot silently keep morning");
+    assert.ok(eveningRp.usageCheck && !eveningRp.detail.hidden);
+    assert.match(content(eveningRp), /服用時点/);
+    eveningRp.querySelector('[name="timing-morning"]').checked = false;
+    eveningRp.querySelector('[name="timing-evening"]').checked = true;
+    eveningRp.usageCheck.checked = true;
+    eveningRp.usageCheck.onchange();
+    await save(evening);
+    const eveningLine = h.updated().at(-1)[1].values.lines[0];
+    assert.deepEqual(eveningLine.timings, ["evening"]);
+    assert.equal(eveningLine.daily_quantity, 4);
+
     // A preset names its kind even if the parser does not recognise its text after a dose correction.
     h.writes["pharmacy/usage.preview"] = read({line_kind: "regular", per_day: 3, daily_quantity: 3, quantity_unit: "錠"});
     h.answers["hc/pharmacy/usage-candidates"] = {items: [{preset_id: 17, number: 17, text: "不眠時 1日3回まで", line_kind: "prn",
