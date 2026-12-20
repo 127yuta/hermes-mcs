@@ -194,7 +194,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
   original.hidden = true;
   const band = el("div", null, "rx-recv", {role: "group", "aria-label": "受付"},
     rxLabeled("受付日時（日本時間）", received), rxLabeled("服用開始日（空欄の剤にまとめて）", startAll), origin, doButton, originalButton, original);
-  if (!current) band.append(el("p", "新しい処方は、幅の広い画面（タブレットの横向きやパソコン）で受け付けると表のまま入れられます。", "rx-narrow-note hc-quiet"));
   if (current || copiedFrom || options.origin) doButton.hidden = true;
   if (options.origin) origin.textContent = `${options.origin.label}から作成`;
   if (copiedFrom) origin.textContent = `${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + "の" : ""}処方から作成`;
@@ -212,7 +211,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const after = el("div", null, "rx-after");
   const next = el("section", null, "rx-next", el("h2", "次にすること"), nextText, save, message);
   const rail = el("aside", null, "rx-rail", {"aria-label": "処方の確認"}, next, outlook, after);
-  form.append(el("p", identity()[1], "rx-person"), allergies, problems.summary, el("div", null, "rx-layout", main, rail));
+  // The safety band (design 3.1): the allergies and the patient's own cautions, above every line being entered.
+  const caution = ledgerPatient(patientId)?.caution_note;
+  form.append(el("p", identity()[1], "rx-person"), allergies,
+    ...(caution ? [el("p", `患者の注意事項　${caution}`, "rx-patient-caution")] : []),
+    problems.summary, el("div", null, "rx-layout", main, rail));
   if (current) after.append(rxConfirmation(patientId, current, onSaved, form));
 
   const reset = guardForm(form, "処方");

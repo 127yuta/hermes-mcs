@@ -295,7 +295,7 @@
 .hc-quiet { margin: 4px 0; font-size: var(--fs-sm); color: var(--muted); }
 .hc-note { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--ink-2); }
 .hc-page .empty.state-note { color: var(--warn-ink); }
-.hc-phone-only { display: none; }
+.hc-phone-only, .rx-mobile-note { display: none; }
 .hc-start { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 24px 4px; }
 .hc-start .hc-quiet { flex-basis: 100%; margin: 0; }
 .card h4 { margin: 10px 0 4px; font-size: var(--fs-xs); font-weight: 550; color: var(--muted); }
@@ -704,6 +704,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 }
 .rx-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-bottom: 4px; }
 .rx-entry-info { margin: 4px 0 8px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.rx-patient-caution { margin: 0 0 8px; padding: 8px 10px; border-inline-start: 4px solid var(--warn-ink); background: var(--warn-bg); font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .rx-table { font-size: var(--fs-sm); }
 .rx-table th, .rx-table td { padding: 4px 6px; }
 .rx-table td:first-child { font-weight: 550; }
@@ -1465,8 +1466,6 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rx-popup { right: 0; width: min(19em, 86vw); }
   .rx-keys { display: none; }
 }
-.rx-narrow-note { display: none; }
-@media (max-width: 699px) { .rx-narrow-note { display: block; flex-basis: 100%; margin: 0; font-size: var(--fs-xs); } }
 @media (max-height: 600px) { .rx-rail, .rx-grid thead th { position: static; } }
 
 /* The usage presets screen. */
@@ -1702,6 +1701,8 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 /* ---------- Phones ---------- */
 @media (max-width: 699px) {
   .hc-phone-only { display: inline-block; }
+  .rx-create-entry { display: none; }
+  .rx-mobile-note { display: block; }
   .hc-form, .hc-group-fields { grid-template-columns: 1fr; }
   .hc-inline input:where(:not([type="checkbox"], [type="radio"])) { flex: 1 1 10rem; width: auto; }
   .hc-inline select { flex: 1 1 40%; }

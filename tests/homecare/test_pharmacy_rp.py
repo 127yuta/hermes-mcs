@@ -395,6 +395,24 @@ def test_the_preview_reads_a_draft_without_saving_anything(ledger):
     assert _counts(db, *tables) == before
 
 
+def test_the_preview_pairs_a_brand_change_as_the_saved_comparison_does(ledger, monkeypatch):
+    # #630: the saved comparison pairs a brand change through the approved dictionary; the preview the
+    # workspace shows while typing must name the same difference, not a stop and an add.
+    db, actor, pid = ledger
+    code = {"code_system": "mhlw_medicine"}
+    rx.create(db, {"patient_id": pid, "issued_on": "2026-11-17", "institution": "合成クリニック",
+                   "prescription_kind": "regular",
+                   "lines": [{"drug_name": "合成先発錠X10mg", "dose": "1錠", "usage": "1日1回 朝食後", "days": 14,
+                              "line_kind": "regular", "started_on": "2026-11-18", "drug_code": "111111", **code}]},
+              actor=actor)
+    generics = {"111111": "ごうせいそちーむ", "222222": "ごうせいそちーむ"}
+    monkeypatch.setattr(pharmacy_api.copying, "generic_resolver", lambda: generics.get)
+    draft = _new(pid, [_rp_line("合成後発錠Y10mg", 1, drug_code="222222", **code)], prescription_kind="regular")
+    reply = pharmacy_api.write(db, "prescription.preview", {"values": draft}, actor=actor, registry=REGISTRY)
+    rows = reply["differences"]
+    assert len(rows) == 1 and rows[0].startswith("変更 合成先発錠X10mg → 合成後発錠Y10mg（銘柄の変更"), rows
+
+
 # ---- 4.2: 監査の呼び名 ----
 
 def test_the_audit_names_of_the_prescription_series():

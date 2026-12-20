@@ -61,13 +61,13 @@ HOMECARE_COUNT_TABLES = (
     "audit_events", "visits", "patient_absences", "patient_locations", "facilities",
     "pharmacy_prescriptions", "pharmacy_prescription_lines",
     "pharmacy_prescription_prep_groups", "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes",
-    "pharmacy_adopted_drugs", "pharmacy_usage_presets",
+    "pharmacy_adopted_drugs", "pharmacy_supply_adjustments", "pharmacy_usage_presets",
 )
 # Tables added to HOMECARE_COUNT_TABLES after inventories were already being saved (#1123): an inventory
 # saved before may omit them, and then the backup must not hold them. Every other table is required.
 HOMECARE_COUNT_TABLES_ADDED = frozenset({
     "pharmacy_prescription_prep_groups", "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes",
-    "pharmacy_adopted_drugs", "pharmacy_usage_presets"})
+    "pharmacy_adopted_drugs", "pharmacy_supply_adjustments", "pharmacy_usage_presets"})
 
 
 

@@ -18,7 +18,7 @@ TABLES = {
     "pharmacy_rx_sources": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
     # Removing keeps the row (#1084); adding again clears removed_at.
     "pharmacy_adopted_drugs": Table(MUTABLE_ROOT, audit="audited as pharmacy.adopted-drug.*"),
-    # Removing keeps the row (active 0); 0022 inserts general usages with no staff as their author (#1084).
+    # Removing keeps the row (active 0); 0023 inserts general usages with no staff as their author (#1084).
     "pharmacy_usage_presets": Table(MUTABLE_ROOT, audit="audited as pharmacy.usage-preset.*"),
     "pharmacy_patient_coverages": Table(MUTABLE_ROOT, audit="audited as coverage.*",
                                         allow=("mutable_root.created_at", "mutable_root.updated_at"),
@@ -48,6 +48,7 @@ TABLES = {
                                          note=_ABBREVIATED_INDEXES + "; the update guard is conditional: "
                                               "content columns are immutable while the import still updates "
                                               "patient_id/case_id/match_state as matching proceeds"),
+    "pharmacy_supply_adjustments": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply.*"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),

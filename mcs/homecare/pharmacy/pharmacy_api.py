@@ -8,6 +8,7 @@ import pharmacy_adopted as adopted
 import pharmacy_drug_search as drug_search
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
+import pharmacy_supply
 import pharmacy_usage as usage_rules
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
@@ -667,6 +668,54 @@ def _usage_preview(db, body, op, ctx):
     return _read_usage(db, body, ctx)
 
 
+def _comparison_preview(db, body, op, ctx):
+    """The typed lines compared with the patient's comparison partner. Nothing here is stored.
+
+    A prescription being edited is compared with its own partner — the same pairing the saved
+    comparison will use. Anything else starts from the patient's newest comparable prescription,
+    and the answer always names the partner so the screen never compares silently."""
+    patient_id = _id(body.get("patient"))
+    lines = prescriptions.draft_lines(body.get("lines"))
+    institution = body.get("institution") or ""
+    if not isinstance(institution, str) or len(institution) > 100:
+        raise InvalidFields(["institution"])
+    department = body.get("department") or ""
+    if not isinstance(department, str) or len(department) > 60:
+        raise InvalidFields(["department"])
+    issued = body.get("issued_on") or None
+    if issued is not None and not calendar_date(issued):
+        raise InvalidFields(["issued_on"])
+    kind = body.get("prescription_kind") or ""
+    if kind not in ("", "regular", "temporary"):
+        raise InvalidFields(["prescription_kind"])
+    exclude = body.get("exclude")
+    basis = None
+    state = None
+    if exclude not in (None, ""):
+        current = prescriptions.prescription(db, _id(exclude))
+        if current["patient_id"] != patient_id:
+            raise ValueError("not_found")
+        # the pairing follows what a save would make of the record: the entered spelling resolves
+        # its source again (-1 for one no record has yet — a save would create it, so nothing earlier
+        # shares it), and the entered issue day and kind place the record in the ordering. Comparing
+        # with the pre-edit values instead would show a difference the save never asks about.
+        source_id = sources.find(db, institution, department)
+        if source_id is None and sources.fold_of(institution, department):
+            source_id = -1
+        subject = {**current, "institution": institution, "department": department,
+                   "issued_on": issued or current["issued_on"], "source_id": source_id,
+                   "prescription_kind": kind or current["prescription_kind"]}
+        selection = copying.select_comparison(db, subject)
+        basis, state = selection["previous"], selection["state"]
+    elif kind == "temporary":
+        # A temporary prescription never joins the comparison chain — the same answer the save gives.
+        state = "temporary"
+    else:
+        basis = copying.preview_partner(db, patient_id, institution, department, before=issued or None)
+    rows = copying.compare_lines(basis["lines"], lines, generics=copying.generic_resolver()) if basis else []
+    return {"rows": rows, "basis": copying.reference(basis), "state": state}
+
+
 def _write_prescription_create(db, body, op, ctx):
     """A registration; with ``confirm_periods`` a pharmacist's registration and confirmation in one transaction.
 
@@ -756,6 +805,10 @@ def _write_coverage_update(db, body, op, ctx):
 
 
 def _write_prescription_copy_text(db, body, op, ctx):
+    # Patient data leaving the ledger only ever follows the operator's own review of what will
+    # leave: the digest of that review is required input here, never optional (#931).
+    if body.get("expected_digest") in (None, ""):
+        raise InvalidFields(["expected_digest"])
     return {"record": copying.copy_text(db, *_copy_selection(body), actor=ctx.actor,
                                         expected_digest=body.get("expected_digest"))}
 
@@ -765,6 +818,18 @@ def _write_prescription_confirm_periods(db, body, op, ctx):
     return {"record": prescriptions.confirm_periods(db, _id(body.get("id")),
                                                     expected_version=body.get("expected_version"),
                                                     actor=actor, registry=ctx.registry)}
+
+
+def _write_supply_adjust(db, body, op, ctx):
+    return {"record": pharmacy_supply.adjust(db, {"patient_id": _id(body.get("patient")),
+                                                  "kind": body.get("kind"), "adjusted_on": body.get("date"),
+                                                  "reason": body.get("reason"),
+                                                  "basis_prescription_id": _id(body.get("basis_prescription"))},
+                                             actor=ctx.actor, registry=ctx.registry)}
+
+
+def _write_supply_clear(db, body, op, ctx):
+    return {"record": pharmacy_supply.clear(db, _id(body.get("id")), actor=ctx.actor, registry=ctx.registry)}
 
 
 def _write_source_merge(db, body, op, ctx):
@@ -915,6 +980,7 @@ WRITES = {
     "cooperation/incident.create": homecare_registry.write(_write_cooperation_incident_create),
     "cooperation/incident.update": homecare_registry.write(_write_cooperation_incident_update),
     "usage.preview": homecare_registry.write(_usage_preview, actor="none", transactional=False, idempotent=True),
+    "comparison.preview": homecare_registry.write(_comparison_preview, actor="none", transactional=False, idempotent=True),
     "prescription.create": homecare_registry.write(_write_prescription_create),
     "prescription.preview": homecare_registry.write(_write_prescription_preview, actor="none", transactional=False,
                                                     idempotent=True),
@@ -927,6 +993,8 @@ WRITES = {
     "coverage.update": homecare_registry.write(_write_coverage_update),
     "prescription.copy-text": homecare_registry.write(_write_prescription_copy_text),
     "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods),
+    "supply.adjust": homecare_registry.write(_write_supply_adjust),
+    "supply.clear": homecare_registry.write(_write_supply_clear),
     "source.merge": homecare_registry.write(_write_source_merge),
     "source.unmerge": homecare_registry.write(_write_source_unmerge),
     "source.backfill": homecare_registry.write(_write_source_backfill),

@@ -76,7 +76,7 @@ VALUES = {"number": 101, "text": "合成 1日2回 朝夕", "reading": "ごうせ
           "timings": ["morning", "evening"], "per_day": 2, "interval_days": None}
 
 
-# ---- 0022: the table and its first rows ----
+# ---- 0023: the table and its first rows ----
 
 def test_the_first_rows_are_general_usages_valid_as_written_and_made_by_no_one(db, presets):
     rows = [dict(row) for row in db.execute("SELECT * FROM pharmacy_usage_presets ORDER BY number")]

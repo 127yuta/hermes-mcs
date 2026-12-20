@@ -424,8 +424,8 @@ def test_homecare_inventory_counts_the_prescription_preparation_tables(world, mo
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
-        "pharmacy_prescription_mixes": 0, "pharmacy_adopted_drugs": 0,
-        # 0022 inserts its general usage presets with the table (#1084).
+        "pharmacy_prescription_mixes": 0, "pharmacy_adopted_drugs": 0, "pharmacy_supply_adjustments": 0,
+        # 0023 inserts its general usage presets with the table (#1084).
         "pharmacy_usage_presets": 22}
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
     changed = {**inventory, "counts": {**inventory["counts"], "pharmacy_prescription_mixes": 1}}

@@ -1,5 +1,9 @@
 "use strict";
 // Only the server may format a copy, and only after its output event has been stored.
+// New prescriptions are registered from a wide screen (design v4 decision 19): a full prescription is multi-line
+// entry where a mistake reaches the patient. Narrow screens keep reading and correction. Every create path carries
+// the `rx-create-entry` CSS gate, which reacts to rotation live in both directions.
+const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
 // The read view of the lines: one row per drug, the rp number first; an as-needed count reads as 回分.
 function rxTable(lines, rpNumbers = null) {
   // One 服用期間 column holds both dates, so the headings match the cells.
@@ -229,6 +233,10 @@ function rxHeadline(rx, reason) {
 }
 function rxReadView(rx) {
   const view = el("div", null, "rx-read", rxEntryInfo(rx), rxTable(rx.lines));
+  // The patient's own cautions sit on the same screen as every prescription detail:
+  // a note about the person changes how the lines are read.
+  const person = ledgerPatient(rx.patient_id);
+  if (person?.caution_note) view.prepend(el("p", `患者の注意事項　${person.caution_note}`, "rx-patient-caution"));
   if (rx.note) view.append(el("p", rx.note, "hc-note"));
   return view;
 }
@@ -310,7 +318,13 @@ function rxEntry(rx, reload) {
       return view;
     }]]]);
     if (!rx.voided_at) panels.set("edit", ["直す", () => rxForm(rx.patient_id, rx, reload)]);
-    if (rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => rxDraftFrom(rx, reload)]);
+    // The draft is a create path, so it shares the create entries' CSS gate: hidden on narrow
+    // screens and back when the tablet rotates — a one-time script decision could not do both.
+    if (rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => {
+      const draft = rxDraftFrom(rx, reload);
+      draft.className += " rx-create-entry";
+      return el("div", null, "", el("p", "この処方から作る登録は、画面の広い端末で行えます。", "hc-quiet rx-mobile-note"), draft);
+    }]);
     panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
     if (!rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx)]);
     if (rx.voided_at) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
@@ -382,6 +396,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       const data = await fetchPage(0);
       if (!current() || preserveEditors(box, reload, "処方")) return;
       const list = el("div", null, "rx-history");
+      list.append(el("p", RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
       const more = historyPages(list, data, rx => rxEntry(rx, reload), fetchPage, "以前の処方を表示", current);
       box.replaceChildren(list, more, rxSourceManagement(readPart), rxAdoptedEntry(), rxUsagePresetsEntry());
@@ -390,7 +405,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       if (!initial && box.querySelector(".rx-history")) throw error;
       box.replaceChildren(readProblem("処方の記録を読み込めませんでした。", error, reload));
     }
-  }, {label: "＋ 処方を受け付ける", form: added => rxForm(patientId, null, async (saved, {remaining} = {}) => {
+  }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (saved, {remaining} = {}) => {
     if (remaining?.length && redraw) await redraw(); else await added();
   })});
 }
