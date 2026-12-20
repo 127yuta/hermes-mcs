@@ -799,7 +799,8 @@ function renderAuditLog(root, current) {
   const toInput = el("input", null, "", {type: "date", id: "audit-to"});
   const dateProblem = el("p", "", "state-note", {id: "audit-range-problem", role: "alert", hidden: true});
   const applyBtn = el("button", "絞り込み", "button button-primary", {type: "submit"});
-  const csvBtn = el("button", "表示中の記録をCSV出力", "button", {type: "button", disabled: true});
+  const csvLabel = "表示中の記録をCSV出力";
+  const csvBtn = el("button", csvLabel, "button", {type: "button", disabled: true});
   const filterForm = el("form", null, "staff-tools", kindSelect, staffSelect,
     el("label", null, "", {htmlFor: fromInput.id}, "期間（開始）", fromInput),
     el("label", null, "", {htmlFor: toInput.id}, "期間（終了）", toInput), applyBtn, csvBtn, dateProblem);
@@ -858,7 +859,29 @@ function renderAuditLog(root, current) {
   }
   csvBtn.onclick = exportCsv;
 
+  // A page offset and its through boundary belong to the applied filters only.
+  function filtersMatch(query) {
+    return query.tab === activeTab && query.kind === (activeTab === "audit" ? kindSelect.value : "") &&
+      query.staff === staffSelect.value && query.from === fromInput.value && query.to === toInput.value;
+  }
+  function updatePager() {
+    if (!lastQuery) return;
+    const changed = !filtersMatch(lastQuery);
+    prevBtn.disabled = changed || offset <= 0;
+    nextBtn.disabled = changed || !lastQuery.more;
+    status.textContent = changed ? "条件を変更しました。「絞り込み」で一覧を更新してください。" : lastQuery.status;
+  }
+  filterForm.oninput = filterForm.onchange = updatePager;
+
   async function load() {
+    // Retire the previous page even when the next tab or filter cannot start a read.
+    const request = ++loadSeq;
+    lastItems = [];
+    lastQuery = null;
+    tableWrap.replaceChildren();
+    status.textContent = "";
+    csvBtn.textContent = csvLabel;
+    csvBtn.disabled = prevBtn.disabled = nextBtn.disabled = true;
     // A period that ends before it starts reads nothing; say so next to the dates instead.
     const reversed = fromInput.value && toInput.value && fromInput.value > toInput.value;
     dateProblem.hidden = !reversed;
@@ -868,10 +891,7 @@ function renderAuditLog(root, current) {
       else {input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");}
     }
     if (reversed) {fromInput.focus(); return;}
-    const request = ++loadSeq;
     status.textContent = "監査ログを読み込んでいます…";
-    csvBtn.disabled = true;
-    prevBtn.disabled = nextBtn.disabled = true;
     const params = {};
     if (hc.actor) params.actor = hc.actor;
     if (activeTab !== "audit") params.tab = activeTab;
@@ -893,7 +913,10 @@ function renderAuditLog(root, current) {
     if (request !== loadSeq || !current() || !root.isConnected) return;
     if (!data || !Array.isArray(data.items)) {
       status.textContent = "";
-      tableWrap.replaceChildren(readProblem("監査ログを読み込めませんでした。", null, load));
+      tableWrap.replaceChildren(readProblem("監査ログを読み込めませんでした。", null, () => {
+        if (!filtersMatch(query)) offset = 0;
+        return load();
+      }));
       return;
     }
     if (offset === 0) pinThrough = data.through || null;
@@ -905,14 +928,13 @@ function renderAuditLog(root, current) {
       kindSelect.value = prev;
     }
     lastItems = data.items;
-    lastQuery = query;
     csvBtn.disabled = !lastItems.length;
-    csvBtn.textContent = lastItems.length ? `表示中の${lastItems.length}件をCSV出力` : "表示中の記録をCSV出力";
-    prevBtn.disabled = offset <= 0;
-    nextBtn.disabled = !data.more;
-    status.textContent = lastItems.length
+    if (lastItems.length) csvBtn.textContent = `表示中の${lastItems.length}件をCSV出力`;
+    const message = lastItems.length
       ? `${offset + 1}〜${offset + lastItems.length}件を表示` + (data.more ? "（続きあり）" : "")
       : "該当する記録はありません。";
+    lastQuery = {...query, more: data.more, status: message};
+    updatePager();
     if (!lastItems.length) {
       tableWrap.replaceChildren(el("p", "条件に一致するログはありません。", "hc-quiet"));
       return;

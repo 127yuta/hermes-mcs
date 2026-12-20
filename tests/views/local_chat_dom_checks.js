@@ -14630,6 +14630,67 @@ async function checkStaffSecurityScreens() {
       assert.doesNotMatch(content(root.children.find(node => node.className === "audit-log-list")), raw);
     }
 
+    // Rejecting the period also retires the previous tab's rows, export and paging controls.
+    const results = root.querySelector(".audit-log-list");
+    const tab = label => root.querySelectorAll("button").find(node => node.textContent === label);
+    const fileCount = files.length, beforeSwitch = reads.length;
+    from.value = "2026-12-31";
+    tab("端末イベント").click();
+    assert.equal(reads.length, beforeSwitch);
+    assert.equal(results.children.length, 0);
+    assert.ok(csv.disabled && tab("前へ").disabled && tab("次へ").disabled);
+    csv.onclick();
+    assert.equal(files.length, fileCount);
+    // A slow read belongs to the old tab, even if the invalid new tab starts no request.
+    let answerAudit;
+    sandbox.api = async () => new Promise(resolve => {answerAudit = resolve;});
+    from.value = "2026-12-01";
+    await form.onsubmit({preventDefault() {}});
+    from.value = "2026-12-31";
+    tab("出力履歴").click();
+    answerAudit({...device, more: true});
+    await tick(); await tick();
+    assert.equal(results.children.length, 0);
+    assert.ok(csv.disabled && tab("次へ").disabled);
+    assert.equal(problem.hidden, false);
+    assert.doesNotMatch(content(root), /読み込んでいます|undefined/);
+    assert.equal(document.activeElement, from);
+    // A pending filter change cannot combine a new range with the previous page's cursor.
+    sandbox.api = async (kind, params) => {
+      reads.push([kind, params]);
+      return {...output, more: !params.offset};
+    };
+    from.value = "2026-12-01";
+    await form.onsubmit({preventDefault() {}});
+    await tick(); await tick();
+    assert.equal(tab("次へ").disabled, false);
+    from.value = "2026-12-03";
+    form.oninput();
+    assert.equal(tab("次へ").disabled, true);
+    assert.equal(csv.disabled, false);
+    from.value = "2026-12-01";
+    form.oninput();
+    tab("次へ").click();
+    await tick(); await tick();
+    assert.equal(reads.at(-1)[1].offset, 50);
+    assert.equal(reads.at(-1)[1].through, output.through);
+    assert.equal(reads.at(-1)[1].range, "2026-12-01..2026-12-10");
+
+    // Retrying a failed second page uses the same boundary only for the same filters.
+    tab("前へ").click();
+    await tick(); await tick();
+    sandbox.api = async () => {throw new Error("合成の失敗");};
+    tab("次へ").click();
+    await tick(); await tick();
+    assert.ok(csv.disabled);
+    assert.doesNotMatch(content(root), /表示中の1件をCSV出力/);
+    from.value = "2026-12-02";
+    sandbox.api = async (kind, params) => {reads.push([kind, params]); return output;};
+    await tab("もう一度読み込む").onclick();
+    assert.equal(reads.at(-1)[1].range, "2026-12-02..2026-12-10");
+    assert.equal(reads.at(-1)[1].offset, undefined);
+    assert.equal(reads.at(-1)[1].through, undefined);
+
     // A refused room read names the reason instead of the generic sentence.
     sandbox.fetch = async () => ({ok: false, status: 403, headers: {get: () => null}, json: async () => ({error: "project_not_allowed"})});
     sandbox.api = saved.api;
