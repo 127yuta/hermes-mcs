@@ -264,15 +264,20 @@ def summarize(lines, *, since=None, until=None) -> dict:
                          "values": {str(k): v for k, v in sorted(slot_ctx.items())}}}
 
 
-def _bounded_lines(handle):
-    """Yield lines of at most MAX_LINE_BYTES + 1 bytes; a longer line yields one
-    over-long chunk (counted as oversized) and its rest is skipped, so a file
-    without newlines never has to fit in memory."""
-    while chunk := handle.readline(MAX_LINE_BYTES + 1):
-        yield chunk
-        if len(chunk) > MAX_LINE_BYTES and not chunk.endswith(b"\n"):
-            while (rest := handle.readline(MAX_LINE_BYTES + 1)) and not rest.endswith(b"\n"):
-                pass
+def _bounded_lines(handle, *, remaining=None, discard=False, deadline=None):
+    """Yield each line's first bounded chunk, skipping any continuation and a partial first line."""
+    while remaining is None or remaining > 0:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError
+        limit = MAX_LINE_BYTES + 1
+        chunk = handle.readline(limit if remaining is None else min(remaining, limit))
+        if not chunk:
+            return
+        if remaining is not None:
+            remaining -= len(chunk)
+        if not discard:
+            yield chunk
+        discard = not chunk.endswith(b"\n")
 
 
 def _iter_files(paths):
@@ -378,14 +383,24 @@ def recent_call_lines(data_dir: str, since: float, *, max_bytes: int = HEALTH_MA
                 continue
             seen.add((st.st_dev, st.st_ino))
             size = st.st_size
-            if size > left:
+            offset = max(0, size - left)
+            discard = False
+            if offset:
                 info["complete"] = False
-                handle.seek(size - left)
-                handle.readline(MAX_LINE_BYTES + 1)   # a cut first line is not a record
+                # Probe the separator just before the window. An aligned first record is complete.
+                handle.seek(offset - 1)
+                discard = handle.read(1) != b"\n"
             info["files"] += 1
-            lines.extend(line.rstrip(b"\r\n") for line in _bounded_lines(handle)
-                         if CALL_MARK in line)
-            info["bytes_read"] += min(size, left)
+            try:
+                # An active log may grow while it is read. Stop at the size we observed.
+                for line in _bounded_lines(handle, remaining=size - offset, discard=discard, deadline=deadline):
+                    if CALL_MARK in line:
+                        lines.append(line.rstrip(b"\r\n"))
+            except TimeoutError:
+                info["complete"] = False
+                break
+            finally:
+                info["bytes_read"] += handle.tell() - offset
         if info["bytes_read"] >= max_bytes:
             if path != paths[-1]:
                 info["complete"] = False
