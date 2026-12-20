@@ -10988,6 +10988,8 @@ async function checkLocalStampSend() {
     assert.match(statusOf(box)[0].textContent, /結果不明/);
     assert.equal(press.disabled, true);
     assert.equal(box.querySelectorAll(".stamp-recheck").length, 0, "a lost response has no receipt identifier");
+    assert.ok(box.querySelector(".stamp-refresh"), "the post itself can be refreshed without sending again");
+    assert.match(statusOf(box)[0].textContent, /再送しない/);
     assert.equal(button(run("localStampControls")(row), "完了").disabled, true);
   }
   run("stampAttempts.clear()");
@@ -11101,6 +11103,7 @@ async function checkLocalStampSend() {
   const refreshed = run("localStampControls")(row);
   const retry = button(refreshed, "送信結果を再確認");
   assert.ok(retry, "a redraw of the same snapshot keeps the receipt check");
+  assert.equal(refreshed.querySelector(".stamp-refresh"), null, "prefer the actual receipt when available");
   await Promise.all([retry.onclick(), retry.onclick()]);
   assert.equal(checks.length, 1);
   assert.match(statusOf(box)[0].textContent, /結果待ち。再送しないでください/);

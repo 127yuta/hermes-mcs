@@ -51,7 +51,7 @@ function renderStampAttempt(box, attempt) {
   heading.hidden = !attempt.locked || attempt.state === "confirmed";
   heading.replaceChildren();
   if (!heading.hidden) heading.append(el("span", attempt.label));
-  if (attempt.state === "confirmed" || attempt.refresh) {
+  if (attempt.state === "confirmed" || attempt.refresh || (attempt.state === "unknown" && !recheck)) {
     const refresh = el("button", "更新", "text-button stamp-refresh", {type: "button", title: "投稿とスタンプを読み直す"});
     refresh.onclick = () => $("refresh").click();
     status.append(refresh);
@@ -307,7 +307,7 @@ async function sendLocalStamp(row, kind, label, box, room) {
     return;
   }
   if (answer.unknown || (answer.ok && (!checkable || (outcome !== undefined && outcome !== "queued")))) {
-    update("unknown", "結果不明。再送せず「更新」で投稿のスタンプを確かめてください。");
+    update("unknown", "結果不明。再送しないでください。");
     return;
   }
   if (!answer.ok) {
