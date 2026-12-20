@@ -8299,6 +8299,19 @@ async function checkVisitActualTimesForm() {
     assert.equal(posts.length, 2);
     assert.deepEqual(actualSent(posts[1].body.values), ["23:40", "00:25", 1], "the three fields are sent");
     assert.equal(posts[1].body.expected_version, 4, "the edit carries the version of the first save");
+    end.value = "";
+    end.listeners.change();
+    assert.equal(mark.checked, false, "removing the end also clears the next-day mark");
+    end.value = "00:25";
+    mark.checked = true;
+    const cancel = actualField(form, "status");
+    cancel.value = "cancelled";
+    cancel.listeners.change({target: cancel});
+    assert.equal(group.disabled, true);
+    await form.onsubmit({preventDefault() {}});
+    cancel.value = "done";
+    cancel.listeners.change({target: cancel});
+    assert.deepEqual([start.value, end.value, mark.checked], ["", "", false], "a saved cancellation clears the editor");
     // A planned visit takes no actual times until 実施 is chosen.
     const planned = {...done, visit_id: 18, status: "planned", version: 1};
     const other = run("patientVisitForm")(person, planned, async () => {});
@@ -8324,6 +8337,7 @@ async function checkVisitActualTimesForm() {
     // Changing only the actual times of a done visit still goes through the review; a note-only edit does not.
     question = null;
     await review(person, {...withTimes, actual_end_time: "00:40"}, withTimes, other);
+    assert.ok(question.fields.some(([label, value]) => label === "変更前の実際の時刻" && value === "実際 23:40〜翌 00:25"));
     assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 23:40〜翌 00:40"), "a times-only correction is reviewed");
     question = null;
     assert.equal(await review(person, {...withTimes, note: "申し送りだけ"}, withTimes, other), true);

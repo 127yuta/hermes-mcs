@@ -51,7 +51,12 @@ async function reviewPatientVisit(patient, values, record, form) {
   // Only a note changes without a review; a correction of the actual times is reviewed like any other change.
   if (record && !moved && record.kind === values.kind && record.status === values.status && sameVisitActual(record, actual)) return true;
   const fields = [patientRef(patient)];
-  if (record) fields.push(["変更前", `${visitWhen(record)}　${visitDescription(record)}`]);
+  if (record) {
+    fields.push(["変更前", visitDescription(record)]);
+    if (record.status === "done" && values.status === "done" && !sameVisitActual(record, actual)) {
+      fields.push(["変更前の実際の時刻", visitActualText(record) || "未入力"]);
+    }
+  }
   fields.push([record ? "変更後" : "登録内容", visitDescription(values)]);
   if (values.status === "done") fields.push(["実際の時刻", visitActualText(values) || "未入力"]);
   if (values.note) fields.push(["申し送り", values.note]);
@@ -91,7 +96,7 @@ function patientVisitForm(patient, record, saved, date = "") {
   const status = form.querySelector('[name="status"]');
   const actual = visitActualGroup(VISIT_ACTUAL_SPEC.map(([key]) => form.querySelector(`[name="${key}"]`).closest(".hc-field")));
   status.closest(".hc-field").after(actual);
-  const sync = () => {actual.hidden = status.value !== "done";};
+  const sync = () => {actual.hidden = actual.disabled = status.value !== "done";};
   status.addEventListener("change", sync); sync();
   return form;
 }

@@ -249,6 +249,12 @@ function visitActualGroup(fields) {
   const set = el("fieldset", null, "hc-group visit-actual", el("legend", "実際の時刻"));
   set.append(el("div", null, "hc-group-fields visit-actual-fields", ...fields),
     el("p", "予定の時刻は変わりません。日付をまたいで終わったときは「終了は翌日」に印を付けます。", "hc-quiet"));
+  // Clearing an overnight end leaves a start-only visit. Never infer the next day
+  // from a newly entered end: the operator still has to confirm that explicitly.
+  const end = set.querySelector('[name="actual_end_time"]');
+  end.addEventListener("change", () => {
+    if (!end.value && !end.validity?.badInput) set.querySelector('[name="actual_end_next_day"]').checked = false;
+  });
   return set;
 }
 // As sent: an empty time is not recorded, and the mark exists only with an end (or is kept, to be refused, without one).
@@ -340,6 +346,15 @@ function formProblems(form) {
   }
   form.addEventListener("input", event => {
     unmark(event.target);
+    // A corrected start or next-day mark may resolve an error shown on the end field.
+    const group = event.target.closest?.(".visit-actual");
+    if (group || (event.target.name === "status" && event.target.value !== "done")) {
+      const invalid = group && visitActualProblems(visitActualRead(group));
+      for (const input of marked.keys()) {
+        const actual = input.closest(".visit-actual");
+        if (actual && (!group || (actual === group && !invalid.includes(input.name)))) unmark(input);
+      }
+    }
     // Changing the preferred contact or choosing an all-day event can remove other requirements.
     if (event.target.name === "preferred_contact" || event.target.name === "all_day") {
       for (const input of marked.keys()) {
@@ -608,6 +623,15 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     pendingCreate = null;
     current = data.record;
     if (kind === "patient") syncRequirements?.();
+    // A successful status change clears the stored times. A failed refresh can
+    // leave this editor mounted: never bring those old times back on the next edit.
+    if (kind === "visit" && current.status !== "done") {
+      for (const [key, , type] of VISIT_ACTUAL_SPEC) {
+        const input = form.querySelector(`[name="${key}"]`);
+        if (type === "checkbox") input.checked = false;
+        else input.value = "";
+      }
+    }
     if (creating && !arrange) for (const editor of editors) editor.node.remove();
     resetDraft();
     const close = form.closest?.(".hc-adder")?.querySelector(":scope > .text-button");
