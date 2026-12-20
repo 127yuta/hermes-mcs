@@ -78,6 +78,28 @@ def test_multi_key_update_is_atomic(db, staff):
     assert homecare_settings.value(db, REGISTRY, "core.tasks.default_due_days") == 7  # nothing written
 
 
+@pytest.mark.parametrize("version", [False, True, 0.0, 1.0])
+def test_module_settings_require_integer_versions_even_for_the_default(db, staff, version):
+    admin, _ = staff
+    key = "pharmacy.report.footer_note"
+    if version:
+        _update(db, admin, [{"key": key, "value": "初版", "expected_version": 0}])
+    before = homecare_settings.read(db, REGISTRY)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _update(db, admin, [{"key": "core.tasks.default_due_days", "value": 14, "expected_version": 0},
+                            {"key": key, "value": "新版", "expected_version": version}])
+    assert homecare_settings.read(db, REGISTRY) == before
+    assert len(homecare_settings.history(db, REGISTRY)["items"]) == int(version)
+
+
+@pytest.mark.parametrize("key", [[], {}, None])
+def test_non_text_setting_keys_are_bad_requests(db, staff, key):
+    admin, _ = staff
+    with pytest.raises(ValueError, match="bad_request"):
+        _update(db, admin, [{"key": key, "value": "合成", "expected_version": 0}])
+    assert not homecare_settings.history(db, REGISTRY)["items"]
+
+
 def test_unknown_and_disabled_module_keys_are_refused_and_values_kept(db, staff):
     admin, _ = staff
     with pytest.raises(ValueError, match="unknown_setting"):

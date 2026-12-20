@@ -4,7 +4,7 @@ import math
 import time
 
 import homecare_records as records
-from homecare_store import Conflict, audit
+from homecare_store import audit
 
 DEFAULT_MAX_LENGTH = 500
 
@@ -181,7 +181,7 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
     now = time.time()
     results = []
     for change in changes:
-        if not isinstance(change, dict) or "key" not in change:
+        if not isinstance(change, dict) or not isinstance(change.get("key"), str):
             raise ValueError("bad_request")
         key = change["key"]
         meta = declared.get(key)
@@ -200,9 +200,8 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         value = change["value"]
         _validate(declaration, value)
         row = db.execute("SELECT setting_id,version,value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
-        stored_version = row["version"] if row else 0
-        if change.get("expected_version") != stored_version:
-            raise Conflict("version_conflict")
+        current = row if row else {"version": 0}
+        records.require_same_version(current, change.get("expected_version"))
         before = json.loads(row["value_json"]) if row else declaration["default"]
         if row:
             db.execute("UPDATE homecare_settings SET value_json=?,version=version+1,updated_by=?,updated_at=? "
@@ -214,7 +213,7 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
             setting_id = cur.lastrowid
         audit(db, actor, "settings.update", setting_id, {"key": key, "value": before},
               {"key": key, "value": value, "reason": reason})
-        results.append({"key": key, "version": stored_version + 1})
+        results.append({"key": key, "version": current["version"] + 1})
     return {"updated": results}
 
 
