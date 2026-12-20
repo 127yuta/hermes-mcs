@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "用法を戻したときも別の用法で入力した指示を確認する",
+  "summary": "点耳から点眼に切り替えて部位を書き直した後、点耳へ戻すときにも部位の引き継ぎを確認できます。",
+  "details": [
+    "途中で保存した場合は、保存時の用法と指示を基準にします。行を削除して元に戻した場合も未確認の状態を保ちます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

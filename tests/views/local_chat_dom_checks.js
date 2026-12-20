@@ -23720,6 +23720,29 @@ async function checkPrescriptionCarryInstructions() {
       assert.ok(h.run("rxProblems")(form).some(issue => issue.input === button));
       return button;
     };
+    for (const save of [false, true]) {
+      const edit = await open(record([line]));
+      let group = rxRps(edit)[0];
+      h.type(edit, "左側", group.directions.supplements.fields[0].input);
+      await pick(edit, eye);
+      blocked(edit, group);
+      h.type(edit, "右側", group.directions.supplements.fields[0].input);
+      assert.equal(group.checkInstructions(), null);
+      if (save) {
+        edit.grid.saved(edit.grid.collect());
+        group = rxRps(edit)[0];
+      }
+      await pick(edit, eye);
+      assert.equal(group.checkInstructions(), null);
+      h.type(edit, "", group.inputs.interval_days);
+      await pick(edit, ear);
+      blocked(edit, group);
+      edit.grid.removeRow(edit.grid.rows()[0]);
+      edit.grid.undo();
+      blocked(edit, group);
+      await pick(edit, eye);
+      assert.equal(group.checkInstructions(), null);
+    }
     for (const copy of [false, true]) {
       const form = await open(record([line]), copy), rp = rxRps(form)[0];
       assert.equal(rp.checkInstructions(), null);

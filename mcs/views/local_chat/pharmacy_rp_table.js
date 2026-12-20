@@ -114,21 +114,22 @@ function rxInstructionReview(rp, hasDrug) {
     if (replacement) entries.push(["usage", v.usage], ["days", v.days], ["times", v.times]);
     return entries.filter(([, value]) => value).map(entry => JSON.stringify(entry));
   };
-  let original = key(), instructions = null, removed = null;
+  let original = key(), instructions = new Map(), removed = null;
+  const matches = (current, prior) => current && current.code === prior.code && current.name === prior.name &&
+    (!prior.form || current.form === prior.form);
   const check = () => {
     const current = key();
-    const same = current && current.code === original?.code && current.name === original.name &&
-      (!original.form || current.form === original.form);
-    if (same) instructions = null;
-    else if (original && !instructions) instructions = fields(false);
-    const remains = (prior, replacement) => prior?.length && fields(replacement).some(value => prior.includes(value));
-    const changed = current && remains(instructions, false);
-    // A partial edit can temporarily hide every match. Keep the baseline until confirmation or undo.
-    if (current && (!original || same || !instructions?.length)) {
-      original = current;
-      instructions = null;
+    const values = fields(false);
+    // Preserve each carried value's source through partial edits and repeated changes.
+    if (original && !matches(current, original)) {
+      for (const value of values) if (!instructions.has(value)) instructions.set(value, original);
     }
-    const pending = current && (changed || remains(removed, true)) && hasDrug();
+    if (current) {
+      for (const [value, source] of instructions) if (matches(current, source)) instructions.delete(value);
+      original = current.form || !original?.form ? current : {...current, form: original.form};
+    }
+    const changed = values.some(value => instructions.has(value));
+    const pending = current && (changed || (removed?.length && fields(true).some(value => removed.includes(value)))) && hasDrug();
     if (pending && button.hidden) {
       if (rp.directions.supplements.fields.length) panel.open = true;
       rp.expand(true);
@@ -139,7 +140,8 @@ function rxInstructionReview(rp, hasDrug) {
   button.onclick = () => {
     if (!check()) return;
     original = key();
-    instructions = removed = null;
+    instructions.clear();
+    removed = null;
     button.hidden = true;
     rxNotify(button, {byStaff: true});
     usage.focus();
@@ -148,9 +150,11 @@ function rxInstructionReview(rp, hasDrug) {
   for (const control of [usage, form, panel, rp.detail]) control.addEventListener("input", check);
   rp.checkInstructions = check;
   rp.rememberInstructions = () => {removed = fields(true);};
-  rp.reviewState = () => ({original, instructions, removed});
+  rp.reviewState = () => ({original, instructions: new Map(instructions), removed});
   rp.restoreReview = state => {
-    ({original, instructions, removed} = state);
+    original = state ? state.original : key();
+    instructions = new Map(state?.instructions);
+    removed = state?.removed ?? null;
     check();
   };
 }
@@ -806,7 +810,7 @@ function rxGrid(record, options = {}) {
       return {...line, form_code: form, adopted: adopted ? adopted === "1" : null, masterUnit};
     });
     grid.load(saved, prep_groups, mixes);
-    rps().forEach((rp, index) => rp.adopt(states[index]));
+    rps().forEach((rp, index) => rp.adopt({...states[index], review: null}));
   }
 
   // ---- Menus.
