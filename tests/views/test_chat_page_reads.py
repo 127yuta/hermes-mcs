@@ -406,8 +406,8 @@ def _reply_layout(root, rooms, per_room):
 
 # Statements of one patient column's read on ``_feed_layout(root, 1, 50, False)`` (S-1). The red-confirmation
 # run (Actions 50504546969) measured 440 before the unit contract; the contract takes the patient names from
-# the room rows the column already reads, so one statement fewer.
-COLUMN_READ_STATEMENTS = 439
+# the room rows the column already reads, so one statement fewer. Reusing the empty extraction candidate set saves 50 more.
+COLUMN_READ_STATEMENTS = 389
 
 
 class ChatFeedReadsTest(unittest.TestCase):
@@ -490,4 +490,5 @@ class ChatFeedReadsTest(unittest.TestCase):
         finally:
             view.db.set_trace_callback(None)
         self.assertEqual(len(result["items"]), 50)
+        self.assertFalse(any("SELECT model, meta FROM artifacts" in sql for sql in statements))
         self.assertEqual(len(statements), COLUMN_READ_STATEMENTS, statements)

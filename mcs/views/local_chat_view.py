@@ -738,6 +738,7 @@ class _PageReads:
         # displayable lines need the much more expensive progress checks.
         visible = [row["message_id"] for row in rows if row.get("body_state") != "deleted"]
         candidates = message_extraction_candidates(db, visible) if len(visible) > 1 else set(visible)
+        self._extraction_candidates = candidates
         sources = source_rows(db, [mid for mid in visible if mid in candidates])
         self.summaries = {}
         self._progress_ids = []
@@ -764,7 +765,8 @@ class _PageReads:
             found = {r["message_id"]: r for r in self._db.execute(
                 f"SELECT * FROM messages WHERE message_id IN ({marks})", self._progress_ids)}
             rows = [found[mid] for mid in self._progress_ids if mid in found]
-            self._progresses = extraction_progress.message_progresses(self._db, rows, cfg=self.cfg())
+            self._progresses = extraction_progress.message_progresses(
+                self._db, rows, cfg=self.cfg(), extraction_candidates=self._extraction_candidates)
         return self._progresses.get(mid)
 
 
