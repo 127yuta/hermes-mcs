@@ -10825,6 +10825,7 @@ async function checkLocalStampSend() {
   assert.deepEqual([posted.op, posted.reaction_type, posted.reason], ["add", "viewed", "ケアボードのスタンプ操作：「見ました」を送信"]);
   assert.equal(press.disabled, true, "an accepted stamp is not sent twice from the same button");
   assert.match(statusOf(box)[0].textContent, /拒否/);
+  assert.ok(box.querySelector(".stamp-refresh"));
   assert.doesNotMatch(statusOf(box)[0].textContent, /stamp_own_changed/, "staff read words, not error codes");
   assert.equal(button(run("localStampControls")(row), "承知").disabled, true, "a second view of this post shares the lock");
   // Lost answer: the stamp may have been queued, so it is 結果不明 and the button stays pressed.
@@ -10871,11 +10872,12 @@ async function checkLocalStampSend() {
   assert.equal(statusOf(box).length, 1, "refusals do not stack notes");
   assert.ok(box.querySelector(".stamp-heading").hidden);
   assert.equal(box.querySelector(".stamp-heading").children.length, 0);
-  assert.match(statusOf(box)[0].textContent, /自分のスタンプの状態が変わっています/);
+  assert.match(statusOf(box)[0].textContent, /自分のスタンプが変わりました/);
   assert.equal(press.disabled, false);
   sandbox.fetch = async route => reply({error: "stamp_snapshot_changed"}, false, 400);
   await press.onclick();
-  assert.match(statusOf(box)[0].textContent, /更新.*投稿と自分のスタンプ/);
+  assert.match(statusOf(box)[0].textContent, /表示後にデータが更新されました/);
+  assert.ok(box.querySelector(".stamp-refresh"));
   for (const [check, detail] of [["unverified", "本人IDを取得できません"], ["mismatch", "設定と異なります"],
                                   [undefined, "照合できませんでした"]]) {
     run("stampAttempts.clear()");
@@ -10889,7 +10891,7 @@ async function checkLocalStampSend() {
   run("stampAttempts.clear()");
   for (const [error, detail] of [["stamp_result_unknown", "再送しないで"], ["stamp_restore_hold", "復元"],
       ["stamp_witness_capacity", "上限"], ["stamp_witness_invalid", "操作記録"], ["stamp_receipt_invalid", "承認記録"],
-      ["stamp_target_changed", "更新"], ["stamp_reconcile_expired", "再送していません"],
+      ["stamp_target_changed", "投稿の状態が変わりました"], ["stamp_reconcile_expired", "再送していません"],
       ["stamp_server_rejected", "MCSが操作を"], ["source_missing", "元の投稿"], ["constructor", "理由を判別できません"]]) {
     box = run("localStampControls")(row);
     sandbox.fetch = async route => route === "api/hc/stamp"
@@ -11101,6 +11103,18 @@ async function checkStampRefresh() {
     assert.equal(reads, priorReads + 1);
     assert.deepEqual(requests, [[330, "accepted"], [329, "thanked"]]);
     assert.deepEqual(cards().map(box => box.querySelector(".stamp-cancel").dataset.stampKind), ["accepted", "thanked"]);
+    // A late rejection must also release the focused, successful post's deferred refresh.
+    receipt = new Promise(resolve => {resume = resolve;});
+    await button(cards()[0], "完了").onclick(); await a1Flush();
+    other = "👍"; generation = "mixed"; receipt = {state: "confirmed"};
+    await button(cards()[1], "いいね").onclick(); await a1Flush();
+    assert.equal(reads, priorReads + 1);
+    resume({state: "rejected", error: "stamp_own_changed"}); await a1Flush();
+    assert.equal(reads, priorReads + 2);
+    assert.deepEqual(requests.slice(2), [[330, "completed"], [329, "good"]]);
+    assert.match(content(cards()[0].querySelector(".stamp-status")), /拒否/);
+    assert.equal(button(cards()[0], "完了").disabled, false, "the new observation has fresh actions");
+    assert.deepEqual(cards().map(box => box.querySelector(".stamp-cancel").dataset.stampKind), ["accepted", "good"]);
     a1Col("feed").querySelector(".chat-inline-replies-toggle").onclick(); await a1Flush();
     const child = () => a1Col("feed").querySelector(".chat-inline-reply").querySelector(".stamp-picker");
     for (const leave of [false, true]) {
@@ -11115,7 +11129,7 @@ async function checkStampRefresh() {
       assert.ok(document.activeElement === (leave ? document.body : child()), "only restore the reply when focus stayed");
       assert.equal(child().querySelector(".stamp-cancel").dataset.stampKind, leave ? "thanked" : "accepted");
     }
-    assert.deepEqual(requests.slice(2), [[331, "accepted"], [331, "thanked"]]);
+    assert.deepEqual(requests.slice(4), [[331, "accepted"], [331, "thanked"]]);
   } finally {
     document.querySelectorAll = querySelectorAll;
     sandbox.fetch = fetch;

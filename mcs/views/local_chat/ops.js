@@ -7,11 +7,11 @@
 const stampKinds = {viewed: ["見ました", "👀"], accepted: ["承知", "🙆"], thanked: ["感謝", "🙏"], good: ["いいね", "👍"], completed: ["完了", "✅"]};
 const stampOutcomes = {rejected: "拒否", queued: "受理（送信待ち）"};
 const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
-  stamp_snapshot_changed: "表示後にデータが更新されました。「更新」で投稿と自分のスタンプを確認し直してください。",
+  stamp_snapshot_changed: "表示後にデータが更新されました",
   stamp_account_mismatch: "MCSのログイン先と設定を照合できませんでした",
   stamp_intent_expired: "操作の有効期限が切れました。必要なら最新の投稿から操作してください",
   stamp_target_invalid: "この投稿には送信できません", stamp_observation_required: "スタンプの取得後に操作してください",
-  stamp_target_changed: "投稿の状態が変わりました。「更新」で確認してください",
+  stamp_target_changed: "投稿の状態が変わりました",
   source_missing: "元の投稿が見つかりません",
   stamp_result_unknown: "前の操作の結果を確認中です。再送しないでください",
   stamp_restore_hold: "データの復元を確認中です。管理者に確認してください",
@@ -20,7 +20,7 @@ const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタ�
   stamp_receipt_invalid: "承認記録を確認できません。管理者に連絡してください",
   stamp_server_rejected: "MCSが操作を受け付けませんでした。元の投稿を確認してください",
   stamp_reconcile_expired: "1時間以上経っても操作どおりの状態を確認できませんでした。再送していません",
-  stamp_own_changed: "自分のスタンプの状態が変わっています。更新して確認してください",
+  stamp_own_changed: "自分のスタンプが変わりました",
   stamp_unavailable: "スタンプ送信は現在使えません", bad_request: "送信内容を確認できませんでした"};
 
 const stampProblem = code => Object.hasOwn(stampErrors, code) ? stampErrors[code] : null;
@@ -51,7 +51,7 @@ function renderStampAttempt(box, attempt) {
   heading.hidden = !attempt.locked || attempt.state === "confirmed";
   heading.replaceChildren();
   if (!heading.hidden) heading.append(el("span", attempt.label));
-  if (attempt.state === "confirmed") {
+  if (attempt.state === "confirmed" || attempt.refresh) {
     const refresh = el("button", "更新", "text-button stamp-refresh", {type: "button", title: "投稿とスタンプを読み直す"});
     refresh.onclick = () => $("refresh").click();
     status.append(refresh);
@@ -209,6 +209,17 @@ function buildStampControls(row, room) {
   return box;
 }
 
+function keepStampRejections(generation) {
+  // A different post's success can redraw the deck as soon as a refusal arrives.
+  // Carry that result into the new cards once, without locking the new observation.
+  for (const attempt of stampAttempts.values()) {
+    if (attempt.state !== "rejected" || !attempt.locked) continue;
+    attempt.generation = generation;
+    attempt.locked = false;
+    attempt.refresh = false;
+  }
+}
+
 function syncStampAttempt(box) {
   const key = box.dataset.stampKey;
   const attempt = stampAttempts.get(key);
@@ -253,11 +264,12 @@ async function sendLocalStamp(row, kind, label, box, room) {
     previous ? `「${prior}」から「${label}」に変更` : `「${label}」を送信`;
   const reason = `ケアボードのスタンプ操作：${action}`;
   const sameSession = () => hc.user === user && hc.resident && !closingSession;
-  const update = (status, message, pending = false, recheck = null) => {
+  const update = (status, message, pending = false, recheck = null, error = null) => {
     if (!sameSession()) return;
     if (status === "confirmed") message = !kind ? `${prior}を取り消しました` :
       previous ? `${label}に変更しました` : `${label}を送信しました`;
     const attempt = {message, sameSession, state: status, label: action, pending, locked: status !== "refused", generation: state.generation};
+    attempt.refresh = ["stamp_snapshot_changed", "stamp_own_changed", "stamp_target_changed"].includes(error);
     if (status === "confirmed" || status === "unknown") {
       attempt.observation = {generation: row.generation_id, self: previous, at: row.stamps.observed_at};
     }
@@ -277,8 +289,8 @@ async function sendLocalStamp(row, kind, label, box, room) {
       if (attempt.observation) syncStampAttempt(copy);
       else renderStampAttempt(copy, attempt);
     }
-    if (status === "confirmed" && top != null && hc.mode === "chats") {
-      followConfirmedStamp(source, {attempt, user, top});
+    if (!pending && hc.mode === "chats" && top != null) {
+      settleChatStamp(source, {attempt, user, top});
     }
   };
   box.focus({preventScroll: true});
@@ -299,7 +311,8 @@ async function sendLocalStamp(row, kind, label, box, room) {
     return;
   }
   if (!answer.ok) {
-    update("refused", stampProblem(answer.data.error) || "送信できませんでした。操作者と投稿を確認してください。");
+    const message = stampProblem(answer.data.error) || "送信できませんでした。操作者と投稿を確認してください。";
+    update("refused", message, false, null, answer.data.error);
     return;
   }
   update("queued", stampOutcomes.queued, true);
@@ -327,7 +340,7 @@ function pollStampStatus(commandId, update, user) {
           if (data.stamp_account_check === "unverified") reason = "本人IDを取得できません。MCSの元の投稿で操作してください";
           if (data.stamp_account_check === "mismatch") reason = "ログイン中のMCSアカウントが設定と異なります";
         }
-        update(data.state, `${stampOutcomes.rejected}（${reason || "理由を判別できません"}）`);
+        update(data.state, `${stampOutcomes.rejected}（${reason || "理由を判別できません"}）`, false, null, data.error);
         return "done";
       }
       if (data.state === "unknown") {

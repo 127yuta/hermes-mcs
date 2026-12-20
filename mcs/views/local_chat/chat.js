@@ -1673,11 +1673,11 @@ function chatReadColumn(cs, {page = false, replies = false, restart = false} = {
 // Recheck after waiting for a queue slot and the session. All other updates stay manual.
 const stampRefreshTargets = new WeakMap();
 const hasPendingStamps = () => [...stampAttempts.values()].some(entry => entry.pending);
-function followConfirmedStamp(box, target) {
+function settleChatStamp(box, target) {
   // The focused press may settle before a previous press on another post.
   // Wait for both before probing, and only follow the one the reader is still on.
   const active = document.activeElement;
-  if (active === box) stampRefreshTargets.set(box, target);
+  if (active === box && target.attempt.state === "confirmed") stampRefreshTargets.set(box, target);
   if (stampRefreshTargets.has(active) && !hasPendingStamps()) pollSnapshotGeneration();
 }
 async function refreshConfirmedStamp() {
@@ -1725,6 +1725,7 @@ async function chatPerformRefresh(screen, ready) {
     state.patients = [];
     $("patients").replaceChildren();
   }
+  if (ready && reloadList) keepStampRejections(pendingSnapshotGeneration.generation_id);
   usePendingSnapshot();
   chatCheckEpoch();
   const listed = reloadList ? previewMcsPatients() : null;
