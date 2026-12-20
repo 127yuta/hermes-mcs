@@ -1,0 +1,180 @@
+"""版別補足と未タグ候補の整合性を合成記録で検証する。"""
+
+import contextlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+SPEC = importlib.util.spec_from_file_location(
+    "release_notes", Path(__file__).resolve().parents[2] / "scripts/development/release_notes.py")
+notes = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(notes)
+
+
+class SupplementTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.archive = self.root / "changes/archive/1.2.3"
+        self.archive.mkdir(parents=True)
+        directory = self.root / "docs/releases/v1.2.3"
+        directory.mkdir(parents=True)
+        self.extra = directory / "changes-1.2.3.md"
+        self.copy = directory / "changelog-1.2.3.md"
+        self.log = self.root / "CHANGELOG.md"
+        self.items = [
+            dict(title=title, summary=title + "の説明", upgrade="再起動", category="fixed",
+                 details=[title + "の詳細"], refs=["#1"]) for title in ("初回", "追加")]
+        self.link = "[変更記録](" + notes._supplement_file_link("1.2.3") + ")"
+        self.write(self.items)
+
+    def write(self, items):
+        for index, item in enumerate(items):
+            (self.archive / f"{index}.json").write_text(json.dumps(item))
+        body = notes.render(items, "見出し", self.link)
+        body = body.replace("初回の詳細", "編集済み").replace("  追加の説明\n", "")
+        body = body.replace("- 再起動", "- 更新前に確認")
+        self.copy.write_text("## [1.2.3] — 2026-01-02\n\n" + body)
+        self.log.write_text("## [Unreleased]\n\n" + self.copy.read_text())
+        self.extra.write_text(notes.render_supplement(items, "1.2.3"))
+
+    def check(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            return notes.main(["--root", str(self.root), "check"])
+
+    def test_documents(self):
+        self.assertEqual(self.check(), 0)
+        self.assertEqual(self.extra.read_text().count("- 再起動"), 1)
+        for path in (self.extra, self.copy):
+            original = path.read_text()
+            path.unlink()
+            with self.assertRaises(SystemExit):
+                self.check()
+            path.write_text(original + "\n")
+            with self.assertRaises(SystemExit):
+                self.check()
+            path.write_text(original)
+        for link in ("", self.link * 2, self.link.replace("blob/v1.2.3", "blob/main"), "late"):
+            self.write(self.items)
+            for path in (self.copy, self.log):
+                text = path.read_text().replace(self.link, link)
+                if link == "late":
+                    text = text.replace("</details>", self.link + "\n</details>")
+                path.write_text(text)
+            with self.assertRaises(SystemExit):
+                self.check()
+        self.write(self.items)
+        with patch.object(notes, "BODY_LIMIT", 10), self.assertRaises(SystemExit):
+            self.check()
+        with patch.object(notes, "DETAILS_FILE_LIMIT", 10), self.assertRaises(SystemExit):
+            self.check()
+        with self.assertRaises(ValueError):
+            notes.render_supplement(self.items * 2, "1.2.3")
+
+    def repository(self):
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                cwd=self.root, text=True).strip()
+
+        def commit(label):
+            git("add", ".")
+            git("commit", "-m", label)
+
+        git("init")
+        (self.archive / "1.json").unlink()
+        self.write(self.items[:1])
+        return git, commit
+
+    def test_preserve_edited_blocks(self):
+        git, commit = self.repository()
+        for path in (self.copy, self.log):
+            path.write_text(path.read_text().replace("初回の説明", "独自の説明")
+                            .replace("</details>", "#### 手動追記\n\n- 独自の詳細\n</details>"))
+        self.extra.unlink()
+        commit("base")
+        base = git("rev-parse", "HEAD")
+        self.extra.write_text(notes.render_supplement(self.items[:1], "1.2.3"))
+        originals = {p: p.read_text().replace("見出し", "新しい導入").replace("- 編集済み", "\n- 編集済み")
+                     for p in (self.copy, self.log)}
+        for path, body in originals.items():
+            path.write_text(body)
+        commit("adopt")
+        notes.require_fragment(self.root, base)
+        for target in ("独自の説明", "更新前に確認", "編集済み", "独自の詳細", "手動追記"):
+            with self.subTest(target=target):
+                for path, body in originals.items():
+                    path.write_text(body.replace(target, "差替"))
+                commit(target)
+                with self.assertRaisesRegex(ValueError, "既存の記述"):
+                    notes.require_fragment(self.root, base)
+
+    def test_archive_only_and_unreleased_cannot_bypass_freeze(self):
+        git, commit = self.repository()
+        commit("base")
+        base = git("rev-parse", "HEAD")
+        self.write([dict(self.items[0], summary="別の説明")])
+        commit("rewrite")
+        with self.assertRaises(ValueError):
+            notes.require_fragment(self.root, base)
+        self.write(self.items)
+        (self.root / "changes/new.json").write_text(json.dumps(self.items[1]))
+        commit("append")
+        notes.require_fragment(self.root, base)
+        git("tag", "v1.2.3")
+        with self.assertRaises(ValueError):
+            notes.require_fragment(self.root, base)
+
+    def test_move_requires_same_name_and_blob(self):
+        git, commit = self.repository()
+        pending = self.root / "changes/1.json"
+        pending.write_text(json.dumps(self.items[1]))
+        commit("base")
+        base = git("rev-parse", "HEAD")
+        pending.unlink()
+        self.write(self.items)
+        commit("move")
+        notes.require_fragment(self.root, base)
+        moved = self.archive / "1.json"
+        moved.write_text(moved.read_text() + "\n")
+        commit("different blob")
+        with self.assertRaisesRegex(ValueError, "移動"):
+            notes.require_fragment(self.root, base)
+        self.write(self.items)
+        moved.rename(self.archive / "2.json")
+        commit("rename")
+        with self.assertRaisesRegex(ValueError, "移動"):
+            notes.require_fragment(self.root, base)
+
+    def test_candidate_uses_only_head(self):
+        git, commit = self.repository()
+        commit("base")
+        base = git("rev-parse", "HEAD")
+        (self.root / "mcs").mkdir()
+        (self.root / "mcs/example.py").write_text("# synthetic")
+        self.write(self.items)
+        commit("append")
+        notes.require_fragment(self.root, base)
+        for bad in ("追加の説明", "初回の説明", "再起動", "追加の詳細", "#1"):
+            for path in (self.extra, self.copy, self.log):
+                path.write_text(path.read_text().replace(bad, "不一致"))
+            commit(bad)
+            self.write(self.items)
+            with self.assertRaises(ValueError):
+                notes.require_fragment(self.root, base)
+        self.write([dict(self.items[0], summary="改変"), self.items[1]])
+        commit("rewrite")
+        with self.assertRaises(ValueError):
+            notes.require_fragment(self.root, base)
+        self.write(self.items)
+        commit("restore")
+        git("tag", "v1.2.3")
+        with self.assertRaises(ValueError):
+            notes.require_fragment(self.root, base)
