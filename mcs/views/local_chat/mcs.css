@@ -187,7 +187,12 @@ body[data-mode="chats"] #timeline .post-heading > .timestamp::before { content: 
 .chat-col-head[draggable="true"] { cursor: grab; }
 .chat-col.chat-col-max { flex: 1 1 auto !important; max-width: none; }
 .chat-col-collapsed { flex: 0 0 auto !important; inline-size: auto; }
-.chat-col-collapsed > :not(.chat-col-head, .chat-flow-bar), .chat-col-collapsed .chat-col-head > :not(.chat-col-title, .chat-feed-fold) { display: none !important; }
+.chat-col-collapsed > :not(.chat-col-head, .chat-flow-bar), .chat-col-collapsed .chat-col-head > :not(.chat-col-title, .chat-feed-fold, .chat-deck-entries) { display: none !important; }
+/* 「訪問の順に開く」 and 「保存」 sit in the head as its own items; a patient column shows its pair only while
+   the feed is off the screen (the hidden attribute, set by the script). */
+.chat-deck-entries { display: contents; }
+.chat-deck-entries[hidden] { display: none; }
+.chat-filter-reasons { margin: 4px 2px 0; font-size: var(--fs-xs); }
 .chat-feed-fold { flex-shrink: 0; color: var(--muted); font-size: var(--fs-xs); }
 @media (max-width: 899px) { .chat-col-arrange, .chat-feed-fold { display: none; } }
 /* 「開いている患者」 above the patient list on the チャット screen. */
@@ -238,6 +243,7 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 .chat-compare-head { display: grid; gap: 2px; font-size: var(--fs-sm); margin-block-end: 6px; }
 .chat-compare-sender { color: var(--muted); }
 .chat-compare-body { white-space: pre-wrap; margin: 6px 0; }
+.chat-compare-states { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
 .chat-compare-zones { margin: 6px 0 0; padding-inline-start: 18px; font-size: var(--fs-sm); color: var(--muted); }
 @media (max-width: 899px) {
   .chat-compare-grid { grid-template-columns: 1fr; }
@@ -828,6 +834,8 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .chat-compare-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-block-start: 8px; }
 /* Visit changes (#1067): the period, its start and rule, pages of eight. */
 .chat-visit-period { margin: 6px 0; font-size: var(--fs-sm); }
+.chat-visit-since { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 6px; font-size: var(--fs-sm); }
+.chat-visit-since-input { font: inherit; min-height: 32px; }
 .chat-visit-start { margin: 4px 0 0; font-size: var(--fs-sm); font-weight: 700; }
 .chat-visit-rule, .chat-visit-count { margin: 2px 0 6px; font-size: var(--fs-xs); color: var(--muted); }
 .chat-visit-pager { display: flex; align-items: center; gap: 10px; margin-block-start: 6px; font-size: var(--fs-sm); }
