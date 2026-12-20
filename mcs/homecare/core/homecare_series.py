@@ -135,36 +135,32 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
-    keys = ("patient_id", "kind", "staff_id", "rule", "weekday", "start_date", "end_date", "start_time", "note")
-    merged = {**{k: row[k] for k in keys}, **{k: v for k, v in values.items() if v is not None and k in keys + ("exceptions",)}}
-    cleaned = _clean({**merged, "exceptions": values.get("exceptions",
-                      [r[0] for r in db.execute("SELECT exception_date FROM visit_series_exceptions WHERE series_id=?",
-                                                (series_id,))])})
-    _check_references(db, registry, row["patient_id"], values.get("kind", row["kind"]),
-                      values.get("staff_id", row["staff_id"]))
+    records.require_same_version(row, expected_version)
     before = {key: row[key] for key in ("rule", "weekday", "start_date", "end_date", "start_time", "note", "staff_id", "kind")}
-    db.execute("UPDATE visit_series SET rule=?,weekday=?,start_date=?,end_date=?,start_time=?,note=?,staff_id=?,version=version+1 "
-               "WHERE series_id=?", (cleaned["rule"], cleaned["weekday"], cleaned["start_date"], cleaned["end_date"],
-                                    cleaned["start_time"], cleaned["note"],
-                                    values.get("staff_id", row["staff_id"]), series_id))
+    before["exceptions"] = [r[0] for r in db.execute(
+        "SELECT exception_date FROM visit_series_exceptions WHERE series_id=? ORDER BY exception_date", (series_id,))]
+    merged = {key: values[key] if values.get(key) is not None else old for key, old in before.items()}
+    cleaned = _clean({**merged, "exceptions": values.get("exceptions", before["exceptions"])})
+    kind, staff_id = values.get("kind", row["kind"]), values.get("staff_id", row["staff_id"])
+    _check_references(db, registry, row["patient_id"], kind, staff_id)
+    db.execute("UPDATE visit_series SET rule=?,weekday=?,start_date=?,end_date=?,start_time=?,note=?,staff_id=?,"
+               "kind=?,version=version+1 WHERE series_id=?",
+               (cleaned["rule"], cleaned["weekday"], cleaned["start_date"], cleaned["end_date"],
+                cleaned["start_time"], cleaned["note"], staff_id, kind, series_id))
     if "exceptions" in values:
         db.execute("DELETE FROM visit_series_exceptions WHERE series_id=?", (series_id,))
         for day in cleaned["exceptions"]:
             db.execute("INSERT INTO visit_series_exceptions(series_id,exception_date) VALUES(?,?)", (series_id, day))
-    audit(db, actor, "series.update", series_id, before,
-          {key: cleaned.get(key) for key in ("rule", "weekday", "start_date", "end_date", "start_time", "note")})
+    audit(db, actor, "series.update", series_id, before, {**cleaned, "staff_id": staff_id, "kind": kind})
     # move the untouched future planned visits onto the new rule's shape
     today = visits.site_today()
-    staff_id = values.get("staff_id", row["staff_id"])
     operations = []
     for visit_row in _future(db, row, today):
         if visit_row["version"] != 1:
             continue
         operations.append({"op": "update", "visit_id": visit_row["visit_id"], "expected_version": 1,
                            "values": {"start_time": cleaned["start_time"], "staff_id": staff_id,
-                                      "kind": values.get("kind", row["kind"])}})
+                                      "kind": kind}})
     moved = 0
     if operations:
         batches.apply_tx(db, registry, "core.series", operations, actor=actor, source={"series_id": series_id})

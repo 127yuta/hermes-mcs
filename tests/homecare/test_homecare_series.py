@@ -1,5 +1,6 @@
 """繰り返しの訪問の系列: 展開・生成・例外日・停止・過去の保護 — 完全合成。"""
 import datetime
+import json
 
 import pytest
 
@@ -137,6 +138,33 @@ def test_update_moves_only_untouched_future_and_stop_protects_the_past(db, world
     assert rows[first["visit_id"]]["status"] == "cancelled" or rows[first["visit_id"]]["start_time"] == "09:00"
     with pytest.raises(homecare_store.Conflict):
         series.stop(db, REGISTRY, out["series_id"], expected_version=3, actor=actor)
+
+
+def test_series_update_keeps_kind_and_staff_consistent_through_generation_and_audit(db, world):
+    actor, pid = world
+    start = datetime.date.fromisoformat(homecare_visits.site_today()) + datetime.timedelta(days=7)
+    first, second, third = [(start + datetime.timedelta(days=n)).isoformat() for n in (0, 7, 14)]
+
+    def write(op, **fields):
+        return homecare_api.write(db, "series." + op, {"actor": actor, **fields}, registry=REGISTRY,
+                                  allowed=set(), mcs_patients=list)["record"]
+
+    made = write("create", values={"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                   **_weekly(first), "end_date": first})
+    sid = made["series_id"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("update", id=sid, expected_version=True, values={"kind": "pharmacy.delivery"})
+    updated = write("update", id=sid, expected_version=1,
+                    values={"kind": "pharmacy.delivery", "staff_id": None, "end_date": third, "exceptions": [second]})
+    assert updated["moved"] == updated["created"] == 1
+    rule, = series.of_patient(db, pid)
+    assert rule["kind"] == "pharmacy.delivery" and rule["staff_id"] is None and rule["exceptions"] == [second]
+    assert [(row["visit_date"], row["kind"], row["staff_id"]) for row in homecare_visits.for_patient(db, pid)] == [
+        (third, "pharmacy.delivery", None), (first, "pharmacy.delivery", None)]
+    event = db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='series.update'").fetchone()
+    before, after = json.loads(event["before_json"]), json.loads(event["after_json"])
+    assert (before["kind"], before["staff_id"], before["exceptions"]) == ("pharmacy.home_visit", actor, [])
+    assert after == {key: rule[key] for key in before}
 
 
 def test_generation_uses_the_batch_and_audit_links(db, world):
