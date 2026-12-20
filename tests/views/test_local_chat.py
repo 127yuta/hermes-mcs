@@ -1048,7 +1048,7 @@ def test_browser_dom_contracts():
         assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
 
 
-@pytest.mark.parametrize("script", ["office_status_race.cjs", "clinical_editor_race.cjs"])
+@pytest.mark.parametrize("script", ["office_status_race.cjs", "clinical_editor_race.cjs", "emergency_contact_race.cjs"])
 def test_panel_refresh_preserves_latest_state(script):
     node = shutil.which("node")
     if node is None:

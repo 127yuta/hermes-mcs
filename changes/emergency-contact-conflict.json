@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "緊急連絡先の同時編集で氏名と電話番号が混ざる問題を修正",
+  "summary": "別の端末でも緊急連絡先が変更されたときは、保存済みの内容とこの画面の入力から、氏名・続柄・電話番号を一組で選べます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["片方の端末だけで変更した場合は、その内容を自動で入力欄に反映します。"],
+  "refs": ["mcs/views/local_chat/patient_profile.js", "mcs/views/local_chat/homecare.js"]
+}

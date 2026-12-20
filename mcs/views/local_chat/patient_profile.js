@@ -208,9 +208,14 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
       throw new Error("invalid patient");
     }
     const before = patientFields(record), saved = patientFields(latest), fields = [...PATIENT_FORM];
+    const contact = ["emergency_name", "emergency_relation", "emergency_phone"];
+    const grouped = contact.every(key => profile.entries.has(key));
     for (const [key, item] of profile.entries) {
       const name = "profile-" + key, empty = item.spec.kind === "multi" ? [] : "";
-      fields.push([name, item.spec.label, item.spec.kind, item.spec.options]);
+      if (grouped && contact.includes(key)) {
+        if (key === contact[0]) fields.push([contact.map(field => "profile-" + field), "緊急連絡先",
+          parts => parts.map((value, i) => ["氏名", "続柄", "電話"][i] + "　" + (value || "（空欄）")).join(" ／ ")]);
+      } else fields.push([name, item.spec.label, item.spec.kind, item.spec.options]);
       before[name] = record.profile[key] ?? empty;
       saved[name] = latest.profile[key] ?? empty;
       draft[name] = item.read();

@@ -1543,29 +1543,32 @@ function patientFields(row) {
 function patientDifferences(before, saved, draft, spec = PATIENT_FORM) {
   const node = el("div", null, "patient-differences"), values = {...saved}, choices = [];
   for (const [key, label, type, options] of spec) {
+    const keys = Array.isArray(key) ? key : [key];
+    const read = row => Array.isArray(key) ? keys.map(field => row[field]) : row[key];
+    const patch = row => Object.fromEntries(keys.map(field => [field, row[field]]));
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    if (same(draft[key], saved[key])) continue;
+    if (same(read(draft), read(saved))) continue;
     const show = value => {
       if (!value || Array.isArray(value) && !value.length) return "（空欄）";
       if (typeof type === "function") return type(value);
       if (type === "multi") return value.map(code => options[code]).join("・");
       return type === "select" ? options[value] : value;
     };
-    const local = !same(draft[key], before[key]), remote = !same(saved[key], before[key]);
+    const local = !same(read(draft), read(before)), remote = !same(read(saved), read(before));
     const item = el("fieldset", null, "patient-difference", el("legend", label.replace(/（必須）$/, "")));
     if (local && remote) {
       item.firstChild.textContent += "（選択必須）";
       // A change on both devices has no default. Selecting a label chooses the whole value, including a deletion.
       const group = el("div", null, "difference-choices");
-      for (const [source, title, value] of [["saved", "保存済み", saved[key]], ["draft", "この画面の入力", draft[key]]]) {
-        const radio = el("input", null, "", {type: "radio", name: `compare-${key}`, value: source, required: true});
-        choices.push({key, radio, value});
-        group.append(el("label", null, "", radio, el("span", null, "", el("strong", title), el("span", show(value)))));
+      for (const [source, title, row] of [["saved", "保存済み", saved], ["draft", "この画面の入力", draft]]) {
+        const radio = el("input", null, "", {type: "radio", name: `compare-${keys[0]}`, value: source, required: true});
+        choices.push({radio, patch: patch(row)});
+        group.append(el("label", null, "", radio, el("span", null, "", el("strong", title), el("span", show(read(row))))));
       }
       item.append(group);
     } else {
-      if (local) values[key] = draft[key];
-      item.append(el("strong", local ? "入力を残す" : "保存済みの内容に更新"), el("span", show(values[key])));
+      if (local) Object.assign(values, patch(draft));
+      item.append(el("strong", local ? "入力を残す" : "保存済みの内容に更新"), el("span", show(read(values))));
     }
     node.append(item);
   }
@@ -1596,7 +1599,7 @@ async function confirmPatientDifferences(record, {node, values, choices}, title)
     fields: [patientRef(record)], description, controls: changed ? [node] : [], accept: changed ? "入力欄に反映" : "確認しました",
     collect: () => {
       if (choices.some(({radio}) => !radio.validity.valid)) return null;
-      for (const {key, radio, value} of choices) if (radio.checked) values[key] = value;
+      for (const {radio, patch} of choices) if (radio.checked) Object.assign(values, patch);
       return true;
     }});
   return accepted ? values : null;
