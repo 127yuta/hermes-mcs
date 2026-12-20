@@ -1052,6 +1052,29 @@ def test_split_runtime_switch_with_complete_scopes_refuses_an_undeliverable_targ
         assert config.read_bytes() == before
 
 
+def test_split_runtime_switch_transitional_targets_follow_their_own_transport(tmp_path):
+    """Only a transport that still owes its scope is transitional: a Discord
+    system target without scopes must not carry an undeliverable Slack target
+    whose transport goes live complete the moment the switch commits."""
+    scope = {'interactive': 'slack', 'slack': {
+        'profile': 'default', 'application_id': 'A0123456789', 'team_id': 'T0123456789',
+        'channel_id': 'C0123456789', 'allowed_user_ids': ['U0123456789'], 'project_ids_auto': True}}
+    common = _runtime_production_common(runtime_mode='hermes', notify_target='slack:U0123456789',
+                                        notify_system_target='discord:123456789012345678', notify=scope)
+    _, data, config, base = _runtime_split_fixture(tmp_path, common)
+    before = config.read_bytes()
+    with pytest.raises(ValueError, match='runtime_edit_needs_setup'):
+        install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                              '1', 'standalone', '')
+    assert config.read_bytes() == before
+    deliverable = _runtime_production_common(runtime_mode='hermes', notify_target='slack:C0123456789',
+                                             notify_system_target='discord:123456789012345678', notify=scope)
+    _, data, config, base = _runtime_split_fixture(tmp_path / 'deliverable', deliverable)
+    token = install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                                  '1', 'standalone', '')
+    assert token.startswith('split-edit:')
+
+
 @pytest.mark.parametrize('damage', ['config', 'provider', 'authority', 'pending'])
 def test_split_runtime_edit_apply_refuses_changed_snapshot(tmp_path, damage):
     _, data, config, base = _runtime_split_fixture(tmp_path, _runtime_production_common())

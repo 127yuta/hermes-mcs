@@ -208,7 +208,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="4dc1edba1005d04e50863d3ecea7fbf20addf57ea53f02a8833662f15ffe3a94"
+INSTALL_RUNTIME_SHA256="9c077cf8f854627ceae88fecda4dc0f659fe076c95694a8a75bd63b1c28137da"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {

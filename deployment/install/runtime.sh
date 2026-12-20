@@ -1347,12 +1347,18 @@ PYDEBT
 }
 # A switch to standalone keeps the carried-over settings but still owes the
 # standalone-only connection setup: credentials and connectors live outside
-# the shared configuration, so the wizard offer follows the switch.
+# the shared configuration, where the probe cannot see them, so the switch
+# run itself always offers the wizard — the probe only adds later runs.
 _setup_pending=0
 _scope_debt=0
+_switch_owes_setup=0
 if _standalone_scope_debt; then _scope_debt=1; fi
+if [ "$_runtime_switched" -eq 1 ] && [ "$RUNTIME_MODE" = standalone ]; then _switch_owes_setup=1; fi
 if [ "$_configured" -eq 0 ]; then _setup_pending=1; fi
-if [ "$_scope_debt" -eq 1 ]; then _setup_pending=1; fi
+if [ "$_scope_debt" -eq 1 ] || [ "$_switch_owes_setup" -eq 1 ]; then _setup_pending=1; fi
+# The migration checklist keeps what this run started with: an init that
+# settles the debt below must not hide the Hermes-side steps it now needs.
+_migration_debt="$_scope_debt"
 printf '\n============================================================\n'
 if [ "$_runtime_switched" -eq 1 ]; then
     printf 'ソフトの準備が完了しました。実行方法を %s に切り替えました。\n' "$RUNTIME_MODE"
@@ -1416,7 +1422,8 @@ if [ "$_init_completed" -eq 1 ]; then
     if _standalone_scope_debt; then _scope_debt=1; fi
 fi
 _slack_channels_fit=0
-if [ "$SETUP_STATUS" -eq 0 ] && [ "$_configured" -eq 1 ] && [ "$_scope_debt" -eq 0 ]; then
+if [ "$SETUP_STATUS" -eq 0 ] && [ "$_configured" -eq 1 ] && [ "$_scope_debt" -eq 0 ] \
+        && { [ "$_switch_owes_setup" -eq 0 ] || [ "$_init_completed" -eq 1 ]; }; then
     _slack_channels_fit=1
 fi
 if [ "$_slack_channels_fit" -eq 1 ]; then
@@ -1432,10 +1439,15 @@ printf '    初期設定で済ませた手順は省いてください。\n'
 # The migration checklist belongs to machines that operated in Hermes mode
 # before: a fresh standalone installation (never configured) has no Hermes-side
 # bot connections to stop, however much connection setup it still owes.
-if [ "$RUNTIME_MODE" = standalone ] && [ "$_configured" -eq 1 ] \
-        && { [ "$_runtime_switched" -eq 1 ] || [ "$_scope_debt" -eq 1 ]; }; then
+if [ "$RUNTIME_MODE" = standalone ] && [ "$_configured" -eq 1 ] && [ "$_runtime_switched" -eq 1 ]; then
     printf '\n    切替に関する確認:\n'
     printf '    - 同じBot認証情報で二重に接続しないよう、Hermes側のSlack/Discord接続を停止・無効化してください。\n'
+    printf '      Hermes連携のinboxを独立モードのhostは処理しません。\n'
+elif [ "$RUNTIME_MODE" = standalone ] && [ "$_configured" -eq 1 ] && [ "$_migration_debt" -eq 1 ]; then
+    # The debt alone cannot tell a former Hermes machine from a standalone
+    # installation whose connection setup is merely unfinished.
+    printf '\n    切替に関する確認:\n'
+    printf '    - Hermes連携から切り替えた場合は、同じBot認証情報で二重に接続しないよう、Hermes側のSlack/Discord接続を停止・無効化してください。\n'
     printf '      Hermes連携のinboxを独立モードのhostは処理しません。\n'
 elif [ "$_runtime_switched" -eq 1 ] && [ "$RUNTIME_MODE" = hermes ]; then
     printf '\n    切替に関する確認:\n'
@@ -1446,7 +1458,7 @@ fi
 # independent of any connection setup or migration history: it loads at every
 # login and fights the MCS-managed server for the port, so it is called out
 # whenever a standalone machine still carries the file.
-if [ "$RUNTIME_MODE" = standalone ] && [ -f "$HERMES_LLAMA_PLIST" ]; then
+if [ "$RUNTIME_MODE" = standalone ] && [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ -f "$HERMES_LLAMA_PLIST" ]; then
     if loaded ai.hermes.llamacpp 2>/dev/null; then
         printf '    - ポート8080のAIは現在もHermes管理のサーバー（ai.hermes.llamacpp）が応答しています。このまま利用できます。\n'
         printf '      完全に独立させる場合は、Hermes側のサーバーを止めて登録を外し、install.sh を再実行してください。\n'

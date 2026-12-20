@@ -891,7 +891,7 @@ def runtime_edit_decision(config_path, legacy_path, config_base, mode_flag, requ
             # choices (operator grants live outside the shared configuration), so
             # the setup wizard — not the installer — collects them.
             for line in problems:
-                print('切替後の設定に問題があります: ' + line, file=sys.stderr)
+                print('変更後の設定に問題があります: ' + line, file=sys.stderr)
             raise ValueError('runtime_edit_needs_setup')
         return 'split-edit:' + token
     return 'split:' + token
@@ -1016,7 +1016,7 @@ def main(argv):
                 print(result)
         except ValueError as exc:
             if str(exc) == 'runtime_edit_needs_setup' and mode == 'runtime-edit-decision':
-                print('実行方法の切替は、切替後の設定に残る問題を先に解消してから行います。\n'
+                print('接続方法や導入時の選択の変更は、変更後の設定に残る問題を先に解消してから行います。\n'
                       '現在の接続方法のまま mcs setup（対話の初期設定）で上記の項目を設定・修正したあと、'
                       '同じコマンドで install.sh を再実行してください。設定は変更していません。', file=sys.stderr)
                 return 2

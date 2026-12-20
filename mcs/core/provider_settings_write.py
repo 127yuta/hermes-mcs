@@ -91,18 +91,24 @@ def _validate_standalone_switch(config):
     The documented migration is install-first, configure-after: the wizard
     collects the actor scopes (operator grants live outside the shared
     configuration) once the connectors exist. Requiring them before the
-    switch would dead-end every Hermes machine, so while any scope is
-    incomplete the standalone connection requirements are transitional —
-    connectors without complete scopes fail closed and cannot exchange
-    messages until the setup completes, and the carried-over notification
-    target stays inert with them. Once every scope does validate, though,
-    the connectors go live the moment the switch commits, so a target they
-    cannot deliver to (a Hermes-style user target, for instance) is a real
-    regression rather than a transitional one and still blocks."""
+    switch would dead-end every Hermes machine, so a transport whose scope is
+    incomplete is transitional — its connector fails closed and cannot
+    exchange messages until the setup completes, and a carried-over target on
+    that transport stays inert with it. A transport whose scope does
+    validate goes live the moment the switch commits, so a target on it that
+    cannot be delivered to (a Hermes-style user target, for instance) is a
+    real regression rather than a transitional one and still blocks."""
     from mcs_config import validate_config, validate_standalone, validate_standalone_scope
-    transitional = set(validate_standalone_scope(config))
-    if transitional:
-        transitional |= set(validate_standalone(config))
+    scope_errors = validate_standalone_scope(config)
+    # Every scope error is "notify.<transport>[.<field>]: ...".
+    owed = {error.split(":", 1)[0].split(".")[1] for error in scope_errors}
+    transitional = set(scope_errors)
+    for error in validate_standalone(config):
+        # Every target error is "<target key>: ..."; it is transitional only
+        # while the transport it names still owes its scope.
+        target = config.get(error.split(":", 1)[0])
+        if isinstance(target, str) and target.strip().partition(":")[0] in owed:
+            transitional.add(error)
     return [error for error in validate_config(config)[0] if error not in transitional]
 
 def _bootstrap_common_valid(common):

@@ -409,6 +409,27 @@ def test_split_runtime_switch_rerun_keeps_migration_guidance(tmp_path):
     assert 'Slack専用チャンネル' not in second.stdout
 
 
+def test_split_runtime_switch_with_complete_shared_scopes_still_offers_setup(tmp_path):
+    """The connection credentials live outside the shared configuration, so a
+    switch whose shared scopes already validate still owes the setup: the run
+    offers it and leaves the channel preparation, which needs those
+    credentials, to the init."""
+    home, _, stub, env = _world(tmp_path)
+    overrides = {
+        'notify_target': 'slack:C0123456789', 'notify_system_target': 'slack:C0987654321',
+        'notify': {'interactive': 'slack', 'slack': {
+            'profile': 'default', 'application_id': 'A0123456789', 'team_id': 'T0123456789',
+            'channel_id': 'C0123456789', 'allowed_user_ids': ['U0123456789'], 'project_ids_auto': True}},
+    }
+    _split_production_settings(home, **overrides)
+    result = _run(env, None, '--mode', 'standalone', '--no-llm', '--no-plugin', '--no-services', '--no-recovery')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '切り替えました' in result.stdout
+    assert '接続情報の登録が必要です' in result.stdout
+    assert '基本設定がまだの場合は' in result.stdout
+    assert 'Slack専用チャンネル' not in result.stdout
+
+
 def test_standalone_never_installs_beside_a_lingering_hermes_plist(tmp_path):
     """A hermes llama plist that is merely unloaded returns at every login: while
     the file exists the install neither puts in a competing server nor moves the
@@ -471,7 +492,7 @@ def test_split_runtime_switch_refuses_unconfigured_target_before_software(tmp_pa
     assert {path: path.read_bytes() for path in protected} == before
     assert 'fresh-runner runtime-edit-decision' in _calls(stub)
     assert 'fresh-runner runtime-edit-apply' not in _calls(stub)
-    assert '切替後の設定に残る問題を先に解消してから' in result.stderr
+    assert '変更後の設定に残る問題を先に解消してから' in result.stderr
     assert not any(line.startswith(('brew ', 'git clone', 'uv ', 'launchctl bootstrap')) for line in _calls(stub))
     assert '【1/6】' not in result.stdout
 
