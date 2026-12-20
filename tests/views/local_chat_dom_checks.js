@@ -193,6 +193,10 @@ async function checkReplyRecords() {
   assert.match(text, /合成の返信の記録/);
   assert.match(text, /対象: 家族/);
   assert.match(text, /合成の家族情報/);
+  const quote = document.getElementById("message-info").querySelector(".context-quote");
+  assert.ok(!quote.open);
+  assert.match(content(quote), /合成の家族情報/);
+  assert.doesNotMatch(content(quote), /対象: 家族/);
 }
 async function checkOrphanReply() {
   vm.runInContext("state.project = 101", sandbox);
@@ -1072,6 +1076,12 @@ async function checkMcsData() {
   assert.match(plain, /自分のスタンプ 👍/);
   assert.match(detailed, /押した人（古い情報）: 👍 合成 医師/);
   assert.equal(texts(run("urgencyChips")({level: "low", label: null, review_label: null})), "");
+  const complete = run("post")({...row, stamp_line: "スタンプ 👍1",
+    stamps: {...row.stamps, actors: {...row.stamps.actors, state: "complete"}}}, true);
+  const names = complete.querySelector(".stamp-actors");
+  assert.ok(!names.open);
+  assert.match(content(names), /押した人: 👍 合成 医師/);
+  assert.ok(!run("post")(row, true).querySelector(".stamp-actors"), "a stale observation remains visible");
   const sourcePost = run("post")(row);
   const disclosure = sourcePost.querySelector(".chip-urgent"), reason = sourcePost.querySelector(".urgency-reasons");
   assert.equal(disclosure.tagName, "button"); assert.equal(reason.hidden, true);
@@ -1196,6 +1206,17 @@ async function checkMcsData() {
   assert.match(content(byId("message-info")), /OCR状態を読み取れません/);
   await run("showMessageInfo({project_id: 101, message_id: 22, attachments_ocr: []}, 50, false)");
   assert.doesNotMatch(content(byId("message-info")), /OCR状態/);
+  const observed = {state: "observed", value: false};
+  const detailFlags = {project_id: 101, message_id: 22, attachments: [],
+    flags: {mention_self: observed, pinned: observed, bookmarked: observed}};
+  await run("showMessageInfo")(detailFlags, 50, false);
+  const folded = byId("message-info").querySelector(".post-flag-details");
+  assert.ok(folded && !folded.open);
+  assert.match(content(folded), /ブックマーク: なし/);
+  detailFlags.flags.pinned = {state: "not_fetched"};
+  await run("showMessageInfo")(detailFlags, 50, false);
+  assert.ok(!byId("message-info").querySelector(".post-flag-details"));
+  assert.match(content(byId("message-info")), /ピン留め: 未取得/);
   // 7. 連携サマリー: the four states and a failed latest fetch.
   const karte = value => content(run("karteCard")(value));
   assert.match(karte({state: "present", comment: "合成の連携コメント", updated_at: "2026-11-01", updater_profession: "看護師"}), /あり[\s\S]*合成の連携コメント[\s\S]*MCS の更新 2026-11-01 · 更新した職種 看護師/);
@@ -6366,7 +6387,8 @@ async function checkChatA2bCompareStates() {
     assert.ok(withFiles && pending, "each side is shown");
     assert.match(content(withFiles), /添付 2件/, "the side with attachments says so");
     assert.match(content(pending), /要約 処理待ち/, "the side still to be analysed says so, in the card's words");
-    assert.match(content(pending), /本文未取得/, "and that its text is not fetched yet");
+    assert.equal(content(pending).match(/本文未取得/g)?.length, 1);
+    assert.equal(pending.querySelector(".chat-compare-original").textContent, "詳細を開く");
     assert.doesNotMatch(content(withFiles), /要約 |本文未取得/, "the analysed side says neither");
     assert.doesNotMatch(content(pending), /添付/, "a post without attachments names none");
   } finally {await a2Close(saved);}

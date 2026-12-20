@@ -3328,14 +3328,15 @@ function chatCompareCard(row) {
   // The summary's state in the post card's own words and tone (summaryStateChip): a failure is never waiting.
   const summary = summaryStateChip(row);
   if (summary) states.append(summary);
-  if (chatRowBasis(row) === "unfetched") states.append(chip(row.body_text ? "本文は一部未取得です" : "本文未取得", "warn"));
+  if (row.body_text && chatRowBasis(row) === "unfetched") states.append(chip("本文は一部未取得です", "warn"));
   if (states.children.length) card.append(states);
+  const openLabel = row.body_text ? "原文を開く" : "詳細を開く";
   const zones = chatSavedLines(row);
   if (zones.length) {
     const list = el("ul", null, "chat-compare-zones");
     for (const text of zones.slice(0, CHAT_COMPARE_LINES)) list.append(el("li", text));
     if (zones.length > CHAT_COMPARE_LINES) {
-      list.append(el("li", `ほか${zones.length - CHAT_COMPARE_LINES}件は「原文を開く」で確かめてください。`, "chat-compare-more"));
+      list.append(el("li", `ほか${zones.length - CHAT_COMPARE_LINES}件は「${openLabel}」で確かめてください。`, "chat-compare-more"));
     }
     card.append(list);
   }
@@ -3343,7 +3344,7 @@ function chatCompareCard(row) {
   body.className += " chat-compare-body";
   card.append(postOriginal(row, body, zones.length > 0) || body);
   const actions = el("div", null, "chat-compare-actions");
-  const original = el("button", "原文を開く", "text-button chat-compare-original", {type: "button"});
+  const original = el("button", openLabel, "text-button chat-compare-original", {type: "button"});
   original.onclick = () => {
     // The reader closing this detail returns to the same two posts, read and judged again; the program
     // closing it (a screen or scope change, a column closing) does not.

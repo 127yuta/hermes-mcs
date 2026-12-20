@@ -1349,7 +1349,11 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   if (summary) footer.append(summary);
   footer.append(...flagChips(row.flags), ...observedChanges(row));
   for (const item of confirmationChips(row)) footer.append(item);
-  if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
+  const stampNotes = detailed && row.stamps ? stampDetail(row.stamps) : [];
+  const foldActors = stampNotes.length && row.stamps.state === "observed" && row.stamps.actors?.state === "complete" &&
+    !row.stamps.refresh_failed && !stampIncomplete.test(row.stamp_line || "");
+  const stampLine = row.stamp_line && chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted");
+  if (stampLine && !foldActors) footer.append(stampLine);
   if (row.stamps?.self) footer.append(chip(`自分のスタンプ ${row.stamps.self}`, "info"));
   if (row.body_text && !row.body_complete && row.body_state !== "deleted") footer.append(chip("本文は一部未取得です", "warn"));
   if (row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
@@ -1359,7 +1363,9 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   const stamp = localStampControls(row, room), request = requestCreateButton(row);
   const collab = typeof postCollabButtons === "function" ? postCollabButtons(row, room) : null;
   if (stamp || request || collab) content.append(el("div", null, "post-commands", stamp, request, collab));
-  if (detailed && row.stamps) content.append(...stampDetail(row.stamps));
+  if (foldActors) content.append(el("details", null, "post-note stamp-actors",
+    el("summary", "スタンプの内訳と押した人"), stampLine, ...stampNotes));
+  else content.append(...stampNotes);
   article.append(content); return article;
 }
 function confirmationActor(actor) {
@@ -1429,8 +1435,9 @@ function flagLines(flags) {
   // 記録の状態: each of @自分宛て / ピン留め / ブックマーク, including the ones not fetched.
   return [["mention_self", "@自分宛て"], ["pinned", "ピン留め"], ["bookmarked", "ブックマーク"]].map(([key, label]) => {
     const flag = flags[key] || {};
-    const text = flag.state === "observed" && typeof flag.value === "boolean" ? (flag.value ? "あり" : "なし") : flagStates()[flag.state] || "状態不明";
-    return el("p", `${label}: ${text}`, flag.state === "observed" ? null : "state-note");
+    const known = flag.state === "observed" && typeof flag.value === "boolean";
+    const text = known ? (flag.value ? "あり" : "なし") : flagStates()[flag.state] || "状態不明";
+    return el("p", `${label}: ${text}`, known ? null : "state-note");
   });
 }
 function observedChanges(row) {
@@ -1749,12 +1756,17 @@ function loadTimeline({room = null, current = () => true, readPage = null, readP
   }
 }
 function section(title) {const node = el("section", null, "detail-section"); node.append(el("h3", title)); return node;}
-function contextSection(row) {
+function contextSection(row, {foldEvidence = false} = {}) {
+  const evidence = text => {
+    const quote = el("blockquote", text);
+    return foldEvidence ? el("details", null, "context-quote", el("summary", "根拠の原文"), quote) : quote;
+  };
   const context = section("投稿に記録された情報");
   for (const item of row.patient_context || []) {
     context.append(el("p", `対象: ${subjectLabels[item.subject] || "対象未確認"}`, "context-subject"));
-    context.append(el("p", item.text || item.evidence || item.category));
-    if (item.evidence) context.append(el("blockquote", item.evidence));
+    const label = item.text || (foldEvidence ? item.category : item.evidence || item.category);
+    if (label) context.append(el("p", label));
+    if (item.evidence) context.append(evidence(item.evidence));
     if (item.scope_note) context.append(el("p", item.scope_note, "context-scope"));
     if (item.source_evidence) {
       const source = el("details", null, "context-source");
@@ -1764,7 +1776,7 @@ function contextSection(row) {
     }
     for (const detail of item.details || []) {
       context.append(el("p", `${detail.key}: ${detail.value || detail.text || ""}`));
-      if (detail.evidence) context.append(el("blockquote", detail.evidence));
+      if (detail.evidence) context.append(evidence(detail.evidence));
     }
   }
   if (!row.patient_context?.length) context.append(el("p", "表示できる構造化記録はまだありません。"));
@@ -1981,15 +1993,20 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
   const current = () => request === state.detailRequest && linked() && token === info.infoToken && !info.hidden;
   const label = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
   detailPosition(row);
-  const files = section(`添付 · ${label}`), flags = section(row.parent_id ? "この返信の状態" : "記録の状態");
+  const files = section(`添付 · ${label}`);
   const list = el("div"), feedback = el("div"), more = el("button", "添付をさらに表示", "text-button");
   more.type = "button"; more.hidden = true;
   files.append(list, feedback, more);
   if (row.attachments_ocr === null) files.append(el("p", "設定を読み取れないため、この投稿の添付のOCR状態を読み取れません。", "state-note"));
-  if (row.flags) flags.append(...flagLines(row.flags));
-  else for (const text of row.metadata_flags || []) flags.append(el("p", text));
   info.replaceChildren(files);
-  if (flags.children.length > 1) info.append(flags);
+  const flags = row.flags ? flagLines(row.flags) : (row.metadata_flags || []).map(text => el("p", text));
+  if (flags.length) {
+    const title = row.parent_id ? "この返信の状態" : "記録の状態";
+    const complete = row.flags && flags.every(line => !line.className);
+    const box = complete ? el("details", null, "detail-section post-flag-details", el("summary", title)) : section(title);
+    box.append(...flags);
+    info.append(box);
+  }
   const readFiles = async (cursor = null) => {
     if (!current()) return;
     // Keep focus on a stable node before disabling the load-more button
@@ -2051,7 +2068,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
   const readContext = async () => {
     if (!withContext) return;
     if (Array.isArray(row.patient_context)) {
-      if (row.patient_context.length) info.append(contextSection(row));
+      if (row.patient_context.length) info.append(contextSection(row, {foldEvidence: true}));
       return;
     }
     const target = el("div"); info.append(target);
@@ -2059,7 +2076,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       const original = await readEvidence(source, row.message_id, read);
       if (!current()) return;
       if (Array.isArray(original.patient_context) && !original.patient_context.length) target.remove();
-      else target.append(contextSection(original));
+      else target.append(contextSection(original, {foldEvidence: true}));
     } catch (error) {
       if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     }
