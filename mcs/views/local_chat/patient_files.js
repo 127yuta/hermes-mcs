@@ -123,16 +123,16 @@ function filesCard(patient, rows, rules, current) {
   const canOpen = canOpenPatientFiles();
   const body = el("div", null, "file-list"), note = el("p", "", "hc-quiet");
   let generation = 0;
-  const reload = async (uploaded = false) => {
+  const reload = async () => {
     const turn = ++generation;
     const data = await api("hc/files", {patient: patient.patient_id}).catch(() => null);
-    if (!current() || generation !== turn || !body.isConnected) return;
-    if (uploaded && Array.isArray(data?.items)) add.close();
+    if (!current() || generation !== turn || !body.isConnected) return false;
     draw(data?.items);
     const title = body.closest(".card").querySelector("h3");
-    title.tabIndex = -1; title.focus();
+    if (!add || !hasEditors(add.area)) {title.tabIndex = -1; title.focus();}
+    return Array.isArray(data?.items);
   };
-  const add = canOpen && rules ? adder("写真・書類を登録", () => fileForm(patient, rules, () => reload(true))) : null;
+  const add = canOpen && rules ? sectionAdder("写真・書類を登録", saved => fileForm(patient, rules, saved), reload) : null;
   function item(row) {
     const actions = recordActions("写真・書類の操作", reload);
     const category = rules?.kinds[row.kind] || row.kind;

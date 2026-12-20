@@ -367,6 +367,16 @@ function renderAllergies(patient, allergies, reload) {
     return group;
   });
 }
+// Keep dirty groups mounted so a refresh of the other kind cannot blur or reset a draft.
+function refreshAllergyGroups(body, patient, state, reload, problem) {
+  const fresh = state && renderAllergies(patient, state, reload);
+  const labels = Object.values(ALLERGY_KINDS);
+  const groups = Array.from(body.children);
+  groups.forEach((group, index) => {
+    if (preserveEditors(group, reload, labels[index], !fresh)) return;
+    group.replaceChildren(...(fresh ? Array.from(fresh[index].children) : [el("h4", labels[index]), problem()]));
+  });
+}
 function newAllergy(patient, currentMarkers, saved, refresh) {
   return recordForm("allergy", ALLERGY_FORM, null, saved, {
     fixed: {patient_id: patient.patient_id},
@@ -389,7 +399,7 @@ function clinicalSections(patient, current) {
       render: renderConditions,
       makeForm: saved => recordForm("condition", CONDITION_FORM, null, saved, {fixed: {patient_id: id}})}),
     patientRecordSection(patient, current, {key: "allergies", title: "アレルギー・副作用歴", label: "＋ アレルギー・副作用歴を登録する",
-      rows: state => state?.items, render: renderAllergies,
+      rows: state => state?.items, render: renderAllergies, refreshGroups: refreshAllergyGroups,
       makeForm: (saved, state, reload) => newAllergy(patient, () => state()?.none, saved, reload),
       notify: (body, state, fresh) => {
         for (const notice of body.closest(".hc-register")?.querySelectorAll(".rx-allergies") || []) {

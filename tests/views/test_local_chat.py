@@ -1048,11 +1048,12 @@ def test_browser_dom_contracts():
         assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
 
 
-def test_model_status_drops_superseded_results():
+@pytest.mark.parametrize("script", ["office_status_race.cjs", "clinical_editor_race.cjs"])
+def test_panel_refresh_preserves_latest_state(script):
     node = shutil.which("node")
     if node is None:
-        pytest.skip("Node is optional; model status checks require it")
-    run = subprocess.run([node, str(Path(__file__).with_name("office_status_race.cjs"))],
+        pytest.skip("Node is optional; panel refresh checks require it")
+    run = subprocess.run([node, str(Path(__file__).with_name(script))],
                          cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
 

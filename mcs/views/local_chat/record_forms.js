@@ -136,10 +136,10 @@ function guardForm(form, label, onChange = null) {
 
 // A successful write can change a list while another row is being edited.
 // Keep it mounted, disclose the stale list, and offer a guarded re-read.
-function preserveEditors(box, reload, name) {
+function preserveEditors(box, reload, name, failed = false) {
   if (!hasEditors(box)) return false;
   const keep = el("div", null, "draft-refresh", {role: "status"},
-    el("p", `${name}の再表示を保留しています。編集中の入力を保存するか、読み直してください。`));
+    el("p", `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`));
   const read = el("button", `${name}を読み直す`, "button", {type: "button"});
   read.onclick = () => leaveEditors(box, reload).catch(fail);
   keep.append(read);
@@ -181,7 +181,7 @@ const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", 
 
 
 // Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
-function patientRecordSection(patient, current, {key, title, label, render, makeForm, notify = null, rows = state => state, limit = null, sync = null}) {
+function patientRecordSection(patient, current, {key, title, label, render, makeForm, refreshGroups = null, notify = null, rows = state => state, limit = null, sync = null}) {
   let request = 0, state = patient[key];
   const body = el("div", null, "hc-section-body");
   const reload = async () => {
@@ -192,18 +192,23 @@ function patientRecordSection(patient, current, {key, title, label, render, make
     state = fresh?.patient?.[key];
     if (fresh?.patient) sync?.(patient, fresh.patient);
     notify?.(body, state ?? undefined, fresh?.patient);
-    if (preserveEditors(body, reload, title)) return;
-    draw();
+    if (!draw() || hasEditors(add.area)) return;
     const target = body.closest(".card")?.querySelector("h3");
     if (target) {target.tabIndex = -1; target.focus();}
   };
-  const add = adder(label, () => makeForm(async () => {add.close(); await reload();}, () => state, reload));
+  const add = sectionAdder(label, saved => makeForm(saved, () => state, reload), reload);
   const draw = () => {
     const available = Array.isArray(rows(state));
     add.button.disabled = !available || Boolean(limit?.(state));
     add.area.inert = !available;
-    body.replaceChildren(...(available ? render(patient, state, reload) :
-      [readProblem(`${title}の記録を読み込めませんでした。`, null, reload)]));
+    const problem = () => readProblem(`${title}の記録を読み込めませんでした。`, null, reload);
+    if (hasEditors(body)) {
+      if (refreshGroups) refreshGroups(body, patient, available ? state : null, reload, problem);
+      else preserveEditors(body, reload, title);
+      return false;
+    }
+    body.replaceChildren(...(available ? render(patient, state, reload) : [problem()]));
+    return true;
   };
   draw();
   return card(title, [add.area, body], {wide: true, actions: [add.button]});
