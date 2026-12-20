@@ -11146,7 +11146,14 @@ async function checkStampRefresh() {
   try {
     residentSession();
     run('hc.login = "synthetic"; hc.readOnly = hc.staffAdmin = hc.personalViewer = false; hc.device = null; state.generation = "initial"; pendingSnapshot(null)');
-    await a1Open(async kind => {
+    let observed = 1, evidenceHold;
+    await a1Open(async (kind, params) => {
+      if (kind === "evidence") {
+        const message = a1Post(params.message, {parent_id: params.message === 331 ? 330 : null, generation_id: generation, body_text: "合成 " + generation,
+          stored_replies: 0, reply_count: 0, stamps: {state: "observed", self: own, observed_at: observed}});
+        if (evidenceHold) await evidenceHold;
+        return {message};
+      }
       if (kind === "session") {
         if (hold) await hold;
         return {resident: true, login: "synthetic", user: {staff_id: 1}, csrf: "synthetic",
@@ -11161,7 +11168,7 @@ async function checkStampRefresh() {
       }
       if (kind === "chats") {
         reads++;
-        const row = a1Post(330, {generation_id: generation, stored_replies: 1, reply_count: 1, stamps: {state: "observed", self: own}});
+        const row = a1Post(330, {generation_id: generation, stored_replies: 1, reply_count: 1, stamps: {state: "observed", self: own, observed_at: observed}});
         const items = [row];
         if (other !== null) items.push(a1Post(329, {generation_id: generation, stamps: {state: "observed", self: other}}));
         return {generation_id: generation, items, next_cursor: null, replies: []};
@@ -11295,6 +11302,42 @@ async function checkStampRefresh() {
       assert.equal(child().querySelector(".stamp-cancel").dataset.stampKind, leave ? "thanked" : "accepted");
     }
     assert.deepEqual(requests.slice(4), [[331, "accepted"], [331, "thanked"]]);
+    receipt = new Promise(resolve => {resume = resolve;});
+    await button(cards()[0], "感謝").onclick(); await a1Flush();
+    observed++; generation = "during";
+    await run("refreshChatDeck()"); await a1Flush();
+    resume({state: "confirmed"}); await a1Flush();
+    assert.match(content(cards()[0]), /感謝に変更しました/);
+    assert.ok(button(cards()[0], "感謝").disabled);
+    const detail = document.getElementById("detail-content");
+    await run("openDetail")({project_id: 101, message_id: 330}, {expandOriginal: true});
+    assert.ok(detail.querySelector(".stamp-controls").hidden);
+    own = "🙏"; generation = "after";
+    await run("refreshChatDeck()"); await a1Flush();
+    assert.match(content(detail), /合成 after/);
+    assert.ok(detail.querySelector(".post-original").open);
+    assert.equal(detail.querySelector(".stamp-cancel").dataset.stampKind, "thanked");
+    assert.equal(detail.querySelector(".stamp-controls").hidden, false);
+    evidenceHold = new Promise(resolve => {resume = resolve;});
+    generation = "late";
+    await run("refreshChatDeck()"); await a1Flush();
+    evidenceHold = null;
+    const switched = run("openDetail")({project_id: 101, message_id: 329});
+    resume(); await switched; await a1Flush();
+    assert.equal(run('$("message-info").initialRow.message_id'), 329);
+    await run("openDetail")(a1Post(331, {parent_id: 330}), {expandOriginal: true});
+    generation = "reply-refreshed";
+    await run("refreshChatDeck()"); await a1Flush();
+    assert.equal(run('$("message-info").initialRow.message_id'), 331);
+    assert.match(content(detail.querySelector(".thread-reply")), /合成 reply-refreshed/);
+    assert.ok(detail.querySelector(".thread-reply").querySelector(".post-original").open);
+    run("closeDetail()");
+    receipt = {state: "confirmed"};
+    await button(cards()[0], "承知").onclick(); await a1Flush();
+    assert.ok(button(cards()[0], "承知").disabled);
+    generation = "later-observation"; observed++;
+    await run("refreshChatDeck()"); await a1Flush();
+    assert.ok(!button(cards()[0], "承知").disabled);
   } finally {
     document.querySelectorAll = querySelectorAll;
     sandbox.fetch = fetch;

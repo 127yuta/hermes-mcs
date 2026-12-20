@@ -1707,6 +1707,26 @@ function refreshChatDeck(ready = null) {
   const screen = hc.view;
   return chatQueueSideRead(null, () => chatPerformRefresh(screen, ready));
 }
+async function refreshChatDetail() {
+  const content = $("detail-content"), info = $("message-info");
+  if (!$("detail").classList.contains("open") || !info || !content.contains(info)) return;
+  const row = info.initialRow, project = state.detailProject;
+  if (!row || project == null || !scopeAllowsProject(project)) return;
+  const target = content.querySelector('.thread-reply[data-selected="true"]') || content.firstElementChild;
+  const options = {expandOriginal: Boolean(target?.querySelector(".post-original")?.open),
+    opener: state.detailOpener, onReaderClose: state.detailReturn};
+  // openDetail reads the root itself, but renders a selected reply from its argument.
+  if (!row.parent_id) return openDetail(row, options);
+  const request = state.detailRequest, generation = state.generation;
+  const current = () => request === state.detailRequest && generation === state.generation &&
+    hc.mode === "chats" && !closingSession && scopeAllowsProject(project);
+  try {
+    const reply = await readEvidence(project, row.message_id, patientApi);
+    if (current()) return openDetail(namedPost(reply, row), options);
+  } catch (error) {
+    if (current()) content.prepend(readProblem("返信を取得できませんでした。", error, () => current() && refreshChatDetail()));
+  }
+}
 async function chatPerformRefresh(screen, ready) {
   if (closingSession || hc.mode !== "chats" || screen !== hc.view) return;
   // Unlike a page reload, the deck keeps its session. The first snapshot probe already checks it.
@@ -1734,6 +1754,7 @@ async function chatPerformRefresh(screen, ready) {
   if (ready && reloadList) keepStampRejections(pendingSnapshotGeneration.generation_id);
   usePendingSnapshot();
   chatCheckEpoch();
+  if (!ready) refreshChatDetail();
   const listed = reloadList ? previewMcsPatients() : null;
   for (const cs of visits) if (cs.el) syncChatVisitChanges(cs);
   for (const key of chatWorkspace.columns) {

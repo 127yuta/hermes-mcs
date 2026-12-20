@@ -228,10 +228,15 @@ function syncStampAttempt(box) {
   if (attempt?.sameSession()) {
     const shown = stampSources.get(box)?.row, before = attempt.observation;
     const current = shown && shown.generation_id === state.generation;
+    // A publication seen while waiting for the receipt is not a later observation.
+    const at = shown?.stamps?.observed_at;
+    if (attempt.pending && current && Number.isFinite(at)) {
+      before.at = Math.max(before.at ?? at, at);
+    }
     const fresh = current && before && shown.generation_id !== before.generation &&
       shown.stamps?.state === "observed" && !shown.stamps.refresh_failed && shown.stamps.own_state !== "unknown" &&
-      (shown.stamps.self !== before.self || (Number.isFinite(shown.stamps.observed_at) &&
-        (before.at == null || shown.stamps.observed_at > before.at)));
+      ((shown.stamps.self || "") === before.expected || (shown.generation_id !== attempt.generation &&
+        Number.isFinite(at) && (before.at == null || at > before.at)));
     if (attempt.pending || (before ? !fresh : attempt.generation === state.generation)) {
       return renderStampAttempt(box, attempt);
     }
@@ -264,14 +269,15 @@ async function sendLocalStamp(row, kind, label, box, room) {
     previous ? `「${prior}」から「${label}」に変更` : `「${label}」を送信`;
   const reason = `ケアボードのスタンプ操作：${action}`;
   const sameSession = () => hc.user === user && hc.resident && !closingSession;
+  const observation = {generation: row.generation_id, expected: kind ? stampKinds[kind][1] : "", at: row.stamps.observed_at};
   const update = (status, message, pending = false, recheck = null, error = null) => {
     if (!sameSession()) return;
     if (status === "confirmed") message = !kind ? `${prior}を取り消しました` :
       previous ? `${label}に変更しました` : `${label}を送信しました`;
     const attempt = {message, sameSession, state: status, label: action, pending, locked: status !== "refused", generation: state.generation};
     attempt.refresh = ["stamp_snapshot_changed", "stamp_own_changed", "stamp_target_changed"].includes(error);
-    if (status === "confirmed" || status === "unknown") {
-      attempt.observation = {generation: row.generation_id, self: previous, at: row.stamps.observed_at};
+    if (pending || status === "confirmed" || status === "unknown") {
+      attempt.observation = observation;
     }
     if (recheck) stampRechecks.set(attempt, picker => {
       // The receipt button disappears while checking. Follow the copy that was
