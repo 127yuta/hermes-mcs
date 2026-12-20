@@ -1325,15 +1325,18 @@ async function drawSheet(data, current, pending, full) {
   hcMain(grid);
   hc.page.reloadForActor = () => showHcPatient(id, "sheet");
   if (full) return completeSheet(layout, data, current, pending);
-  const loading = el("div", null, "sheet-loading");
+  const loading = el("div", null, "sheet-loading card");
   const sections = hc.modules.pharmacy?.sheet ? "訪問・処方・書類" : "訪問・担当・書類";
-  grid.append(loading);
+  layout.overview.append(loading);
   const active = () => current() && grid.isConnected && !closingSession && hc.patient === id &&
     actor === hc.actor && user === hc.user && scope === hc.scope && scopeResolved === hc.scopeResolved;
   async function read() {
     if (!active()) return;
     if (loading.contains(document.activeElement)) $("patient-name").focus({preventScroll: true});
-    loading.replaceChildren(el("p", sections + "を読込中…", "hc-quiet is-loading", {role: "status"}));
+    loading.replaceChildren(
+      el("p", sections + "を読込中…", "hc-quiet is-loading", {role: "status"}),
+      el("span", null, "skel-line skel-line-body", {"aria-hidden": "true"}),
+      el("span", null, "skel-line skel-line-short", {"aria-hidden": "true"}));
     let details;
     try {
       details = await patientApi("hc/sheet", scopeParams({patient: id, part: "details"}));
@@ -1364,7 +1367,8 @@ async function drawSheet(data, current, pending, full) {
 
 function sheetOverview(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
-  const alerts = patientAlerts(patient, data.profile_sections || []);
+  const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
+  const alerts = patientAlerts(patient, sections, reported);
   if (alerts) grid.append(alerts);
   // Jump within the checked patient sheet without starting any more reads.
   const jumps = el("nav", null, "sheet-jumps", {"aria-label": "患者情報内の移動"});
@@ -1380,7 +1384,7 @@ function sheetOverview(data, current) {
     jumps.append(button);
   };
   grid.append(jumps);
-  grid.append(...patientProfileSections(patient, data.profile_sections || []));
+  grid.append(...patientProfileSections(patient, sections, reported));
   const overview = el("div", null, "sheet-overview");
   const go = (section, label) => el("button", label, "text-button",
     {type: "button", onclick: () => showHcPatient(patient.patient_id, "edit", section)});

@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "患者の注意事項を読みながら訪問予定を待てます",
+  "summary": "患者画面の連絡先の横に、訪問・処方・書類の読み込み状況を表示します。上部にあるアレルギーや副作用の申告は、折りたたんだ欄で繰り返しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "申告の詳細は「申告・病状経過」を開くと引き続き確認できます。",
+    "端末で動きを減らす設定を選んでいる場合は、読み込み表示のアニメーションを止めます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/patient_profile.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

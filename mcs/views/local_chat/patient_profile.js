@@ -288,32 +288,35 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
 function profileAnswer(item) {
   return item.kind === "tel" && !item.key.endsWith("_fax") ? telLink(item.text) : item.text;
 }
-function patientAlerts(patient, sections) {
-  const lines = [], primary = patient.conditions?.find(row => row.primary_flag && !row.ended_on);
-  const allergies = allergyLines(patient.allergies);
-  if (patient.caution_note) lines.push(["注意事項", patient.caution_note]);
-  if (allergies.length) lines.push(["アレルギー・副作用", allergies.join("　／　")]);
-  let reported = false;
+function reportedPatientAlerts(sections) {
   const reports = sections.find(section => section.key === "clinical")?.items || [];
+  const alerts = new Map();
   for (const [key, label] of [["allergy", "アレルギー"], ["reaction", "副作用"]]) {
     const value = reports.find(item => item.key === key);
     const details = reports.find(item => item.key === key + "_details")?.text;
     if (value?.code === "present" || details) {
-      reported = true;
-      lines.push([label + "（申告）", [value?.text, details].filter(Boolean).join("　")]);
+      alerts.set(key, [label + "（申告）", [value?.text, details].filter(Boolean).join("　")]);
     }
   }
+  return alerts;
+}
+function patientAlerts(patient, sections, reported = reportedPatientAlerts(sections)) {
+  const lines = [], primary = patient.conditions?.find(row => row.primary_flag && !row.ended_on);
+  const allergies = allergyLines(patient.allergies);
+  if (patient.caution_note) lines.push(["注意事項", patient.caution_note]);
+  if (allergies.length) lines.push(["アレルギー・副作用", allergies.join("　／　")]);
+  lines.push(...reported.values());
   if (primary) lines.push(["主な病名", primary.name]);
   if (!lines.length) return null;
   const node = kv(lines);
   node.classList.add("profile-alerts");
   node.setAttribute("aria-label", "患者の注意事項と主な病名");
-  if (patient.caution_note || patient.allergies?.items?.length || reported) {
+  if (patient.caution_note || patient.allergies?.items?.length || reported.size) {
     node.classList.add("has-alert");
   }
   return node;
 }
-function patientProfileSections(patient, sections) {
+function patientProfileSections(patient, sections, reported = new Map()) {
   const results = [];
   const conditions = patient.conditions || [];
   const active = conditions.filter(row => !row.ended_on && !row.primary_flag);
@@ -325,7 +328,9 @@ function patientProfileSections(patient, sections) {
   const titles = {basic: "本人・緊急連絡先", clinical: "申告・病状経過"};
   for (const {key, title, items} of sections) {
     if (!items.length) continue;
-    const preview = items.slice(0, 2).map(item => item.label + " " + item.text).join("　");
+    const previewItems = key === "clinical"
+      ? items.filter(item => !reported.has(item.key.replace(/_details$/, ""))) : items;
+    const preview = previewItems.slice(0, 2).map(item => item.label + " " + item.text).join("　");
     const summary = el("summary", null, "", el("strong", titles[key] || title),
       el("span", preview, "profile-preview"), el("span", `${items.length}項目`, "profile-count"), icon("chevron"));
     const values = kv(items.map(item => [item.label, profileAnswer(item)]));

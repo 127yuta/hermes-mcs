@@ -14921,7 +14921,11 @@ async function checkSheetProgress(base) {
   const old = {scope: home.scope, scopeResolved: home.scopeResolved, readOnly: home.readOnly, enabled: home.enabled};
   const patient = {...base, caution_note: "合成の注意", version: 2, conditions: [], keypersons: []};
   const mcs = {project_id: null, kind: null, since: null};
-  const overview = {patient, mcs, profile_sections: [], sheet_revision: "61:2026-12-20"};
+  const overview = {patient, mcs, profile_sections: [{key: "clinical", items: [
+    {key: "reaction", label: "副作用", code: "present", text: "あり"},
+    {key: "reaction_details", label: "副作用の申告", text: "合成の申告"},
+    {key: "history", label: "病歴", text: "合成の経過"},
+  ]}], sheet_revision: "61:2026-12-20"};
   const details = {patient: {patient_id: 1, version: 2}, mcs, sheet_revision: overview.sheet_revision, team: [],
     next_visits: [], recent_visits: [], professionals: [], files: [], modules: {}};
   let finish, fail, full = 0;
@@ -14939,7 +14943,15 @@ async function checkSheetProgress(base) {
       const ready = run('showHcPatient(1, "sheet")');
       await new Promise(setImmediate);
       assert.match(content(panel), /合成の注意/);
-      assert.ok(panel.querySelector(".sheet-loading").querySelector(".is-loading"));
+      const loading = panel.querySelector(".sheet-overview").querySelector(".sheet-loading");
+      assert.ok(loading.querySelector(".is-loading"));
+      assert.equal(loading.querySelector(".skel-line").getAttribute("aria-hidden"), "true");
+      const blocks = panel.querySelectorAll(".kv");
+      assert.match(content(blocks.find(node => node.classList.contains("profile-alerts"))), /合成の申告/);
+      assert.match(content(blocks.find(node => node.classList.contains("profile-answers"))), /合成の申告/);
+      const preview = content(panel.querySelector(".profile-preview"));
+      assert.doesNotMatch(preview, /副作用|合成の申告/);
+      assert.match(preview, /合成の経過/);
       assert.equal(panel.querySelector(".sheet-related"), null);
       assert.doesNotMatch(content(panel), /担当未登録|実施記録なし/);
       return {ready};

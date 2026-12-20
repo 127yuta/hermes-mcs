@@ -558,6 +558,12 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 }
 .sheet-overview > .card { min-width: 0; container: sheet-card / inline-size; border: 0; border-radius: 0; padding: 6px 10px 8px; }
 .sheet-overview > .card > .card-head { margin: 0; gap: 2px; }
+.sheet-overview > .sheet-loading { display: grid; align-content: center; gap: 10px; min-height: 6.5rem; }
+.sheet-loading .skel-line { max-width: 26rem; }
+.sheet-loading .skel-line-short { max-width: 18rem; }
+@container sheet-overview (min-width: 866px) {
+  .sheet-overview > .sheet-loading { grid-column: span 2; }
+}
 .sheet-overview .card-actions { align-items: center; gap: 2px; }
 .sheet-overview .text-button { min-height: 36px; padding: 3px 5px; }
 .sheet-overview :is(.hc-quiet, .kv) { margin-block: 0; }
