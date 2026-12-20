@@ -11784,7 +11784,7 @@ async function checkLoopAdoptionCard() {
 async function checkCooperationScreens() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   if (!run("Boolean(hc.modules.pharmacy)")) return;
-  run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]');
+  run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]; hc.officeWide = true');
   assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
   const requested = {case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"};
   sandbox.api = async (kind, params) => {
@@ -11825,12 +11825,17 @@ async function checkCooperationScreens() {
   assert.match(content(main), /合成 花子[\s\S]*（選んだ範囲の外）/);
   assert.ok(button(main, "全体に切り替えて開く"));
   assert.equal(button(main, "合成 花子"), null);
-  // Office-wide copy buttons that the scope guard would refuse are notes in a scoped launch (#1206).
+  // The display filter is not the launch restriction (#1206): office-wide copies stay offered in an unrestricted launch.
+  assert.ok(button(main, "確認文を写す"), "display filtering keeps the working settlement copy");
+  assert.ok(button(main, "実績報告の下書きを写す"), "display filtering keeps the working report copy");
+  // A restricted launch never offers the buttons the scope guard would refuse, even with the display on 全体.
+  run('hc.scope = "all"; hc.scopeResolved = null; hc.officeWide = false');
+  await run('showCooperationScreen({month: "2026-11"})'); await settle();
   assert.equal(button(main, "確認文を写す"), null);
   assert.equal(button(main, "実績報告の下書きを写す"), null);
-  assert.match(content(main), /精算の確認文は事業所全体の文書のため、範囲を限定した閲覧では写せません/);
-  assert.match(content(main), /実績報告の下書きは事業所全体の文書のため、範囲を限定した閲覧では写せません/);
-  run('hc.scope = "all"; hc.scopeResolved = null');
+  assert.match(content(main), /精算の確認文は事業所全体の文書のため、範囲を限定した起動では写せません/);
+  assert.match(content(main), /実績報告の下書きは事業所全体の文書のため、範囲を限定した起動では写せません/);
+  run('hc.officeWide = true');
   sandbox.setScreen = savedSetScreen;
   // A refused clipboard write leaves the fetched text selectable by hand.
   const savedNavigator = sandbox.navigator, savedApi = sandbox.api;
