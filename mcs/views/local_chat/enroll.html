@@ -494,7 +494,9 @@ async function exchange(step, body, csrf, attempt = null) {
       : await fetch("api/hc/passkey.finish", options);
     data = await response.json();
   } catch (error) {
-    if (attempt && step === "begin" && !response && !attempt.cancelled) attempt.offline = true;
+    // The connection can fail while reading the challenge, after the headers arrived.
+    if (attempt && step === "begin" && !attempt.cancelled &&
+        (!response || error.name === "TypeError" || error.name === "TimeoutError")) attempt.offline = true;
     throw error;
   } finally {
     if (controller) timeout?.removeEventListener("abort", expire);

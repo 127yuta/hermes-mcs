@@ -18243,19 +18243,28 @@ async function checkLoginResume(source, item) {
       assert.match(page.fields.notice.textContent, /ログアウトしました/);
     }
   }
-  for (const beforeFailure of [false, true]) {
+  for (const failure of ["connect", "body", "format"]) for (const beforeFailure of [false, true]) {
     let failBegin;
     const session = {resident: true, authenticated: false};
-    const page = await load({hash: item, session, heldBegin: new Promise((_, reject) => {failBegin = reject;})});
+    const interrupted = new Promise((_, reject) => {failBegin = reject;});
+    const heldBegin = failure === "connect" ? interrupted : {ok: true, json: () => interrupted};
+    const page = await load({hash: item, session, heldBegin});
     await page.settle();
     const login = page.fields.passkey.onclick();
     Object.assign(session, {authenticated: true, user: {staff_id: 5}, device: {mode: "personal"}});
+    await page.settle();
     if (beforeFailure) page.events.online();
-    failBegin(new TypeError("offline"));
+    failBegin(failure === "format" ? new SyntaxError("invalid") : new TypeError("offline"));
     await login;
     page.events.online();
     page.events.online();
     await page.settle();
+    if (failure === "format") {
+      assert.equal(page.calls.length, 2);
+      assert.deepEqual(page.visits, [], "invalid JSON must not trigger reconnection");
+      assert.deepEqual(page.prompts, []);
+      continue;
+    }
     assert.deepEqual(page.calls.map(call => call[0]), ["api/session?resume", "api/hc/passkey.begin", "api/session?resume"]);
     assert.deepEqual(page.prompts, []);
     assert.deepEqual(page.visits, ["/" + item], "reconnection rechecks the session without retrying the passkey");
