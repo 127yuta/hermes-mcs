@@ -12776,6 +12776,41 @@ async function checkCooperationScreens() {
   assert.match(screen, /合計 1件・精算額 7,800円（交通費 300円を含む）・未確認 1件/);
   assert.match(screen, /登録患者 1人（医療1・介護0・不明0）[\s\S]*合成の実績報告/);
   assert.deepEqual(main.querySelectorAll(".tab").map(node => node.textContent), ["対応", "利用患者", "精算・報告"]);
+  // Each update reads the live actor. Stop the remaining writes on any change of context.
+  const stored = {api: sandbox.api, hcPost: sandbox.hcPost}, session = run("hc");
+  const originalActor = session.actor;
+  try {
+    sandbox.api = async (kind, params) => {
+      const data = await stored.api(kind, params);
+      if (kind.endsWith("/settlement")) {
+        data.items.push({...data.items[0], case_id: 4}, {...data.items[0], case_id: 5, status: "settled", settlement_status: "paid"});
+        data.unconfirmed = 2;
+      }
+      return data;
+    };
+    for (const change of ["actor", "view", "month", "unchanged"]) {
+      session.actor = 11;
+      await run('showCooperationScreen({month: "2026-11"})'); await settle();
+      const submitted = [];
+      let release;
+      sandbox.hcPost = async (_, body, options) => {
+        submitted.push([body.id, session.actor]);
+        assert.equal(options.verify({record: {case_id: 999, settlement_status: "confirmed"}}), false);
+        if (submitted.length === 1) await new Promise(resolve => {release = resolve;});
+      };
+      const confirm = button(main, "未確認をすべて確認済にする");
+      const first = confirm.onclick();
+      await confirm.onclick();
+      if (change === "actor") session.actor++;
+      if (change === "view") session.view++;
+      if (change === "month") main.querySelectorAll("input").find(node => node.type === "month").value = "2026-12";
+      release(); await first;
+      assert.deepEqual(submitted, change === "unchanged" ? [[3, 11], [4, 11]] : [[3, 11]]);
+    }
+  } finally {
+    session.actor = originalActor;
+    Object.assign(sandbox, stored);
+  }
   // A patient name opens the register through the same screen change as other patient links.
   const savedSetScreen = sandbox.setScreen, moves = [];
   sandbox.setScreen = (key, options) => {moves.push([key, options]);};

@@ -465,19 +465,14 @@ function coopSheetNodes(part) {
   return nodes;
 }
 
-async function markCoopSettlement(row, settlementStatus, reload) {
-  await hcPost("pharmacy/cooperation/case.update", {
-    id: row.case_id, values: {settlement_status: settlementStatus}, expected_version: row.version});
-  await reload();
-}
-function settlementActions(row, reload) {
+function settlementActions(row, update) {
   const box = el("span", null, "hc-inline");
   for (const [status, label] of [["confirmed", "確認"], ["invoiced", "請求"], ["paid", "支払"]]) {
-    if (row.settlement_status === status) continue;
+    if (row.status === "settled" || row.settlement_status === status) continue;
     const button = el("button", label, "reply-link"); button.type = "button";
     button.onclick = async event => {
-      event.stopPropagation(); button.disabled = true;
-      try {await markCoopSettlement(row, status, reload);} catch (error) {button.disabled = false; fail(error);}
+      event.stopPropagation();
+      await update([row], status);
     };
     box.append(button);
   }
@@ -601,7 +596,7 @@ async function showCooperationScreen(options = {}) {
       line.append(coopPatientButton(row), el("td", `${COOP_CASE_STATUS[row.status] || row.status}${row.management_no ? `・管理番号${row.management_no}` : ""}`),
                   el("td", row.base_amount == null ? `提案${row.suggested_base_amount ? row.suggested_base_amount.toLocaleString() : "—"}円` : coopYen(row.base_amount)),
                   el("td", coopYen(row.transport_amount)), el("td", row.settlement_amount == null ? "—" : coopYen(row.settlement_amount)));
-      const state = el("td"); state.append(el("span", COOP_SETTLEMENT_STATUS[row.settlement_status] || row.settlement_status), " ", settlementActions(row, loadSettlement));
+      const state = el("td"); state.append(el("span", COOP_SETTLEMENT_STATUS[row.settlement_status] || row.settlement_status), " ", settlementActions(row, update));
       line.append(state);
       rows.body.append(line);
     }
@@ -609,15 +604,23 @@ async function showCooperationScreen(options = {}) {
     const copy = coopTemplateButton("確認文を写す", {kind: "settlement", month: shownMonth});
     const confirmAll = el("button", "未確認をすべて確認済にする", "text-button"); confirmAll.type = "button";
     confirmAll.disabled = !data.unconfirmed;
-    confirmAll.onclick = async () => {
+    confirmAll.onclick = () => update(data.items.filter(row => row.settlement_status === "unconfirmed"), "confirmed");
+    async function update(items, status) {
+      const actor = hc.actor, user = hc.user, scope = hc.scope;
+      const visible = () => current() && turn === settlementTurn && month.value === shownMonth && rows.table.isConnected;
+      const active = () => visible() && actor === hc.actor && user === hc.user && scope === hc.scope && !closingSession;
+      if (!active() || rows.table.inert || !items.length) return;
+      rows.table.inert = true;
       confirmAll.disabled = true;
       try {
-        for (const row of data.items.filter(item => item.settlement_status === "unconfirmed"))
-          await hcPost("pharmacy/cooperation/case.update", {id: row.case_id, values: {settlement_status: "confirmed"}, expected_version: row.version});
-      } catch (error) {fail(error);}
-      // confirmed or not, the table shows what the ledger actually holds now
-      await loadSettlement();
-    };
+        for (const row of items) {
+          if (!active()) break;
+          await hcPost("pharmacy/cooperation/case.update", {id: row.case_id, values: {settlement_status: status}, expected_version: row.version},
+            {quiet: true, verify: data => data.record?.case_id === row.case_id && data.record.settlement_status === status});
+        }
+      } catch (error) {if (active()) fail(error);}
+      if (visible() && !closingSession) await loadSettlement();
+    }
     settlementBox.replaceChildren(el("p", `合計 ${data.case_count}件・精算額 ${coopYen(data.settlement_total)}（交通費 ${coopYen(data.transport_total)}を含む）・未確認 ${data.unconfirmed}件`, "hc-note"), rows.table, copy, confirmAll);
   };
   month.onchange = loadSettlement;
