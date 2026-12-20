@@ -429,9 +429,10 @@ function rxGrid(record, options = {}) {
       periodText.textContent = rxPeriodText(started.value, ended.value);
     });
     for (const control of [started, days]) control.addEventListener("input", () => rp.refreshPeriod());
-    // An rp made from another (split off, moved to a new rp) keeps an end the screen filled as filled.
-    rp.carry = () => ({endDerived: derived, warning: rp.periodWarning.textContent});
+    // Only this workspace knows which dates it filled. Keep that distinction across row operations and saves.
+    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, warning: rp.periodWarning.textContent});
     rp.adopt = state => {
+      rp.startFromBand = state.startFromBand;
       derived = Boolean(state.endDerived && ended.value);
       rp.periodWarning.textContent = state.warning;
     };
@@ -917,7 +918,6 @@ function rxGrid(record, options = {}) {
     const next = rpBody([{...shared}]);
     rowsOf(next).forEach(blank => blank.remove());
     for (const moved of rows.slice(at)) next.insertBefore(moved, next.usageRow);
-    next.startFromBand = rp.startFromBand;
     next.adopt(rp.carry());
     rp.after(next);
     for (const body of [rp, next]) {body.applyKind(); body.drugsChanged(); body.refreshPeriod(true);}
@@ -930,7 +930,6 @@ function rxGrid(record, options = {}) {
       const next = rpBody([{...rp.values()}]);
       rowsOf(next).forEach(blank => blank.remove());
       next.insertBefore(row, next.usageRow);
-      next.startFromBand = rp.startFromBand;
       next.adopt(rp.carry());
       fresh.before(next);
       if (!next.inputs.ended_on.value) next.refreshPeriod(true);
@@ -986,12 +985,20 @@ function rxGrid(record, options = {}) {
   // A successful save can leave the workspace open. Reopen the approved rows here too, so every
   // usage check, quantity and preparation instruction starts from that save. Picker marks stay local.
   grid.saved = ({lines, prep_groups, mixes}) => {
-    const rows = rps().flatMap(named);
+    // Match collect's order, skipping empty rps. Never infer automatic dates or totals from saved values.
+    const bodies = rps().filter(rp => named(rp).length);
+    const periods = bodies.map(rp => rp.carry());
+    const rows = bodies.flatMap(named);
     const saved = lines.map((line, index) => {
       const {form, adopted, masterUnit} = rows[index].dataset;
       return {...line, form_code: form, adopted: adopted ? adopted === "1" : null, masterUnit};
     });
     grid.load(saved, prep_groups, mixes);
+    allRows().forEach((row, index) => {row.totalAuto = rows[index].totalAuto;});
+    rps().forEach((rp, index) => {
+      rp.adopt(periods[index]);
+      rp.autoTotal();
+    });
   };
 
   // ---- Menus.

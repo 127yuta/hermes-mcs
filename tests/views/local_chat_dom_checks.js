@@ -20610,6 +20610,70 @@ async function checkPrescriptionDoAsksForTypedHeading() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionAutoValuesAfterSaving() {
+  const h = rxWorkspaceHarness();
+  try {
+    h.answers["hc/pharmacy/prescriptions"] = {items: [], previous: [{prescription_id: 81, patient_id: 1,
+      version: 2, issued_on: "2026-11-01", institution: "合成別院", department: ""}]};
+    const form = h.run("rxForm")(1, null, () => {});
+    const submit = async () => {await form.onsubmit({preventDefault() {}}); await settle();};
+    await settle();
+    h.type(form, "2028-02-26", form.querySelector('[name="issued_on"]'));
+    const band = form.querySelector('[name="start_all"]');
+    const first = form.grid.rps()[0];
+    h.type(form, "合成薬A", form.grid.rows()[0].inputs.drug_name);
+    h.type(form, "regular", first.inputs.line_kind);
+    h.type(form, "2", first.inputs.days);
+    h.type(form, "合成薬B", form.grid.pendingRow().inputs.drug_name);
+    const manual = form.grid.rps()[1];
+    h.type(form, "regular", manual.inputs.line_kind);
+    h.type(form, "2028-02-28", manual.inputs.started_on);
+    h.type(form, "2028-02-29", manual.inputs.ended_on);
+    h.type(form, "合成薬C", form.grid.pendingRow().inputs.drug_name);
+    const prn = form.grid.rps()[2];
+    h.type(form, "prn", prn.inputs.line_kind);
+    h.type(form, "1錠", form.grid.rows()[2].inputs.dose);
+    h.type(form, "10", prn.inputs.times);
+    const additional = form.grid.insertRow(prn);
+    h.type(form, "合成薬D", additional.inputs.drug_name);
+    h.type(form, "10", additional.inputs.total_quantity);
+    h.type(form, "錠", additional.inputs.total_unit);
+    h.type(form, "2028-02-28", band);
+    await submit();
+    assert.ok(form.querySelector(".rx-do-next"));
+    const created = h.created()[0][1].values;
+    assert.equal(created.lines[0].ended_on, "2028-02-29");
+    assert.equal(created.lines[2].total_quantity, 10);
+    h.type(form, "2028-02-29", band);
+    h.type(form, "12", form.grid.rps()[2].inputs.times);
+    await submit();
+    const updated = h.updated()[0][1].values.lines;
+    assert.equal(updated[0].started_on, "2028-02-29");
+    assert.equal(updated[0].ended_on, "2028-03-01");
+    assert.equal(updated[1].started_on, "2028-02-28", "a typed date equal to the band's old value is still hand-entered");
+    assert.equal(updated[1].ended_on, "2028-02-29");
+    assert.equal(updated[2].total_quantity, 12);
+    assert.equal(updated[2].times, 12);
+    assert.equal(updated[3].total_quantity, 10, "a hand-entered total stays");
+    h.type(form, "3", form.grid.rps()[0].inputs.days);
+    h.type(form, "2錠", form.grid.rows()[2].inputs.dose);
+    await submit();
+    const edited = h.updated()[1][1].values.lines;
+    assert.equal(edited[0].ended_on, "2028-03-02");
+    assert.equal(edited[2].total_quantity, 24);
+    const again = h.run("rxForm")(1, {...created, prescription_id: 50, patient_id: 1, version: 1}, () => {});
+    await settle();
+    h.type(again, "2028-03-01", again.querySelector('[name="start_all"]'));
+    h.type(again, "3", again.grid.rps()[0].inputs.days);
+    h.type(again, "12", again.grid.rps()[2].inputs.times);
+    await settle();
+    const stored = again.grid.collect().lines;
+    assert.equal(stored[0].started_on, "2028-02-28");
+    assert.equal(stored[0].ended_on, "2028-02-29");
+    assert.equal(stored[2].total_quantity, 10, "reopening cannot infer a total's origin");
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionAfterSaving() {
   const h = rxWorkspaceHarness();
   try {
@@ -21903,6 +21967,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindFollowsDrugMoves", checkPrescriptionKindFollowsDrugMoves);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAfterSaving", checkPrescriptionAfterSaving);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAutoValuesAfterSaving", checkPrescriptionAutoValuesAfterSaving);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionCandidateReplacesFilled", checkPrescriptionCandidateReplacesFilled);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionNumberEnterTwice", checkPrescriptionNumberEnterTwice);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionJoinKeepsFocus", checkPrescriptionJoinKeepsFocus);
