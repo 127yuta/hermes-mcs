@@ -949,14 +949,16 @@ def _incident_fold(value):
 
 def _incident_redactor(patient, replacement):
     secrets = {patient[key] for key in ("name", "kana", "address", "birth_date") if patient and patient[key]}
+    short_dates = set()
     if patient and calendar_date(patient["birth_date"]):
         year, mm, dd = patient["birth_date"].split("-")
         secrets.add(year + mm + dd)
         for month in {mm, str(int(mm))}:
             for day in {dd, str(int(dd))}:
                 secrets.add(f"{year}年{month}月{day}日")
-                secrets.update(sep.join((year, month, day)) for sep in ("-", "/", "."))
-    keys = {_incident_fold(value)[0] for value in secrets} - {""}
+                dates = short_dates if len(day) == 1 else secrets
+                dates.update(sep.join((year, month, day)) for sep in ("-", "/", "."))
+    keys = ({_incident_fold(value)[0] for value in secrets} - {""}) | short_dates
     pattern = re.compile("|".join(map(re.escape, sorted(keys, key=len, reverse=True)))) if keys else None
 
     def redact(text):
@@ -965,8 +967,12 @@ def _incident_redactor(patient, replacement):
         folded, positions = _incident_fold(text)
         output, start = [], 0
         for match in pattern.finditer(folded):
-            output.extend((text[start:positions[match.start()]], replacement))
-            start = positions[match.end() - 1] + 1
+            left, right = positions[match.start()], positions[match.end() - 1] + 1
+            # Check the original text: 1/2 must not consume 1/20, but a space can separate a time.
+            if match.group() in short_dates and text[right:right + 1].isdecimal():
+                continue
+            output.extend((text[start:left], replacement))
+            start = right
         return "".join(output) + text[start:]
 
     return redact

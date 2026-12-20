@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "事故報告で生年月日と似た別の日付をそのまま表示",
+  "summary": "事故報告の文面で、生年月日が「2001/1/2」のときに「2001/1/20」など別の日付まで誤って置き換える問題を修正しました。空白を挟んで時刻が続く場合は、生年月日だけを置き換えます。",
+  "upgrade": "追加操作は不要です。元の記録は変更しません。",
+  "details": ["日付の後ろに数字が続く場合は、一桁の日付の末尾かどうかを確認してから置き換えます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_cooperation.py", "tests/homecare/test_pharmacy_cooperation.py"]
+}

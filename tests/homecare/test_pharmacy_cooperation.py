@@ -751,6 +751,19 @@ def test_incident_copy_checks_patient_and_version_and_keeps_original_text(db):
     assert "合成の訂正" in read(version="2")["text"]
 
 
+def test_incident_birth_date_does_not_replace_part_of_another_date(db):
+    actor = pharmacist(db)["staff_id"]
+    person = records.create(db, "patient", {"name": "合成 太郎", "phone": "0", "birth_date": "2001-01-02"},
+                            actor=actor, registry=REGISTRY)["patient_id"]
+    saved = cooperation.save_incident(db, {
+        "patient_id": person, "occurred_at": "2001/1/20 15:30",
+        "summary": "２００１．１．２１、2001/1/2 10:00、2001-01-0210時",
+    }, actor=actor)
+    report = cooperation.incident_report_text(db, saved["incident_id"])
+    assert "発生日時: 2001/1/20 15:30" in report
+    assert "２００１．１．２１、対象患者 10:00、対象患者10時" in report
+
+
 def test_cooperation_rows_survive_upgrade_to_profiles(tmp_path):
     folder = tmp_path / "pharmacy-0014"
     folder.mkdir()
