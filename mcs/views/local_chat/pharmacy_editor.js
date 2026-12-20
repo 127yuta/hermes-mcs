@@ -170,7 +170,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null) {
 const rxReceivedNow = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16);
 const rxRpCount = record => new Set(record.rp_numbers?.length === record.lines.length ? record.rp_numbers : rxRpNumbers(record.lines)).size;
 const rxSourceName = source => [source.institution || "処方元未登録", source.department].filter(Boolean).join(" ");
-// Match pharmacy_sources.group_key. Only previous_for_patient names the surviving source after a merge.
+// Match pharmacy_sources.group_key for a previous prescription and the surviving source returned at save.
 const rxDoSourceKey = source => source.effective_source_id != null ? `source:${source.effective_source_id}` :
   "text:" + JSON.stringify([source.institution || "", source.department || ""]);
 const sameDoSource = (a, b) => a.prescription_id === b.prescription_id && a.version === b.version &&
@@ -706,6 +706,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!current && choice?.confirm) body.confirm_periods = true;
       const result = await saveRecord(op, body, "prescription_id", current, patientId);
       current = result.record;
+      // A backdated save need not become the latest. Use its surviving source, never a namesake's spelling.
+      rememberSource({...current, effective_source_id: result.effective_source_id ?? current.source_id});
     } catch (error) {
       saveFailed(error, save, message, !current);
       blocked = save.disabled;
@@ -722,10 +724,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
     doButton.hidden = true;
     // A replaced draft did not use its source. A successful save can become the next read's latest prescription.
     if (selectedSource) rememberSource(selectedSource);
-    usedSources.add(current.prescription_id);
-    // The recipient can differ from the original. A spelling alone cannot choose between linked and unlinked namesakes.
-    const matching = sources.filter(source => source.institution === current.institution && source.department === current.department);
-    if (matching.length === 1) rememberSource(matching[0]);
     const remaining = availableSources();
     after.replaceChildren(confirmation(remaining));
     const nextSources = remaining.map(source =>

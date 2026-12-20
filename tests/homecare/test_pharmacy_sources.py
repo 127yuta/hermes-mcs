@@ -4,6 +4,7 @@ import pytest
 import homecare_catalog
 import homecare_records as records
 import homecare_store
+import pharmacy_api
 import pharmacy_copy as copying
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
@@ -126,6 +127,27 @@ def test_merges_count_as_one_and_unmerge_restores(db):
     assert sources.key_of(db, one) == first
     kinds = [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.source.%'")]
     assert "pharmacy.source.merge" in kinds and "pharmacy.source.unmerge" in kinds
+
+
+def test_registration_and_correction_report_the_source_used_by_previous_do(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    original = _rx(db, patient, actor, "合成A医院")["source_id"]
+    target = _rx(db, patient, actor, "合成医院")["source_id"]
+    sources.merge(db, original, target, "表記を確認", expected_version=1, actor=actor)
+    payload = {"patient_id": patient, "issued_on": "2026-10-01", "institution": "合成Ａ医院",
+               "lines": [{"drug_name": "見本錠", "started_on": "2026-10-02"}]}
+    created = pharmacy_api.write(db, "prescription.create", {"values": payload, "confirm_periods": True},
+                                 actor=actor, registry=REGISTRY)
+    row = created["record"]
+    assert row["source_id"] == original and row["period_confirmed_by"] == actor
+    assert created["effective_source_id"] == target == sources.previous_for_patient(db, patient)[0]["effective_source_id"]
+    edited = pharmacy_api.write(db, "prescription.update", {
+        "id": row["prescription_id"], "expected_version": row["version"], "values": {"institution": "合成A医院"}},
+        actor=actor, registry=REGISTRY)
+    assert edited["effective_source_id"] == target
+    assert edited["record"] == prescriptions.prescription(db, row["prescription_id"])
+    assert edited["record"]["source_id"] == original
 
 
 def test_unmerge_restores_prescriptions_created_edited_or_backfilled_during_merge(db):

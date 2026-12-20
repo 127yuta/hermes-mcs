@@ -21348,6 +21348,38 @@ async function checkPrescriptionDoAfterSave() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionSavedSourceIdentity() {
+  const h = rxWorkspaceHarness();
+  try {
+    const linked = rxPreviousRecord({prescription_id: 11, effective_source_id: 41, issued_on: "2026-12-18",
+      institution: "合成B医院", department: "内科"});
+    const unlinked = {...linked, prescription_id: 12, effective_source_id: null};
+    const other = {...linked, prescription_id: 13, effective_source_id: 42, department: "外科"};
+    // The new prescription predates the current latest. Its ID will not appear in the next list.
+    for (const [institution, sourceId, effective, previous, expected] of [
+      ["合成Ｂ医院", 41, 41, [linked, other], [13]],
+      ["統合前の医院", 39, 41, [linked, other], [13]],
+      ["合成B医院", 41, 41, [linked, unlinked, other], [12, 13]],
+      ["合成B医院", 41, undefined, [unlinked, other], [12, 13]],
+      ["合成Ｂ医院", 41, undefined, [linked, other], [13]],
+    ]) {
+      h.answers["hc/pharmacy/prescriptions"] = {items: previous, previous, more: false};
+      h.writes["pharmacy/prescription.create"] = body => ({ok: true, data: {effective_source_id: effective,
+        record: {...body.values, prescription_id: 50, version: 1, source_id: sourceId, rp_numbers: [1], entry_method: "manual"}}});
+      let remaining;
+      const form = h.run("rxForm")(1, null, (_, details) => {remaining = details.remaining;});
+      await settle();
+      for (const [name, value] of Object.entries({issued_on: "2026-12-15", institution, department: "内科", drug_name: "合成錠"})) {
+        h.type(form, value, form.querySelector(`[name="${name}"]`));
+      }
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.deepEqual(Array.from(remaining, row => row.prescription_id), expected);
+      assert.equal(form.querySelectorAll(".rx-do-next").length, expected.length);
+    }
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionAllDoSources() {
   const h = rxWorkspaceHarness();
   try {
@@ -22913,6 +22945,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionTotalBadInput", checkPrescriptionTotalBadInput);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoAfterSave", checkPrescriptionDoAfterSave);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoAsksForTypedHeading", checkPrescriptionDoAsksForTypedHeading);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionSavedSourceIdentity", checkPrescriptionSavedSourceIdentity);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAllDoSources", checkPrescriptionAllDoSources);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowReadKept", checkPrescriptionRowReadKept);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindFollowsDrugMoves", checkPrescriptionKindFollowsDrugMoves);

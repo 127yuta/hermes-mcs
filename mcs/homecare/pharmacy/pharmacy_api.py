@@ -763,6 +763,11 @@ def _usage_preview(db, body, op, ctx):
     return _read_usage(db, body, ctx)
 
 
+def _prescription_result(db, record):
+    """Return the same source key as 前回Do without changing the prescription's original link."""
+    return {"record": record, "effective_source_id": sources.key_of(db, record)}
+
+
 def _write_prescription_create(db, body, op, ctx):
     """A registration; with ``confirm_periods`` a pharmacist's registration and confirmation in one transaction.
 
@@ -779,7 +784,7 @@ def _write_prescription_create(db, body, op, ctx):
         if confirm:
             record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
                                                       actor=ctx.actor, registry=ctx.registry)
-    return {"record": record}
+        return _prescription_result(db, record)
 
 
 # A draft has no id yet; as a comparison subject it comes after every saved prescription, as its save would.
@@ -812,8 +817,10 @@ def _prescription_review(body):
 
 
 def _write_prescription_update(db, body, op, ctx):
-    return {"record": prescriptions.update(db, _id(body.get("id")), body.get("values"),
-                                           actor=ctx.actor, **_prescription_review(body))}
+    with transaction(db):
+        record = prescriptions.update_tx(db, _id(body.get("id")), body.get("values"),
+                                         actor=ctx.actor, **_prescription_review(body))
+        return _prescription_result(db, record)
 
 
 def _write_prescription_void(db, body, op, ctx):
