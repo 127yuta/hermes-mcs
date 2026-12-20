@@ -153,28 +153,29 @@ def _record_content_ids(record) -> set[int]:
     return ids
 
 
-def _missed_delivery_content_ids(db) -> set[int]:
-    """The visible and still-pending posts of the consecutive terminal-undelivered records
-    at the end of the artifact chain. Their original window may be too old to be scanned again."""
+def _missed_delivery_content_ids(db, deliveries) -> set[int]:
+    """Recover proven misses even when a retry ended after a later slot was issued."""
+    if not any(missed for _, missed in deliveries.values()):
+        return set()
     ids = set()
-    rows = db.execute(
-        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 100",
-        (KIND,)).fetchall()
-    for row in rows:
+    for row in db.execute(
+            "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id", (KIND,)):
         record = mcs_queries.loads_dict(row["content"])
         if not isinstance(record, dict) or type(record.get("until")) not in (int, float):
             continue
-        if not _terminal_delivery_miss(db, row["artifact_id"], record):
-            break
-        ids.update(_record_content_ids(record))
-        ids.update(_deferred_ids(record))
+        if _terminal_delivery_miss(deliveries, row["artifact_id"], record):
+            ids.update(_record_content_ids(record))
+            ids.update(_deferred_ids(record))
+        elif ids:
+            # A newer record owns these posts, including any still awaiting extraction.
+            ids.difference_update(_record_content_ids(record), _deferred_ids(record))
     return ids
 
 
-def _carryover_ids(db, latest) -> list[int]:
+def _carryover_ids(db, latest, deliveries) -> list[int]:
     """The live extraction-pending chain, waiting rows left behind by pre-carryover records,
     and visible content whose terminal-undelivered record may fall outside the next time window."""
-    ids = _missed_delivery_content_ids(db)
+    ids = _missed_delivery_content_ids(db, deliveries)
     if isinstance(latest, dict) and "deferred" in latest:
         return sorted(ids | set(_deferred_ids(latest)))
     legacy = set()
@@ -495,18 +496,20 @@ def _homecare_places(record, now, *, mcs_db=None):
         homecare.close()
 
 
-def _delivery_event(db, artifact_id: int, slot: str | None):
-    """The newest queued chat copy of one summary record, matched by id or by its frozen slot."""
-    if slot is None:
-        return db.execute(
-            "SELECT * FROM notify_outbox WHERE kind=? AND json_valid(payload) "
-            "AND json_extract(payload,'$.record_id')=? ORDER BY event_id DESC LIMIT 1",
-            (KIND, artifact_id)).fetchone()
-    return db.execute(
-        "SELECT * FROM notify_outbox WHERE kind=? AND json_valid(payload) "
-        "AND (json_extract(payload,'$.record_id')=? OR json_extract(payload,'$.slot')=?) "
-        "ORDER BY event_id DESC LIMIT 1",
-        (KIND, artifact_id, slot)).fetchone()
+def _latest_deliveries(db):
+    """Keep only the newest event number and miss verdict per record id and frozen slot."""
+    deliveries = {}
+    for event in db.execute(
+            """SELECT event_id,state,next_try,progress,
+                      json_extract(payload,'$.record_id') AS record_id,
+                      json_extract(payload,'$.slot') AS slot
+               FROM notify_outbox WHERE kind=? AND json_valid(payload) ORDER BY event_id""", (KIND,)):
+        missed = (event["state"] == "failed" and event["next_try"] is None
+                  and not _has_sent_progress(event) and not _uncertain_delivery_hold(event))
+        for key in ("record_id", "slot"):
+            if event[key] is not None:
+                deliveries[key, event[key]] = (event["event_id"], missed)
+    return deliveries
 
 
 def _uncertain_delivery_hold(event) -> bool:
@@ -519,14 +522,17 @@ def _uncertain_delivery_hold(event) -> bool:
         "send_outcome_unknown", "restore_text_unverified")
 
 
-def _terminal_delivery_miss(db, artifact_id: int, record) -> bool:
-    """Whether the record's chat copy ended before any part could have been delivered."""
-    event = _delivery_event(db, artifact_id, record.get("slot") if isinstance(record, dict) else None)
-    return (event is not None and event["state"] == "failed" and event["next_try"] is None
-            and not _has_sent_progress(event) and not _uncertain_delivery_hold(event))
+def _terminal_delivery_miss(deliveries, artifact_id: int, record) -> bool:
+    """The newest event matching either identifier decides whether delivery was missed."""
+    latest = deliveries.get(("record_id", artifact_id))
+    slot = record.get("slot")
+    by_slot = deliveries.get(("slot", slot)) if isinstance(slot, str) else None
+    if by_slot and (not latest or by_slot[0] > latest[0]):
+        latest = by_slot
+    return latest is not None and latest[1]
 
 
-def _reported_until(db):
+def _reported_until(db, deliveries):
     """Start of the next reporting window, carrying forward consecutive summaries
     quarantined before any part of their chat copy could have been delivered."""
     carried_since = None
@@ -540,7 +546,7 @@ def _reported_until(db):
             continue
         if not isinstance(record, dict) or type(record.get("until")) not in (int, float):
             continue
-        if _terminal_delivery_miss(db, row["artifact_id"], record):
+        if _terminal_delivery_miss(deliveries, row["artifact_id"], record):
             since = record.get("since")
             if type(since) in (int, float) and 0 < since < record["until"]:
                 carried_since = since if carried_since is None else min(carried_since, since)
@@ -564,13 +570,14 @@ def maybe_issue(ledger, cfg, now=None) -> int:
     last = last or {}
     if last.get("slot") == slot.isoformat():
         return 0
-    since = _reported_until(db)
+    deliveries = _latest_deliveries(db)
+    since = _reported_until(db, deliveries)
     if type(since) not in (int, float) or not 0 < since < now:
         since = now - s.get("first_window_s", FIRST_WINDOW_S)
     # the read-heavy body is built outside the write lock; the insert
     # re-checks that no other writer issued a summary meanwhile
     window_since = max(since, now - DAY_S)
-    carried = _carryover_ids(db, last)
+    carried = _carryover_ids(db, last, deliveries)
     record = collect(db, cfg, window_since, now, deferred=carried, sections=s.get("sections"))
     local_day = datetime.fromtimestamp(now, JST).date()
     morning = s.get("morning_brief") is True and morning_slot(s, local_day) == slot
