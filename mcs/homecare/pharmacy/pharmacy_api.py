@@ -5,7 +5,7 @@ import homecare_locations
 import homecare_registry
 import homecare_write_requests
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
-from homecare_store import Conflict, transaction
+from homecare_store import Conflict, read_snapshot, transaction
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
 import pharmacy_drug_search as drug_search
@@ -159,6 +159,7 @@ def _read_coverage_on(db, params, ctx):
 
 def _read_visit_candidates(db, params, ctx):
     rx = _id(params.get("prescription_id"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", rx, ctx.allowed)
     review = {"expected_version": _id(params["expected_version"])} if "expected_version" in params else {}
     return {"candidates": pharmacy_visit_candidates.candidates(db, ctx.registry, rx, **review)}
 
@@ -197,6 +198,7 @@ def _read_visit_records(db, params, ctx):
 
 
 def _read_visit_record_revisions(db, params, ctx):
+    homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", _id(params.get("id")), ctx.allowed)
     return {"revisions": records_reports.revisions(db, _id(params.get("id")))}
 
 
@@ -212,6 +214,7 @@ def _read_reports(db, params, ctx):
 
 def _read_report_document(db, params, ctx):
     selected = "patient_id" in params or "version" in params
+    homecare_links.require_row_patient_scope(db, "pharmacy_reports", "report_id", _id(params.get("id")), ctx.allowed)
     return {"document": records_reports.render_report_html(
         db, _id(params.get("id")), patient_id=_id(params.get("patient_id")) if selected else None,
         expected_version=_id(params.get("version")) if selected else None)}
@@ -243,6 +246,7 @@ def _read_care_plans(db, params, ctx):
 
 def _read_care_plan_revisions(db, params, ctx):
     plan_id = _id(params.get("id"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_care_plans", "plan_id", plan_id, ctx.allowed)
     if "version" in params or "patient_id" in params or "revision_id" in params:
         care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
     if "revision_id" in params:
@@ -253,6 +257,7 @@ def _read_care_plan_revisions(db, params, ctx):
 def _read_care_plan_review(db, params, ctx):
     # 比較元は選択した計画。処方の比較と、その計画の更新後に新規作成した訪問記録を分けて返す。
     plan_id = _id(params.get("id"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_care_plans", "plan_id", plan_id, ctx.allowed)
     if "version" in params or "patient_id" in params:
         base = care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
     else:
@@ -402,7 +407,9 @@ def _copy_selection(params):
 
 
 def _read_prescription_copy(db, params, ctx):
-    return copying.review(db, *_copy_selection(params))
+    prescription_id, fmt, position = _copy_selection(params)
+    homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", prescription_id, ctx.allowed)
+    return copying.review(db, prescription_id, fmt, position)
 
 
 def _read_prescriptions(db, params, ctx):
@@ -465,6 +472,7 @@ def _read_cooperation_cases(db, params, ctx):
 
 def _read_cooperation_case(db, params, ctx):
     case_id = _id(params.get("id"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_cooperation_cases", "case_id", case_id, ctx.allowed)
     return {"record": cooperation.case(db, case_id), "events": cooperation.events_for_case(db, case_id)}
 
 
@@ -511,6 +519,10 @@ def _read_cooperation_template(db, params, ctx):
     kind = params.get("kind") or ""
     if kind not in templates.KINDS:
         raise ValueError("bad_request")
+    for table, key, param in (("pharmacy_cooperation_cases", "case_id", "case"),
+                              ("pharmacy_cooperation_direct_contacts", "contact_id", "contact"),
+                              ("pharmacy_cooperation_incidents", "incident_id", "incident")):
+        homecare_links.require_row_patient_scope(db, table, key, _optional_id(params.get(param)), ctx.allowed)
     if kind == "incident_report" and ("patient" in params or "version" in params):
         patient = _id(params.get("patient"))
         incident = _id(params.get("incident"))
@@ -531,6 +543,7 @@ def _read_cooperation_template(db, params, ctx):
 
 def _read_episodes(db, params, ctx):
     if "visit" in params:
+        homecare_links.require_row_patient_scope(db, "visits", "visit_id", _id(params.get("visit")), ctx.allowed)
         patient_id = _id(params["patient"]) if "patient" in params else None
         entry = episodes.episode_of_visit(db, _id(params.get("visit")), patient_id=patient_id)
         if entry and patient_id is None:
@@ -544,6 +557,8 @@ def _read_episodes(db, params, ctx):
 
 
 def _read_work_items(db, params, ctx):
+    homecare_links.require_row_patient_scope(db, "pharmacy_visit_episodes", "episode_id",
+                                             _optional_id(params.get("episode")), ctx.allowed)
     if "before" in params and "offset" in params:
         raise ValueError("bad_request")
     before = _id(params["before"]) if "before" in params else None
@@ -623,6 +638,10 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
     spec = WRITES.get(op)
     if spec is not None:
         ctx = homecare_registry.context(registry=registry, actor=actor, staff_id=staff_id, allowed=allowed)
+        # Preview is a read with a POST body. Keep the scope check and the comparison on one snapshot.
+        if op == "prescription.preview" and not db.in_transaction:
+            with read_snapshot(db):
+                return spec["handler"](db, body, op, ctx)
         return spec["handler"](db, body, op, ctx)
     raise ValueError("bad_request")
 
@@ -852,7 +871,14 @@ def _write_prescription_preview(db, body, op, ctx):
     """The outlook of a draft being entered (design 3.15): its lines as a save would write them, the expected next
     date after its own lines and the difference from the partner a save would be compared with. Nothing is saved."""
     edited = body.get("id")
-    draft = prescriptions.draft(db, body.get("values"), prescription_id=None if edited in (None, "") else _id(edited),
+    prescription_id = None if edited in (None, "") else _id(edited)
+    homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", prescription_id, ctx.allowed)
+    values = body.get("values")
+    if isinstance(values, dict) and ctx.allowed is not None:
+        homecare_links.require_patient_scope(db, values.get("patient_id"), ctx.allowed)
+        homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id",
+                                                values.get("copied_from"), ctx.allowed)
+    draft = prescriptions.draft(db, values, prescription_id=prescription_id,
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
                                 expected_previous_key=body.get("expected_previous_key"))
@@ -1173,4 +1199,3 @@ def sheet(db, patient_id):
             "cooperation_profile": cooperation.profile_of(db, patient_id),
             "cooperation_cases": sorted(cases, key=lambda row: row["case_id"], reverse=True)[:5],
             "cooperation_events": cooperation.events_for_patient(db, patient_id, limit=5)}
-

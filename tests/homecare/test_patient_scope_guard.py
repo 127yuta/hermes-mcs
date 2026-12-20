@@ -1,0 +1,191 @@
+"""Restricted launches refuse patient-specific endpoints for patients outside their scope (#1147)."""
+import pytest
+
+import homecare_api
+import homecare_files
+import homecare_links as links
+import homecare_catalog
+import homecare_records as records
+import homecare_store
+import homecare_visits as visits
+from rx_testkit import historical
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+
+
+def _jpeg():
+    """A minimal synthetic JPEG accepted by the file store."""
+    out = bytearray(b"\xff\xd8")
+    out += b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    sos = b"\x01\x01\x00\x00\x3f\x00"
+    out += b"\xff\xda" + (len(sos) + 2).to_bytes(2, "big") + sos
+    out += b"\x11\x22\x33\xff\x00\x44\xff\xd9"
+    return bytes(out)
+
+
+@pytest.fixture
+def db(tmp_path):
+    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    yield connection
+    connection.close()
+
+
+def _staff(db):
+    return records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                          actor=None, registry=REGISTRY)["staff_id"]
+
+
+def _patient(db, actor, name="合成 花子", kana="ゴウセイ ハナコ"):
+    return records.create(db, "patient", {"name": name, "kana": kana, "phone": "000-0000-0000"},
+                          actor=actor, registry=REGISTRY)["patient_id"]
+
+
+ROOMS = [{"project_id": 11, "patient_name": "合成 中", "project_type": "patient"},
+         {"project_id": 12, "patient_name": "合成 外", "project_type": "patient"},
+         {"project_id": 13, "patient_name": None, "project_type": "patient"}]
+
+
+def _read(db, route, params, allowed):
+    return homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed,
+                             mcs_patients=lambda: ROOMS)
+
+
+def _write(db, op, body, allowed):
+    return homecare_api.write(db, op, body, registry=REGISTRY, allowed=allowed,
+                              mcs_patients=lambda: ROOMS)
+
+
+@pytest.fixture
+def linked(db):
+    """A patient linked to project 11, another to 12, and one unlinked."""
+    actor = _staff(db)
+    inside, outside, unlinked = (_patient(db, actor, name=n, kana=k) for n, k in
+                                 (("合成 中", "ゴウセイ ナカ"), ("合成 外", "ゴウセイ ソト"), ("合成 無", "ゴウセイ ム")))
+    links.link(db, inside, 11, actor=actor)
+    links.link(db, outside, 12, actor=actor)
+    return {"actor": actor, "inside": inside, "outside": outside, "unlinked": unlinked}
+
+
+def test_direct_patient_reads_follow_the_launch_scope(db, linked):
+    scope, other = {11}, {12}
+    answer = _read(db, "visits", {"patient": str(linked["inside"])}, scope)
+    assert "items" in answer
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "visits", {"patient": str(linked["outside"])}, scope)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "visits", {"patient": str(linked["unlinked"])}, scope)
+    # 全体事業所（allowed=None）では従来どおり全員に届く
+    assert "items" in _read(db, "visits", {"patient": str(linked["outside"])}, None)
+    # 反対側のスコープからは中・外が入れ替わる
+    assert "items" in _read(db, "visits", {"patient": str(linked["outside"])}, other)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "visits", {"patient": str(linked["inside"])}, other)
+
+
+def test_malformed_and_missing_ids_keep_the_endpoints_own_answers(db, linked):
+    with pytest.raises(ValueError, match="bad_request|not_found"):
+        _read(db, "visits", {"patient": "abc"}, {11})
+    with pytest.raises(ValueError, match="bad_request|not_found"):
+        _read(db, "visits", {}, {11})
+
+
+def test_held_room_does_not_grant_clinical_access(db, linked):
+    db.execute("""INSERT INTO mcs_patient_channels(project_id, karte_id, project_type, created_at, hold_reason)
+                  VALUES(11, 11, 'patient', 0, 'inactive')""")
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "visits", {"patient": str(linked["inside"])}, {11})
+
+
+def test_file_serving_is_refused_outside_the_scope(db, linked, monkeypatch):
+    pid_in, pid_out = linked["inside"], linked["outside"]
+    actor = linked["actor"]
+    record_in = homecare_files.add(db, {"patient_id": pid_in, "kind": "document", "title": "合成書類"},
+                                   _jpeg(), actor=actor)
+    record_out = homecare_files.add(db, {"patient_id": pid_out, "kind": "document", "title": "合成書類"},
+                                    _jpeg(), actor=actor)
+    answer = _read(db, "file", {"id": str(record_in["file_id"]), "actor": str(actor)}, {11})
+    assert answer is not None
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "file", {"id": str(record_out["file_id"]), "actor": str(actor)}, {11})
+
+    read_content = homecare_files.read_verified
+
+    def unlink_while_reading(*args):
+        content = read_content(*args)
+        links.unlink(db, pid_in, 11, actor=actor)
+        return content
+
+    monkeypatch.setattr(homecare_files, "read_verified", unlink_while_reading)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "file", {"id": str(record_in["file_id"]), "actor": str(actor)}, {11})
+
+
+def test_pharmacy_endpoints_follow_the_guard_through_the_core_dispatch(db, linked):
+    actor = linked["actor"]
+    # 処方をスコープ外の患者に作り、直接キーと間接キーの両方で拒否を確かめる
+    rx_body = {"actor": actor,
+               "values": {"patient_id": linked["outside"], "issued_on": "2026-01-01",
+                          "lines": [{"drug_name": "合成薬"}]}}
+    rx = historical(db, rx_body["values"], actor=actor)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "pharmacy/prescriptions", {"patient": str(linked["outside"])}, {11})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "pharmacy/visit-candidates", {"prescription_id": str(rx["prescription_id"])}, {11})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "pharmacy/coverages", {"patient": str(linked["outside"])}, {11})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "pharmacy/previsit-sheet", {"patient": str(linked["outside"])}, {11})
+
+
+def test_scope_enforcement_is_silent_for_office_wide_launches(db, linked):
+    # allowed=None ではガードは何もしない（コストも拒否もゼロ）
+    for route, params in (("visits", {"patient": str(linked["outside"])}),
+                          ("pharmacy/previsit-sheet", {"patient": str(linked["outside"])})):
+        try:
+            _read(db, route, params, None)
+        except ValueError as error:
+            assert "project_not_allowed" not in str(error)
+
+
+def test_all_clinical_routes_reject_direct_references_before_dispatch(db, linked):
+    import pharmacy_api
+    routes = set(homecare_api.READS) - homecare_api._SCOPE_AWARE_READS
+    routes.update(f"pharmacy/{route}" for route in pharmacy_api.READS)
+    for route in sorted(routes):
+        for key in ("patient", "patient_id"):
+            with pytest.raises(ValueError, match="project_not_allowed"):
+                _read(db, route, {key: str(linked["outside"])}, {11})
+
+
+def test_indirect_id_reads_follow_the_same_rule(db, linked):
+    """Record-id references resolve to their patient: prescription, visit, absence and copy review."""
+    actor = linked["actor"]
+    rx = historical(db, {"patient_id": linked["outside"], "issued_on": "2026-01-01",
+                            "lines": [{"drug_name": "合成薬"}]}, actor=actor)
+    visit = visits.create(db, REGISTRY, {"patient_id": linked["outside"], "kind": "pharmacy.home_visit",
+                                         "visit_date": "2026-11-24", "staff_id": actor}, actor=actor)
+    absence = homecare_api.write(db, "absence.start",
+                                 {"actor": actor, "values": {"patient_id": linked["outside"], "kind": "hospital",
+                                                             "started_on": "2026-11-20"}},
+                                 registry=REGISTRY, allowed=None, mcs_patients=lambda: ROOMS)["record"]
+    for body in ({"id": rx["prescription_id"]}, {"values": {"patient_id": linked["outside"]}},
+                 {"values": {"patient_id": linked["inside"], "copied_from": rx["prescription_id"]}}):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _write(db, "pharmacy/prescription.preview", body, {11})
+    probes = (
+        ("pharmacy/prescription-copy", {"id": str(rx["prescription_id"]), "format": "full"}),
+        ("pharmacy/visit-candidates", {"prescription_id": str(rx["prescription_id"])}),
+        ("pharmacy/episodes", {"visit": str(visit["visit_id"])}),
+        ("history/visit", {"id": str(visit["visit_id"])}),
+        ("visit-move-preview", {"id": str(visit["visit_id"])}),
+        ("visit-batches", {"visit": str(visit["visit_id"])}),
+        ("absence-visits", {"absence": str(absence["absence_id"])}),
+    )
+    for route, params in probes:
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _read(db, route, params, {11})
+    # スコープ内患者の同じ参照は通ること（誤拒否がないこと）を処方で確認
+    rx_in = historical(db, {"patient_id": linked["inside"], "issued_on": "2026-01-01",
+                            "lines": [{"drug_name": "合成薬"}]}, actor=actor)
+    answer = _read(db, "pharmacy/prescription-copy", {"id": str(rx_in["prescription_id"]), "format": "full"}, {11})
+    assert answer is not None

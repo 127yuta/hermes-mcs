@@ -1027,6 +1027,29 @@ class PatientChannelsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "project_not_allowed"):
                 get(part=part)
 
+    def test_sheet_missing_room_never_returns_patient_details(self):
+        app, db, patient = self._sheet_app()
+
+        def missing(**params):
+            result = local_chat_homecare.answer(app, "GET", "sheet-timeline", urlencode(params))
+            echo = {"patient_id": patient} if "patient" in params else {}
+            self.assertEqual(result, {"patient": echo, "mcs": {"project_id": None}})
+
+        missing(patient=patient, project=33)
+        missing(patient=patient, project=22)
+        missing(project=22)
+        app.allowed = {33}
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            missing(patient=patient)
+        app.allowed = None
+        db.execute("UPDATE mcs_patient_channels SET hold_reason='identity_changed' WHERE project_id=11")
+        db.commit()
+        missing(patient=patient, project=11)
+        missing(project=11)
+        for route, extra in (("sheet-post", "&message=1&part=evidence"), ("sheet-brief", "")):
+            with self.subTest(route=route), self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                local_chat_homecare.answer(app, "GET", route, "project=11" + extra)
+
     def test_patient_timeline_checks_the_live_link_scope_cursor_and_access_log_for_each_page(self):
         app, db, patient = self._sheet_app()
         # Compare the entire response including snapshot_age_s at a fixed moment.

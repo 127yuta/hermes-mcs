@@ -446,3 +446,30 @@ def _record(db, patient_id, project_id, action, actor, reason, kind, reviewed=()
                        [(cursor.lastrowid, pid) for pid in reviewed if pid != project_id])
         event["projects"] = list(reviewed)
     audit(db, actor, f"patient.{action}_mcs", patient_id, None, event)
+
+
+def patient_in_scope(db, patient_id, allowed):
+    """A restricted launch reaches a patient only when one of their linked rooms is inside its scope.
+
+    ``allowed`` None is the whole office and reaches everyone. An unlinked patient is outside every
+    restricted scope, matching the name-hiding rule of office-wide lists (#1147)."""
+    if allowed is None:
+        return True
+    return any(row["project_id"] in allowed for row in current_rows(db, patient_id=patient_id))
+
+
+def require_patient_scope(db, patient_id, allowed):
+    """Refuse a patient outside the launch scope with the fixed ``project_not_allowed``."""
+    if positive(patient_id) and not patient_in_scope(db, patient_id, allowed):
+        raise ValueError("project_not_allowed")
+
+
+def require_row_patient_scope(db, table, key, row_id, allowed):
+    """The scope guard for an endpoint that names its patient indirectly (#1147): resolve the row's patient
+    and refuse it when out of scope. A missing row is left to the endpoint's own ``not_found``. ``table`` and
+    ``key`` are fixed literals at the call sites, never request input."""
+    if allowed is None or not positive(row_id):
+        return
+    row = db.execute(f"SELECT patient_id FROM {table} WHERE {key}=?", (row_id,)).fetchone()
+    if row is not None:
+        require_patient_scope(db, row["patient_id"], allowed)

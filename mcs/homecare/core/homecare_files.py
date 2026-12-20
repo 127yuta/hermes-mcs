@@ -7,6 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import homecare_links
 import homecare_settings
 from homecare_content import MAX_SIZE, read_verified
 from homecare_records import InvalidFields, calendar_date, record_id, require_actor, text_field
@@ -306,14 +307,17 @@ def withdraw(db, file_id, *, actor):
         return withdraw_tx(db, file_id, actor=actor)
 
 
-def serve(db, file_id, *, actor):
+def serve(db, file_id, *, actor, allowed=None):
     """``(row, bytes)`` of one file with its view recorded; content is read and verified outside the write lock."""
     require_actor(db, actor)
     row = db.execute("SELECT * FROM patient_files WHERE file_id=? AND withdrawn_at IS NULL", (file_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
+    homecare_links.require_patient_scope(db, row["patient_id"], allowed)
     content = read_verified(root_for(db), row["sha256"], row["size"])
     with transaction(db):
+        # The room may have been unlinked or put on hold during the disk read.
+        homecare_links.require_patient_scope(db, row["patient_id"], allowed)
         return serve_tx(db, file_id, actor=actor, _content=content)
 
 

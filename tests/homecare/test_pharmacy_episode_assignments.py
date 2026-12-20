@@ -46,23 +46,28 @@ class EpisodeAssignments(unittest.TestCase):
         return homecare_api.read(self.db, "pharmacy/" + route, {key: str(value) for key, value in params.items()},
                                  registry=REGISTRY, allowed=allowed)
 
-    def test_office_list_masks_other_rooms_and_unlinked_names_but_keeps_patient_details(self):
+    def test_office_list_masks_other_rooms_and_unlinked_names_and_refuses_outside_details(self):
         one = self.assignment(101, "09:00")
         two = self.assignment(102, "10:00")
         three = self.assignment(None, "11:00")
         self.assertEqual(self.read("work-items", assignee=self.staff)["items"], [three, two, one])
         scoped = self.read("work-items", {101}, assignee=self.staff, status="open")["items"]
         self.assertEqual(scoped, [three | {"patient_name": None}, two | {"patient_name": None}, one])
-        self.assertEqual(self.read("work-items", set(), episode=two["episode_id"], patient="")["items"], [scoped[1]])
-        self.assertEqual(self.read("work-items", {101}, patient=two["patient_id"])["items"], [two])
         visit = two["visit_id"]
-        self.assertIsNone(self.read("episodes", {101}, visit=visit)["episode"]["patient_name"])
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.read("work-items", set(), episode=two["episode_id"], patient="")
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.read("work-items", {101}, patient=two["patient_id"])
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.read("episodes", {101}, visit=visit)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.read("episodes", {101}, visit=visit, patient=two["patient_id"])
         self.assertEqual(self.read("episodes", {102}, visit=visit)["episode"]["patient_name"], "合成同名")
-        specific = self.read("episodes", {101}, visit=visit, patient=two["patient_id"])["episode"]
-        self.assertEqual(specific, self.read("episodes", {101}, patient=two["patient_id"])["items"][0])
+        specific = self.read("episodes", {102}, visit=visit, patient=two["patient_id"])["episode"]
+        self.assertEqual(specific, self.read("episodes", {102}, patient=two["patient_id"])["items"][0])
         self.assertEqual(specific["patient_name"], "合成同名")
         with self.assertRaisesRegex(ValueError, "not_found"):
-            self.read("episodes", {101}, visit=visit, patient=one["patient_id"])
+            self.read("episodes", {101, 102}, visit=visit, patient=one["patient_id"])
 
     def summary(self, registry=REGISTRY):
         return homecare_api.read(self.db, "staff-offboarding", {"actor": str(self.actor), "staff_id": str(self.staff)},

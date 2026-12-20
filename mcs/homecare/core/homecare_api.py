@@ -108,6 +108,27 @@ def _empty_list(*_args, **_kwargs):
 
 
 
+# Register, linking and collaboration reads apply their own visibility rules.
+_SCOPE_AWARE_READS = frozenset({
+    "patient", "patients", "sheet", "linked", "link-candidates", "mcs-context", "scope",
+    # The collab subsystem scopes its rows by project itself: task/message lists and the candidates
+    # read answer with the in-scope rows only, which their tests pin.
+    "tasks", "task", "patient-collab", "messages", "message", "professional-candidates",
+})
+
+
+def _require_patient_params_in_scope(db, allowed, params):
+    """Check direct references before dispatch. Handlers validate malformed ids."""
+    if allowed is None:
+        return
+    for key in ("patient", "patient_id"):
+        try:
+            patient_id = _id(params.get(key))
+        except ValueError:
+            continue
+        links.require_patient_scope(db, patient_id, allowed)
+
+
 @_module_errors
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
@@ -122,10 +143,13 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
     if route == "file":
         # Serving writes the view record first; a file whose view cannot be recorded is never returned.
         viewer = params.get("actor")
-        row, content = homecare_files.serve(db, _id(params.get("id")), actor=int(viewer) if viewer else None)
+        file_id = _id(params.get("id"))
+        row, content = homecare_files.serve(db, file_id, actor=int(viewer) if viewer else None, allowed=allowed)
         return homecare_outputs.OutputPayload(content, homecare_files.MIMES[row["format"]],
                                      (("Content-Disposition", f"inline; filename=\"file.{row['format']}\""),))
     with read_snapshot(db):
+        if route not in _SCOPE_AWARE_READS:
+            _require_patient_params_in_scope(db, allowed, params)
         spec = READS.get(route)
         if spec is not None:
             ctx = homecare_registry.context(registry=registry, mcs_patients=visible_rooms,
@@ -233,6 +257,7 @@ def _read_external_visits(db, params, ctx):
 
 def _read_external_visit_occurrences(db, params, ctx):
     patient = params.get("patient")
+    links.require_row_patient_scope(db, "external_visits", "external_id", _id(params.get("id")), ctx.allowed)
     row = external.get(db, _id(params.get("id")))
     if patient in (None, ""):
         return {"dates": external.occurrences(row)}
@@ -334,6 +359,7 @@ def _read_visit_move_preview(db, params, ctx):
                "status": "planned", "visit_date": None, "start_time": None, "staff_id": None}
     else:
         row = visits.visit(db, _id(params["id"]))
+        links.require_patient_scope(db, row["patient_id"], ctx.allowed)
     day = params.get("visit_date") or row["visit_date"]
     if not records.calendar_date(day):
         raise ValueError("bad_request")
@@ -406,6 +432,7 @@ def _read_series(db, params, ctx):
 
 
 def _read_history_visit(db, params, ctx):
+    links.require_row_patient_scope(db, "visits", "visit_id", _id(params.get("id")), ctx.allowed)
     return homecare_history.of_visit(db, _id(params.get("id")), offset=records.page_offset(params))
 
 
@@ -517,12 +544,8 @@ def _read_sheet_timeline(db, params, ctx):
     shortcut = "shortcut" in params
     if shortcut and (params["shortcut"] != "1" or cursor is not None or expected is None):
         raise ValueError("bad_request")
-    if cursor or shortcut:
-        patient = {"patient_id": patient_id}
-    else:
-        row = records.get(db, "patient", patient_id)
-        patient = {key: row[key] for key in ("patient_id", "name", "kana", "status", "birth_date")}
-    missing = {"patient": patient, "mcs": {"project_id": None}}
+    # Echo only the caller's own identifier until the current room has been verified.
+    missing = {"patient": {"patient_id": patient_id} if "patient" in params else {}, "mcs": {"project_id": None}}
     if not projects or expected is not None and expected not in projects:
         return missing
     with ctx.sheet_reader(projects) as (rooms, render):
@@ -531,6 +554,10 @@ def _read_sheet_timeline(db, params, ctx):
         if not project or expected is not None and project != expected:
             return missing
         timeline = render(channel, timeline=True, cursor=cursor)
+        patient = {"patient_id": patient_id}
+        if not cursor and not shortcut:
+            row = records.get(db, "patient", patient_id)
+            patient = {key: row[key] for key in ("patient_id", "name", "kana", "status", "birth_date")}
         if shortcut:
             channel = {key: channel[key] for key in ("project_id", "project_ids", "kind") if key in channel}
         # The browser checks the envelope's generation before it accepts any part of an MCS response.
@@ -637,12 +664,17 @@ def _read_visit_batches(db, params, ctx):
         if params.get("kind") != "core.absence" or visit or absence or params.get("date"):
             raise ValueError("bad_request")
         return {"items": homecare_visit_batches.absence_history(db, _id(params.get("patient")))}
+    if visit not in (None, ""):
+        links.require_row_patient_scope(db, "visits", "visit_id", _id(visit), ctx.allowed)
+    if absence not in (None, ""):
+        links.require_row_patient_scope(db, "patient_absences", "absence_id", _id(absence), ctx.allowed)
     return {"items": homecare_visit_batches.list_batches(db, visit_id=None if visit in (None, "") else _id(visit),
                                                          day=params.get("date"), kind=params.get("kind"),
                                                          absence_id=None if absence in (None, "") else _id(absence))}
 
 
 def _read_absence_visits(db, params, ctx):
+    links.require_row_patient_scope(db, "patient_absences", "absence_id", _id(params.get("absence")), ctx.allowed)
     return homecare_absences.planned_visits(db, _id(params.get("absence")))
 
 
@@ -1204,7 +1236,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     module, _, sub_op = op.partition("/")
     if sub_op:
         api = registry.module(module).api
-        if op in homecare_write_requests.DATED_MODULE_OPS and "request_key" in body:
+        if op == "pharmacy/prescription.preview" or (
+                op in homecare_write_requests.DATED_MODULE_OPS and "request_key" in body):
             return api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
                              staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
         return api.write(db, sub_op, body, actor=body.get("actor"), registry=registry)
@@ -2322,4 +2355,3 @@ def error_body(exc):
     if getattr(exc, "request_key_unused", False):
         body["request_key_unused"] = True
     return body
-
