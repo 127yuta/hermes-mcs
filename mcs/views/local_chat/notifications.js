@@ -271,12 +271,19 @@ function collabStaffNames() {
   };
 }
 
-function buildMentionCandidates(query) {
+function mentionStaff(participants) {
+  return collabStaff().filter(s => s.id !== hc.actor && (!participants || participants.has(s.id)));
+}
+
+function buildMentionCandidates(query, participants) {
   const q = String(query || "").trim().toLowerCase();
-  const base = [
+  const groups = participants ? [] : [
     {token: "@当番", sub: "現在当番中の職員へ通知"},
     {token: "@全員", sub: "在籍職員全員へ通知"},
-    ...collabStaff().filter(s => s.id !== hc.actor).map(s => ({
+  ];
+  const base = [
+    ...groups,
+    ...mentionStaff(participants).map(s => ({
       token: "@" + s.label, sub: s.kana || "在籍職員",
       search: [s.label, s.compact, s.kana].join(" ").toLowerCase(),
     })),
@@ -285,7 +292,7 @@ function buildMentionCandidates(query) {
 }
 
 // Inline @mention autocomplete popup attached to a textarea wrapper.
-function attachMentionAutocomplete(textarea) {
+function attachMentionAutocomplete(textarea, participants) {
   const host = el("div", null, "mention-autocomplete-wrap");
   const popup = el("div", null, "mention-suggest", {role: "listbox", "aria-label": "メンション候補", hidden: true});
   let items = [];
@@ -339,6 +346,7 @@ function attachMentionAutocomplete(textarea) {
         },
       );
       opt.addEventListener("pointerdown", ev => {
+        if (ev.pointerType === "touch") return;
         ev.preventDefault();
         applyChoice(idx);
       });
@@ -364,7 +372,7 @@ function attachMentionAutocomplete(textarea) {
     const query = m[2] || "";
     matchStart = pos - rawToken.length;
     matchEnd = pos;
-    items = buildMentionCandidates(query);
+    items = buildMentionCandidates(query, participants);
     activeIndex = 0;
     renderPopup();
   };
@@ -415,17 +423,18 @@ function attachMentionAutocomplete(textarea) {
   return host;
 }
 
-function mentionQuickBar(textarea) {
+function mentionQuickBar(textarea, participants) {
+  const people = mentionStaff(participants).slice(0, 8);
+  if (participants && !people.length) return "";
   const bar = el("div", null, "collab-quick-tokens", el("span", "宛先挿入:", "hc-quiet"));
-  for (const token of ["@当番", "@全員"]) {
+  for (const token of participants ? [] : ["@当番", "@全員"]) {
     bar.append(el("button", token, "chip chip-info", {
       type: "button",
       title: token === "@当番" ? "現在当番中の職員をメンション" : "在籍職員全員をメンション",
       onclick: () => insertAtCursor(textarea, token),
     }));
   }
-  for (const {id, label} of collabStaff().slice(0, 8)) {
-    if (id === hc.actor) continue;
+  for (const {label} of people) {
     const token = "@" + label;
     bar.append(el("button", token, "chip chip-muted", {type: "button", onclick: () => insertAtCursor(textarea, token)}));
   }

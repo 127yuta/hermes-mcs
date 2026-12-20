@@ -794,6 +794,9 @@ function buildMessageCard(msg, handlers) {
 
   // Thread replies section (declared before actionRow so "引用返信" can target replyInput directly)
   const replies = msg.replies || [];
+  const participants = msg.channel === "direct"
+    ? new Set([msg.author_staff_id, ...(msg.mentions || []).map(m => m.staff_id)])
+    : null;
   const defaultOpen = Boolean(focused || (replies.length > 0 && replies.length <= 4));
   const thread = el("details", null, "collab-thread", {
     open: preserveThreadOpen != null ? Boolean(preserveThreadOpen) : defaultOpen,
@@ -983,6 +986,8 @@ function buildMessageCard(msg, handlers) {
       repActions.append(el("button", "編集", "text-button", {
         type: "button",
         onclick: () => {
+          const existing = repBodyWrap.querySelector("textarea");
+          if (existing) return existing.focus();
           const rf = el("form", null, "collab-edit-form");
           const rb = el("textarea", null, "", {rows: "2", maxlength: "2000", required: true, value: rep.body});
           const rs = el("button", null, "button button-primary", el("span", "保存"), {type: "submit"});
@@ -990,7 +995,7 @@ function buildMessageCard(msg, handlers) {
             type: "button",
             onclick: () => leaveEditors(rf, () => repBodyWrap.replaceChildren(renderRichMessageBody(rep.body, {compact: true})), {closing: true}),
           });
-          rf.append(attachMentionAutocomplete(rb), el("div", null, "card-actions", rs, rc));
+          rf.append(attachMentionAutocomplete(rb, participants), el("div", null, "card-actions", rs, rc));
           const resetRepEdit = guardForm(rf, "返信の編集");
           bindCtrlEnterSubmit(rb, rf);
           rf.onsubmit = async ev => {
@@ -1034,7 +1039,7 @@ function buildMessageCard(msg, handlers) {
 
   const replySubmit = el("button", null, "button", el("span", "返信を送信"), {type: "submit"});
   const replyResend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
-  replyForm.append(attachMentionAutocomplete(replyInput), mentionQuickBar(replyInput),
+  replyForm.append(attachMentionAutocomplete(replyInput, participants), mentionQuickBar(replyInput, participants),
     el("div", null, "card-actions", replySubmit, replyResend));
   const resetReply = guardForm(replyForm, "メッセージの返信");
   const actor = hc.actor;

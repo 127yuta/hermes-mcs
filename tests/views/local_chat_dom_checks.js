@@ -18378,6 +18378,31 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(options[0].token, "@合成花子（職員ID 2）");
       assert.equal(options[1].token, "@合成 花子（職員ID 3）");
       assert.match(content(run('mentionQuickBar(el("textarea"))')), /@合成 花子（職員ID 3）/);
+      const direct = run("buildMessageCard")({
+        message_id: 702, channel: "direct", body: "合成本文", author_staff_id: 1, author_name: "合成太郎",
+        mentions: [{staff_id: 2, name: "合成花子"}], created_at: 1793491200,
+        replies: [{message_id: 703, author_staff_id: 1, author_name: "合成太郎", body: "合成返信", created_at: 1793491201}],
+      }, {staffName: run("collabStaffNames()")});
+      const quick = direct.querySelector(".collab-quick-tokens");
+      assert.equal(quick.querySelectorAll("button").length, 1);
+      assert.match(content(quick), /職員ID 2/);
+      const edit = direct.querySelector(".collab-reply-actions").querySelectorAll("button").find(b => content(b) === "編集");
+      edit.onclick();
+      const editor = direct.querySelector(".collab-edit-form").querySelector("textarea");
+      editor.value = "編集中 @";
+      edit.onclick();
+      assert.equal(direct.querySelector(".collab-edit-form").querySelector("textarea"), editor);
+      assert.equal(editor.value, "編集中 @");
+      editor.selectionStart = editor.value.length;
+      editor.listeners.input({});
+      const suggestions = direct.querySelectorAll(".mention-suggest-item");
+      assert.equal(suggestions.length, 1);
+      const choice = suggestions[0];
+      choice.listeners.pointerdown({pointerType: "touch", preventDefault() {}});
+      assert.equal(editor.value, "編集中 @");
+      choice.onclick({preventDefault() {}});
+      assert.equal(editor.value, "編集中 @合成花子（職員ID 2） ");
+      assert.equal(run('buildMentionCandidates("", new Set()).length'), 0);
       const examine = run("line => textMentions(line, buildMentionMatcher())");
       assert.equal(examine("＠合成花子様。")[0].ambiguous, true);
       assert.equal(examine("@合成花子（職員ID 2）")[0].ambiguous, false);
