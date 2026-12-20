@@ -367,9 +367,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const doFrom = async source => {
     if (doReading) return;
     const actor = hc.actor;
+    // Anything typed by hand is asked about first: the drugs, and the heading 前回Do writes over (the received time
+    // the screen filled is not the staff's own).
     const entered = grid.rows().filter(row => row.inputs.drug_name.value.trim()).length;
-    if (entered && !await reviewAction({title: `入力中の${entered}行を置き換えますか？`, fields: [identity(), ["前回Do", doLabel(source)]],
-      description: "入れた剤と薬剤を、前回の処方の内容に置き換えます。処方日は空欄になります。", accept: "置き換える"})) return;
+    const heading = [issued, institution, department, prescriber, kind, note].some(input => String(input.value ?? "").trim());
+    if ((entered || heading) && !await reviewAction({title: entered ? `入力中の${entered}行を置き換えますか？` : "入力中の内容を置き換えますか？",
+      fields: [identity(), ["前回Do", doLabel(source)]],
+      description: "入れた剤と薬剤、医療機関・診療科・処方医・定期/臨時・メモを、前回の処方の内容に置き換えます。処方日は空欄になります。",
+      accept: "置き換える"})) return;
     if (!form.isConnected || actor !== hc.actor) return;
     if (doReading) return;
     // What the read is laid over: the rows as typed (every edit counts) and the record as saved (a save while it reads
