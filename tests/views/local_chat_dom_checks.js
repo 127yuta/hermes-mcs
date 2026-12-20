@@ -5680,6 +5680,14 @@ async function checkChatA2OneColumnPerPatient() {
     assert.equal(a2Mounted(), 2, "one patient column on the page");
     assert.equal(a2Hash(), "11", "the link names the unit once");
 
+    paired.on = false;
+    await a1Run("refreshChatDeck(() => true)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "a same-generation split forgets room 22 even when absent from the feed");
+    paired.on = true;
+
     await a2Close(saved);
     await a1Open(api);
     incomplete();
@@ -5710,8 +5718,10 @@ async function checkChatA2OneColumnPerPatient() {
     sandbox.location.hash = "#screen=chats&cols=22,11";
     await a1Run("restoreScreenFromHash()");
     await a1Flush();
-    await a1Run("focusChatColumn(22)");
+    a1Run("focusChatColumn(22); openChatSwitcher()");
+    const waitingRow = document.getElementById("chat-switcher").querySelectorAll(".chat-switcher-section")[1].querySelector(".chat-switcher-row");
     await a1Flush();
+    waitingRow.onclick();
     assert.equal(a2Columns(), "feed,p11", "the shown room's answer merges the pair");
     assert.equal(a2OpenRows(), 1, "「開いている患者」 lists the patient once");
     assert.equal(a1Run("chatWorkspace.activeKey"), "p11", "the selection follows to the merged column");
@@ -6433,6 +6443,14 @@ async function checkChatPatientInfo() {
     await pending;
     assert.deepEqual(picked, [31], "a shared room, missing link or superseded request cannot select a person");
     assert.equal(button.disabled, false);
+    header = new Promise(done => {resolve = done;});
+    const beforePost = button.onclick();
+    await a1Run("openDetail({project_id: 102, message_id: 10}, {fromEvidence: true})");
+    assert.equal(a1Run("state.detailProject"), 102);
+    resolve({kind: "patient_room", patient: {patient_id: 33}});
+    await beforePost;
+    assert.deepEqual(picked, [31], "a later post detail supersedes the patient link");
+    a1Run("closeDetail()");
     header = new Promise(done => {resolve = done;});
     const delayed = button.onclick();
     await a1Col("p101").querySelector(".chat-review-open").onclick();

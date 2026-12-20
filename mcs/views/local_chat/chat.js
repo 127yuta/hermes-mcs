@@ -3184,6 +3184,10 @@ function chatLearnUnits(data, column) {
   const valid = id => Number.isSafeInteger(id) && id > 0;
   if (column) {
     const ids = data.project_ids.filter(valid);
+    // A column names the whole unit, including when a room has left it since the last read.
+    for (const [room, unit] of chatRoomUnits) {
+      if (unit === ids[0] && !ids.includes(room)) chatRoomUnits.delete(room);
+    }
     for (const id of ids) chatRoomUnits.set(id, ids[0]);
   }
   for (const row of rows) if (valid(row.unit_id) && valid(row.project_id)) chatRoomUnits.set(row.project_id, row.unit_id);
@@ -3377,6 +3381,7 @@ function openChatSwitcher() {
   const body = el("div", null, "chat-switcher-list");
   const choose = key => {
     closeChatSwitcher();
+    if (!chatWorkspace.columns.includes(key)) return;
     setActiveChatColumn(key);
     chatFocusHead(chatColumnState.get(key));
   };
@@ -3393,7 +3398,8 @@ function openChatSwitcher() {
     const name = chatColumnName(cs);
     const row = chatSwitcherRow(name, chatSubIds(chatPatientRow(cs.project), cs.project, name),
       {current: key === chatWorkspace.activeKey, note: cs.stale ? "表示すると更新" : null});
-    row.onclick = () => choose(key);
+    const project = cs.project;
+    row.onclick = () => choose(chatWorkspace.columns.includes(key) ? key : chatKey(project));
     open.append(row);
   }
   body.append(open);
@@ -4115,7 +4121,8 @@ function chatPatientInfoButton(cs) {
   button.onclick = async () => {
     if (button.disabled || !scopeAllowsProject(cs.project)) return;
     const turn = ++chatOpenTurn, scope = chatScopeSig(), project = cs.project, request = hc.linkRequest;
-    const current = () => turn === chatOpenTurn && button.isConnected && chatColumnShown(cs) &&
+    const detail = state.detailRequest;
+    const current = () => turn === chatOpenTurn && detail === state.detailRequest && button.isConnected && chatColumnShown(cs) &&
       request === hc.linkRequest && chatScopeSig() === scope && cs.project === project && scopeAllowsProject(project);
     button.disabled = true;
     try {
