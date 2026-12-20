@@ -107,6 +107,45 @@ def _empty_list(*_args, **_kwargs):
 
 
 
+# Reads that implement their own scope answer instead of the central refusal of #1147: the register and
+# the linking workflow must reach patients outside the launch scope and scrub the MCS-derived parts
+# (``mcs_state: out_of_scope``, stripped history rows). Their behavior is pinned by test_mcs_patient_import
+# and test_patient_channel_scope. Clinical records — visits, histories, files, and every module route —
+# have no such scrubbing and fall under the central guard.
+_SCOPE_AWARE_READS = frozenset({
+    "patient", "patients", "sheet", "linked", "link-candidates", "mcs-context", "scope",
+    # The collab subsystem scopes its rows by project itself: task/message lists and the candidates
+    # read answer with the in-scope rows only, which their tests pin.
+    "tasks", "task", "patient-collab", "messages", "message", "professional-candidates",
+})
+
+
+def _positive_int(value):
+    """A positive integer id from a query string or JSON value; anything else is None here and left to the handlers."""
+    if isinstance(value, str) and value.isdecimal():
+        value = int(value)
+    return value if type(value) is int and value > 0 else None
+
+
+def _require_patient_params_in_scope(db, allowed, *mappings):
+    """Refuse every direct patient reference outside the launch scope, for one read's params or one write's body.
+
+    The central guard of #1147: any endpoint reached through the core dispatch answers ``project_not_allowed``
+    for an out-of-scope ``patient``/``patient_id`` before its own validation runs, however the rest of the
+    request is shaped. Ids that are missing or malformed are skipped — the endpoint's own validation answers
+    those. Endpoints that name their patient indirectly (a prescription or visit id) resolve and check in
+    their handler with ``links.require_patient_scope``."""
+    if allowed is None:
+        return
+    for mapping in mappings:
+        if not isinstance(mapping, dict):
+            continue
+        for key in ("patient", "patient_id"):
+            patient_id = _positive_int(mapping.get(key))
+            if patient_id is not None:
+                links.require_patient_scope(db, patient_id, allowed)
+
+
 @_module_errors
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
@@ -121,10 +160,13 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
     if route == "file":
         # Serving writes the view record first; a file whose view cannot be recorded is never returned.
         viewer = params.get("actor")
+        links.require_row_patient_scope(db, "patient_files", "file_id", _id(params.get("id")), allowed)
         row, content = homecare_files.serve(db, _id(params.get("id")), actor=int(viewer) if viewer else None)
         return homecare_outputs.OutputPayload(content, homecare_files.MIMES[row["format"]],
                                      (("Content-Disposition", f"inline; filename=\"file.{row['format']}\""),))
     with read_snapshot(db):
+        if route not in _SCOPE_AWARE_READS:
+            _require_patient_params_in_scope(db, allowed, params)
         spec = READS.get(route)
         if spec is not None:
             ctx = homecare_registry.context(registry=registry, mcs_patients=visible_rooms,
@@ -234,6 +276,7 @@ def _read_external_visits(db, params, ctx):
 
 def _read_external_visit_occurrences(db, params, ctx):
     patient = params.get("patient")
+    links.require_row_patient_scope(db, "external_visits", "external_id", _id(params.get("id")), ctx.allowed)
     row = external.get(db, _id(params.get("id")))
     if patient in (None, ""):
         return {"dates": external.occurrences(row)}
@@ -406,6 +449,7 @@ def _read_series(db, params, ctx):
 
 
 def _read_history_visit(db, params, ctx):
+    links.require_row_patient_scope(db, "visits", "visit_id", _id(params.get("id")), ctx.allowed)
     return homecare_history.of_visit(db, _id(params.get("id")), offset=records.page_offset(params))
 
 

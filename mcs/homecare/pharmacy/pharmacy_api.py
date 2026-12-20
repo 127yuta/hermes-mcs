@@ -132,6 +132,7 @@ def _read_visit_candidates(db, params, ctx):
     rx = params.get("prescription_id")
     if not rx:
         raise ValueError("bad_request")
+    homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", int(rx), ctx.allowed)
     return {"candidates": pharmacy_visit_candidates.candidates(db, ctx.registry, int(rx))}
 
 
@@ -169,6 +170,7 @@ def _read_visit_records(db, params, ctx):
 
 
 def _read_visit_record_revisions(db, params, ctx):
+    homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", _id(params.get("id")), ctx.allowed)
     return {"revisions": records_reports.revisions(db, _id(params.get("id")))}
 
 
@@ -184,6 +186,8 @@ def _read_reports(db, params, ctx):
 
 def _read_report_document(db, params, ctx):
     selected = "patient_id" in params or "version" in params
+    if not selected:
+        homecare_links.require_row_patient_scope(db, "pharmacy_reports", "report_id", _id(params.get("id")), ctx.allowed)
     return {"document": records_reports.render_report_html(
         db, _id(params.get("id")), patient_id=_id(params.get("patient_id")) if selected else None,
         expected_version=_id(params.get("version")) if selected else None)}
@@ -215,6 +219,7 @@ def _read_care_plans(db, params, ctx):
 
 def _read_care_plan_revisions(db, params, ctx):
     plan_id = _id(params.get("id"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_care_plans", "plan_id", plan_id, ctx.allowed)
     if "version" in params or "patient_id" in params or "revision_id" in params:
         care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
     if "revision_id" in params:
@@ -225,6 +230,7 @@ def _read_care_plan_revisions(db, params, ctx):
 def _read_care_plan_review(db, params, ctx):
     # 比較元は選択した計画。処方の比較と、その計画の更新後に新規作成した訪問記録を分けて返す。
     plan_id = _id(params.get("id"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_care_plans", "plan_id", plan_id, ctx.allowed)
     if "version" in params or "patient_id" in params:
         base = care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
     else:
@@ -397,6 +403,7 @@ def _read_cooperation_cases(db, params, ctx):
 
 def _read_cooperation_case(db, params, ctx):
     case_id = _id(params.get("id"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_cooperation_cases", "case_id", case_id, ctx.allowed)
     return {"record": cooperation.case(db, case_id), "events": cooperation.events_for_case(db, case_id)}
 
 
