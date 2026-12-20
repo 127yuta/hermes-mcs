@@ -134,13 +134,20 @@ def preview(db, registry, recipient_type, recipient_id, year_month, *, expected=
         raise Conflict("version_conflict")
     target = recipient(db, recipient_type, recipient_id)
     built = rows(db, registry, recipient_type, recipient_id, year_month, patients=patients)
+    # Issue and handover hashes cover every row, so compare like-for-like even when a restricted
+    # launch sees only in-scope rows — otherwise an unchanged partial schedule always looks changed.
+    comparison, partial = built, False
+    if patients is not None and recipient_type != "patient":
+        full = rows(db, registry, recipient_type, recipient_id, year_month)
+        partial = len(built) != len(full)
+        comparison = full
     key = (recipient_type, recipient_id, year_month)
     issued = db.execute("SELECT output_id,hash,at FROM schedule_output_summaries "
                         "WHERE recipient_type=? AND recipient_id=? AND month=?", key).fetchone()
     events = db.execute("SELECT handover_id,method,handed_on,created_at,reverses,hash "
                         "FROM schedule_handovers WHERE recipient_type=? AND recipient_id=? AND month=? "
                         "ORDER BY handover_id DESC", key).fetchall()
-    digest = _hash(built)
+    digest = _hash(comparison)
     reversed_ids = {row["reverses"] for row in events if row["reverses"] is not None}
     history = [{"id": entry["handover_id"], "method": entry["method"], "date": entry["handed_on"],
                 "at": entry["created_at"], "reversed": entry["handover_id"] in reversed_ids,
@@ -152,12 +159,10 @@ def preview(db, registry, recipient_type, recipient_id, year_month, *, expected=
     answer = {"schedule": built, "fields": fields, "recipient": target, "revision": revision,
               "handovers": history, "issued_at": issued["at"] if issued else None,
               "issue_changed": bool(issued and issued["hash"] != digest)}
-    if patients is not None and recipient_type != "patient":
+    if partial:
         # A partially visible schedule is read-only: issuing and handovers confirm every row, and the
         # printed document itself carries them all. Office-wide answers stay byte-identical (#1206).
-        full = rows(db, registry, recipient_type, recipient_id, year_month)
-        if len(built) != len(full):
-            answer["partial"] = True
+        answer["partial"] = True
     return answer
 
 

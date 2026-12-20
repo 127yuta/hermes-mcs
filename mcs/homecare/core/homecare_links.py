@@ -415,12 +415,18 @@ def patients_clause(patients, column):
     """SQL fragment and its values limiting ``column`` to the given patient set (#1206).
 
     The fragment starts with AND and is empty when ``patients`` is None (no filter); an empty set
-    matches nothing. ``column`` is a fixed literal at the call sites, never request input."""
+    matches nothing. ``column`` is a fixed literal at the call sites, never request input.
+    Large scopes are chunked below the lowest SQLite bind limit of any build (999 pre-3.32)."""
     if patients is None:
         return "", ()
     if not patients:
         return " AND 0 ", ()
-    return " AND " + column + " IN (" + ",".join("?" for _ in patients) + ") ", tuple(sorted(patients))
+    ids = sorted(patients)
+    if len(ids) <= 500:
+        return " AND " + column + " IN (" + ",".join("?" for _ in ids) + ") ", tuple(ids)
+    chunks = [ids[n:n + 500] for n in range(0, len(ids), 500)]
+    fragment = " OR ".join(column + " IN (" + ",".join("?" for _ in chunk) + ")" for chunk in chunks)
+    return " AND (" + fragment + ") ", tuple(ids)
 
 
 def scope_clause(db, allowed, column):

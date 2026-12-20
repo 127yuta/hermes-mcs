@@ -323,6 +323,39 @@ def test_partial_recipient_schedules_refuse_document_operations(world):
         write("handover.reverse", {"id": handover_id}, {11})
 
 
+def test_partial_schedule_change_flags_compare_like_for_like(world):
+    """#1206: issue and handover hashes cover every row, so a partial preview must compare against
+    all rows — an unchanged schedule is not 'changed', and a real change is still flagged."""
+    db, actor, inside, outside = world
+    month = TODAY[:7]
+    facility = _write(db, "facility.create", {"values": {"name": "合成ホーム"}, "actor": actor})["record"]["facility_id"]
+    for pid in (inside, outside):
+        _write(db, "residency.start", {"values": {"patient_id": pid, "facility_id": facility, "started_on": TODAY},
+                                       "actor": actor})
+        _visit(db, actor, pid)
+
+    def preview(allowed):
+        return _read(db, "recipient-schedule", {"recipient_type": "facility", "recipient_id": str(facility),
+                                                "month": month, "preview": "1"}, allowed)
+
+    target = {"recipient_type": "facility", "recipient_id": facility, "month": month}
+    _write(db, "recipient-schedule.issue", {"actor": actor, **target, "expected_preview": preview(None)["revision"]})
+    _write(db, "handover.record", {"actor": actor, "values": {**target, "method": "hand", "handed_on": TODAY},
+                                   "expected_preview": preview(None)["revision"]})
+
+    # 一部だけ見える確認版でも、変わっていない予定表は「発行後に変わった」と出ない
+    restricted = preview({11})
+    assert restricted["partial"] is True
+    assert restricted["issue_changed"] is False
+    assert restricted["handovers"][0]["same_schedule"] is True
+
+    # 範囲内の訪問が増えれば全行ベースの比較で確かに「変わった」と出る
+    _visit(db, actor, inside)
+    changed = preview({11})
+    assert changed["issue_changed"] is True
+    assert changed["handovers"][0]["same_schedule"] is False
+
+
 def test_in_scope_patient_recipient_documents_still_work(world):
     db, actor, inside, outside = world
     month = TODAY[:7]

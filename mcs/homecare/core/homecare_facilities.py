@@ -3,6 +3,7 @@ import re
 import string
 import time
 
+import homecare_links as links
 import homecare_store
 import homecare_records as records
 import homecare_visits as visits
@@ -574,13 +575,7 @@ def list_facilities(db, *, today=None, patients=None):
     today = today or visits.site_today()
     absent_on = ("EXISTS (SELECT 1 FROM patient_absences a WHERE a.patient_id=r.patient_id AND a.started_on<=? "
                  "AND (a.ended_on IS NULL OR a.ended_on>=?))")
-    if patients is None:
-        clause, scope_values = "", ()
-    elif patients:
-        clause = " AND r.patient_id IN (" + ",".join("?" for _ in patients) + ")"
-        scope_values = tuple(sorted(patients))
-    else:
-        clause, scope_values = " AND 0", ()
+    clause, scope_values = links.patients_clause(patients, "r.patient_id")
     facilities = [dict(row) for row in db.execute(
         "SELECT f.*,"
         f"(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id AND {RESIDENT_ON}{clause}) AS residents,"

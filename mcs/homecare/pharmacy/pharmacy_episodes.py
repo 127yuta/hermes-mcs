@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 
+import homecare_links
 from homecare_records import InvalidFields, calendar_date, get, optional_positive_id, require_actor, text_field, unknown_fields
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
@@ -89,11 +90,9 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
     """Work items, newest first. ``patients`` limits the rows to those patients (None all, empty none) (#1206)."""
     clauses, args = [], []
     if patients is not None:
-        if patients:
-            clauses.append("w.patient_id IN (" + ",".join("?" for _ in patients) + ")")
-            args.extend(sorted(patients))
-        else:
-            clauses.append("0")
+        fragment, values = homecare_links.patients_clause(patients, "w.patient_id")
+        clauses.append("1" + fragment)
+        args.extend(values)
     if patient_id is not None:
         clauses.append("w.patient_id=?")
         args.append(patient_id)

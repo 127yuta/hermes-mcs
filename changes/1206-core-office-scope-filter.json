@@ -10,7 +10,9 @@
     "同じ理由で、範囲外の訪問を一部でも含む巡回は制限した起動では読取り専用です。巡回の完了・中止・編集・入居者の追加は全訪問を対象にするため、画面には操作を出さず説明を表示します。訪問1件ごとの操作は従来どおり行えます。",
     "recipient-schedule の患者モードと building-candidates の candidate は、中央の範囲検査に見えないキー（recipient_id・candidate）で患者を指定するため、経路の内側で明示的に範囲を検査します。範囲外なら project_not_allowed で拒否します。",
     "visit-proposal は複数形の patients キーで患者を指定するため中央の検査に見えず、起動範囲の検査が事実上働いていませんでした。画面の表示の絞り込み（全体・自分の担当など）とは独立に、起動の範囲を患者ごとに検査するように修正しました。あわせて、予定案と相手別予定表の患者の選択欄には、起動範囲内の患者だけが並ぶようになりました（選べない患者が並ぶことはなくなります）。患者一覧の画面そのものは従来どおり全件を表示します。",
-    "件数やページの境界が絞り込み後の行と一致するよう、数える場所では SQL の中で絞り込みます。範囲内の行の内容と並び順に変更はありません。"
+    "件数やページの境界が絞り込み後の行と一致するよう、数える場所では SQL の中で絞り込みます。範囲内の行の内容と並び順に変更はありません。",
+    "制限した起動で一部だけ見える予定表の確認版は、発行・受け渡しの記録が全行のハッシュで照合するため、比較も全行で行います。変わっていない予定表に「発行後に変わった」と出ることはなく、範囲内の訪問の変更は確かに検出されます。",
+    "患者を絞り込む SQL の句は共有の生成に集約し、範囲内の患者が非常に多い起動でも SQLite のバインド数の上限を超えないよう、500件ごとに分けて結合します。薬局の連携・精算の一覧（#1218 で導入）も同じ生成に載せ替えました。"
   ],
   "refs": [
     "mcs/homecare/core/homecare_api.py",
@@ -26,6 +28,7 @@
     "mcs/homecare/core/homecare_visits.py",
     "mcs/homecare/pharmacy/pharmacy_api.py",
     "mcs/homecare/pharmacy/pharmacy_episodes.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation.py",
     "mcs/homecare/pharmacy/pharmacy_requirements.py",
     "mcs/views/local_chat/recipient_output.js",
     "mcs/views/local_chat/schedule.js",
