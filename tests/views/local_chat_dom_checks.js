@@ -19713,7 +19713,7 @@ async function checkPrescriptionMarksAndImport() {
 }
 
 // Design 4.5 (③'s inlet): groups and mixes read with a record follow the rows when a row is removed, and a mix left
-// with one member is undone, so the save passes the server's checks.
+// with one member is undone only after the reader approves its removal.
 async function checkPrescriptionPrepFollows() {
   const h = rxWorkspaceHarness();
   try {
@@ -19732,6 +19732,18 @@ async function checkPrescriptionPrepFollows() {
     }
     await form.onsubmit({preventDefault() {}});
     await settle();
+    assert.equal(h.updated().length, 0, "an unchecked release never removes a mix");
+    const release = review => review.controls.map(node => node.querySelector('[name="release_mixes"]')).find(Boolean);
+    const review = h.reviews.at(-1);
+    assert.ok(release(review).required && !release(review).checked);
+    assert.match(JSON.stringify(review.fields), /見本軟膏L 0.1%.*見本クリームM.*1:1/);
+    assert.match(form.grid.legend.querySelectorAll(".chip").map(node => node.textContent).join(" "), /混合1.*確認/);
+    form.grid.undo();
+    assert.equal(form.grid.collect().mixes[0].ratio_text, "1:1", "back and undo keep the ratio");
+    form.grid.removeRow(form.grid.rows().at(-1));
+    h.review(options => {release(options).checked = true; return options.collect();});
+    await form.onsubmit({preventDefault() {}});
+    await settle();
     const [, body] = h.updated()[0];
     assert.equal(JSON.stringify(body.values.lines.map(line => line.drug_name)), JSON.stringify(["見本錠B 10mg", "見本軟膏L 0.1%"]));
     assert.equal(JSON.stringify(body.values.prep_groups), JSON.stringify([{group_no: 1, kind: "one_pack", label: "包A", timings: ["morning"], note: "", positions: [1]}]),
@@ -19739,6 +19751,43 @@ async function checkPrescriptionPrepFollows() {
     assert.equal(JSON.stringify(body.values.mixes), "[]", "a mix of one drug is undone");
     assert.equal(JSON.stringify(body.values.lines.map(line => line.mix_no)), JSON.stringify([null, null]));
     assert.equal(JSON.stringify(body.values.lines.map(line => line.rp_no)), JSON.stringify([1, 2]));
+    assert.equal(body.values.lines[1].mixing, null, "the standalone mixing mark is gone too");
+    assert.doesNotMatch(form.grid.legend.querySelectorAll(".chip").map(node => node.textContent).join(" "), /混合/);
+    assert.equal(form.grid.collect().lines[1].mixing, null, "editing after a save cannot bring back the mark");
+
+    const rx = rxPreviousRecord({period_confirmed_at: null});
+    rx.lines[0].mixing = true; // Legacy standalone mark
+    rx.lines.push({...rx.lines[2], drug_name: "見本軟膏N"});
+    rx.rp_numbers.push(2);
+    Object.assign(rx.mixes[0], {ratio_text: "1:2:3", note: "見本の指示"});
+    const next = h.run("rxForm")(1, rx, () => {});
+    await settle();
+    const grid = next.grid, [, , first, second, third] = grid.rows();
+    grid.removeRow(second);
+    assert.equal(grid.collect().mixes.length, 0, "a three-drug ratio cannot apply to a pair");
+    grid.undo();
+    grid.split(second);
+    assert.equal(grid.collect().mixes.length, 0, "a split cannot keep a mix in two rps");
+    grid.joinPrevious(grid.rpOf(second));
+    assert.equal(grid.collect().mixes[0].note, "見本の指示");
+    grid.moveRow(first, null);
+    grid.moveRow(first, grid.rpOf(second));
+    assert.equal(grid.collect().mixes.length, 0, "reversing the order cannot reuse the ratio");
+    grid.moveRow(first, null);
+    grid.moveRow(second, grid.rpOf(first));
+    grid.moveRow(third, grid.rpOf(first));
+    assert.equal(grid.collect().mixes[0].ratio_text, "1:2:3", "moving all three in order keeps the original mix");
+    for (const row of [first, second, third]) grid.removeRow(row);
+    h.review(options => options.collect());
+    await next.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.updated().length, 1, "even a fully removed mix needs approval");
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /すべて外しました.*1:2:3.*見本の指示/);
+    h.review(options => {release(options).checked = true; return options.collect();});
+    await next.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.updated()[1][1].values.mixes.length, 0);
+    assert.equal(h.updated()[1][1].values.lines[0].mixing, true, "a legacy mark is independent of a numbered mix");
   } finally {h.restore();}
 }
 

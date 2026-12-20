@@ -129,24 +129,53 @@ function rxGrid(record, options = {}) {
   // A row operation by the staff is an edit, as typing is (a read laid over the form waits for it).
   const edited = () => {options.edited?.(); notify();};
 
-  function drawPrep(row) {
+  // A ratio is free text. Only the original drugs, in order and still in the same rp, can take it over.
+  const mixMember = row => ({key: row.dataset.key, name: row.inputs.drug_name.value.trim(),
+    code: row.dataset.code, system: row.dataset.system});
+  function mixChange(mix, members) {
+    if (!members.length) return "対象の薬剤をすべて外しました。";
+    if (members.length < 2 || members.length !== mix.members.length) return "対象の薬剤が変わりました。";
+    const rp = grid.rpOf(members[0]);
+    if (members.some(row => grid.rpOf(row) !== rp)) return "対象の薬剤が別の剤に分かれました。";
+    for (const [index, row] of members.entries()) {
+      const now = mixMember(row), was = mix.members[index];
+      if (now.key !== was.key) return "薬剤の並び順が変わりました。";
+      if (now.name !== was.name || now.code !== was.code || now.system !== was.system) return "薬剤名かコードが変わりました。";
+    }
+    return "";
+  }
+  grid.mixPlan = () => {
+    const changes = new Map(), numbers = new Map();
+    const rows = prep.mixes.length ? rps().flatMap(named) : [];
+    for (const mix of prep.mixes) {
+      const reason = mixChange(mix, rows.filter(row => row.line.mix_no === mix.mix_no));
+      if (reason) changes.set(mix.mix_no, {mix, reason});
+      else numbers.set(mix.mix_no, numbers.size + 1);
+    }
+    return {changes, numbers};
+  };
+  function drawPrep(row, changes) {
     const cell = row.parts.prep;
     if (RX_PREP.cell) {RX_PREP.cell(row, grid); return;}
     const marks = [];
     for (const group of prep.groups) {
       if (group.keys.includes(row.dataset.key)) marks.push(chip(group.label || `${RX_PREP_KINDS[group.kind] || "グループ"}${group.group_no}`, "info"));
     }
-    if (Number.isInteger(row.line.mix_no)) marks.push(chip(`混合${row.line.mix_no}`, "muted"));
+    if (Number.isInteger(row.line.mix_no)) {
+      const changed = changes.has(row.line.mix_no);
+      marks.push(chip(`混合${row.line.mix_no}${changed ? " 要確認" : ""}`, changed ? "warn" : "muted"));
+    }
     if (row.line.pack_exclusion) marks.push(chip(`包外（${RX_PACK_EXCLUSIONS[row.line.pack_exclusion] || "その他"}）`, "muted"));
     cell.replaceChildren(...marks);
   }
-  function drawLegend() {
+  function drawLegend(changes) {
     if (RX_PREP.legend) {RX_PREP.legend(legend, grid); return;}
     const parts = prep.groups.map(group => {
       const when = (group.timings || []).map(key => RX_TIMINGS[key]).filter(Boolean).join("・");
       return `${group.label || "グループ"}　${RX_PREP_KINDS[group.kind] || ""}${when ? `（${when}）` : ""}`;
     });
-    for (const mix of prep.mixes) parts.push(`混合${mix.mix_no}${mix.ratio_text ? `　${mix.ratio_text}` : ""}`);
+    for (const mix of prep.mixes) parts.push(changes.has(mix.mix_no) ? `混合${mix.mix_no}　解除の確認が必要です` :
+      `混合${mix.mix_no}${mix.ratio_text ? `　${mix.ratio_text}` : ""}`);
     legend.replaceChildren(...(parts.length ? [el("span", "調剤の指示", "rx-legend-title"), ...parts.map(text => el("span", text, "chip"))] : []));
     legend.hidden = !parts.length;
   }
@@ -166,8 +195,12 @@ function rxGrid(record, options = {}) {
       lines >= RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　上限の${RX_MAX_LINES}行です。追加や復元には空きが必要です。` :
         `薬剤 ${lines} / ${RX_MAX_LINES}`;
     if (pending) for (const input of Object.values(pending.inputs)) input.disabled = lines >= RX_MAX_LINES && !input.value;
-    for (const row of allRows()) drawPrep(row);
-    drawLegend();
+    drawPreparation();
+  }
+  function drawPreparation() {
+    const {changes} = grid.mixPlan();
+    for (const row of allRows()) drawPrep(row, changes);
+    drawLegend(changes);
   }
   grid.full = () => allRows().length >= RX_MAX_LINES;
 
@@ -199,6 +232,7 @@ function rxGrid(record, options = {}) {
     };
     row.refreshMarks = marks;
     row.drugChanged = () => {marks(); grid.rpOf(row)?.decide();};
+    row.inputs.drug_name.addEventListener("input", () => {if (row.line.mix_no) drawPreparation();});
     // A typed dose is what the totals and the daily amount are read from; a typed total is the person's own.
     row.inputs.dose.addEventListener("input", event => {if (!event?.rxFilled) grid.rpOf(row)?.doseChanged?.(row);});
     row.inputs.dose.addEventListener("blur", () => grid.rpOf(row)?.syncRead());
@@ -713,9 +747,9 @@ function rxGrid(record, options = {}) {
     const bodies = [...byRp.values()].map(group => rpBody(group));
     for (const body of bodies) fresh.before(body);
     if (!bodies.length) fresh.before(rpBody([]));
-    const keys = allRows().map(row => row.dataset.key);
+    const rows = allRows(), keys = rows.map(row => row.dataset.key);
     prep.groups = (groups || []).map(group => ({...group, keys: (group.positions || []).map(position => keys[position - 1]).filter(Boolean)}));
-    prep.mixes = (mixes || []).map(mix => ({...mix}));
+    prep.mixes = (mixes || []).map(mix => ({...mix, members: rows.filter(row => row.line.mix_no === mix.mix_no).map(mixMember)}));
     notify();
   };
   grid.reset = () => {
@@ -837,8 +871,8 @@ function rxGrid(record, options = {}) {
   };
 
   // ---- Saving: lines with their rp numbers, and the groups and mixes resolved to positions.
-  grid.collect = () => {
-    const lines = [], keys = [], rpOfKey = new Map();
+  grid.collect = ({changes, numbers} = grid.mixPlan()) => {
+    const lines = [], keys = [];
     let number = 0;
     for (const rp of rps()) {
       const rows = named(rp);
@@ -852,7 +886,6 @@ function rxGrid(record, options = {}) {
         lines.push({...own, ...shared, usage_read: rp.readOf(row), rp_no: number,
           total_quantity: quantity, total_unit: total && quantity != null ? row.inputs.total_unit.value.trim() : ""});
         keys.push(row.dataset.key);
-        rpOfKey.set(row.dataset.key, number);
       }
     }
     const prep_groups = [];
@@ -862,18 +895,28 @@ function rxGrid(record, options = {}) {
       prep_groups.push({group_no: prep_groups.length + 1, kind: group.kind, label: group.label ?? "", timings: group.timings || [],
         note: group.note ?? "", positions});
     }
-    // A mix needs two drugs of one rp; anything less is undone (the server refuses it).
-    const mixes = [], renumber = new Map();
+    // The preview and the save show the same proposed removal. Only the save asks the reader to approve it.
+    const mixes = [];
     for (const mix of prep.mixes) {
-      const members = lines.map((line, index) => [line, index]).filter(([line]) => line.mix_no === mix.mix_no);
-      const rpNumbers = new Set(members.map(([, index]) => rpOfKey.get(keys[index])));
-      if (members.length < 2 || rpNumbers.size !== 1) continue;
-      const mix_no = mixes.length + 1;
-      renumber.set(mix.mix_no, mix_no);
-      mixes.push({mix_no, rp_no: [...rpNumbers][0], ratio_text: mix.ratio_text ?? "", note: mix.note ?? ""});
+      if (changes.has(mix.mix_no)) continue;
+      const member = lines.find(line => line.mix_no === mix.mix_no);
+      const mix_no = numbers.get(mix.mix_no);
+      mixes.push({mix_no, rp_no: member.rp_no, ratio_text: mix.ratio_text ?? "", note: mix.note ?? ""});
     }
-    for (const line of lines) line.mix_no = renumber.has(line.mix_no) ? renumber.get(line.mix_no) : null;
+    for (const line of lines) applyMix(line, changes, numbers);
     return {lines, prep_groups, mixes};
+  };
+  function applyMix(line, changes, numbers) {
+    if (changes.has(line.mix_no)) line.mixing = null;
+    line.mix_no = numbers.get(line.mix_no) ?? null;
+  }
+  grid.saved = ({changes, numbers}) => {
+    dropUndo();
+    if (!changes.size) return;
+    const kept = prep.mixes.filter(mix => !changes.has(mix.mix_no));
+    for (const {line} of allRows()) applyMix(line, changes, numbers);
+    prep.mixes = kept.map(mix => ({...mix, mix_no: numbers.get(mix.mix_no)}));
+    drawPreparation();
   };
 
   // ---- Menus.

@@ -289,7 +289,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
   let previewTimer = null, previewTurn = 0;
-  const values = () => ({...formValues(form, RX_FORM), ...grid.collect()});
+  const values = plan => ({...formValues(form, RX_FORM), ...grid.collect(plan)});
   const preview = async () => {
     const turn = ++previewTurn, input = values();
     if (!input.issued_on || !input.lines.length) {outlook.replaceChildren(); return;}
@@ -530,13 +530,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     menu.close(false);
     problems.clear(); message.textContent = ""; message.dataset.tone = "";
     lock(true);
-    let choice;
+    let choice, plan;
     try {
       // Committing from a field can start its blur read. Review the settled values, never a second live read.
       await Promise.all(grid.rps().map(rp => rp.settleReads()));
       if (actor !== hc.actor) {message.textContent = "操作者が変わりました。もう一度、入力内容を確認してください。"; lock(false); return;}
       if (problems.show(rxProblems(form)) || !form.isConnected) {lock(false); return;}
-      const input = values(), before = JSON.stringify(input);
+      plan = grid.mixPlan();
+      const input = values(plan), before = JSON.stringify(input);
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
       const details = [identity(), ["処方日", input.issued_on], ["受付日時（日本時間）", input.received_at.replace("T", " ")],
@@ -555,10 +556,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
         controls.unshift(el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）")),
           el("p", "下の表の服用期間で確定します。あとから日数や日付を変えると、確定し直しになります。", "hc-quiet"));
       }
+      const release = plan.changes.size ? el("input", null, "", {type: "checkbox", name: "release_mixes", required: true}) : null;
+      if (release) {
+        for (const {mix, reason} of plan.changes.values()) {
+          const instruction = [mix.members.map(member => member.name).join("、"), mix.ratio_text, mix.note].filter(Boolean).join("　");
+          details.push([`元の混合${mix.mix_no}`, `${reason}${instruction}`]);
+        }
+        controls.unshift(el("p", "混合を続けるには「戻る」を押し、元の薬剤を同じ剤に元の順で並べてください。"),
+          el("label", null, "rx-confirm-periods", release, el("span", "上記の混合指示を解除し、対象薬の混合の印も外す")));
+      }
       choice = await reviewAction({
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
         accept: current ? "変更を保存" : box ? "登録して服用期間を確定" : "処方を登録",
-        collect: box ? () => ({confirm: box.checked}) : null,
+        collect: () => release && !release.checked ? null : {confirm: box?.checked},
         description: "剤ごとの薬剤、用量、用法、日数と服用期間を確かめてください。",
       });
       const unchanged = form.isConnected && actor === hc.actor && before === JSON.stringify(values());
@@ -583,8 +593,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       problems.show(rxProblems(form, error.fields));
       return;
     }
-    grid.undoBar.hidden = true;
-    grid.undoBar.replaceChildren();
+    grid.saved(plan);
     saved();
     doButton.hidden = true;
     after.replaceChildren(rxConfirmation(patientId, current, onSaved, form));
