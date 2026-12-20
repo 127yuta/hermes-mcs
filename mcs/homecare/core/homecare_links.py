@@ -4,6 +4,7 @@ The links are kept as an append-only history and shared by every profession modu
 from __future__ import annotations
 
 from collections import defaultdict
+import json
 import time
 
 import patient_channels
@@ -472,6 +473,49 @@ def require_patient_scope(db, patient_id, allowed):
     """Refuse a patient outside the launch scope with the fixed ``project_not_allowed``."""
     if positive(patient_id) and not patient_in_scope(db, patient_id, allowed):
         raise ValueError("project_not_allowed")
+
+
+def patients_clause(patients, column):
+    """SQL fragment and its values limiting ``column`` to the given patient set (#1206).
+
+    The fragment starts with AND and is empty when ``patients`` is None (no filter); an empty set
+    matches nothing. ``column`` is a fixed literal at the call sites, never request input.
+    Scopes beyond 500 patients switch to a single json bind — the only shape that actually stays
+    below SQLite's per-statement variable limit on any build."""
+    if patients is None:
+        return "", ()
+    if not patients:
+        return " AND 0 ", ()
+    ids = sorted(patients)
+    if len(ids) <= 500:
+        return " AND " + column + " IN (" + ",".join("?" for _ in ids) + ") ", tuple(ids)
+    # SQLite's variable limit counts every bind of the whole statement, so splitting IN clauses could
+    # never dodge it; one json array is a single bind however large the scope (the suggestions board
+    # already filters the same way). Small scopes keep the plain IN clause above.
+    return " AND " + column + " IN (SELECT value FROM json_each(?)) ", (json.dumps(ids),)
+
+
+def scope_clause(db, allowed, column):
+    """SQL fragment and its values limiting ``column`` to the launch scope's patients (#1206)."""
+    return patients_clause(in_scope_patient_ids(db, allowed), column)
+
+
+def drop_out_of_scope(db, allowed, *row_lists):
+    """Remove every row of a patient outside the launch scope; the whole office keeps all rows."""
+    inside = in_scope_patient_ids(db, allowed)
+    if inside is None:
+        return
+    for rows in row_lists:
+        rows[:] = [row for row in rows if row["patient_id"] in inside]
+
+
+def compose_scope(inside, selected):
+    """Compose the launch scope with a user-selectable patient filter; None means unfiltered on either axis."""
+    if inside is None:
+        return selected
+    if selected is None:
+        return inside
+    return inside & selected
 
 
 def require_params_in_scope(db, allowed, mapping):

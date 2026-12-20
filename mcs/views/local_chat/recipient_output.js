@@ -8,7 +8,7 @@ function recipientTitle(target) {
 async function recipientChoices(kind) {
   const route = {patient: "hc/patients", facility: "hc/facilities", organization: "hc/organizations"}[kind];
   const {items} = await api(route, kind === "patient" ? scopeParams() : {});
-  const rows = kind === "patient" ? scopedRows(items, "patient") : items;
+  const rows = kind === "patient" ? scopedRows(items, "patient").filter(row => row.in_launch_scope !== false) : items;
   return rows.map(row => ({
     recipient_type: kind, recipient_id: row[kind + "_id"], name: row.name, kana: row.kana || "",
     active: kind === "patient" ? row.status === "active" : Boolean(row.active),
@@ -132,7 +132,12 @@ function buildRecipientOutput(view, target, data, reopen) {
   else view.append(el("p", "この月の予定はありません。", "state-note"));
   const reset = () => leaveEditors(view, reopen).catch(fail);
   let printButton;
-  if (!recipient.active) view.append(el("p", "現在利用していない相手です。履歴を確認できます。", "state-note"));
+  if (data.partial) {
+    // A partially visible schedule is read-only: issuing, handovers and their reversal confirm every row,
+    // and the printed document itself carries them all (#1206).
+    view.append(el("p", "閲覧範囲外の患者を含む予定表です。発行・受け渡しの記録・打ち消しには、事業所全体の起動が必要です。", "state-note"));
+  }
+  else if (!recipient.active) view.append(el("p", "現在利用していない相手です。履歴を確認できます。", "state-note"));
   else {
     if (schedule.length) {
       const action = recordActions("予定表の発行", reset);
@@ -162,7 +167,7 @@ function buildRecipientOutput(view, target, data, reopen) {
       if (printButton) printButton.disabled = active;
     }));
   }
-  if (handovers.length) view.append(handoverHistory(target, handovers, locked, reset, view));
+  if (handovers.length) view.append(handoverHistory(target, handovers, locked, reset, view, data.partial === true));
 }
 
 function handoverEditor(target, fields, locked, reload, onEdit) {
@@ -194,14 +199,14 @@ function handoverEditor(target, fields, locked, reload, onEdit) {
   return root;
 }
 
-function handoverHistory(target, rows, locked, reload, owner) {
+function handoverHistory(target, rows, locked, reload, owner, readOnly = false) {
   const heading = el("h3", `渡した履歴（${rows.length}件）`);
   const list = outputList(rows, row => {
     const label = `${dayLabel(row.date)} ・ ${HAND_METHODS[row.method]}`;
     const when = `記録日時　${postTime(row.at)}`;
     const entry = el("div", null, "handover-entry", el("h4", label), el("p", when, "hc-quiet"));
     if (row.reversed) entry.append(chip("打ち消し済み", "muted"));
-    else {
+    else if (!readOnly) {
       const task = recordActions("渡した記録の打ち消し", reload);
       const change = el("button", "この記録を打ち消す", "text-button", {type: "button"});
       change.onclick = () => {

@@ -2,6 +2,7 @@
 import datetime
 import json
 
+import homecare_links as links
 import homecare_records as records
 
 _JST = datetime.timezone(datetime.timedelta(hours=9))
@@ -157,9 +158,13 @@ def of_patient(db, patient_id, *, limit=50, offset=0, through=None):
     return _attach_batches(db, result)
 
 
-def of_day(db, day, *, limit=50, offset=0):
-    """Changes to visits scheduled on ``day`` (the visits' own day, not the day of the change), newest first."""
-    ids = [row[0] for row in db.execute("SELECT visit_id FROM visits WHERE visit_date=?", (day,))]
+def of_day(db, day, *, limit=50, offset=0, patients=None):
+    """Changes to visits scheduled on ``day`` (the visits' own day, not the day of the change), newest first.
+
+    ``patients`` limits the visits to those patients (None includes all, empty none) (#1206)."""
+    clause, scope_values = links.patients_clause(patients, "patient_id")
+    ids = [row[0] for row in db.execute("SELECT visit_id FROM visits WHERE visit_date=?" + clause,
+                                        (day,) + scope_values)]
     if not ids:
         return {"items": [], "more": False, "offset": 0}
     marks = ",".join("?" * len(ids))

@@ -1113,12 +1113,6 @@ def mark_unread_tx(db, notification_ids, *, actor, allowed_projects=None):
     return {"updated": cursor.rowcount}
 
 
-def mark_unread(db, notification_ids, *, actor, allowed_projects=None):
-    """Mark specified notifications as unread."""
-    with transaction(db):
-        return mark_unread_tx(db, notification_ids, actor=actor, allowed_projects=allowed_projects)
-
-
 def mark_all_read_tx(db, *, actor, category=None, up_to_id=None, allowed_projects=None, now=None):
     """Mark all currently active unread notifications inside ``allowed_projects`` (preserving future snoozes) as read."""
     if not db.in_transaction:

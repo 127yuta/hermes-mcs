@@ -331,8 +331,12 @@ def candidates(db, round_date, *, facility_id, unit_id=None):
             for row in rows]
 
 
-def candidate_review(db, round_date, *, facility_id, unit_id=None):
-    """Bind the selected place and date to the residents, names, rooms and absence flags presented for review."""
+def candidate_review(db, round_date, *, facility_id, unit_id=None, patients=None):
+    """Bind the selected place and date to the residents, names, rooms and absence flags presented for review.
+
+    ``patients`` limits only the items handed back (None includes all): the digest still covers the whole
+    roster, because the review it confirms is the roster itself — round creation and addition recompute it
+    without a filter and keep working exactly as before for every launch (#1206)."""
     items = candidates(db, round_date, facility_id=facility_id, unit_id=unit_id)
     facility = facilities.require_facility(db, facility_id)
     unit = db.execute("SELECT name,active FROM facility_units WHERE facility_id=? AND unit_id=?",
@@ -341,7 +345,8 @@ def candidate_review(db, round_date, *, facility_id, unit_id=None):
               "facility_name": facility["name"], "unit_name": unit["name"] if unit else None}
     content = (review, facility["active"], unit["active"] if unit else None)
     digest = hashlib.sha256(json.dumps(content, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
-    return {**review, "digest": digest}
+    shown = items if patients is None else [row for row in items if row["patient_id"] in patients]
+    return {**review, "items": shown, "digest": digest}
 
 
 def _reviewed_candidates(db, row, expected):
@@ -361,8 +366,11 @@ def other_visits(db, created):
         (created["round_date"], created["round_id"], created["round_id"]))]
 
 
-def for_day(db, round_date, *, facility_id=None):
-    """Rounds on one day with their patient visits, unit first and then round order."""
+def for_day(db, round_date, *, facility_id=None, patients=None):
+    """Rounds on one day with their patient visits, unit first and then round order.
+
+    ``patients`` limits the child visits to those patients (None includes all, an empty scope none);
+    a round whose visits all leave the scope is dropped with them (#1206)."""
     if not records.calendar_date(round_date):
         raise ValueError("bad_request")
     params = [round_date]
@@ -380,12 +388,27 @@ def for_day(db, round_date, *, facility_id=None):
     children = {row["round_id"]: [] for row in rows}
     for visit in _members(db, list(children)):
         children[visit["round_id"]].append(visit)
+    partial = set()
+    if patients is not None:
+        for round_id in children:
+            kept = [visit for visit in children[round_id] if visit["patient_id"] in patients]
+            if len(kept) != len(children[round_id]):
+                partial.add(round_id)
+            children[round_id] = kept
+        rows = [row for row in rows if children[row["round_id"]]]
     absences = homecare_absences.active_on(
         db, round_date, [visit["patient_id"] for visits_of in children.values() for visit in visits_of])
     for row in rows:
         row["visits"] = children[row["round_id"]]
         row["suggested_kind"] = _additional_kind(row["visits"])
-        row["visits_digest"] = _digest_with(row["visits"], absences)
+        # Batch operations confirm every visit of the round; a partially visible round is read-only,
+        # so its digest is never a filtered one that could only fail the round-wide check (#1206).
+        if row["round_id"] in partial:
+            row["partial"] = True
+        # _digest_with also annotates each visible visit with its absence of the day; the partial
+        # round only loses the digest, never the absence care its residents need (#1206).
+        digest = _digest_with(row["visits"], absences)
+        row["visits_digest"] = None if row["round_id"] in partial else digest
     return rows
 
 

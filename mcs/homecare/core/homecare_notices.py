@@ -165,9 +165,13 @@ def live_acks(db, today):
     return {key: row for key, row in out.items() if not row["until"] or row["until"] >= today}
 
 
-def listing(db, registry, today, *, include_acked=False):
-    """Notices for the screen: live ones minus suppressed, with counts by weight."""
+def listing(db, registry, today, *, include_acked=False, patients=None):
+    """Notices for the screen: live ones minus suppressed, with counts by weight.
+
+    ``patients`` limits the rows to those patients (None includes all, empty none) (#1206)."""
     rows = compute(db, registry, today)
+    if patients is not None:
+        rows = [row for row in rows if row["patient_id"] in patients]
     acks = live_acks(db, today)
     names = {row["patient_id"]: row["name"] for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE patient_id IN (%s)"

@@ -3,6 +3,7 @@ import re
 import string
 import time
 
+import homecare_links as links
 import homecare_store
 import homecare_records as records
 import homecare_visits as visits
@@ -292,15 +293,18 @@ def _prefix(strings):
     return prefix.rstrip(_ROOM_DIGITS).rstrip(_ROOM_SEPARATORS)
 
 
-def candidates(db):
-    """Same-address active patients not yet placed anywhere, grouped for a person to review as possible facilities."""
+def candidates(db, *, patients=None):
+    """Same-address active patients not yet placed anywhere, grouped for a person to review as possible facilities.
+
+    ``patients`` limits the candidates to those patients — a group forms only when at least two of the
+    same-address patients are inside it (None includes all patients, an empty scope none) (#1206)."""
     placed = {row[0] for row in db.execute("SELECT patient_id FROM patient_residencies")}
     rows = [dict(row) for row in db.execute(
         "SELECT patient_id,version,name,kana,address,residence FROM patients WHERE status='active' AND trim(address)!='' "
         "ORDER BY kana,name,patient_id")]
     grouped = {}
     for row in rows:
-        if row["patient_id"] not in placed:
+        if row["patient_id"] not in placed and (patients is None or row["patient_id"] in patients):
             grouped.setdefault(search_fold(row["address"]), []).append(row)
     answer = []
     for members in grouped.values():
@@ -569,18 +573,24 @@ def residencies_on(db, patient_ids, on_date):
     return out
 
 
-def list_facilities(db, *, today=None):
+def list_facilities(db, *, today=None, patients=None):
     """Every facility with units, contacts, the counts resident and absent on ``today``, residencies not yet ended
-    and ``next_round``, the next planned round from ``today`` on (None when none is planned)."""
+    and ``next_round``, the next planned round from ``today`` on (None when none is planned).
+
+    ``patients`` limits the residencies and both counts to those patients — None includes all patients,
+    an empty scope none — so a restricted launch never reads another patient here and the counts
+    stay consistent with the rows it can see (#1206)."""
     today = today or visits.site_today()
     absent_on = ("EXISTS (SELECT 1 FROM patient_absences a WHERE a.patient_id=r.patient_id AND a.started_on<=? "
                  "AND (a.ended_on IS NULL OR a.ended_on>=?))")
+    clause, scope_values = links.patients_clause(patients, "r.patient_id")
     facilities = [dict(row) for row in db.execute(
         "SELECT f.*,"
-        f"(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id AND {RESIDENT_ON}) AS residents,"
+        f"(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id AND {RESIDENT_ON}{clause}) AS residents,"
         f"(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id AND {RESIDENT_ON} "
-        f"AND {absent_on}) AS absent "
-        "FROM facilities f ORDER BY f.active DESC,f.name,f.facility_id", (today, today, today, today, today, today))]
+        f"AND {absent_on}{clause}) AS absent "
+        "FROM facilities f ORDER BY f.active DESC,f.name,f.facility_id",
+        (today, today) + scope_values + (today, today, today, today) + scope_values)]
     units, stays, contacts = {}, {}, {}
     for row in db.execute("SELECT unit_id,facility_id,name,sort_order,active FROM facility_units "
                           "ORDER BY sort_order IS NULL,sort_order,name,unit_id"):
@@ -591,8 +601,9 @@ def list_facilities(db, *, today=None):
             "FROM patient_residencies r JOIN patients p USING(patient_id) "
             "LEFT JOIN patient_absences a ON a.patient_id=r.patient_id AND a.started_on<=? "
             "AND (a.ended_on IS NULL OR a.ended_on>=?) "
-            f"WHERE {_CURRENT_OR_FUTURE} "
-            "ORDER BY r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,r.residency_id", (today,) * 5):
+            f"WHERE {_CURRENT_OR_FUTURE}" + clause + " "
+            "ORDER BY r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,r.residency_id",
+            (today,) * 5 + scope_values):
         stays.setdefault(row["facility_id"], []).append(dict(row))
     for row in db.execute("SELECT * FROM facility_contacts WHERE active=1 ORDER BY role,time_band,name,contact_id"):
         contacts.setdefault(row["facility_id"], []).append(dict(row))

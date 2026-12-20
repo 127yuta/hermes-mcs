@@ -158,9 +158,13 @@ def of_patient(db, patient_id):
         "WHERE m.patient_id=? ORDER BY m.meeting_date DESC,m.start_time DESC,m.meeting_id DESC", (patient_id,))]
 
 
-def on_day(db, day):
-    return [_with_staff(db, row) for row in db.execute(
+def on_day(db, day, *, patients=None):
+    """Meetings on one day. ``patients`` limits the rows to those patients (None includes all, empty none) (#1206)."""
+    rows = [_with_staff(db, row) for row in db.execute(
         "SELECT * FROM patient_meetings WHERE meeting_date=?", (day,))]
+    if patients is not None:
+        rows = [row for row in rows if row["patient_id"] in patients]
+    return rows
 
 
 def staff_busy_rows(db, staff_id, day):
