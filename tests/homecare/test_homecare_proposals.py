@@ -196,3 +196,21 @@ def test_skipped_patient_does_not_consume_travel_time(world):
     # 見送った患者への移動は進めない: 出発地からの5分だけ
     assert result["items"][0]["start_time"] == "09:05"
 
+
+def test_skipped_patient_does_not_change_the_next_nearest_visit(world):
+    import homecare_preferences as preferences
+    db, actor, _ = world
+    skipped = _patient(db, actor, "合成 見送り", 34.01, 135.0)
+    far = _patient(db, actor, "合成 遠方", 34.03, 135.0)
+    near = _patient(db, actor, "合成 近隣", 33.98, 135.0)
+    with homecare_store.transaction(db):
+        for pid, end in ((skipped, "09:30"), (near, "10:30")):
+            preferences.set_tx(db, pid, {"preferred_weekdays": "", "preferred_start": "",
+                                         "preferred_end": end, "avoid_note": ""}, expected_version=0, actor=actor)
+    args = (db, REGISTRY, "2026-01-12", [skipped, far, near], actor, "pharmacy.home_visit")
+    result = proposals.propose(*args, origin=(34.0, 135.0))
+    # From the skipped address the far patient looks closer, costing the near patient their window.
+    assert [item["patient_id"] for item in result["items"]] == [near, far]
+    assert [item["patient_id"] for item in result["unplaceable"]] == [skipped]
+    assert [item["patient_id"] for item in proposals.propose(*args)["items"]] == [far]
+
