@@ -1292,7 +1292,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-adopted-message:empty { display: none; }
 .rx-adopted-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
 .rx-adopted-gone { flex-basis: 100%; color: var(--warn-ink); }
-.rx-adopted-rows td:last-child { white-space: nowrap; text-align: end; }
+.rx-adopted-rows td:last-child:not(:only-child) { white-space: nowrap; text-align: end; }
 .rx-adopted-rows .text-button { min-height: 44px; }
 .rx-adopted-entry { margin: 8px 0 0; }
 /* Narrow: each adopted drug becomes a wrapped row, its name on a line of its own; empty cells are not shown. */

@@ -144,9 +144,11 @@ function drugPicker(row, name, line) {
     } finally {if (version === token) pending = null;}
   };
   const changed = event => {
+    // A cancelled composition can restore the spelling of the selected drug.
+    if (composing || event?.isComposing) {close(); return;}
     if (row.dataset.code && name.value.trim() !== row.dataset.name) select({});
     else close();
-    if (composing || event?.isComposing || event?.rxFilled || !name.value.trim() || row.dataset.code) return;
+    if (event?.rxFilled || !name.value.trim() || row.dataset.code) return;
     const turn = token;
     timer = setTimeout(() => {
       if (turn === token && row.isConnected) return lookup();
@@ -169,6 +171,9 @@ function drugPicker(row, name, line) {
       options[active].setAttribute("aria-selected", "true");
       name.setAttribute("aria-activedescendant", options[active].id);
       options[active].scrollIntoView({block: "nearest"});
+    } else if (event.key === "Enter" && (timer || pending) && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (timer) lookup();
     } else if (event.key === "Enter" && options.length && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       if (active >= 0) options[active].click();

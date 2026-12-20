@@ -16746,6 +16746,30 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(row.querySelector(".rx-choices").children.length, 0);
     assert.match(row.querySelector(".rx-code").textContent, /マスターのコード　6200000J1・採用薬/);
 
+    // A cancelled IME edit must not detach the confirmed code.
+    name.listeners.compositionstart();
+    name.value = "見本錠J 5mgあ";
+    name.listeners.input({isComposing: true});
+    assert.equal(timers.size, 0);
+    name.value = items[0].name;
+    name.listeners.compositionend();
+    assert.equal(row.dataset.code, items[0].code);
+    assert.equal(timers.size, 0);
+    type(name, "見本錠S");
+    assert.equal(row.dataset.code, "");
+    const beforeEnter = prevented;
+    key(name, "Enter");
+    assert.equal(prevented, beforeEnter + 1, "a pending search must not submit the prescription");
+    const oldReply = reads.at(-1)[2];
+    type(name, "ミホン"); fire();
+    reads.at(-1)[2]({status: "active", items: [items[2]]});
+    await settle();
+    choices.children[0].onclick();
+    oldReply({status: "active", items: [items[1]]});
+    await settle();
+    assert.equal(row.dataset.code, items[2].code);
+    assert.equal(name.value, items[2].name);
+    assert.equal(choices.children.length, 0);
     // ---- 3. Tab leaves without choosing: the typed name stays, no code, the candidates close.
     const other = run("rxLineRow")();
     other.dispatchEvent = () => {};
@@ -16828,10 +16852,17 @@ async function checkPrescriptionDrugSearch() {
     await button(panel, "もう一度検索する").onclick();
     const pick = panel.querySelector(".rx-adopted-found").children[0];
     assert.equal(pick.disabled, false);
+    term.listeners.compositionstart();
+    assert.equal(panel.querySelector(".rx-adopted-found").children.length, 0, "no old choice during conversion");
+    const beforeConversion = posts.length;
+    await pick.onclick();
+    assert.equal(posts.length, beforeConversion);
+    term.listeners.compositionend(); fire(); await settle();
+    const confirmed = panel.querySelector(".rx-adopted-found").children[0];
     const beforeAdd = posts.length;
     saved = true;
-    const adding = pick.onclick();
-    await pick.onclick();
+    const adding = confirmed.onclick();
+    await confirmed.onclick();
     await adding;
     assert.equal(posts.length, beforeAdd + 1, "a double-click only adopts once");
     assert.equal(panel.querySelector(".rx-adopted-found").children[0].disabled, true, "refresh adopted marks");

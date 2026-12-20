@@ -189,13 +189,14 @@ function adoptedDrugsPanel(current, readPart = api) {
       found.append(el("button", "もう一度検索する", "text-button", {type: "button", onclick: () => lookup(term.value.trim())}));
     }
   };
-  term.oninput = () => {
-    if (term.value.trim() === searched) return;
+  const clearCandidates = () => {
     searchTurn++;
     searched = "";
     found.replaceChildren();
     note.textContent = "";
   };
+  term.addEventListener("compositionstart", clearCandidates);
+  term.oninput = () => {if (term.value.trim() !== searched) clearCandidates();};
   bindDebouncedSearch(term, () => searched, next => {searched = next; return lookup(next);}, {delay: 300});
   const toggleAdder = open => {
     adder.hidden = !open;
