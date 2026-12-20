@@ -7,6 +7,7 @@ import re
 import time
 import unicodedata
 
+import homecare_links
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 import homecare_records as records
 import homecare_settings
@@ -370,16 +371,15 @@ def list_cases(db, *, patient_id=None, status=None, month=None, limit=50, offset
 
     ``patient_ids`` bounds the listing to a fixed set of patients (the launch scope of #1206);
     an empty set matches nothing and None leaves the listing unbounded."""
-    if patient_ids is not None and not patient_ids:
-        return []
     clauses, values = [], []
     if patient_id is not None:
         get(db, "patient", patient_id)
         clauses.append("c.patient_id=?")
         values.append(patient_id)
     if patient_ids is not None:
-        clauses.append("c.patient_id IN (" + ",".join("?" for _ in patient_ids) + ")")
-        values.extend(sorted(patient_ids))
+        fragment, scope_values = homecare_links.patients_clause(patient_ids, "c.patient_id")
+        clauses.append("1" + fragment)
+        values.extend(scope_values)
     if status:
         if status not in CASE_STATUSES:
             raise ValueError("bad_request")

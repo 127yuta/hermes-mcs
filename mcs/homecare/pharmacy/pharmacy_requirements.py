@@ -34,8 +34,10 @@ def normalize_address(text):
     return folded
 
 
-def building_candidates(db, patient_id):
-    """Other active patients whose normalized address matches — possibilities, never a decision."""
+def building_candidates(db, patient_id, *, patients=None):
+    """Other active patients whose normalized address matches — possibilities, never a decision.
+
+    ``patients`` limits the candidates to those patients (None includes all, empty none) (#1206)."""
     row = db.execute("SELECT address FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
@@ -47,7 +49,7 @@ def building_candidates(db, patient_id):
             "SELECT p.patient_id,p.name,p.address,c.same_building,c.version,c.confirmed_at FROM patients p "
             "LEFT JOIN pharmacy_building_confirmations c ON c.patient_a=MIN(p.patient_id,?) AND c.patient_b=MAX(p.patient_id,?) "
             "WHERE p.patient_id!=? AND p.status='active' ORDER BY p.name,p.patient_id", (patient_id,) * 3):
-        if normalize_address(other["address"]) == key:
+        if normalize_address(other["address"]) == key and (patients is None or other["patient_id"] in patients):
             out.append({"patient_id": other["patient_id"], "name": other["name"],
                         "confirmed": None if other["same_building"] is None else bool(other["same_building"]),
                         "confirmation_version": other["version"], "confirmed_at": other["confirmed_at"]})
@@ -122,7 +124,7 @@ def distance_km(db, patient_id, office):
     return round(locations.distance_km((lat, lon), office), 2)
 
 
-def check(db, registry, patient_id, month, *, office=None):
+def check(db, registry, patient_id, month, *, office=None, patients=None):
     """The confirmation items of one patient for one month — facts and cautions, never a billing decision."""
     import pharmacy_module
     decl = pharmacy_module.MODULE
@@ -148,7 +150,7 @@ def check(db, registry, patient_id, month, *, office=None):
     filing = filing_state(db, registry)
     if not filing["filed"]:
         items.append({"code": "filing_missing", "level": "confirm", "label": "届出済みの記録がありません。届出の状況を確認してください"})
-    candidates = building_candidates(db, patient_id)
+    candidates = building_candidates(db, patient_id, patients=patients)
     unconfirmed = [c for c in candidates if c["confirmed"] is None]
     if unconfirmed:
         items.append({"code": "building_unconfirmed", "level": "note",
