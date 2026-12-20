@@ -15282,6 +15282,38 @@ async function checkElementAttributes() {
       assert.deepEqual(JSON.parse(JSON.stringify(issued)), [["pharmacy/care-plan-document.issue",
         {patient: 1, plan_id: 1, expected_version: 4, draft: true, expected_digest: "合成の照合値"}]]);
       assert.match(printed[0], /下書き[\s\S]*<合成>/);
+      // A closed plan stays mounted, unlike a patient change. Do not reopen it on a late answer.
+      const priorNotice = run("hc.notice");
+      try {
+        for (const stage of ["read", "issue", "actor"]) {
+          const detail = document.createElement("details"), card = preview();
+          detail.open = true;
+          detail.append(card);
+          let resume, reviews = 0, issues = 0;
+          const wait = new Promise(resolve => {resume = resolve;});
+          sandbox.api = async () => {if (stage === "read") await wait; return {document: documentFor(1)};};
+          sandbox.reviewAction = async () => {reviews++; return true;};
+          sandbox.hcPost = async () => {issues++; await wait; return {document: documentFor(1)};};
+          const pending = button(card, "下書きの書面を確認").onclick();
+          await settle();
+          if (stage === "actor") run("hc.actor = 2");
+          else detail.open = false;
+          resume();
+          await pending;
+          assert.equal(reviews, stage === "read" ? 0 : 1);
+          assert.equal(issues, stage === "read" ? 0 : 1);
+          assert.equal(printed.length, 1, "only the first, still-open plan printed");
+          if (stage === "read") assert.match(content(card), /発行していません/);
+          if (stage === "issue") {
+            assert.match(content(card), /再発行/);
+            assert.match(run("hc.notice.text"), /印刷画面は開いていません/);
+            assert.doesNotMatch(run("hc.notice.text"), /<合成>/);
+          }
+        }
+      } finally {
+        run("hc.actor = 1");
+        sandbox.showNotice(priorNotice?.text, priorNotice?.tone);
+      }
     } finally {Object.assign(sandbox, overrides);}
     const report = {report_id: 3, record_id: 4, patient_id: 1, version: 2, status: "confirmed", provided_on: ""};
     assert.match(sandbox.reportState(report), /提供の記録なし/);
