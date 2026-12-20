@@ -730,6 +730,20 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
                     and repair_meta.get('fingerprint') == fp
                     and type(repair_meta.get('repair_artifact_id')) is int
                     and repair_meta['repair_artifact_id'] == marker['artifact_id']):
+                if unreadable is not None:
+                    break
+                # Only a matching older pair belongs wholly to an earlier
+                # budget. Leave its answers intact and start a fresh audit.
+                key = semantic_summary_chunks.META_KEY
+                reserved = marker_meta.get(key, 1)
+                produced = repair_meta.get(key, 1)
+                if (type(reserved) is not int or type(produced) is not int
+                        or reserved != produced or reserved < 1):
+                    return held('empty_repair_marker_link')
+                if reserved < semantic_summary_chunks.summary_meaning_generation():
+                    return held('empty_repair_candidate_binding', False)
+                if not semantic_summary_chunks.row_current(repair_meta):
+                    return held('empty_repair_candidate_binding')
                 bound = (repair_content, repair_meta, repair_row)
                 if (isinstance(repair_content, dict)
                         and _empty_repair_consumed(db, pid, mid, fp, policy, repair_row['artifact_id'],
