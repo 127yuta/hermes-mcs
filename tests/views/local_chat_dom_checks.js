@@ -15894,10 +15894,11 @@ async function checkRoundFailures() {
 // The member's login list, the revoke-all result and the administrator's audit log, all on synthetic records.
 async function checkStaffVisitAssignments() {
   const workspace = vm.runInContext("hc", sandbox);
-  const saved = {actor: workspace.actor, api: sandbox.api, review: sandbox.reviewAction};
+  const saved = {actor: workspace.actor, api: sandbox.api, review: sandbox.reviewAction, csrfPost: sandbox.csrfPost};
   const member = {staff_id: 18, name: "合成職員", active: true, admin: false, version: 2, tailscale_login: ""};
-  const reviews = [], requests = [];
-  let summary = {module_work_items: [{label: "薬局", open: 2, unavailable: 1}], open_tasks: 3};
+  const reviews = [], requests = [], posted = [];
+  const empty = {staff_id: 18, upcoming_visits: 0, open_tasks: 0, active_duties: 0, active_identities: 0, active_care_team: 0};
+  let summary = {...empty, module_work_items: [{label: "薬局", open: 2, unavailable: 1}], open_tasks: 3};
   try {
     workspace.actor = 17;
     sandbox.api = async (kind, params) => {requests.push([kind, {...params}]); return summary;};
@@ -15913,16 +15914,35 @@ async function checkStaffVisitAssignments() {
     assert.match(warning, /薬局の未完了作業 2件/);
     assert.match(warning, /担当変更ができない作業 1件/);
     assert.match(reviews[0].description, /退職後も担当が変わりません/);
-    summary = {open_tasks: 0};
+    summary = empty;
     await submit();
     assert.match(reviews[1].fields.at(-1)[1], /ありません/);
+    sandbox.reviewAction = async options => {reviews.push(options); return true;};
+    sandbox.csrfPost = async (path, body) => {
+      posted.push({path, body});
+      return {ok: false, status: 409, data: {error: "offboarding_changed"}};
+    };
+    await submit();
+    assert.equal(posted[0].path, "api/hc/staff.update");
+    assert.deepEqual(posted[0].body.values.expected_offboarding, empty);
+    assert.match(content(form), /もう一度「保存」を押して最新の件数/);
+    assert.equal(form.querySelector('[name="active"]').checked, false);
+    summary = {...empty, upcoming_visits: 1, module_work_items: [{label: "薬局", open: 1, unavailable: 0}]};
+    await submit();
+    assert.match(reviews[3].fields.at(-1)[1], /今後の予定訪問 1件.*薬局の未完了作業 1件/);
+    assert.deepEqual(posted[1].body.values.expected_offboarding, summary);
+    sandbox.api = async () => {throw Error("synthetic");};
+    await submit();
+    assert.match(content(form), /退職前の残存状況を取得できませんでした/);
+    assert.equal(posted.length, 2, "a failed review read never falls back to an unchecked deactivation");
     sandbox.api = async () => {workspace.actor = 19; return summary;};
     await submit();
-    assert.equal(reviews.length, 2, "do not present the previous administrator's review");
+    assert.equal(reviews.length, 4, "do not present the previous administrator's review");
   } finally {
     workspace.actor = saved.actor;
     sandbox.api = saved.api;
     sandbox.reviewAction = saved.review;
+    sandbox.csrfPost = saved.csrfPost;
   }
 }
 

@@ -71,7 +71,7 @@ import homecare_tasks
 import homecare_urgent
 
 # Fixed, non-clinical codes the browser may see; a module declares its own in ``Module.errors`` (#1025).
-ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already_assigned", "actor_required",
+ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
                     "project_not_allowed", "patient_not_linked", "patient_link_ambiguous", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
@@ -972,14 +972,7 @@ def _read_staff_offboarding(db, params, ctx):
     actor = _id(params.get("actor"))
     records.require_actor(db, actor, admin=True)
     staff_id = _id(params.get("staff_id"))
-    summary = records.staff_offboarding_summary(db, staff_id, today=visits.site_today())
-    for module in ctx.registry.modules:
-        count = getattr(module.api, "offboarding_work_items", None)
-        if count:
-            counts = count(db, staff_id)
-            if counts is not None:
-                summary.setdefault("module_work_items", []).append({"label": module.label, **counts})
-    return summary
+    return records.staff_offboarding_summary(db, staff_id, registry=ctx.registry)
 
 
 def _read_audit_log(db, params, ctx):

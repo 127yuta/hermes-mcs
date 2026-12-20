@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "退職の確認後に担当件数が変わったら保存前に再確認",
+  "summary": "ケアボードで職員を退職扱いにするとき、確認画面を開いた後に予定訪問や未完了の作業などの件数が変わると、入力を残して保存を止めます。もう一度「保存」を押すと、最新の件数を確認できます。",
+  "upgrade": "追加の設定は不要です。更新前からケアボードを開いている場合は、画面を読み直してください。",
+  "details": [
+    "予定訪問、未完了タスク、担当中の患者、当番、外部IDと、有効な職種別機能が表示する作業の件数を、退職を記録する直前に照合します。残存状況を取得できない場合も画面からは保存しません。",
+    "管理者権限や資格の条件は変わりません。確認した件数を送らない従来のAPI呼び出しは、これまでどおり利用できます。担当の自動変更は行いません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_records.py", "mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/staff.js", "mcs/views/local_chat/homecare.js", "tests/homecare/test_pharmacy_episode_assignments.py"]
+}

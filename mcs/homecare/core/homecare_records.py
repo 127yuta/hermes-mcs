@@ -1,14 +1,14 @@
 """Staff and patient register commands with field validation, version checks and an audit trail."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 import math
 import re
 import time
 
 from patient_name_search import matches_patient, patient_name_key
 from homecare_store import Conflict, audit, transaction
-from mcs_util import positive
+from mcs_util import canonical, positive
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
@@ -385,6 +385,14 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
         raise Conflict("version_conflict")
     if kind == "staff":
         values = dict(values)
+        # Staff versions do not change when another person assigns a visit or a task.
+        if "expected_offboarding" in values:
+            expected = values.pop("expected_offboarding")
+            if not before["active"] or values.get("active") is not False or not isinstance(expected, dict):
+                raise InvalidFields(["expected_offboarding"])
+            current_summary = staff_offboarding_summary(db, record_id, registry=registry)
+            if canonical(expected) != canonical(current_summary):
+                raise Conflict("offboarding_changed")
         end_duties = values.pop("end_duties", False)
         end_identities = values.pop("end_identities", False)
         if type(end_duties) is not bool:
@@ -497,12 +505,13 @@ def staff_list(db):
             for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
 
 
-def staff_offboarding_summary(db, staff_id, *, today=None):
+def staff_offboarding_summary(db, staff_id, *, today=None, registry=None):
     """Counts of remaining visits, open tasks, care-team roles, duties and identities before deactivation."""
     if not db.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone():
         raise ValueError("not_found")
     if today is None:
-        today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+        from homecare_visits import site_today
+        today = site_today()
     upcoming_visits = db.execute(
         "SELECT COUNT(*) FROM visits WHERE staff_id=? AND status='planned' AND visit_date>=?",
         (staff_id, today),
@@ -521,7 +530,7 @@ def staff_offboarding_summary(db, staff_id, *, today=None):
     active_care_team = db.execute(
         "SELECT COUNT(*) FROM care_team WHERE staff_id=? AND ended_at IS NULL", (staff_id,),
     ).fetchone()[0]
-    return {
+    summary = {
         "staff_id": staff_id,
         "upcoming_visits": upcoming_visits,
         "open_tasks": open_tasks,
@@ -529,6 +538,13 @@ def staff_offboarding_summary(db, staff_id, *, today=None):
         "active_identities": active_identities,
         "active_care_team": active_care_team,
     }
+    for module in registry.modules if registry is not None else ():
+        count = getattr(module.api, "offboarding_work_items", None)
+        if count:
+            counts = count(db, staff_id)
+            if counts is not None:
+                summary.setdefault("module_work_items", []).append({"label": module.label, **counts})
+    return summary
 
 
 def patient_rows(db, *, query="", choices=False, patient_id=None, partial_id=False):

@@ -1,6 +1,7 @@
 """Synthetic cross-patient and staff-review reads for pharmacy visit work items."""
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 import homecare_api
 import homecare_catalog
@@ -66,6 +67,56 @@ class EpisodeAssignments(unittest.TestCase):
     def summary(self, registry=REGISTRY):
         return homecare_api.read(self.db, "staff-offboarding", {"actor": str(self.actor), "staff_id": str(self.staff)},
                                  registry=registry)
+
+    def deactivate(self, reviewed, *, actor=None, registry=REGISTRY):
+        body = {"actor": self.actor if actor is None else actor, "id": self.staff, "expected_version": 1,
+                "values": {"active": False, "expected_offboarding": reviewed}}
+        return homecare_api.write(self.db, "staff.update", body, registry=registry, allowed=None)["record"]
+
+    def test_offboarding_rechecks_the_displayed_counts_inside_the_write(self):
+        one = self.assignment(101, "09:00")
+        episodes.assign_work_item(self.db, one["work_item_id"], self.actor, expected_version=1, actor=self.actor)
+        visits.update(self.db, REGISTRY, one["visit_id"],
+                      {"status": "done", "actual_start_time": "09:00", "actual_end_time": "09:30"},
+                      expected_version=1, actor=self.actor)
+
+        def today():
+            self.assertTrue(self.db.in_transaction)
+            return "2026-12-06"
+
+        with patch.object(visits, "site_today", today):
+            reviewed = self.summary()
+            self.assertEqual((reviewed["upcoming_visits"], reviewed["module_work_items"][0]["open"]), (0, 0))
+            visits.update(self.db, REGISTRY, one["visit_id"], {"staff_id": self.staff, "status": "planned"},
+                          expected_version=2, actor=self.actor)
+            episodes.assign_work_item(self.db, one["work_item_id"], self.staff, expected_version=2, actor=self.actor)
+            with self.assertRaisesRegex(homecare_store.Conflict, "offboarding_changed") as caught:
+                self.deactivate(reviewed)
+            self.assertEqual(homecare_api.error_body(caught.exception), {"error": "offboarding_changed"})
+            self.assertTrue(records.get(self.db, "staff", self.staff)["active"])
+            current = self.summary()
+            self.assertEqual((current["upcoming_visits"], current["module_work_items"][0]["open"]), (1, 1))
+            self.assertFalse(self.deactivate(current)["active"])
+            self.assertEqual(self.summary(), current)
+
+    def test_offboarding_detects_module_only_changes_and_does_not_require_disabled_modules(self):
+        core = self.summary(CORE)
+        enabled = self.summary()
+        self.assignment(None, "09:00")
+        self.assertEqual(self.summary(CORE), core)
+        for prior, registry in ((enabled, REGISTRY), (core, REGISTRY), (enabled, CORE)):
+            with self.assertRaisesRegex(homecare_store.Conflict, "offboarding_changed"):
+                self.deactivate(prior, registry=registry)
+        self.assertFalse(self.deactivate(core, registry=CORE)["active"])
+
+    def test_offboarding_checks_authority_before_comparing_counts(self):
+        with self.assertRaisesRegex(ValueError, "admin_required"):
+            self.deactivate({}, actor=self.staff)
+        with self.assertRaises(records.InvalidFields):
+            self.deactivate(None)
+        for altered in ({"staff_id": self.actor}, {"open_tasks": False}, {"upcoming_visits": 1}):
+            with self.assertRaisesRegex(homecare_store.Conflict, "offboarding_changed"):
+                self.deactivate(self.summary() | altered)
 
     def test_offboarding_separates_visits_that_prevent_reassignment_and_preserves_records(self):
         one = self.assignment(101, "09:00")

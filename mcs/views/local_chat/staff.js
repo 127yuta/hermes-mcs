@@ -53,30 +53,28 @@ function staffForm(person, refresh, first = false) {
       const actor = hc.actor;
       const summary = await api("hc/staff-offboarding", {actor, staff_id: before.staff_id}).catch(() => null);
       if (hc.actor !== actor || !form.isConnected) return false;
-      if (summary) {
-        const warns = [];
-        if (summary.upcoming_visits > 0) warns.push(`今後の予定訪問 ${summary.upcoming_visits}件`);
-        if (summary.open_tasks > 0) warns.push(`未完了タスク ${summary.open_tasks}件`);
-        for (const work of summary.module_work_items || []) {
-          if (work.open > 0) warns.push(`${work.label}の未完了作業 ${work.open}件`);
-          if (work.unavailable > 0) warns.push(`${work.label}の担当変更ができない作業 ${work.unavailable}件（訪問の中止・種別変更）`);
-          if (work.open || work.unavailable) changes.push(`${work.label}の作業は退職後も担当が変わりません。`);
-        }
-        if (summary.active_care_team > 0) warns.push(`担当中の患者 ${summary.active_care_team}件（先に引き継ぎが必要）`);
-        if (summary.active_duties > 0) warns.push(`有効な当番 ${summary.active_duties}件`);
-        if (summary.active_identities > 0) warns.push(`有効な外部ID ${summary.active_identities}件`);
-        fields.push(["退職前の残存状況", warns.length ? warns.join(" ／ ") : "残存する予定・タスク・当番・外部IDはありません"]);
-        if (warns.length) changes.push("残存する予定やタスクを確認してから退職処理を行ってください。");
-        if (summary.active_duties > 0) {
-          endDutiesBox = el("input", null, "", {type: "checkbox", checked: true});
-          controls.push(el("label", null, "hc-check", endDutiesBox, el("span", `有効な当番（${summary.active_duties}件）を同時に終了する`)));
-        }
-        if (summary.active_identities > 0) {
-          endIdentitiesBox = el("input", null, "", {type: "checkbox", checked: true});
-          controls.push(el("label", null, "hc-check", endIdentitiesBox, el("span", `有効な外部ID（${summary.active_identities}件）を同時に終了する`)));
-        }
-      } else {
-        fields.push(["退職前の残存状況", "確認できませんでした"]);
+      if (!summary) throw new Error("退職前の残存状況を取得できませんでした。もう一度「保存」を押して確認してください。");
+      values.expected_offboarding = summary;
+      const warns = [];
+      if (summary.upcoming_visits > 0) warns.push(`今後の予定訪問 ${summary.upcoming_visits}件`);
+      if (summary.open_tasks > 0) warns.push(`未完了タスク ${summary.open_tasks}件`);
+      for (const work of summary.module_work_items || []) {
+        if (work.open > 0) warns.push(`${work.label}の未完了作業 ${work.open}件`);
+        if (work.unavailable > 0) warns.push(`${work.label}の担当変更ができない作業 ${work.unavailable}件（訪問の中止・種別変更）`);
+        if (work.open || work.unavailable) changes.push(`${work.label}の作業は退職後も担当が変わりません。`);
+      }
+      if (summary.active_care_team > 0) warns.push(`担当中の患者 ${summary.active_care_team}件（先に引き継ぎが必要）`);
+      if (summary.active_duties > 0) warns.push(`有効な当番 ${summary.active_duties}件`);
+      if (summary.active_identities > 0) warns.push(`有効な外部ID ${summary.active_identities}件`);
+      fields.push(["退職前の残存状況", warns.length ? warns.join(" ／ ") : "残存する予定・タスク・当番・外部IDはありません"]);
+      if (warns.length) changes.push("残存する予定やタスクを確認してから退職処理を行ってください。");
+      if (summary.active_duties > 0) {
+        endDutiesBox = el("input", null, "", {type: "checkbox", checked: true});
+        controls.push(el("label", null, "hc-check", endDutiesBox, el("span", `有効な当番（${summary.active_duties}件）を同時に終了する`)));
+      }
+      if (summary.active_identities > 0) {
+        endIdentitiesBox = el("input", null, "", {type: "checkbox", checked: true});
+        controls.push(el("label", null, "hc-check", endIdentitiesBox, el("span", `有効な外部ID（${summary.active_identities}件）を同時に終了する`)));
       }
     }
     if (before && !before.active && values.active) changes.push("在籍に戻ります。終了していない外部IDと当番は再び有効になります。終了済みのものは無効のままなので、必要なら改めて登録してください。");
