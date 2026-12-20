@@ -11784,7 +11784,7 @@ async function checkLoopAdoptionCard() {
 async function checkCooperationScreens() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   if (!run("Boolean(hc.modules.pharmacy)")) return;
-  run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]');
+  run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]; hc.officeWide = true');
   assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
   const requested = {case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"};
   sandbox.api = async (kind, params) => {
@@ -11810,6 +11810,7 @@ async function checkCooperationScreens() {
   assert.match(screen, /合成の代行依頼/);
   assert.match(screen, /契約・患者説明・職種説明・初回文書・管理番号/);
   assert.match(screen, /合計 1件・精算額 7,800円（交通費 300円を含む）・未確認 1件/);
+  assert.ok(!/範囲内だけの集計/.test(screen), "an unrestricted launch states no partial tally");
   assert.match(screen, /登録患者 1人（医療1・介護0・不明0）[\s\S]*合成の実績報告/);
   assert.deepEqual(main.querySelectorAll(".tab").map(node => node.textContent), ["対応", "利用患者", "精算・報告"]);
   // A patient name opens the register through the same screen change as other patient links.
@@ -11818,12 +11819,25 @@ async function checkCooperationScreens() {
   button(main, "合成 花子").onclick();
   assert.equal(JSON.stringify(moves), JSON.stringify([["patients", {patient: 1, tab: "edit", section: "cooperation"}]]));
   // A row outside the chosen patient range says so instead of offering a link that cannot open.
+  assert.ok(button(main, "確認文を写す"), "the whole-office launch offers the settlement copy");
+  assert.ok(button(main, "実績報告の下書きを写す"), "the whole-office launch offers the report copy");
   run('hc.scope = "mine"; hc.scopeResolved = {patients: [], projects: []}');
   await run('showCooperationScreen({month: "2026-11"})'); await settle();
   assert.match(content(main), /合成 花子[\s\S]*（選んだ範囲の外）/);
   assert.ok(button(main, "全体に切り替えて開く"));
   assert.equal(button(main, "合成 花子"), null);
-  run('hc.scope = "all"; hc.scopeResolved = null');
+  // The display filter is not the launch restriction (#1206): office-wide copies stay offered in an unrestricted launch.
+  assert.ok(button(main, "確認文を写す"), "display filtering keeps the working settlement copy");
+  assert.ok(button(main, "実績報告の下書きを写す"), "display filtering keeps the working report copy");
+  // A restricted launch never offers the buttons the scope guard would refuse, even with the display on 全体.
+  run('hc.scope = "all"; hc.scopeResolved = null; hc.officeWide = false');
+  await run('showCooperationScreen({month: "2026-11"})'); await settle();
+  assert.equal(button(main, "確認文を写す"), null);
+  assert.equal(button(main, "実績報告の下書きを写す"), null);
+  assert.match(content(main), /精算の確認文は事業所全体の文書のため、範囲を限定した起動では写せません/);
+  assert.match(content(main), /実績報告の下書きは事業所全体の文書のため、範囲を限定した起動では写せません/);
+  assert.match(content(main), /未確認 1件（この起動の範囲内だけの集計です）/, "a restricted launch marks the partial tally");
+  run('hc.officeWide = true');
   sandbox.setScreen = savedSetScreen;
   // A refused clipboard write leaves the fetched text selectable by hand.
   const savedNavigator = sandbox.navigator, savedApi = sandbox.api;

@@ -396,6 +396,16 @@ def patient_in_scope(db, patient_id, allowed):
     return any(row["project_id"] in allowed for row in reserved_rows(db, patient_id=patient_id))
 
 
+def in_scope_patient_ids(db, allowed):
+    """The ids of every patient a launch scope reaches; None when the launch is the whole office.
+
+    Office-wide list routes filter their rows by this set (#1206): a restricted launch never reads
+    a row of a patient outside its scope, however the row is shaped."""
+    if allowed is None:
+        return None
+    return {row["patient_id"] for row in reserved_rows(db) if row["project_id"] in allowed}
+
+
 def require_patient_scope(db, patient_id, allowed):
     """Refuse a patient outside the launch scope with the fixed ``project_not_allowed``."""
     if positive(patient_id) and not patient_in_scope(db, patient_id, allowed):

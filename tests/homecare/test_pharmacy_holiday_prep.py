@@ -90,7 +90,7 @@ def test_overdue_returns_uncomputable_patients_apart(world):
     assert result["uncomputable"] == [{"patient_id": other, "name": "別の 患者"}, {"patient_id": third, "name": "三人目 患者"}]
 
 
-def test_a_scoped_launch_keeps_out_of_range_rows_without_their_names(world, monkeypatch):
+def test_a_scoped_launch_drops_out_of_range_rows(world, monkeypatch):
     import homecare_api
     import homecare_visits
     db, actor, pid, other = world
@@ -114,10 +114,23 @@ def test_a_scoped_launch_keeps_out_of_range_rows_without_their_names(world, monk
                 "holiday": holiday["patients"], "holiday-uncomputable": holiday["uncomputable"],
                 "missing-starts": read("missing-starts")["items"], "usage-review": read("usage-review")["items"]}
 
+    # 事業所全体の起動は従来どおり: 全患者の行が氏名つきで返る
     names = {pid: "合成 患者", other: "別の 患者", third: "三人目 患者"}
-    for allowed, shown in ((None, {pid, other, third}), ({101}, {pid}), (set(), set())):
-        for kind, items in rows(allowed).items():
-            assert items, kind
-            for row in items:
-                assert row["patient_id"] in names, kind
-                assert row["name"] == (names[row["patient_id"]] if row["patient_id"] in shown else None), (allowed, kind)
+    for kind, items in rows(None).items():
+        assert items, kind
+        for row in items:
+            assert row["patient_id"] in names, kind
+            assert row["name"] == names[row["patient_id"]], kind
+
+    # 制限した起動では範囲外の行は落ちる（#1206）。範囲内の行は氏名つきのまま
+    scoped = rows({101})
+    for kind in ("overdue", "holiday", "missing-starts", "usage-review"):
+        assert scoped[kind], kind
+        assert all(row["patient_id"] == pid for row in scoped[kind]), kind
+        assert all(row["name"] == "合成 患者" for row in scoped[kind]), kind
+    # 計算できないリストに出る third は部屋を結んでいないので落ちる
+    assert scoped["overdue-uncomputable"] == []
+    assert scoped["holiday-uncomputable"] == []
+
+    # 範囲に1件も部屋が無い起動では全リストが空
+    assert all(not items for items in rows(set()).values())
