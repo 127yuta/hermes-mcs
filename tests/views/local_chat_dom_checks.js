@@ -12742,14 +12742,14 @@ async function checkTodayScreen() {
     if (kind === "ops/closing.carryover") return {count: 0, items: []};
     if (kind === "ops/closing.history") return {items: []};
     if (kind === "ops/receipt") return {receipt: {outcome: "applied"}};
-    if (kind === "evidence") return {message: {message_id: params.message, project_id: params.project, patient_name: "合成 花子", body_text: "合成本文", body_state: "full", stamps: [], metadata_flags: []}};
+    if (kind === "evidence") return {message: {message_id: params.message, project_id: params.project, patient_name: "合成 花子", body_text: "合成本文", body_state: "full", source_hash: "a".repeat(64), stamps: [], metadata_flags: []}};
     if (kind === "thread") return {items: []};
     return {items: []};
   };
-  let command = 0;
+  let command = 0, writesDuringRound = 0, revision = "b".repeat(64);
   sandbox.opsPost = async (route, body) => route.endsWith("preview")
-    ? {payload: {...body, command_id: `cmd-${++command}`}, payload_hash: "hash"}
-    : {receipt: {command_id: body.payload.command_id, payload_hash: body.payload_hash}};
+    ? {payload: {...body, source_hash: revision, command_id: `cmd-${++command}`}, payload_hash: "hash"}
+    : {receipt: {command_id: body.payload.command_id, payload_hash: body.payload_hash}, write: ++writesDuringRound};
   await run("showToday()");
   button(byId("panel-view"), "巡回をはじめる").onclick();
   await tick(); await tick();
@@ -12760,12 +12760,31 @@ async function checkTodayScreen() {
   assert.equal(round.children.at(-1).className, "round-actions");
   // A browser supplies a NodeList. It can be iterated but does not implement Array#map.
   const confirmOne = button(round, "確認した");
+  const beforeReview = sandbox.reviewAction;
+  const original = round.querySelector(".post-original");
+  assert.ok(!original.open, "the round opens with its original folded");
+  await confirmOne.onclick();
+  assert.equal(writesDuringRound, 0, "a later version cannot be confirmed against the original on screen");
+  assert.match(content(round.querySelector(".round-status")), /投稿が変わって/);
+  revision = "a".repeat(64);
+  let reviews = 0;
+  sandbox.reviewAction = async options => {
+    assert.match(content(options.controls[0]), /合成本文/);
+    reviews++;
+    return false;
+  };
+  await confirmOne.onclick();
+  assert.equal(reviews, 1, "the closed target is presented before confirming");
+  assert.equal(writesDuringRound, 0, "cancelling this review records nothing");
+  original.open = true;
   const query = round.querySelectorAll.bind(round);
   round.querySelectorAll = selector => selector === "button" ? query(selector).values() : query(selector);
   confirmOne.onclick();
   round.querySelectorAll = query;
   await tick(); await tick(); await tick();
   assert.match(content(round), /残り 1 件（1\/1）/);
+  assert.equal(reviews, 1, "an open original needs no second review");
+  sandbox.reviewAction = beforeReview;
   const undo = button(round, "やり直す");
   assert.equal(undo.disabled, false);
   undo.onclick();
@@ -12786,11 +12805,13 @@ async function checkTodayScreen() {
     }
     return regular(kind, params);
   };
+  round.querySelector(".post-original").open = true;
   await button(round, "確認した").onclick(); await tick();
   assert.match(content(round), /確認する返信 · #101[\s\S]*元の投稿 · #700/);
   await button(round, "以前の返信を表示").onclick();
   assert.match(content(round), /合成の返信701[\s\S]*合成の返信707/);
   assert.doesNotMatch(content(round), /合成の返信101/);
+  round.querySelector(".post-original").open = true;
   await button(round, "確認した").onclick(); await tick();
   assert.match(content(round), /残り 0 件[\s\S]*今回の巡回で2件を記録しました/);
   assert.doesNotMatch(content(round), /1\/0/);
@@ -15470,9 +15491,9 @@ async function checkRoundBatches() {
   assert.equal(run("batchDuration(60000, false)"), "1分");
   const posts = items.slice(0, 2), project = posts[0].project_id;
   const data = posts.map(item => ({project_id: project, message_id: item.message_id, body_state: "full",
-    body_complete: true, body_text: "合成本文 " + item.item_id, posted_at_ts: 1700000000}));
+    source_hash: "a".repeat(64), body_complete: true, body_text: "合成本文 " + item.item_id, posted_at_ts: 1700000000}));
   const payload = {command_id: "synthetic", project_id: project,
-    entries: posts.map(row => ({entry_command_id: "entry" + row.item_id, message_id: row.message_id}))};
+    entries: posts.map(row => ({entry_command_id: "entry" + row.item_id, source_hash: "a".repeat(64), message_id: row.message_id}))};
   const digest = "a".repeat(64);
   let reads = 0, approvals = 0, writes = 0, receipts = 0, valid = true, ok = false, response, elapsed = 0;
   const buttonNode = run('el("button", "まとめて確認")'), output = run('el("div")');
@@ -15507,7 +15528,8 @@ async function checkRoundBatches() {
   };
   try {
     for (response of [[data[0]], [...data].reverse(), [data[0], {...data[1], project_id: 12}],
-                     [data[0], {...data[1], body_complete: false}], [data[0], {...data[1], body_state: "deleted"}]]) {
+                     [data[0], {...data[1], body_complete: false}], [data[0], {...data[1], body_state: "deleted"}],
+                     [data[0], {...data[1], source_hash: "b".repeat(64)}]]) {
       assert.equal(await send(posts, buttonNode, frame), false);
       assert.equal(buttonNode.disabled, false);
     }
@@ -15515,11 +15537,11 @@ async function checkRoundBatches() {
     response = data;
     assert.equal(await send(posts, buttonNode, frame), false);
     assert.equal(approvals, 1);
-    assert.equal(reads, 6, "one evidence read per preview");
+    assert.equal(reads, 7, "one evidence read per preview");
     assert.equal(writes, 0, "cancellation does not send the command");
     valid = false;
     assert.equal(await send(posts, buttonNode, frame), false);
-    assert.equal(reads, 6);
+    assert.equal(reads, 7);
     valid = ok = true;
     let release;
     const fetch = sandbox.api;
@@ -15539,7 +15561,7 @@ async function checkRoundBatches() {
     assert.equal((await pending).applied, true);
     assert.equal(writes, 1, "a receipt recheck cannot send a second batch");
     assert.equal(receipts, 2);
-    assert.equal(reads, 7);
+    assert.equal(reads, 8);
     assert.equal(approvals, 2);
   } finally {
     Object.assign(sandbox, previous);

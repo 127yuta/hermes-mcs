@@ -157,13 +157,20 @@ function reviewPost(row) {
     el("p", row.sender_name || "投稿者未取得"), postBody(row));
 }
 
+// A preview is built from the latest snapshot. Match it to the text the operator actually saw.
+function checkRoundSource(row, payload) {
+  if (row?.source_hash && row.source_hash !== payload.source_hash) throw new Error("source_changed");
+}
+
 async function submitRoundAction(item, action, button, status, frame = null) {
   const body = {project_id: item.project_id, message_id: item.message_id, state: roundStates[action]};
-  const approve = !frame && action === "confirmed" ? async () => {
-    const record = await readablePost(item);
+  const approve = async ({payload}) => {
+    const row = frame?.message || (!frame && action === "confirmed" ? await readEvidence(item.project_id, item.message_id) : null);
     if (!button.isConnected) return false;
-    return reviewAction({title: "投稿の確認を記録", fields: itemFields(item), controls: [record], accept: "確認した"});
-  } : null;
+    checkRoundSource(row, payload);
+    if (action !== "confirmed" || (frame && (!frame.original || frame.original.open))) return true;
+    return reviewAction({title: "投稿の確認を記録", fields: itemFields(item), controls: [reviewPost(row)], accept: "確認した"});
+  };
   return recordToday({kind: "round", body, button, status, approve, applied: recordedLabels[action],
     failure: "記録できませんでした", leave: frame?.close});
 }
@@ -225,6 +232,7 @@ async function submitRoundBatch(batchItems, button, frame) {
     if (data?.project_id !== first.project_id || !Array.isArray(data.items) || data.items.length !== count ||
         data.items.some((row, i) => row?.project_id !== first.project_id || row.message_id !== batchItems[i].message_id ||
           row.body_complete !== true)) throw new Error("item_not_found");
+    data.items.forEach((row, i) => checkRoundSource(row, payload.entries[i]));
     const posts = data.items.map(reviewPost);
     batchTimes.roundLoad = batchNow() - started;
     frame.status.textContent = `${count}件の本文を取得しました。`;
@@ -412,7 +420,10 @@ async function roundEvidence(item, frame, evidence) {
   if (!current()) return;
   batchTimes.post = batchNow() - started;
   const reply = Boolean(message.parent_id);
-  evidence.replaceChildren(el("h3", `${reply ? "確認する返信" : "本文と根拠"} · #${message.message_id}`), post(message, true, item));
+  const target = post(message, true, item);
+  frame.message = message;
+  frame.original = target.querySelector(".post-original");
+  evidence.replaceChildren(el("h3", `${reply ? "確認する返信" : "本文と根拠"} · #${message.message_id}`), target);
   const complete = message.body_state === "full" && message.body_complete !== false;
   if (!complete) evidence.prepend(el("p", "本文をすべて取得できていないため、確認は記録できません。", "state-note"));
   const ready = loaded => {

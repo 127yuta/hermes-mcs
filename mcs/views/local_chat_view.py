@@ -527,7 +527,7 @@ def review_posts(view, allowed, project, messages):
         raise ValueError("bad_arguments")
     marks = ",".join("?" for _ in ids)
     rows = view.db.execute(
-        "SELECT project_id,message_id,posted_at_ts,sender_name,body_text,body_state FROM messages "
+        "SELECT project_id,message_id,posted_at_ts,sender_name,body_text,body_state,content_hash AS source_hash FROM messages "
         f"WHERE project_id=? AND message_id IN ({marks}) AND body_state='full'", (project, *ids))
     found = {row["message_id"]: dict(row) for row in rows}
     if len(found) != len(ids):
