@@ -233,6 +233,27 @@ def test_gc_keeps_face_only_root_out_of_split_reply_receipts(led):
     assert notify_parts._body_groups(db, card, [100, 101], prior) == [('m:100', [100]), ('m:101', [101])]
 
 
+def test_split_body_receipts_are_looked_up_by_card_and_only_after_delivery(stored):
+    old, new = _split_repair(stored)
+    stored.execute("UPDATE notification_renders SET state='queued' WHERE delivery_id=?", (new,))
+    statements = []
+    stored.set_trace_callback(statements.append)
+    try:
+        unresolved = list(notify_delivery_health._incomplete_part_rows(stored, SLACK))
+        assert len(unresolved) == 2 and {row["delivery_id"] for row in unresolved} == {old}
+        assert not any("idx_nrenders_card" in sql for sql in statements)
+        stored.execute("UPDATE notification_renders SET state='delivered' WHERE delivery_id=?", (new,))
+        assert not list(notify_delivery_health._incomplete_part_rows(stored, SLACK))
+    finally:
+        stored.set_trace_callback(None)
+    # Fetch both the new receipt and the original rejected groups within that card.
+    reads = [sql for sql in statements if "INDEXED BY idx_nrenders_card" in sql]
+    assert len(reads) == 2
+    for sql in reads:
+        plan = [step[3] for step in stored.execute("EXPLAIN QUERY PLAN " + sql)]
+        assert any("idx_nrenders_card" in step and "card_id=?" in step for step in plan), plan
+
+
 def test_split_group_proof_survives_gc_without_body_or_replay(led):
     import notify_card_maintenance
     import notify_spool

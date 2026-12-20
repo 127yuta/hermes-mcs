@@ -198,6 +198,7 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
     reasons.extend(transfer_review_holds(cfg))
     if notify_scope.interactive_enabled(cfg):
         import card_worker_status
+        import notify_delivery_health
         transport = notify_scope.active_transport(cfg)
         _phase("card_queue_oldest")
         oldest = db.execute(
@@ -209,10 +210,7 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
         # the per-part JOIN is skipped in that case.
         if oldest is not None and now - oldest > CARD_STALL_S:
             _phase("card_render_progress")
-            progress = db.execute(
-                "SELECT MAX(updated_at) FROM notification_renders "
-                "WHERE state='delivered' AND transport=?",
-                (transport,)).fetchone()[0]
+            progress = notify_delivery_health.last_delivered_at(db, transport=transport)
             if progress is not None and progress <= now and now - progress <= CARD_STALL_S:
                 latest_progress = progress
             else:

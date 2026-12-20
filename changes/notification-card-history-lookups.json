@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "通知カードが増えると巡回や配達状況の確認が遅くなる問題を修正",
+  "summary": "通知カードの更新時に、対象のカードに絞って本文や添付の配達状況を確認します。最終配達時刻の集計でも、ほかの履歴を余分に読み込まないようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "後続の配達がない場合は、未完了の本文や添付をそのまま残します。確認の制限時間、配達先や本文を照合する条件、再送の扱いは変わりません。"
+  ],
+  "refs": [
+    "mcs/ingest/backlog_health.py",
+    "mcs/notify/notify_delivery_health.py",
+    "mcs/notify/notify_body_coverage.py",
+    "mcs/notify/notify_card_state.py",
+    "tests/notify/test_notification_health_indexes.py",
+    "tests/notify/test_incomplete_part_health.py"
+  ]
+}

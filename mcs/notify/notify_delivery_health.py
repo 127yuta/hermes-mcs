@@ -246,13 +246,19 @@ def _incomplete_part_rows(db, cfg=None, *, delivery_ids=None, proof_state=None):
         ''', proof_params + retired + tuple(delivery_ids or ()))
     checked, covered, cache = proof_state if proof_state is not None else (set(), set(), {})
     for row in rows:
+        if not row['superseded']:
+            # Neither a file-group receipt nor a re-split body can cover this
+            # revision without a later delivered render of the same card.
+            yield row
+            continue
         if row['kind'] == 'file_group' and row['transport'] == 'discord' and _discord_group_covered(db, row):
             continue
         if row['kind'] == 'body_part' and row['state'] == 'not_sent' and row['error_code'] in _LENGTH_ERRORS:
             if row['card_id'] not in checked:
-                for later in db.execute("SELECT * FROM notification_renders WHERE card_id=? "
-                                        "AND transport='slack' AND op='update' AND state='delivered' "
-                                        "AND spec_json IS NOT NULL", (row['card_id'],)).fetchall():
+                for later in db.execute(
+                        "SELECT * FROM notification_renders INDEXED BY idx_nrenders_card "
+                        "WHERE card_id=? AND transport='slack' AND op='update' "
+                        "AND state='delivered' AND spec_json IS NOT NULL", (row['card_id'],)):
                     covered.update(_body_delivery_coverage(db, later, cache)[1])
                 checked.add(row['card_id'])
             if (row['delivery_id'], row['part_id']) in covered:
@@ -476,6 +482,14 @@ def _delivery_completion(db, cfg, now, observation=None, *, latency=True):
             **sample}
 
 
+def last_delivered_at(db, *, transport=None):
+    """Use the time index so a delivery-id scan never reads every historical render."""
+    scope = " AND transport=?" if transport is not None else ""
+    return db.execute(
+        "SELECT MAX(updated_at) FROM notification_renders INDEXED BY idx_nrenders_state_updated "
+        "WHERE state='delivered'" + scope, (transport,) if scope else ()).fetchone()[0]
+
+
 def health_cards(db, cfg=None, *, observation=None, latency=False) -> dict:
     """The health.json 'cards' section — counts and ages plus the
     bounded unsettled-attempt worklist an operator resolves via
@@ -521,9 +535,7 @@ def health_cards(db, cfg=None, *, observation=None, latency=False) -> dict:
         retired).fetchone()[0] if retired else 0
     if observation is not None:
         observation["phase"] = "last_delivery"
-    last = db.execute(
-        "SELECT MAX(updated_at) FROM notification_renders "
-        "WHERE state='delivered'").fetchone()[0]
+    last = last_delivered_at(db)
     if observation is not None:
         observation["phase"] = "unknown_renders"
     unknown = db.execute(
