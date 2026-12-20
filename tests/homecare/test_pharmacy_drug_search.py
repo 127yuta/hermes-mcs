@@ -116,6 +116,22 @@ def test_adopted_then_recent_by_count_then_the_rest_and_adopted_stay_first_past_
     assert result["status"] == "active"
 
 
+def test_recent_covers_ninety_calendar_days_through_today(db, search):
+    actor, patient = _ledger(db)
+    for index, days in enumerate((-1, 0, 89, 90)):
+        _prescribe(db, actor, patient, [_code(index)], days_ago=days)
+    assert search.preferred(db, today=TODAY)["recent"] == {_code(1): 1, _code(2): 1}
+    assert search.preferred(db, today=TODAY + timedelta(days=1))["recent"] == {_code(0): 1, _code(1): 1}
+
+
+def test_unnamed_ledgers_do_not_share_recent_counts(db, search, monkeypatch):
+    monkeypatch.setattr(search, "_ledger_file", lambda connection: "")
+    actor, patient = _ledger(db)
+    assert search.preferred(db, today=TODAY)["recent"] == {}
+    _prescribe(db, actor, patient, [_code(1)], days_ago=0)
+    assert search.preferred(db, today=TODAY)["recent"] == {_code(1): 1}
+
+
 def test_the_recent_set_is_kept_for_five_minutes_but_adoption_shows_at_once(db, search, tmp_path, monkeypatch):
     cfg = _cfg(tmp_path)
     actor, patient = _ledger(db)

@@ -27,7 +27,8 @@ def _ledger_file(db):
 
 
 def _recent(db, system, first_day, last_day):
-    key = (_ledger_file(db), first_day)
+    ledger = _ledger_file(db)
+    key = (ledger, first_day)
     kept = _RECENT.get(key)
     if kept is not None and _clock() - kept[0] < RECENT_SECONDS:
         return kept[1]
@@ -36,6 +37,9 @@ def _recent(db, system, first_day, last_day):
         "JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
         f"WHERE p.{prescriptions.EFFECTIVE} AND p.issued_on BETWEEN ? AND ? AND l.code_system=? AND l.drug_code IS NOT NULL "
         "GROUP BY l.drug_code", (first_day, last_day, system))}
+    # SQLite reports the same empty filename for unrelated in-memory and temporary databases.
+    if not ledger:
+        return counts
     # This ledger's older days and any expired set are dropped when the set is read again.
     now = _clock()
     for entry, (read_at, _) in list(_RECENT.items()):

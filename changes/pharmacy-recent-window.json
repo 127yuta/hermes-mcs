@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "一時台帳ごとに薬の使用回数を集計",
+  "summary": "ファイル名のない一時台帳を複数開いたときに、別の台帳で使用した薬が候補の上位に出ないようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "ファイルに保存した台帳の90日間の集計と5分間の保持期間は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_drug_search.py"
+  ]
+}
