@@ -409,17 +409,28 @@ function chatInlineToggle(row, cs, key, content) {
 // it as the review frontier: the strip reads 「ここまで確認済み」 for this post and everything
 // newer above it, and the unread remainder below is where the review resumes. The mark is a
 // per-column session memory, so it survives moving between screens but never leaves memory.
-function chatToggleReviewed(cs, key) {
-  cs.reviewedKey = cs.reviewedKey === key ? null : key;
-  renderChatPosts(cs);
-}
-function chatReviewedButton(cs, key) {
-  const on = cs.reviewedKey === key;
-  const button = el("button", null, "chat-reviewed-toggle" + (on ? " active" : ""), {type: "button"});
-  button.setAttribute("aria-pressed", String(on));
-  button.title = on ? "確認の位置の印をはずす" : "この投稿まで確認した印をつける";
-  button.replaceChildren(icon("check"), el("span", on ? "確認位置" : "ここまで確認", "sr-only"));
-  button.onclick = () => chatToggleReviewed(cs, key);
+function chatReviewedButton(cs, card) {
+  const key = card.dataset.message, base = card.className;
+  const button = el("button", null, "chat-reviewed-toggle", {type: "button"});
+  button.syncReviewed = () => {
+    const on = cs.reviewedKey === key;
+    button.classList.toggle("active", on);
+    button.setAttribute("aria-pressed", String(on));
+    button.title = on ? "確認の位置の印をはずす" : "この投稿まで確認した印をつける";
+    button.replaceChildren(icon("check"), el("span", on ? "確認位置" : "ここまで確認", "sr-only"));
+    card.className = on ? base + " chat-reviewed" : base;
+    const strip = card.querySelector(".chat-reviewed-strip");
+    if (on && !strip) card.prepend(el("div", "ここまで確認済み", "chat-reviewed-strip", {role: "note"}));
+    if (!on) strip?.remove();
+  };
+  button.onclick = () => {
+    // Keep keyboard focus and open disclosures on the actual cards, including the compact command menu.
+    const previous = cs.postsEl?.querySelector(".chat-reviewed")?.querySelector(".chat-reviewed-toggle");
+    cs.reviewedKey = cs.reviewedKey === key ? null : key;
+    if (previous && previous !== button) previous.syncReviewed();
+    button.syncReviewed();
+  };
+  button.syncReviewed();
   return button;
 }
 function chatPost(row, cs, {feed = false, cont = false} = {}) {
@@ -493,14 +504,10 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   }
   // The save toggle is a card-level command, so it folds with the other operations in compact.
   const save = chatSaveButton(row);
-  const reviewed = chatReviewedButton(cs, card.dataset.message);
+  const reviewed = chatReviewedButton(cs, card);
   const commands = content.querySelector(".post-commands");
   if (commands) commands.append(save, reviewed);
   else content.append(el("div", null, "post-commands", save, reviewed));
-  if (cs.reviewedKey === card.dataset.message) {
-    card.className += " chat-reviewed";
-    card.prepend(el("div", "ここまで確認済み", "chat-reviewed-strip", {role: "note"}));
-  }
   chatFoldTiers(content, density === "compact");
   if (replyToggle && cs.openReplies.has(key)) content.append(chatInlineThread(row, cs, key).thread);
   return card;
@@ -1966,8 +1973,11 @@ function chatVisitSinceForm(cs, box) {
   form.noValidate = true;
   const input = el("input", null, "chat-visit-since-input", {type: "datetime-local", "aria-label": "この日時以降（日本時間）"});
   input.value = cs.visitSinceText || "";
+  const pending = el("p", "入力した日時はまだ反映されていません。「この日時以降を表示」を押してください。", "hc-quiet", {hidden: true});
+  input.oninput = () => {pending.hidden = input.value === cs.visitSinceText && !input.validity?.badInput;};
   form.onsubmit = event => {
     event?.preventDefault?.();
+    pending.hidden = true;
     const at = chatJstFieldSeconds(input.value);
     cs.visitSinceText = input.value;
     // 1970 begins in Japan time, 9 hours before the epoch.
@@ -1977,8 +1987,9 @@ function chatVisitSinceForm(cs, box) {
     cs.visitSince = cs.visitSinceProblem ? null : at;
     chatStopVisitChanges(cs);
     syncChatVisitChanges(cs, box);
+    if (cs.visitSinceProblem) input.focus();
   };
-  form.append(input, el("button", "この日時以降を表示", "button", {type: "submit"}));
+  form.append(input, el("button", "この日時以降を表示", "button", {type: "submit"}), pending);
   return form;
 }
 async function readChatVisitChanges(cs, {page = 0, turn = false} = {}) {
@@ -2058,20 +2069,33 @@ function syncChatVisitChanges(cs, box = null) {
   // An open panel whose read was dropped (a refresh, or a scope, operator or generation
   // change) reads again as soon as it is drawn.
   if (cs.visitChangesOpen && !cs.visitChanges) void readChatVisitChanges(cs);
-  const stateNow = cs.visitChanges;
-  const title = chatVisitTitle(periodNow);
   if (!cs.visitChangesOpen) {
-    const open = el("button", title, "chat-visit-toggle", {type: "button"});
+    const restore = box.contains(document.activeElement);
+    const open = el("button", chatVisitTitle(periodNow), "chat-visit-toggle", {type: "button"});
     open.setAttribute("aria-expanded", "false");
     open.onclick = () => {
       cs.visitChangesOpen = true;
       syncChatVisitChanges(cs, box);
     };
     box.replaceChildren(open);
+    if (restore) open.focus({preventScroll: true});
     return;
   }
+  const results = chatVisitResults(cs, box, periodNow);
+  const restore = results.contains(document.activeElement);
+  results.replaceChildren();
+  fillChatVisitResults(results, cs, box, periodNow);
+  if (restore) results.focus({preventScroll: true});
+}
+// Keep the controls mounted while results arrive. Rebuilding a datetime-local input discards even
+// a partially typed date that the browser cannot yet represent as an input value.
+function chatVisitResults(cs, box, periodNow) {
+  const previous = box.querySelector(".chat-visit-panel");
+  if (previous?.dataset.period === periodNow) return previous.querySelector(".chat-visit-results");
+  const restore = box.contains(document.activeElement);
   const wrap = el("div", null, "chat-visit-panel");
-  const close = el("button", title, "chat-visit-toggle open", {type: "button"});
+  wrap.dataset.period = periodNow;
+  const close = el("button", chatVisitTitle(periodNow), "chat-visit-toggle open", {type: "button"});
   close.setAttribute("aria-expanded", "true");
   close.onclick = () => {cs.visitChangesOpen = false; syncChatVisitChanges(cs, box);};
   wrap.append(close);
@@ -2087,6 +2111,14 @@ function syncChatVisitChanges(cs, box = null) {
   };
   wrap.append(period);
   if (periodNow === "since") wrap.append(chatVisitSinceForm(cs, box));
+  const results = el("div", null, "chat-visit-results", {tabIndex: -1});
+  wrap.append(results);
+  box.replaceChildren(wrap);
+  if (restore) (previous ? period : close).focus({preventScroll: true});
+  return results;
+}
+function fillChatVisitResults(wrap, cs, box, periodNow) {
+  const stateNow = cs.visitChanges;
   if (periodNow === "since" && !stateNow && cs.visitSince == null) {
     wrap.append(el("p", cs.visitSinceProblem || "日時を入れてください。入れた日時以降の変化を表示します。", "state-note chat-visit-since-note", {role: "status"}));
   } else if (!stateNow || stateNow.status === "reading") {
@@ -2155,7 +2187,6 @@ function syncChatVisitChanges(cs, box = null) {
       wrap.append(pager);
     }
   }
-  box.replaceChildren(wrap);
 }
 
 // Build a column's DOM. Reads do not start here: visibility decides that, so columns

@@ -4843,8 +4843,14 @@ async function checkChatReviewedMarker() {
   const toggles = () => feedEl.querySelectorAll(".chat-reviewed-toggle");
   assert.equal(toggles().length, 3, "every card offers the review marker");
 
+  // Marking a card must not rebuild the column and hide the focused compact command.
+  const density = feedEl.querySelector(".chat-density");
+  density.value = "compact"; density.onchange();
+  const marker = toggles()[1], menu = marker.closest(".chat-tiers");
+  menu.open = true; marker.focus();
   // One tap marks the frontier: the strip names it and no other card carries it.
-  toggles()[1].onclick();
+  marker.onclick();
+  assert.ok(marker === toggles()[1] && menu.open && document.activeElement === marker);
   assert.equal(run('chatColumnState.get("feed").reviewedKey'), "101:2", "the mark lands on the tapped card");
   assert.equal(feedEl.querySelectorAll(".chat-reviewed").length, 1, "one card carries the mark");
   const strip = feedEl.querySelector(".chat-reviewed-strip");
@@ -4861,6 +4867,7 @@ async function checkChatReviewedMarker() {
   toggles()[0].onclick();
   assert.equal(run('chatColumnState.get("feed").reviewedKey'), null, "a second tap clears the mark");
   assert.ok(!feedEl.querySelector(".chat-reviewed-strip"), "the strip leaves with the mark");
+  density.value = "standard"; density.onchange();
 
   // The mark survives leaving the screen and coming back, like the rest of the deck state.
   toggles()[2].onclick();
@@ -6065,7 +6072,7 @@ async function checkChatA2bSincePeriod() {
     assert.deepEqual(reads, [], "nothing is read before a date and time are typed");
     assert.match(content(visit()), /日時を入れてください/, "the panel asks for the date and time");
     assert.ok(visit().querySelector(".chat-visit-since"), "the panel offers a date and time field");
-    // The panel is drawn again after each answer: the field is looked up each time.
+    // The controls stay mounted while the results change.
     const submit = async value => {
       const form = visit().querySelector(".chat-visit-since");
       form.querySelector("input").value = value;
@@ -6085,6 +6092,25 @@ async function checkChatA2bSincePeriod() {
     assert.equal(reads[0][1].since, past.ts, "from the second typed, read as Japan time");
     assert.match(content(visit()), /起点: .*（指定日時以降）/, "the start names the chosen period");
     assert.equal(a2bToggle("p101").textContent, "指定日時以降の変化", "the heading follows the period");
+
+    let finish;
+    sandbox.api = a2bVisitApi(reads, () => new Promise(resolve => {finish = resolve;}));
+    const form = visit().querySelector(".chat-visit-since"), input = form.querySelector("input");
+    input.focus();
+    await submit(past.text);
+    assert.ok(input === visit().querySelector(".chat-visit-since-input"));
+    const draft = a2bJstField(-86400).text;
+    input.value = draft; input.oninput();
+    finish(a2bPanel(101));
+    await a1Flush();
+    assert.ok(form === visit().querySelector(".chat-visit-since"));
+    assert.ok(document.activeElement === input);
+    assert.equal(input.value, draft);
+    assert.equal(reads.length, 2, "typing a new start does not apply it");
+    assert.equal(reads.at(-1)[1].since, past.ts);
+    assert.equal(form.querySelector("p").hidden, false);
+    input.value = past.text; input.oninput();
+    assert.equal(form.querySelector("p").hidden, true);
   } finally {await a2Close(saved);}
 }
 
