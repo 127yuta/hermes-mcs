@@ -11,6 +11,8 @@ import unicodedata
 from homecare_records import InvalidFields, require_actor
 from homecare_store import Conflict, transaction
 import homecare_outputs
+import pharmacy_directions as directions
+from pharmacy_dosage import with_unit
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_sources as sources
@@ -30,15 +32,50 @@ def _quantity(quantity, unit):
         return ""
     # The text also determines whether two quantities differ. Preserve the stored precision without exponents.
     amount = format(Decimal(str(quantity)), "f").removesuffix(".0")
-    unit = unit or ""
-    # Keep a package size or decimal point in the unit from extending the quantity.
-    if unit[:1].isdigit() or unit.startswith((".", "．", ",", "，")):
-        return f"{amount} {unit}"
-    return amount + unit
+    return with_unit(amount, unit or "")
+
+
+def _form(direction):
+    name = directions.FORMS[direction["form"]]
+    return f"{name}（{direction['form_name']}）" if direction["form_name"] else name
+
+
+def _supplements(direction):
+    return "、".join(f"{directions.SUPPLEMENTS[item['kind']]} {item['text']}" for item in direction["supplements"])
+
+
+def _dose_fields(line):
+    """Keep the recorded decimal/fraction and unit together. Do not infer anything from the usage text."""
+    dosage = line["dosage"]
+    form = line["direction"]["form"]
+    unit = dosage["unit"]
+    fields = {}
+    fields[{"1": "daily", "2": "single"}.get(form, "total")] = with_unit(dosage["amount"], unit)
+    if dosage["single"]:
+        fields["single"] = with_unit(dosage["single"], unit)
+    if dosage["portions"]:
+        fields["portions"] = "・".join(with_unit(part, unit) for part in dosage["portions"])
+    if dosage["potency"] == "2":
+        fields["potency"] = "力価"
+    if dosage["conversion"]:
+        fields["conversion"] = with_unit("1", unit) + "＝" + with_unit(dosage["conversion"], dosage["standard_unit"])
+    # A legacy free entry may carry instructions beyond the projected 1回量.
+    if line.get("dose") and line["dose"] != fields.get("single"):
+        fields["dose"] = line["dose"]
+    return fields
 
 
 def _total(line):
     return _quantity(line.get("total_quantity"), line.get("total_unit"))
+
+
+def _copy_total(line):
+    total = _total(line)
+    if total and line.get("dosage"):
+        fields = _dose_fields(line)
+        if fields.get("total") == total or (line.get("times") == 1 and fields.get("single") == total):
+            return ""
+    return total
 
 
 def _count(line):
@@ -70,13 +107,22 @@ def _copy_usage(line):
         extra.append(f"1日{line['per_day']}回")
     if line.get("interval_days") and line["interval_days"] != read["interval_days"]:
         extra.append(f"間隔 {line['interval_days']}日")
-    if not extra:
-        return usage
-    details = "、".join(extra)
-    return f"{usage}［内訳 {details}］" if usage else details
+    if extra:
+        details = "、".join(extra)
+        usage = f"{usage}［内訳 {details}］" if usage else details
+    if direction := line.get("direction"):
+        return " ".join(part for part in (_form(direction), usage, _supplements(direction)) if part)
+    return usage
 
 
 def _copy_dose(line):
+    if line.get("dosage"):
+        labels = {"daily": "1日量 ", "single": "1回量 ", "total": "総量 ", "portions": "不均等 ", "conversion": "換算 "}
+        fields = _dose_fields(line)
+        if "single" in fields and fields["single"] == fields.get("daily"):
+            labels["daily"] = "1日量・1回量 "
+            del fields["single"]
+        return " ".join(labels.get(field, "") + value for field, value in fields.items())
     dose = line["dose"] or ""
     daily = _quantity(line.get("daily_quantity"), line.get("quantity_unit"))
     if not daily:
@@ -90,7 +136,7 @@ def _line_text(line):
         if value:
             parts.append(value)
     parts.extend(_injection(line))
-    amount = _amount(_count(line), _total(line))
+    amount = _amount(_count(line), _copy_total(line))
     if amount:
         parts.append(amount)
     return " ".join(parts)
@@ -102,8 +148,8 @@ def _rp_text(number, lines):
     head = lines[0]
     usage = _copy_usage(head)
     rest = ([usage] if usage else []) + _injection(head)
-    totals = _total(head) if len(lines) == 1 else "、".join(
-        f"{line['drug_name']} {_total(line)}" for line in lines if line.get("total_quantity") is not None)
+    totals = _copy_total(head) if len(lines) == 1 else "、".join(
+        f"{line['drug_name']} {total}" for line in lines if (total := _copy_total(line)))
     amount = _amount(_count(head), totals)
     if amount:
         rest.append(amount)
@@ -251,10 +297,19 @@ def generic_resolver():
 _COMPARED = (("dose", "用量"), ("usage", "用法"), ("line_kind", "区分"), ("daily", "1日量"),
              ("timings", "服用時点"), ("per_day", "1日の回数"), ("interval_days", "間隔"),
              ("days", "日数"), ("times", "回数"), ("total", "総量"),
-             ("route", "経路"), ("administration", "投与方法"), ("pack_exclusion", "包外"))
+             ("route", "経路"), ("administration", "投与方法"), ("pack_exclusion", "包外"),
+             ("usage_code", "用法コード"), ("supplements", "用法補足"),
+             ("portions", "不均等"), ("potency", "力価区分"), ("conversion", "換算"))
 
 
 def _compared(line, field):
+    if direction := line.get("direction"):
+        if field == "line_kind":
+            return _form(direction)
+        if field == "usage_code":
+            return direction["code"]
+        if field == "supplements":
+            return _supplements(direction)
     if field == "line_kind":
         return pharmacy_usage.LINE_KINDS.get(line.get(field) or "", line.get(field))
     if field == "timings":
@@ -342,11 +397,24 @@ def compare_lines(previous, current, generics=None):
         left, right = surface_of(old), surface_of(line)
         return bool(left and right and left["base"]) and left["base"] == right["base"]
 
+    # One projection per line, shared by matching and output. Electronic fields supersede their legacy mirrors.
+    doses = {}
+    for item in lines:
+        if item.get("dosage"):
+            fields = _dose_fields(item)
+            if "single" in fields:
+                fields["dose"] = " ".join(fields[k] for k in ("single", "dose") if k in fields)
+            doses[id(item)] = {"potency": "力価以外", **fields}
+
+    def value(item, field):
+        dose = doses.get(id(item))
+        return dose[field] if dose and field in dose else _compared(item, field)
+
     def differs(old, line, field):
         """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
-        if field in ("dose", "usage"):
-            return _instruction_key(old.get(field)) != _instruction_key(line.get(field))
-        return _shown(_compared(old, field)) != _shown(_compared(line, field))
+        if field == "usage" or (field == "dose" and not (old.get("dosage") and line.get("dosage"))):
+            return _instruction_key(value(old, field)) != _instruction_key(value(line, field))
+        return _shown(value(old, field)) != _shown(value(line, field))
 
     def exact(old, line):
         return (not changed_code(old, line) and same_fold(old, line)
@@ -394,8 +462,13 @@ def compare_lines(previous, current, generics=None):
             out.append(f"追加 {_line_text(identified(line))}")
             continue
         old = before[partner[j]]
-        changes = [f"{label} {_shown(_compared(old, field))} → {_shown(_compared(line, field))}"
-                   for field, label in _COMPARED if differs(old, line, field)]
+        changes = []
+        for field, label in _COMPARED:
+            if not differs(old, line, field) or (field == "usage_code" and differs(old, line, "usage")):
+                continue
+            if field == "dose" and all("single" in doses.get(id(item), {}) for item in (old, line)):
+                label = "1回量"
+            changes.append(f"{label} {_shown(value(old, field))} → {_shown(value(line, field))}")
         renamed = name_change(old, line)
         if not renamed and changed_code(old, line):
             changes.insert(0, f"薬剤コード {old['drug_code']} → {line['drug_code']}")

@@ -5,6 +5,7 @@ import homecare_catalog
 import homecare_records as records
 import homecare_store
 import pharmacy_api
+from rx_testkit import line as rx_line
 import pharmacy_copy as copying
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
@@ -31,7 +32,8 @@ def _patient(db, actor, name="合成 花子"):
 def _rx(db, patient, actor, issued_on="2026-11-20", lines=None, institution="合成病院", kind=""):
     return prescriptions.create(db, {"patient_id": patient, "issued_on": issued_on, "institution": institution,
                                      "prescription_kind": kind,
-                                     "lines": lines or [{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]},
+                                     "lines": lines or [rx_line("合成錠A", amount="3", single="1", per_day=3,
+                                                               usage="1日3回 朝昼夕食後", days=14)]},
                                 actor=actor)
 
 
@@ -39,7 +41,7 @@ def test_copy_review_checks_patient_selected_line_and_comparison_before_recordin
     actor = _staff(db)
     patient = _patient(db, actor)
     older = _rx(db, patient, actor, "2026-10-31")
-    rx = _rx(db, patient, actor, lines=[{"drug_name": "合成薬A"}, {"drug_name": "合成薬A", "usage": "夕"}])
+    rx = _rx(db, patient, actor, lines=[rx_line("合成薬A", days=7), rx_line("合成薬A", 2, usage="夕", days=7)])
     key = rx["prescription_id"]
 
     def count():
@@ -68,7 +70,7 @@ def test_copy_review_checks_patient_selected_line_and_comparison_before_recordin
     with pytest.raises(homecare_store.Conflict):
         output("diff", diff)
     assert count() == before
-    assert output("line", single, 2) == "患者名 合成 花子\n合成薬A 夕"
+    assert output("line", single, 2) == "患者名 合成 花子\n合成薬A 1日量 1錠 内服 夕 7日分"
     records.update(db, "patient", patient, {"name": "合成 変更"}, expected_version=single["patient"]["version"],
                    actor=actor, registry=REGISTRY)
     with pytest.raises(homecare_store.Conflict):
@@ -79,7 +81,7 @@ def test_copy_review_checks_patient_selected_line_and_comparison_before_recordin
         output("line", fresh, 2)
     assert count() == before + 1
     text = output("line", copying.review(db, key, "line", 2), 2)
-    assert text.startswith("患者名 合成 変更\n取消し済み（") and text.endswith("\n合成薬A 夕")
+    assert text.startswith("患者名 合成 変更\n取消し済み（") and text.endswith("\n合成薬A 1日量 1錠 内服 夕 7日分")
 
 
 def test_draft_rejects_changes_to_reviewed_source_or_recipient(db):
@@ -90,7 +92,7 @@ def test_draft_rejects_changes_to_reviewed_source_or_recipient(db):
     original = prescriptions.void(db, rx["prescription_id"], "wrong_patient", "", expected_version=rx["version"], actor=actor)
     recipient = records.get(db, "patient", target)
     args = {"values": {"patient_id": target, "issued_on": "2026-11-30", "copied_from": rx["prescription_id"],
-                       "lines": [{"drug_name": "合成薬A"}]},
+                       "prep_groups": [], "mixes": [], "lines": [rx_line("合成薬A", days=7)]},
             "expected_source_version": original["version"], "expected_patient_version": recipient["version"]}
     for change in ({"expected_source_version": rx["version"]}, {"expected_patient_version": 0}):
         with pytest.raises(homecare_store.Conflict):
@@ -109,7 +111,8 @@ def test_wrong_patient_void_cannot_be_reused_for_the_patient_it_was_misfiled_und
     key = rx["prescription_id"]
     voided = prescriptions.void(db, key, "wrong_patient", "", expected_version=rx["version"], actor=actor)
     values = {"patient_id": patient, "issued_on": "2026-11-25", "prescription_kind": "temporary",
-              "copied_from": key, "lines": [{"drug_name": "合成錠A"}]}
+              "copied_from": key,
+              "prep_groups": [], "mixes": [], "lines": [rx_line("合成錠A", days=7)]}
 
     def write(op, **review):
         return pharmacy_api.write(db, op, {"values": values, **review}, actor=actor, registry=REGISTRY)
@@ -136,7 +139,8 @@ def test_other_void_reasons_still_allow_same_patient_drafts(db, reason):
     rx = _rx(db, patient, actor)
     key = rx["prescription_id"]
     voided = prescriptions.void(db, key, reason, "合成の理由", expected_version=rx["version"], actor=actor)
-    values = {"patient_id": patient, "issued_on": "2026-11-25", "copied_from": key, "lines": [{"drug_name": "合成錠A"}]}
+    values = {"patient_id": patient, "issued_on": "2026-11-25", "copied_from": key,
+              "prep_groups": [], "mixes": [], "lines": [rx_line("合成錠A", days=7)]}
     assert prescriptions.draft(db, values)["lines"]
     assert prescriptions.create(db, values, actor=actor, expected_source_version=voided["version"])["copied_from"] == key
 
@@ -168,11 +172,11 @@ def test_cross_source_history_is_never_compared(db):
     actor = _staff(db)
     patient = _patient(db, actor)
     a1 = _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular",
-             lines=[{"drug_name": "合成薬A", "dose": "1回1錠", "days": 14}])
+             lines=[rx_line("合成薬A", amount="1", single="1", days=14)])
     b1 = _rx(db, patient, actor, "2026-10-01", institution="合成Bクリニック", kind="regular",
-             lines=[{"drug_name": "合成薬B", "dose": "1回1錠", "days": 7}])
+             lines=[rx_line("合成薬B", amount="1", single="1", days=7)])
     a2 = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular",
-             lines=[{"drug_name": "合成薬A", "dose": "1回2錠", "days": 14}])
+             lines=[rx_line("合成薬A", amount="2", single="2", days=14)])
     info = copying.review(db, a2["prescription_id"], "diff")
     assert info["previous"]["prescription_id"] == a1["prescription_id"]
     text = copying.copy_text(db, a2["prescription_id"], "diff", actor=actor)["text"]
@@ -192,9 +196,9 @@ def test_same_day_reissue_compares_the_earlier_same_day_prescription(db):
     actor = _staff(db)
     patient = _patient(db, actor)
     morning = _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular",
-                  lines=[{"drug_name": "合成薬A", "dose": "1回1錠", "days": 14}])
+                  lines=[rx_line("合成薬A", amount="1", single="1", days=14)])
     reissue = _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular",
-                  lines=[{"drug_name": "合成薬A", "dose": "1回2錠", "days": 14}])
+                  lines=[rx_line("合成薬A", amount="2", single="2", days=14)])
     info = copying.review(db, reissue["prescription_id"], "diff")
     assert info["previous"]["prescription_id"] == morning["prescription_id"]
     assert info["comparison_state"] == "ok"
@@ -238,11 +242,11 @@ def test_temporary_prescriptions_are_neither_partner_nor_compared(db):
     actor = _staff(db)
     patient = _patient(db, actor)
     regular1 = _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular",
-                   lines=[{"drug_name": "合成薬A", "dose": "1回1錠", "days": 14}])
+                   lines=[rx_line("合成薬A", amount="1", single="1", days=14)])
     _rx(db, patient, actor, "2026-10-01", institution="合成A院", kind="temporary",
-        lines=[{"drug_name": "合成頓服薬", "days": 3}])
+        lines=[rx_line("合成頓服薬", form="2", times=3)])
     regular2 = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular",
-                   lines=[{"drug_name": "合成薬A", "dose": "1回2錠", "days": 14}])
+                   lines=[rx_line("合成薬A", amount="2", single="2", days=14)])
     # the temporary in between is skipped: regular2 compares against regular1
     info = copying.review(db, regular2["prescription_id"], "diff")
     assert info["previous"]["prescription_id"] == regular1["prescription_id"]
@@ -258,16 +262,16 @@ def test_temporary_prescriptions_are_neither_partner_nor_compared(db):
 def test_unknown_kind_shrinkage_carries_the_wrong_partner_caution(db):
     actor = _staff(db)
     patient = _patient(db, actor)
-    many = [{"drug_name": f"合成薬{mark}", "dose": "1回1錠", "days": 14} for mark in "ABC"]
+    many = [rx_line(f"合成薬{mark}", single="1", days=14, drug_code=f"69000000{i}") for i, mark in enumerate("ABC", 1)]
     _rx(db, patient, actor, "2026-09-01", institution="合成A院", lines=many)  # kind unknown
     current = _rx(db, patient, actor, "2026-11-01", institution="合成A院",
-                  lines=[{"drug_name": "合成薬A", "dose": "1回1錠", "days": 14}])
+                  lines=[rx_line("合成薬A", amount="1", single="1", days=14)])
     text = copying.copy_text(db, current["prescription_id"], "diff", actor=actor)["text"]
     assert "比べる相手が違うためかもしれません" in text
     # when both kinds are filled in, the same diff carries no caution
     regular_prev = _rx(db, patient, actor, "2026-11-20", institution="合成A院", kind="regular", lines=many)
     regular_now = _rx(db, patient, actor, "2026-12-01", institution="合成A院", kind="regular",
-                      lines=[{"drug_name": "合成薬A", "dose": "1回1錠", "days": 14}])
+                      lines=[rx_line("合成薬A", amount="1", single="1", days=14)])
     assert copying.review(db, regular_now["prescription_id"], "diff")["previous"]["prescription_id"] == regular_prev["prescription_id"]
     text = copying.copy_text(db, regular_now["prescription_id"], "diff", actor=actor)["text"]
     assert "比べる相手が違うためかもしれません" not in text
@@ -285,18 +289,19 @@ def test_total_difference_survives_six_significant_digits():
 def test_reordered_identical_lines_are_no_difference(db):
     actor = _staff(db)
     patient = _patient(db, actor)
-    pair = [{"drug_name": "合成薬A", "dose": "1回1錠", "usage": "朝食後", "days": 14},
-            {"drug_name": "合成薬A", "dose": "1回2錠", "usage": "夕食後", "days": 14}]
+    pair = [rx_line("合成薬A", 1, amount="1", single="1", usage="朝食後", days=14),
+            rx_line("合成薬A", 2, amount="2", single="2", usage="夕食後", days=14)]
     _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular", lines=pair)
-    reordered = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular", lines=list(reversed(pair)))
+    reordered = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular",
+                    lines=[dict(pair[1], rp_no=1), dict(pair[0], rp_no=2)])
     text = copying.copy_text(db, reordered["prescription_id"], "diff", actor=actor)["text"]
     assert "前回から変わりはありません" in text
     # one real change among reordered duplicates is a single accurate change line, not noise
     changed = _rx(db, patient, actor, "2026-12-01", institution="合成A院", kind="regular",
-                  lines=[{"drug_name": "合成薬A", "dose": "1回2錠", "usage": "夕食後", "days": 14},
-                         {"drug_name": "合成薬A", "dose": "1回3錠", "usage": "朝食後", "days": 14}])
+                  lines=[rx_line("合成薬A", 1, amount="2", single="2", usage="夕食後", days=14),
+                         rx_line("合成薬A", 2, amount="3", single="3", usage="朝食後", days=14)])
     text = copying.copy_text(db, changed["prescription_id"], "diff", actor=actor)["text"]
-    assert text.count("変更 合成薬A") == 1 and "用量 1回1錠 → 1回3錠" in text
+    assert text.count("変更 合成薬A") == 1 and "1回量 1錠 → 3錠" in text
     assert "追加" not in text and "記載なし" not in text
 
 
@@ -305,21 +310,21 @@ def test_the_three_formats_are_fixed_and_repeatable(db):
     patient = _patient(db, actor)
     previous = _rx(db, patient, actor, "2026-10-01")
     current = _rx(db, patient, actor, "2026-11-01",
-                  lines=[{"drug_name": "合成錠A", "dose": "1回2錠", "usage": "1日3回 朝昼夕食後", "days": 14},
-                         {"drug_name": "合成錠B", "days": 7}])
+                  lines=[rx_line("合成錠A", amount="6", single="2", usage="1日3回 朝昼夕食後", per_day=3, days=14),
+                         rx_line("合成錠B", 2, days=7, drug_code="690000002")])
     full = copying.copy_text(db, current["prescription_id"], "full", actor=actor)["text"]
     assert full == copying.copy_text(db, current["prescription_id"], "full", actor=actor)["text"]  # same every time
     assert "処方日 2026-11-01" in full and "合成病院" in full
-    assert "合成錠A 1回1錠" not in full  # the new dose is in, the old is not
-    assert "合成錠A 1回2錠 1日3回 朝昼夕食後 14日分" in full and "合成錠B 7日分" in full
+    assert "合成錠A 1日量 3錠" not in full  # the new dose is in, the old is not
+    assert "合成錠A 1日量 6錠 1回量 2錠／内服 1日3回 朝昼夕食後 14日分" in full and "合成錠B 1日量 1錠／内服 合成用法 7日分" in full
     assert full.startswith("患者名 合成 花子\n")  # the copy says whose it is (#684 decision)
     diff = copying.copy_text(db, current["prescription_id"], "diff", actor=actor)["text"]
-    assert "変更 合成錠A" in diff and "1回1錠 → 1回2錠" in diff
+    assert "変更 合成錠A" in diff and "1回量 1錠 → 2錠" in diff and "1日量 3錠 → 6錠" in diff
     assert "追加 合成錠B" in diff
     first = copying.copy_text(db, previous["prescription_id"], "diff", actor=actor)["text"]
     assert "比べる前回の処方はありません" in first
     line = copying.copy_text(db, current["prescription_id"], "line", position=2, actor=actor)["text"]
-    assert line == "患者名 合成 花子\n合成錠B 7日分"
+    assert line == "患者名 合成 花子\n合成錠B 1日量 1錠 内服 合成用法 7日分"
     # the output record carries ids, format, actor and time — never the text
     events = db.execute("SELECT * FROM output_events WHERE report='pharmacy.prescription.copy-text'").fetchall()
     assert len(events) == 5
@@ -349,25 +354,23 @@ def test_drafts_never_cross_patients(db):
     other = _patient(db, actor, "合成 次郎")
     rx = _rx(db, patient, actor)
     # a draft inside the same patient carries the source id
-    draft = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-25", "copied_from": rx["prescription_id"],
-                                      "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
+    values = {"issued_on": "2026-11-25", "copied_from": rx["prescription_id"], "prep_groups": [], "mixes": [],
+              "lines": [rx_line("合成錠A", days=7)]}
+    draft = prescriptions.create(db, dict(values, patient_id=patient), actor=actor)
     assert draft["copied_from"] == rx["prescription_id"]
     # never across patients, whatever the source's state (#1084: a wrong-patient void is entered again)
     with pytest.raises(ValueError, match="copy_not_allowed"):
-        prescriptions.create(db, {"patient_id": other, "issued_on": "2026-11-25", "copied_from": rx["prescription_id"],
-                                  "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
+        prescriptions.create(db, dict(values, patient_id=other), actor=actor)
     prescriptions.void(db, rx["prescription_id"], "duplicate", "", expected_version=1, actor=actor)
     with pytest.raises(ValueError, match="copy_not_allowed"):
-        prescriptions.create(db, {"patient_id": other, "issued_on": "2026-11-25", "copied_from": rx["prescription_id"],
-                                  "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
+        prescriptions.create(db, dict(values, patient_id=other), actor=actor)
     # restore then void as wrong_patient: the gate stays shut
     current = prescriptions.prescription(db, rx["prescription_id"])
     prescriptions.restore(db, rx["prescription_id"], "間違いだった", expected_version=current["version"], actor=actor)
     current = prescriptions.prescription(db, rx["prescription_id"])
     prescriptions.void(db, rx["prescription_id"], "wrong_patient", "別の患者に入れた", expected_version=current["version"], actor=actor)
     with pytest.raises(ValueError, match="copy_not_allowed"):
-        prescriptions.create(db, {"patient_id": other, "issued_on": "2026-11-25", "copied_from": rx["prescription_id"],
-                                  "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
+        prescriptions.create(db, dict(values, patient_id=other), actor=actor)
     assert not prescriptions.for_patient(db, other)
 
 
@@ -375,18 +378,18 @@ def test_lines_of_the_same_drug_stay_apart(db):
     actor = _staff(db)
     patient = _patient(db, actor)
     _rx(db, patient, actor, "2026-10-01",
-        lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14},
-               {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "夕食後", "days": 14}])
+        lines=[rx_line("合成錠A", 1, amount="1", single="1", usage="朝食後", days=14),
+               rx_line("合成錠A", 2, amount="1", single="1", usage="夕食後", days=14)])
     current = _rx(db, patient, actor, "2026-11-01",
-                  lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14},
-                         {"drug_name": "合成錠A", "dose": "1回2錠", "usage": "夕食後", "days": 14},
-                         {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "夕食後", "days": 14}])
+                  lines=[rx_line("合成錠A", 1, amount="1", single="1", usage="朝食後", days=14),
+                         rx_line("合成錠A", 2, amount="2", single="2", usage="夕食後", days=14),
+                         rx_line("合成錠A", 3, amount="1", single="1", usage="夕食後", days=14)])
     diff = copying.copy_text(db, current["prescription_id"], "diff", actor=actor)["text"]
     # the two carried-over lines pair exactly regardless of position; the one new line is the difference
-    assert "追加 合成錠A 1回2錠 夕食後 14日分" in diff
+    assert "追加 合成錠A 1日量・1回量 2錠 内服 夕食後 14日分" in diff
     assert "変更" not in diff and "記載なし" not in diff
     # identical lines are each addressable by position; an out-of-range position is not found
-    assert copying.line_text(current, 3) == "合成錠A 1回1錠 夕食後 14日分"
+    assert copying.line_text(current, 3) == "合成錠A 1日量・1回量 1錠 内服 夕食後 14日分"
     with pytest.raises(ValueError, match="not_found"):
         copying.line_text(current, 4)
 
@@ -493,14 +496,17 @@ def test_same_day_strength_mix_reorders_without_false_differences(db):
     # 同日・別規格・同名複数行の順序変更で偽差分を出さない（#630 完了条件）
     actor = _staff(db)
     patient = _patient(db, actor)
-    pair = [_line("合成A錠2mg", usage="朝食後"), _line("合成A錠4mg", usage="夕食後")]
+    pair = [rx_line("合成A錠2mg", usage="朝食後", days=14),
+            rx_line("合成A錠4mg", 2, usage="夕食後", days=14, drug_code="690000002")]
     _rx(db, patient, actor, "2026-10-01", institution="合成A院", kind="regular", lines=pair)
-    reordered = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular", lines=list(reversed(pair)))
+    reordered = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular",
+                    lines=[dict(pair[1], rp_no=1), dict(pair[0], rp_no=2)])
     text = copying.copy_text(db, reordered["prescription_id"], "diff", actor=actor)["text"]
     assert "前回から変わりはありません" in text
     # one strength step among them is one accurate change line
     stepped = _rx(db, patient, actor, "2026-12-01", institution="合成A院", kind="regular",
-                  lines=[_line("合成A錠2mg", usage="朝食後"), _line("合成A錠8mg", usage="夕食後")])
+                  lines=[rx_line("合成A錠2mg", usage="朝食後", days=14),
+                         rx_line("合成A錠8mg", 2, usage="夕食後", days=14, drug_code="690000003")])
     text = copying.copy_text(db, stepped["prescription_id"], "diff", actor=actor)["text"]
     assert "変更 合成A錠4mg → 合成A錠8mg（規格の変更）" in text, text
     assert "追加" not in text and "記載なし" not in text
@@ -515,8 +521,7 @@ def test_group_keys_never_collide_across_delimiter_spellings():
 def test_copy_keeps_structured_dosing_and_legacy_marks_separate_from_notes(db):
     actor = _staff(db)
     patient = _patient(db, actor)
-    line = {"drug_name": "合成錠", "dose": "1錠", "line_kind": "regular", "days": 14, "usage_read": "manual",
-            "per_day": 1, "interval_days": 2, "daily_quantity": 1, "quantity_unit": "錠", "comment": "合成コメント"}
+    line = rx_line("合成錠", days=14, usage_read="manual", per_day=1, interval_days=2, comment="合成コメント")
     rx = _rx(db, patient, actor, lines=[dict(line, rp_no=1, timings=["morning"], one_pack=True),
                                         dict(line, rp_no=2, timings=["evening"], mixing=True)])
     full = copying.full_text(rx)
@@ -536,22 +541,22 @@ def test_copy_keeps_structured_dosing_and_legacy_marks_separate_from_notes(db):
 def test_copy_names_the_prepared_row_and_limits_single_line_scope(db):
     actor = _staff(db)
     patient = _patient(db, actor)
-    line = {"drug_name": "合成錠", "dose": "1錠", "line_kind": "regular", "days": 14}
+    line = rx_line("合成錠", days=14)
     rx = prescriptions.create(db, {
         "patient_id": patient, "issued_on": "2026-12-15", "note": "処方メモ",
         "lines": [dict(line, rp_no=1, usage="朝食後", timings=["morning"]),
                   dict(line, rp_no=2, usage="夕食後", pack_exclusion="moisture"),
-                  {"drug_name": "合成軟膏A", "rp_no": 3, "line_kind": "topical", "mix_no": 1, "usage": "塗布"},
-                  {"drug_name": "合成軟膏B", "rp_no": 3, "line_kind": "topical", "mix_no": 1, "usage": "塗布"}],
+                  rx_line("合成軟膏A", 3, form="3", unit="g", mix_no=1, usage="塗布", drug_code="690000002"),
+                  rx_line("合成軟膏B", 3, form="3", unit="g", mix_no=1, usage="塗布", drug_code="690000003")],
         "prep_groups": [{"group_no": 1, "kind": "one_pack", "label": "合成包", "timings": ["morning"],
                          "positions": [1], "note": "調剤メモ"}],
         "mixes": [{"mix_no": 1, "rp_no": 3, "ratio_text": "2:1", "note": "混合メモ"}]}, actor=actor)
     full = copying.full_text(rx)
     assert "Rp1 合成錠［1行目］" in full and "Rp2 合成錠［2行目］" in full
     assert "一包化: 合成包(朝) 合成錠［1行目］ 調剤メモ" in full and "包外: 合成錠［2行目］（吸湿）" in full
-    assert copying.line_text(rx, 1) == "合成錠［一包化1(朝)］ 1錠 朝食後 14日分"
-    assert copying.line_text(rx, 2) == "合成錠［包外］ 1錠 夕食後 14日分"
-    assert copying.line_text(rx, 3) == "合成軟膏A［混合1］ 塗布"
+    assert copying.line_text(rx, 1) == "合成錠［一包化1(朝)］ 1日量 1錠 内服 朝食後 14日分"
+    assert copying.line_text(rx, 2) == "合成錠［包外］ 1日量 1錠 内服 夕食後 14日分"
+    assert copying.line_text(rx, 3) == "合成軟膏A［混合1］ 総量 1g 外用 塗布"
 
 
 def test_copy_review_rejects_a_changed_reason_for_no_comparison(db):

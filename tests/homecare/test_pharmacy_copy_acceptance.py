@@ -12,6 +12,7 @@ import homecare_records as records
 import homecare_store
 import homecare_visits
 import pharmacy_api
+from rx_testkit import line as rx_line
 import pharmacy_copy as copying
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
@@ -37,8 +38,8 @@ def _patient(db, actor, name="合成 写し花子"):
 
 def _rx(db, patient, actor, issued_on="2026-11-20", lines=None, institution="合成病院"):
     return prescriptions.create(db, {"patient_id": patient, "issued_on": issued_on, "institution": institution,
-                                     "lines": lines or [{"drug_name": "合成写し専用錠", "dose": "1回1錠",
-                                                         "usage": "1日3回 朝昼夕食後", "days": 14}]},
+                                     "lines": lines or [rx_line("合成写し専用錠", amount="3", single="1", per_day=3,
+                                                               usage="1日3回 朝昼夕食後", days=14)]},
                                 actor=actor)
 
 
@@ -64,8 +65,8 @@ def test_review_names_patient_and_output_scope_before_output_in_every_format(db)
     actor = _staff(db)
     patient = _patient(db, actor)
     older = _rx(db, patient, actor, "2026-10-31")
-    rx = _rx(db, patient, actor, lines=[{"drug_name": "合成写し専用錠", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14},
-                                        {"drug_name": "合成補助錠", "days": 7}])
+    rx = _rx(db, patient, actor, lines=[rx_line("合成写し専用錠", amount="3", single="1", usage="1日3回 朝昼夕食後", per_day=3, days=14),
+                                        rx_line("合成補助錠", 2, days=7, drug_code="690000002")])
     key = rx["prescription_id"]
 
     for fmt, position in (("full", None), ("diff", None), ("line", 2)):
@@ -112,7 +113,7 @@ def test_the_void_mark_is_in_the_text_of_every_format(db):
     actor = _staff(db)
     patient = _patient(db, actor)
     _rx(db, patient, actor, "2026-10-31")  # a comparison partner exists, so the diff text is a real comparison
-    rx = _rx(db, patient, actor, lines=[{"drug_name": "合成写し専用錠", "days": 14}, {"drug_name": "合成補助錠", "days": 7}])
+    rx = _rx(db, patient, actor, lines=[rx_line("合成写し専用錠", days=14), rx_line("合成補助錠", 2, days=7, drug_code="690000002")])
     key = rx["prescription_id"]
     prescriptions.void(db, key, "wrong_patient", "別の患者に入れた", expected_version=rx["version"], actor=actor)
 
@@ -184,7 +185,7 @@ def test_the_review_answer_echoes_the_output_scope_it_binds(db):
     # is confirmed in the answer itself, not only in the client's own request parameters.
     actor = _staff(db)
     patient = _patient(db, actor)
-    rx = _rx(db, patient, actor, lines=[{"drug_name": "合成薬A"}, {"drug_name": "合成薬B"}])
+    rx = _rx(db, patient, actor, lines=[rx_line("合成薬A", days=7), rx_line("合成薬B", 2, days=7, drug_code="690000002")])
     full = _review(db, rx["prescription_id"], "full")
     assert full["format"] == "full" and full["position"] is None
     line = _review(db, rx["prescription_id"], "line", "2")
@@ -225,8 +226,8 @@ def test_switching_or_renaming_the_patient_invalidates_the_reviewed_output(db):
 def test_the_output_record_holds_neither_the_patient_name_nor_the_copied_text(db):
     actor = _staff(db)
     patient = _patient(db, actor)
-    rx = _rx(db, patient, actor, lines=[{"drug_name": "合成写し専用錠", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14},
-                                        {"drug_name": "合成補助錠", "days": 7}])
+    rx = _rx(db, patient, actor, lines=[rx_line("合成写し専用錠", amount="3", single="1", usage="1日3回 朝昼夕食後", per_day=3, days=14),
+                                        rx_line("合成補助錠", 2, days=7, drug_code="690000002")])
     key = rx["prescription_id"]
     audits_before = db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]
 

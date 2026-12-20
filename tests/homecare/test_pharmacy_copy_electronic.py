@@ -1,0 +1,84 @@
+"""電子処方の写しと前回比較。すでに読み出した処方を使い、出力処理や辞書を呼ばない。"""
+import pharmacy_copy as copying
+from pharmacy_usage_master import DUMMY_CODE
+
+
+def _line(name="合成薬甲", form="1", **fields):
+    direction = {"form": form, "form_name": "", "code": DUMMY_CODE, "edition": "20251101",
+                 "supplements": [{"kind": "5", "text": "合成指示"}]}
+    dosage = {"amount": "3", "unit": "錠", "potency": "1", "standard_unit": "", "conversion": "",
+              "portions": [], "single": ""}
+    return {"drug_name": name, "dose": "", "usage": "合成用法", "rp_no": 1, "direction": direction,
+            "dosage": dosage, "line_kind": {"1": "regular", "2": "prn", "3": "topical", "5": "injection"}.get(form, "other"),
+            **fields}
+
+
+def _rx(*lines):
+    return {"issued_on": "2026-12-01", "voided_at": None, "institution": "", "department": "", "prescriber": "",
+            "note": "", "lines": list(lines), "prescription_kind": "regular"}
+
+
+def test_shared_direction_and_per_drug_quantities():
+    a = _line(days=14, per_day=3, daily_quantity=3, quantity_unit="錠", dose="1錠")
+    a["dosage"]["single"] = "1"
+    b = _line("合成薬乙", days=14, per_day=3, daily_quantity=3, quantity_unit="錠")
+    b["dosage"]["portions"] = ["0.5", "1", "1.5"]
+    both = copying.full_text(_rx(a, b))
+    assert "合成薬甲 1日量 3錠 1回量 1錠、合成薬乙 1日量 3錠 不均等 0.5錠・1錠・1.5錠" in both
+    for part in ("内服", "合成用法", "合成指示", "1日3回", "14日分"):
+        assert both.count(part) == 1
+    one = copying.line_text(_rx(a, b), 2)
+    assert "合成薬甲" not in one and "1回量" not in one and "不均等" in one
+    assert "合成指示" in one and DUMMY_CODE not in one
+    a["dose"] = "手入力の指示"
+    assert "1回量 1錠 手入力の指示" in copying.line_text(_rx(a), 1)
+
+
+def test_prn_and_totals_are_not_copied_twice():
+    prn = _line(form="2", times=3, total_quantity=9, total_unit="錠", dose="3錠")
+    assert copying.line_text(_rx(prn), 1) == "合成薬甲 1回量 3錠 頓服 合成用法 用法の続き 合成指示 3回分（9錠）"
+    once = dict(prn, times=1, total_quantity=3)
+    assert copying.line_text(_rx(once), 1).count("3錠") == 1
+    assert "総量 3錠 → 9錠" in copying.compare_lines([once], [prn])[0]
+    daily = _line(dose="3錠", per_day=1)
+    daily["dosage"]["single"] = "3"
+    assert "1日量・1回量 3錠" in copying.line_text(_rx(daily), 1)
+    topical = _line(form="3", total_quantity=3, total_unit="10g入")
+    topical["dosage"].update(unit="10g入", conversion="10", standard_unit="g", potency="2")
+    topical["direction"]["supplements"] = [{"kind": "6", "text": "左腕"}, {"kind": "7", "text": "少量"}]
+    text = copying.full_text(_rx(topical, dict(topical, drug_name="合成薬乙")))
+    assert text.count("総量 3 10g入 力価 換算 1 10g入＝10g") == 2
+    assert text.count("3 10g入") == 2 and text.count("部位 左腕、1回使用量 少量") == 1
+    assert "310g入" not in text
+    injection = _line(form="5", route="subcutaneous", administration="合成投与法")
+    assert "注射" in copying.line_text(_rx(injection), 1) and "皮下 合成投与法" in copying.full_text(_rx(injection))
+
+
+def test_differences_include_changes_even_when_legacy_fields_agree(monkeypatch):
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    a, b = _line(), _line()
+    a["dosage"].update(portions=["1", "2"])
+    b["dosage"].update(portions=["2", "1"], potency="2", standard_unit="mg", conversion="20")
+    b["direction"]["supplements"] = [{"kind": "6", "text": "合成部位"}]
+    text = copying._diff_text(_rx(b), {"previous": _rx(a), "state": "ok"})
+    for part in ("不均等 1錠・2錠 → 2錠・1錠", "力価以外 → 力価", "換算 （空） → 1錠＝20mg",
+                 "用法補足 用法の続き 合成指示 → 部位 合成部位"):
+        assert part in text
+    assert not copying.compare_lines([a, b], [b, a])
+    assert "部位 合成部位" in copying.compare_lines([], [b])[0]
+    assert "不均等 1錠・2錠" in copying.compare_lines([a], [])[0]
+    c = _line(usage="疼痛時　服用")
+    d = dict(c, direction={**c["direction"], "code": "1050110000000000"})
+    assert "用法コード" in copying.compare_lines([c], [d])[0]
+    assert "用法コード" not in copying.compare_lines([dict(c, usage="別の用法")], [d])[0]
+
+
+def test_single_fraction_unit_and_historical_text():
+    a, b = _line(dose="1/3錠"), _line(dose="1/3包")
+    for item, unit in ((a, "錠"), (b, "包")):
+        item["dosage"].update(amount="1", single="1/3", unit=unit)
+    assert copying.line_text(_rx(a), 1).count("1/3錠") == 1
+    assert copying.compare_lines([a], [b]) == ["変更 合成薬甲（1回量 1/3錠 → 1/3包、1日量 1錠 → 1包）"]
+    prior = {"drug_name": "合成薬甲", "dose": "1回1錠", "usage": "朝食後", "days": 7, "direction": None, "dosage": None}
+    assert copying.full_text(_rx(prior)) == "処方日 2026-12-01\n合成薬甲 1回1錠 朝食後 7日分"
+    assert copying.compare_lines([prior], [dict(prior, dose="1回2錠")]) == ["変更 合成薬甲（用量 1回1錠 → 1回2錠）"]
