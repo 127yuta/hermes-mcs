@@ -35,7 +35,7 @@ def _values(pid, *rows, day="2026-12-01", institution="合成医院"):
 @pytest.mark.parametrize("details", [
     {"interval_days": 2},
     {"supplements": [{"kind": "3", "text": "奇数日"}]},
-    {"interval_days": 1, "supplements": [{"kind": "3", "text": "隔日"}]},
+    {"interval_days": 1, "supplements": [{"kind": "3", "text": "奇数日"}]},
 ])
 def test_no_inferred_end_in_preview_previsit_or_office_lists(desk, details):
     db, actor, pid = desk
@@ -50,6 +50,12 @@ def test_no_inferred_end_in_preview_previsit_or_office_lists(desk, details):
     for listing in (prep.overdue(db, "2026-12-05"), prep.due_during(db, "2026-12-04", "2026-12-10")):
         assert listing["patients"] == []
         assert [row["patient_id"] for row in listing["uncomputable"]] == [pid]
+
+
+def test_existing_conflicting_intervals_never_produce_an_estimate():
+    existing = line(days=3, started_on="2026-12-01", ended_on=None, interval_days=1,
+                    supplements=[{"kind": "3", "text": "隔日"}])
+    assert expected.expected_after([existing], "2026-12-01") is None
 
 
 def test_explicit_end_and_mixed_courses_keep_their_own_evidence(desk):

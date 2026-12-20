@@ -58,6 +58,42 @@ def test_quantity_basis_and_stored_precision_for_all_forms(desk):
     assert copied["lines"] == updated["lines"] and copied["entry_method"] == "copy"
 
 
+def test_standalone_supplements_cannot_contradict_explicit_values(desk):
+    db, actor, pid = desk
+    for days in (1, 3, 31):
+        for text in ("隔日", "１日おき", "2日ごと"):
+            _rejected(db, pid, line(days=7, interval_days=days, supplements=[{"kind": "3", "text": text}]),
+                      "interval_days")
+    for supplements in ([{"kind": "5", "text": "１日３回"}],
+                        [{"kind": "5", "text": "1日1回"}, {"kind": "5", "text": "1日2回"}]):
+        _rejected(db, pid, line(days=7, per_day=1, supplements=supplements), "direction.extra")
+    for fields in ({"days": 7, "amount": "3", "single": "1"},
+                   {"days": 7, "amount": "3", "per_day": 3},
+                   {"days": 7, "amount": "3", "portions": ["1", "2"]},
+                   {"days": 7}, {"form": "2", "times": 10}):
+        for text in ("２錠", "１回２錠", "2.0 錠", "4/2錠", "1/0錠"):
+            supplements = [{"kind": "2", "text": "一包化"}, {"kind": "7", "text": text}]
+            _rejected(db, pid, line(supplements=supplements, **fields), "direction.single.2")
+    assert not db.execute("SELECT 1 FROM pharmacy_prescriptions").fetchone()
+
+    def oral(text):
+        return line(days=7, amount="1", single="1/2", per_day=2,
+                    supplements=[{"kind": "5", "text": "1日2回まで"}, {"kind": "7", "text": text}])
+
+    for text in ("０．５錠", "1回量 1/2錠", "0.5 g", "合成薬の指示", "朝は2錠の記載を参照"):
+        assert rx.draft(db, _values(pid, oral(text)))["lines"][0]["direction"]["supplements"][1]["text"] == text
+    # A dose for the group is not a dose of each drug. Check singularity again on a correction.
+    first, second = oral("1錠"), {**oral("1錠"), "drug_name": "合成薬B"}
+    record = rx.create(db, _values(pid, first, second), actor=actor)
+    patch = {"lines": [first], "prep_groups": [], "mixes": []}
+    with pytest.raises(InvalidFields) as exc:
+        rx.update(db, record["prescription_id"], patch, expected_version=1, actor=actor)
+    assert exc.value.fields == ["lines.1.direction.single.2"]
+    assert rx.prescription(db, record["prescription_id"]) == record
+    dose = line(days=7, supplements=[{"kind": "5", "text": "1日2回"}])
+    assert rx.draft(db, _values(pid, dose))["lines"][0]["per_day"] is None
+
+
 def test_official_names_are_exact_and_missing_supplements_stop_each_entry(desk):
     db, _, pid = desk
     required = 0

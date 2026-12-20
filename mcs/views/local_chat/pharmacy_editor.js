@@ -103,6 +103,7 @@ const RX_EP_ERRORS = {
   "direction.extra": "用法の続きに条件や時刻、回数を記入してください。",
   "direction.side": "部位に左・右・両側のいずれかを明記してください。",
   "direction.site": "部位の補足を追加してください。",
+  "direction.single": "補足の1回使用量と薬の分量が合いません。",
   "direction.supplements": "補足は重複を避け、1件150バイトまでで記入してください。",
   "dosage.amount": "分量は0より大きい数で、整数6桁・小数5桁までです。",
   "dosage.amount.sheet": "この薬品はシート数を整数で記録します。原本を確認してください。",
@@ -115,13 +116,14 @@ const RX_EP_ERRORS = {
   "dosage.single": "1回量は1日量以下で、回数があれば合計を1日量に合わせてください。",
   "dosage.portions": "不均等量は2〜5回分です。回数と1日量の合計を確認してください。",
   route: "投与経路と用法を確認してください。",
+  interval_days: "間隔は1〜31日の整数です。隔日の場合は2日です。",
   timings: "服用時点が用法と合いません。",
   per_day: "1日の回数を用法に合わせてください。頓用や回数に幅がある用法では空欄にします。",
 };
 function rxServerProblem(row, rp, name) {
   const [group, part] = name.split(".");
   const key = group === "dosage" || group === "direction" ? part : group;
-  const target = group === "direction" && ["extra", "side", "site", "supplements"].includes(part)
+  const target = group === "direction" && ["extra", "side", "site", "supplements", "single"].includes(part)
     ? rp.directions.supplements.at(name.slice("direction.".length))
     : key === "timings" ? rp.timingBoxes[0]
     : key === "portions" ? row.portions[0]

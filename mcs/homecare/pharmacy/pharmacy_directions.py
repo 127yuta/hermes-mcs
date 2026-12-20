@@ -135,15 +135,19 @@ def _daily_count(entry, supplements, count, errors):
     if count is not None and (type(count) is not int or not 1 <= count <= 99):
         errors.append("per_day")
         return None
-    if not entry:
-        return count
     # Only standalone counts in 181, never an upper limit, a condition or a clock time.
     declared = []
     for item in supplements:
         if item["kind"] == "5":
             match = re.fullmatch(r"(1日)?([0-9]{1,2})回", _compact(item["text"]))
-            if match and (match[1] or entry["specify_count"]):
+            if match and (match[1] or entry and entry["specify_count"]):
                 declared.append(int(match[2]))
+    if not entry:
+        # An unlisted 111 still cannot disagree with an explicit count. Never
+        # turn a supplement into a value for an omitted field.
+        if len(set(declared)) > 1 or any(n == 0 or count is not None and n != count for n in declared):
+            errors.append("direction.extra")
+        return count
     fixed = entry["per_day"]
     if fixed is not None and count is not None and count != fixed:
         errors.append("per_day")
@@ -163,6 +167,21 @@ def spacing(line):
     days = line.get("interval_days") or 1
     supplemental = (line.get("direction") or {}).get("supplements", ())
     return days if days > 1 else None, tuple(item["text"] for item in supplemental if item["kind"] == "3")
+
+
+def check_supplements(lines, errors):
+    """Check unambiguous 181 values only. A group instruction is not a dose per drug."""
+    for pos, row in enumerate(lines, 1):
+        if pos > 1 and lines[pos - 2]["rp_no"] == row["rp_no"]:
+            continue  # Already checked the shared fields on the first line.
+        multiple = pos < len(lines) and lines[pos]["rp_no"] == row["rp_no"]
+        for n, item in enumerate(row["direction"]["supplements"], 1):
+            if item["kind"] == "3" and row["interval_days"] not in (None, 2):
+                if _compact(item["text"]) in ("隔日", "1日おき", "2日ごと"):
+                    errors.append(f"lines.{pos}.interval_days")
+                    break
+            if item["kind"] == "7" and not multiple and dosage.single_conflicts(row, item["text"]):
+                errors.append(f"lines.{pos}.direction.single.{n}")
 
 
 def dispensing_quantity(line):

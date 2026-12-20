@@ -64,6 +64,8 @@ def _clean(db, values):
         cleaned.append(_clean_line(line, bad, f"lines.{index}"))
     if not bad:
         bad.extend(rp.rp_errors(cleaned))
+    if not bad:
+        directions.check_supplements(cleaned, bad)
     unverified = products.validate(cleaned, bad) if not bad else []
     groups, mixes = [], []
     if not bad:

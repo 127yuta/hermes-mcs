@@ -57,6 +57,31 @@ def _single_matches(amount, single, count):
     return dose <= daily if count is None else dose * count == daily
 
 
+def single_conflicts(row, text):
+    """Compare a single explicit 181 quantity to an oral or PRN drug, with no conversion."""
+    form, values = row["direction"]["form"], row["dosage"]
+    if form not in ("1", "2"):
+        return False
+    unit = values["unit"]
+    # A numeric package size without a separator is ambiguous. Never split it into a dose and unit.
+    separator = r" +" if unit[:1].isdigit() or unit.startswith(".") else r" *"
+    match = re.fullmatch(r"(?:1回(?:量)? *)?([0-9]+(?:[./][0-9]+)?)" + separator + re.escape(unit),
+                         unicodedata.normalize("NFKC", text))
+    if not match:
+        return False
+    try:
+        amount = Fraction(match[1])
+    except ZeroDivisionError:
+        return True
+    if form == "2":
+        return amount != Fraction(values["amount"])
+    if values["portions"]:
+        return any(amount != Fraction(part) for part in values["portions"])
+    if values["single"]:
+        return amount != Fraction(values["single"])
+    return not amount or not _single_matches(values["amount"], amount, row["per_day"])
+
+
 def clean(raw, *, form, daily_count, errors):
     """Normalize one drug. Report invalid fields to the enclosing line; never infer a missing dose."""
     result = {"amount": "", "unit": "", "potency": "", "standard_unit": "", "conversion": "", "portions": [], "single": ""}

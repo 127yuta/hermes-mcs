@@ -21563,6 +21563,21 @@ async function checkPrescriptionConfirmationLock() {
 async function checkPrescriptionProblemLinkAndConfirmation() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
+    const instructions = [{kind: "2", text: "一包化"}, {kind: "7", text: "2錠"}];
+    const values = rxPreviousRecord({lines: [rxElectronicLine("合成錠", {supplements: instructions})], rp_numbers: [1]});
+    const prior = h.run("rxForm")(1, values, () => {});
+    await settle();
+    const guide = rxRps(prior)[0].directions.supplements;
+    const issue = h.run("rxProblems")(prior, ["lines.1.direction.single.2"])[0];
+    assert.match(issue.text, /1回使用量/);
+    assert.equal(issue.input, guide.fields[1].input);
+    // The harness stores the creation spelling. Real HTML elements expose uppercase tagName.
+    assert.equal(guide.panel.tagName.toUpperCase(), "DETAILS");
+    guide.panel.tagName = "DETAILS";
+    h.run("revealEditorField")(issue.input);
+    assert.equal(guide.panel.open, true);
+    h.run("trackEditor")(prior, false);
+
     const form = h.run("rxForm")(1, rxPreviousRecord(), () => {});
     await settle();
     const rp = rxRps(form)[0];
