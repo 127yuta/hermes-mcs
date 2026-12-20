@@ -21611,6 +21611,90 @@ async function checkPrescriptionReviewConsistency() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionAddDrugKeys() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const [rp] = form.grid.rps(), [one] = form.grid.rows();
+    const press = (key, mods) => h.press(form, key, mods);
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    const pick = async (name, unit, code) => {
+      h.answers["hc/pharmacy/drug-search"] = {status: "active", more: 0,
+        items: [{code, name, unit, code_system: "mhlw_medicine", form_code: "1"}]};
+      h.type(form, name);
+      h.flush(); await settle();
+      press("Escape"); press("ArrowDown");
+      await settle();
+      press("ArrowDown"); press("Enter");
+    };
+    one.inputs.drug_name.focus();
+    await pick("合成錠", "錠", "690000001");
+    assert.equal(document.activeElement, rp.inputs.form);
+    assert.equal(rp.inputs.form.children[0].value, "");
+    press("1", {isComposing: true});
+    assert.equal(rp.inputs.form.value, "");
+    press("1"); press("Enter");
+    assert.equal(document.activeElement, one.inputs.amount);
+    h.type(form, "2"); press("Enter");
+    assert.equal(document.activeElement, one.inputs.potency);
+    press("1");
+    assert.ok(one.inputs.unit.readOnly && one.inputs.unit.hidden);
+    assert.equal(content(one.querySelector(".rx-master-unit")), "錠");
+    assert.ok(one.querySelector(".rx-amount").contains(one.parts.detail));
+    press("Enter", {shiftKey: true, isComposing: true});
+    assert.equal(form.grid.rows().length, 1);
+    press("Enter", {shiftKey: true});
+    const two = form.grid.rows()[1];
+    assert.equal(document.activeElement, two.inputs.drug_name);
+    h.type(form, "0.5", two.inputs.amount);
+    h.type(form, "0.5", two.more.single);
+    await pick("合成散", "g", "690000002");
+    assert.match(content(two.querySelector(".rx-amount-summary")), /0.5g/);
+    assert.equal(two.inputs.unit.value, "g", "an amount before the product still receives the master unit");
+    assert.equal(document.activeElement, two.inputs.amount);
+    press("Enter"); press("1"); press("Enter");
+    assert.equal(document.activeElement.name, "drug_name");
+    press("Enter");
+    assert.equal(document.activeElement, rp.inputs.usage);
+    h.type(form, RX_TEST_AM.name);
+    h.flush(); await settle();
+    press("ArrowDown"); press("Enter");
+    assert.equal(document.activeElement, rp.inputs.days);
+    h.type(form, "14");
+    assert.equal(form.grid.rps().length, 1);
+    assert.equal(form.grid.rows().length, 2);
+    assert.equal(rp.addDrug.getAttribute("aria-label"), "剤1に薬品を追加");
+    rp.addDrug.click();
+    assert.equal(form.grid.rows().length, 3);
+    assert.equal(document.activeElement, form.grid.rows()[2].inputs.drug_name);
+    press("Enter");
+    assert.equal(form.grid.rows().length, 2);
+    one.inputs.amount.focus();
+    press("Enter", {altKey: true});
+    const remove = form.querySelectorAll(".rx-menu-item").find(entry => content(entry).includes("この薬剤を外す"));
+    remove.focus();
+    press("Enter", {ctrlKey: true});
+    await settle();
+    assert.equal(h.created().length, 1, "Ctrl+Enter must review, never execute a highlighted deletion");
+    assert.deepEqual(h.created()[0][1].values.lines.map(l => [l.rp_no, l.usage, l.days, l.dosage.amount, l.dosage.unit]),
+      [[1, RX_TEST_AM.name, 14, "2", "錠"], [1, RX_TEST_AM.name, 14, "0.5", "g"]]);
+    const restored = h.run("rxForm")(1, rxPreviousRecord({product_units: {"1": "錠", "2": "g"}}), () => {});
+    const [same, changed] = restored.grid.rows();
+    assert.ok(same.inputs.unit.readOnly);
+    assert.equal(changed.inputs.unit.value, "錠", "never relabel a saved amount when the current dictionary differs");
+    assert.equal(changed.dataset.masterUnit, "g");
+    assert.equal(changed.inputs.unit.readOnly, false);
+    same.amountRow.querySelector(".rx-unit-change").click();
+    assert.equal(document.activeElement, same.inputs.unit);
+    assert.ok(!same.inputs.unit.hidden);
+    h.type(restored, "シート", same.inputs.unit);
+    assert.ok(same.amountCheck, "editing a unit manually requires checking the amount");
+    same.amountRow.querySelector(".rx-unit-reset").click();
+    assert.ok(same.inputs.unit.hidden && same.masterUnitFilled);
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionAmountDetails() {
   const h = rxWorkspaceHarness();
   try {
@@ -24938,6 +25022,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsEditAfterMove", checkUsagePresetsEditAfterMove);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDailyAndKind", checkPrescriptionDailyAndKind);
   if (pharmacyLoaded) await collectCheck("処方の入力・確認・保存の一致", checkPrescriptionReviewConsistency);
+  if (pharmacyLoaded) await collectCheck("同じ剤に薬品を追加・単位とキーボード操作", checkPrescriptionAddDrugKeys);
   if (pharmacyLoaded) await collectCheck("処方の分量内訳", checkPrescriptionAmountDetails);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMenusAndPanels", checkPrescriptionMenusAndPanels);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOutlookComparison", checkPrescriptionOutlookComparison);

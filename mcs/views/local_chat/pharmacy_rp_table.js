@@ -19,8 +19,25 @@ const rxTag = node => String(node?.tagName || "").toLowerCase();
 function rxLabeled(text, control, cls = "rx-field") {return el("label", null, cls, el("span", text), control);}
 function rxSelect(name, choices, value) {
   const select = el("select", null, "", {name});
-  for (const [key, text] of Object.entries(choices)) select.append(el("option", text, "", {value: key}));
+  // Numeric option keys precede "" in JS objects. Keep the empty selection
+  // first so Down starts at the first real choice on every keyboard.
+  if (Object.hasOwn(choices, "")) select.append(el("option", choices[""], "", {value: ""}));
+  for (const [key, text] of Object.entries(choices)) if (key) select.append(el("option", text, "", {value: key}));
   select.value = value || "";
+  if (["form", "potency", "prescription_kind"].includes(name)) {
+    const keys = name === "prescription_kind" ? {"1": "regular", "2": "temporary"} :
+      Object.fromEntries(Object.keys(choices).filter(key => key).map(key => [key, key]));
+    select.title = Object.entries(keys).map(([digit, key]) => digit + " " + choices[key]).join("　");
+    select.addEventListener("keydown", event => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey ||
+          event.metaKey || event.shiftKey || event.altKey || !Object.hasOwn(keys, event.key)) return;
+      event.preventDefault();
+      if (select.value === keys[event.key]) return;
+      select.value = keys[event.key];
+      rxNotify(select, {byStaff: true});
+      select.dispatchEvent(new Event("change", {bubbles: true}));
+    });
+  }
   return select;
 }
 function rxPeriodText(start, end) {
@@ -164,8 +181,9 @@ function rxInstructionReview(rp, hasDrug) {
 }
 
 function rxStoredLines(record) {
-  return (record?.lines || []).map(line => ({
-    ...line, direction_master: record.direction_masters?.[line.direction?.code],
+  return (record?.lines || []).map((line, index) => ({
+    ...line, masterUnit: record.product_units?.[index + 1] || line.masterUnit,
+    direction_master: record.direction_masters?.[line.direction?.code],
   }));
 }
 
@@ -314,6 +332,7 @@ function rxGrid(record, options = {}) {
     const pending = fresh.querySelector(".rx-drug");
     pending?.relabel("新しい剤", 1);
     grid.lineCount = lines;
+    for (const rp of rps()) rp.addDrug.disabled = lines >= RX_MAX_LINES;
     count.textContent = lines > RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　${rxOverLimit(lines)}` :
       lines >= RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　上限の${RX_MAX_LINES}行です。追加や復元には空きが必要です。` :
         `薬剤 ${lines} / ${RX_MAX_LINES}`;
@@ -402,6 +421,10 @@ function rxGrid(record, options = {}) {
     const periodNote = el("p", "", "rx-period-note hc-quiet", {role: "status"});
     rp.periodWarning = el("p", "", "rx-period-note hc-caution", {role: "status"});
     const op = rxMenuButton("剤の操作");
+    const addDrug = el("button", "＋ 薬品を追加", "text-button rx-add-drug", {type: "button",
+      title: "同じ剤に薬品を追加（Shift+Enter）", "aria-keyshortcuts": "Shift+Enter"});
+    addDrug.onclick = () => grid.appendDrug(rp);
+    rp.addDrug = addDrug;
     const toggle = el("button", "詳細", "text-button rx-rp-detail", {type: "button", "aria-expanded": "false"});
     const directions = rxDirectionFields(first, {form, perDay, id: "rx-usage-" + ++serial,
       next: () => (form.value === "2" ? times : days).focus(), periodChanged: () => rp.refreshPeriod(true)});
@@ -410,7 +433,7 @@ function rxGrid(record, options = {}) {
       el("th", "用法", "rx-c-no", {scope: "row"}),
       el("td", null, "rx-c-usagefield", {colSpan: 4},
         el("div", null, "rx-instructions", form, directions.box, daysBox, timesBox, toggle),
-        el("div", null, "rx-instruction-meta", supplements.panel, periodText), rp.periodWarning),
+        el("div", null, "rx-instruction-meta", addDrug, supplements.panel, periodText), rp.periodWarning),
       el("td", null, "rx-c-op", op));
     const timings = Object.entries(RX_TIMINGS).map(([key, label]) =>
       el("label", null, "rx-timing", el("input", null, "", {type: "checkbox", name: "timing-" + key, checked: (schedule.timings || []).includes(key)}),
@@ -450,6 +473,7 @@ function rxGrid(record, options = {}) {
       for (const [key, text] of Object.entries(labels)) rp.inputs[key].setAttribute("aria-label", name + " " + text);
       toggle.setAttribute("aria-label", name + "の詳細");
       op.setAttribute("aria-label", name + "の操作");
+      addDrug.setAttribute("aria-label", name + "に薬品を追加");
       supplements.relabel(name);
       // A drug's optional fields travel with it through a split, move, join or undo.
       for (const panel of rp.querySelectorAll(".rx-amount-row")) if (panel.drug.parentNode !== rp) panel.remove();
@@ -641,6 +665,11 @@ function rxGrid(record, options = {}) {
     return rp;
   };
   grid.pendingRow = () => fresh.querySelector(".rx-drug");
+  grid.appendDrug = rp => {
+    if (rp.parentNode !== table || rp === fresh) return;
+    const row = grid.insertRow(rp);
+    row?.inputs.drug_name.focus();
+  };
   grid.insertRow = (rp, after = null, before = null, line = {}) => {
     if (grid.full()) {options.message?.(`薬剤は${RX_MAX_LINES}行までです。`); return null;}
     const row = drugRow(line);
@@ -875,7 +904,7 @@ function rxGrid(record, options = {}) {
         (rp.detail.hidden ? back : rp.inputs.per_day).focus();
       }},
       {label: "剤形を選ぶ", hint: "K", keys: ["k", "K"], run: () => {rp.inputs.form.focus();}},
-      {label: "薬剤を足す", hint: "O", keys: ["o"], disabled: grid.full(), run: () => grid.insertRow(rp)?.inputs.drug_name.focus()},
+      {label: "薬剤を足す", hint: "O", keys: ["o"], disabled: grid.full(), run: () => grid.appendDrug(rp)},
       {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, run: () => joinInto(rp, back)},
     ];
     grid.menu.show(rp.usageRow.querySelector(".rx-c-op"), "rx-menu", `${rp.getAttribute("aria-label")}の操作`, items, back,

@@ -6,6 +6,7 @@ import time
 import unicodedata
 
 import pharmacy_prescriptions as prescriptions
+import pharmacy_rx_products as products
 
 RECENT_DAYS = 90
 # The recent counts read the prescription lines of 90 days; they are kept this long per ledger and day.
@@ -68,25 +69,28 @@ _KANA = {n: n + 0x60 for n in range(ord("ぁ"), ord("ゖ") + 1)}
 _FORM_NAMES = {"1": "内用", "4": "注射", "6": "外用"}
 
 
-def _display_key(row):
+def _display_key(row, prescription=False):
     """Mirror rxDrugDisplayKey for medicine codes, which are hidden in the picker."""
     def normalize(value):
         return "".join(unicodedata.normalize("NFKC", value).lower().split()).translate(_KANA)
 
     product = row.product
-    detail = "・".join(filter(None, (product.unit, row.generic_name, _FORM_NAMES.get(product.form_code))))
+    unit = product.unit
+    if prescription:
+        unit = products.prescription_unit(product.medicine, unit)
+    detail = "・".join(filter(None, (unit, row.generic_name, _FORM_NAMES.get(product.form_code))))
     return normalize(product.name), normalize(detail), row.generic is True
 
 
 def search(db, cfg, query, *, today=None, prescription=False):
     """Up to 20 candidates ranked exact name, adopted, recent, then the rest, with the count beyond them and the dictionary state."""
     import drug_catalog
-    import pharmacy_rx_products as products
     if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
         raise ValueError("bad_request")
     try:
         page = drug_catalog.search_page(cfg, query, limit=LIMIT, preferred=preferred(db, today=today),
-                                        display_key=_display_key,
+                                        display_unit=products.prescription_unit if prescription else None,
+                                        display_key=lambda row: _display_key(row, prescription),
                                         exclude=products.excluded_medicines() if prescription else frozenset())
     except ValueError as exc:
         if str(exc) == "drug_catalog_query":
@@ -94,6 +98,9 @@ def search(db, cfg, query, *, today=None, prescription=False):
         raise
     result = {"status": drug_catalog.status(cfg), "items": [{key: item[key] for key in FIELDS} for item in page["items"]],
               "more": page["more"]}
+    if prescription:
+        for item in result["items"]:
+            item["unit"] = products.prescription_unit(item["code"], item["unit"])
     if page["items"]:
         # Bind adoption to the dictionary that actually yielded the displayed candidates.
         result["catalog_sha256"] = page["items"][0]["source_edition"]["sha256"]

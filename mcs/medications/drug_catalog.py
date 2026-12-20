@@ -156,8 +156,15 @@ def _words(query) -> tuple:
     return tuple(words)
 
 
-def _matches(row: _Row, words) -> bool:
+def _matches(row: _Row, words, display_unit=None) -> bool:
     """Every word hits: a number by strength or, from four digits, code head; a code word also by code head."""
+    if display_unit:
+        product = row.product
+        unit = display_unit(product.medicine, product.unit)
+        if unit and unit != product.unit:
+            folded = _search_fold(unit)
+            row = row._replace(text=row.text + _SEP + _text_key(folded),
+                               numbers=row.numbers.union(_decimal(n) for n in _NUMBER.findall(folded)))
     for kind, word, key in words:
         coded = ((kind == "code" or kind == "number" and len(word) >= _CODE_HEAD_DIGITS)
                  and any(code.startswith(word) for code in row.codes))
@@ -188,7 +195,7 @@ def _preferred(value) -> tuple[frozenset, dict] | None:
     return adopted, dict(recent)
 
 
-def _search(cfg, query, limit, preferred, exclude=frozenset()):
+def _search(cfg, query, limit, preferred, exclude=frozenset(), display_unit=None):
     """Return all eligible rows in rank order before pagination."""
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("drug_catalog_limit")
@@ -197,7 +204,8 @@ def _search(cfg, query, limit, preferred, exclude=frozenset()):
     dictionary, _ = _dictionary(cfg)
     if dictionary is None:
         return None, [], ranks
-    hits = [row for row in _rows(dictionary) if row.product.medicine not in exclude and _matches(row, words)]
+    hits = [row for row in _rows(dictionary) if row.product.medicine not in exclude
+            and _matches(row, words, display_unit)]
     if ranks is not None:
         adopted, recent = ranks
         exact = _search_fold(query)
@@ -223,15 +231,17 @@ def search(cfg, query, *, limit=20) -> list[dict]:
     return [_item(dictionary, row.product, row.generic_name) for row in rows[:limit]]
 
 
-def search_page(cfg, query, *, limit=20, preferred=None, exclude=frozenset(), display_key=None) -> dict:
+def search_page(cfg, query, *, limit=20, preferred=None, exclude=frozenset(),
+                display_key=None, display_unit=None) -> dict:
     """``search`` with marks and the count beyond ``limit``, optionally ranked.
 
     ``preferred`` is None (the default order of ``search``) or a mapping with
     ``adopted`` (official codes) and ``recent`` (official code -> use count). Given
     one, exact product names come first, then adopted, recent by count and the rest; within
     each, a word at the head of the name or kana first. Apply excluded medicine
-    codes and ranking before counting or cutting the page."""
-    dictionary, rows, ranks = _search(cfg, query, limit, preferred, exclude)
+    codes and ranking before counting or cutting the page. A display_unit(code, unit)
+    callback adds a searchable unit while preserving the dictionary unit."""
+    dictionary, rows, ranks = _search(cfg, query, limit, preferred, exclude, display_unit)
     adopted, recent = ranks or (frozenset(), {})
     counts = Counter(map(display_key, rows)) if display_key else None
     items = []

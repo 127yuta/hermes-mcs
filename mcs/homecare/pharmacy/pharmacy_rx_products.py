@@ -79,6 +79,37 @@ def _sheet_error(line, starter):
     return None
 
 
+def prescription_unit(code, unit):
+    """Use the approved unit unless the annex specifies a different dispensing unit."""
+    if code in _ENZYMES:
+        return "20000単位"
+    return _FIXED_UNITS.get(code) or (unit or "")
+
+
+def _lookup(codes):
+    if not codes:
+        return {}
+    import drug_catalog
+    import pharmacy_drug_search
+    return drug_catalog.lookup_many(pharmacy_drug_search.config(), codes)
+
+
+def attach_product_units(records):
+    """Add display hints for exact matches across a page without changing saved lines."""
+    candidates = [(record, str(position), line) for record in records
+                  for position, line in enumerate(record["lines"], 1)
+                  if line.get("code_system") == "mhlw_medicine"
+                  and isinstance(line.get("drug_code"), str) and _CODES["mhlw_medicine"].fullmatch(line["drug_code"])]
+    known = _lookup({line["drug_code"] for _, _, line in candidates})
+    for record, position, line in candidates:
+        code = line["drug_code"]
+        item = known.get(code)
+        if item and item["name"] == line.get("drug_name"):
+            unit = prescription_unit(code, item.get("unit"))
+            if unit.strip():
+                record.setdefault("product_units", {})[position] = unit
+
+
 def _unit_error(line, item):
     """Return the conflicting dosage field. The enclosing dosage validator checks decimal syntax."""
     dosage = line["dosage"]
@@ -95,7 +126,7 @@ def _unit_error(line, item):
         if unit != "20000単位":
             return "unit"
         return "conversion" if conversion else None
-    expected = _FIXED_UNITS.get(code) or unicodedata.normalize("NFKC", item.get("unit") or "")
+    expected = unicodedata.normalize("NFKC", prescription_unit(code, item.get("unit")))
     if not expected:
         return None
     if standard and standard != expected:
@@ -124,11 +155,7 @@ def validate(lines, bad, *, identities=None):
         if line["code_system"] == "mhlw_medicine":
             codes.add(line["drug_code"])
 
-    known = {}
-    if codes:
-        import drug_catalog
-        import pharmacy_drug_search
-        known = drug_catalog.lookup_many(pharmacy_drug_search.config(), codes)
+    known = _lookup(codes)
     unverified = []
     for position, prefix, line in products:
         item = known.get(line["drug_code"], {}) if line["code_system"] == "mhlw_medicine" else {}

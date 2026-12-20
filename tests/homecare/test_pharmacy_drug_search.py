@@ -43,7 +43,7 @@ def search():
     return pharmacy_drug_search
 
 
-def _cfg(tmp_path, products=PRODUCTS, approved=True):
+def _cfg(tmp_path, products=PRODUCTS, approved=True, unit="錠"):
     document = _source_document()
     if not approved:
         document["source"].pop("approved_by")
@@ -51,7 +51,7 @@ def _cfg(tmp_path, products=PRODUCTS, approved=True):
         "id": f"mhlw:medicine:{code}", "kind": "product", "display": label, "aliases": [],
         "codes": {"medicine": code}, "forms": [],
         "source_codes": [{"medicine": code, "drug_price": None, "general_name": None}],
-        "products": [{"medicine": code, "name": label, "unit": "錠", "form_code": "1"}]}
+        "products": [{"medicine": code, "name": label, "unit": unit, "form_code": "1"}]}
         for code, label in products]
     raw = json.dumps(document, ensure_ascii=False).encode()
     path = tmp_path / "catalog.json"
@@ -84,6 +84,17 @@ def _prescribe(db, actor, patient, codes, days_ago, system="mhlw_medicine"):
 
 def _codes(result):
     return [item["code"] for item in result["items"]]
+
+
+def test_prescription_search_matches_display_and_dictionary_units(db, search, tmp_path):
+    code = "622007102"
+    cfg = _cfg(tmp_path, [(code, "合成薬"), (_code(0), "合成薬")], unit="瓶")
+    page = search.search(db, cfg, "合成薬 キット", today=TODAY, prescription=True)
+    assert _codes(page) == [code]
+    assert page["items"][0]["unit"] == "キット"
+    assert not page["items"][0]["ambiguous"]
+    assert set(_codes(search.search(db, cfg, "合成薬 瓶", today=TODAY, prescription=True))) == {code, _code(0)}
+    assert not search.search(db, cfg, "合成薬 キット", today=TODAY)["items"]
 
 
 def test_prescription_exclusions_apply_before_cut_but_not_to_adoption(db, search, tmp_path, monkeypatch):

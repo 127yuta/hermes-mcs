@@ -9,6 +9,7 @@ from homecare_store import Conflict, read_snapshot, transaction
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
 import pharmacy_drug_search as drug_search
+import pharmacy_rx_products as rx_products
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_staff
@@ -427,6 +428,7 @@ def _read_prescriptions(db, params, ctx):
         result["history_revision"] = str(db.execute(
             "SELECT COALESCE(SUM(version),0) FROM pharmacy_prescriptions WHERE patient_id=?",
             (patient_id,)).fetchone()[0])
+    rx_products.attach_product_units(result["items"])
     # Keep the original lines round-trippable. Do not attach hints to the saved instruction.
     for record in result["items"]:
         masters = {}

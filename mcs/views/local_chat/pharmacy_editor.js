@@ -7,7 +7,7 @@ const RX_METHODS = {"": "未入力", manual: "手入力", copy: "複製", import
 const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["received_at", "受付日時（日本時間）", "datetime-local"],
   ["prescription_kind", "定期・臨時", "select", RX_KINDS], ["institution", "医療機関"], ["department", "診療科"],
   ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
-const RX_KEY_HINTS = "Enter 次の欄　Ctrl+Enter（⌘+Enter）確認へ　Alt+Enter 行の操作　Esc 閉じる";
+const RX_KEY_HINTS = "↑↓ 候補選択　Enter 決定・次の欄　Shift+Enter 同じ剤に薬品を追加　Alt+Enter 行の操作　Ctrl+Enter（⌘+Enter）確認へ　Esc 閉じる";
 function rxPatient(patientId) {
   const person = ledgerPatient(patientId);
   return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
@@ -452,7 +452,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const sourcePicker = rxSourcePicker(form, patientId);
   const main = el("div", null, "rx-main-area", band, grid.legend, grid.count, el("div", null, "rx-grid-scroll", sheet, grid.table), grid.undoBar,
     sourcePicker, el("div", null, "rx-options", memo,
-      el("details", null, "rx-keys hc-quiet", el("summary", "キー操作"), el("p", RX_KEY_HINTS))));
+      el("details", null, "rx-keys hc-quiet", el("summary", "キー操作"), el("p", RX_KEY_HINTS),
+        ...[kind, grid.rps()[0].inputs.form, grid.rows()[0].inputs.potency].map(select => el("p", select.title)))));
 
   // ---- The rail: the next step with the one green button, what will change, and what comes after.
   const save = el("button", current ? "保存" : "登録", "button button-primary", {type: "submit"});
@@ -860,9 +861,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- Keys: one listener for the whole workspace (design 3.4).
   form.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-    if (menu.key(event)) return;
     const target = event.target || document.activeElement;
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {event.preventDefault(); submit(); return;}
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault(); menu.close(false); submit(); return;
+    }
+    if (event.key === "Enter" && event.shiftKey && !event.altKey) {
+      const rp = target?.closest?.(".rx-rp");
+      if (rp) {
+        event.preventDefault();
+        menu.close(false);
+        if (!busy && !blocked) grid.appendDrug(rp);
+      }
+      return;
+    }
+    if (menu.key(event)) return;
     if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
       const row = target?.closest?.(".rx-drug") || target?.closest?.(".rx-amount-row")?.drug;
       if (row && grid.rpOf(row)) {event.preventDefault(); grid.openRowMenu(row, target); return;}

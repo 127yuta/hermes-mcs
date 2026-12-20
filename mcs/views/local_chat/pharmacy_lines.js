@@ -110,18 +110,15 @@ function drugPicker(row, name, line) {
     const prior = row.dataset.code;
     const next = item.code || "";
     if (prior && (prior !== next || row.dataset.system !== item.code_system)) row.checkAmount("薬品を変更");
+    // Keep a recorded amount and its unit together when changing products.
+    // Doses typed before picking a drug still get that drug's missing unit.
     if (row.masterUnitFilled && !row.hasAmount()) unit.value = "";
-    row.masterUnitFilled = false;
-    if (!unit.value && item.unit && !row.hasAmount()) {
-      unit.value = item.unit;
-      row.masterUnitFilled = true;
-    }
+    row.setMasterUnit(item.unit);
     code.value = next;
     system.value = RX_CODE_SYSTEMS[item.code_system] ? item.code_system : "";
     row.dataset.code = next;
     row.dataset.system = system.value;
     row.dataset.name = item.name || "";
-    row.dataset.masterUnit = item.unit || "";
     row.dataset.form = item.form_code == null ? "" : String(item.form_code);
     row.dataset.adopted = item.adopted === true ? "1" : item.adopted === false ? "0" : "";
     showEntry();
@@ -185,13 +182,14 @@ function drugPicker(row, name, line) {
   name.addEventListener("input", changed);
   name.addEventListener("blur", close);
   name.addEventListener("keydown", event => {
-    if (composing || event.isComposing || event.keyCode === 229) return;
+    if (composing || event.isComposing || event.keyCode === 229 || event.key === "Enter" && event.shiftKey) return;
     const options = [...choices.children].filter(item => !item.disabled);
     if (event.key === "Escape" && (choices.children.length || timer || pending)) {
       event.preventDefault(); event.stopPropagation(); close();
-    } else if (event.key === "ArrowDown" && row.dataset.code && !choices.children.length && !pending && !timer) {
+    } else if (event.key === "ArrowDown" && name.value.trim() && !choices.children.length && !pending && !timer) {
       event.preventDefault();
-      row.reselectDrug();
+      if (row.dataset.code) row.reselectDrug();
+      else lookup();
     } else if (options.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       const down = event.key === "ArrowDown";
@@ -220,11 +218,11 @@ function drugPicker(row, name, line) {
     if (row.dataset.code === row.inputs.drug_code.value.trim() && row.dataset.system === row.inputs.code_system.value) return;
     if (row.dataset.code) row.checkAmount("薬品の指定を変更");
     if (row.masterUnitFilled && !row.hasAmount()) row.inputs.unit.value = "";
-    row.masterUnitFilled = false;
+    row.setMasterUnit("");
     row.dataset.code = row.inputs.drug_code.value.trim();
     row.dataset.system = row.inputs.code_system.value;
     row.dataset.name = name.value.trim();
-    row.dataset.adopted = row.dataset.form = row.dataset.masterUnit = "";
+    row.dataset.adopted = row.dataset.form = "";
     close();
     row.refreshMarks();
     row.drugChanged?.();
@@ -256,6 +254,45 @@ function rxMenuButton(label) {
 // Never erase a filled one on a view change or hide an extra amount after the count falls.
 function rxAmountDetails(row, id, toggle, summary) {
   const {single, standard_unit: standard, conversion, comment} = row.more;
+  const unitInput = row.inputs.unit;
+  const unitText = el("span", "", "rx-master-unit");
+  row.unitBox = el("div", null, "rx-unit-box", unitInput, unitText);
+  row.unitBox.revealField = () => {if (unitInput.hidden) lockUnit(false);};
+  const changeUnit = el("button", "単位を変更", "text-button rx-unit-change", {type: "button"});
+  const useMaster = el("button", "", "text-button rx-unit-reset", {type: "button"});
+  function lockUnit(locked) {
+    row.masterUnitFilled = locked;
+    unitInput.readOnly = locked;
+    unitInput.hidden = locked;
+    unitText.hidden = !locked;
+    unitText.textContent = locked ? unitInput.value : "";
+    unitText.classList.toggle("rx-long-unit", locked && unitInput.value.length >= 4);
+    changeUnit.hidden = !locked;
+    useMaster.hidden = locked || !row.dataset.masterUnit;
+  }
+  row.setMasterUnit = value => {
+    const unit = (value || "").trim();
+    row.dataset.masterUnit = unit;
+    if (unit && !unitInput.value.trim()) unitInput.value = unit;
+    row.unitBox.title = unit ? "処方の単位　" + unit : "";
+    useMaster.textContent = unit ? unit + " に戻す" : "";
+    lockUnit(Boolean(unit && unitInput.value.trim().normalize("NFKC") === unit.normalize("NFKC")));
+    refresh();
+  };
+  changeUnit.onclick = () => {
+    lockUnit(false);
+    unitInput.focus();
+    unitInput.select();
+  };
+  useMaster.onclick = () => {
+    if (!row.dataset.masterUnit) return;
+    if (unitInput.value !== row.dataset.masterUnit) row.checkAmount("単位を変更");
+    unitInput.value = row.dataset.masterUnit;
+    lockUnit(true);
+    refresh();
+    rxNotify(unitInput, {byStaff: true});
+    row.inputs.amount.focus();
+  };
   const portions = row.portions;
   const singleField = rxLabeled("1回量", single);
   const divided = portions.map((input, n) => rxLabeled((n + 1) + "回目", input));
@@ -263,7 +300,7 @@ function rxAmountDetails(row, id, toggle, summary) {
   const switcher = el("button", "不均等", "text-button rx-portion-toggle", {type: "button", "aria-controls": group.id});
   const problem = el("span", "", "hc-caution rx-portion-problem", {role: "status"});
   const split = el("div", null, "rx-portion-fields", singleField, group, switcher, problem);
-  const units = el("details", null, "rx-units", el("summary", "単位換算"),
+  const units = el("details", null, "rx-units", el("summary", "単位換算"), changeUnit, useMaster,
     el("div", null, "rx-conversion", rxLabeled("標準単位", standard), rxLabeled("単位変換係数", conversion)));
   units.open = Boolean(standard.value || conversion.value);
   row.moreLabel = el("span", "", "rx-more-name");
@@ -394,8 +431,13 @@ function rxLineRow(line = {}) {
     amount.focus();
   };
   const amountFields = [amount, unit, potency, single, ...portions, standard, conversion];
-  for (const input of [...amountFields, comment]) input.addEventListener("input", () => {
-    if (input === unit) row.masterUnitFilled = false;
+  let previousUnit = unit.value;
+  unit.addEventListener("focus", () => {previousUnit = unit.value;});
+  for (const input of [...amountFields, comment]) input.addEventListener("input", event => {
+    if (input === unit && !event.rxFilled) {
+      row.masterUnitFilled = false;
+      if ((previousUnit || row.dataset.masterUnit) && unit.value !== previousUnit) row.checkAmount("単位を変更");
+    }
     if (input !== comment && acceptedForm && acceptedForm !== row.epForm && !pendingChange) {
       row.checkAmount("剤形を変更");
     }
@@ -432,8 +474,8 @@ function rxLineRow(line = {}) {
     if (history) nameCell.append(el("details", null, "rx-recorded-text", el("summary", "登録時の原文"), el("p", history)));
   }
   row.append(el("th", null, "rx-c-no", {scope: "rowgroup"}), nameCell,
-    el("td", null, "rx-c-qty", el("div", null, "rx-amount", basis, amount, unit),
-      el("div", null, "rx-amount-meta", detail, extra), check),
+    el("td", null, "rx-c-qty", el("div", null, "rx-amount", basis, amount, row.unitBox,
+      el("div", null, "rx-amount-meta", detail, extra)), check),
     el("td", null, "rx-c-potency", potency), el("td", null, "rx-c-prep", prep), el("td", null, "rx-c-op", op));
   row.op = op;
   row.parts = {marks, prep, codes, detail};

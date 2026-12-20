@@ -129,3 +129,35 @@ def test_whole_sheets_or_explicit_cycles(monkeypatch):
                        {"direction": {"form": "2"}}, {"dosage": {**row["dosage"], "amount": "2"}}):
             assert _errors({**row, **fields}) == bad
     assert _errors(_line(unit="カプセル")) == ["lines.1.dosage.unit"]
+
+
+def test_history_units_match_exact_products_once(monkeypatch):
+    from copy import deepcopy
+    calls = _stub(monkeypatch, {"900000001": {"name": "合成名", "unit": "ｍＬ"},
+                                "622007102": {"name": "合成名", "unit": "瓶"}})
+    records = [{"lines": [{}, _line(), _line(name="別名")]},
+               {"lines": [_line("622007102")]},
+               {"lines": [_line("900000001", "mhlw_material"), _line("900000002")]}]
+    original = deepcopy(records)
+    products.attach_product_units(records)
+    assert records == [dict(original[0], product_units={"2": "ｍＬ"}),
+                       dict(original[1], product_units={"1": "キット"}), original[2]]
+    assert calls == [{"900000001", "622007102", "900000002"}]
+    _stub(monkeypatch, {})
+    products.attach_product_units(original)
+    assert all("product_units" not in record for record in original)
+
+
+def test_only_prescription_search_uses_annex_units(monkeypatch):
+    import drug_catalog
+    import pharmacy_drug_search as search
+    item = dict.fromkeys(search.FIELDS, "")
+    item.update(code="622007102", code_system="mhlw_medicine", name="合成名", unit="瓶",
+                source_edition={"sha256": "a" * 64})
+    monkeypatch.setattr(search, "preferred", lambda *args, **kwargs: {})
+    monkeypatch.setattr(products, "excluded_medicines", frozenset)
+    monkeypatch.setattr(drug_catalog, "search_page", lambda *args, **kwargs: {"items": [item], "more": False})
+    monkeypatch.setattr(drug_catalog, "status", lambda cfg: {})
+    assert search.search(None, {}, "合成", prescription=True)["items"][0]["unit"] == "キット"
+    assert search.search(None, {}, "合成")["items"][0]["unit"] == "瓶"
+    assert products.prescription_unit("610444134", "g") == "20000単位"

@@ -1410,9 +1410,9 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-grid { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--fs); }
 /* Only the header sizes the fixed table. In narrow layouts the same cells are grid items. */
 .rx-grid thead .rx-c-no { width: 3.4em; }
-.rx-grid thead .rx-c-qty { width: 29%; }
-.rx-grid thead .rx-c-potency { width: 7.5em; }
-.rx-grid thead .rx-c-prep { width: 7em; }
+.rx-grid thead .rx-c-qty { width: 33%; }
+.rx-grid thead .rx-c-potency { width: 8em; }
+.rx-grid thead .rx-c-prep { width: 6.5em; }
 .rx-grid thead .rx-c-op { width: 3em; }
 .rx-grid thead th { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 4px 6px; border-bottom: 1px solid var(--line-strong);
   text-align: start; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
@@ -1444,12 +1444,17 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-unit { flex: none; font-size: var(--fs-xs); color: var(--ink-2); }
 .rx-product-codes { display: grid; grid-template-columns: minmax(7.2em, 2fr) minmax(0, 3fr); gap: 5px; margin-top: 4px; }
 .rx-form .rx-product-codes :is(input:not([type=checkbox]), select) { font-size: var(--fs-sm); color: var(--ink-2); }
-.rx-amount { display: grid; align-items: center; grid-template-columns: auto minmax(0, 3fr) minmax(0, 2fr); gap: 5px; }
+.rx-amount { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr) minmax(0, .8fr) min(6.8em, 39%); gap: 4px; }
 .rx-amount-label { color: var(--ink-2); font-weight: 600; font-size: var(--fs-sm); }
 .rx-amount input, .rx-product-codes input, .rx-portions input { font-variant-numeric: tabular-nums; }
-.rx-amount-meta { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
-.rx-amount-summary { font-size: var(--fs-xs); color: var(--ink-2); overflow-wrap: anywhere; }
-.rx-grid :is(.rx-amount-detail, .rx-rp-detail, .rx-supplements .text-button) { flex: none; min-height: 32px; padding: 2px 5px; font-size: var(--fs-sm); }
+.rx-amount-meta { display: flex; align-items: center; min-width: 0; }
+.rx-amount-summary { max-width: 8em; font-size: var(--fs-xs); color: var(--ink-2); overflow-wrap: anywhere; }
+.rx-unit-box { min-width: 0; }
+.rx-master-unit { overflow-wrap: anywhere; font-size: var(--fs); font-variant-numeric: tabular-nums; }
+.rx-amount:has(.rx-long-unit) { grid-template-columns: auto minmax(3.5em, 1fr) fit-content(5.6em) minmax(3em, 1.35fr); }
+.rx-amount:has(.rx-long-unit) .rx-amount-meta { flex-wrap: wrap; }
+.rx-grid :is(.rx-amount-detail, .rx-rp-detail, .rx-add-drug, .rx-supplements .text-button) { flex: none; min-height: 32px; padding: 2px 5px; font-size: var(--fs-sm); }
+.rx-grid .rx-add-drug { font-weight: 600; white-space: nowrap; }
 .rx-grid .field-problem { color: var(--danger); grid-column: 1 / -1; }
 .rx-grid .rx-cell:has(.field-problem) { flex-wrap: wrap; }
 .rx-grid .rx-cell .field-problem { flex-basis: 100%; }
@@ -1553,7 +1558,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 }
 @media (any-pointer: coarse) {
   .rx-workspace { --control: 44px; }
-  .rx-menu-item, .rx-usage-choice, .rx-grid :is(.rx-amount-detail, .rx-rp-detail, .rx-supplements .text-button) { min-height: 44px; }
+  .rx-menu-item, .rx-usage-choice, .rx-grid :is(.rx-amount-detail, .rx-rp-detail, .rx-add-drug, .rx-supplements .text-button) { min-height: 44px; }
 }
 /* Narrow chart and phone: one block per Rp in its original reading order. */
 @container rx-main (width < 48rem) {
@@ -1583,21 +1588,22 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rx-name input { flex: 1 1 9rem; min-width: 0; }
   .rx-marks { max-width: 100%; }
   .rx-popup { right: 0; width: min(19em, 86vw); }
-  .rx-keys { display: none; }
 }
 @container rx-main (width < 28rem) {
   .rx-grid > tbody > tr { grid-template-columns: 2em minmax(0, 1fr) 5.6em 32px; }
   .rx-grid .rx-product-codes { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
-  .rx-amount { grid-template-columns: auto minmax(0, 1fr) minmax(0, .9fr); }
+  .rx-grid .rx-amount input:not([type=checkbox]) { padding-inline: 3px; }
   .rx-portions { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(4.4em, 1fr)); }
   .rx-supplement-line { grid-template-columns: minmax(0, 1fr) auto; }
   .rx-supplement-line input { grid-column: 1 / -1; grid-row: 2; }
   .rx-instructions, .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: 7em minmax(0, 1fr) auto; }
 }
-@container rx-main (width < 21rem) {
+@container rx-main (width < 23rem) {
   .rx-drug > .rx-c-qty { grid-column: 1 / -1; }
   .rx-drug > .rx-c-potency { grid-column: 1 / 3; grid-row: 3; }
   .rx-drug > .rx-c-prep { grid-column: 3 / -1; grid-row: 3; }
+}
+@container rx-main (width < 21rem) {
   .rx-grid .rx-product-codes, .rx-instructions, .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
   .rx-portions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
