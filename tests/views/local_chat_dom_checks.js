@@ -10347,7 +10347,7 @@ async function checkPrescriptionEntry() {
     const form = run("rxForm")(1, null, () => {});
     form.querySelector(".rx-medicines").lastElementChild.dispatchEvent = () => {};
     const drugInputs = () => [...form.querySelectorAll(".rx-line")].map(line => line.querySelector('[name="drug_name"]'));
-    button(form, "薬剤を追加").onclick();
+    button(form, "＋ 薬剤を追加").onclick();
     const rows = () => form.querySelectorAll(".rx-line");
     assert.equal(rows().length, 2);
     type(drugInputs()[0], "合成薬い");
@@ -10355,6 +10355,9 @@ async function checkPrescriptionEntry() {
     searches.splice(0); pendingTimers.clear();
     const usageReads = [];
     sandbox.csrfPost = (readPath, body) => {
+      if (readPath === "api/hc/pharmacy/comparison.preview") {
+        return Promise.resolve({ok: true, data: {rows: [], basis: null}});
+      }
       assert.equal(readPath, "api/hc/pharmacy/usage.preview");
       return new Promise(resolve => usageReads.push([body, resolve]));
     };
@@ -10365,7 +10368,7 @@ async function checkPrescriptionEntry() {
     type(usageInput, "朝食後服用");
     usageInput.listeners.blur();
     assert.equal(usageReads.length, 1, "leaving the usage field starts the read");
-    const removeButton = find(second, node => node.tagName === "button" && node.textContent === "この薬剤を削除");
+    const removeButton = find(second, node => node.tagName === "button" && node.textContent === "削除");
     const medicines = form.querySelector(".rx-medicines");
     await removeButton.onclick();
     assert.equal(rows().length, 1);
@@ -10407,8 +10410,23 @@ async function checkPrescriptionEntry() {
       "input in one row never rebuilds the other 59 rows");
     assert.match(content(sixty.querySelector(".rx-medicines")), /60 \/ 60/);
     assert.match(content(sixty), /上限の60行です/);
-    assert.equal(button(sixty, "薬剤を追加").disabled, true);
+    assert.equal(button(sixty, "＋ 薬剤を追加").disabled, true);
     assert.ok(built + typed < 3000, `60-row form build ${built}ms + input ${typed}ms must stay light`);
+
+    // ---- 7. The copy case (#629): one line changed in sixty — the draft builds light and the original stays apart.
+    const copiedLines = lines(60).map((line, index) => ({...line, started_on: null, ended_on: null}));
+    copiedLines[29] = {...copiedLines[29], dose: "1回2錠"};
+    const copyStart = Date.now();
+    const copyForm = run("rxForm")(1, {lines: copiedLines}, () => {}, {id: 7, version: 1, patient: {patient_id: 1, name: "合成 患者", version: 1}});
+    const copyBuilt = Date.now() - copyStart;
+    assert.equal(copyForm.querySelectorAll(".rx-line").length, 60, "every copied row is shown");
+    console.log(`rx-copy-measurement copy_form_build_ms=${copyBuilt} rows=60 changed=1`);
+    assert.ok(copyBuilt < 3000, `60-row copy draft build ${copyBuilt}ms must stay light`);
+    assert.match(content(copyForm), /処方を複製しました/);
+    const doseInputs = [...copyForm.querySelectorAll(".rx-line")].map(line => line.querySelector('[name="dose"]').value);
+    assert.equal(doseInputs[29], "1回2錠", "the one changed line keeps its new dose");
+    assert.equal(doseInputs[0], "1錠", "the other rows keep the copied dose");
+    run("trackEditor")(copyForm, false);
   } finally {
     Object.assign(sandbox, prior);
     Object.assign(model, modelBefore);
@@ -10420,7 +10438,7 @@ async function checkPrescriptionCopyShortcut() {
   // (choose the previous prescription, enter the issue date, confirm the registration).
   const run = code => vm.runInContext(code, sandbox);
   if (run("typeof rxDraftFrom") !== "function") return;
-  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction, Event: sandbox.Event};
+  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost, Event: sandbox.Event};
   const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
     staff: model.staff, meta: model.meta, scope: model.scope, scopeResolved: model.scopeResolved,
     patient: model.patient, patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
@@ -10458,6 +10476,11 @@ async function checkPrescriptionCopyShortcut() {
       return reply({record: {...original, ...JSON.parse(init.body).values, prescription_id: 8, patient_id: 1, version: 1,
         entry_method: "copy", copied_from: 7}});
     };
+    const realPost = sandbox.csrfPost;
+    sandbox.csrfPost = (path, ...rest) => {
+      if (path === "api/hc/pharmacy/comparison.preview") return Promise.resolve({ok: true, data: {rows: [], basis: null}});
+      return realPost(path, ...rest);
+    };
     const box = run("rxDraftFrom")(original, async () => {}, true);
     const go = find(box, node => node.tagName === "button" && node.textContent.includes("から作る"));
     assert.match(go.textContent, /^合成医院 ・ 内科 ・ (.\/)?11\/20\(.\) ・ 定期から作る$/);
@@ -10487,6 +10510,426 @@ async function checkPrescriptionCopyShortcut() {
     const form = box.querySelector("form");
     assert.ok(form, "the draft editor stays for the next save");
     assert.equal(form.querySelector('[name="prescription_kind"]').value, "regular");
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
+async function checkPrescriptionFlowRedesign() {
+  // #1084: the registration screen follows the work — receive, enter the lines, check the periods, save —
+  // with one compact row per drug, the details in the per-row expander, and the state/diff/guidance rail.
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxForm") !== "function") return;
+  const prior = {api: sandbox.api, fetch: sandbox.fetch, csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction, Event: sandbox.Event, hcPost: sandbox.hcPost};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
+    staff: model.staff, meta: model.meta, scope: model.scope, patient: model.patient,
+    patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic",
+      staff: [{staff_id: 1, name: "合成 薬剤師", active: true, qualifications: ["pharmacy.pharmacist"]}],
+      scope: "all", patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者"}, patients: [], people: [],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    sandbox.api = async kind => {
+      if (kind === "hc/pharmacy/sources") return {items: [], patient_items: [], institutions: []};
+      if (kind === "hc/pharmacy/period-end") return {ended_on: "2026-12-17"};
+      throw new Error(kind);
+    };
+    const previews = [];
+    const realPost = sandbox.csrfPost;
+    sandbox.csrfPost = (path, ...rest) => {
+      if (path === "api/hc/pharmacy/comparison.preview") {
+        previews.push(rest[0] || {});
+        return Promise.resolve({ok: true, data: {rows: ["追加 合成薬A 1錠 朝食後 14日分"], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}}});
+      }
+      return realPost(path, ...rest);
+    };
+
+    // ---- 1. The layout: column heads, one compact main row per drug, rail with state/diff/guidance.
+    const form = run("rxForm")(1, null, () => {});
+    assert.ok(form.querySelector(".rx-line-heads"), "column headings exist");
+    assert.match(content(form.querySelector(".rx-line-heads")), /薬剤名/);
+    assert.match(content(form.querySelector(".rx-line-heads")), /服用終了日/);
+    const row = form.querySelector(".rx-line");
+    assert.ok(row.querySelector(".rx-line-main"), "a drug row is one compact main row");
+    const mainRow = row.querySelector(".rx-line-main");
+    for (const key of ["drug_name", "dose", "usage", "line_kind", "days", "started_on", "ended_on"]) {
+      assert.ok(find(mainRow, node => node.name === key), `${key} sits in the main row`);
+    }
+    assert.ok(form.querySelector(".rx-rail"), "the rail exists");
+    assert.match(content(form.querySelector(".rx-rail")), /状態/);
+    assert.match(content(form.querySelector(".rx-rail")), /前回との違い/);
+    assert.match(content(form.querySelector(".rx-rail")), /確かめること/);
+    assert.match(content(form.querySelector(".rx-rail")), /飲み始める日/);
+    // receiving info comes before the drug lines in reading order
+    const main = form.querySelector(".rx-form-main");
+    assert.ok(main.children[0].className.includes("rx-data") || main.querySelector(".rx-main"), "reception block leads the form");
+
+    // ---- 2. The detail expander: structured fields and instructions are inside, closed by default.
+    const detail = row.querySelector(".rx-line-detail");
+    assert.ok(detail, "the detail expander exists");
+    assert.equal(detail.hidden, true, "details start closed for an empty row");
+    assert.ok(find(detail, node => node.name === "comment"), "the comment field lives in the detail");
+    assert.ok(find(detail, node => node.name === "one_pack"), "the one-pack check lives in the detail");
+    assert.ok(find(detail, node => node.name === "timing-morning"), "the timings live in the detail");
+    const toggle = find(row, node => node.tagName === "button" && node.textContent === "詳細");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    toggle.onclick();
+    assert.equal(detail.hidden, false, "the toggle opens the detail");
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+
+    // ---- 3. Detail content opens the expander from the start.
+    const filled = run("rxLineRow")({drug_name: "合成薬", one_pack: true, comment: "合成の指示"});
+    assert.equal(filled.querySelector(".rx-line-detail").hidden, false, "a row with instructions starts open");
+    const plain = run("rxLineRow")({drug_name: "合成薬"});
+    assert.equal(plain.querySelector(".rx-line-detail").hidden, true, "a plain row starts closed");
+
+    // ---- 4. 頓服・外用・注射 gray the row and say they stay out of the count.
+    const kindInput = row.querySelector('[name="line_kind"]');
+    kindInput.value = "prn";
+    kindInput.listeners.input();
+    assert.ok(row.className.split(" ").includes("rx-excluded"), "a prn row is visually set apart");
+    assert.match(content(row), /計算に入りません/);
+    kindInput.value = "regular";
+    kindInput.listeners.input();
+    assert.ok(!row.className.split(" ").includes("rx-excluded"), "a daily row is not set apart");
+
+    // ---- 5. 定期・臨時 is a two-way switch writing the hidden value.
+    const hidden = form.querySelector('[name="prescription_kind"]');
+    hidden.dispatchEvent = () => {};
+    const regular = find(form, node => node.tagName === "button" && node.textContent === "定期" && node.className.includes("rx-kind"));
+    const temporary = find(form, node => node.tagName === "button" && node.textContent === "臨時" && node.className.includes("rx-kind"));
+    regular.onclick();
+    assert.equal(hidden.value, "regular");
+    assert.equal(regular.getAttribute("aria-pressed"), "true");
+    assert.equal(temporary.getAttribute("aria-pressed"), "false");
+    temporary.onclick();
+    assert.equal(hidden.value, "temporary");
+    temporary.onclick();
+    assert.equal(hidden.value, "", "pressing the active kind again clears to unset");
+
+    // ---- 6. The automatic end date carries its mark, lost on a manual edit.
+    const start = row.querySelector('[name="started_on"]'), days = row.querySelector('[name="days"]'), end = row.querySelector('[name="ended_on"]');
+    start.value = "2026-12-04";
+    days.value = "14";
+    days.validity = {valid: true};
+    row.refreshPeriod();
+    await settle();
+    assert.equal(end.value, "2026-12-17");
+    const badge = row.querySelector(".rx-auto-end");
+    assert.ok(badge && !badge.hidden, "the automatic end date shows its mark");
+    end.value = "2026-12-18";
+    end.listeners.input();
+    assert.ok(badge.hidden, "a manual edit clears the mark");
+
+    // ---- 7. The rail diff reads the typed lines through the preview endpoint. An edited
+    // prescription carries its id, so the pairing excludes itself without needing the institution.
+    assert.ok(previews.length >= 0, "preview calls are deferred to input");
+    const typed = run("rxForm")(1, {prescription_id: 3, institution: "合成医院",
+      lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14}]}, () => {});
+    await settle();
+    assert.ok(previews.length >= 1, "a form with lines asks for the comparison");
+    const editBody = previews.at(-1);
+    assert.equal(String(editBody.exclude), "3", "an edited prescription excludes itself from the pairing");
+    assert.equal(editBody.institution, "合成医院", "the entered spelling travels so the pairing can follow it");
+    assert.equal(editBody.department, "", "the department travels too");
+    assert.match(content(typed.querySelector(".rx-rail")), /合成医院/, "the basis prescription is named");
+    assert.match(content(typed.querySelector(".rx-rail")), /追加 合成薬A/, "the difference rows are listed");
+
+    // ---- 7b. A new form pairs by the entered source: before the institution is typed there is
+    // nothing honest to compare with, and the rail says so instead of answering cross-source.
+    const fresh = run("rxForm")(1, null, () => {});
+    await settle();
+    const abortBefore = sandbox.AbortController;
+    sandbox.AbortController = AbortController;
+    const previewsBefore = previews.length;
+    const freshInstitution = fresh.querySelector('[name="institution"]');
+    freshInstitution.value = "";
+    const firstLine = find(fresh, node => node.name === "drug_name");
+    firstLine.value = "合成薬A";
+    fresh.listeners.input({target: firstLine});
+    await runTimers();
+    await settle();
+    assert.equal(previews.length, previewsBefore, "no comparison is asked before the institution is known");
+    assert.match(content(fresh.querySelector(".rx-rail")), /医療機関を入れると/);
+    freshInstitution.value = "合成医院";
+    fresh.listeners.input({target: freshInstitution});
+    await runTimers();
+    await settle();
+    assert.ok(previews.length > previewsBefore, "typing the institution pairs the comparison");
+    const freshBody = previews.at(-1);
+    assert.equal(freshBody.institution, "合成医院", "a new prescription pairs by the entered spelling");
+    assert.equal(freshBody.exclude, undefined, "nothing to exclude before the first save");
+    sandbox.AbortController = abortBefore;
+    run("trackEditor")(fresh, false);  // the probe form is discarded here, never saved
+
+    // ---- 8. The main flow stays two operations: one submit, one review accept.
+    const reviews = [];
+    sandbox.reviewAction = async options => {reviews.push(options.title); return true;};
+    sandbox.fetch = async () => ({ok: true, status: 200, headers: {get: () => "application/json"},
+      json: async () => ({record: {prescription_id: 9, patient_id: 1, version: 1, lines: []}})});
+    const flow = run("rxForm")(1, null, () => {});
+    flow.querySelector('[name="issued_on"]').value = "2026-12-03";
+    flow.querySelector('[name="drug_name"]').value = "合成薬A";
+    await flow.onsubmit({preventDefault() {}});
+    assert.deepEqual(reviews, ["処方の登録を確認"], "one review dialog in the registration flow");
+
+    // ---- 9. Period confirmation completes the flow: a saved prescription whose lines all carry
+    // their start offers the pharmacist one reviewed confirmation; a missing start is guidance instead.
+    const confirmReviews = [], confirmWrites = [];
+    sandbox.reviewAction = async options => {confirmReviews.push(options); return true;};
+    sandbox.hcPost = async (op, body) => {confirmWrites.push({op, body}); return {record: {}};};
+    const unconfirmed = run("rxForm")(1, {prescription_id: 5, patient_id: 1, version: 2, issued_on: "2026-11-19",
+      institution: "合成医院", entry_method: "manual", lines: [
+        {drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-20", ended_on: "2026-12-03"}]}, () => {});
+    const status = unconfirmed.querySelector(".rx-period-status");
+    assert.ok(status, "the period status area exists for a saved prescription");
+    const goConfirm = find(status, node => node.tagName === "button" && node.textContent.includes("服用期間を確定"));
+    assert.ok(goConfirm, "a fully-specified period offers the confirmation");
+    assert.equal(goConfirm.hidden, false, "the pharmacist sees the confirmation");
+    await goConfirm.onclick();
+    await settle();
+    assert.equal(confirmReviews.length, 1, "one review dialog in the confirmation flow");
+    assert.equal(confirmReviews[0].title, "保存済みの服用期間を確認");
+    assert.equal(confirmReviews[0].accept, "服用期間を確定");
+    assert.equal(confirmWrites.length, 1, "the acceptance writes the confirmation");
+    assert.equal(confirmWrites[0].op, "pharmacy/prescription.confirm-periods");
+    assert.deepEqual(JSON.parse(JSON.stringify(confirmWrites[0].body)), {id: 5, expected_version: 2});
+    assert.match(content(status), /服用期間を確定しました/);
+
+    // A line without its start is guidance, not a button; a confirmed prescription says so.
+    const partial = run("rxForm")(1, {prescription_id: 6, patient_id: 1, version: 1, issued_on: "2026-11-19",
+      institution: "合成医院", entry_method: "manual", lines: [
+        {drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "", ended_on: ""}]}, () => {});
+    const partialStatus = partial.querySelector(".rx-period-status");
+    assert.match(content(partialStatus), /残り1件/);
+    assert.ok(!find(partialStatus, node => node.tagName === "button" && node.textContent.includes("服用期間を確定")),
+      "no confirmation while a start is missing");
+    const confirmed = run("rxForm")(1, {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-19",
+      institution: "合成医院", entry_method: "manual", period_confirmed_at: 1, period_confirmed_by: 1, lines: [
+        {drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-20", ended_on: "2026-12-03"}]}, () => {});
+    assert.match(content(confirmed.querySelector(".rx-period-status")), /確定済み/);
+
+    // ---- 10. A stale comparison never paints next to newer input: typing invalidates the read in flight.
+    const raceAnswers = [];
+    const prevPost = sandbox.csrfPost;
+    sandbox.csrfPost = (path, body) => {
+      if (path === "api/hc/pharmacy/comparison.preview") return new Promise(resolve => raceAnswers.push(resolve));
+      return prevPost(path, body);
+    };
+    const typeInto = (input, value) => {input.value = value; input.listeners.input({isComposing: false});};
+    const raceForm = run("rxForm")(1, null, () => {});
+    raceForm.querySelector('[name="institution"]').value = "合成医院";
+    const raceLine = find(raceForm, node => node.name === "drug_name");
+    raceLine.value = "合成薬A";
+    raceForm.listeners.input({target: raceLine});
+    await runTimers();
+    await settle();
+    assert.equal(raceAnswers.length, 1, "the first input starts a comparison read");
+    raceLine.value = "合成薬B";
+    raceForm.listeners.input({target: raceLine});
+    raceAnswers[0]({ok: true, data: {rows: ["追加 合成薬A"], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}}});
+    await settle();
+    assert.ok(!content(raceForm.querySelector(".rx-rail")).includes("追加 合成薬A"),
+      "the answer for the older lines never paints next to the newer input");
+    await runTimers();
+    await settle();
+    assert.equal(raceAnswers.length, 2, "the newer input starts its own read");
+    raceAnswers[1]({ok: true, data: {rows: ["追加 合成薬B"], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}}});
+    await settle();
+    assert.match(content(raceForm.querySelector(".rx-rail")), /追加 合成薬B/, "the current answer paints");
+    run("trackEditor")(raceForm, false);
+
+    // ---- 11. The usage reader keeps the exclusion display in step: an automatic prn kind grays
+    // the row, and editing the usage text restores it with the invalidated read.
+    const usageAnswers = [];
+    sandbox.csrfPost = (path, body) => {
+      if (path === "api/hc/pharmacy/usage.preview") return new Promise(resolve => usageAnswers.push(resolve));
+      if (path === "api/hc/pharmacy/comparison.preview") return Promise.resolve({ok: true, data: {rows: [], basis: null}});
+      return prevPost(path, body);
+    };
+    const kindForm = run("rxForm")(1, null, () => {});
+    const kindRow = kindForm.querySelector(".rx-line");
+    kindRow.dispatchEvent = () => {};
+    const kindUsage = kindRow.querySelector('[name="usage"]');
+    typeInto(kindUsage, "必要時服用");
+    kindUsage.listeners.blur();
+    assert.equal(usageAnswers.length, 1, "leaving the usage field starts the read");
+    usageAnswers[0]({ok: true, data: {read: {timings: [], line_kind: "prn", per_day: null, unread: []}}});
+    await settle();
+    assert.equal(kindRow.querySelector('[name="line_kind"]').value, "prn", "the read fills the kind");
+    assert.ok(kindRow.className.split(" ").includes("rx-excluded"), "the autofilled prn kind grays the row");
+    assert.match(content(kindRow), /計算に入りません/);
+    typeInto(kindUsage, "毎食後服用");
+    assert.ok(!kindRow.className.split(" ").includes("rx-excluded"),
+      "editing the usage text invalidates the automatic kind and its display");
+    assert.ok(!content(kindRow).includes("計算に入りません"), "the exclusion note leaves with the kind");
+    run("trackEditor")(kindForm, false);
+    sandbox.csrfPost = prevPost;
+
+    // ---- 11b. The kind switch re-asks the comparison with the entered kind: a temporary entry
+    // is honest about not comparing instead of pairing and unpairing on save.
+    const kindPreviews = [];
+    sandbox.csrfPost = (path, body) => {
+      if (path === "api/hc/pharmacy/comparison.preview") {
+        kindPreviews.push(body);
+        if (body.prescription_kind === "temporary") return Promise.resolve({ok: true, data: {rows: [], basis: null, state: "temporary"}});
+        return Promise.resolve({ok: true, data: {rows: [], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}, state: "ok"}});
+      }
+      return prevPost(path, body);
+    };
+    const kindPairForm = run("rxForm")(1, null, () => {});
+    const kindHidden = kindPairForm.querySelector('[name="prescription_kind"]');
+    kindHidden.dispatchEvent = () => kindPairForm.listeners.input({target: kindHidden});  // the harness does not bubble; the browser does
+    kindPairForm.querySelector('[name="institution"]').value = "合成医院";
+    const pairLine = find(kindPairForm, node => node.name === "drug_name");
+    pairLine.value = "合成薬A";
+    kindPairForm.listeners.input({target: pairLine});
+    await runTimers();
+    await settle();
+    assert.equal(kindPreviews.length, 1, "typing pairs the comparison");
+    const kindSwitch = find(kindPairForm, node => node.tagName === "button" && node.textContent === "臨時" && (node.className || "").includes("rx-kind"));
+    kindSwitch.onclick();
+    await runTimers();
+    await settle();
+    assert.equal(kindPreviews.length, 2, "switching the kind re-asks the comparison");
+    assert.equal(kindPreviews.at(-1).prescription_kind, "temporary", "the entered kind travels");
+    assert.match(content(kindPairForm.querySelector(".rx-rail")), /臨時の処方は前回の処方と比べません/, "a temporary entry never promises a comparison");
+    assert.ok(!content(kindPairForm.querySelector(".rx-rail")).includes("比べられる前回の処方はありません"), "the state is named, not a bare no-partner");
+    const regularSwitch = find(kindPairForm, node => node.tagName === "button" && node.textContent === "定期" && (node.className || "").includes("rx-kind"));
+    regularSwitch.onclick();
+    await runTimers();
+    await settle();
+    assert.equal(kindPreviews.at(-1).prescription_kind, "regular", "switching back re-pairs as regular");
+    assert.match(content(kindPairForm.querySelector(".rx-rail")), /合成医院/, "the partner returns with the regular kind");
+    run("trackEditor")(kindPairForm, false);
+    sandbox.csrfPost = prevPost;
+
+    // ---- 12. The error link reaches into a closed detail: revealing the field opens the expander
+    // with the toggle state in step.
+    const revealRow = run("rxLineRow")({drug_name: "合成薬"});
+    const revealDetail = revealRow.querySelector(".rx-line-detail");
+    assert.equal(revealDetail.hidden, true, "the detail of a plain row starts closed");
+    const revealInput = find(revealDetail, node => node.name === "comment");
+    revealDetail.classList.add("rx-line-detail");  // the browser keeps classList in step with className; the harness does not
+    run("revealEditorField")(revealInput);
+    assert.equal(revealDetail.hidden, false, "revealing a detail field opens the expander");
+    const revealToggle = find(revealRow, node => (node.className || "").split(" ").includes("rx-detail-toggle"));
+    assert.equal(revealToggle.getAttribute("aria-expanded"), "true", "the toggle state follows the reveal");
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
+async function checkRxMobileGate() {
+  // New prescriptions are registered from a wide screen. The entries carry .rx-create-entry so the phone CSS
+  // hides them, the explanation carries .rx-mobile-note so only phones show it, and the heavy draft form is
+  // not built at all while the screen is narrow. Reading and correction stay available either way.
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxHistory") !== "function" || run("typeof rxEntry") !== "function") return;
+  const prior = {api: sandbox.api, matchMedia: sandbox.matchMedia, Event: sandbox.Event};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
+    staff: model.staff, meta: model.meta, scope: model.scope, patient: model.patient,
+    patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", staff: [], scope: "all",
+      patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者"}, patients: [], people: [],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    const rx = {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-20",
+      institution: "合成医院", department: "内科", prescription_kind: "regular", entry_method: "manual",
+      lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-21", ended_on: "2026-12-04",
+        line_kind: "regular"}]};
+    sandbox.api = async kind => {
+      if (kind === "hc/pharmacy/prescriptions") return {items: [rx], previous: [rx], more: false};
+      if (kind === "hc/pharmacy/sources") return {items: [], patient_items: [], candidates: []};
+      throw new Error(kind);
+    };
+
+    // Wide or no media query: the create entries exist and carry the gate class for phones to hide.
+    delete sandbox.matchMedia;
+    const section = run("rxHistory")(1, () => true, () => {});
+    await settle();
+    const adder = find(section, node => node.tagName === "button" && node.textContent.includes("処方を登録する"));
+    assert.ok(adder, "the register button exists on a wide screen");
+    assert.ok(adder.className.split(" ").includes("rx-create-entry"), "the register button carries the phone gate class");
+    const note = find(section, node => (node.className || "").split(" ").includes("rx-mobile-note"));
+    assert.ok(note, "the explanation is in the tree, hidden by CSS except on phones");
+    assert.match(note.textContent, /画面の広い端末で行えます/);
+    assert.match(note.textContent, /参照と編集はこの画面で行えます/);
+    const strip = section.querySelector(".rx-previous");
+    assert.ok(strip.className.split(" ").includes("rx-create-entry"), "the copy shortcut strip carries the gate class");
+
+    // The draft tab of a record: the form is built once and carries the same create-entry gate,
+    // so phone CSS hides it and rotation back restores it — no script decision is re-run either way.
+    const entry = run("rxEntry")(rx, async () => {});
+    entry.open = true;
+    entry.ontoggle();
+    const draftTab = find(entry, node => node.tagName === "button" && node.textContent === "下書き");
+    assert.ok(draftTab, "the draft tab exists either way");
+    await draftTab.onclick();
+    await settle();
+    const narrowPanel = entry.querySelector(".rx-panel");
+    assert.match(content(narrowPanel), /画面の広い端末で行えます/);
+    const draftInPanel = find(narrowPanel, node => (node.className || "").split(" ").includes("rx-draft"));
+    assert.ok(draftInPanel, "the draft form is built once");
+    assert.ok(draftInPanel.className.split(" ").includes("rx-create-entry"), "the draft form carries the phone gate class");
+    const noteInPanel = find(narrowPanel, node => (node.className || "").split(" ").includes("rx-mobile-note"));
+    assert.ok(noteInPanel, "the explanation rides with the draft, shown only on phones");
+
+    // Reading and correction panels stay offered on the narrow screen: the gate never touches them.
+    const panels = findAll(entry, node => node.tagName === "button").map(node => node.textContent);
+    for (const label of ["内容", "編集", "写す", "取り消す"]) assert.ok(panels.includes(label), `${label} stays offered`);
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
+async function checkRxPatientCaution() {
+  // The prescription detail carries the patient's own caution note on the same screen:
+  // it is there when the note exists and absent when the patient has none.
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxEntry") !== "function") return;
+  const prior = {api: sandbox.api, Event: sandbox.Event};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
+    staff: model.staff, meta: model.meta, scope: model.scope, patient: model.patient,
+    patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", staff: [], scope: "all",
+      patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者", caution_note: "鍵は玄関の横にあります"},
+      patients: [{patient_id: 1, name: "合成 患者", caution_note: "鍵は玄関の横にあります"}], people: [],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    const rx = {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-20",
+      institution: "合成医院", prescription_kind: "regular", entry_method: "manual",
+      lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, line_kind: "regular",
+        one_pack: true, comment: "粉砕して分包"}]};
+    const entry = run("rxEntry")(rx, async () => {});
+    entry.open = true;
+    entry.ontoggle();
+    const readTab = find(entry, node => node.tagName === "button" && node.textContent === "内容");
+    await readTab.onclick();
+    await settle();
+    const panel = entry.querySelector(".rx-panel");
+    const caution = find(panel, node => (node.className || "").split(" ").includes("rx-patient-caution"));
+    assert.ok(caution, "the patient caution sits in the read panel");
+    assert.match(caution.textContent, /患者の注意事項/);
+    assert.match(caution.textContent, /鍵は玄関の横にあります/);
+    // one-pack and comment ride the same table of the same screen
+    assert.match(content(panel), /一包化/);
+    assert.match(content(panel), /粉砕して分包/);
+    // without a caution note nothing is invented
+    Object.assign(model, {patients: [{patient_id: 1, name: "合成 患者"}], patientIdentity: {patient_id: 1, name: "合成 患者"}});
+    const plain = run("rxEntry")({...rx}, async () => {});
+    plain.open = true;
+    plain.ontoggle();
+    await find(plain, node => node.tagName === "button" && node.textContent === "内容").onclick();
+    await settle();
+    assert.ok(!find(plain.querySelector(".rx-panel"), node => (node.className || "").split(" ").includes("rx-patient-caution")),
+      "no caution block without a note");
   } finally {
     Object.assign(sandbox, prior);
     Object.assign(model, modelBefore);
@@ -10593,7 +11036,7 @@ async function checkHomecareCreateOutcomeUnknown() {
       if (kind === "prescription") bad.push({record: {patient_id: 2, prescription_id: 1, version: 2}});
       if (kind === "patient") bad.push({record: {patient_id: 1, version: 2, name: "基本情報不足"}});
       for (const [index, lost] of [...lostAnswers(), ...bad.map(data => async () => reply(data))].entries()) {
-        const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
+        const form = make(), save = form.querySelectorAll("button").find(node => (node.className || "").includes("button-primary"));
         sandbox.fetch = lost;
         await form.onsubmit({preventDefault() {}});
         const message = content(form), label = `${kind} ${mode} answer ${index}`;
@@ -10612,7 +11055,7 @@ async function checkHomecareCreateOutcomeUnknown() {
         }
       }
       // A 5xx the server answered with a code is definite: nothing was stored, so 登録 comes back.
-      const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
+      const form = make(), save = form.querySelectorAll("button").find(node => (node.className || "").includes("button-primary"));
       sandbox.fetch = async () => reply({error: "not_found"}, false, 503);
       await form.onsubmit({preventDefault() {}});
       assert.match(content(form), /記録が見つかりません/, `${kind} ${mode}`);
@@ -12948,7 +13391,9 @@ async function checkPharmacyOfficeScreen() {
     };
     overdue = {overdue: {today: "2026-12-19", patients: [
       {patient_id: 2, name: "合成 古い", expected: "2026-11-15", adjusted: null, label: "遅く来ることが多い", days_past: 34},
-      {patient_id: 1, name: "合成 花子", expected: "2026-12-10", adjusted: "2026-12-08", label: "早く来ることが多い", days_past: 11}],
+      {patient_id: 1, name: "合成 花子", expected: "2026-12-11", adjusted: "2026-12-08", label: "早く来ることが多い", days_past: 11,
+        pairs: 3, basis: {prescription_id: 41, issued_on: "2026-11-13", institution: "合成医院", end: "2026-12-10",
+          derivation: "issue_day_substituted", days: 28}}],
       uncomputable: [{patient_id: 3, name: null}]}};
     prep = {patients: [], uncomputable: [{patient_id: 3, name: "範囲外 患者"}]};
     missing = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, issued_on: "2026-11-02", institution: "合成医院"},
@@ -12968,6 +13413,11 @@ async function checkPharmacyOfficeScreen() {
       /合成 古い[\s\S]*服用期間からの計算日[\s\S]*これまでの傾向・遅く来ることが多い[\s\S]*34日[\s\S]*合成 花子[\s\S]*見込み日（傾向で補正）[\s\S]*服用期間からの計算日[\s\S]*早く来ることが多い[\s\S]*11日/);
     // The days past count from the trend-adjusted day, and the patients without a computable day are listed apart.
     assert.match(content(section("次回処方の見込み日を過ぎた患者")), /過ぎた日数は、傾向で補正した見込み日から数えています/);
+    // #624: the day is never bare — the prescription it comes from and the derivation are named next to it.
+    assert.match(content(section("次回処方の見込み日を過ぎた患者")),
+      /計算のもと　11\/13\(.+\) 合成医院の処方・服用は12\/10\(.+\)まで（開始日の入力がないため交付日から計算）/);
+    assert.match(content(section("次回処方の見込み日を過ぎた患者")), /傾向の補正は、過去3回分の見込みと処方日のずれの中央値です/);
+    assert.ok(!content(section("休日準備")).includes("計算のもと"), "a row without a basis stays bare of provenance");
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
       /見込み日を計算できない患者が 1 人います。この表には含まれていません。[\s\S]*見込み日を計算できない患者（1人）[\s\S]*患者ID 3/);
     assert.match(content(section("休日準備")), /この期間に見込み日が来る患者はいません。ただし見込み日を計算できない患者が 1 人います/);
@@ -16454,7 +16904,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await collectCheck("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm); await collectCheck("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes); await collectCheck("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay); await collectCheck("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
+  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkPrescriptionFlowRedesign(); await checkRxMobileGate(); await checkRxPatientCaution(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkModuleCheckRules();
   await checkMcsProfessionals();

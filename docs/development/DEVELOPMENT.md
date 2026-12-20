@@ -1413,7 +1413,7 @@ PR ブランチに full の run を dispatch します。fork の PR はブラ�
 `lint-test`・`macos` gate は`ci/ci_gate.py`の表で、必要な job がすべて成功か、その mode で設計上 skip されたものだけかを判定します。
 full mode では skip を一切認めず、`scope`の失敗・不明な mode・上流の失敗による skip は失敗です。取り消された run では判定しません（`!cancelled()`）。
 
-`perf` marker の付いたテスト（合成規模での実時間・p95 の予算。現在は`tests/notify/test_perf_cards.py`の3件）は、
+`perf` marker の付いたテスト（合成規模での実時間・p95 の予算や問い合わせ回数の比例性。対象ファイルの一覧は`tests/meta/test_ci_scope_gates.py`が固定し、直列 step のコマンド行に列挙する）は、
 実時間の予算を他のテストプロセスと競合する runner で測らないため、どの event でも shard 側が`MCS_CI_SKIP_PERF=1`で外し、
 タグ・schedule・手動実行では`pytest-linux`の slice 1 が自分の shard 群の完了後に直列の step で実行します。
 その step の JUnit・ログは slice の pytest diagnostics artifact 内の`mcs-pytest-perf-linux/`に shard 報告と分けて残し、
