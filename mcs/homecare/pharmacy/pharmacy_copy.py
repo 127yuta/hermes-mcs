@@ -191,11 +191,20 @@ def generic_resolver():
 
 # The compared fields and their names; a line identical in all of them is no difference. The rp form adds the
 # count, the total, the route, the administration and the exclusion (design 2.11); old lines have them empty.
-_COMPARED = (("dose", "用量"), ("usage", "用法"), ("daily", "1日量"), ("days", "日数"), ("times", "回数"), ("total", "総量"),
+_COMPARED = (("dose", "用量"), ("usage", "用法"), ("line_kind", "区分"), ("daily", "1日量"),
+             ("timings", "服用時点"), ("per_day", "1日の回数"), ("interval_days", "間隔"),
+             ("days", "日数"), ("times", "回数"), ("total", "総量"),
              ("route", "経路"), ("administration", "投与方法"), ("pack_exclusion", "包外"))
 
 
 def _compared(line, field):
+    if field == "line_kind":
+        return pharmacy_usage.LINE_KINDS.get(line.get(field) or "", line.get(field))
+    if field == "timings":
+        return _timings(line.get(field) or [])
+    if field in ("per_day", "interval_days"):
+        unit = "回" if field == "per_day" else "日"
+        return f"{line[field]}{unit}" if line.get(field) is not None else ""
     if field == "daily":
         return _quantity(line.get("daily_quantity"), line.get("quantity_unit"))
     if field == "total":

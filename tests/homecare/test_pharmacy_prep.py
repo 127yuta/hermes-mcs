@@ -203,6 +203,24 @@ def test_daily_quantity_in_preview_and_saved_difference(ledger, monkeypatch, bef
     assert copying.compare_lines([old, new], [new, old]) == []
 
 
+def test_structured_usage_changes_even_with_the_same_instructions(ledger, monkeypatch):
+    db, actor, pid = ledger
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    original = _line("合成錠", 1, usage="指示どおり", usage_read="manual")
+    rx.create(db, _values(pid, [original]), actor=actor)
+    for changed, text in [
+        ({"timings": ["evening"]}, "服用時点 朝 → 夕"),
+        ({"per_day": 2}, "1日の回数 1回 → 2回"),
+        ({"interval_days": 2}, "間隔 （空） → 2日"),
+        ({"line_kind": "other"}, "区分 内服 → その他"),
+    ]:
+        draft = dict(_values(pid, [{**original, **changed}]), issued_on="2026-12-02")
+        preview = pharmacy_api.write(db, "prescription.preview", {"values": draft}, actor=actor, registry=REGISTRY)
+        assert preview["differences"] == [f"変更 合成錠（{text}）"]
+    assert copying.compare_lines([{**original, "timings": ["morning", "evening"]}],
+                                 [{**original, "timings": ["evening", "morning"]}]) == []
+
+
 def test_exclusion_note_alone_is_a_difference():
     before = dict(drug_name="合成錠", dose="", usage="", pack_exclusion="other", pack_exclusion_note="理由甲")
     after = dict(before, pack_exclusion_note="理由乙")
