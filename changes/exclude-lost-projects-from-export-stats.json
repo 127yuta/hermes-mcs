@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "閲覧権限を失った部屋を搬出する統計からも除外する",
+  "summary": "患者ごとの投稿数や依頼の件数、順位を出す前に、閲覧権限を失った部屋を集計から外します。出力するMarkdownとJSONLの両方が対象です。",
+  "details": [
+    "患者ごとに分けられない日次締めの集計は、除外対象がいる場合は取得不可とします。元の台帳と通常の画面集計は変更しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/ops/brain_export.py",
+    "mcs/views/mcs_stats.py",
+    "tests/ops/test_brain_export.py"
+  ]
+}

@@ -47,6 +47,26 @@ from signal_feedback_stats import (
     st_signal_feedback as st_signal_feedback,
 )
 
+class ExportStatsReader:
+    """Scope export SELECTs before joins, aggregation and limits on the same snapshot."""
+
+    _SQL = """
+        WITH excluded AS (SELECT value FROM json_each(?)),
+        patients AS (SELECT * FROM main.patients WHERE project_id NOT IN excluded),
+        messages AS (SELECT * FROM main.messages WHERE project_id NOT IN excluded),
+        requests AS (SELECT * FROM main.requests WHERE project_id NOT IN excluded),
+        artifacts AS (SELECT * FROM main.artifacts
+                      WHERE project_id IS NULL OR project_id NOT IN excluded)
+    """
+
+    def __init__(self, db, excluded_project_ids):
+        self._db = db
+        self._excluded = json.dumps(sorted(excluded_project_ids))
+
+    def execute(self, sql, params=()):
+        return self._db.execute(self._SQL + sql, (self._excluded, *params))
+
+
 # ---------------- T0 ----------------
 
 def st_data_quality(db, scope):
@@ -507,6 +527,9 @@ CLOSING_WINDOW_DAYS = 365
 
 def st_daily_closing(db, scope):
     """Daily-closing record coverage: latest version per close date, with zero-unconfirmed-day ratio."""
+    # Stored office totals cannot be decomposed by project.
+    if isinstance(db, ExportStatsReader):
+        return stats_contract.stat_result("unavailable", scope, {}, reason="project_scope_unavailable")
     if not table_exists(db, "daily_closings"):
         return stats_contract.stat_result("unavailable", scope, {
             "reason": "daily_closings_table_absent",
