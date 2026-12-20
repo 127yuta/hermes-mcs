@@ -1930,6 +1930,8 @@ def test_an_existing_ledger_moves_to_resident_mode_after_its_administrator_adds_
 def _stamp_snapshot(path):
     """A minimal published snapshot: one full post of patient 1, observed without any own stamp."""
     db = sqlite3.connect(path)
+    db.execute("CREATE TABLE snapshot_meta (singleton INTEGER PRIMARY KEY, generation_id TEXT, generated_at REAL)")
+    db.execute("INSERT INTO snapshot_meta VALUES (1, 'published-1', 1700000000.0)")
     db.execute("CREATE TABLE messages (message_id INTEGER PRIMARY KEY, project_id INTEGER, "
                "content_hash TEXT, body_state TEXT)")
     db.execute("CREATE TABLE patients (project_id INTEGER PRIMARY KEY, is_archived INTEGER)")
@@ -1960,7 +1962,8 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     conf = tmp_path / "config.json"
     conf.write_text(json.dumps(cfg))
     monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
-    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました"}
+    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました",
+            "generation_id": "published-1"}
     # No session, bad CSRF, or an operator outside stamps.operators never queues anything.
     assert resident_request(server, "POST", "/api/hc/stamp", body)[0] == 403
     bad_csrf = [("Host", TAILNET), ("Origin", "https://" + TAILNET), ("Sec-Fetch-Site", "same-origin"),
@@ -1979,6 +1982,13 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     assert resident_request(server, "POST", "/api/hc/stamp", {**body, "reason": "  "}, cookie=cookie)[0] == 400
     for oversized in ({**body, "project_id": 2**63}, {**body, "message_id": 2**63}):
         assert resident_request(server, "POST", "/api/hc/stamp", oversized, cookie=cookie)[0] == 400
+    # A page from before generation checks, or a different generation, cannot approve the current post.
+    legacy = {k: v for k, v in body.items() if k != "generation_id"}
+    for stale in (legacy, {**body, "generation_id": "published-0"}, {**body, "generation_id": None},
+                  {**body, "generation_id": 1}):
+        status, data = resident_request(server, "POST", "/api/hc/stamp", stale, cookie=cookie)
+        assert status == 400 and json.loads(data)["error"] == "stamp_snapshot_changed"
+    assert list(intake.iterdir()) == []
     # A valid operation queues exactly one validated local command in the explicit intake.
     status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
     assert status == 200, data
@@ -1989,6 +1999,7 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     req = json.loads(published[0].read_text())
     assert req["cmd"] == "ops.mcs_reaction_local" and req["actor"] == f"homecare:{staff['staff_id']}"
     assert req["mcs_user_id"] == 77 and req["source_hash"] == "ab" * 32
+    assert "generation_id" not in req
     assert req["expected_own"] == {"type": None, "observed_at": 1700000000.0}
     assert req["reaction_type"] == "accepted" and req["reason"] == "確認しました"
     assert published[0].name == req["command_id"] + ".json"
@@ -1996,8 +2007,9 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     entries = [entry for entry in access_log.read(tmp_path) if entry.get("op") == "stamp"]
     assert len(entries) == 1 and entries[0]["outcome"] == "submit"
     # A cancel against no observed own stamp never reaches the intake.
-    cancel = {"project_id": 1, "message_id": 100, "op": "cancel", "reason": "取消"}
-    assert resident_request(server, "POST", "/api/hc/stamp", cancel, cookie=cookie)[0] == 400
+    cancel = {"project_id": 1, "message_id": 100, "op": "cancel", "reason": "取消", "generation_id": "published-1"}
+    status, data = resident_request(server, "POST", "/api/hc/stamp", cancel, cookie=cookie)
+    assert status == 400 and json.loads(data)["error"] == "stamp_own_changed"
     # An unwritable intake answers unavailable rather than pretending.
     server.cmd_int = tmp_path / "missing"
     assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
@@ -2018,6 +2030,32 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     assert set(intake.iterdir()) == before
 
 
+def test_resident_stamp_cancel_binds_to_displayed_post_and_own_stamp(tmp_path):
+    import local_chat_stamps
+    snapshot = tmp_path / "ledger-snapshot.db"
+    _stamp_snapshot(snapshot)
+    handler = SimpleNamespace(server=SimpleNamespace(allowed={1}), user={"staff_id": 1})
+    cancel = {"project_id": 1, "message_id": 100, "op": "cancel", "reason": "取消", "generation_id": "published-1"}
+    db = sqlite3.connect(snapshot)
+    db.row_factory = sqlite3.Row
+    try:
+        for version, kind in enumerate(("viewed", "accepted"), 1):
+            value = [{"type": kind, "count": 1, "self_reacted": True}]
+            metadata = {"reactions": {"value": value, "observed_at": 1700000000.0 + version}}
+            db.execute("UPDATE message_metadata SET content=?", (json.dumps(metadata),))
+            db.execute("UPDATE snapshot_meta SET generation_id=?", (f"published-{version}",))
+            if version == 2:
+                db.execute("UPDATE messages SET content_hash=?", ("cd" * 32,))
+                assert local_chat_stamps._command(handler, db, cancel, 77) == (None, "stamp_snapshot_changed")
+            current = {**cancel, "generation_id": f"published-{version}"}
+            req, error = local_chat_stamps._command(handler, db, current, 77)
+            assert error is None and req["expected_own"]["type"] == kind
+        db.execute("DELETE FROM snapshot_meta")
+        assert local_chat_stamps._command(handler, db, cancel, 77) == (None, "snapshot_unavailable")
+    finally:
+        db.close()
+
+
 def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, monkeypatch):
     """A config write in progress is a temporary 503, not a dropped connection or a permission denial."""
     import mcs_util
@@ -2032,7 +2070,8 @@ def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, m
     cookie, staff = enroll_session(server)
     monkeypatch.setattr(mcs_util, "load_config",
                         lambda *a, **k: (_ for _ in ()).throw(mcs_util.ProviderSettingsUnreadable("synthetic")))
-    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました"}
+    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました",
+            "generation_id": "published-1"}
     status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
     assert status == 503 and json.loads(data)["error"] == "config_unreadable"
     assert list(intake.iterdir()) == []

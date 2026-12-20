@@ -1,12 +1,13 @@
 "use strict";
 // Resident-screen operations: sending stamps (#463) and creating or updating MCS requests (#467). Needs ui_kit.js and homecare.js's hc at call time.
-// Resident-screen stamp sending (#463): the browser names only the target, the operation and
+// Resident-screen stamp sending (#463): the browser names only the displayed generation, the target, the operation and
 // its reason; the server derives the actor from the staff session and the evidence from the
 // snapshot.  The answer is the queued state — the outcome arrives later through stamp-status.
 // Kind → [label, emoji], as mcs/stamps/stamp_contract.py STAMP_TYPES; the snapshot names one's own stamps by emoji.
 const stampKinds = {viewed: ["見ました", "👀"], accepted: ["承知", "🙆"], thanked: ["感謝", "🙏"], good: ["いいね", "👍"], completed: ["完了", "✅"]};
 const stampOutcomes = {confirmed: "送信確認済み", unknown: "結果不明", rejected: "拒否", queued: "受理（送信待ち）"};
 const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
+  stamp_snapshot_changed: "表示後にデータが更新されました。「更新」で投稿と自分のスタンプを確認し直してください。",
   stamp_account_mismatch: "MCSのログイン先と設定を照合できませんでした",
   stamp_intent_expired: "操作の有効期限が切れました。必要なら最新の投稿から操作してください",
   stamp_target_invalid: "この投稿には送信できません", stamp_observation_required: "スタンプの観測が未確認のため送信できません",
@@ -56,6 +57,7 @@ function localStampControls(row, room = null) {
   if (!problem && row.body_state !== "full") problem = "投稿の本文を取得できていないためスタンプを送信できません。";
   if (!problem && row.stamps?.refresh_failed) problem = "スタンプの再取得に失敗しました。更新して状態を確認してください。";
   if (!problem && row.stamps?.state !== "observed") problem = "スタンプの取得後に送信できます。";
+  if (!problem && !row.generation_id) problem = "投稿の取得時点が不明です。画面を読み直してからスタンプを選んでください。";
   if (problem) return el("span", problem, "stamp-unavailable");
   const box = el("div", null, "stamp-picker"), options = el("details"), toggle = el("summary", "スタンプ");
   const choices = el("div", null, "stamp-controls"), status = el("div", null, "stamp-status");
@@ -118,7 +120,7 @@ async function sendLocalStamp(row, kind, label, box, room) {
   };
   box.querySelector("summary").focus({preventScroll: true});
   update("pending", "送信を受け付けたか確認しています…", true);
-  const body = {project_id: row.project_id, message_id: row.message_id, op, reason};
+  const body = {project_id: row.project_id, message_id: row.message_id, generation_id: row.generation_id, op, reason};
   if (kind) body.reaction_type = kind;
   const answer = await csrfPost("api/hc/stamp", body, hc.csrf);
   if (answer.unknown || (answer.ok && !answer.data.command_id)) {

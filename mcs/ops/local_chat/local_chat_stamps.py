@@ -14,8 +14,9 @@ import stamp_contract
 import stamp_write
 from local_chat_requests import staff_actor
 from mcs_util import ProviderSettingsUnreadable
+from snapshot_access import snapshot_meta
 
-STAMP_FIELDS = frozenset({"project_id", "message_id", "op", "reaction_type", "reason"})
+STAMP_FIELDS = frozenset({"project_id", "message_id", "op", "reaction_type", "reason", "generation_id"})
 _STATUS_QUERY = re.compile(r"id=([0-9a-fA-F-]{36})")
 
 
@@ -133,6 +134,12 @@ def _command(handler, snap, body, account):
     allowed = handler.server.allowed
     if allowed is not None and pid not in allowed:
         return None, "stamp_target_invalid"
+    # A stale page must not approve a changed post or cancel a different own stamp.
+    meta = snapshot_meta(snap)
+    if not meta["published"]:
+        return None, "snapshot_unavailable"
+    if body.get("generation_id") != meta["generation_id"]:
+        return None, "stamp_snapshot_changed"
     # The same target check (post of this unarchived patient) the drain re-runs on the live ledger.
     own, error = stamp_write.live_post_state(snap, {"project_id": pid, "message_id": mid})
     if error is not None:
@@ -161,7 +168,7 @@ def _command(handler, snap, body, account):
 def queue(handler, body):
     """Queue one stamp operation an authenticated staff member approved on the resident screen.
 
-    The browser names only the target, the operation and its reason.  The actor is the
+    The browser names the displayed generation, target, operation and reason.  The actor is the
     session's staff member, the account the configured execution account, and the evidence
     (source hash, own-stamp observation) is read on the server from the snapshot — never
     from what the page sends.  The answer is the queued state, never a sent one."""
@@ -195,6 +202,7 @@ def queue(handler, body):
     try:
         snap = local_chat_rounds.open_readonly_sqlite(server.snapshot)
         try:
+            snap.execute("BEGIN")
             req, error = _command(handler, snap, body, account)
         finally:
             snap.close()
@@ -202,7 +210,7 @@ def queue(handler, body):
         handler._error(503, "snapshot_unavailable")
         return
     if error is not None:
-        handler._error(400, error)
+        handler._error(503 if error == "snapshot_unavailable" else 400, error)
         return
     pid = body["project_id"]
     if not handler._audit("stamp", "ops.mcs_reaction_local", project_id=pid, outcome="submit"):

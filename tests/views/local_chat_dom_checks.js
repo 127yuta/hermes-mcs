@@ -10255,7 +10255,7 @@ async function checkConnectionBand() {
 async function checkLocalStampControls() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
-  const post = {project_id: 101, message_id: 5, body_state: "full"};
+  const post = {project_id: 101, message_id: 5, generation_id: "shown", body_state: "full"};
   const controls = self => run("localStampControls")({...post, stamps: {state: "observed", self}}).querySelector(".stamp-controls");
   assert.match(content(run("localStampControls")({...post, stamps: {state: "not_fetched"}})), /取得後に送信できます/);
   const observed = {...post, stamps: {state: "observed", self: ""}};
@@ -10265,6 +10265,7 @@ async function checkLocalStampControls() {
     assert.deepEqual(buttonTexts(notice), []);
   };
   unavailable({...post, stamps: {state: "observed", refresh_failed: true}}, /再取得に失敗/);
+  unavailable({...observed, generation_id: null}, /取得時点/);
   const admin = run("hc.staffAdmin"), reader = run("hc.readOnly");
   try {
     run("hc.readOnly = true");
@@ -10317,7 +10318,7 @@ async function checkLocalStampSend() {
     return "合成の理由";
   };
   sandbox.api = realApi;
-  const row = {project_id: 101, message_id: 5, body_state: "full", stamps: {state: "observed", self: ""}};
+  const row = {project_id: 101, message_id: 5, generation_id: "shown", body_state: "full", stamps: {state: "observed", self: ""}};
   const statusOf = box => box.children.filter(child => child.className === "stamp-status");
   // Accepted: queued, the button stays pressed, and the poll reports the outcome.
   let box = run("localStampControls")(row), press = button(box, "見ました"), posted;
@@ -10326,6 +10327,7 @@ async function checkLocalStampSend() {
     return reply({state: "rejected", error: "stamp_own_changed"});
   };
   await press.onclick(); await settle();
+  assert.equal(posted.generation_id, "shown");
   assert.deepEqual([posted.op, posted.reaction_type, posted.reason], ["add", "viewed", "合成の理由"]);
   assert.equal(press.disabled, true, "an accepted stamp is not sent twice from the same button");
   assert.match(statusOf(box)[0].textContent, /拒否/);
@@ -10349,6 +10351,9 @@ async function checkLocalStampSend() {
   assert.equal(statusOf(box).length, 1, "refusals do not stack notes");
   assert.match(statusOf(box)[0].textContent, /自分のスタンプの状態が変わっています/);
   assert.equal(press.disabled, false);
+  sandbox.fetch = async route => reply({error: "stamp_snapshot_changed"}, false, 400);
+  await press.onclick();
+  assert.match(statusOf(box)[0].textContent, /更新.*投稿と自分のスタンプ/);
   for (const [check, detail] of [["unverified", "本人IDを取得できません"], ["mismatch", "設定と異なります"],
                                   [undefined, "照合できませんでした"]]) {
     run("stampAttempts.clear()");
@@ -10367,6 +10372,7 @@ async function checkLocalStampSend() {
     ? (posted = JSON.parse(options.body), reply({command_id: "11111111-1111-4111-8111-111111111111"}))
     : reply({state: states.shift()});
   await press.onclick(); await settle();
+  assert.equal(posted.generation_id, "shown");
   assert.equal(posted.op, "cancel"); assert.equal("reaction_type" in posted, false);
   await runTimers();
   assert.equal(statusOf(box)[0].textContent, "送信確認済み");

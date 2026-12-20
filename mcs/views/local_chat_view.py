@@ -810,6 +810,8 @@ def _message(view, row, reads):
     actors = row.get("reaction_actors") or reads.actors[mid]
     result["stamp_line"] = (thread_stamp_line(metadata, actors)
                             if stamp_counts(metadata) != {} or metadata["last_error"] else "")
+    # The stamp approval must refer to this read, even if a newer snapshot is adopted before the click.
+    result["generation_id"] = _generation_id(view)
     result["stamps"] = _stamps(metadata, actors)
     result["flags"] = flags(metadata, view._identity()[0])
     # True / False only on observed mentions and known own stations; None is "cannot tell", never "no".

@@ -294,6 +294,7 @@ def test_chats_feed_is_newest_first_across_patients_and_processed(snapshot):
     assert row["patient_name"] == "非対象 太郎"
     first = next(item for item in page["items"] if item["project_id"] == 1)
     assert first["patient_name"] == "合成 花子"
+    assert first["generation_id"] == page["snapshot"]["generation_id"]
     # The same processing as the room timeline: summary lines, stamps and states ride on every card.
     for key in ("summary_lines", "summary_zones", "stamp_line", "summary_state", "body_text"):
         assert key in first
@@ -568,6 +569,7 @@ def test_deleted_post_hides_retained_body_and_attachment(snapshot):
 def test_shared_summary_and_stamp_projection(snapshot, monkeypatch):
     monkeypatch.setattr(local_chat_view, "tiered_summary", lambda db, mid, **kwargs: ([f"合成要約 {mid}"], None, ()))
     result = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]
+    assert result["generation_id"] == chat.response(snapshot, {1}, "timeline", "project=1")["snapshot"]["generation_id"]
     assert result["summary_lines"] == ["合成要約 1"]
     assert result["stamp_line"] == "スタンプ 未取得"
     assert result["profession"] == "看護師"
