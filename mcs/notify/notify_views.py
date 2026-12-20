@@ -104,7 +104,10 @@ def _analysis_line(sources) -> str:
     return "解析未完了（背景情報）" + ("　" + " / ".join(counts) if counts else "")
 
 
-_NEXT_RUN_REASONS = {"interval": "作成の間隔", "daily_limit": "1日の作成回数の上限"}
+_NEXT_RUN_REASONS = {
+    "interval": ("作成の間隔", "全資料がそろった後の初回更新や、同じ内容での再開"),
+    "daily_limit": ("1日の作成回数の上限", "同じ内容での再開"),
+}
 
 
 def _next_run_line(db, project_id, now) -> str:
@@ -126,7 +129,9 @@ def _next_run_line(db, project_id, now) -> str:
             stamp = _stamp_time(datetime.fromtimestamp(minute, JST), now)
         except (OverflowError, OSError, ValueError):  # rounding beyond the last representable year
             return "次の作成予定: 不明"
-        return f"次の作成予定: {stamp} 以降（{_NEXT_RUN_REASONS[state]}）"
+        # The read-only estimate has no input key. Only a resume reuses an existing daily slot.
+        reason, exception = _NEXT_RUN_REASONS[state]
+        return f"次の作成予定: 通常は {stamp} 以降（{reason}）。{exception}は早まることがあります。"
     return "次の作成予定: 不明"
 
 

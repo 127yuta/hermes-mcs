@@ -55,13 +55,24 @@ def test_the_next_run_line_is_off_by_default_so_the_notification_lines_stay_the_
     assert [line for line in with_line if not line.startswith("次の作成予定")] == plain
 
 
+def interval_line(stamp):
+    return (f"次の作成予定: 通常は {stamp} 以降（作成の間隔）。"
+            "全資料がそろった後の初回更新や、同じ内容での再開は早まることがあります。")
+
+
 def test_the_next_run_follows_the_interval_and_the_daily_limit(db):
     assert next_line(db) == "次の作成予定: 新しい記録があれば次の順番で作成します"
-    generation(db, at=NOW - HOUR)
-    assert next_line(db) == "次の作成予定: 03/10 14:00 以降（作成の間隔）"
+    generation(db, at=NOW - HOUR, state="failed")
+    assert not quota.inspect(db, 1, "e" * 64, now=NOW)["allowed"]
+    assert quota.inspect(db, 1, "e" * 64, now=NOW, catchup=True)["allowed"]
+    assert quota.inspect(db, 1, "a" * 64, now=NOW)["resume"]
+    assert next_line(db) == interval_line("03/10 14:00")
     for hours, key in ((4, "b"), (7, "c"), (10, "d")):
         generation(db, at=NOW - hours * HOUR, key=key)
-    assert next_line(db) == "次の作成予定: 03/11 00:00 以降（1日の作成回数の上限）"
+    assert not quota.inspect(db, 1, "e" * 64, now=NOW, catchup=True)["allowed"]
+    assert quota.inspect(db, 1, "a" * 64, now=NOW)["resume"]
+    assert next_line(db) == ("次の作成予定: 通常は 03/11 00:00 以降（1日の作成回数の上限）。"
+                             "同じ内容での再開は早まることがあります。")
 
 
 def test_late_fourth_generation_keeps_its_interval_across_midnight(db):
@@ -70,7 +81,7 @@ def test_late_fourth_generation_keeps_its_interval_across_midnight(db):
         generation(db, at=midnight - hours * HOUR, key=key)
     for now in (midnight - 1, midnight):
         view = notify_views.context_status_lines(db, 1, EV, now=now, history=False, next_run=True)
-        assert "次の作成予定: 03/11 02:00 以降（作成の間隔）" in view
+        assert interval_line("03/11 02:00") in view
     assert quota.next_generation(db, 1, now=midnight + 2 * HOUR)["state"] == "open"
 
 
@@ -81,7 +92,7 @@ def test_next_run_rounds_up_the_display_only_even_across_new_year(db):
     now = midnight - HOUR
     assert quota.next_generation(db, 1, now=now) == {"state": "interval", "at": until}
     result = notify_views.context_status_lines(db, 1, EV, now=now, history=False, next_run=True)
-    assert "次の作成予定: 2027/01/01 00:00 以降（作成の間隔）" in result
+    assert interval_line("2027/01/01 00:00") in result
     assert quota.next_generation(db, 1, now=until)["state"] == "open"
 
 
@@ -91,7 +102,7 @@ def test_next_run_rounds_the_interval_after_the_daily_cap_resets(db):
         generation(db, at=midnight - hours * HOUR + 0.5, key=key)
     for now in (midnight - 1, midnight):
         result = notify_views.context_status_lines(db, 1, EV, now=now, history=False, next_run=True)
-        assert "次の作成予定: 03/11 00:01 以降（作成の間隔）" in result
+        assert interval_line("03/11 00:01") in result
 
 
 def test_next_run_is_unknown_when_rounding_would_overflow_the_calendar(db):
@@ -111,7 +122,7 @@ def test_next_run_is_absent_only_for_explicitly_disabled_or_out_of_scope_patient
     ev = {"coverage": {"inference": {"status": "unacquired", "complete": False}}}
     generation(db, at=NOW - HOUR)
     result = notify_views.context_status_lines(db, 1, ev, now=NOW, history=False, next_run=True)
-    assert "次の作成予定: 03/10 14:00 以降（作成の間隔）" in result
+    assert interval_line("03/10 14:00") in result
 
 
 def test_a_running_generation_and_an_unreadable_history_are_shown_as_such(db, monkeypatch):
