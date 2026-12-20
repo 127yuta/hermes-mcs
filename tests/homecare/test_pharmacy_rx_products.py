@@ -62,6 +62,7 @@ def test_unavailable_billing_code_never_reaches_approval_or_name_lookup(monkeypa
 def test_transcription_without_an_approved_match(monkeypatch):
     calls = _stub(monkeypatch, {})
     assert not _errors(_line("9999999A1234", "yj"), _line("9999999A1ZZZ", "general_name"),
+                       _line("9999999ABZZZ", "general_name"),
                        _line("900000003", "mhlw_material", form="6"))
     assert calls == []
     assert not _errors(_line(name="仮" * 60), _line(name="A" * 180))
@@ -81,7 +82,8 @@ def test_codes_and_materials_are_not_interchangeable(monkeypatch):
     for code in products._UNAVAILABLE:
         assert _errors(_line(code, "yj" if len(code) == 12 else "mhlw_medicine")) == ["lines.1.drug_code"]
     for system, code in (("yj", "9999999A1ZZZ"), ("yj", "9999999a1234"), ("general_name", "9999999A1ZZ"),
-                         ("general_name", "9999999A1ZZ!"), ("general_name", "000000000000")):
+                         ("general_name", "9999999A1ZZ!"), ("general_name", "9999999A1234"),
+                         ("general_name", "999999901ZZZ"), ("general_name", "000000000000")):
         assert _errors(_line(code, system)) == ["lines.1.drug_code"]
     assert not calls
 

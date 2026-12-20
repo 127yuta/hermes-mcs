@@ -11,7 +11,8 @@ _CODES = {
     "mhlw_medicine": re.compile(r"[0-9]{9}"),
     "mhlw_material": re.compile(r"[0-9]{9}"),
     "yj": re.compile(r"[0-9]{7}[A-Z][0-9]{4}"),
-    "general_name": re.compile(r"[A-Z0-9]{12}"),
+    # The ninth character can be a letter for an exception in the general-name master.
+    "general_name": re.compile(r"[0-9]{7}[A-Z][A-Z0-9]ZZZ"),
 }
 # 201: discontinued placeholders. The unit annex also excludes the inpatient variants.
 _UNAVAILABLE = {"666660000", "2000000X0000", "777770000", "630011001", "630011002", "632923201"}
