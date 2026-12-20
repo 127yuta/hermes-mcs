@@ -16688,6 +16688,101 @@ async function checkNotificationOperationsScreen() {
   }
 }
 
+async function checkTaskDueSettings(run) {
+  const home = run("hc"), state = run("collabState"), build = run("buildComposer");
+  const saved = {page: home.page, mode: home.mode, resident: home.resident, staff: home.staff, view: home.view};
+  const handlers = {hcMain: sandbox.hcMain, api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const oldShow = Element.prototype.showModal, host = document.createElement("div");
+  const key = "core.tasks.default_due_days", today = run("siteToday()"), after = n => run("shiftDay")(today, n);
+  const meta = {module: "core", label: "作業の既定の期限(日)", type: "int", value: 7, default: 7, version: 0, min: 1, max: 90};
+  const snapshot = () => ({settings: {[key]: {...meta}}});
+  const reviews = [], posts = [];
+  let read = snapshot, accepted = true;
+  const field = (task, name) => task.querySelector('[name="' + name + '"]');
+  const enter = (node, value) => {node.value = value; node.dispatchEvent(new StubEvent("input", {bubbles: true}));};
+  const toggle = (node, open) => {node.open = open; node.dispatchEvent(new StubEvent("toggle"));};
+  const submit = node => node.querySelector("form").onsubmit({preventDefault() {}});
+  try {
+    document.body.append(host);
+    Object.assign(home, {page: host, resident: false, mode: "office", staff: [{staff_id: 1, active: true, name: "合成", admin: true}]});
+    sandbox.hcMain = (...nodes) => host.replaceChildren(...nodes);
+    sandbox.api = async kind => kind === "hc/settings" ? read() : {items: [{key, before: 7, after: 7, before_version: 0}], more: false};
+    sandbox.reviewAction = async review => {reviews.push(review); return accepted && "合成理由";};
+    sandbox.hcPost = async (op, body) => {posts.push({op, body}); throw Error("合成の保存失敗");};
+    await run("showOfficeSettings()");
+    const settings = host.querySelector(".settings-form"), days = field(settings, key);
+    assert.equal(days.value, "");
+    assert.ok(!days.required);
+    assert.match(content(settings), /未設定の場合は作成日/);
+    assert.match(content(host.querySelector(".settings-history")), /未設定（当日）/);
+    enter(days, "7");
+    assert.equal(button(settings, "変更を確認して保存").disabled, false);
+    button(settings, "入力を元に戻す").onclick();
+    assert.equal(days.value, "");
+    enter(days, "7");
+    await settings.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(reviews.at(-1).fields[0][1], "未設定 → 7");
+    assert.equal(posts[0].op, "settings.update");
+    assert.equal(posts[0].body.reason, "合成理由");
+    assert.deepEqual({...posts[0].body.changes[0]}, {key, value: 7, expected_version: 0});
+    const task = build("task", {}), date = field(task, "due_date"), title = field(task, "title");
+    host.append(task);
+    toggle(task, true); await settle();
+    assert.equal(date.value, today);
+    toggle(task, false);
+    Object.assign(meta, {version: 1, value: 4});
+    toggle(task, true); await settle();
+    assert.equal(date.value, after(4), "reopening gets a change made on another screen");
+    enter(title, "合成");
+    const discard = () => button(task, "下書きを破棄").onclick();
+    let release;
+    read = () => new Promise(resolve => {release = resolve;});
+    await discard();
+    enter(title, "合成再作成");
+    const pending = submit(task);
+    assert.equal(posts.length, 1, "creation waits for the read started by discard");
+    accepted = false;
+    release(snapshot()); await pending;
+    assert.equal(date.value, after(4));
+    assert.equal(reviews.at(-1).fields[1][1], after(4));
+    assert.equal(posts.length, 1, "a late date change can be declined");
+    accepted = true;
+    await submit(task);
+    assert.equal(posts.at(-1).body.values.due_date, after(4));
+    await discard();
+    enter(date, after(1)); enter(date, today);
+    release(snapshot()); await settle();
+    assert.equal(date.value, today, "an explicit choice of today wins over the late default");
+    await discard();
+    enter(date, ""); release(snapshot()); await settle();
+    assert.equal(date.value, "", "no deadline is valid");
+    read = () => {throw Error("合成障害");};
+    await discard(); await settle();
+    assert.match(content(task), /期限設定を取得できません/);
+    enter(title, "確認失敗");
+    accepted = false;
+    await submit(task);
+    assert.equal(posts.length, 2);
+    assert.equal(reviews.at(-1).fields[1][1], today);
+    accepted = true;
+    await submit(task);
+    assert.equal(posts.at(-1).body.values.due_date, today);
+    Element.prototype.showModal = function() {this.open = true;};
+    const quick = build("task", {preset: {dueDate: after(3), dueTime: "15:30"}});
+    await settle();
+    assert.equal(field(quick, "due_date").value, after(3));
+    assert.doesNotMatch(content(quick), /期限設定を取得できません/);
+    quick.remove();
+  } finally {
+    run("trackEditor(hc.page.querySelector('.settings-form'), false); pageDrafts.delete(collabState.taskDraftsByActor.get(hc.actor))");
+    state.taskDraftsByActor.clear();
+    host.remove();
+    Object.assign(home, saved);
+    Object.assign(sandbox, handlers);
+    Element.prototype.showModal = oldShow;
+  }
+}
+
 async function checkCollabComposer(run) {
   const api = sandbox.api, post = sandbox.hcPost, oldScope = run("hc.scope");
   const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
@@ -16702,6 +16797,7 @@ async function checkCollabComposer(run) {
     Element.prototype.showModal = function() {this.open = true;};
     Element.prototype.close = function() {this.open = false; this.onclose?.();};
     sandbox.api = async (route, params) => {
+      if (route === "hc/settings") return {settings: {"core.tasks.default_due_days": {value: 7, version: 0}}};
       assert.equal(route, "hc/patients");
       searches.push({...params});
       if (params.id) return {items: [row(12)], more: false};
@@ -17139,6 +17235,7 @@ async function checkTenantCollabAndNotifications() {
       ];
       collabState.taskDraftsByActor = new Map();`);
 
+    await checkTaskDueSettings(run);
     await checkCollabComposer(run);
     await checkCollabWriteSafety(run);
     await checkFeedWriteOrder(run);

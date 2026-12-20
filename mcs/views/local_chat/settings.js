@@ -2,6 +2,7 @@
 // Office settings editor, audit history and non-secret JSON export.
 // Server checks admin/resident permissions, types, ranges and optimistic versions on every write.
 const SETTING_MODULE_LABELS = {core: "共通設定", pharmacy: "薬局設定"};
+const TASK_DUE_SETTING = "core.tasks.default_due_days";
 const SETTING_ENUM_LABELS = {
   read_only: "閲覧のみ",
   nonclinical_write: "非臨床の記録まで",
@@ -117,7 +118,7 @@ function settingsHistoryCard(initial, settings, current) {
         Number.isFinite(row.at) ? postTime(row.at) : "時刻未取得",
         row.actor || "仕組み",
         row.label || row.key,
-        formatSettingValue(row.before, meta),
+        row.key === TASK_DUE_SETTING && row.before_version === 0 ? "未設定（当日）" : formatSettingValue(row.before, meta),
         formatSettingValue(row.after, meta),
         row.reason || "—",
       ]);
@@ -226,7 +227,10 @@ async function showOfficeSettings() {
   const cards = [];
   for (const [mod, entries] of byModule) {
     const list = el("div", null, "settings-list");
-    for (const [key, meta] of entries) {
+    for (const [key, entry] of entries) {
+      // The schema returns 7 even before the office has ever selected a lead time.
+      // Keep the original metadata for export. A blank here means no change, never a null write.
+      const meta = key === TASK_DUE_SETTING && entry.version === 0 ? {...entry, value: null, nullable: true} : entry;
       const residentBlocked = Boolean(meta.resident_required && !hc.resident);
       const editable = isAdmin && !residentBlocked;
       const control = settingControl(key, meta, !editable);
@@ -244,7 +248,7 @@ async function showOfficeSettings() {
       const notes = [];
       if (meta.description) notes.push(meta.description);
       if (residentBlocked && isAdmin) notes.push(HC_ERRORS.resident_required);
-      notes.push(`既定値: ${formatSettingValue(meta.default, meta)}`);
+      notes.push(key === TASK_DUE_SETTING ? "未設定の場合は作成日が期限です。" : `既定値: ${formatSettingValue(meta.default, meta)}`);
       row.append(el("p", notes.join(" / "), "hc-quiet"));
       list.append(row);
     }
@@ -309,10 +313,7 @@ async function showOfficeSettings() {
         accept: `${changes.length}件の設定を保存`,
       },
       saved: `${changes.length}件の事業所設定を保存しました。`,
-      clearDraft: () => {
-        resetGuard();
-        globalThis.resetTaskDueDaysCache?.();
-      },
+      clearDraft: () => resetGuard(),
     });
   };
 

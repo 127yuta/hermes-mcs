@@ -260,30 +260,20 @@ function messageEditor(draft, patient, changed) {
 
 function freshTaskDraft() {
   return {open: false, priority: "normal", patientId: null, title: "", detail: "", checklist: "",
-    assignee: "", dueDate: siteToday(), dueTime: ""};
+    assignee: "", dueDate: siteToday(), dueTime: "", dueState: ""};
 }
 
-// core.tasks.default_due_days is the office's explicitly saved default lead time. Only a stored
-// value (version > 0) inside its declared range applies; the schema fallback and invalid values
-// keep the long-standing initial due date (today), and a failed read is retried on the next open.
-let taskDueDaysRead = null;
-function taskDueDays() {
-  if (!taskDueDaysRead) {
-    taskDueDaysRead = api("hc/settings", {module: "core"}).then(data => {
-      const entry = data?.settings?.["core.tasks.default_due_days"];
-      const days = entry?.value;
-      if (entry && Number.isInteger(entry.version) && entry.version > 0
-          && Number.isInteger(days) && days >= 1 && days <= 90) return days;
-      return null;
-    }).catch(() => {
-      taskDueDaysRead = null;
-      return null;
-    });
-  }
-  return taskDueDaysRead;
-}
-function resetTaskDueDaysCache() {
-  taskDueDaysRead = null;
+// A version-zero entry means today. Missing or unreadable settings require a decision before sending.
+async function taskDueDays() {
+  try {
+    const data = await api("hc/settings", {module: "core"});
+    const entry = data?.settings?.[TASK_DUE_SETTING];
+    if (entry?.version === 0) return 0;
+    const days = entry?.value;
+    if (Number.isInteger(entry?.version) && entry.version > 0
+        && Number.isInteger(days) && days >= 1 && days <= 90) return days;
+  } catch { /* Leave the displayed date available for manual selection. */ }
+  return null;
 }
 
 function taskEditor(draft, patient, changed) {
@@ -294,6 +284,7 @@ function taskEditor(draft, patient, changed) {
   if (missing) assignee.append(new Option("在籍未確認（職員ID " + missing + "）", missing));
   const priority = el("select", null, "", {name: "priority"}, composeOptions(TASK_PRIORITIES));
   const date = el("input", null, "", {name: "due_date", type: "date"});
+  const dueHint = el("p", "", "hc-quiet", {role: "status", hidden: true});
   const time = el("input", null, "", {name: "due_time", type: "time"});
   const steps = el("textarea", null, "", {name: "checklist", rows: 2, maxLength: 1500, placeholder: "1行に1項目"});
   const detail = el("textarea", null, "", {name: "detail", rows: 2, maxLength: 2000, placeholder: "背景・申し送りメモ"});
@@ -305,7 +296,7 @@ function taskEditor(draft, patient, changed) {
   const fields = el("div", null, "compose-fields compose-task",
     el("div", null, "compose-title", reviewField("タスク名（必須）", title), menu),
     el("div", null, "compose-address", reviewField("担当者", assignee), reviewField("優先度", priority), patient?.node),
-    el("div", null, "collab-due-row", reviewField("期限日", date), reviewField("時刻", time)),
+    el("div", null, "collab-due-row", reviewField("期限日", date), reviewField("時刻", time)), dueHint,
     el("div", null, "compose-notes", reviewField("チェックリスト", steps), reviewField("詳細", attachMentionAutocomplete(detail))));
   function fill(raw) {
     title.value = raw.title; priority.value = raw.priority; assignee.value = raw.assignee;
@@ -330,9 +321,9 @@ function taskEditor(draft, patient, changed) {
       checklist: split(raw), detail: raw.detail.trim(), due_date: raw.dueDate || null, due_time: raw.dueTime};
   }
   fill(draft);
-  for (const input of [title, steps, detail, date, time]) input.addEventListener("input", changed);
-  for (const input of [assignee, priority, date, time]) input.onchange = changed;
-  return {fields, fill, read, problem, values, first: title, shortcuts: [steps, detail], text: ["title", "checklist", "detail"]};
+  for (const input of [title, steps, detail, time]) input.addEventListener("input", changed);
+  for (const input of [assignee, priority, time]) input.onchange = changed;
+  return {fields, fill, read, problem, values, date, dueHint, first: title, shortcuts: [steps, detail], text: ["title", "checklist", "detail"]};
 }
 
 function composeContext(preset) {
@@ -371,7 +362,10 @@ function buildComposer(kind, {onCreated, preset = null}) {
     }
   }
   const draft = quick ? {...initial} : composeDraft(task, actor);
-  if (task && !quick && !pageDrafts.has(draft) && !draft.pending) draft.dueDate = initial.dueDate;
+  if (task && !quick && !pageDrafts.has(draft) && !draft.pending) {
+    draft.dueDate = initial.dueDate;
+    draft.dueState = "";
+  }
   const owner = quick ? el("dialog", null, "action-review compose-dialog", {"aria-label": caption})
     : el("details", null, "card collab-composer", {open: Boolean(draft.open)});
   const form = el("form", null, quick ? "" : "collab-form", {autocomplete: "off"});
@@ -383,9 +377,11 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const discard = el("button", quick ? "キャンセル" : "下書きを破棄", quick ? "button" : "text-button", {type: "button"});
   const patient = preset?.patientId ? null : composerPatient(draft.patientId, id => {editor.assign?.(id); changed();});
   const editor = (task ? taskEditor : messageEditor)(draft, patient, changed);
+  let dueRead = null, reviewingDue = false;
   const raw = () => ({...editor.read(), patientId: patient?.value || null});
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const dirty = () => Boolean(draft.expired) || Object.entries(raw()).some(([key, v]) => !same(v, initial[key]));
+  const dirty = () => Boolean(draft.expired) || draft.dueState === "manual" ||
+    Object.entries(raw()).some(([key, v]) => !same(v, initial[key]));
   const active = () => owner.isConnected && hc.actor === actor && (!quick || owner.open);
   const notice = task ? "タスクを登録しました。" : "メッセージを送信しました。";
   const sending = task ? "作成中…" : "送信中…";
@@ -407,12 +403,18 @@ function buildComposer(kind, {onCreated, preset = null}) {
     badge.hidden = owner.open || !modified;
     if (!quick) discard.hidden = !modified;
     editor.hints?.();
+    if (task) {
+      const hint = draft.dueState === "unavailable" ? "事業所の期限設定を取得できませんでした。期限日を確認してください。"
+        : dueRead && !draft.dueState ? "事業所の期限設定を確認しています…" : "";
+      editor.dueHint.hidden = !hint;
+      if (editor.dueHint.textContent !== hint) editor.dueHint.textContent = hint;
+    }
     if (status.textContent !== (draft.error || "")) status.textContent = draft.error || "";
     // A keyed uncertain send owns the composer until the same key resolves it: a different
     // post would drop the only handle that can confirm or deduplicate the first one. The
     // resend stays visible regardless of the current input because it resends that original.
     const keyed = Boolean(draft.uncertain && draft.uncertainKey);
-    submit.disabled = Boolean(draft.pending || keyed || draft.expired);
+    submit.disabled = Boolean(draft.pending || reviewingDue || keyed || draft.expired);
     resend.hidden = !(keyed && !draft.pending);
   }
   function changed() {
@@ -432,7 +434,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
     Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null, uncertainKey: null, uncertainAt: null});
     draft.expired = false;
-    editor.fill(draft); patient?.reset(); refresh(); editor.first.focus();
+    editor.fill(draft); patient?.reset(); loadDueDate(); refresh(); editor.first.focus();
   }
   discard.onclick = discardChanges;
 
@@ -454,6 +456,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
       } else if (!edited) {
         Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
         Object.assign(draft, initial);
+        dueRead = null;
       }
       if (!quick) trackPageDraft(draft, edited, caption);
       draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null; draft.error = "";
@@ -527,17 +530,36 @@ function buildComposer(kind, {onCreated, preset = null}) {
   form.onsubmit = async event => {
     event.preventDefault();
     if (!active() || draft.pending || submit.disabled || !notifEnabled()) return;
-    // A pristine due date is upgraded from the office settings; sending before that answer
-    // arrives would store the initial placeholder instead of the configured default.
-    if (dueDateReady) await dueDateReady;
-    if (!active() || draft.pending || submit.disabled) return;
+    const displayed = raw();
+    if (task && !dueRead && !draft.dueState) loadDueDate();
+    const waiting = !draft.dueState && dueRead;
+    if (waiting) await waiting;
+    if (!active() || draft.pending || submit.disabled || !notifEnabled() || (waiting && waiting !== dueRead)) return;
     const current = raw();
+    if (waiting && !same({...displayed, dueDate: current.dueDate}, current)) return;
     const problem = patient && !patient.ready ? [patient.pick, "関連患者を確認してください。"] : editor.problem(current);
     if (problem) {
       status.textContent = problem[1]; problem[0].focus(); return;
     }
     const values = payload(current);
     if (draft.uncertain && same(draft.uncertain, values)) return;
+    if (task && (draft.dueState === "unavailable" || displayed.dueDate !== current.dueDate)) {
+      reviewingDue = true;
+      refresh();
+      let accepted;
+      try {
+        accepted = await reviewAction({
+          title: "期限日を確認してください",
+          fields: [["タスク名", current.title], ["期限", [current.dueDate, current.dueTime].filter(Boolean).join(" ") || "期限なし"]],
+          description: draft.dueState === "unavailable" ? "事業所の期限設定を取得できませんでした。" : "事業所の設定を確認中に期限日が変わりました。",
+          accept: "この期限で作成",
+        });
+      } finally {
+        reviewingDue = false;
+        if (active()) refresh();
+      }
+      if (!accepted || !active() || draft.pending || submit.disabled || !notifEnabled() || !same(current, raw())) return;
+    }
     Object.assign(draft, current);
     draft.error = ""; status.textContent = "";
     draft.pending = send(current, values);
@@ -545,23 +567,29 @@ function buildComposer(kind, {onCreated, preset = null}) {
   };
   for (const box of editor.shortcuts) bindCtrlEnterSubmit(box, form);
 
-  // The office's configured lead time upgrades only a pristine initial date. Anything the
-  // operator typed, a template set, or a preset (visit context) supplied is left untouched.
-  function upgradeDefaultDueDate() {
-    if (!task || preset?.dueDate) return null;
-    const baseline = initial.dueDate;
-    return taskDueDays().then(days => {
-      if (!days || !active()) return;
-      const date = shiftDay(siteToday(), days);
-      if (!date || date === baseline) return;
-      const input = form.querySelector('[name="due_date"]');
-      if (!input || input.value !== baseline || draft.dueDate !== baseline) return;
-      input.value = date;
-      draft.dueDate = initial.dueDate = date;
+  // Each new task reads the current setting, including after discard. Only the latest read
+  // owns the initial date. A visit or an operator's explicit date (even today) wins.
+  function loadDueDate() {
+    if (!task || preset?.dueDate || draft.pending || draft.dueState) return;
+    const baseline = draft.dueDate;
+    const read = taskDueDays().then(days => {
+      if (dueRead !== read || !active()) return;
+      if (draft.dueDate !== baseline || editor.date.value !== baseline) return;
+      draft.dueState = days === null ? "unavailable" : "default";
+      editor.date.value = draft.dueDate = initial.dueDate = shiftDay(siteToday(), days || 0);
       refresh();
-    }).catch(() => {});
+    });
+    dueRead = read;
   }
-  const dueDateReady = upgradeDefaultDueDate();
+  if (task) {
+    editor.date.onchange = () => {
+      if (!active()) return;
+      dueRead = null;
+      draft.dueState = "manual";
+      changed();
+    };
+    editor.date.addEventListener("input", editor.date.onchange);
+  }
 
   if (quick) {
     const context = composeContext(preset);
@@ -584,9 +612,10 @@ function buildComposer(kind, {onCreated, preset = null}) {
       if (owner.open && !open) {
         if (task && !draft.pending && !dirty()) {
           draft.dueDate = initial.dueDate = siteToday();
+          draft.dueState = "";
           editor.fill(draft);
-          upgradeDefaultDueDate();
         }
+        loadDueDate();
         patient?.restore();
       }
       draft.open = open = owner.open;
@@ -594,6 +623,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     });
     if (open) patient?.restore();
   }
+  if (owner.open) loadDueDate();
   refresh();
   if (draft.pending) observe(draft.pending);
   return owner;

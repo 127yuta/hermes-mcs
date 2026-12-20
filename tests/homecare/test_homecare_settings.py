@@ -69,6 +69,18 @@ def test_defaults_merge_and_versions(db, staff):
     assert homecare_settings.value(db, REGISTRY, "core.tasks.default_due_days") == 14
 
 
+def test_first_week_deadline_is_distinct_from_unsaved_schema_value(db, staff):
+    admin, _ = staff
+    key = "core.tasks.default_due_days"
+    for version, days in enumerate((7, 4)):
+        _update(db, admin, [{"key": key, "value": days, "expected_version": version}])
+        entry = homecare_settings.read(db, REGISTRY)["settings"][key]
+        assert (entry["version"], entry["value"]) == (version + 1, days)
+    latest, first = homecare_settings.history(db, REGISTRY)["items"]
+    assert (first["before_version"], first["before"], first["after"]) == (0, 7, 7)
+    assert (latest["before_version"], latest["before"], latest["after"]) == (1, 7, 4)
+
+
 def test_multi_key_update_is_atomic(db, staff):
     admin, _ = staff
     with pytest.raises(ValueError, match="version_conflict"):

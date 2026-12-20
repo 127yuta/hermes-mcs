@@ -63,8 +63,7 @@ CORE_SCHEMA = {
     },
     "core.tasks.default_due_days": {
         "label": "作業の既定の期限(日)", "type": "int", "default": 7, "min": 1, "max": 90,
-        "description": "タスク作成画面で期限日の初期値に使う日数（作成日から数える）。期限なしのタスクは引き続き作れ、"
-                       "サーバー側で期限を自動補完しない（期限なしは有効な状態のため）",
+        "description": "新規タスクの期限日を作成日の何日後にするかを指定します（1〜90日）。作成時に期限を変更したり、空欄にしたりできます。",
         "admin_only": True, "implemented": True,
     },
     "core.schedule.show_staff_names": {
@@ -212,7 +211,11 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
             cur = db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
                              "VALUES(?,?,?,?,?,?)", (key, meta["module"], json.dumps(value), actor, now, now))
             setting_id = cur.lastrowid
-        audit(db, actor, "settings.update", setting_id, {"key": key, "value": before},
+        previous = {"key": key, "value": before}
+        if key == "core.tasks.default_due_days":
+            # 最初の保存前はスキーマ上の値が7でも、作成画面は当日を使う。
+            previous["version"] = current["version"]
+        audit(db, actor, "settings.update", setting_id, previous,
               {"key": key, "value": value, "reason": reason})
         results.append({"key": key, "version": current["version"] + 1})
     return {"updated": results}
@@ -265,6 +268,7 @@ def history(db, registry, *, limit=50, offset=0):
             "key": key,
             "label": labels.get(key, key),
             "before": before.get("value"),
+            **({"before_version": before["version"]} if "version" in before else {}),
             "after": after.get("value"),
             "reason": after.get("reason", ""),
         })
