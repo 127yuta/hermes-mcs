@@ -75,7 +75,8 @@ function previsitReview(patientId, current, readPart = api) {
       change.append(pharmacyEvidence(label, evidenceRead(source), reload));
     }
     const next = el("div", null, "previsit-next", el("h4", "次回処方の見込み"));
-    const expected = expectedNextNodes(expectedFailed ? null : expectedWidth, expectedWidth?.expected || sheet.expected_next);
+    const expected = expectedNextNodes(expectedFailed ? null : expectedWidth,
+      expectedWidth && !expectedFailed ? expectedWidth.expected : sheet.expected_next);
     next.append(...(expected.length ? expected : [el("strong", "計算できる服用期間なし")]),
       el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
     if (expectedFailed) next.append(readProblem("傾向による目安を読み込めませんでした。", expectedFailed, reload));

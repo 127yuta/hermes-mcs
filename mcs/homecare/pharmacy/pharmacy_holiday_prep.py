@@ -42,7 +42,7 @@ def _expectations(db):
     computed, uncomputable = [], []
     for patient_id, name in active:
         expectation = expectations.get(patient_id)
-        if expectation is None:
+        if expectation is None or _basis(expectation) is None:
             uncomputable.append({"patient_id": patient_id, "name": name})
         else:
             computed.append(_row(patient_id, name, expectation))

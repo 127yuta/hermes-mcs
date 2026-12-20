@@ -111,14 +111,15 @@ function expectedNextNodes(width, computed = width?.expected) {
     // name, and the day the calculation would have given stays visible next to the reason.
     const correction = width.human_adjustment;
     const reason = correction.reason ? `・直した理由　${correction.reason}` : "";
-    return [main("薬剤師が直した見込み日", computed),
-      el("p", `服用期間からの計算日 ${longDay(correction.calculated)}${reason}`, "hc-quiet"), ...provenance()];
+    const source = correction.calculated ? "服用期間からの計算日 " + longDay(correction.calculated) : "直近の処方からは計算できません";
+    return [main("薬剤師が直した見込み日", computed), el("p", source + reason, "hc-quiet"), ...provenance()];
   }
   if (width?.adjusted) {
     return [main("見込み日（傾向で補正）", width.adjusted),
       el("p", `服用期間からの計算日 ${longDay(width.expected)}${width.label ? `・${width.label}` : ""}`, "hc-quiet"), ...provenance()];
   }
-  if (!computed) return [];
+  if (!computed) return width?.first_runout?.human_adjustment
+    ? [el("p", "直近の処方からは計算できません", "hc-quiet"), ...provenance()] : [];
   return [main("服用期間からの計算日", computed), ...(width?.label ? [el("p", `これまでの傾向・${width.label}`, "hc-quiet")] : []), ...provenance()];
 }
 

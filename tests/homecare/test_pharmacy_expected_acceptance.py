@@ -549,3 +549,37 @@ def test_the_api_route_maps_the_body_and_holds_the_same_rules(world):
     assert cleared["record"]["cancelled_at"] is not None
     kinds = [row["kind"] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.supply%'")]
     assert kinds == ["pharmacy.supply.adjust", "pharmacy.supply.adjust", "pharmacy.supply.clear"]
+
+
+def test_next_correction_survives_another_sources_interval_without_end(world):
+    """他院の隔日処方を取り消し、復元しても、元の医院の補正だけは有効なまま。"""
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    first = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院A",
+                                      "lines": [line(days=14, started_on="2026-01-01")]}, actor=actor)
+    supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                       "reason": "合成の事情", "basis_prescription_id": first["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    other = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-02", "institution": "合成医院B",
+                                      "lines": [line(days=7, started_on="2026-01-02", interval_days=2)]}, actor=actor)
+    reading = expected.expected_with_width(db, pid)
+    assert expected.expected_next(db, pid) is None
+    assert reading["expected"] == "2026-01-20" and "adjusted" not in reading
+    assert reading["human_adjustment"]["basis_prescription_id"] == first["prescription_id"]
+    assert reading["human_adjustment"]["calculated"] is None
+    assert reading["basis"] is None and reading["first_runout"] is None
+    assert [row["expected"] for row in reading["by_source"]] == ["2026-01-15"]
+    assert prep.due_during(db, "2026-01-20", "2026-01-20")["patients"][0]["expected"] == "2026-01-20"
+    voided = prescriptions.void(db, other["prescription_id"], "other", "合成の取消し",
+                                expected_version=other["version"], actor=actor)
+    assert expected.expected_with_width(db, pid)["human_adjustment"]["calculated"] == "2026-01-15"
+    prescriptions.restore(db, other["prescription_id"], "合成の復元", expected_version=voided["version"], actor=actor)
+    assert expected.expected_with_width_many(db, [pid])[pid] == reading
+    supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2026-01-19",
+                       "reason": "合成の残数", "basis_prescription_id": first["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    supply.clear(db, reading["human_adjustment"]["adjustment_id"], actor=actor, registry=REGISTRY)
+    runout = expected.expected_with_width(db, pid)
+    assert runout["expected"] is None and runout["first_runout"]["date"] == "2026-01-19"
+    assert runout["first_runout"]["human_adjustment"]["calculated"] is None
+    assert prep.due_during(db, "2026-01-01", "2026-01-31")["uncomputable"][0]["patient_id"] == pid

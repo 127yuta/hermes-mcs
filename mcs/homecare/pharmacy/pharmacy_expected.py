@@ -274,9 +274,9 @@ def _apply_adjustments(result, adjustments):
     pretends to be a calculation, and the pickup trend never bends the pharmacist's own word."""
     if not adjustments or result is None:
         return result
-    for kind, apply in (("next", True), ("runout", bool(result.get("first_runout")))):
+    for kind in ("next", "runout"):
         live = sorted((a for a in adjustments if a["kind"] == kind), key=lambda a: a["adjusted_on"])
-        if not live or not apply:
+        if not live:
             continue
         adjustment = live[0]
         correction = {"adjustment_id": adjustment["adjustment_id"], "kind": adjustment["kind"],
@@ -292,18 +292,19 @@ def _apply_adjustments(result, adjustments):
             # calculated line's identity stays with the calculation it replaces, inside the correction,
             # so the corrected date never stands next to a drug it says nothing about (a correction
             # written from one hospital's supply must not read as another hospital's drug running out).
-            correction["calculated"] = dict(result["first_runout"])
+            correction["calculated"] = result["first_runout"]
             result["first_runout"] = {"date": adjustment["adjusted_on"], "human_adjustment": correction}
     return result
 
 
 def _with_width(prescriptions, adjustments=()):
-    """The width-adjusted expectation of one already-read history; None when nothing is computable."""
+    """Keep live corrections even when the newest supply has no computable end."""
     expected, basis = _next_detail(prescriptions)
-    if expected is None:
+    live = _live_adjustments(adjustments, prescriptions) if adjustments else []
+    if expected is None and not live:
         return None
-    stats = _variance(prescriptions)
-    result = {"expected": expected, "basis": basis, "first_runout": basis["first_runout"],
+    stats = _variance(prescriptions) if expected is not None else None
+    result = {"expected": expected, "basis": basis, "first_runout": basis["first_runout"] if basis else None,
               "by_source": _by_source(prescriptions)}
     if stats:
         try:
@@ -312,7 +313,7 @@ def _with_width(prescriptions, adjustments=()):
             pass  # The unadjusted date and any live pharmacist's correction are still valid.
         else:
             result.update({"adjusted": day.isoformat(), **stats})
-    return _apply_adjustments(result, _live_adjustments(adjustments, prescriptions))
+    return _apply_adjustments(result, live)
 
 
 def expected_with_width(db, patient_id):
