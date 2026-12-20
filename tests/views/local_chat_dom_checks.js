@@ -10523,6 +10523,10 @@ async function checkLocalStampSend() {
   await runTimers();
   assert.equal(statusOf(box)[0].textContent, "送信確認済み");
   run("stampAttempts.clear()");
+  const closed = run("localStampControls")(row), thread = document.createElement("div");
+  thread.append(closed);
+  const cached = {thread, generation: run("state.generation")};
+  const reopen = () => run("chatInlineThread")(row, {inlineThreads: new Map([["reply", cached]])}, "reply");
   box = run("localStampControls")(row); press = button(box, "いいね");
   states = [];
   await press.onclick(); await settle();
@@ -10533,6 +10537,9 @@ async function checkLocalStampSend() {
     checks.push([route, options?.method || "GET"]);
     return reply({state: ["queued", "unknown", "confirmed"][checks.length - 1]});
   };
+  assert.equal(reopen(), cached);
+  assert.ok(button(closed, "送信結果を再確認"), "a closed reply picks up the feed's receipt on reopen");
+  assert.equal(button(closed, "いいね").disabled, true);
   const refreshed = run("localStampControls")(row);
   const retry = button(refreshed, "送信結果を再確認");
   assert.ok(retry, "a redraw of the same snapshot keeps the receipt check");
@@ -10548,6 +10555,9 @@ async function checkLocalStampSend() {
   assert.ok(checks.every(([route, method]) => route.includes("stamp-status?id=11111111-1111-4111-8111-111111111111") && method === "GET"));
   assert.equal(statusOf(box)[0].textContent, "送信確認済み");
   assert.ok(press.disabled);
+  reopen();
+  assert.equal(statusOf(closed)[0].textContent, "送信確認済み");
+  assert.equal(closed.querySelector(".stamp-recheck"), null);
   assert.equal(timers.length, 0, "a manual receipt read does not restart polling");
   run("stampAttempts.clear()");
   sandbox.reviewAction = previousReview;

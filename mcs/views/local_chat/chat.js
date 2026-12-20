@@ -369,6 +369,7 @@ function chatInlineReply(reply, root = null) {
 function chatInlineThread(row, cs, key) {
   const kept = cs.inlineThreads.get(key);
   if (kept && kept.generation === state.generation) {
+    for (const picker of kept.thread.querySelectorAll(".stamp-picker")) syncStampAttempt(picker);
     // A thread put back after closing: its save buttons left the registry while it was off the page.
     for (const button of kept.thread.querySelectorAll(".chat-save")) {
       chatSaveButtons.add(button);

@@ -1,0 +1,8 @@
+{
+  "category":"fixed",
+  "title":"返信を開き直したときも最新のスタンプ送信結果を表示",
+  "summary":"返信を閉じている間に別の一覧で同じ返信にスタンプを送った場合も、開き直すと送信状況と「送信結果を再確認」が反映されるようにしました。",
+  "upgrade":"設定変更は不要です。",
+  "details":["結果の再確認では送信を繰り返しません。"],
+  "refs":["mcs/views/local_chat/chat.js","mcs/views/local_chat/ops.js"]
+}

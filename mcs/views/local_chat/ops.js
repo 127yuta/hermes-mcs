@@ -92,10 +92,25 @@ function localStampControls(row, room = null) {
       if (!sent.pending && sent.generation !== stampGeneration) stampAttempts.delete(id);
     }
   }
-  const attempt = stampAttempts.get(key);
-  if (attempt && (attempt.pending || attempt.generation === state.generation)) renderStampAttempt(box, attempt);
-  else stampAttempts.delete(key);
+  syncStampAttempt(box);
   return box;
+}
+
+function syncStampAttempt(box) {
+  const key = box.dataset.stampKey;
+  const attempt = stampAttempts.get(key);
+  if (attempt && (attempt.pending || attempt.generation === state.generation)) return renderStampAttempt(box, attempt);
+  stampAttempts.delete(key);
+  // A closed reply can still show a pending operation that the server has since refused.
+  const status = box.querySelector(".stamp-status");
+  if (status.hidden || status.dataset.state === "refused") return;
+  status.replaceChildren();
+  status.hidden = true;
+  delete status.dataset.state;
+  for (const button of box.querySelectorAll(".stamp-button")) button.disabled = false;
+  const toggle = box.querySelector("summary");
+  toggle.textContent = "スタンプ";
+  toggle.setAttribute("aria-label", `スタンプを選ぶ（${box.dataset.subject}）`);
 }
 
 async function sendLocalStamp(row, kind, label, box, room) {
