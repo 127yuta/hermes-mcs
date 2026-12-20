@@ -224,7 +224,7 @@ def _today(today):
 def _days(today):
     """The first day of the recent window and today: a prescription dated after today is still to come."""
     today = _today(today)
-    return (today - timedelta(days=RECENT_DAYS)).isoformat(), today.isoformat()
+    return (today - timedelta(days=RECENT_DAYS - 1)).isoformat(), today.isoformat()
 
 
 def use_counts(db, *, today=None):
