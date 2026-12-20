@@ -10,9 +10,20 @@ const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタ�
   stamp_snapshot_changed: "表示後にデータが更新されました。「更新」で投稿と自分のスタンプを確認し直してください。",
   stamp_account_mismatch: "MCSのログイン先と設定を照合できませんでした",
   stamp_intent_expired: "操作の有効期限が切れました。必要なら最新の投稿から操作してください",
-  stamp_target_invalid: "この投稿には送信できません", stamp_observation_required: "スタンプの観測が未確認のため送信できません",
+  stamp_target_invalid: "この投稿には送信できません", stamp_observation_required: "スタンプの取得後に操作してください",
+  stamp_target_changed: "投稿の状態が変わりました。「更新」で確認してください",
+  source_missing: "元の投稿が見つかりません",
+  stamp_result_unknown: "前の操作の結果を確認中です。再送しないでください",
+  stamp_restore_hold: "データの復元を確認中です。管理者に確認してください",
+  stamp_witness_capacity: "この投稿の操作記録が上限に達しました。管理者に連絡してください",
+  stamp_witness_invalid: "操作記録を読み取れません。管理者に連絡してください",
+  stamp_receipt_invalid: "承認記録を確認できません。管理者に連絡してください",
+  stamp_server_rejected: "MCSが操作を受け付けませんでした。元の投稿を確認してください",
+  stamp_reconcile_expired: "1時間以上経っても操作どおりの状態を確認できませんでした。再送していません",
   stamp_own_changed: "自分のスタンプの状態が変わっています。更新して確認してください",
   stamp_unavailable: "スタンプ送信は現在使えません", bad_request: "送信内容を確認できませんでした"};
+
+const stampProblem = code => Object.hasOwn(stampErrors, code) ? stampErrors[code] : null;
 
 // A timeline copy and its open detail can both show the same post. Keep only the
 // outcome for this page in memory. No reason, name or command ID is kept here.
@@ -244,7 +255,7 @@ async function sendLocalStamp(row, kind, label, box, room) {
     return;
   }
   if (!answer.ok) {
-    update("refused", stampErrors[answer.data.error] || "送信できませんでした。操作者と投稿を確認してください。");
+    update("refused", stampProblem(answer.data.error) || "送信できませんでした。操作者と投稿を確認してください。");
     return;
   }
   update("queued", stampOutcomes.queued, true);
@@ -269,7 +280,7 @@ function pollStampStatus(commandId, update, user) {
       const data = await api("hc/stamp-status", {id: commandId});
       if (data.state === "confirmed") {update(data.state); return "done";}
       if (data.state === "rejected") {
-        let reason = stampErrors[data.error];
+        let reason = stampProblem(data.error);
         if (data.error === "stamp_account_mismatch") {
           if (data.stamp_account_check === "unverified") reason = "本人IDを取得できません。MCSの元の投稿で操作してください";
           if (data.stamp_account_check === "mismatch") reason = "ログイン中のMCSアカウントが設定と異なります";

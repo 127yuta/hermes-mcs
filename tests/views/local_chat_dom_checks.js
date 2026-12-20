@@ -10778,6 +10778,18 @@ async function checkLocalStampSend() {
     assert.ok(statusOf(box)[0].textContent.includes(detail));
   }
   run("stampAttempts.clear()");
+  for (const [error, detail] of [["stamp_result_unknown", "再送しないで"], ["stamp_restore_hold", "復元"],
+      ["stamp_witness_capacity", "上限"], ["stamp_witness_invalid", "操作記録"], ["stamp_receipt_invalid", "承認記録"],
+      ["stamp_target_changed", "更新"], ["stamp_reconcile_expired", "再送していません"],
+      ["stamp_server_rejected", "MCSが操作を"], ["source_missing", "元の投稿"], ["constructor", "理由を判別できません"]]) {
+    box = run("localStampControls")(row);
+    sandbox.fetch = async route => route === "api/hc/stamp"
+      ? reply({command_id: command}) : reply({state: "rejected", error});
+    await button(box, "感謝").onclick(); await settle();
+    assert.ok(statusOf(box)[0].textContent.includes(detail), error);
+    assert.ok(!statusOf(box)[0].textContent.includes(error));
+    run("stampAttempts.clear()");
+  }
   // Switch directly. A fast second press while admission is pending must not queue another operation.
   box = run("localStampControls")({...row, stamps: {state: "observed", self: "🙆"}});
   const sent = [];
