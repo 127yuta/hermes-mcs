@@ -293,6 +293,47 @@ def test_episode_and_work_item_reads_page_and_filter(db, actor, patient):
     assert by_assignee == []
 
 
+@pytest.mark.parametrize("change", ["reassign", "add"])
+def test_work_item_cursor_keeps_older_assignments_when_first_page_changes(db, actor, patient, change):
+    staff_id = actor["staff_id"]
+    other = records.create(db, "staff", {"name": "合成 職員"}, actor=staff_id, registry=REGISTRY)["staff_id"]
+    eid = make_episode(db, actor, patient)["episode_id"]
+    filters = {"patient": str(patient["patient_id"]), "episode": str(eid), "status": "open", "assignee": str(staff_id)}
+
+    def create(assignee):
+        return episodes.create_work_item(db, {"episode_id": eid, "kind": "report", "title": "合成の報告",
+                                              "assignee_staff_id": assignee}, actor=other)
+
+    def read(**params):
+        return pharmacy_api.read(db, "work-items", filters | params, registry=REGISTRY)
+
+    oldest = create(staff_id)
+    create(other)
+    older = create(staff_id)
+    newest = [create(staff_id) for _ in range(episodes.PAGE_SIZE)]
+    first = read()
+    assert first["items"] == newest[::-1] and first["more"] is True
+    assert first["next_before"] == newest[0]["work_item_id"]
+    assert read(offset="0") == {"items": first["items"], "more": True}
+    assert read(offset=str(episodes.PAGE_SIZE)) == {"items": [older, oldest], "more": False}
+
+    if change == "reassign":
+        episodes.assign_work_item(db, first["next_before"], other, expected_version=newest[0]["version"], actor=other)
+    else:
+        create(staff_id)
+    assert read(before=str(first["next_before"])) == {"items": [older, oldest], "more": False, "next_before": None}
+    assert read(before=oldest["work_item_id"]) == {"items": [], "more": False, "next_before": None}
+
+
+def test_work_item_cursor_rejects_invalid_ids_and_mixed_paging(db):
+    for before in (None, "", "0", -1, True, 1.5, "1e3", str(2**63)):
+        with pytest.raises(ValueError, match="bad_request"):
+            pharmacy_api.read(db, "work-items", {"before": before}, registry=REGISTRY)
+    for offset in ("0", "1", ""):
+        with pytest.raises(ValueError, match="bad_request"):
+            pharmacy_api.read(db, "work-items", {"before": "1", "offset": offset}, registry=REGISTRY)
+
+
 def test_api_routes_roundtrip_and_refusals_are_fixed_codes(db, actor, patient):
     visit = make_visit(db, actor, patient)
     created = pharmacy_api.write(db, "episode.create", {"values": {"visit_id": visit["visit_id"]}},

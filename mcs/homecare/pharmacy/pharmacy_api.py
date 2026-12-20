@@ -483,14 +483,21 @@ def _read_episodes(db, params, ctx):
 
 
 def _read_work_items(db, params, ctx):
+    if "before" in params and "offset" in params:
+        raise ValueError("bad_request")
+    before = _id(params["before"]) if "before" in params else None
+
     def fetch(limit, offset):
         return episodes.work_items(
             db,
             patient_id=_optional_id(params.get("patient")),
             episode_id=_optional_id(params.get("episode")),
             status=params.get("status") or None,
-            assignee=_optional_id(params.get("assignee")), limit=limit, offset=offset)
-    return page(fetch, params, size=50)
+            assignee=_optional_id(params.get("assignee")), before=before, limit=limit, offset=offset)
+    result = page(fetch, params, size=episodes.PAGE_SIZE)
+    if "offset" not in params:
+        result["next_before"] = result["items"][-1]["work_item_id"] if result["more"] else None
+    return result
 
 
 READS = {

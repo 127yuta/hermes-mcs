@@ -89,7 +89,8 @@ def work_item(db, work_item_id):
     return _shape_work_item(db, row)
 
 
-def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, limit=PAGE_SIZE, offset=0):
+def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, before=None,
+               limit=PAGE_SIZE, offset=0):
     clauses, args = [], []
     if patient_id is not None:
         clauses.append("w.patient_id=?")
@@ -105,6 +106,12 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
     if assignee is not None:
         clauses.append("w.assignee_staff_id=?")
         args.append(assignee)
+    if before is not None:
+        # The previous page's last row may no longer belong to the assignee.
+        if offset or not positive(before):
+            raise ValueError("bad_request")
+        clauses.append("w.work_item_id<?")
+        args.append(before)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     rows = db.execute(
         "SELECT w.*,p.name AS patient_name,a.name AS assignee_name FROM pharmacy_work_items w "
