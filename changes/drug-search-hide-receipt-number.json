@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "薬剤の検索結果と投稿の薬剤候補からレセ電番号を削除",
+  "summary": "薬剤検索と投稿の薬剤候補では、レセ電番号を表示せずに薬品名や規格を確認できます。",
+  "details": [
+    "番号検索と照合、別の辞書の識別子は維持します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/summary.js",
+    "mcs/notify/notify_drug_views.py"
+  ]
+}

@@ -316,7 +316,7 @@ function renderSummaryDrugSearch(body, data) {
   } else {
     const list = el("ul", null, "summary-rows");
     for (const item of items) {
-      const line = item.text || [item.name, item.generic_name, item.code, item.unit].filter(Boolean).join(" ／ ");
+      const line = item.text || [item.name, item.generic_name, item.unit].filter(Boolean).join(" ／ ");
       list.append(el("li", null, "summary-row", el("span", line, "summary-text")));
     }
     nodes.push(list);

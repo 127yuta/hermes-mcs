@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import structured_view
 import drug_map
 from drug_map import candidate_note
@@ -30,6 +31,17 @@ def drug_search_available(db) -> bool:
     return bool(progress and not progress.get("invalid") and progress.get("dictionary"))
 
 
+def _medicine_code(text):
+    return bool(re.fullmatch(r"(?:mhlw:medicine:\d*|\d{9})", drug_map.fold(text)))
+
+
+def _drug_kind_label(kind, code):
+    label = DRUG_KIND_JA.get(kind, kind)
+    if kind == "product" and code.startswith("mhlw:medicine:"):
+        return label
+    return f"{label}・{inline_text(code, 20)}"
+
+
 def _candidate_line(ref, dictionary_active: bool) -> str:
     """One mention's dictionary status in plain words. Ambiguous/generic
     references never name an ingredient (same rule as candidate_note).
@@ -45,7 +57,7 @@ def _candidate_line(ref, dictionary_active: bool) -> str:
     if status == "resolved" and candidate_note(ref):
         c = cands[0]
         return (f"\n　→ 候補: {inline_text(c['display'], 60)}"
-                f"（{DRUG_KIND_JA.get(c['kind'], c['kind'])}・{inline_text(c['code'], 20)}）")
+                f"（{_drug_kind_label(c['kind'], c['code'])}）")
     if status == "ambiguous":
         return f"\n　→ 複数の候補（{len(cands)}件）: 用量・剤形を原文で確認してください"
     if status == "generic":
@@ -255,7 +267,9 @@ def drug_search_view(db, cfg, project_id, query) -> dict:
     """💊 reference search over the active approved dictionary (names,
     aliases, codes). Never resolves, annotates or changes anything."""
     shown_query = inline_text(query, 40)
-    title = f"💊 薬剤の検索 — 「{shown_query}」"
+    title = "💊 薬剤の検索"
+    if not _medicine_code(str(query or "")):
+        title += f" — 「{shown_query}」"
     base = {"title": title, "head": [], "items": [], "more": 0,
             "notes": []}
     dictionary, state = drug_map.active_dictionary(db, cfg)
@@ -268,12 +282,12 @@ def drug_search_view(db, cfg, project_id, query) -> dict:
     items = []
     for item in found["items"]:
         text = (f"・{inline_text(item['display'], 60)}"
-                f"（{DRUG_KIND_JA.get(item['kind'], item['kind'])}・"
-                f"{inline_text(item['id'], 20)}）")
-        aliases = [a for a in item["matching_aliases"] if a != item["display"]]
+                f"（{_drug_kind_label(item['kind'], item['id'])}）")
+        matched = item["matching_aliases"]
+        aliases = [a for a in matched if a != item["display"]
+                   and not (item["id"].startswith("mhlw:medicine:") and _medicine_code(a))]
         if aliases:
-            rest = item["matching_alias_count"] - min(3, len(aliases)) \
-                - (item["display"] in item["matching_aliases"])
+            rest = item["matching_alias_count"] - len(matched) + max(0, len(aliases) - 3)
             text += ("\n　一致した別名: " + "、".join(inline_text(a, 40) for a in aliases[:3])
                      + (f" 他{rest}件" if rest > 0 else ""))
         items.append({"project_id": project_id, "text": text})

@@ -12946,6 +12946,14 @@ async function checkSummaryScreen() {
       await link.onclick();
     }
     assert.deepEqual(opened.slice(-2), results);
+    const drugList = document.createElement("div");
+    run("renderSummaryDrugSearch")(drugList, {items: [
+      {name: "見本錠 5mg", generic_name: "架空成分", code_system: "mhlw_medicine", code: "900000002", unit: "錠"},
+      {name: "見本液 1%", code_system: "mhlw_medicine", code: "900000003"},
+      {text: "架空成分（成分・fiction-i1）"},
+    ]});
+    assert.deepEqual(all(drugList, cls("summary-text")).map(node => content(node)),
+      ["見本錠 5mg ／ 架空成分 ／ 錠", "見本液 1%", "架空成分（成分・fiction-i1）"]);
     for (const tool of [searchBox, find(panel, cls("summary-drug-search"))]) {
       const input = tool.querySelector("input"), form = tool.querySelector("form");
       const submit = () => form.onsubmit({preventDefault() {}});
