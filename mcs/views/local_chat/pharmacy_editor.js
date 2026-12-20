@@ -121,7 +121,7 @@ function rxProfession() {
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   return !!staff?.active && staff.qualifications?.includes("pharmacy.pharmacist");
 }
-function rxConfirmation(patientId, record, onSaved, form) {
+function rxConfirmation(patientId, record, onSaved, form, lock = null) {
   const area = el("div", null, "rx-period-status");
   if (record.period_confirmed_at) {
     area.append(el("p", "服用期間は確定済みです。日数や日付を変えると再度の確定が必要です。", "hc-quiet"));
@@ -133,23 +133,28 @@ function rxConfirmation(patientId, record, onSaved, form) {
   area.append(label);
   if (missing) return area;
   const confirm = el("button", "服用期間を確定する（薬剤師）", "button", {type: "button"});
-  const ready = () => rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
+  const ready = () => !confirm.disabled && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
   confirm.onclick = async () => {
+    if (confirm.disabled) return;
     if (!ready()) {label.textContent = "編集中の処方を保存してから、服用期間を確定してください。"; return;}
     const actor = hc.actor;
     const accepted = await reviewAction({title: "保存済みの服用期間を確認", fields: [rxPatient(patientId), ["処方日", record.issued_on],
       ["薬剤", `${record.lines.length}件`]], controls: [rxTable(record.lines, record)], accept: "服用期間を確定"});
     if (!accepted || !confirm.isConnected || actor !== hc.actor || !ready()) return;
     confirm.disabled = true;
+    lock?.(true);
     try {
-      await hcPost("pharmacy/prescription.confirm-periods", {id: record.prescription_id, expected_version: record.version});
+      const {record: saved} = await hcPost("pharmacy/prescription.confirm-periods",
+        {id: record.prescription_id, expected_version: record.version}, {verify: ({record: item}) =>
+          item?.prescription_id === record.prescription_id && item.patient_id === patientId &&
+          Number.isSafeInteger(item.version) && item.version > record.version &&
+          item.period_confirmed_by === actor && Number.isFinite(item.period_confirmed_at)});
+      label.textContent = "服用期間を確定しました。";
+      if (confirm.isConnected) await refreshAfterWrite(() => onSaved(saved));
     } catch (error) {
       label.textContent = error.message;
       confirm.disabled = ["version_conflict", "outcome_unknown"].includes(error.code);
-      return;
-    }
-    label.textContent = "服用期間を確定しました。";
-    await refreshAfterWrite(onSaved);
+    } finally {lock?.(false);}
   };
   area.append(restrictToActor(confirm, rxProfession));
   return area;
@@ -239,7 +244,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.append(el("p", identity()[1], "rx-person"), allergies,
     ...(caution ? [el("p", `患者の注意事項　${caution}`, "rx-patient-caution")] : []),
     problems.summary, el("div", null, "rx-layout", main, rail));
-  if (current) after.append(rxConfirmation(patientId, current, onSaved, form));
 
   const reset = guardForm(form, "処方");
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
@@ -574,6 +578,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     form.setAttribute("aria-busy", String(state));
     refreshNext();
   };
+  // Confirmation is another write of this prescription. A continuation stays open and must
+  // edit the confirmed version even when refreshing the history fails.
+  const confirmation = remaining => rxConfirmation(patientId, current, confirmed => {
+    current = confirmed;
+    return onSaved(current, {remaining});
+  }, form, lock);
+  if (current) after.append(confirmation([]));
   const submit = async () => {
     if (busy || save.disabled) {if (held()) message.textContent = nextText.textContent; return;}
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
@@ -664,7 +675,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
     grid.saved(input);
     saved();
     doButton.hidden = true;
-    after.replaceChildren(rxConfirmation(patientId, current, onSaved, form));
     // A replaced draft did not use its source. A successful save can become the next read's latest prescription.
     if (selectedSource) rememberSource(selectedSource);
     usedSources.add(current.prescription_id);
@@ -672,6 +682,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const matching = sources.filter(source => source.institution === current.institution && source.department === current.department);
     if (matching.length === 1) rememberSource(matching[0]);
     const remaining = availableSources();
+    after.replaceChildren(confirmation(remaining));
     const nextSources = remaining.map(source =>
       el("button", `続けて ${rxSourceName(source)} ${source.issued_on ? dayLabel(source.issued_on) : ""}をDo`, "button rx-do-next",
         {type: "button", disabled: true, onclick: () => {

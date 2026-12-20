@@ -19971,6 +19971,77 @@ async function checkPrescriptionOutlookComparison() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionConfirmationLock() {
+  for (const leave of [false, true]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    try {
+      const previous = rxPreviousRecord({effective_source_id: 4});
+      h.answers["hc/pharmacy/prescriptions"] = {items: [previous], previous: [previous], more: false};
+      let refresh = false, finishRefresh;
+      const read = async kind => {
+        if (kind !== "hc/pharmacy/prescriptions") return {items: [], candidates: []};
+        if (refresh) return new Promise((resolve, reject) => {
+          finishRefresh = () => {refresh = false; reject(new Error("synthetic refresh failure"));};
+        });
+        return {items: [previous], previous: [previous], more: false};
+      };
+      const section = h.run("rxHistory")(1, () => true, () => {}, read);
+      await settle();
+      const open = async () => {
+        await button(section, "＋ 処方を受け付ける").onclick(); await settle();
+        return section.querySelector(".rx-workspace");
+      };
+      const form = await open();
+      h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+      h.type(form, "合成別病院", form.querySelector('[name="institution"]'));
+      h.type(form, "合成薬B", form.grid.rows()[0].inputs.drug_name);
+      h.type(form, "regular", form.grid.rps()[0].inputs.line_kind);
+      h.type(form, "5", form.grid.rps()[0].inputs.days);
+      h.type(form, "2026-12-20", form.querySelector('[name="start_all"]'));
+      h.review(options => {
+        const box = options.controls?.map(node => find(node, child => child.name === "confirm_periods")).find(Boolean);
+        if (box) box.checked = false;
+        return options.collect ? options.collect() : true;
+      });
+      const submit = async () => {await form.onsubmit({preventDefault() {}}); await settle();};
+      await submit();
+      const next = form.querySelector(".rx-do-next"), confirm = button(form, "服用期間を確定する（薬剤師）");
+      let release, requests = 0;
+      h.writes["pharmacy/prescription.confirm-periods"] = () => new Promise(resolve => {
+        requests++;
+        release = () => resolve({ok: true, data: {record: {...h.created()[0][1].values, prescription_id: 50, patient_id: 1,
+          version: 2, period_confirmed_at: 1796000000, period_confirmed_by: 1}}});
+      });
+      const pending = confirm.onclick(); await settle();
+      assert.equal(form.getAttribute("aria-busy"), "true");
+      assert.ok(next.disabled && form.querySelector(".rx-main-area").inert);
+      if (leave) {
+        await button(section, "取り消す").onclick(); await settle();
+        const fresh = await open();
+        h.type(fresh, "別の処方", fresh.querySelector('[name="note"]'));
+        release(); await pending; await settle();
+        assert.ok(fresh !== form && section.querySelector(".rx-workspace") === fresh);
+        assert.equal(fresh.querySelector('[name="note"]').value, "別の処方");
+        assert.equal(fresh.dataset.unsaved, "true");
+        continue;
+      }
+      await next.onclick(); await submit();
+      assert.equal(h.updated().length, 0);
+      assert.ok(section.querySelector(".rx-workspace") === form);
+      refresh = true;
+      release(); await settle();
+      assert.ok(next.disabled && confirm.disabled && form.querySelector(".rx-main-area").inert);
+      finishRefresh(); await pending; await settle();
+      assert.ok(section.querySelector(".rx-workspace") === form);
+      assert.ok(confirm.disabled && !next.disabled && !form.querySelector(".rx-main-area").inert);
+      assert.equal(requests, 1);
+      h.type(form, "確定後の編集", form.querySelector('[name="note"]'));
+      await submit();
+      assert.equal(h.updated()[0][1].expected_version, 2, "the confirmation receipt is the next edit's version");
+    } finally {h.restore();}
+  }
+}
+
 // Review 2026-12-20 (medium 2, #1122 check 12 on the rp table): a problem link reaches a field in a closed rp detail
 // row — the row opens; and the period confirmation (#1122 check 9) is one reviewed write, offered only when every
 // line has its start.
@@ -19996,10 +20067,13 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
 
     // The confirmation: one review, one write of confirm-periods, and the result said.
     const confirms = [];
-    h.writes["pharmacy/prescription.confirm-periods"] = sent => {confirms.push(sent); return {ok: true, data: {record: {}}};};
     let reloads = 0;
     const waiting = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
     const saved = h.run("rxForm")(1, waiting, async () => {reloads++;});
+    h.writes["pharmacy/prescription.confirm-periods"] = sent => {
+      confirms.push(sent);
+      return {ok: true, data: {record: {...waiting, version: 4, period_confirmed_at: 1796000000, period_confirmed_by: 1}}};
+    };
     await settle();
     const status = saved.querySelector(".rx-period-status");
     const go = find(status, node => node.tagName === "button" && node.textContent === "服用期間を確定する（薬剤師）");
@@ -20013,6 +20087,14 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
     assert.deepEqual([confirms[0].id, confirms[0].expected_version], [7, 3]);
     assert.match(content(status), /服用期間を確定しました/);
     assert.equal(reloads, 1);
+
+    const uncertain = h.run("rxForm")(1, waiting, async () => {reloads++;});
+    await settle();
+    const again = button(uncertain, "服用期間を確定する（薬剤師）");
+    h.writes["pharmacy/prescription.confirm-periods"] = () => ({ok: true, data: {record: {}}});
+    await again.onclick(); await settle();
+    assert.ok(again.disabled && !uncertain.querySelector(".rx-main-area").inert);
+    assert.equal(reloads, 1, "an incomplete receipt is not a confirmed record");
 
     // A line without its start: guidance with the count, and no confirmation button.
     const partial = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
@@ -21955,6 +22037,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMenusAndPanels", checkPrescriptionMenusAndPanels);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOutlookComparison", checkPrescriptionOutlookComparison);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionProblemLinkAndConfirmation", checkPrescriptionProblemLinkAndConfirmation);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionConfirmationLock", checkPrescriptionConfirmationLock);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindEstimateNote", checkPrescriptionKindEstimateNote);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageKindLeaves", checkPrescriptionUsageKindLeaves);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAutoTotalFollowsRp", checkPrescriptionAutoTotalFollowsRp);
