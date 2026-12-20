@@ -12838,9 +12838,59 @@ async function checkCoopCopySafety() {
   }
 }
 
+async function checkCoopEnrollmentDefault() {
+  const h = rxWorkspaceHarness(), previousPost = sandbox.hcPost;
+  try {
+    const open = h.run("coopEnrollmentForm"), key = "pharmacy.cooperation.default_backup_pharmacy_name";
+    const field = form => form.querySelector('[name="backup_pharmacy_name"]');
+    const settings = (value, version) => ({settings: {[key]: {value, version}}});
+    let response = settings("合成旧薬局", 1), reads = 0, sent;
+    h.answers["hc/settings"] = params => {assert.equal(params.module, "pharmacy"); reads++; return response;};
+    const first = open(1, null, () => {});
+    await settle();
+    assert.equal(field(first).value, "合成旧薬局");
+    response = settings("合成新薬局", 2);
+    const next = open(2, null, () => {});
+    await settle();
+    assert.equal(field(next).value, "合成新薬局", "a later enrollment sees the changed office setting");
+    assert.equal(field(first).value, "合成旧薬局", "opening another enrollment leaves existing drafts alone");
+    sandbox.hcPost = async (op, body) => {
+      sent = {op, body};
+      return {record: {...body.values, enrollment_id: 3, version: 1}};
+    };
+    h.type(next, "preparing", next.querySelector('[name="status"]'));
+    await next.onsubmit({preventDefault() {}});
+    assert.equal(sent.op, "pharmacy/cooperation/enrollment.save");
+    assert.equal(sent.body.values.backup_pharmacy_name, "合成新薬局");
+    assert.equal(sent.body.values.patient_id, 2);
+    const existing = open(3, {enrollment_id: 1, backup_pharmacy_name: "合成登録済み"}, () => {});
+    await settle();
+    assert.equal(field(existing).value, "合成登録済み");
+    assert.equal(reads, 2, "editing an existing enrollment needs no default");
+
+    let resolve;
+    response = new Promise(done => {resolve = done;});
+    const pending = open(4, null, () => {});
+    h.type(pending, "合成手入力", field(pending));
+    resolve(settings("合成既定", 3));
+    await settle();
+    assert.equal(field(pending).value, "合成手入力");
+    response = Promise.reject(new Error("synthetic"));
+    const failed = open(5, null, () => {});
+    await settle();
+    assert.equal(field(failed).value, "");
+    assert.match(content(failed), /既定の協力薬局名を取得できません/);
+    response = settings("合成再読", 4);
+    const retry = open(6, null, () => {});
+    await settle();
+    assert.equal(field(retry).value, "合成再読");
+  } finally {sandbox.hcPost = previousPost; h.restore();}
+}
+
 async function checkCooperationScreens() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   if (!run("Boolean(hc.modules.pharmacy)")) return;
+  await checkCoopEnrollmentDefault();
   run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]');
   assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
   const requested = {case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"};

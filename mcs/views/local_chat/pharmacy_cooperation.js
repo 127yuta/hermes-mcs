@@ -136,39 +136,26 @@ function coopCaseForm(patientId, record, onSaved) {
   refreshSuggestion();
   return form;
 }
-// pharmacy.cooperation.default_backup_pharmacy_name initializes a new enrollment, so the field
-// shows what will be stored instead of a blank that the server only fills afterwards. Only a
-// stored value (version > 0) applies; a failed read is retried on the next form, and typing in
-// the field first always wins over the late-arriving default.
-let backupPharmacyRead = null;
-function backupPharmacyDefault() {
-  if (!backupPharmacyRead) {
-    backupPharmacyRead = api("hc/settings", {module: "pharmacy"}).then(data => {
-      const entry = data?.settings?.["pharmacy.cooperation.default_backup_pharmacy_name"];
-      return entry && Number.isInteger(entry.version) && entry.version > 0 && typeof entry.value === "string" ? entry.value : "";
-    }).catch(() => {
-      backupPharmacyRead = null;
-      return "";
-    });
+// Read once per new enrollment. The office can change its default between patients, even from another screen.
+async function fillBackupPharmacy(input) {
+  let touched = false;
+  input.addEventListener("input", () => {touched = true;}, {once: true});
+  try {
+    const data = await api("hc/settings", {module: "pharmacy"});
+    const entry = data?.settings?.["pharmacy.cooperation.default_backup_pharmacy_name"];
+    if (!Number.isInteger(entry?.version) || entry.version < 0 || typeof entry.value !== "string") throw new Error();
+    // A manual edit, including a deliberate clear, takes precedence over a late reply.
+    if (entry.version > 0 && !touched && !input.value) input.value = entry.value;
+  } catch {
+    input.after(el("span", "既定の協力薬局名を取得できませんでした。空欄で登録すると事業所の既定値が使われます。",
+      "state-note", {role: "status"}));
   }
-  return backupPharmacyRead;
 }
 function coopEnrollmentForm(patientId, record, onSaved) {
   const form = recordForm("cooperation-enrollment", COOP_ENROLLMENT_FORM, record, onSaved, {
     createLabel: "制度利用を登録", defaults: {backup_pharmacy_name: ""},
     idField: "enrollment_id", request: coopSave("enrollment", patientId)});
-  if (!record) {
-    const input = form.querySelector('[name="backup_pharmacy_name"]');
-    if (input) {
-      input.addEventListener("input", () => { input.dataset.touched = "1"; }, {once: true});
-      backupPharmacyDefault().then(name => {
-        // No input event: an untouched form still closes without a warning, and any later
-        // keystroke compares against the empty baseline as usual.
-        if (!name || input.dataset.touched || input.value) return;
-        input.value = name;
-      });
-    }
-  }
+  if (!record) fillBackupPharmacy(form.querySelector('[name="backup_pharmacy_name"]'));
   return form;
 }
 function coopTriStateShape(record) {
