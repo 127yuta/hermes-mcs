@@ -223,6 +223,10 @@ function recordActions(label, reload, refreshScope = null) {
       try {
         data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true, verify: request.verify});
       } catch (error) {
+        // A lost response does not mean an assignment was left unchanged.
+        if (refreshScope && error.code === "outcome_unknown" && !closingSession) {
+          await refreshAfterWrite(refreshScope, false);
+        }
         if (!box.isConnected || actor !== hc.actor) return;
         const stale = ["version_conflict", "team_changed", "already_linked", "not_linked", "already_assigned",
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
@@ -3113,7 +3117,9 @@ async function initHomecare() {
     $("hc-actor").onchange = () => {
       const next = $("hc-actor").value;
       if (String(hc.actor || "") === next) return;
-      const reloadPatient = hc.actor && hc.page?.reloadForActor && hasEditors(hc.page) ? hc.page.reloadForActor : null;
+      // The patient sheet includes operator-specific messages even when no form is dirty.
+      const reloadPatient = hc.page?.isConnected && hc.page.reloadForActor &&
+        (hc.page.querySelector(".hc-sheet") || hc.actor && hasEditors(hc.page)) ? hc.page.reloadForActor : null;
       const change = () => {
         $("hc-actor").value = next;
         hc.actor = next ? Number(next) : null;

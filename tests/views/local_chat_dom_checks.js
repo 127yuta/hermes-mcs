@@ -13676,6 +13676,19 @@ async function checkPatientScope() {
       run("trackEditor")(draft, false);
       sandbox.loadHcPatients = reload;
     }
+    // The last assignment can be saved even when the response is lost after navigation.
+    screen.replaceChildren();
+    run("hc.patient = 1; state.lastProject = 11");
+    assignments = {scope: "mine", projects: [], patients: []};
+    sandbox.hcPost = async () => {
+      screen.querySelector(".record-operations").isConnected = false;
+      throw Object.assign(new Error("応答なし"), {code: "outcome_unknown"});
+    };
+    await leaveTeam();
+    assert.equal(run("scopeAllowsPatient(1)"), false, "loss after navigation rechecks the assignment");
+    assert.equal(run("hc.patient"), null);
+    assert.equal(run("state.lastProject"), null);
+    assert.equal(changes.length, 3);
   } finally {
     Object.assign(sandbox, original);
     const state = run("hc");
@@ -15352,6 +15365,30 @@ async function checkSheetProgress(base) {
     reads[2].reject(new Error("合成の遅延失敗"));
     finish(details); await late.ready;
     assert.equal(content(panel).trim(), "移動先");
+    const switching = await open();
+    const previousFinish = finish, select = byId("hc-actor");
+    const start = sandbox.startNotificationCenter, selected = select.value;
+    try {
+      sandbox.startNotificationCenter = () => {};
+      select.value = "2";
+      const update = select.onchange();
+      await tick();
+      assert.ok(reads[3].signal.aborted, "a different operator cancels both patient reads");
+      assert.equal(reads.length, 5);
+      previousFinish(details);
+      reads[3].resolve({patient_id: 1, messages: [], tasks: []});
+      await switching.ready;
+      assert.ok(panel.querySelector(".sheet-loading"));
+      finish(details);
+      reads[4].resolve({patient_id: 1, messages: [], tasks: []});
+      await update;
+      await tick();
+      assert.equal(panel.querySelector(".sheet-loading"), null);
+      assert.ok(panel.querySelector(".sheet-related"));
+    } finally {
+      sandbox.startNotificationCenter = start;
+      select.value = selected;
+    }
   } finally {
     run("stopPatientReads()");
     sandbox.AbortController = previousController;
