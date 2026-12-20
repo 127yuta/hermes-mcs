@@ -232,9 +232,8 @@ async function sendLocalStamp(row, kind, label, box, room) {
       if (attempt.observation) syncStampAttempt(copy);
       else renderStampAttempt(copy, attempt);
     }
-    if (status === "confirmed" && column && hc.mode === "chats" && document.activeElement === box) {
-      stampRefreshTargets.set(box, {attempt, user, top});
-      pollSnapshotGeneration();
+    if (status === "confirmed" && column && hc.mode === "chats") {
+      followConfirmedStamp(box, {attempt, user, top});
     }
   };
   box.focus({preventScroll: true});

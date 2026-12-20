@@ -10865,7 +10865,7 @@ async function checkStampRefresh() {
   const {fetch} = sandbox, {querySelectorAll} = document;
   const snapshot = run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
   const picker = () => a1Col("feed").querySelector(".stamp-picker");
-  let generation = "initial", own = "", hold, receipt, writes = 0, reads = 0;
+  let generation = "initial", own = "", other = null, hold, receipt, writes = 0, reads = 0;
   try {
     residentSession();
     run('hc.login = "synthetic"; hc.readOnly = hc.staffAdmin = hc.personalViewer = false; hc.device = null; state.generation = "initial"; pendingSnapshot(null)');
@@ -10880,7 +10880,9 @@ async function checkStampRefresh() {
       if (kind === "chats") {
         reads++;
         const row = a1Post(330, {generation_id: generation, stamps: {state: "observed", self: own}});
-        return {generation_id: generation, items: [row], next_cursor: null, replies: []};
+        const items = [row];
+        if (other !== null) items.push(a1Post(329, {generation_id: generation, stamps: {state: "observed", self: other}}));
+        return {generation_id: generation, items, next_cursor: null, replies: []};
       }
       return {items: [], next_cursor: null};
     }, {actor: 1});
@@ -10947,6 +10949,26 @@ async function checkStampRefresh() {
     await cancel.onclick(); await a1Flush();
     assert.equal(writes, 6);
     assert.equal(own, "");
+    other = ""; generation = "pair";
+    await run("refreshChatDeck()"); await a1Flush();
+    const cards = () => a1Col("feed").querySelectorAll(".stamp-picker");
+    const requests = [];
+    sandbox.fetch = async (route, options) => {
+      const body = JSON.parse(options.body);
+      requests.push([body.message_id, body.reaction_type]);
+      return reply({command_id: requests.length + "1111111-1111-4111-8111-111111111111", outcome: "queued"});
+    };
+    receipt = new Promise(resolve => {resume = resolve;});
+    await button(cards()[0], "承知").onclick(); await a1Flush();
+    other = "🙏"; generation = "partial"; receipt = {state: "confirmed"};
+    const priorReads = reads;
+    await button(cards()[1], "感謝").onclick(); await a1Flush();
+    assert.equal(reads, priorReads);
+    own = "🙆"; generation = "both";
+    resume({state: "confirmed"}); await a1Flush();
+    assert.equal(reads, priorReads + 1);
+    assert.deepEqual(requests, [[330, "accepted"], [329, "thanked"]]);
+    assert.deepEqual(cards().map(box => box.querySelector(".stamp-cancel").dataset.stampKind), ["accepted", "thanked"]);
   } finally {
     document.querySelectorAll = querySelectorAll;
     sandbox.fetch = fetch;

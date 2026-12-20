@@ -1630,6 +1630,14 @@ function chatReadColumn(cs, {page = false, replies = false, restart = false} = {
 // Only the originating card may follow a confirmed operation into a new snapshot.
 // Recheck after waiting for a queue slot and the session. All other updates stay manual.
 const stampRefreshTargets = new WeakMap();
+const hasPendingStamps = () => [...stampAttempts.values()].some(entry => entry.pending);
+function followConfirmedStamp(box, target) {
+  // The focused press may settle before a previous press on another post.
+  // Wait for both before probing, and only follow the one the reader is still on.
+  const active = document.activeElement;
+  if (active === box) stampRefreshTargets.set(box, target);
+  if (stampRefreshTargets.has(active) && !hasPendingStamps()) pollSnapshotGeneration();
+}
 async function refreshConfirmedStamp() {
   const box = document.activeElement, target = stampRefreshTargets.get(box);
   if (!target || target.refreshing) return;
@@ -1639,7 +1647,7 @@ async function refreshConfirmedStamp() {
     !pageDrafts.size && !hasEditors(document.body) && !snapshotEditing() &&
     !$("detail").classList.contains("open") && !document.body.classList.contains("list-open") &&
     !document.querySelector?.("dialog[open], .post-original[open], [data-keep-snapshot]") &&
-    globalThis.getSelection?.()?.isCollapsed !== false && ![...stampAttempts.values()].some(entry => entry.pending);
+    globalThis.getSelection?.()?.isCollapsed !== false && !hasPendingStamps();
   if (!ready()) return;
   target.refreshing = true;
   try {await refreshChatDeck(ready);}
