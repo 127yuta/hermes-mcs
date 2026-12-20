@@ -89,6 +89,31 @@ def _existing(db, request_key):
     return None if row is None else batch(db, row["batch_id"])
 
 
+def _replay(db, found, kind, operations, actor, source):
+    """A proposal id describes its inputs, not the patient order and times finally confirmed."""
+    original = json.loads(found["source_json"]) if found["source_json"] is not None else None
+    if (found["actor_staff_id"] != actor or found["kind"] != kind or source != original
+            or len(found["items"]) != len(operations)):
+        raise records.InvalidFields(["request_key"])
+    if found["status"] != "confirmed" or any(
+            item["current_version"] != item["after_version"] for item in found["items"]):
+        raise homecare_store.Conflict("batch_stale")
+    rows = [visits.visit(db, item["visit_id"]) for item in found["items"]]
+    for operation, item, row in zip(operations, found["items"], rows):
+        if (not isinstance(operation, dict) or operation.get("op") != item["operation"]
+                or not isinstance(operation.get("values"), dict)):
+            raise records.InvalidFields(["request_key"])
+        if item["operation"] == "create":
+            if operation["values"].get("patient_id") != row["patient_id"]:
+                raise records.InvalidFields(["request_key"])
+        elif operation.get("visit_id") != row["visit_id"]:
+            raise records.InvalidFields(["request_key"])
+        if kind == "core.proposal" and any(row[key] != operation["values"].get(key)
+                                           for key in ("staff_id", "kind", "visit_date", "start_time")):
+            raise records.InvalidFields(["request_key"])
+    return {"batch": found, "reused": True, "visits": rows}
+
+
 def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=None, recheck=None):
     """The checked batch application inside a caller's transaction; every visit write uses the one-visit checks."""
     if not db.in_transaction:
@@ -101,8 +126,7 @@ def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=
         raise records.InvalidFields(["request_key"])
     found = _existing(db, request_key)
     if found is not None:
-        return {"batch": found, "reused": True,
-                "visits": [visits.visit(db, item["visit_id"]) for item in found["items"]]}
+        return _replay(db, found, kind, operations, actor, source)
     if recheck is not None and not recheck(db):
         raise homecare_store.Conflict("batch_stale")
     source_json = None if source is None else json.dumps(source, ensure_ascii=False, separators=(",", ":"))

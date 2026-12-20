@@ -214,3 +214,26 @@ def test_skipped_patient_does_not_change_the_next_nearest_visit(world):
     assert [item["patient_id"] for item in result["unplaceable"]] == [skipped]
     assert [item["patient_id"] for item in proposals.propose(*args)["items"]] == [far]
 
+
+
+def test_proposal_retry_must_match_the_confirmed_visits_and_actor(world):
+    db, actor, _ = world
+    first = _patient(db, actor, "合成 甲", 34.01, 135.01)
+    other = _patient(db, actor, "合成 乙", 34.01, 135.01)
+    colleague = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=actor, registry=REGISTRY)["staff_id"]
+    proposal = proposals.propose(db, REGISTRY, "2026-01-12", [first], actor, "pharmacy.home_visit")
+
+    def send(who=actor, **changes):
+        item = {**proposal["items"][0], **changes}
+        return proposals.confirm(db, REGISTRY, {**proposal, "items": [item]}, actor=who, request_key="synthetic-retry")
+
+    original = send()
+    assert send()["reused"] is True
+    for changes in ({"patient_id": other}, {"start_time": "10:00"}, {"who": colleague}):
+        with pytest.raises(homecare_records.InvalidFields) as error:
+            send(**changes)
+        assert error.value.fields == ["request_key"]
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 1
+    proposals.batches.revert(db, REGISTRY, original["batch"]["batch_id"], actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        send()

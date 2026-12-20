@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問予定案の再送時に患者・時刻・操作者を照合",
+  "summary": "訪問予定案の登録を再送したとき、同じ再送キーを使った別の患者や時刻の予定を登録結果として返さないようにしました。登録後に変更や取り消しがあった場合は、最新の予定の確認を求めます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["同じ操作者が同じ予定案を再送した場合は、これまでどおり訪問を重複登録しません。"],
+  "refs": ["mcs/homecare/core/homecare_visit_batches.py", "tests/homecare/test_homecare_proposals.py"]
+}
