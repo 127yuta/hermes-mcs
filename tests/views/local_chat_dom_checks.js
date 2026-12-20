@@ -12246,8 +12246,13 @@ async function checkNotifyLevelFromList() {
   };
   try {
     const form = await setting();
-    sandbox.reviewAction = async review => {calls.push(review.title); return true;};
+    const immediate = /緊急または未判定の投稿、自事業所宛ての依頼、宛先が不明な依頼は、どのレベルでもすぐに通知/;
+    assert.match(content(form), immediate);
+    assert.match(content(form), /まとめ通知が有効な場合/);
+    let description;
+    sandbox.reviewAction = async review => {calls.push(review.title); description = review.description; return true;};
     await form.onsubmit({preventDefault() {}});
+    assert.match(description, immediate);
     assert.deepEqual(calls, ["api/ops/notify-level.preview", "通知レベルを変更しますか", "api/ops/notify-level.confirm", "ops/receipt"]);
     assert.equal(form.querySelector(".request-outcome").dataset.state, "applied");
     for (const replace of [() => run("openRequestsPanel(101, 'done')"), () => run("hc.user = {staff_id: 2}")]) {

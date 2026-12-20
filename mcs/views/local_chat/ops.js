@@ -461,7 +461,8 @@ function notifyLevelForm(project, current) {
   const reason = el("textarea");
   reason.required = true; reason.rows = 2; reason.maxLength = 2000;
   reason.oninput = () => reason.setCustomValidity(reason.value.trim() ? "" : "空白以外の文字を入力してください。");
-  const note = el("p", "「すべてすぐに通知」以外では、緊急と判断される投稿以外がまとめの通知に入ります。再確認までの日数を過ぎると、見直しの確認が今日の一覧に出ます。現在のレベルはこの画面では確認できません。変更は理由と操作者が記録に残ります。", "hc-note");
+  const immediateNotice = "緊急または未判定の投稿、自事業所宛ての依頼、宛先が不明な依頼は、どのレベルでもすぐに通知します。";
+  const note = el("p", immediateNotice + "まとめ通知が有効な場合、「控えめにする」「まとめのみにする」では、それ以外の投稿をまとめます。再確認までの日数を過ぎると、見直しの確認が今日の一覧に出ます。現在のレベルはこの画面では確認できません。変更は理由と操作者が記録に残ります。", "hc-note");
   const submit = el("button", "内容を確認", "button button-primary", {type: "submit"});
   const outcome = el("p", null, "request-outcome", {role: "status"});
   form.append(reviewField("通知レベル", level), daysField, reviewField("理由（必須・記録に残ります）", reason), note, submit, outcome);
@@ -492,7 +493,7 @@ function notifyLevelForm(project, current) {
         fields.push(["理由", preview.payload?.reason || body.reason]);
         const ok = await reviewAction({
           title: "通知レベルを変更しますか", fields,
-          description: "緊急と判断される投稿は、どのレベルでも遅らせずに通知します。理由と操作者が記録に残り、外部への送信やMCSへの直接投稿はありません。",
+          description: immediateNotice + "理由と操作者が記録に残り、外部への送信やMCSへの直接投稿はありません。",
           accept: "通知レベルを変更",
         });
         if (live()) submit.focus({preventScroll: true});
