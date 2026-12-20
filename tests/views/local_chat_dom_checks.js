@@ -15183,6 +15183,30 @@ async function checkPharmacyOfficeScreen() {
     const corrected = expectationText({date: "2026-12-07", human_adjustment: {calculated: {drug_name: "合成短期錠"}}});
     assert.match(corrected, /薬が切れる見込み（薬剤師が補正）.*12月7日/);
     assert.doesNotMatch(corrected, /合成短期錠/);
+    const outlook = (first, basis = {}) => run("expectedNextNodes")({
+      expected: "2027-01-12", first_runout: first, basis: {prescription_id: 41, institution: "合成A院",
+        issued_on: "2026-12-01", end: "2027-01-11", derivation: "entered_end", ...basis}
+    }).map(content).join(" ");
+    const early = {date: "2026-12-04", drug_name: "合成同名錠", position: 2, prescription_id: 42,
+      institution: "合成B院", derivation: "issue_day_substituted"};
+    const split = outlook(early, {counted_without_days: 1, interval_without_end: 2});
+    assert.match(split, /先に切れる可能性.*12月4日.*合成B院・2行目・合成同名錠（開始日の入力がないため交付日から計算）/);
+    assert.match(split, /合成A院の処方・服用は.*まで（入力された服用終了日）/);
+    assert.match(split, /日数・終了日が未入力の1件.*間隔指定のある2件.*終了日未入力/s);
+    assert.match(outlook({...early, institution: "合成A院", derivation: "started_days"}),
+      /別の処方・2行目・合成同名錠（服用開始日と日数から計算）/);
+    const same = outlook({...early, prescription_id: 41, institution: "合成A院", derivation: "entered_end"});
+    assert.match(same, /2行目・合成同名錠（入力された服用終了日）/);
+    assert.doesNotMatch(same, /別の処方|合成A院・2行目/);
+    assert.doesNotMatch(outlook({...early, date: "2027-01-12"}), /先に切れる可能性/);
+    assert.doesNotMatch(outlook({date: "2026-12-09", human_adjustment: {calculated: early}}), /合成B院|合成同名錠|2行目/);
+    const outside = run("expectedNextNodes")({patient_id: 3, expected: "2027-01-12", first_runout: early,
+      basis: {prescription_id: 41, institution: "合成A院", end: "2027-01-11"}}).map(content).join(" ");
+    assert.match(outside, /先に切れる可能性.*12月4日/);
+    assert.doesNotMatch(outside, /合成A院|合成B院|合成同名錠/);
+    assert.doesNotMatch(run("pharmacyRxLabel")({patient_id: 3, institution: "合成A院"}), /合成A院|登録なし/);
+    assert.match(content(section("休日準備")), /間隔指定のある内服は終了日が必要です/);
+    assert.doesNotMatch(content(section("休日準備")), /日数か終了日の入った定期の薬がありません/);
     // #624: the day is never bare — the prescription it comes from and the derivation are named next to it.
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
       /計算のもと　11\/13\(.+\) 合成医院の処方・服用は12\/10\(.+\)まで（開始日の入力がないため交付日から計算）/);
@@ -15193,7 +15217,9 @@ async function checkPharmacyOfficeScreen() {
     assert.match(content(section("休日準備")), /この期間に見込み日が来る患者はいません。ただし見込み日を計算できない患者が 1 人います/);
     assert.match(content(section("休日準備")), /見込み日を計算できない患者（1人）/);
     assert.doesNotMatch(screen, /処方ID/);
-    assert.match(content(section("服用開始の未入力")), /11\/2[\s\S]*合成医院[\s\S]*医療機関の登録なし/);
+    assert.match(content(section("服用開始の未入力")), /11\/2[\s\S]*合成医院[\s\S]*11\/1/);
+    assert.doesNotMatch(content(section("服用開始の未入力")), /医療機関の登録なし/);
+    assert.match(run("pharmacyRxLabel")({patient_id: 1, institution: ""}), /医療機関の登録なし/);
     assert.match(content(section("用法の確認")), /合成医院・2行目/);
     assert.doesNotMatch(screen, /範囲外 患者/, "a row outside the chosen range keeps the name hidden");
     assert.match(content(section("服用開始の未入力")), /患者ID 3[\s\S]*（選んだ範囲の外）/);

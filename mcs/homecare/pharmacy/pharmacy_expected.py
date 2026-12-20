@@ -82,9 +82,10 @@ def _first_runout(ends):
 
     The date is the day after the earliest end, same reading as the next-prescription expectation, but it is a
     physical supply fact — the patient's pickup trend never adjusts it."""
-    first = min(ends, key=lambda item: item["end"])
+    first, owner = min(ends, key=lambda pair: pair[0]["end"])
     return {"date": (first["end"] + datetime.timedelta(days=1)).isoformat(), "end": first["end"].isoformat(),
-            "derivation": first["derivation"], "drug_name": first["drug_name"], "position": first["position"]}
+            "derivation": first["derivation"], "drug_name": first["drug_name"], "position": first["position"],
+            "prescription_id": owner["prescription_id"], "institution": owner.get("institution") or ""}
 
 
 def _effective_many(db, patient_ids):
@@ -177,7 +178,7 @@ def _next_detail(prescriptions):
              "derivation": longest["derivation"], "days": longest["days"],
              "period_confirmed": owner.get("period_confirmed_by") is not None,
              "counted_without_days": counted_without_days,
-             "first_runout": _first_runout(item for item, _ in ends)}
+             "first_runout": _first_runout(ends)}
     if interval_without_end:
         basis["interval_without_end"] = interval_without_end
     return expected.isoformat(), basis

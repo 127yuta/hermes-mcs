@@ -99,7 +99,7 @@ def test_a_scoped_launch_keeps_out_of_range_rows_without_their_names(world, monk
                    (patient, project, actor))
     db.commit()
     for patient in (pid, other):  # 見込み 2026-12-08: past on 12-19, inside the holiday period; no start, no kind
-        historical(db, {"patient_id": patient, "issued_on": "2026-12-01",
+        historical(db, {"patient_id": patient, "issued_on": "2026-12-01", "institution": "合成医院",
                         "lines": [{"drug_name": "合成薬", "days": 7}]}, actor=actor)
     historical(db, {"patient_id": third, "issued_on": "2026-12-01", "lines": [{"drug_name": "合成薬"}]}, actor=actor)
     monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-19")
@@ -120,3 +120,8 @@ def test_a_scoped_launch_keeps_out_of_range_rows_without_their_names(world, monk
             for row in items:
                 assert row["patient_id"] in names, kind
                 assert row["name"] == (names[row["patient_id"]] if row["patient_id"] in shown else None), (allowed, kind)
+                if row["patient_id"] not in shown:
+                    assert "合成薬" not in repr(row) and "合成医院" not in repr(row)
+                elif kind in ("holiday", "overdue"):
+                    assert row["first_runout"]["drug_name"] == "合成薬"
+                    assert row["basis"]["institution"] == "合成医院"

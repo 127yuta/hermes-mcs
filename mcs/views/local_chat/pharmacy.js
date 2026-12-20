@@ -56,14 +56,21 @@ function pharmacyPatientCell(row, section = "prescriptions") {
 }
 // A prescription is named the way the office reads it: issue date and institution, never an internal number.
 function pharmacyRxLabel(row, position = null) {
-  return [row.issued_on ? dayLabel(row.issued_on) : "処方日なし", row.institution || "医療機関の登録なし",
+  const source = scopeAllowsPatient(row.patient_id) && (row.institution || "医療機関の登録なし");
+  return [row.issued_on ? dayLabel(row.issued_on) : "処方日なし", source,
     position != null && `${position}行目`].filter(Boolean).join("・");
 }
 // The next-prescription expectation, drawn the same way on the one-page review and the office lists: the trend-adjusted
 // day leads when the patient's history gives one (the office lists select and sort by it), the plain calculation follows.
 // The trend's wording stays even when no adjusted day came with it.
 function expectedNextNodes(width, computed = width?.expected) {
+  const inScope = !width?.patient_id || scopeAllowsPatient(width.patient_id);
   const main = (label, day) => el("p", null, "expected-next-main", el("span", label, "hc-quiet"), " ", el("strong", longDay(day)));
+  const derivation = source => {
+    if (source.derivation === "entered_end") return "入力された服用終了日";
+    if (source.derivation === "issue_day_substituted") return "開始日の入力がないため交付日から計算";
+    return source.derivation === "started_days" ? "服用開始日と日数から計算" : "";
+  };
   // The day is never bare: the prescription and the derivation it comes from are named next to it.
   const provenance = () => {
     const basis = width?.basis;
@@ -72,16 +79,22 @@ function expectedNextNodes(width, computed = width?.expected) {
     if (first?.human_adjustment) {
       lines.push(el("p", `薬が切れる見込み（薬剤師が補正） ${longDay(first.date)}`, "rx-expected-basis"));
     } else if (first?.date && first.date < (width?.adjusted || computed)) {
-      lines.push(el("p", `先に切れる可能性　${longDay(first.date)}${first.drug_name ? "・" + first.drug_name : ""}`, "rx-expected-basis"));
+      const other = first.prescription_id && basis?.prescription_id && first.prescription_id !== basis.prescription_id;
+      const source = other && (inScope && first.institution && first.institution !== basis.institution ? first.institution : "別の処方");
+      const detail = [longDay(first.date), source, first.position && `${first.position}行目`, inScope && first.drug_name].filter(Boolean).join("・");
+      const how = derivation(first);
+      lines.push(el("p", `先に切れる可能性　${detail}${how ? `（${how}）` : ""}`, "rx-expected-basis"));
     }
     if (!basis) return lines;
+    if (basis.counted_without_days) {
+      lines.push(el("p", `日数・終了日が未入力の${basis.counted_without_days}件は計算外です。`, "hc-caution rx-expected-basis"));
+    }
     if (basis.interval_without_end) {
       lines.push(el("p", "間隔指定のある" + basis.interval_without_end + "件は終了日未入力のため計算外です。", "hc-caution rx-expected-basis"));
     }
-    const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, basis.institution || null].filter(Boolean).join(" ");
-    const how = basis.derivation === "entered_end" ? "入力された服用終了日" :
-      basis.derivation === "issue_day_substituted" ? "開始日の入力がないため交付日から計算" : "服用開始日と日数から計算";
-    lines.push(el("p", `計算のもと　${where ? where + "の処方" : "直近の処方"}・服用は${dayLabel(basis.end)}まで（${how}）`, "hc-quiet rx-expected-basis"));
+    const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, inScope && basis.institution].filter(Boolean).join(" ");
+    const how = derivation(basis);
+    lines.push(el("p", `計算のもと　${where ? where + "の処方" : "直近の処方"}・服用は${dayLabel(basis.end)}まで${how ? `（${how}）` : ""}`, "hc-quiet rx-expected-basis"));
     if (width.pairs) lines.push(el("p", `傾向の補正は、過去${width.pairs}回分の見込みと処方日のずれの中央値です。`, "hc-quiet rx-expected-basis"));
     return lines;
   };
@@ -123,7 +136,7 @@ function uncomputableList(patients) {
   const list = el("details", null, "pharmacy-uncomputable", el("summary", `見込み日を計算できない患者（${patients.length}人）`));
   const rows = rowTable(["患者"], {label: "見込み日を計算できない患者"});
   for (const row of patients) {const line = el("tr"); line.append(pharmacyPatientCell(row)); rows.body.append(line);}
-  list.append(el("p", "直近の処方に、日数か終了日の入った定期の薬がありません。処方歴で日数と薬の種類を確かめてください。", "hc-quiet"), rows.table);
+  list.append(el("p", "処方歴で薬の区分・日数・終了日を確認してください。間隔指定のある内服は終了日が必要です。", "hc-quiet"), rows.table);
   return list;
 }
 // A table of patients with an expected day, followed by those whose day could not be calculated. Those are never

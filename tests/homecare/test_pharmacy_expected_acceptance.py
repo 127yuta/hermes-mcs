@@ -98,6 +98,27 @@ def test_same_day_prescriptions_attribute_the_end_to_the_owning_prescription(wor
     assert reading["basis"]["end"] == "2026-01-28"
 
 
+def test_first_runout_keeps_its_own_source_position_and_substituted_start(world):
+    db, actor, pid = world
+    values = {"patient_id": pid, "issued_on": "2026-12-01"}
+    long = prescriptions.create(db, {**values, "institution": "合成A院", "lines": [
+        line("合成同名錠", days=28, started_on="2026-12-15", ended_on="2027-01-11")]}, actor=actor)
+    short = prescriptions.create(db, {**values, "institution": "合成B院", "lines": [
+        line("合成同名錠", days=7, started_on="2026-12-15"),
+        line("合成同名錠", 2, days=3)]}, actor=actor)
+    reading = expected.expected_with_width(db, pid)
+    assert reading["expected"] == "2027-01-12"
+    assert reading["basis"]["prescription_id"] == long["prescription_id"]
+    assert reading["basis"]["derivation"] == "entered_end"
+    first = reading["first_runout"]
+    assert first["date"] == "2026-12-04" and first["derivation"] == "issue_day_substituted"
+    assert first["institution"] == "合成B院" and first["prescription_id"] == short["prescription_id"]
+    assert first["position"] == 2
+    for listing in (prep.overdue(db, "2027-01-13"), prep.due_during(db, "2027-01-12", "2027-01-12")):
+        row, = listing["patients"]
+        assert row["first_runout"] == first
+
+
 def test_per_source_readings_split_institutions(world):
     """処方元ごとの見込み日: 2つの病院の処方が混ざっても、それぞれの系列で読める。"""
     db, actor, pid = world

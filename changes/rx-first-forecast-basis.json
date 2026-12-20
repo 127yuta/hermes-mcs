@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "先に切れる可能性がある薬の処方元と計算方法を表示",
+  "summary": "次回処方の見込み日より早く切れる可能性がある薬に、処方の行番号と日付の根拠を表示します。別の医療機関の処方なら、その医療機関も分かります。",
+  "details": [
+    "日数・終了日がない薬と、服用間隔の指定があり終了日がない薬を区別します。",
+    "表示範囲外の患者は、事業所の処方一覧で氏名・薬品名・医療機関名を伏せます。日付の計算方法は変わりません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_expected.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy.js"
+  ]
+}
