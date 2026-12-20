@@ -472,3 +472,60 @@ def test_group_keys_never_collide_across_delimiter_spellings():
     assert pharmacy_sources.group_key(None, "合成A|B院", "内科") != pharmacy_sources.group_key(None, "合成A院", "B|内科")
     assert pharmacy_sources.group_key(None, "合成医院", "内科") == pharmacy_sources.group_key(None, "合成医院", "内科")
 
+
+def test_copy_keeps_structured_dosing_and_legacy_marks_separate_from_notes(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    line = {"drug_name": "合成錠", "dose": "1錠", "line_kind": "regular", "days": 14, "usage_read": "manual",
+            "per_day": 1, "interval_days": 2, "daily_quantity": 1, "quantity_unit": "錠", "comment": "合成コメント"}
+    rx = _rx(db, patient, actor, lines=[dict(line, rp_no=1, timings=["morning"], one_pack=True),
+                                        dict(line, rp_no=2, timings=["evening"], mixing=True)])
+    full = copying.full_text(rx)
+    for pos, timing, mark in [(1, "朝", "一包化"), (2, "夕", "混合")]:
+        single = copying.line_text(rx, pos)
+        details = f"服用時点 {timing}、1日1回、間隔 2日"
+        for text in (single, full):
+            assert details in text and "1日量 1錠" in text and mark in text and "合成コメント" not in text
+        for added in (True, False):
+            lines = [rx["lines"][pos - 1]]
+            diff = copying.compare_lines([], lines) if added else copying.compare_lines(lines, [])
+            assert details in diff[0] and "1日量 1錠" in diff[0] and mark not in diff[0]
+    assert "服用時点 夕" not in copying.line_text(rx, 1)
+    assert "服用時点 朝" not in copying.line_text(rx, 2)
+
+
+def test_copy_names_the_prepared_row_and_limits_single_line_scope(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    line = {"drug_name": "合成錠", "dose": "1錠", "line_kind": "regular", "days": 14}
+    rx = prescriptions.create(db, {
+        "patient_id": patient, "issued_on": "2026-12-15", "note": "処方メモ",
+        "lines": [dict(line, rp_no=1, usage="朝食後", timings=["morning"]),
+                  dict(line, rp_no=2, usage="夕食後", pack_exclusion="moisture"),
+                  {"drug_name": "合成軟膏A", "rp_no": 3, "line_kind": "topical", "mix_no": 1, "usage": "塗布"},
+                  {"drug_name": "合成軟膏B", "rp_no": 3, "line_kind": "topical", "mix_no": 1, "usage": "塗布"}],
+        "prep_groups": [{"group_no": 1, "kind": "one_pack", "label": "合成包", "timings": ["morning"],
+                         "positions": [1], "note": "調剤メモ"}],
+        "mixes": [{"mix_no": 1, "rp_no": 3, "ratio_text": "2:1", "note": "混合メモ"}]}, actor=actor)
+    full = copying.full_text(rx)
+    assert "Rp1 合成錠［1行目］" in full and "Rp2 合成錠［2行目］" in full
+    assert "一包化: 合成包(朝) 合成錠［1行目］ 調剤メモ" in full and "包外: 合成錠［2行目］（吸湿）" in full
+    assert copying.line_text(rx, 1) == "合成錠［一包化1(朝)］ 1錠 朝食後 14日分"
+    assert copying.line_text(rx, 2) == "合成錠［包外］ 1錠 夕食後 14日分"
+    assert copying.line_text(rx, 3) == "合成軟膏A［混合1］ 塗布"
+
+
+def test_copy_review_rejects_a_changed_reason_for_no_comparison(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    key = _rx(db, patient, actor)["prescription_id"]
+    review = copying.review(db, key, "diff")
+    assert review["comparison_state"] == "first"
+    _rx(db, patient, actor, "2026-10-10", institution="合成別病院")
+    updated = copying.review(db, key, "diff")
+    assert updated["comparison_state"] == "no_same_source"
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        copying.copy_text(db, key, "diff", actor=actor, expected_digest=review["digest"])
+    assert db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0] == 0
+    assert "同じ処方元の前回の処方はありません" in copying.copy_text(
+        db, key, "diff", actor=actor, expected_digest=updated["digest"])["text"]

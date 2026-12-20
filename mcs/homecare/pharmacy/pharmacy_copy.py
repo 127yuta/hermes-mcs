@@ -1,6 +1,7 @@
 """処方の内容を決まった書式の文字にする。同じ処方からは同じ文字が出る。推論は使わない。"""
 from __future__ import annotations
 
+from collections import Counter
 from decimal import Decimal
 import hashlib
 import json
@@ -58,9 +59,34 @@ def _injection(line):
     return [part for part in (rp.ROUTES.get(route, route), line.get("administration") or "") if part]
 
 
+def _copy_usage(line):
+    """Keep the entered text, and identify stored details it does not already express."""
+    usage = line["usage"] or ""
+    read = pharmacy_usage.read("", usage)
+    extra = []
+    if line.get("timings") and set(line["timings"]) != set(read["timings"]):
+        extra.append("服用時点 " + _timings(line["timings"]))
+    if line.get("per_day") and line["per_day"] != read["per_day"]:
+        extra.append(f"1日{line['per_day']}回")
+    if line.get("interval_days") and line["interval_days"] != read["interval_days"]:
+        extra.append(f"間隔 {line['interval_days']}日")
+    if not extra:
+        return usage
+    details = "、".join(extra)
+    return f"{usage}［内訳 {details}］" if usage else details
+
+
+def _copy_dose(line):
+    dose = line["dose"] or ""
+    daily = _quantity(line.get("daily_quantity"), line.get("quantity_unit"))
+    if not daily:
+        return dose
+    return f"{dose}（1日量 {daily}）" if dose else f"1日量 {daily}"
+
+
 def _line_text(line):
     parts = [line["drug_name"]]
-    for value in (line["dose"], line["usage"]):
+    for value in (_copy_dose(line), _copy_usage(line)):
         if value:
             parts.append(value)
     parts.extend(_injection(line))
@@ -72,9 +98,10 @@ def _line_text(line):
 
 def _rp_text(number, lines):
     """One rp: its drugs and doses, then what they share — 「Rp2 見本錠 1錠、見本錠B 1錠／朝食後 14日分」."""
-    drugs = "、".join(" ".join(part for part in (line["drug_name"], line["dose"]) if part) for line in lines)
+    drugs = "、".join(" ".join(part for part in (line["drug_name"], _copy_dose(line)) if part) for line in lines)
     head = lines[0]
-    rest = ([head["usage"]] if head["usage"] else []) + _injection(head)
+    usage = _copy_usage(head)
+    rest = ([usage] if usage else []) + _injection(head)
     totals = _total(head) if len(lines) == 1 else "、".join(
         f"{line['drug_name']} {_total(line)}" for line in lines if line.get("total_quantity") is not None)
     amount = _amount(_count(head), totals)
@@ -122,14 +149,42 @@ def _prep_texts(rx):
     return out
 
 
+def _prepared_line(rx, position, line, *, single=False):
+    """Preserve standalone marks. A single line never includes other drugs, group names, notes or ratios."""
+    groups = [g for g in rx.get("prep_groups", []) if position in g["positions"]]
+    marks = []
+    if line.get("one_pack") and not any(g["kind"] == "one_pack" for g in groups):
+        marks.append("一包化")
+    if line.get("mixing") and not line.get("mix_no"):
+        marks.append("混合")
+    if single:
+        for group in groups:
+            label = f"{rp.PREP_KINDS[group['kind']]}{group['group_no']}"
+            marks.append(f"{label}({_timings(group['timings'])})" if group["timings"] else label)
+        if line.get("mix_no"):
+            marks.append(f"混合{line['mix_no']}")
+        if line.get("pack_exclusion"):
+            marks.append("包外")
+    if not marks:
+        return line
+    return {**line, "drug_name": f"{line['drug_name']}［{'・'.join(marks)}］"}
+
+
 def _body_texts(rx):
     """The drug part: rp by rp for the rp form, else one drug per line as before 0020."""
-    if not rp.is_rp_form(rx["lines"]):
-        return [_line_text(line) for line in rx["lines"]]
+    lines = rx["lines"]
+    if not rp.is_rp_form(lines):
+        return [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(lines, 1)]
+    # Keep references in preparation instructions and the corresponding drug rows identical.
+    counts = Counter(drug_map.fold(line["drug_name"]) for line in lines)
+    named = []
     rps = {}
-    for line in rx["lines"]:
-        rps.setdefault(line["rp_no"], []).append(line)
-    return [_rp_text(number, lines) for number, lines in rps.items()] + _prep_texts(rx)
+    for pos, line in enumerate(lines, 1):
+        if counts[drug_map.fold(line["drug_name"])] > 1:
+            line = {**line, "drug_name": f"{line['drug_name']}［{pos}行目］"}
+        named.append(line)
+        rps.setdefault(line["rp_no"], []).append(_prepared_line(rx, pos, line))
+    return [_rp_text(number, lines) for number, lines in rps.items()] + _prep_texts({**rx, "lines": named})
 
 
 def full_text(rx):
@@ -155,7 +210,7 @@ def _selected_line(rx, position):
 
 def line_text(rx, position):
     """One drug line of the prescription as copyable text; ``position`` counts the lines from 1."""
-    text = _line_text(_selected_line(rx, position))
+    text = _line_text(_prepared_line(rx, position, _selected_line(rx, position), single=True))
     return f"{_voided_head(rx)}\n{text}" if rx["voided_at"] is not None else text
 
 
@@ -465,6 +520,8 @@ def _selection(db, prescription_id, fmt, position):
     # Bind the review to the versions of all records it used. No names, drug text or notes in the digest.
     key = [prescription_id, rx["version"], fmt, position, patient["patient_id"], patient["version"],
            [previous["prescription_id"], previous["version"]] if previous else None]
+    if fmt == "diff":
+        key.append(selection["state"])
     digest = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
     return rx, patient, selection, digest
 
