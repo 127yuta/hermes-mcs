@@ -158,6 +158,26 @@ class PatientImportTest(unittest.TestCase):
         with self.assertRaises(homecare_store.Conflict):
             links.link(self.db, self.manual(staff, "合成 別人"), 2, actor=staff)
 
+    def test_manual_unlink_keeps_same_name_candidates_without_reconnecting_the_room(self):
+        actor = self.staff()
+        patients = [self.manual(actor, "合成 花子") for _ in range(2)]
+        rows = [room(11), room(22, "patient"), room(31, "group", chart=None)]
+        self.assertEqual(self.sync(*rows)["deferred"], 1)
+        for pid in patients:
+            links.link(self.db, pid, 31, actor=actor, kind="facility_group")
+            links.unlink(self.db, pid, 31, actor=actor)
+        history = [links.history(self.db, pid) for pid in patients]
+        self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 0, "deferred": 1})
+        self.assertEqual([links.history(self.db, pid) for pid in patients], history)
+        self.assertEqual(len(records.patient_list(self.db)), 2)
+        candidates = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
+        self.assertEqual([(p["patient_id"], p["candidates"][0]["project_ids"]) for p in candidates["patients"]],
+                         [(pid, [11, 22]) for pid in patients])
+        links.link(self.db, patients[0], 22, actor=actor)
+        links.unlink(self.db, patients[0], 11, actor=actor)
+        self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 0, "deferred": 0})
+        self.assertEqual(links.current_rows(self.db), [])
+
     def test_deferred_name_has_one_candidate_and_a_decision_reserves_both_rooms(self):
         actor = self.staff()
         first = self.manual(actor, "合成 花子")

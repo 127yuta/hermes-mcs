@@ -64,13 +64,15 @@ def sync(db, rows, *, registry, generation, allowed=None):
         held = homecare_links.holds(db)
         history = {row[0] for row in db.execute("SELECT DISTINCT project_id FROM patient_mcs_links")}
         active = defaultdict(list)
+        reserved = set()
         for row in homecare_links.reserved_rows(db):
             active[row["project_id"]].append(row)
-        manual_names = {patient_name_key(value) for row in db.execute(
-            """SELECT p.name,p.kana FROM patients p
-               WHERE NOT EXISTS (SELECT 1 FROM mcs_patient_channels c WHERE c.registered_patient_id=p.patient_id)
-                 AND NOT EXISTS (SELECT 1 FROM patient_mcs_links l WHERE l.patient_id=p.patient_id AND l.action='link')""")
-                        for value in row if value}
+            reserved.add(row["patient_id"])
+        # History protects the disconnected room. The manual patient is again a candidate for other rooms.
+        manual_names = {patient_name_key(value) for patient_id, name, kana in db.execute(
+            """SELECT p.patient_id,p.name,p.kana FROM patients p
+               WHERE NOT EXISTS (SELECT 1 FROM mcs_patient_channels c WHERE c.registered_patient_id=p.patient_id)""")
+                        if patient_id not in reserved for value in (name, kana) if value}
         for karte_id, members in charts.items():
             previous = by_chart[karte_id]
             if any((row["project_id"] in known and known[row["project_id"]] != (karte_id, row["project_type"]))
