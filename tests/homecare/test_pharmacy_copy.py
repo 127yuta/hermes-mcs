@@ -465,6 +465,18 @@ def test_code_and_fold_stages_pair_spelling_variants():
     assert rows == ["変更 合成A錠2mg（用量 1回1錠 → 1回2錠）"], rows
 
 
+def test_drug_number_groups_survive_comparison_and_duplicate_labels():
+    split = _line("合成薬1 2mg", code="111111")
+    wide = _line("合成薬１　 ２ｍｇ", code="111111")
+    joined = _line("合成薬12mg", code="111111")
+    assert copying.compare_lines([split], [wide]) == []
+    assert copying.compare_lines([split], [joined]) == ["変更 合成薬1 2mg → 合成薬12mg"]
+    assert copying.compare_lines([split, joined], [joined, wide]) == []
+    labeled = copying._number_duplicates([split, joined, wide])
+    assert [line["drug_name"] for line in labeled] == [
+        "合成薬1 2mg［1行目］", "合成薬12mg", "合成薬１　 ２ｍｇ［3行目］"]
+
+
 def test_same_name_with_a_different_product_code_is_not_unchanged():
     a = _line("合成液", code="900000001")
     b = _line("合成液", code="900000002")

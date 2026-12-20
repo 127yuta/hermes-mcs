@@ -247,9 +247,9 @@ def _prepared_line(rx, position, line, *, single=False):
 
 
 def _number_duplicates(lines):
-    counts = Counter(drug_map.fold(line["drug_name"]) for line in lines)
+    counts = Counter(_comparison_key(line["drug_name"]) for line in lines)
     return [{**line, "drug_name": f"{line['drug_name']}［{pos}行目］"}
-            if counts[drug_map.fold(line["drug_name"])] > 1 else line
+            if counts[_comparison_key(line["drug_name"])] > 1 else line
             for pos, line in enumerate(lines, 1)]
 
 
@@ -365,11 +365,12 @@ def _compared(line, field):
     return line.get(field)
 
 
-def _instruction_key(text):
+def _comparison_key(text):
     """Keep numeric boundaries that drug-name folding erases, e.g. 1・11 and 11・1."""
     text = " ".join(unicodedata.normalize("NFKC", str(text or "")).split())
     parts = re.split(r"(?<=\d)([ ・()]+)(?=\d)", text)
-    return tuple(part.replace(" ", "") if index % 2 else drug_map.fold(part) for index, part in enumerate(parts))
+    key = tuple(part.replace(" ", "") if index % 2 else drug_map.fold(part) for index, part in enumerate(parts))
+    return key if any(key) else ()
 
 
 def _same_direction(old, line):
@@ -444,7 +445,7 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
     partner = [None] * len(after)
     surfaces = {}
     lines = before + after
-    folded = {id(line): drug_map.fold(line["drug_name"]) for line in lines}
+    folded = {id(line): _comparison_key(line["drug_name"]) for line in lines}
 
     def surface_of(line):
         key = id(line)
@@ -516,7 +517,7 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
         if field == "dose" and id(old) in single_keys and id(line) in single_keys:
             return single_keys[id(old)] != single_keys[id(line)]
         if field == "usage" or (field == "dose" and not (old.get("dosage") and line.get("dosage"))):
-            return _instruction_key(value(old, field)) != _instruction_key(value(line, field))
+            return _comparison_key(value(old, field)) != _comparison_key(value(line, field))
         return _shown(value(old, field)) != _shown(value(line, field))
 
     def exact(old, line):
@@ -531,6 +532,9 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
         """How the drug name itself changed inside a pair; None when it did not in any way that matters."""
         if same_fold(old, line):
             return None
+        # Surface parsing joins separate numbers, so it cannot classify this change.
+        if drug_map.fold(old["drug_name"]) == drug_map.fold(line["drug_name"]):
+            return "変更"
         left, right = surface_of(old), surface_of(line)
         if left and right and left["base"] and left["base"] == right["base"]:
             try:
