@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "モデル切替前の処理時間を待ち時間の推定から除外",
+  "summary": "Strataなどに切り替えた後、前のモデルの記録を再び読み込んでも、待ち時間の推定に含めません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["観測時刻と待ち件数の記録時刻がともに直近1時間に入る履歴を使います。最新の観測または記録が10分を超えて古い場合は推定を見送ります。"],
+  "refs": ["mcs/llm/transport/llm_monitor.py", "tests/llm/test_llm_monitor.py"]
+}

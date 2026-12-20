@@ -65,6 +65,36 @@ class MonitorTests(unittest.TestCase):
         for counts in ((1, 2, 3), (5, 5, 5)):
             self.assertIsNone(mon.eta([(i, None, None, n, i*600, "qwen") for i, n in enumerate(counts, 1)]))
 
+    def test_eta_requires_recent_observation_and_report(self):
+        now = self.now
+        with mon.edit("samples", 0) as rows:
+            rows.append([now, 2, 0, 0, now - 601, "qwen"])
+        data = mon.snapshot("qwen", now)
+        self.assertIsNone(data["eta"])
+        self.assertEqual(data["flags"], ["pressure"])
+        self.assertEqual(mon.eta([[now, 1, 0, 0, now - 600, "qwen"]], now), 0)
+        self.assertIsNone(mon.eta([[now - 601, 1, 0, 0, now - 601, "qwen"]], now))
+
+    def test_eta_legacy_samples_and_hour_boundary(self):
+        now = self.now
+        rows = [[now - age, 1, 0, n, now - age, "qwen"]
+                for age, n in ((3500, 12), (300, 10), (0, 8))]
+        rows[0][4] = now - 3600
+        self.assertEqual(mon.eta(rows), 7200)
+        rows[0][4] -= 1
+        self.assertIsNone(mon.eta(rows))
+
+    def test_eta_excludes_reports_from_before_switch(self):
+        for old, source in ((-1000, -1000), (-1000, -901), (-900, -900)):
+            with self.subTest(old=old, source=source):
+                rows = [[self.now + age, 1, 0, n, self.now + report, model]
+                        for age, n, report, model in (
+                            (old, 20, old, "qwen"), (-900, 20, source, "strata"),
+                            (-600, 12, -599.5, "strata"), (-300, 10, -299.5, "strata"),
+                            (0, 8, .5, "strata"))]
+                self.assertIsNone(mon.eta(rows[:-1]))
+                self.assertEqual(mon.eta(rows), 1200)
+
     def test_quality_per_preset(self):
         row = dict(n=112, errors=0, forbidden=0, recall=.9, precision=.8, p95=82)
         mon.quality(dict(self.settings, preset="extra"), dict(qwen=row, inkling=row, recorded=self.now))

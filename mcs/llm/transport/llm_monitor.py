@@ -94,16 +94,33 @@ def sample(now, pressure, swap, report, model):
                      report.get("recorded_at") if valid else None, model])
 
 
-def eta(rows):
-    if not rows or rows[-1][3] is None:
+def eta(rows, now=None):
+    if not rows:
         return None
-    if rows[-1][3] == 0:
-        return 0
+    observed, _, _, pending, recorded, active = rows[-1]
+    if now is None:
+        now = observed
+    if (not active or pending is None or not recorded
+            or not now - 600 <= observed <= now or not now - 600 <= recorded < observed + 1):
+        return None
+    # Observation times are truncated to seconds. A report already seen by
+    # the previous model is ambiguous even when the switch is in that second.
+    first = len(rows) - 1
+    while first and rows[first - 1][5] == active:
+        first -= 1
+    cutoff = now - 3600
+    previous = None
+    if first:
+        cutoff = max(cutoff, rows[first][0])
+        previous = rows[first - 1][4]
     unique = {}
-    for _, _, _, n, at, model in reversed(rows):
-        if not at or n is None or not model or model != rows[-1][5]:
+    for observed, _, _, n, at, _ in reversed(rows[first:]):
+        if (not at or n is None or observed < cutoff or not cutoff <= at < observed + 1
+                or at == previous):
             break
-        unique[at] = n
+        unique.setdefault(at, n)
+    if pending == 0 and unique:
+        return 0
     if len(unique) < 3:
         return None
     start, end = min(unique), max(unique)
@@ -124,7 +141,7 @@ def rates(rows):
 def snapshot(active, now=None):
     now = int(now or time.time())
     calls = [r for r in reversed(_read("calls")) if r[0] >= now - 7 * DAY]
-    samples = [r for r in _read("samples") if r[0] >= now - 3600]
+    samples = [r for r in _read("samples") if now - 3600 <= r[0] <= now]
     scores = [r for r in reversed(_read("quality")) if r[0] >= now - 90 * DAY][:20]
     series = [dict(at=row[0], model=row[1], **rates([row])) for row in calls[:48]]
     last = samples[-1] if samples and now - samples[-1][0] <= 600 else None
@@ -145,7 +162,7 @@ def snapshot(active, now=None):
         flags.append("speed")
     return dict(series=series, scores=scores, flags=flags, sampled=last and last[0],
                 swap_delta=delta, pressure=last and last[1], pending=last and last[3],
-                eta=eta(samples) if last and last[5] == active else None,
+                eta=eta(samples, now) if last and last[5] == active else None,
                 suggest=bool(active and active != "qwen" and flags))
 
 
