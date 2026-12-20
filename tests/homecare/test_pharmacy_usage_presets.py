@@ -500,7 +500,8 @@ def test_master_candidates_do_not_replace_a_local_number(db, presets):
     params = local_chat_homecare._read_params("pharmacy/usage-candidates", "q=1&master=1")
     both = pharmacy_api.read(db, route, params, registry=REGISTRY)
     official = both.pop("master")
-    assert both == plain and plain["items"][0]["number"] == 1
+    assert both == {"items": [{"number": 1, "text": "1日1回 朝食後", "reading": "ちょうしょくご"}], "more": 0}
+    assert plain["items"][0]["number"] == 1 and plain["items"][0]["line_kind"] == "regular"
     assert official["edition"] == "20251101" and len(official["items"]) == 12
     params["q"] = "1050W10000000000"
     result = pharmacy_api.read(db, route, params, registry=REGISTRY)

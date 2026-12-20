@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "用法の番号を公式候補の検索に使う",
+  "summary": "電子処方の用法を探すときは、事業所の番号と公式候補を分けて表示します。",
+  "details": [
+    "事業所の用法の内訳や患者の過去の用法は検索結果から処方に引き継ぎません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_usage_presets.py",
+    "tests/homecare/test_pharmacy_usage_preset_search.py",
+    "tests/homecare/test_pharmacy_usage_presets.py"
+  ]
+}

@@ -38,6 +38,7 @@ INTERVAL_DAYS = (1, 31)
 MAX_LINES = 500
 MAX_LINE = 100
 MAX_QUERY = 100
+MAX_MASTER_QUERY = 150
 LIMIT = 20
 RECENT_DAYS = 90
 # The use counts read the prescription lines of 90 days; they are kept this long per ledger and day.
@@ -298,7 +299,7 @@ def _matcher(query):
     if digits.isdecimal():
         number = int(digits)
         # Calling a number selects today's preset, even if a previous line has the same text but other timings.
-        return lambda item: item["number"] == number and item["source"] != "previous"
+        return lambda item: item["number"] == number and item.get("source") != "previous"
     folded = _key(text)
     if _KATAKANA_ONLY.fullmatch(folded):
         return lambda item: _key(item["reading"]).startswith(folded)
@@ -329,7 +330,6 @@ def _previous_lines(db, patient_id, code_system, drug_code, rp_index, exclude_id
         if lines is not None:
             found.extend(line for line in lines if line["code_system"] == code_system and line["drug_code"] == drug_code)
     if rp_index is not None:
-        records.get(db, "patient", patient_id)  # an unknown patient is refused, as reading the prescriptions would
         lines = latest("", "", ())
         if lines is not None:
             found.extend([line for line, number in zip(lines, rp.rp_numbers(lines)) if number == rp_index][:1])
@@ -351,15 +351,23 @@ def _candidate(text, preset, line, source):
 
 
 def candidates(db, query, *, patient_id=None, code_system=None, drug_code=None, rp_index=None, exclude_id=None,
-               today=None):
+               today=None, shortcuts_only=False):
     """Up to 20 usages for a field: the patient's previous, the office's frequent, then the presets by number.
 
     A text offered once is not offered again; a removed preset is not offered (a previous line using its
-    text comes as a free text). ``more`` counts the matches past the first 20."""
+    text comes as a free text). ``more`` counts the matches past the first 20. In an official lookup
+    each active number is a search shortcut only, independent of patient history and saved breakdowns."""
     query = "" if query is None else query
-    if not isinstance(query, str) or len(query) > MAX_QUERY:
+    if not isinstance(query, str) or len(query) > (MAX_MASTER_QUERY if shortcuts_only else MAX_QUERY):
         raise ValueError("bad_request")
+    if patient_id is not None and rp_index is not None:
+        records.get(db, "patient", patient_id)  # Preserve the patient check even for a shortcut-only lookup.
     match = _matcher(query)
+    if shortcuts_only:
+        rows = db.execute("SELECT number, text, reading FROM pharmacy_usage_presets WHERE active=1 "
+                          "ORDER BY sort_order, number")
+        items = [item for item in map(dict, rows) if match(item)]
+        return {"items": items[:LIMIT], "more": max(0, len(items) - LIMIT)}
     presets = [_shown(row) for row in db.execute(
         "SELECT * FROM pharmacy_usage_presets WHERE active=1 ORDER BY number")]
     by_key = {_key(preset["text"]): preset for preset in presets}
