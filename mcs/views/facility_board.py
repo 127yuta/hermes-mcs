@@ -49,8 +49,8 @@ def _merge_days(boards):
 
 def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
     """Residents on the board's day with their MCS state, plus the per-facility outside and unselected counts."""
-    found = patient_board.board(view, allowed, homecare_db=hc_db, now=now,
-                                patient_ids=None if patient_ids is None else set(patient_ids))
+    found, upcoming = patient_board.board_and_visits(
+        view, allowed, homecare_db=hc_db, now=now, patient_ids=None if patient_ids is None else set(patient_ids))
     today = found["days"][-1]
     residents = homecare_facilities.resident_rows(hc_db, today=today, facility_id=facility_id)
     hidden = {}
@@ -87,12 +87,13 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
         usable = [room for room in visible if room not in held]
         boards = list({id(by_room[room]): by_room[room] for room in usable if room in by_room}.values())
         state = ("unlinked" if not rooms else "on_hold" if not usable else "missing" if not boards else "ok")
+        next_visit = upcoming.get(resident["patient_id"])
         row = {"patient_id": resident["patient_id"], "name": resident["name"], "kana": resident["kana"],
                "facility_id": resident["facility_id"], "unit_id": resident["unit_id"],
                "room_label": resident["room_label"], "round_order": resident["round_order"],
                "patient_status": resident["patient_status"], "absence_kind": absences.get(resident["patient_id"]),
                "state": state, "project_id": None, "waiting": None, "open": None, "complete": False,
-               "status": "", "next_visit": None, "days": []}
+               "status": patient_board.status_text({}, next_visit), "next_visit": next_visit, "days": []}
         if boards:
             sources = [pid for item in boards for pid in item.get("project_ids", [item["project_id"]])]
             opened = None
@@ -101,7 +102,6 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
                 for item in boards:
                     for kind, count in (item["open"] or {}).items():
                         opened[kind] = opened.get(kind, 0) + count
-            next_visit = min((item["next_visit"] for item in boards if item["next_visit"]), default=None)
             row.update(project_id=boards[0]["project_id"], open=opened,
                        waiting=None if opened is None else sum(opened.values()),
                        # A held or missing room stays out of the count, but it was not read: no known zero. A room
@@ -109,7 +109,7 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
                        complete=(len(visible) == len(rooms) and len(usable) == len(visible)
                                  and all(room in by_room for room in usable)
                                  and all(item["fetch_state"] == "complete" for item in boards)),
-                       status=patient_board.status_text(opened or {}, next_visit), next_visit=next_visit,
+                       status=patient_board.status_text(opened or {}, next_visit),
                        days=boards[0]["days"] if len(boards) == 1 else _merge_days(boards))
             if len(boards) > 1:
                 row["multiple_channels"] = True

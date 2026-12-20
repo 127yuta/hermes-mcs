@@ -378,3 +378,23 @@ def test_separate_personal_rooms_keep_jump_sources_and_share_one_visit(tmp_path)
     finally:
         view.close()
         db.close()
+
+
+def test_facility_next_visit_needs_no_individual_mcs_room(tmp_path):
+    view = _mcs(tmp_path, rooms=(), items={})
+    db, registry, admin = _ledger(tmp_path)
+    try:
+        with db:
+            facility, (north, _) = _facility(db)
+            person = _patient(db, registry, admin, "合成 未連携")
+            _reside(db, person, facility, north, "101")
+            for day, status in (("2026-11-02", "planned"), (TODAY, "cancelled"), ("2026-12-01", "planned")):
+                db.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
+                           "VALUES(?, 'core.visit', ?, ?, '', 1, 1)", (person, day, status))
+        found = facility_board.facility_board(view, db, facility, None, now=NOW)
+        [row] = found["items"]
+        assert row["next_visit"] == "2026-12-01" and row["waiting"] is None and row["state"] == "unlinked"
+        assert facility_board.facility_board(view, db, facility, None, patient_ids=set(), now=NOW)["items"] == []
+    finally:
+        view.close()
+        db.close()

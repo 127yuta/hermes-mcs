@@ -49,6 +49,12 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     ``state`` is ``incomplete`` whenever the patient's fetch is incomplete, so an empty cell can
     never be read as proof that nothing changed there.
     """
+    result, _ = board_and_visits(view, allowed, homecare_db=homecare_db, now=now, patient_ids=patient_ids)
+    return result
+
+
+def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
+    """Return the public room board and a separate internal patient-to-date index for the facility board."""
     now = time.time() if now is None else now
     today = datetime.fromtimestamp(now, JST).date()
     days = [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
@@ -103,6 +109,14 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
             if row["project_id"] in pairs:
                 refs = [{**ref, "project_id": row["project_id"]} if isinstance(ref, dict) else ref for ref in refs]
             add_mark(day_marks, row["kind"], row["count"], refs)
+    next_visits, upcoming = {}, {}
+    if homecare_db is not None:
+        # An unlinked resident can have a scheduled visit even when there are no MCS rooms.
+        for patient_id, visit_date in homecare_db.execute(
+                """SELECT patient_id,MIN(visit_date) FROM visits
+                   WHERE visit_date>=? AND status='planned' GROUP BY patient_id""", (days[-1],)):
+            if patient_ids is None or patient_id in patient_ids:
+                upcoming[patient_id] = visit_date
     if homecare_db is not None and patients:
         links = {}
         for row in current:
@@ -117,15 +131,9 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
             for project_id in links.get(row["patient_id"], set()) & project_ids:
                 marks.setdefault(project_id, {}).setdefault(row["visit_date"], []).append(
                     _mark("visit", 1, [{"visit_id": row["visit_id"]}]))
-        # the next planned visit may lie beyond the seven-day window, so it is read on its own
-        next_visits = {}
-        for row in homecare_db.execute(
-                """SELECT patient_id,MIN(visit_date) AS visit_date FROM visits
-                   WHERE visit_date>=? AND status='planned' GROUP BY patient_id""", (today.isoformat(),)):
-            for project_id in links.get(row["patient_id"], set()) & project_ids:
-                next_visits[project_id] = min(row["visit_date"], next_visits.get(project_id, row["visit_date"]))
-    else:
-        next_visits = {}
+        for patient_id, visit_date in upcoming.items():
+            for project_id in links.get(patient_id, set()) & project_ids:
+                next_visits[project_id] = min(visit_date, next_visits.get(project_id, visit_date))
 
     items = []
     by_id = {patient["project_id"]: patient for patient in patients}
@@ -158,4 +166,4 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
                       **({"project_ids": list(sources)} if len(sources) > 1 else {}),
                       "days": cells})
     return {"snapshot": view.meta, "days": days, "items": items, "computed": marks_computed,
-            "open_computed": open_computed}
+            "open_computed": open_computed}, upcoming
