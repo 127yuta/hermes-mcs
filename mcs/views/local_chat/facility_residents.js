@@ -5,6 +5,11 @@ function residencyLabel(stay, units) {
   return [unit, stay.room_label || "居室未登録", stay.round_order ? `巡回順 ${stay.round_order}` : "巡回順未定"].join("　");
 }
 
+// The directory has one current stay per patient, but can hold several future moves for the same person.
+function residencySummary(current, future) {
+  return `入居中 ${current}人` + (future ? `　入居予定 ${future}件` : "");
+}
+
 function residencyForm(facility, patients, stay, reload) {
   const form = el("form", null, "placement-form");
   const active = facility.units.filter(row => row.active || row.unit_id === stay?.unit_id);
@@ -49,6 +54,7 @@ function residencyForm(facility, patients, stay, reload) {
     const details = row => `${longDay(row.started_on)}から　${residencyLabel(row, facility.units)}`;
     if (stay) fields.push(["変更前", details(stay)]);
     fields.push([stay ? "変更後" : "入居先", details(values)]);
+    if (stay?.ended_on) fields.push(["最終日（変更なし）", longDay(stay.ended_on)]);
     if (values.note || stay?.note) fields.push(["入居メモ", values.note || "なし"]);
     return save.submit({op: stay ? "residency.update" : "residency.start", body, clearDraft,
       saved: stay ? "入居情報を変更しました。" : "入居を登録しました。",
@@ -72,10 +78,11 @@ function departureForm(facility, stay, reload) {
     if (!last.value || last.value < stay.started_on) {
       save.message.textContent = "入居開始日以降の最終日を入力してください。"; last.focus(); return;
     }
+    const room = stay.started_on > siteToday() ? "入居予定の居室" : "現在の居室";
     return save.submit({op: "residency.end", body: {id: stay.residency_id, ended_on: last.value, expected_version: stay.version},
       clearDraft, saved: "入居の最終日を記録しました。",
       review: {title: "退去の内容を確認", fields: [patientRef(stay), facilityRef(facility),
-        ["現在の居室", residencyLabel(stay, facility.units)], ["入居開始日", longDay(stay.started_on)], ["最終日", longDay(last.value)]],
+        [room, residencyLabel(stay, facility.units)], ["入居開始日", longDay(stay.started_on)], ["最終日", longDay(last.value)]],
         description: "最終日の翌日から、この施設の入居者として表示されなくなります。", accept: "退去を記録"}});
   };
   return form;
@@ -116,17 +123,19 @@ function residentsPanel(facility, patients, reload) {
       leave.button.className = "text-button"; actions.append(leave.button); item.append(leave.area);
     }
     list.append(item);
-    return {item, key: directoryKey(`${names(stay)} ${where} ${stay.patient_id}`)};
+    return {item, future, key: directoryKey(`${names(stay)} ${where} ${stay.patient_id}`)};
   });
   const filter = () => {
     const key = directoryKey(query.value);
-    let count = 0;
+    let current = 0, future = 0;
     for (const row of rows) {
       row.item.hidden = !row.key.includes(key) && !hasEditors(row.item);
-      if (!row.item.hidden) count++;
+      if (row.item.hidden) continue;
+      if (row.future) future++;
+      else current++;
     }
-    summary.textContent = !rows.length ? "入居中・入居予定の方はいません。" : key ? `表示 ${count} / ${rows.length}人（編集中の方を含む）` :
-      `入居中・入居予定　${count}人`;
+    const shown = key ? `表示 ${current + future} / ${rows.length}件（編集中の方を含む）　` : "";
+    summary.textContent = rows.length ? shown + residencySummary(current, future) : "入居中・入居予定の方はいません。";
   };
   query.oninput = filter;
   filter();

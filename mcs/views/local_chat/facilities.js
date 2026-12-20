@@ -156,7 +156,7 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
   const counts = el("div", null, "facility-counts", el("span", `入居中 ${facility.residents}人`));
   if (facility.absent) counts.append(chip(`今日不在 ${facility.absent}人`, "warn"));
   const future = facility.residencies.filter(stay => stay.started_on > siteToday()).length;
-  if (future) counts.append(chip(`入居予定 ${future}人`));
+  if (future) counts.append(chip(`入居予定 ${future}件`));
   // The heading is read out as the facility and its waiting count only; the address and other counts follow inside.
   const named = text => head.setAttribute("aria-label", [facility.name, facility.active ? "" : "利用終了", text].filter(Boolean).join("　"));
   named("");
@@ -536,7 +536,7 @@ function changeFacilityStatus(facility, unit, reload) {
     return actions.submit({op: unit ? "unit.update" : "facility.update", saved: `${name}の利用状況を変更しました。`,
       body: unit ? {id: unit.unit_id, expected: unit, values} : {id: facility.facility_id, expected_version: facility.version, values},
       review: {title: `${name}の利用状況を確認`, fields, accept: label,
-        description: target.active ? "入居者がいる間は終了できません。終了すると、新しい入居先や巡回先から外れます。" : "新しい入居先や巡回先として使えるようになります。"}});
+        description: target.active ? "入居中の方や入居予定がある間は終了できません。終了すると、新しい入居先や巡回先から外れます。" : "新しい入居先や巡回先として使えるようになります。"}});
   };
   return actions.box;
 }
@@ -607,10 +607,19 @@ function unitList(facility, reload) {
   const add = adder("ユニットを登録", () => unitForm(facility, null, reload));
   const box = el("div", null, "facility-units", el("div", null, "facility-tools", el("h4", "ユニット・棟・フロア"), add.button), add.area);
   const list = el("ul", null, "facility-rows");
+  const occupancy = new Map(), today = siteToday();
+  for (const stay of facility.residencies) {
+    const counts = occupancy.get(stay.unit_id) || {current: 0, future: 0};
+    if (stay.started_on > today) counts.future++;
+    else counts.current++;
+    occupancy.set(stay.unit_id, counts);
+  }
   for (const unit of facility.units) {
     const edit = adder("ユニットを編集", () => unitForm(facility, unit, reload));
     const info = el("div", null, "resident-info", el("strong", unit.name), el("p", `表示順 ${unit.sort_order || "未指定"}　ID ${unit.unit_id}`, "hc-quiet"));
-    if (!unit.active) info.append(chip("利用終了"));
+    const counts = occupancy.get(unit.unit_id);
+    if (unit.active) info.append(el("p", residencySummary(counts?.current || 0, counts?.future || 0)));
+    else info.append(chip("利用終了"));
     list.append(el("li", null, "resident-entry", info, el("div", null, "resident-actions",
       edit.button, changeFacilityStatus(facility, unit, reload)), edit.area));
   }

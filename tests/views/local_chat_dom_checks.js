@@ -8943,6 +8943,39 @@ async function checkFacilityRounds() {
   assert.ok(form.dataset.unsaved, "a failed read keeps the round draft guarded");
   form.isConnected = false;
   run("editingControls(document.body)"); // Simulate the observer after the test unmounts this form.
+  // The same person can move units more than once. Future placements are bookings, not more residents.
+  const today = run("siteToday()"), tomorrow = run("shiftDay(siteToday(), 1)"), later = run("shiftDay(siteToday(), 2)");
+  const present = {...sandbox.facility.residencies[0], started_on: today, ended_on: today};
+  const planned = {...present, unit_id: 6, room_label: "303", residency_id: 21, started_on: tomorrow, ended_on: tomorrow};
+  const pending = {...planned, room_label: "304", residency_id: 22, started_on: later, ended_on: null};
+  const moving = {...sandbox.facility, residents: 1, residencies: [present, planned, pending]};
+  const people = sandbox.residentsPanel(moving, [], () => {});
+  assert.match(content(people), /入居中 1人　入居予定 2件/);
+  assert.equal(people.querySelectorAll(".resident-entry").length, 3);
+  const search = people.querySelector("input");
+  search.value = "304"; search.oninput();
+  assert.match(content(people), /表示 1 \/ 3件/);
+  assert.match(content(people), /入居中 0人　入居予定 1件/);
+  assert.match(content(sandbox.facilityCard(moving, [])), /入居中 1人[\s\S]*今日不在 1人[\s\S]*入居予定 2件/);
+  const beforeStayReview = sandbox.reviewAction;
+  const nextStay = sandbox.departureForm(moving, pending, () => {});
+  nextStay.querySelector('[name="ended_on"]').value = later;
+  sandbox.reviewAction = async options => {decision = options; return false;};
+  await nextStay.onsubmit({preventDefault() {}});
+  assert.match(JSON.stringify(decision.fields), /入居予定の居室.*南棟.*304/);
+  assert.doesNotMatch(JSON.stringify(decision.fields), /現在の居室/);
+  const closedStay = sandbox.residencyForm(moving, [], present, () => {});
+  await closedStay.onsubmit({preventDefault() {}});
+  assert.match(JSON.stringify(decision.fields), /最終日/);
+  const currentStay = sandbox.departureForm(moving, {...present, ended_on: null}, () => {});
+  currentStay.querySelector('[name="ended_on"]').value = today;
+  await currentStay.onsubmit({preventDefault() {}});
+  assert.match(JSON.stringify(decision.fields), /現在の居室.*北棟.*201/);
+  sandbox.reviewAction = beforeStayReview;
+  const units = sandbox.unitList(moving, () => {}).querySelectorAll(".resident-entry");
+  assert.match(content(units[0]), /入居中 1人/);
+  assert.match(content(units[1]), /入居中 0人　入居予定 2件/);
+
   // The facility card counts absent residents, names who is away today, and tells same-name residents apart.
   sandbox.fetch = answer({ok: true, status: 200, json: async () => ({items: []})});
   const box = run("facilityCard(facility, [])");
