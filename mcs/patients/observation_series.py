@@ -201,6 +201,11 @@ def _supported_item(item, values, date_kind):
     if (person is None or clause.find(wanted["observation_name"]) < person.end()
             or any(value not in clause for value in wanted.values())):
         return False
+    # A matching unit alone cannot distinguish two readings of the same analyte.
+    label = re.escape(wanted["observation_name"])
+    if (len(re.findall(label + r"(?![a-z])", clause, re.I)) != 1
+            or re.search(r"(?:[\d一二三四五六七八九十数]+\s*(?:日|週間?|か月|ヶ月)\s*[前後]|翌日|前日)", clause)):
+        return False
     if condition is not None:
         marker = r"(?:採血|検査|測定|計測|観測|観察)"
         # shortcut: unlisted conditions stay unconfirmed, expand only with source-bound grammar.

@@ -422,6 +422,23 @@ def test_conflicting_relative_day_is_not_used_as_a_series_date():
     assert date_item["quote"] not in str(result)
 
 
+@pytest.mark.parametrize("first,second,condition", [
+    ("食前採血 血糖5 mmol/L", "2日後の食後採血 血糖140 mg/dL", "食前"),
+    ("食前採血 血糖5 mmol/L", "食後採血 血糖140 mg/dL", "食前"),
+    ("採血 Cr 1.0 mg/dL", "2日後の食後採血 血糖140 mg/dL", "食後"),
+])
+def test_measurements_in_one_sentence_cannot_share_unbound_date_or_condition(first, second, condition):
+    quote = f"本人は2026-10-01の{first} {second}。"
+    result = _view([_single(1, "血糖", "140", "mg/dL", quote, condition=condition)])
+    assert result["series"] == [] and len(result["unconfirmed"]) == 1
+
+
+def test_single_glucose_reading_keeps_its_own_condition_and_date():
+    quote = "本人は2026-10-01の食後採血 血糖140 mg/dL。"
+    result = _view([_single(1, "血糖", "140", "mg/dL", quote, condition="食後")])
+    assert result["series"] and not result["unconfirmed"]
+
+
 def test_condition_from_a_different_sentence_cannot_be_attached_to_measurement():
     item = _block(1, "2026-10-01")[0]
     item["quote"] += "別の検査は食後。"
