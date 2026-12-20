@@ -1370,7 +1370,12 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
     if (actorWarning) footer.append(chip(`押した人 ${actorWarning}`, "warn"));
     if (row.stamps.refresh_failed) footer.append(chip(`スタンプ 再${acquisitionLabel("fetch_failed")}`, "warn"));
   } else if (stampLine) footer.append(stampLine);
-  if (row.stamps?.self) footer.append(chip(`自分のスタンプ ${row.stamps.self}`, "info"));
+  if (row.stamps?.self) {
+    const mine = chip("自分のスタンプ ", "info");
+    mine.classList.add("stamp-mine");
+    mine.append(stampValue(row.stamps.self));
+    footer.append(mine);
+  }
   if (row.body_text && !row.body_complete && row.body_state !== "deleted") footer.append(chip("本文は一部未取得です", "warn"));
   if ((detailed || !row.last_reply) && row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
   const viewed = physicianChip(row.physician_viewed, detailed);
@@ -1380,7 +1385,7 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   const collab = typeof postCollabButtons === "function" ? postCollabButtons(row, room) : null;
   if (stamp || request || collab) content.append(el("div", null, "post-commands", stamp, request, collab));
   if (foldActors) content.append(el("details", null, "post-note stamp-actors",
-    el("summary", "スタンプの内訳と押した人"), stampLine, ...stampNotes));
+    el("summary", "押した人", null, ...row.stamps.counts.map(({emoji, count}) => stampValue(emoji, count))), stampLine, ...stampNotes));
   else content.append(...stampNotes);
   article.append(content); return article;
 }

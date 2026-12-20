@@ -656,16 +656,57 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .post-commands { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-top: 4px; }
 .stamp-picker { min-width: 0; font-size: var(--fs-sm); color: var(--ink); }
 .stamp-picker:has(details[open]), .stamp-picker:has(.stamp-status:not([hidden])) { flex-basis: 100%; }
-.stamp-picker summary {
-  color: var(--accent-ink); background: var(--accent-soft); border: 1px solid var(--accent);
-  border-radius: var(--radius-sm); padding: 6px 10px; font-weight: 600; min-height: var(--control);
-  width: fit-content; max-width: 100%; line-height: 1.55; cursor: pointer;
+/* MCS ご利用ガイド 基本操作 p.8「リアクションアイコンを押す」の操作欄の5画像。
+   https://about.medical-care.net/html/usersguide/download/pdf/mcs_guide.pdf#page=8
+   One authenticated, local 266×32 strip. Only these symbols are included. */
+.stamp-viewed, [data-stamp-kind="viewed"] { --stamp-x: 7.05%; }
+.stamp-accepted, [data-stamp-kind="accepted"] { --stamp-x: 29.7%; }
+.stamp-thanked, [data-stamp-kind="thanked"] { --stamp-x: 52.14%; }
+.stamp-good, [data-stamp-kind="good"] { --stamp-x: 74.8%; }
+.stamp-completed, [data-stamp-kind="completed"] { --stamp-x: 97.44%; }
+.stamp-image, .stamp-button[data-stamp-kind]::before {
+  display: inline-block; flex: none; width: 1em; height: 1em; border-radius: 3px;
 }
-.stamp-picker summary:hover { text-decoration: underline; text-underline-offset: .15em; }
-.stamp-picker details[open] > summary { margin-bottom: 6px; }
-.stamp-controls { display: flex; gap: 6px; flex-wrap: wrap; padding-bottom: 4px; }
-.stamp-button { padding-inline: 10px; }
-.stamp-cancel { color: var(--danger); }
+.stamp-image { object-fit: cover; object-position: var(--stamp-x) center; }
+.stamp-image[hidden], .stamp-preview.stamp-image-missing { display: none; }
+.stamp-image-missing .stamp-count-name {
+  position: static; width: auto; height: auto; margin: 0; clip-path: none; overflow: visible;
+}
+.stamp-button[data-stamp-kind]::before {
+  content: ""; background: white url("mcs-reactions.png") var(--stamp-x) center / 831.25% 100% no-repeat;
+}
+.stamp-picker summary {
+  display: inline-flex; gap: 5px; align-items: center; list-style: none; flex-wrap: wrap;
+  color: var(--accent-ink); background: var(--bg); border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm); padding: 3px 7px; font-weight: 600; min-height: 34px;
+  max-width: 100%; line-height: 1.4; cursor: pointer;
+}
+.stamp-picker summary::-webkit-details-marker { display: none; }
+.stamp-picker summary::after {
+  content: ""; width: 6px; height: 6px; margin: -3px 2px 0; transform: rotate(45deg);
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+}
+.stamp-picker summary:hover, .stamp-picker details[open] > summary { border-color: var(--accent); background: var(--accent-soft); }
+.stamp-picker details[open] > summary::after { transform: rotate(225deg); margin-top: 3px; }
+.stamp-picker details[open] .stamp-preview { display: none; }
+.stamp-preview { display: inline-flex; gap: 2px; }
+.stamp-image { font-size: 17px; }
+.stamp-value { display: inline-flex; gap: 3px; align-items: center; vertical-align: middle; }
+.stamp-actors > summary .stamp-value { margin-inline-start: 6px; }
+.post-content:has(> :is(.post-commands, .chat-footer-keep) > .stamp-selected .stamp-status[hidden]) > .post-footer .stamp-mine { display: none; }
+.stamp-controls {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 44px), 1fr));
+  gap: 0; max-width: 276px; padding-block: 4px;
+}
+.stamp-controls .stamp-button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  padding: 3px 0; font-size: .75rem; letter-spacing: -.04em; min-height: 46px; min-width: 0; line-height: 1.25;
+  white-space: normal; overflow-wrap: anywhere; border-color: transparent;
+}
+.stamp-controls .stamp-button::before { font-size: 23px; }
+.stamp-controls .stamp-button:hover { border-color: var(--accent); background-color: var(--accent-soft); }
+.stamp-controls .stamp-cancel { color: var(--danger); border-color: var(--line); }
+@media (any-pointer: coarse) { .stamp-picker summary { min-height: 44px; } }
 .stamp-status { padding: 6px 10px; background: var(--info-bg); color: var(--info-ink); border-radius: var(--radius-sm); }
 .stamp-recheck { display: block; margin-top: 4px; }
 .stamp-status:is([data-state="unknown"], [data-state="refused"], [data-state="rejected"]) { background: var(--warn-bg); color: var(--warn-ink); }

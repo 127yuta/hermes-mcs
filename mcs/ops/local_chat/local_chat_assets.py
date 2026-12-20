@@ -24,6 +24,7 @@ _SCRIPTS = (
 )
 _STYLES = ("style.css", "mcs.css", "homecare.css", "patient_profile.css")
 FILES = {"": ("index.html", _HTML),
+         "mcs-reactions.png": ("mcs-reactions.png", "image/png"),
          **{name: (name, _JS) for name in _SCRIPTS},
          **{name: (name, _CSS) for name in _STYLES}}
 BUNDLES = {"workspace.js": _JS, "workspace.css": _CSS}

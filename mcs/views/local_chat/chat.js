@@ -337,7 +337,7 @@ function chatFoldTiers(content, compact = false) {
   if (commands) {
     // One direct path to stamps at every density, including replies.
     const direct = [".stamp-picker", ".stamp-unavailable"];
-    if (!compact) direct.push(".chat-save", ".chat-reviewed-toggle");
+    if (!compact) direct.unshift(".chat-save", ".chat-reviewed-toggle");
     for (const selector of direct) {
       const node = commands.querySelector(selector);
       if (node) keep.append(node);

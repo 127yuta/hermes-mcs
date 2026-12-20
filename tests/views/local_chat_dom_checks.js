@@ -1090,7 +1090,7 @@ async function checkMcsData() {
   assert.equal(replyText(3, false).split("未取得の返信").length, 2);
   assert.match(plain, /@自分宛て/); assert.doesNotMatch(plain, /ピン留め|ブックマーク/);
   assert.match(plain, /変更を検知（取得側の観測 /); assert.doesNotMatch(plain, /削除を観測/);
-  assert.match(plain, /自分のスタンプ 👍/);
+  assert.match(plain, /自分のスタンプ\s+いいね/);
   assert.match(detailed, /押した人（古い情報）: 👍 合成 医師/);
   assert.equal(texts(run("urgencyChips")({level: "low", label: null, review_label: null})), "");
   const complete = run("post")({...row, stamp_line: "スタンプ 👍1",
@@ -10638,6 +10638,19 @@ async function checkLocalStampControls() {
     assert.equal(Boolean(unavailable.querySelector(".stamp-picker")), false);
   } finally {cs.density = oldDensity;}
   // The snapshot names one's own stamp by its emoji: that kind is not offered again, and it can be taken back.
+  const menu = run("localStampControls")(observed);
+  assert.equal(menu.querySelector("summary").querySelectorAll(".stamp-image").length, 5);
+  const kinds = ["viewed", "accepted", "thanked", "good", "completed"];
+  const icons = ["👀", "🙆", "🙏", "👍", "✅"];
+  for (const [i, self] of icons.entries()) {
+    const selected = run("localStampControls")({...observed, stamps: {...observed.stamps, self}});
+    assert.ok(selected.querySelector("summary").querySelector(".stamp-" + kinds[i]));
+    assert.match(content(selected.querySelector("summary")), /✓/);
+    const options = selected.querySelectorAll(".stamp-button");
+    assert.deepEqual(options.map(option => option.dataset.stampKind), kinds);
+    assert.equal(options[i].textContent, "取り消し");
+    assert.ok(options[i].getAttribute("aria-label").includes(buttonTexts(controls(""))[i]));
+  }
   const viewed = buttonTexts(controls("👀"));
   assert.ok(viewed.includes("取り消し"), "own 見ました can be cancelled");
   assert.ok(!viewed.includes("見ました"), "own 見ました is not offered again");

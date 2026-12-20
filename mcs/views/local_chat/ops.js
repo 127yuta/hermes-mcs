@@ -79,6 +79,38 @@ function syncStampControls(root) {
     }
   }
 }
+// The five original images share one local sprite. Text remains usable without images.
+function stampIcon(kind) {
+  const img = el("img", null, "stamp-image stamp-" + kind, {alt: "", "aria-hidden": "true"});
+  img.onerror = () => {
+    // Names are already visible on the choices. Show the name beside a bare count as well.
+    img.parentElement?.classList.add("stamp-image-missing");
+    img.hidden = true;
+  };
+  img.src = "mcs-reactions.png";
+  return img;
+}
+const stampByEmoji = new Map(Object.entries(stampKinds).map(([kind, [label, emoji]]) => [emoji, {kind, label}]));
+function stampValue(emoji, count) {
+  const known = stampByEmoji.get(emoji);
+  if (!known) return el("span", [emoji, count].join(""));
+  const text = count == null ? known.label : String(count);
+  return el("span", null, "stamp-value", {title: known.label}, stampIcon(known.kind),
+    count == null ? null : el("span", known.label, "stamp-count-name sr-only"), el("span", text));
+}
+function stampSummary(box, self) {
+  const toggle = box.querySelector("summary");
+  const selected = stampByEmoji.get(self);
+  box.classList.toggle("stamp-selected", Boolean(selected));
+  toggle.replaceChildren(el("span", "スタンプ"));
+  if (selected) {
+    toggle.append(stampIcon(selected.kind), el("span", selected.label + " ✓"));
+  } else {
+    toggle.append(el("span", null, "stamp-preview", Object.keys(stampKinds).map(stampIcon)));
+  }
+  const hint = selected ? `、自分のスタンプは「${selected.label}」` : "";
+  toggle.setAttribute("aria-label", `スタンプを選ぶ（${box.dataset.subject}${hint}）`);
+}
 function buildStampControls(row, room) {
   // A session restriction repeats on every card. Leave the cause in view and fold the instructions.
   const restriction = stampRestriction();
@@ -94,26 +126,30 @@ function buildStampControls(row, room) {
   else if (row.stamps.own_state === "unknown") problem = "自分のスタンプを特定できません。MCSの元の投稿で確認してください。";
   else if (!row.generation_id) problem = "投稿の取得時点が不明です。画面を読み直してからスタンプを選んでください。";
   if (problem) return el("span", problem, "stamp-unavailable");
-  const box = el("div", null, "stamp-picker"), options = el("details"), toggle = el("summary", "スタンプ");
+  const box = el("div", null, "stamp-picker"), options = el("details"), toggle = el("summary");
   const choices = el("div", null, "stamp-controls"), status = el("div", null, "stamp-status");
   const key = `${row.project_id}/${row.message_id}`;
   box.dataset.stampKey = key;
   box.dataset.subject = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
-  toggle.setAttribute("aria-label", `スタンプを選ぶ（${box.dataset.subject}）`);
   status.hidden = true; status.setAttribute("role", "status");
   options.append(toggle, choices);
   box.append(options, status);
   const self = row.stamps.self || "";
-  function add(kind, label) {
-    const button = el("button", label, kind ? "button stamp-button" : "button stamp-button stamp-cancel");
+  stampSummary(box, self);
+  function add(kind, name, cancel) {
+    const label = cancel ? "取り消し" : name;
+    const button = el("button", label, cancel ? "button stamp-button stamp-cancel" : "button stamp-button");
     button.type = "button";
-    button.onclick = () => sendLocalStamp(row, kind, label, box, room);
+    if (kind) button.dataset.stampKind = kind;
+    if (cancel) {
+      button.setAttribute("aria-label", name ? `押した「${name}」を取り消し` : "自分のスタンプを取り消し");
+      button.title = button.getAttribute("aria-label");
+    }
+    button.onclick = () => sendLocalStamp(row, cancel ? null : kind, label, box, room);
     choices.append(button);
   }
-  for (const [kind, [label, emoji]] of Object.entries(stampKinds)) {
-    if (!self.includes(emoji)) add(kind, label);
-  }
-  if (self) add(null, "取り消し");
+  for (const [kind, [name, emoji]] of Object.entries(stampKinds)) add(kind, name, self === emoji);
+  if (self && !stampByEmoji.has(self)) add(null, null, true);
   if (stampGeneration !== state.generation) {
     stampGeneration = state.generation;
     for (const [id, sent] of stampAttempts) {
@@ -136,9 +172,7 @@ function syncStampAttempt(box) {
   status.hidden = true;
   delete status.dataset.state;
   for (const button of box.querySelectorAll(".stamp-button")) button.disabled = false;
-  const toggle = box.querySelector("summary");
-  toggle.textContent = "スタンプ";
-  toggle.setAttribute("aria-label", `スタンプを選ぶ（${box.dataset.subject}）`);
+  stampSummary(box, stampSources.get(box)?.row.stamps?.self);
 }
 
 async function sendLocalStamp(row, kind, label, box, room) {
@@ -154,7 +188,8 @@ async function sendLocalStamp(row, kind, label, box, room) {
     title: action, accept: action,
     fields: [["患者", patientIdentity(row.project_id, postPatient(row, room))],
       [subject, [row.sender_name, postTime(row.posted_at_ts)].filter(Boolean).join("　")],
-      ["操作者", user.name], ["現在のスタンプ", previous || "なし"]],
+      ["操作者", user.name], ["現在のスタンプ", previous ? stampValue(previous) : "なし"],
+      ...(kind ? [["送信するスタンプ", stampValue(stampKinds[kind][1])]] : [])],
     description: "共有のMCSアカウントで操作します。理由と操作者が記録に残ります。",
     reason: {label: "理由（必須・200文字以内）", limit: 200},
   });

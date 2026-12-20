@@ -899,6 +899,11 @@ def test_resident_static_page_preserves_script_and_style_order_with_two_requests
     assert js == b"\n;\n".join((chat.ASSETS / name).read_bytes() for name in _SCRIPT_ORDER)
     css, mime, _ = assets.content("workspace.css", True, [])
     assert mime.startswith("text/css")
+    assert b'url("mcs-reactions.png")' in css
+    for resident in (True, False):
+        strip, media, _ = assets.content("mcs-reactions.png", resident, [])
+        assert media == "image/png" and strip.startswith(b"\x89PNG\r\n\x1a\n")
+        assert (int.from_bytes(strip[16:20], "big"), int.from_bytes(strip[20:24], "big")) == (266, 32)
     assert css == b"\n".join((chat.ASSETS / name).read_bytes() for name in ("style.css", "mcs.css", "homecare.css", "patient_profile.css"))
     assert assets.content("", False, ["gzip"])[0] == (chat.ASSETS / "index.html").read_bytes()
     assert assets.content("app.js", True, ["gzip"])[0] == (chat.ASSETS / "app.js").read_bytes()

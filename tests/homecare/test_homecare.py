@@ -934,7 +934,7 @@ def test_private_viewer_requires_both_identities_and_denies_every_record_write(s
     assert resident_request(server, "GET", "/api/session", login="other@example.invalid")[0] == 403
     assert resident_request(server, "GET", "/enroll", login="other@example.invalid")[0] == 403
     assert resident_request(server, "GET", "/api/patients")[0] == 403
-    for asset in ("/app.js", "/workspace.js", "/workspace.css"):
+    for asset in ("/app.js", "/workspace.js", "/workspace.css", "/mcs-reactions.png"):
         assert resident_request(server, "GET", asset)[0] == 403
     cookie, _staff = enroll_session(server)
     status, page = resident_request(server, "GET", "/", cookie=cookie)
@@ -1008,7 +1008,7 @@ def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     assert resident_request(server, "GET", "/")[1] == chat.UNREGISTERED
     assert resident_request(server, "GET", "/api/patients")[1] == chat.UNREGISTERED
     for path in ("/api/hc/staff", "/api/hc/patients", "/api/hc/days?from=2026-11-24", "/app.js",
-                 "/workspace.js", "/workspace.css"):
+                 "/workspace.js", "/workspace.css", "/mcs-reactions.png"):
         assert resident_request(server, "GET", path)[0] == 403
     # Pre-authentication the session answer carries neither CSRF nor any record.
     status, data = resident_request(server, "GET", "/api/session")
