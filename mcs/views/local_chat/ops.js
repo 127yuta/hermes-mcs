@@ -16,7 +16,11 @@ const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタ�
 // A timeline copy and its open detail can both show the same post. Keep only the
 // outcome for this page in memory. No reason, name or command ID is kept here.
 const stampAttempts = new Map();
-function renderStampAttempt(box, attempt, recheck = null) {
+// Keep a receipt check available to replacement cards only for the lifetime of the same attempt.
+const stampRechecks = new WeakMap();
+let stampGeneration = null;
+function renderStampAttempt(box, attempt) {
+  const recheck = stampRechecks.get(attempt);
   const choices = box.querySelector(".stamp-controls");
   for (const button of choices.querySelectorAll("button")) button.disabled = attempt.locked;
   const status = box.querySelector(".stamp-status");
@@ -73,6 +77,12 @@ function localStampControls(row, room = null) {
     if (!self.includes(emoji)) add(kind, label);
   }
   if (self) add(null, "取り消し");
+  if (stampGeneration !== state.generation) {
+    stampGeneration = state.generation;
+    for (const [id, sent] of stampAttempts) {
+      if (!sent.pending && sent.generation !== stampGeneration) stampAttempts.delete(id);
+    }
+  }
   const attempt = stampAttempts.get(key);
   if (attempt && (attempt.pending || attempt.generation === state.generation)) renderStampAttempt(box, attempt);
   else stampAttempts.delete(key);
@@ -100,10 +110,11 @@ async function sendLocalStamp(row, kind, label, box, room) {
   if (!reason || !current() || stampAttempts.get(key)?.locked) return;
   const update = (status, message, pending = false, recheck = null) => {
     const attempt = {message, state: status, label, pending, locked: status !== "refused", generation: state.generation};
+    if (recheck) stampRechecks.set(attempt, recheck);
     if (attempt.locked) stampAttempts.set(key, attempt);
     else stampAttempts.delete(key);
     const copies = new Set([box, ...document.querySelectorAll(".stamp-picker")]);
-    for (const copy of copies) if (copy.dataset.stampKey === key) renderStampAttempt(copy, attempt, recheck);
+    for (const copy of copies) if (copy.dataset.stampKey === key) renderStampAttempt(copy, attempt);
   };
   box.querySelector("summary").focus({preventScroll: true});
   update("pending", "送信を受け付けたか確認しています…", true);

@@ -10381,7 +10381,9 @@ async function checkLocalStampSend() {
     checks.push([route, options?.method || "GET"]);
     return reply({state: checks.length === 1 ? "queued" : "confirmed"});
   };
-  const retry = button(box, "送信結果を再確認");
+  const refreshed = run("localStampControls")(row);
+  const retry = button(refreshed, "送信結果を再確認");
+  assert.ok(retry, "a redraw of the same snapshot keeps the receipt check");
   await Promise.all([retry.onclick(), retry.onclick()]);
   assert.equal(checks.length, 1);
   assert.match(statusOf(box)[0].textContent, /まだ送信結果が届いていません/);
