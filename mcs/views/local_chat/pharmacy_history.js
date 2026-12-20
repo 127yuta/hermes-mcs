@@ -9,11 +9,6 @@ function rxLineCount(line) {
   const count = prn ? line.times ?? line.days : line.days;
   return count ? `${count}${prn ? "回分" : "日分"}` : "";
 }
-const RX_QUANTITY = new Intl.NumberFormat("ja-JP", {useGrouping: false, maximumSignificantDigits: 17});
-function rxQuantity(amount, unit) {
-  const gap = /^[\p{N}.．,，]/u.test(unit || "") ? " " : "";
-  return RX_QUANTITY.format(amount) + gap + (unit || "");
-}
 function rxDose(line) {
   const total = line.total_quantity == null ? "" : "総量 " + rxQuantity(line.total_quantity, line.total_unit);
   return [line.dose, total].filter(Boolean).join(" ／ ");

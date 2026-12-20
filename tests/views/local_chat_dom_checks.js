@@ -20687,8 +20687,13 @@ async function checkPrescriptionPrnTotal() {
       ["０．１ｍｇ", 0.3], ["1.5 mL", 4.5]]) {
       h.type(precise, input, line.dose);
       assert.equal(Number(line.total_quantity.value), expected, input);
+      assert.doesNotMatch(line.total_quantity.value, /e/i);
       assert.ok(!h.run("rxProblems")(precise).some(issue => issue.input === line.total_quantity));
     }
+    const small = h.run("rxForm")(1, {...old, lines: [{...old.lines[0], total_quantity: 3e-8, total_unit: "mg",
+      daily_quantity: 1e-8, quantity_unit: "mg"}]}, () => {}).grid.rows()[0];
+    assert.equal(small.more.daily_quantity.value, "0.00000001");
+    assert.equal(small.inputs.total_quantity.value, "0.00000003");
     for (const unclear of ["1錠まで", "1錠／回", "1錠と半錠", "1mg/kg", "1錠以下", "0錠"]) {
       h.type(precise, unclear, line.dose);
       assert.equal(line.total_quantity.value, "", unclear);

@@ -51,6 +51,12 @@ function rxRpNumbers(lines) {
     return current;
   });
 }
+// Keep the same decimal notation for the fields, the confirmation and the history.
+const RX_QUANTITY = new Intl.NumberFormat("ja-JP", {useGrouping: false, maximumSignificantDigits: 17});
+function rxQuantity(amount, unit) {
+  const gap = /^[\p{N}.．,，]/u.test(unit || "") ? " " : "";
+  return RX_QUANTITY.format(amount) + gap + (unit || "");
+}
 // ``{amount, unit}`` of a plain dose such as 「1錠」 or 「0.5 錠」; null for anything else (pharmacy_rp.dose_amount).
 const RX_PLAIN_UNITS = new Set("錠 包 枚 カプセル mg g mL ml 単位 本 瓶 袋 μg mcg 滴 管 個".split(" "));
 function rxDoseAmount(dose, count = 1, checkUnit = null) {
@@ -86,7 +92,8 @@ function rxNotify(node, {byStaff = false} = {}) {
 const rxByStaff = event => !event?.rxFilled || event.rxByStaff === true;
 const rxInput = (row, key) => row.querySelector(`[name="${key}"]`);
 function rxControl(name, value, label, attrs = {}) {
-  const input = el("input", null, "", {name, value: value == null ? "" : String(value), autocomplete: "off", ...attrs});
+  const text = typeof value === "number" && attrs.inputMode === "decimal" ? rxQuantity(value) : String(value ?? "");
+  const input = el("input", null, "", {name, value: text, autocomplete: "off", ...attrs});
   input.setAttribute("aria-label", label);
   Object.assign(input, RX_INPUT[name] || {});
   return input;

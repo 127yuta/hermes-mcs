@@ -605,7 +605,7 @@ function rxGrid(record, options = {}) {
       if (single && !single.dailyManual && values.daily_quantity != null && !single.more.daily_quantity.value && !single.more.quantity_unit.value) {
         single.dailyCount = values.per_day ?? null;
         if (!dailyCountChanged(single)) {
-          single.more.daily_quantity.value = String(values.daily_quantity);
+          single.more.daily_quantity.value = rxQuantity(values.daily_quantity);
           single.more.quantity_unit.value = values.quantity_unit || "";
           single.autoDaily = true;
         }
@@ -854,7 +854,7 @@ function rxGrid(record, options = {}) {
           row.parts.auto.textContent = "";
           continue;
         }
-        total.value = String(calculated.amount);
+        total.value = rxQuantity(calculated.amount);
         if (!row.unitEntered) unit.value = calculated.unit;
         row.totalAuto = true;
         row.parts.auto.textContent = "回数×1回量";
