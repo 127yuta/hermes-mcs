@@ -467,7 +467,7 @@ def restore_tx(db, prescription_id, note, *, expected_version, actor):
                "superseded_by=NULL,version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (time.time(), prescription_id, expected_version))
     after = prescription(db, prescription_id)
-    audit(db, actor, "pharmacy.prescription.restore", prescription_id, before, after)
+    audit(db, actor, "pharmacy.prescription.restore", prescription_id, before, {**after, "reason": note})
     return after
 
 

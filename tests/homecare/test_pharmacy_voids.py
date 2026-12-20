@@ -1,4 +1,6 @@
 """Prescription voids: rows stay with their reason, calculations drop them, restores need a note."""
+import json
+
 import pytest
 
 import homecare_catalog
@@ -62,6 +64,25 @@ def test_a_void_keeps_the_row_drops_the_calculations_and_restores(db):
         prescriptions.restore(db, latest["prescription_id"], "もう一度", expected_version=3, actor=actor)
     kinds = [row["kind"] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.prescription.%'")]
     assert "pharmacy.prescription.void" in kinds and "pharmacy.prescription.restore" in kinds
+
+
+def test_restore_reason_is_audited_separately_from_the_prescription_note(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    created = pharmacy_api.write(db, "prescription.create", {"values": {
+        "patient_id": patient, "issued_on": "2026-11-20", "note": "合成の処方メモ", "lines": [{"drug_name": "合成錠"}]}},
+        actor=actor, registry=REGISTRY)["record"]
+    target = {"id": created["prescription_id"]}
+    pharmacy_api.write(db, "prescription.void", {**target, "expected_version": 1, "kind": "other", "note": "合成の取消理由"},
+                       actor=actor, registry=REGISTRY)
+    restored = pharmacy_api.write(db, "prescription.restore", {**target, "expected_version": 2, "note": "  合成の復元理由  "},
+                                  actor=actor, registry=REGISTRY)["record"]
+    assert restored["note"] == created["note"] and "reason" not in restored
+    assert prescriptions.for_patient(db, patient) == [restored]
+    event = db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='pharmacy.prescription.restore' "
+                       "AND entity_id=?", (target["id"],)).fetchone()
+    assert json.loads(event["before_json"])["void_note"] == "合成の取消理由"
+    assert json.loads(event["after_json"]) == {**restored, "reason": "合成の復元理由"}
 
 
 def test_the_void_input_checks(db):
