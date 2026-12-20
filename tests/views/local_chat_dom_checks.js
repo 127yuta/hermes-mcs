@@ -7825,7 +7825,25 @@ async function checkChatC5EntriesEverywhere() {
     filters.listeners.keydown(escape);
     assert.equal(filters.hidden, true);
     assert.equal(document.activeElement, toggle);
+    const expand = phone.querySelector(".chat-read-toggle");
+    const name = phone.querySelector(".chat-col-title-button");
+    assert.equal(expand.hidden, false);
+    const place = phone.querySelector(".chat-col-posts");
+    place.scrollTop = 132;
+    expand.click();
+    assert.equal(document.body.classList.contains("chat-reading"), true);
+    assert.equal(expand.textContent, "戻す");
+    assert.equal(phone.querySelector(".chat-read-refresh").hidden, false);
+    assert.equal(filters.contains(phone.querySelector(".chat-col-close")), true);
+    assert.equal(phone.querySelector(".chat-col-title-button"), name);
+    assert.equal(place.scrollTop, 132);
+    expand.click();
+    assert.equal(document.body.classList.contains("chat-reading"), false);
+    assert.equal(phone.querySelector(".chat-col-head").contains(phone.querySelector(".chat-col-close")), true);
+    expand.click();
     chatBreakpoint.change(false);
+    assert.equal(document.body.classList.contains("chat-reading"), false);
+    assert.equal(expand.hidden, true);
     assert.ok(phone.querySelector(".chat-col-head").contains(entries("p101")));
     assert.equal(phone.querySelectorAll(".chat-density").length, 1);
   } finally {

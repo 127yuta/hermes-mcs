@@ -26,6 +26,7 @@ const shell = {
   },
   setMode(mode, view = "") {
     shell.placePatients();
+    if (mode !== "chats") document.body.classList.remove("chat-reading");
     document.body.dataset.mode = mode; document.body.dataset.view = view;
     if (view !== "mcs") $("refresh").removeAttribute("aria-description");
     shell.placeBoardControls?.();

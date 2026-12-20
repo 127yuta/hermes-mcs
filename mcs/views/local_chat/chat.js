@@ -718,16 +718,28 @@ const CHAT_QUICK = [["medication", "薬剤"], ["condition", "状態"], ["measure
 // Keep one set of controls and listeners when rotating a phone or resizing a desktop.
 function syncChatFilterLayout(cs, mobile) {
   const els = cs.filterEls;
-  if (!els || els.mobile === mobile) return;
+  const reading = mobile && document.body.classList.contains("chat-reading");
+  if (!els || (els.mobile === mobile && els.reading === reading)) return;
+  const enteringPhone = mobile && !els.mobile;
   els.mobile = mobile;
-  if (mobile) {
-    els.tools.append(...els.moves.map(move => move.node));
-    els.bar.hidden = true;
-  } else {
-    for (const {node, next} of [...els.moves].reverse()) els.head.insertBefore(node, next);
+  els.reading = reading;
+  for (const {node, next} of [...els.moves].reverse()) {
+    if (node.parentNode !== els.head) els.head.insertBefore(node, next);
   }
+  if (mobile) {
+    for (const {node, patientAction} of els.moves) {
+      if (!patientAction || reading) els.tools.append(node);
+    }
+  }
+  if (enteringPhone || reading) els.bar.hidden = true;
   els.tools.hidden = !mobile;
-  els.toggle.textContent = mobile ? "絞込み・表示" : "絞込み";
+  els.expand.hidden = !mobile;
+  if (mobile && !cs.feed && !reading) els.head.firstElementChild.after(els.expand);
+  else if (els.refresh.nextElementSibling !== els.expand) els.refresh.after(els.expand);
+  els.expand.textContent = reading ? "戻す" : "広げる";
+  els.expand.setAttribute("aria-label", reading ? "元の表示に戻す" : "投稿欄を広げる");
+  els.refresh.hidden = !reading;
+  els.toggle.textContent = reading ? "絞込み" : mobile ? "絞込み・表示" : "絞込み";
   els.toggle.setAttribute("aria-expanded", String(!els.bar.hidden));
   syncChatFilterBar(cs);
 }
@@ -2913,7 +2925,16 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     toggle.click();
     toggle.focus();
   });
-  head.append(toggle);
+  const expand = el("button", null, "chat-read-toggle text-button", {type: "button"});
+  expand.onclick = () => {
+    if (hc.mode !== "chats" || !mobileColumns()) return;
+    document.body.classList.toggle("chat-reading", !document.body.classList.contains("chat-reading"));
+    syncChatMobileVisibility();
+  };
+  const refresh = el("button", null, "chat-read-refresh text-button",
+    {type: "button", "aria-label": "更新", title: "更新"}, icon("refresh"));
+  refresh.onclick = () => $("refresh").click();
+  head.append(toggle, refresh, expand);
   // What is applied stays in the head while the bar is folded, with a one-tap release.
   const activeText = el("span", null, "chat-filter-active-text");
   const release = el("button", "解除", "text-button chat-filter-clear", {type: "button"});
@@ -2923,10 +2944,15 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   const shortcuts = new Map(CHAT_QUICK.map(([key, label]) => [key, chatFilterButton(cs, key, label)]));
   const quick = el("div", null, "chat-quick-filters", {role: "group", "aria-label": "読込み済みの投稿を絞り込み"}, ...shortcuts.values());
   const density = head.querySelector(".chat-density");
-  const moves = [...head.children].filter(node => node === density ||
-    node.matches(".chat-feed-views") || node.matches(".chat-deck-entries") || node.matches(".chat-timeline-link"))
-    .map(node => ({node, next: node.nextElementSibling}));
-  cs.filterEls = {bar: filters, more: moreFilters, moreRow, active, activeText, reasons, quick, shortcuts, head, tools, toggle, moves};
+  const moves = [];
+  for (const node of head.children) {
+    const patientAction = node.matches(".chat-review-open") || node.matches(".chat-patient-info") || node.matches(".chat-col-close");
+    if (patientAction || node === density || node.matches(".chat-feed-views") ||
+        node.matches(".chat-deck-entries") || node.matches(".chat-timeline-link")) {
+      moves.push({node, next: node.nextElementSibling, patientAction});
+    }
+  }
+  cs.filterEls = {bar: filters, more: moreFilters, moreRow, active, activeText, reasons, quick, shortcuts, head, tools, toggle, expand, refresh, moves};
   syncChatFilterLayout(cs, mobileColumns());
   // 「前回の訪問からの変化」: the visit sheet's own read, reused inside the column. The
   // evidence posts open in the detail reader; a shared facility room never attributes
@@ -3017,6 +3043,7 @@ function chatObserveColumn(cs) {
 // Mobile visibility: only the active column is shown; hidden columns must not be focusable.
 function syncChatMobileVisibility() {
   const mobile = mobileColumns();
+  if (!mobile) document.body.classList.remove("chat-reading");
   const deck = $("timeline");
   // A maximized column that closed or left the scope leaves nothing maximized.
   if (chatWorkspace.maximized && (!chatWorkspace.columns.includes(chatWorkspace.maximized) ||
@@ -4202,7 +4229,7 @@ function updateChatHeading() {
   if (hc.mode !== "chats") return;
   const count = chatWorkspace.columns.length - 1;
   const scope = hc.enabled && hc.scope !== "all" ? "選択範囲内" : "";
-  shell.heading("チャット", [scope, count && `患者の列 ${count}件`].filter(Boolean).join(" · "));
+  shell.heading("チャット", [scope, !mobileColumns() && count && `患者の列 ${count}件`].filter(Boolean).join(" · "));
 }
 
 // The invite at the deck's end: the empty width is where patient columns open.
@@ -4322,6 +4349,7 @@ async function showChats(options = {}) {
 // Crossing the phone breakpoint changes which columns are shown, so it changes what reads.
 chatMobile?.addEventListener?.("change", () => {
   if (hc.mode !== "chats") return;
+  updateChatHeading();
   syncChatMobileVisibility();
   chatDropHiddenReads();
   for (const key of chatWorkspace.columns) chatEnsureRead(chatColumn(key));

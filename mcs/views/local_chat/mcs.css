@@ -273,10 +273,29 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 /* Mobile: exactly one column, no horizontal travel. The patient name in the head opens
    the switcher sheet instead of swiping past another patient's posts. */
 @media (max-width: 899px) {
-  body[data-mode="chats"] #timeline { scroll-snap-type: none; gap: 0; overflow-x: hidden; }
+  body[data-mode="chats"] main#timeline-panel { padding: 2px 4px 0; }
+  body[data-mode="chats"] #timeline { scroll-snap-type: none; gap: 0; overflow-x: hidden; padding-bottom: 0; }
   body[data-mode="chats"] .chat-col { flex: 1 1 100%; min-width: 0; scroll-snap-align: none; }
   body[data-mode="chats"] .chat-invite { display: none; }
-  body[data-mode="chats"] #timeline .post:not(.chat-inline-reply) { padding: 11px 11px 10px; margin-bottom: 10px; }
+  body[data-mode="chats"] #timeline .post:not(.chat-inline-reply) { padding: 8px 9px 6px; margin-bottom: 6px; }
+  .chat-col-head :is(.chat-read-toggle, .chat-read-refresh) { min-width: 44px; min-height: 44px; font-size: var(--fs-sm); }
+  .chat-col-head .chat-read-refresh { display: grid; place-items: center; }
+  .chat-read-refresh .icon { width: 18px; height: 18px; }
+  /* Never hide navigation unless the return button is mounted. Keep scope and connection warnings. */
+  body[data-mode="chats"].chat-reading:has(.chat-col-active .chat-read-toggle:not([hidden])) {
+    --mobile-nav-height: env(safe-area-inset-bottom);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  body[data-mode="chats"].chat-reading:has(.chat-col-active .chat-read-toggle:not([hidden])) .app-bar,
+  body[data-mode="chats"].chat-reading:has(.chat-col-active .chat-read-toggle:not([hidden])) #page-head:not(:has(#snapshot-update:not([hidden]), #refresh.stale)) { display: none; }
+  body[data-mode="chats"]:has(#snapshot-update:not([hidden]), #refresh.stale) .chat-read-refresh { display: none; }
+  body.chat-reading .chat-col-head .chat-col-title { flex: 1 1 8em; }
+  body.chat-reading .chat-col-head { gap: 2px; padding-bottom: 0; }
+  body.chat-reading .chat-display-options .chat-col-close { width: auto; }
+  body.chat-reading .chat-display-options .chat-col-close .sr-only {
+    position: static; width: auto; height: auto; clip-path: none; clip: auto; white-space: normal;
+  }
+  body.chat-reading .chat-display-options .chat-col-close .icon { display: none; }
 }
 /* The deck tracks each column's own scroll offset. Keep that scroll port on
    narrow screens too, even where single-column ledger pages use the document. */
@@ -1022,7 +1041,7 @@ summary.chat-reply-quote-head time { margin-inline-start: 8px; }
   body[data-mode="chats"] .date-divider { position: static; margin-block: 6px; }
   .chat-col-posts { scroll-padding-block-start: 4px; }
   .chat-col-head { gap: 2px 5px; padding: 0 2px 4px; }
-  .chat-col-head .chat-col-title { flex: 1 0 100%; }
+  .chat-col-head .chat-col-title { flex: 1 0 calc(100% - 5em); }
   .chat-feed .chat-col-head .chat-col-title { flex: 1 1 8em; }
   .chat-col-head :is(.chat-filter-toggle, .chat-col-close, .chat-patient-info) { min-height: 44px; }
   .chat-col-head .chat-filter-toggle[aria-expanded="true"] { color: var(--bg); background: var(--accent); }
