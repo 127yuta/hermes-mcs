@@ -112,6 +112,29 @@ REPORT = """患者: 合成 花子 様
 """
 
 
+@pytest.mark.parametrize("name,field", [("enrollment", "note"), ("profile", "management_no")])
+def test_first_registration_conflicts_with_another_first_save_and_keeps_the_first_record(db, name, field):
+    actor = pharmacist(db)["staff_id"]
+    patient_id = patient(db, actor)["patient_id"]
+    route = f"cooperation/{name}"
+
+    def save(version, text):
+        return pharmacy_api.write(db, route + ".save", {
+            "values": {"patient_id": patient_id, field: text}, "expected_version": version}, actor=actor)["record"]
+
+    first = save(0, "合成先行")
+    assert first["version"] == 1
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        save(0, "合成後発")
+    for bad in (None, "0", False):
+        with pytest.raises(records.InvalidFields) as error:
+            save(bad, "合成不正")
+        assert error.value.fields == ["expected_version"]
+    stored = pharmacy_api.read(db, route, {"patient": str(patient_id)})["record"]
+    assert stored["version"] == 1 and stored[field] == "合成先行"
+    assert save(1, "合成更新")["version"] == 2
+
+
 def test_manual_enrollment_case_and_settlement_are_validated_versioned_and_audited(db):
     actor = pharmacist(db)
     row = patient(db, actor["staff_id"])

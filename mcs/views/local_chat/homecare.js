@@ -303,27 +303,31 @@ function adder(label, makeForm, open = false) {
   show(open);
   return {button, area, close};
 }
+// A person can discard a pending form and start another during either the write or the read-back.
+function sectionAdder(label, makeForm, reload) {
+  let generation = 0;
+  const add = adder(label, () => {
+    const opened = ++generation;
+    return makeForm(async () => {
+      await reload();
+      if (opened === generation) add.close();
+    });
+  });
+  return add;
+}
 // A register section: a wide card whose list redraws itself after a write; "＋ …" opens a new-record form above the list.
-// fill(body, reload, initial) can reuse data from the initial read; reload re-reads it after an existing record is saved and leaves the add form
+// fill(body, reload, initial, addForm) can reuse data from the initial read; reload re-reads it after an existing record is saved and leaves the add form
 // (and any draft in it) alone. add.form(added) builds the new-record form; `added` re-reads and then discards that form.
 function registerSection(title, fill, add = null) {
   const body = el("div", null, "hc-section-body");
   let addForm = null;
-  const reload = () => {if (!preserveEditors(body, reload, title)) return fill(body, reload, false);};
+  const reload = () => {if (!preserveEditors(body, reload, title)) return fill(body, reload, false, addForm);};
   if (add) {
-    // A person can discard the pending form and start another during either the write or the read-back.
-    let generation = 0;
-    addForm = adder(add.label, () => {
-      const opened = ++generation;
-      return add.form(async () => {
-        await reload();
-        if (opened === generation) addForm.close();
-      });
-    });
+    addForm = sectionAdder(add.label, add.form, reload);
     // A section can mark its create entries (e.g. to keep new registration off narrow screens).
     if (add.cls) {addForm.button.className += " " + add.cls; addForm.area.className += " " + add.cls;}
   }
-  fill(body, reload, true);
+  fill(body, reload, true, addForm);
   return card(title, addForm ? [addForm.area, body] : [body], {wide: true, actions: addForm ? [addForm.button] : []});
 }
 function historyPages(list, first, render, fetchPage, label, current) {

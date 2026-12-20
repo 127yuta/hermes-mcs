@@ -13057,6 +13057,7 @@ async function checkCoopEnrollmentDefault() {
     h.type(next, "preparing", next.querySelector('[name="status"]'));
     await next.onsubmit({preventDefault() {}});
     assert.equal(sent.op, "pharmacy/cooperation/enrollment.save");
+    assert.equal(sent.body.expected_version, 0);
     assert.equal(sent.body.values.backup_pharmacy_name, "合成新薬局");
     assert.equal(sent.body.values.patient_id, 2);
     const existing = open(3, {enrollment_id: 1, backup_pharmacy_name: "合成登録済み"}, () => {});
@@ -13083,10 +13084,86 @@ async function checkCoopEnrollmentDefault() {
   } finally {sandbox.hcPost = previousPost; h.restore();}
 }
 
+async function checkCoopDraftRaces() {
+  const h = rxWorkspaceHarness();
+  try {
+    const field = (box, key) => box.querySelector(`[name="${key}"]`);
+    const submit = form => form.onsubmit({preventDefault() {}});
+    let enrollment = {patient_id: 1, enrollment_id: 7, version: 3, status: "ended", ended_on: "2026-12-01", end_reason: "合成終了"};
+    let delay = false, release;
+    const read = async kind => {
+      if (kind.endsWith("/enrollment")) return delay ? new Promise(done => {release = done;}) : {record: enrollment};
+      if (kind.endsWith("/profile")) return {record: null, missing: ["管理番号"]};
+      return {items: [], more: false};
+    };
+    const section = h.run("coopPatientSection")(1, () => true, read);
+    await settle();
+    const add = button(section, "＋ 代行案件を登録する");
+    assert.equal(add.disabled, true);
+    button(section, "制度利用を編集").onclick();
+    const edit = field(section, "ended_on").closest("form");
+    h.type(edit, "active", field(edit, "status"));
+    await submit(edit);
+    assert.equal(h.posts.length, 0);
+    assert.match(content(edit), /連携終了日と終了理由/);
+    assert.equal(field(edit, "end_reason").value, "合成終了");
+    for (const key of ["ended_on", "end_reason"]) h.type(edit, "", field(edit, key));
+    h.writes["pharmacy/cooperation/enrollment.save"] = body => {
+      enrollment = {...enrollment, ...body.values, version: 4};
+      return {ok: true, data: {record: enrollment}};
+    };
+    delay = true;
+    const saving = submit(edit);
+    await settle();
+    assert.equal(h.posts[0][1].expected_version, 3);
+    button(section, "患者情報を登録").onclick();
+    const number = field(section, "management_no"), draft = number.closest("form");
+    h.type(draft, "合成123", number);
+    delay = false;
+    release({record: enrollment});
+    await saving;
+    assert.equal(field(section, "management_no"), number, "a late read must not remove the new draft");
+    assert.match(content(section), /再表示を保留/);
+    h.writes["pharmacy/cooperation/profile.save"] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+    await submit(draft);
+    assert.equal(h.posts.at(-1)[1].expected_version, 0);
+    assert.match(content(draft), /すでに更新/);
+    assert.equal(number.value, "合成123");
+    assert.equal(add.disabled, false);
+    add.onclick();
+    const request = field(section, "request_details"), form = request.closest("form");
+    h.type(form, "合成の依頼", request);
+    enrollment = {...enrollment, status: "ended", version: 5};
+    await submit(form);
+    assert.match(content(form), /連携が終了/);
+    assert.equal(request.value, "合成の依頼");
+    assert.equal(h.posts.length, 2, "ending the enrollment elsewhere prevents the new request");
+    // Closing an already saved form and starting the next one must outlive the previous refresh.
+    const direct = "＋ 直接連絡を記録";
+    let finish;
+    const addContact = h.run("sectionAdder")(direct, added => h.run("coopContactForm")(1, null, added),
+      () => new Promise(done => {finish = done;}));
+    addContact.button.onclick();
+    const contact = field(addContact.area, "subject").closest("form");
+    h.writes["pharmacy/cooperation/contact.create"] = body =>
+      ({ok: true, data: {record: {...body.values, contact_id: 23, version: 1}}});
+    const storing = submit(contact);
+    await settle();
+    addContact.close();
+    addContact.button.onclick();
+    const next = field(addContact.area, "subject");
+    h.type(next.closest("form"), "合成後発", next);
+    finish();
+    await storing;
+    assert.equal(field(addContact.area, "subject"), next);
+  } finally {h.restore();}
+}
+
 async function checkCooperationScreens() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   if (!run("Boolean(hc.modules.pharmacy)")) return;
   await checkCoopEnrollmentDefault();
+  await checkCoopDraftRaces();
   run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]');
   assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
   const requested = {case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"};

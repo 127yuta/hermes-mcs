@@ -86,8 +86,9 @@ function coopWrite(name, idField, transform = values => values) {
     : {op: `pharmacy/cooperation/${name}.create`, body: {values: transform(values)}};
 }
 function coopSave(name, patientId, transform = values => values) {
+  // These patient singletons start at version 1. Expecting 0 means nobody has registered one yet.
   return (current, values) => ({op: `pharmacy/cooperation/${name}.save`,
-    body: {values: {...transform(values), patient_id: patientId}, expected_version: current?.version ?? null}});
+    body: {values: {...transform(values), patient_id: patientId}, expected_version: current ? current.version : 0}});
 }
 
 function coopCaseValues(values) {
@@ -98,12 +99,12 @@ function coopCaseValues(values) {
   values.physician_requested = values.physician_requested === "yes" ? 1 : values.physician_requested === "no" ? 0 : null;
   return values;
 }
-function coopCaseForm(patientId, record, onSaved) {
+function coopCaseForm(patientId, record, onSaved, prepare = null) {
   const shaped = record ? {...record,
     physician_requested: record.physician_requested == null ? "unknown" : record.physician_requested ? "yes" : "no",
     base_amount: record.base_amount ?? "", transport_amount: record.transport_amount ?? 0, rate_percent: record.rate_percent ?? 150} : null;
   const form = recordForm("cooperation-case", COOP_CASE_FORM, shaped, onSaved, {
-    fixed: {patient_id: patientId}, createLabel: "代行案件を登録",
+    fixed: {patient_id: patientId}, createLabel: "代行案件を登録", prepare,
     idField: "case_id", request: coopWrite("case", "case_id", coopCaseValues),
     groups: coopGroups(COOP_CASE_FORM, [
       ["依頼", ["status", "requested_at", "needed_by", "urgency", "reason", "request_details"]],
@@ -151,10 +152,16 @@ async function fillBackupPharmacy(input) {
       "state-note", {role: "status"}));
   }
 }
+function coopEnrollmentValues(values) {
+  if (values.status !== "ended" && (values.ended_on || values.end_reason.trim())) {
+    throw new Error("「終了」以外で保存するには、連携終了日と終了理由を確認して、両方を空欄にしてください。");
+  }
+  return values;
+}
 function coopEnrollmentForm(patientId, record, onSaved) {
   const form = recordForm("cooperation-enrollment", COOP_ENROLLMENT_FORM, record, onSaved, {
     createLabel: "制度利用を登録", defaults: {backup_pharmacy_name: ""},
-    idField: "enrollment_id", request: coopSave("enrollment", patientId)});
+    idField: "enrollment_id", request: coopSave("enrollment", patientId, coopEnrollmentValues)});
   if (!record) fillBackupPharmacy(form.querySelector('[name="backup_pharmacy_name"]'));
   return form;
 }
@@ -324,28 +331,54 @@ function coopToggle(label, makeForm) {
 }
 
 function coopPatientSection(patientId, current, readPart = api) {
-  const section = registerSection("在宅協力薬局", async (box, reload) => {
+  const title = "在宅協力薬局";
+  let generation = 0;
+  const readEnrollment = () => readPart("hc/pharmacy/cooperation/enrollment", {patient: patientId});
+  const knownEnrollment = answer => answer && (answer.record === null ||
+    (answer.record?.patient_id === patientId && Object.hasOwn(COOP_STATUS, answer.record.status)));
+  // Another staff member can end the enrollment while this request is being drafted.
+  // The transaction still checks it again. Existing cases remain editable after the end.
+  const prepareCase = async () => {
+    const answer = await readEnrollment().catch(() => null);
+    if (!knownEnrollment(answer)) throw new Error("制度の利用状態を確認できませんでした。代行案件は登録していません。");
+    if (answer.record?.status === "ended") throw new Error("連携が終了しているため、新しい代行依頼は登録できません。入力は残しています。");
+    return {};
+  };
+  const section = registerSection(title, async (box, reload, initial, addCase) => {
+    const turn = ++generation;
+    const blockNewCase = blocked => {
+      addCase.button.disabled = blocked;
+      if (blocked && addCase.area.firstChild) addCase.area.reveal();
+    };
+    if (initial) blockNewCase(true);
     const [enrollmentAnswer, caseAnswer, eventAnswer, profileAnswer, contactAnswer, incidentAnswer] = await Promise.all([
-      readPart("hc/pharmacy/cooperation/enrollment", {patient: patientId}).catch(() => null),
+      readEnrollment().catch(() => null),
       readPart("hc/pharmacy/cooperation/cases", {patient: patientId}).catch(() => null),
       readPart("hc/pharmacy/cooperation/events", {patient: patientId}).catch(() => null),
       readPart("hc/pharmacy/cooperation/profile", {patient: patientId}).catch(() => null),
       readPart("hc/pharmacy/cooperation/contacts", {patient: patientId}).catch(() => null),
       readPart("hc/pharmacy/cooperation/incidents", {patient: patientId}).catch(() => null)]);
-    if (!current()) return;
-    if (!enrollmentAnswer || !caseAnswer || !eventAnswer || !profileAnswer || !contactAnswer || !incidentAnswer) {
+    if (!current() || turn !== generation) return;
+    const ready = knownEnrollment(enrollmentAnswer) && caseAnswer && eventAnswer && profileAnswer && contactAnswer && incidentAnswer;
+    blockNewCase(!ready || enrollmentAnswer.record?.status === "ended");
+    if (preserveEditors(box, reload, title)) return;
+    if (!ready) {
       box.replaceChildren(readProblem("在宅協力薬局の記録を読み込めませんでした。", null, reload));
       return;
     }
     const enrollment = enrollmentAnswer.record, nodes = [];
+    const savedEnrollment = saved => {
+      blockNewCase(saved.status === "ended");
+      return reload();
+    };
     if (enrollment) {
       const summary = el("div", null, "hc-inline"), missing = coopChecklist(enrollment);
       summary.append(chip(COOP_STATUS[enrollment.status] || enrollment.status, enrollment.status === "active" ? "info" : "muted"),
         el("span", missing.length ? `未完了: ${missing.join("・")}` : "開始手続きはそろっています", missing.length ? "visit-caution" : "hc-quiet"));
-      nodes.push(summary, ...coopToggle("制度利用を編集", () => coopEnrollmentForm(patientId, enrollment, reload)));
+      nodes.push(summary, ...coopToggle("制度利用を編集", () => coopEnrollmentForm(patientId, enrollment, savedEnrollment)));
     } else {
       nodes.push(el("p", "制度利用はまだ登録されていません。契約・説明・初回文書の進捗をここで管理します。", "hc-quiet"),
-                 coopEnrollmentForm(patientId, null, reload));
+                 coopEnrollmentForm(patientId, null, savedEnrollment));
     }
     const notices = (eventAnswer.items || []).filter(event => !event.case_id).slice(0, 3);
     for (const event of notices)
@@ -397,7 +430,7 @@ function coopPatientSection(patientId, current, readPart = api) {
         return wrap;
       }, 4);
     if (!contactAnswer.items.length) contactRows.body.append(emptyRow("直接連絡の記録はまだありません。", 4));
-    const contactAdd = adder("＋ 直接連絡を記録", () => coopContactForm(patientId, null, async () => {await reload(); contactAdd.close();}));
+    const contactAdd = sectionAdder("＋ 直接連絡を記録", added => coopContactForm(patientId, null, added), reload);
     nodes.push(coopDetails("直接連絡", `${contactAnswer.items.length}${contactAnswer.more ? "件以上" : "件"}`, [
       contactRows.table,
       historyPages(contactRows.body, contactAnswer, contactRow, offset => api("hc/pharmacy/cooperation/contacts", {patient: patientId, offset}), "以前の直接連絡を表示", current),
@@ -412,7 +445,7 @@ function coopPatientSection(patientId, current, readPart = api) {
         return wrap;
       }, 4);
     if (!incidentAnswer.items.length) incidentRows.body.append(emptyRow("事故・ヒヤリハット・苦情の記録はまだありません。", 4));
-    const incidentAdd = adder("＋ 事故・苦情を記録", () => coopIncidentForm(patientId, null, async () => {await reload(); incidentAdd.close();}));
+    const incidentAdd = sectionAdder("＋ 事故・苦情を記録", added => coopIncidentForm(patientId, null, added), reload);
     nodes.push(coopDetails("事故・ヒヤリハット・苦情", `${incidentAnswer.items.length}${incidentAnswer.more ? "件以上" : "件"}・報告文では管理番号を使います`, [
       el("p", "報告文には氏名・生年月日・住所を書かず、患者は管理番号で示します。", "hc-note"), incidentRows.table,
       historyPages(incidentRows.body, incidentAnswer, incidentRow, offset => api("hc/pharmacy/cooperation/incidents", {patient: patientId, offset}), "以前の記録を表示", current),
@@ -424,7 +457,7 @@ function coopPatientSection(patientId, current, readPart = api) {
     if (!caseAnswer.items.length) body.append(emptyRow("代行案件はまだありません。", 4));
     box.replaceChildren(...nodes, table,
       historyPages(body, caseAnswer, caseRow, offset => api("hc/pharmacy/cooperation/cases", {patient: patientId, offset}), "以前の代行案件を表示", current));
-  }, {label: "＋ 代行案件を登録する", form: added => coopCaseForm(patientId, null, added)});
+  }, {label: "＋ 代行案件を登録する", form: added => coopCaseForm(patientId, null, added, prepareCase)});
   section.dataset.registerSection = "cooperation";
   return section;
 }
