@@ -491,6 +491,25 @@ def test_routes_read_and_write_through_the_same_checks(db, presets):
         pharmacy_api.read(db, "usage-candidates", {"q": "", "rp_index": "x"}, registry=REGISTRY)
 
 
+def test_master_candidates_do_not_replace_a_local_number(db, presets):
+    import local_chat_homecare
+
+    route = "usage-candidates"
+    plain = pharmacy_api.read(db, route, {"q": "1"}, registry=REGISTRY)
+    params = local_chat_homecare._read_params("pharmacy/usage-candidates", "q=1&master=1")
+    both = pharmacy_api.read(db, route, params, registry=REGISTRY)
+    official = both.pop("master")
+    assert both == plain and plain["items"][0]["number"] == 1
+    assert official["edition"] == "20251101" and len(official["items"]) == 12
+    params["q"] = "1050W10000000000"
+    result = pharmacy_api.read(db, route, params, registry=REGISTRY)
+    assert not result["items"]
+    assert result["master"]["items"][0]["name"] == "必要時　服用"
+    assert result["master"]["items"][0]["condition"]
+    with pytest.raises(ValueError, match="bad_request"):
+        pharmacy_api.read(db, route, {"q": "1", "master": "2"}, registry=REGISTRY)
+
+
 def test_candidates_leave_out_the_prescription_being_corrected(db, presets):
     """Correcting a prescription never offers its own usage as the patient's previous one."""
     actor = _people(db)["pharmacist"]
@@ -505,11 +524,12 @@ def test_candidates_leave_out_the_prescription_being_corrected(db, presets):
     assert [item["text"] for item in found["items"] if item["source"] == "previous"] == ["合成 前の処方の用法"]
 
 
-def test_usage_candidates_take_the_six_fields_of_a_usage_field_and_nothing_else():
-    """The page sends q, the patient, the drug, the rp position and the prescription being corrected."""
+def test_usage_candidates_take_only_the_fields_of_a_usage_lookup():
+    """The old six fields still work, and the official master is opt-in."""
     import local_chat_homecare
     query = "q=4&patient_id=1&code_system=demo&drug_code=D1&rp_index=1&exclude_id=7"
     assert local_chat_homecare._read_params("pharmacy/usage-candidates", query)["exclude_id"] == "7"
+    assert local_chat_homecare._read_params("pharmacy/usage-candidates", query + "&master=1")["master"] == "1"
     with pytest.raises(ValueError):
         local_chat_homecare._read_params("pharmacy/usage-candidates", query + "&mystery=a")
 

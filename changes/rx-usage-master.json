@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "処方登録の候補に電子処方箋用法マスタを追加",
+  "summary": "薬局の短縮番号をそのまま使いながら、電子処方箋の用法を名称・読み・コードで検索できます。",
+  "details": [
+    "厚生労働省の用法マスタ（2025年11月版）を加工し、2026年12月20日に有効な1,803件を同梱しました。",
+    "使用期間が終わった用法の自動置換や、薬剤辞書の有効化は行いません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_usage_master.py",
+    "scripts/development/build_rx_usage.py",
+    "resources/rx-usage/usage.tsv",
+    "tests/homecare/test_pharmacy_usage_master.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "tests/homecare/test_pharmacy_usage_presets.py"
+  ]
+}

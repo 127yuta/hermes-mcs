@@ -11,6 +11,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_supply
 import pharmacy_usage as usage_rules
+import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
 import pharmacy_counting as counting
@@ -363,12 +364,17 @@ def _read_usage_presets(db, params, ctx):
 
 
 def _read_usage_candidates(db, params, ctx):
-    # A usage field's candidates: the patient's previous, the office's frequent, then the presets (#1084 design 3.7).
-    return usage_presets.candidates(db, params.get("q"), patient_id=_optional_id(params.get("patient_id")),
-                                    code_system=params.get("code_system") or None,
-                                    drug_code=params.get("drug_code") or None,
-                                    rp_index=_optional_id(params.get("rp_index")),
-                                    exclude_id=_optional_id(params.get("exclude_id")))
+    # A local shorthand number and an official code are independent, even if their labels match.
+    if params.get("master") not in (None, "1"):
+        raise ValueError("bad_request")
+    result = usage_presets.candidates(db, params.get("q"), patient_id=_optional_id(params.get("patient_id")),
+                                     code_system=params.get("code_system") or None,
+                                     drug_code=params.get("drug_code") or None,
+                                     rp_index=_optional_id(params.get("rp_index")),
+                                     exclude_id=_optional_id(params.get("exclude_id")))
+    if params.get("master") == "1":
+        result["master"] = {"edition": usage_master.EDITION, "items": usage_master.search(params.get("q"))}
+    return result
 
 
 def _copy_selection(params):
