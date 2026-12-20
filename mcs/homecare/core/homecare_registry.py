@@ -12,9 +12,25 @@ import sqlite3
 from types import SimpleNamespace
 
 
-def read(handler, *, actor="none"):
-    """One read route's entry: the handler takes ``(db, params, ctx)`` inside a ledger snapshot."""
-    return {"handler": handler, "actor": actor, "transactional": False, "idempotent": True, "kind": "read"}
+SUBJECTS = frozenset({"patient", "office", "reference", "self"})
+
+
+def read(handler, *, actor="none", subject):
+    """One read route's entry: the handler takes ``(db, params, ctx)`` inside a ledger snapshot.
+
+    ``subject`` declares whose information the route answers (#1147); it is required so a new read
+    cannot register without the decision. ``"patient"`` is one patient's data — the dispatch refuses
+    an out-of-scope ``patient``/``patient_id`` before the handler runs, and handlers that key on a
+    record id resolve and check it with ``links.require_row_patient_scope``. ``"office"`` is data
+    across patients or the office itself, which the handler filters or refuses inside the launch
+    scope. ``"reference"`` answers no patient data at all. ``"self"`` implements its own scope
+    answer — the register and the linking workflow scrub what they reach beyond the launch scope —
+    and skips the central refusal; it belongs to the core's linking routes and never to a module's
+    clinical data."""
+    if subject not in SUBJECTS:
+        raise ValueError(f"unknown read subject: {subject!r}")
+    return {"handler": handler, "actor": actor, "transactional": False, "idempotent": True, "kind": "read",
+            "subject": subject}
 
 
 def write(handler, *, actor="required", transactional=True, idempotent=False):

@@ -178,7 +178,7 @@ def test_no_core_read_route_returns_an_out_of_scope_patients_data(db, linked):
     outside = str(linked["outside"])
     leaked, unprobeable = [], {}
     for route in sorted(homecare_api.READS):
-        if route in homecare_api._SCOPE_AWARE_READS:
+        if homecare_api.READS[route]["subject"] == "self":
             continue
         try:
             answer = _read(db, route, {"patient": outside, "patient_id": outside}, {11})
@@ -191,6 +191,34 @@ def test_no_core_read_route_returns_an_out_of_scope_patients_data(db, linked):
             leaked.append(route)
     assert leaked == []
     assert unprobeable == {}
+
+
+def test_every_read_route_declares_its_subject():
+    """The fail-closed registration of #1147 item 2: a read without a subject declaration cannot register,
+    an unknown subject is refused, and every registered read of the core and the modules carries one that
+    describe() publishes (#1206)."""
+    import pharmacy_api
+    import homecare_registry
+    with pytest.raises(TypeError):
+        homecare_registry.read(lambda db, params, ctx: None)
+    with pytest.raises(ValueError, match="unknown read subject"):
+        homecare_registry.read(lambda db, params, ctx: None, subject="everything")
+    for route, spec in sorted(homecare_api.READS.items()):
+        assert spec["subject"] in homecare_registry.SUBJECTS, route
+    for route, spec in sorted(pharmacy_api.READS.items()):
+        assert spec["subject"] in homecare_registry.SUBJECTS, route
+    described = homecare_registry.describe(homecare_api.READS, {})
+    assert all("subject" in spec for spec in described["reads"].values())
+
+
+def test_self_scoped_reads_are_exactly_the_scrubbing_register_and_collab_routes():
+    """``self`` skips the central refusal, so the set is pinned: adding one is a conscious, reviewed decision."""
+    import pharmacy_api
+    assert {route for route, spec in homecare_api.READS.items() if spec["subject"] == "self"} == {
+        "patient", "patients", "sheet", "linked", "link-candidates", "mcs-context", "scope",
+        "tasks", "task", "patient-collab", "messages", "message", "professional-candidates"}
+    # A module's clinical data never reaches outside the launch scope on its own.
+    assert not {route for route, spec in pharmacy_api.READS.items() if spec["subject"] == "self"}
 
 
 def test_indirect_id_reads_follow_the_same_rule(db, linked):

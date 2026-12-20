@@ -107,45 +107,6 @@ def _empty_list(*_args, **_kwargs):
 
 
 
-# Reads that implement their own scope answer instead of the central refusal of #1147: the register and
-# the linking workflow must reach patients outside the launch scope and scrub the MCS-derived parts
-# (``mcs_state: out_of_scope``, stripped history rows). Their behavior is pinned by test_mcs_patient_import
-# and test_patient_channel_scope. Clinical records — visits, histories, files, and every module route —
-# have no such scrubbing and fall under the central guard.
-_SCOPE_AWARE_READS = frozenset({
-    "patient", "patients", "sheet", "linked", "link-candidates", "mcs-context", "scope",
-    # The collab subsystem scopes its rows by project itself: task/message lists and the candidates
-    # read answer with the in-scope rows only, which their tests pin.
-    "tasks", "task", "patient-collab", "messages", "message", "professional-candidates",
-})
-
-
-def _positive_int(value):
-    """A positive integer id from a query string or JSON value; anything else is None here and left to the handlers."""
-    if isinstance(value, str) and value.isdecimal():
-        value = int(value)
-    return value if type(value) is int and value > 0 else None
-
-
-def _require_patient_params_in_scope(db, allowed, *mappings):
-    """Refuse every direct patient reference outside the launch scope, for one read's params or one write's body.
-
-    The central guard of #1147: any endpoint reached through the core dispatch answers ``project_not_allowed``
-    for an out-of-scope ``patient``/``patient_id`` before its own validation runs, however the rest of the
-    request is shaped. Ids that are missing or malformed are skipped — the endpoint's own validation answers
-    those. Endpoints that name their patient indirectly (a prescription or visit id) resolve and check in
-    their handler with ``links.require_patient_scope``."""
-    if allowed is None:
-        return
-    for mapping in mappings:
-        if not isinstance(mapping, dict):
-            continue
-        for key in ("patient", "patient_id"):
-            patient_id = _positive_int(mapping.get(key))
-            if patient_id is not None:
-                links.require_patient_scope(db, patient_id, allowed)
-
-
 @_module_errors
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
@@ -165,10 +126,10 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
         return homecare_outputs.OutputPayload(content, homecare_files.MIMES[row["format"]],
                                      (("Content-Disposition", f"inline; filename=\"file.{row['format']}\""),))
     with read_snapshot(db):
-        if route not in _SCOPE_AWARE_READS:
-            _require_patient_params_in_scope(db, allowed, params)
         spec = READS.get(route)
         if spec is not None:
+            if spec["subject"] != "self":
+                links.require_params_in_scope(db, allowed, params)
             ctx = homecare_registry.context(registry=registry, mcs_patients=visible_rooms,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
                                             mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
@@ -1061,74 +1022,74 @@ def _read_audit_log(db, params, ctx):
 
 
 READS = {
-    "stats": homecare_registry.read(_read_stats),
-    "settings": homecare_registry.read(_read_settings),
-    "settings-history": homecare_registry.read(_read_settings_history),
-    "recipient-schedule": homecare_registry.read(_read_recipient_schedule),
-    "meetings": homecare_registry.read(_read_meetings),
-    "meetings-on": homecare_registry.read(_read_meetings_on),
-    "suggestions": homecare_registry.read(_read_suggestions),
-    "visit-proposal": homecare_registry.read(_read_visit_proposal),
-    "external-visits": homecare_registry.read(_read_external_visits),
-    "external-visit-occurrences": homecare_registry.read(_read_external_visit_occurrences),
-    "patient-preferences": homecare_registry.read(_read_patient_preferences),
-    "urgent-staffing": homecare_registry.read(_read_urgent_staffing),
-    "organizations": homecare_registry.read(_read_organizations),
-    "organization": homecare_registry.read(_read_organization),
-    "patient-organizations": homecare_registry.read(_read_patient_organizations),
-    "professional-candidates": homecare_registry.read(_read_professional_candidates),
-    "monthly-review": homecare_registry.read(_read_monthly_review),
-    "handover-changed": homecare_registry.read(_read_handover_changed),
-    "recipient-schedule-stale": homecare_registry.read(_read_recipient_schedule_stale),
-    "free-slots": homecare_registry.read(_read_free_slots),
-    "visit-move-preview": homecare_registry.read(_read_visit_move_preview),
-    "schedule-checks": homecare_registry.read(_read_schedule_checks),
-    "availability": homecare_registry.read(_read_availability),
-    "series": homecare_registry.read(_read_series),
-    "history/visit": homecare_registry.read(_read_history_visit),
-    "history/patient": homecare_registry.read(_read_history_patient),
-    "history/day": homecare_registry.read(_read_history_day),
-    "history/batch": homecare_registry.read(_read_history_batch),
-    "visits": homecare_registry.read(_read_visits),
-    "days": homecare_registry.read(_read_days),
-    "sheet": homecare_registry.read(_read_sheet),
-    "sheet-brief": homecare_registry.read(_read_sheet_brief),
-    "sheet-timeline": homecare_registry.read(_read_sheet_timeline),
-    "sheet-post": homecare_registry.read(_read_sheet_post),
-    "meta": homecare_registry.read(_read_meta),
-    "staff": homecare_registry.read(_read_staff),
-    "identity-candidates": homecare_registry.read(_read_identity_candidates),
-    "facilities": homecare_registry.read(_read_facilities),
-    "facility-candidates": homecare_registry.read(_read_facility_candidates),
-    "schedule": homecare_registry.read(_read_schedule),
-    "rounds": homecare_registry.read(_read_rounds),
-    "round-candidates": homecare_registry.read(_read_round_candidates),
-    "visit-batches": homecare_registry.read(_read_visit_batches),
-    "absence-visits": homecare_registry.read(_read_absence_visits),
-    "visit-batch": homecare_registry.read(_read_visit_batch),
-    "scope": homecare_registry.read(_read_scope),
-    "mcs-context": homecare_registry.read(_read_mcs_context),
-    "followup-marks": homecare_registry.read(_read_followup_marks),
-    "participation": homecare_registry.read(_read_participation),
-    "files": homecare_registry.read(_read_files),
-    "notices": homecare_registry.read(_read_notices),
-    "patients": homecare_registry.read(_read_patients),
-    "patient": homecare_registry.read(_read_patient),
-    "patient-profile-fields": homecare_registry.read(_read_profile_fields),
-    "linked": homecare_registry.read(_read_linked),
-    "link-candidates": homecare_registry.read(_read_link_candidates),
-    "notifications": homecare_registry.read(_read_notifications),
-    "notifications.poll": homecare_registry.read(_read_notifications_poll),
-    "notification-prefs": homecare_registry.read(_read_notification_prefs),
-    "handover": homecare_registry.read(_read_handover),
-    "patient-collab": homecare_registry.read(_read_patient_collab),
-    "messages": homecare_registry.read(_read_messages),
-    "message": homecare_registry.read(_read_message),
-    "tasks": homecare_registry.read(_read_tasks),
-    "task": homecare_registry.read(_read_task),
-    "staff-security": homecare_registry.read(_read_staff_security),
-    "staff-offboarding": homecare_registry.read(_read_staff_offboarding),
-    "audit-log": homecare_registry.read(_read_audit_log),
+    "stats": homecare_registry.read(_read_stats, subject="office"),
+    "settings": homecare_registry.read(_read_settings, subject="reference"),
+    "settings-history": homecare_registry.read(_read_settings_history, subject="reference"),
+    "recipient-schedule": homecare_registry.read(_read_recipient_schedule, subject="office"),
+    "meetings": homecare_registry.read(_read_meetings, subject="patient"),
+    "meetings-on": homecare_registry.read(_read_meetings_on, subject="office"),
+    "suggestions": homecare_registry.read(_read_suggestions, subject="office"),
+    "visit-proposal": homecare_registry.read(_read_visit_proposal, subject="office"),
+    "external-visits": homecare_registry.read(_read_external_visits, subject="patient"),
+    "external-visit-occurrences": homecare_registry.read(_read_external_visit_occurrences, subject="patient"),
+    "patient-preferences": homecare_registry.read(_read_patient_preferences, subject="patient"),
+    "urgent-staffing": homecare_registry.read(_read_urgent_staffing, subject="office"),
+    "organizations": homecare_registry.read(_read_organizations, subject="office"),
+    "organization": homecare_registry.read(_read_organization, subject="office"),
+    "patient-organizations": homecare_registry.read(_read_patient_organizations, subject="patient"),
+    "professional-candidates": homecare_registry.read(_read_professional_candidates, subject="self"),
+    "monthly-review": homecare_registry.read(_read_monthly_review, subject="office"),
+    "handover-changed": homecare_registry.read(_read_handover_changed, subject="office"),
+    "recipient-schedule-stale": homecare_registry.read(_read_recipient_schedule_stale, subject="office"),
+    "free-slots": homecare_registry.read(_read_free_slots, subject="reference"),
+    "visit-move-preview": homecare_registry.read(_read_visit_move_preview, subject="patient"),
+    "schedule-checks": homecare_registry.read(_read_schedule_checks, subject="office"),
+    "availability": homecare_registry.read(_read_availability, subject="reference"),
+    "series": homecare_registry.read(_read_series, subject="patient"),
+    "history/visit": homecare_registry.read(_read_history_visit, subject="patient"),
+    "history/patient": homecare_registry.read(_read_history_patient, subject="patient"),
+    "history/day": homecare_registry.read(_read_history_day, subject="office"),
+    "history/batch": homecare_registry.read(_read_history_batch, subject="office"),
+    "visits": homecare_registry.read(_read_visits, subject="office"),
+    "days": homecare_registry.read(_read_days, subject="office"),
+    "sheet": homecare_registry.read(_read_sheet, subject="self"),
+    "sheet-brief": homecare_registry.read(_read_sheet_brief, subject="patient"),
+    "sheet-timeline": homecare_registry.read(_read_sheet_timeline, subject="patient"),
+    "sheet-post": homecare_registry.read(_read_sheet_post, subject="patient"),
+    "meta": homecare_registry.read(_read_meta, subject="reference"),
+    "staff": homecare_registry.read(_read_staff, subject="reference"),
+    "identity-candidates": homecare_registry.read(_read_identity_candidates, subject="reference"),
+    "facilities": homecare_registry.read(_read_facilities, subject="office"),
+    "facility-candidates": homecare_registry.read(_read_facility_candidates, subject="office"),
+    "schedule": homecare_registry.read(_read_schedule, subject="office"),
+    "rounds": homecare_registry.read(_read_rounds, subject="office"),
+    "round-candidates": homecare_registry.read(_read_round_candidates, subject="office"),
+    "visit-batches": homecare_registry.read(_read_visit_batches, subject="office"),
+    "absence-visits": homecare_registry.read(_read_absence_visits, subject="patient"),
+    "visit-batch": homecare_registry.read(_read_visit_batch, subject="office"),
+    "scope": homecare_registry.read(_read_scope, subject="self"),
+    "mcs-context": homecare_registry.read(_read_mcs_context, subject="self"),
+    "followup-marks": homecare_registry.read(_read_followup_marks, subject="reference"),
+    "participation": homecare_registry.read(_read_participation, subject="office"),
+    "files": homecare_registry.read(_read_files, subject="patient"),
+    "notices": homecare_registry.read(_read_notices, subject="office"),
+    "patients": homecare_registry.read(_read_patients, subject="self"),
+    "patient": homecare_registry.read(_read_patient, subject="self"),
+    "patient-profile-fields": homecare_registry.read(_read_profile_fields, subject="reference"),
+    "linked": homecare_registry.read(_read_linked, subject="self"),
+    "link-candidates": homecare_registry.read(_read_link_candidates, subject="self"),
+    "notifications": homecare_registry.read(_read_notifications, subject="office"),
+    "notifications.poll": homecare_registry.read(_read_notifications_poll, subject="office"),
+    "notification-prefs": homecare_registry.read(_read_notification_prefs, subject="reference"),
+    "handover": homecare_registry.read(_read_handover, subject="office"),
+    "patient-collab": homecare_registry.read(_read_patient_collab, subject="self"),
+    "messages": homecare_registry.read(_read_messages, subject="self"),
+    "message": homecare_registry.read(_read_message, subject="self"),
+    "tasks": homecare_registry.read(_read_tasks, subject="self"),
+    "task": homecare_registry.read(_read_task, subject="self"),
+    "staff-security": homecare_registry.read(_read_staff_security, subject="reference"),
+    "staff-offboarding": homecare_registry.read(_read_staff_offboarding, subject="office"),
+    "audit-log": homecare_registry.read(_read_audit_log, subject="office"),
 }
 
 

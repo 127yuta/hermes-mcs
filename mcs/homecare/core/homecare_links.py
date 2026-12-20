@@ -411,6 +411,24 @@ def require_patient_scope(db, patient_id, allowed):
     if positive(patient_id) and not patient_in_scope(db, patient_id, allowed):
         raise ValueError("project_not_allowed")
 
+def require_params_in_scope(db, allowed, mapping):
+    """Refuse every direct patient reference outside the launch scope in one request's params or body (#1147).
+
+    The central guard the read dispatches apply by the route's declared subject: an out-of-scope
+    ``patient``/``patient_id`` answers ``project_not_allowed`` before the handler's own validation runs,
+    however the rest of the request is shaped. Ids that are missing or malformed are skipped — the
+    endpoint's own validation answers those. Endpoints that name their patient indirectly (a prescription
+    or visit id) resolve and check in their handler with ``require_row_patient_scope``."""
+    if allowed is None or not isinstance(mapping, dict):
+        return
+    for key in ("patient", "patient_id"):
+        value = mapping.get(key)
+        if isinstance(value, str) and value.isdecimal():
+            value = int(value)
+        if type(value) is int and value > 0:
+            require_patient_scope(db, value, allowed)
+
+
 def require_row_patient_scope(db, table, key, row_id, allowed):
     """The scope guard for an endpoint that names its patient indirectly (#1147): resolve the row's patient
     and refuse it when out of scope. A missing row is left to the endpoint's own ``not_found``. ``table`` and
