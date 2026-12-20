@@ -1124,11 +1124,18 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
             return None
         # The acquired turn owns the wire slot, including legacy and nested calls.
         body["id_slot"] = turn
+        from llm_switch import SwitchBusy, wire
         try:
-            status, _headers, raw = send(endpoint, "POST", body,
-                                         max(timeout, wire_floor(
-                                             "".join(m["content"] for m in messages), max_tokens)),
-                                         deadline)
+            with wire(endpoint, body) as outgoing:
+                status, _headers, raw = send(
+                    endpoint, "POST", outgoing,
+                    max(timeout, wire_floor(
+                        "".join(m["content"] for m in messages), max_tokens)),
+                    deadline)
+        except SwitchBusy:
+            if error_out is not None:
+                error_out["kind"] = "busy"
+            return None
         except urllib.error.HTTPError as error:
             status = error.code
             try:
