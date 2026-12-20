@@ -3306,6 +3306,14 @@ async function checkChatSavedTray() {
     assert.match(content(byId("chat-compare")), /削除された投稿/, "the other side says why");
     run("closeChatCompare()");
 
+    // An old observation time can survive a second edit, for example when the collector clock goes back.
+    const snapshot = {...post(1, 101), change_observed_at: day, source_hash: "a".repeat(64)};
+    const savedRef = run("chatSaveRef")(snapshot);
+    current["101:1"] = {...snapshot, body_text: "合成の再変更", source_hash: "b".repeat(64)};
+    assert.match((await run("chatResolveSaved")(savedRef)).problem || "", /変更されたため/);
+    current["101:1"] = snapshot;
+    assert.equal((await run("chatResolveSaved")(savedRef)).problem, undefined);
+
     // An edit, a deletion and a refused read mark the references unusable without old text.
     current["101:1"] = {...post(1, 101), change_observed_at: day + 99, body_text: "合成の新しい本文 1"};
     current["103:3"] = Object.assign(new Error("合成の拒否"), {code: "project_not_allowed"});

@@ -1675,6 +1675,7 @@ function chatSaveRef(row, unitRow = row) {
   const named = unitRow && unitRow.project_id === row.project_id && Object.hasOwn(unitRow, "unit_id");
   return {project: row.project_id, message: row.message_id, parent: row.parent_id ?? null,
     generation: state.generation ?? null, changedAt: row.change_observed_at ?? null, savedAt: Date.now(),
+    ...(row.source_hash ? {sourceHash: row.source_hash} : {}),
     ...(named ? {unit: unitRow.unit_id ?? null, unitKind: unitRow.unit_kind ?? null} : {})};
 }
 function syncChatSaveButtons() {
@@ -1761,7 +1762,10 @@ async function chatResolveSaved(ref) {
       return {ref, problem: "保存した投稿と一致しないため表示できません。"};
     }
     if (row.body_state === "deleted" || row.deleted_observed_at != null) return {ref, problem: "削除された投稿のため表示できません。"};
-    if ((row.change_observed_at ?? null) !== ref.changedAt) {
+    if (ref.sourceHash && !row.source_hash) {
+      return {ref, problem: "保存した内容を照合できないため、比較には使えません。投稿を開いて確かめてください。", row};
+    }
+    if ((row.change_observed_at ?? null) !== ref.changedAt || (ref.sourceHash && row.source_hash !== ref.sourceHash)) {
       return {ref, problem: "保存した後に変更されたため、比較には使えません。投稿を開いて確かめてください。", row};
     }
     return {ref, row};
