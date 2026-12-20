@@ -114,13 +114,29 @@ def for_patient(db, patient_id):
         f"WHERE p.patient_id=? AND {EFFECTIVE} ORDER BY s.source_id DESC", (patient_id,))]
 
 
-def previous_for_patient(db, patient_id):
+def previous_for_patient(db, patient_id, *, used=()):
     """Latest usable draft source per institution/department, even beyond the first history page.
 
     Follow merged sources in the same way as key_of. Unlinked history keeps the recorded spelling.
     Read only the choice labels and versions here, never every prescription's lines.
     """
     from pharmacy_prescriptions import EFFECTIVE
+
+    def key(row):
+        return group_key(row["effective_source_id"], row["institution"], row["department"])
+
+    excluded = set()
+    if used:
+        # A source may have been merged since the last save. Its latest record need
+        # not be one of the records used in this sitting. Resolve all of them at once.
+        rows = db.execute("""
+            SELECT coalesce(s.merged_into,p.source_id) AS effective_source_id,p.institution,p.department
+            FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING (source_id)
+            WHERE p.patient_id=? AND p.prescription_id IN (SELECT value FROM json_each(?))""",
+                          (patient_id, json.dumps(sorted(used)))).fetchall()
+        if len(rows) != len(used):
+            raise ValueError("not_found")
+        excluded = {key(row) for row in rows}
     return [dict(row) for row in db.execute(f"""
         SELECT patient_id, prescription_id, version, issued_on, institution, department, prescription_kind,
                effective_source_id
@@ -133,7 +149,8 @@ def previous_for_patient(db, patient_id):
           ) AS rank
           FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING (source_id)
           WHERE p.patient_id=? AND {EFFECTIVE}
-        ) WHERE rank=1 ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))]
+        ) WHERE rank=1 ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))
+            if not excluded or key(row) not in excluded]
 
 
 def institution_names(db, patient_id):

@@ -20876,7 +20876,17 @@ async function checkPrescriptionDoPrevious() {
     const goBack = switched.querySelector(".rx-do-next");
     assert.match(goBack.textContent, /合成クリニック/);
     sources[1] = {...sources[1], institution: "統合後の合成名", prescription_id: 70};
+    const originalRead = h.answers["hc/pharmacy/prescriptions"];
+    const usedReads = [];
+    sources[1].effective_source_id = 73;
+    h.answers["hc/pharmacy/prescriptions"] = params => {
+      usedReads.push(params);
+      return {...originalRead(params), previous: sources.slice(0, 1)};
+    };
     await goBack.onclick(); await settle();
+    h.answers["hc/pharmacy/prescriptions"] = originalRead;
+    assert.ok(usedReads.some(params => !params.id) && usedReads.some(params => params.id));
+    for (const params of usedReads) assert.ok(params.used.split(",").includes(String(other.prescription_id)));
     const back = holder.querySelector(".rx-form");
     assert.equal(back.querySelector('[name="institution"]').value, previous.institution);
     back.querySelector('[name="issued_on"]').value = "2026-12-19";

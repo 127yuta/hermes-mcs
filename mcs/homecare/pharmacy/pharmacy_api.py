@@ -432,7 +432,11 @@ def _read_prescriptions(db, params, ctx):
         if masters:
             record["direction_masters"] = masters
     if params.get("previous") == "1":
-        result["previous"] = sources.previous_for_patient(db, patient_id)
+        used = params.get("used", "")
+        if not isinstance(used, str):
+            raise ValueError("bad_request")
+        ids = {_id(token) for token in used.split(",")} if used else set()
+        result["previous"] = sources.previous_for_patient(db, patient_id, used=ids)
     return result
 
 

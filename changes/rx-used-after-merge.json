@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "処方元を統合した後も続けて登録する候補に同じ処方元を戻さない",
+  "summary": "複数の処方元を続けて登録する際、統合先にもっと新しい処方があっても、すでに使った処方元を前回Doの候補から外します。",
+  "details": [
+    "候補を開くときと選ぶときに、同じ患者の登録済み処方から現在の処方元をまとめて確認します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_sources.py",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/homecare/test_pharmacy_do_latest.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

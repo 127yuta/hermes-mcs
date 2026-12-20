@@ -639,6 +639,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return [source.issued_on && dayLabel(source.issued_on), rxSourceName(source),
       found && found.version === source.version && `${rxRpCount(found)}剤`].filter(Boolean).join(" ");
   };
+  const readSources = (id = null) => {
+    const used = [...usedSources].filter(Number.isSafeInteger);
+    return api("hc/pharmacy/prescriptions", {patient: patientId, previous: "1",
+      ...(id == null ? {} : {id}), ...(used.length ? {used: used.join(",")} : {})});
+  };
   const setSources = data => {
     if (!Array.isArray(data.previous)) throw new Error();
     for (const item of data.items || []) if (item.patient_id === patientId) records.set(item.prescription_id, item);
@@ -648,7 +653,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const loadSources = async startFrom => {
     doButton.disabled = true;
     try {
-      const data = await api("hc/pharmacy/prescriptions", {patient: patientId, previous: "1"});
+      const data = await readSources();
       if (!form.isConnected || current) return;
       setSources(data);
       const retried = retrySources;
@@ -671,7 +676,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // The sources not yet used in this sitting; once all are used, none is offered again.
   const showSources = () => {
     const open = availableSources();
-    const none = !sources.length ? "前回の処方はありません" : "前回の処方はすべて写しました";
+    const none = !sources.length && !usedSources.size ? "前回の処方はありません" : "前回の処方はすべて写しました";
     doButton.disabled = !open.length;
     doButton.lastChild.textContent = !open.length ? none : open.length === 1 ? doLabel(open[0]) : `処方元 ${open.length}か所から選ぶ`;
     doButton.setAttribute("aria-label", open.length ? `前回Do　${doButton.lastChild.textContent}` : `前回Do（${none}）`);
@@ -700,7 +705,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     doButton.disabled = true;
     try {
       const [found, {patient}] = await Promise.all([
-        api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id, previous: "1"}),
+        readSources(source.prescription_id),
         api("hc/patient", {patient: patientId})]);
       const previous = found?.items?.[0];
       if (!form.isConnected) return;

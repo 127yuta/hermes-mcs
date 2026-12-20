@@ -57,6 +57,22 @@ class PreviousPrescription(unittest.TestCase):
         saved = self.register(expected_previous_key=f"source:{target['source_id']}")
         self.assertEqual(saved["copied_from"], self.old["prescription_id"])
 
+    def test_used_source_merged_into_a_newer_prescription(self):
+        target = prescriptions.create(self.db, dict(self.values, institution="合成乙", issued_on="2026-12-14"),
+                                      actor=self.other)
+        saved = self.register(values=dict(self.body["values"], issued_on="2026-12-13"), expected_previous_key=self.key)
+        sources.merge(self.db, self.old["source_id"], target["source_id"], "合成統合", actor=self.other, expected_version=1)
+        query = {"patient": self.patient_id, "previous": "1"}
+        latest = pharmacy_api.read(self.db, "prescriptions", query)["previous"]
+        self.assertEqual([item["prescription_id"] for item in latest], [target["prescription_id"]])
+        query["used"] = f"{self.old['prescription_id']},{saved['prescription_id']}"
+        for extra in ({}, {"id": target["prescription_id"]}):
+            self.assertEqual(pharmacy_api.read(self.db, "prescriptions", {**query, **extra})["previous"], [])
+        other = records.create(self.db, "patient", {"name": "合成別患者", "phone": "0"},
+                               actor=self.actor, registry=REGISTRY)
+        with self.assertRaisesRegex(ValueError, "not_found"):
+            pharmacy_api.read(self.db, "prescriptions", dict(query, patient=other["patient_id"]))
+
     def test_unlinked_source_and_version(self):
         self.db.execute("UPDATE pharmacy_prescriptions SET source_id=NULL")
         key = 'text:["合成医院","内科"]'
