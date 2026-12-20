@@ -15576,6 +15576,40 @@ async function checkRoundFailures() {
   }
 }
 // The member's login list, the revoke-all result and the administrator's audit log, all on synthetic records.
+async function checkStaffVisitAssignments() {
+  const workspace = vm.runInContext("hc", sandbox);
+  const saved = {actor: workspace.actor, api: sandbox.api, review: sandbox.reviewAction};
+  const member = {staff_id: 18, name: "合成職員", active: true, admin: false, version: 2, tailscale_login: ""};
+  const reviews = [], requests = [];
+  let summary = {module_work_items: [{label: "薬局", open: 2, unavailable: 1}], open_tasks: 3};
+  try {
+    workspace.actor = 17;
+    sandbox.api = async (kind, params) => {requests.push([kind, {...params}]); return summary;};
+    sandbox.reviewAction = async options => {reviews.push(options); return false;};
+    const box = sandbox.staffForm(member, () => {});
+    const form = box.querySelector("form");
+    form.querySelector('[name="active"]').checked = false;
+    const submit = () => form.onsubmit({preventDefault() {}});
+    await submit();
+    assert.deepEqual(requests[0], ["hc/staff-offboarding", {actor: 17, staff_id: 18}]);
+    const warning = reviews[0].fields.find(([key]) => key === "退職前の残存状況")[1];
+    assert.match(warning, /未完了タスク 3件/);
+    assert.match(warning, /薬局の未完了作業 2件/);
+    assert.match(warning, /担当変更ができない作業 1件/);
+    assert.match(reviews[0].description, /退職後も担当が変わりません/);
+    summary = {open_tasks: 0};
+    await submit();
+    assert.match(reviews[1].fields.at(-1)[1], /ありません/);
+    sandbox.api = async () => {workspace.actor = 19; return summary;};
+    await submit();
+    assert.equal(reviews.length, 2, "do not present the previous administrator's review");
+  } finally {
+    workspace.actor = saved.actor;
+    sandbox.api = saved.api;
+    sandbox.reviewAction = saved.review;
+  }
+}
+
 async function checkStaffSecurityScreens() {
   const run = code => vm.runInContext(code, sandbox);
   const workspace = run("hc");
@@ -21082,7 +21116,7 @@ async function collectCheck(name, check) {
   }
 }
 
-async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement(); await checkChatVisitFlow(); await checkChatReviewFixes();
+async function main() {await checkDeviceGuide(); await checkStaffVisitAssignments(); await checkStaffSecurityScreens(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement(); await checkChatVisitFlow(); await checkChatReviewFixes();
   await checkChatReviewedMarker();
   await checkChatRefreshPatientList();
   await checkChatPreviousWindow();

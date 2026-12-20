@@ -34,7 +34,7 @@ function staffForm(person, refresh, first = false) {
   } else if (self) {
     box.append(el("p", "自分の管理権限や在籍状態、登録済みのログイン名を変更するには、別の管理者に依頼してください。", "hc-quiet"));
   }
-  const review = async (values, before) => {
+  const review = async (values, before, form) => {
     const fields = before ? [staffRef(before)] : [];
     const changes = [];
     const controls = [];
@@ -50,11 +50,18 @@ function staffForm(person, refresh, first = false) {
     let endDutiesBox = null, endIdentitiesBox = null;
     if (before && before.active && !values.active) {
       changes.push("退職扱いになり、操作者の一覧から外れます。");
-      const summary = await api("hc/staff-offboarding", {staff_id: before.staff_id}).catch(() => null);
+      const actor = hc.actor;
+      const summary = await api("hc/staff-offboarding", {actor, staff_id: before.staff_id}).catch(() => null);
+      if (hc.actor !== actor || !form.isConnected) return false;
       if (summary) {
         const warns = [];
         if (summary.upcoming_visits > 0) warns.push(`今後の予定訪問 ${summary.upcoming_visits}件`);
         if (summary.open_tasks > 0) warns.push(`未完了タスク ${summary.open_tasks}件`);
+        for (const work of summary.module_work_items || []) {
+          if (work.open > 0) warns.push(`${work.label}の未完了作業 ${work.open}件`);
+          if (work.unavailable > 0) warns.push(`${work.label}の担当変更ができない作業 ${work.unavailable}件（訪問の中止・種別変更）`);
+          if (work.open || work.unavailable) changes.push(`${work.label}の作業は退職後も担当が変わりません。`);
+        }
         if (summary.active_care_team > 0) warns.push(`担当中の患者 ${summary.active_care_team}件（先に引き継ぎが必要）`);
         if (summary.active_duties > 0) warns.push(`有効な当番 ${summary.active_duties}件`);
         if (summary.active_identities > 0) warns.push(`有効な外部ID ${summary.active_identities}件`);

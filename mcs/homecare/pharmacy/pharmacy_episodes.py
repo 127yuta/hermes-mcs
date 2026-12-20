@@ -32,33 +32,26 @@ EPISODE_KIND = "pharmacy.home_visit"
 PAGE_SIZE = 50
 
 
-def _shape_episode(db, row):
-    row = dict(row)
-    if "patient_name" not in row:
-        patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
-        row["patient_name"] = patient["name"] if patient else None
-    return row
-
-
-def _shape_work_item(db, row):
-    row = dict(row)
-    if "patient_name" not in row:
-        patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
-        row["patient_name"] = patient["name"] if patient else None
-    if "assignee_name" not in row:
-        if row["assignee_staff_id"] is None:
-            row["assignee_name"] = None
-        else:
-            staff = db.execute("SELECT name FROM staff WHERE staff_id=?", (row["assignee_staff_id"],)).fetchone()
-            row["assignee_name"] = staff["name"] if staff else None
-    return row
+# The visit can be cancelled, restored or reclassified independently. Keep its current
+# state separate from the stored episode phase and work item status, including in history.
+_VISIT_JOIN = "JOIN visits v ON v.visit_id=e.visit_id AND v.patient_id=e.patient_id "
+_VISIT_FIELDS = "v.status AS visit_status,v.kind AS visit_kind"
+_EPISODE_READ = (
+    f"SELECT e.*,p.name AS patient_name,{_VISIT_FIELDS} FROM pharmacy_visit_episodes e "
+    "JOIN patients p ON p.patient_id=e.patient_id " + _VISIT_JOIN)
+_WORK_PARENT = (
+    "FROM pharmacy_work_items w "
+    "JOIN pharmacy_visit_episodes e ON e.episode_id=w.episode_id AND e.patient_id=w.patient_id " + _VISIT_JOIN)
+_WORK_READ = (
+    f"SELECT w.*,p.name AS patient_name,a.name AS assignee_name,e.visit_id,{_VISIT_FIELDS} " + _WORK_PARENT +
+    "JOIN patients p ON p.patient_id=w.patient_id LEFT JOIN staff a ON a.staff_id=w.assignee_staff_id ")
 
 
 def episode(db, episode_id):
-    row = db.execute("SELECT * FROM pharmacy_visit_episodes WHERE episode_id=?", (episode_id,)).fetchone()
+    row = db.execute(_EPISODE_READ + "WHERE e.episode_id=?", (episode_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return _shape_episode(db, row)
+    return dict(row)
 
 
 def episode_events(db, episode_id):
@@ -69,24 +62,23 @@ def episode_events(db, episode_id):
 def episodes_of_patient(db, patient_id, *, limit=PAGE_SIZE, offset=0):
     get(db, "patient", patient_id)
     rows = db.execute(
-        "SELECT e.*,p.name AS patient_name FROM pharmacy_visit_episodes e "
-        "JOIN patients p ON p.patient_id=e.patient_id "
-        "WHERE e.patient_id=? ORDER BY e.episode_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)).fetchall()
-    return [_shape_episode(db, row) for row in rows]
+        _EPISODE_READ + "WHERE e.patient_id=? ORDER BY e.episode_id DESC LIMIT ? OFFSET ?",
+        (patient_id, limit, offset)).fetchall()
+    return [dict(row) for row in rows]
 
 
 def episode_of_visit(db, visit_id, *, patient_id=None):
-    row = db.execute("SELECT * FROM pharmacy_visit_episodes WHERE visit_id=?", (visit_id,)).fetchone()
+    row = db.execute(_EPISODE_READ + "WHERE e.visit_id=?", (visit_id,)).fetchone()
     if row is not None and patient_id is not None and row["patient_id"] != patient_id:
         raise ValueError("not_found")
-    return None if row is None else _shape_episode(db, row)
+    return None if row is None else dict(row)
 
 
 def work_item(db, work_item_id):
-    row = db.execute("SELECT * FROM pharmacy_work_items WHERE work_item_id=?", (work_item_id,)).fetchone()
+    row = db.execute(_WORK_READ + "WHERE w.work_item_id=?", (work_item_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return _shape_work_item(db, row)
+    return dict(row)
 
 
 def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, before=None,
@@ -114,11 +106,20 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
         args.append(before)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     rows = db.execute(
-        "SELECT w.*,p.name AS patient_name,a.name AS assignee_name FROM pharmacy_work_items w "
-        "JOIN patients p ON p.patient_id=w.patient_id "
-        "LEFT JOIN staff a ON a.staff_id=w.assignee_staff_id " + where +
+        _WORK_READ + where +
         " ORDER BY w.work_item_id DESC LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
-    return [_shape_work_item(db, row) for row in rows]
+    return [dict(row) for row in rows]
+
+
+def offboarding_work_items(db, staff_id):
+    """Count unfinished assignments, separating those the visit no longer lets staff reassign."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pharmacy_work_items'").fetchone():
+        return None
+    total, editable = db.execute(
+        "SELECT count(*),count(CASE WHEN v.kind=? AND v.status!='cancelled' THEN 1 END) " + _WORK_PARENT +
+        "WHERE w.assignee_staff_id=? AND w.status IN ('open','in_progress','blocked')",
+        (EPISODE_KIND, staff_id)).fetchone()
+    return {"open": editable, "unavailable": total - editable}
 
 
 def _check_home_visit(visit):
@@ -131,8 +132,8 @@ def _check_home_visit(visit):
 def _episode_visit_for_write(db, episode_id):
     """Recheck the visit inside each write. A finished visit can still need reports and other follow-up."""
     visit = db.execute(
-        "SELECT v.patient_id,v.kind,v.status FROM pharmacy_visit_episodes e "
-        "JOIN visits v ON v.visit_id=e.visit_id AND v.patient_id=e.patient_id WHERE e.episode_id=?",
+        "SELECT v.patient_id,v.kind,v.status FROM pharmacy_visit_episodes e " + _VISIT_JOIN +
+        "WHERE e.episode_id=?",
         (episode_id,)).fetchone()
     _check_home_visit(visit)
     if visit["status"] == "cancelled":

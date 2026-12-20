@@ -244,8 +244,10 @@ def test_episode_writes_follow_the_parent_visit_without_rewriting_history(db, ac
         with pytest.raises(ValueError, match=error):
             write(op, body)
     assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == count
-    assert episodes.episode(db, eid) == parent
-    assert episodes.work_items(db, episode_id=eid, status="open") == [item]
+    # The stored records do not change; only the current visit context follows the parent.
+    context = {"visit_status": blocked["status"], "visit_kind": blocked["kind"]}
+    assert episodes.episode(db, eid) == parent | context
+    assert episodes.work_items(db, episode_id=eid, status="open") == [item | context]
     assert episodes.episode_events(db, eid) == events
 
     visits.update(db, REGISTRY, vid, {"status": "planned", "kind": "pharmacy.home_visit"},

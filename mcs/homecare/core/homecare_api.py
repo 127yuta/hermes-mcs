@@ -971,7 +971,15 @@ def _read_staff_offboarding(db, params, ctx):
     # one staff member's remaining visits, tasks and duties across every patient.
     actor = _id(params.get("actor"))
     records.require_actor(db, actor, admin=True)
-    return records.staff_offboarding_summary(db, _id(params.get("staff_id")), today=visits.site_today())
+    staff_id = _id(params.get("staff_id"))
+    summary = records.staff_offboarding_summary(db, staff_id, today=visits.site_today())
+    for module in ctx.registry.modules:
+        count = getattr(module.api, "offboarding_work_items", None)
+        if count:
+            counts = count(db, staff_id)
+            if counts is not None:
+                summary.setdefault("module_work_items", []).append({"label": module.label, **counts})
+    return summary
 
 
 def _read_audit_log(db, params, ctx):

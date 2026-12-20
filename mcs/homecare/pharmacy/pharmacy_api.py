@@ -56,6 +56,11 @@ def _maybe_int(value):
         return None
 
 
+def offboarding_work_items(db, staff_id):
+    """The pharmacy part of the administrator's pre-deactivation review."""
+    return episodes.offboarding_work_items(db, staff_id)
+
+
 def schedule_checks(db, registry, start, end):
     """The module's schedule-check findings for one period, merged into the core's schedule-checks read."""
     import pharmacy_checks
@@ -84,7 +89,7 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
 
-def _hide_names_out_of_range(db, allowed, *row_lists):
+def _hide_names_out_of_range(db, allowed, *row_lists, name_field="name"):
     """A scoped launch keeps every office-wide row (by patient id) but not the names of patients outside it.
 
     A patient is inside when one of their linked MCS rooms is in ``allowed``, as the core's patient channel reads
@@ -95,7 +100,7 @@ def _hide_names_out_of_range(db, allowed, *row_lists):
     for rows in row_lists:
         for row in rows:
             if row["patient_id"] not in inside:
-                row["name"] = None
+                row[name_field] = None
 
 
 def _read_requirements(db, params, ctx):
@@ -481,7 +486,10 @@ def _read_cooperation_template(db, params, ctx):
 def _read_episodes(db, params, ctx):
     if "visit" in params:
         patient_id = _id(params["patient"]) if "patient" in params else None
-        return {"episode": episodes.episode_of_visit(db, _id(params.get("visit")), patient_id=patient_id)}
+        entry = episodes.episode_of_visit(db, _id(params.get("visit")), patient_id=patient_id)
+        if entry and patient_id is None:
+            _hide_names_out_of_range(db, ctx.allowed, [entry], name_field="patient_name")
+        return {"episode": entry}
     patient = params.get("patient")
     if patient in (None, ""):
         raise ValueError("bad_request")
@@ -493,15 +501,18 @@ def _read_work_items(db, params, ctx):
     if "before" in params and "offset" in params:
         raise ValueError("bad_request")
     before = _id(params["before"]) if "before" in params else None
+    patient_id = _optional_id(params.get("patient"))
 
     def fetch(limit, offset):
         return episodes.work_items(
             db,
-            patient_id=_optional_id(params.get("patient")),
+            patient_id=patient_id,
             episode_id=_optional_id(params.get("episode")),
             status=params.get("status") or None,
             assignee=_optional_id(params.get("assignee")), before=before, limit=limit, offset=offset)
     result = page(fetch, params, size=episodes.PAGE_SIZE)
+    if patient_id is None:
+        _hide_names_out_of_range(db, ctx.allowed, result["items"], name_field="patient_name")
     if "offset" not in params:
         result["next_before"] = result["items"][-1]["work_item_id"] if result["more"] else None
     return result
