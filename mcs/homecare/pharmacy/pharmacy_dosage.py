@@ -51,6 +51,12 @@ def _unit(value):
     return text if len(text.encode("utf-8")) <= 18 and not re.fullmatch(r"[0-9.]+", text) else ""
 
 
+def _single_matches(amount, single, count):
+    # 201 is the daily amount for oral drugs. Even without a count in 111, one dose cannot exceed it.
+    daily, dose = Fraction(amount), Fraction(single)
+    return dose <= daily if count is None else dose * count == daily
+
+
 def clean(raw, *, form, daily_count, errors):
     """Normalize one drug. Report invalid fields to the enclosing line; never infer a missing dose."""
     result = {"amount": "", "unit": "", "potency": "", "standard_unit": "", "conversion": "", "portions": [], "single": ""}
@@ -97,7 +103,7 @@ def clean(raw, *, form, daily_count, errors):
     if single != "":
         value = _number(single, single=True)
         if (form != "1" or portions != [] or not value
-                or (amount and daily_count is not None and Fraction(value) * daily_count != Fraction(amount))):
+                or (amount and not _single_matches(amount, value, daily_count))):
             errors.append("dosage.single")
         else:
             result["single"] = value

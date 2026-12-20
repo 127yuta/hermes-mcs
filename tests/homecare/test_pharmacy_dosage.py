@@ -66,7 +66,7 @@ def test_fractional_single_keeps_its_exact_spelling_and_value():
     assert _check(count=3, single="4/6")["single"] == "4/6"
     _check(count=99, single="2/99")
     _check(amount="0.3", count=3, single="0.1")
-    _check(single="123456/12345")
+    _check(single="123450/61725")
     for value in ("0/1", "1/0", "1.5/2", "1//2", "1/2/3", "-2/3", "123456/123456", "0.66667", "0.666666"):
         _check(single=value, count=3, bad=["single"])
     _check(single="123456/123456", bad=["single"])
