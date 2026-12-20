@@ -112,7 +112,7 @@ def test_wrong_patient_void_cannot_be_reused_for_the_patient_it_was_misfiled_und
     voided = prescriptions.void(db, key, "wrong_patient", "", expected_version=rx["version"], actor=actor)
     values = {"patient_id": patient, "issued_on": "2026-11-25", "prescription_kind": "temporary",
               "copied_from": key,
-              "prep_groups": [], "mixes": [], "lines": [rx_line("合成錠A", days=7)]}
+              "prep_groups": [], "mixes": [], "lines": [rx_line("合成錠A", days=7, per_day=1)]}
 
     def write(op, **review):
         return pharmacy_api.write(db, op, {"values": values, **review}, actor=actor, registry=REGISTRY)
@@ -140,7 +140,7 @@ def test_other_void_reasons_still_allow_same_patient_drafts(db, reason):
     key = rx["prescription_id"]
     voided = prescriptions.void(db, key, reason, "合成の理由", expected_version=rx["version"], actor=actor)
     values = {"patient_id": patient, "issued_on": "2026-11-25", "copied_from": key,
-              "prep_groups": [], "mixes": [], "lines": [rx_line("合成錠A", days=7)]}
+              "prep_groups": [], "mixes": [], "lines": [rx_line("合成錠A", days=7, per_day=1)]}
     assert prescriptions.draft(db, values)["lines"]
     assert prescriptions.create(db, values, actor=actor, expected_source_version=voided["version"])["copied_from"] == key
 
@@ -358,7 +358,7 @@ def test_drafts_never_cross_patients(db):
     rx = _rx(db, patient, actor)
     # a draft inside the same patient carries the source id
     values = {"issued_on": "2026-11-25", "copied_from": rx["prescription_id"], "prep_groups": [], "mixes": [],
-              "lines": [rx_line("合成錠A", days=7)]}
+              "lines": [rx_line("合成錠A", days=7, per_day=1)]}
     draft = prescriptions.create(db, dict(values, patient_id=patient), actor=actor)
     assert draft["copied_from"] == rx["prescription_id"]
     # never across patients, whatever the source's state (#1084: a wrong-patient void is entered again)

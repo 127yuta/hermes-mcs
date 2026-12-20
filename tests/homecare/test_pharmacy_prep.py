@@ -279,7 +279,9 @@ def test_numeric_boundaries_in_preview_copy_and_previsit(ledger, monkeypatch, fi
         # Free-text doses are read only. Preserve their old comparison and use 181 for new instructions.
         legacy = [{"drug_name": "合成薬", "dose": text} for text in (before, after)]
         assert copying.compare_lines(legacy[:1], legacy[1:]) == [f"変更 合成薬（用量 {before} → {after}）"]
-        old, new = [_line("合成薬", 1, supplements=[{"kind": "7", "text": text}]) for text in (before, after)]
+        # Keep 201 constant and leave the frequency unspecified so both 181 doses fit the daily amount.
+        old, new = [rx_line("合成薬", days=14, amount="12", supplements=[{"kind": "7", "text": text}])
+                    for text in (before, after)]
         label, before, after = "用法補足", "1回使用量 " + before, "1回使用量 " + after
     else:
         old, new = [_line("合成薬", 1, usage=text) for text in (before, after)]

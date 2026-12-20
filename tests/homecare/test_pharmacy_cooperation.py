@@ -1070,7 +1070,7 @@ def test_a_snippet_template_waits_for_the_complete_body_behind_the_checkpoint(db
     pending = db.execute("SELECT * FROM pharmacy_cooperation_pending_messages").fetchall()
     assert [dict(item) for item in pending] == [
         {"message_id": 1, "project_id": 11, "first_seen_at": 1700000000, "last_seen_at": 1700000000,
-         "source_karte_id": None}]
+         "source_karte_id": None, "source_shared": 0}]
     assert cooperation.list_cases(db, patient_id=row["patient_id"]) == []
 
     ledger.execute("UPDATE messages SET body_text=?,body_state='full' WHERE message_id=1", (REQUEST,))

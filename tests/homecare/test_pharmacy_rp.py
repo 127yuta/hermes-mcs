@@ -478,7 +478,7 @@ def test_the_preview_reads_a_draft_without_saving_anything(ledger):
     assert reply["rp_numbers"] == [1, 2]
     assert reply["expected_next"] == "2026-12-16"
     assert reply["comparison_state"] == "ok" and reply["previous"]["prescription_id"] == previous["prescription_id"]
-    assert "変更 合成錠A（1回量 1錠 → 2錠、1日量 1錠 → 2錠）" in reply["differences"]
+    assert "変更 合成錠A［今回1行目・合成朝食後］（1回量 1錠 → 2錠、1日量 1錠 → 2錠）" in reply["differences"]
     # A source never seen before is not created by a preview.
     other = pharmacy_api.write(db, "prescription.preview", {"values": dict(draft, institution="合成新規医院")},
                                actor=actor, registry=REGISTRY)

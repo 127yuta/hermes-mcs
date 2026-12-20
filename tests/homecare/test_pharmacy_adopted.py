@@ -251,8 +251,8 @@ def test_csv_preview_adopts_only_an_exact_code_or_name_and_names_what_each_line_
     cfg, searched, search = _cfg(tmp_path), [], drug_catalog.search
     monkeypatch.setattr(drug_catalog, "search", lambda cfg, text, **kw: searched.append(text) or search(cfg, text, **kw))
     preview = adopted.preview(cfg, ["900000505", "見本軟膏", "見本錠J  od 5mg", "", "900000503"])
-    # code lines are looked up together in one pass; only the other lines are searched
-    assert searched == ["見本軟膏", "見本錠J  od 5mg"]
+    # Codes and exact names are each resolved in bulk. Only partial names need a candidate search.
+    assert searched == ["見本軟膏"]
     assert [(row["line"], row["code"], row["name"]) for row in preview["resolved"]] == [
         (1, "900000505", "見本軟膏L 0.1%"), (3, "900000502", "見本錠J OD 5mg"), (5, "900000503", "見本錠R 5mg")]
     # one product hit by only part of its name is a candidate to check, never adopted on its own
