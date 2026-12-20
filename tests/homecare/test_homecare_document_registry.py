@@ -1,0 +1,142 @@
+"""文書種別の職種 Registry への登録と解決（documents A03, #1101）。完全合成。
+
+A02 の契約語彙を職種モジュールが宣言し、Registry が登録と解決を統一する検証:
+未登録・無効・重複・権限外の拒否と、無効化したモジュールの文書の読み方が残ること。"""
+import pytest
+
+import homecare_modules
+from homecare_document_contract import Confirmation, ContractError, Field, Schema
+from homecare_modules import Module, Role
+
+
+def care_plan(version=1, confirmation=None):
+    return Schema(
+        kind="pharmacy.care_plan", version=version, generation="rule",
+        fields=(Field("patient_name", "text"), Field("issued_on", "date")),
+        confirmation=Confirmation(qualification="pharmacy.pharmacist") if confirmation is None else confirmation)
+
+
+def nursing_module(**kwargs):
+    return Module("nursing", "合成職種",
+                  qualifications={"nursing.nurse": "合成看護職"},
+                  roles={"nursing.lead": Role("合成リーダー", ("nursing.nurse",))},
+                  **kwargs)
+
+
+def pharmacy_like(**kwargs):
+    return Module("pharmacy", "合成薬局",
+                  qualifications={"pharmacy.pharmacist": "薬剤師"},
+                  roles={"pharmacy.primary_pharmacist": Role("担当薬剤師", ("pharmacy.pharmacist",))},
+                  **kwargs)
+
+
+# ---- 登録と解決の統一 ----
+
+def test_declared_documents_resolve_through_the_registry_contract():
+    registry = homecare_modules.Registry([pharmacy_like(documents=(care_plan(), care_plan(version=2)))])
+    assert registry.document_contract.versions("pharmacy.care_plan") == [1, 2]
+    schema = registry.document_contract.schema("pharmacy.care_plan", 1)
+    assert [f.item for f in schema.fields] == ["patient_name", "issued_on"]
+
+
+def test_a_registry_without_document_declarations_resolves_nothing():
+    registry = homecare_modules.Registry([pharmacy_like()])
+    assert registry.document_contract.kinds() == []
+    with pytest.raises(ContractError) as err:
+        registry.document_contract.versions("pharmacy.care_plan")
+    assert err.value.code == "unknown_document_kind"
+
+
+def test_describe_lists_the_enabled_kinds_and_their_versions():
+    registry = homecare_modules.Registry([pharmacy_like(documents=(care_plan(), care_plan(version=2)))])
+    assert registry.describe()["documents"] == {"pharmacy.care_plan": [1, 2]}
+
+
+def test_describe_of_a_registry_without_documents_is_empty():
+    assert homecare_modules.Registry([pharmacy_like()]).describe()["documents"] == {}
+
+
+# ---- 未登録を拒否 ----
+
+def test_unknown_kinds_and_versions_are_refused_at_resolution():
+    registry = homecare_modules.Registry([pharmacy_like(documents=(care_plan(),))])
+    with pytest.raises(ContractError) as err:
+        registry.document_contract.schema("nursing.daily", 1)
+    assert err.value.code == "unknown_document_kind"
+    with pytest.raises(ContractError) as err:
+        registry.document_contract.schema("pharmacy.care_plan", 9)
+    assert err.value.code == "unknown_version"
+
+
+# ---- 無効な宣言を拒否 ----
+
+def test_a_document_kind_outside_the_modules_namespace_is_refused():
+    with pytest.raises(ValueError, match="namespace"):
+        pharmacy_like(documents=(Schema(kind="nursing.daily", version=1, generation="rule",
+                                        fields=(Field("x", "text"),)),))
+
+
+def test_a_declaration_that_is_not_a_schema_is_refused():
+    with pytest.raises(ValueError, match="not a schema"):
+        pharmacy_like(documents=({"pharmacy.care_plan": "計画書"},))
+
+
+def test_a_structurally_invalid_schema_is_refused_at_registration():
+    bad = Schema(kind="pharmacy.care_plan", version=1, generation="magic", fields=(Field("x", "text"),))
+    with pytest.raises(ContractError) as err:
+        homecare_modules.Registry([pharmacy_like(documents=(bad,))])
+    assert err.value.code == "unknown_generation"
+
+
+# ---- 重複を拒否 ----
+
+def test_the_same_kind_version_twice_in_one_module_is_refused():
+    with pytest.raises(ContractError) as err:
+        homecare_modules.Registry([pharmacy_like(documents=(care_plan(), care_plan()))])
+    assert err.value.code == "duplicate_version"
+
+
+def test_a_second_schema_of_the_same_kind_version_is_refused():
+    collision = Schema(kind="pharmacy.care_plan", version=1, generation="manual",
+                       fields=(Field("x", "text"),))
+    # 名前空間の検査で別モジュールは同じ種別を宣言できないので、重複は1つのモジュールの内側でだけ起こりうる。
+    with pytest.raises(ContractError) as err:
+        homecare_modules.Registry([pharmacy_like(documents=(care_plan(), collision))])
+    assert err.value.code == "duplicate_version"
+
+
+# ---- 権限外を拒否 ----
+
+def test_confirmation_with_an_unknown_qualification_is_refused():
+    bad = care_plan(confirmation=Confirmation(qualification="nursing.nurse"))
+    with pytest.raises(ValueError, match="unknown qualification"):
+        homecare_modules.Registry([pharmacy_like(documents=(bad,))])
+
+
+def test_confirmation_with_an_unknown_role_is_refused():
+    bad = care_plan(confirmation=Confirmation(role="nursing.lead"))
+    with pytest.raises(ValueError, match="unknown role"):
+        homecare_modules.Registry([pharmacy_like(documents=(bad,))])
+
+
+def test_confirmation_may_name_a_qualification_another_bundled_module_declares():
+    schema = care_plan(confirmation=Confirmation(qualification="nursing.nurse"))
+    registry = homecare_modules.Registry([pharmacy_like(documents=(schema,)), nursing_module()])
+    assert registry.document_contract.versions("pharmacy.care_plan") == [1]
+
+
+# ---- 無効化しても読み方は残る ----
+
+def test_a_disabled_modules_documents_stay_resolvable_but_leave_describe():
+    pharmacy = pharmacy_like(documents=(care_plan(),))
+    registry = homecare_modules.Registry([nursing_module()], bundled=[pharmacy, nursing_module()])
+    # 解決（確定済み文書の読み方）は無効化後も残る: データは消えない。
+    assert registry.document_contract.versions("pharmacy.care_plan") == [1]
+    # 新しく書ける種別の一覧（describe）には無効なモジュールの種別は出ない。
+    assert registry.describe()["documents"] == {}
+
+
+def test_a_disabled_modules_confirmation_still_validates_against_bundled_declarations():
+    pharmacy = pharmacy_like(documents=(care_plan(),))
+    registry = homecare_modules.Registry([nursing_module()], bundled=[pharmacy, nursing_module()])
+    assert registry.document_contract.schema("pharmacy.care_plan", 1).confirmation.qualification == "pharmacy.pharmacist"
