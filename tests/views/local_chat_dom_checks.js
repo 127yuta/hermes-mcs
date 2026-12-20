@@ -20317,6 +20317,66 @@ async function checkPrescriptionMarksAndImport() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionIncompleteDrug() {
+  const h = rxWorkspaceHarness();
+  try {
+    const source = rxPreviousRecord({period_confirmed_at: null});
+    source.lines[0].dose = source.lines[0].comment = "";
+    source.prep_groups[0].positions = [1];
+    const draft = h.run("rxDraftFrom")(source, async () => {});
+    await button(draft, "下書きを作る").onclick();
+    await settle();
+    const form = draft.querySelector("form"), grid = form.grid;
+    const submit = async () => {await form.onsubmit({preventDefault() {}}); await settle();};
+    h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+    const [first] = grid.rows(), name = first.inputs.drug_name;
+    name.focus();
+    h.type(form, "　");
+    h.press(form, "Enter");
+    assert.ok(grid.rows()[0] === first, "clearing a copied name and pressing Enter does not remove its row");
+    h.flush();
+    await settle();
+    assert.ok(!h.posts.some(([op]) => op === "api/hc/pharmacy/prescription.preview"), "no comparison with a missing drug");
+    await submit();
+    assert.equal(h.reviews.length, 0);
+    assert.equal(name.getAttribute("aria-invalid"), "true");
+    assert.match(content(form.querySelector(".form-problems")), /剤1 薬剤1.*薬剤名.*この薬剤を外す/);
+    h.type(form, source.lines[0].drug_name, name);
+    const extra = grid.pendingRow();
+    h.type(form, "1錠", extra.inputs.dose);
+    await submit();
+    assert.equal(extra.inputs.drug_name.getAttribute("aria-invalid"), "true", "a dose alone cannot disappear");
+    assert.equal(h.reviews.length, 0);
+    h.type(form, "", extra.inputs.dose);
+    h.type(form, "合成薬Z", extra.inputs.drug_name);
+    await submit();
+    const sent = h.created()[0][1].values;
+    assert.equal(sent.lines.length, 5);
+    assert.equal(JSON.stringify(sent.prep_groups[0].positions), "[1]");
+    assert.equal(sent.mixes[0].ratio_text, "1:1");
+    h.type(form, "", extra.inputs.drug_name);
+    await submit();
+    assert.equal(h.updated().length, 0, "the new name-only drug has now been saved and cannot silently disappear");
+    extra.inputs.drug_name.focus();
+    h.press(form, "Enter", {altKey: true});
+    h.press(form, "Delete");
+    assert.ok(form.querySelector(".form-problems").hidden, "removal clears the link to the missing field");
+    await submit();
+    assert.equal(h.updated()[0][1].values.lines.length, 4, "explicit removal is allowed");
+
+    const lone = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const [drug] = lone.grid.rows();
+    h.type(lone, "合成薬", drug.inputs.drug_name);
+    lone.grid.removeRow(drug);
+    const [replacement] = lone.grid.rows();
+    h.type(lone, "合成の補足", replacement.more.comment);
+    lone.grid.undo();
+    assert.ok(lone.grid.rows()[1] === replacement, "undo keeps a partly filled replacement");
+    assert.ok(h.run("rxProblems")(lone).some(issue => issue.input === replacement.inputs.drug_name));
+  } finally {h.restore();}
+}
+
 // Design 4.5 (③'s inlet): groups and mixes read with a record follow the rows when a row is removed, and a mix left
 // with one member is undone only after the reader approves its removal.
 async function checkPrescriptionPrepFollows() {
@@ -20593,6 +20653,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindDecision", checkPrescriptionKindDecision);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOldData", checkPrescriptionOldData);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMarksAndImport", checkPrescriptionMarksAndImport);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionIncompleteDrug", checkPrescriptionIncompleteDrug);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPrepFollows", checkPrescriptionPrepFollows);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsPanel", checkUsagePresetsPanel);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionNoCrossPatientCopy", checkPrescriptionNoCrossPatientCopy);

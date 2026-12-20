@@ -119,6 +119,10 @@ function rxGrid(record, options = {}) {
   const rowsOf = rp => [...rp.querySelectorAll(".rx-drug")];
   const allRows = () => rps().flatMap(rowsOf);
   const named = rp => rowsOf(rp).filter(row => row.inputs.drug_name.value.trim());
+  // Only a spare row can disappear without the explicit row action. A saved drug may have had just a name.
+  const spare = row => !row.recordedDrug && [...Object.values(row.inputs), ...Object.values(row.more)]
+    .every(input => !input.value.trim() && !input.validity?.badInput);
+  grid.needsName = row => !row.inputs.drug_name.value.trim() && !spare(row);
   grid.rps = rps;
   grid.rows = allRows;
   grid.rowsOf = rowsOf;
@@ -802,6 +806,7 @@ function rxGrid(record, options = {}) {
     for (const body of bodies) fresh.before(body);
     if (!bodies.length) fresh.before(rpBody([]));
     const rows = allRows(), keys = rows.map(row => row.dataset.key);
+    if (lines.length) for (const row of rows) row.recordedDrug = true;
     prep.groups = (groups || []).map(group => ({...group, keys: (group.positions || []).map(position => keys[position - 1]).filter(Boolean)}));
     prep.mixes = (mixes || []).map(mix => ({...mix, members: rows.filter(row => row.line.mix_no === mix.mix_no).map(mixMember)}));
     notify();
@@ -841,6 +846,7 @@ function rxGrid(record, options = {}) {
     const rp = grid.rpOf(row);
     if (!rp) return;
     row.closeDrugPicker?.();
+    options.unmark?.(row.inputs.drug_name);
     const index = rowsOf(rp).indexOf(row);
     const rpIndex = rps().indexOf(rp);
     // Keep saved amounts when undoing an unchanged row. A transient calculation is read again.
@@ -871,7 +877,7 @@ function rxGrid(record, options = {}) {
     undoBar.replaceChildren();
     const rp = removed.rp;
     if (!rp.isConnected) (rps()[removed.rpIndex] || fresh).before(rp);
-    if (removed.placeholder?.isConnected && !removed.placeholder.inputs.drug_name.value.trim()) removed.placeholder.remove();
+    if (removed.placeholder?.isConnected && spare(removed.placeholder)) removed.placeholder.remove();
     rp.checkDaily(removed.row, removed.basis);
     rp.insertBefore(removed.row, rowsOf(rp)[removed.index] || rp.usageRow);
     rp.applyKind();
@@ -969,6 +975,7 @@ function rxGrid(record, options = {}) {
   }
   grid.saved = ({changes, numbers}) => {
     dropUndo();
+    for (const row of rps().flatMap(named)) row.recordedDrug = true;
     if (!changes.size) return;
     const kept = prep.mixes.filter(mix => !changes.has(mix.mix_no));
     for (const {line} of allRows()) applyMix(line, changes, numbers);
@@ -1047,7 +1054,7 @@ function rxGrid(record, options = {}) {
       if (target.name === "drug_name" && !target.value.trim()) {options.leave?.(); return true;}
       return false;
     }
-    if (row && target.name === "drug_name" && !target.value.trim() && named(rp).length) {
+    if (row && target.name === "drug_name" && spare(row) && named(rp).length) {
       grid.removeRow(row, {undo: false});
       rp.inputs.usage.focus();
       return true;

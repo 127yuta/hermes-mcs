@@ -67,13 +67,15 @@ function rxProblems(form, serverFields = [], askDate = false) {
   if (received.validity?.valid === false) issue(received, "受付日時を分まで入力してください。");
   const rows = grid.rows(), namedRows = rows.filter(row => row.inputs.drug_name.value.trim());
   if (rows.length > RX_MAX_LINES) issue(rows[RX_MAX_LINES].inputs.drug_name, rxOverLimit(rows.length));
-  if (!namedRows.length) issue(rows[0]?.inputs.drug_name, "薬剤名を入力してください。", "剤1　");
+  if (!namedRows.length && !rows.some(grid.needsName)) issue(rows[0]?.inputs.drug_name, "薬剤名を入力してください。", "剤1　");
   grid.rps().forEach((rp, r) => {
     const get = name => rp.inputs[name];
     const mark = (input, hint) => issue(input, hint, `剤${r + 1}　`);
     if (rp.usageCheck && !rp.usageCheck.checked) mark(rp.usageCheck, "用法を読み直すか、入力した内訳を確認してください。");
     const kind = rp.kind;
     for (const row of grid.rowsOf(rp)) {
+      if (grid.needsName(row)) issue(row.inputs.drug_name, "薬剤名を入力するか、行の操作で「この薬剤を外す」を選んでください。",
+        `剤${r + 1} 薬剤${row.number}　`);
       if ([...row.more.comment.value.trim()].length > 200) mark(row.more.comment, "コメントは200字以内で入力してください。");
       const quantity = row.more.daily_quantity;
       if (quantity.validity?.valid === false || (quantity.value && !(Number(quantity.value) > 0))) mark(quantity, "1日の量は0より大きい数で入力してください。");
@@ -296,7 +298,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const values = plan => ({...formValues(form, RX_FORM), ...grid.collect(plan)});
   const preview = async () => {
     const turn = ++previewTurn, input = values();
-    if (!input.issued_on || !input.lines.length) {outlook.replaceChildren(); return;}
+    if (!input.issued_on || !input.lines.length || grid.rows().some(grid.needsName)) {outlook.replaceChildren(); return;}
     try {
       // Sent as a save would be: a correction names its record and never the patient (the update contract).
       const body = current ? {id: current.prescription_id, values: input} : {values: {...input, patient_id: patientId}};
@@ -338,7 +340,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.addEventListener("input", event => {
     if (rxByStaff(event)) edits++;
     const target = event?.target;
-    if (target?.name === "drug_name" && target.value.trim() && target.closest?.(".rx-new-rp")) {
+    if (["drug_name", "dose"].includes(target?.name) && target.value.trim() && target.closest?.(".rx-new-rp")) {
       grid.promote();
       applyStart();
     }
