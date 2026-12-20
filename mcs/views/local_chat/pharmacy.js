@@ -75,6 +75,9 @@ function expectedNextNodes(width, computed = width?.expected) {
       lines.push(el("p", `先に切れる可能性　${longDay(first.date)}${first.drug_name ? "・" + first.drug_name : ""}`, "rx-expected-basis"));
     }
     if (!basis) return lines;
+    if (basis.interval_without_end) {
+      lines.push(el("p", "間隔指定のある" + basis.interval_without_end + "件は終了日未入力のため計算外です。", "hc-caution rx-expected-basis"));
+    }
     const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, basis.institution || null].filter(Boolean).join(" ");
     const how = basis.derivation === "entered_end" ? "入力された服用終了日" :
       basis.derivation === "issue_day_substituted" ? "開始日の入力がないため交付日から計算" : "服用開始日と日数から計算";

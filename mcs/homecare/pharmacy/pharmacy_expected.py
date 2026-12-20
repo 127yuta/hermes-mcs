@@ -4,6 +4,7 @@
 差は過去の見込みと実際の処方日を患者ごとに数え、中央値を「幅」として添える。
 決まった計算だけで行い、推論は使わない。"""
 import datetime
+import json
 import statistics
 
 from pharmacy_prescriptions import EFFECTIVE
@@ -13,6 +14,16 @@ import pharmacy_sources as sources
 # A line whose kind is not recorded yet ('') still counts, as before kinds existed.
 _COUNTED_KINDS = ("regular", "")
 _FORECAST = f"{EFFECTIVE} AND prescription_kind <> 'temporary'"
+
+
+def _interval_without_end(line):
+    """An interval or a 181 alternate-day instruction is not a count of consecutive calendar days."""
+    if line["ended_on"]:
+        return False
+    if (line.get("interval_days") or 1) > 1:
+        return True
+    direction = line.get("direction") or {}
+    return any(item["kind"] == "3" for item in direction.get("supplements", ()))
 
 
 def _period_end(row):
@@ -28,6 +39,8 @@ def _line_end(line, issued_on):
     is entered — the issue day standing in for it. The substitution is named, never silent."""
     if line["ended_on"]:
         return {"end": datetime.date.fromisoformat(line["ended_on"]), "derivation": "entered_end", "days": line["days"]}
+    if _interval_without_end(line):
+        return None
     end = _period_end({**dict(line), "issued_on": issued_on})
     if end is None:
         return None
@@ -91,10 +104,15 @@ def _effective_many(db, patient_ids):
         "ORDER BY patient_id, issued_on, prescription_id", ids)]
     lines = {row["prescription_id"]: [] for row in prescriptions}
     for line in db.execute(
-            "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind "
+            "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,l.interval_days,"
+            "CASE WHEN l.ended_on IS NULL AND json_array_length(l.direction,'$.supplements')>0 "
+            "THEN l.direction END AS direction "
             "FROM pharmacy_prescription_lines l "
             f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id IN ({marks}) AND {_FORECAST}", ids):
-        lines[line["prescription_id"]].append(dict(line))
+        item = dict(line)
+        if item["direction"]:
+            item["direction"] = json.loads(item["direction"])
+        lines[item["prescription_id"]].append(item)
     # Source merges resolve once for every patient: the grouping key follows one hop like key_of does.
     merges = {row["source_id"]: row["merged_into"] for row in db.execute(
         "SELECT source_id,merged_into FROM pharmacy_rx_sources WHERE merged_into IS NOT NULL")}
@@ -135,7 +153,6 @@ def _next_detail(prescriptions):
     latest = prescriptions[-1]
     latest_issued = latest["issued_on"]
     latest_rows = [row for row in prescriptions if row["issued_on"] == latest_issued]
-    latest_lines = [line for row in latest_rows for line in row["lines"]]
     # Two prescriptions can share one issue day (two hospitals the same day): the expectation reads
     # every line of that day, but the provenance belongs to the prescription the longest line came from —
     # never the day's other prescription wearing an end date it did not write.
@@ -149,15 +166,24 @@ def _next_detail(prescriptions):
         return None, None
     longest, owner = max(ends, key=lambda pair: pair[0]["end"])
     expected = longest["end"] + datetime.timedelta(days=1)
-    counted_without_days = sum(1 for line in latest_lines
-                               if (line["line_kind"] or "") in _COUNTED_KINDS
-                               and not line["ended_on"] and type(line["days"]) is not int)
+    # Keep missing day counts distinct from interval courses excluded for lack of an end date.
+    counted_without_days = interval_without_end = 0
+    for row in latest_rows:
+        for line in row["lines"]:
+            if (line["line_kind"] or "") not in _COUNTED_KINDS or line["ended_on"]:
+                continue
+            if _interval_without_end(line):
+                interval_without_end += 1
+            elif type(line["days"]) is not int:
+                counted_without_days += 1
     basis = {"prescription_id": owner["prescription_id"], "issued_on": latest["issued_on"],
              "institution": owner.get("institution") or "", "end": longest["end"].isoformat(),
              "derivation": longest["derivation"], "days": longest["days"],
              "period_confirmed": owner.get("period_confirmed_by") is not None,
              "counted_without_days": counted_without_days,
              "first_runout": _first_runout(item for item, _ in ends)}
+    if interval_without_end:
+        basis["interval_without_end"] = interval_without_end
     return expected.isoformat(), basis
 
 
