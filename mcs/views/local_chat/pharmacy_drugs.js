@@ -21,7 +21,8 @@ function rxDrugMarks(item) {
 }
 // A listbox option: the name and its marks, then the generic name, form and code on a second line.
 function rxDrugChoice(item, id) {
-  return el("button", null, "text-button rx-choice", {type: "button", role: "option", tabIndex: -1, "aria-selected": "false", id},
+  const option = id ? {role: "option", tabIndex: -1, "aria-selected": "false", id} : {};
+  return el("button", null, "text-button rx-choice", {type: "button", ...option},
     el("span", item.name, "rx-choice-name"), rxDrugMarks(item), el("span", rxDrugDetail(item), "rx-choice-sub"));
 }
 // What the status line reads out for a candidate list: the count, adopted first, and how many were cut.
@@ -88,12 +89,19 @@ function adoptedDrugsPanel(current, readPart = api) {
       const result = await hcPost(op, body, {quiet: true});
       if (!box.isConnected || !current()) return null;
       message.textContent = done(result.record);
+      if (searched && searched === term.value.trim()) lookup(searched);
       await load();
       return result;
     } catch (error) {
       if (box.isConnected) message.textContent = failure(error);
       return null;
     }
+  };
+
+  const writeOnce = async (button, op, body, done) => {
+    if (button.disabled) return;
+    button.disabled = true;
+    if (!await write(op, body, done)) button.disabled = false;
   };
 
   const render = () => {
@@ -114,9 +122,9 @@ function adoptedDrugsPanel(current, readPart = api) {
       }
       const action = row.removed_at && row.in_master === false ? "" : row.removed_at ?
         el("button", "もう一度採用する", "text-button", {type: "button", "aria-label": `${row.name}をもう一度採用する`,
-          onclick: () => write("pharmacy/adopted-drug.add", {code: row.drug_code}, () => `${row.name}をもう一度採用しました。`)}) :
+          onclick: () => writeOnce(action, "pharmacy/adopted-drug.add", {code: row.drug_code}, () => `${row.name}をもう一度採用しました。`)}) :
         el("button", "外す", "text-button", {type: "button", "aria-label": `${row.name}を外す`,
-          onclick: () => write("pharmacy/adopted-drug.remove", {id: row.adopted_id, expected_version: row.version},
+          onclick: () => writeOnce(action, "pharmacy/adopted-drug.remove", {id: row.adopted_id, expected_version: row.version},
             () => `${row.name}を外しました。処方の候補では先頭に出なくなります。`)});
       table.body.append(plainRow([name, [row.generic_name, RX_FORM_NAMES[row.form_code]].filter(Boolean).join("・"), row.drug_code,
         row.generic === true ? chip("後発", "muted") : "", `${row.adopted_by_name || `職員ID ${row.adopted_by}`}・${fmt(row.adopted_at, {year: "numeric", month: "2-digit", day: "2-digit"})}`,
@@ -131,14 +139,19 @@ function adoptedDrugsPanel(current, readPart = api) {
     footer.textContent = `医薬品マスター: ${edition}${RX_CATALOG_STATES[catalog.status] || "状態を確認できません"}。${rebuild}` +
       `変更は監査の記録に残ります。${RX_ADOPTED_EDITORS}`;
   };
+  let loadTurn = 0;
   const load = async () => {
+    const turn = ++loadTurn;
+    const latest = () => turn === loadTurn && box.isConnected && current();
     try {
       const next = await readPart("hc/pharmacy/adopted-drugs");
-      if (!box.isConnected || !current()) return;
+      if (!latest()) return;
       data = next;
       render();
     } catch (error) {
-      if (box.isConnected && current()) list.replaceChildren(readProblem("採用薬を読み込めませんでした。", error, load));
+      if (!latest()) return;
+      data = null;
+      list.replaceChildren(readProblem("採用薬を読み込めませんでした。", error, load));
     }
   };
   bindDebouncedSearch(query, () => filter, next => {filter = next; if (data) render();}, {delay: 150});
@@ -146,32 +159,42 @@ function adoptedDrugsPanel(current, readPart = api) {
 
   // Adding one drug: search the approved dictionary and adopt a candidate.
   const term = el("input", null, "", {type: "search", name: "adopt_query", autocomplete: "off"});
-  const found = el("div", null, "rx-choices rx-adopted-found", {role: "list", "aria-label": "採用できる薬"});
+  const found = el("div", null, "rx-choices rx-adopted-found", {role: "group", "aria-label": "採用できる薬"});
   const note = el("p", "", "hc-quiet", {role: "status"});
   adder.append(el("h3", "薬を採用する"), el("label", null, "hc-field", el("span", "薬剤名・一般名・コードの一部（規格の数字も使えます）"), term),
     note, found, el("button", "閉じる", "text-button", {type: "button", onclick: () => toggleAdder(false)}));
   let searchTurn = 0;
   const lookup = async text => {
     const turn = ++searchTurn;
+    const latest = () => turn === searchTurn && box.isConnected && current() && term.value.trim() === text;
     found.replaceChildren();
     if (!text) {note.textContent = ""; return;}
     note.textContent = "医薬品マスターを検索しています…";
     try {
       const result = await readPart("hc/pharmacy/drug-search", {q: text});
-      if (turn !== searchTurn || !box.isConnected) return;
+      if (!latest()) return;
       for (const item of result.items) {
         const choice = rxDrugChoice(item, "");
-        choice.setAttribute("role", "listitem");
-        choice.tabIndex = 0;
         choice.disabled = Boolean(item.adopted);
-        choice.onclick = () => write("pharmacy/adopted-drug.add", {code: item.code}, () => `${item.name}を採用しました。`);
+        choice.onclick = () => {
+          if (latest()) return writeOnce(choice, "pharmacy/adopted-drug.add", {code: item.code}, () => `${item.name}を採用しました。`);
+        };
         found.append(choice);
       }
       note.textContent = result.items.length ? `候補${result.items.length}件。${result.more ? `ほかに ${result.more} 件。規格や剤形を足すと絞れます。` : ""}押すと採用します。` :
         result.status === "active" ? "一致する薬がありません。" : "医薬品マスターが使えないため、採用薬を追加できません。";
     } catch {
-      if (turn === searchTurn) note.textContent = "医薬品マスターを検索できませんでした。";
+      if (!latest()) return;
+      note.textContent = "医薬品マスターを検索できませんでした。";
+      found.append(el("button", "もう一度検索する", "text-button", {type: "button", onclick: () => lookup(term.value.trim())}));
     }
+  };
+  term.oninput = () => {
+    if (term.value.trim() === searched) return;
+    searchTurn++;
+    searched = "";
+    found.replaceChildren();
+    note.textContent = "";
   };
   bindDebouncedSearch(term, () => searched, next => {searched = next; return lookup(next);}, {delay: 300});
   const toggleAdder = open => {

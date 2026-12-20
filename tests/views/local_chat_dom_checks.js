@@ -16444,7 +16444,12 @@ async function checkPrescriptionDrugSearch() {
         removed_at: 1796100000, removed_by: 2, version: 2}],
       catalog: {status: "active", as_of: "2026-12-03", search_file: "stale"}};
     const panelReads = [];
+    let searchFails = true, saved = false;
     sandbox.api = async (kind, params) => {
+      if (kind === "hc/pharmacy/drug-search") {
+        if (searchFails) throw new Error("offline");
+        return {items: [{...items[1], adopted: saved}], status: "active"};
+      }
       panelReads.push(kind);
       if (kind === "hc/pharmacy/adopted-drugs") return listing;
       throw new Error(kind);
@@ -16477,6 +16482,26 @@ async function checkPrescriptionDrugSearch() {
     await button(panel, "外す").onclick();
     await settle();
     assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.remove", {id: 1, expected_version: 1, actor: 1}]);
+
+    button(panel, "＋ 薬を採用する").onclick();
+    const term = panel.querySelector('[name="adopt_query"]');
+    type(term, "見本");
+    fire();
+    await settle();
+    searchFails = false;
+    await button(panel, "もう一度検索する").onclick();
+    const pick = panel.querySelector(".rx-adopted-found").children[0];
+    assert.equal(pick.disabled, false);
+    const beforeAdd = posts.length;
+    saved = true;
+    const adding = pick.onclick();
+    await pick.onclick();
+    await adding;
+    assert.equal(posts.length, beforeAdd + 1, "a double-click only adopts once");
+    assert.equal(panel.querySelector(".rx-adopted-found").children[0].disabled, true, "refresh adopted marks");
+    term.value = "";
+    term.oninput();
+    assert.equal(panel.querySelector(".rx-adopted-found").children.length, 0);
 
     // ---- 6. CSV: more than 500 lines is refused on the screen; a preview shows what will and will not be saved,
     // and only "この内容で採用する" is green while it is shown.
