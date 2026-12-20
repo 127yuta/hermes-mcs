@@ -3242,6 +3242,27 @@ async function checkChatSavedTray() {
     assert.doesNotMatch(run("JSON.stringify([...chatSavedPosts.values()])"), /合成/, "no text or name is kept");
     assert.match(content(opener), /保存 4/, "the opener counts the saved posts");
 
+    const normal = sandbox.api;
+    let delayed;
+    sandbox.api = (kind, values) => kind === "evidence" && values.message === 1
+      ? new Promise(resolve => {delayed = resolve;}) : normal(kind, values);
+    await openTray();
+    assert.ok(pick("102:2"), "a slow post does not hide the other checked posts");
+    assert.match(content(row("101:1")), /確かめています/);
+    delayed({message: current["101:1"]}); await flush();
+    assert.ok(pick("101:1"));
+    run("closeChatSavedTray()");
+    const heldReads = [];
+    sandbox.api = kind => kind === "evidence" ? new Promise(resolve => heldReads.push(resolve)) : normal(kind);
+    await openTray();
+    assert.equal(heldReads.length, 3);
+    run("closeChatSavedTray()");
+    for (const done of heldReads) done({message: null});
+    await flush();
+    assert.equal(heldReads.length, 3, "closing stops the remaining reads");
+    sandbox.api = normal;
+    evidence.length = 0;
+
     // Every opening reads each reference again; the tray says how long saves live.
     await openTray();
     assert.deepEqual([...evidence].sort(), ["101:1", "102:2", "103:3", "104:4"], "opening the tray reads every saved post again");

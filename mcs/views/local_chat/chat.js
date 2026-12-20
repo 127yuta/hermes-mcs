@@ -1771,13 +1771,14 @@ async function chatResolveSaved(ref) {
   }
 }
 // Several references, at most three reads at once, answers in the references' order.
-async function chatResolveAllSaved(refs) {
+async function chatResolveAllSaved(refs, {current = () => true, show} = {}) {
   const results = new Array(refs.length);
   let next = 0;
   const worker = async () => {
-    while (next < refs.length) {
+    while (next < refs.length && current()) {
       const at = next++;
       results[at] = await chatResolveSaved(refs[at]);
+      if (current()) show?.(results[at], at);
     }
   };
   await Promise.all(Array.from({length: Math.min(3, refs.length)}, worker));
@@ -3228,7 +3229,7 @@ function openChatSavedTray() {
   const list = el("div", null, "chat-tray-list");
   const picked = new Set();
   const resolved = new Map();  // key -> {ref, row?, problem?}
-  let ledgerShared = null;  // the ledger's shared rooms, read with the references (chatReadLedgerShared)
+  let ledgerShared;  // undefined while checking, null when the ledger cannot be read
   const hint = el("p", null, "chat-tray-hint", {role: "status"});
   const compareButton = el("button", "2件を比較する", "button chat-tray-compare", {type: "button", disabled: true});
   const clearAll = el("button", "すべて外す", "text-button chat-tray-clear", {type: "button"});
@@ -3239,6 +3240,7 @@ function openChatSavedTray() {
     const problem = picked.size === 2 ? chatSavedCompareProblem(a, b, ledgerShared) : null;
     compareButton.disabled = picked.size !== 2 || problem !== null;
     hint.textContent = picked.size < 2 ? "比較する投稿を、同じ患者の個人のチャットから2件選んでください。"
+      : ledgerShared === undefined ? "患者の対応付けを確認しています…"
       : problem === "unknown" ? "患者を確かめられないため比較できません。"
         : problem ? "別の患者・施設の共有部屋・関係を確認できない部屋の投稿は比較できません。" : "";
     clearAll.hidden = !chatSavedPosts.size;
@@ -3312,17 +3314,6 @@ function openChatSavedTray() {
     item.append(el("p", "投稿を確かめています…", "state-note"));
     list.append(item);
   }
-  // Every opening checks every reference again; answers for a closed tray or another scope are dropped.
-  const scope = chatScopeSig();
-  void Promise.all([chatResolveAllSaved(entries.map(([, ref]) => ref)), chatReadLedgerShared()]).then(([results, shared]) => {
-    if (chatTraySheet !== sheet || chatScopeSig() !== scope) return;
-    ledgerShared = shared;
-    entries.forEach(([key], at) => {
-      const item = list.querySelector(`.chat-tray-row[data-key="${key}"]`);
-      if (item && chatSavedPosts.has(key)) fill(item, key, results[at]);
-    });
-    syncCompare();
-  });
   compareButton.onclick = () => {
     const refs = [...picked].map(key => chatSavedPosts.get(key));
     if (refs.length !== 2 || refs.some(ref => !ref)) return;
@@ -3350,6 +3341,19 @@ function openChatSavedTray() {
   setModal(panel, true);
   sheet.opener = opener;
   chatTraySheet = sheet;
+  // Make each checked post usable without waiting for other posts or the register.
+  const scope = chatScopeSig();
+  const current = () => chatTraySheet === sheet && chatScopeSig() === scope && chatSavedPosts.size > 0;
+  void chatResolveAllSaved(entries.map(([, ref]) => ref), {current, show: (result, at) => {
+    const [key, ref] = entries[at];
+    const item = list.querySelector(`.chat-tray-row[data-key="${key}"]`);
+    if (item && chatSavedPosts.get(key) === ref) fill(item, key, result);
+  }});
+  if (entries.length) void chatReadLedgerShared().then(shared => {
+    if (!current()) return;
+    ledgerShared = shared;
+    syncCompare();
+  });
   close.focus({preventScroll: true});
 }
 function closeChatSavedTray({restore = true} = {}) {
