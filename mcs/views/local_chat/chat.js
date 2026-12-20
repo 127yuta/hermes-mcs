@@ -353,8 +353,6 @@ function chatDensityLabel(key) {return CHAT_DENSITIES.find(([value]) => value ==
 function chatInlineReply(reply, root = null) {
   const card = post(namedPost(reply, root), false);
   card.className += " chat-inline-reply";
-  const stray = card.querySelector(".chip-info");
-  if (stray?.textContent === "返信の検索結果") stray.textContent = "返信";
   // A reply opened in the card is saved like any card: a reference to the reply and its post (#1071).
   // The thread's rows name no unit; the post they answer was read in the same room by the same column
   // read, so its unit is the reply's (chatSaveRef takes it only for that same room).
@@ -468,8 +466,6 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
       quote.append(el("p", "返信先の投稿は未取得です。", "state-note"));
     }
     content.prepend(quote);
-    const stray = card.querySelector(".chip-info");
-    if (stray?.textContent === "返信の検索結果") stray.textContent = "返信";
   }
   const footer = content.querySelector(".post-footer");
   const original = footer?.querySelector(".post-original") || content.querySelector(".post-original");

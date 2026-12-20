@@ -569,7 +569,7 @@ function checkStateChips() {
   assert.equal(fetchChips({fetch_state: "pending", history_floor: -1}).map(chip => chip.textContent).join("|"), "未取得");
   const row = {message_id: 9, sender_name: "合成 投稿者", body_text: "合成本文", body_state: "partial", body_complete: false, stamp_line: "スタンプ 未取得", reply_count: 3, stored_replies: 1, attachments: [{count: 2}], parent_id: 4};
   for (const detailed of [false, true]) {
-    const node = vm.runInContext("post", sandbox)(row, detailed);
+    const node = vm.runInContext("post", sandbox)(row, detailed, null, {searchResult: true});
     const footer = find(node, child => child.className === "post-footer");
     const chips = footer.children.filter(child => child.className.startsWith("chip")).map(child => child.textContent);
     for (const text of ["スタンプ 未取得", "本文は一部未取得です", "未取得の返信があります"]) assert.ok(chips.includes(text), `${text} (detailed=${detailed})`);
@@ -7518,6 +7518,12 @@ async function checkChatCardDensity() {
       assert.equal(isOpen(card(row(90, body))), false);
     }
     const reply = card(row(96, "返信", {parent_id: 11, reply_card: {snippet: "親の抜粋"}}));
+    const paired = row(114, "返信", {room_kind: "patient", parent_id: 11, reply_card: {snippet: "親の抜粋"}});
+    for (const node of [card(paired), run("chatInlineReply")(paired), run("post")(paired)]) {
+      assert.match(content(node), /患者側/);
+      assert.doesNotMatch(content(node), /返信の検索結果/);
+      assert.ok(node.querySelectorAll(".chip-info").some(chip => chip.textContent === "返信"));
+    }
     const quote = reply.querySelector(".chat-reply-quote");
     assert.equal(quote.tagName, "details");
     assert.ok(!quote.open);

@@ -1315,7 +1315,7 @@ function postOriginal(row, body, summarized, expandOriginal = false) {
   }
   return original;
 }
-function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null} = {}) {
+function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null, searchResult = false} = {}) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
   const avatar = el("span", Array.from(name)[0], "avatar");
@@ -1352,7 +1352,7 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
     footer.append(button);
     const files = attachmentChip(row.attachments, row.attachments_ocr);
     if (files) {files.classList.add("post-primary"); footer.append(files);}
-    if (row.parent_id) footer.append(chip("返信の検索結果", "info"));
+    if (row.parent_id) footer.append(chip(searchResult ? "返信の検索結果" : "返信", "info"));
     const latest = lastReplyChip(row.last_reply, row.reply_count, row.stored_replies);
     if (latest) footer.append(latest);
   }
