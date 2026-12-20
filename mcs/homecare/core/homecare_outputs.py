@@ -39,13 +39,15 @@ def _clean(body):
         raise records.InvalidFields(["values"])
     bad = records.unknown_fields(body, ("report", "format", "fieldset", "scope", "encoding", "actor"))
     report = body.get("report")
-    spec = REPORTS.get(report)
+    spec = REPORTS.get(report) if isinstance(report, str) else None
     if spec is None:
         raise ValueError("output_unknown")
     fmt = body.get("format")
     if fmt not in spec["formats"]:
         bad.append("format")
-    fieldset = body.get("fieldset") or "standard"
+    fieldset = body.get("fieldset")
+    if fieldset in (None, ""):
+        fieldset = "standard"
     if fieldset not in spec["fieldsets"]:
         bad.append("fieldset")
     scope = body.get("scope")
@@ -54,7 +56,9 @@ def _clean(body):
         scope = {}
     elif records.unknown_fields(scope, ("date", "staff_id", "patient_scope")):
         bad.append("scope")
-    day = scope.get("date") or homecare_visits.site_today()
+    day = scope.get("date")
+    if day in (None, ""):
+        day = homecare_visits.site_today()
     if not records.calendar_date(day):
         bad.append("scope")
     staff_id = scope.get("staff_id")
@@ -66,7 +70,9 @@ def _clean(body):
         except ValueError:
             bad.append("scope")
             staff_id = None
-    encoding = body.get("encoding") or "utf-8-sig"
+    encoding = body.get("encoding")
+    if encoding in (None, ""):
+        encoding = "utf-8-sig"
     if encoding not in ("utf-8-sig", "cp932"):
         bad.append("encoding")
     if bad:

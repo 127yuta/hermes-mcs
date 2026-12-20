@@ -183,6 +183,22 @@ def _output(db, actor, **body):
     return _write(db, "output", {"actor": actor, "report": "daily-visits", "scope": {"date": DAY}, **body})
 
 
+def test_bad_output_selection_cannot_fall_back_to_today_or_log_an_output(db):
+    actor = _staff(db)
+    for value in (False, 0, [], {}):
+        with pytest.raises(ValueError, match="output_unknown"):
+            _output(db, actor, format="print", report=value)
+        for field in ("fieldset", "encoding", "date"):
+            body = {"scope": {"date": value}} if field == "date" else {field: value}
+            with pytest.raises(records.InvalidFields):
+                _output(db, actor, format="csv", **body)
+    for prefix in ("person", "facility", "unit"):
+        with pytest.raises(ValueError, match="bad_scope"):
+            _output(db, actor, format="print", scope={"date": DAY, "patient_scope": f"{prefix}:{2**63}"})
+    assert not db.execute("SELECT 1 FROM output_events").fetchone()
+    assert _output(db, actor, format="print", scope={})["date"] == visits.site_today()
+
+
 def test_output_follows_the_staff_filter_and_records_it(db):
     actor = _staff(db)
     other = _staff(db, actor, name="合成 二")
