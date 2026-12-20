@@ -172,7 +172,7 @@ def _preferred(value) -> tuple[frozenset, dict] | None:
     return adopted, dict(recent)
 
 
-def _search(cfg, query, limit, preferred):
+def _search(cfg, query, limit, preferred, exclude=frozenset()):
     """(dictionary, rows of this page, matches beyond it, ranks); ranked before the cut."""
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("drug_catalog_limit")
@@ -181,7 +181,7 @@ def _search(cfg, query, limit, preferred):
     dictionary, _ = _dictionary(cfg)
     if dictionary is None:
         return None, [], 0, ranks
-    hits = [row for row in _rows(dictionary) if _matches(row, words)]
+    hits = [row for row in _rows(dictionary) if row.product.medicine not in exclude and _matches(row, words)]
     if ranks is not None:
         adopted, recent = ranks
         heads = tuple(word for kind, word, _ in words if kind != "number")
@@ -206,14 +206,15 @@ def search(cfg, query, *, limit=20) -> list[dict]:
     return [_item(dictionary, row.product, row.generic_name) for row in rows]
 
 
-def search_page(cfg, query, *, limit=20, preferred=None) -> dict:
+def search_page(cfg, query, *, limit=20, preferred=None, exclude=frozenset()) -> dict:
     """``search`` with marks and the count beyond ``limit``, optionally ranked.
 
     ``preferred`` is None (the default order of ``search``) or a mapping with
     ``adopted`` (official codes) and ``recent`` (official code -> use count). Given
     one, even empty, adopted come first, then recent by count, then the rest; within
-    each, a word at the head of the name or kana first. Ranked before the cut."""
-    dictionary, rows, more, ranks = _search(cfg, query, limit, preferred)
+    each, a word at the head of the name or kana first. Apply excluded medicine
+    codes and ranking before counting or cutting the page."""
+    dictionary, rows, more, ranks = _search(cfg, query, limit, preferred, exclude)
     adopted, recent = ranks or (frozenset(), {})
     return {"items": [{**_item(dictionary, row.product, row.generic_name),
                        "generic": row.generic, "adopted": row.product.medicine in adopted,

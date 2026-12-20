@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "処方用の候補から患者希望用の請求コードを除外",
+  "summary": "長期収載品の患者希望用コードを電子処方せん方式の薬品候補から外しました。手入力で指定した場合も登録を止めます。",
+  "details": [
+    "公式医薬品マスター20261203版の選定療養区分から776件を抽出しました。対応する別コードへの自動置き換えはしません。",
+    "事業所の採用薬の検索や過去の処方は変わりません。医薬品辞書の承認や有効化も行いません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_rx_exclusions.py",
+    "mcs/homecare/pharmacy/pharmacy_rx_products.py",
+    "scripts/development/build_rx_exclusions.py",
+    "tests/homecare/test_pharmacy_drug_search.py"
+  ]
+}

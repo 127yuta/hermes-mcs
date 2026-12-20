@@ -63,13 +63,15 @@ def preferred(db, *, today=None):
     return {"adopted": adopted, "recent": dict(_recent(db, system, first_day, today.isoformat()))}
 
 
-def search(db, cfg, query, *, today=None):
+def search(db, cfg, query, *, today=None, prescription=False):
     """Up to 20 candidates ranked adopted, recent, then the rest, with the count beyond them and the dictionary state."""
     import drug_catalog
+    import pharmacy_rx_products as products
     if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
         raise ValueError("bad_request")
     try:
-        page = drug_catalog.search_page(cfg, query, limit=LIMIT, preferred=preferred(db, today=today))
+        page = drug_catalog.search_page(cfg, query, limit=LIMIT, preferred=preferred(db, today=today),
+                                        exclude=products.excluded_medicines() if prescription else frozenset())
     except ValueError as exc:
         if str(exc) == "drug_catalog_query":
             raise ValueError("bad_request") from None

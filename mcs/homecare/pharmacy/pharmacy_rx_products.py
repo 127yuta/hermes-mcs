@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from pharmacy_directions import valid_text
+import pharmacy_rx_exclusions as exclusions
 
 _CODES = {
     "mhlw_medicine": re.compile(r"[0-9]{9}"),
@@ -29,6 +30,11 @@ _STARTER = {"2399019X1024", "622980301"}
 _ENZYMES = {"7990002B2036", "610444134", "7990002B2044", "621201302"}
 
 
+def excluded_medicines():
+    """The same exclusion set applies to prescription suggestions and manual entry."""
+    return exclusions.unavailable_codes().union(_UNAVAILABLE)
+
+
 def _product(line, prefix, bad):
     system, code = line.get("code_system"), line.get("drug_code")
     material = line["direction"]["form"] == "6"
@@ -43,6 +49,9 @@ def _product(line, prefix, bad):
     if (not isinstance(code, str) or not _CODES[system].fullmatch(code)
             or not code.strip("0") or code in _UNAVAILABLE):
         bad.append(prefix + "drug_code")
+        return False
+    if system == "mhlw_medicine" and code in exclusions.unavailable_codes():
+        bad.append(prefix + "drug_code.patient_choice")
         return False
     return name_valid
 
@@ -96,8 +105,8 @@ def _unit_error(line, item):
 def validate(lines, bad):
     """Check one prescription in one approved lookup. Return positions requiring a check against the original.
 
-    Only receipt medicine codes are indexed. The index does not identify special patient-choice
-    or OTC billing codes. Other systems and unknown products still require original transcription.
+    Only receipt medicine codes are indexed. Other systems and unknown products still require
+    original transcription. The published patient-choice exclusions also apply without a dictionary.
     """
     products = []
     codes = set()

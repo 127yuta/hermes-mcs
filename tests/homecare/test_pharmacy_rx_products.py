@@ -50,6 +50,15 @@ def test_missing_approved_unit_stays_unverified(monkeypatch):
     assert _errors(_line(name="合成別名")) == ["lines.1.drug_name"]
 
 
+def test_unavailable_billing_code_never_reaches_approval_or_name_lookup(monkeypatch):
+    calls = _stub(monkeypatch, {"900000001": {"name": "合成名", "unit": "錠"}})
+    monkeypatch.setattr(products.exclusions, "unavailable_codes", lambda: frozenset({"900000001"}))
+    assert _errors(_line()) == ["lines.1.drug_code.patient_choice"]
+    assert not calls
+    assert not _errors(_line("900000002"))
+    assert calls == [{"900000002"}]
+
+
 def test_transcription_without_an_approved_match(monkeypatch):
     calls = _stub(monkeypatch, {})
     assert not _errors(_line("9999999A1234", "yj"), _line("9999999A1ZZZ", "general_name"),

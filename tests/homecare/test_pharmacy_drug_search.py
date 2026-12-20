@@ -86,6 +86,20 @@ def _codes(result):
     return [item["code"] for item in result["items"]]
 
 
+def test_prescription_exclusions_apply_before_cut_but_not_to_adoption(db, search, tmp_path, monkeypatch):
+    import pharmacy_rx_exclusions
+    cfg = _cfg(tmp_path)
+    actor, _patient = _ledger(db)
+    _adopt(db, actor, _code(29))
+    monkeypatch.setattr(pharmacy_rx_exclusions, "unavailable_codes", lambda: frozenset({_code(29), _code(0)}))
+    monkeypatch.setattr(search, "config", lambda: cfg)
+    raw = pharmacy_api.read(db, "drug-search", {"q": "見本 5"}, registry=REGISTRY)
+    assert raw["more"] == 10 and _codes(raw)[:2] == [_code(29), _code(0)]
+    page = pharmacy_api.read(db, "drug-search", {"q": "見本 5", "prescription": "1"}, registry=REGISTRY)
+    assert _codes(page) == [_code(n) for n in range(1, 21)]
+    assert page["more"] == 8
+
+
 def test_adopted_then_recent_by_count_then_the_rest_and_adopted_stay_first_past_the_cut(db, search, tmp_path):
     cfg = _cfg(tmp_path)
     actor, patient = _ledger(db)

@@ -349,8 +349,11 @@ def _read_sources(db, params, ctx):
 
 
 def _read_drug_search(db, params, ctx):
-    # A prescription line's candidates: adopted and recently used drugs first (#1084 design 3.12).
-    return drug_search.search(db, drug_search.config(), params.get("q"))
+    # The adoption screen can also look up items unavailable for electronic prescribing.
+    if params.get("prescription") not in (None, "1"):
+        raise ValueError("bad_request")
+    return drug_search.search(db, drug_search.config(), params.get("q"),
+                              prescription=params.get("prescription") == "1")
 
 
 def _read_adopted_drugs(db, params, ctx):
