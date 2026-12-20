@@ -84,6 +84,33 @@ def test_a_visit_cannot_join_another_patients_series_on_create_or_update(db, wor
     assert len(homecare_visits.for_patient(db, other)) == 1
 
 
+def test_legacy_series_link_to_another_patient_is_ignored_throughout(db, world):
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 別患者", "phone": "0"},
+                                    actor=actor, registry=REGISTRY)["patient_id"]
+    start = (datetime.date.fromisoformat(homecare_visits.site_today()) + datetime.timedelta(days=7)).isoformat()
+    made = series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                       **_weekly(start)}, actor=actor)
+    sid = made["series_id"]
+    # Simulate an existing row whose patient differs from the owner of the series.
+    db.execute("UPDATE visits SET patient_id=? WHERE series_id=? AND visit_date=?", (other, sid, start))
+    db.commit()
+    foreign = homecare_visits.for_patient(db, other)
+    assert len(foreign) == 1
+    preview = series.preview(db, REGISTRY, pid, {"id": sid, "action": "generate"})
+    assert [item["date"] for item in preview["days"]] == [start]
+    generated = series.generate(db, REGISTRY, sid, actor=actor, expected_days=preview["days"])
+    assert generated["created"] == 1
+    moved = series.update(db, REGISTRY, sid, {"start_time": "14:00"}, expected_version=1, actor=actor)
+    assert moved["moved"] == made["created"]
+    preview = series.preview(db, REGISTRY, pid, {"id": sid, "action": "stop"})
+    assert len(preview["future"]) == made["created"]
+    assert all(item["visit_id"] != foreign[0]["visit_id"] for item in preview["future"])
+    stopped = series.stop(db, REGISTRY, sid, actor=actor, expected_version=2, expected_digest=preview["digest"])
+    assert stopped["cancelled"] == made["created"]
+    assert homecare_visits.for_patient(db, other) == foreign
+
+
 def test_update_moves_only_untouched_future_and_stop_protects_the_past(db, world):
     actor, pid = world
     next_monday = (datetime.date.today() + datetime.timedelta(days=(7 - datetime.date.today().weekday()) % 7 or 7)).isoformat()
