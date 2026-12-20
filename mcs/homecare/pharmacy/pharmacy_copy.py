@@ -297,6 +297,12 @@ def compare_lines(previous, current, generics=None):
     return out
 
 
+def compare_course(previous, current):
+    """The difference every route shows (詳細・訪問前・写し・入力中の比較): compare_lines with the approved dictionary,
+    so a brand change pairs the same way wherever it is read (#630)."""
+    return compare_lines(previous, current, generics=generic_resolver())
+
+
 def _previous(db, rx, key):
     """The patient's effective non-temporary prescription issued just before this one.
 
@@ -412,7 +418,7 @@ def _diff_text(rx, selection):
     previous = selection["previous"]
     if previous is None:
         return "\n".join(head + ["比べる前回の処方はありません。"])
-    rows = compare_lines(previous["lines"], rx["lines"], generics=generic_resolver())
+    rows = compare_course(previous["lines"], rx["lines"])
     caution = []
     if (not rx["prescription_kind"] or not previous["prescription_kind"]) and len(rx["lines"]) < len(previous["lines"]):
         caution = ["定期・臨時の区別が未入力の処方を含む比較です。行が減っているのは、比べる相手が違うためかもしれません。"]

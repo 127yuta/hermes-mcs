@@ -712,7 +712,7 @@ def _comparison_preview(db, body, op, ctx):
         state = "temporary"
     else:
         basis = copying.preview_partner(db, patient_id, institution, department, before=issued or None)
-    rows = copying.compare_lines(basis["lines"], lines, generics=copying.generic_resolver()) if basis else []
+    rows = copying.compare_course(basis["lines"], lines) if basis else []
     return {"rows": rows, "basis": copying.reference(basis), "state": state}
 
 
@@ -753,7 +753,7 @@ def _write_prescription_preview(db, body, op, ctx):
             "comparison_state": selection["state"], "unchosen": selection["unchosen"],
             "previous": {key: previous[key] for key in ("prescription_id", "issued_on", "institution", "department",
                                                         "version")} if previous else None,
-            "differences": copying.compare_lines(previous["lines"], draft["lines"]) if previous else []}
+            "differences": copying.compare_course(previous["lines"], draft["lines"]) if previous else []}
 
 
 def _write_prescription_update(db, body, op, ctx):
