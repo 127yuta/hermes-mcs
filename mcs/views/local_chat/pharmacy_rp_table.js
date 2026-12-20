@@ -251,8 +251,14 @@ function rxGrid(record, options = {}) {
     // A quantity and its unit are one decision, including a deliberate clear.
     row.autoDaily = line.usage_read === "rule" && Boolean(line.daily_quantity);
     row.dailyManual = line.usage_read === "manual" && Boolean(line.daily_quantity || line.quantity_unit);
+    // A saved "manual" may describe the schedule alone. Keep the amount but check a changed count.
+    row.dailyCount = line.daily_quantity ? line.per_day ?? null : null;
     for (const input of [row.more.daily_quantity, row.more.quantity_unit]) {
-      input.addEventListener("input", event => {if (!event?.rxFilled) row.dailyManual = true;});
+      input.addEventListener("input", event => {
+        if (event?.rxFilled) return;
+        row.dailyManual = true;
+        row.dailyCount = null;
+      });
     }
     const {total_quantity: total, total_unit: unit} = row.inputs;
     total.addEventListener("input", event => {
@@ -503,6 +509,15 @@ function rxGrid(record, options = {}) {
       row.more.daily_quantity.value = "";
       row.more.quantity_unit.value = "";
     };
+    const dailyCountChanged = row => row.dailyCount != null && row.dailyCount !== rxNumber(perDay.value);
+    perDay.addEventListener("input", () => {
+      for (const row of rowsOf(rp)) {
+        if (row.dailyCount == null) continue;
+        if (rp.usageCheck) rp.usageCheck.checked = false;
+        if (dailyCountChanged(row)) dropDaily(row);
+        else if (!row.more.daily_quantity.value || rp.usageCheck) lastRead = null;
+      }
+    });
     for (const control of [...breakdown, ...timingBoxes]) {
       if (timingBoxes.includes(control) ? control.checked : control.value) {
         if (first.usage_read === "rule") automatic.add(control); else manual.add(control);
@@ -528,11 +543,16 @@ function rxGrid(record, options = {}) {
           if ((values.timings || []).includes(box.name.slice(7))) {box.checked = true; automatic.add(box);}
         }
       }
-      const single = rowsOf(rp).length === 1 ? rowsOf(rp)[0] : null;
+      // Spare rows are omitted by collect and do not make a second drug.
+      const drugs = named(rp);
+      const single = drugs.length === 1 ? drugs[0] : null;
       if (single && !single.dailyManual && values.daily_quantity != null && !single.more.daily_quantity.value && !single.more.quantity_unit.value) {
-        single.more.daily_quantity.value = String(values.daily_quantity);
-        single.more.quantity_unit.value = values.quantity_unit || "";
-        single.autoDaily = true;
+        single.dailyCount = values.per_day ?? null;
+        if (!dailyCountChanged(single)) {
+          single.more.daily_quantity.value = String(values.daily_quantity);
+          single.more.quantity_unit.value = values.quantity_unit || "";
+          single.autoDaily = true;
+        }
       }
       setRead(manual.size ? "manual" : (automatic.size || rowsOf(rp).some(row => row.autoDaily)) ? "rule" : "");
       // Changing the dose does not deselect a usage candidate whose text alone cannot express its kind.
@@ -561,7 +581,10 @@ function rxGrid(record, options = {}) {
       lastRead = null;
       chosenKind = "";
       clearReview();
-      rowsOf(rp).forEach(dropDaily);
+      for (const row of rowsOf(rp)) {
+        dropDaily(row);
+        if (!row.dailyManual) row.dailyCount = null;
+      }
       for (const control of automatic) {
         if (timingBoxes.includes(control)) control.checked = false; else control.value = "";
       }
@@ -624,7 +647,11 @@ function rxGrid(record, options = {}) {
       syncRead();
       await rp.usageRead;
       await rp.periodRead;
-      if (!rp.usageCheck && named(rp).some(row => row.line.daily_quantity && !row.dailyManual && !row.more.daily_quantity.value)) {
+      if (rp.usageCheck) return;
+      const drugs = named(rp);
+      if (drugs.some(dailyCountChanged)) {
+        requireReview("回数が変わりました。1日量と単位を確認してください。");
+      } else if (drugs.some(row => row.line.daily_quantity && !row.dailyManual && !row.more.daily_quantity.value)) {
         requireReview("保存済みの1日量を引き継げません。各薬剤の1日量と単位を確認してください。");
       }
     };
@@ -783,6 +810,7 @@ function rxGrid(record, options = {}) {
       totalFollows = true;
       rp.autoTotal();
       dropDaily(row);
+      if (!row.dailyManual) row.dailyCount = null;
       if (row === named(rp)[0]) dropRead();
     };
     // A read answers for the first drug and its dose: a change of either drops what it filled and any read on its way.

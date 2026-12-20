@@ -21816,6 +21816,87 @@ async function checkPrescriptionAfterSaving() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionDailyCount() {
+  const h = rxWorkspaceHarness();
+  try {
+    const save = async form => {await form.onsubmit({preventDefault() {}}); await settle();};
+    const answer = () => ({ok: true, data: {read: {...h.emptyRead, line_kind: "regular", per_day: 3,
+      daily_quantity: 6, quantity_unit: "錠"}}});
+    h.writes["pharmacy/usage.preview"] = answer;
+    const fresh = () => {
+      const form = h.run("rxForm")(1, null, () => {}), rp = form.grid.rps()[0], row = form.grid.rows()[0];
+      h.type(form, "2026-12-01", form.querySelector('[name="issued_on"]'));
+      h.type(form, "合成薬A", row.inputs.drug_name);
+      h.type(form, "1回2錠", row.inputs.dose);
+      h.type(form, "1日3回", rp.inputs.usage);
+      return {form, rp, row};
+    };
+    const {form, rp, row} = fresh();
+    form.grid.insertRow(rp, null, row);
+    await rp.settleReads();
+    assert.equal(row.more.daily_quantity.value, "6", "a spare row does not hide the single drug");
+    assert.equal(form.grid.rows()[0].more.daily_quantity.value, "");
+    h.type(form, "2", rp.inputs.per_day);
+    assert.equal(row.more.daily_quantity.value, "");
+    assert.equal(row.more.quantity_unit.value, "");
+    await save(form);
+    assert.equal(h.created().length, 0);
+    assert.ok(rp.usageCheck && !rp.detail.hidden);
+    h.type(form, "3", rp.inputs.per_day);
+    await save(form);
+    const line = h.created().at(-1)[1].values.lines[0];
+    assert.equal(line.daily_quantity, 6, "restoring the count reads the matching amount again");
+    assert.equal(line.per_day, 3);
+
+    const pending = fresh();
+    let release;
+    h.writes["pharmacy/usage.preview"] = () => new Promise(resolve => {release = () => resolve(answer());});
+    pending.rp.syncRead();
+    h.type(pending.form, "", pending.rp.inputs.per_day);
+    release();
+    await pending.rp.usageRead;
+    await save(pending.form);
+    assert.equal(h.created().length, 1);
+    assert.equal(pending.row.more.daily_quantity.value, "", "a delayed read cannot restore the previous count's amount");
+    assert.ok(pending.rp.usageCheck);
+    pending.rp.usageCheck.checked = true;
+    pending.rp.usageCheck.onchange();
+    await save(pending.form);
+    assert.equal(h.created().at(-1)[1].values.lines[0].daily_quantity, null);
+
+    h.writes["pharmacy/usage.preview"] = answer;
+    for (const how of ["rule", "manual"]) {
+      const edit = h.run("rxForm")(1, {patient_id: 1, prescription_id: 8, version: 4, issued_on: "2026-12-01",
+        lines: [{...line, usage_read: how}]}, () => {});
+      const body = edit.grid.rps()[0], drug = edit.grid.rows()[0], before = h.updated().length;
+      h.type(edit, "2", body.inputs.per_day);
+      await save(edit);
+      assert.equal(h.updated().length, before, "a saved amount needs review when the count changes");
+      assert.equal(drug.more.daily_quantity.value, how === "manual" ? "6" : "");
+      h.type(edit, "4", drug.more.daily_quantity);
+      h.type(edit, "錠", drug.more.quantity_unit);
+      body.usageCheck.checked = true;
+      body.usageCheck.onchange();
+      await save(edit);
+      assert.equal(h.updated().length, before + 1);
+      const revised = h.updated().at(-1)[1].values.lines[0];
+      assert.equal(revised.daily_quantity, 4);
+      assert.equal(revised.per_day, 2);
+    }
+    const typed = fresh();
+    await typed.rp.settleReads();
+    h.type(typed.form, "5", typed.row.more.daily_quantity);
+    h.type(typed.form, "2", typed.rp.inputs.per_day);
+    await typed.rp.settleReads();
+    assert.equal(typed.row.more.daily_quantity.value, "5");
+    assert.equal(typed.row.more.quantity_unit.value, "錠");
+    const pair = fresh();
+    h.type(pair.form, "合成薬B", pair.form.grid.insertRow(pair.rp).inputs.drug_name);
+    await pair.rp.settleReads();
+    assert.ok(pair.form.grid.rows().every(drug => !drug.more.daily_quantity.value));
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionUsageRecovery() {
   const h = rxWorkspaceHarness();
   try {
@@ -23246,6 +23327,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindDrafts", checkPrescriptionKindDrafts);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindFollowsDrugMoves", checkPrescriptionKindFollowsDrugMoves);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionSplitInstructions", checkPrescriptionSplitInstructions);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDailyCount", checkPrescriptionDailyCount);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAfterSaving", checkPrescriptionAfterSaving);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAutoValuesAfterSaving", checkPrescriptionAutoValuesAfterSaving);
