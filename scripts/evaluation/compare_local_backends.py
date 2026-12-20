@@ -178,6 +178,11 @@ def restore(sw, settings):
         if stopped:
             sw.switch("qwen", settings, stopped=service)
         elif service and not (sw.ROOT / "pending").exists():
+            # Login reloads the original LaunchAgent even if Strata's marker survived.
+            if ((sw.ROOT / "active").exists()
+                    and service[1] == Path.home() / "Library/LaunchAgents" / (settings["label"] + ".plist")
+                    and sw.selected_model(sw.ENDPOINT, settings["qwen"]) == settings["inkling"]):
+                sw.switch("qwen", settings)
             sw.wait(lambda: sw.verified_backend() in (settings["inkling"], settings["qwen"]), 90)
             if sw.verified_backend() == settings[original]:
                 journal.unlink()

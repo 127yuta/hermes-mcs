@@ -1,6 +1,7 @@
 """Publication uses measured identities, with synthetic reports only."""
 import importlib.util
 import json
+import plistlib
 from pathlib import Path
 import sys
 from unittest.mock import Mock, patch
@@ -59,3 +60,52 @@ def test_history_failure_is_separate(capsys):
         bench.record_quality({}, {})
     warning = capsys.readouterr().err
     assert "品質履歴" in warning and "private" not in warning
+
+
+@pytest.mark.parametrize("case", ["start_qwen", "busy", "owner", "model", "plist", "marker", "start_inkling"])
+def test_restore_relogin_with_stale_strata_marker(tmp_path, monkeypatch, case):
+    import llm_switch as sw
+
+    label = sw.LABELS[0]
+    settings = dict(label=label, qwen="Q", inkling="A", config="synthetic")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(sw, "ROOT", tmp_path)
+    original = tmp_path / "Library/LaunchAgents" / (label + ".plist")
+    original.parent.mkdir(parents=True)
+    original.write_bytes(plistlib.dumps(dict(Label="other" if case == "plist" else label)))
+    journal = tmp_path / "restore.json"
+    target = "inkling" if case == "start_inkling" else "qwen"
+    journal.write_text(json.dumps(dict(original=target, model=settings[target])))
+    marker = tmp_path / "active"
+    marker.write_text("unknown" if case == "marker" else "A")
+    job = [label, original, 42]
+    monkeypatch.setattr(sw, "current", lambda: tuple(job))
+    monkeypatch.setattr(sw, "read_profile", lambda: settings)
+    monkeypatch.setattr(sw, "owns_port", lambda pid: pid == 42 and case != "owner")
+
+    def idle(model):
+        serving = "Q" if job[1] == original else "A"
+        return model == serving and case not in {"model", "busy"}
+
+    def start(label, path, model):
+        assert target == "inkling" and model == "A"
+        job[1] = path
+
+    monkeypatch.setattr(sw, "idle", idle)
+    monkeypatch.setattr(sw, "preflight", lambda profile: ["synthetic"])
+    monkeypatch.setattr(sw, "start", start)
+    stop = Mock()
+    monkeypatch.setattr(sw, "stop", stop)
+    monkeypatch.setattr(sw, "wait", lambda check, seconds: check())
+    monkeypatch.setattr(sw, "run", Mock(side_effect=AssertionError("unexpected service command")))
+
+    if case not in {"start_qwen", "start_inkling"}:
+        with pytest.raises(sw.Refused):
+            bench.restore(sw, settings)
+        assert journal.exists() and marker.exists()
+        stop.assert_not_called()
+    else:
+        bench.restore(sw, settings)
+        assert not journal.exists()
+        assert sw.verified_backend() == settings[target]
+        assert stop.call_count == int(target == "inkling")
