@@ -1,0 +1,216 @@
+"""Synthetic switch tests. Never invoke a host service or real HTTP endpoint."""
+import importlib.util
+import json
+from pathlib import Path
+import plistlib
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+SPEC = importlib.util.spec_from_file_location(
+    "switch_under_test", Path(__file__).resolve().parents[2] / "mcs/llm/transport/llm_switch.py")
+sw = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(sw)
+
+
+class SwitchTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.label = sw.LABELS[0]
+        self.original = root / "Library/LaunchAgents" / (self.label + ".plist")
+        self.original.parent.mkdir(parents=True)
+        self.original.write_bytes(plistlib.dumps({"Label": self.label}))
+        self.before = self.original.read_bytes()
+        self.other = root / "inkling.plist"
+        self.profile = dict(label=self.label, inkling="Inkling", qwen="Qwen", config="test")
+        (root / "profile.json").write_text(json.dumps(self.profile))
+        self.job = (self.label, self.original, 42)
+        self.events = []
+        for ctx in (patch.object(sw, "ROOT", root), patch.object(Path, "home", return_value=root),
+                    patch.object(sw, "current", side_effect=lambda: self.job),
+                    patch.object(sw, "owns_port", return_value=True),
+                    patch.object(sw, "idle", return_value=True),
+                    patch.object(sw, "run", side_effect=AssertionError("unexpected subprocess")),
+                    patch.object(sw, "probe", side_effect=AssertionError("unexpected HTTP"))):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def change(self, target, fail=False):
+        def start(label, path, model):
+            self.assertIsNone(self.job)
+            self.job = label, path, 45
+            self.events.append("start " + model)
+            if fail and model == "Inkling":
+                raise sw.Refused("failed")
+
+        def stop(label, path):
+            self.assertEqual(self.job[:2], (label, path))
+            self.events.append("stop")
+            self.job = None
+
+        with patch.object(sw, "preflight", return_value=["strata"]), patch.object(
+                sw, "stop", stop), patch.object(sw, "start", start), sw.guard(sw.ROOT / "lock"):
+            sw.switch(target, self.profile)
+
+    def test_round_trip_and_idempotence(self):
+        self.change("inkling")
+        self.change("inkling")
+        self.change("qwen")
+        self.assertEqual(self.events, ["stop", "start Inkling", "stop", "start Qwen"])
+        self.assertEqual(self.original.read_bytes(), self.before)
+        self.assertFalse((sw.ROOT / "active").exists())
+
+    def test_rollback(self):
+        with self.assertRaisesRegex(sw.Refused, "restored"):
+            self.change("inkling", fail=True)
+        self.assertEqual(self.events, ["stop", "start Inkling", "stop", "start Qwen"])
+        self.assertFalse((sw.ROOT / "pending").exists())
+
+    def test_busy(self):
+        sw.idle.return_value = False
+        with self.assertRaises(sw.Refused):
+            self.change("inkling")
+        self.assertFalse(self.events)
+
+    def test_wrong_owner(self):
+        self.job = self.label, sw.ROOT / "foreign.plist", 1
+        with self.assertRaises(sw.Refused):
+            self.change("inkling")
+        self.assertFalse(self.events)
+
+    def test_request_and_switch_lock(self):
+        self.change("inkling")
+        body = {"id_slot": 2, "model": "Inkling", "response_format": {"type": "json_object"}}
+        with sw.wire(sw.ENDPOINT, body) as out:
+            self.assertNotIn("id_slot", out)
+            self.assertEqual(out["model"], "Inkling")
+            self.assertEqual(out["response_format"], body["response_format"])
+            with self.assertRaises(sw.SwitchBusy):
+                self.change("qwen")
+            with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, body):
+                self.fail()
+        self.assertEqual(body["id_slot"], 2)
+
+    def test_stale_login_marker(self):
+        self.change("inkling")
+        self.job = self.label, self.original, 46
+        with self.assertRaises(sw.Refused), sw.wire(sw.ENDPOINT, {"model": "Inkling"}):
+            self.fail()
+        self.change("qwen")
+        self.assertEqual(sw.selected_model(sw.ENDPOINT, "Qwen"), "Qwen")
+
+    def test_interrupted(self):
+        (sw.ROOT / "lock").touch()
+        (sw.ROOT / "pending").touch()
+        with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {}):
+            self.fail()
+        self.change("qwen")
+        self.assertFalse((sw.ROOT / "pending").exists())
+
+    def test_space_check_before_stop(self):
+        config = sw.ROOT / "config.json"
+        config.write_text(json.dumps({"args": ["Inkling-SQ-10"]}))
+        self.profile.update(strata=sw.sys.executable, config=str(config), weights=str(config))
+        original_stat = Path.stat
+        with patch.object(Path, "stat", autospec=True, side_effect=lambda path, **kwargs: Mock(st_size=11_000_000_000, st_mode=0o100644) if path == config else original_stat(path)), \
+                patch.object(sw.shutil, "disk_usage", return_value=Mock(free=1)), \
+                patch.object(sw, "stop") as stop, self.assertRaisesRegex(sw.Refused, "reserve"):
+            sw.switch("inkling", self.profile)
+        stop.assert_not_called()
+
+    def test_lingering_group(self):
+        sw.current.side_effect = [self.job, None]
+        sw.run.side_effect = None
+        sw.run.return_value = Mock(returncode=0)
+        with patch.object(sw.os, "getpgid", return_value=42), \
+                patch.object(sw, "vacant", return_value=True), \
+                patch.object(sw, "group_alive", return_value=True), \
+                patch.object(sw.time, "monotonic", side_effect=[0, 1, 46]), \
+                patch.object(sw.time, "sleep"), self.assertRaises(sw.Refused):
+            sw.stop(self.label, self.original)
+        self.assertEqual(sw.run.call_count, 1)
+        self.assertIn("bootout", sw.run.call_args.args)
+
+    def test_foreign_listener(self):
+        sw.owns_port.return_value = False
+        with self.assertRaises(sw.Refused):
+            self.change("inkling")
+        self.assertFalse(self.events)
+
+    def test_download_reserve(self):
+        with patch.object(sw.shutil, "disk_usage", return_value=Mock(free=20 * 1024**3)), \
+                self.assertRaises(sw.Refused):
+            sw.storage_plan(sw.ROOT)
+
+    def test_default_wire_has_no_side_effects(self):
+        original = {"id_slot": 2}
+        with patch.object(sw, "ROOT", sw.ROOT / "absent"), sw.wire(sw.ENDPOINT, original) as outgoing:
+            self.assertIs(outgoing, original)
+        self.assertFalse((sw.ROOT / "lock").exists())
+
+    def test_stale_model_in_both_directions(self):
+        self.change("inkling")
+        self.assertEqual(sw.selected_model(sw.ENDPOINT, "Qwen"), "Inkling")
+        with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {"model": "Qwen"}):
+            self.fail()
+        self.change("qwen")
+        with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {"model": "Inkling"}):
+            self.fail()
+
+    def test_retry_after_interrupted_bootout(self):
+        self.job = None
+        (sw.ROOT / "retiring").write_text("43")
+        with patch.object(sw, "group_alive", return_value=True), self.assertRaises(sw.Refused):
+            self.change("qwen")
+        self.assertFalse(self.events)
+
+    def test_missing_profile_after_switch(self):
+        self.change("inkling")
+        (sw.ROOT / "profile.json").unlink()
+        with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {"model": "Inkling"}):
+            self.fail()
+
+
+class ComparisonTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            "compare_test", Path(__file__).resolve().parents[2] / "scripts/evaluation/compare_local_backends.py")
+        self.bench = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.bench)
+        self.left = dict.fromkeys(self.bench.MATCH, 1)
+        self.left.update(actual_model="q", errors=[], elapsed_s=1, e2e_success_rate=1,
+                         performance={}, fields={}, false_assertion={"total": 0},
+                         cases=[{"id": "fiction", "fields": {}}])
+        self.right = dict(self.left, actual_model="i")
+
+    def test_pair(self):
+        self.assertFalse(self.bench.compare(self.left, self.right)["regressions"])
+
+    def test_mismatched_runs(self):
+        for delta in ({"actual_model": "q"}, {"prompt_sha256": "other"},
+                      {"cases": [{"id": "different"}]}, {"cases": []}):
+            with self.assertRaises(ValueError):
+                self.bench.compare(self.left, dict(self.right, **delta))
+
+    def test_case_regressions(self):
+        self.right["cases"] = [{"id": "fiction", "error": True, "forbid_counts": {"meds": 1},
+                                "fields": {"meds": {"fn": 1, "fp": 1}}}]
+        self.assertEqual(len(self.bench.compare(self.left, self.right)["regressions"]), 4)
+
+
+class RegistryTests(unittest.TestCase):
+    def test_only_registered_profile_and_no_command_override(self):
+        with TemporaryDirectory() as folder, patch.object(sw, "ROOT", Path(folder)):
+            extra = dict(model="approved", config="/c", weights="/w", draft="/d")
+            data = dict(qwen="q", inkling="i", profiles={"extra": extra})
+            path = sw.ROOT / "profile.json"
+            path.write_text(json.dumps(data))
+            self.assertEqual(sw.read_profile("extra")["inkling"], "approved")
+            with self.assertRaises(sw.Refused):
+                sw.read_profile("missing")
+            extra["strata"] = "/x"
+            path.write_text(json.dumps(data))
+            with self.assertRaises(sw.Refused):
+                sw.read_profile("extra")

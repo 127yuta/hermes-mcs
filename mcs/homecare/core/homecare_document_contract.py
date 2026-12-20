@@ -13,9 +13,9 @@ import math
 from dataclasses import dataclass
 
 # 項目ID・種別の名前面はモジュール契約（docs/specs/homecare-module-contract.md）と同じ形。
-_SYMBOL = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+_SYMBOL = re.compile(r"[a-z][a-z0-9_]{0,62}")
 # 種別は `<module>.<name>` の名前空間つき。名前空間の検査は Registry（A03）が行うので、ここでは形だけを見る。
-_KIND = re.compile(r"^[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}$")
+_KIND = re.compile(r"[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}")
 
 # 項目の型。未知の型は定義時に拒む。
 FIELD_TYPES = ("text", "multiline", "date", "integer", "number", "boolean", "choice", "lines")

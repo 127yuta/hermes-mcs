@@ -89,6 +89,15 @@ def test_malformed_and_missing_ids_keep_the_endpoints_own_answers(db, linked):
         _read(db, "visits", {}, {11})
 
 
+def test_writes_are_not_part_of_this_guard(db, linked):
+    """The write side keeps its existing scope mechanisms (#1147 is about reads returning data);
+    reconciling writes with the write-request scope recording is a separate design."""
+    version = records.get(db, "patient", linked["outside"])["version"]
+    answer = _write(db, "patient.update", {"actor": linked["actor"], "id": linked["outside"],
+                                           "expected_version": version, "values": {"phone": "111"}}, {11})
+    assert answer is not None
+
+
 def test_held_room_does_not_grant_clinical_access(db, linked):
     db.execute("""INSERT INTO mcs_patient_channels(project_id, karte_id, project_type, created_at, hold_reason)
                   VALUES(11, 11, 'patient', 0, 'inactive')""")
@@ -165,9 +174,9 @@ def test_all_clinical_routes_reject_direct_references_before_dispatch(db, linked
     routes = set(homecare_api.READS) - homecare_api._SCOPE_AWARE_READS
     routes.update(f"pharmacy/{route}" for route in pharmacy_api.READS)
     for route in sorted(routes):
-        for key in ("patient", "patient_id"):
+        for keys in (("patient",), ("patient_id",), ("patient", "patient_id")):
             with pytest.raises(ValueError, match="project_not_allowed"):
-                _read(db, route, {key: str(linked["outside"])}, {11})
+                _read(db, route, {key: str(linked["outside"]) for key in keys}, {11})
 
 
 def test_indirect_id_reads_follow_the_same_rule(db, linked):

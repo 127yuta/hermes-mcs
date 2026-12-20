@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "文書の共通契約の検査を厳密化",
+  "summary": "文書基盤の検査を厳しくしました。患者の識別子に真偽値を通さず、項目IDの末尾改行を拒み、日付は YYYY-MM-DD のみ、数値は有限のみ、版は整数のみとし、文書対象の例外に入力値を含めません。この契約はまだ実行経路に配線されていないため、現在の利用者への影響はありません。",
+  "upgrade": "追加操作は不要です。文書機能の配線（A04）前の基盤強化で、既存の動作は変わりません。",
+  "details": [
+    "患者識別子と版の検査を type() is int に統一し、True が患者IDや版1として通ることを防ぎます。",
+    "項目ID・種別・確認条件の符号は fullmatch で検査し、末尾の改行を含む識別子を拒否します。",
+    "日付は YYYY-MM-DD の形だけを受け付け、数値は nan・無限大を拒否します。read_instance の lines は複製を返し、呼出し元と参照を共有しません。",
+    "文書対象の検査で誤って渡された患者名などが例外の文に出ないようにし、subject 検査の段階と bundled 省略時の解約範囲を仕様文書に明記しました。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_document_contract.py", "tests/homecare/test_homecare_document_contract.py", "docs/specs/homecare-document-contract.md", "docs/specs/homecare-module-contract.md"]
+}

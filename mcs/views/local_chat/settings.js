@@ -342,6 +342,13 @@ async function showOfficeSettings() {
     });
   };
 
-  hcMain(officePage("settings", form, settingsHistoryCard(history, settings, current)));
+  const sections = [form, settingsHistoryCard(history, settings, current)];
+  if (localAIAllowed()) {
+    const models = el("button", "ローカルAIを開く", "text-button");
+    models.type = "button";
+    models.onclick = () => setScreen("office", {section: "local-ai"});
+    sections.unshift(card("ローカルAI", [el("p", "稼働状況の確認・モデル切替・性能比較", "hc-quiet"), models]));
+  }
+  hcMain(officePage("settings", ...sections));
   return reload;
 }

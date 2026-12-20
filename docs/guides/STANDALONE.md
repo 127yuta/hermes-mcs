@@ -229,25 +229,38 @@ $HOME/.mcs/venv/bin/python3 mcs/ops/mcs_setup.py init --runtime-mode standalone
 $HOME/.mcs/venv/bin/python3 mcs/ops/mcs_setup.py services
 ```
 
+`install.sh`が接続方法の切り替え自体を、検証済みの設定の公開経路を通して確定します。設定や提供元の記録が導入の途中で変わった場合は、何も変更せず停止します。
+Slack・Discordの接続設定（Botの操作対象や許可するユーザーID）は共有設定には無いため、切り替えの時点では未登録のままです。未登録の間、独立接続はメッセージを読み書きしません。`init`でこれらを登録し、`services`で常駐サービスを移行して切り替えが完了します。
+
+接続設定を登録するまでの間は、設定検証が「独立動作の接続設定が不足している」状態を報告します。この間、MCSの収集・解析の常駐処理は動きますが、次の操作は設定検証を通らず実行できません。`init`で接続設定を登録するとすべて解消されます。
+
+- 個別の設定変更（`mcs settings`など。ただし`init`は不足項目を集めるため使えます）
+- 更新の事前検査（`mcs update`）
+- 失敗ジョブの確認・再試行（`mcs jobs`）
+
+切替が途中で中断されても、再実行は同じ状態を読み取って案内を続けます。接続設定が未登録の間は、再実行のたびに`init`への案内が出ます。
+
 `services`は以前のmanifestに記録されたMCS所有cron・workerだけを確認して停止します。
 停止を確認できなければ、新しいserviceを起動しません。
 共有Hermes gatewayは停止しません。旧pluginは独立モードのinboxを処理しませんが、
 同じBot認証情報で二重に接続しないようHermes側の該当接続を停止・無効化してください。
 手動crontab、manifest外のworker、単体LINE WORKSサービスは別途確認して停止します。
 
-切替前に、旧モードが管理するAIサーバー（ポート8080のllama-server）を止めてください。モデルの保存先はモードごとに異なり、旧サーバーが動いたままだと:モデルの一覧が応答する状態では事前確認を通過するため、切替後も古い保存先のモデルを返し続けます。読込み中で応答がない状態では、事前確認が旧サーバーを「別のプロセス」と判定して進めません。いずれの場合も先に停止してください。
-
 ローカルLLMのモデル（容量は自動選択されたQwenで変わる）の保存先はモードごとに分かれます（Hermes: `~/.hermes/models`、
-独立: `~/.mcs/models`）。そのまま切り替えると`install.sh`が新しい保存先へ再ダウンロードし、
-元の場所のモデルは自動では削除しません。再ダウンロードを避けるには、`install.sh`の前に導入済みのQwen GGUF（分割モデルは全ファイル）を移動します。Qwen3.5-9Bの例:
+独立: `~/.mcs/models`）。Hermes管理のAIサーバー（`ai.hermes.llamacpp`）の登録が残っている間は、
+ログインのたびに読み込まれて競合するため、MCS管理のサーバーの導入もモデルの移動も行いません。動いているサーバーはそのまま使えます。
+MCS管理のサーバーへ移す場合は、Hermes側の登録を止めて削除してから`install.sh`を再実行してください。
 
 ```bash
-mkdir -p ~/.mcs/models
-mv ~/.hermes/models/Qwen3.5-9B-Q4_K_M.gguf ~/.mcs/models/
+launchctl bootout gui/$(id -u)/ai.hermes.llamacpp  # 起動中の場合だけ
+rm ~/Library/LaunchAgents/ai.hermes.llamacpp.plist
+./install.sh --mode standalone
 ```
 
-`:8080`のLLMを自分で用意する場合は`--no-llm`を付けます。再ダウンロードした場合、
-元の場所のモデルは不要になれば手動で削除できます。Hermesへ戻す場合も同様で、移動の向きが逆になります。
+再実行では、固定版と一致するモデルは`~/.hermes/models`から`~/.mcs/models`へ自動で移動し、再ダウンロードは不要です（事前確認でもダウンロード先への接続を求めません）。
+固定版と一致しないファイル・分割モデルの不足分は通常どおりダウンロードします。Hermesへ戻す場合も移動の向きが逆になるだけで同じです。
+
+`:8080`のLLMを自分で用意する場合は`--no-llm`を付けます。移動しなかったモデルは、不要になれば手動で削除できます。
 
 Hermesへ戻す場合は`./install.sh --mode hermes`、HermesのPythonで`init --runtime-mode hermes`と
 `services`を実行します。独立サービスが停止したことを確認してからHermesの該当接続を使います。

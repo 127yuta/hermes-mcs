@@ -1,0 +1,312 @@
+"""Restricted local-model controls and aggregate-only host metrics for the office screen."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import tempfile
+import secrets
+import time
+
+import llm_switch as sw
+
+_MUTEX = threading.Lock()
+_JOB = {"state": "idle"}
+_TARGETS = ("qwen", "inkling")
+_RUN = None
+_SCRIPT = Path(__file__).resolve().parents[3] / "scripts/evaluation/compare_local_backends.py"
+
+
+def permitted(server):
+    """Whether this launch may operate or watch the host models at all. The switch is host-wide, so it
+    belongs to the full operational workspace only: never a patient-scoped board, never read-only,
+    and never the ledger-less viewer — a viewing credential must not administer the host."""
+    return (getattr(server, "allowed", None) is None and not getattr(server, "read_only", False)
+            and getattr(server, "homecare", None) is not None)
+
+
+def allowed(handler):
+    if not permitted(handler.server):
+        return False
+    if handler.server.tailnet_host:
+        # Tenant administrators only: the switch interrupts every extraction on the host, and a
+        # resident session is a real verified identity to hold to that bar.
+        return bool(handler.user and handler.user.get("admin"))
+    # The local workspace resolves no session user at all — the holding token is its credential,
+    # same as office settings. The acting staff's administrator bar is applied by the screen
+    # (staffCanManage), exactly like staff management and every other administrator feature there.
+    return True
+
+
+def profile():
+    try:
+        data = sw.read_profile()
+        return data if isinstance(data, dict) else {}
+    except (ValueError, OSError, sw.Refused):
+        return {}
+
+
+def presets(settings):
+    catalog = settings.get("profiles")
+    result = ["inkling"]
+    if isinstance(catalog, dict) and len(catalog) <= 16:
+        result.extend(k for k in catalog if re.fullmatch("[a-z0-9_-]{1,40}", k)
+                      and k not in ("inkling", "qwen"))
+    return result
+
+
+def system_value(*args):
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=2, check=False,
+                                env={"LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
+        return result.stdout if not result.returncode else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def host_metrics(settings):
+    result = {"disk": shutil.disk_usage(Path.home()).free}
+    try:
+        weights = Path(settings["weights"])
+        if weights.is_absolute() and weights.is_file():
+            result["models"] = shutil.disk_usage(weights.parent).free
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    if sys.platform != "darwin":
+        return result
+    total = system_value("/usr/sbin/sysctl", "-n", "hw.memsize").strip()
+    if total.isdecimal():
+        result["ram"] = int(total)
+    vm = system_value("/usr/bin/vm_stat")
+    pages = re.search(r"page size of (\d+) bytes", vm)
+    free = re.search(r"Pages free:\s+(\d+)", vm)
+    if pages and free:
+        result["free"] = int(pages[1]) * int(free[1])
+    swap = system_value("/usr/sbin/sysctl", "-n", "vm.swapusage")
+    used = re.search(r"used\s*=\s*([0-9]+(?:\.[0-9]+)?)([KMGT])", swap)
+    if used:
+        result["swap"] = round(float(used[1]) * 1024 ** (" KMGT".index(used[2])))
+    return result
+
+
+def summary(preset="inkling"):
+    try:
+        path = sw.ROOT / "comparison.json"
+        with path.open("rb") as stream:
+            data = json.loads(stream.read(32768))
+        if data.get("preset", "inkling") != preset:
+            return {}
+        keys = ("n", "errors", "forbidden", "p50", "p95", "recall", "precision", "rss")
+        scores = {name: {key: row[key] for key in keys if type(row.get(key)) in (int, float)
+                       and 0 <= row[key] < 10**15}
+                for name in _TARGETS if isinstance(row := data.get(name), dict)}
+        for key in ("recorded", "regressions"):
+            if type(data.get(key)) is int and 0 <= data[key] < 10**12:
+                scores[key] = data[key]
+        return scores
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def recent_operations():
+    """Read a bounded audit tail. Never send staff IDs or free text to the UI."""
+    records = []
+    try:
+        with (sw.ROOT / "switch.jsonl").open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 8192))
+            for line in stream.read(8192).splitlines()[::-1]:
+                try:
+                    row = json.loads(line)
+                    if (row.get("target") in (*_TARGETS, "check", "auto", "recover", "profile")
+                            and row.get("state") in ("ready", "failed", "busy", "cancelled", "recovery")
+                            and type(row.get("finished")) is int and 0 < row["finished"] < 10**10):
+                        records.append({k: row[k] for k in ("target", "state", "finished")})
+                except (ValueError, AttributeError):
+                    continue
+                if len(records) == 5:
+                    break
+    except OSError:
+        pass
+    return records
+
+
+def tenant(server, settings):
+    import llm_monitor
+    directory = getattr(server, "access_log_dir", None)
+    return llm_monitor.owner(settings) and (not server.tailnet_host or
+        (directory is not None and Path(directory).resolve() == llm_monitor.home() / "data"))
+
+
+def sample_host(server):
+    """Called from the resident service loop, at most once per five minutes.
+
+    Sampling is best-effort telemetry: a failed sample is missing data, never a service error,
+    so every failure stays inside this function and nothing propagates to the service loop."""
+    try:
+        now = time.time()
+        if (server.allowed is not None or getattr(server, "read_only", False)
+                or now < getattr(server, "_model_sample_after", 0)):
+            return
+        server._model_sample_after = now + 300
+        settings = profile()
+        if settings.get("monitor") is not True or not tenant(server, settings):
+            return
+        import llm_monitor
+        import operational_status
+        report = operational_status.stored_status(llm_monitor.home(), {}, now=now)
+        pressure = system_value("/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level").strip()
+        metrics = host_metrics(settings)
+        active = None
+        if not any((sw.ROOT / key).exists() for key in ("pending", "restore.json")):
+            active = settings.get("preset", "inkling") if (sw.ROOT / "active").exists() else "qwen"
+        llm_monitor.sample(now, int(pressure) if pressure in ("1", "2", "4") else None,
+                           metrics.get("swap"), report, active)
+    except Exception:
+        return
+
+
+def status(handler):
+    if not allowed(handler):
+        return handler._send(403)
+    settings = profile()
+    if not tenant(handler.server, settings):
+        return handler._send(403)
+    if handler.server.tailnet_host and not handler._audit("view", "system_status", outcome="ok"):
+        return handler._send(503)
+    active = "unknown"
+    with _MUTEX:
+        job = dict(_JOB)
+        if _RUN is not None:
+            try:
+                progress = json.loads((_RUN / "progress.json").read_text())
+                job.update({k: progress[k] for k in ("done", "total") if type(progress.get(k)) is int})
+                for key in ("stage", "original", "corpus"):
+                    if progress.get(key) in (*_TARGETS, "restore", "compare", "extract_cases.json",
+                                              "extract_cases_safety_history.json"):
+                        job[key] = progress[key]
+            except (OSError, ValueError, AttributeError):
+                pass
+    pending = (sw.ROOT / "pending").exists()
+    if sys.platform == "darwin" and settings and not pending and job["state"] != "running":
+        try:
+            model = sw.verified_backend()
+            active = next((key for key in _TARGETS if settings.get(key) == model), "unknown")
+        except Exception:
+            pass  # no process paths, probe bodies or exceptions on the wire
+    recovery = (sw.ROOT / "restore.json").exists()
+    preset = settings.get("preset", "inkling")
+    monitoring = None
+    if settings.get("monitor") is True:
+        try:
+            import llm_monitor
+            monitoring = llm_monitor.snapshot(preset if active == "inkling" else
+                                              "qwen" if active == "qwen" else None)
+        except Exception:
+            monitoring = {"unavailable": True}
+    handler._json(200, {"active": active, "monitor": monitoring, "preset": preset,
+                        "profiles": presets(settings), "recovery": recovery,
+                        "benchmark": settings.get("web_benchmark") is True and _SCRIPT.is_file(), "pending": pending, "job": job,
+                        "enabled": sys.platform == "darwin" and settings.get("web_switch") is True,
+                        "metrics": host_metrics(settings), "results": summary(preset), "recent": recent_operations()})
+
+
+def paired_job(target):
+    global _RUN
+    with tempfile.TemporaryDirectory(dir=sw.ROOT) as directory:
+        with _MUTEX:
+            _RUN = Path(directory)
+            if _JOB.get("stopping"):
+                (_RUN / "cancel").touch()
+        try:
+            result = subprocess.run([sys.executable, str(_SCRIPT), target, directory],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, check=False, start_new_session=True)
+            if (sw.ROOT / "restore.json").exists():
+                return "recovery"
+            if result.returncode == 20:
+                return "cancelled"
+            return "ready" if not result.returncode else "failed"
+        finally:
+            with _MUTEX:
+                _RUN = None
+
+
+def worker(target, actor, preset=None):
+    state = "failed"
+    try:
+        if target in ("auto", "recover"):
+            state = paired_job(target)
+            return
+        with sw.guard(sw.ROOT / "operation"), sw.guard(sw.ROOT / "lock"):
+            if (sw.ROOT / "restore.json").exists():
+                raise sw.SwitchBusy("recovery needed")
+            settings = profile()
+            if settings.get("web_switch") is not True:
+                return
+            if target == "profile":
+                sw.choose_profile(preset)
+            elif target == "check":
+                sw.preflight(settings)
+                sw.verified_backend()
+            else:
+                sw.switch(target, settings)
+            state = "ready"
+    except sw.SwitchBusy:
+        state = "busy"
+    except Exception:
+        state = "failed"
+    finally:
+        with _MUTEX:
+            _JOB.update(state=state, finished=int(time.time()))
+            try:
+                fd = os.open(sw.ROOT / "switch.jsonl", os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "a") as audit:
+                    audit.write(json.dumps(dict(_JOB, actor=actor)) + "\n")
+            except OSError:
+                _JOB["audit_failed"] = True
+
+
+def change(handler, body):
+    if (not allowed(handler) or not handler._csrf_ok() or sys.platform != "darwin"
+            or profile().get("web_switch") is not True):
+        return handler._send(403)
+    if not tenant(handler.server, profile()):
+        return handler._send(403)
+    if isinstance(body, dict) and set(body) == {"cancel"}:
+        with _MUTEX:
+            if (_JOB.get("state") != "running" or _JOB.get("target") != "auto"
+                    or not isinstance(body["cancel"], str) or body["cancel"] != _JOB.get("id")):
+                return handler._json(409, {"error": "stale"})
+            _JOB["stopping"] = True
+            if _RUN is not None:
+                (_RUN / "cancel").touch()
+        return handler._json(202, {"ok": True})
+    preset = None
+    if isinstance(body, dict) and body.get("target") == "profile":
+        if set(body) != {"target", "confirm", "preset"} or body.get("preset") not in presets(profile()):
+            return handler._send(400)
+        preset = body["preset"]
+        body = {"target": "profile", "confirm": body["confirm"]}
+    if (not isinstance(body, dict) or set(body) != {"target", "confirm"}
+            or body["target"] not in (*_TARGETS, "auto", "recover", "check", "profile") or body["confirm"] is not True):
+        return handler._send(400)
+    target = body["target"]
+    if target == "auto" and profile().get("web_benchmark") is not True:
+        return handler._send(403)
+    if (target == "recover") != (sw.ROOT / "restore.json").exists():
+        return handler._json(409, {"error": "recovery_state"})
+    actor = handler.user["staff_id"] if handler.server.tailnet_host else "local"
+    with _MUTEX:
+        if _JOB["state"] == "running":
+            return handler._json(409, {"error": "busy"})
+        _JOB.clear()
+        _JOB.update(state="running", id=secrets.token_hex(12), target=target, started=int(time.time()))
+        try:
+            threading.Thread(target=worker, args=(target, actor, preset), daemon=False).start()
+        except RuntimeError:
+            _JOB["state"] = "failed"
+            return handler._send(503)
+    handler._json(202, {"ok": True})

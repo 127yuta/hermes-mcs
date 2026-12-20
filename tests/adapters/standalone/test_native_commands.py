@@ -14,6 +14,7 @@ import hermes_plugin
 import ledger
 import mcs_requests
 from adapters.common import commands, registry
+from adapters.common.dispatch import make_handler
 from adapters.slack.actions import Actions as SlackActions
 from adapters.lineworks.actions import Actions as LineWorksActions
 from adapters.lineworks.delivery import Sender as LineWorksSender
@@ -111,7 +112,10 @@ def route(tmp_path, request):
     else:
         ctx = SimpleNamespace(get_config=lambda key, default=None:
             sorted(settings[key]) if isinstance(settings.get(key), set) else settings.get(key, default))
-        handler = hermes_plugin._make_handler(ctx)
+        # Each mode's own entry: the Hermes plugin handler refuses once the
+        # host runs standalone, whose connector dispatches directly.
+        handler = (hermes_plugin._make_handler(ctx) if mode == "hermes"
+                   else make_handler(ctx.get_config))
 
     acks = []
 

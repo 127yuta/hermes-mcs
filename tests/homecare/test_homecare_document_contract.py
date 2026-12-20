@@ -177,6 +177,37 @@ def test_an_old_version_stays_readable_after_a_newer_one_is_added():
     assert c.read_instance("pharmacy.care_plan", 2, {**old, "pharmacist_note": "合成メモ"})["pharmacist_note"] == "合成メモ"
 
 
+# ---- 厳密化（#1207）----
+
+def test_bool_is_never_a_valid_patient_ident_or_version():
+    reject(lambda: contract.validate_subject(Subject("patient", True)), "invalid_subject")
+    reject(lambda: Contract([care_plan(version=True)]), "invalid_version")
+    c = Contract([care_plan()])
+    reject(lambda: c.schema("pharmacy.care_plan", True), "invalid_version")
+    reject(lambda: c.schema("pharmacy.care_plan", 1.0), "invalid_version")
+
+
+def test_identifiers_reject_a_trailing_newline():
+    reject(lambda: Contract([care_plan(fields=(Field("name\n", "text"),))]), "invalid_item_id")
+    reject(lambda: Contract([Schema(kind="pharmacy.care_plan\n", version=1, generation="rule",
+                                    fields=(Field("a", "text"),))]), "invalid_document_kind")
+    with_newline_confirmation = Schema(kind="pharmacy.care_plan", version=1, generation="rule",
+                                       fields=(Field("a", "text"),),
+                                       confirmation=Confirmation(qualification="pharmacy.pharmacist\n"))
+    reject(lambda: Contract([with_newline_confirmation]), "invalid_confirmation")
+
+
+def test_date_fields_accept_only_strict_iso_shape():
+    c = Contract([care_plan()])
+    base = {"patient_name": "合成", "issued_on": "2026-12-20"}
+    assert c.read_instance("pharmacy.care_plan", 1, base)["issued_on"] == "2026-12-20"
+    for loose in ("20261220", "2026-W51-7", "2026-12-20\n", "26-12-20"):
+        reject(lambda loose=loose: c.read_instance("pharmacy.care_plan", 1, {**base, "issued_on": loose}),
+               "invalid_instance")
+    reject(lambda: c.read_instance("pharmacy.care_plan", 1, {**base, "issued_on": "2026-02-30"}),
+           "invalid_instance")
+
+
 # ---- 文書対象 ----
 
 def test_only_a_single_patient_subject_is_allowed_initially():

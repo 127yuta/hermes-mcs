@@ -791,11 +791,76 @@ def bootstrap_runtime_apply(config_path, legacy_path, expected, mode_flag, reque
     return _runtime_base(final['snapshot']) + ' split:' + _runtime_snapshot_token(final['snapshot'])
 
 
-def runtime_edit_decision(config_path, legacy_path, config_base, mode_flag, requested_mode, recovery):
-    """Allow a split installer's explicit selections only when raw values match."""
+def _split_runtime_read(config_path, legacy_path):
+    """The verified split state a runtime decision watches, or a refusal.
+
+    Both production and bootstrap settings read through this same verified
+    path: a noop decision only watches the snapshot, so it must hold for a
+    bootstrap install resumed before its initial setup completes. Only an
+    actual edit is limited to production — bootstrap choices belong to the
+    bootstrap writer, which the installer applies before this point."""
     import cloud_policy
     import provider_settings
     import semantic_jev
+
+    root = Path(os.path.abspath(config_path)).parent
+    if (Path(os.path.abspath(config_path)) != root / 'config.json'
+            or Path(os.path.abspath(legacy_path)) != root / 'data' / 'install_options.json'
+            or settings_migration_receipt.pending(root / 'data')):
+        raise ValueError('runtime_edit_unverified')
+    state = provider_settings.probe(root)
+    if state['state'] != 'requires_checked_read':
+        raise ValueError('runtime_edit_unverified')
+    owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
+    checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
+    if checked['mode'] != 'split' or settings_migration_receipt.pending(root / 'data'):
+        raise ValueError('runtime_edit_unverified')
+    return root, owners, checked
+
+
+def _runtime_changes(common, mode_flag, requested_mode, recovery):
+    """The runtime keys the installer's explicit selections still need to change."""
+    changes = {}
+    if mode_flag == '1' and common.get('runtime_mode') != requested_mode:
+        changes['runtime_mode'] = requested_mode
+    if recovery and common.get('recovery_python') != recovery:
+        changes['recovery_python'] = recovery
+    return changes
+
+
+def _runtime_edit_errors(root, checked, changes, owners):
+    """User-facing validation errors the edited composition would commit, in the
+    same execution view the verified publication validates. A broken current
+    resolution means the machine's state cannot even be inspected."""
+    import copy
+    import cloud_policy
+    import provider_settings
+    import semantic_jev
+    from mcs_config import validate_config
+
+    selected, errors = cloud_policy.resolve_settings(checked['common'], str(root))
+    if cloud_policy.blocking_errors(errors):
+        raise ValueError('runtime_edit_unverified')
+    common = copy.deepcopy(checked['common'])
+    common.update(copy.deepcopy(changes))
+    effective = provider_settings.execution_view(
+        common, checked['providers'], selected_provider=selected['provider'],
+        model_owners=owners, jev_model=semantic_jev.default_model())
+    # Decision must predict exactly what runtime_locked commits, including the
+    # transitional standalone-connection requirements a switch defers to setup.
+    if changes.get('runtime_mode') == 'standalone':
+        return provider_settings._validate_standalone_switch(effective)
+    return validate_config(effective)[0]
+
+
+def runtime_edit_decision(config_path, legacy_path, config_base, mode_flag, requested_mode, recovery):
+    """Bind the split installer's explicit selections to the verified settings snapshot.
+
+    ``split:<token>`` means the raw values already match and the snapshot only
+    needs watching; ``split-edit:<token>`` means a production runtime edit is
+    owed at the config-write point, committed through the verified publication
+    path by ``runtime_edit_apply``."""
+    import provider_settings
 
     root = Path(os.path.abspath(config_path)).parent
     if (Path(os.path.abspath(config_path)) != root / 'config.json'
@@ -807,21 +872,65 @@ def runtime_edit_decision(config_path, legacy_path, config_base, mode_flag, requ
     if state['state'] == 'legacy_unverified' and state['config_present']:
         require_legacy_runtime_edit(config_path, legacy_path)
         return 'legacy'
-    if state['state'] != 'requires_checked_read':
-        raise ValueError('runtime_edit_unverified')
-    owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
-    if checked['mode'] != 'split' or settings_migration_receipt.pending(root / 'data'):
-        raise ValueError('runtime_edit_unverified')
+    root, owners, checked = _split_runtime_read(config_path, legacy_path)
     common, snapshot = checked['common'], checked['snapshot']
-    actual_base = _runtime_base(snapshot)
-    if (actual_base != config_base
-            or mode_flag == '1' and common.get('runtime_mode') != requested_mode
-            or recovery and common.get('recovery_python') != recovery):
+    if _runtime_base(snapshot) != config_base:
         raise ValueError('runtime_edit_unavailable')
     # Installer software preparation can add unrelated files under root/data.
     # Bind their anchors plus every settings file and the pending witness.
-    return 'split:' + _runtime_snapshot_token(snapshot)
+    token = _runtime_snapshot_token(snapshot)
+    changes = _runtime_changes(common, mode_flag, requested_mode, recovery)
+    if changes:
+        if checked.get('configuration_state') is not None:
+            # Bootstrap choices are committed by the bootstrap writer earlier
+            # in the install; a difference here means that step was skipped.
+            raise ValueError('runtime_edit_unverified')
+        problems = _runtime_edit_errors(root, checked, changes, owners)
+        if problems:
+            # Refuse before anything changes: the missing pieces are interactive
+            # choices (operator grants live outside the shared configuration), so
+            # the setup wizard — not the installer — collects them.
+            for line in problems:
+                print('変更後の設定に問題があります: ' + line, file=sys.stderr)
+            raise ValueError('runtime_edit_needs_setup')
+        return 'split-edit:' + token
+    return 'split:' + token
+
+
+def runtime_edit_apply(config_path, legacy_path, expected, config_base, mode_flag, requested_mode, recovery):
+    """Commit the installer's runtime selections into the bound production split settings.
+
+    The answer is the post-edit config base and watch token the rest of the
+    install verifies against, in the same shape bootstrap_runtime_apply returns.
+    A concurrent or interrupted write is refused as a snapshot change, never
+    partially applied: the commit itself is the verified publication path."""
+    import config_edit
+    import provider_settings
+    import semantic_jev
+
+    if (not isinstance(expected, str) or not expected.startswith('split-edit:')
+            or mode_flag not in ('0', '1') or requested_mode not in ('hermes', 'standalone')):
+        raise ValueError('runtime_edit_unverified')
+    root, owners, first = _split_runtime_read(config_path, legacy_path)
+    if ('split-edit:' + _runtime_snapshot_token(first['snapshot']) != expected
+            or _runtime_base(first['snapshot']) != config_base):
+        raise ValueError('runtime_snapshot_changed')
+    with config_edit._edit_lock(root / 'config.json') as lock_fd:
+        _, owners, current = _split_runtime_read(config_path, legacy_path)
+        if ('split-edit:' + _runtime_snapshot_token(current['snapshot']) != expected
+                or _runtime_base(current['snapshot']) != config_base):
+            raise ValueError('runtime_snapshot_changed')
+        changes = _runtime_changes(current['common'], mode_flag, requested_mode, recovery)
+        if not changes:
+            # The bound snapshot still holds the pre-edit values, so an empty
+            # delta can only mean the selection itself is inconsistent.
+            raise ValueError('runtime_edit_unverified')
+        final = provider_settings.runtime_locked(
+            root, current['snapshot'], changes, model_owners=owners, lock_fd=lock_fd,
+            jev_model=semantic_jev.default_model())
+    if final.get('configuration_state') is not None:
+        raise ValueError('runtime_edit_unverified')
+    return _runtime_base(final['snapshot']) + ' split:' + _runtime_snapshot_token(final['snapshot'])
 
 
 def fresh_marker_sync(root, update_fd):
@@ -890,19 +999,36 @@ def main(argv):
             print('初回設定の接続方法を確認できません。設定と記録を保持してください。', file=sys.stderr)
             return 1
         return 0
-    if mode in ('runtime-edit-decision', 'runtime-noop-verify'):
+    if mode in ('runtime-edit-decision', 'runtime-noop-verify', 'runtime-edit-apply'):
         try:
             if len(desired) != 4:
                 return 1
             config_base, mode_flag, requested_mode, recovery = desired
+            if mode == 'runtime-edit-apply':
+                print(runtime_edit_apply(config_path, legacy_path, expected,
+                                         config_base, mode_flag, requested_mode, recovery))
+                return 0
             result = runtime_edit_decision(config_path, legacy_path, config_base, mode_flag, requested_mode, recovery)
             if mode == 'runtime-noop-verify':
                 if not result.startswith('split:') or result != expected:
                     raise ValueError('runtime_snapshot_changed')
             else:
                 print(result)
-        except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
-            print('提供元設定または接続方法を確認できません。設定を保持してください。', file=sys.stderr)
+        except ValueError as exc:
+            if str(exc) == 'runtime_edit_needs_setup' and mode == 'runtime-edit-decision':
+                print('接続方法や導入時の選択の変更は、変更後の設定に残る問題を先に解消してから行います。\n'
+                      '現在の接続方法のまま mcs setup（対話の初期設定）で上記の項目を設定・修正したあと、'
+                      '同じコマンドで install.sh を再実行してください。設定は変更していません。', file=sys.stderr)
+                return 2
+            elif mode == 'runtime-edit-apply':
+                print('接続方法の変更を完了できませんでした。設定と記録の現在の状態を確認してください。', file=sys.stderr)
+            else:
+                print('提供元設定または接続方法を確認できません。設定を保持してください。', file=sys.stderr)
+            return 1
+        except (OSError, TypeError, KeyError, RecursionError, ImportError):
+            print('提供元設定または接続方法を確認できません。設定を保持してください。'
+                  if mode != 'runtime-edit-apply' else
+                  '接続方法の変更を完了できませんでした。設定と記録の現在の状態を確認してください。', file=sys.stderr)
             return 1
         return 0
     if mode == 'require-legacy-runtime':

@@ -28,6 +28,7 @@ from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 
 import bounded_http
+from llm_switch import selected_model
 from mcs_util import strict_json
 
 ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
@@ -52,7 +53,7 @@ def resolve(cfg: dict | None) -> tuple[str, str]:
         m = ll.get("model")
         if isinstance(m, str) and m.strip():
             model = m.strip()
-    return endpoint, model
+    return endpoint, selected_model(endpoint, model)
 
 
 def probe_urls(endpoint: str) -> tuple[str, str]:
@@ -917,6 +918,9 @@ def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
                 if record["finish_reason"] == "length" and isinstance(text, str):
                     # a number only: no piece of the answer leaves this function
                     record["repeat_ratio"] = repeat_ratio(text)
+    with suppress(Exception):
+        import llm_monitor
+        llm_monitor.track(body, record)
     try:
         _emit_call_record(record)
     except Exception:
@@ -1124,11 +1128,18 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
             return None
         # The acquired turn owns the wire slot, including legacy and nested calls.
         body["id_slot"] = turn
+        from llm_switch import SwitchBusy, wire
         try:
-            status, _headers, raw = send(endpoint, "POST", body,
-                                         max(timeout, wire_floor(
-                                             "".join(m["content"] for m in messages), max_tokens)),
-                                         deadline)
+            with wire(endpoint, body) as outgoing:
+                status, _headers, raw = send(
+                    endpoint, "POST", outgoing,
+                    max(timeout, wire_floor(
+                        "".join(m["content"] for m in messages), max_tokens)),
+                    deadline)
+        except SwitchBusy:
+            if error_out is not None:
+                error_out["kind"] = "busy"
+            return None
         except urllib.error.HTTPError as error:
             status = error.code
             try:
