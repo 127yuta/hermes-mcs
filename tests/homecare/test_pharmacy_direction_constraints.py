@@ -22,6 +22,11 @@ def _check(code, form, *, site="", extra=(), **fields):
     ("3071000000000011", "5", {"route": "subcutaneous"}, "route"),
     ("3271000000000011", "5", {"route": "continuous_sc"}, "route"),
     ("3371000000000014", "5", {"route": "intravenous"}, "route"),
+    ("3471000000000011", "5", {"route": "intramuscular"}, "route"),
+    ("3571000000000011", "5", {"route": "intravenous"}, "route"),
+    ("3A71000000000011", "5", {"route": "continuous_sc"}, "route"),
+    ("3F71000000000011", "5", {"route": "central_venous"}, "route"),
+    ("4071000000000011", "5", {"route": "subcutaneous"}, "route"),
     ("1011000400000000", "2", {}, "direction.form"),
     ("1011000400000000", "1", {"timings": ["evening"]}, "timings"),
     ("1012040400000000", "1", {"timings": ["morning"]}, "timings"),
@@ -54,6 +59,9 @@ def test_contradictions_and_incomplete_details_are_field_errors(code, form, fiel
 
 @pytest.mark.parametrize("code,form,fields,count", [
     ("3071000000000011", "5", {}, 1),
+    ("3471000000000011", "5", {}, 1),
+    ("3571000000000011", "5", {"route": "other"}, 1),
+    ("4171000000000011", "5", {}, 1),
     ("3171000000000023", "5", {"route": "central_venous"}, 1),
     ("3271000000000034", "5", {"route": "continuous_sc"}, 1),
     ("1012040400000000", "1", {"timings": ["evening", "morning"]}, 2),

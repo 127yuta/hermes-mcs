@@ -44,7 +44,10 @@ def _constraints(row):
         explicit = tuple(key for word, key in _SLOTS if word in label)
         if len(explicit) == row["per_day"]:
             slots = explicit
-    routes = _ROUTES.get(code[:2], ())
+    # The optional route selector covers only a subset of the official injection and
+    # instillation sites. Keep the precise route on 111, with no extra route or "other"
+    # for an explicit site outside that subset. A local lesion alone doesn't specify one.
+    routes = _ROUTES.get(code[:2], ("other",) if code[0] in "34" and code[1] != "Z" else ())
     if code.startswith("32") and "ワンショット" in row["name"]:
         routes = ("subcutaneous",)
     return {"as_needed": as_needed, "forms": forms + ("6", "9"), "routes": routes, "timings": slots}
