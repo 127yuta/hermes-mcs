@@ -150,7 +150,13 @@ function receiveAddress() {
       "この端末用の新しい登録コードか登録リンクを貼り付けてください。";
   }
 }
+function cancelResume() {
+  if (!resumeCheck) return;
+  resumeCheck = null;
+  keyBusy = passkey.disabled = alternate.disabled = false;
+}
 function loadAddress() {
+  cancelResume();
   const {word} = arrival(location.hash);
   const setup = word === "#passkey" && mode === "personal";
   const incoming = linkCode(location);
@@ -173,26 +179,64 @@ function loadAddress() {
     else notice.textContent = said;
   }
 }
-// Opening the fixed URL from another app, or reloading such a tab, can omit the SameSite=Strict
-// session cookie although this browser is still signed in. Same-origin requests carry it, so ask
-// the server once and reopen the workspace without a new sign-in. Never on a shared PC or after
-// a sign-out; the workspace request still passes the normal session and device checks.
-// The server allows one reopen per session and minute (the marked api/session?resume answer
-// carries its verdict in the resume field), because a reopen that bounces back here would
-// otherwise spin in a redirect loop. This page itself holds no state across loads.
-async function resumeSession(said = "") {
-  const text = intro.textContent;
+// The first visit may omit a Strict cookie. Only a successful same-origin
+// check on a personal device can resume. The server permits one automatic
+// navigation per minute across tabs. A second visit offers a manual return.
+let resumeCheck = null;
+async function resumeSession(said = "", manual = false, retry = true) {
+  const check = resumeCheck = {said, offline: false, reconnected: false};
   keyBusy = passkey.disabled = alternate.disabled = true;
   intro.textContent = "ログイン状態を確認しています…";
-  let resumed = false;
+  let session;
   try {
-    resumed = Boolean(await resumeStaff()) && verifiedSession.device?.mode === "personal"
-      && verifiedSession.resume === true;
-  } catch { /* A failed check never ends a session. The regular login stays available. */ }
-  if (resumed) return openWorkspace();
+    session = await personalLogin(!manual);
+  } catch {check.offline = true;}
+  if (resumeCheck !== check) return;
+  if (check.offline && check.reconnected && retry) return resumeSession(said, manual, false);
   keyBusy = passkey.disabled = alternate.disabled = false;
-  intro.textContent = text;
-  notice.textContent = said;
+  if (session && (manual || session.resume === true)) {
+    verifiedSession = session;
+    return openWorkspace();
+  }
+  if (session) {
+    screens({key: true});
+    byId("device-advice").hidden = true;
+    byId("heading").textContent = "ログイン済みです";
+    intro.textContent = "";
+    passkey.textContent = "ケアボードを開く";
+    passkey.onclick = () => resumeSession(said, true);
+    return;
+  }
+  showLogin();
+  notice.textContent = check.offline ? "ログイン状態を確認できません。接続を確認してください。" : said;
+}
+async function personalLogin(automatic = false) {
+  if (mode !== "personal") return null;
+  const session = await readSession(automatic);
+  return session?.device?.mode === "personal" ? session : null;
+}
+function checkRestoredLogin() {
+  if (resumeCheck && !keyBusy && !token.readOnly && !token.value) resumeSession(resumeCheck.said);
+}
+globalThis.addEventListener?.("pageshow", event => {if (event.persisted) checkRestoredLogin();});
+globalThis.addEventListener?.("online", () => {
+  if (resumeCheck?.offline) checkRestoredLogin();
+  else if (resumeCheck && keyBusy) resumeCheck.reconnected = true;
+});
+// A sign-out can cancel an outstanding check. A tab message cannot grant access.
+if (mode === "personal" && globalThis.BroadcastChannel) {
+  try {
+    const channel = new BroadcastChannel("mcs-resident");
+    channel.onmessage = ({data}) => {
+      if (data !== "signout" || !resumeCheck || token.readOnly || token.value) return;
+      cancelResume();
+      verifiedSession = returnTo = null;
+      item = "";
+      byId("destination").hidden = true;
+      showLogin();
+      notice.textContent = "ログアウトしました。";
+    };
+  } catch { /* The server also checks each navigation. */ }
 }
 globalThis.addEventListener?.("hashchange", loadAddress);
 token.oninput = () => {
@@ -220,6 +264,7 @@ function registrationCode(value) {
   } catch { return ""; }
 }
 function openWorkspace() {
+  resumeCheck = null;
   token.value = "";
   try {
     const channel = new BroadcastChannel("mcs-resident");
@@ -241,21 +286,20 @@ function staffId(data) {
   if (!Number.isSafeInteger(id) || id < 1) throw Error("staff");
   return id;
 }
-async function sessionAnswer(response) {
+// Only automatic reopens consume the server's one-per-minute allowance.
+async function readSession(automatic = false) {
+  const options = {method: "GET", mode: "same-origin", redirect: "error",
+    credentials: "same-origin", cache: "no-store", signal: globalThis.AbortSignal?.timeout?.(30000)};
+  const response = automatic ? await fetch("api/session?resume", options) : await fetch("api/session", options);
   const session = await response.json();
   if (!response.ok || session.resident !== true) throw Error("session");
-  if (session.authenticated === false && !session.user) return null;
-  verifiedSession = session;
-  return staffId(session);
+  if (session.authenticated === false) return null;
+  staffId(session);
+  return session;
 }
 async function registeredStaff() {
-  return sessionAnswer(await fetch("api/session", {method: "GET", mode: "same-origin", redirect: "error",
-    cache: "no-store", signal: globalThis.AbortSignal?.timeout?.(30000)}));
-}
-// The marked check is the one reopen attempt the server records and throttles for this session.
-async function resumeStaff() {
-  return sessionAnswer(await fetch("api/session?resume", {method: "GET", mode: "same-origin", redirect: "error",
-    cache: "no-store", signal: globalThis.AbortSignal?.timeout?.(30000)}));
+  verifiedSession = await readSession();
+  return verifiedSession?.user.staff_id ?? null;
 }
 async function register(code) {
   const body = {token: code, name: nameField.value.trim()};
@@ -365,6 +409,7 @@ function showLogin(withCode = false) {
   passkey.textContent = "パスキーでログイン";
   passkey.onclick = () => usePasskey("login");
   alternate.onclick = () => {
+    resumeCheck = null;
     token.value = codeError.textContent = "";
     token.removeAttribute("aria-invalid");
     showLogin(!form);
@@ -452,16 +497,18 @@ function noKeyHint(creating) {
 
 async function usePasskey(action, code) {
   if (keyBusy) return;
+  resumeCheck = null;
   const creating = action === "register";
   const csrf = creating && !shared ? verifiedSession?.csrf : null;
   const primary = creating && shared ? button : passkey;
   const label = primary.textContent;
-  let submitted = false;
+  let started = false, submitted = false, resuming = false;
   keyBusy = primary.disabled = alternate.disabled = token.readOnly = true;
   message.textContent = notice.textContent = "";
   primary.textContent = "本人確認を待っています…";
   try {
     const {publicKey} = await exchange("begin", {action, code}, csrf);
+    started = true;
     publicKey.challenge = bytes(publicKey.challenge);
     if (creating) {
       publicKey.user.id = bytes(publicKey.user.id);
@@ -490,8 +537,16 @@ async function usePasskey(action, code) {
   } catch (error) {
     // Only the personal login *start* can signal an already verified session.
     // The new request to / still has to pass the normal session and device checks.
-    if (mode === "personal" && !creating && !submitted && error.code === "screen_changed") {
-      return openWorkspace();
+    if (mode === "personal" && !creating && !started) {
+      if (error.code === "screen_changed") return openWorkspace();
+      // Older servers report a session established in another tab as invalid.
+      // A failed begin never authenticates. Require a fresh session response.
+      if (error.code === "passkey_invalid") {
+        resuming = true;
+        token.readOnly = false;
+        primary.textContent = label;
+        return resumeSession("ログインを開始できません。接続先と端末の登録を確認してください。", true);
+      }
     }
     if (error.name === "NotAllowedError" || error.name === "AbortError") {
       message.textContent = "本人確認が完了しませんでした。準備ができたら、もう一度お試しください。" + noKeyHint(creating);
@@ -506,8 +561,10 @@ async function usePasskey(action, code) {
     }
     message.focus();
   } finally {
-    keyBusy = primary.disabled = alternate.disabled = token.readOnly = false;
-    if (!primary.hidden) primary.textContent = label;
+    if (!resuming) {
+      keyBusy = primary.disabled = alternate.disabled = token.readOnly = false;
+      if (!primary.hidden) primary.textContent = label;
+    }
   }
 }
 loadAddress();

@@ -17659,7 +17659,7 @@ async function checkPasskeyLogin(source, item) {
     const document = {documentElement: {dataset: {device}}, getElementById: id => fields[id] ||= new Element("input")};
     const location = {hash: item, search: "", pathname: "/"};
     const history = enrollmentHistory(location, visits);
-    let cancel = true, failure = null, prompts = 0, signedIn = false;
+    let cancel = true, failure = null, prompts = 0, signedIn = false, deviceMode = null;
     const answer = {type: "public-key", id: "test", authenticatorAttachment: "cross-platform",
       response: {clientDataJSON: [1], signature: [2], authenticatorData: [3], userHandle: [4], attestationObject: [5]}};
     const navigator = {credentials: {create: async ({publicKey}) => {
@@ -17675,7 +17675,7 @@ async function checkPasskeyLogin(source, item) {
       calls.push({path, body, options});
       if (failure && path.endsWith(failure.step)) return {ok: false, json: async () => ({error: failure.error})};
       if (path === "api/session" || path === "api/session?resume") return {ok: true, json: async () => signedIn
-        ? {resident: true, user: {staff_id: 5}} : {resident: true, authenticated: false}};
+        ? {resident: true, user: {staff_id: 5}, device: {mode: deviceMode}} : {resident: true, authenticated: false}};
       if (path.endsWith(".begin")) return {ok: true, json: async () => ({publicKey: {challenge: "AQ", user: {id: "Ag"},
         excludeCredentials: [{type: "public-key", id: "Aw"}]}})};
       return {ok: true, json: async () => body.credential.attestationObject
@@ -17722,14 +17722,33 @@ async function checkPasskeyLogin(source, item) {
     assert.deepEqual(visits, [], "never replace a failed assertion with a login");
     assert.match(fields.m.textContent, /ログイン状態が変わり/);
     failure = {step: ".begin", error: "passkey_invalid"};
+    for (const mode of [null, "shared", "personal"]) {
+      calls.length = 0;
+      deviceMode = mode;
+      await fields.passkey.onclick();
+      assert.deepEqual(calls.map(req => req.path), shared ? ["api/hc/passkey.begin"] :
+        ["api/hc/passkey.begin", "api/session"]);
+      assert.deepEqual(visits, !shared && mode === "personal" ? ["/" + item] : []);
+      if (shared) assert.match(fields.m.textContent, /パスキーを確認できません/);
+      else if (mode !== "personal") assert.match(fields.notice.textContent, /ログインを開始できません/);
+      assert.equal(prompts, 3);
+    }
+    visits.length = calls.length = 0;
+    signedIn = false;
     await fields.passkey.onclick();
-    assert.deepEqual(visits, []);
+    assert.deepEqual(visits, [], "no login if the session has expired");
+    signedIn = true;
+    calls.length = 0;
+    failure = {step: ".finish", error: "passkey_invalid"};
+    await fields.passkey.onclick();
+    assert.deepEqual(calls.map(req => req.path), ["api/hc/passkey.begin", "api/hc/passkey.finish"]);
+    assert.deepEqual(visits, [], "a failed assertion is never replaced with a session read");
     assert.match(fields.m.textContent, /パスキーを確認できません/);
     calls.length = 0;
     failure = {step: ".begin", error: "screen_changed"};
     await fields.passkey.onclick();
     assert.deepEqual(calls.map(req => req.path), ["api/hc/passkey.begin"]);
-    assert.equal(prompts, 3);
+    assert.equal(prompts, 4);
     assert.deepEqual(visits, shared ? [] : ["/" + item]);
     if (shared) assert.match(fields.m.textContent, /ログイン状態が変わり/);
     else assert.equal(fields.m.textContent, "");
@@ -17749,15 +17768,18 @@ async function checkLoginResume(source, item) {
   // and minute, and only an allowed reopen extends the record.
   const newServer = () => ({marks: {}});
   const load = async ({device = "personal", hash = "", session = {resident: true, user: {staff_id: 5},
-    device: {mode: "personal"}}, server = newServer(), fail = false, pending = null} = {}) => {
-    const fields = {}, calls = [], visits = [];
+    device: {mode: "personal"}}, server = newServer(), fail = false, pending = null, rejectBegin = false} = {}) => {
+    const fields = {}, calls = [], visits = [], events = {};
     const document = {documentElement: {dataset: {device}}, getElementById: id => fields[id] ||= new Element("input")};
     const location = {hash, search: "", pathname: "/"};
     const history = enrollmentHistory(location, visits);
     const fetch = async (path, options) => {
       calls.push([path, options.method, options.mode]);
+      if (rejectBegin && path.endsWith(".begin")) return {ok: false, json: async () => ({error: "passkey_invalid"})};
+      if (rejectBegin && path.endsWith("?resume")) return {ok: true, json: async () => ({resident: true, authenticated: false})};
+      const disconnected = fail;
       if (pending) await pending;
-      if (fail) throw Error("offline");
+      if (disconnected) throw Error("offline");
       if (path === "api/session?resume" && session.user && session.device?.mode === "personal") {
         const now = Date.now(), last = server.marks[session.user.staff_id];
         if (last && now - last < 60000) return {ok: true, json: async () => ({...session, resume: false})};
@@ -17767,8 +17789,14 @@ async function checkLoginResume(source, item) {
       return {ok: true, json: async () => session};
     };
     vm.runInNewContext(source, {document, location, history, fetch, sessionStorage: memoryStorage(), URLSearchParams,
+      addEventListener(name, fn) {events[name] = fn;},
+      BroadcastChannel: class {
+        set onmessage(fn) {events.broadcast = fn;}
+        postMessage() {}
+        close() {}
+      },
       PublicKeyCredential: class {}, navigator: {credentials: {create() {}, get() {}}}});
-    return {fields, calls, visits, settle: () => new Promise(setImmediate)};
+    return {fields, calls, visits, location, events, network: online => {fail = !online;}, settle: () => new Promise(setImmediate)};
   };
   {
     const server = newServer(), page = await load({hash: item, server});
@@ -17777,9 +17805,56 @@ async function checkLoginResume(source, item) {
     assert.deepEqual(page.visits, ["/" + item], "a valid personal session reopens the notification target");
     const again = await load({server});
     await again.settle();
-    assert.deepEqual(again.visits, [], "a page that comes back within a minute shows the regular login");
+    assert.deepEqual(again.visits, [], "a second automatic return within a minute is blocked");
     assert.equal(again.fields.passkey.disabled, false);
     assert.equal(again.fields.passkey.hidden, false);
+    assert.equal(again.fields.passkey.textContent, "ケアボードを開く");
+    assert.ok(again.fields["remember-row"].hidden && again.fields.alternate.hidden);
+    await again.fields.passkey.onclick();
+    assert.deepEqual(again.calls.map(row => row[0]), ["api/session?resume", "api/session"]);
+    assert.deepEqual(again.visits, ["/"]);
+    const session = {resident: true, user: {staff_id: 5}, device: {mode: "personal"}};
+    const revoked = await load({hash: "#expired", session, server});
+    await revoked.settle();
+    assert.equal(revoked.fields.notice.textContent, "", "do not announce expiry for a live session");
+    session.authenticated = false;
+    delete session.user;
+    await revoked.fields.passkey.onclick();
+    assert.deepEqual(revoked.visits, []);
+    assert.equal(revoked.fields.passkey.textContent, "パスキーでログイン");
+    assert.match(revoked.fields.notice.textContent, /有効期限/);
+  }
+  {
+    const page = await load({fail: true, hash: item});
+    await page.settle();
+    page.network(true);
+    page.events.online();
+    await page.settle();
+    assert.deepEqual(page.visits, ["/" + item]);
+    page.events.online();
+    assert.equal(page.calls.length, 2, "one recovery read after reconnect");
+  }
+  {
+    const session = {resident: true, authenticated: false};
+    const page = await load({session});
+    await page.settle();
+    page.events.pageshow({persisted: false});
+    assert.equal(page.calls.length, 1);
+    Object.assign(session, {authenticated: true, user: {staff_id: 5}, device: {mode: "personal"}});
+    page.events.pageshow({persisted: true});
+    await page.settle();
+    assert.deepEqual(page.visits, ["/"]);
+  }
+  {
+    let finish;
+    const page = await load({pending: new Promise(done => {finish = done;})});
+    page.location.hash = "#signed-out";
+    page.events.hashchange();
+    finish();
+    await page.settle();
+    page.events.pageshow({persisted: true});
+    assert.equal(page.calls.length, 1);
+    assert.deepEqual(page.visits, [], "sign-out cancels even a delayed successful resume");
   }
   {
     const page = await load({hash: "#expired"});
@@ -17787,6 +17862,32 @@ async function checkLoginResume(source, item) {
     assert.deepEqual(page.visits, ["/"], "a screen closed while the session stayed valid reopens");
   }
   let release;
+  {
+    const page = await load({fail: true, pending: new Promise(done => {release = done;})});
+    page.network(true);
+    page.events.online();
+    page.events.online();
+    release();
+    await page.settle();
+    assert.equal(page.calls.length, 2, "the recovery signal can precede the failed response");
+    assert.deepEqual(page.visits, ["/"]);
+  }
+  for (const ended of ["broadcast", "hashchange"]) {
+    const page = await load({pending: new Promise(done => {release = done;}), rejectBegin: true});
+    await page.settle();
+    const opening = page.fields.passkey.onclick();
+    await page.settle();
+    assert.deepEqual(page.calls.map(row => row[0]), ["api/session?resume", "api/hc/passkey.begin", "api/session"]);
+    assert.equal(page.fields.passkey.disabled, true);
+    if (ended === "broadcast") page.events.broadcast({data: "signout"});
+    else {page.location.hash = "#signed-out"; page.events.hashchange();}
+    release();
+    await opening;
+    assert.deepEqual(page.visits, [], ended + " cancels a legacy login recovery");
+    assert.equal(page.fields.passkey.disabled, false);
+    assert.equal(page.fields.passkey.textContent, "パスキーでログイン");
+    assert.match(page.fields.notice.textContent, /ログアウトしました/);
+  }
   const pending = new Promise(resolve => {release = resolve;});
   const waiting = await load({pending, session: {resident: true, authenticated: false}});
   assert.equal(waiting.fields.passkey.disabled, true, "no second sign-in starts while the check is pending");
