@@ -170,7 +170,7 @@ def _mcs_replies(db, ids, as_of, out):
                  reply_message_id=row["message_id"])
 
 
-def _outside(db, ids, as_of, out):
+def _outside(db, ids, as_of, out, *, per_message):
     if not table_exists(db, "artifacts"):
         return
     rows = {}
@@ -203,7 +203,9 @@ def _outside(db, ids, as_of, out):
                 continue
             key = meta.get("key")
             if isinstance(key, str):
-                rows[key] = (row, content)
+                # The footer previously looked up each shown post independently.
+                # The closing view still considers the latest state of each signal.
+                rows[(row["message_id"], key) if per_message else key] = (row, content)
     for row, content in rows.values():
         if content.get("state") == "dismissed" and row["message_id"] in out:
             _add(out, row["message_id"], "outside", content.get("dismissed_by"),
@@ -230,25 +232,36 @@ def _sort(records):
     return sorted(records, key=lambda row: (row["at"], order.get(row["source"], 99), str(row["actor_ref"])))
 
 
+def shared_records(db, message_ids, *, as_of):
+    """Read the footer's local rounds and outside handling without expanding card history."""
+    return _records(db, message_ids, as_of, shared_only=True)
+
+
 def confirmations(db, message_ids, *, as_of):
     """``{message_id: [{source, actor_ref, at, ...}]}`` at ``as_of``.
 
     Card-level records are expanded to the message ids their shown set contained. Withdrawals and
     removals count only by their timestamps; an absent row is no confirmation, never proof of none.
     """
+    return _records(db, message_ids, as_of, shared_only=False)
+
+
+def _records(db, message_ids, as_of, *, shared_only):
     if type(as_of) not in (int, float):
         raise ValueError("bad_as_of")
     ids = _ids(message_ids)
     out = {mid: [] for mid in ids}
     if not ids:
         return out
-    # one manifest scan serves both card-level sources
-    cards = _current_cards(_shown_rows(db, ids, as_of))
-    _card_sources(db, cards, as_of, out)
-    _card_assignments(db, {cid for cid, card in cards.items() if card["delivery_state"] != "revoked"}, as_of, out)
-    _mcs_stamps(db, ids, as_of, out)
-    _mcs_replies(db, ids, as_of, out)
-    _outside(db, ids, as_of, out)
+    if not shared_only:
+        # one manifest scan serves both card-level sources
+        cards = _current_cards(_shown_rows(db, ids, as_of))
+        _card_sources(db, cards, as_of, out)
+        active = {cid for cid, card in cards.items() if card["delivery_state"] != "revoked"}
+        _card_assignments(db, active, as_of, out)
+        _mcs_stamps(db, ids, as_of, out)
+        _mcs_replies(db, ids, as_of, out)
+    _outside(db, ids, as_of, out, per_message=shared_only)
     _local_round(db, ids, as_of, out)
     return {mid: _sort(rows) for mid, rows in out.items()}
 

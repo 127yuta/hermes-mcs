@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "通知カードの確認記録をまとめて取得",
+  "summary": "通知カードの更新時に、画面での確認や担当、MCSの外での対応記録をまとめて取得します。過去の表示履歴が増えても、投稿ごとに履歴全体を読み直しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "表示する投稿ごとに撤回時刻やアラートの却下を確認します。表示順や送信先、既読の扱いは変わりません。"
+  ],
+  "refs": [
+    "mcs/notify/notify_card_footer.py",
+    "mcs/views/confirmation_view.py",
+    "tests/notify/test_notify_card_footer.py"
+  ]
+}
