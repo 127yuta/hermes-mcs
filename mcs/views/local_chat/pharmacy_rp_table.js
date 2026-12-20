@@ -504,7 +504,8 @@ function rxGrid(record, options = {}) {
         const value = values[control.name];
         if (!manual.has(control) && !control.value && value != null && value !== "") {control.value = String(value); automatic.add(control);}
       }
-      if (!timingBoxes.some(box => manual.has(box))) {
+      // Timings are one field. A dose reread can fill a blank, but only a new usage clears the selected set.
+      if (!timingBoxes.some(box => box.checked || manual.has(box))) {
         for (const box of timingBoxes) {
           if ((values.timings || []).includes(box.name.slice(7))) {box.checked = true; automatic.add(box);}
         }

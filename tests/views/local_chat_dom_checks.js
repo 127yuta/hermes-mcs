@@ -21503,6 +21503,45 @@ async function checkPrescriptionUsageRecovery() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionDoseKeepsChosenTimings() {
+  const h = rxWorkspaceHarness();
+  try {
+    const text = "1日1回 朝食後を避け夕食後";
+    const candidate = {preset_id: 5, number: 5, text, line_kind: "regular", timings: ["evening"],
+      per_day: 1, interval_days: null, source: "preset"};
+    h.answers["hc/pharmacy/usage-candidates"] = {items: [candidate], more: 0};
+    h.writes["pharmacy/usage.preview"] = body => ({ok: true, data: {read: {...h.emptyRead, line_kind: "regular",
+      per_day: 1, timings: body.usage === text ? ["morning", "evening"] : ["morning"]}}});
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const rp = rxRps(form)[0], row = rp.querySelector(".rx-drug"), usage = rp.querySelector('[name="usage"]');
+    h.type(form, "合成錠", row.inputs.drug_name);
+    h.type(form, "1錠", row.inputs.dose);
+    usage.focus();
+    h.type(form, "5");
+    h.press(form, "Enter");
+    await settle();
+    assert.deepEqual([...rp.values().timings], ["evening"]);
+    h.type(form, "2錠", row.inputs.dose);
+    row.inputs.dose.listeners.blur();
+    await rp.settleReads();
+    form.querySelector('[name="issued_on"]').value = "2026-12-19";
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const saved = h.created().at(-1)[1].values.lines[0];
+    assert.deepEqual([...saved.timings], ["evening"], "a dose edit must not merge text guesses into preset timings");
+    const edit = h.run("rxForm")(1, rxPreviousRecord({lines: [saved], rp_numbers: [1], prep_groups: [], mixes: []}), () => {});
+    await settle();
+    const reopened = rxRps(edit)[0];
+    h.type(edit, "3錠", reopened.querySelector('[name="dose"]'));
+    await reopened.settleReads();
+    assert.deepEqual([...reopened.values().timings], ["evening"]);
+    h.type(edit, "1日1回 朝食後", reopened.querySelector('[name="usage"]'));
+    await reopened.settleReads();
+    assert.deepEqual([...reopened.values().timings], ["morning"], "editing the usage itself replaces automatic timings");
+  } finally {h.restore();}
+}
+
 // Review (CodeRabbit, fourth pass and second-model review) 2026-12-20: a candidate chosen again replaces the breakdown the
 // usage before filled (a typed value stays); a failed read takes back the kind the usage before gave.
 async function checkPrescriptionCandidateReplacesFilled() {
@@ -22684,6 +22723,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAfterSaving", checkPrescriptionAfterSaving);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAutoValuesAfterSaving", checkPrescriptionAutoValuesAfterSaving);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoseKeepsChosenTimings", checkPrescriptionDoseKeepsChosenTimings);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionCandidateReplacesFilled", checkPrescriptionCandidateReplacesFilled);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionNumberEnterTwice", checkPrescriptionNumberEnterTwice);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionJoinKeepsFocus", checkPrescriptionJoinKeepsFocus);
