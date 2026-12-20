@@ -45,6 +45,7 @@ function settingControl(key, meta, disabled) {
   } else {
     control = el("input", null, "", {id, name: key, type: "text", maxLength: meta.max_length || 500, value: meta.value || "", disabled});
   }
+  control.addEventListener("input", () => control.setCustomValidity?.(""));
   return control;
 }
 
@@ -97,6 +98,12 @@ function exportSettingsJson(settings) {
   return json;
 }
 
+async function readSettingsHistory(offset = 0) {
+  const page = await api("hc/settings-history", {actor: hc.actor, limit: 50, offset: String(offset)});
+  if (!Array.isArray(page?.items) || typeof page.more !== "boolean") throw new Error("設定の変更履歴を読み取れませんでした。");
+  return page;
+}
+
 function settingsHistoryCard(initial, settings, current) {
   const box = el("div", null, "settings-history");
   const {table, body} = rowTable(["日時", "操作者", "項目", "変更前", "変更後", "理由"], {label: "設定の変更履歴"});
@@ -123,7 +130,7 @@ function settingsHistoryCard(initial, settings, current) {
       btn.disabled = true;
       status.textContent = "履歴を読み込んでいます…";
       try {
-        const next = await api("hc/settings-history", {actor: hc.actor, limit: 50, offset: String(offset)});
+        const next = await readSettingsHistory(offset);
         if (!current()) return;
         appendItems(next.items || []);
         status.textContent = "";
@@ -136,17 +143,28 @@ function settingsHistoryCard(initial, settings, current) {
     };
     moreBox.append(btn);
   };
-  if (initial.admin_required) {
-    box.append(el("p", "設定の変更履歴は管理者のみ確認できます。", "hc-quiet"));
-  } else if (initial.error) {
-    box.append(el("p", "設定の変更履歴を読み込めませんでした。", "state-note"));
-  } else if (!initial.items?.length) {
-    box.append(el("p", "設定の変更履歴はまだありません。", "hc-quiet"));
-  } else {
-    appendItems(initial.items);
-    setupMore(Boolean(initial.more), initial.offset || initial.items.length);
-    box.append(table, status, moreBox);
+  function show(page) {
+    if (page.admin_required) {
+      box.replaceChildren(el("p", "設定の変更履歴は管理者のみ確認できます。", "hc-quiet"));
+    } else if (page.error) {
+      box.replaceChildren(readProblem("設定の変更履歴を読み込めませんでした。", null, async () => {
+        if (!current()) return;
+        try {
+          const first = await readSettingsHistory();
+          if (current()) show(first);
+        } catch {
+          if (current()) show({error: true});
+        }
+      }));
+    } else if (!page.items.length) {
+      box.replaceChildren(el("p", "設定の変更履歴はまだありません。", "hc-quiet"));
+    } else {
+      appendItems(page.items);
+      setupMore(Boolean(page.more), page.offset || page.items.length);
+      box.replaceChildren(table, status, moreBox);
+    }
   }
+  show(initial);
   return card("設定の変更履歴", [box], {wide: true});
 }
 
@@ -157,6 +175,8 @@ async function showOfficeSettings() {
   let data, history;
   try {
     data = await api("hc/settings");
+    if (!current()) return;
+    if (!data?.settings || typeof data.settings !== "object" || Array.isArray(data.settings)) throw new Error();
   } catch {
     if (current()) officeReadProblem("settings");
     return;
@@ -164,7 +184,7 @@ async function showOfficeSettings() {
   const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
   if (isAdmin) {
     try {
-      history = await api("hc/settings-history", {actor: hc.actor, limit: 50});
+      history = await readSettingsHistory();
     } catch {
       history = {error: true, items: [], more: false};
     }
@@ -173,7 +193,7 @@ async function showOfficeSettings() {
   }
   if (!current()) return;
 
-  const settings = data.settings || {};
+  const settings = data.settings;
   const reload = () => leaveEditors(form, () => showOfficeSettings());
   const actions = recordActions("事業所の設定", () => showOfficeSettings());
   const form = el("form", null, "settings-form", actions.box);
@@ -244,7 +264,8 @@ async function showOfficeSettings() {
       else control.value = meta.value == null ? "" : String(meta.value);
       control.setCustomValidity?.("");
     }
-    resetGuard();
+    resetGuard.compare();
+    actions.message.textContent = "";
   };
 
   form.onsubmit = event => {
@@ -274,6 +295,9 @@ async function showOfficeSettings() {
     actions.submit({
       op: "settings.update",
       body: reason => ({changes, reason}),
+      verify: result => Array.isArray(result?.updated) && result.updated.length === changes.length &&
+        changes.every(({key, expected_version}) =>
+          result.updated.some(item => item?.key === key && item.version === expected_version + 1)),
       review: {
         title: "事業所の設定を変更",
         fields: diffFields,

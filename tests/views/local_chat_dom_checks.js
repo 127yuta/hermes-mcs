@@ -8911,7 +8911,7 @@ async function checkFacilityRounds() {
 }
 
 // ---------- Settings change history (settings.js) ----------
-function checkSettingsHistory() {
+async function checkSettingsHistory() {
   // One stored change must render as a row; the history once threw and left the settings tab loading.
   const card = vm.runInContext(`settingsHistoryCard({items: [{at: 1766000000, actor: "管理 花子", key: "k", label: "通知の時間", before: 1, after: 2, reason: "合成の理由"}], more: false}, {}, () => true)`, sandbox);
   const rows = card.querySelectorAll("tbody")[0].querySelectorAll("tr");
@@ -8920,6 +8920,18 @@ function checkSettingsHistory() {
   const denied = vm.runInContext('settingsHistoryCard({admin_required: true, items: [], more: false}, {}, () => true)', sandbox);
   assert.match(content(denied), /設定の変更履歴は管理者のみ確認できます/);
   assert.equal(denied.querySelector("tbody"), null);
+  const date = vm.runInContext('settingControl("date", {type:"str",format:"date"}, false)', sandbox);
+  let problem = "invalid";
+  date.setCustomValidity = text => {problem = text;};
+  date.listeners.input();
+  assert.equal(problem, "");
+  const api = sandbox.api;
+  try {
+    sandbox.api = async () => ({items: [{key: "test", reason: "合成再読"}], more: false});
+    const failed = vm.runInContext("settingsHistoryCard({error:true}, {}, () => true)", sandbox);
+    await failed.querySelector("button").onclick();
+    assert.match(content(failed), /合成再読/);
+  } finally {sandbox.api = api;}
 }
 
 // ---------- Facility board and the facility directory's waiting counts and next round (facilities.js) ----------
@@ -18776,7 +18788,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await collectCheck("A2-18 checkChatC5CompareReturnsAfterDetail button", () => checkChatC5CompareReturnsAfterDetail("button")); await collectCheck("A2-18e checkChatC5CompareReturnsAfterDetail escape", () => checkChatC5CompareReturnsAfterDetail("escape")); await collectCheck("A2-19 checkChatC5DetailSave", checkChatC5DetailSave); await collectCheck("A2-6j checkChatC5SinceJstBoundary", checkChatC5SinceJstBoundary);
   await collectCheck("A2-18r checkChatC5CompareReturnRefused", checkChatC5CompareReturnRefused); await collectCheck("A2-18c checkChatC5CompareDetailClosesWithColumn", checkChatC5CompareDetailClosesWithColumn); await collectCheck("A3-1 checkChatC5ListReselection", checkChatC5ListReselection); await collectCheck("A3-2 checkChatC5FocusRule", checkChatC5FocusRule); await collectCheck("A3-2l checkChatC5FocusAtLimit", checkChatC5FocusAtLimit); await collectCheck("A3-2y checkChatC5FocusAddedYields", checkChatC5FocusAddedYields); await collectCheck("A3-3 checkChatC5HiddenColumnKeepsPlace", checkChatC5HiddenColumnKeepsPlace); await collectCheck("A3-4 checkChatC5RoundTripRestoresOnce", checkChatC5RoundTripRestoresOnce);
   await collectCheck("A3-5 checkChatC5HeadingButtonAttrs", checkChatC5HeadingButtonAttrs); await collectCheck("A3-6 checkChatC5LinkDropsColumns", checkChatC5LinkDropsColumns); await collectCheck("A3-7 checkChatC5EntriesEverywhere", checkChatC5EntriesEverywhere); await collectCheck("A3-8 checkChatC5FilterReasons", checkChatC5FilterReasons); await collectCheck("A3-9 checkChatC5GripAndPinnedOrder", checkChatC5GripAndPinnedOrder); await collectCheck("A3-10 checkChatC5Wording", checkChatC5Wording);
-  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await collectCheck("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm); await collectCheck("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes); await collectCheck("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay); await collectCheck("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
+  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await collectCheck("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm); await collectCheck("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes); await collectCheck("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay); await collectCheck("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow); await checkFacilityRounds(); await checkFacilityBoard(); await checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkRxMobileGate(); await checkRxPatientCaution(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
