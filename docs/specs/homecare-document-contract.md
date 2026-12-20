@@ -19,7 +19,7 @@
 | `multiline` | 改行を含んでよい文字列（`max_length` まで） |
 | `date` | `YYYY-MM-DD` の実在する日付 |
 | `integer` | 整数（真偽値を除く） |
-| `number` | 数値（真偽値を除く） |
+| `number` | 有限の数値（真偽値を除く） |
 | `boolean` | 真偽値 |
 | `choice` | `choices` に挙げた値のいずれか |
 | `lines` | 文字列（各 `max_length` まで）の並び |
@@ -36,13 +36,14 @@
 
 読取り時に拒むもの:
 
-- 未知の種別（`unknown_document_kind`）、未知の版（`unknown_version`）、未知の項目（`unknown_item`）
+- 未知の種別（`unknown_document_kind`）、整数型以外の版（`invalid_version`）、未登録の整数の版（`unknown_version`）、未知の項目（`unknown_item`）
 - 必須項目の欠落・型の合わない値（`invalid_instance`）
-- 単一患者でない文書対象（`unsupported_subject`・`invalid_subject`。初期実装の制限）
+
+文書の対象は `validate_subject` で別に検査する。対象は患者1人に限る。未対応の対象は `unsupported_subject`、患者番号の誤りは `invalid_subject` として、入力値をエラーに含めずに拒む。
 
 ## 版の約束
 
-確定した文書は種別と版を記録し、読むときはその版のスキーマで読む（`Contract.schema(kind, version)`・`read_instance`）。項目の追加・型の変更は新しい版として登録し、登録済みの版は変えない。これにより、雛形を直しても過去の確定文書の読み方は変わらない。古い版の文書に、その版に無い項目を混ぜることはできない。
+確定した文書は種別と版を記録し、読むときはその版のスキーマで読む（`Contract.schema(kind, version)`・`read_instance`）。`read_instance` は項目の型と必須条件を検査し、`lines` のリストを複製して返す。項目の追加・型の変更は新しい版として登録し、登録済みの版は変えない。これにより、雛形を直しても過去の確定文書の読み方は変わらない。古い版の文書に、その版に無い項目を混ぜることはできない。
 
 ## 非目標
 

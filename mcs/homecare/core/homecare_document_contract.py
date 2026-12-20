@@ -9,6 +9,7 @@
 """
 import re
 import datetime
+import math
 from dataclasses import dataclass
 
 # 項目ID・種別の名前面はモジュール契約（docs/specs/homecare-module-contract.md）と同じ形。
@@ -92,12 +93,13 @@ class Subject:
 
 def validate_subject(subject):
     """初期実装の許可: 単一患者だけ。将来の種類は語彙に既にあり、ここの検査を緩めるだけで足せる。"""
-    if not isinstance(subject, Subject) or subject.kind not in SUBJECT_KINDS:
-        raise ContractError("unknown_subject_kind", getattr(subject, "kind", repr(subject)))
+    # 入力値は例外に含めない: 患者名の入った辞書や名前そのものが誤って渡されても、記録へ出さない。
+    if not isinstance(subject, Subject) or not isinstance(subject.kind, str) or subject.kind not in SUBJECT_KINDS:
+        raise ContractError("unknown_subject_kind")
     if subject.kind != "patient":
-        raise ContractError("unsupported_subject", subject.kind)
+        raise ContractError("unsupported_subject")
     if type(subject.ident) is not int or subject.ident < 1:
-        raise ContractError("invalid_subject", repr(subject.ident))
+        raise ContractError("invalid_subject")
 
 
 def _check_field(kind, version, seen, f):
@@ -177,8 +179,9 @@ class Contract:
 
     def schema(self, kind, version):
         """確定文書の読み方: 記録された種別と版のスキーマ。未知の種別・版は拒む。"""
-        versions = self._versions(kind)
-        if type(version) is not int or version not in versions:
+        if type(version) is not int:
+            raise ContractError("invalid_version", f"{kind}: 版は整数で指定する")
+        if version not in self._versions(kind):
             raise ContractError("unknown_version", f"{kind} v{version!r}")
         return self._schemas[(kind, version)]
 
@@ -203,7 +206,8 @@ class Contract:
                 problems.append(f"{f.item}: {problem}")
         if problems:
             raise ContractError("invalid_instance", f"{kind} v{version}: {problems[0]}")
-        return {f.item: values[f.item] for f in schema.fields if f.item in values}
+        return {f.item: list(values[f.item]) if f.type == "lines" else values[f.item]
+                for f in schema.fields if f.item in values}
 
 
 def _check_value(f, value):
@@ -232,7 +236,12 @@ def _check_value(f, value):
     if f.type == "integer":
         return "" if isinstance(value, int) and not isinstance(value, bool) else "整数でない"
     if f.type == "number":
-        return "" if isinstance(value, (int, float)) and not isinstance(value, bool) else "数値でない"
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return "数値でない"
+        # 整数は常に有限。float への変換は巨大な整数で OverflowError になるため、有限の検査は浮動小数だけに行う。
+        if isinstance(value, int):
+            return ""
+        return "" if math.isfinite(value) else "有限でない"
     if f.type == "boolean":
         return "" if isinstance(value, bool) else "真偽でない"
     if f.type == "choice":

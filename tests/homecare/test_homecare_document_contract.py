@@ -119,7 +119,7 @@ def test_only_integer_versions_can_resolve_a_recorded_schema():
     c = Contract([care_plan()])
     for version in (True, 1.0, []):
         reject(lambda: Contract([care_plan(version=version)]), "invalid_version")
-        reject(lambda: c.schema("pharmacy.care_plan", version), "unknown_version")
+        reject(lambda: c.schema("pharmacy.care_plan", version), "invalid_version")
     reject(lambda: c.versions([]), "unknown_document_kind")
     reject(lambda: c.schema([], 1), "unknown_document_kind")
     reject(lambda: contract.validate_subject(Subject("patient", True)), "invalid_subject")
@@ -184,3 +184,37 @@ def test_only_a_single_patient_subject_is_allowed_initially():
     reject(lambda: contract.validate_subject(Subject("facility", 1)), "unsupported_subject")
     reject(lambda: contract.validate_subject(Subject("planet", 1)), "unknown_subject_kind")
     reject(lambda: contract.validate_subject(Subject("patient", 0)), "invalid_subject")
+
+
+def test_number_fields_reject_nan_and_infinity():
+    c = Contract([care_plan()])
+    base = {"patient_name": "合成", "issued_on": "2026-12-20"}
+    for bad in (True, float("nan"), float("inf"), float("-inf")):
+        reject(lambda bad=bad: c.read_instance("pharmacy.care_plan", 1, {**base, "coverage_ratio": bad}),
+               "invalid_instance")
+    assert c.read_instance("pharmacy.care_plan", 1, {**base, "coverage_ratio": 0.1})["coverage_ratio"] == 0.1
+    assert c.read_instance("pharmacy.care_plan", 1, {**base, "coverage_ratio": 10 ** 309})["coverage_ratio"] == 10 ** 309
+
+
+def test_subject_errors_never_embed_input_values():
+    try:
+        contract.validate_subject(Subject("patient", "患者 花子"))
+    except ContractError as err:
+        assert "花子" not in str(err), "a mistaken name must not reach the message"
+    else:
+        raise AssertionError("expected invalid_subject")
+    try:
+        contract.validate_subject({"kind": "patient", "ident": "患者 花子"})
+    except ContractError as err:
+        assert "花子" not in str(err), "a mistaken dict must not reach the message"
+    else:
+        raise AssertionError("expected unknown_subject_kind")
+
+
+def test_lines_values_are_copied_not_shared():
+    c = Contract([care_plan()])
+    lines = ["1行目"]
+    read = c.read_instance("pharmacy.care_plan", 1,
+                           {"patient_name": "合成", "issued_on": "2026-12-20", "medications": lines})
+    lines.append("2行目")
+    assert read["medications"] == ["1行目"], "the read result is detached from the caller's list"
