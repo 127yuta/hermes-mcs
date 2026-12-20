@@ -699,6 +699,12 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .stamp-status:is([data-state="unknown"], [data-state="refused"], [data-state="rejected"]) { background: var(--warn-bg); color: var(--warn-ink); }
 .stamp-unavailable { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
 
+.stamp-read-problem > summary {
+  cursor: pointer; width: fit-content; color: var(--warn-ink); background: var(--warn-bg);
+  padding: 5px 8px; border-radius: 5px; font-weight: 550;
+}
+.stamp-read-problem[open] { flex-basis: 100%; }
+
 /* A feed reply card leads with its root's opening lines: context without opening the detail. */
 .chat-reply-quote {
   border-inline-start: 3px solid var(--line, #c8cdd6);

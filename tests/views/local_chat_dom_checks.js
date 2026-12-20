@@ -1106,7 +1106,10 @@ async function checkMcsData() {
     assert.match(content(people), /合成 医師/);
     assert.doesNotMatch(status, /合成 医師/);
     assert.match(status, /押した人 古い情報/);
-    assert.match(status, /スタンプ 再取得失敗/);
+    assert.doesNotMatch(status, /スタンプ 再取得失敗/);
+    const reason = stale.querySelector(".stamp-read-problem");
+    assert.match(content(reason.querySelector("summary")), /スタンプ 再取得失敗・送信不可/);
+    assert.ok(!reason.open);
   }
   for (const detailed of [false, true]) {
     for (const counts of [[], [{emoji: "🙏", count: 1}]]) {
@@ -10739,7 +10742,9 @@ async function checkLocalStampControls() {
       assert.equal(Boolean(node.querySelector(".chat-tiers").querySelector(".stamp-picker")), false);
       assert.deepEqual(buttonTexts(node.querySelector(".stamp-controls")), ["見ました", "承知", "感謝", "いいね", "完了"]);
     }
-    const unavailable = card({stamps: {state: "not_fetched"}});
+    const unavailable = card({stamp_line: "スタンプ 未取得", stamps: {state: "not_fetched"}});
+    assert.equal(content(unavailable).split("スタンプ 未取得").length, 2);
+    assert.match(content(unavailable.querySelector(".stamp-read-problem").querySelector("summary")), /未取得・送信不可/);
     assert.ok(unavailable.querySelector(".chat-footer-keep").querySelector(".stamp-unavailable"));
     assert.equal(Boolean(unavailable.querySelector(".stamp-picker")), false);
   } finally {cs.density = oldDensity;}

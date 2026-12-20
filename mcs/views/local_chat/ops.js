@@ -119,9 +119,30 @@ function stampValue(emoji, count) {
   return el("span", null, "stamp-value", {title: known.label}, stampIcon(known.kind),
     count == null ? null : el("span", known.label, "stamp-count-name sr-only"), el("span", text));
 }
+function stampReadProblem(row) {
+  const stamps = row.stamps;
+  if (!stamps || row.body_state !== "full" || stamps.archived) return null;
+  if (stamps.refresh_failed) {
+    const missing = stamps.state === "not_fetched" ? acquisitionLabel("not_fetched") + "・" : "";
+    return {cause: missing + "再" + acquisitionLabel("fetch_failed"),
+      message: "スタンプの再取得に失敗しました。「更新」で確認してください。"};
+  }
+  if (stamps.state === "invalid") return {cause: "記録不明",
+    message: "スタンプの記録を読み取れませんでした。「更新」で確認してください。"};
+  if (stamps.state !== "observed") return {cause: acquisitionLabel("not_fetched"), message: "スタンプの取得後に送信できます。"};
+  return null;
+}
 function buildStampControls(row, room) {
-  // A session restriction repeats on every card. Leave the cause in view and fold the instructions.
-  const restriction = stampRestriction();
+  // Keep one visible reason. Instructions belong inside the disclosure.
+  const restriction = stampRestriction(), issue = stampReadProblem(row);
+  if (issue) {
+    const reason = restriction ? `（${restriction.cause}）` : "";
+    const summary = el("summary", `スタンプ ${issue.cause}・送信不可${reason}`);
+    const details = el("details", null, "stamp-unavailable stamp-read-problem", summary,
+      el("p", restriction?.message || issue.message, "state-note"));
+    details.dataset.stampReadProblem = "1";
+    return details;
+  }
   if (restriction) {
     return el("details", null, "stamp-unavailable", el("summary", `スタンプ送信不可（${restriction.cause}）`),
       el("p", restriction.message, "state-note"));
@@ -129,8 +150,7 @@ function buildStampControls(row, room) {
   let problem = "";
   if (row.stamps?.archived) problem = "アーカイブ済みの部屋にはスタンプを送信できません。";
   else if (row.body_state !== "full") problem = "投稿の本文を取得できていないためスタンプを送信できません。";
-  else if (row.stamps?.refresh_failed) problem = "スタンプの再取得に失敗しました。更新して状態を確認してください。";
-  else if (row.stamps?.state !== "observed") problem = "スタンプの取得後に送信できます。";
+  else if (!row.stamps) problem = "スタンプの取得後に送信できます。";
   else if (row.stamps.own_state === "unknown") problem = "自分のスタンプを特定できません。MCSの元の投稿で確認してください。";
   else if (!row.generation_id) problem = "投稿の取得時点が不明です。画面を読み直してからスタンプを選んでください。";
   if (problem) return el("span", problem, "stamp-unavailable");

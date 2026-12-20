@@ -1366,7 +1366,8 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   if (summary) footer.append(summary);
   footer.append(...flagChips(row.flags), ...observedChanges(row));
   for (const item of confirmationChips(row)) footer.append(item);
-  const stampNotes = postStampNotes(row, detailed, footer);
+  const stamp = localStampControls(row, room);
+  const stampNotes = postStampNotes(row, detailed, footer, stamp?.dataset.stampReadProblem);
   if (row.stamps?.self) {
     const mine = chip("自分のスタンプ ", "info");
     mine.classList.add("stamp-mine");
@@ -1378,7 +1379,7 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   const viewed = physicianChip(row.physician_viewed, detailed);
   if (viewed) footer.append(viewed);
   if (footer.children.length) content.append(footer);
-  const stamp = localStampControls(row, room), request = requestCreateButton(row);
+  const request = requestCreateButton(row);
   const collab = typeof postCollabButtons === "function" ? postCollabButtons(row, room) : null;
   if (stamp || request || collab) content.append(el("div", null, "post-commands", stamp, request, collab));
   content.append(...stampNotes);
@@ -1473,17 +1474,18 @@ function observedChanges(row) {
   return chips;
 }
 const actorStates = () => ({stale: "古い情報", failed: acquisitionLabel("fetch_failed"), not_fetched: acquisitionLabel("not_fetched")});
-function postStampNotes(row, detailed, footer) {
+function postStampNotes(row, detailed, footer, readProblemShown) {
   const stamps = row.stamps, actors = stamps?.actors;
   const mismatch = actors?.count_mismatch;
   if (stamps?.state !== "observed" || !(stamps.counts?.length || mismatch)) {
+    if (readProblemShown) return [];
     if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
     return detailed && stamps ? stampDetail(stamps) : [];
   }
   // Counts and people are collected separately. Never imply that one observation dates both.
   const warning = actorStates()[actors?.state];
   if (warning) footer.append(chip(`押した人 ${warning}`, "warn"));
-  if (stamps.refresh_failed) footer.append(chip(`スタンプ 再${acquisitionLabel("fetch_failed")}`, "warn"));
+  if (stamps.refresh_failed && !readProblemShown) footer.append(chip(`スタンプ 再${acquisitionLabel("fetch_failed")}`, "warn"));
   if (mismatch) footer.append(chip("スタンプの内訳と記録が一致しません", "warn"));
   const counts = stamps.counts.map(({emoji, count}) => stampValue(emoji, count));
   const when = stamps.observed_at != null ? `${postTime(stamps.observed_at)} 時点` : "取得時刻不明";
