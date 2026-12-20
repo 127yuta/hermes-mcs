@@ -596,17 +596,34 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const fields = [];
     rows.forEach((row, index) => {
       const was = row.line, line = input.lines[index];
-      if (!was.drug_name || was.line_kind === line.line_kind) return;
-      const lost = [];
-      if (was.line_kind === "injection") lost.push(...rxAdministration(was));
-      if (was.total_quantity != null && !RX_TOTAL_KINDS.includes(line.line_kind)) {
-        lost.push("総量 " + rxQuantity(was.total_quantity, was.total_unit));
+      const lost = [], draft = [];
+      const prn = line.line_kind === "prn";
+      if (was.drug_name && was.line_kind !== line.line_kind) {
+        if (was.line_kind === "injection") lost.push(...rxAdministration(was));
+        if (was.total_quantity != null && !RX_TOTAL_KINDS.includes(line.line_kind)) {
+          lost.push("総量 " + rxQuantity(was.total_quantity, was.total_unit));
+        }
+        const count = rxLineCount(was);
+        if (count && (was.line_kind === "prn") !== prn) lost.push(count);
+        if (lost.length) {
+          const change = `${RX_LINE_KINDS[was.line_kind] || "未定"} → ${RX_LINE_KINDS[line.line_kind] || "未定"}`;
+          fields.push([`剤${line.rp_no}で外す項目`, `${was.drug_name}（${change}）　${lost.join(" ／ ")}`]);
+        }
       }
-      const count = rxLineCount(was);
-      if (count && (was.line_kind === "prn") !== (line.line_kind === "prn")) lost.push(count);
-      if (!lost.length) return;
-      const change = `${RX_LINE_KINDS[was.line_kind] || "未定"} → ${RX_LINE_KINDS[line.line_kind] || "未定"}`;
-      fields.push([`剤${line.rp_no}で外す項目`, `${was.drug_name}（${change}）　${lost.join(" ／ ")}`]);
+      // The draft can also hold instructions that were never saved. Shared fields belong to the rp once.
+      if (input.lines[index - 1]?.rp_no !== line.rp_no) {
+        const {route, administration, days, times} = grid.rpOf(row).inputs;
+        if (line.line_kind !== "injection") draft.push(...rxAdministration({route: route.value, administration: administration.value.trim()}));
+        if (prn && days.value) draft.push(days.value + "日分");
+        if (!prn && times.value) draft.push(times.value + "回分");
+      }
+      const amount = row.inputs.total_quantity.value, unit = row.inputs.total_unit.value.trim();
+      if (!RX_TOTAL_KINDS.includes(line.line_kind) && !row.totalAuto && (amount || unit)) {
+        draft.push(amount ? "総量 " + rxQuantity(amount, unit) : "総量の単位 " + unit);
+      }
+      const extra = draft.filter(value => !lost.includes(value));
+      // The drug may have been replaced. Never label a discarded amount with its replacement's name.
+      if (extra.length) fields.push([`剤${line.rp_no}の${row.number}行目で外す入力`, extra.join(" ／ ")]);
     });
     return fields;
   }

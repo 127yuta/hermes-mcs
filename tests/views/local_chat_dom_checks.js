@@ -22068,6 +22068,83 @@ async function checkPrescriptionSplitInstructions() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionKindDrafts() {
+  const h = rxWorkspaceHarness();
+  try {
+    const open = async (record = null) => {
+      const form = h.run("rxForm")(1, record, () => {});
+      await settle();
+      form.querySelector('[name="issued_on"]').value = "2026-12-19";
+      return form;
+    };
+    const pick = async (form, key) => {
+      const row = form.grid.rows()[0];
+      const code = "62000000" + key;
+      h.answers["hc/pharmacy/drug-search"] = {status: "active", more: 0, items: [{name: "合成薬" + key, code,
+        code_system: "mhlw_medicine", form_code: key, unit: {1: "錠", 4: "管", 6: "g"}[key]}]};
+      row.inputs.drug_name.focus();
+      h.type(form, "候補" + key);
+      h.flush();
+      await settle();
+      h.press(form, "ArrowDown");
+      h.press(form, "Enter");
+      assert.equal(row.dataset.code, code);
+      return row;
+    };
+    const submit = async form => {
+      const count = h.reviews.length;
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.reviews.length, count + 1);
+      return h.reviews.at(-1);
+    };
+    for (const record of [null, rxPreviousRecord({period_confirmed_at: null})]) {
+      const form = await open(record), rp = form.grid.rps()[0];
+      if (!record) await pick(form, "1");
+      const added = form.grid.insertRow(rp);
+      h.type(form, "合成仮入力", added.inputs.drug_name);
+      assert.equal(rp.kind, "");
+      h.type(form, "　", added.inputs.drug_name);
+      assert.equal(rp.kind, "regular");
+      assert.equal(rp.kindSource, "master");
+      await submit(form);
+      const [line] = (record ? h.updated() : h.created()).at(-1)[1].values.lines;
+      assert.equal(line.line_kind, "regular");
+      assert.equal(line.kind_source, "master");
+    }
+    h.review(() => false);
+    for (const code of ["6", "4"]) {
+      const form = await open(), row = await pick(form, code), rp = form.grid.rps()[0];
+      h.type(form, "12", row.inputs.total_quantity);
+      h.type(form, code === "4" ? "管" : "g", row.inputs.total_unit);
+      if (code === "4") {
+        h.type(form, "intravenous", rp.inputs.route);
+        h.type(form, "合成指示", rp.inputs.administration);
+      }
+      await pick(form, "1");
+      const review = await submit(form);
+      assert.equal(review.accept, "項目を外して登録");
+      const omitted = review.fields.find(([label]) => label === "剤1の1行目で外す入力");
+      assert.ok(omitted && !omitted[1].includes(row.inputs.drug_name.value));
+      assert.match(JSON.stringify(review.fields), code === "4" ? /経路 静脈.*投与方法 合成指示.*総量 12管/ : /総量 12g/);
+      await pick(form, code);
+      assert.equal((await submit(form)).accept, "処方を登録");
+      assert.equal(form.grid.collect().lines[0].total_quantity, 12);
+    }
+    const countForm = await open(), rp = countForm.grid.rps()[0], row = await pick(countForm, "1");
+    h.type(countForm, "3", rp.inputs.days);
+    h.type(countForm, "prn", rp.inputs.line_kind);
+    h.type(countForm, "1錠", row.inputs.dose);
+    h.type(countForm, "4", rp.inputs.times);
+    assert.equal(row.totalAuto, true);
+    assert.match(JSON.stringify((await submit(countForm)).fields), /3日分/);
+    h.type(countForm, "regular", rp.inputs.line_kind);
+    const removed = JSON.stringify((await submit(countForm)).fields);
+    assert.match(removed, /4回分/);
+    assert.doesNotMatch(removed, /総量|3日分/);
+  } finally {h.restore();}
+}
+
 // Review (CodeRabbit, third pass) 2026-12-20: an rp whose drugs of two forms left its kind undecided decides it again, in
 // what is saved too, once a drug leaves it: taken out, moved to another or a new rp, split off; joined, it is undecided again.
 async function checkPrescriptionKindFollowsDrugMoves() {
@@ -22948,6 +23025,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionSavedSourceIdentity", checkPrescriptionSavedSourceIdentity);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAllDoSources", checkPrescriptionAllDoSources);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowReadKept", checkPrescriptionRowReadKept);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindDrafts", checkPrescriptionKindDrafts);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindFollowsDrugMoves", checkPrescriptionKindFollowsDrugMoves);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionSplitInstructions", checkPrescriptionSplitInstructions);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery);

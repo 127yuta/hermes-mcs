@@ -240,9 +240,9 @@ function rxGrid(record, options = {}) {
     row.drugChanged = () => {marks(); grid.rpOf(row)?.decide();};
     row.inputs.drug_name.addEventListener("input", () => {
       showName();
-      // Typing a new uncoded row does not go through the candidate picker.
+      // Free text can suspend the master's decision. Clearing it restores the remaining drugs' kind.
       const rp = grid.rpOf(row);
-      if (!row.dataset.code && rp?.kindSource === "master") rp.decide();
+      if (!row.dataset.code && rp && (rp.kindSource === "master" || !row.inputs.drug_name.value.trim())) rp.decide();
       if (row.line.mix_no) drawPreparation();
     });
     // A typed dose is what the totals and the daily amount are read from; a typed total is the person's own.
@@ -362,18 +362,23 @@ function rxGrid(record, options = {}) {
       row.line.drug_name === row.inputs.drug_name.value.trim() && (row.line.drug_code || "") === row.dataset.code &&
       (row.line.code_system || "") === row.dataset.system;
     // A split or removal changes the rp, but not the saved form of each remaining drug.
-    const sameMaster = rows => rp.kindSource === "master" && rows.length && rows.every(row =>
-      matchesMaster(row) && row.line.line_kind === rp.kind && (row.line.usage || "").trim() === usage.value.trim());
+    const sameMaster = (rows, kind = rp.kind) => kind && rows.length && rows.every(row =>
+      matchesMaster(row) && row.line.line_kind === kind && (row.line.usage || "").trim() === usage.value.trim() &&
+      (rp.kindSource === "master" || (kind === first.line_kind && row.readFrom === rp)));
     rp.decide = () => {
       if (rp.kindSource === "manual") return;
       const rows = named(rp);
       const drugsNow = rows.map(row => ({code: row.dataset.code, form: row.dataset.form}));
-      const unchanged = !chosenKind && sameMaster(rows);
-      const decided = rxDecideKind(drugsNow, unchanged && rp.kind === "prn" ? "prn" : rp.usageKind);
+      const previous = rp.kindSource === "master" ? rp.kind : first.line_kind;
+      const saved = !chosenKind && sameMaster(rows, previous) && previous;
+      const decided = rxDecideKind(drugsNow, saved === "prn" ? "prn" : rp.usageKind);
       // Saved lines may lack a form code. Their recorded kind only describes those same drugs.
       const known = drugsNow.length > 0 && drugsNow.every(drug => drug.code && drug.form);
       const lostMaster = rp.kindSource === "master" && (!rows.length || !rows.every(matchesMaster));
-      if (!known && unchanged) return;
+      if (!known && saved) {
+        if (rp.kind !== saved || rp.kindSource !== "master") rp.setKind(saved, "master");
+        return;
+      }
       if (decided.kind || known || lostMaster || rp.kindSource === "usage") rp.setKind(decided.kind, decided.source);
       if (!rp.kind && (rp.read || known || lostMaster)) {kindSelect.hidden = false; applyKind();}
     };
