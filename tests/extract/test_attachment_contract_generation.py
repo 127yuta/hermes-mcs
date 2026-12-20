@@ -107,11 +107,11 @@ REVIEWED = {
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
     'extract_evidence_checks': 'da961ca9c31719f1ab6df1ac2075e2e3ed75aca88758dbebda23440b511c465c',
     'extract_field_validator': '832449be27a9e8ca8da83c41ea65c28fde8e8cde75e792201440ca77d65c1511',
-    # The same unpaid calls are reserved once per sibling. Prompts, evidence and stored leaves agree.
-    'extract_llm_engine': '661351086a6ec9087cb999c4f3400a1c998134a91dcad6934cf8ff0bd922b85e',
+    # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
+    'extract_llm_engine': '9cbf9d93bf1d24d0896895f5d9e1d96a2897c4357f1663511cdfb6bcbbd05716',
     'extract_llm_prompts': 'df5c90a47ee58bcfaa184b46d8862a05a1a8e75fd569f74f88833b8c66d8c6ca',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
-    'extract_quality': 'd060727665dfc4b04ce274116847da57b5ca0bda78166c58ee95471dba6d88d1',
+    'extract_quality': '7b6ed7082ef74fbea9781a4b0f0e9c32602f56404a1c79875f32737a357739cb',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     'extract_request_grounding': '32c9fb57c5d36f8b7a8344bb243e06ad96b839c2a2987c690ee57c6e77b59f0a',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
