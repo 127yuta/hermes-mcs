@@ -51,7 +51,8 @@ def _product(line, prefix, bad):
             or not code.strip("0") or code in _UNAVAILABLE):
         bad.append(prefix + "drug_code")
         return False
-    if system == "mhlw_medicine" and code in exclusions.unavailable_codes():
+    # 201 uses receipt code type 2 for both. A material label cannot make a known patient-choice code usable.
+    if system in ("mhlw_medicine", "mhlw_material") and code in exclusions.unavailable_codes():
         bad.append(prefix + "drug_code.patient_choice")
         return False
     return name_valid

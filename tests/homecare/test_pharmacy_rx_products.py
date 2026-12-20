@@ -54,6 +54,11 @@ def test_unavailable_billing_code_never_reaches_approval_or_name_lookup(monkeypa
     calls = _stub(monkeypatch, {"900000001": {"name": "合成名", "unit": "錠"}})
     monkeypatch.setattr(products.exclusions, "unavailable_codes", lambda: frozenset({"900000001"}))
     assert _errors(_line()) == ["lines.1.drug_code.patient_choice"]
+    material = _line("900000001", "mhlw_material", form="6", name="合成材料")
+    assert _errors(material) == ["lines.1.drug_code.patient_choice"]
+    bad = []
+    assert products.validate([_line("900000002", "mhlw_material", form="6")], bad) == [1]
+    assert not bad
     assert not calls
     assert not _errors(_line("900000002"))
     assert calls == [{"900000002"}]
