@@ -183,6 +183,8 @@ def _future(db, rule, today, *, untouched=False):
 def _generation_dates(db, registry, rule, today, *, series_id=None, horizon_days=None):
     if horizon_days is None:
         horizon_days = homecare_settings.value(db, registry, "core.schedule.generation_horizon_days")
+        if horizon_days is None:
+            raise ValueError("invalid_fields")
     excluded = set()
     if series_id is not None:
         excluded.update(r[0] for r in db.execute(

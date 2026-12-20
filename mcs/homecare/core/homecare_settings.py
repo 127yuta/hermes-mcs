@@ -148,6 +148,18 @@ def _validate(declaration, value):
             raise ValueError("invalid_fields")
 
 
+def _effective_value(row, declaration):
+    """Only missing settings inherit defaults. A stored value outside the declaration is unavailable."""
+    if row is None:
+        return declaration["default"]
+    saved = json.loads(row["value_json"])
+    try:
+        _validate(declaration, saved)
+    except ValueError:
+        return None
+    return saved
+
+
 def read(db, registry, *, module=None):
     """Default-merged snapshot of every declared key, with stored versions; never carries secrets (none are stored)."""
     declared = schema_for(registry)
@@ -159,7 +171,7 @@ def read(db, registry, *, module=None):
     values = {}
     for key, meta in declared.items():
         row = rows.get(key)
-        values[key] = {"value": json.loads(row["value_json"]) if row else meta["default"],
+        values[key] = {"value": _effective_value(row, meta),
                        "version": row["version"] if row else 0, **meta}
     return {"settings": values}
 
@@ -223,11 +235,7 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
 
 def value(db, registry, key):
     """One key's effective value (default-merged) for server-side consumers."""
-    meta = schema_for(registry).get(key)
-    if meta is None:
-        return None
-    row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
-    return json.loads(row["value_json"]) if row else meta["default"]
+    return stored_value(db, schema_for(registry), key)
 
 
 def stored_value(db, settings, key):
@@ -237,7 +245,7 @@ def stored_value(db, settings, key):
     if declaration is None:
         return None
     row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
-    return json.loads(row["value_json"]) if row else declaration["default"]
+    return _effective_value(row, declaration)
 
 
 def office_coordinates(db, registry):

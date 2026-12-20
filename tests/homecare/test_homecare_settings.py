@@ -8,9 +8,11 @@ import homecare_catalog
 import homecare_api
 import homecare_modules
 import homecare_records
+import homecare_series
 import homecare_settings
 import homecare_store
 import pharmacy_module
+import pharmacy_requirements
 import pharmacy_settings
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -181,6 +183,37 @@ def test_huge_integers_are_invalid_fields_not_a_crash(db, staff):
     # Within range integers still store.
     _update(db, admin, [{"key": key, "value": 35, "expected_version": 0}])
     assert homecare_settings.value(db, REGISTRY, key) == 35
+
+
+@pytest.mark.parametrize("key", ["core.schedule.show_staff_names", "pharmacy.spacing.six_days_for_all",
+                                 "pharmacy.filing.filed"])
+def test_wrong_type_does_not_turn_on_a_setting(db, staff, key):
+    admin, _ = staff
+    _update(db, admin, [{"key": key, "value": False, "expected_version": 0}])
+    db.execute("UPDATE homecare_settings SET value_json=? WHERE key=?", (json.dumps("false"), key))
+    entry = homecare_settings.read(db, REGISTRY)["settings"][key]
+    assert entry["value"] is None and entry["version"] == 1
+    assert homecare_settings.value(db, REGISTRY, key) is None
+    if key == "pharmacy.filing.filed":
+        assert pharmacy_requirements.filing_state(db, REGISTRY)["filed"] is False
+    _update(db, admin, [{"key": key, "value": True, "expected_version": 1}])
+    assert homecare_settings.value(db, REGISTRY, key) is True
+    assert json.loads(db.execute("SELECT before_json FROM audit_events WHERE kind='settings.update' "
+                                 "ORDER BY event_id DESC LIMIT 1").fetchone()[0])["value"] == "false"
+
+
+@pytest.mark.parametrize("invalid", [True, 6, 181, "7"])
+def test_invalid_stored_horizon_cannot_generate_a_series(db, staff, monkeypatch, invalid):
+    admin, _ = staff
+    key = "core.schedule.generation_horizon_days"
+    monkeypatch.setattr(homecare_series.visits, "site_today", lambda: "2026-12-20")
+    _update(db, admin, [{"key": key, "value": 7, "expected_version": 0}])
+    patient = homecare_records.create(db, "patient", {"name": "合成", "phone": "0"}, actor=admin, registry=REGISTRY)
+    params = {"rule": "weekly", "weekday": 6, "start_date": "2026-12-20", "end_date": ""}
+    assert len(homecare_series.preview(db, REGISTRY, patient["patient_id"], params)["days"]) == 2
+    db.execute("UPDATE homecare_settings SET value_json=? WHERE key=?", (json.dumps(invalid), key))
+    with pytest.raises(ValueError, match="invalid_fields"):
+        homecare_series.preview(db, REGISTRY, patient["patient_id"], params)
 
 
 def test_office_coordinates_survive_a_hand_edited_out_of_range_store(db, staff):
