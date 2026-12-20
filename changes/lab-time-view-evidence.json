@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "受診日の前日・翌日の検査で受診日を測定日として表示する誤りを修正",
+  "summary": "投稿要約、検査の詳細、検査値の比較で、原文に「受診日の前日」「受診日の翌日」などとある場合は具体的な測定日を表示しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["保存済みの検査値や日付は変更しません。「先月」などの時期は従来どおり表示します。"],
+  "refs": ["mcs/views/post_summary.py", "mcs/views/structured_view.py", "mcs/views/project_metadata_view.py"]
+}

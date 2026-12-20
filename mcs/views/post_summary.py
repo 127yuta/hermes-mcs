@@ -6,6 +6,7 @@ import json
 import re
 
 import clinical_dates
+from patient_context_projection import measurement_display_dates
 import clinical_labs
 from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
@@ -234,9 +235,9 @@ def _lab_rows(llm, context):
             measured_on=item.get('measured_on'), condition=item.get('condition'),
             patient_name=patient_name, source_body=body)
         verification = 'candidate' if normalized['confirmation'] == 'unverified' else 'confirmed'
-        measured_on = normalized.get('measured_on')
-        raw_measured_on = item.get('measured_on')
-        evidence_text = item.get('evidence') or ''
+        measured_on, raw_measured_on = measurement_display_dates(
+            evidence, normalized.get('measured_on'), item.get('measured_on'))
+        evidence_text = evidence or ''
         raw_pos = evidence_text.find(raw_measured_on) if isinstance(raw_measured_on, str) else -1
         report_role = raw_pos >= 0 and re.match(r'(?:の|に(?:は)?)?(?:報告|記載|作成|発行|登録|入力|送信)', evidence_text[raw_pos + len(raw_measured_on):])
         if measured_on is None and isinstance(raw_measured_on, str) and raw_measured_on \

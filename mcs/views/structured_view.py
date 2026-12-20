@@ -39,6 +39,7 @@ from mcs_util import loads_dict
 from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals, vital_line
 from semantic_render import FACT_ATTRIBUTE_LABELS
 import clinical_urgency
+from patient_context_projection import measurement_display_dates
 import mcs_queries
 
 
@@ -321,11 +322,11 @@ def _lab_lines(llm: dict, body: str | None = None, *, patient_name=None, default
             d += lb["unit"]
         if (flag := _label(_LAB_FLAG_JP, lb.get("flag"))):
             d += f"({flag})"
-        if normalized["measured_on"]:
-            d += f"(測定日:{normalized['measured_on']})"
-        elif (located and isinstance(lb.get("measured_on"), str)
-              and lb["measured_on"] and lb["measured_on"] in evidence):
-            d += f"(測定時期:{lb['measured_on']})"
+        measured, reported = measurement_display_dates(evidence, normalized["measured_on"], lb.get("measured_on"))
+        if measured:
+            d += f"(測定日:{measured})"
+        elif located and isinstance(reported, str) and reported and reported in evidence:
+            d += f"(測定時期:{reported})"
         if lb.get("subject") in ("family", "other"):
             d += "(対象:" + _SUBJECT_JP[lb["subject"]] + ")"
         elif scope in ("family", "other", "unknown"):

@@ -9,6 +9,7 @@ import time
 from mcs_contract import SchemaError
 from project_metadata_contract import ARTIFACT_KIND, CLINICAL_DATASETS, JSON, MAX_ROWS, accepted_reasons, attempt_state, clinical_definition_fingerprint, metadata_target, normalize_rows
 import mcs_queries
+from patient_context_projection import measurement_display_dates
 
 
 def _text(value) -> bool:
@@ -55,11 +56,11 @@ def _chat_item(item, *, medication: bool, rule: bool) -> dict[str, JSON] | None:
         row["source_unverified"] = row["source_unverified"] or (
             item.get("subject") in ("family", "other") or item.get("status") == "planned"
             or bool(item.get("condition")))
-        row["reported_time"] = item.get("measured_on")
         # The extraction's persisted date is not the message posting date.
         # Keep its label separate; do not run a new normalizer or infer units.
         normalized = item.get("normalized")
         sampled = normalized.get("measured_on") if isinstance(normalized, dict) else None
+        sampled, row["reported_time"] = measurement_display_dates(item.get("evidence"), sampled, item.get("measured_on"))
         if isinstance(sampled, str):
             try:
                 if date.fromisoformat(sampled).isoformat() != sampled:

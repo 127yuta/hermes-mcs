@@ -395,3 +395,13 @@ def test_include_chat_requires_a_literal_boolean(store, tmp_path, value):
     with _snapshot(store, tmp_path) as view:
         with pytest.raises(ValueError, match="metadata view options"):
             metadata.get_project_metadata(view.db, 1, "medication_periods", include_chat=value)
+
+
+@pytest.mark.parametrize("timing,raw,expected", [
+    ("前日", "2026-10-02", None), ("翌日", "先月", "先月"), ("当日", "2026-10-02", "2026-10-02"),
+])
+def test_comparison_avoids_visit_date_for_relative_sampling(timing, raw, expected):
+    item = {**CHAT_LAB, "measured_on": raw, "evidence": f"先月の2026-10-02の受診日の{timing}に採血"}
+    row = metadata._chat_item(item, medication=False, rule=False)
+    assert row["reported_time"] == expected
+    assert row["measured_on"] == ("2026-10-02" if timing == "当日" else None)
