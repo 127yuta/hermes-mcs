@@ -416,6 +416,7 @@ function rxSourceManagement(readPart = api) {
 function rxHistory(patientId, current, refreshBrief, readPart = api) {
   // A save that leaves another source of 前回Do keeps its form open with 「続けて …をDo」 and only redraws the list.
   let redraw = null;
+  let generation = 0;
   const fetchPage = async offset => {
     const data = await readPart("hc/pharmacy/prescriptions", {patient: patientId, offset, previous: offset ? null : "1"});
     if ([...data.items, ...(data.previous || [])].some(rx => rx.patient_id !== patientId)) {
@@ -425,17 +426,18 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
   };
   return registerSection("処方", async (box, reload, initial) => {
     redraw = reload;
+    const turn = ++generation;
     if (!initial) refreshBrief?.();
     try {
       const data = await fetchPage(0);
-      if (!current() || preserveEditors(box, reload, "処方")) return;
+      if (turn !== generation || !current() || preserveEditors(box, reload, "処方")) return;
       const list = el("div", null, "rx-history");
       list.append(el("p", RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
       const more = historyPages(list, data, rx => rxEntry(rx, reload), fetchPage, "以前の処方を表示", current);
       box.replaceChildren(list, more, rxSourceManagement(readPart), rxAdoptedEntry(), rxUsagePresetsEntry());
     } catch (error) {
-      if (!current()) return;
+      if (turn !== generation || !current()) return;
       if (!initial && box.querySelector(".rx-history")) throw error;
       box.replaceChildren(readProblem("処方の記録を読み込めませんでした。", error, reload));
     }

@@ -8532,6 +8532,40 @@ async function checkPharmacyVisitActualTimes() {
     actualField(form, "actual_end_next_day").checked = true;
   };
   try {
+    // An edited day retires a selected visit, the previous page and any outstanding read.
+    const answers = [];
+    sandbox.api = async (kind, params) => new Promise(resolve => answers.push({kind, params, resolve}));
+    const encounter = run("chooseRecordVisit")(4, {records: [], limits}, async () => {});
+    const date = encounter.querySelector('[name="visit_date"]'), picker = encounter.querySelector('[name="visit_id"]');
+    const control = label => encounter.querySelectorAll("button").find(node => node.textContent === label);
+    const write = control("この訪問の記録を書く"), filter = control("日付で絞る"), more = control("以前の訪問を表示");
+    answers[0].resolve({items: [visit], more: true}); await settle();
+    picker.value = "41"; picker.onchange();
+    assert.equal(write.disabled, false);
+    date.checkValidity = () => true;
+    date.value = "2026-12-18"; date.oninput();
+    assert.ok(write.disabled && picker.disabled && more.hidden);
+    assert.doesNotMatch(content(encounter), /訪問番号 41/);
+    filter.click();
+    date.value = "2026-12-19"; date.oninput();
+    const latest = {...visit, visit_id: 43, visit_date: date.value};
+    answers[1].resolve({items: [{...visit, visit_id: 42, visit_date: "2026-12-18"}], more: true});
+    await settle();
+    assert.ok(write.disabled && picker.disabled && more.hidden);
+    assert.doesNotMatch(content(encounter), /訪問番号 42/);
+    filter.click();
+    assert.equal(answers[2].params.on, latest.visit_date);
+    assert.equal(answers[2].params.offset, 0);
+    answers[2].resolve({items: [latest], more: false}); await settle();
+    picker.value = "43"; picker.onchange();
+    assert.equal(write.disabled, false);
+    assert.match(content(encounter), /訪問番号 43/);
+    filter.click();
+    answers[3].resolve({items: [{...latest, patient_id: 5}], more: false}); await settle();
+    assert.ok(write.disabled && picker.disabled);
+    assert.match(content(encounter), /候補を読み込めませんでした/);
+    sandbox.api = previous.api;
+
     const form = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
     assert.ok(actualField(form, "actual_start_time")?.closest(".visit-actual"), "the pharmacy record uses the same actual-time fields");
     fill(form);
@@ -8554,6 +8588,8 @@ async function checkPharmacyVisitActualTimes() {
     await second.onsubmit({preventDefault() {}}); await settle();
     assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "a second save sends the record alone");
     assert.equal(writes[0].body.expected_visit_version, 6);
+    assert.match(second.querySelector(".visit-context").textContent, /実際 23:40〜翌 00:25/);
+    assert.match(question.fields.find(([name]) => name === "訪問")[1], /実際 23:40〜翌 00:25/);
     // A lost answer or a changed record may mean the record is stored or stale: no resend, only a re-read.
     for (const [code, text] of [["outcome_unknown", /実際の時刻は保存しました。記録は保存できたか確認できません/],
       ["version_conflict", /実際の時刻は保存しました。記録は、確認中に内容が変わったため保存していません/]]) {
@@ -10801,6 +10837,29 @@ async function checkRxMobileGate() {
     const rx = rxPreviousRecord();
     h.answers["hc/pharmacy/prescriptions"] = {items: [rx], previous: [rx], more: false};
     h.answers["hc/pharmacy/sources"] = {items: [], patient_items: [], institutions: [], candidates: []};
+    // A late first error or old read cannot replace the history refreshed by a later save.
+    const previousRegister = sandbox.registerSection;
+    const pending = [];
+    let reloadHistory, history;
+    sandbox.registerSection = (title, fill, add) => previousRegister(title, (box, reload, initial) => {
+      reloadHistory = reload;
+      return fill(box, reload, initial);
+    }, add);
+    try {
+      history = h.run("rxHistory")(1, () => true, () => {}, async kind =>
+        kind === "hc/pharmacy/prescriptions" ? new Promise((resolve, reject) => pending.push({resolve, reject})) : {items: []});
+    } finally {sandbox.registerSection = previousRegister;}
+    const older = reloadHistory(), newer = reloadHistory();
+    pending[2].resolve({items: [{...rx, institution: "合成の新処方元"}], more: false});
+    await newer;
+    pending[1].resolve({items: [{...rx, institution: "合成の旧処方元"}], more: false});
+    await older;
+    assert.match(content(history), /合成の新処方元/);
+    assert.doesNotMatch(content(history), /合成の旧処方元/);
+    pending[0].reject(new Error("合成の初回読込失敗"));
+    await settle();
+    assert.match(content(history), /合成の新処方元/);
+
     const section = h.run("rxHistory")(1, () => true, () => {});
     await settle();
     const adder = find(section, node => node.tagName === "button" && node.textContent.includes("処方を受け付ける"));

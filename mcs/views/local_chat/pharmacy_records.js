@@ -43,17 +43,28 @@ function chooseRecordVisit(patientId, data, reload) {
   root.append(filter);
   const visits = new Map(), done = new Set(data.records.map(record => record.visit_id));
   let day = "", turn = 0, seen = 0;
-  const load = async append => {
-    const generation = ++turn;
+  const resetChoices = append => {
     if (!append) {
       visits.clear(); seen = 0; chosen.textContent = "";
       picker.replaceChildren(el("option", "訪問を選択", "", {value: ""}));
     }
-    state.textContent = "訪問を読み込んでいます…";
     errors.replaceChildren(); more.hidden = true; start.disabled = true; picker.disabled = true;
+  };
+  date.oninput = () => {
+    turn++;
+    resetChoices(false);
+    state.textContent = "訪問日を変更しました。「日付で絞る」か「全期間」を押してください。";
+  };
+  const load = async append => {
+    const generation = ++turn;
+    resetChoices(append);
+    state.textContent = "訪問を読み込んでいます…";
     try {
       const page = await api("hc/visits", {patient: patientId, on: day, offset: seen});
       if (turn !== generation || !root.isConnected) return;
+      if (page.items.some(row => row.patient_id !== patientId || (day && row.visit_date !== day))) {
+        throw new Error("患者と訪問日を照合できませんでした。");
+      }
       seen += page.items.length;
       for (const visit of page.items) {
         if (!visit.kind.startsWith("pharmacy.") || visits.has(visit.visit_id)) continue;
@@ -88,7 +99,7 @@ function chooseRecordVisit(patientId, data, reload) {
   };
   start.onclick = () => {
     const visit = visits.get(Number(picker.value));
-    if (!visit || done.has(visit.visit_id)) return;
+    if (!visit || done.has(visit.visit_id) || date.value !== day || date.validity?.badInput) return;
     filter.hidden = true;
     const change = el("button", "訪問を選び直す", "text-button", {type: "button"});
     const form = visitRecordForm(patientId, visit, null, data.limits, reload);
@@ -152,7 +163,8 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
   const times = recordVisitTimes(patientId, visit, () => reset?.captureAdded());
   actions.controls.append(times.box);
   const none = el("input", null, "", {type: "checkbox", name: "leftover_none", checked: !!record?.leftover_none});
-  form.append(el("h4", title), rxPatientHeading(patientId), el("p", recordVisitLabel(visit), "visit-context"),
+  const context = el("p", recordVisitLabel(visit), "visit-context");
+  form.append(el("h4", title), rxPatientHeading(patientId), context,
     el("p", correction ? "元の記録を残します。訂正の理由を入力してください。" : "下書きは途中で保存できます。確定するには患者個別の確認結果が必要です。", "hc-quiet"),
     issues.summary);
   for (const [heading, items] of PHARMACY_RECORD_GROUPS) {
@@ -228,6 +240,8 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
           description: correction && reason.value.trim() ? "時刻だけの変更では、入力した訂正の理由は使いません。記録は変わりません。" : "記録は変わりません。"},
       onResult: async ({record: row}) => {
         times.row = row; visitVersion = row.version;
+        visit = {...visit, ...visitActualValues(row)};
+        context.textContent = recordVisitLabel(visit);
         if (recordChanged) {
           body.expected_visit_version = visitVersion;
           actions.controls.disabled = true;
