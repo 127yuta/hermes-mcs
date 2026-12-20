@@ -20475,6 +20475,76 @@ async function checkPrescriptionUsagePresets() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionSharedPeriods() {
+  const h = rxWorkspaceHarness();
+  try {
+    const original = sandbox.api, requests = [];
+    sandbox.api = (kind, params, options) => kind !== "hc/pharmacy/period-end" ? original(kind, params, options) :
+      new Promise((resolve, reject) => requests.push({params, signal: options.signal, resolve, reject}));
+    const open = size => h.run("rxForm")(1, {prescription_id: 27, patient_id: 1, version: 2, issued_on: "2026-12-01",
+      lines: Array.from({length: size}, (_, i) => ({drug_name: "合成薬" + i, rp_no: i + 1, days: 7,
+        line_kind: "regular", kind_source: "manual", usage: "毎朝"}))}, () => {});
+    const band = (form, date = "2026-12-01") => h.type(form, date, form.querySelector('[name="start_all"]'));
+    const form = open(60), bodies = form.grid.rps();
+    await settle();
+    const collect = form.grid.collect;
+    let scans = 0;
+    form.grid.collect = (...args) => {scans++; return collect(...args);};
+    band(form);
+    bodies[0].refreshPeriod(true);
+    assert.equal(requests.length, 1, "one calculation for all 60 matching periods");
+    h.flush(); await settle();
+    scans = 0;
+    requests.shift().resolve({ended_on: "2026-12-07"});
+    await Promise.all(bodies.map(rp => rp.settleReads()));
+    assert.ok(bodies.every(rp => rp.inputs.ended_on.value === "2026-12-07"));
+    assert.ok(scans <= 1, "at most one whole-form comparison for a batch of calculated ends");
+
+    h.flush(); await settle();
+    const preview = h.posts.filter(([path]) => path.endsWith("prescription.preview")).at(-1);
+    assert.ok(preview[1].values.lines.every(line => line.ended_on === "2026-12-07"));
+
+    const edit = open(4), [first, second, third, fourth] = edit.grid.rps();
+    band(edit);
+    h.type(edit, "2026-12-31", first.inputs.ended_on);
+    h.type(edit, "14", second.inputs.days);
+    edit.grid.removeRow(edit.grid.rows()[3]);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].signal.aborted, false, "the third rp still needs the shared answer");
+    const saving = edit.onsubmit({preventDefault() {}});
+    requests.shift().resolve({ended_on: "2026-12-07"});
+    await settle();
+    assert.equal(third.inputs.ended_on.value, "2026-12-07");
+    assert.equal(fourth.inputs.ended_on.value, "");
+    assert.equal(h.updated().length, 0, "wait for the changed day count too");
+    requests.shift().resolve({ended_on: "2026-12-14"});
+    await saving;
+    assert.deepEqual(h.updated()[0][1].values.lines.map(line => line.ended_on), ["2026-12-31", "2026-12-14", "2026-12-07"]);
+
+    const late = open(2), pair = late.grid.rps();
+    band(late);
+    const obsolete = requests.shift();
+    h.type(late, "", pair[0].inputs.days);
+    assert.equal(obsolete.signal.aborted, false);
+    h.type(late, "", pair[1].inputs.started_on);
+    assert.equal(obsolete.signal.aborted, true, "cancel after the last interested rp leaves");
+    h.type(late, "7", pair[0].inputs.days);
+    h.type(late, "2026-12-01", pair[1].inputs.started_on);
+    obsolete.resolve({ended_on: "2026-12-07"});
+    await settle();
+    assert.ok(pair.every(rp => !rp.inputs.ended_on.value));
+    assert.equal(requests.length, 1);
+    requests.shift().reject(new Error("offline"));
+    await Promise.all(pair.map(rp => rp.settleReads()));
+    assert.ok(pair.every(rp => rp.periodWarning.textContent.includes("計算できません")));
+    pair.forEach(rp => rp.refreshPeriod());
+    assert.equal(requests.length, 1, "a failed read can be retried");
+    requests.shift().resolve({ended_on: "2026-12-07"});
+    await Promise.all(pair.map(rp => rp.settleReads()));
+    assert.ok(pair.every(rp => rp.inputs.ended_on.value === "2026-12-07" && !rp.periodWarning.textContent));
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionPeriodRequests() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
@@ -20496,11 +20566,10 @@ async function checkPrescriptionPeriodRequests() {
     h.type(moving, "合成薬二", second.inputs.drug_name);
     band(moving);
     moving.grid.moveRow(second, null);
-    assert.equal(pending.length, 2, "the new rp needs an end of its own when the first calculation is pending");
+    assert.equal(pending.length, 1, "a moved drug shares the in-flight calculation with its original rp");
     const saving = moving.onsubmit({preventDefault() {}});
-    pending.shift()({ended_on: "2026-12-26"});
     await settle();
-    assert.equal(h.created().length, 0, "wait for the end in the second rp too");
+    assert.equal(h.created().length, 0, "wait for the shared calculation before saving both rps");
     pending.shift()({ended_on: "2026-12-26"});
     await saving;
     const [, created] = h.created().at(-1);
@@ -23358,6 +23427,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPrepFollows", checkPrescriptionPrepFollows);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsPanel", checkUsagePresetsPanel);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionNoCrossPatientCopy", checkPrescriptionNoCrossPatientCopy);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionSharedPeriods", checkPrescriptionSharedPeriods);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPeriodRequests", checkPrescriptionPeriodRequests);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPeriodFollows", checkPrescriptionPeriodFollows);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPrnTotal", checkPrescriptionPrnTotal);

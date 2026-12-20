@@ -139,6 +139,40 @@ function rxGrid(record, options = {}) {
   // A row operation by the staff is an edit, as typing is (a read laid over the form waits for it).
   const edited = () => {options.edited?.(); notify();};
 
+  // A period end depends only on the start and the number of days. Share in-flight reads
+  // within this prescription, but let each rp change its mind independently.
+  const periods = new Map();
+  function readPeriod(asked) {
+    const key = JSON.stringify(asked);
+    let request = periods.get(key);
+    if (!request) {
+      const controller = new AbortController();
+      request = {controller, users: 0};
+      periods.set(key, request);
+      request.result = api("hc/pharmacy/period-end", asked, {signal: controller.signal}).finally(() => {
+        if (periods.get(key) === request) periods.delete(key);
+      });
+    }
+    request.users++;
+    return {asked, result: request.result, cancel() {
+      if (--request.users === 0 && periods.get(key) === request) {
+        periods.delete(key);
+        request.controller.abort();
+      }
+    }};
+  }
+  // Each end has its own validation mark. Recompute the form and its outlook once for the batch.
+  let periodUpdate = null;
+  function periodFilled(ended) {
+    options.unmark?.(ended);
+    periodUpdate ??= Promise.resolve().then(() => {
+      periodUpdate = null;
+      if (table.isConnected) options.changed?.();
+    });
+    return periodUpdate;
+  }
+  const removeRp = rp => {rp.cancelPeriod(); rp.remove();};
+
   // A ratio is free text. Only the original drugs, in order and still in the same rp, can take it over.
   const mixMember = row => ({key: row.dataset.key, name: row.inputs.drug_name.value.trim(),
     code: row.dataset.code, system: row.dataset.system});
@@ -418,13 +452,16 @@ function rxGrid(record, options = {}) {
 
     // ---- The period: the end follows the start and the days unless it was typed (the server keeps the same rule).
     let derived = false, periodRequest;
-    const cancelPeriod = () => {
-      periodRequest?.abort();
+    rp.cancelPeriod = () => {
+      periodRequest?.cancel();
       periodRequest = null;
       rp.periodRead = null;
     };
     rp.refreshPeriod = (onlyDerived = false) => {
-      cancelPeriod();
+      const eligible = !["prn", "topical", "injection"].includes(rp.kind) && started.value && days.value && days.validity?.valid !== false;
+      if (eligible && !ended.value && !ended.validity?.badInput && periodRequest &&
+          periodRequest.asked.started_on === started.value && periodRequest.asked.days === days.value) return;
+      rp.cancelPeriod();
       const show = () => {periodText.textContent = rxPeriodText(started.value, ended.value);};
       if (ended.validity?.badInput || (onlyDerived && ended.value && !derived)) {show(); return;}
       if (derived) ended.value = "";
@@ -433,29 +470,32 @@ function rxGrid(record, options = {}) {
       rp.periodWarning.textContent = "";
       show();
       if (ended.value) {rp.periodWarning.textContent = "終了日はそのままです。変更後の服用期間を確認してください。"; return;}
-      if (["prn", "topical", "injection"].includes(rp.kind) || !started.value || !days.value || days.validity?.valid === false) return;
+      if (!eligible) return;
       const asked = {started_on: started.value, days: days.value};
-      periodRequest = new AbortController();
-      const {signal} = periodRequest;
+      const read = readPeriod(asked);
+      periodRequest = read;
       rp.periodRead = (async () => {
         try {
-          const data = await api("hc/pharmacy/period-end", asked, {signal});
-          if (!rp.isConnected || signal.aborted || ended.value || started.value !== asked.started_on || days.value !== asked.days) return;
+          const data = await read.result;
+          if (!rp.isConnected || periodRequest !== read || ended.value ||
+              started.value !== asked.started_on || days.value !== asked.days) return;
           if (!data.ended_on) throw new Error();
           ended.value = data.ended_on;
           derived = true;
           periodNote.textContent = "開始日を1日目として終了日を入れました。";
           show();
-          rxNotify(ended);
+          await periodFilled(ended);
         } catch {
-          if (!signal.aborted) rp.periodWarning.textContent = "終了日を計算できませんでした。開始日と日数を確かめるか、詳細で終了日を入力してください。";
+          if (periodRequest === read && rp.isConnected) rp.periodWarning.textContent = "終了日を計算できませんでした。開始日と日数を確かめるか、詳細で終了日を入力してください。";
+        } finally {
+          if (periodRequest === read) periodRequest = null;
         }
       })();
     };
-    // Only a typed end stops following; the end this screen filled tells the form without becoming a hand one.
+    // Only a typed end stops following.
     ended.addEventListener("input", event => {
       if (event?.rxFilled) return;
-      cancelPeriod();
+      rp.cancelPeriod();
       derived = false; periodNote.textContent = ""; rp.periodWarning.textContent = "";
       periodText.textContent = rxPeriodText(started.value, ended.value);
     });
@@ -875,7 +915,7 @@ function rxGrid(record, options = {}) {
   // ---- Building, adding and removing.
   grid.load = (lines, groups = [], mixes = [], rpNumbers = null) => {
     dropUndo();
-    for (const rp of rps()) rp.remove();
+    for (const rp of rps()) removeRp(rp);
     const numbers = rpNumbers?.length === lines.length ? rpNumbers : rxRpNumbers(lines);
     const byRp = new Map();
     lines.forEach((line, index) => {
@@ -894,7 +934,7 @@ function rxGrid(record, options = {}) {
   };
   grid.reset = () => {
     dropUndo();
-    for (const rp of rps()) rp.remove();
+    for (const rp of rps()) removeRp(rp);
     fresh.before(rpBody([]));
     prep.groups = []; prep.mixes = [];
     notify();
@@ -935,7 +975,7 @@ function rxGrid(record, options = {}) {
     row.remove();
     let rpRemoved = false, placeholder = null;
     if (!rowsOf(rp).length) {
-      if (rps().length > 1) {rp.remove(); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
+      if (rps().length > 1) {removeRp(rp); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
     }
     if (undo) {
       lastRemoved = {row, rp, index, rpIndex, placeholder, basis};
@@ -994,7 +1034,7 @@ function rxGrid(record, options = {}) {
     if (!canCombine(rp, target, rows)) return false;
     const basis = rp.dailyBasis();
     for (const row of rows) {target.checkDaily(row, basis); target.insertBefore(row, target.usageRow);}
-    rp.remove();
+    removeRp(rp);
     target.applyKind();
     target.drugsChanged();
     edited();
@@ -1026,7 +1066,7 @@ function rxGrid(record, options = {}) {
       if (!next.inputs.ended_on.value) next.refreshPeriod(true);
       target = next;
     } else target.insertBefore(row, target.usageRow);
-    if (!rowsOf(rp).length) rp.remove();
+    if (!rowsOf(rp).length) removeRp(rp);
     else rp.drugsChanged();
     target.applyKind();
     target.drugsChanged();
