@@ -8513,6 +8513,7 @@ async function checkRouteStaffRace() {
   assert.match(content(result), /予定 11:00/);
   assert.doesNotMatch(content(result), /合成一の患者/);
   route.pick("none");
+  assert.equal(select.selectedIndex, -1, "the previous staff member can be picked again without an intermediate selection");
   assert.equal(form.querySelector("button").disabled, true);
   assert.doesNotMatch(content(result), /合成二の患者/);
   route.pick(1, "合成 一");

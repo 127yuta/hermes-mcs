@@ -879,7 +879,7 @@ function dayStaffStart(staff) {
   return hc.actor != null && staff.has(hc.actor) ? hc.actor : "all";
 }
 function routeCard(date) {
-  if (!hc.routes) return {card: card("訪問ルート", [el("p", "地図サービス未設定", "hc-quiet")]), pick() {}};
+  if (!hc.routes) return {card: el("section", null, "card"), pick() {}};
   const form = el("form", null, "hc-inline route-form"), staffPick = field(["staff", "職員", "staff"], null, "route"), result = el("div", null, "route-result"), hint = el("p", null, "hc-quiet");
   let request = 0;
   hint.hidden = true;
@@ -927,8 +927,9 @@ function routeCard(date) {
     const value = key === "all" ? "" : String(key);
     if (![...select.options].some(option => option.value === value)) {
       clear();
+      select.selectedIndex = -1;
       make.disabled = true; hint.hidden = false;
-      hint.textContent = "選んだ担当ではルートを作れません。ルートを作る職員を選び直してください。";
+      hint.textContent = "ルートの対象を選んでください。";
       return;
     }
     if (select.value === value && hint.hidden) return;
