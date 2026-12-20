@@ -1479,7 +1479,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 @media (max-height: 600px) { .rx-rail, .rx-grid thead th { position: static; } }
 
 /* The usage presets screen. */
-.rx-preset { display: grid; gap: 12px; min-width: 0; }
+.rx-preset { container: usage-presets / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; overflow-wrap: anywhere; }
 .rx-preset > p, .rx-preset-message:empty, .rx-preset-note:empty, .rx-preset-status:empty { margin: 0; }
 .rx-preset-message:empty, .rx-preset-note:empty, .rx-preset-status:empty { display: none; }
 .rx-preset-tools, .rx-preset-actions, .rx-preset-form-actions, .rx-preset-review-actions, .rx-preset-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
@@ -1488,11 +1488,27 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-preset-add, .rx-preset-review, .rx-preset-edit { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); }
 .rx-preset-review h3, .rx-preset-review p, .rx-preset-review ul, .rx-preset-add h3 { margin: 0; }
 .rx-preset-fields { display: grid; gap: 8px 12px; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); }
+.rx-preset-fields :is(.hc-field, input, select, .rx-timings) { min-inline-size: 0; }
+.rx-preset-fields .rx-timings { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; border: 0; }
+@container usage-presets (min-width: 26rem) {
+  .rx-preset-fields .rx-timings { grid-column: span 2; }
+}
 .rx-preset-review-list { padding-inline-start: 1.2em; display: grid; gap: 2px; overflow-wrap: anywhere; }
 .rx-preset-review-taken { max-height: 18rem; overflow-y: auto; }
 .rx-preset-number { font-weight: 700; color: var(--accent-ink); }
 .rx-preset-removed > td { color: var(--muted); }
-.rx-preset-rows td:last-child { white-space: nowrap; text-align: end; }
+.rx-preset-row td:last-child { text-align: end; }
+@container usage-presets (max-width: 56rem) {
+  .rx-preset-rows thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
+  .rx-preset-rows, .rx-preset-rows tbody { display: block; }
+  .rx-preset-rows tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding-block: 10px; border-bottom: 1px solid var(--line); }
+  .rx-preset-rows td { padding: 0; border: 0; min-width: 0; max-width: 100%; }
+  .rx-preset-row td:nth-child(2) { flex: 1 0 70%; }
+  .rx-preset-row td:empty { display: none; }
+  .rx-preset-row td:nth-child(6)::before { content: "使った回数 "; }
+  .rx-preset-row td:nth-child(7)::before { content: "最終更新 "; }
+  .rx-preset-rows td:last-child { flex-basis: 100%; }
+}
 .rx-preset-entry { margin: 8px 0 0; }
 
 /* ---------- MCS 対応付けの一括確認 ---------- */
