@@ -7739,6 +7739,37 @@ async function checkChatCardDensity() {
     feedSelect.onchange();
     assert.equal(run("chatWorkspace.density"), "compact");
     assert.equal(patientEl().querySelector(".chat-density").children[0].textContent, "全体と同じ（コンパクト）", "the follow option names the deck density");
+    const inside = () => root().querySelectorAll(".chat-inline-reply");
+    assert.equal(inside().length, 2);
+    assert.ok(inside().every(card => !isOpen(card) && card.querySelector(".chat-tiers").querySelector(".chat-save")),
+      "compact folds each reply's save action without reading the thread again");
+    const setReplyOpen = (index, open) => {
+      const original = inside()[index].querySelector(".post-original");
+      original.open = open;
+      original.listeners.toggle();
+    };
+    setReplyOpen(0, true);
+    feedSelect.value = "original";
+    feedSelect.onchange();
+    assert.ok(inside().every(card => isOpen(card) && card.querySelector(".chat-quick-tools").querySelector(".chat-save")));
+    inside()[1].querySelector(".post-original").listeners.toggle(); // browser's automatic open
+    feedSelect.value = "standard";
+    feedSelect.onchange();
+    assert.deepEqual(inside().map(isOpen), [true, false], "only the manually opened reply stays open");
+    feedSelect.value = "original";
+    feedSelect.onchange();
+    setReplyOpen(1, false);
+    root().querySelector(".chat-inline-replies-toggle").onclick();
+    feedSelect.value = "compact";
+    feedSelect.onchange();
+    root().querySelector(".chat-inline-replies-toggle").onclick();
+    assert.deepEqual(inside().map(isOpen), [true, false], "cached replies adopt the density chosen while hidden");
+    assert.ok(inside().every(card => card.querySelector(".chat-tiers").querySelector(".chat-save")));
+    feedSelect.value = "original";
+    feedSelect.onchange();
+    assert.deepEqual(inside().map(isOpen), [true, false], "a manually closed reply stays closed in original density");
+    feedSelect.value = "compact";
+    feedSelect.onchange();
     assert.equal(longIn(feedEl()).dataset.density, "compact", "the feed follows the deck");
     assert.equal(longIn(patientEl()).dataset.density, "original", "the overridden column keeps its own");
     assert.match(content(root()), /合成の返信 一/, "an opened thread survives the re-render");

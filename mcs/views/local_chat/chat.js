@@ -371,10 +371,31 @@ function chatFoldTiers(content, compact = false) {
 const CHAT_DENSITIES = [["standard", "標準"], ["compact", "コンパクト"], ["original", "原文重視"]];
 function chatDensity(cs) {return cs?.density || chatWorkspace.density;}
 function chatDensityLabel(key) {return CHAT_DENSITIES.find(([value]) => value === key)?.[1] || "標準";}
+function chatOriginalDensity(content, cs, key, density) {
+  const original = content.querySelector(".post-original");
+  if (original) {
+    if (density === "original" && !cs.expandedPostsTouched.has(key)) original.open = true;
+    // The open/closed original is part of the column state: it survives navigation.
+    if (cs.expandedPosts.has(key)) original.open = true;
+    // The browser fires "toggle" after a scripted open too. That first event is the page's own
+    // opening, not the reader's: recording it would keep 原文重視's originals open in 標準.
+    let scripted = Boolean(original.open);
+    original.addEventListener("toggle", () => {
+      if (scripted) {
+        scripted = false;
+        if (original.open) return;
+      }
+      cs.expandedPostsTouched.add(key);
+      if (original.open) cs.expandedPosts.add(key);
+      else cs.expandedPosts.delete(key);
+    });
+  }
+}
 // Replies open inside the card through the shared thread reader (replySection), with the
 // column as its scroll panel. An opened thread is column state: a re-render re-attaches the
 // same section instead of reading it again, and a new snapshot generation reads it afresh.
-function chatInlineReply(reply, root = null) {
+function chatInlineReply(reply, root = null, cs = chatColumn("feed")) {
+  const density = chatDensity(cs);
   const card = post(namedPost(reply, root), false, null, {inlineThread: true});
   card.className += " chat-inline-reply";
   // A reply opened in the card is saved like any card: a reference to the reply and its post (#1071).
@@ -385,12 +406,24 @@ function chatInlineReply(reply, root = null) {
   const commands = content.querySelector(".post-commands");
   if (commands) commands.append(save);
   else content.append(el("div", null, "post-commands", save));
-  chatFoldTiers(content);
+  chatOriginalDensity(content, cs, `${reply.project_id}:${reply.message_id}`, density);
+  chatFoldTiers(content, density === "compact");
+  // Reuse the loaded page and its continuation. Only the replies whose layout
+  // changed need new cards, including pages read while the column was hidden.
+  card.syncDensity = () => {
+    if (density === chatDensity(cs)) return;
+    const next = chatInlineReply(reply, root, cs);
+    const tiers = next.querySelector(".chat-tiers");
+    if (tiers && card.querySelector(".chat-tiers")?.open) tiers.open = true;
+    card.before(next);
+    card.remove();
+  };
   return card;
 }
 function chatInlineThread(row, cs, key) {
   const kept = cs.inlineThreads.get(key);
   if (kept && kept.generation === state.generation) {
+    for (const card of kept.thread.querySelectorAll(".chat-inline-reply")) card.syncDensity();
     syncStampControls(kept.thread);
     // A thread put back after closing: its save buttons left the registry while it was off the page.
     for (const button of kept.thread.querySelectorAll(".chat-save")) {
@@ -404,7 +437,8 @@ function chatInlineThread(row, cs, key) {
   const current = () => chatColumnState.get(cs.key) === cs && cs.inlineThreads.get(key) === entry &&
     project != null && scopeAllowsProject(project);
   const {thread, readReplies} = replySection({source: row, project, current,
-    read: (kind, values) => chatQueueSideRead(cs, signal => api(kind, values, {signal}), current), render: reply => chatInlineReply(reply, row),
+    read: (kind, values) => chatQueueSideRead(cs, signal => api(kind, values, {signal}), current),
+    render: reply => chatInlineReply(reply, row, cs),
     scrollPanel: () => cs.postsEl || $("timeline")});
   thread.className += " chat-inline-thread";
   thread.dataset.focusKey = "replies:" + key;
@@ -495,24 +529,7 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
     content.prepend(quote);
   }
   const footer = content.querySelector(".post-footer");
-  const original = footer?.querySelector(".post-original") || content.querySelector(".post-original");
-  if (original) {
-    if (density === "original" && !cs.expandedPostsTouched.has(card.dataset.message)) original.open = true;
-    // The open/closed original is part of the column state: it survives navigation.
-    if (cs.expandedPosts.has(card.dataset.message)) original.open = true;
-    // The browser fires "toggle" after a scripted open too. That first event is the page's own
-    // opening, not the reader's: recording it would keep 原文重視's originals open in 標準.
-    let scripted = Boolean(original.open);
-    original.addEventListener("toggle", () => {
-      if (scripted) {
-        scripted = false;
-        if (original.open) return;
-      }
-      cs.expandedPostsTouched.add(card.dataset.message);
-      if (original.open) cs.expandedPosts.add(card.dataset.message);
-      else cs.expandedPosts.delete(card.dataset.message);
-    });
-  }
+  chatOriginalDensity(content, cs, card.dataset.message, density);
   // A text not fetched yet says how to read it again (#1066); the body itself stays as the post card draws it.
   if (chatRowBasis(row) === "unfetched") {
     const retry = el("p", "収集が進んだあと、「更新」で本文を読み直せます。", "state-note chat-body-retry");
