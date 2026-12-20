@@ -889,7 +889,7 @@ def repeat_ratio(text: str) -> float:
 
 
 def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
-                      error: str | None = None) -> None:
+                      error: str | None = None, *, endpoint: str | None = None) -> None:
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
         return  # /slots and /models probes are not LLM generations
     record = {"event": "local_llm_call", "ts": round(time.time(), 3),
@@ -920,7 +920,7 @@ def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
                     record["repeat_ratio"] = repeat_ratio(text)
     with suppress(Exception):
         import llm_monitor
-        llm_monitor.track(body, record)
+        llm_monitor.track(body, record, endpoint=endpoint)
     try:
         _emit_call_record(record)
     except Exception:
@@ -955,11 +955,11 @@ def bounded_request(endpoint: str, method: str, body, timeout: float,
     except Exception as error:
         if method == "POST":
             with suppress(Exception):
-                _record_wire_call(start, body, error=_wire_failure_kind(error))
+                _record_wire_call(start, body, endpoint=endpoint, error=_wire_failure_kind(error))
         raise
     if method == "POST":
         with suppress(Exception):
-            _record_wire_call(start, body, status=status, raw=raw)
+            _record_wire_call(start, body, endpoint=endpoint, status=status, raw=raw)
     elif status == 200 and endpoint.endswith("/slots"):
         with suppress(Exception):
             _note_slot_ctx(raw)
