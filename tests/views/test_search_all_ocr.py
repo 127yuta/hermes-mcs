@@ -131,6 +131,18 @@ def test_excerpt_positions_track_the_display_text_after_folding(view):
     assert "薬剤" in excerpt
 
 
+@pytest.mark.parametrize("spelling", ["ｶﾞｲﾄﾞ", "カ\u3099イト\u3099"])
+def test_combining_marks_keep_the_matched_spelling_in_chat_and_ocr_excerpts(view, spelling):
+    text = "前" * 200 + spelling + "後" * 200
+    view.db.execute("UPDATE messages SET body_text=?", (text,))
+    _add_ocr_artifact(view.db, text)
+    hits = local_chat_view.search_all(view, None, "ガイド")["items"]
+    assert [hit["source"] for hit in hits] == ["chat", "attachment_ocr"]
+    for hit in hits:
+        assert spelling in hit["excerpt"]
+        assert len(hit["excerpt"].strip("…")) == 160
+
+
 def test_a_withdrawn_attachment_text_is_not_searched(view):
     # The reader (attachment_ocr.current) keeps text only while the attachment is downloaded or
     # pruned; a withdrawn attachment's old OCR text must not come back through search.

@@ -1350,29 +1350,14 @@ def _measurements_panel(view, project, page, cfg):
             "page": cur, "pages": pages, "more": max(0, total - end)}
 
 
-def _fold_indexed(text):
-    """The whitespace-stripped casefold of ``text`` with, for each folded character, its index
-    in the original: folding removes and expands characters, so a match position in the folded
-    string is not a position in the display string without this map."""
-    import unicodedata
-
-    parts = []
-    positions = []
-    for idx, ch in enumerate(text):
-        for sub in unicodedata.normalize("NFKC", ch).casefold():
-            if sub.isspace():
-                continue
-            parts.append(sub)
-            positions.append(idx)
-    return "".join(parts), positions
-
-
 def _excerpt(text, terms, *, width=160):
     """Build a bounded plain-text excerpt around the first matched term."""
+    from mcs_util import fold_map
+
     clean = " ".join((text or "").split())
     if len(clean) <= width:
         return clean
-    folded, positions = _fold_indexed(clean)
+    folded, positions, _ = fold_map(clean, casefold=True)
     pos = -1
     for term in terms:
         idx = folded.find(term)
