@@ -56,10 +56,19 @@ class HomecareInventory(TypedDict):
 
 
 HOMECARE_COUNT_TABLES = tuple(local_backup.HOMECARE_TABLE_MIGRATIONS)
-# Older inventories (#1123) may omit these keys only when the tables are absent.
+# Older inventories (#1123) normally omit only tables absent from the database.
 HOMECARE_COUNT_TABLES_ADDED = frozenset(
     table for table, (module, number) in local_backup.HOMECARE_TABLE_MIGRATIONS.items()
     if module == "pharmacy" and number >= 20)
+# Pharmacy 0024 shipped before its three additional counts. Freeze the exact earlier
+# inventory here so that adding other tables later cannot widen this read-only exception.
+_HOMECARE_0024_ORIGINAL_TABLES = frozenset({
+    "schema_migrations", "staff", "staff_qualifications", "patients", "care_team", "patient_mcs_links",
+    "audit_events", "visits", "patient_absences", "patient_locations", "facilities",
+    "pharmacy_prescriptions", "pharmacy_prescription_lines", "pharmacy_prescription_prep_groups",
+    "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes", "pharmacy_adopted_drugs",
+    "pharmacy_supply_adjustments",
+})
 
 
 def bundle_ceiling(policy) -> int:
@@ -1264,10 +1273,12 @@ def homecare_inventory_matches(path: Path, expected: HomecareInventory, *,
             or not set(HOMECARE_COUNT_TABLES) - HOMECARE_COUNT_TABLES_ADDED <= set(counts) <= set(HOMECARE_COUNT_TABLES)):
         return False
     actual = homecare_inventory_snapshot(path, max_steps=max_steps, deadline=deadline)
-    # A table the saved inventory predates must be absent from the backup, not merely uncounted.
-    return (actual["migrations"] == expected["migrations"]
-            and {table: actual["counts"][table] for table in counts} == counts
-            and all(actual["counts"][table] is None for table in set(HOMECARE_COUNT_TABLES) - set(counts)))
+    if actual["migrations"] != migrations or any(actual["counts"][table] != n for table, n in counts.items()):
+        return False
+    # Both the verified schema and all saved counts must match before recognizing the old shape.
+    if migrations.get("pharmacy") == 24 and counts.keys() == _HOMECARE_0024_ORIGINAL_TABLES:
+        return True
+    return all(actual["counts"][table] is None for table in set(HOMECARE_COUNT_TABLES) - set(counts))
 
 
 def inventory_matches(path: Path, expected: Inventory, *, max_steps: int | None = None,

@@ -443,17 +443,44 @@ def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch)
         assert not backup_evidence.homecare_inventory_matches(paired, {**inventory, "counts": altered})
 
 
+def _pharmacy_through(tmp_path, version):
+    previous = tmp_path / f"pharmacy-{version}"
+    previous.mkdir()
+    for number, name, sql in homecare_store.migrations(pharmacy_module.MODULE.migrations):
+        if number <= version:
+            (previous / name).write_text(sql, encoding="utf-8")
+    return replace(pharmacy_module.MODULE, migrations=previous)
+
+
+def test_grouped_restore_accepts_the_original_complete_0024_inventory(world, monkeypatch, tmp_path):
+    monkeypatch.setattr(pharmacy_module, "MODULE", _pharmacy_through(tmp_path, 24))
+    _live, paired = _paired_homecare(world, monkeypatch)
+    policy = world[3]
+    # Create the synthetic bundle with the old writer's table set, then restore with today's reader.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(backup_evidence, "HOMECARE_COUNT_TABLES", tuple(
+            key for key in backup_evidence.HOMECARE_COUNT_TABLES if key not in EPISODE_TABLES))
+        receipt = _create(world)
+    parent = tmp_path / "legacy-terminal"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy, lambda: KEY, destination=str(target))
+    assert backup.file_sha256(target / "homecare.db") == backup.file_sha256(paired)
+    assert mcs_restore.plan(str(target), source_sha256=receipt["sha256"])["plan_sha256"]
+    saved = json.loads((target / "bundle_members.json").read_text())["members"][1]["inventory"]
+    assert len(saved["counts"]) == 18 and saved["migrations"]["pharmacy"] == 24
+    assert len(backup_evidence.homecare_inventory_snapshot(paired)["counts"]) == 21
+    for wrong in ({**saved["counts"], "patients": 1},
+                  {key: n for key, n in saved["counts"].items() if key != "pharmacy_supply_adjustments"}):
+        assert not backup_evidence.homecare_inventory_matches(paired, {**saved, "counts": wrong})
+
+
 @pytest.mark.parametrize("pharmacy", [False, True])
 def test_inventory_before_episodes_or_without_pharmacy_accepts_the_old_table_set(tmp_path, pharmacy):
     path = tmp_path / "older.db"
     modules = [homecare_modules.CORE]
     if pharmacy:
-        previous = tmp_path / "before-0024"
-        previous.mkdir()
-        for number, name, sql in homecare_store.migrations(pharmacy_module.MODULE.migrations):
-            if number < 24:
-                (previous / name).write_text(sql, encoding="utf-8")
-        modules.append(replace(pharmacy_module.MODULE, migrations=previous))
+        modules.append(_pharmacy_through(tmp_path, 23))
     homecare_store.connect(path, modules).close()
     inventory = backup_evidence.homecare_inventory_snapshot(path)
     assert all(inventory["counts"][table] is None for table in EPISODE_TABLES)
@@ -465,7 +492,7 @@ def test_inventory_keeps_episode_counts_when_pharmacy_is_later_disabled(tmp_path
     import homecare_records
     import homecare_visits
     import pharmacy_episodes
-    registry = homecare_modules.Registry([pharmacy_module.MODULE])
+    registry = homecare_modules.Registry([_pharmacy_through(tmp_path, 24)])
     path = tmp_path / "records.db"
     db = homecare_store.connect(path, registry.modules)
     try:
@@ -483,6 +510,8 @@ def test_inventory_keeps_episode_counts_when_pharmacy_is_later_disabled(tmp_path
     homecare_store.connect(path, [homecare_modules.CORE]).close()
     inventory = backup_evidence.homecare_inventory_snapshot(path)
     assert [inventory["counts"][table] for table in EPISODE_TABLES] == [1, 1, 1]
+    legacy = {table: n for table, n in inventory["counts"].items() if table not in EPISODE_TABLES}
+    assert backup_evidence.homecare_inventory_matches(path, {**inventory, "counts": legacy})
 
 
 @pytest.mark.parametrize("table", ["pharmacy_prescription_mixes", "pharmacy_adopted_drugs",
