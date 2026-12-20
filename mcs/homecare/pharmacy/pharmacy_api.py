@@ -1186,9 +1186,14 @@ def register_sections(db, ctx, patient_id):
     return homecare_registry.initial_reads(db, ctx, READS, requests)
 
 
+def compact_chat_workspace(db, patient_id):
+    """Prescription history shown alongside chat messages."""
+    return {"prescription_events": copying.timeline_events(db, patient_id, limit=14)}
+
+
 def chat_workspace(db, patient_id):
     """The pharmacy module's read-only material for the care-board chat workspace."""
-    return {"prescription_events": copying.timeline_events(db, patient_id, limit=14),
+    return {**compact_chat_workspace(db, patient_id),
             "expected": pharmacy_expected.expected_with_width(db, patient_id)}
 
 

@@ -619,6 +619,9 @@ def _read_sheet_post(db, params, ctx):
 
 def _read_patient_workspace(db, params, ctx):
     """The care-board chat workspace: the ledger sheet, module material and source-linked MCS review queues."""
+    part = params.get("part")
+    if part not in (None, "chat"):
+        raise ValueError("bad_request")
     patient_id, projects = _sheet_sources(db, params, ctx, workspace=True)
     project = _id(params["project"]) if "project" in params else None
     with ctx.sheet_reader(projects) as (rooms, render):
@@ -629,12 +632,14 @@ def _read_patient_workspace(db, params, ctx):
                     or project not in channel.get("project_ids", [channel["project_id"]])
                     or not links.patient_in_scope(db, patient_id, ctx.allowed)):
                 raise ValueError("project_not_allowed")
-        result = sheet(db, patient_id, registry=ctx.registry, mcs_patients=lambda: rooms, allowed=ctx.allowed)
+        result = sheet(db, patient_id, registry=ctx.registry, mcs_patients=lambda: rooms, allowed=ctx.allowed,
+                       part=part)
         if result.get("clinical_restricted") is True:
             return result
+        hook = "compact_chat_workspace" if part == "chat" else "chat_workspace"
         result["workspace_modules"] = {
-            module.name: module.api.chat_workspace(db, patient_id)
-            for module in ctx.registry.modules if getattr(module.api, "chat_workspace", None) is not None
+            module.name: read(db, patient_id)
+            for module in ctx.registry.modules if (read := getattr(module.api, hook, None)) is not None
         }
         result["review"] = None
         channel = result["mcs"]
@@ -2385,24 +2390,32 @@ def _sheet_channel(db, patient_id, rooms, recent, allowed):
 def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, allowed=None, part=None):
     """What to have in hand on a visit: the record, care team, recent and next visits, each module's part and
     the linked MCS room when it is inside the launch scope."""
-    patient = records.get(db, "patient", patient_id)
+    if part == "chat":
+        patient = db.execute("SELECT patient_id, name, caution_note, version FROM patients WHERE patient_id=?",
+                             (patient_id,)).fetchone()
+        if patient is None:
+            raise ValueError("not_found")
+        patient = dict(patient)
+    else:
+        patient = records.get(db, "patient", patient_id)
     if not links.patient_in_scope(db, patient_id, allowed):
         return {"patient": {"patient_id": patient_id}, "clinical_restricted": True,
                 "mcs": _sheet_channel(db, patient_id, mcs_patients(), [], allowed)}
     today = today or visits.site_today()
     result = {"patient": {"patient_id": patient_id, "version": patient["version"]}}
-    if part:
+    if part in ("overview", "details"):
         result["sheet_revision"] = f"{homecare_scope.ledger_version(db)}:{today}"
     if part != "details":
+        if part != "chat":
+            patient["current_residency"] = homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id)
+            patient["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
         result["patient"] = {
             **patient,
-            "current_residency": homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id),
-            "keypersons": homecare_keypersons.for_patient(db, patient_id),
             "conditions": homecare_conditions.for_patient(db, patient_id),
             "allergies": homecare_conditions.allergies_for_patient(db, patient_id),
         }
-        result["profile_sections"] = homecare_profiles.on_sheet(db, patient_id)
-    if part == "overview":
+        result["profile_sections"] = homecare_profiles.on_sheet(db, patient_id, alerts_only=part == "chat")
+    if part in ("overview", "chat"):
         # Keep the verified room for view auditing without reading visit history.
         result["mcs"] = _sheet_channel(db, patient_id, mcs_patients(), [], allowed)
         return result

@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "チャットで患者情報を開くときの読み込みを削減",
+  "summary": "チャットで患者情報を開くときに、連絡先や保険、ファイル、訪問履歴の読み込みと次回処方日の予測を省けるようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["患者の注意事項、アレルギー、病名、副作用の申告、処方履歴と投稿の確認項目は引き続き取得できます。", "part=chat を指定した場合は前回訪問日時を返さず、指定がない場合は従来の取得内容を維持します。"],
+  "refs": ["mcs/homecare/core/homecare_api.py", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/ops/local_chat/local_chat_homecare.py"]
+}

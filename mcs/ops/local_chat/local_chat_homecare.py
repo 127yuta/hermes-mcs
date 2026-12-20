@@ -1005,7 +1005,7 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
-    "patient-workspace": frozenset({"patient", "project", "scope", "actor"}),
+    "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),
     "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import homecare_api
 import homecare_links
 import homecare_testkit as kit
 import ledger
@@ -10,6 +11,7 @@ import local_chat_homecare
 import mcs_util
 import patient_context_refresh
 import patient_context_view
+import pharmacy_api
 import pharmacy_prescriptions as prescriptions
 from patient_context import extract_context
 from rx_testkit import line as rx_line
@@ -179,3 +181,44 @@ def test_workspace_requires_matching_patient_and_launch_scope(workspace):
     for suffix in ("", f"&patient={workspace.patient_id}"):
         with pytest.raises(ValueError, match="^project_not_allowed$"):
             _answer(workspace, "project=1" + suffix)
+
+
+@pytest.mark.parametrize("workspace", ["single", "merged", "shared"], indirect=True)
+def test_chat_part_reads_only_workspace_material(workspace, monkeypatch):
+    monkeypatch.setattr(homecare_api.homecare_profiles, "for_patient", lambda *args: {
+        "emergency_phone": "000-0000-0000", "reaction_details": "合成の副作用の申告"})
+    query = f"patient={workspace.patient_id}"
+    full = _answer(workspace, query)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("chat requested visit sheet or forecast data")
+
+    for module, name in ((homecare_api.homecare_keypersons, "for_patient"),
+                         (homecare_api.homecare_facilities, "residencies_on"),
+                         (homecare_api.homecare_files, "of_patient"),
+                         (homecare_api.team, "current"), (homecare_api.homecare_professionals, "active"),
+                         (homecare_api.visits, "done"), (homecare_api.visits, "upcoming"),
+                         (pharmacy_api, "sheet"), (pharmacy_api.pharmacy_expected, "expected_with_width")):
+        monkeypatch.setattr(module, name, unexpected)
+    chat = _answer(workspace, query + "&part=chat")
+    fields = ("patient_id", "name", "caution_note", "version", "conditions", "allergies")
+    assert chat["patient"] == {key: full["patient"][key] for key in fields}
+    assert chat["mcs"] == {**full["mcs"], "since": None}
+    assert [item["key"] for part in chat["profile_sections"] for item in part["items"]] == ["reaction_details"]
+    assert any(item["key"] == "emergency_phone" for part in full["profile_sections"] for item in part["items"])
+    for key in ("review", "review_project_ids", "snapshot"):
+        assert chat.get(key) == full.get(key)
+    events = full["workspace_modules"]["pharmacy"]["prescription_events"]
+    assert chat["workspace_modules"] == {"pharmacy": {"prescription_events": events}}
+    assert not {"modules", "files", "team", "professionals", "recent_visits", "next_visits"}.intersection(chat)
+
+
+def test_chat_part_keeps_scope_checks_and_rejects_unknown_part(workspace):
+    for part in ("", "overview", "details"):
+        with pytest.raises(ValueError, match="^bad_request$"):
+            _answer(workspace, "project=1&part=" + part)
+    workspace.server.allowed = {2}
+    query = f"patient={workspace.patient_id}"
+    assert _answer(workspace, query + "&part=chat") == _answer(workspace, query)
+    with pytest.raises(ValueError, match="^project_not_allowed$"):
+        _answer(workspace, "project=1&part=chat")
