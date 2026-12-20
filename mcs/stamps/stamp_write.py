@@ -171,12 +171,9 @@ def _validate_intent(req, *, allow_legacy_time=False):
             or type(own["observed_at"]) not in (int, float)
             or not math.isfinite(own["observed_at"]) or own["observed_at"] <= 0):
         return "stamp_observation_required"
-    if req.get("op") == "add":
-        return (None if isinstance(req.get("reaction_type"), str)
-                and req["reaction_type"] in REACTION_LABELS else "stamp_type_invalid")
-    if req.get("op") == "cancel" and "reaction_type" not in req and own["type"] is not None:
-        return None
-    return "stamp_operation_invalid"
+    if req.get("op") == "cancel" and own["type"] is None:
+        return "stamp_operation_invalid"
+    return stamp_contract.operation_error(req)
 
 
 def form(db, card, cfg, actor, now, token) -> dict:

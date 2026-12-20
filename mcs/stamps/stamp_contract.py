@@ -22,6 +22,16 @@ def reaction_kind_ok(kind) -> bool:
         and kind != "all"
 
 
+def operation_error(request):
+    """An add specifies one known kind. A cancel must never specify a kind."""
+    if request.get("op") == "add":
+        kind = request.get("reaction_type")
+        return None if isinstance(kind, str) and kind in REACTION_LABELS else "stamp_type_invalid"
+    if request.get("op") == "cancel" and "reaction_type" not in request:
+        return None
+    return "stamp_operation_invalid"
+
+
 def reaction_label(kind):
     """公式の既知種別を表示し、将来種別は値を埋め込まず未知と表示する。"""
     return REACTION_LABELS.get(kind, "未知")

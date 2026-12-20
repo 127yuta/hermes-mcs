@@ -1980,6 +1980,10 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
                             cookie=cookie)[0] == 400
     assert resident_request(server, "POST", "/api/hc/stamp", {**body, "project_id": 2}, cookie=cookie)[0] == 400
     assert resident_request(server, "POST", "/api/hc/stamp", {**body, "reason": "  "}, cookie=cookie)[0] == 400
+    for invalid in ({"reaction_type": []}, {"reaction_type": {}}, {"reaction_type": None},
+                    {"op": "cancel", "reaction_type": "accepted"}, {"op": "cancel", "reaction_type": None}):
+        status, data = resident_request(server, "POST", "/api/hc/stamp", {**body, **invalid}, cookie=cookie)
+        assert status == 400 and json.loads(data)["error"] == "bad_request"
     for oversized in ({**body, "project_id": 2**63}, {**body, "message_id": 2**63}):
         assert resident_request(server, "POST", "/api/hc/stamp", oversized, cookie=cookie)[0] == 400
     # A page from before generation checks, or a different generation, cannot approve the current post.

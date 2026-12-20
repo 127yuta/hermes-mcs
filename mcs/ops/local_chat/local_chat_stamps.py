@@ -121,11 +121,8 @@ def status(handler, query):
 
 
 def _body_valid(body):
-    pid, mid, op, reason = body.get("project_id"), body.get("message_id"), body.get("op"), body.get("reason")
-    return not (not mcs_util.positive(pid) or not mcs_util.positive(mid)
-                or op not in ("add", "cancel")
-                or op == "add" and body.get("reaction_type") not in stamp_contract.REACTION_LABELS
-                or not isinstance(reason, str) or not reason.strip() or len(reason) > 200)
+    return (mcs_util.positive(body.get("project_id")) and mcs_util.positive(body.get("message_id"))
+            and mcs_util.valid_text(body.get("reason"), 200) and stamp_contract.operation_error(body) is None)
 
 
 def _command(handler, snap, body, account):
