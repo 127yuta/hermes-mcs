@@ -49,7 +49,7 @@ def guard(path, exclusive=True):
 def selected_model(endpoint, default):
     """Resolve the model for fingerprints, extraction and transport together."""
     marker = ROOT / "active"
-    if endpoint != ENDPOINT or not marker.exists():
+    if endpoint != ENDPOINT:
         return default
     try:
         model = marker.read_text().strip()

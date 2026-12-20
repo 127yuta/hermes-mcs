@@ -211,3 +211,15 @@ class RoundTripTests(unittest.TestCase):
             panel.worker("check", "test")
             sw.preflight.assert_called_once()
             sw.switch.assert_not_called()
+
+    def test_unconfigured_diagnostics_accept_string_paths(self):
+        with patch("os.path.exists", lambda path: not path.endswith(".plist")):
+            self.assertEqual(sw.selected_model(sw.ENDPOINT, "Q"), "Q")
+
+    def test_storage_limit_restores_without_publishing(self):
+        bench.shutil.disk_usage.return_value = Mock(free=1)
+        with self.assertRaises(sw.Refused):
+            bench.supervised(sw, self.root, "auto")
+        self.assertEqual(self.active, "qwen")
+        self.assertFalse((self.root / "restore.json").exists())
+        self.assertFalse(self.published)
