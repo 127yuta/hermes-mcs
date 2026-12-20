@@ -2529,6 +2529,19 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   100% { transform: translateX(260%); }
 }
 
+.is-loading:not(:empty)::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: .95em; height: .95em; margin-inline-end: .5em; vertical-align: -.1em;
+  border: 2px solid var(--accent); border-inline-end-color: transparent; border-radius: 50%;
+  animation: mcs-spin 800ms linear 160ms infinite, mcs-loading-show 100ms ease 160ms backwards;
+}
+@keyframes mcs-loading-show {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .btn-spinner {
   display: inline-block; width: 14px; height: 14px; flex: none;
   border-radius: 999px; border: 2px solid currentColor; border-right-color: transparent;
@@ -3063,6 +3076,6 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   .notif-bell, .notif-toast, .notif-item, .collab-msg-card, .collab-task-card,
   .collab-reaction-btn { transition: none; }
   .skel-pill::after, .skel-meta::after, .skel-line::after, .skel-btn::after,
-  .collab-progress-track, .btn-spinner, .is-entering, .is-updated { animation: none; }
+  .is-loading:not(:empty)::before, .collab-progress-track, .btn-spinner, .is-entering, .is-updated { animation: none; }
   .collab-progress-track { width: 100%; transform: none; opacity: 0.45; }
 }

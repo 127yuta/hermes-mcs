@@ -21,10 +21,10 @@ async function showFacilities(selected = null, section = "") {
   const opening = selected ?? place.id, openSection = selected != null ? section : place.panel;
   shell.heading("施設");
   const change = scopeRequest;
-  const host = el("div", "施設を読み込んでいます…", "facility-directory", {"aria-busy": "true"});
+  const host = el("div", "施設を読み込んでいます…", "facility-directory is-loading", {"aria-busy": "true"});
   hcMain(host);
   try {
-    const [data, register] = await Promise.all([api("hc/facilities"), api("hc/patients").catch(() => null)]);
+    const data = await api("hc/facilities");
     if (!host.isConnected) return;
     // The just-saved site or unit must also be available in the global scope selector.
     const select = $("hc-scope");
@@ -42,7 +42,12 @@ async function showFacilities(selected = null, section = "") {
     }
     if (!host.isConnected) return;
     const facilities = data.items.map(availableFacility).filter(Boolean);
-    const patients = register ? scopedRows(register.items, "patient") : null;
+    // Share one register per directory, starting only when a residents panel opens.
+    let register;
+    const patients = () => register ??= api("hc/patients").then(data => {
+      if (!Array.isArray(data.items)) throw new Error("患者一覧の形式を確認できませんでした。");
+      return scopedRows(data.items, "patient");
+    }).catch(error => { register = null; throw error; });
     const tools = el("div", null, "facility-tools");
     const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "施設名・住所・ユニット",
       "aria-label": "施設名・住所・ユニットで探す"});
@@ -62,7 +67,6 @@ async function showFacilities(selected = null, section = "") {
       host.append(el("p", "選択した範囲の患者と入居先を表示しています。施設の新規登録や施設全体の変更は、範囲の「全体」から行えます。", "hc-quiet"));
     }
     host.append(count, list);
-    if (!patients) host.append(readProblem("患者一覧が取得できないため、入居の登録を休止しています。", null, reload));
     const rows = facilities.map((facility, index) => {
       const current = opening === facility.facility_id || (opening == null && facilities.length === 1);
       const returning = current && back?.facility_id === facility.facility_id ? back : null;
@@ -98,6 +102,7 @@ async function showFacilities(selected = null, section = "") {
     // The waiting counts are an MCS read over the whole scope: the directory does not wait for it, and a
     // failure leaves each card saying 未取得.
     api("facility-board", scopeParams()).catch(() => null).then(waiting => {
+      if (!host.isConnected) return;
       for (const row of rows) {
         row.waiting = waiting ? waiting.items.find(item => item.facility_id === row.id) || {residents: 0} : null;
         row.card.showWaiting?.(row.waiting);
@@ -114,7 +119,10 @@ async function showFacilities(selected = null, section = "") {
     }
   } catch (error) {
     if (host.isConnected) host.replaceChildren(readProblem("施設を読み込めませんでした。", error, reload));
-  } finally {host.setAttribute("aria-busy", "false");}
+  } finally {
+    host.classList.remove("is-loading");
+    host.setAttribute("aria-busy", "false");
+  }
 }
 
 // The directory's orders. Each keeps the ended facilities last; ties keep the server's name order.

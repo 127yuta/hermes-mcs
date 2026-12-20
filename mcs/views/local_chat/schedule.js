@@ -28,9 +28,9 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
   const navigate = (next, key) => changeScheduleDay(next, {from, focus: key, weekOpen: key === "week-day" || toggle.getAttribute("aria-expanded") === "true"});
   const nav = dayNav(date, navigate), week = el("div", null, "day-week-content", {id: "day-week"}), body = el("div");
   nav.append(toggle);
-  const loading = el("p", `${longDay(date)}の予定を読み込んでいます。`, "empty", {role: "status"});
+  const loading = el("p", `${longDay(date)}の予定を読み込んでいます。`, "empty is-loading", {role: "status"});
   body.append(loading);
-  week.append(el("p", "7日分の件数を読み込んでいます。", "hc-quiet", {role: "status"}));
+  week.append(el("p", "7日分の件数を読み込んでいます。", "hc-quiet is-loading", {role: "status"}));
   hcMain(nav, week, body);
   const target = focus ? nav.querySelector(`.${focus}`) : null;
   if (target && !target.disabled) target.focus();
@@ -53,17 +53,28 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
     if (reading) reading();
     else if (restore) (week.querySelector(".week-selected") || week.querySelector("button"))?.focus();
   };
+  const meetings = el("div", null, "day-meetings",
+    el("p", "会議を読込中…", "hc-quiet is-loading", {role: "status"}));
   const readDay = async () => {
-    const [schedule, rounds, meetings] = await Promise.all([
+    const [schedule, rounds] = await Promise.all([
       api("hc/schedule", {date}).catch(() => null),
       api("hc/rounds", {date}).catch(() => null),
-      api("hc/meetings-on", {day: date}).catch(() => null),
     ]);
     if (!current()) return;
     const data = schedule?.visits ? {items: schedule.visits, events: schedule.events} : null;
-    body.replaceChildren(dayBoard(date, data, rounds, meetings));
+    const board = dayBoard(date, data, rounds);
+    board.querySelector(".day-visits").append(meetings);
+    body.replaceChildren(board);
   };
-  await Promise.all([readDay(), readWeek()]);
+  const readMeetings = async () => {
+    const result = await api("hc/meetings-on", {day: date}).catch(() => null);
+    if (!current()) return;
+    const section = Array.isArray(result?.items) ? dayMeetingsSection(result.items)
+      : readProblem("この日のカンファレンス・会議を読み込めませんでした。", null, () => changeScheduleDay(date));
+    meetings.replaceChildren(...(section ? [section] : []));
+    meetings.hidden = !section;
+  };
+  await Promise.all([readDay(), readMeetings(), readWeek()]);
 }
 function dayNav(date, navigate = next => changeScheduleDay(next)) {
   const bar = el("div", null, "day-nav", {role: "group", "aria-label": "訪問日を選択"});
@@ -836,7 +847,7 @@ function dayRoundsMatch(date, visits, rounds) {
   return remaining.size === 0;
 }
 
-function dayBoard(date, data, roundsData, meetingsData = null) {
+function dayBoard(date, data, roundsData) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -891,10 +902,7 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
     }
   }
   if (data.items.length || events.length || staff.size) bar.append(counts, people);
-  // A failed meetings read is null; a genuine empty day is an empty array and stays omitted.
-  const meetingsSection = meetingsData?.items ? dayMeetingsSection(meetingsData.items)
-    : readProblem("この日のカンファレンス・会議を読み込めませんでした。", null, () => changeScheduleDay(date));
-  list.append(bar, ...roundNote, tools.box, entriesBox, ...(meetingsSection ? [meetingsSection] : []));
+  list.append(bar, ...roundNote, tools.box, entriesBox);
   const draw = () => {
     const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
     output.pick(who, staff.get(who) || "全員", shown);

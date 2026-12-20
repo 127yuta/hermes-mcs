@@ -891,7 +891,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     host.append(notices);
   }
   const list = el("div", null, "hc-card-list today-items");
-  const loading = el("p", "確認項目を読み込んでいます…", "hc-quiet", {role: "status"});
+  const loading = el("p", "確認項目を読み込んでいます…", "hc-quiet is-loading", {role: "status"});
   const paging = el("div", null, "hc-more");
   queue.append(loading, list, paging);
   const missingRecords = new Set();
@@ -914,6 +914,12 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     // unless the scope changed or a write re-read the count meanwhile.
     if (!initial && nav === hc.navRequest && !closingSession) showFollowupCount(data);
     if (!host.isConnected) return;
+    let preview;
+    if (!cursor) {
+      showOverview(data);
+      preview = drawRows(data);
+      if (preview.length) loading.textContent = "確認と巡回の記録を照合しています…";
+    }
     const warnings = [];
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
     const messageIds = data.items.map(item => item.message_id).filter(Boolean);
@@ -924,8 +930,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0}).catch(() => null) : {items: []},
     ]);
     if (!host.isConnected) return;
-    if (!marks) warnings.push(["staff", "確認操作の記録を取得できませんでした。更新して状態を確かめてください。"]);
-    if (!rounds) warnings.push(["round", "巡回の記録を取得できませんでした。更新して状態を確かめてください。"]);
+    if (!Array.isArray(marks?.items)) warnings.push(["staff", "確認操作の記録を取得できませんでした。更新して状態を確かめてください。"]);
+    if (!Array.isArray(rounds?.items)) warnings.push(["round", "巡回の記録を取得できませんでした。更新して状態を確かめてください。"]);
     const marksByItem = {};
     for (const mark of marks?.items || []) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
     const roundsByMessage = {};
@@ -940,17 +946,43 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         }
       }
     }
-    return {data, marksByItem, roundsByMessage, warnings};
+    return {data, marksByItem, roundsByMessage, warnings, preview};
   }
 
-  function appendPage({data, marksByItem, roundsByMessage, warnings}) {
-    const incomplete = warnings.length > 0;
-    for (const [key, text] of warnings) missing(key, text);
-    let first = null;
+  function drawRows(data) {
+    const rows = [];
     noteTodayNames(data.items);
     for (const item of data.items) {
       const card = el("article", null, "card");
       card.dataset.todayItem = todayItemKey(item);
+      const title = workItemLine({
+        kindLabel: labels[item.kind] || itemKindLabel(item.kind),
+        patient: `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`,
+        place: [item.station_name, item.group_name].filter(Boolean).join(" / "),
+        reason: item.reason,
+        age_s: item.age_s,
+      }, "記録を照合中…", () => {
+        place.opened = todayItemKey(item);
+        if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
+      });
+      const patientName = title.querySelector("strong");
+      if (patientName) nameTodayLine(patientName, () => `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`);
+      card.append(title);
+      list.append(card);
+      rows.push({item, card, title});
+    }
+    return rows;
+  }
+
+  function appendPage({data, marksByItem, roundsByMessage, warnings, preview}) {
+    const incomplete = warnings.length > 0;
+    for (const [key, text] of warnings) missing(key, text);
+    const rows = preview || drawRows(data);
+    for (const {item, card, title} of rows) {
+      if (incomplete) {
+        title.lastElementChild.textContent = "状態: 一部の記録を取得できません";
+        continue;
+      }
       const opened = item.opened_at ?? item.last_seen_at ?? item.first_seen_at ?? 0;
       const mergedMarks = {};
       // Reopening keeps the item ID. Only the newest mark per action for the current occurrence applies.
@@ -960,19 +992,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
               (!mergedMarks[mark.action] || mark.marked_at > mergedMarks[mark.action].marked_at)) mergedMarks[mark.action] = mark;
         }
       }
-      const title = workItemLine({
-        kindLabel: labels[item.kind] || itemKindLabel(item.kind),
-        patient: `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`,
-        place: [item.station_name, item.group_name].filter(Boolean).join(" / "),
-        reason: item.reason,
-        age_s: item.age_s,
-      }, incomplete ? "一部の記録を取得できません" : workItemState(mergedMarks), () => {
-        place.opened = todayItemKey(item);
-        if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
-      });
-      const patientName = title.querySelector("strong");
-      if (patientName) nameTodayLine(patientName, () => `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`);
-      card.append(title);
+      title.lastElementChild.textContent = `状態: ${workItemState(mergedMarks)}`;
       if (opsAvailable() && item.item_id && (item.message_id || item.external_target)) {
         const actions = el("div", null, "card-actions");
         const status = el("div", null, "hc-quiet today-result", {role: "status"});
@@ -1022,13 +1042,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         }
         card.append(actions, status);
       }
-      list.append(card);
-      first ||= title.firstElementChild;
     }
-    roundItems.push(...data.items);
+    if (!incomplete) roundItems.push(...data.items);
     cursor = data.next_cursor;
     updateRound();
-    return first;
+    return rows[0]?.title.firstElementChild;
   }
 
   // The round walks the open items; those whose 確認 is already on record are not offered again.
@@ -1037,6 +1055,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   function updateRound() {
     const count = pendingRound().length;
     roundStart.disabled = !count;
+    if (missingRecords.size) {
+      remaining.textContent = count ? `照合できた項目のうち巡回対象 ${count}件` : "巡回対象の件数を確定できません";
+      return;
+    }
     remaining.textContent = cursor ? `表示中のうち ${count}件` : `巡回対象 ${count}件`;
   }
   roundStart.onclick = () => {
@@ -1044,10 +1066,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     return showRoundScreen(pendingRound(), labels, actionLabels);
   };
 
-  async function load() {
-    const page = await readItems();
-    if (!host.isConnected) return;
-    const {data} = page;
+  function showOverview(data) {
     if (data.counts) {
       const total = Object.values(data.counts).reduce((sum, count) => sum + count, 0);
       filter.options[0].textContent = `すべて（${total}件）`;
@@ -1055,7 +1074,15 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         if (option.value) option.textContent = `${labels[option.value]}（${data.counts[option.value] || 0}件）`;
       }
     }
+    showUncounted(data.not_counted || []);
+  }
+
+  async function load() {
+    const page = await readItems();
+    if (!host.isConnected) return;
+    const {data} = page;
     appendPage(page);
+    if (cursor && place.pages > 1) loading.textContent = "続きの確認項目を読み込んでいます…";
     // Coming back reads again the pages that were shown (fresh records, not a stored copy), up to ten.
     let pages = 1, reread = null;
     while (cursor && pages < Math.min(place.pages, 10)) {
@@ -1071,7 +1098,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
     if (data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));
     else if (!data.items.length && !data.next_cursor) list.append(el("p", "この条件に合う確認項目は見つかりませんでした。", "empty"));
-    showUncounted(data.not_counted || []);
+
     if (!cursor) return;
     const more = el("button", "さらに表示", "load-more"), feedback = el("div");
     more.setAttribute("aria-label", "確認項目をさらに表示");

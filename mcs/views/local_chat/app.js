@@ -640,6 +640,7 @@ function clearTimeline() {
   timeline.removeAttribute("aria-busy");
   timeline.classList.remove("timeline-embed");
   timeline.replaceChildren();
+  $("timeline-status").classList.remove("is-loading");
   $("timeline-status").replaceChildren();
 }
 function patientUnavailable(title, message, project = null) {
@@ -710,7 +711,7 @@ async function loadPatients(more = false, {project = null, selection = "single",
   const previous = !more && list.querySelector(".patient");
   notice.textContent = previous ? "検索中…　前の一覧を表示しています。" : "";
   if (!more && !previous) {
-    list.replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty"));
+    list.replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
     $("patient-count").textContent = "";
   }
   next.textContent = more ? "読み込み中…" : "患者をさらに表示";
@@ -1751,6 +1752,7 @@ function loadTimeline({room = null, current = () => true, readPage = null, readP
     older.setAttribute("aria-disabled", "true");
     timeline.setAttribute("aria-busy", "true");
     status.hidden = more;
+    status.classList.toggle("is-loading", !more);
     status.textContent = more ? "" : "投稿を読込中…";
     // WebKit can defer scrolling a focused control until after the request starts.
     // Settle the button first so this movement isn't mistaken for the reader leaving.
@@ -1805,6 +1807,7 @@ function loadTimeline({room = null, current = () => true, readPage = null, readP
     } finally {
       if (active()) {
         older.removeAttribute("aria-disabled");
+        status.classList.remove("is-loading");
         timeline.removeAttribute("aria-busy");
       }
     }

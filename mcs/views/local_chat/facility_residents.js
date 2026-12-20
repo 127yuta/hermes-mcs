@@ -88,19 +88,38 @@ function departureForm(facility, stay, reload) {
   return form;
 }
 
-function residentsPanel(facility, patients, reload) {
+function residentsPanel(facility, register, reload) {
   const body = el("div", null, "facility-residents");
+  const load = typeof register === "function" ? register : null;
+  let patients = load ? null : register;
   const names = residentNamer(facility.residencies), today = siteToday();
   const add = adder("入居を登録", () => residencyForm(facility, patients, null, reload));
-  add.button.disabled = !patients?.length;
+  add.button.disabled = true;
   const list = el("ul", null, "facility-rows");
   const query = el("input", null, "", {type: "search", "aria-label": "入居者を絞り込む", autocomplete: "off",
     placeholder: "氏名・居室・ユニット・患者ID"});
   const controls = el("div", null, "facility-tools", query, add.button);
   const summary = el("p", "", "hc-quiet", {role: "status"});
   body.append(controls, add.area);
-  if (!patients) body.append(readProblem("患者一覧を読み込めないため、新しく入居を登録できません。", null, reload));
-  else if (!patients.length) body.append(el("p", "現在の範囲で入居を登録できる患者はいません。", "hc-quiet"));
+  const note = el("div", null, "hc-quiet");
+  const scope = hc.scope, view = hc.view;
+  function ready() {
+    add.button.disabled = !patients?.length;
+    if (!patients) note.replaceChildren(readProblem("患者一覧を取得できないため、新しく入居を登録できません。", null, load ? read : reload));
+    else if (!patients.length) note.textContent = "現在の範囲で入居を登録できる患者はいません。";
+    else note.remove();
+  }
+  async function read() {
+    if (note.contains(document.activeElement)) query.focus({preventScroll: true});
+    note.replaceChildren(el("span", "登録用の患者一覧を読込中…", "is-loading", {role: "status"}));
+    const rows = await load().catch(() => null);
+    if (!body.isConnected || hc.view !== view || hc.scope !== scope) return;
+    patients = rows;
+    ready();
+  }
+  body.append(note);
+  if (load) void read();
+  else ready();
   body.append(summary, list);
   const rows = facility.residencies.map(stay => {
     const name = el("button", names(stay), "text-button resident-name", {type: "button",

@@ -67,7 +67,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body, {quiet = false, verify = null} = {}) {
-  const upload = op === "file.upload";
+  const upload = op === "file.upload", view = hc.view, actor = hc.actor;
   const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, {binary: upload});
   if (unknown || ok && ((upload && (!data.ok || !data.record?.file_id)) || (verify && !verify(data)))) {
     throw Object.assign(new Error("保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"),
@@ -84,7 +84,9 @@ async function hcPost(op, body, {quiet = false, verify = null} = {}) {
     throw error;
   }
   // A saved write replaces the note of the one before it; ``quiet`` callers show the warnings beside their own result.
-  if (!quiet) showNotice(warningText(data.record, data.warnings || []));
+  if (!quiet && view === hc.view && actor === hc.actor && !closingSession) {
+    showNotice(warningText(data.record, data.warnings || []));
+  }
   if (op !== "session.signout") navBadgesStale();
   return data;
 }
@@ -454,7 +456,7 @@ function officePage(current, ...nodes) {
 }
 function officeLoading(key) {
   const name = OFFICE_SECTIONS.get(key)[0];
-  hcMain(officePage(key, el("p", `${name}を読み込んでいます…`, "state-note", {role: "status"})));
+  hcMain(officePage(key, el("p", `${name}を読み込んでいます…`, "state-note is-loading", {role: "status"})));
 }
 function officeReadProblem(key) {
   const [name, reload] = OFFICE_SECTIONS.get(key);
@@ -752,7 +754,7 @@ async function loadHcPatients({searchMode, position = null} = {}) {
   clearSearchError(search);
   if (confirming) directory.request = request;
   else {
-    $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty"));
+    $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
     $("patient-count").textContent = "";
     $("directory-filter").replaceChildren();
   }
@@ -858,7 +860,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   const keep = strip?.selectPatientTab?.(patientId, tab);
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
-  hcMain(el("p", "読込中…", "empty", {role: "status"}));
+  hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
   return drawPatient(patientId, tab, current, section, listed).catch(error => {
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
@@ -1038,7 +1040,7 @@ async function drawPatient(patientId, tab, current, section = "", listed = null)
 }
 async function newPatient(current) {
   shell.heading("新しい患者", "患者情報");
-  hcMain(el("p", "読込中…", "empty"));
+  hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
   const schema = await loadProfileFields().catch(() => null);
   if (!current()) return;
   if (!schema) {
@@ -1978,9 +1980,12 @@ function updateAccountMenu() {
 
 function openMenuScreen(key, options) {
   const shown = setScreen(key, options);
+  const view = hc.view, focus = document.activeElement;
   Promise.resolve(shown).then(() => {
-    if (hc.mode === key) $("patient-name").focus({preventScroll: true});
-  });
+    if (view === hc.view && hc.mode === key && document.activeElement === focus) {
+      $("patient-name").focus({preventScroll: true});
+    }
+  }, fail);
   return shown;
 }
 function installAccountMenu() {
@@ -2370,7 +2375,7 @@ async function showLinkReview() {
     hcMain(card("患者の範囲を確認", [el("p", "対応付け前のMCSの部屋は施設や担当が分からないため、候補は「全体」で確認できます。"), all]));
     return;
   }
-  hcMain(el("p", "対応付けの候補を読み込んでいます。", "empty"));
+  hcMain(el("p", "対応付けの候補を読み込んでいます。", "empty is-loading", {role: "status"}));
   const started = batchNow();
   let data;
   try {data = await api("hc/link-candidates");} catch (error) {
@@ -2717,10 +2722,12 @@ async function showPatientsScreen(options = {}) {
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
     if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者または投稿の指定を読み取れません。一覧から選び直してください。");
     if (options.item) {
+      $("timeline-status").classList.add("is-loading");
       $("timeline-status").textContent = "患者と投稿を照合しています。";
       return loadNotification(options.item);
     }
     if (options.project != null) {
+      $("timeline-status").classList.add("is-loading");
       $("timeline-status").textContent = "指定された患者を確認しています…";
       if (hc.enabled) {
         const request = state.patientRequest;
@@ -2764,11 +2771,13 @@ function setScreen(key, options = {}) {
   const {keep, position} = patientListTransition(key, options);
   const definition = resolved.definition || hcScreens.definition(key);
   if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it
+  const previousPatient = hc.patient;
   const leavingChats = hc.mode === "chats" && key !== "chats";
   hc.mode = key;
   if (leavingChats && typeof chatDropHiddenReads === "function") chatDropHiddenReads();
   if (key === "patients") preparePatientScreen(options);
   if (key.includes(".")) hc.patient = options.invalidTarget ? null : options.patient ?? options.id ?? hc.patient;
+  if (hc.patient !== previousPatient) hc.notice = null;
   if (key === "visits") hc.day = options.date || hc.day || siteToday();
   if (key === "office") hc.officeSection = officeSection(options.section);
   ++state.patientRequest; ++hc.linkRequest; hcScreen();
@@ -2783,7 +2792,7 @@ function setScreen(key, options = {}) {
   state.openPatient = null; state.patients = [];
   if (!keep) {
     ++hc.request;
-    $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty"));
+    $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
     $("patient-count").textContent = ""; $("more-patients").hidden = true;
     $("directory-filter").replaceChildren(); $("directory-count").textContent = "";
     $("patients").removeAttribute("aria-busy");
@@ -2968,13 +2977,13 @@ async function initHomecare() {
       } else await restoreScreenFromHash();
       return;
     }
-    // Only a plain local all-scope deck can open before the facility choices arrive.
+    // A plain all-scope deck does not need facility choices. Every scoped link still waits.
     const plainDeck = params => [...params.keys()].every(key => ["screen", "scope"].includes(key)) &&
       params.getAll("screen").length <= 1 && (params.get("screen") ?? "chats") === "chats" &&
       params.getAll("scope").length <= 1 && (params.get("scope") ?? "all") === "all" &&
       hashScreenRequest(params).screen === "chats";
     const readPlaces = () => api("hc/facilities").catch(() => null);
-    const deferPlaces = session.resident === false && !session.user && plainDeck(startupHashParams()) && plainDeck(hashParams());
+    const deferPlaces = plainDeck(startupHashParams()) && plainDeck(hashParams());
     const [meta, staff, places] = await Promise.all([
       api("hc/meta"), api("hc/staff"), deferPlaces ? null : readPlaces(),
     ]);

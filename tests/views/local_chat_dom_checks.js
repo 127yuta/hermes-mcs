@@ -9379,7 +9379,7 @@ async function checkDayScheduleAndOutput() {
     const cancelled = {...two, status: "cancelled", version: 2};
     const rounds = visits => ({items: [{round_id: 5, round_date: day, staff_id: 1, staff_name: "合成 一",
       facility_name: "合成施設", start_time: "23:30", status: "planned", visits}]});
-    const board = (items, members) => run("dayBoard")(day, {items}, rounds(members), {items: []});
+    const board = (items, members) => run("dayBoard")(day, {items}, rounds(members));
     for (const [items, members] of [
       [[one, two], [two]], [[moved, two], [one, two]], [[one, two], [one, cancelled]],
       [[done, two], [{...done, actual_end_time: "00:30", version: 3}, two]],
@@ -9438,6 +9438,28 @@ async function checkDayScheduleAndOutput() {
     run("hc").scope = scope;
     sandbox.reviewAction = review;
     sandbox.api = scheduleApi;
+  }
+  // Meetings are independent of the safety check joining visits and rounds.
+  for (const fail of [false, true]) {
+    let release;
+    sandbox.api = async kind => {
+      if (kind !== "hc/meetings-on") return scheduleApi(kind);
+      await new Promise(done => {release = done;});
+      if (fail) throw new Error("合成の会議取得失敗");
+      return {items: []};
+    };
+    const opening = run('showDay("2026-06-16")');
+    await new Promise(setImmediate);
+    const day = page().querySelector(".visit-card"), meetings = page().querySelector(".day-meetings");
+    assert.ok(day, "show verified visits before meetings have arrived");
+    assert.equal(meetings.querySelector(".is-loading").getAttribute("role"), "status");
+    const prev = page().querySelector(".day-prev");
+    prev.focus();
+    release(); await opening;
+    assert.equal(page().querySelector(".visit-card"), day);
+    assert.equal(document.activeElement, prev);
+    assert.equal(meetings.hidden, !fail);
+    assert.equal(Boolean(meetings.querySelector(".read-problem")), fail);
   }
   // The day is usable even while its week is pending. Keep keyboard focus on the week
   // across this earlier paint unless the reader has already moved into the day.
@@ -9885,6 +9907,26 @@ async function checkFacilityRounds() {
   const planned = {...present, unit_id: 6, room_label: "303", residency_id: 21, started_on: tomorrow, ended_on: tomorrow};
   const pending = {...planned, room_label: "304", residency_id: 22, started_on: later, ended_on: null};
   const moving = {...sandbox.facility, residents: 1, residencies: [present, planned, pending]};
+  {
+    let resolveRows, rejectRows;
+    const load = () => new Promise((resolve, reject) => {resolveRows = resolve; rejectRows = reject;});
+    const panel = sandbox.residentsPanel(moving, load, () => {});
+    document.body.append(panel);
+    const field = panel.querySelector("input"), add = panel.querySelector("button");
+    assert.ok(add.disabled);
+    assert.ok(panel.querySelector(".is-loading"));
+    field.value = "301"; field.oninput(); field.focus();
+    rejectRows(new Error("合成の読込失敗")); await tick();
+    assert.ok(add.disabled);
+    panel.querySelector(".read-problem").querySelector("button").onclick();
+    resolveRows([{patient_id: 810, name: "合成 八"}]); await tick();
+    assert.equal(add.disabled, false);
+    assert.equal(field.value, "301");
+    assert.equal(document.activeElement, field);
+    assert.equal(panel.querySelector(".read-problem"), null);
+    assert.equal(panel.querySelector(".is-loading"), null);
+    panel.remove();
+  }
   const people = sandbox.residentsPanel(moving, [], () => {});
   assert.match(content(people), /入居中 1人　入居予定 2件/);
   assert.equal(people.querySelectorAll(".resident-entry").length, 3);
@@ -13563,8 +13605,25 @@ async function checkTodayScreen() {
   };
   await run("showToday()");
   assert.match(content(byId("panel-view")), /確認操作の記録を取得できませんでした。/);
+  assert.equal(byId("panel-view").querySelector(".today-items").querySelector(".card-actions"), null);
+  assert.ok(button(byId("panel-view"), "巡回をはじめる").disabled);
   marksFail = false;
-  await run("showToday()");
+  const markedApi = sandbox.api;
+  let releaseMarks;
+  sandbox.api = async kind => {
+    if (kind === "hc/followup-marks") await new Promise(resolve => {releaseMarks = resolve;});
+    return markedApi(kind);
+  };
+  const showing = run("showToday()");
+  await new Promise(setImmediate);
+  const earlyList = byId("panel-view").querySelector(".today-items");
+  assert.match(content(earlyList), /記録を照合中/);
+  assert.equal(earlyList.querySelector(".card-actions"), null);
+  const earlyName = earlyList.querySelector(".work-item-head");
+  earlyName.focus();
+  releaseMarks(); await showing;
+  assert.equal(earlyList.querySelector(".work-item-head"), earlyName);
+  assert.equal(document.activeElement, earlyName);
   const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した|^確認済み$/.test(node.textContent));
   assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認済み", true]]);
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
@@ -16434,6 +16493,16 @@ async function checkNavBadgesAndPatientView() {
   await run('hcPost("check.dismiss", {})');
   for (let i = 0; i < 30; i++) await Promise.resolve();
   assert.equal(run("hc.navCounts.today"), 5, "re-read after a write");
+  let releaseWrite;
+  const replyNow = sandbox.fetch;
+  sandbox.fetch = async () => new Promise(resolve => {releaseWrite = resolve;});
+  const earlier = run('hcPost("visit.update", {})');
+  run('++hc.view; hc.notice = {text:"次の画面", tone:"done"}');
+  releaseWrite(reply({record: {}, warnings: [{code:"patient_has_visit", patient_name:"合成 前患者"}]}));
+  await earlier; await new Promise(setImmediate);
+  sandbox.fetch = replyNow;
+  assert.equal(run("hc.notice.text"), "次の画面", "a late response cannot replace another chart's notice");
+  run("hc.notice = null");
   // No honest number, no badge.
   counts = undefined;
   await run("refreshNavBadges()");
@@ -17906,7 +17975,9 @@ async function checkTaskDueSettings(run) {
     document.body.append(host);
     Object.assign(home, {page: host, resident: false, mode: "office", staff: [{staff_id: 1, active: true, name: "合成", admin: true}]});
     sandbox.hcMain = (...nodes) => host.replaceChildren(...nodes);
-    sandbox.api = async kind => kind === "hc/settings" ? read() : {items: [{key, before: 7, after: 7, before_version: 0}], more: false};
+    let finishHistory;
+    sandbox.api = async kind => kind === "hc/settings" ? read() :
+      new Promise(resolve => {finishHistory = () => resolve({items: [{key, before: 7, after: 7, before_version: 0}], more: false});});
     sandbox.reviewAction = async review => {reviews.push(review); return accepted && "合成理由";};
     sandbox.hcPost = async (op, body) => {posts.push({op, body}); throw Error("合成の保存失敗");};
     await run("showOfficeSettings()");
@@ -17914,8 +17985,14 @@ async function checkTaskDueSettings(run) {
     assert.equal(days.value, "");
     assert.ok(!days.required);
     assert.match(content(settings), /未設定の場合は作成日/);
-    assert.match(content(host.querySelector(".settings-history")), /未設定（当日）/);
+    assert.ok(host.querySelector(".settings-history").querySelector(".is-loading"));
     enter(days, "7");
+    days.focus();
+    finishHistory(); await settle();
+    assert.match(content(host.querySelector(".settings-history")), /未設定（当日）/);
+    assert.equal(host.querySelector(".settings-form"), settings);
+    assert.equal(days.value, "7");
+    assert.equal(document.activeElement, days);
     assert.equal(button(settings, "変更を確認して保存").disabled, false);
     button(settings, "入力を元に戻す").onclick();
     assert.equal(days.value, "");

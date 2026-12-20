@@ -132,12 +132,23 @@ function settingsHistoryCard(initial, settings, current) {
       body.append(entry);
     }
   };
+  async function loadFirst() {
+    if (!current()) return;
+    box.replaceChildren(el("p", "履歴を読み込んでいます…", "hc-quiet is-loading", {role: "status"}));
+    try {
+      const first = await readSettingsHistory();
+      if (current()) show(first);
+    } catch {
+      if (current()) show({error: true});
+    }
+  }
   const setupMore = (hasMore, offset) => {
     moreBox.replaceChildren();
     if (!hasMore) return;
     const btn = el("button", "さらに前の履歴を表示", "button", {type: "button"});
     btn.onclick = async () => {
       btn.disabled = true;
+      status.classList.add("is-loading");
       status.textContent = "履歴を読み込んでいます…";
       try {
         const next = await readSettingsHistory(offset);
@@ -149,6 +160,8 @@ function settingsHistoryCard(initial, settings, current) {
         if (!current()) return;
         btn.disabled = false;
         status.textContent = error.message || "履歴を読み込めませんでした。";
+      } finally {
+        status.classList.remove("is-loading");
       }
     };
     moreBox.append(btn);
@@ -157,15 +170,7 @@ function settingsHistoryCard(initial, settings, current) {
     if (page.admin_required) {
       box.replaceChildren(el("p", "設定の変更履歴は管理者のみ確認できます。", "hc-quiet"));
     } else if (page.error) {
-      box.replaceChildren(readProblem("設定の変更履歴を読み込めませんでした。", null, async () => {
-        if (!current()) return;
-        try {
-          const first = await readSettingsHistory();
-          if (current()) show(first);
-        } catch {
-          if (current()) show({error: true});
-        }
-      }));
+      box.replaceChildren(readProblem("設定の変更履歴を読み込めませんでした。", null, loadFirst));
     } else if (!page.items.length) {
       box.replaceChildren(el("p", "設定の変更履歴はまだありません。", "hc-quiet"));
     } else {
@@ -174,7 +179,8 @@ function settingsHistoryCard(initial, settings, current) {
       box.replaceChildren(table, status, moreBox);
     }
   }
-  show(initial);
+  if (initial) show(initial);
+  else void loadFirst();
   return card("設定の変更履歴", [box], {wide: true});
 }
 
@@ -182,7 +188,7 @@ async function showOfficeSettings() {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("事業所の設定", "事業所全体で使う設定の確認・変更と変更履歴");
   officeLoading("settings");
-  let data, history;
+  let data;
   try {
     data = await api("hc/settings");
     if (!current()) return;
@@ -192,17 +198,7 @@ async function showOfficeSettings() {
     return;
   }
   const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
-  if (isAdmin) {
-    try {
-      history = await readSettingsHistory();
-    } catch {
-      history = {error: true, items: [], more: false};
-    }
-  } else {
-    history = {admin_required: true, items: [], more: false};
-  }
-  if (!current()) return;
-
+  const history = isAdmin ? null : {admin_required: true};
   const settings = data.settings;
   const reload = () => leaveEditors(form, () => showOfficeSettings());
   const actions = recordActions("事業所の設定", reload);

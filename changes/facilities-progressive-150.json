@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "施設一覧を患者台帳の読み込み前に表示",
+  "summary": "施設一覧の検索や入居者の確認をすぐに始められます。入居登録用の患者台帳を取得できなかった場合は、入力内容を残したまま台帳だけを再読み込みできます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["入居者の画面を開いたときに台帳を読み込み、選択範囲内の患者を確認できた場合だけ新規の入居登録を有効にします。"],
+  "refs": ["mcs/views/local_chat/facilities.js", "mcs/views/local_chat/facility_residents.js"]
+}

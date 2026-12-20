@@ -1200,6 +1200,7 @@ function syncChatColumnTail(cs) {
   const status = posts.querySelector(".empty");
   const more = posts.querySelector(".chat-more");
   const empty = cs.loaded && !cs.items.length && !cs.error;
+  status.classList.toggle("is-loading", !cs.loaded && Boolean(cs.loading || cs.queued));
   if (!cs.loaded && (cs.loading || cs.queued)) {
     status.hidden = false;
     status.textContent = "投稿を読込中…";
@@ -1760,7 +1761,9 @@ function chatReadColumn(cs, {page = false, replies = false, restart = false} = {
   if (cs.postsEl) {
     cs.postsEl.setAttribute("aria-busy", "true");
     const status = cs.postsEl.querySelector(".empty");
-    if (status && !cs.loaded && !page && !replies) {status.hidden = false; status.textContent = "投稿を読込中…";}
+    if (status && !cs.loaded && !page && !replies) {
+      status.hidden = false; status.classList.add("is-loading"); status.textContent = "投稿を読込中…";
+    }
   }
   const kind = replies ? "replies" : page ? "page" : "first";
   cs.readKind = kind;
@@ -2920,7 +2923,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   }, {passive: true});
   // Any direct move by the reader stops an automatic restore.
   for (const type of ["wheel", "touchstart", "keydown"]) posts.addEventListener(type, () => chatUserMoved(cs), {passive: true});
-  const status = el("p", "投稿を読込中…", "empty", {role: "status"});
+  const status = el("p", "投稿を読込中…", "empty is-loading", {role: "status"});
   const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
   more.hidden = true;
   posts.append(status, more);
