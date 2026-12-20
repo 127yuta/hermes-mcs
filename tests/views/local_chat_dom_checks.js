@@ -20580,6 +20580,37 @@ async function checkPrescriptionKindDecision() {
     assert.equal(decide([{code: "a", form: "3"}], "regular"), JSON.stringify({kind: "", source: ""}), "forms 3 and 8 are chosen by a person");
     assert.equal(decide([{code: "", form: ""}, {code: "a", form: "1"}], "topical"), JSON.stringify({kind: "topical", source: "usage"}));
     assert.equal(decide([{code: "", form: ""}]), JSON.stringify({kind: "", source: ""}));
+    // Replacing a selected injection with free text loses its form. Do not save the old total as an injection.
+    h.answers["hc/pharmacy/drug-search"] = {status: "active", more: 0, items: [{name: "合成注射薬", code: "610000001",
+      code_system: "mhlw_medicine", unit: "管", form_code: "4", adopted: true, recent: false, generic: null}]};
+    const fresh = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const first = rxRps(fresh)[0], drug = first.querySelector(".rx-drug");
+    fresh.querySelector('[name="issued_on"]').value = "2026-12-19";
+    drug.inputs.drug_name.focus();
+    h.type(fresh, "合成注射");
+    h.flush();
+    await settle();
+    h.press(fresh, "ArrowDown");
+    h.press(fresh, "Enter");
+    assert.equal(first.kind, "injection");
+    h.type(fresh, "1", drug.inputs.total_quantity);
+    h.type(fresh, "管", drug.inputs.total_unit);
+    h.type(fresh, "合成手入力錠", drug.inputs.drug_name);
+    assert.equal(first.kind, "");
+    assert.equal(first.kindSource, "");
+    assert.equal(first.inputs.line_kind.hidden, false);
+    await fresh.onsubmit({preventDefault() {}});
+    assert.equal(h.created().length, 0);
+    assert.equal(first.inputs.line_kind.getAttribute("aria-invalid"), "true");
+    h.type(fresh, "regular", first.inputs.line_kind);
+    await fresh.onsubmit({preventDefault() {}});
+    await settle();
+    const written = h.created()[0][1].values.lines[0];
+    assert.equal(written.kind_source, "manual");
+    assert.equal(written.line_kind, "regular");
+    assert.equal(written.total_quantity, null);
+    assert.equal(written.drug_code, null);
     const form = h.run("rxForm")(1, {...rxPreviousRecord(), period_confirmed_at: null}, () => {});
     await settle();
     const rp = rxRps(form)[0], kind = rp.querySelector('[name="line_kind"]');

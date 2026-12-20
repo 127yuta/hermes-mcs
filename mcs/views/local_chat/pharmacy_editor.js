@@ -73,7 +73,14 @@ function rxProblems(form, serverFields = [], askDate = false) {
     const mark = (input, hint) => issue(input, hint, `剤${r + 1}　`);
     if (rp.usageCheck && !rp.usageCheck.checked) mark(rp.usageCheck, "用法を読み直すか、入力した内訳を確認してください。");
     const kind = rp.kind;
-    for (const row of grid.rowsOf(rp)) {
+    const drugs = grid.rowsOf(rp);
+    // Do not silently discard kind-specific inputs when changing a drug removes its inferred kind.
+    if (!kind && !get("line_kind").hidden && drugs.some(row => row.inputs.drug_name.value.trim()) &&
+        (get("times").value || get("route").value || get("administration").value ||
+         drugs.some(row => row.inputs.total_quantity.value || row.inputs.total_unit.value))) {
+      mark(get("line_kind"), "総量・回数・投与方法の扱いを確認するため、区分を選んでください。");
+    }
+    for (const row of drugs) {
       if (grid.needsName(row)) issue(row.inputs.drug_name, "薬剤名を入力するか、行の操作で「この薬剤を外す」を選んでください。",
         `剤${r + 1} 薬剤${row.number}　`);
       if ([...row.more.comment.value.trim()].length > 200) mark(row.more.comment, "コメントは200字以内で入力してください。");

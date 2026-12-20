@@ -240,6 +240,9 @@ function rxGrid(record, options = {}) {
     row.drugChanged = () => {marks(); grid.rpOf(row)?.decide();};
     row.inputs.drug_name.addEventListener("input", () => {
       showName();
+      // Typing a new uncoded row does not go through the candidate picker.
+      const rp = grid.rpOf(row);
+      if (!row.dataset.code && rp?.kindSource === "master") rp.decide();
       if (row.line.mix_no) drawPreparation();
     });
     // A typed dose is what the totals and the daily amount are read from; a typed total is the person's own.
@@ -356,14 +359,16 @@ function rxGrid(record, options = {}) {
     };
     rp.decide = () => {
       if (rp.kindSource === "manual") return;
-      const drugsNow = named(rp).map(row => ({code: row.dataset.code, form: row.dataset.form}));
+      const rows = named(rp);
+      const drugsNow = rows.map(row => ({code: row.dataset.code, form: row.dataset.form}));
       const decided = rxDecideKind(drugsNow, rp.usageKind);
-      // A master kind is undone only by drugs the master knows; a saved line carries no form code.
+      // Saved lines may lack a form code. Their recorded kind only describes those same drugs.
       const known = drugsNow.length > 0 && drugsNow.every(drug => drug.code && drug.form);
-      // Every drug known to the master and still no kind: the kind from before (master or usage) is not kept. A kind the
-      // usage decided leaves with that usage: a usage read as no kind undoes it.
-      if (decided.kind || known || rp.kindSource === "usage") rp.setKind(decided.kind, decided.source);
-      if (!rp.kind && (rp.read || known)) {kindSelect.hidden = false; applyKind();}
+      const lostMaster = rp.kindSource === "master" && (!rows.length || rows.some(row =>
+        row.line.kind_source !== "master" || row.line.drug_name !== row.inputs.drug_name.value.trim() ||
+        (row.line.drug_code || "") !== row.dataset.code || (row.line.code_system || "") !== row.dataset.system));
+      if (decided.kind || known || lostMaster || rp.kindSource === "usage") rp.setKind(decided.kind, decided.source);
+      if (!rp.kind && (rp.read || known || lostMaster)) {kindSelect.hidden = false; applyKind();}
     };
     const chooseKind = () => {
       rp.setKind(kindSelect.value, "manual");
