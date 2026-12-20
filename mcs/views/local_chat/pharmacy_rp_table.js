@@ -266,10 +266,11 @@ function rxGrid(record, options = {}) {
     const periodText = el("span", "", "rx-period-text");
     const usageNote = el("p", "", "rx-unread hc-quiet", {role: "status"});
     const periodNote = el("p", "", "rx-period-note hc-quiet", {role: "status"});
+    rp.periodWarning = el("p", "", "rx-period-note hc-caution", {role: "status"});
     const op = rxMenuButton("剤の操作");
     const usageRow = el("tr", null, "rx-usage",
       el("th", "用法", "rx-c-no", {scope: "row"}),
-      el("td", null, "rx-c-usagefield", {colSpan: 3}, el("div", null, "rx-usage-box", usage, choices), usageNote),
+      el("td", null, "rx-c-usagefield", {colSpan: 3}, el("div", null, "rx-usage-box", usage, choices), usageNote, rp.periodWarning),
       el("td", null, "rx-c-total", daysBox, timesBox),
       el("td", null, "rx-c-prep"),
       el("td", null, "rx-c-kind", kindText, kindChange, kindSelect),
@@ -338,9 +339,10 @@ function rxGrid(record, options = {}) {
       rp.autoTotal?.();
     };
     rp.setKind = (kind, source) => {
+      const same = kind === rp.kind;
       rp.kind = kind; rp.kindSource = kind ? source : "";
       applyKind();
-      rp.refreshPeriod();
+      rp.refreshPeriod(same);
     };
     rp.decide = () => {
       if (rp.kindSource === "manual") return;
@@ -363,22 +365,30 @@ function rxGrid(record, options = {}) {
     kindChange.onclick = () => {kindSelect.hidden = false; applyKind(); kindSelect.focus();};
 
     // ---- The period: the end follows the start and the days unless it was typed (the server keeps the same rule).
-    let derived = false, periodTurn = 0;
+    let derived = false, periodRequest;
+    const cancelPeriod = () => {
+      periodRequest?.abort();
+      periodRequest = null;
+      rp.periodRead = null;
+    };
     rp.refreshPeriod = (onlyDerived = false) => {
-      const turn = ++periodTurn;
+      cancelPeriod();
       const show = () => {periodText.textContent = rxPeriodText(started.value, ended.value);};
       if (ended.validity?.badInput || (onlyDerived && ended.value && !derived)) {show(); return;}
       if (derived) ended.value = "";
       derived = false;
       periodNote.textContent = "";
+      rp.periodWarning.textContent = "";
       show();
-      if (ended.value) {periodNote.textContent = "終了日はそのままです。開始日と日数に合っているか確認してください。"; return;}
+      if (ended.value) {rp.periodWarning.textContent = "終了日はそのままです。変更後の服用期間を確認してください。"; return;}
       if (["prn", "topical", "injection"].includes(rp.kind) || !started.value || !days.value || days.validity?.valid === false) return;
       const asked = {started_on: started.value, days: days.value};
+      periodRequest = new AbortController();
+      const {signal} = periodRequest;
       rp.periodRead = (async () => {
         try {
-          const data = await api("hc/pharmacy/period-end", asked);
-          if (!rp.isConnected || turn !== periodTurn || ended.value || started.value !== asked.started_on || days.value !== asked.days) return;
+          const data = await api("hc/pharmacy/period-end", asked, {signal});
+          if (!rp.isConnected || signal.aborted || ended.value || started.value !== asked.started_on || days.value !== asked.days) return;
           if (!data.ended_on) throw new Error();
           ended.value = data.ended_on;
           derived = true;
@@ -386,19 +396,24 @@ function rxGrid(record, options = {}) {
           show();
           rxNotify(ended);
         } catch {
-          if (turn === periodTurn) periodNote.textContent = "終了日を計算できませんでした。開始日と日数を確かめるか、日付を直接入れてください。";
+          if (!signal.aborted) rp.periodWarning.textContent = "終了日を計算できませんでした。開始日と日数を確かめるか、詳細で終了日を入力してください。";
         }
       })();
     };
     // Only a typed end stops following; the end this screen filled tells the form without becoming a hand one.
     ended.addEventListener("input", event => {
       if (event?.rxFilled) return;
-      periodTurn++; derived = false; periodNote.textContent = ""; periodText.textContent = rxPeriodText(started.value, ended.value);
+      cancelPeriod();
+      derived = false; periodNote.textContent = ""; rp.periodWarning.textContent = "";
+      periodText.textContent = rxPeriodText(started.value, ended.value);
     });
     for (const control of [started, days]) control.addEventListener("input", () => rp.refreshPeriod());
     // An rp made from another (split off, moved to a new rp) keeps an end the screen filled as filled.
-    rp.carry = () => ({endDerived: derived});
-    rp.adopt = state => {derived = Boolean(state.endDerived && ended.value);};
+    rp.carry = () => ({endDerived: derived, warning: rp.periodWarning.textContent});
+    rp.adopt = state => {
+      derived = Boolean(state.endDerived && ended.value);
+      rp.periodWarning.textContent = state.warning;
+    };
     // A start typed here is the rp's own: the band changes only a start it filled (the band sets the value without an event).
     started.addEventListener("input", () => {rp.startFromBand = false;});
 
@@ -861,6 +876,7 @@ function rxGrid(record, options = {}) {
       next.startFromBand = rp.startFromBand;
       next.adopt(rp.carry());
       fresh.before(next);
+      if (!next.inputs.ended_on.value) next.refreshPeriod(true);
       target = next;
     } else target.insertBefore(row, target.usageRow);
     if (!rowsOf(rp).length) rp.remove();

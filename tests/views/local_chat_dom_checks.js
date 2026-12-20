@@ -18273,6 +18273,76 @@ async function checkPrescriptionUsagePresets() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionPeriodRequests() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const pending = [];
+    const flush = async () => {h.flush(); await settle();};
+    h.answers["hc/pharmacy/period-end"] = () => new Promise(resolve => pending.push(resolve));
+    const start = () => {
+      const form = h.run("rxForm")(1, null, () => {});
+      h.type(form, "2026-12-10", form.querySelector('[name="issued_on"]'));
+      const rp = form.grid.rps()[0];
+      h.type(form, "合成薬一", rp.querySelector('[name="drug_name"]'));
+      h.type(form, "regular", rp.inputs.line_kind);
+      h.type(form, "7", rp.inputs.days);
+      return form;
+    };
+    const band = form => h.type(form, "2026-12-20", form.querySelector('[name="start_all"]'));
+    const moving = start(), first = moving.grid.rps()[0];
+    const second = moving.grid.insertRow(first);
+    h.type(moving, "合成薬二", second.inputs.drug_name);
+    band(moving);
+    moving.grid.moveRow(second, null);
+    assert.equal(pending.length, 2, "the new rp needs an end of its own when the first calculation is pending");
+    const saving = moving.onsubmit({preventDefault() {}});
+    pending.shift()({ended_on: "2026-12-26"});
+    await settle();
+    assert.equal(h.created().length, 0, "wait for the end in the second rp too");
+    pending.shift()({ended_on: "2026-12-26"});
+    await saving;
+    const [, created] = h.created().at(-1);
+    assert.equal(created.confirm_periods, true);
+    assert.deepEqual(created.values.lines.map(line => line.ended_on), ["2026-12-26", "2026-12-26"]);
+
+    for (const kind of ["regular", "prn", "topical", "injection"]) {
+      const form = start(), rp = form.grid.rps()[0];
+      band(form);
+      assert.equal(pending.length, 1);
+      if (kind === "regular") h.type(form, "2026-12-31", rp.inputs.ended_on);
+      else h.type(form, kind, rp.inputs.line_kind);
+      const sent = h.created().length;
+      const save = form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.created().length, sent + 1, "an obsolete calculation cannot delay the review");
+      pending.shift()({ended_on: "2026-12-26"});
+      await save; await settle();
+      const expected = kind === "regular" ? "2026-12-31" : null;
+      assert.equal(h.created().at(-1)[1].values.lines[0].ended_on, expected);
+      assert.equal(rp.inputs.ended_on.value, expected || "", "a late answer cannot restore the old end");
+    }
+
+    const failed = start(), rp = failed.grid.rps()[0];
+    await flush();
+    h.answers["hc/pharmacy/period-end"] = () => {throw new Error("offline");};
+    band(failed);
+    await flush();
+    const preview = h.posts.filter(([path]) => path.endsWith("prescription.preview")).at(-1);
+    assert.equal(preview[1].values.lines[0].started_on, "2026-12-20", "the band updates the outlook even if calculating the end fails");
+    assert.match(rp.usageRow.querySelector(".rx-period-note").textContent, /計算できません/);
+    await failed.onsubmit({preventDefault() {}});
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /剤1の期間.*計算できません/);
+    assert.equal(h.created().at(-1)[1].confirm_periods, true, "the pharmacist still decides when all starts are set");
+    const edit = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+    const existing = edit.grid.rps()[0];
+    h.type(edit, "14", existing.inputs.days);
+    assert.equal(existing.inputs.ended_on.value, "2026-12-17", "a stored end might be a manual one");
+    assert.match(existing.usageRow.querySelector(".rx-period-note").textContent, /終了日はそのまま/);
+    await edit.onsubmit({preventDefault() {}});
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /剤1の期間.*終了日はそのまま/);
+  } finally {h.restore();}
+}
+
 // Review 2026-12-20 (critical): an end the screen filled follows the days typed one character at a time and a new start
 // from the band, so the period confirmed with the registration is the one shown; an end typed by hand stays.
 async function checkPrescriptionPeriodFollows() {
@@ -20080,6 +20150,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPrepFollows", checkPrescriptionPrepFollows);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsPanel", checkUsagePresetsPanel);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionNoCrossPatientCopy", checkPrescriptionNoCrossPatientCopy);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPeriodRequests", checkPrescriptionPeriodRequests);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPeriodFollows", checkPrescriptionPeriodFollows);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPrnTotal", checkPrescriptionPrnTotal);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoKeepsTyping", checkPrescriptionDoKeepsTyping);

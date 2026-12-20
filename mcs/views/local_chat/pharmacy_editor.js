@@ -277,13 +277,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- The start of every rp left empty (design 3.6). A start the band filled follows the band; a typed one stays.
   const applyStart = () => {
     const value = startAll.value;
+    let filled = false;
     for (const rp of grid.rps()) {
       const input = rp.inputs.started_on;
-      if (!value || input.validity?.badInput || (input.value && !rp.startFromBand)) continue;
+      if (!value || input.validity?.badInput || input.value === value || (input.value && !rp.startFromBand)) continue;
       input.value = value;
       rp.startFromBand = true;
       rp.refreshPeriod();
+      filled = true;
     }
+    if (filled) changed();
   };
   startAll.addEventListener("input", applyStart);
   startAll.addEventListener("change", applyStart);
@@ -545,6 +548,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ["定期・臨時", RX_KINDS[input.prescription_kind]], ["登録方法", RX_METHODS[method || ""]], ["医療機関", input.institution],
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`]];
       if (copiedFrom && !current) details.push(["写し元の処方", `${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + " " : ""}（処方ID ${copiedFrom.id}）`]);
+      grid.rps().filter(rp => grid.rowsOf(rp).some(row => row.inputs.drug_name.value.trim())).forEach((rp, index) => {
+        if (rp.periodWarning.textContent) details.push([`剤${index + 1}の期間`, rp.periodWarning.textContent]);
+      });
       // A pharmacist registering a new prescription with every start entered confirms it in the same approval.
       const confirmable = !current && rxProfession() && input.lines.length > 0 && input.lines.every(line => line.started_on);
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
