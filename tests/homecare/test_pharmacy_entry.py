@@ -59,10 +59,10 @@ def test_existing_lines_survive_migration_and_edit(tmp_path):
         assert edited["lines"] == record["lines"]
         assert edited["received_at"] is None and edited["entry_method"] == edited["prescription_kind"] == ""
         after = [dict(row) for row in db.execute("SELECT * FROM pharmacy_prescription_lines ORDER BY position")]
-        # 0019 added the marks and the comment, 0020 the rp form (#1084); both leave the old values as they were.
+        # 0019, 0020 and 0027 leave old values intact, without inventing electronic directions.
         added = {"one_pack": None, "mixing": None, "comment": "", "rp_no": None, "times": None, "total_quantity": None,
                  "total_unit": "", "route": "", "administration": "", "mix_no": None, "pack_exclusion": "",
-                 "pack_exclusion_note": "", "kind_source": ""}
+                 "pack_exclusion_note": "", "kind_source": "", "direction": None, "dosage": None}
         assert after == [dict(line, **added) for line in before]
         with pytest.raises(sqlite3.IntegrityError):
             db.execute("UPDATE pharmacy_prescription_lines SET position=61 WHERE position=1")
