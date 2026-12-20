@@ -12,6 +12,13 @@ function rxPatient(patientId) {
   const person = ledgerPatient(patientId);
   return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
 }
+// A copy carries the version just read. Do not attach a new version to the old name on the chart.
+function rxCopyPatientMatches(selected, patient) {
+  const id = selected?.patient_id;
+  return !!id && hc.patient === id && patient?.patient_id === id &&
+    typeof selected.name === "string" && selected.name === patient.name && ledgerPatient(id)?.name === selected.name &&
+    Number.isSafeInteger(patient.version) && patient.version > 0;
+}
 function rxPatientHeading(patientId) {
   return el("p", rxPatient(patientId)[1], "rx-person");
 }
@@ -430,7 +437,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (doReading) return;
     // What the read is laid over: the rows as typed (every edit counts) and the record as saved (a save while it reads
     // makes the rows a saved prescription, which 前回Do never replaces).
-    const generation = edits, savedAs = current;
+    const generation = edits, savedAs = current, selected = ledgerPatient(patientId);
     message.textContent = "前回の処方を読み込んでいます…";
     doReading = true;
     doButton.disabled = true;
@@ -448,11 +455,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
         return;
       }
+      if (!rxCopyPatientMatches(selected, patient)) {
+        message.textContent = "患者の情報が変わったため写していません。台帳を読み直してください。";
+        return;
+      }
       setSources(found);
       if (selectedSource) selectedSource = sources.find(item => sameDoSource(item, selectedSource)) || selectedSource;
       const latest = availableSources().find(item => sameDoSource(item, source));
       if (!latest || !previous || previous.prescription_id !== source.prescription_id || previous.patient_id !== patientId ||
-          previous.version !== source.version || previous.voided_at || patient?.patient_id !== patientId) {
+          previous.version !== source.version || previous.voided_at) {
         message.textContent = "前回の処方が変わったため写していません。" + sourceAdvice(); return;
       }
       for (const [input, key] of [[institution, "institution"], [department, "department"], [prescriber, "prescriber"], [kind, "prescription_kind"]]) {

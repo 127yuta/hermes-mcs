@@ -15299,6 +15299,37 @@ function checkReviewViewport() {
 async function checkPrescriptionDraftGuard() {
   const run = code => vm.runInContext(code, sandbox);
   if (run("typeof rxDraftFrom") !== "function") return;
+  for (const scenario of ["name", "id", "version", "switch", "renamed"]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const source = rxPreviousRecord();
+      h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source]};
+      const form = h.run("rxForm")(1, null, () => {});
+      await settle();
+      const field = form.querySelector('[name="drug_name"]');
+      h.type(form, "入力中の薬", field);
+      let finish;
+      h.answers["hc/patient"] = () => new Promise(resolve => {finish = resolve;});
+      const read = form.querySelector(".rx-do").onclick();
+      await settle();
+      const patient = {...h.patient, version: 3};
+      if (scenario === "name") patient.name = "合成 変更後";
+      if (scenario === "id") patient.patient_id = 2;
+      if (scenario === "version") delete patient.version;
+      if (scenario === "switch") {
+        h.model.people = [h.patient];
+        h.model.patient = 2;
+      }
+      if (scenario === "renamed") h.model.patientIdentity = {...h.patient, name: "合成 変更後"};
+      finish({patient});
+      await read;
+      assert.match(content(form), /患者の情報が変わったため写していません/);
+      assert.equal(form.querySelector('[name="drug_name"]').value, "入力中の薬");
+      assert.equal(form.querySelector('[name="institution"]').value, "");
+      assert.equal(h.created().length, 0);
+    } finally {h.restore();}
+  }
+
   const model = run("hc"), previous = {...model}, api = sandbox.api;
   const source = {patient_id: 1, name: "合成 元"};
   const requests = [];

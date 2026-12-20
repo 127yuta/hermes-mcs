@@ -239,7 +239,7 @@ function rxDraftFrom(rx, reload) {
     try {
       const {patient} = await api("hc/patient", {patient: id});
       if (!box.isConnected || actor !== hc.actor) return;
-      if (patient.patient_id !== id || selected.name !== patient.name || !scopeAllowsPatient(id)) {
+      if (!rxCopyPatientMatches(selected, patient)) {
         note.textContent = "患者の情報が変わりました。台帳を読み直してください。"; return;
       }
       const draft = {...rx, prescription_id: null, issued_on: "", period_confirmed_at: null, period_confirmed_by: null,
