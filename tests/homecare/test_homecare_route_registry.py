@@ -28,7 +28,11 @@ def test_every_entry_carries_the_contract_metadata_and_a_handler():
         for table in (module_api.READS, module_api.WRITES):
             assert table, "registry must not be empty"
             for name, entry in table.items():
-                assert set(entry) == {"handler", "actor", "transactional", "idempotent", "kind"}
+                # Reads additionally carry the declared patient-data subject of #1147 item 2 (#1206).
+                expected = {"handler", "actor", "transactional", "idempotent", "kind"}
+                if entry["kind"] == "read":
+                    expected = expected | {"subject"}
+                assert set(entry) == expected, name
                 assert callable(entry["handler"])
                 assert entry["actor"] in ("none", "required", "first_optional")
                 assert entry["kind"] in ("read", "write")
@@ -42,7 +46,10 @@ def test_the_route_list_is_machine_readable_without_handlers():
         for table in description.values():
             for entry in table.values():
                 assert "handler" not in entry
-                assert set(entry) == {"actor", "transactional", "idempotent", "kind"}
+                expected = {"actor", "transactional", "idempotent", "kind"}
+                if entry["kind"] == "read":
+                    expected = expected | {"subject"}
+                assert set(entry) == expected
     assert len(homecare_api.READS) >= 40 and len(homecare_api.WRITES) >= 80
     assert len(pharmacy_api.READS) >= 25 and len(pharmacy_api.WRITES) >= 25
 

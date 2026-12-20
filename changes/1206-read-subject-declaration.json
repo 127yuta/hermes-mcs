@@ -1,0 +1,20 @@
+{
+  "category": "security",
+  "title": "読取りの登録に患者情報の対象宣言を必須化し、宣言のない読取りは登録できないようにします",
+  "summary": "在宅ケアの読取りについて、どの患者情報を返す経路か（1人の患者・事業所全体・患者情報を含まない・独自に範囲を削る）の宣言を登録時に必須にしました。宣言のない読取りは登録の時点で失敗するため、新しい読取りが範囲の検査を通らずに追加されることが構造上なくなります。画面の動作に変更はありません。",
+  "upgrade": "更新後にローカル画面を読み直してください。利用上の変更はありません。",
+  "details": [
+    "対象は core の68経路と薬局の49経路の全読取りで、それぞれ patient（1人の患者）・office（患者をまたぐ・事業所の情報）・reference（患者情報を含まない）・self（登録情報や連絡の仕組みが独自に範囲を削る）のいずれかを宣言します。",
+    "self は中央の拒否を通らないため、対象となる経路の集合を試験で固定しています。新しい経路を self にするにはレビューを伴う意識的な変更が必要です。",
+    "範囲外の患者を指定した読取りの拒否・行の絞り込みの動作そのものは前回までの修正どおりで、この変更による応答の違いはありません。",
+    "患者情報の対象の宣言は機械可読の経路一覧（describe）にも載り、権限の文書化（#1206 の残件）の土台になります。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_registry.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_links.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "tests/homecare/test_patient_scope_guard.py",
+    "tests/homecare/test_homecare_route_registry.py"
+  ]
+}
