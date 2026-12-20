@@ -93,13 +93,17 @@ def _sql_value(db, expression, value):
     return db.execute(f"SELECT {expression} FROM (SELECT ? AS c)", (value,)).fetchone()[0]
 
 
-def test_sql_bounds_count_the_declared_length_of_compressed_values(enabled):
+@pytest.mark.parametrize("encoding", ["UTF-8", "UTF-16le", "UTF-16be"])
+def test_sql_bounds_count_the_declared_length_of_compressed_values(enabled, encoding):
     db = sqlite3.connect(":memory:")
+    db.execute(f"PRAGMA encoding='{encoding}'")
+    db.execute("CREATE TABLE sample(value TEXT)")
     text = _text()
+    plain_bytes = len(text.encode(encoding))
     stored = artifact_content.encode(KIND, text)
     declared = len(text.encode("utf-8"))
     assert _sql_value(db, artifact_content.stored_bytes_sql("c"), stored) == declared
-    assert _sql_value(db, artifact_content.stored_bytes_sql("c"), text) == declared
+    assert _sql_value(db, artifact_content.stored_bytes_sql("c"), text) == plain_bytes
     assert _sql_value(db, artifact_content.encoded_sql("c"), stored) == 1
     assert _sql_value(db, artifact_content.encoded_sql("c"), text) == 0
     unsafe = artifact_content.unsafe_sql
@@ -108,8 +112,8 @@ def test_sql_bounds_count_the_declared_length_of_compressed_values(enabled):
     assert _sql_value(db, unsafe("c", declared - 1), stored) == 1
     assert _sql_value(db, unsafe("c", 10**9), stored[:4] + b"00000x0001" + stored[14:]) == 1
     # TEXT keeps the byte-length and embedded NUL checks.
-    assert _sql_value(db, unsafe("c", declared), text) == 0
-    assert _sql_value(db, unsafe("c", declared - 1), text) == 1
+    assert _sql_value(db, unsafe("c", plain_bytes), text) == 0
+    assert _sql_value(db, unsafe("c", plain_bytes - 1), text) == 1
     assert _sql_value(db, unsafe("c", 10**9), "a\x00b") == 1
     assert _sql_value(db, unsafe("c", 10**9), b"\x00plain") == 1
     assert _sql_value(db, unsafe("c", 10), None) == 0

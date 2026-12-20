@@ -192,8 +192,7 @@ def _preflight(db, table, scope, params, columns, *, row_limit):
             continue
         terms.append(f"COALESCE(octet_length({field}),0)")
         unsafe.append(f"CASE WHEN typeof({field}) NOT IN ('text','blob') THEN 0 "
-                      f"WHEN octet_length({field})>{limit} THEN 1 "
-                      f"WHEN instr(CAST({field} AS BLOB),x'00')>0 THEN 1 ELSE 0 END")
+                      f"ELSE {artifact_content.unsafe_plain_sql(field, limit)} END")
     size = db.execute(f"SELECT COALESCE(SUM({' + '.join(terms)}),0) FROM {table} WHERE ({scope})",
                       params).fetchone()[0]
     if size > _MAX_BYTES or db.execute(

@@ -29,8 +29,7 @@ def _unsafe_fields(table, columns):
     # find NUL; octet_length does not stop at an embedded zero byte. A
     # compressed analysis result is bounded by its declared text length.
     return " OR ".join(artifact_content.unsafe_sql(field, limit) if (table, field) == ("artifacts", "content")
-                       else f"CASE WHEN octet_length({field})>{limit} THEN 1 "
-                            f"WHEN instr(CAST({field} AS BLOB),x'00')>0 THEN 1 ELSE 0 END"
+                       else artifact_content.unsafe_plain_sql(field, limit)
                        for field, limit in columns)
 
 
