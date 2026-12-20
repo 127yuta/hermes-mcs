@@ -80,7 +80,7 @@ function drugPicker(row, name, line) {
     choices.replaceChildren();
     name.removeAttribute("aria-activedescendant");
     name.setAttribute("aria-expanded", "false");
-    current.textContent = row.dataset.adopted === "1" ? "採用薬" : "";
+    current.textContent = "";
   };
   const select = item => {
     const {drug_code: code, code_system: system, unit} = row.inputs;
@@ -102,6 +102,7 @@ function drugPicker(row, name, line) {
     row.dataset.form = item.form_code == null ? "" : String(item.form_code);
     row.dataset.adopted = item.adopted === true ? "1" : item.adopted === false ? "0" : "";
     close();
+    row.refreshMarks();
     row.drugChanged?.();
   };
   select({code: line.drug_code, code_system: line.code_system, name: line.drug_name, form_code: line.form_code,
@@ -190,6 +191,7 @@ function drugPicker(row, name, line) {
     row.dataset.name = name.value.trim();
     row.dataset.adopted = row.dataset.form = row.dataset.masterUnit = "";
     close();
+    row.refreshMarks();
     row.drugChanged?.();
   });
   return el("div", null, "rx-search", current, choices);
@@ -213,6 +215,90 @@ function rxMenuButton(label) {
   button.setAttribute("aria-label", label);
   button.append(RX_DOTS());
   return button;
+}
+
+// A drug's optional 241 single amount and 221 portions are mutually exclusive.
+// Never erase a filled one on a view change or hide an extra amount after the count falls.
+function rxAmountDetails(row, id, toggle, summary) {
+  const {single, standard_unit: standard, conversion, comment} = row.more;
+  const portions = row.portions;
+  const singleField = rxLabeled("1回量", single);
+  const divided = portions.map((input, n) => rxLabeled((n + 1) + "回目", input));
+  const group = el("div", null, "rx-portions", {id: id + "-portions"}, ...divided);
+  const switcher = el("button", "不均等", "text-button rx-portion-toggle", {type: "button", "aria-controls": group.id});
+  const problem = el("span", "", "hc-caution rx-portion-problem", {role: "status"});
+  const split = el("div", null, "rx-portion-fields", singleField, group, switcher, problem);
+  const units = el("details", null, "rx-units", el("summary", "単位換算"),
+    el("div", null, "rx-conversion", rxLabeled("標準単位", standard), rxLabeled("単位変換係数", conversion)));
+  units.open = Boolean(standard.value || conversion.value);
+  row.moreLabel = el("span", "", "rx-more-name");
+  row.moreBox = el("section", null, "rx-more", row.moreLabel, split, rxLabeled("コメント", comment), units);
+  const panel = el("tr", null, "rx-detail rx-amount-row", {id: id + "-detail", hidden: true},
+    el("td", null, "", {colSpan: 6}, row.moreBox));
+  row.amountRow = panel;
+  panel.drug = row;
+  let uneven = portions.some(input => input.value);
+  const refresh = () => {
+    const parts = rxPortions(row);
+    const unit = row.inputs.unit.value.trim();
+    const daily = row.dailyCount;
+    const count = Number.isInteger(daily) && daily >= 2 && daily <= 5 ? daily : 5;
+    const value = single.value.trim();
+    split.hidden = row.epForm !== "1" && !value && !parts.length;
+    if (parts.length) uneven = true;
+    else if (value || daily && (daily < 2 || daily > 5)) uneven = false;
+    group.hidden = !uneven;
+    singleField.hidden = uneven && !value;
+    divided.forEach((label, n) => {label.hidden = n >= Math.max(count, parts.length);});
+    switcher.hidden = !uneven && Boolean(daily && (daily < 2 || daily > 5));
+    switcher.textContent = uneven ? "1回量に戻す" : "不均等";
+    switcher.setAttribute("aria-expanded", String(uneven));
+    const amount = value => value && rxRecordedQuantity(value, unit);
+    summary.textContent = [value && "1回 " + amount(value), parts.length && parts.map(text => amount(text) || "—").join("・"),
+      (standard.value || conversion.value) && "換算", comment.value.trim() && "コメント"].filter(Boolean).join(" ／ ");
+    toggle.setAttribute("aria-label", row.drugLabel + "の用量内訳とコメント");
+    problem.textContent = "";
+  };
+  switcher.onclick = () => {
+    const filled = (uneven ? portions : [single]).find(input => input.value.trim());
+    if (filled) {
+      problem.textContent = (uneven ? "各回の量" : "1回量") + "を空にしてから切り替えてください。";
+      filled.focus();
+      return;
+    }
+    uneven = !uneven;
+    refresh();
+    (uneven ? portions[0] : single).focus();
+  };
+  const expand = show => {
+    panel.hidden = !show;
+    toggle.setAttribute("aria-expanded", String(show));
+    toggle.textContent = show ? "閉じる" : "内訳";
+  };
+  panel.revealField = () => expand(true);
+  toggle.setAttribute("aria-controls", panel.id);
+  expand(false);
+  row.openMore = () => {
+    expand(true);
+    (split.hidden ? comment : uneven ? portions[0] : single).focus();
+  };
+  toggle.onclick = () => panel.hidden ? row.openMore() : expand(false);
+  for (const input of [single, ...portions, standard]) input.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    const next = portions[portions.indexOf(input) + 1];
+    if (input === standard) conversion.focus();
+    else if (input !== single && next && rxShown(next, panel)) next.focus();
+    else comment.focus();
+  });
+  panel.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    expand(false);
+    toggle.focus();
+  });
+  return refresh;
 }
 
 let rxRowSerial = 0;
@@ -250,11 +336,7 @@ function rxLineRow(line = {}) {
   row.more = {single, ...Object.fromEntries(portions.map(input => [input.name, input])),
     standard_unit: standard, conversion, comment};
   row.portions = portions;
-  row.moreLabel = el("span", "", "rx-more-name");
-  const split = el("div", null, "rx-portion-fields", rxLabeled("1回量", single),
-    el("fieldset", null, "rx-portions", el("legend", "不均等のとき"), ...portions.map((input, n) => rxLabeled((n + 1) + "回目", input))));
-  const units = el("div", null, "rx-conversion", rxLabeled("標準単位", standard), rxLabeled("単位変換係数", conversion));
-  row.moreBox = el("section", null, "rx-more", row.moreLabel, split, units, rxLabeled("コメント", comment));
+  const update = rxAmountDetails(row, id, detail, extra);
   row.hasAmount = () => [amount, potency, single, ...portions, standard, conversion].some(input => input.value.trim());
   row.checkAmount = reason => {
     if (!row.hasAmount()) return;
@@ -269,26 +351,27 @@ function rxLineRow(line = {}) {
     amount.focus();
   };
   const amountFields = [amount, unit, potency, single, ...portions, standard, conversion];
-  const update = () => {
-    const parts = rxPortions(row);
-    const label = [single.value && "1回 " + single.value, parts.length && parts.map(text => text || "—").join("・"),
-      (standard.value || conversion.value) && "換算", comment.value && "コメント"].filter(Boolean).join(" ／ ");
-    extra.textContent = label;
-    split.hidden = row.epForm !== "1" && !single.value && !parts.length;
-    detail.setAttribute("aria-label", row.drugLabel + "の用量内訳とコメント");
-  };
   for (const input of [...amountFields, comment]) input.addEventListener("input", () => {
     if (input === unit) row.masterUnitFilled = false;
     update();
   });
-  row.showBasis = form => {
+  row.showBasis = (form, count) => {
+    row.dailyCount = Number(count) || 0;
     row.epForm = form || "";
     const text = RX_EP_BASIS(row.epForm);
     basis.textContent = text;
     amount.setAttribute("aria-label", row.drugLabel + " " + text);
     update();
   };
-  detail.onclick = () => row.openMore?.();
+  row.refreshMarks = () => {
+    const list = [];
+    if (row.dataset.adopted === "1") list.push(chip("採用薬", "muted"));
+    if (row.dataset.adopted === "0") list.push(chip("未採用", "warn"));
+    if (row.review && !row.review.done) list.push(chip("要確認", "warn"));
+    if (row.copiedComment && comment.value.trim()) list.push(chip("コメントを写した", "muted"));
+    marks.replaceChildren(...list);
+  };
+  comment.addEventListener("input", row.refreshMarks);
   const picker = drugPicker(row, name, line);
   const codes = el("div", null, "rx-product-codes", system, code);
   const nameCell = el("td", null, "rx-c-name", el("div", null, "rx-name", marks, name), picker, codes);

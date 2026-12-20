@@ -165,8 +165,15 @@ function rxProblems(form, serverFields = []) {
       if (get("form").value !== "1" && (parts.length || row.more.single.value.trim())) {
         problem(parts.length ? row.portions[0] : row.more.single, "1回量の併記・不均等量は内服のみです。");
       }
-      if (parts.length === 1 || parts.includes("")) {
-        problem(row.portions[parts.length === 1 ? 1 : parts.indexOf("")], RX_EP_ERRORS["dosage.portions"]);
+      if (parts.length) {
+        const daily = rxNumber(get("per_day").value);
+        const gap = parts.indexOf("");
+        if (gap >= 0 || parts.length === 1) {
+          problem(row.portions[gap >= 0 ? gap : 1], RX_EP_ERRORS["dosage.portions"]);
+        } else if (daily && parts.length !== daily) {
+          const index = daily >= 2 && daily <= 5 ? Math.min(parts.length, daily) : 0;
+          problem(row.portions[index], "1日" + daily + "回の用法と不均等量の回数が合いません。");
+        }
       }
     }
     for (const key of ["started_on", "ended_on"]) if (get(key).validity?.badInput) mark(get(key), "日付を最後まで入力してください。");
@@ -308,14 +315,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const usedSources = new Set(options.used || []);
   // The table reports changes while it is built; the rail listens once it exists.
   let ready = false;
-  const grid = rxGrid(record, {patientId, changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;}, leave: () => note.focus(),
+  const grid = rxGrid(record, {patientId, changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;},
+    leave: () => {memo.open = true; note.focus();},
     message: text => {message.dataset.tone = "warn"; message.textContent = text;}, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
   const menu = rxMenu(form);
   grid.menu = menu;
 
-  // ---- The heading of the prescription: the first rows of the table.
+  // ---- The prescription header precedes the column titles for its medicines.
   const control = (name, value, label, attrs = {}) => {
     const input = el("input", null, "", {name, value: value == null ? "" : String(value), autocomplete: "off", ...attrs});
     input.setAttribute("aria-label", label);
@@ -332,10 +340,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const syncKindNote = () => {kindNote.textContent = kind.value ? "" : "未入力は推定扱い";};
   for (const type of ["input", "change"]) kind.addEventListener(type, syncKindNote);
   syncKindNote();
-  grid.sheet.append(el("tr", null, "rx-sheet-row", el("td", null, "", {colSpan: 6}, el("div", null, "rx-sheet-fields",
+  const sheet = el("div", null, "rx-sheet rx-sheet-row rx-sheet-fields", {role: "group", "aria-label": "処方情報"},
     rxLabeled("処方日（必須）", issued, "rx-field rx-field-date"), rxLabeled("医療機関", institution, "rx-field rx-field-wide"),
     rxLabeled("診療科", department), rxLabeled("処方医", prescriber),
-    el("div", null, "rx-kind-field", rxLabeled("定期・臨時", kind), kindNote)))));
+    el("div", null, "rx-kind-field", rxLabeled("定期・臨時", kind), kindNote));
 
   // ---- The reception band: when it came in, the start of every rp, 前回Do and the original.
   const received = control("received_at", record?.prescription_id ? record.received_at : rxReceivedNow(), "受付日時（日本時間）", {type: "datetime-local"});
@@ -354,9 +362,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   const note = el("textarea", null, "", {name: "note", rows: 2, maxLength: 500, value: record?.note || ""});
   note.value = record?.note || "";
+  const memo = el("details", null, "rx-note", el("summary", "メモ"), rxLabeled("メモ（500字まで）", note));
+  memo.open = Boolean(note.value);
   const sourcePicker = rxSourcePicker(form, patientId);
-  const main = el("div", null, "rx-main-area", band, grid.legend, grid.count, el("div", null, "rx-grid-scroll", grid.table), grid.undoBar,
-    sourcePicker, rxLabeled("メモ（500字まで）", note, "rx-field rx-note"), el("p", RX_KEY_HINTS, "rx-keys hc-quiet"));
+  const main = el("div", null, "rx-main-area", band, grid.legend, grid.count, el("div", null, "rx-grid-scroll", sheet, grid.table), grid.undoBar,
+    sourcePicker, el("div", null, "rx-options", memo,
+      el("details", null, "rx-keys hc-quiet", el("summary", "キー操作"), el("p", RX_KEY_HINTS))));
 
   // ---- The rail: the next step with the one green button, what will change, and what comes after.
   const save = el("button", current ? "保存" : "登録", "button button-primary", {type: "submit"});
@@ -513,7 +524,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (rxByStaff(event)) edits++;
     const target = event?.target;
     if (!event.isComposing) startNext(target);
-    if (target?.name === "issued_on" || target?.closest?.(".rx-grid")) changed(true);
+    if (target?.closest?.(".rx-grid-scroll")) changed(true);
   });
 
   // ---- 前回Do: every rp, group, mix and comment of the previous prescription from one source (design 3.6).
@@ -624,6 +635,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // A value written here fires no input event: the note on an unset kind follows it the same way.
       syncKindNote();
       note.value = previous.note || "";
+      memo.open = Boolean(note.value);
       issued.value = "";
       grid.load(previous.lines.map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
       for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
@@ -751,7 +763,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const target = event.target || document.activeElement;
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {event.preventDefault(); submit(); return;}
     if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
-      const row = target?.closest?.(".rx-drug");
+      const row = target?.closest?.(".rx-drug") || target?.closest?.(".rx-amount-row")?.drug;
       if (row && grid.rpOf(row)) {event.preventDefault(); grid.openRowMenu(row, target); return;}
       const rp = target?.closest?.(".rx-rp");
       if (rp) {event.preventDefault(); grid.openRpMenu(rp, target); return;}

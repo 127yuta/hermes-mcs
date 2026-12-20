@@ -107,9 +107,8 @@ function rxGrid(record, options = {}) {
   const head = el("thead", null, "", el("tr", null, "",
     ...cols.map(([key, text]) => el("th", text, "rx-c-" + key, {scope: "col"}))));
   head.firstChild.lastChild.setAttribute("aria-label", "操作");
-  const sheet = el("tbody", null, "rx-sheet");
-  table.append(head, sheet);
-  const grid = {table, legend, count, undoBar, sheet, record};
+  table.append(head);
+  const grid = {table, legend, count, undoBar, record};
   let serial = 0, fresh = null;
   // Groups and mixes keep the keys of their rows, and become positions again when they are saved.
   const prep = {groups: [], mixes: []};
@@ -269,7 +268,8 @@ function rxGrid(record, options = {}) {
       row.portions.forEach((input, n) => input.setAttribute("aria-label", name + " " + (n + 1) + "回目の量"));
       row.op.setAttribute("aria-label", name + "の操作");
       row.firstChild.textContent = index === 1 ? rpLabel.replace("新しい剤", "新") : "";
-      row.showBasis(grid.rpOf(row)?.inputs.form.value);
+      const rp = grid.rpOf(row);
+      row.showBasis(rp?.inputs.form.value, rp?.inputs.per_day.value);
       showName();
     };
     row.op.onclick = () => openRowMenu(row, row.inputs.drug_name);
@@ -277,26 +277,11 @@ function rxGrid(record, options = {}) {
       const form = grid.rpOf(row)?.inputs.form;
       return form && !form.value ? form : row.inputs.amount;
     };
-    row.openMore = () => {
-      const rp = grid.rpOf(row);
-      if (!rp) return;
-      rp.detail.revealField();
-      (row.epForm === "1" ? row.more.single : row.more.standard_unit).focus();
-    };
-    const marks = () => {
-      const list = [];
-      if (row.dataset.adopted === "0") list.push(chip("未採用", "warn"));
-      if (row.review && !row.review.done) list.push(chip("要確認", "warn"));
-      if (row.copiedComment && row.more.comment.value.trim()) list.push(chip("コメントを写した", "muted"));
-      row.parts.marks.replaceChildren(...list);
-    };
-    row.refreshMarks = marks;
-    row.drugChanged = () => {marks(); if (row.line.mix_no) drawPreparation();};
+    row.drugChanged = () => {if (row.line.mix_no) drawPreparation();};
     row.inputs.drug_name.addEventListener("input", () => {
       showName();
-      if (row.line.mix_no) drawPreparation();
+      row.drugChanged();
     });
-    marks();
     return row;
   }
 
@@ -351,13 +336,12 @@ function rxGrid(record, options = {}) {
     const timingBoxes = timings.map(label => label.querySelector("input"));
     const routeBox = el("fieldset", null, "rx-detail-group rx-route", el("legend", "注射"),
       rxLabeled("投与経路", route), rxLabeled("投与方法", administration));
-    const drugs = el("div", null, "rx-detail-drugs");
     const detail = el("tr", null, "rx-detail", el("td", null, "", {colSpan: 6},
       el("div", null, "rx-detail-body", formNameBox,
-        el("fieldset", null, "rx-detail-group rx-timings", el("legend", "用法の内訳"), directions.code, ...timings,
-          rxLabeled("1日の回数", perDay), rxLabeled("間隔（日）", interval)),
-        el("fieldset", null, "rx-detail-group", el("legend", "服用期間"), rxLabeled("開始日", started), rxLabeled("終了日", ended), periodNote),
-        routeBox, drugs)));
+        el("fieldset", null, "rx-detail-group rx-timings", el("legend", "服用時点"), ...timings,
+          el("div", null, "rx-frequency", rxLabeled("1日の回数", perDay), rxLabeled("間隔（日）", interval)), directions.code),
+        el("fieldset", null, "rx-detail-group rx-period", el("legend", "服用期間"), rxLabeled("開始日", started), rxLabeled("終了日", ended), periodNote),
+        routeBox)));
     detail.hidden = true;
     detail.id = "rx-rp-details-" + serial;
     toggle.setAttribute("aria-controls", detail.id);
@@ -365,7 +349,6 @@ function rxGrid(record, options = {}) {
       detail.hidden = !show;
       toggle.setAttribute("aria-expanded", String(show));
       toggle.textContent = show ? "閉じる" : "詳細";
-      for (const row of rowsOf(rp)) row.parts.detail.setAttribute("aria-expanded", String(show));
     };
     detail.revealField = () => expand(true);
     toggle.onclick = () => expand(detail.hidden);
@@ -386,13 +369,12 @@ function rxGrid(record, options = {}) {
       toggle.setAttribute("aria-label", name + "の詳細");
       op.setAttribute("aria-label", name + "の操作");
       supplements.relabel(name);
-      const boxes = rowsOf(rp).map((row, index) => {
+      // A drug's optional fields travel with it through a split, move, join or undo.
+      for (const panel of rp.querySelectorAll(".rx-amount-row")) if (panel.drug.parentNode !== rp) panel.remove();
+      rowsOf(rp).forEach((row, index) => {
         row.relabel(name, index + 1);
-        row.parts.detail.setAttribute("aria-controls", detail.id);
-        row.parts.detail.setAttribute("aria-expanded", String(!detail.hidden));
-        return row.moreBox;
+        if (row.nextElementSibling !== row.amountRow) row.after(row.amountRow);
       });
-      if (boxes.length !== drugs.children.length || boxes.some((box, i) => drugs.children[i] !== box)) drugs.replaceChildren(...boxes);
     };
     op.onclick = () => openRpMenu(rp, usage);
     let lastForm = initial;
@@ -407,8 +389,9 @@ function rxGrid(record, options = {}) {
       days.placeholder = value && value !== "1" && value !== "2" ? "任意" : "";
       routeBox.hidden = value !== "5" && !route.value && !administration.value.trim();
       formNameBox.hidden = value !== "9" && !formName.value.trim();
-      for (const row of rowsOf(rp)) row.showBasis(value);
+      for (const row of rowsOf(rp)) row.showBasis(value, perDay.value);
     };
+    for (const input of [usage, perDay]) input.addEventListener("input", applyKind);
     form.addEventListener("input", () => {
       if (lastForm && lastForm !== form.value) {
         for (const row of rowsOf(rp)) row.checkAmount("剤形を変更");
@@ -846,7 +829,7 @@ function rxGrid(record, options = {}) {
     }
     if (row) {
       const controls = [...row.querySelectorAll('[data-enter="1"]')].filter(control => rxShown(control, row));
-      if (controls.at(-1) === target && !(row.nextElementSibling?.className || "").split(" ").includes("rx-drug")) {
+      if (controls.at(-1) === target && row === rowsOf(rp).at(-1)) {
         const added = grid.insertRow(rp, row);
         if (added) {added.inputs.drug_name.focus(); return true;}
       }

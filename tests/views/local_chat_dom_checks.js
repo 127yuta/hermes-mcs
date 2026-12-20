@@ -19381,7 +19381,8 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(row.dataset.system, "mhlw_medicine");
     assert.equal(document.activeElement, dose, "Enter moves on to the dose");
     assert.equal(row.querySelector(".rx-choices").children.length, 0);
-    assert.match(row.querySelector(".rx-code").textContent, /採用薬/);
+    assert.match(content(row.querySelector(".rx-marks")), /採用薬/);
+    assert.equal(row.querySelector(".rx-code").textContent, "", "the status does not repeat the badge");
     assert.equal(row.inputs.drug_code.value, items[0].code);
     assert.equal(row.inputs.code_system.value, "mhlw_medicine");
     assert.equal(row.inputs.unit.value, "錠");
@@ -20608,7 +20609,8 @@ async function checkPrescriptionUsageLookup() {
     assert.ok(document.activeElement === rp.inputs.days);
     assert.equal(usage.getAttribute("aria-activedescendant"), null);
     rp.expand(true);
-    assert.match(content(rp.detail.querySelector(".rx-more-name")), /合成薬変更後/);
+    assert.ok(rp.querySelector(".rx-drug").amountRow.hidden, "opening an Rp leaves drug details closed");
+    assert.match(content(rp.querySelector(".rx-drug").amountRow.querySelector(".rx-more-name")), /合成薬変更後/);
     let finish;
     h.answers["hc/pharmacy/usage-candidates"] = () => new Promise(resolve => {finish = resolve;});
     usage.focus();
@@ -21080,9 +21082,87 @@ async function checkPrescriptionDailyAndKind() {
   } finally {h.restore();}
 }
 
-// Review (CodeRabbit) 2026-12-20: Space runs the focused menu item; typing closes the stale usage list; the outlook never
-// shows an answer for an older input; a late original does not reopen a closed panel; the presets keep a correction
-// being typed through a redraw and ask for the file again after a conflict.
+async function checkPrescriptionAmountDetails() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = ["合成薬A", "合成薬B"].map((name, i) => rxElectronicLine(name,
+      {entry: RX_TEST_MEALS, amount: "3", drug_code: "69000000" + (i + 1)}));
+    const form = h.run("rxForm")(1, rxPreviousRecord({lines, prep_groups: [], mixes: [], rp_numbers: [1, 1], note: ""}), () => {});
+    await settle();
+    const grid = form.grid, [one, two] = grid.rows(), rp = grid.rpOf(one);
+    const adjacent = () => {
+      assert.equal(grid.table.querySelectorAll(".rx-amount-row").length, grid.rows().length);
+      for (const row of grid.rows()) {
+        assert.equal(row.nextElementSibling, row.amountRow, "the panel follows its own drug");
+        assert.equal(row.parts.detail.getAttribute("aria-controls"), row.amountRow.id);
+        assert.equal(row.parts.detail.getAttribute("aria-expanded"), String(!row.amountRow.hidden));
+      }
+    };
+    adjacent();
+    assert.ok(!form.querySelector(".rx-note").open);
+    assert.ok(one.amountRow.hidden && two.amountRow.hidden && rp.detail.hidden);
+    two.parts.detail.onclick();
+    assert.ok(one.amountRow.hidden && !two.amountRow.hidden && rp.detail.hidden);
+    assert.equal(document.activeElement, two.more.single);
+    const change = two.amountRow.querySelector(".rx-portion-toggle");
+    h.type(form, "1", two.more.single);
+    assert.match(content(two), /1回 1錠/);
+    change.onclick();
+    assert.ok(two.amountRow.querySelector(".rx-portions").hidden);
+    assert.equal(two.more.single.value, "1");
+    assert.match(content(two.amountRow), /1回量を空に/);
+    h.type(form, "", two.more.single);
+    change.onclick();
+    const divided = two.amountRow.querySelector(".rx-portions");
+    assert.ok(!divided.hidden && two.more.single.parentNode.hidden);
+    assert.equal([...divided.children].filter(item => !item.hidden).length, 3);
+    assert.equal(document.activeElement, two.portions[0]);
+    h.press(form, "Enter", {isComposing: true});
+    assert.equal(document.activeElement, two.portions[0]);
+    ["0.5", "1", "1.5"].forEach((v, i) => {
+      assert.equal(document.activeElement, two.portions[i]);
+      h.type(form, v);
+      if (i === 1) assert.equal(h.run("rxProblems")(form)[0].input, two.portions[2]);
+      h.press(form, "Enter");
+    });
+    assert.equal(document.activeElement, two.more.comment);
+    h.type(form, "2", rp.inputs.per_day);
+    assert.equal(two.portions[2].parentNode.hidden, false);
+    assert.equal(h.run("rxProblems")(form)[0].input, two.portions[2]);
+    h.type(form, "3", rp.inputs.per_day);
+    assert.match(content(two), /0.5錠・1錠・1.5錠/);
+    change.onclick();
+    assert.deepEqual(Array.from(grid.collect().lines[1].dosage.portions), ["0.5", "1", "1.5"]);
+    assert.equal(grid.collect().lines[0].dosage.portions.length, 0);
+    two.parts.detail.onclick();
+    assert.ok(two.amountRow.hidden);
+    const field = h.run("rxProblems")(form, ["lines.2.dosage.portions"])[0].input;
+    h.run("revealEditorField")(field);
+    assert.equal(field, two.portions[0]);
+    assert.ok(!two.amountRow.hidden && one.amountRow.hidden && rp.detail.hidden);
+    rp.expand(true);
+    grid.split(two); adjacent();
+    const other = grid.rpOf(two);
+    assert.ok(other !== rp);
+    assert.ok(grid.joinPrevious(other)); adjacent();
+    grid.removeRow(two); adjacent();
+    assert.ok(grid.undo() !== false);
+    adjacent();
+    assert.equal(grid.rows()[1], two);
+    assert.equal(two.portions[2].value, "1.5");
+    assert.equal(grid.rpOf(two), rp);
+    rp.expand(false);
+    grid.moveRow(two, null); adjacent();
+    assert.equal(grid.rpOf(two).number, 2);
+    assert.deepEqual(Array.from(grid.collect().lines[1].dosage.portions), ["0.5", "1", "1.5"]);
+    assert.ok(!two.amountRow.querySelector(".rx-units").open);
+    grid.leave();
+    assert.ok(form.querySelector(".rx-note").open);
+    assert.equal(document.activeElement.name, "note");
+  } finally {h.restore();}
+}
+
+// Space runs the focused menu item. Typing closes the stale usage list.
 async function checkPrescriptionMenusAndPanels() {
   const h = rxWorkspaceHarness();
   try {
@@ -23951,6 +24031,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowsKeepFilledValues", checkPrescriptionRowsKeepFilledValues);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsEditAfterMove", checkUsagePresetsEditAfterMove);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDailyAndKind", checkPrescriptionDailyAndKind);
+  if (pharmacyLoaded) await collectCheck("処方の分量内訳", checkPrescriptionAmountDetails);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMenusAndPanels", checkPrescriptionMenusAndPanels);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOutlookComparison", checkPrescriptionOutlookComparison);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionProblemLinkAndConfirmation", checkPrescriptionProblemLinkAndConfirmation);
