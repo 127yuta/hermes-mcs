@@ -13688,6 +13688,47 @@ async function checkElementAttributes() {
         await assert.rejects(() => sandbox.readReportDocument(report), /対象の報告/);
       }
     } finally {Object.assign(sandbox, overrides);}
+    const draft = {...report, status: "draft", recipient_kind: "physician", recipient: "合成宛先", created_at: 1793664600};
+    const reportData = {kinds: {physician: "医師"}, methods: {hand: "手渡し"}};
+    const reportDoc = (row, name) => ({...row, fields: [["患者", name], ["事業所からの連絡・注記", name + " 注記"]],
+      watermark: row.status === "draft" ? "下書き" : "", source_version: 3, digest: name});
+    const reviews = [], attempts = [], prior = {rxProfession: sandbox.rxProfession, showNotice: sandbox.showNotice};
+    let reportName = "合成甲", reloads = 0;
+    try {
+      sandbox.rxProfession = () => true;
+      sandbox.showNotice = () => {};
+      sandbox.api = async () => ({document: reportDoc(draft, reportName)});
+      sandbox.reviewAction = async review => {reviews.push(review); return true;};
+      sandbox.hcPost = async (op, body) => {
+        attempts.push([op, body]);
+        if (body.expected_digest && body.expected_digest !== reportName) throw Object.assign(Error(), {code: "version_conflict"});
+        return {};
+      };
+      const entry = sandbox.reportEntry(draft, reportData, () => {reloads++;});
+      entry.open = true; entry.ontoggle(); await settle();
+      assert.match(content(entry), /患者名と事業所の注記.*報告を開いた時点/);
+      reportName = "合成乙";
+      await button(entry, "報告を確定する").onclick();
+      assert.equal(attempts[0][0], "pharmacy/report.confirm");
+      assert.equal(attempts[0][1].expected_digest, "合成甲");
+      assert.equal(attempts[0][1].expected_record_version, 3);
+      assert.match(reviews[0].description, /報告を開いた時点/);
+      assert.match(content(entry), /確定していません/);
+      await button(entry, "画面を読み直す").onclick();
+      assert.equal(reloads, 0, "re-reading a changed name or footer must not discard another recipient being edited");
+      assert.match(content(entry), /合成乙 注記/);
+      await button(entry, "報告を確定する").onclick();
+      assert.match(reviews[1].fields[0][1], /合成乙/);
+      assert.equal(attempts[1][1].expected_digest, "合成乙");
+      assert.equal(reloads, 1);
+      const legacy = {...reportDoc(draft, reportName), digest: undefined};
+      await button(sandbox.reportDetails(draft, reportData, legacy, () => {}), "報告を確定する").onclick();
+      assert.equal(Object.hasOwn(attempts[2][1], "expected_digest"), false);
+      const provided = {...report, provided_on: "2026-11-15", provided_method: "hand"};
+      const detail = sandbox.reportDetails(provided, reportData, reportDoc(provided, reportName), () => {});
+      assert.match(content(detail), /報告を開いた時点/);
+      assert.equal(button(detail, "書面を確認"), null);
+    } finally {Object.assign(sandbox, overrides, prior);}
     const changes = run(`planDiff({consent_on: "2026-10-10", guidance: "同じ値", management: "元の方法"},
       {guidance: "同じ値", management: "新 <b> & 注記"}, "第2版", "第3版")`);
     assert.match(content(changes), /第2版[\s\S]*元の方法[\s\S]*第3版[\s\S]*新 <b> & 注記/);

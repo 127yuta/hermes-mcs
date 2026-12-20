@@ -7,8 +7,11 @@ function reportState(report) {
   if (report.status === "draft") return "下書き";
   return report.provided_on ? "提供を記録済み" : "確定 ・ 提供の記録なし";
 }
-function reportOverview(report, data) {
-  return [rxPatient(report.patient_id), ["対象", reportRef(report)],
+function reportOverview(report, data, doc) {
+  // A report can be re-read without refreshing the chart heading.
+  const name = doc?.fields.find(([key]) => key === "患者")?.[1];
+  const patient = name ? ["患者", ledgerIdentity(name, report.patient_id)] : rxPatient(report.patient_id);
+  return [patient, ["対象", reportRef(report)],
     ["宛先", [data.kinds[report.recipient_kind], report.recipient || "名称未入力"].join(" ・ ")]];
 }
 function reportField(key, label, type, choices) {
@@ -132,22 +135,31 @@ async function readReportDocument(report) {
   }
   return doc;
 }
-function reportDetails(report, data, doc, reload) {
+function reportDetails(report, data, doc, reload, reread) {
   const box = el("div", null, "note-confirm");
   const text = () => el("div", null, "pharmacy-record-text", kv(doc.fields));
-  const warning = "元の訪問記録と内容が異なります。ここには下書きを作った時点の内容を表示しています。";
+  const currentInfo = "患者名と事業所の注記は、報告を開いた時点の情報です。";
+  const warning = "元の訪問記録と内容が異なります。本文は下書き作成時の内容です。";
   if (doc.source_changed) box.append(el("p", warning + " 訂正後の内容を使う場合は、新しく報告を作ってください。", "hc-caution"));
-  box.append(text());
+  box.append(el("p", currentInfo, "hc-quiet"), text());
   if (report.status === "draft") {
-    const action = recordActions("報告の確定", reload);
+    const action = recordActions("報告の確定", reread);
     const decide = el("button", "報告を確定する", "button", {type: "button"});
     decide.onclick = () => {
       if (!rxProfession()) return;
       return action.submit({op: "pharmacy/report.confirm",
-        body: {id: report.report_id, expected_version: report.version, expected_record_version: doc.source_version},
-        review: {title: "この報告を確定しますか？", fields: reportOverview(report, data),
-          controls: [text()], description: (doc.source_changed ? warning + " " : "") + "確定しても相手には送信されません。",
-          accept: "報告を確定"}, saved: "報告を確定しました。宛先への送信は行っていません。"});
+        body: {id: report.report_id, expected_version: report.version, expected_record_version: doc.source_version,
+          ...(doc.digest ? {expected_digest: doc.digest} : {})},
+        review: {title: "この報告を確定しますか？", fields: reportOverview(report, data, doc),
+          controls: [text()], description: (doc.source_changed ? warning + " " : "") + currentInfo + "確定しても相手には送信されません。",
+          accept: "報告を確定"},
+        staleNotice: "報告は確定していません。画面を読み直し、患者名、事業所の注記、訪問記録を確認してください。",
+        onResult: async () => {
+          // Refresh the list after a save, but re-read just this report after a conflict.
+          action.controls.disabled = true;
+          showNotice("報告を確定しました。宛先への送信は行っていません。", "done");
+          await refreshAfterWrite(reload);
+        }});
     };
     action.controls.append(restrictToActor(decide, rxProfession));
     box.append(restrictToActor(el("p", "報告の確定は薬剤師が行います。", "hc-quiet"), () => !rxProfession()), action.box);
@@ -162,7 +174,7 @@ function reportDetails(report, data, doc, reload) {
         const fresh = await readReportDocument(report);
         if (!box.isConnected) return;
         if (fresh.source_version !== doc.source_version || JSON.stringify(fresh.fields) !== JSON.stringify(doc.fields))
-          throw new Error("元の記録か氏名が変わりました。画面を読み直してください。");
+          throw new Error("元の訪問記録、患者名、事業所の注記のいずれかが変わりました。内容を読み直してください。");
         result.replaceChildren();
         pharmacyDocument(fresh, print);
       } catch (error) {
@@ -193,7 +205,7 @@ function reportEntry(report, data, reload) {
       const updated = [`第${report.version}版`, `作成　${postTime(report.created_at)}`];
       if (report.confirmed_at) updated.push(`確定　${postTime(report.confirmed_at)}　${by ? staffRef(by)[1] : "職員ID " + report.confirmed_by}`);
       body.replaceChildren(el("p", updated.join(" ・ "), "hc-quiet"));
-      const contents = () => reportDetails(report, data, doc, reload);
+      const contents = () => reportDetails(report, data, doc, reload, read);
       if (report.provided_on) {
         body.append(kv([["提供日", report.provided_on], ["方法", data.methods[report.provided_method]], ["メモ", report.provided_note]]));
       }
