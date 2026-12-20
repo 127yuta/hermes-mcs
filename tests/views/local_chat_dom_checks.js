@@ -19509,6 +19509,28 @@ async function checkPrescriptionUsageRecovery() {
       assert.equal(line.usage_read, manual ? "manual" : "rule");
     }
 
+    // Joining rps with the same instructions cannot discard the second drug's own saved amount.
+    const pair = {prescription_id: 27, patient_id: 1, version: 3, issued_on: "2026-12-01", institution: "合成医院",
+      lines: [1, 2].map(n => ({...original, rp_no: n, kind_source: "manual", usage_read: "rule", drug_name: "合成薬" + n}))};
+    for (const move of [false, true]) {
+      const both = h.run("rxForm")(1, pair, () => {});
+      const [target, from] = rxRps(both);
+      if (move) both.grid.moveRow(both.grid.rows()[1], target); else both.grid.joinPrevious(from);
+      const count = h.updated().length;
+      await save(both);
+      assert.equal(h.updated().length, count + 1);
+      const lines = h.updated().at(-1)[1].values.lines;
+      assert.deepEqual(lines.map(l => [l.rp_no, l.daily_quantity, l.quantity_unit]), [[1, 2, "mg"], [1, 2, "mg"]]);
+    }
+
+    const changedBasis = h.run("rxForm")(1, {...pair, lines: pair.lines.map((line, index) =>
+      index ? {...line, usage: "毎夕"} : line)}, () => {});
+    const updatedBeforeJoin = h.updated().length;
+    changedBasis.grid.joinPrevious(rxRps(changedBasis)[1]);
+    await save(changedBasis);
+    assert.equal(h.updated().length, updatedBeforeJoin);
+    assert.ok(rxRps(changedBasis)[0].usageCheck, "an amount lost by joining different schedules requires review");
+
     // A saved manual flag can come from the daily quantity alone. Do not silently keep the old timing.
     const morning = editing({...original, timings: ["morning"]});
     h.type(morning, "4", morning.grid.rows()[0].more.daily_quantity);

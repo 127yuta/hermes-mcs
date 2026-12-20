@@ -242,6 +242,7 @@ function rxGrid(record, options = {}) {
     row.inputs.dose.addEventListener("input", event => {if (!event?.rxFilled) grid.rpOf(row)?.doseChanged?.(row);});
     row.inputs.dose.addEventListener("blur", () => grid.rpOf(row)?.syncRead());
     // A quantity and its unit are one decision, including a deliberate clear.
+    row.autoDaily = line.usage_read === "rule" && Boolean(line.daily_quantity);
     row.dailyManual = line.usage_read === "manual" && Boolean(line.daily_quantity || line.quantity_unit);
     for (const input of [row.more.daily_quantity, row.more.quantity_unit]) {
       input.addEventListener("input", event => {if (!event?.rxFilled) row.dailyManual = true;});
@@ -428,7 +429,7 @@ function rxGrid(record, options = {}) {
     const automatic = new Set(), manual = new Set();
     // A read is of the first dose and the usage together; the daily amount it filled is dropped when either changes.
     const readKey = text => `${named(rp)[0]?.inputs.dose.value.trim() ?? String(first.dose ?? "").trim()}\n${text}`;
-    let lastRead = `${String(first.dose ?? "").trim()}\n${usage.value.trim()}`, readTurn = 0, autoDaily = null;
+    let lastRead = `${String(first.dose ?? "").trim()}\n${usage.value.trim()}`, readTurn = 0;
     let chosenKind = "";
     const clearReview = () => {
       if (!rp.usageCheck) return;
@@ -459,12 +460,11 @@ function rxGrid(record, options = {}) {
       usageNote.after(el("div", null, "rx-usage-review", retry,
         el("label", null, "hc-check", check, el("span", "区分、回数、用量と用法を確認しました。未入力の項目は空欄で保存します。"))));
     };
-    const dropDaily = () => {
-      const filled = autoDaily;
-      autoDaily = null;
-      if (!filled || !filled.row.isConnected || filled.row.dailyManual) return;
-      if (filled.row.more.daily_quantity.value === filled.quantity) filled.row.more.daily_quantity.value = "";
-      if (filled.unit && filled.row.more.quantity_unit.value === filled.unit) filled.row.more.quantity_unit.value = "";
+    const dropDaily = row => {
+      if (!row.autoDaily || row.dailyManual) return;
+      row.autoDaily = false;
+      row.more.daily_quantity.value = "";
+      row.more.quantity_unit.value = "";
     };
     for (const control of [...breakdown, ...timingBoxes]) {
       if (timingBoxes.includes(control) ? control.checked : control.value) {
@@ -494,9 +494,9 @@ function rxGrid(record, options = {}) {
       if (single && !single.dailyManual && values.daily_quantity != null && !single.more.daily_quantity.value && !single.more.quantity_unit.value) {
         single.more.daily_quantity.value = String(values.daily_quantity);
         single.more.quantity_unit.value = values.quantity_unit || "";
-        autoDaily = {row: single, quantity: single.more.daily_quantity.value, unit: single.more.quantity_unit.value};
+        single.autoDaily = true;
       }
-      setRead(manual.size ? "manual" : (automatic.size || autoDaily) ? "rule" : "");
+      setRead(manual.size ? "manual" : (automatic.size || rowsOf(rp).some(row => row.autoDaily)) ? "rule" : "");
       // Changing the dose does not deselect a usage candidate whose text alone cannot express its kind.
       rp.usageKind = chosenKind || values.line_kind || "";
       rp.read = true;
@@ -506,7 +506,7 @@ function rxGrid(record, options = {}) {
     // The persisted manual flag covers both the drug amount and the shared breakdown.
     // Keep edits, but never silently pair a changed usage with a different saved schedule.
     const checkBreakdown = (values, missing) => {
-      if (manual.size && usage.value.trim() !== (first.usage || "").trim()) {
+      if (first.usage_read === "manual" && manual.size && usage.value.trim() !== (first.usage || "").trim()) {
         const timingsChanged = timingBoxes.some(box => manual.has(box)) && timingBoxes.some(box =>
           box.checked !== Boolean(values?.timings?.includes(box.name.slice(7))));
         const countChanged = breakdown.some(input => manual.has(input) &&
@@ -523,7 +523,7 @@ function rxGrid(record, options = {}) {
       lastRead = null;
       chosenKind = "";
       clearReview();
-      dropDaily();
+      rowsOf(rp).forEach(dropDaily);
       for (const control of automatic) {
         if (timingBoxes.includes(control)) control.checked = false; else control.value = "";
       }
@@ -586,6 +586,9 @@ function rxGrid(record, options = {}) {
       syncRead();
       await rp.usageRead;
       await rp.periodRead;
+      if (!rp.usageCheck && named(rp).some(row => row.line.daily_quantity && !row.dailyManual && !row.more.daily_quantity.value)) {
+        requireReview("保存済みの1日量を引き継げません。各薬剤の1日量と単位を確認してください。");
+      }
     };
 
     // ---- Usage candidates: by number, kana or text, the patient's previous first (design 3.7).
@@ -731,13 +734,19 @@ function rxGrid(record, options = {}) {
     rp.doseChanged = row => {
       totalFollows = true;
       rp.autoTotal();
+      dropDaily(row);
       if (row === named(rp)[0]) dropRead();
     };
     // A read answers for the first drug and its dose: a change of either drops what it filled and any read on its way.
-    const dropRead = () => {readTurn++; dropDaily(); clearReview(); lastRead = null;};
-    // A row leaving the rp (moved, joined or taken out) takes no daily amount read for this rp's usage.
-    // The daily amount a read filled leaves with its drug; the read goes too, so a drug brought back is read again.
-    rp.release = row => {if (autoDaily?.row === row) {dropDaily(); lastRead = null;}};
+    const dropRead = () => {readTurn++; clearReview(); lastRead = null;};
+    // A drug carries its own quantity into an identical schedule. A different usage invalidates that amount.
+    rp.dailyBasis = () => JSON.stringify([usage.value.trim(), rp.kind, perDay.value, interval.value,
+      timingBoxes.map(box => box.checked)]);
+    rp.checkDaily = (row, basis) => {
+      if (rp.dailyBasis() === basis || !row.autoDaily || row.dailyManual) return;
+      dropDaily(row);
+      lastRead = null;
+    };
     let firstDrug = null;
     // The drugs of the rp changed (one taken out, moved, split off or restored): the kind and the read follow them.
     rp.drugsChanged = () => {
@@ -772,9 +781,6 @@ function rxGrid(record, options = {}) {
       rp.insertBefore(row, usageRow);
     }
     firstDrug = named(rp)[0] || null;
-    if (lines.length === 1 && firstDrug && first.usage_read === "rule" && first.daily_quantity) {
-      autoDaily = {row: firstDrug, quantity: firstDrug.more.daily_quantity.value, unit: firstDrug.more.quantity_unit.value};
-    }
     applyKind();
     periodText.textContent = rxPeriodText(started.value, ended.value);
     return rp;
@@ -837,15 +843,15 @@ function rxGrid(record, options = {}) {
     row.closeDrugPicker?.();
     const index = rowsOf(rp).indexOf(row);
     const rpIndex = rps().indexOf(rp);
-    // A drug taken out takes no daily amount read for this rp's usage: restored, it is read again for the usage then.
-    rp.release(row);
+    // Keep saved amounts when undoing an unchanged row. A transient calculation is read again.
+    const basis = row.line.daily_quantity ? rp.dailyBasis() : null;
     row.remove();
     let rpRemoved = false, placeholder = null;
     if (!rowsOf(rp).length) {
       if (rps().length > 1) {rp.remove(); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
     }
     if (undo) {
-      lastRemoved = {row, rp, index, rpIndex, placeholder};
+      lastRemoved = {row, rp, index, rpIndex, placeholder, basis};
       const name = row.inputs.drug_name.value.trim() || "空欄の薬剤";
       const restore = el("button", "元に戻す", "text-button rx-undo", {type: "button"});
       restore.onclick = () => grid.undo();
@@ -866,6 +872,7 @@ function rxGrid(record, options = {}) {
     const rp = removed.rp;
     if (!rp.isConnected) (rps()[removed.rpIndex] || fresh).before(rp);
     if (removed.placeholder?.isConnected && !removed.placeholder.inputs.drug_name.value.trim()) removed.placeholder.remove();
+    rp.checkDaily(removed.row, removed.basis);
     rp.insertBefore(removed.row, rowsOf(rp)[removed.index] || rp.usageRow);
     rp.applyKind();
     rp.drugsChanged();
@@ -879,7 +886,8 @@ function rxGrid(record, options = {}) {
     const list = rps(), at = list.indexOf(rp);
     if (at < 1) return;
     const target = list[at - 1];
-    for (const row of rowsOf(rp)) {rp.release(row); target.insertBefore(row, target.usageRow);}
+    const basis = rp.dailyBasis();
+    for (const row of rowsOf(rp)) {target.checkDaily(row, basis); target.insertBefore(row, target.usageRow);}
     rp.remove();
     target.applyKind();
     target.drugsChanged();
@@ -892,7 +900,7 @@ function rxGrid(record, options = {}) {
     const shared = rp.values();
     const next = rpBody([{...shared}]);
     rowsOf(next).forEach(blank => blank.remove());
-    for (const moved of rows.slice(at)) {rp.release(moved); next.insertBefore(moved, next.usageRow);}
+    for (const moved of rows.slice(at)) next.insertBefore(moved, next.usageRow);
     next.startFromBand = rp.startFromBand;
     next.adopt(rp.carry());
     rp.after(next);
@@ -901,7 +909,7 @@ function rxGrid(record, options = {}) {
   };
   grid.moveRow = (row, target) => {
     const rp = grid.rpOf(row);
-    rp.release(row);
+    if (target) target.checkDaily(row, rp.dailyBasis());
     if (!target) {
       const next = rpBody([{...rp.values()}]);
       rowsOf(next).forEach(blank => blank.remove());
