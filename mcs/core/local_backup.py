@@ -290,7 +290,7 @@ def _verify_publish_backup(tmp: str, dest: str, deadline: float | None, valid,
     if has_sqlite_sidecars(tmp):
         raise MaintenanceError("backup_static_snapshot_required")
     _require_static_destination(dest)
-    if backup_class(os.path.basename(dest)) == "homecare_daily":
+    if backup_class(os.path.basename(dest)) in ("homecare_daily", "homecare_preupdate"):
         # Invalidate before replacement so a crash cannot pair new rows with a stale manifest.
         Path(str(dest) + ".files").unlink(missing_ok=True)
     publish_tmp(tmp, dest, mode=0o600)
@@ -869,7 +869,7 @@ FILES_BACKUP_DIR = os.path.join(HOME, "data", "backups", "homecare_files")
 HOMECARE_FILES_DIR = os.path.join(HOME, "data", "homecare_files")
 
 
-def homecare_file_rows(path, deadline=None):
+def homecare_file_rows(path, deadline=None, *, active_only=False):
     """Read attachment references from a home-care snapshot."""
     _check_backup_deadline(deadline)
     timeout = 5.0 if deadline is None else max(0.0, min(5.0, deadline - monotonic()))
@@ -881,7 +881,10 @@ def homecare_file_rows(path, deadline=None):
             if versions is not None and versions["core"] < PATIENT_FILES_VERSION:
                 return []
             raise sqlite3.DatabaseError("missing patient_files")
-        return probe.execute("SELECT sha256,size FROM patient_files").fetchall()
+        query = "SELECT sha256,size FROM patient_files"
+        if active_only:
+            query += " WHERE withdrawn_at IS NULL"
+        return probe.execute(query).fetchall()
 
 
 def _referenced_file_hashes(db_path, *, deadline=None):
@@ -991,7 +994,14 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
     backups = _daily_backups("homecare_daily", "homecare")
     if not backups:
         return None
+    return _backup_homecare_files(_homecare_preupdate_backups() + backups, deadline, prune=True)
+
+
+def _backup_homecare_files(backups, deadline, *, prune, missing=None):
+    """Verify the last snapshot's content and optionally prune against all retained snapshots."""
     os.makedirs(FILES_BACKUP_DIR, mode=0o700, exist_ok=True)
+    if not stat.S_ISDIR(os.lstat(FILES_BACKUP_DIR).st_mode):
+        raise OSError("invalid backup store")
     os.chmod(FILES_BACKUP_DIR, 0o700)
     counts = {"copied": 0, "present": 0, "missing_source": 0, "failed": 0, "skipped_deadline": 0, "pruned": 0,
               "unreadable_copies": 0, "prune_skipped": 0}
@@ -1012,6 +1022,8 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
                     counts["skipped_deadline"] = len(names) - index
                     counts["prune_skipped"] = 1
                     return counts
+                if outcome == "missing_source" and missing is not None:
+                    missing.add(sha)
                 counts[outcome] += 1
         _check_backup_deadline(deadline)
     except MaintenanceError as error:
@@ -1021,6 +1033,8 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
     if counts["unreadable_copies"] or counts["skipped_deadline"]:
         # A copy we could not check may be the only one naming a file.
         counts["prune_skipped"] = 1
+        return counts
+    if not prune:
         return counts
     for entry in os.listdir(FILES_BACKUP_DIR):
         if entry.startswith("copy-") or entry in keep:
@@ -1317,7 +1331,25 @@ def preupdate_homecare_backup(*, deadline: float | None = None) -> str | None:
     attempt discards its own copy when it fails and rotates when it succeeds."""
     if not os.path.isfile(HOMECARE_DB):
         return None
-    return _stamped_copy(HOMECARE_DB, "homecare-preupdate", _valid_homecare, deadline)
+    path = _stamped_copy(HOMECARE_DB, "homecare-preupdate", _valid_homecare, deadline)
+    try:
+        missing = set()
+        counts = _backup_homecare_files([path], deadline, prune=False, missing=missing)
+        if counts["skipped_deadline"]:
+            raise MaintenanceError("backup_deadline_exceeded")
+        if counts["unreadable_copies"] or counts["failed"]:
+            raise MaintenanceError("backup_files_failed")
+        # Cleanup leaves withdrawn rows behind. A later retention change cannot restore deleted bytes.
+        if missing and any(sha in missing for sha, _ in homecare_file_rows(Path(path), deadline, active_only=True)):
+            raise MaintenanceError("backup_files_failed")
+    except MaintenanceError:
+        discard_homecare_preupdate(path)
+        raise
+    except (OSError, sqlite3.Error) as error:
+        discard_homecare_preupdate(path)
+        _check_backup_deadline(deadline)
+        raise MaintenanceError("backup_files_failed") from error
+    return path
 
 
 def _homecare_preupdate_backups() -> list[str]:
@@ -1329,15 +1361,19 @@ def discard_homecare_preupdate(path: str | None) -> None:
     """Remove the copy a failed apply attempt made, so it never takes the
     place of a copy that predates a successful update."""
     if path and os.path.abspath(path) in map(os.path.abspath, _homecare_preupdate_backups()):
-        with suppress(OSError):
-            os.unlink(path)
+        _remove_homecare_preupdate(path)
+
+
+def _remove_homecare_preupdate(path):
+    with suppress(OSError):
+        os.unlink(path)
+        os.unlink(path + ".files")
 
 
 def rotate_homecare_preupdate() -> None:
     """After a successful apply, keep the newest BACKUP_KEEP home-care copies."""
     for old in _homecare_preupdate_backups()[:-BACKUP_KEEP]:
-        with suppress(OSError):
-            os.unlink(old)
+        _remove_homecare_preupdate(old)
 
 
 def reset_backup(db_path: str) -> str:

@@ -845,12 +845,21 @@ def test_home_care_copy_is_made_only_when_the_update_really_applies(
     monkeypatch.setattr(update_apply, '_run_post_merge', updater._run_post_merge)
     import local_backup
     copies = []
+    acquire = update_apply._acquire_run_lock_wait
+
+    def lock():
+        fd = acquire()
+        copies.append("locked")
+        return fd
+
+    monkeypatch.setattr(update_apply, "_acquire_run_lock_wait", lock)
     monkeypatch.setattr(local_backup, "preupdate_homecare_backup",
-                        lambda **_k: copies.append(True))
+                        lambda **_k: copies.append("copy"))
     assert updater.apply("v1.2.0", sha, "cid-first") == 0
     assert updater.apply("v1.2.0", sha, "cid-again") == 0
     assert updater.apply("v1.2.0", sha, "cid-first") == 0
-    assert copies == [True]
+    assert copies[:2] == ["locked", "copy"]
+    assert copies.count("copy") == 1
 
 
 def test_a_failed_attempt_discards_its_home_care_copy_and_only_success_rotates(
@@ -904,9 +913,9 @@ def test_an_interrupt_before_any_change_discards_its_home_care_copy(
     monkeypatch.setattr(local_backup, "preupdate_homecare_backup", lambda **_k: "copy-1")
     monkeypatch.setattr(local_backup, "discard_homecare_preupdate", discarded.append)
 
-    def interrupted():
+    def interrupted(**_kw):
         raise KeyboardInterrupt
-    monkeypatch.setattr(update_apply, "_acquire_run_lock_wait", interrupted)
+    monkeypatch.setattr(update_apply, "_read_manifest_snapshot", interrupted)
     with pytest.raises(KeyboardInterrupt):
         updater.apply("v1.2.0", sha, "cid-interrupted")
     assert discarded == ["copy-1"]

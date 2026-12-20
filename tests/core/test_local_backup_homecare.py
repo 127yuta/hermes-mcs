@@ -24,6 +24,8 @@ def world(tmp_path, monkeypatch):
     homecare = data / "homecare.db"
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
     monkeypatch.setattr(local_backup, "HOMECARE_DB", str(homecare))
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(data / "homecare_files"))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(backups / "homecare_files"))
     usage = local_backup.shutil.disk_usage(tmp_path)
     monkeypatch.setattr(local_backup.shutil, "disk_usage",
                         lambda _: type(usage)(usage.total, usage.used, 16 * 1024**3))
@@ -339,6 +341,50 @@ def _content(store_dir, sha, body=b"synthetic-image"):
     digest = hashlib.sha256(body).hexdigest()
     (store_dir / digest).write_bytes(body)
     return digest, len(body)
+
+
+def test_preupdate_preserves_files_added_after_daily_until_discard(world):
+    homecare, backups, parent = world
+    _records(homecare, "合成").close()
+    assert local_backup.daily_homecare_backup() is None
+    live = homecare.parent / "homecare_files"
+    body = b"%PDF-1.4 synthetic"
+    sha, size = _content(live, "x", body)
+    _file_row(homecare, sha, size)
+    path = local_backup.preupdate_homecare_backup()
+    (live / sha).unlink()
+    assert local_backup.daily_homecare_files_backup()["pruned"] == 0
+    target = parent / "restored"
+    result = mcs_local_backup.restore(os.path.basename(path), destination=str(target))
+    assert result["files_restored"] == 1 and result["files_missing"] == 0
+    assert (target / "homecare_files" / sha).read_bytes() == body
+    local_backup.discard_homecare_preupdate(path)
+    assert not os.path.exists(path + ".files")
+    assert local_backup.daily_homecare_files_backup()["pruned"] == 1
+
+
+def test_preupdate_allows_cleaned_withdrawals_unless_hash_is_still_active(world):
+    homecare, _, _ = world
+    _records(homecare, "合成").close()
+    sha = "b" * 64
+    _file_row(homecare, sha, 10, withdrawn=True)
+    kept = local_backup.preupdate_homecare_backup()
+    assert local_backup._referenced_file_hashes(kept) == {sha: 10}
+    _file_row(homecare, sha, 10)
+    with pytest.raises(local_backup.MaintenanceError, match="backup_files_failed"):
+        local_backup.preupdate_homecare_backup()
+    assert local_backup._homecare_preupdate_backups() == [kept]
+
+
+def test_missing_preupdate_content_discards_only_failed_snapshot(world):
+    homecare, backups, _ = world
+    _records(homecare, "合成").close()
+    kept = local_backup.preupdate_homecare_backup()
+    _file_row(homecare, "a" * 64, 10)
+    with pytest.raises(local_backup.MaintenanceError, match="backup_files_failed"):
+        local_backup.preupdate_homecare_backup()
+    assert local_backup._homecare_preupdate_backups() == [kept]
+    assert list(backups.glob("*.files")) == [backups / (os.path.basename(kept) + ".files")]
 
 
 def test_files_backup_copies_referenced_content_and_prunes_orphans(world, monkeypatch, tmp_path):
