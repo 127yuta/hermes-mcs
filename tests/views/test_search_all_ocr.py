@@ -220,13 +220,24 @@ def test_revoked_access_reasons_stay_out(view):
     assert len(local_chat_view.search_all(view, None, "OCRだけの語句")["items"]) == 1
 
 
-def test_ocr_disabled_or_broken_configuration_is_not_searched(view, monkeypatch):
+@pytest.mark.parametrize(("cfg", "error", "reason"), [
+    ({"attachment_ocr": {"enabled": False}}, None, "disabled"),
+    ({"attachment_ocr": {"enabled": True}}, "synthetic_error", "settings"),
+    (None, None, "settings"),
+    ({"attachment_ocr": {"enabled": True}}, None, "unavailable"),
+])
+def test_ocr_disabled_or_broken_configuration_is_not_searched(view, monkeypatch, cfg, error, reason):
     _add_ocr_artifact(view.db, "合成 OCRだけの語句を含むページ")
-    monkeypatch.setattr(local_chat_view, "_settings", lambda: ({"attachment_ocr": {"enabled": False}}, "synthetic"))
-    assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
-    monkeypatch.setattr(local_chat_view, "_settings", lambda: ({"attachment_ocr": {"enabled": True}}, "synthetic"))
-    monkeypatch.setattr(attachment_ocr, "config_error", lambda _cfg: "synthetic_error")
-    assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: (cfg, "synthetic"))
+    monkeypatch.setattr(attachment_ocr, "config_error", lambda _cfg: error)
+    if reason == "unavailable":
+        view.db.execute("DROP TABLE artifacts")
+    result = local_chat_view.search_all(view, None, "OCRだけの語句")
+    assert result["items"] == []
+    assert result["coverage"]["range_complete"] is False
+    assert result["coverage"]["ocr_skipped"] == reason
+    assert result["coverage"]["ocr_pending"] is None
+    assert [hit["source"] for hit in local_chat_view.search_all(view, None, "合成")["items"]] == ["chat"]
 
 
 def _interrupting_progress(monkeypatch, interrupt_call):

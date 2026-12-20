@@ -1446,10 +1446,15 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
     register_search_fold(view.db)
     from patient_read_scope import patient_available_sql
     patient_sql = patient_available_sql("p")
-    cfg = _settings()[0] or {}
     import attachment_ocr
-    ocr_enabled = (isinstance(cfg.get("attachment_ocr"), dict)
-                   and cfg["attachment_ocr"].get("enabled") is True and not attachment_ocr.config_error(cfg))
+    cfg = _settings()[0]
+    ocr_skipped = None
+    if cfg is None or attachment_ocr.config_error(cfg):
+        ocr_skipped = "settings"
+    elif cfg.get("attachment_ocr", {}).get("enabled") is not True:
+        ocr_skipped = "disabled"
+    elif not table_exists(view.db, "artifacts") or not table_exists(view.db, "attachments"):
+        ocr_skipped = "unavailable"
     scope_sql = ""
     if allowed is not None:
         import scope_temp
@@ -1483,7 +1488,7 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
         })
     ocr_truncated = False
     ocr_pending = 0
-    if ocr_enabled and table_exists(view.db, "artifacts") and table_exists(view.db, "attachments"):
+    if not ocr_skipped:
         # Sort by the newest artifact's id without reading its untrusted content in SQL.
         # Even a failed or malformed result supersedes all earlier text for that attachment.
         ocr_rows = view.db.execute(
@@ -1553,6 +1558,8 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
             raise
         coverage = {"range_complete": False, "rooms_incomplete": 0, "body_unavailable": 0,
                     "ocr_pending": ocr_pending, "scan_interrupted": True}
+    if ocr_skipped:
+        coverage.update(range_complete=False, ocr_pending=None, ocr_skipped=ocr_skipped)
     return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": truncated,
             "items": hits[:limit], "coverage": coverage}
 

@@ -11518,6 +11518,13 @@ async function checkSummaryScreen() {
     await tick(); await tick();
     assert.match(content(searchBox), /一致する投稿・OCR記録は見つかりませんでした/);
     assert.match(content(searchBox), /検索できていない部分があります（取得が完了していない部屋2件、本文を取得できていない投稿3件、OCRで検索できない添付4件）。/);
+    for (const [why, note] of [["disabled", "添付OCRは設定で無効"], ["settings", "添付OCRの設定を確認できません"], ["unavailable", "添付OCRの記録を参照できません"]]) {
+      sandbox.searchAnswer = {items: [], coverage: {range_complete: false, ocr_pending: null, ocr_skipped: why}};
+      searchBox.querySelector("form").onsubmit({preventDefault() {}});
+      await tick(); await tick();
+      assert.match(content(searchBox), /検索できた範囲では/);
+      assert.ok(content(searchBox).includes(note));
+    }
     sandbox.searchAnswer = {items: [{source: "chat", project_id: 1, patient_name: "合成 花子", message_id: 10, sender_name: "合成 職員",
       posted_at_ts: 1764910800, excerpt: "合成の一致"}], truncated: false,
       coverage: {range_complete: false, rooms_incomplete: 0, body_unavailable: 1, ocr_pending: 0}};

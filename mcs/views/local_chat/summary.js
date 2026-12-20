@@ -215,7 +215,10 @@ function searchCoverageText(coverage) {
   if (coverage.scan_interrupted) parts.push("時間内に終わらなかった範囲");
   if (coverage.rooms_incomplete) parts.push(`取得が完了していない部屋${coverage.rooms_incomplete}件`);
   if (coverage.body_unavailable) parts.push(`本文を取得できていない投稿${coverage.body_unavailable}件`);
-  if (coverage.ocr_pending) parts.push(`OCRで検索できない添付${coverage.ocr_pending}件`);
+  if (coverage.ocr_skipped === "disabled") parts.push("添付OCRは設定で無効");
+  else if (coverage.ocr_skipped === "settings") parts.push("添付OCRの設定を確認できません");
+  else if (coverage.ocr_skipped) parts.push("添付OCRの記録を参照できません");
+  else if (coverage.ocr_pending) parts.push(`OCRで検索できない添付${coverage.ocr_pending}件`);
   return parts.length ? `検索できていない部分があります（${parts.join("、")}）。` : "";
 }
 
@@ -224,7 +227,7 @@ function summarySearchAllSection(current) {
   const input = el("input", null, "search-input", {type: "search", placeholder: "キーワード（例: 発熱、処方変更）", "aria-label": "全患者MCS検索キーワード"});
   const submit = el("button", "検索", "button button-primary", {type: "submit"});
   const form = el("form", null, "summary-tool-bar", input, submit);
-  const body = el("div", null, "summary-tool-body", el("p", "閲覧範囲内の全患者のMCS投稿と添付OCRから検索します。", "hc-quiet"));
+  const body = el("div", null, "summary-tool-body", el("p", "閲覧範囲内の全患者のMCS投稿を検索します。添付OCRが有効な場合は、読み取った文字も検索します。", "hc-quiet"));
   let seq = 0;
   async function runSearch() {
     const turn = ++seq;
