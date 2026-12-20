@@ -121,10 +121,13 @@ class Module:
             raise ValueError(f"{self.name} declares a schedule-check kind outside its namespace")
         if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
             raise ValueError(f"{self.name} declares a malformed error code")
+        if not isinstance(self.documents, (tuple, list)):
+            raise ValueError(f"{self.name} requires a sequence of document schemas")
+        object.__setattr__(self, "documents", tuple(self.documents))
         for schema in self.documents:
             if not isinstance(schema, document_contract.Schema):
                 raise ValueError(f"{self.name} declares a document that is not a schema")
-            if not schema.kind.startswith(self.name + "."):
+            if not isinstance(schema.kind, str) or not schema.kind.startswith(self.name + "."):
                 raise ValueError(f"{self.name} declares a document kind outside its namespace: {schema.kind}")
 
 
@@ -179,6 +182,8 @@ class Registry:
         # Typed document declarations (#1101): one contract for every module this edition ships, so a confirmed
         # document keeps its reading even when its module is later disabled — disabling never deletes data.
         # Confirmation may name only a qualification or role some bundled module declares.
+        self.document_contract = document_contract.Contract(
+            [schema for module in self.bundled for schema in module.documents])
         known_qualifications = {code for module in self.bundled for code in module.qualifications}
         known_roles = {code for module in self.bundled for code in module.roles}
         for module in self.bundled:
@@ -187,8 +192,6 @@ class Registry:
                     raise ValueError(f"{schema.kind} confirms with an unknown qualification")
                 if schema.confirmation.role and schema.confirmation.role not in known_roles:
                     raise ValueError(f"{schema.kind} confirms with an unknown role")
-        self.document_contract = document_contract.Contract(
-            [schema for module in self.bundled for schema in module.documents])
 
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""
