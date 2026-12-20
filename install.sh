@@ -208,7 +208,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="65b793f69145acefa33c11c844a736fb956e5c3081702ca66c2372adb85ceab4"
+INSTALL_RUNTIME_SHA256="c071dfb12859e0e400a21d83b819ebdda4c247dd3392145598d8501cbe3e6a04"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -665,6 +665,7 @@ CONFIG_CONFIGURED=0
 CONFIG_OPTIONS_SAVED=0
 RESUME_UNCONFIGURED=0
 CONFIG_BASE=""
+_runtime_switched=0
 if [ -e "$MCS_ROOT/config.json" ] || [ -L "$MCS_ROOT/config.json" ]; then
     MODE_PY="$(runnable_py "$MCS_ROOT/venv/bin/python3")" \
         || die "既存設定の接続方法を確認する Python を実行できません（venv の Python と python3 のどちらも起動しません）。Python を導入または修復して再実行してください"
@@ -718,13 +719,17 @@ try:
     mode = sys.argv[3] if sys.argv[2] == "1" else cfg.get("runtime_mode", "hermes")
     if mode not in ("hermes", "standalone"):
         raise ValueError
-    token = ":".join(str(n) for n in ident(info)) + ":" + hashlib.sha256(raw).hexdigest()
     configured = all(isinstance(cfg.get(k), str) and bool(cfg[k].strip())
                      for k in ("mcs_login_id", "notify_target"))
+    # A switch means a machine that actually operated in the other mode. An
+    # empty or half-written config never did, so choosing standalone there is
+    # part of the first installation, not a migration away from Hermes.
+    switched = "1" if sys.argv[2] == "1" and configured and cfg.get("runtime_mode", "hermes") != sys.argv[3] else "0"
+    token = ":".join(str(n) for n in ident(info)) + ":" + hashlib.sha256(raw).hexdigest()
     state = "empty" if not cfg else ("configured" if configured else "existing")
     if state == "existing" and "install_args" in cfg:
         state = "options-saved"
-    print(mode + ":" + state + ":" + token)
+    print(mode + ":" + state + ":" + token + ":" + switched)
 except (OSError, ValueError, AttributeError, TypeError, RecursionError):
     raise SystemExit(1) from None
 PYMODE
@@ -733,6 +738,11 @@ PYMODE
     RUNTIME_MODE="${MODE_STATUS%%:*}"
     MODE_DETAIL="${MODE_STATUS#*:}"
     CONFIG_BASE="${MODE_DETAIL#*:}"
+    case "$CONFIG_BASE" in
+        *:1) _runtime_switched=1; CONFIG_BASE="${CONFIG_BASE%:*}" ;;
+        *:0) _runtime_switched=0; CONFIG_BASE="${CONFIG_BASE%:*}" ;;
+        *) die "config.json の読み取り結果を確認できません。設定ファイルを修復してください" ;;
+    esac
     case "${MODE_DETAIL%%:*}" in
         empty) CONFIG_EMPTY=1 ;;
         configured) CONFIG_CONFIGURED=1 ;;
@@ -922,9 +932,12 @@ select_model_profile() {
         # The hardware ladder below only chooses the first model for a machine.
         _smp_pick=""
         _smp_active="$(sed -n 's|.*<string>-m</string><string>\([^<]*\)</string>.*|\1|p' "$LLAMA_PLIST" 2>/dev/null | awk 'NR == 1' | sed -e 's|&quot;|"|g' -e 's|&apos;|'"'"'|g' -e 's|&lt;|<|g' -e 's|&gt;|>|g' -e 's|&amp;|\&|g')"
-        # Only a model inside this mode's MODEL_DIR counts: after a mode switch
-        # the old agent still names the previous home, whose bytes are elsewhere.
-        if [ -n "$_smp_active" ] && [ "${_smp_active%/*}" = "$MODEL_DIR" ]; then
+        # A model inside this mode's MODEL_DIR counts, and so does one the agent
+        # still names in the other mode's directory after a switch: stage 4
+        # moves that choice over instead of falling to the hardware default.
+        if [ -n "$_smp_active" ] && { [ "${_smp_active%/*}" = "$MODEL_DIR" ] \
+                || { [ "${_smp_active%/*}" = "$(model_prev_dir)" ] \
+                     && { [ -f "$_smp_active" ] || [ -f "$MODEL_DIR/${_smp_active##*/}" ]; }; }; }; then
             _smp_pick="$(profile_key_for_first_file "${_smp_active##*/}")"
         fi
         if [ -z "$_smp_pick" ]; then
@@ -1049,23 +1062,51 @@ Qwen3.5-397B-A17B-Q4_K_M-00006-of-00006.gguf|https://huggingface.co/unsloth/Qwen
     _spec_rest="${_first_spec#*|}"
     MODEL_URL="${_spec_rest%%|*}"
 }
+# The other mode's model directory. Stage 4 moves checksum-verified files from
+# there into $MODEL_DIR instead of downloading them again after a mode switch.
+model_prev_dir() {
+    if [ "$RUNTIME_MODE" = standalone ]; then printf '%s\n' "$HERMES_HOME/models"
+    else printf '%s\n' "$MCS_ROOT/models"; fi
+}
+# <file> <sha256> <bytes>: waiting in the other mode's directory for stage 4 to
+# move it. Only the steps before stage 4 (preflight, plan, notes) ask this. A
+# file of another size is a different build and still needs the download, so
+# the preflight keeps budgeting and probing for it; hashing every pinned
+# gigabyte here would slow each preflight, so the full checksum stays with the
+# move itself (except for the explicit override, which is the test path).
+model_file_movable() {
+    _mfm_prev="$(model_prev_dir)"
+    [ "$_mfm_prev" != "$MODEL_DIR" ] && [ -d "$_mfm_prev" ] && [ ! -L "$_mfm_prev" ] \
+        && [ -f "$_mfm_prev/$1" ] && [ ! -L "$_mfm_prev/$1" ] \
+        && [ ! -e "$MODEL_DIR/$1" ] && [ ! -L "$MODEL_DIR/$1" ] || return 1
+    if [ -n "$MODEL_SHA256_OVERRIDE" ]; then
+        [ "$(shasum -a 256 < "$_mfm_prev/$1" 2>/dev/null | awk '{print $1}')" = "$MODEL_SHA256_OVERRIDE" ]
+    else
+        [ "$(wc -c < "$_mfm_prev/$1" 2>/dev/null | tr -d ' ')" = "$3" ]
+    fi
+}
+# [movable]: also count files stage 4 will move from the other mode's directory.
 model_files_present() {
     _mfp_missing=0
     while IFS='|' read -r _mfp_file _mfp_url _mfp_sha _mfp_size; do
         [ -n "$_mfp_file" ] || continue
-        [ -f "$MODEL_DIR/$_mfp_file" ] || _mfp_missing=1
+        if [ -f "$MODEL_DIR/$_mfp_file" ]; then continue; fi
+        if [ "${1:-}" = movable ] && model_file_movable "$_mfp_file" "$_mfp_sha" "$_mfp_size"; then continue; fi
+        _mfp_missing=1
     done <<EOF_MODEL_SPECS
 $MODEL_SPECS
 EOF_MODEL_SPECS
     [ "$_mfp_missing" -eq 0 ]
 }
 # Bytes still missing across every file of the selected set: present files cost
-# nothing, a .part only its remainder. Used by preflight and the runtime stage.
+# nothing, a .part only its remainder. Used by preflight and the runtime stage;
+# [movable] as for model_files_present (never after stage 4's move has run).
 model_missing_bytes() {
     _mmb_total=0
     while IFS='|' read -r _mmb_file _mmb_url _mmb_sha _mmb_size; do
         [ -n "$_mmb_file" ] || continue
         [ ! -f "$MODEL_DIR/$_mmb_file" ] || continue
+        if [ "${1:-}" = movable ] && model_file_movable "$_mmb_file" "$_mmb_sha" "$_mmb_size"; then continue; fi
         _mmb_have=0
         if [ -f "$MODEL_DIR/$_mmb_file.part" ] && [ ! -L "$MODEL_DIR/$_mmb_file.part" ]; then
             _mmb_have="$(wc -c < "$MODEL_DIR/$_mmb_file.part" | tr -d ' ')"
@@ -1602,7 +1643,7 @@ preflight() {
     if [ "$SKIP_LLM" -eq 0 ] && [ -z "$MODEL_SHA256_OVERRIDE" ] && [ "$_llm_reused" -eq 0 ]; then
         # With a checksum override the runtime budgets per file instead of the
         # whole set (test/verification path); mirror that here.
-        _need_kb=$((_need_kb + ($(model_missing_bytes) + 1023) / 1024))
+        _need_kb=$((_need_kb + ($(model_missing_bytes movable) + 1023) / 1024))
     fi
     _need_gb=$(((_need_kb + 1048575) / 1048576))
     _free_kb="$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print $4}')"
@@ -1616,7 +1657,7 @@ preflight() {
     esac
     pf_net github.com https://github.com "$_need_clone"
     _need_hf=0
-    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ "$_llm_reused" -eq 0 ] && ! model_files_present; then _need_hf=1; fi
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ "$_llm_reused" -eq 0 ] && ! model_files_present movable; then _need_hf=1; fi
     pf_net huggingface.co "$MODEL_URL" "$_need_hf"
 
     _venv_established=0
@@ -1746,8 +1787,10 @@ dry_run_plan() {
         else
             if model_files_present; then
                 plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [$(state "$MODEL_FILE")] （${MODEL_NAME}・全ファイル導入済み）"
+            elif model_files_present movable; then
+                plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [未配置] （${MODEL_NAME}・$(model_prev_dir) から移動。照合に失敗したファイルだけ取得）"
             else
-                _dr_missing_gb=$(( ($(model_missing_bytes) + 999999999) / 1000000000 ))
+                _dr_missing_gb=$(( ($(model_missing_bytes movable) + 999999999) / 1000000000 ))
                 plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [未取得] （${MODEL_NAME}・残り約 ${_dr_missing_gb} GBを取得）"
             fi
             plan_line "" "起動設定 $LLAMA_PLIST [$(state "$LLAMA_PLIST")]; launchctl bootstrap ai.mcs.llamaserver 未起動の場合に起動"
@@ -1850,7 +1893,7 @@ if [ -t 0 ] && [ -t 1 ]; then
     if [ "$SKIP_SERVICES" -eq 0 ]; then printf '  MCSの投稿を定期的に取り込む仕組みを設定します。\n'; fi
     if recovery_wanted; then printf '  更新に失敗したときの復旧ツールも準備します。\n'; fi
     printf '  初回はインターネット接続が必要です。\n'
-    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present \
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present movable \
             && ! llm_reused_without_model_fetch; then
         printf '  AI の取得は%sで時間がかかります。\n' "$MODEL_SIZE_TEXT"
     fi
@@ -1891,7 +1934,10 @@ if [ "$_prechecks_locked" -eq 0 ]; then
     else
         _current_mode="$(read_install_config)" \
             || die "導入前の確認中に設定を読み取れなくなりました。設定を保持して中止しました"
-        [ "${_current_mode#*:}" = "$MODE_DETAIL" ] \
+        # The switched flag is derived from the mode selection, which the new-install
+        # default can settle after the first read; only state and token carry evidence.
+        _current_detail="${_current_mode#*:}"
+        [ "${_current_detail%:*}" = "${MODE_DETAIL%:*}" ] \
             || die "導入前の確認中に設定が変更されました。設定を保持して中止したため、内容を確認して再実行してください"
     fi
 fi
@@ -1949,12 +1995,17 @@ elif [ "$CONFIG_ABSENT" -eq 0 ] && { [ "$RUNTIME_EXPLICIT" -eq 1 ] || [ -n "$REC
     _guard_py="${MODE_PY:-}"
     [ -n "$_guard_py" ] || _guard_py="$(command -v python3 || true)"
     [ -n "$_guard_py" ] || die "設定の変更可否を確認できません。既存設定を保持してください"
+    # set -e would end the script on the assignment itself, before the exit
+    # status is ever read, so the capture rides on the `||` exemption instead.
+    _rc=0
     _runtime_decision=$("$_guard_py" -B "$REPO/mcs/ops/install_options.py" runtime-edit-decision "$MCS_ROOT/config.json" \
-        "$MCS_DATA/install_options.json" - "$CONFIG_BASE" "$RUNTIME_EXPLICIT" "$RUNTIME_MODE" "$RECOVERY_OPTION") \
-        || die "提供元設定のある環境では接続方法をここで変更できません。設定を保持してください"
+        "$MCS_DATA/install_options.json" - "$CONFIG_BASE" "$RUNTIME_EXPLICIT" "$RUNTIME_MODE" "$RECOVERY_OPTION") || _rc=$?
+    # 切替に必要な設定不足は利用者が対処できる案内を済ませているので、ここでは重ねない
+    [ "$_rc" -ne 2 ] || exit 1
+    [ "$_rc" -eq 0 ] || die "接続方法の設定状態を確認できません。設定を保持してください"
     case "$_runtime_decision" in
         legacy) ;;
-        split:*) _split_runtime_token="$_runtime_decision" ;;
+        split:*|split-edit:*) _split_runtime_token="$_runtime_decision" ;;
         *) die "設定の変更可否を確認できません。既存設定を保持してください" ;;
     esac
 fi

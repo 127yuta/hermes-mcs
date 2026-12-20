@@ -128,6 +128,7 @@ _warn_weak_config = _read_impl._warn_weak_config
 # Atomic publication and bootstrap entry points.
 _validate_standard = _write_impl._validate_standard
 _validate_bootstrap = _write_impl._validate_bootstrap
+_validate_standalone_switch = _write_impl._validate_standalone_switch
 _bootstrap_common_valid = _write_impl._bootstrap_common_valid
 _initial_budgets = _write_impl._initial_budgets
 bootstrap_settings_valid = _write_impl.bootstrap_settings_valid
@@ -148,6 +149,7 @@ _IMPL_BOOTSTRAP_SINGLE_LOCKED = _write_impl.bootstrap_single_locked
 _IMPL_CONSOLIDATE_LOCKED = _write_impl.consolidate_locked
 _IMPL_BOOTSTRAP_LOCKED = _write_impl.bootstrap_locked
 _IMPL_BOOTSTRAP_RUNTIME_LOCKED = _write_impl.bootstrap_runtime_locked
+_IMPL_RUNTIME_LOCKED = _write_impl.runtime_locked
 _IMPL__READ = _read_impl._read
 _IMPL__COMMIT = _write_impl._commit
 _IMPL__EDIT_LOCK_AT = _files_impl._edit_lock_at
@@ -159,7 +161,7 @@ _HOOK_MODULES = (_model_impl, _files_impl, _read_impl, _write_impl)
 _HOOK_NAMES = ('_change_record', '_directory', '_read_file', '_replace', '_write_new', 'create_exclusive',
                'probe', 'read', 'read_with_verified_common', 'committed_pending', 'change_records',
                'commit', 'commit_locked', 'bootstrap_locked', 'bootstrap_runtime_locked',
-               'bootstrap_single_locked', 'consolidate_locked', 'bootstrap_settings_valid', '_commit')
+               'runtime_locked', 'bootstrap_single_locked', 'consolidate_locked', 'bootstrap_settings_valid', '_commit')
 
 
 @contextmanager
@@ -228,6 +230,10 @@ def bootstrap_locked(*args, **kwargs):
 def bootstrap_runtime_locked(*args, **kwargs):
     with _legacy_hook_surface():
         return _IMPL_BOOTSTRAP_RUNTIME_LOCKED(*args, **kwargs)
+@_wraps(_IMPL_RUNTIME_LOCKED)
+def runtime_locked(*args, **kwargs):
+    with _legacy_hook_surface():
+        return _IMPL_RUNTIME_LOCKED(*args, **kwargs)
 @_wraps(_IMPL__READ)
 def _read(*args, **kwargs):
     with _legacy_hook_surface():
