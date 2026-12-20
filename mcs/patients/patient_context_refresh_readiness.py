@@ -312,8 +312,8 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
               else "dependency_gap" if not snapshot["dependencies"]["complete"]
               else "attachment_extraction_pending" if not snapshot["attachment_coverage"]["complete"]
               else "cloud_extraction_pending" if not cloud_extraction_ready
-              else "held" if counts["held"] or progress.get("held")
-              else "failed" if counts["failed"] or progress.get("failure")
+              else "held" if counts["held"] or (progress_current and progress.get("held"))
+              else "failed" if counts["failed"] or (progress_current and progress.get("failure"))
               else "quality_unknown" if (progress_current
                    and progress.get("quality_state") == "unknown"
                    or any(scan.get("quality_state") == "unknown" and not scan.get("audited")

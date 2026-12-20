@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "患者コンテキストの解析状況に以前の要約の保留や失敗が残る問題を修正",
+  "summary": "新しい投稿が届いた後も、以前の要約の保留や失敗を表示することがありました。現在の資料が解析待ちなら「原文の解析待ち」と表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "現在の資料に対する保留や失敗は引き続き表示します。再試行の記録と公開条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "tests/patients/test_context_retry_scope.py"
+  ]
+}
