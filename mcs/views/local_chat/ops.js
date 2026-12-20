@@ -39,7 +39,7 @@ function renderStampAttempt(box, attempt) {
   status.dataset.state = attempt.state;
   status.hidden = false;
   const hint = box.querySelector(".stamp-hint");
-  if (attempt.locked) hint.textContent = attempt.label;
+  hint.textContent = attempt.locked ? attempt.label : stampHint(stampSources.get(box)?.row.stamps?.self);
 }
 
 function stampRestriction() {
@@ -74,7 +74,8 @@ function syncStampControls(root) {
     if (replacement) controls.before(replacement);
     controls.remove();
     if (focused && replacement) {
-      const toggle = replacement.querySelector("summary") || replacement.querySelector(".stamp-button");
+      // Holding Enter on an explanation must never activate a newly available action.
+      const toggle = replacement.querySelector("summary");
       if (!toggle) replacement.tabIndex = -1;
       (toggle || replacement).focus({preventScroll: true});
     }

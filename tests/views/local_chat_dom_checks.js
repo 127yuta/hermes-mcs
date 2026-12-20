@@ -10726,6 +10726,7 @@ async function checkLocalStampSend() {
   sandbox.fetch = async () => reply({error: "stamp_own_changed"}, false);
   await press.onclick(); await press.onclick();
   assert.equal(statusOf(box).length, 1, "refusals do not stack notes");
+  assert.equal(box.querySelector(".stamp-hint").textContent, "押すと送信");
   assert.match(statusOf(box)[0].textContent, /自分のスタンプの状態が変わっています/);
   assert.equal(press.disabled, false);
   sandbox.fetch = async route => reply({error: "stamp_snapshot_changed"}, false, 400);
@@ -10852,6 +10853,8 @@ async function checkStampPermissionRefresh() {
     stamps = true;
     await run("checkResidentSession({fresh: true})");
     assert.ok(feed().querySelector(".stamp-picker"));
+    assert.equal(document.activeElement, feed().querySelector(".stamp-picker"),
+      "Enter on the permission explanation must not carry over to a one-tap command");
   } finally {
     document.querySelectorAll = querySelectorAll;
     await a1Close({api: sandbox.api, actor: before.actor});
