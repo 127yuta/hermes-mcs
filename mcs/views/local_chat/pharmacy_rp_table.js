@@ -308,8 +308,9 @@ function rxGrid(record, options = {}) {
       const decided = rxDecideKind(drugsNow, rp.usageKind);
       // A master kind is undone only by drugs the master knows; a saved line carries no form code.
       const known = drugsNow.length > 0 && drugsNow.every(drug => drug.code && drug.form);
-      // Every drug known to the master and still no kind: the kind from before (master or usage) is not kept.
-      if (decided.kind || known) rp.setKind(decided.kind, decided.source);
+      // Every drug known to the master and still no kind: the kind from before (master or usage) is not kept. A kind the
+      // usage decided leaves with that usage: a usage read as no kind undoes it.
+      if (decided.kind || known || rp.kindSource === "usage") rp.setKind(decided.kind, decided.source);
       if (!rp.kind && (rp.read || known)) {kindSelect.hidden = false; applyKind();}
     };
     const chooseKind = () => {
@@ -564,12 +565,14 @@ function rxGrid(record, options = {}) {
     // ---- A prn rp: the total follows the count and the dose until it is typed.
     // A saved rp opens with its totals as stored: the total follows only once the count is typed here.
     let totalFollows = !lines.length;
+    // A total this screen filled is the count times the dose of the rp its row is in now, wherever the row came from
+    // (moved or joined): an as-needed rp counts it again, any other kind drops it. A typed or saved total stays.
     rp.autoTotal = () => {
       for (const row of rowsOf(rp)) {
         const total = row.inputs.total_quantity, unit = row.inputs.total_unit;
-        if (rp.kind !== "prn" || !totalFollows || (total.value && !row.totalAuto)) {row.parts.auto.textContent = ""; continue;}
+        if (!row.totalAuto && (rp.kind !== "prn" || !totalFollows || total.value)) {row.parts.auto.textContent = ""; continue;}
         const dose = rxDoseAmount(row.inputs.dose.value), count = Number(times.value);
-        if (!dose || !(count > 0)) {
+        if (rp.kind !== "prn" || !dose || !(count > 0)) {
           if (row.totalAuto) {total.value = ""; unit.value = ""; row.totalAuto = false;}
           row.parts.auto.textContent = "";
           continue;
@@ -589,7 +592,7 @@ function rxGrid(record, options = {}) {
     };
     // A read answers for the first drug and its dose: a change of either drops what it filled and any read on its way.
     const dropRead = () => {readTurn++; dropDaily(); lastRead = null;};
-    // A row leaving for another rp takes no daily amount read for this rp's usage.
+    // A row leaving the rp (moved, joined or taken out) takes no daily amount read for this rp's usage.
     rp.release = row => {if (autoDaily?.row === row) dropDaily();};
     let firstDrug = null;
     // The drugs of the rp changed (one taken out, moved, split off or restored): the kind and the read follow them.
@@ -686,6 +689,8 @@ function rxGrid(record, options = {}) {
     row.closeDrugPicker?.();
     const index = rowsOf(rp).indexOf(row);
     const rpIndex = rps().indexOf(rp);
+    // A drug taken out takes no daily amount read for this rp's usage: restored, it is read again for the usage then.
+    rp.release(row);
     row.remove();
     let rpRemoved = false, placeholder = null;
     if (!rowsOf(rp).length) {
