@@ -509,10 +509,9 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
             elif noncurrent in ("other", "planned"):
                 pass  # Explicitly another person's measurement or an unperformed plan.
             elif vit:
-                grounded, day = _dated_vitals(m, vit, patient_name)
-                vital_panels.append((day if grounded else None, _note_post_day(m),
-                                     {"at": m["posted_at"], **vit}))
-                if grounded and bound_source:
+                vit, day = _dated_vitals(m, vit, patient_name)
+                vital_panels.append((day, _note_post_day(m), {"at": m["posted_at"], **vit}))
+                if vit and bound_source:
                     report_count += 1
                     if len(measurement_reports) < MEASUREMENT_REPORT_LIMIT:
                         measurement_reports.append({"kind": "vitals", "message_id": m["message_id"],

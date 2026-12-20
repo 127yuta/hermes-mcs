@@ -163,23 +163,63 @@ def _target_label(target, target_class):
     return pattern
 
 
-def _replacement_for(sentence, start, label, unit):
-    """A numeric correction must identify this item or repeat this reading's own unit."""
-    if not start:
+def _immediate_reading(before, label, target, unit):
+    """Identify the last reading, or return None if its name cannot be resolved."""
+    text = clinical_values.fold_width(before).rstrip(" \t\n。、,;!?")
+    text = re.sub(r"(?:でした|です|であり|と記載)$", "", text).rstrip()
+    if unit and text.casefold().endswith(unit):
+        text = text[:-len(unit)].rstrip()
+    kind = clinical_values._VITAL_CLASS.get(target)
+    numbers = clinical_values._vital_numbers(text) if kind else _REPLACEMENT_NUMBER.finditer(text)
+    number = next((m for m in numbers if m.end() == len(text)), None)
+    if not number:
+        return None
+    if kind:
+        source_kind = clinical_values._nearest_vital_label(text, *number.span())
+        return source_kind == kind if source_kind else None
+    if label and any(not text[m.end():number.start()].strip(" \t:は=値")
+                     for m in label.finditer(text, 0, number.start())):
+        return True
+    prefix = clinical_medication_text.fold_surface(text[:number.start()]).rstrip("値ハ:=")
+    return False if re.search(rf"(?:{clinical_labs._LAB_SPELLINGS})$", prefix) else None
+
+
+def _replacement_unit_matches(tail, value, kind, target):
+    """Check an explicit replacement unit when the original omitted it."""
+    written = clinical_values._UNIT_AFTER.match(tail, value.end())
+    if written and kind:
+        return kind in clinical_values._UNIT_CLASSES[written.lastgroup]
+    suffix = tail[value.end():].lstrip().casefold()
+    analyte = "blood_glucose" if kind == "bs" else clinical_labs.lab_analyte(target)
+    return any(suffix.startswith(u) and not re.match(r"[a-z/]", suffix[len(u):])
+               for u in clinical_labs._LAB_ITEM_UNITS.get(analyte, ()))
+
+
+def _replacement_for(sentence, start, label, unit, *, target, before):
+    """A named correction identifies the item. A bare number needs a matching source reading."""
+    if not start or not isinstance(target, str):
         return False
     named = label.match(sentence, start.end()) if label else None
     pos = named.end() if named else start.end()
-    tail = sentence[pos:pos + 128].lstrip("は:： \t　")
+    tail = clinical_values.fold_width(sentence[pos:pos + 128]).lstrip("は: \t")
     value = _REPLACEMENT_NUMBER.match(tail)
     if not value:
         return False
     if named:
         return True
-    if not isinstance(unit, str) or not unit.strip() or len(unit) > 40:
+    kind = clinical_values._VITAL_CLASS.get(target)
+    if "/" in value[0] and kind != "bp":
         return False
-    suffix = clinical_values.fold_width(tail[value.end():]).lstrip().casefold()
-    expected = clinical_values.fold_width(unit).strip().casefold()
-    return suffix.startswith(expected) and not re.match(r"[a-z/]", suffix[len(expected):])
+    expected = clinical_values.fold_width(unit).strip().casefold() if isinstance(unit, str) and len(unit) <= 40 else ""
+    suffix = tail[value.end():].lstrip().casefold()
+    direct = _immediate_reading(before, label, target, expected)
+    if expected and suffix.startswith(expected) and not re.match(r"[a-z/]", suffix[len(expected):]):
+        return direct is not False
+    if not direct:
+        return False
+    if re.match(r"(?:です|でした|となります|[。！？!?;、,]|$)", suffix):
+        return True
+    return not expected and _replacement_unit_matches(tail, value, kind, target)
 
 
 def measurement_retracted(body, span, *, target, unit=None):
@@ -191,7 +231,8 @@ def measurement_retracted(body, span, *, target, unit=None):
         return True
     label = _target_label(target, clinical_values._VITAL_CLASS.get(target))
     for start in _REPLACEMENT_START.finditer(context):
-        if _replacement_for(context, start, label, unit):
+        if _replacement_for(context, start, label, unit, target=target,
+                            before=context[max(0, start.start() - 192):start.start()]):
             return True
     return _adjacent_measurement_retraction(body, span, target=target, unit=unit)
 
@@ -228,7 +269,8 @@ def _adjacent_measurement_retraction(body, span, *, target=None, unit=None):
     target_label = _target_label(target, target_class)
     if _clearly_separate_followup(sentence, target_label):
         return False
-    if _replacement_for(sentence, _REPLACEMENT_START.match(sentence), target_label, unit):
+    if _replacement_for(sentence, _REPLACEMENT_START.match(sentence), target_label, unit, target=target,
+                        before=body[max(0, boundary.start() - 192):boundary.start()]):
         return True
     if target_label:
         for clause in re.split(r"[、,]", sentence):

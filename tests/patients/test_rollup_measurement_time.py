@@ -716,8 +716,8 @@ def test_uncertain_vital_is_neither_latest_nor_a_reported_measurement(store, suf
     body = "本人の2026-10-02測定で体温36.4℃" + suffix
     _save(store, 1, "2026-10-03T09:00:00+09:00", body, vitals={"bt": 36.4})
     message = store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
-    grounded, _ = rollup_vitals._dated_vitals(message, {"bt": 36.4}, None)
-    assert grounded is False
+    panel, _ = rollup_vitals._dated_vitals(message, {"bt": 36.4}, None)
+    assert panel == {}
     out = rollup.build_rollup(store.db, 1, cfg={})
     assert not out.get("latest_vitals")
     assert not [item for item in out["measurement_reports"]["items"]
@@ -732,7 +732,7 @@ def test_uncertain_vital_is_neither_latest_nor_a_reported_measurement(store, suf
 def test_other_symptom_negation_does_not_negate_the_temperature(store, body):
     _save(store, 1, "2026-10-03T09:00:00+09:00", body, vitals={"bt": 36.4})
     message = store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
-    assert rollup_vitals._dated_vitals(message, {"bt": 36.4}, None) == (True, "2026-10-02")
+    assert rollup_vitals._dated_vitals(message, {"bt": 36.4}, None) == ({"bt": 36.4}, "2026-10-02")
     out = rollup.build_rollup(store.db, 1, cfg={})
     assert out["latest_vitals"]["bt"] == 36.4
 
@@ -750,7 +750,7 @@ def test_adjacent_retraction_cannot_confirm_vital(store, suffix):
     body = "本人の2026-10-02測定で体温36.4℃でした。" + suffix
     _save(store, 1, "2026-10-03T09:00:00+09:00", body, vitals={"bt": 36.4})
     message = store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
-    assert rollup_vitals._dated_vitals(message, {"bt": 36.4}, None) == (False, None)
+    assert rollup_vitals._dated_vitals(message, {"bt": 36.4}, None) == ({}, None)
     out = rollup.build_rollup(store.db, 1, cfg={})
     assert not out.get("latest_vitals")
     assert not [item for item in out["measurement_reports"]["items"]
@@ -769,7 +769,21 @@ def test_unrelated_or_negated_correction_does_not_retract_vital(store, suffix):
     body = "本人の2026-10-02測定で体温36.4℃でした。" + suffix
     _save(store, 1, "2026-10-03T09:00:00+09:00", body, vitals={"bt": 36.4})
     message = store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
-    assert rollup_vitals._dated_vitals(message, {"bt": 36.4}, None) == (True, "2026-10-02")
+    assert rollup_vitals._dated_vitals(message, {"bt": 36.4}, None) == ({"bt": 36.4}, "2026-10-02")
+
+
+@pytest.mark.parametrize("tail", ["、正しくは120/75 mmHg。", "。正しくは、120/75です。"])
+def test_retracted_pressure_does_not_remove_a_separate_temperature(store, tail):
+    body = "本人の2026-10-02測定で体温36.4℃、血圧132/80 mmHg" + tail
+    values = {"bt": 36.4, "sbp": 132, "dbp": 80}
+    stamp = "2026-10-03T09:00:00+09:00"
+    _save(store, 1, stamp, body, vitals=values)
+    message = store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
+    assert rollup_vitals._dated_vitals(message, values, None) == ({"bt": 36.4}, "2026-10-02")
+    out = rollup.build_rollup(store.db, 1, cfg={})
+    assert out["latest_vitals"] == {"bt": 36.4, "at": stamp}
+    report, = out["measurement_reports"]["items"]
+    assert report["values"] == {"bt": 36.4} and report["measured_on"] == "2026-10-02"
 
 
 def test_lab_date_is_not_borrowed_across_a_comma(store):
