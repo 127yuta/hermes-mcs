@@ -12897,7 +12897,9 @@ async function checkCooperationScreens() {
   sandbox.api = async (kind, params) => {
     if (kind === "hc/pharmacy/cooperation/enrollments") return {items: [{patient_id: 1, patient_name: "合成 花子", status: "preparing", management_no: "", profile_missing: ["管理番号"]}]};
     if (kind === "hc/pharmacy/cooperation/cases") return params.status === "requested" ? {items: [requested], more: false} : {items: [], more: false};
-    if (kind === "hc/pharmacy/cooperation/events/unlinked") return {items: [], more: false};
+    if (kind === "hc/pharmacy/cooperation/events/unlinked") return {items: [
+      {project_id: 101, template_no: 6, event_kind: "urgent", body_excerpt: "合成抜粋\n合成二行目"},
+      {project_id: 102, template_no: 1, event_kind: "request", body_excerpt: ""}], more: false};
     if (kind === "hc/pharmacy/cooperation/settlement") {
       assert.equal(params.month, "2026-11");
       return {items: [{case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "reported", management_no: "K-1", base_amount: 5000,
@@ -12912,6 +12914,11 @@ async function checkCooperationScreens() {
     throw new Error(`unexpected ${kind}`);
   };
   await run('showCooperationScreen({month: "2026-11"})'); await settle();
+  const excerpt = main.querySelector(".coop-excerpt");
+  assert.equal(excerpt.tagName, "details");
+  assert.ok(!excerpt.open);
+  assert.equal(excerpt.querySelector("p").textContent, "合成抜粋\n合成二行目");
+  assert.match(content(main), /急変連絡[\s\S]*原文の抜粋[\s\S]*抜粋なし/);
   const screen = content(main);
   assert.match(screen, /滞留の案件[\s\S]*患者未確定の投稿[\s\S]*制度利用の患者[\s\S]*手続き不足/);
   assert.match(screen, /合成の代行依頼/);

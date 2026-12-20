@@ -557,7 +557,10 @@ async function showCooperationScreen(options = {}) {
     const line = el("tr");
     const first = el("td");
     first.append(...coopScopedOpen(`テンプレート${event.template_no}`, scopeAllowsProject(event.project_id), () => openMcs(event.project_id).catch(fail)));
-    const excerpt = el("td"); excerpt.append(clipped((event.body_excerpt || "").replace(/\n/g, " ")));
+    const excerpt = el("td", COOP_EVENT_KIND[event.event_kind] || "MCS投稿");
+    if (event.body_excerpt?.trim()) {
+      excerpt.append(el("details", null, "coop-excerpt", el("summary", "原文の抜粋"), el("p", event.body_excerpt)));
+    } else excerpt.append(el("span", "　抜粋なし", "hc-quiet"));
     line.append(first, el("td", event.posted_at ? coopTime(event.posted_at) : "—"),
                 el("td", event.organization || event.sender_name || "—"), excerpt);
     return line;

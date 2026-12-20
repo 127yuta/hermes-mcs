@@ -949,6 +949,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .hc-toggle[aria-expanded="true"]::before { content: "▾"; }
 .hc-toggle small { font-weight: 400; font-size: var(--fs-xs); color: var(--muted); }
 .hc-key { white-space: nowrap; }
+.coop-excerpt p { max-width: 28em; white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
 .hc-clip { display: block; max-width: 28em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
 .hc-form-row > td { padding: 4px 12px 16px 26px; background: var(--bg-soft); }
 .hc-form-row:hover { background: none; }
