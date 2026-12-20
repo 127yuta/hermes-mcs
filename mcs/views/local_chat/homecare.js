@@ -177,12 +177,15 @@ async function refreshAfterWrite(reload, saved = true) {
 }
 
 // One write per decision. A lost response or stale version leaves only the read-back action available.
-function recordActions(label, reload) {
+function recordActions(label, reload, refreshScope = null) {
+  const readCurrent = !refreshScope ? reload : async () => {
+    if (!await refreshScope()) return reload();
+  };
   const controls = el("fieldset", null, "record-actions", {"aria-label": label});
   const message = el("div", null, "record-result", {role: "status", tabIndex: -1});
   const box = el("div", null, "record-operations", controls, message);
   const readBack = () => {
-    message.append(el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)}));
+    message.append(el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(readCurrent, false)}));
     message.focus();
   };
   let busy = false;
@@ -232,7 +235,11 @@ function recordActions(label, reload) {
         else controls.disabled = false;
         return;
       }
-      if (!box.isConnected || actor !== hc.actor) return;
+      if (!box.isConnected || actor !== hc.actor) {
+        // The assignment can commit after navigation. Invalidate the reading scope even then.
+        if (refreshScope) await refreshAfterWrite(refreshScope);
+        return;
+      }
       if (onResult) {
         controls.disabled = false;
         message.textContent = "";
@@ -247,7 +254,8 @@ function recordActions(label, reload) {
         return;
       }
       showNotice(saved, "done");
-      await refreshAfterWrite(reload);
+      if (refreshScope) message.textContent = saved;
+      await refreshAfterWrite(readCurrent);
     } finally {
       box.closest("form")?.removeAttribute("aria-busy");
       controls.inert = false;
@@ -2206,13 +2214,12 @@ async function loadScopeBar(facilities = null) {
 // Resolve before changing the displayed scope. A late lookup or a failed read
 // cannot relabel a previous list. The outside count is advisory and never blocks navigation.
 async function applyScope(scope) {
-  const request = ++scopeRequest, select = $("hc-scope");
+  const request = ++scopeRequest, assignments = assignmentRead, select = $("hc-scope");
   let resolved = null;
   if (scope !== "all") {
     scopeNote("切り替え中です。表示は変更前の範囲です。");
     try {
-      resolved = await api("hc/scope", {scope, actor: hc.actor});
-      if (!Array.isArray(resolved.patients) || !Array.isArray(resolved.projects) || resolved.scope !== scope) throw new Error();
+      resolved = await readScope(scope);
     } catch {
       if (request === scopeRequest) {
         select.value = hc.scope;
@@ -2228,7 +2235,48 @@ async function applyScope(scope) {
     if (request !== scopeRequest) return false;
     if (!proceed) {scopeNote(); return false;}
   }
-  if (scope !== hc.scope || hc.patient != null && resolved && !resolved.patients.includes(hc.patient)) showNotice(null);
+  if (scope === "mine" && assignments !== assignmentRead) return applyScope(scope);
+  installScope(scope, resolved);
+  return true;
+}
+async function readScope(scope) {
+  const resolved = await api("hc/scope", {scope, actor: hc.actor});
+  if (!Array.isArray(resolved.patients) || !Array.isArray(resolved.projects) || resolved.scope !== scope) throw new Error();
+  return resolved;
+}
+let assignmentRead = 0;
+function sameAssignments(resolved) {
+  if (!resolved || !hc.scopeResolved) return false;
+  return ["patients", "projects"].every(key => {
+    const previous = new Set(hc.scopeResolved[key]);
+    return previous.size === resolved[key].length && resolved[key].every(id => previous.has(id));
+  });
+}
+async function refreshAssignments() {
+  const turn = ++assignmentRead;
+  if (hc.scope !== "mine") return false;
+  const {user, actor, scopeResolved} = hc;
+  const resolved = await readScope("mine").catch(() => null);
+  if (turn !== assignmentRead || user !== hc.user || actor !== hc.actor ||
+      hc.scope !== "mine" || scopeResolved !== hc.scopeResolved || closingSession) return true;
+  if (sameAssignments(resolved)) return false;
+  installScope("mine", resolved);
+  if (!resolved) scopeNote("担当範囲を確認できませんでした。「更新」で読み直してください。");
+  const redraw = () => setScreen(hc.mode, hc.mode === "patients" && hc.patient != null ? {patient: hc.patient} : {});
+  if (preserveEditors(hc.page, redraw, "担当範囲")) {
+    ++hc.view;
+    stopPatientReads();
+    if (hc.mode === "patients") await loadHcPatients();
+  } else await redraw();
+  return true;
+}
+function installScope(scope, resolved) {
+  const select = $("hc-scope");
+  if (scope !== hc.scope || hc.patient != null && scope !== "all" && !resolved?.patients.includes(hc.patient)) showNotice(null);
+  // Shared rooms can stay visible even when their patient membership changes.
+  if (scope === "mine" && hc.scope === scope && !sameAssignments(resolved)) {
+    hc.assignmentRevision = (hc.assignmentRevision || 0) + 1;
+  }
   hc.scope = scope; hc.scopeResolved = resolved;
   // The chat deck drops every patient's reading state, closed columns and saved posts.
   if (typeof chatCheckEpoch === "function") chatCheckEpoch();
@@ -2239,7 +2287,6 @@ async function applyScope(scope) {
   hc.patients = []; hc.people = [];
   invalidateNavBadges();
   scopeNote(resolved ? "範囲外の緊急を数えています…" : "");
-  return true;
 }
 function showOutsideUrgent(data) {
   if (data?.computed === false) return scopeNote("範囲外の緊急はまだ集計されていません");

@@ -150,7 +150,7 @@ function teamMemberLabel(member) {
 }
 
 function careTeam(box, {patient, team}, reload) {
-  const actions = recordActions("ケアチームの担当変更", reload);
+  const actions = recordActions("ケアチームの担当変更", reload, refreshAssignments);
   const list = el("div", null, "hc-team");
   for (const member of team) {
     const name = teamMemberLabel(member);

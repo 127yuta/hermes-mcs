@@ -45,7 +45,9 @@ function mobileColumns() {
 }
 
 function chatScopeSig() {
-  return `${typeof hc === "undefined" || !hc.enabled ? "all" : hc.scope}:${typeof hc === "undefined" ? "" : hc.actor ?? ""}`;
+  const scope = typeof hc === "undefined" || !hc.enabled ? "all" : hc.scope;
+  const revision = scope === "mine" && hc.assignmentRevision ? `:${hc.assignmentRevision}` : "";
+  return `${scope}:${typeof hc === "undefined" ? "" : hc.actor ?? ""}${revision}`;
 }
 // A column is keyed by its unit's first room ("p<id>"). The server decides the unit: an open column
 // whose answer named this room, else the unit a read row named, else (before any answer) the room

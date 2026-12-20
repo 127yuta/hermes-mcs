@@ -13501,6 +13501,91 @@ async function checkPatientScope() {
   run("loadNotices")(notices); await tick();
   assert.match(content(notices), /台帳のお知らせ 1件/);
   assert.doesNotMatch(content(notices), /確認済みのお知らせ|合成患者2/);
+  // A team edit changes the membership of "mine" even when a shared room remains.
+  const original = {setScreen: sandbox.setScreen, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const previous = run("({page: hc.page, user: hc.user, roles: hc.meta.roles, staff: hc.staff})");
+  const screen = new Element("section"), changes = [];
+  const member = {role: "role", staff_id: 8, assignment_id: 101, staff_name: "合成職員"};
+  const selected = {patient_id: 1, name: "合成患者1"};
+  let assignments, reads = 0;
+  const leaveTeam = async () => {
+    run("careTeam")(screen, {patient: selected, team: [member]}, async () => {reads++;});
+    await button(screen, "担当を外す").onclick();
+  };
+  try {
+    run('hc.user = {staff_id: 8}; hc.meta.roles = {role: {label: "主担当", requires: [], single: true}}; hc.staff = []; hc.patient = 1; state.lastProject = 11');
+    run("hc").page = screen;
+    sandbox.setScreen = async (mode, options) => {changes.push([mode, options.patient]);};
+    sandbox.reviewAction = async () => true;
+    sandbox.hcPost = async (op, body) => {
+      assert.equal(op, "team.end");
+      assert.equal(body.assignment, 101);
+      return {ok: true};
+    };
+    sandbox.api = async (kind, params) => {
+      assert.equal(kind, "hc/scope");
+      assert.equal(params.actor, 8);
+      return assignments;
+    };
+    assignments = {scope: "mine", projects: [11], patients: [1]};
+    const signature = run("chatScopeSig()");
+    await leaveTeam();
+    assert.equal(reads, 1, "another role keeps the selected patient and refreshes the team");
+    assert.equal(run("hc.patient"), 1);
+    assert.equal(run("chatScopeSig()"), signature);
+    run('chatCheckEpoch(); chatSavedPosts.set("fixture", {project_id: 11})');
+    assignments = {scope: "mine", projects: [11], patients: [2]};
+    await leaveTeam();
+    assert.equal(run("hc.patient"), null);
+    assert.equal(run("state.lastProject"), 11, "a second assigned patient still uses this shared room");
+    assert.deepEqual(changes, [["patients", undefined]]);
+    assert.equal(run("chatSavedPosts.size"), 0);
+    assert.notEqual(run("chatScopeSig()"), signature);
+    const fresh = run("dayBoard")("2026-06-16", {items: visits}, {items: [{round_id: 12, visits}]});
+    assert.doesNotMatch(content(fresh), /合成患者1/);
+    assert.match(content(fresh), /合成患者2/);
+    run("hc.patient = 2");
+    let lateScope;
+    assignments = new Promise(done => {lateScope = done;});
+    const pendingScope = run("refreshAssignments()");
+    assignments = null;
+    await run("refreshAssignments()");
+    lateScope({scope: "mine", patients: [2], projects: [11]});
+    await pendingScope;
+    assert.equal(run("scopeAllowsPatient(2) || scopeAllowsProject(11)"), false);
+    assert.equal(run("hc.patient"), null);
+    assert.equal(run("state.lastProject"), null);
+    assert.match(outside.textContent, /担当範囲を確認できません/);
+    assert.equal(changes.length, 2, "a late lookup cannot reopen the previous scope");
+    assignments = new Promise(done => {lateScope = done;});
+    const changingStaff = run("refreshAssignments()");
+    run("hc.actor = 9");
+    lateScope({scope: "mine", patients: [1], projects: [11]});
+    await changingStaff;
+    assert.equal(run("scopeAllowsPatient(1)"), false, "another operator's result is ignored");
+    run("hc.actor = 8");
+    const draft = new Element("textarea");
+    draft.value = "合成の入力中の記録";
+    screen.append(draft);
+    run("trackEditor")(draft, true, "記録");
+    const reload = sandbox.loadHcPatients;
+    try {
+      sandbox.loadHcPatients = async () => {reads++;};
+      assignments = {scope: "mine", projects: [11], patients: [1]};
+      await run("refreshAssignments()");
+      assert.equal(reads, 2, "with another draft present the list still updates");
+      assert.equal(changes.length, 2);
+      assert.ok(screen.querySelector(".draft-refresh"));
+      assert.equal(draft.value, "合成の入力中の記録");
+    } finally {
+      run("trackEditor")(draft, false);
+      sandbox.loadHcPatients = reload;
+    }
+  } finally {
+    Object.assign(sandbox, original);
+    const state = run("hc");
+    state.user = previous.user; state.page = previous.page; state.meta.roles = previous.roles; state.staff = previous.staff;
+  }
   await run('applyScope("all")');
   run('hc.actor = null; hc.enabled = false');
 }
