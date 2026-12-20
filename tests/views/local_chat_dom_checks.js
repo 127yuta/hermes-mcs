@@ -19905,7 +19905,7 @@ const RX_TEST_MEALS = {code: "1013044400000000", name: "１日３回朝昼夕食
 const RX_TEST_PRN = {code: "1050110000000000", name: "疼痛時　服用", forms: ["2", "4", "6", "9"], per_day: null, as_needed: true, site: 0};
 const RX_TEST_SKIN = {code: "2B72000000000000", name: "１日２回　塗布", forms: ["3", "6", "9"], per_day: 2, site: 3};
 function rxOfficial(items = [RX_TEST_AM], shortcuts = []) {
-  return {items: shortcuts, more: 0, master: {edition: "20251101", items}};
+  return {items: shortcuts, more: 0, master: {edition: "20251101", listed: false, items}};
 }
 function rxElectronicLine(drug_name = "合成錠", fields = {}) {
   const {form = "1", entry = form === "1" ? RX_TEST_AM : form === "2" ? RX_TEST_PRN : form === "3" ? RX_TEST_SKIN :
@@ -22839,8 +22839,12 @@ async function checkPrescriptionUsageRecovery() {
     usage.focus(); h.press(form, "ArrowDown"); await settle();
     assert.match(content(rp.querySelector(".rx-usage-status")), /再検索/);
     assert.equal(rp.querySelector(".rx-usage-choice"), null);
-    h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([RX_TEST_PRN]);
+    const listed = rxOfficial([RX_TEST_PRN]);
+    listed.master.listed = true;
+    h.answers["hc/pharmacy/usage-candidates"] = listed;
     h.press(form, "ArrowDown"); await settle();
+    assert.ok(rp.querySelector(".rx-usage-choice"));
+    assert.equal(rp.querySelector(".rx-usage-other"), null);
     h.press(form, "ArrowDown"); h.press(form, "Enter");
     assert.ok(document.activeElement === rp.inputs.times);
     assert.equal(rp.inputs.times.value, "10");

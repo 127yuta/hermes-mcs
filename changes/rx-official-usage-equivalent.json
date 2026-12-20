@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "正式用法に一致する読みや表記を未収載扱いで登録しない",
+  "summary": "正式用法と同じ読みや「毎食」「寝る前」を含む同じ意味の表記が一致するときは、正式な候補を選べます。未収載の原文としては保存しません。",
+  "details": [
+    "対象は完全に一致する名称・読み・コードです。部分一致の候補だけでは自動選択しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_directions.py",
+    "mcs/homecare/pharmacy/pharmacy_usage_master.py",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "tests/homecare/test_pharmacy_direction_constraints.py",
+    "tests/homecare/test_pharmacy_usage_preset_search.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

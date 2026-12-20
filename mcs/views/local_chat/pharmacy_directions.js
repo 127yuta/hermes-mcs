@@ -86,7 +86,7 @@ function rxUsageSearch(usage, form, choose, status, id) {
       if (!exactNumber && !exactCode) {
         for (const item of numbers.filter(item => rxUsageKey(item.text) !== key).slice(0, query ? 4 : 20)) shortcut(item);
       }
-      if (query && !exactCode && !/^[0-9]+$/.test(key) && !entries.some(item => rxUsageKey(item.name) === key)) {
+      if (query && !exactCode && !/^[0-9]+$/.test(key) && data.master.listed === false) {
         append("該当なし・原文を使用", query, () => choose({code: RX_EP_DUMMY, name: query}), "rx-usage-other");
       }
       menu.replaceChildren(...options);

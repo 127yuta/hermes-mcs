@@ -6,6 +6,20 @@ import pharmacy_usage_master as master
 from rx_testkit import line
 
 
+@pytest.mark.parametrize("usage,listed", [
+    ("１日１回　点眼", True), ("１ニチ１カイ　テンガン", True), ("1にち1かい てんがん", True),
+    ("1日3回毎食後 服用", True), ("1日3回毎 食後 服用", True),
+    ("2h71000000000000", True), (master.DUMMY_CODE, True), ("毎食後", False), ("テンガン", False), ("合成の未収載用法", False),
+])
+def test_dummy_requires_unlisted_text(usage, listed):
+    row = line(form="3", usage=usage, code=master.DUMMY_CODE, days=None)
+    cleaned, errors = row.copy(), []
+    directions.clean(row, cleaned, errors)
+    assert ("direction.code" in errors) is listed
+    assert cleaned["usage"] == usage
+    assert cleaned["direction"]["code"] == master.DUMMY_CODE
+
+
 def _check(code, form, *, site="", extra=(), **fields):
     supplements = [{"kind": "5", "text": text} for text in extra]
     if site:

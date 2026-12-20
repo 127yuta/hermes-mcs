@@ -91,16 +91,31 @@ def match_name(name: str) -> dict | None:
     return get(_by_name().get("".join(_normalize(name).split()))) if isinstance(name, str) else None
 
 
+def _expand(text):
+    return text.replace("毎食", "朝昼夕食").replace("寝ル前", "就寝前")
+
+
+@cache
+def _labels():
+    return frozenset(label for _, labels in _index().values() for label in labels if label)
+
+
+def is_listed(query: str) -> bool:
+    """Check a code, name or reading without choosing the entry on the user's behalf."""
+    if not isinstance(query, str):
+        return False
+    text = "".join(_normalize(query).split())
+    return text == DUMMY_CODE or text in _index() or _expand(text) in _labels()
+
+
 def search(query: str, limit: int = 12, *, form: str = "") -> list[dict]:
     """Find selectable candidates, without deriving a prescription or assigning a code."""
     if not isinstance(query, str) or type(limit) is not int or limit <= 0:
         return []
-    # Common queries and the office's standard shortcuts use 毎食. Expand the
-    # search term only. match_name and the write path always use the official text.
-    words = _normalize(query).replace("毎食", "朝昼夕食").replace("寝ル前", "就寝前").split()
+    words = _expand(_normalize(query)).split()
     if not words:
         return []
-    text = "".join(words)
+    text = _expand("".join(words))
     hits = []
     for code, (row, labels) in _index().items():
         exact = text == code or text in labels

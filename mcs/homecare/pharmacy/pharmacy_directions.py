@@ -191,8 +191,7 @@ def _direction(raw, name, errors):
     if not valid_text(name, 150):
         errors.append("usage")
     if code == master.DUMMY_CODE:
-        # A specific official name cannot become a local alias of the dummy code.
-        if isinstance(name, str) and master.match_name(name):
+        if master.is_listed(name):
             errors.append("direction.code")
     elif entry is None:
         errors.append("direction.code")

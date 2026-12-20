@@ -389,8 +389,10 @@ def _read_usage_candidates(db, params, ctx):
     _optional_id(params.get("exclude_id"))
     if patient_id is not None and rp_index is not None:
         records_get(db, "patient", patient_id)
-    result = usage_presets.candidates(db, params.get("q"))
-    result["master"] = {"edition": usage_master.EDITION, "items": usage_master.search(params.get("q"), form=form)}
+    query = params.get("q")
+    result = usage_presets.candidates(db, query)
+    result["master"] = {"edition": usage_master.EDITION, "items": usage_master.search(query, form=form),
+                        "listed": usage_master.is_listed(query)}
     return result
 
 

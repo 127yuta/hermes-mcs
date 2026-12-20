@@ -34,10 +34,17 @@ def test_master_search_uses_only_active_office_shortcuts_and_never_derives_a_cod
         result = _read(db, master="1", q=query)
         assert result == _read(db, q=query)
         assert result["items"] == expected and result["more"] == 0
-        assert result["master"] == {"edition": master.EDITION, "items": master.search(query)}
+        assert result["master"] == {"edition": master.EDITION, "items": master.search(query), "listed": False}
     assert _read(db, master="1", q="００５０２")["items"] == expected[1:]
     assert not _read(db, master="1", q="501")["items"]
     assert not _read(db, master="1", q="せいびー")["items"]
+
+
+def test_exact_reading_blocks_free_text_even_across_forms(db):
+    result = _read(db, master="1", q="１ニチ１カイ　テンガン", form="1")["master"]
+    assert result["listed"] is True
+    assert result["items"][0]["code"] == "2H71000000000000"
+    assert _read(db, master="1", q="テンガン")["master"]["listed"] is False
 
 
 def test_master_lookup_preserves_the_official_name_and_keeps_history_out(db, monkeypatch):
@@ -67,7 +74,7 @@ def test_master_lookup_preserves_the_official_name_and_keeps_history_out(db, mon
     assert result["items"] == []
     blank = _read(db, master="1", q="", **params)
     assert blank == _read(db, master="1") == _read(db, master="1", q="　")
-    assert blank["master"] == {"edition": master.EDITION, "items": []}
+    assert blank["master"] == {"edition": master.EDITION, "items": [], "listed": False}
     assert len(blank["items"]) == 20 and blank["more"] == 2
     assert all(set(item) == {"number", "text", "reading"} for item in blank["items"])
 
