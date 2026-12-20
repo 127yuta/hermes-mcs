@@ -1153,11 +1153,13 @@ async function checkMcsData() {
   assert.equal(badge({state: "partial", count: 0}), "シグナル 判定中"); assert.equal(badge({state: "partial", count: 1}), "シグナル 1+");
   assert.equal(badge({state: "failed", count: null}), "シグナル 取得失敗");
   run("state.project = 101; state.countBox = el('span'); state.countRequest = 0");
+  const savedShowView = sandbox.showView;
   let shown = null; run("showView = view => {globalThis.shownView = view;}"); // stubbed navigation
   sandbox.api = async kind => {assert.equal(kind, "counts"); return {open_signals: {state: "confirmed", count: 1}, replies: {state: "observed", requests: 1}};};
   await run("loadCounts()");
   const box = run("state.countBox");
   box.children[1].onclick(); shown = run("globalThis.shownView");
+  sandbox.showView = savedShowView;
   assert.equal(shown, "replies"); assert.equal(box.children[0].tagName, "button");
   sandbox.api = async () => {throw new Error("x");};
   await run("loadCounts()");
@@ -1413,6 +1415,30 @@ async function checkMcsData() {
   assert.ok(retried.includes("sources"), "and the matching posts again");
   assert.equal(findAll(byId("panel-view"), node => node.className === "read-problem").length, 0, "the one button repeated both reads");
   assert.match(content(byId("panel-view")), /合成の一致なし。/);
+  // A failed half of a shared retry stays visible even if the other half succeeds later.
+  {
+    const lostConnection = () => Object.assign(new Error("合成通信失敗"), {code: "connection_failed"});
+    sandbox.api = async kind => {
+      if (kind === "senders") await new Promise(setImmediate);
+      throw lostConnection();
+    };
+    await run("loadSearch()");
+    const search = run("state.search");
+    let finish;
+    sandbox.api = async kind => {
+      if (kind === "senders") throw lostConnection();
+      return new Promise(resolve => {finish = resolve;});
+    };
+    const retry = search.sourceError.querySelector("button").onclick();
+    await new Promise(setImmediate);
+    finish({state: "searched", items: [{text: "合成本文"}]});
+    await retry;
+    assert.match(content(search.box), /合成本文/);
+    assert.match(content(search.senderError), /投稿者名での検索はできませんでした/);
+    sandbox.api = async kind => {assert.equal(kind, "senders"); return {items: []};};
+    await search.senderError.querySelector("button").onclick();
+    assert.doesNotMatch(content(search.box), /合成通信失敗/);
+  }
   // Punctuation is a search word: it is searched, not refused.
   run("state.query = '、。'");
   sandbox.api = async (kind, params) => {assert.equal(params.q, "、。"); return kind === "senders" ? {items: [], next_cursor: null} : {state: "searched", items: [], notes: [], next_cursor: null, range_complete: true, empty: "合成の一致なし。"};};
@@ -2129,6 +2155,13 @@ async function checkIncrementalSearch() {
     assert.equal(current.scope.open, false);
     assert.match(current.scopeLabel.textContent, /未検索/);
     assert.doesNotMatch(content(current.box), /旧結果/);
+    const nextDate = "合成 開始:2026-10-03";
+    edit(post, nextDate);
+    run('showView("registered")'); await tick();
+    calls.splice(0);
+    run("showView(searchTab)"); await tick();
+    assert.deepEqual(calls.splice(0), [["sources", nextDate], ["senders", nextDate]]);
+    assert.equal(post.value, nextDate);
     edit(post, "旧"); await tick();
     edit(post, "別の患者"); run("stopPatientReads(); state.project = 202"); await tick();
     assert.deepEqual(calls, [["sources", "旧"], ["senders", "旧"]]);

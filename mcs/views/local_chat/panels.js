@@ -14,18 +14,25 @@ function stopPostSearch() {
   state.search?.controller?.abort();
   state.search = null;
 }
+function setPostQuery(query) {
+  state.query = query;
+  $("clear-search").hidden = !query;
+}
 function clearPostSearch() {
   stopPostSearch();
   clearSearchError();
-  state.query = "";
+  setPostQuery("");
   $("message-search").value = "";
-  $("clear-search").hidden = true;
   setSearchOpen(false);
 }
 function showView(key) {
   clearSearchError();
   if (key === "" && (state.query || $("message-search").value)) clearPostSearch();
-  else setSearchOpen(key === searchTab);
+  else {
+    // Switching tabs cancels the debounce. Keep the latest committed filter for the results tab.
+    if (!livePostSearch.composing()) setPostQuery($("message-search").value.trim());
+    setSearchOpen(key === searchTab);
+  }
   state.panel = key === searchTab ? "" : key;
   state.panelPage = 0; closeDetail(); loadMain();
 }
@@ -462,7 +469,9 @@ async function loadSearch(live = false) {
       }
       // One lost connection fails both reads. Say it once and let a single button repeat both.
       const shared = otherBox.firstElementChild;
-      if (error.code === "connection_failed" && shared?.searchKinds && shared.searchError === error.message) {
+      // A retry can fail before the other read replaces the previous shared notice.
+      if (error.code === "connection_failed" && shared?.searchKinds && !shared.searchKinds.has(kind) &&
+          shared.searchError === error.message) {
         shared.searchKinds.add(kind);
         shared.problemLabel.textContent = "検索できませんでした。";
         return null;

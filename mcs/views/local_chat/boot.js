@@ -250,8 +250,7 @@ function searchPosts(query, live = false) {
     state.search.live = false;
     return;
   }
-  state.query = query;
-  $("clear-search").hidden = !query;
+  setPostQuery(query);
   state.panel = "";
   closeDetail();
   return loadMain(null, {live});
