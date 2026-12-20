@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 import time
+import unicodedata
 
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 import homecare_records as records
@@ -701,6 +702,8 @@ def save_incident(db, values, *, actor, expected_version=None, incident_id=None)
             raise InvalidFields(["values"])
         require_actor(db, actor)
         before = incident(db, incident_id) if incident_id is not None else None
+        if before is not None and values.get("patient_id", before["patient_id"]) != before["patient_id"]:
+            raise InvalidFields(["patient_id"])
         merged = values if before is None else {field: before[field] for field in INCIDENT_FIELDS} | values
         row = _clean_incident(db, merged)
         now = time.time()
@@ -926,8 +929,47 @@ MCS共有の当日完了率: {rate}
 ※スタッフの負担、関係職種の声、見直しの目安、事務局の所見は手入力してください。"""
 
 
-def incident_report_text(db, incident_id):
+def _incident_fold(value):
+    """Keep original character positions so matching width, spacing and dakuten variants leaves other text intact."""
+    chars, positions = [], []
+    for index, char in enumerate(value):
+        for part in unicodedata.normalize("NFKD", char).casefold():
+            if not part.isspace():
+                chars.append("-" if part in "−‐‑" else part)
+                positions.append(index)
+    return "".join(chars), positions
+
+
+def _incident_redactor(patient, replacement):
+    secrets = {patient[key] for key in ("name", "kana", "address", "birth_date") if patient and patient[key]}
+    if patient and calendar_date(patient["birth_date"]):
+        year, mm, dd = patient["birth_date"].split("-")
+        secrets.add(year + mm + dd)
+        for month in {mm, str(int(mm))}:
+            for day in {dd, str(int(dd))}:
+                secrets.add(f"{year}年{month}月{day}日")
+                secrets.update(sep.join((year, month, day)) for sep in ("-", "/", "."))
+    keys = {_incident_fold(value)[0] for value in secrets} - {""}
+    pattern = re.compile("|".join(map(re.escape, sorted(keys, key=len, reverse=True)))) if keys else None
+
+    def redact(text):
+        if not text or not pattern:
+            return text or "＿＿"
+        folded, positions = _incident_fold(text)
+        output, start = [], 0
+        for match in pattern.finditer(folded):
+            output.extend((text[start:positions[match.start()]], replacement))
+            start = positions[match.end() - 1] + 1
+        return "".join(output) + text[start:]
+
+    return redact
+
+
+def incident_report_text(db, incident_id, *, patient_id=None, expected_version=None):
     row = incident(db, incident_id)
+    if patient_id is not None and row["patient_id"] != patient_id:
+        raise ValueError("not_found")
+    records.require_same_version(row, expected_version, optional=True)
     management_no = ""
     backup_pharmacy_name = ""
     patient_row = None
@@ -935,14 +977,7 @@ def incident_report_text(db, incident_id):
         management_no = (profile_of(db, row["patient_id"]) or {}).get("management_no", "")
         backup_pharmacy_name = (enrollment_of(db, row["patient_id"]) or {}).get("backup_pharmacy_name", "")
         patient_row = get(db, "patient", row["patient_id"])
-    replacement = management_no or "対象患者"
-    def deidentified(text):
-        value = text or "＿＿"
-        if patient_row is not None:
-            for secret in (patient_row["name"], patient_row["address"], patient_row["birth_date"]):
-                if secret:
-                    value = value.replace(secret, replacement)
-        return value
+    deidentified = _incident_redactor(patient_row, management_no or "対象患者")
     kinds = {"accident": "事故", "near_miss": "ヒヤリハット", "complaint": "苦情", "privacy": "個人情報の誤送信・漏洩"}
     scenes = {"request": "依頼・受付", "visit": "訪問・指導", "dispensing": "調剤・交付", "mcs": "MCS共有", "billing": "報告・請求", "other": "その他"}
     impacts = {"none": "なし", "minor": "軽微", "treatment_required": "治療を要した", "unknown": "不明"}
@@ -951,7 +986,7 @@ def incident_report_text(db, incident_id):
 報告薬局: ＿＿＿＿　報告者: ＿＿＿＿　連絡先: ＿＿＿＿
 
 種別: {kinds[row['incident_kind']]}
-発生日時: {row['occurred_at'] or '＿＿'}
+発生日時: {deidentified(row['occurred_at'])}
 患者（管理番号）: {management_no or '＿＿'}
 関係した薬局: 基幹薬局: ＿＿＿＿／協力薬局: {backup_pharmacy_name or '＿＿＿＿'}
 発生した場面: {scenes[row['scene']]}

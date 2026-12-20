@@ -200,39 +200,65 @@ function coopIncidentForm(patientId, record, onSaved) {
     {fixed: {patient_id: patientId}, createLabel: "記録する", idField: "incident_id", request: coopWrite("incident", "incident_id")});
 }
 
-// The text is read first, so a browser may refuse the clipboard write as no longer tied to the click (Safari).
-// Then the fetched text is shown read-only to select by hand, as the prescription copy does.
-async function copyCoopTemplate(button, area, params) {
+// A later copy, even from another row, supersedes an outstanding read.
+let coopCopyTurn = 0;
+async function copyCoopTemplate(button, area, params, label) {
+  if (button.disabled) return;
+  const turn = ++coopCopyTurn, actor = hc.actor, view = hc.view, patient = hc.patient;
+  const current = () => turn === coopCopyTurn && actor === hc.actor && view === hc.view && patient === hc.patient &&
+    button.isConnected && !button.closest("[hidden], details:not([open])");
+  const incident = params.kind === "incident_report";
+  const stale = "報告の対象か内容が変わりました。写していません。画面を更新して確認してください。";
+  const read = async () => {
+    const doc = await api("hc/pharmacy/cooperation/template", params);
+    if (!doc?.text || (incident && (doc.kind !== params.kind || doc.patient_id !== params.patient ||
+        doc.incident_id !== params.incident || !Number.isInteger(doc.version) || doc.version !== params.version))) {
+      throw new Error(stale);
+    }
+    return doc.text;
+  };
   button.disabled = true;
-  const old = button.textContent;
   area.replaceChildren();
-  let text;
   try {
-    text = (await api("hc/pharmacy/cooperation/template", params)).text;
-  } catch (error) {
-    button.disabled = false;
-    fail(error);
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(text);
-    button.textContent = "写しました";
-    setTimeout(() => {button.textContent = old;}, 1600);
-  } catch {
-    if (area.isConnected) {
+    const text = await read();
+    if (!current()) return;
+    if (incident) {
+      const accepted = await reviewAction({title: "報告文を写しますか？",
+        fields: [rxPatient(params.patient), ["記録番号", String(params.incident)]],
+        description: "氏名・住所・生年月日などが文面に残っていないか確認してください。個人を特定できる情報が残っていたら「戻る」を選んでください。",
+        controls: [reviewField("写す文面", el("textarea", null, "", {readOnly: true, rows: 12, value: text}))],
+        accept: "確認して写す"});
+      if (!accepted || !current()) return;
+      // The management number or patient details can change without editing this incident.
+      if (await read() !== text) throw new Error(stale);
+      if (!current()) return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      if (!current()) return;
+      // Browsers can refuse a write after a read. Offer the same reviewed text for manual selection.
       const field = el("textarea", null, "rx-selectable", {readOnly: true, rows: 6, value: text});
       const close = el("button", "写す文面を閉じる", "text-button", {type: "button"});
       close.onclick = () => {area.replaceChildren(); button.focus();};
       area.append(el("p", "クリップボードに入れられませんでした。枠の文字を選択してコピーしてください。", "state-note", {role: "status"}),
         reviewField("写す文面", field), close);
       field.focus(); field.select();
+      return;
     }
+    if (!current()) return;
+    button.textContent = "写しました";
+    setTimeout(() => {button.textContent = label;}, 1600);
+  } catch (error) {
+    if (current()) area.replaceChildren(el("p", incident && ["not_found", "version_conflict"].includes(error.code)
+      ? stale : error.message, "state-note", {role: "alert"}));
   } finally {button.disabled = false;}
 }
 function coopTemplateButton(label, params) {
-  const box = el("span", null, "coop-copy"), button = el("button", label, "text-button"), area = el("div", null, "rx-output coop-copy-output");
+  const box = el("span", null, "coop-copy actor-restricted"), button = el("button", label, "text-button"), area = el("div", null, "rx-output coop-copy-output");
+  box.refreshActor = () => {++coopCopyTurn; area.replaceChildren(); button.textContent = label;};
   button.type = "button";
-  button.onclick = () => copyCoopTemplate(button, area, params);
+  button.onclick = () => copyCoopTemplate(button, area, params, label);
   box.append(button, area);
   return box;
 }
@@ -393,7 +419,8 @@ function coopPatientSection(patientId, current, readPart = api) {
     const incidentRow = row => expandRow([row.occurred_at || "—", COOP_INCIDENT_KIND[row.incident_kind] || row.incident_kind, COOP_INCIDENT_SCENE[row.scene] || row.scene, COOP_REPORT_STATE[row.report_state] || row.report_state],
       () => {
         const wrap = el("div"), line = el("div", null, "hc-inline");
-        line.append(coopTemplateButton("報告文を写す", {kind: "incident_report", incident: row.incident_id}));
+        line.append(coopTemplateButton("報告文を写す", {kind: "incident_report", incident: row.incident_id,
+          patient: patientId, version: row.version}));
         wrap.append(line, coopIncidentForm(patientId, row, reload));
         return wrap;
       }, 4);

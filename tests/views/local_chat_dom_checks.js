@@ -12685,6 +12685,66 @@ async function checkLoopAdoptionCard() {
   assert.equal(sent.loop_match_confirmed, true);
   run('hc.resident = false; hc.user = null; hc.enabled = false; state.project = null');
 }
+async function checkCoopCopySafety() {
+  const run = code => vm.runInContext(code, sandbox);
+  const hc = run("hc"), saved = {actor: hc.actor, patient: hc.patient, view: hc.view};
+  const {navigator, api, reviewAction} = sandbox;
+  const copied = [];
+  hc.actor = 1; hc.patient = 11;
+  sandbox.navigator = {clipboard: {async writeText(text) {copied.push(text);}}};
+  const copy = () => run('coopTemplateButton("写す", {kind:"plan_share", patient:11})');
+  try {
+    for (const cause of ["actor", "patient", "view", "remove", "later"]) {
+      const item = copy(), trigger = item.querySelector("button");
+      let finish;
+      sandbox.api = () => new Promise(resolve => {finish = resolve;});
+      const first = trigger.onclick();
+      if (cause === "remove") trigger.remove();
+      else if (cause === "later") {
+        sandbox.api = async () => ({text: "合成の新しい文面"});
+        await copy().querySelector("button").onclick();
+      } else hc[cause]++;
+      finish({text: "合成の古い文面"});
+      await first;
+      if (["actor", "patient", "view"].includes(cause)) hc[cause]--;
+      assert.equal(item.querySelector("textarea"), null);
+    }
+    assert.deepEqual(copied, ["合成の新しい文面"]);
+    const args = {kind: "incident_report", patient: 11, incident: 22, version: 3};
+    const doc = {kind: args.kind, patient_id: 11, incident_id: 22, version: 3, text: "合成の事故報告"};
+    let accepted = false, reads = 0, reviews = 0;
+    sandbox.api = async (_, params) => {assert.deepEqual(params, args); reads++; return doc;};
+    sandbox.reviewAction = async options => {
+      assert.match(options.description, /個人を特定/);
+      assert.equal(options.controls[0].querySelector("textarea").value, doc.text);
+      reviews++; return accepted;
+    };
+    const incident = run("coopTemplateButton")("事故", args);
+    const request = () => incident.querySelector("button").onclick();
+    await request();
+    assert.deepEqual([reads, reviews, copied.length], [1, 1, 1], "dismissal leaves the clipboard alone");
+    accepted = true;
+    await request();
+    assert.deepEqual([reads, reviews, copied.length, copied.at(-1)], [3, 2, 2, doc.text]);
+    for (const wrong of [{version: 4}, {patient_id: 12}, {incident_id: 23}, {text: "合成の変更"}]) {
+      let count = 0;
+      sandbox.api = async () => (++count === 1 ? doc : {...doc, ...wrong});
+      await request();
+      assert.match(content(incident), /写していません/);
+      assert.equal(copied.length, 2);
+    }
+    sandbox.api = async () => doc;
+    sandbox.navigator.clipboard.writeText = async () => {throw new Error("NotAllowedError");};
+    await request();
+    assert.equal(incident.querySelector("textarea").value, doc.text);
+    hc.actor = 2; incident.refreshActor();
+    assert.equal(incident.querySelector("textarea"), null);
+  } finally {
+    Object.assign(hc, saved); Object.assign(sandbox, {api, reviewAction});
+    if (navigator) sandbox.navigator = navigator; else delete sandbox.navigator;
+  }
+}
+
 async function checkCooperationScreens() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   if (!run("Boolean(hc.modules.pharmacy)")) return;
@@ -12729,6 +12789,7 @@ async function checkCooperationScreens() {
   assert.equal(button(main, "合成 花子"), null);
   run('hc.scope = "all"; hc.scopeResolved = null');
   sandbox.setScreen = savedSetScreen;
+  await checkCoopCopySafety();
   // A refused clipboard write leaves the fetched text selectable by hand.
   const savedNavigator = sandbox.navigator, savedApi = sandbox.api;
   sandbox.navigator = {clipboard: {async writeText() {throw new Error("NotAllowedError");}}};

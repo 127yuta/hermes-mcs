@@ -715,6 +715,42 @@ def test_profile_contact_incident_and_performance_api_roundtrip(db):
     assert "ヒヤリハット" in template["text"]
 
 
+def test_incident_copy_checks_patient_and_version_and_keeps_original_text(db):
+    actor = pharmacist(db)["staff_id"]
+    person = records.create(db, "patient", {"name": "合成 花子", "kana": "ゴウセイ ハナコ", "phone": "0",
+                                           "birth_date": "1981-02-03", "address": "合成町9-8"},
+                            actor=actor, registry=REGISTRY)["patient_id"]
+    other = patient(db, actor, name="合成 別人")["patient_id"]
+    cooperation.save_profile(db, {"patient_id": person, "management_no": "A001"}, actor=actor)
+    values = {"patient_id": person, "summary": "合成　花子、合成花子の合成町９−８を確認（Ａ錠）",
+              "response": "本人 ｺﾞｳｾｲ ﾊﾅｺ 1981/02/03", "cause": "１９８１年２月３日",
+              "prevention": "1981.2.3、1981-02-03", "occurred_at": "合成 花子 12時"}
+    saved = cooperation.save_incident(db, values, actor=actor)
+    target = {"kind": "incident_report", "incident": str(saved["incident_id"]),
+              "patient": str(person), "version": str(saved["version"])}
+
+    def read(**changes):
+        return pharmacy_api.read(db, "cooperation/template", target | changes)
+
+    report = read()
+    assert (report["incident_id"], report["patient_id"], report["version"]) == (saved["incident_id"], person, 1)
+    assert "A001、A001のA001を確認（Ａ錠）" in report["text"]
+    assert "本人 A001 A001" in report["text"] and "発生日時: A001 12時" in report["text"]
+    assert "再発防止策: A001、A001" in report["text"] and "１９８１" not in report["text"]
+    assert cooperation.incident_report_text(db, saved["incident_id"]) == report["text"]
+    with pytest.raises(ValueError, match="not_found"):
+        read(patient=str(other))
+    for wrong in (other, None):
+        with pytest.raises(records.InvalidFields):
+            cooperation.save_incident(db, {"patient_id": wrong}, incident_id=saved["incident_id"],
+                                      expected_version=1, actor=actor)
+    assert cooperation.incident(db, saved["incident_id"]) == saved
+    cooperation.save_incident(db, {"summary": "合成の訂正"}, incident_id=saved["incident_id"], expected_version=1, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        read()
+    assert "合成の訂正" in read(version="2")["text"]
+
+
 def test_cooperation_rows_survive_upgrade_to_profiles(tmp_path):
     folder = tmp_path / "pharmacy-0014"
     folder.mkdir()

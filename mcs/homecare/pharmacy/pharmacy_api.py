@@ -460,6 +460,13 @@ def _read_cooperation_template(db, params, ctx):
     kind = params.get("kind") or ""
     if kind not in templates.KINDS:
         raise ValueError("bad_request")
+    if kind == "incident_report" and ("patient" in params or "version" in params):
+        patient = _id(params.get("patient"))
+        incident = _id(params.get("incident"))
+        version = _id(params["version"]) if "version" in params else None
+        text = cooperation.incident_report_text(db, incident, patient_id=patient, expected_version=version)
+        return {"kind": kind, "label": templates.KINDS[kind], "text": text,
+                "patient_id": patient, "incident_id": incident, "version": version}
     patientless = {"settlement", "performance_report", "incident_report"}
     return {"kind": kind, "label": templates.KINDS[kind],
             "text": templates.render(db, kind,
