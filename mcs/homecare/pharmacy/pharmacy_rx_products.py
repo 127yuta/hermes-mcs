@@ -107,9 +107,10 @@ def _unit_error(line, item):
     return None
 
 
-def validate(lines, bad):
+def validate(lines, bad, *, identities=None):
     """Check one prescription in one approved lookup. Return positions requiring a check against the original.
 
+    When requested, collect visible product details from the same lookup for the review digest.
     Only receipt medicine codes are indexed. Other systems and unknown products still require
     original transcription. The published patient-choice exclusions also apply without a dictionary.
     """
@@ -131,6 +132,10 @@ def validate(lines, bad):
     unverified = []
     for position, prefix, line in products:
         item = known.get(line["drug_code"], {}) if line["code_system"] == "mhlw_medicine" else {}
+        if item and identities is not None:
+            form = item.get("form_code")
+            identities[line["drug_code"]] = (item.get("generic_name") or "", item.get("unit") or "",
+                                              form if form in _MASTER_FORM.values() else "", item.get("generic") is True)
         if not (item.get("unit") or "").strip():
             unverified.append(position)
         if item and item["name"] != line["drug_name"]:

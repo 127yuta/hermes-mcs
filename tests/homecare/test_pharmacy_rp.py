@@ -561,6 +561,32 @@ def test_another_change_to_the_comparison_partner_requires_a_new_review(ledger, 
     assert accepted["record"]["version"] == (2 if editing else 1)
 
 
+def test_review_binds_selected_product_details_only(ledger, monkeypatch):
+    import drug_catalog
+    db, actor, pid = ledger
+    values = _new(pid, [_rp_line("合成薬", 1)])
+    item = {"name": "合成薬", "unit": "錠", "generic_name": "合成成分甲", "form_code": "1"}
+    calls = []
+
+    def lookup(cfg, codes):
+        calls.append(codes)
+        return {"690000001": item}
+
+    monkeypatch.setattr(drug_catalog, "lookup_many", lookup)
+    preview = rx.draft(db, values)
+    assert "product_identities" not in preview
+    item["generic_name"] = "合成成分乙"
+    with pytest.raises(records.InvalidFields) as raised, homecare_store.transaction(db):
+        rx.create_tx(db, values, actor=actor, expected_digest=preview["digest"])
+    assert raised.value.fields == ["expected_digest"]
+    assert calls == [{"690000001"}] * 2
+    current = rx.draft(db, values)
+    item["source_edition"] = {"dict_id": "別版"}
+    with homecare_store.transaction(db):
+        saved = rx.create_tx(db, values, actor=actor, expected_digest=current["digest"])
+    assert saved["lines"] == current["lines"]
+
+
 def test_review_covers_normalized_header_doses_and_verification_in_both_writes(ledger, monkeypatch):
     import drug_catalog
     db, actor, pid = ledger

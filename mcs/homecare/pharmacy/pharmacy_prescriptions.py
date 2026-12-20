@@ -66,13 +66,15 @@ def _clean(db, values):
         bad.extend(rp.rp_errors(cleaned))
     if not bad:
         directions.check_supplements(cleaned, bad)
-    unverified = products.validate(cleaned, bad) if not bad else []
+    identities = {}
+    unverified = products.validate(cleaned, bad, identities=identities) if not bad else []
     groups, mixes = [], []
     if not bad:
         groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), cleaned, bad)
     if bad:
         raise InvalidFields(bad)
-    return row, cleaned, {"prep_groups": groups, "mixes": mixes, "unverified_products": unverified}
+    return row, cleaned, {"prep_groups": groups, "mixes": mixes, "unverified_products": unverified,
+                          "product_identities": identities}
 
 
 def _line_value(line, field, blank):
@@ -492,7 +494,8 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
                                      expected_previous_key=expected_previous_key)
     source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
     digest = _review_digest(prescription_id, copied_from, row, lines, prep, selection)
-    return {**row, "prescription_id": prescription_id, "source_id": source_id, "lines": lines, **prep,
+    return {**row, "prescription_id": prescription_id, "source_id": source_id, "lines": lines,
+            "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
             "rp_numbers": rp.rp_numbers(lines), "digest": digest, "selection": selection}
 
 
