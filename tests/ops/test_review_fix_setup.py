@@ -60,6 +60,24 @@ def test_explicit_project_ids_clear_the_automatic_scope_first(monkeypatch):
     assert scope == [(f"{SETTINGS}.project_ids_auto", "false"), (f"{SETTINGS}.project_ids", "[101]")]
 
 
+@pytest.mark.parametrize("transport", ["slack", "discord"])
+def test_standalone_explicit_ids_replace_automatic_access_on_reconfiguration(monkeypatch, transport):
+    from adapters.common import projects
+
+    monkeypatch.setattr(projects, "_snapshot_projects", lambda path: {101, 202})
+    scope = {"project_ids_auto": True, "project_ids": []}
+    cfg = {"runtime_mode": "standalone", "notify": {"interactive": transport, transport: scope}}
+    setup_integration._init_standalone_grants(cfg, _args(plugin_profile=None), None)
+    assert projects.project_allowed(scope, 202) and projects.summary_scope(scope) is None
+
+    args = _args(plugin_profile=None, plugin_project_ids="101")
+    setup_integration._init_standalone_grants(cfg, args, [101])
+    assert scope["project_ids_auto"] is False
+    assert projects.project_allowed(scope, 101)
+    assert not projects.project_allowed(scope, 202)
+    assert projects.summary_scope(scope) == [101]
+
+
 def test_failed_scope_clear_does_not_write_explicit_ids(monkeypatch):
     written = _hermes(monkeypatch, {f"{SETTINGS}.project_ids_auto": "true", f"{SETTINGS}.project_ids": "[]"})
     monkeypatch.setattr(setup_integration, "_hermes_config_set",

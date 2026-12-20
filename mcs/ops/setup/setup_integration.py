@@ -648,9 +648,11 @@ def _init_standalone_grants(cfg: dict, args, standalone_projects) -> None:
                 transport != "discord"
                 and key in ("allowed_chat_ids", "allowed_role_ids")):
             ignored.append("--plugin-" + flag[7:].replace("_", "-"))
+        elif key == "project_ids":
+            # As in Hermes, an explicit list replaces the automatic grant.
+            scope.update(project_ids=standalone_projects, project_ids_auto=False)
         else:
-            scope[key] = standalone_projects if key == "project_ids" \
-                else _csv_list([value])
+            scope[key] = _csv_list([value])
     if ignored:
         print(f"init: {', '.join(ignored)} は standalone では適用されません"
               " — カード権限は config.json の notify.<transport> に設定してください")

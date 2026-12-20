@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "MCS単独運用で閲覧対象を指定したプロジェクトに絞れるよう修正",
+  "summary": "SlackとDiscordのどちらか一方を使い、全患者を自動で対象にしていた場合、mcs setup init で --plugin-project-ids を指定しても、指定外の患者が閲覧・操作や集計の対象に残っていました。対象のIDを指定すると、自動設定をオフにします。",
+  "upgrade": "単独運用で以前に --plugin-project-ids で対象を絞った方は、設定を確認してください。project_ids_auto が true のままなら、更新後に同じIDを指定して設定をやり直してください。更新だけでは保存済みの権限は変わりません。",
+  "details": [
+    "対象のIDを指定しない場合は、既存の自動設定を維持します。初回設定の既定値やHermes連携の動作は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/setup/setup_integration.py",
+    "tests/ops/test_review_fix_setup.py"
+  ]
+}
