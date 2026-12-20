@@ -1927,7 +1927,16 @@ function mountHandoverTab(container) {
 
 // ---------- Patient sheet and today ----------
 
-function patientCollabCard(patient, current) {
+function readPatientCollab(patient) {
+  if (!notifEnabled() || !scopeAllowsPatient(patient)) return null;
+  const actor = hc.actor;
+  const result = patientApi("hc/patient-collab", {actor, patient});
+  // A failed or superseded sheet may never mount the card that handles this rejection.
+  result.catch(() => {});
+  return {actor, result};
+}
+
+function patientCollabCard(patient, current, initialRead = null) {
   if (!hc.enabled || hc.readOnly || !patient?.patient_id) return null;
   const body = el("div", null, "sheet-collab-body");
   let loadSeq = 0;
@@ -1938,10 +1947,14 @@ function patientCollabCard(patient, current) {
       body.replaceChildren(operatorPrompt());
       return;
     }
-    const active = () => seq === loadSeq && hc.actor === actor && current() && body.isConnected;
+    const active = () => seq === loadSeq && hc.actor === actor && current() && body.isConnected &&
+      notifEnabled() && scopeAllowsPatient(patient.patient_id);
     body.replaceChildren(buildLoadingSkeleton(2, {compact: true, label: "連絡とタスクを読み込んでいます…"}));
     try {
-      const data = await api("hc/patient-collab", {actor, patient: patient.patient_id});
+      const read = seq === 1 && initialRead?.actor === actor ? initialRead : readPatientCollab(patient.patient_id);
+      initialRead = null;
+      if (!read) return;
+      const data = await read.result;
       if (!active()) return;
       if (data.patient_id !== patient.patient_id ||
           ![data.messages, data.tasks].every(items => Array.isArray(items) && items.every(item => item.patient_id === patient.patient_id))) {

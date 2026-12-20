@@ -15257,9 +15257,15 @@ async function checkSheetProgress(base) {
   const details = {patient: {patient_id: 1, version: 2}, mcs, sheet_revision: overview.sheet_revision, team: [],
     next_visits: [], recent_visits: [], professionals: [], files: [], modules: {}};
   let finish, fail, full = 0;
+  const previousController = sandbox.AbortController;
+  old.actor = home.actor;
+  const reads = [];
   try {
     Object.assign(home, {scope: "mine", scopeResolved: {patients:[1], projects:[]}, enabled: true, readOnly: true});
-    sandbox.api = async (kind, params) => {
+    sandbox.api = async (kind, params, options) => {
+      if (kind === "hc/patient-collab") {
+        return new Promise((resolve, reject) => reads.push({resolve, reject, signal: options.signal}));
+      }
       assert.equal(kind, "hc/sheet");
       assert.equal(params.scope, "mine");
       if (params.part === "overview") return overview;
@@ -15305,12 +15311,31 @@ async function checkSheetProgress(base) {
     finish({...details, patient: {patient_id: 9, version: 2}}); await wrong.ready;
     assert.equal(home.patient, null);
     assert.doesNotMatch(content(panel), /合成の注意/);
+    assert.equal(reads.length, 0);
+    sandbox.AbortController = AbortController;
+    Object.assign(home, {actor: 1, readOnly: false});
+    const interrupted = await open();
+    assert.equal(reads.length, 1, "collaboration starts while details are pending");
+    const oldFinish = finish;
+    const partial = await open();
+    assert.ok(reads[0].signal.aborted);
+    oldFinish(details);
+    reads[0].resolve({patient_id: 1, messages: [], tasks: []});
+    await interrupted.ready;
+    reads[1].reject(new Error("合成の連絡取得失敗"));
+    await new Promise(setImmediate);
+    finish(details); await partial.ready;
+    assert.ok(panel.querySelector(".sheet-related"));
+    assert.match(content(panel), /連絡とタスクを読み込めませんでした/);
     const late = await open();
     run("hcScreen()");
     panel.replaceChildren("移動先");
+    reads[2].reject(new Error("合成の遅延失敗"));
     finish(details); await late.ready;
     assert.equal(content(panel).trim(), "移動先");
   } finally {
+    run("stopPatientReads()");
+    sandbox.AbortController = previousController;
     sandbox.api = prev;
     Object.assign(home, old);
   }

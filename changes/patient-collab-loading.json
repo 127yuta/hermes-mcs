@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "患者詳細と連絡・タスクを並行して取得",
+  "summary": "患者概要で本人を確認した後、訪問などの詳細と連絡・タスクを同時に読み込み、表示までの待ち時間を短くします。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["患者を切り替えると前の患者の連絡・タスクの取得も中止します。", "詳細の照合後に連絡・タスクを表示します。連絡・タスクの取得に失敗しても、訪問などの詳細は確認できます。"],
+  "refs": ["mcs/views/local_chat/homecare.js", "mcs/views/local_chat/collab.js", "tests/views/local_chat_dom_checks.js"]
+}

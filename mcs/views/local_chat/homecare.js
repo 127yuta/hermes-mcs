@@ -1347,6 +1347,7 @@ async function drawSheet(data, current, pending, full) {
       el("p", sections + "を読込中…", "hc-quiet is-loading", {role: "status"}),
       el("span", null, "skel-line skel-line-body", {"aria-hidden": "true"}),
       el("span", null, "skel-line skel-line-short", {"aria-hidden": "true"}));
+    const collabRead = typeof readPatientCollab === "function" ? readPatientCollab(id) : null;
     let details;
     try {
       details = await patientApi("hc/sheet", scopeParams({patient: id, part: "details"}));
@@ -1370,7 +1371,7 @@ async function drawSheet(data, current, pending, full) {
       return drawPatient(id, "sheet", current, "", null, true);
     }
     loading.remove();
-    completeSheet(layout, {...details, patient}, current, pending);
+    completeSheet(layout, {...details, patient}, current, pending, collabRead);
   }
   return read();
 }
@@ -1409,7 +1410,7 @@ function sheetOverview(data, current) {
   return {grid, overview, go, jump};
 }
 
-function completeSheet({grid, overview, go, jump}, data, current, pending) {
+function completeSheet({grid, overview, go, jump}, data, current, pending, collabRead) {
   const {patient} = data;
   const visits = [];
   if (data.next_visits.length) {
@@ -1439,7 +1440,7 @@ function completeSheet({grid, overview, go, jump}, data, current, pending) {
   if (conversations.querySelector(".sheet-brief")) jump("MCSの変化", conversations);
   jump("訪問", visitCard);
   if (typeof patientCollabCard === "function") {
-    const collab = patientCollabCard(patient, current);
+    const collab = patientCollabCard(patient, current, collabRead);
     if (collab) grid.append(collab);
   }
   const related = el("div", null, "sheet-related");
