@@ -168,17 +168,14 @@ def _by_source(prescriptions):
     spelling, marked so the reader can tell a confirmed link from a bare text."""
     groups = {}
     for row in prescriptions:
-        if row["_source_key"] is not None:
-            key, linked = f"source:{row['_source_key']}", True
-        else:
-            key, linked = f"text:{row['institution']}|{row.get('department') or ''}", False
-        groups.setdefault((key, linked), []).append(row)
+        groups.setdefault(_source_group_key(row), []).append(row)
     out = []
-    for (key, linked), rows in sorted(groups.items()):
+    for key, rows in sorted(groups.items()):
         expected, basis = _next_detail(rows)
         if expected is None:
             continue
-        out.append({"key": key, "linked": linked, "institution": rows[-1].get("institution") or "",
+        out.append({"key": key, "linked": rows[-1]["_source_key"] is not None,
+                    "institution": rows[-1].get("institution") or "",
                     "expected": expected, "basis": basis})
     return out
 

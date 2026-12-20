@@ -116,6 +116,25 @@ def test_per_source_readings_split_institutions(world):
     assert all(item["linked"] for item in reading["by_source"]), "entered prescriptions link their sources"
 
 
+def test_unlinked_sources_keep_institution_and_department_separate(world):
+    """台帳に未接続の旧処方でも、医院名や診療科に区切りが含まれる別の処方元を混ぜない。"""
+    db, actor, pid = world
+    owners = {}
+    for institution, department, days in [("合成病院|東", "内科", 28), ("合成病院", "東|内科", 7)]:
+        row = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": institution,
+                                        "department": department, "lines": [_line("合成薬", days, "2026-01-01")]},
+                                   actor=actor)
+        owners[institution] = row["prescription_id"]
+    db.execute("UPDATE pharmacy_prescriptions SET source_id=NULL WHERE patient_id=?", (pid,))
+    reading = expected.expected_with_width(db, pid)
+    assert reading["expected"] == "2026-01-29"
+    items = reading["by_source"]
+    assert len(items) == len({item["key"] for item in items}) == 2
+    assert all(not item["linked"] for item in items)
+    assert {item["institution"]: (item["expected"], item["basis"]["prescription_id"]) for item in items} == {
+        "合成病院|東": ("2026-01-29", owners["合成病院|東"]), "合成病院": ("2026-01-08", owners["合成病院"])}
+
+
 def _count_queries(db, fn):
     statements = []
     def tracer(sql):
