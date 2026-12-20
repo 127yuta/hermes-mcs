@@ -63,6 +63,10 @@ function rxMenu(form) {
     if (!open) return false;
     const {entries} = open;
     const at = entries.findIndex(entry => entry.button === document.activeElement);
+    if (at < 0 || event.target !== entries[at].button) {
+      close(false);
+      return false;
+    }
     if (event.key === "Escape" || event.key === "Tab") {
       if (event.key === "Escape") event.preventDefault();
       close(event.key === "Escape");
@@ -78,7 +82,7 @@ function rxMenu(form) {
       return true;
     }
     // Enter or Space on a focused item runs that item; a letter runs its shortcut.
-    if ((event.key === "Enter" || event.key === " ") && !event.altKey && at >= 0) {
+    if ((event.key === "Enter" || event.key === " ") && !event.altKey) {
       event.preventDefault();
       entries[at].button.click();
       return true;
@@ -88,7 +92,7 @@ function rxMenu(form) {
     return false;
   };
   form.addEventListener("focusout", event => {
-    if (open && event.relatedTarget && !open.node.contains(event.relatedTarget)) close(false);
+    if (open && !open.node.contains(event.relatedTarget)) close(false);
   });
   return {show, close, key, isOpen: () => Boolean(open)};
 }

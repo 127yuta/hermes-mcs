@@ -859,8 +859,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // ---- Keys: one listener for the whole workspace (design 3.4).
   form.addEventListener("keydown", event => {
-    if (menu.key(event)) return;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (menu.key(event)) return;
     const target = event.target || document.activeElement;
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {event.preventDefault(); submit(); return;}
     if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {

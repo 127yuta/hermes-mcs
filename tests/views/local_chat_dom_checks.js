@@ -24503,6 +24503,23 @@ async function checkPrescriptionPrepFollows() {
     assert.equal(h.run("typeof rxRowAction"), "function", "③ adds row menu items through one inlet");
     assert.equal(h.run("typeof rxPrepHooks"), "function", "③ draws the 調剤 cell and the legend through one inlet");
     assert.ok(form.querySelector(".rx-prep-legend"), "the legend has its place above the table");
+    // Clicking whitespace can blur a menu with no relatedTarget. Even when blur is
+    // lost, Delete in another drug's dose must edit that dose, never remove the first drug.
+    const [menuRow, doseRow] = form.grid.rows();
+    for (const blur of [true, false]) {
+      menuRow.inputs.drug_name.focus();
+      h.press(form, "ContextMenu");
+      assert.ok(form.querySelector(".rx-menu"));
+      if (blur) {
+        form.listeners.focusout({target: document.activeElement, relatedTarget: null});
+        assert.ok(!form.querySelector(".rx-menu"));
+      }
+      doseRow.inputs.amount.focus();
+      assert.equal(h.press(form, "Delete").defaultPrevented, false);
+      assert.equal(form.grid.rows().length, 4);
+      assert.equal(form.grid.rows()[0], menuRow);
+      assert.equal(document.activeElement, doseRow.inputs.amount);
+    }
     // Remove 見本錠A (rp 1, row 1) and 見本クリームM (the second member of mix 1) through the row menu.
     for (const target of ["見本錠A 5mg", "見本クリームM"]) {
       const input = form.querySelectorAll('[name="drug_name"]').find(node => node.value === target);
