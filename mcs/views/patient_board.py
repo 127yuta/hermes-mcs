@@ -20,6 +20,17 @@ def _mark(kind, count, refs):
             "refs": refs[:MAX_REFS], "ref_count": len(refs)}
 
 
+def _add_mark(day_marks, kind, count, refs):
+    # same-kind marks of one day stay a single chip; ``ref_count`` keeps the full number
+    mark = next((item for item in day_marks if item["kind"] == kind), None)
+    if mark is None:
+        day_marks.append(_mark(kind, count, refs))
+    else:
+        mark["count"] += count
+        mark["ref_count"] += len(refs)
+        mark["refs"].extend(refs[:MAX_REFS - len(mark["refs"])])
+
+
 def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     """Rows for every patient in scope, seven JST day cells, no post bodies or counts of posts.
 
@@ -80,15 +91,9 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
             if not isinstance(refs, list):
                 refs = []
             day_marks = marks.setdefault(primary(row["project_id"]), {}).setdefault(row["day"], [])
-            mark = next((item for item in day_marks if item["kind"] == row["kind"]), None)
             if row["project_id"] in pairs:
                 refs = [{**ref, "project_id": row["project_id"]} if isinstance(ref, dict) else ref for ref in refs]
-            if mark is None:
-                day_marks.append(_mark(row["kind"], row["count"], refs))
-            else:
-                mark["count"] += row["count"]
-                mark["ref_count"] += len(refs)
-                mark["refs"].extend(refs[:MAX_REFS - len(mark["refs"])])
+            _add_mark(day_marks, row["kind"], row["count"], refs)
     if homecare_db is not None and patients:
         links = {}
         for row in current:
@@ -101,8 +106,8 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
         project_ids = {patient["project_id"] for patient in patients}
         for row in rows:
             for project_id in links.get(row["patient_id"], set()) & project_ids:
-                marks.setdefault(project_id, {}).setdefault(row["visit_date"], []).append(
-                    _mark("visit", 1, [{"visit_id": row["visit_id"]}]))
+                _add_mark(marks.setdefault(project_id, {}).setdefault(row["visit_date"], []),
+                          "visit", 1, [{"visit_id": row["visit_id"]}])
         # the next planned visit may lie beyond the seven-day window, so it is read on its own
         next_visits = {}
         for row in homecare_db.execute(
