@@ -168,6 +168,10 @@ HOMECARE_TABLE_MIGRATIONS = {
 }
 
 
+# File references are part of the ledger schema, not an additional manifest count.
+PATIENT_FILES_VERSION = 20
+
+
 def homecare_migrations(db: sqlite3.Connection) -> dict[str, int] | None:
     """Return applied versions only when the inventory tables agree with the migration record."""
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -180,6 +184,12 @@ def homecare_migrations(db: sqlite3.Connection) -> dict[str, int] | None:
         return None
     for table, (module, introduced) in HOMECARE_TABLE_MIGRATIONS.items():
         if (table in tables) != (versions.get(module, 0) >= introduced):
+            return None
+    if ("patient_files" in tables) != (versions["core"] >= PATIENT_FILES_VERSION):
+        return None
+    if "patient_files" in tables:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(patient_files)")}
+        if not {"sha256", "size"} <= columns:
             return None
     return versions
 
@@ -858,7 +868,7 @@ FILES_BACKUP_DIR = os.path.join(HOME, "data", "backups", "homecare_files")
 HOMECARE_FILES_DIR = os.path.join(HOME, "data", "homecare_files")
 
 
-def _file_rows(path, deadline):
+def homecare_file_rows(path, deadline=None):
     """Read attachment references from a home-care snapshot."""
     _check_backup_deadline(deadline)
     timeout = 5.0 if deadline is None else max(0.0, min(5.0, deadline - monotonic()))
@@ -906,9 +916,9 @@ def _referenced_file_hashes(db_path, *, deadline=None):
                 with lzma.open(db_path, "rb") as src, probe.open("wb") as dst:
                     for chunk in _decoded_chunks(src, deadline):
                         dst.write(chunk)
-                rows = _file_rows(probe, deadline)
+                rows = homecare_file_rows(probe, deadline)
         else:
-            rows = _file_rows(Path(db_path), deadline)
+            rows = homecare_file_rows(Path(db_path), deadline)
     except (OSError, EOFError, lzma.LZMAError, sqlite3.Error):
         _check_backup_deadline(deadline)
         return None

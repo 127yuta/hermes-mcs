@@ -264,11 +264,16 @@ def test_restore_refuses_a_copy_without_the_foundation_migration(world, capsys):
     assert not (parent / "restored").exists()
 
 
-def test_missing_work_items_invalidates_the_old_marker_and_blocks_restore(world, monkeypatch, capsys):
+@pytest.mark.parametrize("damage", [
+    "DROP TABLE pharmacy_work_items",
+    "DROP TABLE patient_files",
+    "ALTER TABLE patient_files RENAME COLUMN size TO other_size",
+])
+def test_missing_inventory_invalidates_the_old_marker_and_blocks_restore(world, monkeypatch, capsys, damage):
     homecare, backups, parent = world
     _records(homecare, "合成").close()
     with closing(sqlite3.connect(homecare)) as db:
-        db.execute("DROP TABLE pharmacy_work_items")
+        db.execute(damage)
     backups.mkdir(mode=0o700)
     copy = backups / "homecare-20261101.db"
     shutil.copyfile(homecare, copy)
@@ -280,6 +285,22 @@ def test_missing_work_items_invalidates_the_old_marker_and_blocks_restore(world,
         local_backup.daily_homecare_backup()
     code, out = _cli(capsys, "restore", "--backup", copy.name, "--destination", str(parent / "restored"))
     assert code == 1 and out == {"error": "backup_homecare_schema_invalid"}
+    assert not (parent / "restored").exists()
+
+
+def test_unreadable_file_list_does_not_publish_an_empty_result(world, monkeypatch, capsys):
+    homecare, backups, parent = world
+    _records(homecare, "合成").close()
+    backups.mkdir(mode=0o700)
+    copy = backups / "homecare-20261101.db"
+    shutil.copyfile(homecare, copy)
+
+    def fail_read(path):
+        raise sqlite3.OperationalError("synthetic read failure")
+
+    monkeypatch.setattr(local_backup, "homecare_file_rows", fail_read)
+    code, out = _cli(capsys, "restore", "--backup", copy.name, "--destination", str(parent / "restored"))
+    assert code == 1 and out == {"error": "backup_io_or_policy_failed"}
     assert not (parent / "restored").exists()
 
 

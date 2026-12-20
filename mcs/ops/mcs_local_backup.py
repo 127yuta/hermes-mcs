@@ -124,21 +124,13 @@ def _source(name: str) -> Path:
     return source
 
 
-def _restore_files(db_path: Path, target: Path) -> dict:
+def _restore_files(rows, target: Path) -> dict:
     """Copy the content files the restored ledger names out of the backup store into the new folder.
 
     A missing content file never stops the restore; the count is reported and the screen
     shows those rows as 「ファイルを取得できていない」.
     """
     store = Path(local_backup.FILES_BACKUP_DIR)
-    try:
-        probe = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
-        try:
-            rows = probe.execute("SELECT sha256,size FROM patient_files").fetchall()
-        finally:
-            probe.close()
-    except sqlite3.Error:
-        return {"files_restored": 0, "files_missing": 0}
     restored = missing = 0
     dest_dir = target / "homecare_files"
     placed = set()
@@ -194,8 +186,12 @@ def restore(name: str, *, destination: str) -> dict:
             raise backup_evidence.BackupError("backup_source_changed")
         if homecare:
             migrations = _homecare_inventory(plain)
+            # Read the references before placing the database. A failed read is
+            # not an empty set of attachments. Older ledgers had no such table.
+            rows = (local_backup.homecare_file_rows(plain)
+                    if migrations["core"] >= local_backup.PATIENT_FILES_VERSION else [])
             held_restore.publish_new(target, pinned, plain, "homecare.db", source_sha256, size)
-            files = _restore_files(plain, target)
+            files = _restore_files(rows, target)
             return {"v": 1, "sha256": source_sha256, "migrations": migrations,
                     "database": str(target / "homecare.db"), **files}
         inventory = backup_evidence.inventory_snapshot(plain)

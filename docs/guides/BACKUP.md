@@ -146,12 +146,12 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
 ```
 
 `homecare-YYYYMMDD.db`・`homecare-YYYYMMDD.db.xz`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
-確認のあと、`NEW_DIR/homecare.db` だけを置きます。配送とは関係しないので同意待ちのマーカーは置かず、
+確認のあと、`NEW_DIR/homecare.db` を置きます。台帳が参照する添付ファイルは、バックアップから取得できたものを `NEW_DIR/homecare_files/` に復元します。復元数は `files_restored`、不足数は `files_missing` で確認してください。添付ファイルの一覧を読み取れないときは、復元先を作る前に停止します。配送とは関係しないので同意待ちのマーカーは置かず、
 `mcs_restore.py` の承認も使いません。稼働中の `data/homecare.db` は置換・削除しません。
 
 1. `--homecare-db` 付きのチャット表示を人が止める。
 2. `data/homecare.db` と、あれば `homecare.db-wal`・`homecare.db-shm` を別名（例 `homecare.before-restore/`）へ移す。
-3. `NEW_DIR/homecare.db` を `data/homecare.db` へ移してから、チャット表示を起動し直す。
+3. `NEW_DIR/homecare_files/` がある場合は、`data/homecare_files/` の既存ファイルを残し、不足分を補う。`NEW_DIR/homecare.db` を `data/homecare.db` へ移してから、チャット表示を起動し直す。
 
 戻した時点から後の入力は台帳にありません。新しい版で作られた世代は、古い版のコードでは開けません
 （古い版の世代は、開いたときに今の版へ進みます）。更新を戻したときは、その更新の前の
