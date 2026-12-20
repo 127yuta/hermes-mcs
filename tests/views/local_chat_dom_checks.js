@@ -13315,6 +13315,23 @@ function checkSheetPrescriptions() {
   // #629: the visit sheet shows the instructions, the comment, the kind and the entry method of each prescription.
   assert.match(content(entries[0]), /指示　一包化・混合/);
   assert.match(content(entries[0]), /コメント　合成のコメント/);
+  const prepared = {...row, prescription_id: 6, lines: [
+    {drug_name: "合成錠", rp_no: 1, one_pack: true, days: 7},
+    {drug_name: "合成注", rp_no: 2, line_kind: "injection", route: "central_venous", administration: "持続 40mL/時",
+      total_quantity: 1, total_unit: "25mL瓶", pack_exclusion: "other", pack_exclusion_note: "合成理由"},
+    {drug_name: "合成軟膏A", rp_no: 3, mix_no: 1, mixing: true, total_quantity: 1e-7, total_unit: "g"},
+    {drug_name: "合成軟膏B", rp_no: 3, mix_no: 1, mixing: true}],
+    prep_groups: [{group_no: 1, kind: "one_pack", label: "包A", timings: ["evening", "morning"], note: "合成指示", positions: [1]},
+      {group_no: 2, kind: "crush", positions: [1]}],
+    mixes: [{mix_no: 1, rp_no: 3, ratio_text: "2:1", note: "合成混合指示"}]};
+  const rows = sheet([prepared]).querySelector("tbody").querySelectorAll("tr").map(content);
+  assert.match(rows[0], /剤1[\s\S]*合成錠[\s\S]*一包化1　包A　朝・夕　合成指示[\s\S]*粉砕2/);
+  assert.doesNotMatch(rows[0], /包外|混合|指示　一包化/);
+  assert.match(rows[1], /包外　その他　合成理由[\s\S]*総量 1 25mL瓶[\s\S]*経路 中心静脈[\s\S]*投与方法 持続 40mL\/時/);
+  assert.doesNotMatch(rows[1], /一包化|粉砕|混合/);
+  assert.match(rows[2], /総量 0\.0000001g/);
+  for (const item of rows.slice(2)) assert.match(item, /混合1　2:1　合成混合指示/);
+  assert.match(run("rxLineLabel")(prepared.lines[1], 1), /総量 1 25mL瓶.*中心静脈.*持続 40mL\/時/);
   assert.match(content(entries[0]), /定期・臨時　定期/);
   assert.match(content(entries[0]), /登録方法　複製/);
   assert.match(content(entries[0]), /受付　2026-10-02 09:30（日本時間）/);

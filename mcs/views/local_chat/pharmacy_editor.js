@@ -128,7 +128,7 @@ function rxConfirmation(patientId, record, onSaved, form) {
     if (!ready()) {label.textContent = "編集中の処方を保存してから、服用期間を確定してください。"; return;}
     const actor = hc.actor;
     const accepted = await reviewAction({title: "保存済みの服用期間を確認", fields: [rxPatient(patientId), ["処方日", record.issued_on],
-      ["薬剤", `${record.lines.length}件`]], controls: [rxTable(record.lines)], accept: "服用期間を確定"});
+      ["薬剤", `${record.lines.length}件`]], controls: [rxTable(record.lines, record)], accept: "服用期間を確定"});
     if (!accepted || !confirm.isConnected || actor !== hc.actor || !ready()) return;
     confirm.disabled = true;
     try {
@@ -528,7 +528,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // A pharmacist registering a new prescription with every start entered confirms it in the same approval.
       const confirmable = !current && rxProfession() && input.lines.length > 0 && input.lines.every(line => line.started_on);
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
-      const controls = [rxTable(input.lines)];
+      const controls = [rxTable(input.lines, input)];
       if (box) {
         box.onchange = () => {
           const send = box.closest?.("form")?.querySelector(".button-primary");
