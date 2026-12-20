@@ -573,3 +573,20 @@ def test_copy_review_rejects_a_changed_reason_for_no_comparison(db):
     assert db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0] == 0
     assert "同じ処方元の前回の処方はありません" in copying.copy_text(
         db, key, "diff", actor=actor, expected_digest=updated["digest"])["text"]
+
+
+def test_course_mix_uses_matched_members_in_ratio_order(monkeypatch):
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    lines = [dict(_line("合成薬", code=code), mix_no=1) for code in ("A", "B", "C", "D")]
+    mix = {"mix_no": 1, "ratio_text": "1:2", "note": "合成指示"}
+    old = {"lines": lines[:2] + [dict(line, mix_no=2) for line in lines[2:]],
+           "mixes": [mix, dict(mix, mix_no=2)]}
+    for field, value in (("ratio_text", "2:1"), ("note", "別指示")):
+        updated = dict(old, mixes=[dict(mix, **{field: value}), old["mixes"][1]])
+        change, = copying.compare_course(old, updated)
+        assert f"{mix[field]} → {value}" in change and "合成薬" in change
+    a, b, c, d = old["lines"]
+    assert len(copying.compare_course(old, dict(old, lines=[b, a, c, d]))) == 2
+    assert len(copying.compare_course(old, dict(old, lines=[a, dict(b, mix_no=2), dict(c, mix_no=1), d]))) == 4
+    renumbered = [dict(row, mix_no=3 - row["mix_no"]) for row in (c, d, a, b)]
+    assert copying.compare_course(old, dict(old, lines=renumbered)) == []

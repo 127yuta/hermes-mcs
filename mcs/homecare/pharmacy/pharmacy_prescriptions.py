@@ -204,7 +204,7 @@ def prescription(db, prescription_id):
 UNREVIEWED = object()
 
 
-def _draft_comparison(db, prescription_id, row):
+def _draft_comparison(db, prescription_id, row, lines, prep):
     """Use the same partner for preview and save. New drafts follow saved entries on the same day."""
     import pharmacy_copy
 
@@ -212,21 +212,26 @@ def _draft_comparison(db, prescription_id, row):
     if source_id is None and sources.fold_of(row["institution"], row["department"]):
         source_id = -1
     subject = {**row, "prescription_id": prescription_id or 2 ** 62, "source_id": source_id}
-    return source_id, pharmacy_copy.select_comparison(db, subject)
+    selection = pharmacy_copy.select_comparison(db, subject)
+    previous = selection["previous"]
+    selection["differences"] = (pharmacy_copy.compare_course(previous, {"lines": lines, "mixes": prep["mixes"]})
+                                if previous else [])
+    return source_id, selection
 
 
 def _review_digest(prescription_id, copied_from, row, lines, prep, selection):
     """Bind the normalized draft and the products still needing manual verification to one review."""
     previous = selection["previous"]
     partner = [previous["prescription_id"], previous["version"]] if previous else None
-    reviewed = [prescription_id, copied_from, row, lines, prep, selection["state"], partner]
+    reviewed = [prescription_id, copied_from, row, lines, prep, selection["state"], partner,
+                selection["differences"], selection["unchosen"]]
     return hashlib.sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _review_draft(db, expected, prescription_id, copied_from, row, lines, prep):
     if expected is UNREVIEWED:
         return
-    _, selection = _draft_comparison(db, prescription_id, row)
+    _, selection = _draft_comparison(db, prescription_id, row, lines, prep)
     if expected != _review_digest(prescription_id, copied_from, row, lines, prep, selection):
         raise InvalidFields(["expected_digest"])
 
@@ -485,7 +490,7 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
     copied_from = _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
                                      expected_previous_key=expected_previous_key)
-    source_id, selection = _draft_comparison(db, prescription_id, row)
+    source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
     digest = _review_digest(prescription_id, copied_from, row, lines, prep, selection)
     return {**row, "prescription_id": prescription_id, "source_id": source_id, "lines": lines, **prep,
             "rp_numbers": rp.rp_numbers(lines), "digest": digest, "selection": selection}

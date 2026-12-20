@@ -509,6 +509,28 @@ def test_the_preview_of_a_correction_compares_with_the_partner_its_save_will_hav
                            actor=actor, registry=REGISTRY)
 
 
+def test_dictionary_changes_to_the_presented_differences_need_a_new_review(ledger, monkeypatch):
+    import pharmacy_copy
+
+    db, actor, pid = ledger
+    rx.create(db, _new(pid, [_rp_line("合成薬0", 1)], issued_on="2026-11-11"), actor=actor)
+    current = _new(pid, [_rp_line("合成薬1", 1, drug_code="690000002")])
+
+    def submit(action, **options):
+        return pharmacy_api.write(db, "prescription." + action, {"values": current, **options},
+                                  actor=actor, registry=REGISTRY)
+
+    monkeypatch.setattr(pharmacy_copy, "generic_resolver", lambda: None)
+    initial = submit("preview")
+    monkeypatch.setattr(pharmacy_copy, "generic_resolver", lambda: lambda code: "合成共通名")
+    changed = submit("preview")
+    assert initial["previous"] == changed["previous"] and initial["differences"] != changed["differences"]
+    with pytest.raises(records.InvalidFields) as error:
+        submit("create", expected_digest=initial["digest"])
+    assert error.value.fields == ["expected_digest"]
+    assert submit("create", expected_digest=changed["digest"])["record"]["version"] == 1
+
+
 @pytest.mark.parametrize("editing", [False, True])
 def test_another_change_to_the_comparison_partner_requires_a_new_review(ledger, editing):
     db, actor, pid = ledger

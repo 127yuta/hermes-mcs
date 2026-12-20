@@ -878,7 +878,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const original = grid.rpOf(row).originalSupplements;
       for (const item of line.direction.supplements) {
         if (["2", "4"].includes(item.kind) && original.some(old => old.kind === item.kind && old.text === item.text)) {
-          carried.push(RX_EP_SUPPLEMENTS[item.kind] + " " + item.text);
+          carried.push(rxSupplementText(item));
         }
       }
       if (!carried.length) return;
@@ -893,6 +893,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // from a saved prescription is still named in the final review.
   function removedInstructions(rows, input) {
     const fields = [];
+    const removedSupplements = new Set();
     rows.forEach((row, index) => {
       const was = row.line, line = input.lines[index];
       if (!was.drug_name) return;
@@ -904,12 +905,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       if (was.dosage?.single && !line.dosage.single || was.dosage?.portions?.length && !line.dosage.portions.length ||
           was.dosage?.conversion && !line.dosage.conversion) lost.push(rxDose(was));
-      if (input.lines[index - 1]?.rp_no !== line.rp_no) {
-        for (const item of was.direction?.supplements || []) {
-          if (!line.direction.supplements.some(now => item.kind === now.kind && item.text === now.text)) {
-            lost.push(RX_EP_SUPPLEMENTS[item.kind] + " " + item.text);
-          }
-        }
+      for (const item of was.direction?.supplements || []) {
+        const key = JSON.stringify([line.rp_no, item.kind, item.text]);
+        if (removedSupplements.has(key) || line.direction.supplements.some(now => item.kind === now.kind && item.text === now.text)) continue;
+        removedSupplements.add(key);
+        lost.push(rxSupplementText(item));
       }
       if (lost.length) fields.push(["剤" + line.rp_no + "で外す項目", was.drug_name + "　" + lost.join(" ／ ")]);
     });

@@ -43,11 +43,14 @@ def _form(direction):
 
 
 def _supplements(direction):
-    def shown(text):
+    def shown(item):
+        label, text = directions.SUPPLEMENTS[item["kind"]], item["text"]
+        if label == text:
+            return label
         # A separator inside one instruction must not look like the start of the next 181 record.
-        return f"「{text}」" if "、" in text else text
+        return f"{label} 「{text}」" if "、" in text else f"{label} {text}"
 
-    return "、".join(f"{directions.SUPPLEMENTS[item['kind']]} {shown(item['text'])}" for item in direction["supplements"])
+    return "、".join(map(shown, direction["supplements"]))
 
 
 def _dose_fields(line):
@@ -396,7 +399,35 @@ def _same_strength_spelling(left, right):
     return first is not None and first == key(right)
 
 
-def compare_lines(previous, current, generics=None):
+def _mix_groups(rows, mixes, identities, uncertain):
+    """Keep member order because the ratio follows it. Mix numbers are local to one prescription."""
+    result = {}
+    for mix in mixes:
+        members = [i for i, row in enumerate(rows) if row.get("mix_no") == mix["mix_no"]]
+        key = tuple(identities[i] for i in members)
+        names = "＋".join(f"{i + 1}行目 {rows[i]['drug_name']}" for i in members)
+        if uncertain.intersection(members):
+            names += "（対応未確定）"
+        result[key] = (f"混合{mix['mix_no']}　{names}", mix)
+    return result
+
+
+def _mix_changes(prior, present):
+    fields = (("ratio_text", "比率"), ("note", "指示"))
+    for key, (head, old) in prior.items():
+        if key not in present:
+            yield "前回の" + "　".join([head] + [f"{label} {old[k]}" for k, label in fields if old[k]])
+            continue
+        title, new = present[key]
+        changes = [f"{label} {_shown(old[k])} → {_shown(new[k])}" for k, label in fields if old[k] != new[k]]
+        if changes:
+            yield f"{title}（{'、'.join(changes)}）"
+    for key, (head, new) in present.items():
+        if key not in prior:
+            yield "今回の" + "　".join([head] + [f"{label} {new[k]}" for k, label in fields if new[k]])
+
+
+def compare_lines(previous, current, generics=None, *, previous_mixes=(), current_mixes=()):
     """Line-level difference: added / not written this time / changed (before → after).
 
     Match identical rows first, then reserve the same official code before matching unchanged
@@ -605,6 +636,12 @@ def compare_lines(previous, current, generics=None):
             label = f"対応未確定　前回{i + 1}行目" if i in uncertain_before else "今回の処方に記載なし"
             removed = identified(old, "" if i in uncertain_before else f"前回{i + 1}行目")
             out.append(f"{label} {_line_text(removed)}")
+    if previous_mixes or current_mixes:
+        prior = _mix_groups(before, previous_mixes, range(len(before)), uncertain_before)
+        # Unmatched members have no previous index. Never infer a pairing from a shared mix number.
+        identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
+        present = _mix_groups(after, current_mixes, identities, uncertain_after)
+        out.extend(_mix_changes(prior, present))
     return out
 
 
@@ -612,7 +649,8 @@ def compare_course(previous, current):
     """compare_lines with the approved dictionary (#630), for the three places that show a difference to staff: the
     写す difference text (``_diff_text``), 訪問前の1枚 (pharmacy_previsit) and the outlook of a prescription being
     entered (``prescription.preview`` in pharmacy_api). A brand change then pairs the same way in each."""
-    return compare_lines(previous, current, generics=generic_resolver())
+    return compare_lines(previous["lines"], current["lines"], generics=generic_resolver(),
+                         previous_mixes=previous.get("mixes", ()), current_mixes=current.get("mixes", ()))
 
 
 def _previous(db, rx, key):
@@ -693,7 +731,7 @@ def _diff_text(rx, selection):
     previous = selection["previous"]
     if previous is None:
         return "\n".join(head + ["比べる前回の処方はありません。"])
-    rows = compare_course(previous["lines"], rx["lines"])
+    rows = compare_course(previous, rx)
     caution = []
     if (not rx["prescription_kind"] or not previous["prescription_kind"]) and len(rx["lines"]) < len(previous["lines"]):
         caution = ["定期・臨時の区別が未入力の処方を含む比較です。行が減っているのは、比べる相手が違うためかもしれません。"]

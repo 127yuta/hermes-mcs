@@ -82,7 +82,7 @@ function rxUsageDetails(line) {
   const usage = rxAdministration(line);
   const timings = rxTimings(line.timings);
   for (const item of line.direction?.supplements || []) {
-    if (item?.text) usage.push((RX_EP_SUPPLEMENTS[item.kind] || "補足") + " " + item.text);
+    if (item?.text) usage.push(rxSupplementText(item));
   }
   const text = line.usage || "";
   const words = (line.direction ? text.normalize("NFKC") : text).split(/[、\s]+/);
@@ -233,7 +233,7 @@ function rxRestore(rx, reload) {
   return actions.box;
 }
 
-const RX_DIFF_FIELDS = "薬剤名・薬剤コード（両方に同じ体系のコードがある場合）・区分・用量・1日量・1回量・不均等量・力価・換算・用法・用法コード・用法補足・服用時点・1日の回数・間隔・日数・頓用回数・総量・経路・投与方法・包外の理由と補足";
+const RX_DIFF_FIELDS = "薬剤名・薬剤コード（両方に同じ体系のコードがある場合）・区分・用量・1日量・1回量・不均等量・力価・換算・用法・用法コード・用法補足・服用時点・1日の回数・間隔・日数・頓用回数・総量・経路・投与方法・包外の理由と補足・混合する薬と順序、比率、指示";
 const RX_DIFF_EXCLUDED = "調剤グループ・薬剤の一包化や混合の印・服用開始日と終了日・コメント";
 
 function rxComparisonLabel(other, state) {

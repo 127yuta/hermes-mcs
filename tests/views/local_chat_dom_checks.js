@@ -21823,6 +21823,31 @@ async function checkPrescriptionConfirmationLock() {
   }
 }
 
+async function checkInsertedDrugRemovedSupplements() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const supplements = [{kind: "2", text: "一包化"}, {kind: "4", text: "粉砕"}];
+    assert.equal(h.run("rxSupplementText")(supplements[0]), "一包化");
+    assert.equal(h.run("rxSupplementText")({kind: "6", text: "左足"}), "部位 左足");
+    const lines = ["合成甲", "合成乙"].map(name => rxElectronicLine(name, {supplements}));
+    const form = h.run("rxForm")(1, rxPreviousRecord({lines, rp_numbers: [1]}), () => {});
+    await settle();
+    const rp = rxRps(form)[0];
+    const added = form.grid.insertRow(rp, null, form.grid.rows()[0]);
+    for (const key of ["drug_name", "drug_code", "code_system"]) h.type(form, rxElectronicLine("合成新規")[key], added.inputs[key]);
+    h.type(form, "1", added.inputs.amount);
+    h.type(form, "錠", added.inputs.unit);
+    h.type(form, "1", added.inputs.potency);
+    for (const field of [...rp.directions.supplements.fields]) field.remove.onclick();
+    h.review(() => false);
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const removed = h.reviews.at(-1).fields.filter(([key]) => key === "剤1で外す項目");
+    for (const {text} of supplements) assert.equal(JSON.stringify(removed).split(text).length, 2);
+    h.run("trackEditor")(form, false);
+  } finally {h.restore();}
+}
+
 // Review 2026-12-20 (medium 2, #1122 check 12 on the rp table): a problem link reaches a field in a closed rp detail
 // row — the row opens; and the period confirmation (#1122 check 9) is one reviewed write, offered only when every
 // line has its start.
@@ -24752,6 +24777,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("処方の分量内訳", checkPrescriptionAmountDetails);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMenusAndPanels", checkPrescriptionMenusAndPanels);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOutlookComparison", checkPrescriptionOutlookComparison);
+  if (pharmacyLoaded) await checkInsertedDrugRemovedSupplements();
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionProblemLinkAndConfirmation", checkPrescriptionProblemLinkAndConfirmation);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionConfirmationLock", checkPrescriptionConfirmationLock);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindEstimateNote", checkPrescriptionKindEstimateNote);
