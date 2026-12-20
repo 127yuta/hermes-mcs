@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "処方と採用薬の画面、前回比較からレセ電番号を削除",
+  "summary": "薬品候補を選ぶと薬品名・規格・用法・分量を表示します。レセ電番号は確認画面、履歴、前回比較、採用薬一覧、CSV取込の確認にも表示しません。",
+  "details": [
+    "同名・同規格で区別できない候補は絞り込むまで選べません。処方の同名薬が変わったときは行番号や変更内容を表示します。",
+    "薬品の照合・検索・保存は維持します。候補にない薬は明示して指定でき、未照合の薬は確認画面で区別します。",
+    "電子式で総量を入力した薬の期間は、入力画面、履歴、写しで「日間」と表示します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/views/local_chat/pharmacy_drugs.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js"
+  ]
+}

@@ -10,9 +10,12 @@ const RX_CATALOG_STATES = {active: "承認済みの辞書", unapproved: "未承�
 const RX_ADOPTED_EDITORS = "採用薬を変えられるのは管理者・薬剤師・事務です。";
 
 const rxDrugLabel = item => item.unit ? `${item.name}（${item.unit}）` : item.name;
-function rxDrugDetail(item) {
-  return [item.unit, item.generic_name, RX_FORM_NAMES[item.form_code], item.code].filter(Boolean).join("・");
+function rxDrugDetail(item, includeUnit = true) {
+  return [includeUnit && item.unit, item.generic_name, RX_FORM_NAMES[item.form_code], rxPublicDrugCode(item)].filter(Boolean).join("・");
 }
+// A recent or adopted mark is not a product identifier. Only compare the visible product details.
+const rxDrugDisplayKey = item => JSON.stringify([directoryKey(item.name), directoryKey(rxDrugDetail(item)), item.generic === true]);
+const RX_DRUG_AMBIGUOUS = "同名の薬があります。コードで絞り込んでください。";
 // Keep complete decimal numbers together, as in drug_catalog._text_key. Codes remain searchable in part.
 const rxDrugKey = text => directoryKey(text).replace(/[0-9]+(?:\.[0-9]+)?/g, number =>
   "\x1e" + (number.includes(".") ? number.replace(/\.?0+$/, "") : number) + "\x1e");
@@ -35,17 +38,19 @@ function rxDrugMarks(item) {
   if (item.generic === true) marks.append(chip("後発", "muted"));
   return marks;
 }
-// A listbox option: the name and its marks, then the unit, generic name, form and code.
-function rxDrugChoice(item, id) {
+function rxDrugChoice(item, id, items = []) {
   const option = id ? {role: "option", tabIndex: -1, "aria-selected": "false", id} : {};
-  return el("button", null, "text-button rx-choice", {type: "button", ...option},
-    el("span", item.name, "rx-choice-name"), rxDrugMarks(item), el("span", rxDrugDetail(item), "rx-choice-sub"));
+  const key = rxDrugDisplayKey(item);
+  const ambiguous = items.some(other => other.code !== item.code && rxDrugDisplayKey(other) === key);
+  const detail = [rxDrugDetail(item), ambiguous && RX_DRUG_AMBIGUOUS].filter(Boolean).join("　");
+  return el("button", null, "text-button rx-choice", {type: "button", disabled: ambiguous, ...option},
+    el("span", item.name, "rx-choice-name"), rxDrugMarks(item), el("span", detail, "rx-choice-sub"));
 }
 // What the status line reads out for a candidate list: the count, adopted first, and how many were cut.
 function rxDrugCount(data) {
   const lead = data.items[0]?.adopted ? "、採用薬が先頭" : "";
   const more = data.more ? `ほかに ${data.more} 件。規格や剤形を足すと絞れます。` : "";
-  return `候補${data.items.length}件${lead}。${more}上下キーで選び、Enterで決めます。`;
+  return `候補${data.items.length}件${lead}${more ? "。" + more : ""}`;
 }
 function rxAdoptedEntry() {
   return el("p", null, "rx-adopted-entry",
@@ -79,15 +84,14 @@ function adoptedDrugsPanel(current, readPart = api) {
   const add = el("button", "＋ 薬を採用する", "button button-primary", {type: "button", "aria-expanded": "false"});
   const csv = el("button", "一覧から取り込む（CSV）", "button", {type: "button", onclick: () => file.click()});
   const tools = el("div", null, "rx-adopted-tools",
-    el("label", null, "hc-field rx-adopted-query", el("span", "採用薬を探す（名前・一般名・単位・コードは4桁以上）"), query),
+    el("label", null, "hc-field rx-adopted-query", el("span", "採用薬を探す"), query),
     el("label", null, "rx-timing", include, el("span", "外した薬も表示")), el("span", null, "rx-adopted-actions", csv, add));
   const adder = el("section", null, "rx-adopted-add", {"aria-label": "薬を採用する"});
   const review = el("section", null, "rx-adopted-review", {"aria-label": "取り込みの確認"});
   const list = el("div", null, "rx-adopted-list");
   const footer = el("p", "", "hc-quiet rx-adopted-status");
   adder.hidden = true; review.hidden = true;
-  box.append(el("p", "処方を入力するとき、ここに入れた薬を候補の先頭に出します。採用していない薬も処方には登録できます。", "hc-quiet"),
-    tools, file, message, adder, review, list, footer);
+  box.append(tools, file, message, adder, review, list, footer);
   let data = null, filter = "", searched = "";
   // One green button: the import's acceptance while it is reviewed, else adding a drug.
   const primary = () => {add.className = review.hidden ? "button button-primary" : "button";};
@@ -134,9 +138,14 @@ function adoptedDrugsPanel(current, readPart = api) {
     const matches = rxAdoptedFilter(filter);
     const catalog = data.catalog || {};
     const rows = data.items.filter(row => (include.checked || !row.removed_at) && matches(row));
-    const table = rowTable(["薬剤名", "一般名・剤形", "コード", "後発", "入れた人・日", ""], {label: "採用薬の一覧", className: "hc-table rx-adopted-rows"});
+    const counts = new Map();
+    for (const row of rows) {
+      const key = rxDrugDisplayKey(row);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const table = rowTable(["薬剤名", "一般名・剤形", "後発", "登録者・登録日", ""], {label: "採用薬の一覧", className: "hc-table rx-adopted-rows"});
     if (!rows.length) {
-      table.body.append(emptyRow(data.items.length ? "条件に合う採用薬はありません。" : "採用薬はまだありません。「＋ 薬を採用する」から入れられます。", 6));
+      table.body.append(emptyRow(data.items.length ? "条件に合う採用薬はありません。" : "採用薬はまだありません。「＋ 薬を採用する」から入れられます。", 5));
     }
     for (const row of rows) {
       const label = rxDrugLabel(row);
@@ -152,8 +161,12 @@ function adoptedDrugsPanel(current, readPart = api) {
           onclick: () => adopt(action, row, catalog.sha256, true)}) :
         el("button", "外す", "text-button", {type: "button", "aria-label": `${label}を外す`,
           onclick: () => writeOnce(action, "pharmacy/adopted-drug.remove", {id: row.adopted_id, expected_version: row.version},
-            () => `${label}を外しました。処方の候補では先頭に出なくなります。`)});
-      table.body.append(plainRow([name, [row.generic_name, RX_FORM_NAMES[row.form_code]].filter(Boolean).join("・"), row.drug_code,
+            () => `${label}を外しました。`)});
+      if (action && counts.get(rxDrugDisplayKey(row)) > 1) {
+        action.disabled = true;
+        name.append(el("small", RX_DRUG_AMBIGUOUS, "rx-adopted-gone"));
+      }
+      table.body.append(plainRow([name, rxDrugDetail(row, false),
         row.generic === true ? chip("後発", "muted") : "", `${row.adopted_by_name || `職員ID ${row.adopted_by}`}・${fmt(row.adopted_at, {year: "numeric", month: "2-digit", day: "2-digit"})}`,
         action]));
     }
@@ -162,8 +175,7 @@ function adoptedDrugsPanel(current, readPart = api) {
     const edition = catalog.as_of ? `${catalog.as_of.replaceAll("-", "/")} 版・` : "";
     const rebuild = catalog.status === "active" && catalog.search_file && catalog.search_file !== "active" ?
       "検索用のファイルの作り直しを推奨します（運用者が mcs drug build-search で作ります）。" : "";
-    footer.textContent = `医薬品マスター: ${edition}${RX_CATALOG_STATES[catalog.status] || "状態を確認できません"}。${rebuild}` +
-      `変更は監査の記録に残ります。${RX_ADOPTED_EDITORS}`;
+    footer.textContent = `医薬品マスター　${edition}${RX_CATALOG_STATES[catalog.status] || "状態を確認できません"}${rebuild ? "。" + rebuild : ""}`;
   };
   let loadTurn = 0;
   const load = async () => {
@@ -204,10 +216,10 @@ function adoptedDrugsPanel(current, readPart = api) {
         return;
       }
       for (const item of result.items) {
-        const choice = rxDrugChoice(item, "");
-        choice.disabled = Boolean(item.adopted);
+        const choice = rxDrugChoice(item, "", result.items);
+        if (item.adopted) choice.disabled = true;
         choice.onclick = () => {
-          if (latest()) return adopt(choice, item, result.catalog_sha256);
+          if (!choice.disabled && latest()) return adopt(choice, item, result.catalog_sha256);
         };
         found.append(choice);
       }
@@ -240,14 +252,20 @@ function adoptedDrugsPanel(current, readPart = api) {
   const closeReview = () => {review.hidden = true; review.replaceChildren(); primary();};
   const showReview = (fileName, count, preview) => {
     const duplicates = preview.resolved.length - preview.codes.length;
-    // Every line that will be adopted, with the drug and code it became: the review is checked line by line.
+    // Keep the CSV line number for reconciliation, without echoing identifiers from the source cells.
     const taken = el("ul", null, "rx-adopted-review-list rx-adopted-review-taken", {"aria-label": "採用する薬", tabIndex: 0});
-    for (const row of preview.resolved) taken.append(el("li", `${row.line}行目「${row.text}」→ ${row.name}（${row.code}）`));
+    const first = new Map();
+    for (const row of preview.resolved) {
+      const duplicate = first.has(row.code) ? `（${first.get(row.code)}行目と重複）` : "";
+      if (!duplicate) first.set(row.code, row.line);
+      taken.append(el("li", `${row.line}行目　${row.name}${duplicate}`));
+    }
     const candidates = row => `${row.candidates.join("／")}${row.count > row.candidates.length ? " ほか" : ""}`;
     const skipped = [...preview.ambiguous.map(row => ({...row, problem: "ambiguous"})),
       ...preview.missing.map(row => ({...row, problem: "missing"}))].sort((a, b) => a.line - b.line);
-    const problems = skipped.map(row => `${row.line}行目「${row.text}」` + (row.problem === "missing" ? "はマスターに見つかりません。入れません。" :
-      row.matching_codes ? `は同じ品名に複数のコードがあります（${row.matching_codes.join("／")}${row.count > row.matching_codes.length ? " ほか" : ""}）。入れません。該当するコードで書いてください。` :
+    const source = row => /^[a-z0-9]+$/i.test(directoryKey(row.text)) || /[0-9]{9}/.test(directoryKey(row.text)) ? "" : `「${row.text}」`;
+    const problems = skipped.map(row => `${row.line}行目${source(row)}` + (row.problem === "missing" ? "はマスターに見つかりません。入れません。" :
+      row.matching_codes ? "は同名の薬が複数あります。該当するコードで書いてください。" :
       row.count > 1 ? `は規格が複数あります（${candidates(row)}）。入れません。規格を足した名前かコードで書いてください。` :
         `は名前が完全には一致しません（候補: ${candidates(row)}）。入れません。品名どおりかコードで書いてください。`));
     const items = el("ul", null, "rx-adopted-review-list", {"aria-label": "入れない行"});

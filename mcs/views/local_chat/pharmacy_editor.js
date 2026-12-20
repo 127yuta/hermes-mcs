@@ -93,7 +93,7 @@ function rxSourcePicker(form, patientId) {
 const RX_EP_ERRORS = {
   drug_name: "薬品名とコードを照合してください。名称は180バイトまでです。",
   code_system: "薬品のコード種別と剤形を確認してください。",
-  drug_code: "レセ電・材料は9桁、YJ・一般名は12桁です。薬品コードを確認してください。",
+  drug_code: "医薬品・材料は9桁、YJ・一般名は12桁です。原本を確認してください。",
   "drug_code.patient_choice": "患者希望用の請求コードは使用できません。処方の薬品コードを原本で確認してください。",
   usage: "正式な用法名を確認してください。原文は150バイトまでです。",
   "direction.form": "用法に合う剤形を選んでください。",
@@ -125,6 +125,7 @@ function rxServerProblem(row, rp, name) {
     ? rp.directions.supplements.at(name.slice("direction.".length))
     : key === "timings" ? rp.timingBoxes[0]
     : key === "portions" ? row.portions[0]
+    : (key === "drug_code" || key === "code_system") && !row.manualEntry() ? row.inputs.drug_name
     : key === "line_kind" ? rp.inputs.form
     : row.inputs[key] || row.more[key] || rp.inputs[key] ||
       (group === "direction" ? rp.inputs.usage : group === "dosage" ? row.inputs.amount : row.inputs.drug_name);
@@ -154,8 +155,12 @@ function rxProblems(form, serverFields = []) {
       const {drug_name, code_system, drug_code, potency, amount, unit} = row.inputs;
       if (grid.needsName(row)) problem(drug_name, "薬剤名を入力するか、行の操作で「この薬剤を外す」を選んでください。");
       if (!drug_name.value.trim()) continue;
-      if (!code_system.value) problem(code_system, "コード種別を選んでください。");
-      if (!drug_code.value.trim()) problem(drug_code, "薬品コードを入力してください。");
+      if (!row.manualEntry() && (!code_system.value || !drug_code.value.trim())) {
+        problem(drug_name, "薬品を選んでください。見つからない場合は「候補にない薬」から指定できます。");
+      } else {
+        if (!code_system.value) problem(code_system, "コード種別を選んでください。");
+        if (!drug_code.value.trim()) problem(drug_code, "薬品コードを入力してください。");
+      }
       if (!amount.value.trim()) problem(amount, RX_EP_BASIS(get("form").value) + "を入力してください。");
       if (!unit.value.trim()) problem(unit, "単位を入力してください。");
       if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"]);
@@ -822,8 +827,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
           (was.code_system || null) === line.code_system)) return;
       const carried = rxPrepDetails({...line, drug_code: null, comment: line.comment === was.comment ? line.comment : ""}, index + 1, input);
       if (!carried.length) return;
-      const label = drug => [drug.drug_name, drug.drug_code].filter(Boolean).join("　");
-      fields.push([`剤${line.rp_no}　${label(was)} → ${label(line)}`, carried.join("／")]);
+      const label = drug => [drug.drug_name, rxPublicDrugCode(drug)].filter(Boolean).join("　");
+      const change = label(was) === label(line) ? label(line) + "（同名の別製品）" : label(was) + " → " + label(line);
+      fields.push([`剤${line.rp_no}　${change}`, carried.join("／")]);
     });
     return fields;
   }

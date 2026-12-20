@@ -5,7 +5,9 @@ const RX_LINE_KINDS = {regular: "内服", prn: "頓用", topical: "外用", inje
 const RX_EP_FORMS = {"1": "内服", "2": "頓服", "3": "外用", "4": "内服滴剤", "5": "注射", "6": "医療材料", "9": "不明"};
 const RX_EP_SUPPLEMENTS = {"1": "漸減", "2": "一包化", "3": "隔日", "4": "粉砕", "5": "用法の続き", "6": "部位", "7": "1回使用量"};
 const RX_EP_KINDS = {"1": "regular", "2": "prn", "3": "topical", "4": "other", "5": "injection", "6": "other", "9": "other"};
-const RX_CODE_SYSTEMS = {mhlw_medicine: "レセ電", yj: "YJ", general_name: "一般名", mhlw_material: "材料"};
+const RX_CODE_SYSTEMS = {mhlw_medicine: "医薬品", yj: "YJ", general_name: "一般名", mhlw_material: "医療材料"};
+// Only these non-receipt code systems have an identifier intended for display.
+const rxPublicDrugCode = line => ["yj", "general_name"].includes(line.code_system) ? line.drug_code || line.code : "";
 const RX_EP_BASIS = form => form === "1" ? "1日量" : form === "2" ? "1回量" : form ? "総量" : "分量";
 const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
 // The provisional lists of pharmacy_rp.py: codes are stored, names are shown.
@@ -66,6 +68,24 @@ function rxEnter(control) {control.dataset.enter = "1"; return control;}
 function drugPicker(row, name, line) {
   const current = el("p", "", "rx-code hc-quiet", {role: "status"});
   const choices = el("div", null, "rx-choices", {id: name.id + "-choices", role: "listbox", "aria-label": "薬剤の候補"});
+  const {drug_code: code, code_system: system, unit} = row.inputs;
+  // A chosen or saved receipt identifier stays in the model. Only mount the manual
+  // controls while specifying a drug by hand, never as a readout of a receipt number.
+  const entry = el("div", null, "rx-product-entry");
+  const fields = el("div", null, "rx-product-codes", system, code);
+  const manual = el("button", "候補にない薬", "text-button", {type: "button"});
+  const showManual = () => {
+    if (entry.firstChild !== fields) entry.replaceChildren(fields);
+  };
+  const showEntry = () => {
+    if (system.value && code.value && !rxPublicDrugCode({code_system: system.value, drug_code: code.value})) entry.replaceChildren();
+    else if (code.value || system.value) showManual();
+    else if (name.value.trim()) entry.replaceChildren(manual);
+    else entry.replaceChildren();
+  };
+  row.manualEntry = () => entry.firstChild === fields;
+  row.productEntry = entry;
+  manual.onclick = () => {close(); showManual(); system.focus();};
   name.setAttribute("role", "combobox");
   name.setAttribute("aria-autocomplete", "list");
   name.setAttribute("aria-controls", choices.id);
@@ -83,7 +103,6 @@ function drugPicker(row, name, line) {
     current.textContent = "";
   };
   const select = item => {
-    const {drug_code: code, code_system: system, unit} = row.inputs;
     const prior = row.dataset.code;
     const next = item.code || "";
     if (prior && (prior !== next || row.dataset.system !== item.code_system)) row.checkAmount("薬品を変更");
@@ -101,6 +120,7 @@ function drugPicker(row, name, line) {
     row.dataset.masterUnit = item.unit || "";
     row.dataset.form = item.form_code == null ? "" : String(item.form_code);
     row.dataset.adopted = item.adopted === true ? "1" : item.adopted === false ? "0" : "";
+    showEntry();
     close();
     row.refreshMarks();
     row.drugChanged?.();
@@ -119,11 +139,11 @@ function drugPicker(row, name, line) {
       const data = await api("hc/pharmacy/drug-search", {q: query, prescription: "1"}, {signal: pending.signal});
       if (!fresh()) return;
       for (const item of data.items) {
-        const choice = rxDrugChoice(item, choices.id + "-" + choices.children.length);
+        const choice = rxDrugChoice(item, choices.id + "-" + choices.children.length, data.items);
         // Keep focus on the text field so a pointer selection survives blur.
         choice.onmousedown = event => event.preventDefault();
         choice.onclick = () => {
-          if (!fresh()) return;
+          if (choice.disabled || !fresh()) return;
           name.value = item.name;
           select(item);
           rxNotify(name, {byStaff: true});
@@ -133,9 +153,9 @@ function drugPicker(row, name, line) {
       }
       name.setAttribute("aria-expanded", String(data.items.length > 0));
       current.textContent = data.items.length ? rxDrugCount(data) :
-        data.status === "active" ? "候補なし。薬品コードを入力してください。" : "辞書未設定。薬品コードを入力してください。";
+        data.status === "active" ? "候補なし" : "辞書未設定";
     } catch {
-      if (fresh()) current.textContent = "薬品を検索できません。薬品コードを入力してください。";
+      if (fresh()) current.textContent = "薬品を検索できません。";
     } finally {if (version === token) pending = null;}
   };
   const changed = event => {
@@ -144,11 +164,17 @@ function drugPicker(row, name, line) {
     if (row.dataset.name && name.value.trim() !== row.dataset.name) select({});
     else if (!row.dataset.name && row.dataset.code) row.dataset.name = name.value.trim();
     else close();
+    if (!row.dataset.code && !system.value && !event?.rxFilled) showEntry();
     if (event?.rxFilled || !name.value.trim() || row.dataset.code) return;
     const turn = token;
     timer = setTimeout(() => {
       if (turn === token && row.isConnected) return lookup();
     }, 300);
+  };
+  row.reselectDrug = () => {
+    name.focus();
+    name.select?.();
+    return lookup();
   };
   name.addEventListener("compositionstart", () => {composing = true; close();});
   name.addEventListener("compositionend", () => {composing = false; changed();});
@@ -156,9 +182,12 @@ function drugPicker(row, name, line) {
   name.addEventListener("blur", close);
   name.addEventListener("keydown", event => {
     if (composing || event.isComposing || event.keyCode === 229) return;
-    const options = choices.children;
-    if (event.key === "Escape" && (options.length || timer || pending)) {
+    const options = [...choices.children].filter(item => !item.disabled);
+    if (event.key === "Escape" && (choices.children.length || timer || pending)) {
       event.preventDefault(); event.stopPropagation(); close();
+    } else if (event.key === "ArrowDown" && row.dataset.code && !choices.children.length && !pending && !timer) {
+      event.preventDefault();
+      row.reselectDrug();
     } else if (options.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       const down = event.key === "ArrowDown";
@@ -170,20 +199,22 @@ function drugPicker(row, name, line) {
     } else if (event.key === "Enter" && (timer || pending) && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       close();
-      row.inputs.code_system.focus();
-    } else if (event.key === "Enter" && options.length && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (!row.dataset.code) (row.manualEntry() ? system : manual).focus();
+    } else if (event.key === "Enter" && choices.children.length && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
+      if (!options.length) return;
       if (active >= 0) options[active].click();
       else close();
-    } else if (event.key === "Tab" && (options.length || timer || pending)) {
-      // Tab moves on without choosing: the typed name stays as free input.
+    } else if (event.key === "Tab" && (choices.children.length || timer || pending)) {
+      // Leaving the lookup without a selection never commits a candidate.
       close();
     }
   });
   row.closeDrugPicker = close;
   for (const field of [row.inputs.drug_code, row.inputs.code_system]) field.addEventListener("input", () => {
+    showManual();
     if (row.dataset.code === row.inputs.drug_code.value.trim() && row.dataset.system === row.inputs.code_system.value) return;
-    if (row.dataset.code) row.checkAmount("薬品コードを変更");
+    if (row.dataset.code) row.checkAmount("薬品の指定を変更");
     if (row.masterUnitFilled && !row.hasAmount()) row.inputs.unit.value = "";
     row.masterUnitFilled = false;
     row.dataset.code = row.inputs.drug_code.value.trim();
@@ -373,7 +404,7 @@ function rxLineRow(line = {}) {
   };
   comment.addEventListener("input", row.refreshMarks);
   const picker = drugPicker(row, name, line);
-  const codes = el("div", null, "rx-product-codes", system, code);
+  const codes = row.productEntry;
   const nameCell = el("td", null, "rx-c-name", el("div", null, "rx-name", marks, name), picker, codes);
   if (line.drug_name && !line.direction) {
     const history = [RX_LINE_KINDS[line.line_kind], line.usage, line.dose && "用量 " + line.dose,

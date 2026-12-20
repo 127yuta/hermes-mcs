@@ -15367,10 +15367,15 @@ function checkElectronicHistory() {
     dosage: {amount: "5", unit: "10g包", portions: ["1", "3", "1"], potency: "1"}};
   const prep = {unverified_products: [2]};
   const rows = table([line, next], prep).querySelectorAll("tr").slice(-2);
-  assert.match(content(rows[0]), /690000001.*1日量 1錠.*力価.*1回量 1\/3錠.*換算 1錠＝10mg.*部位 合成部位/s);
-  assert.doesNotMatch(content(rows[0]), /薬品コード未照合|内訳/);
+  assert.match(content(rows[0]), /合成薬甲.*1日量 1錠.*力価.*1回量 1\/3錠.*換算 1錠＝10mg.*部位 合成部位/s);
+  assert.doesNotMatch(content(rows[0]), /未照合|内訳|690000001|レセ電/);
   assert.equal(content(rows[0]).match(/1日量/g).length, 1);
-  assert.match(content(rows[1]), /薬品コード未照合.*690000002.*1日量 5 10g包.*不均等 1 10g包・3 10g包・1 10g包/s);
+  assert.match(content(rows[1]), /合成薬乙.*薬品未照合.*1日量 5 10g包.*不均等 1 10g包・3 10g包・1 10g包/s);
+  assert.doesNotMatch(content(rows[1]), /690000002|レセ電/);
+  assert.doesNotMatch(content(table([{...line, code_system: "mhlw_material", drug_code: "790000001"}])), /790000001/);
+  assert.match(content(table([{...line, code_system: "yj", drug_code: "1234567A0001"}])), /YJ 1234567A0001/);
+  assert.equal(run("rxLineCount")({...line, direction: {form: "3"}}), "7日間");
+  assert.equal(run("rxLineCount")({...line, line_kind: "topical", direction: null}), "7日分");
   assert.equal(rows[1].querySelectorAll(".rx-rp-repeat").length, 4);
   assert.equal(table([line, {...next, days: 10}]).querySelectorAll(".rx-rp-repeat").length, 0);
   for (const text of [label(line, 0, prep), content(table([line, next], prep, "full"))]) {
@@ -19360,13 +19365,14 @@ async function checkPrescriptionDrugSearch() {
     assert.match(first, /見本錠J 5mg/);
     assert.match(first, /採用/);
     assert.match(first, /後発/);
-    assert.match(first, /見本ジピン・内用・6200000J1/);
+    assert.match(first, /見本ジピン・内用/);
     assert.match(first, /錠・見本ジピン/);
     assert.match(second, /最近/);
     assert.doesNotMatch(second, /採用|後発/);
-    assert.match(second, /見本エス・外用・6200000S1/);
+    assert.match(second, /見本エス・外用/);
     assert.doesNotMatch(third, /採用|最近|後発/);
-    assert.match(third, /6200000M1/);
+    assert.match(third, /ミホン錠5/);
+    assert.doesNotMatch(content(choices), /6200000|レセ電/);
     assert.doesNotMatch(third, /内用|外用|注射/, "a form code without a known name shows no form");
     const status = row.querySelector(".rx-code").textContent;
     assert.match(status, /候補3件、採用薬が先頭/);
@@ -19385,6 +19391,9 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(row.querySelector(".rx-code").textContent, "", "the status does not repeat the badge");
     assert.equal(row.inputs.drug_code.value, items[0].code);
     assert.equal(row.inputs.code_system.value, "mhlw_medicine");
+    assert.equal(row.querySelector('[name="drug_code"]'), null, "selecting the medicine leaves no receipt number field");
+    assert.equal(row.querySelector('[name="code_system"]'), null);
+    assert.doesNotMatch(content(row), /6200000|レセ電/);
     assert.equal(row.inputs.unit.value, "錠");
 
     // A cancelled IME edit must not detach the confirmed code.
@@ -19402,6 +19411,8 @@ async function checkPrescriptionDrugSearch() {
     fire();
     const beforeEnter = prevented;
     key(name, "Enter");
+    assert.equal(document.activeElement.textContent, "候補にない薬");
+    document.activeElement.onclick();
     assert.equal(document.activeElement, row.inputs.code_system);
     assert.equal(prevented, beforeEnter + 1, "a pending search must not submit the prescription");
     const oldReply = reads.at(-1)[2];
@@ -19432,6 +19443,38 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(other.dataset.code, "");
     assert.equal(other.querySelector(".rx-choices").children.length, 0);
 
+    // Keep the code for matching, never put it in the candidate, the restored entry or the confirmation.
+    type(otherName, "同名");
+    fire();
+    const duplicate = {...items[0], code: "690000010", adopted: false, recent: true};
+    reads.at(-1)[2]({status: "active", items: [items[0], duplicate, items[1]]});
+    await settle();
+    const alternatives = other.querySelector(".rx-choices");
+    assert.equal(alternatives.children[0].disabled, true);
+    alternatives.children[0].onclick();
+    assert.equal(other.dataset.code, "");
+    key(otherName, "ArrowDown");
+    assert.equal(alternatives.children[2].getAttribute("aria-selected"), "true");
+    key(otherName, "Enter");
+    assert.equal(other.dataset.code, items[1].code);
+    key(otherName, "ArrowDown");
+    assert.equal(reads.at(-1)[1], items[1].name);
+    key(otherName, "Enter");
+    assert.equal(other.querySelector('[name="drug_code"]'), null, "cancel a slow search without exposing the stored number");
+    reads.at(-1)[2]({status: "active", items});
+    await settle();
+    assert.equal(other.dataset.code, items[1].code);
+    assert.equal(other.querySelector(".rx-choices").children.length, 0);
+    for (const system of ["mhlw_medicine", "mhlw_material"]) {
+      const source = rxElectronicLine("合成薬", {code_system: system, drug_code: "690000001"});
+      const restored = run("rxLineRow")(source);
+      assert.equal(restored.querySelector('[name="drug_code"]'), null);
+      assert.equal(restored.querySelector('[name="code_system"]'), null);
+      assert.doesNotMatch(content(restored), /690000001|レセ電/);
+      assert.equal(run("rxDrugValues")(restored).drug_code, source.drug_code);
+      assert.equal(run("rxDrugValues")(restored).code_system, system);
+    }
+
     // ---- 4. The adopted-drug screen: one green button, removed rows on request, drugs gone from the master marked.
     const listing = {items: [
       {adopted_id: 1, code_system: "mhlw_medicine", drug_code: "6200000J1", name: "見本錠J 5mg", generic_name: "見本ジピン",
@@ -19450,11 +19493,15 @@ async function checkPrescriptionDrugSearch() {
     const sameName = ["10mL1瓶", "20mL1瓶", "110mL1瓶"].map((unit, index) =>
       ({...listing.items[0], adopted_id: 5 + index, drug_code: index === 2 ? "900000010" : "90000000" + index, name: "見本液", unit}));
     listing.items.push(...sameName);
+    const twins = [{...items[1], code_system: undefined, code: "900001001"},
+      {...items[1], code_system: undefined, code: "900001002", recent: false}];
     const panelReads = [];
     let searchFails = true, saved = false;
     sandbox.api = async (kind, params) => {
       if (kind === "hc/pharmacy/drug-search") {
         if (searchFails) throw new Error("offline");
+        if (params.q === "同名") return {items: [...twins, {...twins[0], code: "900001003", form_code: "4"},
+          {...twins[0], code: "900001004", generic_name: "別成分"}], status: "active", catalog_sha256: "b".repeat(64)};
         return {items: [{...items[1], adopted: saved}], status: "active", catalog_sha256: "b".repeat(64)};
       }
       panelReads.push(kind);
@@ -19478,10 +19525,25 @@ async function checkPrescriptionDrugSearch() {
     assert.doesNotMatch(foundUnit, /20mL1瓶|110mL1瓶/);
     assert.doesNotMatch(filtered("見本液 10"), /110mL1瓶/, "a short number cannot match a code");
     assert.match(filtered("00000001"), /見本液（20mL1瓶）/, "codes still support substring filtering");
-    listing.items.splice(-sameName.length);
+    assert.doesNotMatch(content(panel), /900000001|6200000J1/);
+    filtered("見本液");
+    const removeButtons = () => findAll(panel.querySelector(".rx-adopted-list"), node =>
+      node.tagName === "button" && node.textContent === "外す");
+    assert.equal(removeButtons().length, 3);
+    assert.ok(removeButtons().every(node => !node.disabled), "distinct strengths remain selectable");
+    listing.items.push({...sameName[0], adopted_id: 8, drug_code: "900000099"});
+    assert.match(filtered("10mL1瓶"), /同名の薬/);
+    assert.equal(removeButtons().length, 2);
+    assert.ok(removeButtons().every(node => node.disabled), "identical rows block removal until narrowed");
+    assert.doesNotMatch(filtered("900000099"), /900000099|同名の薬/);
+    assert.equal(removeButtons().length, 1);
+    assert.ok(!removeButtons()[0].disabled);
+    listing.items.splice(-sameName.length - 1);
     filtered("");
     let text = content(panel);
     assert.match(text, /見本錠J 5mg/);
+    assert.doesNotMatch(text, /6200000[JQ]1/);
+    assert.equal(panel.querySelector(".rx-adopted-rows").querySelectorAll("th").length, 5);
     assert.match(text, /マスターから消えた/);
     assert.doesNotMatch(text, /見本軟膏L/, "removed drugs stay hidden until asked for");
     assert.match(text, /2026\/12\/03 版/);
@@ -19492,6 +19554,7 @@ async function checkPrescriptionDrugSearch() {
     include.onchange();
     text = content(panel);
     assert.match(text, /見本軟膏L 0\.1%/);
+    assert.doesNotMatch(text, /6200000[LG]1/);
     assert.ok(button(panel, "もう一度採用する"), "a removed drug can be adopted again");
     assert.equal(findAll(panel, node => node.tagName === "button" && node.textContent === "もう一度採用する").length, 1,
       "a removed drug the dictionary no longer has offers no re-adoption");
@@ -19520,7 +19583,17 @@ async function checkPrescriptionDrugSearch() {
     await settle();
     searchFails = false;
     await button(panel, "もう一度検索する").onclick();
+    type(term, "同名"); fire(); await settle();
+    const matches = panel.querySelector(".rx-adopted-found");
+    assert.doesNotMatch(content(matches), /90000100[1-4]/);
+    assert.match(content(matches), /同名の薬/);
+    assert.deepEqual([...matches.children].map(node => node.disabled), [true, true, false, false]);
+    const beforeTwin = posts.length;
+    await matches.children[0].onclick();
+    assert.equal(posts.length, beforeTwin);
+    type(term, "見本"); fire(); await settle();
     const pick = panel.querySelector(".rx-adopted-found").children[0];
+    assert.ok(!content(pick).includes(items[1].code));
     assert.equal(pick.disabled, false);
     term.listeners.compositionstart();
     assert.equal(panel.querySelector(".rx-adopted-found").children.length, 0, "no old choice during conversion");
@@ -19569,11 +19642,13 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(posts.length, 0, "a list over the request limit is never sent");
     assert.match(content(panel), /一度に取り込める量を超えています/);
     answer = path => path.endsWith("adopted-drug.preview") ? {ok: true, data: {status: "active", codes: ["6200000J1"],
-      digest: "d".repeat(64), resolved: [{line: 1, text: "6200000J1", code: "6200000J1", name: "見本錠J 5mg"}],
+      digest: "d".repeat(64), resolved: [
+        {line: 1, text: "6200000J1", code: "6200000J1", name: "見本錠J 5mg"},
+        {line: 7, text: "見本錠J 5mg", code: "6200000J1", name: "見本錠J 5mg"}],
       ambiguous: [{line: 2, text: "見本錠R", candidates: ["見本錠R 5mg", "見本錠R 10mg"], count: 2},
         {line: 6, text: "同名錠", candidates: ["同名錠", "同名錠"], matching_codes: ["A01", "A02"], count: 2},
         {line: 5, text: "見本軟膏", candidates: ["見本軟膏L 0.1%"], count: 1}],
-      missing: [{line: 4, text: "見本錠Z 1mg"}]}} : {ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}};
+      missing: [{line: 4, text: "見本錠Z 1mg"}, {line: 8, text: "699999999"}, {line: 9, text: "６９９９９９９９８"}]}} : {ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}};
     let finishRead;
     fileInput.files = [{name: "先の一覧.csv", size: 1, arrayBuffer: () => new Promise(resolve => {finishRead = resolve;})}];
     const earlier = fileInput.onchange();
@@ -19592,14 +19667,18 @@ async function checkPrescriptionDrugSearch() {
     await delayed;
     assert.equal(button(panel, "この内容で採用する"), null, "a stale preview cannot be accepted");
     answer = previewAnswer;
-    await choose("採用薬.csv", "6200000J1\n見本錠R\n\n見本錠Z 1mg\n見本軟膏\n同名錠\n");
-    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.preview", {lines: ["6200000J1", "見本錠R", "", "見本錠Z 1mg", "見本軟膏", "同名錠"], actor: 1}],
+    await choose("採用薬.csv", "6200000J1\n見本錠R\n\n見本錠Z 1mg\n見本軟膏\n同名錠\n見本錠J 5mg\n699999999\n６９９９９９９９８\n");
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.preview", {lines: ["6200000J1", "見本錠R", "", "見本錠Z 1mg", "見本軟膏", "同名錠", "見本錠J 5mg", "699999999", "６９９９９９９９８"], actor: 1}],
       "blank lines are sent too, so each line keeps its number in the file");
     text = content(panel);
     assert.match(text, /まだ保存していません/);
-    assert.match(text, /1行目「6200000J1」→ 見本錠J 5mg（6200000J1）/, "each line that will be adopted names its drug and code");
+    assert.match(text, /1行目　見本錠J 5mg/);
+    assert.match(text, /7行目　見本錠J 5mg（1行目と重複）/);
+    assert.match(text, /8行目はマスターに見つかりません/);
+    assert.match(text, /9行目はマスターに見つかりません/);
+    assert.doesNotMatch(text, /6200000J1|A01|A02|699999999|６９９９９９９９８/);
     assert.match(text, /2行目「見本錠R」は規格が複数/);
-    assert.match(text, /6行目「同名錠」は同じ品名に複数のコードがあります（A01／A02）/);
+    assert.match(text, /6行目「同名錠」は同名の薬が複数あります。該当するコードで書いてください/);
     assert.match(text, /5行目「見本軟膏」は名前が完全には一致しません（候補: 見本軟膏L 0\.1%）/);
     assert.match(text, /4行目「見本錠Z 1mg」はマスターに見つかりません/);
     assert.deepEqual(primaries(panel).map(node => node.textContent), ["この内容で採用する"],

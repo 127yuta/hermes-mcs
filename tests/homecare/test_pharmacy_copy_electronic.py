@@ -115,3 +115,44 @@ def test_copy_suppresses_only_a_literal_matching_count_or_timing():
         assert text + "［内訳 服用時点 朝、1日1回］" in copied
     old = {"drug_name": "合成錠", "dose": "1錠", "usage": "１日１回朝食後", "timings": ["morning"], "per_day": 1}
     assert "１日１回朝食後［内訳 服用時点 朝、1日1回］" in copying.line_text(_rx(old), 1)
+
+
+def test_receipt_numbers_are_private_even_for_same_name_products(monkeypatch):
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    for system, form, product, code, new_code in (
+        ("mhlw_medicine", "1", "薬品", "690000001", "690000002"),
+        ("mhlw_material", "6", "材料", "790000001", "790000002"),
+    ):
+        a = _line(form=form, code_system=system, drug_code=code, days=3)
+        b = dict(a, drug_code=new_code)
+        diff = copying._diff_text(_rx(b), {"previous": _rx(a), "state": "ok"})
+        assert diff.endswith(f"変更 合成薬甲（{product}の変更）")
+        both = _rx(a, b)
+        added = copying.compare_lines([a], [a, b])[0]
+        removed = copying.compare_lines([a, b], [b])[0]
+        assert f"今回2行目・同名の別{product}" in added
+        assert f"前回1行目・同名の別{product}" in removed
+        assert not copying.compare_lines([a, b], [b, a])
+        third = dict(a, drug_code=code[:-1] + "3")
+        assert copying.compare_lines([a, b], [b, third]) == [f"変更 合成薬甲［今回2行目］（{product}の変更）"]
+        for text in (diff, added, removed, copying.full_text(both), copying.line_text(both, 2)):
+            assert code not in text and new_code not in text and "薬剤コード" not in text
+
+
+def test_non_receipt_code_changes_keep_their_identifiers():
+    for system, code, new_code in (("yj", "1234567A0001", "1234567A0002"),
+                                   ("general_name", "1234567A1ZZZ", "1234567A2ZZZ")):
+        a = _line(code_system=system, drug_code=code)
+        b = dict(a, drug_code=new_code)
+        assert copying.compare_lines([a], [b]) == [f"変更 合成薬甲（薬剤コード {code} → {new_code}）"]
+        assert f"［薬剤コード {new_code}］" in copying.compare_lines([a], [a, b])[0]
+
+
+def test_duration_of_total_quantity_forms_in_full_line_and_differences():
+    for form in ("3", "4", "5", "6", "9"):
+        line = _line(form=form, days=3)
+        for text in (copying.full_text(_rx(line)), copying.line_text(_rx(line), 1),
+                     copying.compare_lines([], [line])[0], copying.compare_lines([line], [])[0]):
+            assert "総量 3錠" in text and text.endswith("3日間")
+        legacy = dict(line, direction=None, dosage=None)
+        assert copying.line_text(_rx(legacy), 1).endswith("3日分")

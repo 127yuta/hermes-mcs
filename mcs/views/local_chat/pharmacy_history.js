@@ -11,7 +11,8 @@ function rxLineCount(line) {
   const prn = rxAsNeeded(line);
   // Only pre-0027 records may have a PRN count stored as days.
   const count = prn ? line.times ?? (line.direction ? null : line.days) : line.days;
-  return count ? `${count}${prn ? "回分" : "日分"}` : "";
+  const unit = prn ? "回分" : line.direction && line.direction.form !== "1" ? "日間" : "日分";
+  return count ? `${count}${unit}` : "";
 }
 function rxShownForm(line) {
   const dir = line.direction;
@@ -52,7 +53,7 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
   const single = copyFormat === "line";
   const groups = (prep.prep_groups || []).filter(group => group.positions.includes(position));
   const details = [];
-  if (!copyFormat && line.drug_code) {
+  if (!copyFormat && rxPublicDrugCode(line)) {
     const system = line.direction && RX_CODE_SYSTEMS[line.code_system];
     details.push((system || "コード") + " " + line.drug_code);
   }
@@ -128,7 +129,7 @@ function rxTable(lines, prep = {}, copyFormat = "") {
       const cell = el("td", null, [empty && "hc-none", repeated && "rx-rp-repeat"].filter(Boolean).join(" "), {role: "cell"});
       const content = repeated ? el("span", null, "rx-rp-value") : cell;
       content.textContent = value || (empty ? "—" : "");
-      if (warning) content.append(el("small", "薬品コード未照合", "hc-caution rx-product-warning"));
+      if (warning) content.append(el("small", "薬品未照合", "hc-caution rx-product-warning"));
       for (const text of more) content.append(el("small", text));
       if (repeated) cell.append(content);
       cell.dataset.label = labels[column] === "日数・回数" ? (rxAsNeeded(line) ? "回数" : "日数") : labels[column];

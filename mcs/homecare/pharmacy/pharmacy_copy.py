@@ -20,6 +20,7 @@ import pharmacy_usage
 import drug_catalog
 import drug_map
 
+_RECEIPT_PRODUCTS = {"mhlw_medicine": "薬品", "mhlw_material": "材料"}
 FORMATS = {"full": "処方の全体", "diff": "前回との違い", "line": "1行だけ"}
 
 
@@ -86,7 +87,9 @@ def _count(line):
     """An as-needed line counts times, others days; the two never mix in one text (design 2.12)."""
     if line.get("times"):
         return f"{line['times']}回分"
-    return f"{line['days']}日分" if line.get("days") else ""
+    form = (line.get("direction") or {}).get("form")
+    suffix = "日間" if form in ("3", "4", "5", "6", "9") else "日分"
+    return f"{line['days']}{suffix}" if line.get("days") else ""
 
 
 def _amount(count, totals):
@@ -423,10 +426,14 @@ def compare_lines(previous, current, generics=None):
     def same_fold(old, line):
         return old["drug_name"] == line["drug_name"] or bool(folded[id(old)]) and folded[id(old)] == folded[id(line)]
 
-    def identified(line):
+    def identified(line, position=""):
         # Keep changes to two products with the same name distinguishable, including stops and additions.
         if any(same_fold(other, line) and changed_code(other, line) for other in lines):
-            return {**line, "drug_name": f"{line['drug_name']}［薬剤コード {line['drug_code']}］"}
+            if product := _RECEIPT_PRODUCTS.get(line["code_system"]):
+                label = "・".join(part for part in (position, f"同名の別{product}") if part)
+            else:
+                label = f"薬剤コード {line['drug_code']}"
+            return {**line, "drug_name": f"{line['drug_name']}［{label}］"}
         return line
 
     def same_base(old, line):
@@ -525,7 +532,8 @@ def compare_lines(previous, current, generics=None):
     for j, line in enumerate(after):
         if partner[j] is None:
             label = f"対応未確定　今回{j + 1}行目" if j in uncertain_after else "追加"
-            out.append(f"{label} {_line_text(identified(line))}")
+            added = identified(line, "" if j in uncertain_after else f"今回{j + 1}行目")
+            out.append(f"{label} {_line_text(added)}")
             continue
         old = before[partner[j]]
         changes = []
@@ -536,29 +544,40 @@ def compare_lines(previous, current, generics=None):
                 label = "1回量"
             changes.append(f"{label} {_shown(value(old, field))} → {_shown(value(line, field))}")
         renamed = name_change(old, line)
+        product = None
         if not renamed and changed_code(old, line):
-            changes.insert(0, f"薬剤コード {old['drug_code']} → {line['drug_code']}")
+            product = _RECEIPT_PRODUCTS.get(line["code_system"])
+            changes.insert(0, f"{product}の変更" if product else f"薬剤コード {old['drug_code']} → {line['drug_code']}")
         if renamed and renamed != "変更":
             changes.insert(0, renamed)
         if changes or renamed:
-            name = identified(line)["drug_name"] if same_code(old, line) and not renamed else line["drug_name"]
-            head = f"変更 {name}" if not renamed else f"変更 {old['drug_name']} → {name}"
+            i = partner[j]
+            position = ""
             if old.get("direction") and line.get("direction"):
-                i = partner[j]
                 position = f"今回{j + 1}行目" if repeated(after, j) else f"前回{i + 1}行目" if repeated(before, i) else ""
-                if position:
-                    details = [position]
-                    if not differs(old, line, "usage"):
-                        details.append(line["usage"])
-                    if not differs(old, line, "supplements"):
-                        details.extend(item["text"] for item in line["direction"]["supplements"]
-                                       if item["kind"] in ("3", "5", "6"))
-                    head += f"［{'・'.join(details)}］"
+            name = line["drug_name"]
+            if not renamed and same_code(old, line):
+                name = identified(line, "" if position else f"今回{j + 1}行目")["drug_name"]
+            elif product and not position:
+                if any(k != j and same_fold(item, line) for k, item in enumerate(after)):
+                    name += f"［今回{j + 1}行目］"
+                elif any(k != i and same_fold(item, old) for k, item in enumerate(before)):
+                    name += f"［前回{i + 1}行目］"
+            head = f"変更 {name}" if not renamed else f"変更 {old['drug_name']} → {name}"
+            if position:
+                details = [position]
+                if not differs(old, line, "usage"):
+                    details.append(line["usage"])
+                if not differs(old, line, "supplements"):
+                    details.extend(item["text"] for item in line["direction"]["supplements"]
+                                   if item["kind"] in ("3", "5", "6"))
+                head += f"［{'・'.join(details)}］"
             out.append(f"{head}（{'、'.join(changes)}）" if changes else f"{head}")
     for i, old in enumerate(before):
         if not used[i]:
             label = f"対応未確定　前回{i + 1}行目" if i in uncertain_before else "今回の処方に記載なし"
-            out.append(f"{label} {_line_text(identified(old))}")
+            removed = identified(old, "" if i in uncertain_before else f"前回{i + 1}行目")
+            out.append(f"{label} {_line_text(removed)}")
     return out
 
 

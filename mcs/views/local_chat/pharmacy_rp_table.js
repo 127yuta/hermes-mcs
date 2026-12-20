@@ -103,7 +103,7 @@ function rxGrid(record, options = {}) {
   // The last removed drug, until it is restored or the rows it belonged to are replaced.
   let lastRemoved = null;
   const dropUndo = () => {lastRemoved = null; undoBar.hidden = true; undoBar.replaceChildren();};
-  const cols = [["no", ""], ["name", "薬品名・コード"], ["qty", "用量・単位"], ["potency", "力価区分"], ["prep", "調剤"], ["op", ""]];
+  const cols = [["no", ""], ["name", "薬品名・規格"], ["qty", "用量・単位"], ["potency", "力価区分"], ["prep", "調剤"], ["op", ""]];
   const head = el("thead", null, "", el("tr", null, "",
     ...cols.map(([key, text]) => el("th", text, "rx-c-" + key, {scope: "col"}))));
   head.firstChild.lastChild.setAttribute("aria-label", "操作");
@@ -753,6 +753,7 @@ function rxGrid(record, options = {}) {
         edited();
         back.focus();
       }},
+      row.dataset.code && {label: "薬品を選び直す", run: row.reselectDrug},
       {label: "上に薬剤を挿入", hint: "Shift+O", keys: ["O"], disabled: grid.full(), run: () => grid.insertRow(rp, null, row)?.inputs.drug_name.focus()},
       {label: "下に薬剤を挿入", hint: "O", keys: ["o"], disabled: grid.full(), run: () => grid.insertRow(rp, row)?.inputs.drug_name.focus()},
       {label: "この薬剤を外す", hint: "Del", keys: ["Delete", "Del"], run: () => {
