@@ -1048,6 +1048,15 @@ def test_browser_dom_contracts():
         assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
 
 
+def test_model_status_drops_superseded_results():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is optional; model status checks require it")
+    run = subprocess.run([node, str(Path(__file__).with_name("office_status_race.cjs"))],
+                         cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
+
+
 def test_patient_header_context_is_scoped_grounded_and_readonly(snapshot):
     before = hashlib.sha256(Path(snapshot).read_bytes()).digest()
     data = chat.response(snapshot, {1}, "context", "project=1")

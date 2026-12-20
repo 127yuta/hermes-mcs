@@ -267,8 +267,13 @@ async function showOfficeSystem() {
   } catch {if (current()) officeReadProblem("system");}
 }
 
+const modelPanelRequests = new WeakMap();
+
 async function loadModelPanel(panel, current) {
   if (!current()) return;
+  const request = Symbol();
+  modelPanelRequests.set(panel, request);
+  const latest = () => current() && modelPanelRequests.get(panel) === request;
   const names = {qwen: "Qwen3.5 9B", inkling: "Inkling 2 Mini SQ-10", profile: "プロファイル"};
   const fmt = (v, unit = "") => Number.isFinite(v) ? v.toFixed(2) + unit : "未計測";
   const gib = value => fmt(value / 1073741824, " GiB");
@@ -276,10 +281,10 @@ async function loadModelPanel(panel, current) {
   let data;
   try {data = await api("ops/model.status");}
   catch {
-    if (current()) panel.replaceChildren(el("p", "ローカルAIの状態を取得できません。", "hc-quiet"));
+    if (latest()) panel.replaceChildren(el("p", "ローカルAIの状態を取得できません。", "hc-quiet"));
     return;
   }
-  if (!current()) return;
+  if (!latest()) return;
   const {active, job, metrics: m, results} = data;
   if (data.preset && data.preset !== "inkling") names.inkling = data.preset;
   const running = job.state === "running";
@@ -440,7 +445,7 @@ async function loadModelPanel(panel, current) {
   panel.replaceChildren(card("ローカルAI", blocks));
   if (running || mon) {
     const poll = () => {
-      if (!current() || !panel.isConnected || !panel.contains(note)) return;
+      if (!latest() || !panel.isConnected || !panel.contains(note)) return;
       if (!running && (panel.contains(document.activeElement) || panel.querySelector("details[open]") ||
           !controls.contains(refresh))) {
         setTimeout(poll, 60000);

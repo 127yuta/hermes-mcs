@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "ローカルAIの状態表示が古い内容に戻る問題を修正",
+  "summary": "手動更新と自動更新が重なっても、先に始めた更新の結果やエラーが新しい表示を上書きしません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["パネルごとに最後に開始した更新だけを表示に反映します。"],
+  "refs": ["mcs/views/local_chat/office_status.js"]
+}
