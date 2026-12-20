@@ -104,6 +104,16 @@ function rxIdentity(rx) {
     ["薬剤", `${rx.lines.length}件`]];
 }
 
+// A history reload refreshes prescriptions, while the patient heading may still have the previous version.
+function rxHistoryAction(actions, rx, request) {
+  return actions.submit(async () => {
+    const selected = ledgerPatient(rx.patient_id);
+    const {patient} = await api("hc/patient", {patient: rx.patient_id});
+    const check = rxPatientMatches(selected, patient) && rxPatientReview(rx.patient_id, patient, false);
+    if (!check) return {notice: RX_PATIENT_CHANGED};
+    return request({id: rx.prescription_id, expected_version: rx.version, ...check});
+  });
+}
 function rxVoidForm(rx, reload) {
   const form = el("form", null, "rx-reason");
   const kind = pickList([["", "理由を選択"], ...Object.entries(RX_VOID_KINDS)]);
@@ -127,15 +137,13 @@ function rxVoidForm(rx, reload) {
     if (note.required && !note.value.trim()) {
       note.setCustomValidity("理由を入力してください。"); note.reportValidity(); return;
     }
-    const review = rxPatientReview(rx.patient_id, ledgerPatient(rx.patient_id), false);
-    if (!review) {actions.message.textContent = RX_PATIENT_CHANGED; return;}
-    const body = {id: rx.prescription_id, kind: kind.value, note: note.value.trim(), expected_version: rx.version, ...review};
-    return actions.submit({op: "pharmacy/prescription.void", body, review: {
+    const body = {kind: kind.value, note: note.value.trim()};
+    return rxHistoryAction(actions, rx, check => ({op: "pharmacy/prescription.void", body: {...check, ...body}, review: {
       title: "この処方を取り消しますか？",
       fields: [...rxIdentity(rx), ["理由", RX_VOID_KINDS[body.kind]], ["メモ", body.note]],
       description: "履歴に行と理由を残し、見込み日やお知らせの計算から外します。",
       controls: [rxTable(rx.lines, rx)], accept: "処方を取り消す",
-    }, clearDraft: reset, saved: "処方を取り消しました。"});
+    }, clearDraft: reset, saved: "処方を取り消しました。"}));
   };
   return form;
 }
@@ -143,17 +151,13 @@ function rxVoidForm(rx, reload) {
 function rxRestore(rx, reload) {
   const actions = recordActions("処方の取消しを戻す", reload);
   const go = el("button", "取消しを戻す", "button", {type: "button"});
-  go.onclick = () => {
-    const review = rxPatientReview(rx.patient_id, ledgerPatient(rx.patient_id), false);
-    if (!review) {actions.message.textContent = RX_PATIENT_CHANGED; return;}
-    return actions.submit({op: "pharmacy/prescription.restore",
-      body: note => ({id: rx.prescription_id, expected_version: rx.version, note, ...review}),
-      review: {title: "処方の取消しを戻しますか？", fields: [...rxIdentity(rx),
-        ["取消しの理由", RX_VOID_KINDS[rx.void_kind]], ["理由のメモ", rx.void_note]],
-      description: "見込み日やお知らせの計算に再び含めます。", controls: [rxTable(rx.lines, rx)],
-      reason: {label: "戻す理由（必須）", limit: 200}, accept: "取消しを戻す"},
-      saved: "処方の取消しを戻しました。"});
-  };
+  go.onclick = () => rxHistoryAction(actions, rx, check => ({op: "pharmacy/prescription.restore",
+    body: note => ({...check, note}),
+    review: {title: "処方の取消しを戻しますか？", fields: [...rxIdentity(rx),
+      ["取消しの理由", RX_VOID_KINDS[rx.void_kind]], ["理由のメモ", rx.void_note]],
+    description: "見込み日やお知らせの計算に再び含めます。", controls: [rxTable(rx.lines, rx)],
+    reason: {label: "戻す理由（必須）", limit: 200}, accept: "取消しを戻す"},
+    saved: "処方の取消しを戻しました。"}));
   actions.controls.append(go);
   return actions.box;
 }

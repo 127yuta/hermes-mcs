@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "処方の服用期間を確定するときに処方元と最新の注意事項を確認",
+  "summary": "処方履歴でも、服用期間を確定する前に患者の注意事項とアレルギー・副作用歴を確認できます。確認画面には処方元と処方IDを表示します。",
+  "details": [
+    "確認中に注意事項やアレルギー・副作用歴が変わった場合は送信しません。取消しと取消しの復元でも、選んだ患者の氏名と最新の情報を確認します。",
+    "開始日を入力していない処方や確定済みの履歴、訪問シートの参照で、患者情報の読込みは増えません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

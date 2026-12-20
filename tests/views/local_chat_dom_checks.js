@@ -19999,21 +19999,77 @@ async function checkPrescriptionPatientReview() {
       assert.equal(h.updated().length, 1);
       assert.match(content(form), /患者情報を確認できません/);
     }
-    h.model.patientIdentity = fresh;
+    // The list may already be fresh while the patient heading still has the old version.
+    h.model.patientIdentity = h.patient;
     const source = rxPreviousRecord();
     const cancel = h.run("rxVoidForm")(source, () => {});
     cancel.querySelector("select").value = "entry_error";
     h.writes["pharmacy/prescription.void"] = () => ({ok: true, data: {record: {...source, version: 4}}});
+    for (const patient of [{...fresh, name: "別の氏名"}, {...fresh, patient_id: 9}, {...fresh, version: null}]) {
+      h.answers["hc/patient"] = {patient};
+      await submit(cancel);
+      assert.match(content(cancel), /台帳を読み直して/);
+      assert.equal(h.posts.filter(([path]) => path.endsWith("prescription.void")).length, 0);
+    }
+    h.answers["hc/patient"] = {patient: fresh};
     await submit(cancel);
     const restore = h.run("rxRestore")({...source, version: 4, void_kind: "entry_error"}, () => {});
     h.review(() => "合成の理由");
     h.writes["pharmacy/prescription.restore"] = () => ({ok: true, data: {record: {...source, version: 5}}});
+    h.answers["hc/patient"] = {patient: {...fresh, version: 4}};
     await button(restore, "取消しを戻す").onclick();
     for (const op of ["void", "restore"]) {
       const body = h.posts.find(([path]) => path.endsWith("prescription." + op))[1];
-      assert.deepEqual([body.expected_patient_id, body.expected_patient_version], [1, 3]);
+      assert.deepEqual([body.expected_patient_id, body.expected_patient_version], [1, op === "void" ? 3 : 4]);
       assert.ok(!("expected_allergies_digest" in body));
     }
+  } finally {h.restore();}
+}
+
+async function checkPrescriptionHistoryConfirmation() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const open = source => {
+    const item = h.run("rxEntry")(source, () => {});
+    item.open = true;
+    item.ontoggle();
+    return item.querySelector(".rx-read");
+  };
+  try {
+    const source = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+    h.model.patientIdentity = {...h.patient, caution_note: "変更前"};
+    for (const record of [rxPreviousRecord(), {...source, voided_at: 1234},
+      {...source, lines: source.lines.map(line => ({...line, started_on: null}))}]) {
+      assert.match(content(open(record)), /変更前/);
+    }
+    assert.equal(h.reads.filter(([path]) => path === "hc/patient").length, 0);
+    const fresh = {...h.patient, version: 3, allergies_digest: "b".repeat(64), caution_note: "現在の注意",
+      allergies: {items: [{kind: "allergy", cause: "合成の要因"}], none: {}}};
+    let resolve;
+    h.answers["hc/patient"] = () => new Promise(done => {resolve = done;});
+    const view = open(source);
+    const confirm = button(view, "服用期間を確定する（薬剤師）");
+    await confirm.onclick();
+    assert.equal(h.reviews.length, 0, "wait for the displayed patient before asking for confirmation");
+    resolve({patient: fresh});
+    await settle();
+    assert.match(content(view), /合成の要因/);
+    assert.match(content(view), /現在の注意/);
+    assert.doesNotMatch(content(view), /変更前/);
+    const clinical = {...fresh, version: 4, allergies_digest: "c".repeat(64), caution_note: "更新後"};
+    h.review(() => {view.querySelector(".rx-allergies").updatePatient(clinical); return true;});
+    await confirm.onclick();
+    assert.equal(h.posts.length, 0, "a clinical edit during the review cannot go through silently");
+    assert.match(content(view), /更新後/);
+    assert.doesNotMatch(content(view), /現在の注意/);
+    const details = JSON.stringify(h.reviews[0].fields);
+    for (const part of ["処方ID 7", source.institution, source.department, source.prescriber]) assert.ok(details.includes(part));
+    h.review(() => true);
+    h.writes["pharmacy/prescription.confirm-periods"] = () => ({ok: true,
+      data: {record: {...source, version: 4, period_confirmed_by: 1, period_confirmed_at: 1750000000}}});
+    await confirm.onclick();
+    assert.equal(h.posts.length, 1);
+    assert.deepEqual(h.posts[0][1].expected_patient_version, 4);
+    assert.equal(h.posts[0][1].expected_allergies_digest, clinical.allergies_digest);
   } finally {h.restore();}
 }
 
@@ -23147,6 +23203,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionReception", checkPrescriptionReception);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPatientReview", checkPrescriptionPatientReview);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionHistoryConfirmation", checkPrescriptionHistoryConfirmation);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionCopySafety", checkPrescriptionCopySafety);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionLatestDo", checkPrescriptionLatestDo);
