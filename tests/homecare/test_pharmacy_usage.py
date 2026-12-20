@@ -19,15 +19,29 @@ def db(tmp_path):
     connection.close()
 
 
-def test_usage_preview_is_a_bounded_read_without_writes(db):
+def test_retired_free_text_routes_reject_even_formerly_valid_input(db):
     before = db.total_changes
-    values = {"dose": "見本", "usage": "朝食後"}
-    result = pharmacy_api.write(db, "usage.preview", values, actor=None, registry=REGISTRY)
-    assert result == {"read": usage.read("見本", "朝食後")}
-    for bad in ({"dose": "X" * 61}, {"usage": "X" * 101}, {"usage": ["朝"]}, {"dose": 0}):
-        with pytest.raises(records.InvalidFields):
-            pharmacy_api.write(db, "usage.preview", bad, actor=None, registry=REGISTRY)
+    assert "usage.preview" not in pharmacy_api.WRITES and "usage" not in pharmacy_api.READS
+    for body in ({"dose": "1回1錠", "usage": "1日3回"}, {"dose": "X" * 61}, {"usage": "X" * 101},
+                 {"usage": ["朝"]}, {"dose": 0}):
+        with pytest.raises(ValueError, match="^bad_request$"):
+            pharmacy_api.write(db, "usage.preview", body, actor=None, registry=REGISTRY)
+        with pytest.raises(ValueError, match="^bad_request$"):
+            pharmacy_api.read(db, "usage", body, registry=REGISTRY)
     assert before == db.total_changes
+
+
+def test_legacy_review_reads_only_stored_inputs_and_does_not_change_them(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    historical(db, {"patient_id": patient, "issued_on": "2026-12-05",
+                    "lines": [{"drug_name": "合成錠", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後"}]},
+               actor=actor)
+    before = db.total_changes
+    row, = pharmacy_api.read(db, "usage-review", {}, registry=REGISTRY)["items"]
+    assert row["read"] == usage.read("1回1錠", "1日3回 朝昼夕食後")
+    assert row["readable"] and row["read"]["daily_quantity"] == 3
+    assert db.total_changes == before
 
 
 def test_the_rule_table_reads_the_fixed_spellings():
@@ -123,8 +137,7 @@ def test_quantity_limits_and_conditional_usage_are_left_for_review(db):
             ("必要に応じて 1日3錠", "1日3錠"),
             ("1日1.5mL 以内", "1日1.5mL以内"),
             ("1日3錠（上限）", "1日3錠（上限）")):
-        result = pharmacy_api.write(db, "usage.preview", {"dose": "1回1錠", "usage": text}, actor=None, registry=REGISTRY)
-        read = result["read"]
+        read = usage.read("1回1錠", text)
         assert read["per_day"] is None and read["daily_quantity"] is None and read["quantity_unit"] == ""
         assert unread in "".join(read["unread"])
     assert db.total_changes == before

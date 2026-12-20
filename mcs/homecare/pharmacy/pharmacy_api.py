@@ -333,11 +333,6 @@ def _read_usage_review(db, params, ctx):
     return {"items": rows, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
 
 
-def _read_usage(db, params, ctx):
-    # The one place the parsing rules run; the screen shows what they read and the person decides what to save.
-    return {"read": usage_rules.read(params.get("dose", ""), params.get("usage", ""))}
-
-
 def _read_sources(db, params, ctx):
     patient = params.get("patient")
     if params.get("purpose") == "entry":
@@ -558,7 +553,6 @@ READS = {
     "missing-starts": homecare_registry.read(_read_missing_starts),
     "pending-periods": homecare_registry.read(_read_pending_periods),
     "usage-review": homecare_registry.read(_read_usage_review),
-    "usage": homecare_registry.read(_read_usage),
     "sources": homecare_registry.read(_read_sources),
     "drug-search": homecare_registry.read(_read_drug_search),
     "adopted-drugs": homecare_registry.read(_read_adopted_drugs),
@@ -759,15 +753,6 @@ def _write_care_plan_revise(db, body, op, ctx):
     with transaction(db):
         return {"record": care_plans.revise_tx(db, _id(body.get("id")), body.get("values"),
                                                expected_version=body.get("expected_version"), actor=actor)}
-
-
-def _usage_preview(db, body, op, ctx):
-    """Read the structured dose in a CSRF-protected body, without patient or ledger writes."""
-    for key, limit in (("dose", 60), ("usage", 100)):
-        raw = body.get(key, "")
-        if not isinstance(raw, str) or len(raw) > limit:
-            raise InvalidFields([key])
-    return _read_usage(db, body, ctx)
 
 
 def _prescription_result(db, record):
@@ -1058,7 +1043,6 @@ WRITES = {
     "cooperation/contact.update": homecare_registry.write(_write_cooperation_contact_update),
     "cooperation/incident.create": homecare_registry.write(_write_cooperation_incident_create),
     "cooperation/incident.update": homecare_registry.write(_write_cooperation_incident_update),
-    "usage.preview": homecare_registry.write(_usage_preview, actor="none", transactional=False, idempotent=True),
     "prescription.create": homecare_registry.write(_write_prescription_create),
     "prescription.preview": homecare_registry.write(_write_prescription_preview, actor="none", transactional=False,
                                                     idempotent=True),

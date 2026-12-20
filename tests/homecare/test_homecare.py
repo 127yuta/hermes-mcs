@@ -713,7 +713,12 @@ def test_only_prescription_entry_accepts_a_full_sixty_line_body(server, rx_catal
     values = {"patient_id": pid, "issued_on": "2026-12-01", "lines": [line] * 60}
     payload = json.dumps({"actor": actor, "values": values}, ensure_ascii=False).encode()
     assert chat.MAX_BODY < len(payload) < chat.MAX_PRESCRIPTION_BODY
-    assert post(server, payload, op="pharmacy/usage.preview")[0] == 413
+    retired = "pharmacy/usage.preview"
+    free_text = json.dumps({"dose": "1回1錠", "usage": "1日3回"}).encode()
+    assert post(server, free_text, without("X-MCS-CSRF", length=len(free_text)), op=retired)[0] == 403
+    assert post(server, free_text, op=retired)[0] == 400
+    assert post(server, payload, op=retired)[0] == 413
+    assert post(server, payload, op="pharmacy/usage-preset.preview")[0] == 413
     assert post(server, payload, op="staff.create")[0] == 413
     create = "pharmacy/prescription.create"
     assert post(server, payload, without("X-MCS-CSRF", length=len(payload)), op=create)[0] == 403
