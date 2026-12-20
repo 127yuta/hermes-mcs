@@ -376,6 +376,21 @@ def test_named_spo2_correction_does_not_confirm_oxygen_saturation():
     assert invalid == 0 and record["verification"] == "unverified"
 
 
+@pytest.mark.parametrize("tail,expected", [
+    ("（前日の採血）。", None), ("（翌日の採血）。", None),
+    ("、前日より低下。", "2026-10-02"), ("、前日と同じ。", "2026-10-02"),
+    ("。前日の検査は別にお送りします。", "2026-10-02"),
+])
+def test_sampling_date_uses_the_whole_source_sentence(tail, expected):
+    quote = "2026-10-02受診時の検査結果 CRP 5.2 mg/dL"
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": quote + tail}
+    lab = {**_lab(quote, 5.2), "name": "CRP", "measured_on": "2026-10-02"}
+    [record], invalid = measurement_sources._labs(message, {"labs": [lab]}, 1, None, True)
+    [item] = measurement_timeline.project_measurements([record], source_complete=True)["items"]
+    assert invalid == 0 and item["measured_on"] == expected
+
+
 def test_named_lab_correction_does_not_confirm_the_old_value():
     quote = "本人の2026-10-02採血でCr 1.1mg/dLでした。"
     body = quote + "Crの値は誤りです。"

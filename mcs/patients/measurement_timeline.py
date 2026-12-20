@@ -10,7 +10,7 @@ from clinical_values import (_BP_PAIR, _VITAL_CLASS, _nearest_vital_label, _vita
 from clinical_medication_text import fold_surface
 from clinical_labs import lab_analyte, lab_candidate
 from clinical_dates import written_day
-from patient_context_projection import measurement_date_conflict
+from patient_context_projection import measurement_date_conflict, measurement_sentence
 from site_time import JST
 
 
@@ -193,7 +193,8 @@ def _candidate(record):
     verified_source = (record.get("verification") == "quote_supported" and record.get("subject") == "patient"
                        and record.get("negated") is False and record.get("status") in ("current", "past", "planned", "conditional")
                        and valid_span and value_ok and source_ok
-                       and not measurement_date_conflict(evidence, _posted_timestamp(record.get("posted_at"))))
+                       and not measurement_date_conflict(measurement_sentence(body, span),
+                                                         _posted_timestamp(record.get("posted_at"))))
     name, condition = record.get("name"), record.get("condition")
     if record.get("kind") == "lab" and (not isinstance(name, str) or not 0 < len(name.strip()) <= 40):
         verified_source = False

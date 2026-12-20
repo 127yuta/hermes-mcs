@@ -14,6 +14,7 @@ import extract_llm
 import inference_dependency_loss
 import initial_import_state
 from measurement_timeline import ambiguous_patient_context, vital_unit_tail
+from patient_context_projection import measurement_sentence
 from clinical_scope import FAMILY_PERSON, OTHER_PERSON, source_assertion_span, source_axes
 from mcs_queries import (current_extract_pred, current_fact_pred, decode_current_extractions,
                          extraction_consumer_content, item_unverified)
@@ -289,9 +290,7 @@ def _labs(message, doc, ref, patient_name, verified):
         scope = clinical_values.patient_item_scope(item, body, patient_name=patient_name, surface=name)
         anchor = body.find(name, span[0], span[1]) if span else -1
         axes = source_axes(body, anchor, anchor + len(name)) if anchor >= 0 else ("unknown", "unknown")
-        left = max((m.end() for m in _SENTENCE.finditer(body, 0, span[0])), default=0) if span else 0
-        right = _SENTENCE.search(body, max(span[0], span[1] - 1)) if span else None
-        context = body[left:right.end() if right else len(body)] if span else None
+        context = measurement_sentence(body, span)
         condition = item.get("condition")
         assertion = source_assertion_span(body, name) if condition else None
         condition_ok = (condition is None or bool(condition.strip() and len(condition) <= 60

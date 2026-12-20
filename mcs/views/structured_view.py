@@ -39,7 +39,7 @@ from mcs_util import loads_dict
 from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals, vital_line
 from semantic_render import FACT_ATTRIBUTE_LABELS
 import clinical_urgency
-from patient_context_projection import measurement_display_dates
+from patient_context_projection import measurement_display_dates, measurement_sentence
 import mcs_queries
 
 
@@ -304,8 +304,7 @@ def _lab_lines(llm: dict, body: str | None = None, *, patient_name=None, default
         if type(lb.get("value")) not in (int, float, str):
             continue
         evidence = lb.get("evidence")
-        located = (isinstance(evidence, str) and body is not None
-                   and locate_quote_span(body, evidence) is not None)
+        span = locate_quote_span(body, evidence) if isinstance(evidence, str) and body is not None else None
         contextual = (lb.get("subject") in ("family", "other")
                       or lb.get("status") == "planned" or bool(lb.get("condition")))
         scope = item_scope(lb, (body, patient_name, default), lb["name"])
@@ -313,7 +312,7 @@ def _lab_lines(llm: dict, body: str | None = None, *, patient_name=None, default
         normalized = lab_candidate(
             lb["name"], lb["value"],
             lb.get("unit") if isinstance(lb.get("unit"), str) else None,
-            evidence if located else None,
+            evidence if span else None,
             unverified=item_unverified(lb) or contextual,
             flag=lb.get("flag") if lb.get("flag") in ("high", "low") else None,
             patient_name=patient_name, source_body=body)
@@ -322,10 +321,11 @@ def _lab_lines(llm: dict, body: str | None = None, *, patient_name=None, default
             d += lb["unit"]
         if (flag := _label(_LAB_FLAG_JP, lb.get("flag"))):
             d += f"({flag})"
-        measured, reported = measurement_display_dates(evidence, normalized["measured_on"], lb.get("measured_on"))
+        measured, reported = measurement_display_dates(
+            measurement_sentence(body, span) or evidence, normalized["measured_on"], lb.get("measured_on"))
         if measured:
             d += f"(測定日:{measured})"
-        elif located and isinstance(reported, str) and reported and reported in evidence:
+        elif span and isinstance(reported, str) and reported and reported in evidence:
             d += f"(測定時期:{reported})"
         if lb.get("subject") in ("family", "other"):
             d += "(対象:" + _SUBJECT_JP[lb["subject"]] + ")"

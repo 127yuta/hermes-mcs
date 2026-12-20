@@ -60,9 +60,9 @@ def _structured(store, dataset="medication_periods", *, rows=None, complete=True
 
 
 def _chat(store, *, mid=1, pid=1, kind="extract_llm", content=None, meta=None,
-          posted_at=POSTED):
+          posted_at=POSTED, body="BODY_CANARY entirely fictional source"):
     store.save_messages([_message(mid=mid, project_id=pid,
-                                  body="BODY_CANARY entirely fictional source",
+                                  body=body,
                                   posted_at=posted_at)])
     return store.artifact_add(
         kind, json.dumps(content if content is not None else
@@ -182,6 +182,18 @@ def test_units_dates_and_master_item_stay_separate(store, tmp_path, dataset):
         assert result["rows"][0]["max"] == 120 and result["rows"][0]["min"] is None
         assert result["rows"][0]["scalar"] is None
         assert result["rows"][0]["observation_issued_at"] == "2026-10-04T10:00:00+09:00"
+
+
+def test_partial_evidence_does_not_hide_relative_sampling_date(store, tmp_path):
+    _structured(store, "observation_items")
+    quote = "2026-10-02受診時の検査結果 CRP 5.2 mg/dL"
+    lab = {**CHAT_LAB, "name": "CRP", "value": 5.2, "unit": "mg/dL", "measured_on": "2026-10-02",
+           "evidence": quote}
+    _chat(store, body=quote + "（前日の採血）。BODY_CANARY", content={"labs": [lab]})
+    result = _read(store, tmp_path, "observation_items", include_chat=True)
+    [candidate] = result["chat_candidates"]["rows"]
+    assert candidate["measured_on"] is candidate["reported_time"] is None
+    assert "BODY_CANARY" not in json.dumps(result)
 
 
 def test_unknown_sampling_date_is_not_filled_from_message_posting(store, tmp_path):

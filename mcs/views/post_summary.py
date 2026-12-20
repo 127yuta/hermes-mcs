@@ -6,7 +6,7 @@ import json
 import re
 
 import clinical_dates
-from patient_context_projection import measurement_display_dates
+from patient_context_projection import measurement_display_dates, measurement_sentence
 import clinical_labs
 from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
@@ -217,7 +217,7 @@ def _lab_rows(llm, context):
         contextual = (subject in ('family', 'other') or status in ('planned', 'conditional')
                       or scope not in ('patient', 'past') or bool(item.get('condition')))
         evidence = item.get('evidence') if isinstance(item.get('evidence'), str) else None
-        located = evidence is not None and locate_quote_span(body, evidence) is not None
+        span = locate_quote_span(body, evidence) if evidence else None
         fields = {'name': item['name'], 'value': item['value']}
         if isinstance(item.get('unit'), str) and item['unit']:
             fields['unit'] = item['unit']
@@ -227,7 +227,7 @@ def _lab_rows(llm, context):
         # a unit or flag mismatch, or a salt stem never reads as a confirmed result
         normalized = clinical_labs.lab_candidate(
             item['name'], item['value'], item.get('unit') if isinstance(item.get('unit'), str) else None,
-            evidence if located else None,
+            evidence if span else None,
             unverified=item_unverified(item) or contextual,
             flag=item.get('flag') if item.get('flag') in _LAB_FLAG_LABEL else None,
             subject=subject if subject in ('patient', 'family', 'other') else None,
@@ -236,7 +236,7 @@ def _lab_rows(llm, context):
             patient_name=patient_name, source_body=body)
         verification = 'candidate' if normalized['confirmation'] == 'unverified' else 'confirmed'
         measured_on, raw_measured_on = measurement_display_dates(
-            evidence, normalized.get('measured_on'), item.get('measured_on'))
+            measurement_sentence(body, span) or evidence, normalized.get('measured_on'), item.get('measured_on'))
         evidence_text = evidence or ''
         raw_pos = evidence_text.find(raw_measured_on) if isinstance(raw_measured_on, str) else -1
         report_role = raw_pos >= 0 and re.match(r'(?:の|に(?:は)?)?(?:報告|記載|作成|発行|登録|入力|送信)', evidence_text[raw_pos + len(raw_measured_on):])

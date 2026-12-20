@@ -553,9 +553,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
                     checked, invalid = measurement_sources._labs(dict(m), {"labs": [lb]}, 1,
                                                                   patient_name, bound_source)
                     span = locate_quote_span(m["body_text"], lb["evidence"])
-                    left = max((m["body_text"].rfind(mark, 0, span[0]) for mark in "。！？!?;；\n"), default=-1) + 1
-                    right = re.search(r"[。！？!?;；\n]", m["body_text"][span[1]:])
-                    sentence = m["body_text"][left:span[1] + right.start() if right else len(m["body_text"])]
+                    sentence = context_state.measurement_sentence(m["body_text"], span)
                     verified = (not invalid and len(checked) == 1
                                 and checked[0].get("verification") == "quote_supported"
                                 and not context_state.measurement_date_conflict(sentence, m["posted_at_ts"]))

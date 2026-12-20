@@ -75,9 +75,23 @@ def _day(posted):
         return None
 
 
+_MEASUREMENT_END = re.compile(r"[。！？!?;；\n]")
+_EVENT_DAY = re.compile(r"(?:前日|翌日)(?![ 　]*(?:比|より|と(?:同じ|同様|比較|比べ|変わら)))")
+
+
+def measurement_sentence(body, span):
+    """Expand a located measurement to its source sentence, including any trailing qualifier."""
+    if not span or not isinstance(body, str):
+        return None
+    start, end = span
+    left = max((body.rfind(mark, 0, start) for mark in "。！？!?;；\n"), default=-1) + 1
+    right = _MEASUREMENT_END.search(body, max(start, end - 1))
+    return body[left:right.end() if right else len(body)]
+
+
 def _has_event_relative_day(quote: str) -> bool:
-    """The day before/after an event is not the written anchor date. 前日比 is a comparison."""
-    return "翌日" in quote or re.search(r"前日(?!比)", quote) is not None
+    """A comparison with the previous day does not move the measurement date."""
+    return _EVENT_DAY.search(quote) is not None
 
 
 def measurement_display_dates(evidence, measured_on, reported_time):

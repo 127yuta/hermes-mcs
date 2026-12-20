@@ -9,14 +9,15 @@ import time
 from mcs_contract import SchemaError
 from project_metadata_contract import ARTIFACT_KIND, CLINICAL_DATASETS, JSON, MAX_ROWS, accepted_reasons, attempt_state, clinical_definition_fingerprint, metadata_target, normalize_rows
 import mcs_queries
-from patient_context_projection import measurement_display_dates
+from mcs_util import locate_quote_span
+from patient_context_projection import measurement_display_dates, measurement_sentence
 
 
 def _text(value) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= 600
 
 
-def _chat_item(item, *, medication: bool, rule: bool) -> dict[str, JSON] | None:
+def _chat_item(item, *, medication: bool, rule: bool, body=None) -> dict[str, JSON] | None:
     """Allowlist stored candidates; no master identity, unit conversion or authority."""
     from medication_queries import item_unverified
 
@@ -60,7 +61,10 @@ def _chat_item(item, *, medication: bool, rule: bool) -> dict[str, JSON] | None:
         # Keep its label separate; do not run a new normalizer or infer units.
         normalized = item.get("normalized")
         sampled = normalized.get("measured_on") if isinstance(normalized, dict) else None
-        sampled, row["reported_time"] = measurement_display_dates(item.get("evidence"), sampled, item.get("measured_on"))
+        evidence = item.get("evidence")
+        span = locate_quote_span(body, evidence) if isinstance(body, str) and isinstance(evidence, str) else None
+        sampled, row["reported_time"] = measurement_display_dates(
+            measurement_sentence(body, span) or evidence, sampled, item.get("measured_on"))
         if isinstance(sampled, str):
             try:
                 if date.fromisoformat(sampled).isoformat() != sampled:
@@ -78,17 +82,18 @@ def _chat_candidates(db, project_id: int, dataset: str, now: float,
     """Bounded same-snapshot candidates with existing current-generation selection."""
     from structured_view import fact_generations
 
+    medication = dataset == "medication_periods"
     messages = db.execute(
-        "SELECT message_id,posted_at,posted_at_ts,content_hash FROM messages "
-        "WHERE project_id=? ORDER BY posted_at_ts DESC,message_id DESC LIMIT ?",
-        (project_id, MAX_ROWS + 1)).fetchall()
+        "SELECT message_id,posted_at,posted_at_ts,content_hash,"
+        "CASE WHEN ? THEN NULL WHEN length(CAST(body_text AS BLOB))<=20000 THEN body_text END AS lab_source "
+        "FROM messages WHERE project_id=? ORDER BY posted_at_ts DESC,message_id DESC LIMIT ?",
+        (medication, project_id, MAX_ROWS + 1)).fetchall()
     truncated = len(messages) > MAX_ROWS
     messages = messages[:MAX_ROWS]
     generations = fact_generations(db, [message["message_id"] for message in messages])
     rows: list[JSON] = []
     sources: list[JSON] = []
     missing, excluded = 0, 0
-    medication = dataset == "medication_periods"
     for message in messages:
         mid = message["message_id"]
         kinds = generations.get(mid, {})
@@ -122,7 +127,8 @@ def _chat_candidates(db, project_id: int, dataset: str, now: float,
         if len(items) > MAX_ROWS:
             truncated = True
         for item in items[:MAX_ROWS]:
-            candidate = _chat_item(item, medication=medication, rule=kind == "extract_v1")
+            candidate = _chat_item(item, medication=medication, rule=kind == "extract_v1",
+                                   body=message["lab_source"])
             if candidate is None:
                 excluded += 1
                 continue

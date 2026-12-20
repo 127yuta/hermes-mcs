@@ -566,6 +566,18 @@ def test_grouped_card_never_attaches_a_detail_the_validated_context_reader_rejec
     assert lines == ['薬剤: 服薬管理: 一包化済み。']
 
 
+def test_lab_views_use_the_source_sentence_for_sampling_qualifiers():
+    quote = '2026-10-02受診時の検査結果 CRP 5.2 mg/dL'
+    doc = {'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL',
+                     'measured_on': '2026-10-02', 'evidence': quote}]}
+    for tail, dated in [('（前日の採血）。', False), ('、前日より低下。', True), ('。前日の結果は別紙。', True)]:
+        body = quote + tail
+        frame = post_summary.post_summary_from_documents({}, doc, body=body)
+        for lines in (post_summary.render_post_summary(frame), structured_view._lab_lines(doc, body)):
+            text = ' '.join(lines)
+            assert 'CRP 5.2mg/dL' in text and ('2026-10-02' in text) == dated
+
+
 def test_lab_views_keep_visit_date_only_for_same_day_sampling():
     for timing in ('前日', '翌日', '当日'):
         body = f'2026-10-02の受診日の{timing}に採血。CRP 5.2mg/dL'
