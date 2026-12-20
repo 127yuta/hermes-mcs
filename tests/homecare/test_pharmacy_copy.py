@@ -338,3 +338,230 @@ def test_lines_of_the_same_drug_stay_apart(db):
     assert copying.line_text(current, 3) == "合成錠A 1回1錠 夕食後 14日分"
     with pytest.raises(ValueError, match="not_found"):
         copying.line_text(current, 4)
+
+
+def _line(name, dose="1回1錠", usage="朝食後", days=14, code=None, system=None):
+    line = {"drug_name": name, "dose": dose, "usage": usage, "days": days}
+    if code:
+        line["drug_code"], line["code_system"] = code, system or "mhlw_medicine"
+    return line
+
+
+def test_strength_and_form_changes_pair_as_changes_not_stop_and_add():
+    # 規格の変更: the base of the surface is the same, the strength differs — never 中止+追加 (#630)
+    rows = copying.compare_lines([_line("合成A錠2mg")], [_line("合成A錠4mg")])
+    assert rows == ["変更 合成A錠2mg → 合成A錠4mg（規格の変更）"]
+    # a form-only difference reads as a form change
+    rows = copying.compare_lines([_line("合成A錠2mg")], [_line("合成Aカプセル2mg")])
+    assert len(rows) == 1 and rows[0].startswith("変更 合成A錠2mg → 合成Aカプセル2mg（剤形の変更")
+    # field differences ride along in the same line
+    rows = copying.compare_lines([_line("合成A錠2mg")], [_line("合成A錠4mg", days=7)])
+    assert rows == ["変更 合成A錠2mg → 合成A錠4mg（規格の変更、日数 14 → 7）"]
+    # the fold stage pairs the right row first: a strength variant never steals a fold-identical partner
+    rows = copying.compare_lines(
+        [_line("合成A錠2mg"), _line("合成A錠4mg", usage="夕食後")],
+        [_line("合成A錠4mg", usage="夕食後")])
+    assert rows == ["今回の処方に記載なし 合成A錠2mg 1回1錠 朝食後 14日分"], rows
+
+
+def test_brand_change_pairs_by_generic_name_only_with_a_working_dictionary():
+    # 銘柄の変更: different product names and codes, same generic in the approved dictionary (#630)
+    generics = {"111111": "ごうせいそちーむ", "222222": "ごうせいそちーむ"}
+    rows = copying.compare_lines(
+        [_line("先発錠X10mg", code="111111")],
+        [_line("後発錠Y10mg", code="222222")],
+        generics=generics.get)
+    assert rows == ["変更 先発錠X10mg → 後発錠Y10mg（銘柄の変更）"], rows
+    # without the dictionary the text stages alone cannot see a brand change: it reads as stop+add
+    rows = copying.compare_lines(
+        [_line("先発錠X10mg", code="111111")],
+        [_line("後発錠Y10mg", code="222222")])
+    assert rows == ["追加 後発錠Y10mg 1回1錠 朝食後 14日分", "今回の処方に記載なし 先発錠X10mg 1回1錠 朝食後 14日分"], rows
+    # different generic names never pair
+    other = {"111111": "ごうせいそちーむ", "222222": "べつのせいぶん"}
+    rows = copying.compare_lines(
+        [_line("先発錠X10mg", code="111111")],
+        [_line("後発錠Y10mg", code="222222")],
+        generics=other.get)
+    assert rows[0].startswith("追加") and rows[1].startswith("今回の処方に記載なし"), rows
+    # the dictionary is the mhlw master: a code of another system is opaque to it, however the strings overlap
+    rows = copying.compare_lines(
+        [_line("先発錠X10mg", code="111111", system="receipt")],
+        [_line("後発錠Y10mg", code="222222")],
+        generics=generics.get)
+    assert rows[0].startswith("追加") and rows[1].startswith("今回の処方に記載なし"), rows
+
+
+def test_code_and_fold_stages_pair_spelling_variants():
+    # the same official code pairs even when the recorded spelling moved
+    rows = copying.compare_lines(
+        [_line("合成A錠 2mg", code="111111")],
+        [_line("合成A錠2mg", code="111111")])
+    assert rows == [], rows
+    # cosmetic respelling without codes pairs at the fold stage and stays silent
+    rows = copying.compare_lines([_line("合成A錠－2mg")], [_line("合成A錠-2mg")])
+    assert rows == [], rows
+    # a code pair with a real dose change reports the change once, with no add/remove noise
+    rows = copying.compare_lines(
+        [_line("合成A錠 2mg", dose="1回1錠", code="111111")],
+        [_line("合成A錠2mg", dose="1回2錠", code="111111")])
+    assert rows == ["変更 合成A錠2mg（用量 1回1錠 → 1回2錠）"], rows
+
+
+def test_same_day_strength_mix_reorders_without_false_differences(db):
+    # 同日・別規格・同名複数行の順序変更で偽差分を出さない（#630 完了条件）
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    pair = [_line("合成A錠2mg", usage="朝食後"), _line("合成A錠4mg", usage="夕食後")]
+    _rx(db, patient, actor, "2026-10-01", institution="合成A院", kind="regular", lines=pair)
+    reordered = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular", lines=list(reversed(pair)))
+    text = copying.copy_text(db, reordered["prescription_id"], "diff", actor=actor)["text"]
+    assert "前回から変わりはありません" in text
+    # one strength step among them is one accurate change line
+    stepped = _rx(db, patient, actor, "2026-12-01", institution="合成A院", kind="regular",
+                  lines=[_line("合成A錠2mg", usage="朝食後"), _line("合成A錠8mg", usage="夕食後")])
+    text = copying.copy_text(db, stepped["prescription_id"], "diff", actor=actor)["text"]
+    assert "変更 合成A錠4mg → 合成A錠8mg（規格の変更）" in text, text
+    assert "追加" not in text and "記載なし" not in text
+
+def test_comparison_preview_pairs_like_the_saved_comparison_and_writes_nothing(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    older = _rx(db, patient, actor, "2026-10-31",
+                lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}])
+    current = _rx(db, patient, actor, "2026-11-20",
+                  lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}])
+
+    def preview(values):
+        return pharmacy_api.write(db, "comparison.preview", values, actor=None, registry=REGISTRY)
+
+    fresh = _patient(db, actor, "合成 太郎")
+    other = _patient(db, actor, "合成 次郎")
+    stray = _rx(db, other, actor, "2026-11-01")
+    other_source = _rx(db, patient, actor, "2026-11-10", institution="合成 分院")
+    before = db.total_changes
+    # A new prescription pairs with the newest of the source being entered — the pairing the
+    # saved comparison will use — never with a different hospital's prescription.
+    result = preview({"patient": str(patient), "institution": "合成病院", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14},
+        {"drug_name": "合成薬B", "dose": "1回2錠", "usage": "朝食後", "days": 14}]})
+    assert result["basis"]["prescription_id"] == current["prescription_id"]
+    assert result["basis"]["institution"] == "合成病院"
+    assert any(row.startswith("追加") and "合成薬B" in row for row in result["rows"])
+    # The partner is named even when nothing differs: the comparison is never silent.
+    same = preview({"patient": str(patient), "institution": "合成病院", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert same["rows"] == [] and same["basis"]["prescription_id"] == current["prescription_id"]
+    # A different hospital being entered has no partner here — cross-source is never silent noise.
+    cross = preview({"patient": str(patient), "institution": "合成 別の医院", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert cross["basis"] is None and cross["rows"] == []
+    # No institution entered at all pairs nothing either: the screen asks for the source first.
+    unpaired = preview({"patient": str(patient), "lines": [{"drug_name": "合成錠A", "days": 7}]})
+    assert unpaired["basis"] is None and unpaired["rows"] == []
+    # The pairing follows the entered date: a backdated entry compares with what came before it.
+    backdated = preview({"patient": str(patient), "institution": "合成病院", "issued_on": "2026-11-01", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert backdated["basis"]["prescription_id"] == older["prescription_id"]
+    # A prescription being edited pairs with its own comparison partner, not with itself. The form
+    # sends the entered spelling, pre-filled with the recorded one.
+    edited = preview({"patient": str(patient), "exclude": str(current["prescription_id"]),
+                      "institution": "合成病院", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert edited["basis"]["prescription_id"] == older["prescription_id"]
+    # The pairing follows the entered spelling while editing: reassigning the prescription to another
+    # hospital pairs with that hospital's course, exactly as the save will.
+    reassigned = preview({"patient": str(patient), "exclude": str(current["prescription_id"]),
+                          "institution": "合成 分院", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert reassigned["basis"]["prescription_id"] == other_source["prescription_id"]
+    # A spelling no record has yet pairs nothing: the save would create the source, so nothing earlier shares it.
+    unknown = preview({"patient": str(patient), "exclude": str(current["prescription_id"]),
+                       "institution": "合成 新しい医院", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert unknown["basis"] is None
+    # Same-day rows pair: a save sorts after every same-day row, so the day itself is not excluded.
+    same_day = preview({"patient": str(patient), "institution": "合成病院", "issued_on": "2026-11-20", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert same_day["basis"]["prescription_id"] == current["prescription_id"]
+    # A patient without prescriptions has no partner, and the answer says so.
+    empty = preview({"patient": str(fresh), "institution": "合成病院", "lines": [{"drug_name": "合成錠A", "days": 7}]})
+    assert empty["basis"] is None and empty["rows"] == []
+    # Empty placeholder rows are not content; the save schema guards every other row.
+    blank = preview({"patient": str(patient), "institution": "合成病院", "lines": [
+        {"drug_name": "", "dose": "", "usage": "", "days": "", "comment": ""},
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert blank["rows"] == []
+    with pytest.raises(records.InvalidFields):
+        preview({"patient": str(patient), "lines": [{"drug_name": "X" * 101}]})
+    with pytest.raises(records.InvalidFields):
+        preview({"patient": str(patient), "lines": [{"drug_name": "合成錠A", "days": "abc"}]})
+    with pytest.raises(records.InvalidFields):
+        preview({"patient": str(patient), "lines": "not-a-list"})
+    # An edited prescription of another patient is not found here.
+    with pytest.raises(ValueError):
+        preview({"patient": str(patient), "exclude": str(stray["prescription_id"]), "lines": []})
+    assert before == db.total_changes
+
+def test_comparison_preview_follows_the_entered_kind(db):
+    # 入力中の区分が比較を決める: 臨時は比べず、保存後の答えと同じ状態が返る
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    _rx(db, patient, actor, "2026-10-31",
+        lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14}])
+    current = _rx(db, patient, actor, "2026-11-20",
+                  lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14}])
+
+    def preview(values):
+        return pharmacy_api.write(db, "comparison.preview", values, actor=None, registry=REGISTRY)
+
+    lines = [{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14}]
+    # a temporary entry never compares — the answer the save would give, before anything is stored
+    temporary = preview({"patient": str(patient), "institution": "合成病院",
+                         "prescription_kind": "temporary", "lines": lines})
+    assert temporary["basis"] is None and temporary["rows"] == [] and temporary["state"] == "temporary"
+    # a regular entry of the same source pairs as before
+    regular = preview({"patient": str(patient), "institution": "合成病院",
+                       "prescription_kind": "regular", "lines": lines})
+    assert regular["basis"]["prescription_id"] == current["prescription_id"]
+    # editing: the entered kind replaces the saved one — a regular prescription switched to temporary
+    # stops comparing, exactly as its save will
+    switched = preview({"patient": str(patient), "exclude": str(current["prescription_id"]),
+                        "institution": "合成病院", "prescription_kind": "temporary", "lines": lines})
+    assert switched["basis"] is None and switched["state"] == "temporary"
+    # unsent kind keeps the record's own: the answer for a regular record pairs normally
+    kept = preview({"patient": str(patient), "exclude": str(current["prescription_id"]),
+                    "institution": "合成病院", "lines": lines})
+    assert kept["basis"] is not None and kept["state"] == "ok"
+    with pytest.raises(records.InvalidFields):
+        preview({"patient": str(patient), "institution": "合成病院", "prescription_kind": "odd", "lines": lines})
+
+
+def test_comparison_preview_never_pairs_unlinked_rows(db):
+    # 未リンクの旧処方は比較元にしない——保存後の比較が使わない相手を保存前に約束しない
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    legacy = _rx(db, patient, actor, "2026-10-31",
+                 lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14}])
+    db.execute("UPDATE pharmacy_prescriptions SET source_id=NULL WHERE prescription_id=?",
+               (legacy["prescription_id"],))
+
+    def preview(values):
+        return pharmacy_api.write(db, "comparison.preview", values, actor=None, registry=REGISTRY)
+
+    lines = [{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14}]
+    result = preview({"patient": str(patient), "institution": "合成病院", "lines": lines})
+    assert result["basis"] is None and result["rows"] == [], "an unlinked past never pairs — the save compares inside the source only"
+    # once the office's backfill links the row, the same spelling pairs again
+    import pharmacy_sources
+    pharmacy_sources.backfill(db, actor=actor)
+    linked = preview({"patient": str(patient), "institution": "合成病院", "lines": lines})
+    assert linked["basis"]["prescription_id"] == legacy["prescription_id"]
+
+
+def test_group_keys_never_collide_across_delimiter_spellings():
+    # 区切りを含む表記でも系列キーは別の組を区別する
+    import pharmacy_sources
+    assert pharmacy_sources.group_key(None, "合成A|B院", "内科") != pharmacy_sources.group_key(None, "合成A院", "B|内科")
+    assert pharmacy_sources.group_key(None, "合成医院", "内科") == pharmacy_sources.group_key(None, "合成医院", "内科")
+

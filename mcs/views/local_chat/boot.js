@@ -21,7 +21,7 @@ document.addEventListener("keydown", event => {
   if ([closeOtherMenu(true), closeAccountMenu(true), closeViewerMenu(true)].some(Boolean)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
   if (document.body.classList.contains("list-open")) shell.openList(false);
-  else if ($("detail").classList.contains("open")) closeDetail();
+  else if ($("detail").classList.contains("open")) closeDetailByReader();
   else if (typeof chatEscape === "function") chatEscape(event);
 });
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
@@ -332,7 +332,7 @@ $("clear-search").onclick = () => {
   closeDetail(); loadMain();
 };
 $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
-$("close-detail").onclick = closeDetail;
+$("close-detail").onclick = closeDetailByReader;
 $("refresh").onclick = () => leaveEditors(document.body, () => {
   // The chat deck keeps its columns, positions and reading state across a refresh.
   if (hc.mode === "chats" && typeof refreshChatDeck === "function") {refreshChatDeck(); return;}

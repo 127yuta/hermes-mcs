@@ -311,7 +311,11 @@ function registerSection(title, fill, add = null) {
   let addForm = null;
   const reload = () => {if (!preserveEditors(body, reload, title)) return fill(body, reload, false);};
   const added = async () => {await reload(); addForm.close();};
-  if (add) addForm = adder(add.label, () => add.form(added));
+  if (add) {
+    addForm = adder(add.label, () => add.form(added));
+    // A section can mark its create entries (e.g. to keep new registration off narrow screens).
+    if (add.cls) {addForm.button.className += " " + add.cls; addForm.area.className += " " + add.cls;}
+  }
   fill(body, reload, true);
   return card(title, addForm ? [addForm.area, body] : [body], {wide: true, actions: addForm ? [addForm.button] : []});
 }
@@ -956,7 +960,7 @@ async function drawPatient(patientId, tab, current, section = "", listed = null)
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
   const content = tab === "sheet" ? sheetView(data, current, pending)
        : tab === "profile" ? patientEditor(data.patient, schema, current, section)
-       : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務", registerReader(data.register)).card
+       : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務", registerReader(data.register), section).card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
   if (!current()) return;
   hcMain(content);

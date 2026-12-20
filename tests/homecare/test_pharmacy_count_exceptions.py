@@ -1,4 +1,6 @@
 """「回数の例外: あり」の印: 期間つきの記録、版の照合、日をまたぐ読取り — 完全合成。"""
+import sqlite3
+
 import pytest
 
 import homecare_catalog
@@ -100,5 +102,5 @@ def test_dates_patient_actor_and_overlap_are_checked(db, patient):
         with homecare_store.transaction(db):
             exceptions.end_tx(db, closed, "2026-02-01", expected_version=1, actor=None)
     # the ledger itself keeps one open period per patient
-    with pytest.raises(Exception):
+    with pytest.raises(sqlite3.IntegrityError):
         db.execute("INSERT INTO pharmacy_count_exceptions(patient_id,started_on) VALUES(?,?)", (pid, "2027-01-01"))

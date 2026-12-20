@@ -1,6 +1,7 @@
 """処方元（医療機関・診療科）を1つの記録にまとめ、表記ゆれで数え方が割れないようにする。"""
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 
@@ -16,6 +17,17 @@ def fold_of(name, department=""):
     """The key two spellings share when they mean the same source; empty name folds to empty."""
     folded = search_fold(name or "")
     return f"{folded}|{search_fold(department or '')}" if folded else ""
+
+
+def group_key(source_key, institution, department):
+    """The series key one prescription belongs to: its surviving source, or the bare spelling while unlinked.
+
+    Readers and writers must group by the same key — a correction written against one spelling must not
+    collide with another institution's unlinked rows, and a merge must move every key with it."""
+    if source_key is not None:
+        return f"source:{source_key}"
+    # Compared, never stored: the encoding keeps two spellings apart even when a pipe sits in the names.
+    return "text:" + json.dumps([institution, department or ""], ensure_ascii=False, separators=(",", ":"))
 
 
 def key_of(db, prescription):

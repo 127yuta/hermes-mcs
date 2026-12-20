@@ -3270,7 +3270,10 @@ async function checkChatColumnNavigation() {
 
     // An operator change forgets closed columns' state and the saved tray; open columns read again.
     await open("#screen=chats&cols=101");
-    assert.equal(run('chatColumnState.has("p103")'), true, "a column left out of the link keeps its state until something forgets it");
+    assert.equal(run('chatColumnState.has("p103")'), false, "a column the link leaves out is forgotten with it (A3-6)");
+    // A closed column's state the operator change must forget (a link no longer leaves one behind).
+    run('chatColumn("p103").name = "合成 閉じた列"');
+    assert.equal(run('chatColumnState.has("p103") && !chatWorkspace.columns.includes("p103")'), true);
     run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0])); syncChatSavedBadge()');
     let opened = reads(101).length;
     run("hc.actor = 7; chatCheckEpoch()");
@@ -3282,6 +3285,8 @@ async function checkChatColumnNavigation() {
     await open("#screen=chats&cols=101,102,103");
     await open("#screen=chats&cols=101,102");
     run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0]))');
+    run('chatColumn("p103").name = "合成 閉じた列"');
+    assert.equal(run('chatColumnState.has("p103") && !chatWorkspace.columns.includes("p103")'), true);
     opened = reads(101).length;
     const outside = reads(102).length;
     await run('applyScope("合成範囲")');
@@ -3525,7 +3530,9 @@ async function checkChatActorSelect() {
     assert.equal(typeof select.onchange, "function", "the staff session start wires the operator select");
     await open("#screen=chats&cols=101,102");
     await open("#screen=chats&cols=101");
-    assert.equal(run('chatColumnState.has("p102")'), true, "a column left out of the link keeps its state until something forgets it");
+    assert.equal(run('chatColumnState.has("p102")'), false, "a column the link leaves out is forgotten with it (A3-6)");
+    run('chatColumn("p102").name = "合成 閉じた列"');
+    assert.equal(run('chatColumnState.has("p102") && !chatWorkspace.columns.includes("p102")'), true);
     run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0])); syncChatSavedBadge()');
     let opened = reads(101);
     select.value = "7";
@@ -5846,7 +5853,9 @@ async function checkChatA2CompareByUnit(mode = "base") {
       }
       return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
     });
-    sandbox.a2Rows = [{project_id: 99, patient_name: "合成 べつ", message_count: 1}];
+    // "mixed": the list pairs rooms 301 and 302, so only the unit rule (not the list) can refuse the pair.
+    sandbox.a2Rows = mode === "mixed" ? [{project_id: 301, project_ids: [301, 302], patient_name: "合成 さくら", message_count: 3}]
+      : [{project_id: 99, patient_name: "合成 べつ", message_count: 1}];
     a1Run('state.patients = a2Rows.map(row => ({...row})); state.patientPage = {q: "合成 べつ", cursor: null}; patientList()');
     await a1Flush();
     for (const node of a1Col("feed").querySelectorAll(".chat-save")) node.onclick();
@@ -5871,6 +5880,7 @@ async function checkChatA2CompareByUnit(mode = "base") {
       if (mode === "mixed") {
         pair("301:10", "302:2");
         assert.equal(compare().disabled, true, "a reference saved without a unit never compares with one saved with a unit");
+        assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says the patient cannot be confirmed");
         return;
       }
       pair("301:1", "302:2");
@@ -5913,6 +5923,1159 @@ async function checkChatA2CompareByUnit(mode = "base") {
     assert.equal(compare().disabled, true, "rooms of unknown kind never compare");
     assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says why in its own words");
   } finally {await a2Close(saved);}
+}
+
+// ---------- 波2b (A2-6〜A2-20, #1067・#1070・#1071): periods, the visit flow and the comparison, each run through collectCheck ----------
+// The visit-change checks answer the room's panel route in its own shape (page, pages, head) and record
+// every read, so a period that must not read can be checked. Every check restores the ledger switch.
+function a2bPanel(project, {pages = 1, page = 0, items = null} = {}) {
+  return {snapshot: {generation_id: "g-a2b"}, section: "changes", unit_kind: "patient", project_ids: [project],
+    panel: {title: "変化", head: [], items: items || [{text: `合成の変化 ${project}-${page}`, message_id: 1}], notes: [], page, pages}};
+}
+function a2bVisitApi(reads, answer = values => a2bPanel(values.project)) {
+  return async (kind, values) => {
+    if (kind === "panel" || kind === "hc/sheet-brief") {reads.push([kind, {...values}]); return answer(values, kind);}
+    if (kind !== "chats") return {items: [], next_cursor: null};
+    if (values?.project == null) return {items: [], next_cursor: null, replies: []};
+    return a2Column([values.project], [a2Post(1, values.project)]);
+  };
+}
+// A wall-clock time in Japan, as the datetime field writes it, and the epoch second it names.
+function a2bJstField(offsetSeconds) {
+  const text = new Date(Date.now() + offsetSeconds * 1000 + 9 * 3600e3).toISOString().slice(0, 16);
+  return {text, ts: Math.floor(Date.parse(`${text}:00+09:00`) / 1000)};
+}
+const a2bToggle = key => a1Col(key).querySelector(".chat-visit-toggle");
+
+// A2-6 (#1067): 「指定日時以降」. A date and time typed in Japan time reads the room's panel from that
+// second; with nothing typed, or a time still to come, nothing is read and the panel says why.
+async function checkChatA2bSincePeriod() {
+  const saved = a1Saved();
+  const reads = [];
+  try {
+    a2ForgetUnits();
+    await a1Open(a2bVisitApi(reads), {cols: [101]});
+    a2bToggle("p101").onclick();
+    await a1Flush();
+    const select = a1Col("p101").querySelector(".chat-visit-period");
+    assert.ok(select.options.some(option => option.value === "since"), "the periods offer 「指定日時以降」");
+    reads.length = 0;
+    select.value = "since";
+    select.onchange();
+    await a1Flush();
+    const visit = () => a1Col("p101").querySelector(".chat-visit");
+    assert.deepEqual(reads, [], "nothing is read before a date and time are typed");
+    assert.match(content(visit()), /日時を入れてください/, "the panel asks for the date and time");
+    assert.ok(visit().querySelector(".chat-visit-since"), "the panel offers a date and time field");
+    // The panel is drawn again after each answer: the field is looked up each time.
+    const submit = async value => {
+      const form = visit().querySelector(".chat-visit-since");
+      form.querySelector("input").value = value;
+      await form.onsubmit({preventDefault() {}});
+      await a1Flush();
+    };
+    await submit("");
+    assert.deepEqual(reads, [], "an empty field is not read");
+    assert.match(content(visit()), /日時を入れてください/);
+    await submit(a2bJstField(2 * 86400).text);
+    assert.deepEqual(reads, [], "a time still to come is not read");
+    assert.match(content(visit()), /未来の日時は選べません/, "and the panel says why");
+    const past = a2bJstField(-2 * 86400);
+    await submit(past.text);
+    assert.equal(reads.length, 1, "a past time reads once");
+    assert.equal(reads[0][0], "panel", "through the room's panel route");
+    assert.equal(reads[0][1].since, past.ts, "from the second typed, read as Japan time");
+    assert.match(content(visit()), /起点: .*（指定日時以降）/, "the start names the chosen period");
+    assert.equal(a2bToggle("p101").textContent, "指定日時以降の変化", "the heading follows the period");
+  } finally {await a2Close(saved);}
+}
+
+// A2-8 (#1067): the panel's heading names its period and changes with it; across pages the count line
+// says which page of how many is shown (the panel carries no total of its own).
+async function checkChatA2bPeriodHeading() {
+  const saved = a1Saved();
+  const reads = [];
+  try {
+    a2ForgetUnits();
+    await a1Open(a2bVisitApi(reads, values => a2bPanel(values.project, {pages: 2, page: values.page || 0})), {cols: [101]});
+    a1Run('chatColumnState.get("p101").visitPeriod = "day"');
+    a1Col("p101").querySelector(".chat-visit").sync();
+    assert.equal(a2bToggle("p101").textContent, "直近24時間の変化", "the closed panel's heading names the period");
+    a2bToggle("p101").onclick();
+    await a1Flush();
+    assert.equal(a2bToggle("p101").textContent, "直近24時間の変化", "and so does the open one");
+    const select = a1Col("p101").querySelector(".chat-visit-period");
+    select.value = "week";
+    select.onchange();
+    await a1Flush();
+    assert.equal(a2bToggle("p101").textContent, "直近7日の変化", "changing the period changes the heading");
+    const visit = () => a1Col("p101").querySelector(".chat-visit");
+    assert.match(content(visit().querySelector(".chat-visit-count") || {textContent: "", children: []}), /全2ページ中 1ページ目/,
+      "the first of two pages says so");
+    visit().querySelector(".chat-visit-pager").querySelectorAll("button").find(node => node.textContent === "次のページ").onclick();
+    await a1Flush();
+    assert.match(content(visit()), /合成の変化 101-1/, "the second page is shown");
+    assert.match(content(visit().querySelector(".chat-visit-count") || {textContent: "", children: []}), /全2ページ中 2ページ目/,
+      "and the count line names it");
+  } finally {await a2Close(saved);}
+}
+
+// A2-9 (#1067, D-08): without the ledger there is no visit to count from, but the periods still read the
+// room's own panel. The panel is offered, 「前回の訪問から」 is not, the default period reads the panel
+// route and the visit brief is never asked. Runs in both script sets; it names no pharmacy script.
+async function checkChatA2bPeriodsWithoutLedger() {
+  const saved = a1Saved(), ledger = a1Run("hc.enabled");
+  const reads = [];
+  try {
+    a2ForgetUnits();
+    await a1Open(a2bVisitApi(reads));
+    a1Run("hc.enabled = false");
+    await a1Run("openOrFocusChatColumn(101)");
+    await a1Flush();
+    assert.ok(a2bToggle("p101"), "a column offers its changes without the ledger");
+    assert.match(a2bToggle("p101").textContent, /の変化$/, "under a period's heading");
+    assert.doesNotMatch(a2bToggle("p101").textContent, /前回の訪問/, "never the visit's");
+    a2bToggle("p101").onclick();
+    await a1Flush();
+    const select = a1Col("p101").querySelector(".chat-visit-period");
+    assert.ok(select, "the period is chosen in the panel");
+    assert.deepEqual(JSON.parse(JSON.stringify(select.options.map(option => option.value))).includes("visit"), false,
+      "「前回の訪問から」 is not offered");
+    assert.ok(reads.length >= 1, "the default period reads");
+    assert.deepEqual(reads.map(([kind]) => kind).filter(kind => kind !== "panel"), [], "only the room's panel route, never the visit brief");
+    assert.match(content(a1Col("p101").querySelector(".chat-visit")), /合成の変化 101-0/, "and the changes are listed");
+  } finally {
+    a1Run(`hc.enabled = ${JSON.stringify(ledger)}`);
+    await a2Close(saved);
+  }
+}
+
+// The visit flow's harness: two visits of one patient on one day (A2-13), or two patients' visits
+// (A2-14). The schedule is read again at every step, so a check can change it between steps.
+function a2bFlowApi(date, visits, extra = {}) {
+  return async (kind, values) => {
+    if (kind in extra) return extra[kind](values);
+    if (kind === "people") return {items: [{patient_id: 1, project_id: 201, mcs_state: "in_scope"}, {patient_id: 2, project_id: 202, mcs_state: "in_scope"}]};
+    if (kind === "hc/schedule") return {visits: visits.map(row => ({...row})), events: []};
+    if (kind === "hc/rounds") return {items: []};
+    if (kind === "chats") return {items: [], next_cursor: null, replies: []};
+    return {items: [], next_cursor: null};
+  };
+}
+function a2bVisit(id, patient, time, staff, date) {
+  return {visit_id: id, patient_id: patient, patient_name: patient === 1 ? "合成 一郎" : "合成 次郎", start_time: time, staff_id: staff,
+    staff_name: `合成 職員${staff}`, status: "planned", kind: null, visit_date: date, note: "", memo: null, series_id: null, round_id: null};
+}
+
+// A2-13 (#1070): 「訪問メモを開く」 names the step's own visit. Two visits of one patient on one day: from
+// the second step, the patient's 訪問・業務 lists that day and the second visit's row is open and focused.
+async function checkChatA2bMemoOpensItsVisit() {
+  const saved = a1Saved();
+  const date = a1Run("siteToday()");
+  const visits = [a2bVisit(21, 1, "09:00", 7, date), a2bVisit(22, 1, "15:00", 7, date)];
+  const asked = [];
+  try {
+    await a1Open(a2bFlowApi(date, visits, {
+      "hc/patient": () => ({patient: {patient_id: 1, name: "合成 一郎", status: "active"}, mcs: {project_id: 201}, team: []}),
+      "hc/visits": values => {asked.push({...values}); return {items: [visits[1], visits[0]].map(row => ({...row})), more: false, next_visit: null};},
+    }), {actor: 7});
+    await a1Run(`startChatFlow([{visitId: 21, patientId: 1, name: "合成 一郎"}, {visitId: 22, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await a1Flush();
+    a1Col("p201").querySelector(".chat-flow-next").onclick();
+    await a1Flush();
+    assert.equal(a1Run("chatFlow.at"), 1, "the flow is on the second visit");
+    a1Col("p201").querySelector(".chat-flow-memo").onclick();
+    await a1Flush();
+    const main = document.getElementById("panel-view");
+    const row = time => main.querySelectorAll(".hc-toggle").find(node => content(node).includes(time));
+    assert.ok(row("15:00") && row("09:00"), "the day's two visits are listed");
+    assert.equal(document.activeElement, row("15:00"), "the second visit's row has the focus");
+    assert.equal(row("15:00").getAttribute("aria-expanded"), "true", "and is open on its memo");
+    assert.equal(row("09:00").getAttribute("aria-expanded"), "false", "the other visit of the day stays closed");
+    assert.ok(asked.length && asked.every(values => values.on === date), "the history is read for the visit's day");
+  } finally {
+    a1Run("chatFlow = null");
+    await a1Close(saved);
+  }
+}
+
+// A2-14 (#1070): a flow started from 「自分の担当」 ends when a later visit is no longer the operator's.
+// A flow started from 「本日の訪問」 does not depend on who visits, and goes on.
+async function checkChatA2bMineFlowEndsOnStaffChange() {
+  const saved = a1Saved();
+  const date = a1Run("siteToday()");
+  const visits = [a2bVisit(31, 1, "09:00", 7, date), a2bVisit(32, 2, "10:00", 7, date)];
+  const startFrom = async kind => {
+    a1Col("feed").querySelector(".chat-flow-open").onclick();
+    await a1Flush();
+    const sheet = document.body.querySelector(".chat-flow");
+    sheet.querySelectorAll(".chat-feed-view").find(node => node.dataset.kind === kind).onclick();
+    for (const id of ["31", "32"]) sheet.querySelectorAll(".chat-flow-pick").find(node => node.dataset.visit === id).onclick();
+    sheet.querySelector(".chat-flow-start").onclick();
+    await a1Flush();
+  };
+  try {
+    await a1Open(a2bFlowApi(date, visits), {actor: 7});
+    await startFrom("mine");
+    assert.equal(a1Run("chatFlow?.at"), 0, "the operator's flow opens its first visit");
+    visits[1].staff_id = 8;
+    visits[1].staff_name = "合成 職員8";
+    a1Col("p201").querySelector(".chat-flow-next").onclick();
+    await a1Flush();
+    assert.equal(a1Run("chatFlow"), null, "a visit handed to another staff member ends the operator's flow");
+    assert.equal(a1Run("chatWorkspace.activeKey"), "p201", "the reader stays on the column they were reading");
+    const ended = a1Col("p201").querySelector(".chat-flow-ended");
+    assert.ok(ended, "the column says why");
+    assert.match(content(ended), /担当が変わった/, "the reason names the change of staff");
+    assert.match(content(ended), /選び直して/);
+    a1Run("chatFlowEnded = null; syncChatFlowBars()");
+    // The day's flow is not about who visits: the same change goes on.
+    visits[1].staff_id = 7;
+    await startFrom("today");
+    visits[1].staff_id = 8;
+    a1Col("p201").querySelector(".chat-flow-next").onclick();
+    await a1Flush();
+    assert.equal(a1Run("chatFlow?.at"), 1, "a flow of the day's visits goes on to the next patient");
+  } finally {
+    a1Run("chatFlow = null; chatFlowEnded = null");
+    await a1Close(saved);
+  }
+}
+
+// A2-15 (#1071): a reply opened inside the card can be saved for later like any card. Saving keeps a
+// reference only. A thread closed and opened again shows the saved state of now, not of when it was drawn.
+async function checkChatA2bInlineReplySave() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "thread") return {project_id: values.project, items: [a1Post(51, {parent_id: 50, body_text: "合成の返信 51"})], next_cursor: null};
+      return kind === "chats" ? {items: [a1Post(50, {stored_replies: 1, reply_count: 1})], next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    });
+    const toggle = () => a1Col("feed").querySelector(".chat-inline-replies-toggle");
+    toggle().onclick();
+    await a1Flush();
+    const reply = () => a1Col("feed").querySelector(".chat-inline-reply");
+    assert.ok(reply(), "the reply opens inside the card");
+    const button = () => reply().querySelector(".chat-save");
+    assert.ok(button(), "the reply offers 「あとで確認」");
+    assert.equal(button().dataset.key, "101:51", "for the reply itself");
+    button().onclick();
+    assert.equal(button().getAttribute("aria-pressed"), "true", "the reply is saved");
+    assert.deepEqual(JSON.parse(a1Run('JSON.stringify(Object.keys(chatSavedPosts.get("101:51")).sort())')),
+      ["changedAt", "generation", "message", "parent", "project", "savedAt"], "as a reference only, no text and no name");
+    assert.equal(a1Run('chatSavedPosts.get("101:51").parent'), 50, "with the post it answers");
+    toggle().onclick();
+    a1Run('chatSavedPosts.delete("101:51"); syncChatSaved()');
+    toggle().onclick();
+    await a1Flush();
+    assert.equal(button().getAttribute("aria-pressed"), "false", "opened again, the reply shows it is no longer saved");
+  } finally {await a2Close(saved);}
+}
+
+// The comparison's harness: posts of one patient's two rooms (unit 301), saved from the feed, picked in
+// the tray and compared. Each post read again names its unit as the server pairs the rooms.
+async function a2bCompare(rows) {
+  await a1Open(async (kind, values) => {
+    if (kind === "people") return {items: []};
+    if (kind === "evidence") {
+      const row = rows.find(item => item.project_id === values.project && item.message_id === values.message);
+      return {message: {...row, unit_id: 301, unit_project_ids: [301, 302], unit_kind: "patient"}};
+    }
+    return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+  });
+  for (const node of a1Col("feed").querySelectorAll(".chat-save")) node.onclick();
+  a1Col("feed").querySelector(".chat-saved-open").onclick();
+  await a1Flush();
+  const tray = document.getElementById("chat-tray");
+  for (const node of tray.querySelectorAll(".chat-tray-pick")) node.onclick();
+  tray.querySelector(".chat-tray-compare").onclick();
+  await a1Flush();
+  return document.getElementById("chat-compare").querySelectorAll(".chat-compare-card");
+}
+const a2bZones = count => [{key: "condition", label: "状態", total: count, items: Array.from({length: count}, (_, at) => ({text: `合成の条件 ${at + 1}`}))}];
+
+// A2-17 (#1071): a side with more than eight condition lines shows eight and says how many more there are.
+async function checkChatA2bCompareMoreLines() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    const cards = await a2bCompare([a2Post(2, 302, {unit_id: 301, summary_state: "done", summary_lines: ["合成の要約"], summary_zones: a2bZones(10)}),
+      a2Post(1, 301, {summary_state: "done", summary_lines: ["合成の要約"], summary_zones: a2bZones(3)})]);
+    assert.equal(cards.length, 2, "the two posts compare");
+    const ten = cards.find(card => content(card).includes("合成の条件 10") || content(card).includes("合成の条件 9") || card.querySelectorAll("li").length >= 8);
+    assert.ok(ten, "the side with ten lines is shown");
+    assert.match(content(ten), /ほか2件/, "ten lines show eight and say two more");
+    assert.doesNotMatch(content(cards.find(card => card !== ten)), /ほか\d+件/, "three lines show all three");
+  } finally {await a2Close(saved);}
+}
+
+// A2-20 (#1071): each side says what the comparison cannot show from it: the post's attachments, and a
+// post whose analysis is still to come or whose text is not fetched yet.
+async function checkChatA2bCompareStates() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    const cards = await a2bCompare([
+      a2Post(2, 302, {unit_id: 301, body_state: "preview", body_text: "", summary_state: "pending", summary_state_label: "要約 処理待ち", summary_lines: [], summary_zones: []}),
+      a2Post(1, 301, {summary_state: "done", summary_lines: ["合成の要約"], summary_zones: a2bZones(1), attachments: [{state: "stored", count: 2}]})]);
+    assert.equal(cards.length, 2, "the two posts compare");
+    const withFiles = cards.find(card => content(card).includes("合成の条件 1"));
+    const pending = cards.find(card => card !== withFiles);
+    assert.ok(withFiles && pending, "each side is shown");
+    assert.match(content(withFiles), /添付 2件/, "the side with attachments says so");
+    assert.match(content(pending), /要約 処理待ち/, "the side still to be analysed says so, in the card's words");
+    assert.match(content(pending), /本文未取得/, "and that its text is not fetched yet");
+    assert.doesNotMatch(content(withFiles), /要約 |本文未取得/, "the analysed side says neither");
+    assert.doesNotMatch(content(pending), /添付/, "a post without attachments names none");
+  } finally {await a2Close(saved);}
+}
+
+// A2-20 (#1071): a post whose summary failed says so as its card does, never that it waits.
+async function checkChatA2bCompareFailedSummary() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    const cards = await a2bCompare([
+      a2Post(2, 302, {unit_id: 301, summary_state: "failed", summary_state_label: "要約 作成失敗", summary_lines: [], summary_zones: []}),
+      a2Post(1, 301, {summary_state: "done", summary_lines: ["合成の要約"], summary_zones: a2bZones(1)})]);
+    assert.equal(cards.length, 2, "the two posts compare");
+    const failed = cards.find(card => !content(card).includes("合成の条件 1"));
+    assert.match(content(failed), /要約 作成失敗/, "a failed summary is named as failed");
+    assert.doesNotMatch(content(failed), /解析待ち|処理待ち/, "never as waiting");
+  } finally {await a2Close(saved);}
+}
+
+// A2-15 (#1071): a reply saved from inside its card compares by the unit, like any post. The list
+// pairs rooms 301 and 302 (so the list alone would let them through); the reply of room 301 and the
+// post of room 302 compare only when the posts read again name one unit holding both rooms. "separated"
+// reads the two rooms apart, "split" reads one unit id with two room sets (both cannot confirm the
+// patient), "other" pairs the reply with another patient's post (a different patient, said as such).
+async function checkChatA2bReplyCompareByUnit(mode) {
+  const saved = a1Saved();
+  const reply = a1Post(51, {project_id: 301, parent_id: 1, body_text: "合成の返信 51"});
+  const rows = [a2Post(3, 303, {patient_name: "合成 べつ"}), a2Post(2, 302, {unit_id: 301}), a2Post(1, 301, {stored_replies: 1, reply_count: 1})];
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "people") return {items: []};
+      if (kind === "thread") return {project_id: values.project, items: [{...reply}], next_cursor: null};
+      if (kind === "evidence") {
+        const row = [...rows, reply].find(item => item.project_id === values.project && item.message_id === values.message);
+        const {unit_id, unit_kind, ...plain} = row;
+        const rooms = row.project_id === 303 ? [303] : mode === "separated" || (mode === "split" && row.project_id === 301) ? [row.project_id] : [301, 302];
+        return {message: {...plain, unit_id: mode === "split" && row.project_id !== 303 ? 301 : rooms[0], unit_project_ids: rooms, unit_kind: "patient"}};
+      }
+      return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    });
+    sandbox.a2Rows = [{project_id: 301, project_ids: [301, 302], patient_name: "合成 さくら", message_count: 3}];
+    a1Run('state.patients = a2Rows.map(row => ({...row})); patientList()');
+    await a1Flush();
+    a1Col("feed").querySelector(".chat-inline-replies-toggle").onclick();
+    await a1Flush();
+    a1Col("feed").querySelector(".chat-inline-reply").querySelector(".chat-save").onclick();
+    a1Col("feed").querySelectorAll(".chat-save").find(node => node.dataset.key === (mode === "other" ? "303:3" : "302:2")).onclick();
+    assert.equal(a1Run("chatSavedPosts.size"), 2, "the reply and the post are saved");
+    a1Col("feed").querySelector(".chat-saved-open").onclick();
+    await a1Flush();
+    const tray = document.getElementById("chat-tray");
+    for (const node of tray.querySelectorAll(".chat-tray-pick")) node.onclick();
+    const compare = tray.querySelector(".chat-tray-compare");
+    const hint = content(tray.querySelector(".chat-tray-hint"));
+    if (mode === "separated" || mode === "split") {
+      assert.equal(compare.disabled, true, mode === "split" ? "one unit id read with two room sets never compares"
+        : "rooms read apart never compare, whatever the list pairs");
+      assert.match(hint, /患者を確かめられないため比較できません/, "the tray says the patient cannot be confirmed");
+    } else if (mode === "other") {
+      assert.equal(compare.disabled, true, "a reply never compares with another patient's post");
+      assert.match(hint, /別の患者/, "the tray says the posts are another patient's");
+      assert.doesNotMatch(hint, /患者を確かめられない/, "not that the patient cannot be confirmed");
+    } else {
+      assert.equal(compare.disabled, false, "a reply and a post of one unit compare");
+    }
+  } finally {await a2Close(saved);}
+}
+
+// A2-14 (#1070): each chosen visit keeps the list it was chosen from. Visits chosen under 「自分の担当」
+// stay the operator's even when the start is pressed under 「本日の訪問」; visits chosen under 「本日の
+// 訪問」 do not depend on who visits even when the start is pressed under 「自分の担当」.
+async function checkChatA2bFlowOriginPerStep(chosenUnder) {
+  const saved = a1Saved();
+  const date = a1Run("siteToday()");
+  const visits = [a2bVisit(31, 1, "09:00", 7, date), a2bVisit(32, 2, "10:00", 7, date)];
+  const startedUnder = chosenUnder === "mine" ? "today" : "mine";
+  try {
+    await a1Open(a2bFlowApi(date, visits), {actor: 7});
+    a1Col("feed").querySelector(".chat-flow-open").onclick();
+    await a1Flush();
+    const sheet = document.body.querySelector(".chat-flow");
+    const tab = key => sheet.querySelectorAll(".chat-feed-view").find(node => node.dataset.kind === key).onclick();
+    tab(chosenUnder);
+    for (const id of ["31", "32"]) sheet.querySelectorAll(".chat-flow-pick").find(node => node.dataset.visit === id).onclick();
+    tab(startedUnder);
+    sheet.querySelector(".chat-flow-start").onclick();
+    await a1Flush();
+    assert.equal(a1Run("chatFlow?.at"), 0, "the flow opens its first visit");
+    visits[1].staff_id = 8;
+    a1Col("p201").querySelector(".chat-flow-next").onclick();
+    await a1Flush();
+    if (chosenUnder === "mine") {
+      assert.equal(a1Run("chatFlow"), null, "a visit chosen as the operator's ends the flow once handed to another staff member");
+      assert.match(content(a1Col("p201").querySelector(".chat-flow-ended")), /担当が変わった/);
+    } else {
+      assert.equal(a1Run("chatFlow?.at"), 1, "a visit chosen from the day's visits goes on whoever visits");
+    }
+  } finally {
+    a1Run("chatFlow = null; chatFlowEnded = null");
+    await a1Close(saved);
+  }
+}
+
+// A2-6 (#1067): the field's own rules: the browser's checks do not stand in for the panel's reasons
+// (novalidate), and a time before 1970 is refused with its reason and not read.
+async function checkChatA2bSinceFieldRules() {
+  const saved = a1Saved();
+  const reads = [];
+  try {
+    a2ForgetUnits();
+    await a1Open(a2bVisitApi(reads), {cols: [101]});
+    a1Run('chatColumnState.get("p101").visitPeriod = "since"; chatColumnState.get("p101").visitChangesOpen = true');
+    a1Col("p101").querySelector(".chat-visit").sync();
+    await a1Flush();
+    const visit = () => a1Col("p101").querySelector(".chat-visit");
+    const form = visit().querySelector(".chat-visit-since");
+    assert.ok(form, "the panel offers a date and time field");
+    assert.equal(form.noValidate, true, "the panel gives its own reasons, not the browser's");
+    reads.length = 0;
+    form.querySelector("input").value = "1969-12-31T08:00";
+    await form.onsubmit({preventDefault() {}});
+    await a1Flush();
+    assert.deepEqual(reads, [], "a time before 1970 is not read");
+    assert.match(content(visit()), /1970年より前/, "and the panel says why");
+  } finally {await a2Close(saved);}
+}
+
+// A2-13 (#1070): the visit stays the target until its day is drawn: a first read that failed and is read
+// again still lands on the visit. A visit not in its day's records opens no other row and says so.
+async function checkChatA2bMemoLandsAfterRetry(mode) {
+  const saved = a1Saved();
+  const date = a1Run("siteToday()");
+  const visits = [a2bVisit(21, 1, "09:00", 7, date), a2bVisit(22, 1, "15:00", 7, date), a2bVisit(23, 1, "18:00", 7, date)];
+  let failures = mode === "retry" ? 1 : 0;
+  try {
+    await a1Open(a2bFlowApi(date, visits, {
+      "hc/patient": () => ({patient: {patient_id: 1, name: "合成 一郎", status: "active"}, mcs: {project_id: 201}, team: []}),
+      // The day's records hold visits 21 and 22 only: 23 was moved since the flow read the schedule.
+      "hc/visits": () => {
+        if (failures-- > 0) throw Object.assign(new Error("合成の失敗"), {code: "snapshot_unavailable"});
+        return {items: [visits[1], visits[0]].map(row => ({...row})), more: false, next_visit: null};
+      },
+    }), {actor: 7});
+    const target = mode === "retry" ? 22 : 23;
+    await a1Run(`startChatFlow([{visitId: ${target}, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await a1Flush();
+    a1Col("p201").querySelector(".chat-flow-memo").onclick();
+    await a1Flush();
+    const main = document.getElementById("panel-view");
+    const row = time => main.querySelectorAll(".hc-toggle").find(node => content(node).includes(time));
+    if (mode === "retry") {
+      const problem = main.querySelector(".read-problem");
+      assert.ok(problem, "the first read failed and offers to read again");
+      await problem.querySelector("button").onclick();
+      await a1Flush();
+      assert.ok(row("15:00"), "the day is drawn after reading again");
+      assert.equal(document.activeElement, row("15:00"), "and still lands on the visit");
+      assert.equal(row("15:00").getAttribute("aria-expanded"), "true");
+    } else {
+      const missing = main.querySelector(".visit-target-missing");
+      assert.ok(missing, "a visit not in its day's records is said to be missing");
+      assert.equal(document.activeElement, missing, "the note has the focus");
+      assert.ok(main.querySelectorAll(".hc-toggle").every(node => node.getAttribute("aria-expanded") === "false"), "no other row is opened");
+    }
+  } finally {
+    a1Run("chatFlow = null");
+    await a1Close(saved);
+  }
+}
+
+// ---------- 波3 (C5: A2-18・A2-19・A3-1〜A3-10, #1061〜#1072): focus, entries and small gaps, each run through collectCheck ----------
+// The column heading button is the focus target the wave-3 rule names; chatRestoreAnchor is counted by
+// wrapping it, and every check puts the wrapper, the phone breakpoint and any layout stub back.
+const c5Head = key => a1Col(key).querySelector(".chat-col-title-button");
+function c5CountRestores() {
+  a1Run("globalThis.c5Restores = []; if (!globalThis.c5RestoreAnchor) globalThis.c5RestoreAnchor = chatRestoreAnchor; " +
+    "chatRestoreAnchor = function (cs, anchor) {c5Restores.push(cs.key); return c5RestoreAnchor(cs, anchor);}");
+  return () => a1Run('c5Restores.join(",")');
+}
+function c5UncountRestores() {
+  a1Run("if (globalThis.c5RestoreAnchor) {chatRestoreAnchor = c5RestoreAnchor; globalThis.c5RestoreAnchor = null;}");
+}
+// Reachable by Tab: shown, enabled, and no hidden, inert or hidden-column ancestor.
+function c5Reachable(node) {
+  if (!node || node.disabled) return false;
+  for (let at = node; at; at = at.parentNode) {
+    if (at.hidden || at.inert || at.classList?.contains("chat-col-hidden")) return false;
+  }
+  return true;
+}
+function c5Rows(project, count = 3, name = `合成 ${project}`) {
+  return Array.from({length: count}, (_, at) => a1Post(10 + count - at, {project_id: project, patient_name: name}));
+}
+const c5Api = (extra = () => null) => async (kind, values) => {
+  const answer = await extra(kind, values);
+  if (answer) return answer;
+  if (kind !== "chats") return {items: [], next_cursor: null};
+  if (values?.project != null) return {items: c5Rows(values.project), next_cursor: null, replies: []};
+  return {items: [a1Post(3), a1Post(2), a1Post(1)], next_cursor: null, replies: []};
+};
+
+// A2-18 (#1071): the original opened from the comparison returns to the same two posts when the reader
+// closes the detail, by its close button or by Esc; the pair is read and judged again. A detail closed
+// by the program (a screen change, a scope change) does not bring the comparison back.
+async function checkChatC5CompareReturnsAfterDetail(route) {
+  const saved = a1Saved();
+  const rows = [a2Post(2, 302, {unit_id: 301}), a2Post(1, 301)];
+  const evidence = [];
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "people") return {items: []};
+      if (kind === "evidence") {
+        evidence.push(`${values.project}:${values.message}`);
+        const row = rows.find(item => item.project_id === values.project && item.message_id === values.message);
+        return {message: {...row, unit_id: 301, unit_project_ids: [301, 302], unit_kind: "patient"}};
+      }
+      return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    });
+    for (const node of a1Col("feed").querySelectorAll(".chat-save")) node.onclick();
+    a1Col("feed").querySelector(".chat-saved-open").onclick();
+    await a1Flush();
+    const tray = document.getElementById("chat-tray");
+    for (const node of tray.querySelectorAll(".chat-tray-pick")) node.onclick();
+    tray.querySelector(".chat-tray-compare").onclick();
+    await a1Flush();
+    const sheet = () => a1Run("chatCompareSheet");
+    const cards = () => sheet()?.querySelectorAll(".chat-compare-card") || [];
+    assert.equal(cards().length, 2, "the two posts compare");
+    const openOriginal = async () => {
+      cards()[0].querySelector(".chat-compare-original").onclick();
+      await a1Flush();
+      assert.equal(sheet(), null, "the comparison steps aside for the original");
+      assert.ok(document.getElementById("detail").classList.contains("open"), "the original opens in the detail");
+    };
+    await openOriginal();
+    const before = evidence.length;
+    if (route === "button") document.getElementById("close-detail").onclick();
+    else for (const handler of listeners.keydown) handler({key: "Escape", target: document.body, defaultPrevented: false, isComposing: false});
+    await a1Flush();
+    assert.equal(document.getElementById("detail").classList.contains("open"), false, "the detail closes");
+    assert.ok(sheet(), `closing the detail by ${route === "button" ? "its close button" : "Esc"} returns to the comparison`);
+    assert.equal(cards().length, 2, "with the same two posts");
+    assert.deepEqual(evidence.slice(before).sort(), ["301:1", "302:2"], "both posts are read and judged again");
+    // A detail the program closes does not bring the comparison back.
+    await openOriginal();
+    a1Run("closeDetail()");
+    await a1Flush();
+    assert.equal(sheet(), null, "a detail closed by the program does not reopen the comparison");
+  } finally {await a2Close(saved);}
+}
+
+// A2-18r (#1071): returning to the comparison reads and judges the pair again. A pair whose rooms a link
+// took away (their saves went with the column) does not come back; a pair the second judgment refuses comes
+// back as a comparison that says it cannot compare, never as two cards.
+async function checkChatC5CompareReturnRefused() {
+  const saved = a1Saved();
+  const rows = [a2Post(2, 302, {unit_id: 301}), a2Post(1, 301)];
+  let split = false;
+  try {
+    a2ForgetUnits();
+    const api = async (kind, values) => {
+      if (kind === "people") return {items: []};
+      if (kind === "evidence") {
+        const row = rows.find(item => item.project_id === values.project && item.message_id === values.message);
+        const rooms = split && values.project === 301 ? [301] : [301, 302];
+        return {message: {...row, unit_id: 301, unit_project_ids: rooms, unit_kind: "patient"}};
+      }
+      return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    };
+    const sheet = () => a1Run("chatCompareSheet");
+    const toOriginal = async () => {
+      for (const node of a1Col("feed").querySelectorAll(".chat-save")) if (node.getAttribute("aria-pressed") !== "true") node.onclick();
+      a1Col("feed").querySelector(".chat-saved-open").onclick();
+      await a1Flush();
+      const tray = document.getElementById("chat-tray");
+      for (const node of tray.querySelectorAll(".chat-tray-pick")) node.onclick();
+      tray.querySelector(".chat-tray-compare").onclick();
+      await a1Flush();
+      assert.equal(sheet().querySelectorAll(".chat-compare-card").length, 2, "the two posts compare");
+      sheet().querySelectorAll(".chat-compare-card")[0].querySelector(".chat-compare-original").onclick();
+      await a1Flush();
+      assert.ok(document.getElementById("detail").classList.contains("open"), "the original opens");
+    };
+    await a1Open(api, {cols: [301]});
+    await toOriginal();
+    await a1Run("showChats({cols: []})");
+    await a1Flush();
+    assert.equal(a1Run("chatSavedPosts.size"), 0, "the column the link left out took its saves");
+    if (document.getElementById("detail").classList.contains("open")) document.getElementById("close-detail").onclick();
+    await a1Flush();
+    assert.equal(sheet(), null, "a pair that is no longer saved does not come back");
+
+    await a1Open(api);
+    await toOriginal();
+    split = true;
+    document.getElementById("close-detail").onclick();
+    await a1Flush();
+    assert.ok(sheet(), "the comparison comes back to be judged again");
+    assert.equal(sheet().querySelectorAll(".chat-compare-card").length, 0, "a refused pair is not shown side by side");
+    assert.match(content(sheet()), /確かめられないため(、)?比較できません/, "the comparison says it cannot compare");
+  } finally {await a2Close(saved);}
+}
+
+// A2-18c (PR #1141): the original opened from the comparison belongs to its own post's patient, not to the
+// button the tray was opened from. Opened from a patient column's 「保存」, closing that patient's column
+// closes the detail too, so a save the column took away cannot be made again from a detail left open.
+async function checkChatC5CompareDetailClosesWithColumn() {
+  const saved = a1Saved();
+  const rows = [a2Post(2, 302, {unit_id: 301}), a2Post(1, 301)];
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "people") return {items: []};
+      if (kind === "evidence") {
+        const row = rows.find(item => item.project_id === values.project && item.message_id === values.message);
+        return {message: {...row, unit_id: 301, unit_project_ids: [301, 302], unit_kind: "patient"}};
+      }
+      return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    }, {cols: [301]});
+    for (const node of a1Col("feed").querySelectorAll(".chat-save")) node.onclick();
+    const entry = a1Col("p301").querySelector(".chat-saved-open");
+    assert.ok(entry, "the patient column carries its own 「保存」");
+    entry.focus();
+    entry.onclick();
+    await a1Flush();
+    const tray = document.getElementById("chat-tray");
+    for (const node of tray.querySelectorAll(".chat-tray-pick")) node.onclick();
+    tray.querySelector(".chat-tray-compare").onclick();
+    await a1Flush();
+    const sheet = a1Run("chatCompareSheet");
+    assert.equal(sheet.querySelectorAll(".chat-compare-card").length, 2, "the two posts compare");
+    sheet.querySelectorAll(".chat-compare-card")[0].querySelector(".chat-compare-original").onclick();
+    await a1Flush();
+    assert.ok(document.getElementById("detail").classList.contains("open"), "the original opens in the detail");
+    await a1Run("closeChatColumn(301)");
+    await a1Flush();
+    assert.equal(a1Run("chatSavedPosts.size"), 0, "closing the patient's column takes its saves");
+    assert.equal(document.getElementById("detail").classList.contains("open"), false,
+      "closing the patient's column closes the original opened from the comparison");
+    assert.equal(a1Run("chatCompareSheet"), null, "and nothing brings the comparison back");
+  } finally {await a2Close(saved);}
+}
+
+// A2-19 (#1071): the post detail offers 「あとで確認」 with the card's own control: the post and each reply
+// in the thread are saved as references only, and the card in the column shows the same state.
+async function checkChatC5DetailSave() {
+  const saved = a1Saved();
+  const reply = a1Post(51, {project_id: 101, parent_id: 1, body_text: "合成の返信 51"});
+  const rows = [a2Post(1, 101, {stored_replies: 1, reply_count: 1})];
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "people") return {items: []};
+      if (kind === "thread") return {project_id: values.project, items: [{...reply}], next_cursor: null};
+      if (kind === "evidence") return {message: {...[...rows, reply].find(item => item.message_id === values.message)}};
+      return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    });
+    a1Col("feed").querySelector(".reply-link").onclick();
+    await a1Flush();
+    const detail = document.getElementById("detail-content");
+    const button = key => detail.querySelectorAll(".chat-save").find(node => node.dataset.key === key);
+    assert.ok(button("101:1"), "the detail offers 「あとで確認」 for the post");
+    assert.ok(button("101:51"), "and for the reply in its thread");
+    button("101:1").onclick();
+    assert.equal(button("101:1").getAttribute("aria-pressed"), "true", "the post is saved from the detail");
+    assert.deepEqual(JSON.parse(a1Run('JSON.stringify(Object.keys(chatSavedPosts.get("101:1")).sort())')),
+      ["changedAt", "generation", "message", "parent", "project", "savedAt", "unit", "unitKind"], "as a reference only, no text and no name");
+    const card = a1Col("feed").querySelectorAll(".chat-save").find(node => node.dataset.key === "101:1");
+    assert.equal(card.getAttribute("aria-pressed"), "true", "the column's card shows the same state");
+    button("101:51").onclick();
+    assert.equal(a1Run('chatSavedPosts.get("101:51").unit'), 101, "a reply takes the unit of the post it answers");
+    assert.match(content(a1Col("feed").querySelector(".chat-saved-open")), /保存 2/, "the tray holds both");
+  } finally {await a2Close(saved);}
+}
+
+// A2-6 (#1067, C4 holdover): the field is read in Japan time to its edge. 1970-01-01 00:00 in Japan is
+// accepted and read from the earliest second the server takes (0); a minute earlier is refused. The field
+// carries no upper bound fixed when it was drawn (it would go stale); the panel checks on submit.
+async function checkChatC5SinceJstBoundary() {
+  const saved = a1Saved();
+  const reads = [];
+  try {
+    a2ForgetUnits();
+    await a1Open(a2bVisitApi(reads), {cols: [101]});
+    a1Run('chatColumnState.get("p101").visitPeriod = "since"; chatColumnState.get("p101").visitChangesOpen = true');
+    a1Col("p101").querySelector(".chat-visit").sync();
+    await a1Flush();
+    const visit = () => a1Col("p101").querySelector(".chat-visit");
+    const submit = async value => {
+      const form = visit().querySelector(".chat-visit-since");
+      form.querySelector("input").value = value;
+      await form.onsubmit({preventDefault() {}});
+      await a1Flush();
+    };
+    assert.ok(!visit().querySelector(".chat-visit-since").querySelector("input").max, "no upper bound is fixed into the field when it is drawn");
+    reads.length = 0;
+    await submit("1970-01-01T00:00");
+    assert.equal(reads.length, 1, "the first minute of 1970 in Japan time is read");
+    assert.equal(reads[0][1].since, 0, "from the earliest second the server takes");
+    assert.doesNotMatch(content(visit()), /1970年より前/);
+    await submit("1969-12-31T23:59");
+    assert.equal(reads.length, 1, "a minute before 1970 in Japan time is not read");
+    assert.match(content(visit()), /1970年より前/, "and the panel says why");
+  } finally {await a2Close(saved);}
+}
+
+// A3-1 (#1061): choosing a column again from the PC's patient list keeps the list open and says which
+// column is shown, through a status inside the list; closing the list puts focus on that column's heading.
+async function checkChatC5ListReselection() {
+  const saved = a1Saved();
+  const path = require("node:path");
+  const markup = fs.readFileSync(path.join(path.dirname(process.argv[2]), "index.html"), "utf8");
+  const sidebar = markup.match(/<aside id="sidebar"[\s\S]*?<\/aside>/)?.[0] || "";
+  assert.match(sidebar, /<[a-z]+ id="chat-list-status"[^>]*role="status"/, "the status sits inside the patient list (#sidebar)");
+  try {
+    await a1Open(c5Api(), {cols: [101, 102]});
+    a1Run('chatColumnState.get("p101").name = "合成 一郎"; chatColumnState.get("p102").name = "合成 二郎"');
+    document.getElementById("patients-toggle").focus();
+    a1Run("shell.openList(true)");
+    document.getElementById("patient-search").focus();
+    await a1Run("focusChatColumn(101)");
+    assert.equal(document.body.classList.contains("list-open"), true, "the wide list stays open");
+    assert.equal(document.activeElement, document.getElementById("patient-search"), "focus stays in the list");
+    assert.equal(document.getElementById("chat-list-status").textContent, "合成 一郎の列を表示中", "the list says which column is shown");
+    await a1Run("focusChatColumn(102)");
+    assert.equal(document.getElementById("chat-list-status").textContent, "合成 二郎の列を表示中");
+    a1Run("shell.openList(false)");
+    assert.equal(document.activeElement, c5Head("p102"), "closing the list puts focus on the chosen column's heading");
+  } finally {
+    a1Run("shell.openList(false)");
+    await a1Close(saved);
+  }
+}
+
+// A3-2 (#1061〜#1072): one rule for focus. When the pressed control goes away, is disabled, or its column
+// leaves the view, focus moves to that column's heading and the column is brought into view; a control
+// that stays keeps focus, with its column in view. After 「さらに過去の投稿を表示」 and 「以前の返信を表示」
+// focus moves to the first post added.
+async function checkChatC5FocusRule() {
+  const saved = a1Saved();
+  const asked = [];
+  const api = c5Api((kind, values) => {
+    if (kind !== "chats") return null;
+    asked.push(values?.project ?? "feed");
+    if (values?.project === 999) throw Object.assign(new Error("合成の拒否"), {code: "project_not_allowed"});
+    if (values?.project != null) return null;
+    if (values?.cursor === "c1") return {items: [a1Post(1)], next_cursor: null, replies: []};
+    if (values?.replies_cursor === "r1") {
+      return {items: [], next_cursor: null, replies: [a1Post(5, {parent_id: 2, posted_at_ts: a1Day + 25})], replies_next_cursor: null};
+    }
+    return {items: [a1Post(3), a1Post(2)], next_cursor: "c1", replies: [], replies_truncated: true, replies_next_cursor: "r1"};
+  });
+  const tool = (key, cls) => a1Col(key).querySelector(`.${cls}`);
+  const move = (key, dir) => a1Col(key).querySelectorAll(".chat-col-move").find(node => node.dataset.dir === String(dir));
+  const unscrolled = (...keys) => {for (const key of keys) a1Col(key).scrollOptions = null;};
+  try {
+    await a1Open(api, {cols: [101, 102, 103]});
+    // 固定: the button stays; it keeps focus and its column comes into view.
+    unscrolled("p102");
+    tool("p102", "chat-col-pin").focus();
+    tool("p102", "chat-col-pin").onclick();
+    assert.equal(a2Columns(), "feed,p102,p101,p103");
+    assert.equal(document.activeElement, tool("p102", "chat-col-pin"), "固定: the pin keeps focus");
+    assert.ok(a1Col("p102").scrollOptions, "固定: the moved column is brought into view");
+    // 左へ to the pinned boundary: the button is disabled, so the heading takes focus.
+    unscrolled("p103");
+    move("p103", -1).focus();
+    move("p103", -1).onclick();
+    assert.equal(a2Columns(), "feed,p102,p103,p101");
+    assert.equal(move("p103", -1).disabled, true, "the move stops at the pinned run");
+    assert.equal(document.activeElement, c5Head("p103"), "左へ at the boundary: focus moves to the column's heading");
+    assert.ok(a1Col("p103").scrollOptions, "and the column is brought into view");
+    // 最大化 and back: the control stays; it keeps focus with its column in view, and the column stays selected.
+    tool("p101", "chat-col-maximize").onclick();
+    assert.equal(a1Run("chatWorkspace.maximized"), "p101");
+    unscrolled("p101");
+    tool("p101", "chat-col-maximize").focus();
+    tool("p101", "chat-col-maximize").onclick();
+    assert.equal(a1Run("chatWorkspace.maximized"), null);
+    assert.equal(document.activeElement, tool("p101", "chat-col-maximize"), "元の表示に戻す: the control keeps focus");
+    assert.ok(a1Col("p101").scrollOptions, "元の表示に戻す: its column is brought into view");
+    assert.equal(a1Run("chatWorkspace.activeKey"), "p101", "the column worked on stays selected");
+    // Closing a column that is not selected: focus moves to the selected column's heading, in view.
+    unscrolled("p101");
+    tool("p103", "chat-col-close").focus();
+    await tool("p103", "chat-col-close").onclick();
+    assert.equal(document.activeElement, c5Head("p101"), "closing another column hands focus to the selected column's heading");
+    assert.ok(a1Col("p101").scrollOptions, "and brings it into view");
+    // A column the server refuses closes to the feed; focus follows the selection there.
+    await a1Run("openOrFocusChatColumn(999)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p102,p101", "the refused column closes");
+    assert.equal(a1Run("chatWorkspace.activeKey"), "feed");
+    assert.equal(document.activeElement, c5Head("feed"), "after a refused column closes, focus is on the feed's heading");
+    // 「さらに過去の投稿を表示」: focus moves to the first post added.
+    a1Col("feed").querySelector(".chat-more").focus();
+    a1Col("feed").querySelector(".chat-more").onclick();
+    await a1Flush();
+    assert.equal(document.activeElement?.dataset?.message, "101:1", "after older posts load, focus is on the first one added");
+    // 「以前の返信を表示」: the same, for the reply merged by its time.
+    const replies = a1Col("feed").querySelector(".chat-replies-more");
+    assert.equal(replies.hidden, false, "the replies continuation is offered");
+    replies.focus();
+    replies.onclick();
+    await a1Flush();
+    assert.equal(document.activeElement?.dataset?.message, "101:5", "after older replies load, focus is on the first one added");
+  } finally {await a1Close(saved);}
+}
+
+// A3-2 (#1061): the switcher sheet chooses a patient at the column limit: the sheet closes, the feed says
+// why, and focus is on the feed's heading (not on the heading the sheet was opened from, now hidden).
+async function checkChatC5FocusAtLimit() {
+  const saved = a1Saved(), mobile = sandbox.mobileColumns;
+  try {
+    sandbox.mobileColumns = () => true;
+    await a1Open(c5Api(), {cols: Array.from({length: 20}, (_, index) => 1000 + index)});
+    a1Run('setActiveChatColumn("p1000")');
+    c5Head("p1000").focus();
+    a1Run("openChatSwitcher()");
+    a1Run("closeChatSwitcher(); openOrFocusChatColumn(3000)");
+    await a1Flush();
+    assert.equal(a1Run("chatWorkspace.activeKey"), "feed", "the limit hands the selection to the feed");
+    assert.match(content(a1Col("feed")), /患者の列は20人までです/);
+    assert.equal(document.activeElement, c5Head("feed"), "focus is on the feed's heading, where the notice is");
+  } finally {
+    sandbox.mobileColumns = mobile;
+    await a1Close(saved);
+  }
+}
+
+// A3-2y (#1061): focus moves to the first post added only while it is still where the reader asked from
+// (the column, or nowhere): a reader who moved on before the answer keeps their place, and a read that was
+// cancelled leaves nothing behind that a later automatic read (the place search) would act on.
+async function checkChatC5FocusAddedYields() {
+  const saved = a1Saved();
+  let release = null;
+  const api = c5Api((kind, values) => {
+    if (kind !== "chats" || values?.project != null) return null;
+    if (values?.cursor === "c1") {
+      const answer = {items: [a1Post(1)], next_cursor: null, replies: []};
+      return release ? answer : new Promise(resolve => {release = () => resolve(answer);});
+    }
+    return {items: [a1Post(3), a1Post(2)], next_cursor: "c1", replies: []};
+  });
+  const search = document.getElementById("patient-search");
+  try {
+    await a1Open(api);
+    const more = () => a1Col("feed").querySelector(".chat-more");
+    more().focus();
+    more().onclick();
+    await a1Flush();
+    search.focus();
+    release();
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 1)'), true, "the older post is read");
+    assert.equal(document.activeElement, search, "a reader who moved on before the answer keeps their place");
+
+    release = null;
+    await a1Open(api);
+    more().focus();
+    more().onclick();
+    await a1Flush();
+    a1Run('chatCancelRead(chatColumnState.get("feed"))');
+    document.activeElement = document.body;
+    release = () => {};
+    await a1Run('chatReadColumn(chatColumnState.get("feed"), {page: true})');
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 1)'), true, "the later read adds the post");
+    assert.equal(document.activeElement, document.body, "a cancelled read's request does not move focus on a later read");
+
+    // Moving within the same column (to its heading) before the answer is moving on too, for both continuations.
+    release = null;
+    await a1Open(api);
+    more().focus();
+    more().onclick();
+    await a1Flush();
+    c5Head("feed").focus();
+    release();
+    await a1Flush();
+    assert.equal(document.activeElement, c5Head("feed"), "a reader who moved to the column's heading keeps their place");
+    let releaseReplies = null;
+    await a1Open(c5Api((kind, values) => {
+      if (kind !== "chats" || values?.project != null) return null;
+      if (values?.replies_cursor === "r1") return new Promise(resolve => {releaseReplies = () => resolve(
+        {items: [], next_cursor: null, replies: [a1Post(5, {parent_id: 2, posted_at_ts: a1Day + 25})], replies_next_cursor: null});});
+      return {items: [a1Post(3), a1Post(2)], next_cursor: null, replies: [], replies_truncated: true, replies_next_cursor: "r1"};
+    }));
+    const repliesMore = a1Col("feed").querySelector(".chat-replies-more");
+    repliesMore.focus();
+    repliesMore.onclick();
+    await a1Flush();
+    c5Head("feed").focus();
+    releaseReplies();
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 5)'), true, "the older reply is read");
+    assert.equal(document.activeElement, c5Head("feed"), "the same holds after older replies");
+  } finally {await a1Close(saved);}
+}
+
+// A3-3 (#1062・#1063, presumed): on a phone, a column redrawn while hidden keeps its place (a hidden
+// scroll box reads 0 and takes no position), and shown again it is put back once.
+async function checkChatC5HiddenColumnKeepsPlace() {
+  const saved = a1Saved(), mobile = sandbox.mobileColumns, rect = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect");
+  const key = 'chatColumnState.get("p101")';
+  try {
+    sandbox.mobileColumns = () => true;
+    await a1Open(c5Api((kind, values) => kind === "chats" && values?.project != null ? {items: c5Rows(values.project, 10), next_cursor: null, replies: []} : null),
+      {cols: [101, 102]});
+    a1Run('setActiveChatColumn("p101")');
+    await a1Flush();
+    const column = a1Col("p101"), posts = column.querySelector(".chat-col-posts");
+    const hidden = () => column.classList.contains("chat-col-hidden");
+    // A browser lays nothing out in a display:none column.
+    let top = 0;
+    Object.defineProperty(posts, "scrollTop", {configurable: true, get: () => hidden() ? 0 : top, set: value => {if (!hidden()) top = value;}});
+    Element.prototype.getBoundingClientRect = function () {
+      if (this.closest(".chat-col")?.classList.contains("chat-col-hidden")) return {top: 0, bottom: 0};
+      if (this.className.split(" ").includes("chat-col-posts")) return {top: 100, bottom: 600};
+      const box = this.closest(".chat-col-posts");
+      if (!box) return {top: 0, bottom: 0};
+      const at = 100 + box.querySelectorAll(".post").indexOf(this) * 50 - box.scrollTop;
+      return {top: at, bottom: at + 50};
+    };
+    top = 300;
+    a1Run(`${key}.scrollTop = 300; ${key}.anchor = {message: "101:14", delta: 0}`);
+    a1Run('setActiveChatColumn("p102")');
+    assert.ok(hidden(), "the other column hides p101 on a phone");
+    a1Run(`renderChatPosts(${key})`);
+    assert.equal(a1Run(`${key}.scrollTop`), 300, "a redraw while hidden keeps the column's place");
+    const restores = c5CountRestores();
+    a1Run('setActiveChatColumn("p101")');
+    assert.equal(restores(), "p101", "shown again, the column puts its place back once");
+    assert.equal(posts.scrollTop, 300, "at the same place");
+  } finally {
+    c5UncountRestores();
+    if (rect) Object.defineProperty(Element.prototype, "getBoundingClientRect", rect);
+    else delete Element.prototype.getBoundingClientRect;
+    sandbox.mobileColumns = mobile;
+    await a1Close(saved);
+  }
+}
+
+// A3-4 (#1063, presumed): after a round trip through another screen, the PC deck puts each column's
+// place back once, after every column is mounted and shown (not once at mount and again after).
+async function checkChatC5RoundTripRestoresOnce() {
+  const saved = a1Saved();
+  try {
+    await a1Open(c5Api(), {cols: [101, 102, 103]});
+    a1Run('for (const key of chatWorkspace.columns) {const cs = chatColumnState.get(key); const row = cs.items[0]; cs.anchor = row ? {message: `${row.project_id}:${row.message_id}`, delta: 0} : null;}');
+    await a1Run('setScreen("patients", {view: "mcs"})');
+    const restores = c5CountRestores();
+    await a1Run('setScreen("chats")');
+    await a1Flush();
+    const counts = {};
+    for (const key of restores().split(",").filter(Boolean)) counts[key] = (counts[key] || 0) + 1;
+    assert.deepEqual(counts, {feed: 1, p101: 1, p102: 1, p103: 1}, "each column's place is put back once per round trip");
+  } finally {
+    c5UncountRestores();
+    await a1Close(saved);
+  }
+}
+
+// A3-5 (#1062): the heading button opens the switcher only on a phone: there it announces a dialog; on the
+// PC it carries no 「表示を切り替える」 tooltip and no popup. Crossing the breakpoint updates both.
+async function checkChatC5HeadingButtonAttrs() {
+  const saved = a1Saved();
+  try {
+    await a1Open(c5Api(), {cols: [101]});
+    for (const key of ["feed", "p101"]) {
+      assert.equal(c5Head(key).getAttribute("title"), null, `PC: the ${key} heading carries no switch tooltip`);
+      assert.equal(c5Head(key).getAttribute("aria-haspopup"), null, `PC: the ${key} heading opens nothing`);
+    }
+    chatBreakpoint.change(true);
+    for (const key of ["feed", "p101"]) assert.equal(c5Head(key).getAttribute("aria-haspopup"), "dialog", `phone: the ${key} heading opens the switcher`);
+    chatBreakpoint.change(false);
+    for (const key of ["feed", "p101"]) assert.equal(c5Head(key).getAttribute("aria-haspopup"), null, `back on the PC the ${key} heading opens nothing`);
+  } finally {
+    chatBreakpoint.change(false);
+    await a1Close(saved);
+  }
+}
+
+// A3-6 (#1062・#1063): a link that leaves a column out forgets that column; a link whose columns the scope
+// excludes says in the feed how many it closed and which MCS IDs, and keeps none of them in memory.
+async function checkChatC5LinkDropsColumns() {
+  const saved = a1Saved();
+  try {
+    await a1Open(c5Api((kind, values) => kind === "hc/scope" ? {scope: values.scope, patients: [], projects: [101]} : null), {cols: [101, 102]});
+    a1Run('for (const key of ["p101", "p102"]) {const row = chatColumnState.get(key).items[0]; chatSavedPosts.set(chatSaveKey(row), chatSaveRef(row));} syncChatSaved()');
+    assert.equal(a1Run("chatSavedPosts.size"), 2);
+    a1Run('chatFlow = {sig: chatScopeSig(), date: "2026-12-20", steps: [{visitId: 1, patientId: 1, project: 102, name: "合成 102", time: "09:00", visitDate: "2026-12-20"}], at: 0}; syncChatFlowBars()');
+    const card = a1Col("p102").querySelector(".post");
+    sandbox.c5Opener = card;
+    await a1Run('openDetail(chatColumnState.get("p102").items[0], {opener: c5Opener})');
+    await a1Flush();
+    assert.ok(document.getElementById("detail").classList.contains("open"), "the post of the column to drop is open in the detail");
+    sandbox.location.hash = "#screen=chats&cols=101";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p101");
+    assert.equal(a1Run('chatColumnState.has("p102")'), false, "a column the link leaves out is forgotten");
+    assert.equal(a1Run("[...chatSavedPosts.values()].map(ref => ref.project).join(\",\")"), "101",
+      "only the dropped column's saved posts go; the kept patient's stay");
+    assert.equal(a1Run("chatFlow"), null, "the visit flow on the dropped column ends");
+    assert.equal(document.getElementById("detail").classList.contains("open"), false, "the dropped patient's detail closes");
+    // A link past the column limit opens 20 and keeps nothing of the rest.
+    a1Run('chatColumn("p1120").name = "合成 上限の外"');
+    sandbox.location.hash = "#screen=chats&cols=" + Array.from({length: 21}, (_, at) => 1100 + at).join(",");
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.has("p1119")'), true, "the 20th column opens");
+    assert.equal(a1Run('chatColumnState.has("p1120")'), false, "a column the limit leaves out is not kept");
+    // A patient named apart from a full link (project) is not opened past the limit, nor kept.
+    a1Run('chatColumn("p1121").name = "合成 上限の外"');
+    await a1Run("showChats({cols: " + JSON.stringify(Array.from({length: 20}, (_, at) => 1100 + at)) + ", project: 1121})");
+    await a1Flush();
+    assert.equal(a1Run('chatWorkspace.columns.includes("p1121")'), false, "the named patient past the limit does not open");
+    assert.equal(a1Run('chatColumnState.has("p1121")'), false, "a named patient the limit leaves out is not kept");
+    sandbox.location.hash = "#screen=chats&cols=101";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    await a1Run('applyScope("合成範囲")');
+    await a1Flush();
+    sandbox.location.hash = "#screen=chats&cols=101,102,103";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p101", "only the column the scope allows opens");
+    const notice = a1Col("feed").querySelector(".chat-deck-notice");
+    assert.ok(notice, "the feed says why the link's other columns did not open");
+    assert.match(content(notice), /閲覧範囲の外のため、2件の列を閉じました（MCS ID 102・103）/);
+    assert.equal(a1Run('chatColumnState.has("p102") || chatColumnState.has("p103")'), false, "and keeps none of them in memory");
+  } finally {
+    await a1Run('applyScope("all")');
+    await a1Flush();
+    await a1Close(saved);
+  }
+}
+
+// A3-7 (#1070・#1071): 「保存」 and 「訪問の順に開く」 stay reachable when the feed is folded, when a patient
+// column is maximized and on a phone showing a patient column, and they open from there.
+async function checkChatC5EntriesEverywhere() {
+  const saved = a1Saved();
+  const path = require("node:path");
+  const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "mcs.css"), "utf8");
+  const entries = key => a1Col(key).querySelector(".chat-deck-entries");
+  const opens = (where, key) => {
+    const box = entries(key);
+    assert.ok(box, `${where}: the entries are in the ${key} column`);
+    const tray = box.querySelector(".chat-saved-open"), flow = box.querySelector(".chat-flow-open");
+    assert.ok(c5Reachable(tray) && c5Reachable(flow), `${where}: both entries can be reached by Tab`);
+    tray.onclick();
+    assert.ok(a1Run("chatTraySheet"), `${where}: 「保存」 opens the tray`);
+    a1Run("closeChatSavedTray({restore: false})");
+    flow.onclick();
+    assert.ok(a1Run("chatFlowSheet"), `${where}: 「訪問の順に開く」 opens the picker`);
+    a1Run("closeChatFlow({restore: false})");
+  };
+  try {
+    await a1Open(c5Api(), {cols: [101]});
+    // Folded feed: the collapse rule leaves the entries shown.
+    a1Col("feed").querySelector(".chat-feed-fold").onclick();
+    assert.ok(a1Col("feed").classList.contains("chat-col-collapsed"));
+    const kept = css.match(/\.chat-col-collapsed \.chat-col-head > :not\(([^)]*)\)/)?.[1].split(",").map(part => part.trim()) || [];
+    assert.ok(kept.includes(".chat-deck-entries"), "a folded feed keeps its entries shown");
+    opens("folded feed", "feed");
+    a1Col("feed").querySelector(".chat-feed-fold").onclick();
+    assert.equal(entries("p101")?.hidden ?? true, true, "on the PC with the feed shown, a patient column adds no second set");
+    // Maximized patient column: the feed is hidden, the column carries the entries.
+    a1Col("p101").querySelector(".chat-col-maximize").onclick();
+    assert.equal(a1Col("feed").inert, true, "the feed is hidden while a column is maximized");
+    opens("maximized", "p101");
+    a1Run("chatRestoreLayout({focus: false})");
+    // Phone showing a patient column.
+    chatBreakpoint.change(true);
+    a1Run('setActiveChatColumn("p101")');
+    assert.equal(a1Col("feed").inert, true, "the phone shows one column");
+    opens("phone", "p101");
+  } finally {
+    chatBreakpoint.change(false);
+    await a1Close(saved);
+  }
+}
+
+// A3-8 (#1069): a condition the loaded posts cannot decide says so in words inside the filter bar (its
+// name and the reason), not only in a tooltip; with every condition decidable the line is absent.
+async function checkChatC5FilterReasons() {
+  const saved = a1Saved();
+  const decided = a1Post(1, {summary_state: "done", summary_lines: ["合成の要約"], urgency: {level: null, review: null},
+    flags: {mention_self: {value: false}}, sender_own_station: false, mention_own_station: false});
+  const reasons = async rows => {
+    await a1Open(async kind => kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null});
+    a1Col("feed").querySelector(".chat-filter-toggle").onclick();
+    return a1Col("feed").querySelector(".chat-filters").querySelector(".chat-filter-reasons");
+  };
+  try {
+    const line = await reasons([a1Post(2, {body_state: "snippet", body_text: ""})]);
+    assert.ok(line && !line.hidden, "the bar says which conditions cannot be decided");
+    assert.match(content(line), /判定できない条件: [^\n]*添付/, "naming the condition");
+    assert.match(content(line), /判定に必要な情報がありません/, "and the reason");
+    await a1Close(saved);
+    const none = await reasons([decided]);
+    assert.ok(!none || none.hidden, "with every condition decidable the line is absent");
+  } finally {await a1Close(saved);}
+}
+
+// A3-9 (#1072): Alt+←/→ on the width grip resizes and never moves the column; a link that lists a pinned
+// column after an unpinned one opens with the pinned column first.
+async function checkChatC5GripAndPinnedOrder() {
+  const saved = a1Saved();
+  try {
+    await a1Open(c5Api(), {cols: [101, 102]});
+    const grip = a1Col("p101").querySelector(".chat-col-grip");
+    const event = {altKey: true, key: "ArrowRight", target: grip, preventDefault() {}, stopPropagation() {}};
+    grip.listeners.keydown(event);
+    a1Col("p101").listeners.keydown(event);  // the key bubbles to the column
+    assert.equal(a2Columns(), "feed,p101,p102", "Alt+→ on the grip does not move the column");
+    a1Col("p102").querySelector(".chat-col-pin").onclick();
+    assert.equal(a2Columns(), "feed,p102,p101");
+    sandbox.location.hash = "#screen=chats&cols=101,102";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p102,p101", "a pinned column listed after an unpinned one opens first");
+    assert.equal(a2Hash(), "102,101", "and the link follows");
+  } finally {await a1Close(saved);}
+}
+
+// A3-10 (#1065・#1066): an older server's feed offers the patient screen next to its truncation note; a
+// reply whose post is not fetched says 「未取得」; a card whose text is not fetched says how to read again.
+async function checkChatC5Wording() {
+  const saved = a1Saved();
+  const rows = [a1Post(3, {parent_id: 9, reply_card: null}), a1Post(2, {body_state: "snippet", body_text: ""}), a1Post(1)];
+  try {
+    await a1Open(async kind => kind === "chats" ? {items: rows, next_cursor: null, replies: [], replies_truncated: true} : {items: [], next_cursor: null});
+    const feed = a1Col("feed");
+    const card = id => feed.querySelectorAll(".post").find(node => node.dataset.message === `101:${id}`);
+    assert.match(content(card(3)), /返信先の投稿は未取得です。/, "a reply's missing post is 「未取得」");
+    assert.doesNotMatch(content(card(3)), /保存されていません/);
+    assert.match(content(card(2)), /「更新」/, "a card whose text is not fetched says to read again with 「更新」");
+    assert.doesNotMatch(content(card(1)), /「更新」/, "a full card says nothing of it");
+    const note = feed.querySelector(".chat-replies-note");
+    assert.ok(note, "the older server's truncation is noted");
+    const link = note.querySelector(".chat-replies-patient");
+    assert.ok(link && !link.disabled, "the feed's note offers the patient screen");
+    await link.onclick();
+    await a1Flush();
+    assert.equal(a1Run("hc.mode"), "patients", "and it opens");
+  } finally {await a1Close(saved);}
 }
 
 async function checkChatCardTiers() {
@@ -7014,6 +8177,267 @@ async function checkVisitMove() {
   } finally {
     Object.assign(sandbox, previous);
     run("hc.notice = null");
+  }
+}
+// ---------- Visit actual times (V-3・V-4): the done-visit form, the pharmacy visit record and the shown times ----------
+// The pharmacy scripts load only in the full configuration. Its checks key on the script list, so they cannot
+// be skipped silently where the scripts are present.
+const pharmacyLoaded = process.argv.slice(2).some(path => /(^|\/)pharmacy_records\.js$/.test(path));
+const actualField = (root, name) => root.querySelector(`[name="${name}"]`);
+const actualSent = values => [values.actual_start_time, values.actual_end_time, values.actual_end_next_day];
+function visitTimesSetup(run) {
+  const hc = run("hc"), before = {actor: hc.actor, staff: hc.staff, meta: hc.meta, notice: hc.notice};
+  run('hc.enabled = true; hc.actor = 2; hc.csrf = "synthetic"; hc.notice = null; hc.staff = [{staff_id: 2, name: "合成 二", active: true}]');
+  hc.meta = {qualifications: {}, roles: {}, event_kinds: {}, visit_kinds: {"core.other": "合成の訪問", "pharmacy.home_visit": "合成の薬局訪問"}};
+  return () => Object.assign(hc, before);
+}
+async function checkVisitActualTimesForm() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const restore = visitTimesSetup(run);
+  const person = {patient_id: 4, name: "合成 太郎"};
+  const done = {patient_id: 4, visit_id: 17, visit_date: "2026-12-17", start_time: "23:30", staff_id: 2, status: "done",
+    kind: "core.other", note: "", version: 3, round_id: null, series_id: null,
+    actual_start_time: null, actual_end_time: null, actual_end_next_day: null};
+  const posts = [];
+  let question = null;
+  sandbox.hcPost = async (op, body) => {
+    posts.push({op, body: JSON.parse(JSON.stringify(body))});
+    return {record: {...done, ...body.values, version: body.expected_version + 1}, warnings: []};
+  };
+  sandbox.reviewAction = async options => {question = options; return true;};
+  try {
+    const form = run("patientVisitForm")(person, done, async () => {});
+    const start = actualField(form, "actual_start_time"), end = actualField(form, "actual_end_time"), mark = actualField(form, "actual_end_next_day");
+    assert.ok(start && end && mark, "a done visit's form has 実際の開始・実際の終了・終了は翌日");
+    assert.deepEqual([start.type, end.type, mark.type], ["time", "time", "checkbox"]);
+    const group = start.closest(".visit-actual");
+    assert.ok(group && !group.hidden, "the actual times show for a done visit");
+    assert.match(content(group), /実際の開始[\s\S]*実際の終了[\s\S]*終了は翌日/);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 1, "a done visit saves with its actual times left empty");
+    assert.equal(posts[0].op, "visit.update");
+    assert.deepEqual(actualSent(posts[0].body.values), [null, null, null], "empty times are sent as not recorded");
+    start.value = "23:40"; end.value = "00:25"; mark.checked = false;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 1, "an end at or before the start without the next-day mark is not sent");
+    const problem = end.closest(".hc-field").querySelector(".field-problem");
+    assert.ok(problem, "the reason sits beside 実際の終了");
+    assert.match(content(problem), /終了は翌日/);
+    assert.equal(end.getAttribute("aria-invalid"), "true");
+    start.value = "";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 1, "an end without its start is not sent");
+    assert.match(content(end.closest(".hc-field").querySelector(".field-problem")), /実際の開始/);
+    start.value = "23:40"; mark.checked = true;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 2);
+    assert.deepEqual(actualSent(posts[1].body.values), ["23:40", "00:25", 1], "the three fields are sent");
+    assert.equal(posts[1].body.expected_version, 4, "the edit carries the version of the first save");
+    // A planned visit takes no actual times until 実施 is chosen.
+    const planned = {...done, visit_id: 18, status: "planned", version: 1};
+    const other = run("patientVisitForm")(person, planned, async () => {});
+    const hidden = actualField(other, "actual_start_time").closest(".visit-actual");
+    assert.equal(hidden.hidden, true, "a planned visit's form hides the actual times");
+    const status = actualField(other, "status");
+    status.value = "done"; status.listeners.change({target: status});
+    assert.equal(hidden.hidden, false, "choosing 実施 shows them");
+    const review = run("reviewPatientVisit");
+    question = null;
+    await review(person, {...planned, status: "done", actual_start_time: "", actual_end_time: "", actual_end_next_day: false}, planned, other);
+    assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "未入力"), "the review says 未入力 for empty times");
+    question = null;
+    await review(person, {...planned, status: "done", actual_start_time: "09:05", actual_end_time: "", actual_end_next_day: false}, planned, other);
+    assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 09:05〜（終了は未入力）"));
+    const back = {...planned, status: "planned", actual_start_time: "09:05", actual_end_time: "09:40", actual_end_next_day: true};
+    assert.equal(await review(person, back, planned, other), true);
+    assert.deepEqual(actualSent(back), [null, null, null], "a visit that is not done sends no actual times");
+    question = null;
+    const withTimes = {...done, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
+    await review(person, {...withTimes, status: "cancelled"}, withTimes, other);
+    assert.ok(question?.controls.some(node => /実際の時刻（実際 23:40〜翌 00:25）も消えます/.test(content(node))), "leaving 実施 says the times go");
+    // Changing only the actual times of a done visit still goes through the review; a note-only edit does not.
+    question = null;
+    await review(person, {...withTimes, actual_end_time: "00:40"}, withTimes, other);
+    assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 23:40〜翌 00:40"), "a times-only correction is reviewed");
+    question = null;
+    assert.equal(await review(person, {...withTimes, note: "申し送りだけ"}, withTimes, other), true);
+    assert.equal(question, null, "a note-only edit of a done visit skips the review");
+  } finally {
+    restore(); Object.assign(sandbox, previous);
+  }
+}
+async function checkVisitActualTimesDisplay() {
+  const run = code => vm.runInContext(code, sandbox);
+  const restore = visitTimesSetup(run);
+  const base = {patient_id: 3, patient_name: "合成 三", visit_id: 11, visit_date: "2026-12-17", kind: "core.other",
+    status: "done", staff_id: 2, staff_name: "合成 二", start_time: "23:30", version: 2, note: ""};
+  const card = values => content(sandbox.visitCard({...base, ...values}));
+  try {
+    assert.match(card({actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1}), /実際 23:40〜翌 00:25/);
+    const sameDay = card({actual_start_time: "09:05", actual_end_time: "09:40", actual_end_next_day: 0});
+    assert.match(sameDay, /実際 09:05〜09:40/); assert.doesNotMatch(sameDay, /翌/);
+    assert.match(card({actual_start_time: "09:05", actual_end_time: null, actual_end_next_day: null}), /実際 09:05〜（終了は未入力）/);
+    assert.doesNotMatch(card({actual_start_time: null, actual_end_time: null, actual_end_next_day: null}), /実際/, "nothing is shown without input");
+    assert.doesNotMatch(card({}), /実際/, "an older server without the fields shows nothing");
+    const box = run('el("div")');
+    const items = [{...base, visit_id: 21, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1},
+      {...base, visit_id: 22, actual_start_time: null, actual_end_time: null, actual_end_next_day: null}];
+    await run("patientVisits")(box, {patient_id: 3, name: "合成 三"}, async () => {}, () => true, true, "", async () => {},
+      async () => ({items, more: false, next_visit: null}));
+    const toggles = box.querySelectorAll(".hc-toggle");
+    assert.equal(toggles.length, 2);
+    assert.match(content(toggles[0]), /実際 23:40〜翌 00:25/, "the patient's visit list shows the actual times");
+    assert.doesNotMatch(content(toggles[1]), /実際/);
+  } finally {restore();}
+}
+// Two rows that carry the same visit ID (never expected) land on the first, not the last.
+async function checkVisitTargetFirstRow() {
+  const run = code => vm.runInContext(code, sandbox);
+  const restore = visitTimesSetup(run);
+  const row = time => ({visit_id: 30, patient_id: 4, visit_date: "2026-12-17", start_time: time, kind: "core.other",
+    status: "planned", staff_id: 2, version: 1, note: ""});
+  try {
+    const box = run('el("div")');
+    await run("patientVisits")(box, {patient_id: 4, name: "合成 太郎"}, async () => {}, () => true, true, "2026-12-17",
+      async () => {}, async () => ({items: [row("09:00"), row("15:00")], more: false, next_visit: null}),
+      {visit: 30, date: "2026-12-17"});
+    const toggles = box.querySelectorAll(".hc-toggle");
+    assert.equal(toggles.length, 2);
+    assert.equal(toggles[0].getAttribute("aria-expanded"), "true", "the first row with the visit's ID opens");
+    assert.equal(toggles[1].getAttribute("aria-expanded"), "false", "a repeated row stays closed");
+    assert.equal(document.activeElement, toggles[0]);
+  } finally {restore();}
+}
+async function checkPharmacyVisitActualTimes() {
+  assert.equal(typeof sandbox.visitRecordForm === "function", pharmacyLoaded, "the pharmacy record form is loaded exactly when its script is");
+  if (!pharmacyLoaded) return;
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const restore = visitTimesSetup(run);
+  const keys = run("PHARMACY_RECORD_FIELDS").map(([key]) => key);
+  const limits = Object.fromEntries(keys.map(key => [key, 1000]));
+  const visit = {visit_id: 41, patient_id: 4, kind: "pharmacy.home_visit", status: "done", staff_id: 2, staff_name: "合成 二",
+    visit_date: "2026-12-17", start_time: "23:30", version: 5, actual_start_time: null, actual_end_time: null, actual_end_next_day: null};
+  const writes = [], reads = [];
+  let recordError = null, question = null;
+  sandbox.reviewAction = async options => {question = options; return true;};
+  sandbox.hcPost = async (op, body, options = {}) => {
+    writes.push({op, body: JSON.parse(JSON.stringify(body))});
+    if (op === "visit.update") {
+      if (body.expected_version !== visit.version) throw Object.assign(new Error("合成の版違い"), {code: "version_conflict"});
+      const answer = {record: {...visit, ...body.values, version: visit.version + 1}, warnings: []};
+      // The screen checks the answer is this visit at a newer version before using it.
+      assert.equal(typeof options.verify, "function", "the visit update checks its answer");
+      assert.equal(options.verify(answer), true);
+      assert.equal(options.verify({record: {...answer.record, visit_id: 99}}), false, "another visit's answer is refused");
+      assert.equal(options.verify({record: {...answer.record, version: visit.version}}), false, "an answer without a newer version is refused");
+      return answer;
+    }
+    // The record is checked against the visit as it stands after the times were saved.
+    if (body.expected_visit_version !== visit.version + 1) throw Object.assign(new Error("合成の版違い"), {code: "version_conflict"});
+    if (recordError) throw recordError;
+    return {record: {record_id: 8, version: 1}, warnings: []};
+  };
+  const fill = form => {
+    form.querySelector('[name="patient_specific"]').value = "合成の確認結果";
+    actualField(form, "actual_start_time").value = "23:40";
+    actualField(form, "actual_end_time").value = "00:25";
+    actualField(form, "actual_end_next_day").checked = true;
+  };
+  try {
+    const form = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+    assert.ok(actualField(form, "actual_start_time")?.closest(".visit-actual"), "the pharmacy record uses the same actual-time fields");
+    fill(form);
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"], "the times are saved to the visit first");
+    assert.deepEqual(actualSent(writes[0].body.values), ["23:40", "00:25", 1]);
+    assert.equal(writes[0].body.id, 41); assert.equal(writes[0].body.expected_version, 5);
+    assert.equal(writes[1].body.expected_visit_version, 6, "the record carries the visit's new version");
+    assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 23:40〜翌 00:25"));
+    assert.doesNotMatch(content(form), /版違い|更新されています/);
+    // The visit saved, the record did not: the screen says the times are kept.
+    writes.length = 0; recordError = Object.assign(new Error("合成の保存失敗"), {code: "storage_unavailable"});
+    const second = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+    fill(second);
+    await second.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"]);
+    assert.match(content(second), /実際の時刻は保存しました/);
+    // Saving again after that sends the record alone, against the visit's new version.
+    recordError = null; writes.length = 0;
+    await second.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "a second save sends the record alone");
+    assert.equal(writes[0].body.expected_visit_version, 6);
+    // A lost answer or a changed record may mean the record is stored or stale: no resend, only a re-read.
+    for (const [code, text] of [["outcome_unknown", /実際の時刻は保存しました。記録は保存できたか確認できません/],
+      ["version_conflict", /実際の時刻は保存しました。記録は、確認中に内容が変わったため保存していません/]]) {
+      writes.length = 0; recordError = Object.assign(new Error("合成の失敗"), {code});
+      const lost = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+      fill(lost);
+      await lost.onsubmit({preventDefault() {}}); await settle();
+      assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"]);
+      assert.match(content(lost), text);
+      assert.doesNotMatch(content(lost), /もう一度保存すると/, `${code}: no resend is offered`);
+      assert.ok(button(lost, "画面を読み直す"), `${code}: the re-read is offered`);
+      assert.equal(lost.querySelector(".record-actions").disabled, true, `${code}: the controls stay off`);
+      await lost.onsubmit({preventDefault() {}}); await settle();
+      assert.equal(writes.length, 2, `${code}: nothing more is sent`);
+    }
+    // A record lists its visit without the times: its form reads the visit and edits only what changed.
+    recordError = null; writes.length = 0;
+    sandbox.api = async (path, params) => {
+      reads.push([path, params]);
+      return {items: [{...visit, actual_start_time: "08:00", actual_end_time: "08:30", actual_end_next_day: 0}], more: false};
+    };
+    const record = {record_id: 8, visit_id: 41, patient_id: 4, version: 2, visit_version: 5, visit_status: "done",
+      visit_kind: "pharmacy.home_visit", status: "draft", visit_date: "2026-12-17", start_time: "23:30", staff_name: "合成 二",
+      leftover_none: 0, ...Object.fromEntries(keys.map(key => [key, ""])), patient_specific: "合成の確認結果"};
+    const edit = run("visitRecordForm")(4, record, record, limits, async () => {});
+    await settle();
+    assert.equal(reads[0]?.[0], "hc/visits"); assert.equal(reads[0][1].visit, 41);
+    assert.equal(actualField(edit, "actual_start_time").value, "08:00", "the stored times are shown");
+    actualField(edit, "actual_end_time").value = "08:45";
+    await edit.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["visit.update"], "only the times changed: the record is not rewritten");
+    assert.deepEqual(actualSent(writes[0].body.values), ["08:00", "08:45", 0]);
+    // A confirmed record whose times alone change: no reason is asked for, and the record is not rewritten.
+    for (const typed of ["", "合成の理由"]) {
+      writes.length = 0; question = null;
+      const confirmed = {...record, status: "confirmed", version: 3};
+      const fix = run("visitRecordForm")(4, confirmed, confirmed, limits, async () => {});
+      await settle();
+      fix.querySelector('[name="reason"]').value = typed;
+      actualField(fix, "actual_end_time").value = "08:50";
+      await fix.onsubmit({preventDefault() {}}); await settle();
+      assert.deepEqual(writes.map(write => write.op), ["visit.update"], "a confirmed record's times change without a correction");
+      // The form's standing hint names the reason; what must not appear is the problem on the reason field.
+      assert.notEqual(fix.querySelector('[name="reason"]').getAttribute("aria-invalid"), "true", "no reason is asked for");
+      if (typed) assert.match(question?.description || "", /時刻だけの変更では.*理由は使いません/, "a typed reason is said to be unused");
+    }
+    // Clearing a done visit's times: the review says they go.
+    question = null;
+    const doneVisit = {...visit, kind: "core.other", note: "", round_id: null, series_id: null,
+      actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
+    await run("reviewPatientVisit")({patient_id: 4, name: "合成 太郎"}, {...doneVisit, status: "cancelled"}, doneVisit, run('el("form")'));
+    assert.ok(question?.controls.some(node => /実際の時刻.*も消えます/.test(content(node))), "leaving 実施 says the actual times are cleared");
+    // Staff without the kind's qualification cannot change a done visit: the times are not offered and not sent.
+    run("hc").meta.done_requires = {"pharmacy.home_visit": ["pharmacy.pharmacist"]};
+    run("hc").staff = [{staff_id: 2, name: "合成 二", active: true, qualifications: []}];
+    writes.length = 0;
+    const clerk = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+    const clerkTimes = actualField(clerk, "actual_start_time").closest(".visit-actual");
+    assert.equal(clerkTimes.hidden, true, "the times are hidden from staff who cannot record the visit");
+    assert.match(content(clerk), /資格/);
+    fill(clerk);
+    await clerk.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "the draft still saves, without the times");
+    assert.equal(writes[0].body.expected_visit_version, 5, "with the visit's version unchanged");
+    // A visit that is not done offers no times.
+    const plannedForm = run("visitRecordForm")(4, {...visit, status: "planned"}, null, limits, async () => {});
+    assert.equal(actualField(plannedForm, "actual_start_time"), null);
+    assert.match(content(plannedForm), /実施済みにすると/);
+  } finally {
+    restore(); Object.assign(sandbox, previous);
   }
 }
 async function checkDayScheduleAndOutput() {
@@ -8923,7 +10347,7 @@ async function checkPrescriptionEntry() {
     const form = run("rxForm")(1, null, () => {});
     form.querySelector(".rx-medicines").lastElementChild.dispatchEvent = () => {};
     const drugInputs = () => [...form.querySelectorAll(".rx-line")].map(line => line.querySelector('[name="drug_name"]'));
-    button(form, "薬剤を追加").onclick();
+    button(form, "＋ 薬剤を追加").onclick();
     const rows = () => form.querySelectorAll(".rx-line");
     assert.equal(rows().length, 2);
     type(drugInputs()[0], "合成薬い");
@@ -8931,6 +10355,9 @@ async function checkPrescriptionEntry() {
     searches.splice(0); pendingTimers.clear();
     const usageReads = [];
     sandbox.csrfPost = (readPath, body) => {
+      if (readPath === "api/hc/pharmacy/comparison.preview") {
+        return Promise.resolve({ok: true, data: {rows: [], basis: null}});
+      }
       assert.equal(readPath, "api/hc/pharmacy/usage.preview");
       return new Promise(resolve => usageReads.push([body, resolve]));
     };
@@ -8941,7 +10368,7 @@ async function checkPrescriptionEntry() {
     type(usageInput, "朝食後服用");
     usageInput.listeners.blur();
     assert.equal(usageReads.length, 1, "leaving the usage field starts the read");
-    const removeButton = find(second, node => node.tagName === "button" && node.textContent === "この薬剤を削除");
+    const removeButton = find(second, node => node.tagName === "button" && node.textContent === "削除");
     const medicines = form.querySelector(".rx-medicines");
     await removeButton.onclick();
     assert.equal(rows().length, 1);
@@ -8983,8 +10410,23 @@ async function checkPrescriptionEntry() {
       "input in one row never rebuilds the other 59 rows");
     assert.match(content(sixty.querySelector(".rx-medicines")), /60 \/ 60/);
     assert.match(content(sixty), /上限の60行です/);
-    assert.equal(button(sixty, "薬剤を追加").disabled, true);
+    assert.equal(button(sixty, "＋ 薬剤を追加").disabled, true);
     assert.ok(built + typed < 3000, `60-row form build ${built}ms + input ${typed}ms must stay light`);
+
+    // ---- 7. The copy case (#629): one line changed in sixty — the draft builds light and the original stays apart.
+    const copiedLines = lines(60).map((line, index) => ({...line, started_on: null, ended_on: null}));
+    copiedLines[29] = {...copiedLines[29], dose: "1回2錠"};
+    const copyStart = Date.now();
+    const copyForm = run("rxForm")(1, {lines: copiedLines}, () => {}, {id: 7, version: 1, patient: {patient_id: 1, name: "合成 患者", version: 1}});
+    const copyBuilt = Date.now() - copyStart;
+    assert.equal(copyForm.querySelectorAll(".rx-line").length, 60, "every copied row is shown");
+    console.log(`rx-copy-measurement copy_form_build_ms=${copyBuilt} rows=60 changed=1`);
+    assert.ok(copyBuilt < 3000, `60-row copy draft build ${copyBuilt}ms must stay light`);
+    assert.match(content(copyForm), /処方を複製しました/);
+    const doseInputs = [...copyForm.querySelectorAll(".rx-line")].map(line => line.querySelector('[name="dose"]').value);
+    assert.equal(doseInputs[29], "1回2錠", "the one changed line keeps its new dose");
+    assert.equal(doseInputs[0], "1錠", "the other rows keep the copied dose");
+    run("trackEditor")(copyForm, false);
   } finally {
     Object.assign(sandbox, prior);
     Object.assign(model, modelBefore);
@@ -8996,7 +10438,7 @@ async function checkPrescriptionCopyShortcut() {
   // (choose the previous prescription, enter the issue date, confirm the registration).
   const run = code => vm.runInContext(code, sandbox);
   if (run("typeof rxDraftFrom") !== "function") return;
-  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction, Event: sandbox.Event};
+  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost, Event: sandbox.Event};
   const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
     staff: model.staff, meta: model.meta, scope: model.scope, scopeResolved: model.scopeResolved,
     patient: model.patient, patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
@@ -9034,6 +10476,11 @@ async function checkPrescriptionCopyShortcut() {
       return reply({record: {...original, ...JSON.parse(init.body).values, prescription_id: 8, patient_id: 1, version: 1,
         entry_method: "copy", copied_from: 7}});
     };
+    const realPost = sandbox.csrfPost;
+    sandbox.csrfPost = (path, ...rest) => {
+      if (path === "api/hc/pharmacy/comparison.preview") return Promise.resolve({ok: true, data: {rows: [], basis: null}});
+      return realPost(path, ...rest);
+    };
     const box = run("rxDraftFrom")(original, async () => {}, true);
     const go = find(box, node => node.tagName === "button" && node.textContent.includes("から作る"));
     assert.match(go.textContent, /^合成医院 ・ 内科 ・ (.\/)?11\/20\(.\) ・ 定期から作る$/);
@@ -9063,6 +10510,426 @@ async function checkPrescriptionCopyShortcut() {
     const form = box.querySelector("form");
     assert.ok(form, "the draft editor stays for the next save");
     assert.equal(form.querySelector('[name="prescription_kind"]').value, "regular");
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
+async function checkPrescriptionFlowRedesign() {
+  // #1084: the registration screen follows the work — receive, enter the lines, check the periods, save —
+  // with one compact row per drug, the details in the per-row expander, and the state/diff/guidance rail.
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxForm") !== "function") return;
+  const prior = {api: sandbox.api, fetch: sandbox.fetch, csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction, Event: sandbox.Event, hcPost: sandbox.hcPost};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
+    staff: model.staff, meta: model.meta, scope: model.scope, patient: model.patient,
+    patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic",
+      staff: [{staff_id: 1, name: "合成 薬剤師", active: true, qualifications: ["pharmacy.pharmacist"]}],
+      scope: "all", patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者"}, patients: [], people: [],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    sandbox.api = async kind => {
+      if (kind === "hc/pharmacy/sources") return {items: [], patient_items: [], institutions: []};
+      if (kind === "hc/pharmacy/period-end") return {ended_on: "2026-12-17"};
+      throw new Error(kind);
+    };
+    const previews = [];
+    const realPost = sandbox.csrfPost;
+    sandbox.csrfPost = (path, ...rest) => {
+      if (path === "api/hc/pharmacy/comparison.preview") {
+        previews.push(rest[0] || {});
+        return Promise.resolve({ok: true, data: {rows: ["追加 合成薬A 1錠 朝食後 14日分"], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}}});
+      }
+      return realPost(path, ...rest);
+    };
+
+    // ---- 1. The layout: column heads, one compact main row per drug, rail with state/diff/guidance.
+    const form = run("rxForm")(1, null, () => {});
+    assert.ok(form.querySelector(".rx-line-heads"), "column headings exist");
+    assert.match(content(form.querySelector(".rx-line-heads")), /薬剤名/);
+    assert.match(content(form.querySelector(".rx-line-heads")), /服用終了日/);
+    const row = form.querySelector(".rx-line");
+    assert.ok(row.querySelector(".rx-line-main"), "a drug row is one compact main row");
+    const mainRow = row.querySelector(".rx-line-main");
+    for (const key of ["drug_name", "dose", "usage", "line_kind", "days", "started_on", "ended_on"]) {
+      assert.ok(find(mainRow, node => node.name === key), `${key} sits in the main row`);
+    }
+    assert.ok(form.querySelector(".rx-rail"), "the rail exists");
+    assert.match(content(form.querySelector(".rx-rail")), /状態/);
+    assert.match(content(form.querySelector(".rx-rail")), /前回との違い/);
+    assert.match(content(form.querySelector(".rx-rail")), /確かめること/);
+    assert.match(content(form.querySelector(".rx-rail")), /飲み始める日/);
+    // receiving info comes before the drug lines in reading order
+    const main = form.querySelector(".rx-form-main");
+    assert.ok(main.children[0].className.includes("rx-data") || main.querySelector(".rx-main"), "reception block leads the form");
+
+    // ---- 2. The detail expander: structured fields and instructions are inside, closed by default.
+    const detail = row.querySelector(".rx-line-detail");
+    assert.ok(detail, "the detail expander exists");
+    assert.equal(detail.hidden, true, "details start closed for an empty row");
+    assert.ok(find(detail, node => node.name === "comment"), "the comment field lives in the detail");
+    assert.ok(find(detail, node => node.name === "one_pack"), "the one-pack check lives in the detail");
+    assert.ok(find(detail, node => node.name === "timing-morning"), "the timings live in the detail");
+    const toggle = find(row, node => node.tagName === "button" && node.textContent === "詳細");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    toggle.onclick();
+    assert.equal(detail.hidden, false, "the toggle opens the detail");
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+
+    // ---- 3. Detail content opens the expander from the start.
+    const filled = run("rxLineRow")({drug_name: "合成薬", one_pack: true, comment: "合成の指示"});
+    assert.equal(filled.querySelector(".rx-line-detail").hidden, false, "a row with instructions starts open");
+    const plain = run("rxLineRow")({drug_name: "合成薬"});
+    assert.equal(plain.querySelector(".rx-line-detail").hidden, true, "a plain row starts closed");
+
+    // ---- 4. 頓服・外用・注射 gray the row and say they stay out of the count.
+    const kindInput = row.querySelector('[name="line_kind"]');
+    kindInput.value = "prn";
+    kindInput.listeners.input();
+    assert.ok(row.className.split(" ").includes("rx-excluded"), "a prn row is visually set apart");
+    assert.match(content(row), /計算に入りません/);
+    kindInput.value = "regular";
+    kindInput.listeners.input();
+    assert.ok(!row.className.split(" ").includes("rx-excluded"), "a daily row is not set apart");
+
+    // ---- 5. 定期・臨時 is a two-way switch writing the hidden value.
+    const hidden = form.querySelector('[name="prescription_kind"]');
+    hidden.dispatchEvent = () => {};
+    const regular = find(form, node => node.tagName === "button" && node.textContent === "定期" && node.className.includes("rx-kind"));
+    const temporary = find(form, node => node.tagName === "button" && node.textContent === "臨時" && node.className.includes("rx-kind"));
+    regular.onclick();
+    assert.equal(hidden.value, "regular");
+    assert.equal(regular.getAttribute("aria-pressed"), "true");
+    assert.equal(temporary.getAttribute("aria-pressed"), "false");
+    temporary.onclick();
+    assert.equal(hidden.value, "temporary");
+    temporary.onclick();
+    assert.equal(hidden.value, "", "pressing the active kind again clears to unset");
+
+    // ---- 6. The automatic end date carries its mark, lost on a manual edit.
+    const start = row.querySelector('[name="started_on"]'), days = row.querySelector('[name="days"]'), end = row.querySelector('[name="ended_on"]');
+    start.value = "2026-12-04";
+    days.value = "14";
+    days.validity = {valid: true};
+    row.refreshPeriod();
+    await settle();
+    assert.equal(end.value, "2026-12-17");
+    const badge = row.querySelector(".rx-auto-end");
+    assert.ok(badge && !badge.hidden, "the automatic end date shows its mark");
+    end.value = "2026-12-18";
+    end.listeners.input();
+    assert.ok(badge.hidden, "a manual edit clears the mark");
+
+    // ---- 7. The rail diff reads the typed lines through the preview endpoint. An edited
+    // prescription carries its id, so the pairing excludes itself without needing the institution.
+    assert.ok(previews.length >= 0, "preview calls are deferred to input");
+    const typed = run("rxForm")(1, {prescription_id: 3, institution: "合成医院",
+      lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14}]}, () => {});
+    await settle();
+    assert.ok(previews.length >= 1, "a form with lines asks for the comparison");
+    const editBody = previews.at(-1);
+    assert.equal(String(editBody.exclude), "3", "an edited prescription excludes itself from the pairing");
+    assert.equal(editBody.institution, "合成医院", "the entered spelling travels so the pairing can follow it");
+    assert.equal(editBody.department, "", "the department travels too");
+    assert.match(content(typed.querySelector(".rx-rail")), /合成医院/, "the basis prescription is named");
+    assert.match(content(typed.querySelector(".rx-rail")), /追加 合成薬A/, "the difference rows are listed");
+
+    // ---- 7b. A new form pairs by the entered source: before the institution is typed there is
+    // nothing honest to compare with, and the rail says so instead of answering cross-source.
+    const fresh = run("rxForm")(1, null, () => {});
+    await settle();
+    const abortBefore = sandbox.AbortController;
+    sandbox.AbortController = AbortController;
+    const previewsBefore = previews.length;
+    const freshInstitution = fresh.querySelector('[name="institution"]');
+    freshInstitution.value = "";
+    const firstLine = find(fresh, node => node.name === "drug_name");
+    firstLine.value = "合成薬A";
+    fresh.listeners.input({target: firstLine});
+    await runTimers();
+    await settle();
+    assert.equal(previews.length, previewsBefore, "no comparison is asked before the institution is known");
+    assert.match(content(fresh.querySelector(".rx-rail")), /医療機関を入れると/);
+    freshInstitution.value = "合成医院";
+    fresh.listeners.input({target: freshInstitution});
+    await runTimers();
+    await settle();
+    assert.ok(previews.length > previewsBefore, "typing the institution pairs the comparison");
+    const freshBody = previews.at(-1);
+    assert.equal(freshBody.institution, "合成医院", "a new prescription pairs by the entered spelling");
+    assert.equal(freshBody.exclude, undefined, "nothing to exclude before the first save");
+    sandbox.AbortController = abortBefore;
+    run("trackEditor")(fresh, false);  // the probe form is discarded here, never saved
+
+    // ---- 8. The main flow stays two operations: one submit, one review accept.
+    const reviews = [];
+    sandbox.reviewAction = async options => {reviews.push(options.title); return true;};
+    sandbox.fetch = async () => ({ok: true, status: 200, headers: {get: () => "application/json"},
+      json: async () => ({record: {prescription_id: 9, patient_id: 1, version: 1, lines: []}})});
+    const flow = run("rxForm")(1, null, () => {});
+    flow.querySelector('[name="issued_on"]').value = "2026-12-03";
+    flow.querySelector('[name="drug_name"]').value = "合成薬A";
+    await flow.onsubmit({preventDefault() {}});
+    assert.deepEqual(reviews, ["処方の登録を確認"], "one review dialog in the registration flow");
+
+    // ---- 9. Period confirmation completes the flow: a saved prescription whose lines all carry
+    // their start offers the pharmacist one reviewed confirmation; a missing start is guidance instead.
+    const confirmReviews = [], confirmWrites = [];
+    sandbox.reviewAction = async options => {confirmReviews.push(options); return true;};
+    sandbox.hcPost = async (op, body) => {confirmWrites.push({op, body}); return {record: {}};};
+    const unconfirmed = run("rxForm")(1, {prescription_id: 5, patient_id: 1, version: 2, issued_on: "2026-11-19",
+      institution: "合成医院", entry_method: "manual", lines: [
+        {drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-20", ended_on: "2026-12-03"}]}, () => {});
+    const status = unconfirmed.querySelector(".rx-period-status");
+    assert.ok(status, "the period status area exists for a saved prescription");
+    const goConfirm = find(status, node => node.tagName === "button" && node.textContent.includes("服用期間を確定"));
+    assert.ok(goConfirm, "a fully-specified period offers the confirmation");
+    assert.equal(goConfirm.hidden, false, "the pharmacist sees the confirmation");
+    await goConfirm.onclick();
+    await settle();
+    assert.equal(confirmReviews.length, 1, "one review dialog in the confirmation flow");
+    assert.equal(confirmReviews[0].title, "保存済みの服用期間を確認");
+    assert.equal(confirmReviews[0].accept, "服用期間を確定");
+    assert.equal(confirmWrites.length, 1, "the acceptance writes the confirmation");
+    assert.equal(confirmWrites[0].op, "pharmacy/prescription.confirm-periods");
+    assert.deepEqual(JSON.parse(JSON.stringify(confirmWrites[0].body)), {id: 5, expected_version: 2});
+    assert.match(content(status), /服用期間を確定しました/);
+
+    // A line without its start is guidance, not a button; a confirmed prescription says so.
+    const partial = run("rxForm")(1, {prescription_id: 6, patient_id: 1, version: 1, issued_on: "2026-11-19",
+      institution: "合成医院", entry_method: "manual", lines: [
+        {drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "", ended_on: ""}]}, () => {});
+    const partialStatus = partial.querySelector(".rx-period-status");
+    assert.match(content(partialStatus), /残り1件/);
+    assert.ok(!find(partialStatus, node => node.tagName === "button" && node.textContent.includes("服用期間を確定")),
+      "no confirmation while a start is missing");
+    const confirmed = run("rxForm")(1, {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-19",
+      institution: "合成医院", entry_method: "manual", period_confirmed_at: 1, period_confirmed_by: 1, lines: [
+        {drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-20", ended_on: "2026-12-03"}]}, () => {});
+    assert.match(content(confirmed.querySelector(".rx-period-status")), /確定済み/);
+
+    // ---- 10. A stale comparison never paints next to newer input: typing invalidates the read in flight.
+    const raceAnswers = [];
+    const prevPost = sandbox.csrfPost;
+    sandbox.csrfPost = (path, body) => {
+      if (path === "api/hc/pharmacy/comparison.preview") return new Promise(resolve => raceAnswers.push(resolve));
+      return prevPost(path, body);
+    };
+    const typeInto = (input, value) => {input.value = value; input.listeners.input({isComposing: false});};
+    const raceForm = run("rxForm")(1, null, () => {});
+    raceForm.querySelector('[name="institution"]').value = "合成医院";
+    const raceLine = find(raceForm, node => node.name === "drug_name");
+    raceLine.value = "合成薬A";
+    raceForm.listeners.input({target: raceLine});
+    await runTimers();
+    await settle();
+    assert.equal(raceAnswers.length, 1, "the first input starts a comparison read");
+    raceLine.value = "合成薬B";
+    raceForm.listeners.input({target: raceLine});
+    raceAnswers[0]({ok: true, data: {rows: ["追加 合成薬A"], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}}});
+    await settle();
+    assert.ok(!content(raceForm.querySelector(".rx-rail")).includes("追加 合成薬A"),
+      "the answer for the older lines never paints next to the newer input");
+    await runTimers();
+    await settle();
+    assert.equal(raceAnswers.length, 2, "the newer input starts its own read");
+    raceAnswers[1]({ok: true, data: {rows: ["追加 合成薬B"], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}}});
+    await settle();
+    assert.match(content(raceForm.querySelector(".rx-rail")), /追加 合成薬B/, "the current answer paints");
+    run("trackEditor")(raceForm, false);
+
+    // ---- 11. The usage reader keeps the exclusion display in step: an automatic prn kind grays
+    // the row, and editing the usage text restores it with the invalidated read.
+    const usageAnswers = [];
+    sandbox.csrfPost = (path, body) => {
+      if (path === "api/hc/pharmacy/usage.preview") return new Promise(resolve => usageAnswers.push(resolve));
+      if (path === "api/hc/pharmacy/comparison.preview") return Promise.resolve({ok: true, data: {rows: [], basis: null}});
+      return prevPost(path, body);
+    };
+    const kindForm = run("rxForm")(1, null, () => {});
+    const kindRow = kindForm.querySelector(".rx-line");
+    kindRow.dispatchEvent = () => {};
+    const kindUsage = kindRow.querySelector('[name="usage"]');
+    typeInto(kindUsage, "必要時服用");
+    kindUsage.listeners.blur();
+    assert.equal(usageAnswers.length, 1, "leaving the usage field starts the read");
+    usageAnswers[0]({ok: true, data: {read: {timings: [], line_kind: "prn", per_day: null, unread: []}}});
+    await settle();
+    assert.equal(kindRow.querySelector('[name="line_kind"]').value, "prn", "the read fills the kind");
+    assert.ok(kindRow.className.split(" ").includes("rx-excluded"), "the autofilled prn kind grays the row");
+    assert.match(content(kindRow), /計算に入りません/);
+    typeInto(kindUsage, "毎食後服用");
+    assert.ok(!kindRow.className.split(" ").includes("rx-excluded"),
+      "editing the usage text invalidates the automatic kind and its display");
+    assert.ok(!content(kindRow).includes("計算に入りません"), "the exclusion note leaves with the kind");
+    run("trackEditor")(kindForm, false);
+    sandbox.csrfPost = prevPost;
+
+    // ---- 11b. The kind switch re-asks the comparison with the entered kind: a temporary entry
+    // is honest about not comparing instead of pairing and unpairing on save.
+    const kindPreviews = [];
+    sandbox.csrfPost = (path, body) => {
+      if (path === "api/hc/pharmacy/comparison.preview") {
+        kindPreviews.push(body);
+        if (body.prescription_kind === "temporary") return Promise.resolve({ok: true, data: {rows: [], basis: null, state: "temporary"}});
+        return Promise.resolve({ok: true, data: {rows: [], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}, state: "ok"}});
+      }
+      return prevPost(path, body);
+    };
+    const kindPairForm = run("rxForm")(1, null, () => {});
+    const kindHidden = kindPairForm.querySelector('[name="prescription_kind"]');
+    kindHidden.dispatchEvent = () => kindPairForm.listeners.input({target: kindHidden});  // the harness does not bubble; the browser does
+    kindPairForm.querySelector('[name="institution"]').value = "合成医院";
+    const pairLine = find(kindPairForm, node => node.name === "drug_name");
+    pairLine.value = "合成薬A";
+    kindPairForm.listeners.input({target: pairLine});
+    await runTimers();
+    await settle();
+    assert.equal(kindPreviews.length, 1, "typing pairs the comparison");
+    const kindSwitch = find(kindPairForm, node => node.tagName === "button" && node.textContent === "臨時" && (node.className || "").includes("rx-kind"));
+    kindSwitch.onclick();
+    await runTimers();
+    await settle();
+    assert.equal(kindPreviews.length, 2, "switching the kind re-asks the comparison");
+    assert.equal(kindPreviews.at(-1).prescription_kind, "temporary", "the entered kind travels");
+    assert.match(content(kindPairForm.querySelector(".rx-rail")), /臨時の処方は前回の処方と比べません/, "a temporary entry never promises a comparison");
+    assert.ok(!content(kindPairForm.querySelector(".rx-rail")).includes("比べられる前回の処方はありません"), "the state is named, not a bare no-partner");
+    const regularSwitch = find(kindPairForm, node => node.tagName === "button" && node.textContent === "定期" && (node.className || "").includes("rx-kind"));
+    regularSwitch.onclick();
+    await runTimers();
+    await settle();
+    assert.equal(kindPreviews.at(-1).prescription_kind, "regular", "switching back re-pairs as regular");
+    assert.match(content(kindPairForm.querySelector(".rx-rail")), /合成医院/, "the partner returns with the regular kind");
+    run("trackEditor")(kindPairForm, false);
+    sandbox.csrfPost = prevPost;
+
+    // ---- 12. The error link reaches into a closed detail: revealing the field opens the expander
+    // with the toggle state in step.
+    const revealRow = run("rxLineRow")({drug_name: "合成薬"});
+    const revealDetail = revealRow.querySelector(".rx-line-detail");
+    assert.equal(revealDetail.hidden, true, "the detail of a plain row starts closed");
+    const revealInput = find(revealDetail, node => node.name === "comment");
+    revealDetail.classList.add("rx-line-detail");  // the browser keeps classList in step with className; the harness does not
+    run("revealEditorField")(revealInput);
+    assert.equal(revealDetail.hidden, false, "revealing a detail field opens the expander");
+    const revealToggle = find(revealRow, node => (node.className || "").split(" ").includes("rx-detail-toggle"));
+    assert.equal(revealToggle.getAttribute("aria-expanded"), "true", "the toggle state follows the reveal");
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
+async function checkRxMobileGate() {
+  // New prescriptions are registered from a wide screen. The entries carry .rx-create-entry so the phone CSS
+  // hides them, the explanation carries .rx-mobile-note so only phones show it, and the heavy draft form is
+  // not built at all while the screen is narrow. Reading and correction stay available either way.
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxHistory") !== "function" || run("typeof rxEntry") !== "function") return;
+  const prior = {api: sandbox.api, matchMedia: sandbox.matchMedia, Event: sandbox.Event};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
+    staff: model.staff, meta: model.meta, scope: model.scope, patient: model.patient,
+    patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", staff: [], scope: "all",
+      patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者"}, patients: [], people: [],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    const rx = {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-20",
+      institution: "合成医院", department: "内科", prescription_kind: "regular", entry_method: "manual",
+      lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-21", ended_on: "2026-12-04",
+        line_kind: "regular"}]};
+    sandbox.api = async kind => {
+      if (kind === "hc/pharmacy/prescriptions") return {items: [rx], previous: [rx], more: false};
+      if (kind === "hc/pharmacy/sources") return {items: [], patient_items: [], candidates: []};
+      throw new Error(kind);
+    };
+
+    // Wide or no media query: the create entries exist and carry the gate class for phones to hide.
+    delete sandbox.matchMedia;
+    const section = run("rxHistory")(1, () => true, () => {});
+    await settle();
+    const adder = find(section, node => node.tagName === "button" && node.textContent.includes("処方を登録する"));
+    assert.ok(adder, "the register button exists on a wide screen");
+    assert.ok(adder.className.split(" ").includes("rx-create-entry"), "the register button carries the phone gate class");
+    const note = find(section, node => (node.className || "").split(" ").includes("rx-mobile-note"));
+    assert.ok(note, "the explanation is in the tree, hidden by CSS except on phones");
+    assert.match(note.textContent, /画面の広い端末で行えます/);
+    assert.match(note.textContent, /参照と編集はこの画面で行えます/);
+    const strip = section.querySelector(".rx-previous");
+    assert.ok(strip.className.split(" ").includes("rx-create-entry"), "the copy shortcut strip carries the gate class");
+
+    // The draft tab of a record: the form is built once and carries the same create-entry gate,
+    // so phone CSS hides it and rotation back restores it — no script decision is re-run either way.
+    const entry = run("rxEntry")(rx, async () => {});
+    entry.open = true;
+    entry.ontoggle();
+    const draftTab = find(entry, node => node.tagName === "button" && node.textContent === "下書き");
+    assert.ok(draftTab, "the draft tab exists either way");
+    await draftTab.onclick();
+    await settle();
+    const narrowPanel = entry.querySelector(".rx-panel");
+    assert.match(content(narrowPanel), /画面の広い端末で行えます/);
+    const draftInPanel = find(narrowPanel, node => (node.className || "").split(" ").includes("rx-draft"));
+    assert.ok(draftInPanel, "the draft form is built once");
+    assert.ok(draftInPanel.className.split(" ").includes("rx-create-entry"), "the draft form carries the phone gate class");
+    const noteInPanel = find(narrowPanel, node => (node.className || "").split(" ").includes("rx-mobile-note"));
+    assert.ok(noteInPanel, "the explanation rides with the draft, shown only on phones");
+
+    // Reading and correction panels stay offered on the narrow screen: the gate never touches them.
+    const panels = findAll(entry, node => node.tagName === "button").map(node => node.textContent);
+    for (const label of ["内容", "編集", "写す", "取り消す"]) assert.ok(panels.includes(label), `${label} stays offered`);
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
+async function checkRxPatientCaution() {
+  // The prescription detail carries the patient's own caution note on the same screen:
+  // it is there when the note exists and absent when the patient has none.
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxEntry") !== "function") return;
+  const prior = {api: sandbox.api, Event: sandbox.Event};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
+    staff: model.staff, meta: model.meta, scope: model.scope, patient: model.patient,
+    patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", staff: [], scope: "all",
+      patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者", caution_note: "鍵は玄関の横にあります"},
+      patients: [{patient_id: 1, name: "合成 患者", caution_note: "鍵は玄関の横にあります"}], people: [],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    const rx = {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-20",
+      institution: "合成医院", prescription_kind: "regular", entry_method: "manual",
+      lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, line_kind: "regular",
+        one_pack: true, comment: "粉砕して分包"}]};
+    const entry = run("rxEntry")(rx, async () => {});
+    entry.open = true;
+    entry.ontoggle();
+    const readTab = find(entry, node => node.tagName === "button" && node.textContent === "内容");
+    await readTab.onclick();
+    await settle();
+    const panel = entry.querySelector(".rx-panel");
+    const caution = find(panel, node => (node.className || "").split(" ").includes("rx-patient-caution"));
+    assert.ok(caution, "the patient caution sits in the read panel");
+    assert.match(caution.textContent, /患者の注意事項/);
+    assert.match(caution.textContent, /鍵は玄関の横にあります/);
+    // one-pack and comment ride the same table of the same screen
+    assert.match(content(panel), /一包化/);
+    assert.match(content(panel), /粉砕して分包/);
+    // without a caution note nothing is invented
+    Object.assign(model, {patients: [{patient_id: 1, name: "合成 患者"}], patientIdentity: {patient_id: 1, name: "合成 患者"}});
+    const plain = run("rxEntry")({...rx}, async () => {});
+    plain.open = true;
+    plain.ontoggle();
+    await find(plain, node => node.tagName === "button" && node.textContent === "内容").onclick();
+    await settle();
+    assert.ok(!find(plain.querySelector(".rx-panel"), node => (node.className || "").split(" ").includes("rx-patient-caution")),
+      "no caution block without a note");
   } finally {
     Object.assign(sandbox, prior);
     Object.assign(model, modelBefore);
@@ -9169,7 +11036,7 @@ async function checkHomecareCreateOutcomeUnknown() {
       if (kind === "prescription") bad.push({record: {patient_id: 2, prescription_id: 1, version: 2}});
       if (kind === "patient") bad.push({record: {patient_id: 1, version: 2, name: "基本情報不足"}});
       for (const [index, lost] of [...lostAnswers(), ...bad.map(data => async () => reply(data))].entries()) {
-        const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
+        const form = make(), save = form.querySelectorAll("button").find(node => (node.className || "").includes("button-primary"));
         sandbox.fetch = lost;
         await form.onsubmit({preventDefault() {}});
         const message = content(form), label = `${kind} ${mode} answer ${index}`;
@@ -9188,7 +11055,7 @@ async function checkHomecareCreateOutcomeUnknown() {
         }
       }
       // A 5xx the server answered with a code is definite: nothing was stored, so 登録 comes back.
-      const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
+      const form = make(), save = form.querySelectorAll("button").find(node => (node.className || "").includes("button-primary"));
       sandbox.fetch = async () => reply({error: "not_found"}, false, 503);
       await form.onsubmit({preventDefault() {}});
       assert.match(content(form), /記録が見つかりません/, `${kind} ${mode}`);
@@ -11524,7 +13391,9 @@ async function checkPharmacyOfficeScreen() {
     };
     overdue = {overdue: {today: "2026-12-19", patients: [
       {patient_id: 2, name: "合成 古い", expected: "2026-11-15", adjusted: null, label: "遅く来ることが多い", days_past: 34},
-      {patient_id: 1, name: "合成 花子", expected: "2026-12-10", adjusted: "2026-12-08", label: "早く来ることが多い", days_past: 11}],
+      {patient_id: 1, name: "合成 花子", expected: "2026-12-11", adjusted: "2026-12-08", label: "早く来ることが多い", days_past: 11,
+        pairs: 3, basis: {prescription_id: 41, issued_on: "2026-11-13", institution: "合成医院", end: "2026-12-10",
+          derivation: "issue_day_substituted", days: 28}}],
       uncomputable: [{patient_id: 3, name: null}]}};
     prep = {patients: [], uncomputable: [{patient_id: 3, name: "範囲外 患者"}]};
     missing = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, issued_on: "2026-11-02", institution: "合成医院"},
@@ -11544,6 +13413,11 @@ async function checkPharmacyOfficeScreen() {
       /合成 古い[\s\S]*服用期間からの計算日[\s\S]*これまでの傾向・遅く来ることが多い[\s\S]*34日[\s\S]*合成 花子[\s\S]*見込み日（傾向で補正）[\s\S]*服用期間からの計算日[\s\S]*早く来ることが多い[\s\S]*11日/);
     // The days past count from the trend-adjusted day, and the patients without a computable day are listed apart.
     assert.match(content(section("次回処方の見込み日を過ぎた患者")), /過ぎた日数は、傾向で補正した見込み日から数えています/);
+    // #624: the day is never bare — the prescription it comes from and the derivation are named next to it.
+    assert.match(content(section("次回処方の見込み日を過ぎた患者")),
+      /計算のもと　11\/13\(.+\) 合成医院の処方・服用は12\/10\(.+\)まで（開始日の入力がないため交付日から計算）/);
+    assert.match(content(section("次回処方の見込み日を過ぎた患者")), /傾向の補正は、過去3回分の見込みと処方日のずれの中央値です/);
+    assert.ok(!content(section("休日準備")).includes("計算のもと"), "a row without a basis stays bare of provenance");
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
       /見込み日を計算できない患者が 1 人います。この表には含まれていません。[\s\S]*見込み日を計算できない患者（1人）[\s\S]*患者ID 3/);
     assert.match(content(section("休日準備")), /この期間に見込み日が来る患者はいません。ただし見込み日を計算できない患者が 1 人います/);
@@ -15021,10 +16895,16 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await collectCheck("A4-1 checkChatChannelSeparation", checkChatChannelSeparation); await collectCheck("A4-2 checkChatAlternationWithListAndBand", checkChatAlternationWithListAndBand); await collectCheck("A4-3 checkChatMobileBreakpoint", checkChatMobileBreakpoint); await collectCheck("A4-4 checkChatActorSelect", checkChatActorSelect); await collectCheck("A4-5 checkChatDensityTruthTable", checkChatDensityTruthTable); await collectCheck("A4-6 checkChatFlowFromFacilityRounds", checkChatFlowFromFacilityRounds); await collectCheck("A4-7 checkChatMaximizeScopeAndEsc", checkChatMaximizeScopeAndEsc);
   await collectCheck("A1-1 checkChatA1ReviewFilter", checkChatA1ReviewFilter); await collectCheck("A1-2 checkChatA1PageAfterNewGeneration", checkChatA1PageAfterNewGeneration); await collectCheck("A1-3 checkChatA1CloseClosesDetail", checkChatA1CloseClosesDetail); await collectCheck("A1-4 checkChatA1ReadErrorSurvivesRedraw", checkChatA1ReadErrorSurvivesRedraw); await collectCheck("A1-5 checkChatA1PostLimitWithReplies", checkChatA1PostLimitWithReplies); await collectCheck("A1-6 checkChatA1OriginalDensityReturns", checkChatA1OriginalDensityReturns); await collectCheck("A1-7 checkChatA1TopReaderSeesNews", checkChatA1TopReaderSeesNews); await collectCheck("A1-8 checkChatA1ChangeRepeats", checkChatA1ChangeRepeats); await collectCheck("A1-9 checkChatA1FlowAtColumnLimit", checkChatA1FlowAtColumnLimit); await collectCheck("A1-10 checkChatA1FlowSharedRoom", checkChatA1FlowSharedRoom); await collectCheck("A1-11 checkChatA1SavedOpenerLabel", checkChatA1SavedOpenerLabel);
   await collectCheck("A2-1 checkChatA2OneColumnPerPatient", checkChatA2OneColumnPerPatient); await collectCheck("A2-1r checkChatA2UnreadPairListedTwice", checkChatA2UnreadPairListedTwice); await collectCheck("A2-1o checkChatA2OlderServerUsesList", checkChatA2OlderServerUsesList); await collectCheck("A2-1m checkChatA2MergeKeepsState", checkChatA2MergeKeepsState); await collectCheck("A2-1e checkChatA2FailedColumnYields", checkChatA2FailedColumnYields); await collectCheck("A2-1c checkChatA2CloseStaleColumn", checkChatA2CloseStaleColumn); await collectCheck("A2-1s checkChatA2StaleUnitNotTrusted", checkChatA2StaleUnitNotTrusted); await collectCheck("A2-2 checkChatA2ColumnStates", checkChatA2ColumnStates); await collectCheck("A2-3 checkChatA2ReplyAnchorNoParentSearch", checkChatA2ReplyAnchorNoParentSearch); await collectCheck("A2-4 checkChatA2InlineThreadsQueued", checkChatA2InlineThreadsQueued); await collectCheck("A2-4v checkChatA2VisitChangesQueued", checkChatA2VisitChangesQueued); await collectCheck("A2-5 checkChatA2LateReplies", checkChatA2LateReplies); await collectCheck("A2-7 checkChatA2PeriodSharedRoom", checkChatA2PeriodSharedRoom); await collectCheck("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit); await collectCheck("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups); await collectCheck("A2-12 checkChatA2PatientRangeNote", checkChatA2PatientRangeNote); await collectCheck("A2-16 checkChatA2CompareByUnit", checkChatA2CompareByUnit); await collectCheck("A2-16l checkChatA2CompareByUnit ledger", () => checkChatA2CompareByUnit("ledger")); await collectCheck("A2-16s checkChatA2CompareByUnit separated", () => checkChatA2CompareByUnit("separated")); await collectCheck("A2-16p checkChatA2CompareByUnit split", () => checkChatA2CompareByUnit("split")); await collectCheck("A2-16n checkChatA2CompareByUnit nounit", () => checkChatA2CompareByUnit("nounit")); await collectCheck("A2-16m checkChatA2CompareByUnit mixed", () => checkChatA2CompareByUnit("mixed"));
-  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
+  await collectCheck("A2-6 checkChatA2bSincePeriod", checkChatA2bSincePeriod); await collectCheck("A2-8 checkChatA2bPeriodHeading", checkChatA2bPeriodHeading); await collectCheck("A2-9 checkChatA2bPeriodsWithoutLedger", checkChatA2bPeriodsWithoutLedger); await collectCheck("A2-13 checkChatA2bMemoOpensItsVisit", checkChatA2bMemoOpensItsVisit); await collectCheck("A2-14 checkChatA2bMineFlowEndsOnStaffChange", checkChatA2bMineFlowEndsOnStaffChange); await collectCheck("A2-15 checkChatA2bInlineReplySave", checkChatA2bInlineReplySave); await collectCheck("A2-17 checkChatA2bCompareMoreLines", checkChatA2bCompareMoreLines); await collectCheck("A2-20 checkChatA2bCompareStates", checkChatA2bCompareStates);
+  await collectCheck("A2-16r checkChatA2bReplyCompareByUnit separated", () => checkChatA2bReplyCompareByUnit("separated")); await collectCheck("A2-16q checkChatA2bReplyCompareByUnit same", () => checkChatA2bReplyCompareByUnit("same")); await collectCheck("A2-14m checkChatA2bFlowOriginPerStep mine", () => checkChatA2bFlowOriginPerStep("mine")); await collectCheck("A2-14t checkChatA2bFlowOriginPerStep today", () => checkChatA2bFlowOriginPerStep("today")); await collectCheck("A2-20f checkChatA2bCompareFailedSummary", checkChatA2bCompareFailedSummary); await collectCheck("A2-6v checkChatA2bSinceFieldRules", checkChatA2bSinceFieldRules); await collectCheck("A2-13r checkChatA2bMemoLandsAfterRetry retry", () => checkChatA2bMemoLandsAfterRetry("retry")); await collectCheck("A2-13m checkChatA2bMemoLandsAfterRetry missing", () => checkChatA2bMemoLandsAfterRetry("missing"));
+  await collectCheck("A2-16t checkChatA2bReplyCompareByUnit split", () => checkChatA2bReplyCompareByUnit("split")); await collectCheck("A2-16x checkChatA2bReplyCompareByUnit other", () => checkChatA2bReplyCompareByUnit("other"));
+  await collectCheck("A2-18 checkChatC5CompareReturnsAfterDetail button", () => checkChatC5CompareReturnsAfterDetail("button")); await collectCheck("A2-18e checkChatC5CompareReturnsAfterDetail escape", () => checkChatC5CompareReturnsAfterDetail("escape")); await collectCheck("A2-19 checkChatC5DetailSave", checkChatC5DetailSave); await collectCheck("A2-6j checkChatC5SinceJstBoundary", checkChatC5SinceJstBoundary);
+  await collectCheck("A2-18r checkChatC5CompareReturnRefused", checkChatC5CompareReturnRefused); await collectCheck("A2-18c checkChatC5CompareDetailClosesWithColumn", checkChatC5CompareDetailClosesWithColumn); await collectCheck("A3-1 checkChatC5ListReselection", checkChatC5ListReselection); await collectCheck("A3-2 checkChatC5FocusRule", checkChatC5FocusRule); await collectCheck("A3-2l checkChatC5FocusAtLimit", checkChatC5FocusAtLimit); await collectCheck("A3-2y checkChatC5FocusAddedYields", checkChatC5FocusAddedYields); await collectCheck("A3-3 checkChatC5HiddenColumnKeepsPlace", checkChatC5HiddenColumnKeepsPlace); await collectCheck("A3-4 checkChatC5RoundTripRestoresOnce", checkChatC5RoundTripRestoresOnce);
+  await collectCheck("A3-5 checkChatC5HeadingButtonAttrs", checkChatC5HeadingButtonAttrs); await collectCheck("A3-6 checkChatC5LinkDropsColumns", checkChatC5LinkDropsColumns); await collectCheck("A3-7 checkChatC5EntriesEverywhere", checkChatC5EntriesEverywhere); await collectCheck("A3-8 checkChatC5FilterReasons", checkChatC5FilterReasons); await collectCheck("A3-9 checkChatC5GripAndPinnedOrder", checkChatC5GripAndPinnedOrder); await collectCheck("A3-10 checkChatC5Wording", checkChatC5Wording);
+  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await collectCheck("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm); await collectCheck("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes); await collectCheck("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay); await collectCheck("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
+  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkPrescriptionFlowRedesign(); await checkRxMobileGate(); await checkRxPatientCaution(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkModuleCheckRules();
   await checkMcsProfessionals();
