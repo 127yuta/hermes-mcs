@@ -8,9 +8,18 @@ from .bridge import _ensure_repo_root
 
 
 def _make_handler(ctx):
-    """Defer shared imports until invocation, including under hermes_plugins.mcs."""
+    """Defer shared imports until invocation, including under hermes_plugins.mcs.
+
+    A gateway registered while the host was in Hermes mode keeps this handler
+    after a switch to standalone, whose own connector then owns the commands
+    under its own scopes: every invocation rechecks and refuses, so the old
+    Hermes grants cannot keep reading or acting until the gateway reloads."""
+    from .card_workers import _standalone_owned
+
     def handler(raw_args, command_context=None):
         try:
+            if _standalone_owned(ctx.get_config("data_root", None)):
+                return '{"error":"standalone_owned","ok":false}'
             _ensure_repo_root()
             from adapters.common.dispatch import make_handler
             return make_handler(ctx.get_config)(raw_args, command_context)

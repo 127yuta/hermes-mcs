@@ -54,19 +54,25 @@ def _interactive_settings(ctx, native=None) -> dict[str, Any] | None:
 
 
 def _standalone_owned(data_root) -> bool:
-    """MCS's own connector (runtime_mode=standalone) owns the cards —
-    a Hermes gateway on the same host must not also serve them. Reads the
-    flags file directly: Hermes loads this plugin without the repo root on
-    sys.path, and a failed probe must never block registration."""
-    try:
-        if not isinstance(data_root, str) or not data_root.strip():
-            return False
-        with open(os.path.join(data_root.strip(), "flags", "notify.json"),
-                  "rb") as handle:
-            flags = json.loads(handle.read().decode("utf-8"))
-        return isinstance(flags, dict) and flags.get("runtime_mode") == "standalone"
-    except Exception:
+    """MCS's own connector (runtime_mode=standalone) owns the cards and the
+    commands — a Hermes gateway on the same host must not also serve them.
+    Reads the files directly: Hermes loads this plugin without the repo root
+    on sys.path. The committed configuration (the data root's parent holds
+    config.json) counts as soon as a switch commits, before the runner
+    republishes the flags file; a failed probe never blocks Hermes mode."""
+    if not isinstance(data_root, str) or not data_root.strip():
         return False
+    root = data_root.strip()
+    for path in (os.path.join(root, "flags", "notify.json"),
+                 os.path.join(os.path.dirname(root.rstrip(os.sep)), "config.json")):
+        try:
+            with open(path, "rb") as handle:
+                state = json.loads(handle.read().decode("utf-8"))
+        except Exception:
+            continue
+        if isinstance(state, dict) and state.get("runtime_mode") == "standalone":
+            return True
+    return False
 
 
 def _attach_published_routes(settings, transport, flags) -> bool:

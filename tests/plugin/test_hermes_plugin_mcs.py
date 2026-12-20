@@ -908,6 +908,26 @@ def test_lazy_command_import_failure_hides_host_details(monkeypatch):
         "ok": False, "error": "operation_failed"}
 
 
+@pytest.mark.parametrize("source", ["config", "flags"])
+def test_registered_command_refuses_after_a_switch_to_standalone(tmp_path, source):
+    """A gateway registered in Hermes mode keeps its /mcs handler after the
+    switch commits: every call rechecks, and the committed configuration
+    counts before the runner republishes the flags file."""
+    settings = _settings(tmp_path)
+    settings["data_root"] = str(tmp_path / "data")
+    (tmp_path / "data").mkdir()
+    ctx = _Context(settings)
+    hermes_plugin.register(ctx)
+    handler = ctx.command[1]
+    if source == "config":
+        (tmp_path / "config.json").write_text(json.dumps({"runtime_mode": "standalone"}))
+    else:
+        (tmp_path / "data" / "flags").mkdir()
+        (tmp_path / "data" / "flags" / "notify.json").write_text(json.dumps({"runtime_mode": "standalone"}))
+    assert _call(handler, {"op": "status", "project_id": 1}, _context()) == {
+        "ok": False, "error": "standalone_owned"}
+
+
 @pytest.mark.parametrize("flags", [
     {"interactive": True, "transport": "discord", "route_epoch": 3},
     {"interactive": True, "route_epoch": 3},
