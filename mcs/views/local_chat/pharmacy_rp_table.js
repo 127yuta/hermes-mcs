@@ -476,16 +476,18 @@ function rxGrid(record, options = {}) {
     });
     rp.hasSpacing = () => Number(interval.value) > 1 || supplements.fields.some(field => field.kind.value === "3");
     // ---- The period: the end follows the start and the days unless it was typed (the server keeps the same rule).
-    let derived = false, periodRequest;
+    let derived = false, endCleared = false, periodRequest;
     rp.cancelPeriod = () => {
       periodRequest?.cancel();
       periodRequest = null;
       rp.periodRead = null;
     };
     rp.refreshPeriod = (onlyDerived = false) => {
-      const eligible = form.value === "1" && !rp.hasSpacing() && started.value && days.value && days.validity?.valid !== false;
+      const count = rxNumber(days.value);
+      const eligible = form.value === "1" && !rp.hasSpacing() && started.value && Number.isInteger(count) &&
+        count >= 1 && count <= 999 && days.validity?.valid !== false;
       if (eligible && !ended.value && !ended.validity?.badInput && periodRequest &&
-          periodRequest.asked.started_on === started.value && periodRequest.asked.days === days.value) return;
+          periodRequest.asked.started_on === started.value && periodRequest.asked.days === String(count)) return;
       rp.cancelPeriod();
       const show = () => {periodText.textContent = rxPeriodText(started.value, ended.value);};
       if (ended.validity?.badInput || (onlyDerived && ended.value && !derived)) {show(); return;}
@@ -499,15 +501,15 @@ function rxGrid(record, options = {}) {
         rp.periodWarning.textContent = "間隔指定あり。見込みには詳細の終了日が必要です。";
         return;
       }
-      if (!eligible) return;
-      const asked = {started_on: started.value, days: days.value};
+      if (!eligible || endCleared) return;
+      const asked = {started_on: started.value, days: String(count)};
       const read = readPeriod(asked);
       periodRequest = read;
       rp.periodRead = (async () => {
         try {
           const data = await read.result;
           if (!rp.isConnected || periodRequest !== read || ended.value ||
-              started.value !== asked.started_on || days.value !== asked.days) return;
+              started.value !== asked.started_on || rxNumber(days.value) !== count) return;
           if (!data.ended_on) throw new Error();
           ended.value = data.ended_on;
           derived = true;
@@ -525,15 +527,17 @@ function rxGrid(record, options = {}) {
     ended.addEventListener("input", event => {
       if (event?.rxFilled) return;
       rp.cancelPeriod();
+      endCleared = !ended.value && !ended.validity?.badInput;
       derived = false; periodNote.textContent = ""; rp.periodWarning.textContent = "";
       periodText.textContent = rxPeriodText(started.value, ended.value);
     });
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
     started.addEventListener("input", () => {rp.startFromBand = false;});
-    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, warning: rp.periodWarning.textContent,
+    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, endCleared, warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
     rp.adopt = state => {
       rp.startFromBand = state.startFromBand;
+      endCleared = state.endCleared;
       derived = Boolean(state.endDerived && ended.value);
       rp.periodWarning.textContent = state.warning;
       if (state.direction.selected?.name === usage.value) directions.restore(state.direction);

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "剤の追加や分割、削除の取り消しで消した服用日を戻さない",
+  "summary": "個別に消した服用開始日は別の剤を追加しても空欄のままです。手で消した終了日も、剤を分けたり削除を取り消したりしても自動で戻りません。",
+  "details": [
+    "一括入力は新しい剤だけに引き継ぎます。一括欄に入力中の日付が残っていれば保存前に知らせます。",
+    "3.0のように小数部がゼロの日数も、整数にそろえて終了日を計算します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

@@ -22340,6 +22340,35 @@ async function checkPrescriptionRowsKeepFilledValues() {
       assert.equal(rp.querySelector('[name="ended_on"]').value, "2027-01-02");
       return {form, second: rp.querySelectorAll(".rx-drug")[1]};
     };
+    {
+      const {form, second} = await twoRows();
+      const rp = rxRps(form)[0], band = form.querySelector('[name="start_all"]');
+      h.type(form, "3.0", rp.inputs.days);
+      await settle();
+      assert.equal(h.reads.filter(([kind]) => kind === "hc/pharmacy/period-end").at(-1)[1].days, "3");
+      assert.equal(rp.inputs.ended_on.value, "2026-12-22");
+      h.type(form, "", rp.inputs.started_on);
+      h.type(form, "合成薬C", form.grid.pendingRow().inputs.drug_name);
+      await settle();
+      assert.equal(rxRps(form)[1].inputs.started_on.value, "2026-12-20");
+      assert.equal(rp.inputs.started_on.value, "");
+      assert.equal(rp.inputs.ended_on.value, "");
+      h.type(form, "2026-12-21", band);
+      await settle();
+      assert.equal(rp.inputs.ended_on.value, "2026-12-23");
+      h.type(form, "", rp.inputs.ended_on);
+      form.grid.split(second);
+      await settle();
+      assert.ok(rxRps(form).every(body => !body.inputs.ended_on.value));
+      form.grid.removeRow(second);
+      form.grid.undo();
+      await settle();
+      assert.equal(rxRps(form).length, 3);
+      assert.ok(rxRps(form).every(body => !body.inputs.ended_on.value));
+      band.validity = {badInput: true, valid: false};
+      h.type(form, "", band);
+      assert.ok(h.run("rxProblems")(form).some(issue => issue.input === band));
+    }
     for (const how of ["split", "move"]) {
       const {form, second} = await twoRows();
       if (how === "split") form.grid.split(second); else form.grid.moveRow(second, null);

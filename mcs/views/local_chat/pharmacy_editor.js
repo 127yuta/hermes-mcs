@@ -146,6 +146,8 @@ function rxProblems(form, serverFields = []) {
     if (input && !issues.has(input)) issues.set(input, {input, text, prefix});
   };
   if (!rxInput(form, "issued_on").value) issue(rxInput(form, "issued_on"), "処方日を入力してください。");
+  const band = rxInput(form, "start_all");
+  if (band.validity?.badInput) issue(band, "一括入力の開始日を最後まで入力してください。");
   const received = rxInput(form, "received_at");
   if (received.validity?.valid === false) issue(received, "受付日時を分まで入力してください。");
   const rows = grid.rows(), namedRows = rows.filter(row => row.inputs.drug_name.value.trim());
@@ -501,10 +503,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
   if (options.origin) markReviews();
 
   // ---- The start of every rp left empty (design 3.6). A start the band filled follows the band; a typed one stays.
-  const applyStart = () => {
+  const applyStart = (targets = grid.rps()) => {
+    if (startAll.validity?.badInput) return;
     const value = startAll.value;
     let filled = false;
-    for (const rp of grid.rps()) {
+    for (const rp of targets) {
       const input = rp.inputs.started_on;
       if (!value || input.validity?.badInput || input.value === value || (input.value && !rp.startFromBand)) continue;
       input.value = value;
@@ -514,8 +517,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (filled) changed();
   };
-  startAll.addEventListener("input", applyStart);
-  startAll.addEventListener("change", applyStart);
+  startAll.addEventListener("input", () => applyStart());
+  startAll.addEventListener("change", () => applyStart());
 
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
   let previewTimer = null, previewTurn = 0;
@@ -597,7 +600,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // of the form is not laid over a newer one.
   const startNext = target => {
     if (!target?.closest?.(".rx-new-rp") || !(target.value?.trim() || target.validity?.badInput)) return;
-    if (grid.promote()) applyStart();
+    const promoted = grid.promote();
+    if (promoted) applyStart([promoted]);
   };
   // Some IMEs commit the text in the last composing input, without another input event.
   form.addEventListener("compositionend", event => startNext(event.target));
