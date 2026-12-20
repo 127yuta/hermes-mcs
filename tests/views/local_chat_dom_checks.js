@@ -19088,7 +19088,8 @@ async function checkCollabWriteSafety(run) {
       await restored.submit();
       pending.get(slot).at = 1;
       await restored.retry.onclick();
-      assert.match(content(restored.card), /時間がたった/);
+      assert.match(content(restored.card.querySelector(".collab-reply-form")), /再送の期限が切れました/);
+      assert.equal(restored.send.hidden, true);
       restored.card.remove();
       const expired = editor(88, "次の下書き");
       await expired.submit(); await expired.retry.onclick();
@@ -19337,7 +19338,11 @@ async function checkFeedWriteOrder(run) {
           await submit();
           assert.equal(count, 1);
           assert.ok(button("同じ内容で再送").hidden);
+          assert.ok(button(task ? "メモを追加" : "返信を送信").hidden);
+          assert.equal(button("記録を再読み込み").hidden, false);
+          assert.match(content(form().querySelector(".state-note")), expired ? /再送の期限/ : /結果が不明/);
           await button("記録を再読み込み").onclick();
+          assert.equal(button(task ? "メモを追加" : "返信を送信").hidden, false);
           assert.equal(field().value, "編集中");
           assert.equal(button(task ? "メモを追加" : "返信を送信").disabled, false);
           field().value = "新しい追記"; field().listeners.input({});

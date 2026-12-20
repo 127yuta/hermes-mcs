@@ -732,7 +732,7 @@ function collabRecordLinks(item) {
 
 // Replies and task notes can outlive their card. Only retry the original request,
 // with its original key and deadline, even when the operator edits the next draft.
-function bindCollabReply({form, input, submit, retry, status, kind, id, onSaved}) {
+function bindCollabReply({form, input, submit, retry, kind, id, onSaved}) {
   const task = kind === "task", op = task ? "task.comment" : "message.create";
   const reset = guardForm(form, task ? "タスクの経過メモ" : "メッセージの返信");
   const actor = hc.actor, pending = collabState.pendingReplies, slot = actor + "/" + kind + "/" + id;
@@ -740,10 +740,14 @@ function bindCollabReply({form, input, submit, retry, status, kind, id, onSaved}
   const review = el("button", "記録を再読み込み", "button", {type: "button", onclick: () => {
     if (current() && !review.hidden) return collabState.reloadList?.({reviewSlot: slot});
   }});
-  retry.parentNode.append(review);
+  const status = el("span", "", "state-note", {role: "status"});
+  const actions = retry.parentNode;
+  actions.prepend(status);
+  actions.append(review);
   function sync() {
     const sent = pending.get(slot);
     submit.disabled = Boolean(sent);
+    submit.hidden = Boolean(sent?.notice);
     retry.hidden = !sent?.key || Boolean(sent.busy);
     retry.disabled = Boolean(sent?.busy);
     review.hidden = !sent || Boolean(sent.busy || sent.key);
@@ -753,8 +757,11 @@ function bindCollabReply({form, input, submit, retry, status, kind, id, onSaved}
       input.value = "";
       reset();
     }
-    if (notice) status.textContent = notice;
+    status.textContent = notice || "";
     sync();
+    if (notice && current() && (document.activeElement === document.body || form.contains(document.activeElement))) {
+      actions.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    }
   }
   const existing = pending.get(slot);
   if (existing?.busy) existing.finish = finish;
@@ -780,8 +787,8 @@ function bindCollabReply({form, input, submit, retry, status, kind, id, onSaved}
       let notice = err.message || (task ? "追記できませんでした。" : "返信できませんでした。");
       if (err.code === "outcome_unknown" || (retrying && !err.requestKeyUnused)) {
         const retryKey = key && !err.requestKeyUnused ? key : null;
-        notice = (task ? "経過メモの保存結果" : "返信の送信結果") + "を確認できません。" +
-          (retryKey ? "再送には最初の内容を使います。" : "画面を更新して確認してください。");
+        notice = (task ? "メモの保存結果" : "返信の送信結果") + "が不明です。" +
+          (retryKey ? "最初の内容で再送できます。" : "");
         pending.set(slot, retryKey ? {text, key: retryKey, at, notice} : {notice});
       }
       setButtonBusy(submit, false);
@@ -805,7 +812,7 @@ function bindCollabReply({form, input, submit, retry, status, kind, id, onSaved}
     if (!current() || !sent?.key || retry.disabled || sent.busy) return;
     const elapsed = Date.now() - sent.at;
     if (elapsed < 0 || elapsed > RESEND_WINDOW_MS) {
-      const notice = "最初の送信から時間がたったため、再送しませんでした。画面を更新して記録を確認してください。";
+      const notice = "再送の期限が切れました。";
       pending.set(slot, {notice});
       finish(null, notice);
       return;
@@ -1132,7 +1139,7 @@ function buildMessageCard(msg, handlers) {
   replyForm.append(attachMentionAutocomplete(replyInput, participants), mentionQuickBar(replyInput, participants),
     el("div", null, "card-actions", replySubmit, replyResend));
   bindCollabReply({form: replyForm, input: replyInput, submit: replySubmit, retry: replyResend,
-    status, kind: "message", id: msg.message_id, onSaved: text => reloadCard({forceThreadOpen: true, sentReplyText: text})});
+    kind: "message", id: msg.message_id, onSaved: text => reloadCard({forceThreadOpen: true, sentReplyText: text})});
   thread.append(replyList, replyForm);
 
   card.append(...[head, bodyBox, mentionRow, linkedTasksRow, reactionBar, ackSummary, actionRow, status, thread].filter(Boolean));
@@ -1712,7 +1719,7 @@ function buildTaskCard(task, handlers) {
   commentForm.append(attachMentionAutocomplete(commentInput), mentionQuickBar(commentInput),
     el("div", null, "card-actions", commentBtn, commentResend));
   bindCollabReply({form: commentForm, input: commentInput, submit: commentBtn, retry: commentResend,
-    status: statusLine, kind: "task", id: task.task_id,
+    kind: "task", id: task.task_id,
     onSaved: text => patchCard(null, {forceCommentsOpen: true, sentCommentText: text})});
   commentBox.append(commentList, commentForm);
 
