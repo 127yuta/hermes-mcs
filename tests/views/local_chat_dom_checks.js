@@ -15935,7 +15935,8 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(findBtn(checklistCard, "完了"), undefined);
       assert.ok(findBtn(checklistCard, "手順 1件"));
       assert.throws(() => run('notificationRows({items:[{notification_id:1, recipient_staff_id:2}]}, 1)'), /宛先/);
-      const bulk = run("notificationReadAllButton(() => {})");
+      let narrowed = false;
+      const bulk = run("notificationReadAllButton")(() => {}, () => narrowed);
       panelView.append(bulk);
       const ids = [];
       sandbox.hcPost = async (op, body, options) => {
@@ -15949,11 +15950,24 @@ async function checkTenantCollabAndNotifications() {
       bulk.bindPage("all", "mention", {latest_id: 90, unread_by_category: {mention: 1},
         items: [{recipient_staff_id: 1, category: "mention", notification_id: 72}]});
       run("notifState.latestId=95; notifState.listLatestId=99;");
+      narrowed = true;
+      await bulk.onclick();
+      assert.deepEqual(ids, [], "narrowing after binding disables read-all immediately");
+      narrowed = false;
       await bulk.onclick();
       assert.deepEqual(ids, [72], "a poll and a different inbox cannot advance this page's boundary");
       bulk.bindPage("all", "mention", {unread_by_category: {mention: 3}, items: []});
       await bulk.onclick();
       assert.deepEqual(ids, [72], "an empty page cannot mark unshown notices read");
+      {
+        const summary = {latest_id: 60, unread_total: 2}, apply = run("applyPollSummary"), saved = {...run("notifState")};
+        apply(1, summary);
+        assert.equal(apply(1, {...summary, unread_urgent: 1}), true);
+        assert.equal(apply(1, {...summary, unread_urgent: 1, bookmarked_total: 1}), true);
+        assert.equal(apply(1, {...summary, unread_urgent: 1, bookmarked_total: 1}), false);
+        Object.assign(run("notifState"), saved);
+        run("updateBellBadge()");
+      }
       run("notifState.latestId=60; notifState.listLatestId=55;");
     } finally {
       document.hidden = prevHidden2;

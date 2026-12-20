@@ -652,6 +652,7 @@ function bindActivityWatchers() {
 }
 
 function applyPollSummary(actor, data, {preserveDeliveryCursor = false} = {}) {
+  const {unreadTotal, unreadUrgent, snoozedTotal, bookmarkedTotal} = notifState;
   notifState.actor = actor;
   notifState.initialized = true;
   const reportedLatest = Number(data.latest_id || 0);
@@ -668,6 +669,8 @@ function applyPollSummary(actor, data, {preserveDeliveryCursor = false} = {}) {
   notifState.quietActive = Boolean(data.quiet_active);
   notifState.browserNotify = Boolean(data.browser_notify);
   updateBellBadge();
+  return unreadTotal !== notifState.unreadTotal || unreadUrgent !== notifState.unreadUrgent ||
+    snoozedTotal !== notifState.snoozedTotal || bookmarkedTotal !== notifState.bookmarkedTotal;
 }
 
 function refreshVisibleNotifViews() {
@@ -710,8 +713,6 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
   const actor = hc.actor;
   const wasInit = notifState.initialized && notifState.actor === actor;
   const prevAfterId = notifState.latestId;
-  const prevUnreadTotal = notifState.unreadTotal;
-  const prevSnoozedTotal = notifState.snoozedTotal;
   notifState.busy = true;
   try {
     const query = {actor, after_id: prevAfterId};
@@ -736,8 +737,7 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
     }
     const nextLatest = Number(data.latest_id || 0);
     if (nextLatest !== prevAfterId) notifState.pollEtag = "";
-    applyPollSummary(actor, data, {preserveDeliveryCursor: bgBadgeOnly});
-    const unreadChanged = wasInit && (notifState.unreadTotal !== prevUnreadTotal || notifState.snoozedTotal !== prevSnoozedTotal);
+    const countsChanged = applyPollSummary(actor, data, {preserveDeliveryCursor: bgBadgeOnly});
     const incoming = bgBadgeOnly ? [] : (Array.isArray(data.new_items) ? data.new_items : []);
     // Always surface due snooze reminders even on initial load; suppress only historical non-snooze backlog.
     const alertItems = wasInit ? incoming : incoming.filter(item => item.snoozed_due);
@@ -785,7 +785,7 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
       for (const item of regularAlerts.slice(0, 3)) showBrowserNotification(item);
       if (regularAlerts.length > 3) showAggregateBrowserNotification(regularAlerts.length - 3);
       refreshVisibleNotifViews();
-    } else if (unreadChanged) {
+    } else if (wasInit && countsChanged) {
       refreshVisibleNotifViews();
     }
     if (!bgBadgeOnly && data.has_more_new && (!document.hidden || canDeliverBackgroundOsAlert())) {
@@ -822,6 +822,9 @@ function startNotificationCenter() {
     }
     notifState.items = [];
     notifState.nextBefore = null;
+    // Search text and delivery preferences belong to the previous operator.
+    notifState.query = "";
+    notifState.onDuty = notifState.quietActive = notifState.browserNotify = false;
   }
   if (!notifEnabled()) {
     clearNotifPollTimer();
@@ -872,16 +875,13 @@ function startNotificationCenter() {
         }
         if (data.kind === "poll-sync" && data.summary) {
           const prevLatest = notifState.latestId;
-          const prevUnread = notifState.unreadTotal;
-          const prevSnoozed = notifState.snoozedTotal;
           const wasInitialized = notifState.initialized;
           const nextLatest = Number(data.summary.latest_id || 0);
           if (Boolean(data.isInitial) && wasInitialized) {
             // Another newly opened tab performed an initial baseline poll without delivering backlog alerts;
             // keep this tab's delivery cursor intact, refresh views if counts or alerts changed, and poll unseen IDs.
-            applyPollSummary(hc.actor, data.summary, {preserveDeliveryCursor: true});
-            const unreadChanged = notifState.unreadTotal !== prevUnread || notifState.snoozedTotal !== prevSnoozed;
-            if (Boolean(data.hasNewAlerts) || unreadChanged) {
+            const countsChanged = applyPollSummary(hc.actor, data.summary, {preserveDeliveryCursor: true});
+            if (Boolean(data.hasNewAlerts) || countsChanged) {
               refreshVisibleNotifViews();
             }
             if (nextLatest > prevLatest) {
@@ -890,9 +890,8 @@ function startNotificationCenter() {
             }
             return;
           }
-          applyPollSummary(hc.actor, data.summary);
-          const unreadChanged = wasInitialized && (notifState.unreadTotal !== prevUnread || notifState.snoozedTotal !== prevSnoozed);
-          if (Boolean(data.hasNewAlerts) || unreadChanged || (wasInitialized && nextLatest > prevLatest)) {
+          const countsChanged = applyPollSummary(hc.actor, data.summary);
+          if (Boolean(data.hasNewAlerts) || (wasInitialized && (countsChanged || nextLatest > prevLatest))) {
             refreshVisibleNotifViews();
           }
           scheduleNextNotifPoll();
@@ -1048,7 +1047,7 @@ function notificationReadAllButton(refresh, narrowed = null) {
     else {scope = null; button.disabled = true;}
   };
   button.onclick = async () => {
-    if (!scope || button.disabled || scope.actor !== hc.actor || !button.isConnected) return;
+    if (!scope || button.disabled || scope.actor !== hc.actor || !button.isConnected || isNarrowed()) return;
     const {actor, category, id} = scope;
     setButtonBusy(button, true);
     try {
@@ -1522,9 +1521,12 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   const req = ++notifState.drawerRequest;
   const actor = hc.actor;
   const bulk = drawer.querySelector(".notif-bulk");
-  if (!append) bulk?.bindPage(notifState.drawerFilter, notifState.category);
   let progressBar = null;
   if (!append) {
+    bulk?.bindPage(notifState.drawerFilter, notifState.category);
+    // Only a successful first page may offer a continuation for its own filters.
+    notifState.nextBefore = null;
+    list.querySelector(".load-more")?.remove();
     const hasCards = list.querySelectorAll(".notif-item").length > 0;
     if (hasCards) {
       progressBar = buildRevalidateBar("通知を更新しています…");
@@ -1677,7 +1679,7 @@ function renderNotifDrawer() {
       onclick: () => {
         if (notifState.drawerFilter === key) return;
         notifState.drawerFilter = key;
-        notifState.nextBefore = null;
+        resetPage();
         for (const sibling of filterChips.querySelectorAll("button")) {
           const active = sibling.dataset?.filterKey === key;
           sibling.className = active ? "chip chip-info" : "chip chip-muted";
@@ -1695,11 +1697,23 @@ function renderNotifDrawer() {
     type: "search", placeholder: "通知を検索…", value: notifState.query, "aria-label": "通知を検索",
   });
   let searchTimer = null;
+  // Retire old cards and their read-all boundary immediately, even during the debounce.
+  function resetPage() {
+    if (searchTimer != null) globalThis.clearTimeout?.(searchTimer);
+    ++notifState.drawerRequest;
+    notifState.items = [];
+    notifState.nextBefore = null;
+    readAllBtn.bindPage(notifState.drawerFilter, notifState.category);
+    list.replaceChildren();
+    syncDrawerHeaderChips();
+  }
   searchInput.addEventListener("input", () => {
     notifState.query = searchInput.value;
-    notifState.nextBefore = null;
-    if (searchTimer != null && globalThis.clearTimeout) clearTimeout(searchTimer);
-    if (globalThis.setTimeout) searchTimer = setTimeout(() => loadNotifDrawer(), 220);
+    resetPage();
+    const request = notifState.drawerRequest;
+    if (globalThis.setTimeout) searchTimer = setTimeout(() => {
+      if (searchInput.isConnected && request === notifState.drawerRequest) loadNotifDrawer();
+    }, 220);
     else loadNotifDrawer();
   });
   const sevSelect = el("select", null, "notif-drawer-select", {"aria-label": "重要度で絞り込み"},
@@ -1712,7 +1726,7 @@ function renderNotifDrawer() {
   sevSelect.value = notifState.severity;
   sevSelect.onchange = () => {
     notifState.severity = sevSelect.value;
-    notifState.nextBefore = null;
+    resetPage();
     loadNotifDrawer();
   };
   const sortSelect = el("select", null, "notif-drawer-select", {"aria-label": "並び替え"},
@@ -1723,7 +1737,7 @@ function renderNotifDrawer() {
   sortSelect.value = notifState.sort;
   sortSelect.onchange = () => {
     notifState.sort = sortSelect.value;
-    notifState.nextBefore = null;
+    resetPage();
     loadNotifDrawer();
   };
   const bar = el("div", null, "notif-drawer-bar", filterChips, readAllBtn);
