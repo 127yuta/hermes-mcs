@@ -16498,6 +16498,24 @@ async function checkPrescriptionDrugSearch() {
       ambiguous: [{line: 2, text: "見本錠R", candidates: ["見本錠R 5mg", "見本錠R 10mg"], count: 2},
         {line: 5, text: "見本軟膏", candidates: ["見本軟膏L 0.1%"], count: 1}],
       missing: [{line: 4, text: "見本錠Z 1mg"}]}} : {ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}};
+    let finishRead;
+    fileInput.files = [{name: "先の一覧.csv", size: 1, arrayBuffer: () => new Promise(resolve => {finishRead = resolve;})}];
+    const earlier = fileInput.onchange();
+    await choose("空.csv", "");
+    finishRead(new TextEncoder().encode("A").buffer);
+    await earlier;
+    assert.equal(posts.length, 0, "a superseded file must never reach preview");
+    assert.match(content(panel), /取り込める行がありません/);
+    const previewAnswer = answer;
+    let finishPreview;
+    answer = () => new Promise(resolve => {finishPreview = resolve;});
+    const delayed = choose("先の一覧.csv", "A");
+    await settle();
+    await choose("空.csv", "");
+    finishPreview(previewAnswer("adopted-drug.preview"));
+    await delayed;
+    assert.equal(button(panel, "この内容で採用する"), null, "a stale preview cannot be accepted");
+    answer = previewAnswer;
     await choose("採用薬.csv", "6200000J1\n見本錠R\n\n見本錠Z 1mg\n見本軟膏\n");
     assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.preview", {lines: ["6200000J1", "見本錠R", "", "見本錠Z 1mg", "見本軟膏"], actor: 1}],
       "blank lines are sent too, so each line keeps its number in the file");
@@ -16509,7 +16527,11 @@ async function checkPrescriptionDrugSearch() {
     assert.match(text, /4行目「見本錠Z 1mg」はマスターに見つかりません/);
     assert.deepEqual(primaries(panel).map(node => node.textContent), ["この内容で採用する"],
       "while the import is reviewed only its acceptance is green");
-    await button(panel, "この内容で採用する").onclick();
+    const saving = button(panel, "この内容で採用する").onclick();
+    assert.equal(fileInput.disabled, true);
+    assert.equal(button(panel, "やめる").disabled, true);
+    await saving;
+    assert.equal(fileInput.disabled, false);
     await settle();
     assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.import", {codes: ["6200000J1"], digest: "d".repeat(64), actor: 1}]);
     assert.deepEqual(primaries(panel).map(node => node.textContent), ["＋ 薬を採用する"], "the review closes after the import");

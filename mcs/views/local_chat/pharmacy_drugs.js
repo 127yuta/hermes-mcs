@@ -182,6 +182,7 @@ function adoptedDrugsPanel(current, readPart = api) {
   add.onclick = () => toggleAdder(adder.hidden);
 
   // CSV: read on the screen, checked by the server without saving, then adopted as reviewed in one write.
+  let fileTurn = 0;
   const closeReview = () => {review.hidden = true; review.replaceChildren(); primary();};
   const showReview = (fileName, count, preview) => {
     const duplicates = preview.resolved.length - preview.codes.length;
@@ -198,19 +199,22 @@ function adoptedDrugsPanel(current, readPart = api) {
     for (const text of problems.slice(0, RX_ADOPTED_PROBLEMS_SHOWN)) items.append(el("li", text));
     if (problems.length > RX_ADOPTED_PROBLEMS_SHOWN) items.append(el("li", `ほか ${problems.length - RX_ADOPTED_PROBLEMS_SHOWN} 行も入れません。`));
     const accept = el("button", "この内容で採用する", "button button-primary", {type: "button"});
+    const cancel = el("button", "やめる", "button", {type: "button", onclick: () => {closeReview(); csv.focus();}});
     accept.disabled = !preview.codes.length;
     accept.onclick = async () => {
-      accept.disabled = true;
+      if (accept.disabled) return;
+      accept.disabled = cancel.disabled = csv.disabled = file.disabled = true;
       const result = await write("pharmacy/adopted-drug.import", {codes: preview.codes, digest: preview.digest},
         record => `${record.added + record.readopted}件を採用しました${record.unchanged ? `（${record.unchanged}件はすでに採用中）` : ""}。`);
-      if (result) closeReview(); else if (box.isConnected) accept.disabled = false;
+      cancel.disabled = csv.disabled = file.disabled = false;
+      if (result) {closeReview(); csv.focus();} else if (box.isConnected) accept.disabled = false;
     };
     const parts = [el("h3", `取り込みの確認（${fileName}・${count}行）`), el("p", "まだ保存していません。", "hc-quiet"),
       el("p", `採用するのは次の${preview.codes.length}件です（コードか品名がマスターと完全に一致した行${duplicates ? `。重複した${duplicates}行は1件にまとめます` : ""}）。`),
       preview.resolved.length ? taken : el("p", "採用できる行はありません。", "hc-quiet")];
     if (problems.length) parts.push(el("p", `入れない行 ${problems.length}行`), items);
     review.replaceChildren(...parts,
-      el("div", null, "rx-adopted-review-actions", el("button", "やめる", "button", {type: "button", onclick: closeReview}), accept));
+      el("div", null, "rx-adopted-review-actions", cancel, accept));
     review.hidden = false;
     primary();
     accept.focus();
@@ -218,13 +222,18 @@ function adoptedDrugsPanel(current, readPart = api) {
   file.onchange = async () => {
     const chosen = file.files?.[0];
     file.value = "";
-    if (!chosen) return;
+    if (!chosen || file.disabled) return;
+    const turn = ++fileTurn;
+    const latest = () => turn === fileTurn && box.isConnected && current();
     closeReview();
     if (chosen.size > RX_ADOPTED_CSV_BYTES) {message.textContent = "ファイルが大きすぎます。64KBまでにしてください。"; return;}
+    message.textContent = "ファイルを読み込んでいます…";
     let lines;
     try {lines = rxCsvLines(rxDecodeCsv(await chosen.arrayBuffer()));} catch {
+      if (!latest()) return;
       message.textContent = "ファイルを読めませんでした。UTF-8 か Shift_JIS の文字のファイルを選んでください。"; return;
     }
+    if (!latest()) return;
     if (lines.length > RX_ADOPTED_CSV_LINES) {
       message.textContent = `1回に取り込めるのは500行までです（このファイルは${lines.length}行）。ファイルを分けてください。`; return;
     }
@@ -237,12 +246,12 @@ function adoptedDrugsPanel(current, readPart = api) {
     message.textContent = "ファイルの内容を確認しています…";
     try {
       const preview = await hcPost("pharmacy/adopted-drug.preview", {lines}, {quiet: true});
-      if (!box.isConnected || !current()) return;
+      if (!latest()) return;
       if (preview.status !== "active") {message.textContent = "医薬品マスターが使えないため、取り込めません。"; return;}
       message.textContent = "";
       showReview(chosen.name, count, preview);
     } catch (error) {
-      if (box.isConnected) message.textContent = error.code === "invalid_fields" ?
+      if (latest()) message.textContent = error.code === "invalid_fields" ?
         "1行が長すぎるか、行が多すぎます。1行に1つ、100字までで書いてください。" : failure(error);
     }
   };
