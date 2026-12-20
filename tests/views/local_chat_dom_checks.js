@@ -4714,6 +4714,7 @@ async function checkChatFlowFromFacilityRounds() {
   const round = [visit(31, 5, "合成 五郎", "201号"), visit(32, 6, "合成 六郎", "202号")];
   const people = [{patient_id: 5, project_id: 205, mcs_state: "in_scope"},
     {patient_id: 6, project_id: 206, mcs_state: "in_scope", link_kind: "facility_group"}];
+  let members = round;
   const asked = [];
   let writes = 0;
   sandbox.hcPost = async () => {writes += 1; return {};};
@@ -4722,8 +4723,8 @@ async function checkChatFlowFromFacilityRounds() {
     asked.push(kind);
     if (kind === "people") return {items: people};
     if (kind === "hc/schedule") return {visits: round.map(row => ({...row})), events: []};
-    if (kind === "hc/rounds") return {items: [{facility_name: "合成 施設", unit_name: "2階", round_date: date,
-      visits: round.map(row => ({...row}))}]};
+    if (kind === "hc/rounds") return {items: [{round_id: 1, facility_name: "合成 施設", unit_name: "2階", round_date: date,
+      visits: members?.map(row => ({...row}))}]};
     if (kind === "chats") return {items: [], next_cursor: null, replies: []};
     return {items: [], next_cursor: null};
   };
@@ -4765,6 +4766,49 @@ async function checkChatFlowFromFacilityRounds() {
     assert.match(content(bar()[0]), /選んだ患者はこれで最後です/);
     bar()[0].querySelector(".chat-flow-end").onclick();
     assert.equal(run("chatFlow"), null);
+    // A round's membership can change while its visit is still in the day's schedule.
+    const openRound = async () => {
+      byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open").onclick();
+      await flush();
+      kindButton("facility").onclick();
+    };
+    const moved = {...round[1], residency_mismatch: 1, room_label: "転居先501号"};
+    const duplicate = {...round[0], duplicate_patient: 1};
+    members = [duplicate, moved];
+    await openRound();
+    assert.equal(pick(31), undefined, "duplicate visits cannot be chosen in a round");
+    assert.equal(pick(32), undefined, "a patient who moved cannot be chosen in the old round");
+    const list = content(sheet().querySelector(".chat-flow-list"));
+    assert.match(list, /重複/);
+    assert.match(list, /入居先が一致しません/);
+    assert.doesNotMatch(list, /転居先501号/);
+    sheet().querySelector(".chat-switcher-close").onclick();
+    members = round;
+    await openRound();
+    pick(31).onclick();
+    members = [duplicate, round[1]];
+    sheet().querySelector(".chat-flow-start").onclick();
+    await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "p206", "the first step also checks for new duplicates");
+    assert.match(run("chatFlowEnded"), /重複/);
+    for (const [after, reason] of [[[round[0], moved], /入居先が一致しません/],
+      [[round[0]], /巡回の予定/], [[round[0], {...round[1], room_label: "203号"}], /入居先/],
+      [null, /予定を確かめられなかった/]]) {
+      members = round;
+      await openRound();
+      pick(31).onclick();
+      pick(32).onclick();
+      kindButton("today").onclick(); // the origin of each choice, not the last visible tab, governs the checks
+      sheet().querySelector(".chat-flow-start").onclick();
+      await flush();
+      assert.equal(run("chatWorkspace.activeKey"), "p205");
+      members = after;
+      bar()[0].querySelector(".chat-flow-next").onclick();
+      await flush();
+      assert.equal(run("chatFlow"), null, "the schedule alone cannot confirm a resident of a round");
+      assert.equal(run("chatWorkspace.activeKey"), "p205", "the shared room does not open");
+      assert.match(content(col("p205").querySelector(".chat-flow-ended")), reason);
+    }
     assert.equal(writes, 0, "a flow started from the rounds writes nothing");
   } finally {
     sandbox.api = saved.api;

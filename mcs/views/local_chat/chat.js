@@ -3502,6 +3502,7 @@ async function chatPeopleMap({refresh = false} = {}) {
 // Why a visit cannot open a chat, in words that name the next step; null when it can.
 function chatFlowProblem(step) {
   if (step.status === "cancelled") return "中止の訪問です。";
+  if (step.roundProblem) return step.roundProblem;
   if (!scopeAllowsPatient(step.patientId)) return "いまの範囲に入らない患者です。";
   if (step.project == null) {
     return {on_hold: "MCSとの連携を保留しています。患者の画面で連携を確かめてください。",
@@ -3518,14 +3519,26 @@ function chatFlowStep(visit, people, extra = {}) {
     kind: visit.kind || null, absence: visit.absence_kind || null, visitDate: visit.visit_date || null,
     project: link.project, state: link.state, linkKind: link.linkKind || null, ...extra};
 }
+// The schedule still lists a visit after it leaves a round. Read the round's own membership
+// and the residence on the visit day both in the picker and before opening its patient.
+function chatFlowRoundSteps(rounds, people) {
+  if (!Array.isArray(rounds?.items)) throw new Error("巡回の応答を読み取れませんでした。");
+  return rounds.items.flatMap(round => round.visits.filter(visit => scopeAllowsPatient(visit.patient_id)).map(visit => {
+    const roundProblem = visit.residency_mismatch ? ROUND_ISSUES.residency_mismatch
+      : visit.duplicate_patient ? ROUND_ISSUES.duplicate_patient : null;
+    return chatFlowStep({...visit, visit_date: round.round_date}, people, {
+      roundId: round.round_id ?? visit.round_id, residencyId: visit.residency_id, residentUnitId: visit.resident_unit_id,
+      place: [round.facility_name, round.unit_name].filter(Boolean).join(" / "),
+      room: visit.residency_mismatch ? null : visit.room_label || null, roundProblem,
+    });
+  }));
+}
 // The day's candidates by kind, in the schedule's own order (time, or the round order).
 async function chatFlowCandidates(date) {
   const [schedule, rounds, people] = await Promise.all([api("hc/schedule", {date}), api("hc/rounds", {date}), chatPeopleMap()]);
-  if (!Array.isArray(schedule?.visits) || !Array.isArray(rounds?.items)) throw new Error("予定の応答を読み取れませんでした。");
+  if (!Array.isArray(schedule?.visits)) throw new Error("予定の応答を読み取れませんでした。");
   const visits = schedule.visits.filter(visit => scopeAllowsPatient(visit.patient_id)).map(visit => chatFlowStep(visit, people));
-  const facility = rounds.items.flatMap(round => (round.visits || []).filter(visit => scopeAllowsPatient(visit.patient_id))
-    .map(visit => chatFlowStep({...visit, visit_date: round.round_date}, people,
-      {place: [round.facility_name, round.unit_name].filter(Boolean).join(" / "), room: visit.room_label || null})));
+  const facility = chatFlowRoundSteps(rounds, people);
   return {today: visits, mine: hc.actor == null ? null : visits.filter(visit => visit.staffId === hc.actor), facility};
 }
 function chatFlowWhen(step, date) {
@@ -3681,11 +3694,16 @@ async function chatFlowGo(at, {from = null} = {}) {
     return false;
   };
   if (chatScopeSig() !== flow.sig) return end("範囲か操作者が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。");
-  let current;
+  const facility = step.from === "facility";
+  let current, member;
   try {
-    const [schedule, people] = await Promise.all([api("hc/schedule", {date: flow.date}), chatPeopleMap({refresh: true})]);
+    const [schedule, people, rounds] = await Promise.all([api("hc/schedule", {date: flow.date}), chatPeopleMap({refresh: true}),
+      facility ? api("hc/rounds", {date: flow.date}) : null]);
     const visit = (schedule?.visits || []).find(row => row.visit_id === step.visitId);
     current = visit && chatFlowStep(visit, people);
+    if (facility && step.roundId != null && visit?.round_id === step.roundId) {
+      member = chatFlowRoundSteps(rounds, people).find(row => row.roundId === step.roundId && row.visitId === step.visitId);
+    }
   } catch {
     if (chatFlow !== flow) return false;
     return end("予定を確かめられなかったため、訪問の流れを止めました。「訪問の順に開く」から選び直してください。");
@@ -3699,12 +3717,18 @@ async function chatFlowGo(at, {from = null} = {}) {
   if (step.from === "mine" && (flow.actor == null || current.staffId !== flow.actor)) {
     return end(`${step.name}（${chatFlowWhen(step, flow.date)}の訪問）の担当が変わったため、「自分の担当」の訪問の流れを終えました。「訪問の順に開く」から選び直してください。`);
   }
+  if (facility && (!member || member.patientId !== step.patientId || member.visitDate !== flow.date
+      || chatFlowProblem(member) || member.residencyId !== step.residencyId || member.residentUnitId !== step.residentUnitId
+      || member.place !== step.place || member.room !== step.room)) {
+    const reason = member?.roundProblem || "巡回の予定か入居先が変わりました。";
+    return end(`${step.name}（${chatFlowWhen(step, flow.date)}の訪問）を開けません。${reason}「訪問の順に開く」から選び直してください。`);
+  }
   // Twenty patient columns already open: the step cannot open its column, so the flow ends in
   // the column the reader is on instead of moving to the feed.
   if (!chatWorkspace.columns.includes(chatKey(current.project)) && chatPatientColumnCount() >= CHAT_PATIENT_COLUMN_LIMIT) {
     return end(`患者の列が${CHAT_PATIENT_COLUMN_LIMIT}人まで開いているため、${step.name}（${chatFlowWhen(step, flow.date)}の訪問）の列を開けませんでした。不要な列を閉じてから、「訪問の順に開く」から選び直してください。`);
   }
-  flow.steps[at] = {...step, ...current, place: step.place, room: step.room};
+  flow.steps[at] = {...step, ...current};
   flow.at = at;
   if (current.linkKind === "facility_group") {
     chatColumn(chatKey(current.project)).name = null;
