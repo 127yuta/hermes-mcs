@@ -654,14 +654,24 @@ def import_contact_tx(db, values, audit_write):
     return after
 
 
-def list_contacts(db, *, patient_id=None, limit=50, offset=0):
+def _patient_filter(db, patient_id, patient_ids):
+    if patient_ids is not None and not patient_ids:
+        return " WHERE 0", ()
+    clauses, values = [], []
     if patient_id is not None:
         get(db, "patient", patient_id)
-        rows = db.execute("SELECT * FROM pharmacy_cooperation_direct_contacts WHERE patient_id=? "
-                          "ORDER BY contact_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset))
-    else:
-        rows = db.execute("SELECT * FROM pharmacy_cooperation_direct_contacts ORDER BY contact_id DESC LIMIT ? OFFSET ?",
-                          (limit, offset))
+        clauses.append("patient_id=?")
+        values.append(patient_id)
+    if patient_ids is not None:
+        clauses.append("patient_id IN (" + ",".join("?" for _ in patient_ids) + ")")
+        values.extend(sorted(patient_ids))
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), values
+
+
+def list_contacts(db, *, patient_id=None, limit=50, offset=0, patient_ids=None):
+    where, values = _patient_filter(db, patient_id, patient_ids)
+    rows = db.execute("SELECT * FROM pharmacy_cooperation_direct_contacts" + where +
+                      " ORDER BY contact_id DESC LIMIT ? OFFSET ?", (*values, limit, offset))
     return [dict(row) for row in rows]
 
 
@@ -736,18 +746,9 @@ def save_incident(db, values, *, actor, expected_version=None, incident_id=None)
 
 def list_incidents(db, *, patient_id=None, limit=50, offset=0, patient_ids=None):
     """Incidents newest first; ``patient_ids`` bounds the listing like in ``list_cases`` (#1206)."""
-    if patient_ids is not None and not patient_ids:
-        return []
-    clauses, values = [], []
-    if patient_id is not None:
-        get(db, "patient", patient_id)
-        clauses.append("patient_id=?")
-        values.append(patient_id)
-    if patient_ids is not None:
-        clauses.append("patient_id IN (" + ",".join("?" for _ in patient_ids) + ")")
-        values.extend(sorted(patient_ids))
+    where, values = _patient_filter(db, patient_id, patient_ids)
     rows = db.execute("SELECT * FROM pharmacy_cooperation_incidents" +
-                      (" WHERE " + " AND ".join(clauses) if clauses else "") +
+                      where +
                       " ORDER BY incident_id DESC LIMIT ? OFFSET ?", (*values, limit, offset))
     return [dict(row) for row in rows]
 

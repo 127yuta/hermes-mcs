@@ -93,20 +93,6 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
 
-def _hide_names_out_of_range(db, allowed, *row_lists, name_field="name"):
-    """A scoped launch keeps every office-wide row (by patient id) but not the names of patients outside it.
-
-    A patient is inside when one of their usable MCS rooms is in ``allowed``, as the core's patient channel reads
-    it; an unlinked patient is outside. ``allowed`` None is the whole office and changes nothing."""
-    if allowed is None:
-        return
-    inside = homecare_links.in_scope_patient_ids(db, allowed)
-    for rows in row_lists:
-        for row in rows:
-            if row["patient_id"] not in inside:
-                row[name_field] = None
-
-
 def _scope_clause(db, allowed, column):
     """SQL fragment and its values limiting ``column`` to the launch scope's patients (#1206).
 
@@ -498,8 +484,10 @@ def _read_cooperation_events_unlinked(db, params, ctx):
 
 def _read_cooperation_contacts(db, params, ctx):
     patient = params.get("patient")
+    inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
     return page(lambda limit, offset: cooperation.list_contacts(
-        db, patient_id=None if patient in (None, "") else _id(patient), limit=limit, offset=offset), params, size=50)
+        db, patient_id=None if patient in (None, "") else _id(patient), limit=limit, offset=offset,
+        patient_ids=inside), params, size=50)
 
 
 def _read_cooperation_incidents(db, params, ctx):
@@ -562,7 +550,7 @@ def _read_episodes(db, params, ctx):
         patient_id = _id(params["patient"]) if "patient" in params else None
         entry = episodes.episode_of_visit(db, _id(params.get("visit")), patient_id=patient_id)
         if entry and patient_id is None:
-            _hide_names_out_of_range(db, ctx.allowed, [entry], name_field="patient_name")
+            homecare_links.require_patient_scope(db, entry["patient_id"], ctx.allowed)
         return {"episode": entry}
     patient = params.get("patient")
     if patient in (None, ""):
@@ -579,16 +567,16 @@ def _read_work_items(db, params, ctx):
     before = _id(params["before"]) if "before" in params else None
     patient_id = _optional_id(params.get("patient"))
 
+    inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
+
     def fetch(limit, offset):
         return episodes.work_items(
             db,
-            patient_id=patient_id,
+            patient_id=patient_id, patient_ids=inside,
             episode_id=_optional_id(params.get("episode")),
             status=params.get("status") or None,
             assignee=_optional_id(params.get("assignee")), before=before, limit=limit, offset=offset)
     result = page(fetch, params, size=episodes.PAGE_SIZE)
-    if patient_id is None:
-        _hide_names_out_of_range(db, ctx.allowed, result["items"], name_field="patient_name")
     if "offset" not in params:
         result["next_before"] = result["items"][-1]["work_item_id"] if result["more"] else None
     return result

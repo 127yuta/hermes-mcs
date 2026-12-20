@@ -46,13 +46,15 @@ class EpisodeAssignments(unittest.TestCase):
         return homecare_api.read(self.db, "pharmacy/" + route, {key: str(value) for key, value in params.items()},
                                  registry=REGISTRY, allowed=allowed)
 
-    def test_office_list_masks_other_rooms_and_unlinked_names_and_refuses_outside_details(self):
+    def test_scoped_list_excludes_other_rooms_and_unlinked_patients_and_refuses_outside_details(self):
         one = self.assignment(101, "09:00")
         two = self.assignment(102, "10:00")
         three = self.assignment(None, "11:00")
         self.assertEqual(self.read("work-items", assignee=self.staff)["items"], [three, two, one])
         scoped = self.read("work-items", {101}, assignee=self.staff, status="open")["items"]
-        self.assertEqual(scoped, [three | {"patient_name": None}, two | {"patient_name": None}, one])
+        self.assertEqual(scoped, [one])
+        self.assertEqual(self.read("work-items", set())["items"], [])
+        self.assertEqual(self.read("work-items", {101}, offset=1)["items"], [])
         visit = two["visit_id"]
         with self.assertRaisesRegex(ValueError, "project_not_allowed"):
             self.read("work-items", set(), episode=two["episode_id"], patient="")

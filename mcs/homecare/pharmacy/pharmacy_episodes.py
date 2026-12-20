@@ -82,8 +82,11 @@ def work_item(db, work_item_id):
 
 
 def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, before=None,
-               limit=PAGE_SIZE, offset=0):
+               limit=PAGE_SIZE, offset=0, patient_ids=None):
     clauses, args = [], []
+    if patient_ids is not None:
+        clauses.append("w.patient_id IN (" + ",".join("?" for _ in patient_ids) + ")" if patient_ids else "0")
+        args.extend(sorted(patient_ids))
     if patient_id is not None:
         clauses.append("w.patient_id=?")
         args.append(patient_id)

@@ -273,6 +273,9 @@ def test_office_wide_patient_lists_are_filtered_to_the_launch_scope(db, linked):
                                      "reported_at": "2026-01-04T11:00:00+09:00",
                                      "service_category": "emergency_1", "time_band": "night",
                                      "physician_requested": True, "physician_name": "合成"}, actor=actor)
+        cooperation.save_contact(db, {"patient_id": pid, "received_at": "1月4日 9時",
+                                      "caller_kind": "patient", "subject": "合成相談", "response_kind": "advice"},
+                                 actor=actor)
         cooperation.save_incident(db, {"patient_id": pid, "incident_kind": "near_miss",
                                        "occurred_at": "1月4日 10時", "scene": "mcs", "summary": "合成の文面"}, actor=actor)
     scoped = {11}
@@ -285,12 +288,13 @@ def test_office_wide_patient_lists_are_filtered_to_the_launch_scope(db, linked):
         assert {row["patient_id"] for row in office_rows} == {inside, outside}, route
 
     for route in ("pharmacy/cooperation/cases", "pharmacy/cooperation/incidents",
-                  "pharmacy/cooperation/enrollments"):
+                  "pharmacy/cooperation/enrollments", "pharmacy/cooperation/contacts"):
         rows = _read(db, route, {}, scoped)["items"]
         assert rows and all(row["patient_id"] == inside for row in rows), route
         office_rows = _read(db, route, {}, None)["items"]
         assert {row["patient_id"] for row in office_rows} == {inside, outside}, route
 
+    assert _read(db, "pharmacy/cooperation/contacts", {"offset": "1"}, scoped)["items"] == []
     settlement = _read(db, "pharmacy/cooperation/settlement", {"month": "2026-01"}, scoped)
     assert settlement["items"] and all(row["patient_id"] == inside for row in settlement["items"])
     assert settlement["case_count"] == len(settlement["items"])
@@ -300,7 +304,7 @@ def test_office_wide_patient_lists_are_filtered_to_the_launch_scope(db, linked):
     # 範囲内に患者がいない起動では全経路が空を返す
     for route in ("pharmacy/missing-starts", "pharmacy/pending-periods", "pharmacy/usage-review",
                   "pharmacy/cooperation/cases", "pharmacy/cooperation/incidents",
-                  "pharmacy/cooperation/enrollments"):
+                  "pharmacy/cooperation/enrollments", "pharmacy/cooperation/contacts"):
         assert _read(db, route, {}, {13})["items"] == [], route
     empty_settlement = _read(db, "pharmacy/cooperation/settlement", {"month": "2026-01"}, {13})
     assert empty_settlement["items"] == [] and empty_settlement["case_count"] == 0
