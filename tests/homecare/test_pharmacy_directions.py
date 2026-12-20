@@ -216,3 +216,37 @@ def test_copy_and_update_require_an_explicit_schedule_when_previously_recorded(d
     values = {"lines": [fixed], "prep_groups": [], "mixes": []}
     corrected = rx.update(db, first["prescription_id"], values, expected_version=1, actor=actor)
     assert corrected["lines"][0]["per_day"] == 3
+
+
+def test_empty_sibling_cannot_mask_a_missing_schedule_on_a_retained_drug(desk):
+    db, actor, pid = desk
+    first = line(days=7, per_day=2, interval_days=2, timings=["morning", "evening"])
+    second = line(rp_no=2, days=7, per_day=None, interval_days=None, timings=[])
+    before = rx.create(db, _values(pid, first, second), actor=actor)
+    key = before["prescription_id"]
+    audit_count = db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]
+    for field in ("per_day", "timings", "interval_days"):
+        missing = {k: v for k, v in first.items() if k != field}
+        for sent in ([missing, second], [dict(second, rp_no=1), dict(missing, rp_no=2)], [missing]):
+            patch = {"lines": sent, "prep_groups": [], "mixes": []}
+            copy = {**_values(pid, *sent), "copied_from": key}
+            with pytest.raises(ValueError, match="stale_client"):
+                rx.draft(db, patch, prescription_id=key)
+            with pytest.raises(ValueError, match="stale_client"):
+                rx.draft(db, copy, expected_source_version=1)
+            with pytest.raises(ValueError, match="stale_client"):
+                rx.update(db, key, patch, expected_version=1, actor=actor)
+            with pytest.raises(ValueError, match="stale_client"):
+                rx.create(db, copy, actor=actor, expected_source_version=1)
+    assert rx.prescription(db, key) == before
+    assert db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == audit_count
+    switched = {"lines": [dict(second, rp_no=1), dict(first, rp_no=2)], "prep_groups": [], "mixes": []}
+    edited = rx.update(db, key, switched, expected_version=1, actor=actor)
+    assert [row["interval_days"] for row in edited["lines"]] == [None, 2]
+    cleared = {**_values(pid, dict(second, rp_no=1)), "copied_from": key}
+    assert rx.create(db, cleared, actor=actor, expected_source_version=2)["lines"][0]["interval_days"] is None
+    # A different coded medicine with the same display name need not repeat the first medicine's fields.
+    other = line(rp_no=2, days=7, drug_code="690000002")
+    source = rx.create(db, _values(pid, first, other), actor=actor)
+    separate = {"lines": [first, other], "prep_groups": [], "mixes": []}
+    assert rx.draft(db, separate, prescription_id=source["prescription_id"])["lines"][1]["timings"] == []

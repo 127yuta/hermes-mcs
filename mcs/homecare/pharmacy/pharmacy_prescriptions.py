@@ -367,24 +367,27 @@ def _supplied(line, field):
 
 
 def _check_line_fields(previous, lines):
-    """Retained drugs must carry preparation instructions and electronic schedule details.
+    """An empty field on a sibling must never count as a deliberate removal on this line.
 
-    Lines have no stable id. Count explicit fields per drug and kind, allowing for added, removed or
-    reordered rows. Never transfer a missing instruction to another line. An explicit blank clears it.
+    Rp numbers change on a move. When several rows could be the retained drug, require an explicit
+    value (including a blank) for every previously used field. Never reassign the old instructions.
     """
     fields = ("times", "route", "administration", "pack_exclusion", "pack_exclusion_note", "kind_source")
-    for name, kind in {(line["drug_name"], line["line_kind"]) for line in previous}:
-        old = [line for line in previous if line["drug_name"] == name and line["line_kind"] == kind]
-        # Historical inferences are not instructions to apply to a newly transcribed prescription.
-        electronic = [line for line in old if line["direction"]]
-        required = {field: sum(bool(line[field]) for line in old) for field in fields}
-        required.update({field: sum(bool(line[field]) for line in electronic)
-                         for field in ("timings", "per_day", "interval_days")})
-        sent = [line for line in lines if isinstance(line, dict) and isinstance(line.get("drug_name"), str)
-                and line["drug_name"].strip() == name and line.get("line_kind", kind) == kind]
-        removed = max(0, len(old) - len(sent))
-        for field, count in required.items():
-            if count > removed and sum(_supplied(line, field) for line in sent) < count - removed:
+    schedule = ("timings", "per_day", "interval_days")
+    for line in lines:
+        if not isinstance(line, dict) or not isinstance(line.get("drug_name"), str):
+            continue  # The regular field validator reports malformed rows.
+        name = line["drug_name"].strip()
+        old = [item for item in previous if item["drug_name"] == name
+               and item["line_kind"] == line.get("line_kind", item["line_kind"])]
+        # A matching product code distinguishes homonyms. Keep the name-based guard for
+        # uncoded history and for a client changing or omitting the code itself.
+        matches = [item for item in old if item["drug_code"] and item["drug_code"] == line.get("drug_code")
+                   and item["code_system"] == line.get("code_system")]
+        for item in matches or old:
+            # Historical inferences are not instructions to transfer to a transcription.
+            relevant = (*fields, *schedule) if item["direction"] else fields
+            if any(item[key] and not _supplied(line, key) for key in relevant):
                 raise ValueError("stale_client")
 
 
