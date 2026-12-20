@@ -1,0 +1,260 @@
+"""Model management uses fake handlers and synthetic host readings only."""
+import importlib.util
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def module(path):
+    spec = importlib.util.spec_from_file_location("under_test", ROOT / path)
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+sw = module("mcs/llm/transport/llm_switch.py")
+with patch.dict(sys.modules, llm_switch=sw):
+    panel = module("mcs/ops/local_chat/local_chat_models.py")
+bench = module("scripts/evaluation/compare_local_backends.py")
+
+
+class PanelTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.h = Mock(user={"admin": True, "staff_id": "synthetic"})
+        self.h.server.tailnet_host = "test"
+        self.h.server.allowed = None
+        self.h.server.homecare = "/synthetic/homecare.db"
+        self.h.server.access_log_dir = self.root / "data"
+        scope = patch.object(panel, "tenant", return_value=True)
+        scope.start()
+        self.addCleanup(scope.stop)
+        self.h.server.read_only = False
+        self.h._csrf_ok.return_value = True
+        self.body = {"target": "inkling", "confirm": True}
+        for ctx in (patch.object(sw, "ROOT", self.root), patch.object(panel.sys, "platform", "darwin"),
+                    patch.object(panel, "_JOB", {"state": "idle"})):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        (self.root / "profile.json").write_text('{"web_switch":true}')
+
+    def test_non_admin(self):
+        self.h.user["admin"] = False
+        panel.status(self.h)
+        panel.change(self.h, self.body)
+        self.assertEqual(self.h._send.call_count, 2)
+        self.h._send.assert_called_with(403)
+
+    def test_a_patient_scoped_or_readonly_or_ledgerless_launch_never_passes(self):
+        self.h.server.allowed = frozenset({101})
+        self.assertFalse(panel.allowed(self.h))
+        self.h.server.allowed = None
+        self.h.server.read_only = True
+        self.assertFalse(panel.allowed(self.h))
+        self.h.server.read_only = False
+        # The ledger-less viewer is a viewing credential: it must not administer the host,
+        # in the local workspace either.
+        self.h.server.tailnet_host = None
+        self.h.server.homecare = None
+        self.h.user = None
+        self.assertFalse(panel.allowed(self.h))
+
+    def test_the_local_workspace_authenticates_by_the_holding_token(self):
+        # The local workspace resolves no session user at all: the holding token is the credential,
+        # same as office settings, and the acting staff's administrator bar is the screen's concern.
+        self.h.server.tailnet_host = None
+        self.h.user = None
+        self.assertTrue(panel.allowed(self.h))
+
+    def test_a_missing_session_never_passes_in_the_resident_workspace(self):
+        self.h.user = None
+        self.assertFalse(panel.allowed(self.h))
+
+    def test_readonly(self):
+        self.h.server.read_only = True
+        panel.change(self.h, self.body)
+        self.h._send.assert_called_once_with(403)
+
+    def test_csrf(self):
+        self.h._csrf_ok.return_value = False
+        panel.change(self.h, self.body)
+        self.h._send.assert_called_once_with(403)
+
+    def test_opt_in(self):
+        (self.root / "profile.json").write_text('{}')
+        panel.change(self.h, self.body)
+        self.h._send.assert_called_once_with(403)
+
+    def test_unconfirmed_or_unknown(self):
+        for body in ({"target": "qwen"}, dict(self.body, target="unknown"), dict(self.body, confirm=1)):
+            panel.change(self.h, body)
+            self.h._send.assert_called_with(400)
+
+    def test_double_submit(self):
+        with patch.object(panel.threading, "Thread") as thread:
+            panel.change(self.h, self.body)
+            self.h._json.assert_called_once_with(202, {"ok": True})
+            panel.change(self.h, self.body)
+            self.h._json.assert_called_with(409, {"error": "busy"})
+            thread.assert_called_once()
+
+    def test_audit(self):
+        with patch.object(sw, "switch") as switch:
+            panel.worker("qwen", "test")
+            switch.assert_called_once()
+        self.assertEqual(json.loads((self.root / "switch.jsonl").read_text())["state"], "ready")
+
+    def test_metrics(self):
+        with patch.object(panel, "system_value", side_effect=[
+                "17179869184", "page size of 16384 bytes\nPages free: 100.", "used = 2.5M"]), \
+                patch.object(panel.shutil, "disk_usage", return_value=Mock(free=8)):
+            data = panel.host_metrics({})
+            self.assertEqual(data, dict(ram=17179869184, free=1638400, swap=2621440, disk=8))
+
+    def test_summary(self):
+        row = dict(errors=1, forbidden=0, fields={"meds": dict(tp=8, fn=2, fp=0)},
+                   latency={"p50_s": 1, "p95_s": 3}, private="secret")
+        bench.publish_summary({k: dict(n=10, qwen=row, inkling=row) for k in bench.CORPORA}, self.root)
+        data = panel.summary()
+        self.assertEqual(data["qwen"]["recall"], 0.8)
+        self.assertNotIn("secret", str(data))
+        self.assertNotIn("rss", data["inkling"])
+
+
+class RoundTripTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.settings = dict(web_switch=True, web_benchmark=True, qwen="Q", inkling="I")
+        (self.root / "profile.json").write_text(json.dumps(self.settings))
+        self.active = "qwen"
+        self.calls = []
+        self.failure = None
+        self.fail_restore = False
+        self.published = []
+
+        def switch(target, settings):
+            if self.fail_restore and target == "qwen":
+                raise sw.Refused("failed restoration")
+            self.active = target
+
+        def measure(directory, key, progress):
+            self.assertEqual(self.active, key)
+            self.assertTrue(sw.evaluation_owner.get())
+            self.calls.append(key)
+            if self.failure == "cancel":
+                (directory / "cancel").touch()
+            progress(bench.CORPORA[0], 1, 73)
+            if self.failure == key:
+                raise ValueError("failed measure")
+            row = dict.fromkeys(bench.MATCH, 1)
+            row.update(actual_model=self.settings[key], errors=[], e2e_success_rate=1,
+                       elapsed_s=2, performance={}, fields={}, false_assertion={"total": 0},
+                       cases=[{"id": "fixture", "fields": {}}])
+            (directory / (key + ".json")).write_text(json.dumps(dict.fromkeys(bench.CORPORA, row)))
+
+        for ctx in (patch.object(sw, "ROOT", self.root), patch.object(sw, "preflight"),
+                    patch.object(sw, "switch", side_effect=switch),
+                    patch.object(sw, "current", return_value=True),
+                    patch.object(sw, "verified_backend", side_effect=lambda: self.settings[self.active]),
+                    patch.object(bench, "measure", side_effect=measure),
+                    patch.object(bench.shutil, "disk_usage", return_value=Mock(free=10**11)),
+                    patch.object(bench, "publish_summary", side_effect=lambda *_: self.published.append(self.active))):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_either_origin(self):
+        for original in ("qwen", "inkling"):
+            self.active = original
+            self.calls.clear()
+            bench.supervised(sw, self.root, "auto")
+            self.assertEqual(self.calls[0], original)
+            self.assertEqual(set(self.calls), {"qwen", "inkling"})
+            self.assertEqual(self.published[-1], original)
+            self.assertFalse((self.root / "restore.json").exists())
+
+    def test_second_failure(self):
+        self.failure = "inkling"
+        with self.assertRaises(ValueError):
+            bench.supervised(sw, self.root, "auto")
+        self.assertEqual(self.active, "qwen")
+        self.assertFalse(self.published)
+
+    def test_cancel(self):
+        self.failure = "cancel"
+        with self.assertRaises(bench.Cancelled):
+            bench.supervised(sw, self.root, "auto")
+        self.assertEqual(self.calls, ["qwen"])
+        self.assertFalse(self.published)
+        self.assertFalse((self.root / "restore.json").exists())
+
+    def test_recover(self):
+        self.fail_restore = True
+        with self.assertRaises(sw.Refused):
+            bench.supervised(sw, self.root, "auto")
+        self.assertTrue((self.root / "restore.json").exists())
+        self.assertFalse(self.published)
+        with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {"model": "Q"}):
+            self.fail()
+        self.fail_restore = False
+        bench.supervised(sw, self.root, "recover")
+        self.assertEqual(self.active, "qwen")
+        self.assertFalse((self.root / "restore.json").exists())
+
+    def test_no_admission_when_disabled(self):
+        self.settings["web_benchmark"] = False
+        (self.root / "profile.json").write_text(json.dumps(self.settings))
+        with self.assertRaises(sw.Refused):
+            bench.supervised(sw, self.root, "auto")
+        self.assertFalse(self.calls)
+
+    def test_cancel_requires_same_running_id(self):
+        h = Mock(user={"admin": True, "staff_id": "synthetic"})
+        h.server.read_only = False
+        h.server.tailnet_host = "test"
+        h.server.allowed = None
+        scope = patch.object(panel, "tenant", return_value=True)
+        scope.start()
+        self.addCleanup(scope.stop)
+        h._csrf_ok.return_value = True
+        job = dict(state="running", target="auto", id="current")
+        with patch.object(panel.sys, "platform", "darwin"), patch.object(panel, "_RUN", self.root), \
+                patch.object(panel, "_JOB", job):
+            panel.change(h, {"cancel": "old"})
+            h._json.assert_called_with(409, {"error": "stale"})
+            self.assertFalse((self.root / "cancel").exists())
+            panel.change(h, {"cancel": "current"})
+            self.assertTrue((self.root / "cancel").exists())
+
+    def test_history_excludes_identity(self):
+        row = dict(target="auto", actor="private", state="ready", finished=100)
+        (self.root / "switch.jsonl").write_text((json.dumps(row) + "\n") * 8)
+        recent = panel.recent_operations()
+        self.assertEqual(len(recent), 5)
+        self.assertNotIn("private", str(recent))
+
+    def test_precheck_never_switches(self):
+        with patch.object(panel, "_JOB", {"target": "check"}):
+            panel.worker("check", "test")
+            sw.preflight.assert_called_once()
+            sw.switch.assert_not_called()
+
+    def test_unconfigured_diagnostics_accept_string_paths(self):
+        with patch("os.path.exists", lambda path: not path.endswith(".plist")):
+            self.assertEqual(sw.selected_model(sw.ENDPOINT, "Q"), "Q")
+
+    def test_storage_limit_restores_without_publishing(self):
+        bench.shutil.disk_usage.return_value = Mock(free=1)
+        with self.assertRaises(sw.Refused):
+            bench.supervised(sw, self.root, "auto")
+        self.assertEqual(self.active, "qwen")
+        self.assertFalse((self.root / "restore.json").exists())
+        self.assertFalse(self.published)

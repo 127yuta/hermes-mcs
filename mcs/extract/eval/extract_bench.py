@@ -788,7 +788,10 @@ def cmd_run(args) -> int:
     scores, metas = [], []
     t0 = time.time()
     durations = []
+    progress = getattr(args, "progress", None)
     for c in cases:
+        if progress:
+            progress(len(scores), len(cases))
         context, references = _case_context(c, mode)
         meta = {}
         started = time.monotonic()

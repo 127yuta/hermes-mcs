@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "MacでローカルAIをQwenとInklingの間で切替",
+  "summary": "システムの状態でMacの空き容量・メモリ・スワップと合成評価結果を確認し、準備済みのQwenとInklingを交互に使えます。",
+  "upgrade": "Qwenの設定・解釈規則は維持。Inklingは別のモデルIDにより既存の承認を継承しません。画面操作は導入後にprofile.jsonのweb_switchを有効にしてください。自動比較はweb_benchmarkも有効にし、通常のAI処理を保留できる時間帯に実行してください。 継続監視はtenant_homeを対象のMCS_ROOTに合わせ、monitorをtrueにしてください。",
+  "details": [
+    "元の起動設定を維持し、Inklingへの切替失敗時にQwenの復旧を試みます。",
+    "事前確認・自動比較・中止・復帰確認・最近の操作表示を追加。終了時に開始モデルへ復帰し、復帰未確認時は通常送信を保留します。",
+    "事業所単位で時間別の呼出結果、メモリ負荷、待ち件数、評価履歴を記録。比較先の選択とQwen復帰提案に対応。",
+    "操作者と設定メニュー・事業所の設定からローカルAI管理画面を直接開けます。"
+  ],
+  "refs": [
+    "mcs/llm/transport/llm_switch.py"
+  ],
+  "meaning_contract": "unchanged"
+}

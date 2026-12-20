@@ -1,0 +1,260 @@
+"""Paired synthetic extraction runs. Optional supervised local round trip."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import shutil
+
+REPO = Path(__file__).resolve().parents[2]
+CORPORA = ("extract_cases.json", "extract_cases_safety_history.json")
+MATCH = ("corpus_sha256", "prompt_sha256", "generations", "chunk_plan_version",
+         "requested_chunk_size", "patient_state_mode", "n_cases")
+
+
+def compare(left, right):
+    if left["actual_model"] == right["actual_model"]:
+        raise ValueError("same model")
+    if any(left[k] != right[k] for k in MATCH) or not left["n_cases"]:
+        raise ValueError("incompatible runs")
+    def indexed(report):
+        rows = {c["id"]: c for c in report["cases"]}
+        if len(rows) != report["n_cases"]:
+            raise ValueError("duplicate or missing case")
+        return rows
+    a, b = indexed(left), indexed(right)
+    if a.keys() != b.keys():
+        raise ValueError("unpaired cases")
+    def metrics(report):
+        return {"model": report["actual_model"], "errors": len(report["errors"]),
+                "success": report["e2e_success_rate"], "seconds": report["elapsed_s"],
+                "latency": report["performance"], "forbidden": report["false_assertion"]["total"],
+                "fields": report["fields"], "server_rss_kib": report.get("server_rss_kib")}
+    regressions = []
+    for key, old in a.items():
+        new = b[key]
+        if new.get("error") and not old.get("error"):
+            regressions.append([key, "error"])
+        for field, counts in new.get("fields", {}).items():
+            for metric in ("fn", "fp"):
+                if counts[metric] > old.get("fields", {}).get(field, {}).get(metric, 0):
+                    regressions.append([key, field, metric])
+        for field, count in new.get("forbid_counts", {}).items():
+            if count > old.get("forbid_counts", {}).get(field, 0):
+                regressions.append([key, field, "forbidden"])
+    return {"n": len(a), "qwen": metrics(left), "inkling": metrics(right),
+            "regressions": regressions}
+
+
+def rss(sw):
+    service = sw.current()
+    if not service or not service[2]:
+        return None
+    result = sw.run("/bin/ps", "-axo", "pgid=,rss=")
+    rows = [row.split() for row in result.stdout.splitlines()]
+    sizes = [int(row[1]) for row in rows if len(row) == 2 and row[0] == str(service[2])]
+    return sum(sizes) if sizes and not result.returncode else None
+
+
+def measure(directory, backend, progress=None):
+    sys.path.insert(0, str(REPO / "mcs"))
+    import _mcs_path  # noqa: F401
+    import extract_bench
+    import extract_llm
+    import llm_switch as sw
+
+    os.environ["MCS_SYNTHETIC_EVALUATION"] = "1"
+    profile = sw.read_profile()
+    model = profile[backend]
+    with sw.guard(sw.ROOT / "lock", False), sw.guard(sw.ROOT / "benchmark"):
+        if ((sw.ROOT / "pending").exists() or sw.verified_backend() != model
+                or extract_llm._resolved_llm() != (sw.ENDPOINT, model)):
+            raise ValueError("wrong backend or endpoint")
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        output = directory / (backend + ".json")
+        if output.exists():
+            raise ValueError("use a fresh run directory")
+        reports = {}
+        with tempfile.TemporaryDirectory(dir=directory) as temp:
+            for name in CORPORA:
+                path = Path(temp) / name
+                args = argparse.Namespace(cases=str(REPO / "evaluation" / name), tag=backend,
+                                          out=str(path), chunk_size=None, mock_ok=False,
+                                          patient_state="off")
+                if progress:
+                    args.progress = lambda done, total: progress(name, done, total)
+                before = rss(sw)
+                if extract_bench.cmd_run(args) or sw.verified_backend() != model:
+                    raise ValueError("run failed or backend changed")
+                report = json.loads(path.read_text())
+                if report["actual_model"] != model or not report["n_cases"]:
+                    raise ValueError("unexpected report")
+                report["server_rss_kib"] = [before, rss(sw)]
+                reports[name] = report
+            staged = Path(temp) / "result.json"
+            staged.write_text(json.dumps(reports, ensure_ascii=False))
+            staged.chmod(0o600)
+            os.link(staged, output)
+
+
+def publish_summary(results, root):
+    """Publish only numeric aggregates. No case IDs, message text or model paths."""
+    summary = {}
+    for key in ("qwen", "inkling"):
+        rows = [pair[key] for pair in results.values()]
+        meds = [row["fields"].get("meds", {}) for row in rows]
+        tp, fp, fn = (sum(item.get(metric, 0) for item in meds) for metric in ("tp", "fp", "fn"))
+        usage = [v for row in rows for v in row.get("server_rss_kib") or [] if type(v) is int]
+        main = results[CORPORA[0]][key]["latency"]
+        summary[key] = dict(n=sum(pair["n"] for pair in results.values()),
+                            errors=sum(row["errors"] for row in rows),
+                            forbidden=sum(row["forbidden"] for row in rows),
+                            p50=main.get("p50_s"), p95=main.get("p95_s"),
+                            precision=tp / (tp + fp) if tp + fp else None,
+                            recall=tp / (tp + fn) if tp + fn else None,
+                            rss=max(usage) * 1024 if usage else None)
+    preset = root / "preset"
+    summary["preset"] = preset.read_text().strip() if preset.is_file() else "inkling"
+    summary["recorded"] = int(time.time())
+    summary["regressions"] = sum(len(pair.get("regressions", [])) for pair in results.values())
+    with tempfile.TemporaryDirectory(dir=root) as staging:
+        file = Path(staging) / "summary"
+        file.write_text(json.dumps(summary, allow_nan=False))
+        file.chmod(0o600)
+        os.replace(file, root / "comparison.json")
+
+
+class Cancelled(Exception):
+    pass
+
+
+def atomic_record(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        json.dump(data, file)
+    os.replace(file.name, path)
+
+
+def restore(sw, settings):
+    journal = sw.ROOT / "restore.json"
+    recorded = json.loads(journal.read_text())
+    original = recorded["original"]
+    if original not in ("inkling", "qwen") or settings[original] != recorded["model"]:
+        raise sw.Refused("restore profile changed")
+    with sw.guard(sw.ROOT / "lock"):
+        # A cancelled or timed-out request can still be decoding.
+        if sw.current() and not (sw.ROOT / "pending").exists():
+            sw.wait(lambda: sw.verified_backend() in (settings["inkling"], settings["qwen"]), 90)
+            if sw.verified_backend() == settings[original]:
+                journal.unlink()
+                return
+        if original == "inkling" and ((sw.ROOT / "pending").exists() or not sw.current()):
+            sw.switch("qwen", settings)
+        sw.switch(original, settings)
+        if sw.verified_backend() != settings[original]:
+            raise sw.Refused("restore not verified")
+        journal.unlink()
+
+
+def supervised(sw, directory, action):
+    """Run in an isolated process holding operation lock, with a durable recovery record."""
+    settings = sw.read_profile()
+    if settings.get("web_switch") is not True:
+        raise sw.Refused("disabled")
+    journal = sw.ROOT / "restore.json"
+    if action == "recover":
+        restore(sw, settings)
+        return
+    if settings.get("web_benchmark") is not True or journal.exists():
+        raise sw.Refused("disabled or recovery needed")
+    sw.preflight(settings)
+    models = ("qwen", "inkling")
+    if settings["qwen"] == settings["inkling"]:
+        raise sw.Refused("ambiguous models")
+    with sw.guard(sw.ROOT / "lock"):
+        if (sw.ROOT / "pending").exists():
+            raise sw.Refused("pending")
+        active = sw.verified_backend()
+        original = next(key for key in models if settings[key] == active)
+        atomic_record(journal, {"original": original, "model": active})
+    deadline = time.monotonic() + 6 * 3600
+
+    def update(stage, corpus="", done=0, total=0):
+        atomic_record(directory / "progress.json", dict(stage=stage, original=original,
+                      corpus=corpus, done=done, total=total))
+        if (directory / "cancel").exists():
+            raise Cancelled()
+        if time.monotonic() > deadline or shutil.disk_usage(sw.ROOT).free < sw.RESERVE:
+            raise sw.Refused("time or disk limit")
+
+    token = sw.evaluation_owner.set(True)
+    try:
+        other = "inkling" if original == "qwen" else "qwen"
+        for key in (original, other):
+            update(key)
+            if key != original:
+                with sw.guard(sw.ROOT / "lock"):
+                    sw.switch(key, settings)
+
+            def progress(name, done, total, backend=key):
+                update(backend, name, done, total)
+            measure(directory, key, progress)
+        update("compare")
+        left, right = [json.loads((directory / (key + ".json")).read_text()) for key in models]
+        results = {name: compare(left[name], right[name]) for name in CORPORA}
+        if any(pair[key]["model"] != settings[key] for pair in results.values() for key in models):
+            raise sw.Refused("model changed")
+    finally:
+        sw.evaluation_owner.reset(token)
+        try:
+            atomic_record(directory / "progress.json", dict(stage="restore", original=original))
+        finally:
+            restore(sw, settings)
+    if (directory / "cancel").exists():
+        raise Cancelled()
+    publish_summary(results, sw.ROOT)
+    if settings.get("monitor") is True:
+        import llm_monitor
+        if llm_monitor.owner(settings):
+            llm_monitor.quality(settings, json.loads((sw.ROOT / "comparison.json").read_text()))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("qwen", "inkling", "compare", "auto", "recover"))
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--publish", action="store_true", help="更新した比較集計を管理画面に表示")
+    args = parser.parse_args()
+    if args.action != "compare":
+        sys.path.insert(0, str(REPO / "mcs"))
+        import _mcs_path  # noqa: F401
+        import llm_switch as sw
+    if args.action in ("auto", "recover"):
+        with sw.guard(sw.ROOT / "operation"):
+            try:
+                supervised(sw, args.directory, args.action)
+            except Cancelled:
+                sys.exit(20)
+        return
+    if args.action != "compare":
+        with sw.guard(sw.ROOT / "operation"):
+            if (sw.ROOT / "restore.json").exists():
+                raise sw.Refused("recover before measuring")
+            measure(args.directory, args.action)
+        return
+    left, right = [json.loads((args.directory / (key + ".json")).read_text())
+                   for key in ("qwen", "inkling")]
+    results = {name: compare(left[name], right[name]) for name in CORPORA}
+    if args.publish:
+        publish_summary(results, Path.home() / ".mcs-llm-switch")
+    print(json.dumps(results, ensure_ascii=False, indent=2))
+    if any(r["regressions"] or r["inkling"]["errors"] or r["inkling"]["forbidden"]
+           or r["qwen"]["errors"] for r in results.values()):
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
