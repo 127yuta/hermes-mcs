@@ -1,4 +1,4 @@
-"""Paired synthetic extraction runs. Never switch a service or accept input messages."""
+"""Paired synthetic extraction runs. Optional supervised local round trip."""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
+import shutil
 
 REPO = Path(__file__).resolve().parents[2]
 CORPORA = ("extract_cases.json", "extract_cases_safety_history.json")
@@ -58,7 +60,7 @@ def rss(sw):
     return sum(sizes) if sizes and not result.returncode else None
 
 
-def measure(directory, backend):
+def measure(directory, backend, progress=None):
     sys.path.insert(0, str(REPO / "mcs"))
     import _mcs_path  # noqa: F401
     import extract_bench
@@ -82,6 +84,8 @@ def measure(directory, backend):
                 args = argparse.Namespace(cases=str(REPO / "evaluation" / name), tag=backend,
                                           out=str(path), chunk_size=None, mock_ok=False,
                                           patient_state="off")
+                if progress:
+                    args.progress = lambda done, total: progress(name, done, total)
                 before = rss(sw)
                 if extract_bench.cmd_run(args) or sw.verified_backend() != model:
                     raise ValueError("run failed or backend changed")
@@ -112,6 +116,8 @@ def publish_summary(results, root):
                             precision=tp / (tp + fp) if tp + fp else None,
                             recall=tp / (tp + fn) if tp + fn else None,
                             rss=max(usage) * 1024 if usage else None)
+    summary["recorded"] = int(time.time())
+    summary["regressions"] = sum(len(pair.get("regressions", [])) for pair in results.values())
     with tempfile.TemporaryDirectory(dir=root) as staging:
         file = Path(staging) / "summary"
         file.write_text(json.dumps(summary, allow_nan=False))
@@ -119,14 +125,118 @@ def publish_summary(results, root):
         os.replace(file, root / "comparison.json")
 
 
+class Cancelled(Exception):
+    pass
+
+
+def atomic_record(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        json.dump(data, file)
+    os.replace(file.name, path)
+
+
+def restore(sw, settings):
+    journal = sw.ROOT / "restore.json"
+    recorded = json.loads(journal.read_text())
+    original = recorded["original"]
+    if original not in ("inkling", "qwen") or settings[original] != recorded["model"]:
+        raise sw.Refused("restore profile changed")
+    with sw.guard(sw.ROOT / "lock"):
+        # A cancelled or timed-out request can still be decoding.
+        if sw.current() and not (sw.ROOT / "pending").exists():
+            sw.wait(lambda: sw.verified_backend() in (settings["inkling"], settings["qwen"]), 90)
+            if sw.verified_backend() == settings[original]:
+                journal.unlink()
+                return
+        if original == "inkling" and ((sw.ROOT / "pending").exists() or not sw.current()):
+            sw.switch("qwen", settings)
+        sw.switch(original, settings)
+        if sw.verified_backend() != settings[original]:
+            raise sw.Refused("restore not verified")
+        journal.unlink()
+
+
+def supervised(sw, directory, action):
+    """Run in an isolated process holding operation lock, with a durable recovery record."""
+    settings = json.loads((sw.ROOT / "profile.json").read_text())
+    if settings.get("web_switch") is not True:
+        raise sw.Refused("disabled")
+    journal = sw.ROOT / "restore.json"
+    if action == "recover":
+        restore(sw, settings)
+        return
+    if settings.get("web_benchmark") is not True or journal.exists():
+        raise sw.Refused("disabled or recovery needed")
+    sw.preflight(settings)
+    models = ("qwen", "inkling")
+    if settings["qwen"] == settings["inkling"]:
+        raise sw.Refused("ambiguous models")
+    with sw.guard(sw.ROOT / "lock"):
+        if (sw.ROOT / "pending").exists():
+            raise sw.Refused("pending")
+        active = sw.verified_backend()
+        original = next(key for key in models if settings[key] == active)
+        atomic_record(journal, {"original": original, "model": active})
+    deadline = time.monotonic() + 6 * 3600
+
+    def update(stage, corpus="", done=0, total=0):
+        atomic_record(directory / "progress.json", dict(stage=stage, original=original,
+                      corpus=corpus, done=done, total=total))
+        if (directory / "cancel").exists():
+            raise Cancelled()
+        if time.monotonic() > deadline or shutil.disk_usage(sw.ROOT).free < sw.RESERVE:
+            raise sw.Refused("time or disk limit")
+
+    token = sw.evaluation_owner.set(True)
+    try:
+        other = "inkling" if original == "qwen" else "qwen"
+        for key in (original, other):
+            update(key)
+            if key != original:
+                with sw.guard(sw.ROOT / "lock"):
+                    sw.switch(key, settings)
+
+            def progress(name, done, total, backend=key):
+                update(backend, name, done, total)
+            measure(directory, key, progress)
+        update("compare")
+        left, right = [json.loads((directory / (key + ".json")).read_text()) for key in models]
+        results = {name: compare(left[name], right[name]) for name in CORPORA}
+        if any(pair[key]["model"] != settings[key] for pair in results.values() for key in models):
+            raise sw.Refused("model changed")
+    finally:
+        sw.evaluation_owner.reset(token)
+        try:
+            atomic_record(directory / "progress.json", dict(stage="restore", original=original))
+        finally:
+            restore(sw, settings)
+    if (directory / "cancel").exists():
+        raise Cancelled()
+    publish_summary(results, sw.ROOT)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("qwen", "inkling", "compare"))
+    parser.add_argument("action", choices=("qwen", "inkling", "compare", "auto", "recover"))
     parser.add_argument("directory", type=Path)
     parser.add_argument("--publish", action="store_true", help="更新した比較集計を管理画面に表示")
     args = parser.parse_args()
     if args.action != "compare":
-        measure(args.directory, args.action)
+        sys.path.insert(0, str(REPO / "mcs"))
+        import _mcs_path  # noqa: F401
+        import llm_switch as sw
+    if args.action in ("auto", "recover"):
+        with sw.guard(sw.ROOT / "operation"):
+            try:
+                supervised(sw, args.directory, args.action)
+            except Cancelled:
+                sys.exit(20)
+        return
+    if args.action != "compare":
+        with sw.guard(sw.ROOT / "operation"):
+            if (sw.ROOT / "restore.json").exists():
+                raise sw.Refused("recover before measuring")
+            measure(args.directory, args.action)
         return
     left, right = [json.loads((args.directory / (key + ".json")).read_text())
                    for key in ("qwen", "inkling")]

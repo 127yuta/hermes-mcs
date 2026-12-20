@@ -95,3 +95,119 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(data["qwen"]["recall"], 0.8)
         self.assertNotIn("secret", str(data))
         self.assertNotIn("rss", data["inkling"])
+
+
+class RoundTripTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.settings = dict(web_switch=True, web_benchmark=True, qwen="Q", inkling="I")
+        (self.root / "profile.json").write_text(json.dumps(self.settings))
+        self.active = "qwen"
+        self.calls = []
+        self.failure = None
+        self.fail_restore = False
+        self.published = []
+
+        def switch(target, settings):
+            if self.fail_restore and target == "qwen":
+                raise sw.Refused("failed restoration")
+            self.active = target
+
+        def measure(directory, key, progress):
+            self.assertEqual(self.active, key)
+            self.assertTrue(sw.evaluation_owner.get())
+            self.calls.append(key)
+            if self.failure == "cancel":
+                (directory / "cancel").touch()
+            progress(bench.CORPORA[0], 1, 73)
+            if self.failure == key:
+                raise ValueError("failed measure")
+            row = dict.fromkeys(bench.MATCH, 1)
+            row.update(actual_model=self.settings[key], errors=[], e2e_success_rate=1,
+                       elapsed_s=2, performance={}, fields={}, false_assertion={"total": 0},
+                       cases=[{"id": "fixture", "fields": {}}])
+            (directory / (key + ".json")).write_text(json.dumps(dict.fromkeys(bench.CORPORA, row)))
+
+        for ctx in (patch.object(sw, "ROOT", self.root), patch.object(sw, "preflight"),
+                    patch.object(sw, "switch", side_effect=switch),
+                    patch.object(sw, "current", return_value=True),
+                    patch.object(sw, "verified_backend", side_effect=lambda: self.settings[self.active]),
+                    patch.object(bench, "measure", side_effect=measure),
+                    patch.object(bench.shutil, "disk_usage", return_value=Mock(free=10**11)),
+                    patch.object(bench, "publish_summary", side_effect=lambda *_: self.published.append(self.active))):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_either_origin(self):
+        for original in ("qwen", "inkling"):
+            self.active = original
+            self.calls.clear()
+            bench.supervised(sw, self.root, "auto")
+            self.assertEqual(self.calls[0], original)
+            self.assertEqual(set(self.calls), {"qwen", "inkling"})
+            self.assertEqual(self.published[-1], original)
+            self.assertFalse((self.root / "restore.json").exists())
+
+    def test_second_failure(self):
+        self.failure = "inkling"
+        with self.assertRaises(ValueError):
+            bench.supervised(sw, self.root, "auto")
+        self.assertEqual(self.active, "qwen")
+        self.assertFalse(self.published)
+
+    def test_cancel(self):
+        self.failure = "cancel"
+        with self.assertRaises(bench.Cancelled):
+            bench.supervised(sw, self.root, "auto")
+        self.assertEqual(self.calls, ["qwen"])
+        self.assertFalse(self.published)
+        self.assertFalse((self.root / "restore.json").exists())
+
+    def test_recover(self):
+        self.fail_restore = True
+        with self.assertRaises(sw.Refused):
+            bench.supervised(sw, self.root, "auto")
+        self.assertTrue((self.root / "restore.json").exists())
+        self.assertFalse(self.published)
+        with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {"model": "Q"}):
+            self.fail()
+        self.fail_restore = False
+        bench.supervised(sw, self.root, "recover")
+        self.assertEqual(self.active, "qwen")
+        self.assertFalse((self.root / "restore.json").exists())
+
+    def test_no_admission_when_disabled(self):
+        self.settings["web_benchmark"] = False
+        (self.root / "profile.json").write_text(json.dumps(self.settings))
+        with self.assertRaises(sw.Refused):
+            bench.supervised(sw, self.root, "auto")
+        self.assertFalse(self.calls)
+
+    def test_cancel_requires_same_running_id(self):
+        h = Mock(user={"admin": True, "staff_id": "synthetic"})
+        h.server.read_only = False
+        h.server.tailnet_host = "test"
+        h._csrf_ok.return_value = True
+        job = dict(state="running", target="auto", id="current")
+        with patch.object(panel.sys, "platform", "darwin"), patch.object(panel, "_RUN", self.root), \
+                patch.object(panel, "_JOB", job):
+            panel.change(h, {"cancel": "old"})
+            h._json.assert_called_with(409, {"error": "stale"})
+            self.assertFalse((self.root / "cancel").exists())
+            panel.change(h, {"cancel": "current"})
+            self.assertTrue((self.root / "cancel").exists())
+
+    def test_history_excludes_identity(self):
+        row = dict(target="auto", actor="private", state="ready", finished=100)
+        (self.root / "switch.jsonl").write_text((json.dumps(row) + "\n") * 8)
+        recent = panel.recent_operations()
+        self.assertEqual(len(recent), 5)
+        self.assertNotIn("private", str(recent))
+
+    def test_precheck_never_switches(self):
+        with patch.object(panel, "_JOB", {"target": "check"}):
+            panel.worker("check", "test")
+            sw.preflight.assert_called_once()
+            sw.switch.assert_not_called()

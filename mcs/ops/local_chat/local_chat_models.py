@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import tempfile
+import secrets
 import time
 
 import llm_switch as sw
@@ -14,6 +16,8 @@ import llm_switch as sw
 _MUTEX = threading.Lock()
 _JOB = {"state": "idle"}
 _TARGETS = ("qwen", "inkling")
+_RUN = None
+_SCRIPT = Path(__file__).resolve().parents[3] / "scripts/evaluation/compare_local_backends.py"
 
 
 def allowed(handler):
@@ -72,11 +76,37 @@ def summary():
         with path.open("rb") as stream:
             data = json.loads(stream.read(32768))
         keys = ("n", "errors", "forbidden", "p50", "p95", "recall", "precision", "rss")
-        return {name: {key: row[key] for key in keys if type(row.get(key)) in (int, float)
+        scores = {name: {key: row[key] for key in keys if type(row.get(key)) in (int, float)
                        and 0 <= row[key] < 10**15}
                 for name in _TARGETS if isinstance(row := data.get(name), dict)}
+        for key in ("recorded", "regressions"):
+            if type(data.get(key)) is int and 0 <= data[key] < 10**12:
+                scores[key] = data[key]
+        return scores
     except (OSError, ValueError, AttributeError):
         return {}
+
+
+def recent_operations():
+    """Read a bounded audit tail. Never send staff IDs or free text to the UI."""
+    records = []
+    try:
+        with (sw.ROOT / "switch.jsonl").open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 8192))
+            for line in stream.read(8192).splitlines()[::-1]:
+                try:
+                    row = json.loads(line)
+                    if (row.get("target") in (*_TARGETS, "check", "auto", "recover")
+                            and row.get("state") in ("ready", "failed", "busy", "cancelled", "recovery")
+                            and type(row.get("finished")) is int and 0 < row["finished"] < 10**10):
+                        records.append({k: row[k] for k in ("target", "state", "finished")})
+                except (ValueError, AttributeError):
+                    continue
+                if len(records) == 5:
+                    break
+    except OSError:
+        pass
+    return records
 
 
 def status(handler):
@@ -86,6 +116,16 @@ def status(handler):
     active = "unknown"
     with _MUTEX:
         job = dict(_JOB)
+        if _RUN is not None:
+            try:
+                progress = json.loads((_RUN / "progress.json").read_text())
+                job.update({k: progress[k] for k in ("done", "total") if type(progress.get(k)) is int})
+                for key in ("stage", "original", "corpus"):
+                    if progress.get(key) in (*_TARGETS, "restore", "compare", "extract_cases.json",
+                                              "extract_cases_safety_history.json"):
+                        job[key] = progress[key]
+            except (OSError, ValueError, AttributeError):
+                pass
     pending = (sw.ROOT / "pending").exists()
     if sys.platform == "darwin" and settings and not pending and job["state"] != "running":
         try:
@@ -93,19 +133,51 @@ def status(handler):
             active = next((key for key in _TARGETS if settings.get(key) == model), "unknown")
         except Exception:
             pass  # no process paths, probe bodies or exceptions on the wire
-    handler._json(200, {"active": active, "pending": pending, "job": job,
+    recovery = (sw.ROOT / "restore.json").exists()
+    handler._json(200, {"active": active, "recovery": recovery,
+                        "benchmark": settings.get("web_benchmark") is True and _SCRIPT.is_file(), "pending": pending, "job": job,
                         "enabled": sys.platform == "darwin" and settings.get("web_switch") is True,
-                        "metrics": host_metrics(settings), "results": summary()})
+                        "metrics": host_metrics(settings), "results": summary(), "recent": recent_operations()})
+
+
+def paired_job(target):
+    global _RUN
+    with tempfile.TemporaryDirectory(dir=sw.ROOT) as directory:
+        with _MUTEX:
+            _RUN = Path(directory)
+            if _JOB.get("stopping"):
+                (_RUN / "cancel").touch()
+        try:
+            result = subprocess.run([sys.executable, str(_SCRIPT), target, directory],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, check=False, start_new_session=True)
+            if (sw.ROOT / "restore.json").exists():
+                return "recovery"
+            if result.returncode == 20:
+                return "cancelled"
+            return "ready" if not result.returncode else "failed"
+        finally:
+            with _MUTEX:
+                _RUN = None
 
 
 def worker(target, actor):
     state = "failed"
     try:
-        with sw.guard(sw.ROOT / "lock"):
+        if target in ("auto", "recover"):
+            state = paired_job(target)
+            return
+        with sw.guard(sw.ROOT / "operation"), sw.guard(sw.ROOT / "lock"):
+            if (sw.ROOT / "restore.json").exists():
+                raise sw.SwitchBusy("recovery needed")
             settings = profile()
             if settings.get("web_switch") is not True:
                 return
-            sw.switch(target, settings)
+            if target == "check":
+                sw.preflight(settings)
+                sw.verified_backend()
+            else:
+                sw.switch(target, settings)
             state = "ready"
     except sw.SwitchBusy:
         state = "busy"
@@ -126,16 +198,29 @@ def change(handler, body):
     if (not allowed(handler) or not handler._csrf_ok() or sys.platform != "darwin"
             or profile().get("web_switch") is not True):
         return handler._send(403)
+    if isinstance(body, dict) and set(body) == {"cancel"}:
+        with _MUTEX:
+            if (_JOB.get("state") != "running" or _JOB.get("target") != "auto"
+                    or not isinstance(body["cancel"], str) or body["cancel"] != _JOB.get("id")):
+                return handler._json(409, {"error": "stale"})
+            _JOB["stopping"] = True
+            if _RUN is not None:
+                (_RUN / "cancel").touch()
+        return handler._json(202, {"ok": True})
     if (not isinstance(body, dict) or set(body) != {"target", "confirm"}
-            or body["target"] not in _TARGETS or body["confirm"] is not True):
+            or body["target"] not in (*_TARGETS, "auto", "recover", "check") or body["confirm"] is not True):
         return handler._send(400)
     target = body["target"]
+    if target == "auto" and profile().get("web_benchmark") is not True:
+        return handler._send(403)
+    if (target == "recover") != (sw.ROOT / "restore.json").exists():
+        return handler._json(409, {"error": "recovery_state"})
     actor = handler.user["staff_id"] if handler.server.tailnet_host else "local"
     with _MUTEX:
         if _JOB["state"] == "running":
             return handler._json(409, {"error": "busy"})
         _JOB.clear()
-        _JOB.update(state="running", target=target, started=int(time.time()))
+        _JOB.update(state="running", id=secrets.token_hex(12), target=target, started=int(time.time()))
         try:
             threading.Thread(target=worker, args=(target, actor), daemon=False).start()
         except RuntimeError:

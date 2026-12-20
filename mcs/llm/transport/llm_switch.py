@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from contextvars import ContextVar
 import fcntl
 import http.client
 import json
@@ -21,6 +22,9 @@ LABELS = ("ai.mcs.llamaserver", "ai.hermes.llamacpp")
 DOMAIN = f"gui/{os.getuid()}"
 RESERVE = 5 * 1024**3
 ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
+
+
+evaluation_owner = ContextVar("evaluation_owner", default=False)
 
 
 class SwitchBusy(BlockingIOError):
@@ -79,6 +83,8 @@ def wire(endpoint, body):
         yield body
         return
     with guard(ROOT / "lock", False):
+        if (ROOT / "restore.json").exists() and not evaluation_owner.get():
+            raise SwitchBusy("synthetic evaluation reserved")
         if (ROOT / "pending").exists():
             raise SwitchBusy("switch incomplete")
         if not (ROOT / "profile.json").exists():
@@ -347,7 +353,9 @@ def main():
         preflight(profile)
         print("local files ready")
         return
-    with guard(ROOT / "lock"):
+    with guard(ROOT / "operation"), guard(ROOT / "lock"):
+        if (ROOT / "restore.json").exists():
+            raise Refused("recover the benchmark first")
         switch(action, profile)
         print("ready:", action)
 

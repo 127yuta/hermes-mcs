@@ -270,7 +270,20 @@ async function loadModelPanel(panel, current) {
   if (!current()) return;
   const {active, job, metrics: m, results} = data;
   const running = job.state === "running";
-  const message = running ? names[job.target] + " へ切替中" : data.pending ? "切替中断。Qwenへの復旧を確認してください。" :
+  const stages = {...names, compare: "集計中", restore: "開始時のモデルに復帰中"};
+  const cohort = job.corpus === "extract_cases_safety_history.json" ? "安全履歴" : "通常";
+  const progress = job.total ? "・" + cohort + " " + job.done + " / " + job.total + "件完了" : "";
+  const message = job.target === "check" && !data.recovery ?
+    (running ? "起動設定・容量・応答を確認中" : job.state === "ready" ? "事前確認に合格しました。" :
+      "事前確認未完了。モデルファイル、空き容量、サーバーの応答を確認してください。") :
+    running && job.target === "auto" ?
+    (job.stopping ? "中止受付済み・復帰待ち" : "比較中　" + (stages[job.stage] || "事前確認") + progress) :
+    running && job.target === "recover" ? "復旧中" :
+    !running && data.recovery ? "元のモデルへの復帰を確認できません。通常のAI処理は保留中です。" :
+    !running && job.state === "cancelled" ? "比較中止・復帰確認済み" :
+    !running && job.target === "auto" && job.state === "failed" ? "比較未完了。以前の集計を維持しています。" :
+    !running && job.target === "auto" && job.state === "ready" ? "比較完了・復帰確認済み" :
+    running ? names[job.target] + " へ切替中" : data.pending ? "切替中断。Qwenへの復旧を確認してください。" :
     job.state === "failed" ? "切替に失敗しました。起動状態と空き容量を確認してください。" :
     job.state === "busy" ? "処理中のため切替を見送りました。" : names[active] || "未確認・処理中";
   const note = el("p", message);
@@ -280,13 +293,32 @@ async function loadModelPanel(panel, current) {
   refresh.type = "button";
   refresh.onclick = reload;
   controls.append(refresh);
-  if (data.enabled) for (const target of Object.keys(names)) {
-    const button = el("button", names[target] + " に切替", "text-button");
+  if (running && job.target === "auto" && !job.stopping && job.stage !== "restore") {
+    const stop = el("button", "比較を中止して元に戻す", "text-button");
+    stop.type = "button";
+    stop.onclick = async () => {
+      stop.disabled = true;
+      try {
+        const reply = await csrfPost("api/ops/model.switch", {cancel: job.id}, hc.csrf);
+        if (!reply.ok) throw new Error();
+        note.textContent = "中止を受け付けました。処理中の症例が終了してから復帰します。";
+      } catch {note.textContent = "中止を確認できません。更新してください。";}
+    };
+    controls.append(stop);
+  }
+  const actions = data.recovery ? {recover: "元のモデルに復旧"} :
+    {qwen: names.qwen + " に切替", inkling: names.inkling + " に切替"};
+  if (!data.recovery) actions.check = "事前確認";
+  if (data.benchmark && !data.recovery) actions.auto = "両モデルを自動比較";
+  if (data.enabled && !running) for (const target of Object.keys(actions)) {
+    const button = el("button", actions[target], "text-button");
     button.type = "button";
     button.disabled = running || target === active || (target === "inkling" &&
       (data.pending || active !== "qwen" || m.disk < 5368709120 || !(m.models >= 5368709120)));
+    if (target === "auto") button.disabled = !names[active] || data.pending ||
+      !(m.disk >= 5368709120 && m.models >= 5368709120);
     button.onclick = () => {
-      const yes = el("button", "切替を実行", "text-button");
+      const yes = el("button", target === "auto" ? "比較を開始" : target === "check" ? "確認する" : "切替を実行", "text-button");
       const no = el("button", "キャンセル", "text-button");
       yes.type = no.type = "button";
       no.onclick = reload;
@@ -301,17 +333,33 @@ async function loadModelPanel(panel, current) {
           controls.replaceChildren(refresh);
         }
       };
-      controls.replaceChildren(el("p", names[target] + " に切替えます。読み込み中はAI処理が一時停止します。"), yes, no);
+      const prompt = target === "check" ? "モデルを切り替えずに、起動設定と空き容量、現在のサーバーの応答を確認します。" : target === "auto" ?
+        "合成112件を各モデルで評価します。通常のAI処理を一時停止し、終了後は開始時のモデルへ戻します。数時間かかる場合があります。" :
+        actions[target] + "を実行します。読み込み中はAI処理が一時停止します。";
+      controls.replaceChildren(el("p", prompt), yes, no);
     };
     controls.append(button);
   }
   const rows = [["ホームの空き", gib(m.disk)], ["モデル保存先の空き", gib(m.models)],
     ["物理メモリ", gib(m.ram)], ["未使用メモリ（空きページ）", gib(m.free)], ["スワップ使用量", gib(m.swap)]];
+  if (names[active]) rows.unshift(["現在のモデル", names[active]]);
+  if (names[job.original]) rows.unshift(["復帰先", names[job.original]]);
+  if (job.started) rows.push(["最終操作の開始", postTime(job.started)]);
   const blocks = [note, kv(rows), controls];
+  if (running && job.total) {
+    const meter = el("progress");
+    meter.max = job.total;
+    meter.value = job.done;
+    meter.setAttribute("aria-label", cohort + "の完了件数");
+    blocks.push(meter);
+  }
+  if (m.disk < 5368709120 || m.models < 5368709120) blocks.push(el("p", "空き容量が5 GiB未満です。新しい比較を開始できません。"));
   if (job.audit_failed) blocks.push(el("p", "切替履歴を保存できませんでした。"));
   if (!data.enabled) blocks.push(el("p", "画面からの切替は無効です。", "hc-quiet"));
   const q = results.qwen, i = results.inkling;
   if (q && i) {
+    if (results.recorded) blocks.push(el("p", "前回集計 " + postTime(results.recorded), "hc-quiet"));
+    if (results.regressions) blocks.push(el("p", "要確認：Inklingで悪化した項目 " + results.regressions + " 件"));
     const both = fn => [fn(q), fn(i)].join(" ／ ");
     blocks.push(el("h3", "合成データの比較"), el("p", "Qwen ／ Inkling の順。時間は通常症例のみ。", "hc-quiet"),
       kv([["評価件数", both(x => observedCount(x.n))], ["抽出エラー", both(x => observedCount(x.errors))],
@@ -319,6 +367,14 @@ async function loadModelPanel(panel, current) {
         ["薬剤の再現率", both(x => fmt(x.recall * 100, "%"))], ["処理時間の中央値", both(x => fmt(x.p50, "秒"))],
         ["処理時間の95％点", both(x => fmt(x.p95, "秒"))], ["開始・終了時の最大RSS", both(x => gib(x.rss))]]));
   } else blocks.push(el("p", "比較結果はまだ登録されていません。", "hc-quiet"));
+  if (data.recent?.length) {
+    const history = el("details", null, "system-notes", el("summary", "最近の操作"));
+    const labels = {...names, auto: "自動比較", recover: "復旧", check: "事前確認"};
+    const states = {ready: "完了", failed: "失敗", cancelled: "中止", busy: "見送り", recovery: "要復旧"};
+    for (const entry of data.recent) history.append(el("p", postTime(entry.finished) + "　" +
+      labels[entry.target] + "　" + states[entry.state]));
+    blocks.push(history);
+  }
   panel.replaceChildren(card("ローカルAI", blocks));
   if (running) setTimeout(() => {if (current() && panel.isConnected) reload();}, 3000);
 }
