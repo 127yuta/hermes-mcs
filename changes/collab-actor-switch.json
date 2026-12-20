@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "操作者の切り替え時に前の職員の検索条件と通知を消去",
+  "summary": "「連絡・タスク」で操作者を切り替えると、メッセージとタスクの検索語や担当者などの絞り込みを初期状態に戻します。前の職員に届いた画面上のポップアップ通知も消します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["メッセージとタスクの下書きは職員ごとに残ります。"],
+  "refs": ["mcs/views/local_chat/collab.js", "mcs/views/local_chat/notifications.js"]
+}

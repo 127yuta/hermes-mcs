@@ -79,6 +79,18 @@ function invalidateCollabList() {
   collabState.listAbort = null;
 }
 
+// Searches, filters and selected records must not follow an operator change.
+// Drafts remain keyed by operator so the original author can resume editing.
+function resetCollabActor() {
+  invalidateCollabList();
+  collabState.focusId = null;
+  collabState.reloadList = null;
+  collabState.notifQuery = "";
+  resetMessageFilters();
+  resetTaskFilters();
+  getActorMessageDraft();
+}
+
 function beginCollabListFetch() {
   invalidateCollabList();
   collabState.listAbort = globalThis.AbortController ? new AbortController() : null;

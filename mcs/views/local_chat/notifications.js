@@ -38,6 +38,7 @@ let baseDocTitle = "";
 
 const notifState = {
   actor: null,
+  filterActor: null,
   initialized: false,
   latestId: 0,
   listLatestId: 0,
@@ -815,16 +816,20 @@ function startNotificationCenter() {
     };
   }
   bindActivityWatchers();
+  // Polling can stop temporarily for the same operator without ending their search.
+  if (notifState.filterActor !== hc.actor) {
+    notifState.filterActor = hc.actor;
+    notifState.query = "";
+    if (typeof resetCollabActor === "function") resetCollabActor();
+  }
   if (!notifEnabled() || notifState.actor !== hc.actor) {
+    $("notif-toasts")?.replaceChildren();
     if (typeof collabState !== "undefined") {
-      collabState.notifQuery = "";
       collabState.notifItems = [];
       collabState.notifNextBefore = null;
     }
     notifState.items = [];
     notifState.nextBefore = null;
-    // Search text and delivery preferences belong to the previous operator.
-    notifState.query = "";
     notifState.onDuty = notifState.quietActive = notifState.browserNotify = false;
   }
   if (!notifEnabled()) {

@@ -16497,6 +16497,60 @@ async function checkTenantCollabAndNotifications() {
     await tick();
     assert.deepEqual(queries.at(-1), [2, undefined]);
     assert.equal(panelView.querySelector(".collab-search-form").querySelector("input").value, "");
+
+    // Use the account menu's change handler. A late result and an old query belong to the first operator.
+    const choose = async id => {
+      const select = document.getElementById("hc-actor");
+      select.value = String(id);
+      await select.onchange();
+      await tick();
+      assert.equal(run("hc.actor"), id);
+    };
+    const feedSearchInput = () => panelView.querySelector(".collab-search-form").querySelector("input");
+    const lookups = [];
+    let release;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/messages" || kind === "hc/tasks") {
+        lookups.push([kind, params.actor, params.q, params.assignee]);
+        if (params.actor === 1 && params.q === "合成の連絡") return new Promise(resolve => {release = resolve;});
+      }
+      return {items: [], new_items: [], next_before: null};
+    };
+    await choose(1);
+    for (const [section, text] of [["tasks", "合成のタスク"], ["messages", "合成の連絡"]]) {
+      await run('setScreen("collab", {section: "' + section + '"})');
+      await tick();
+      if (section === "tasks") {
+        const assigned = panelView.querySelectorAll("select").find(node => node["aria-label"] === "担当者で絞り込む");
+        assigned.value = "1";
+        assigned.onchange();
+      }
+      const input = feedSearchInput();
+      input.value = text;
+      input.closest("form").onsubmit({preventDefault() {}});
+      await tick();
+    }
+    assert.equal(typeof release, "function");
+    run('hc.readOnly = true; startNotificationCenter(); hc.readOnly = false; startNotificationCenter()');
+    assert.equal(run("collabState.msgQuery"), "合成の連絡");
+    assert.equal(run("collabState.taskQuery"), "合成のタスク");
+    assert.equal(run("collabState.taskAssignee"), "1");
+    run('showNotifToast({title:"合成の個別通知", severity:"urgent", category:"message", created_at:1800000000})');
+    const stack = document.getElementById("notif-toasts");
+    assert.match(content(stack), /合成の個別通知/);
+    await choose(2);
+    release({items: [{message_id: 951, channel: "direct", title: "合成の旧職員宛", body: "合成の本文",
+      author_staff_id: 1, author_name: "合成職員", replies: [], created_at: 1800000000}]});
+    await tick();
+    assert.doesNotMatch(content(panelView), /合成の旧職員宛/);
+    assert.equal(feedSearchInput().value, "");
+    assert.doesNotMatch(content(stack), /合成の個別通知/);
+    assert.equal(panelView.querySelector(".collab-composer").querySelector("textarea").value, "");
+    assert.deepEqual(lookups.at(-1), ["hc/messages", 2, "", undefined]);
+    await run('setScreen("collab", {section: "tasks"})');
+    await tick();
+    assert.equal(feedSearchInput().value, "");
+    assert.deepEqual(lookups.at(-1), ["hc/tasks", 2, "", null]);
   } finally {
     sandbox.api = prevApi;
     sandbox.hcPost = prevHcPost;
