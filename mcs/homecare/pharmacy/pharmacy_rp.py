@@ -126,6 +126,14 @@ def _numbered(raw, name, limit, bad):
     return raw
 
 
+def clean_timings(timings, errors):
+    """Validate and normalize the same dosing slots for a drug and a preparation group."""
+    if not isinstance(timings, list) or any(not isinstance(t, str) or t not in pharmacy_usage.TIMING_WORDS for t in timings):
+        errors.append("timings")
+        return []
+    return sorted(set(timings))
+
+
 def _clean_groups(raw, count, bad):
     groups = []
     for index, group in enumerate(_numbered(raw, "prep_groups", MAX_GROUPS, bad), 1):
@@ -136,21 +144,19 @@ def _clean_groups(raw, count, bad):
         errors = []
         if type(group.get("group_no")) is not int or group["group_no"] != index:
             errors.append("group_no")  # numbered 1.. in order, without gaps
-        if group.get("kind") not in PREP_KINDS:
+        if not isinstance(group.get("kind"), str) or group["kind"] not in PREP_KINDS:
             errors.append("kind")
         label = text_field(group, errors, "label", 20)
         note = text_field(group, errors, "note", 100)
-        timings = group.get("timings", [])
-        if not isinstance(timings, list) or any(timing not in pharmacy_usage.TIMING_WORDS for timing in timings):
-            errors.append("timings")
-            timings = []
+        timings = clean_timings(group.get("timings", []), errors)
         positions = group.get("positions")
-        if (not isinstance(positions, list) or not positions or len(set(positions)) != len(positions)
-                or any(type(position) is not int or not 1 <= position <= count for position in positions)):
+        if (not isinstance(positions, list) or not positions
+                or any(type(position) is not int or not 1 <= position <= count for position in positions)
+                or len(set(positions)) != len(positions)):
             errors.append("positions")
             positions = []
         bad.extend(f"{where}.{field}" for field in errors)
-        groups.append({"group_no": index, "kind": group.get("kind"), "label": label, "timings": sorted(set(timings)),
+        groups.append({"group_no": index, "kind": group.get("kind"), "label": label, "timings": timings,
                        "note": note, "positions": sorted(positions)})
     return groups
 

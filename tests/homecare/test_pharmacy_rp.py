@@ -446,3 +446,17 @@ def test_the_audit_names_of_the_prescription_series():
     assert homecare_history.kind_label("pharmacy.adopted-drug.add") == "採用薬の追加"
     assert homecare_history.kind_label("pharmacy.usage-preset.reorder") == "用法の候補の並べ替え"
     assert homecare_history.kind_label("pharmacy.source.merge") == "薬局の記録の統合"
+
+
+@pytest.mark.parametrize("section,field,value", [
+    ("lines", "timings", [{}]), ("lines", "line_kind", ["regular"]), ("lines", "started_on", 123),
+    ("prep_groups", "timings", [{}]), ("prep_groups", "kind", ["one_pack"]), ("prep_groups", "positions", [[1]]),
+])
+def test_invalid_nested_input_reports_the_field(ledger, section, field, value):
+    db, actor, pid = ledger
+    values = _new(pid, [_rp_line("合成錠", 1)], prep_groups=[{"group_no": 1, "kind": "one_pack", "positions": [1]}])
+    values[section][0][field] = value
+    with pytest.raises(records.InvalidFields) as exc:
+        rx.create(db, values, actor=actor)
+    assert f"{section}.1.{field}" in exc.value.fields
+    assert not rx.for_patient(db, pid)

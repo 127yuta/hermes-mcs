@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方と調剤グループの入力エラーで修正箇所を通知",
+  "summary": "薬の区分や服用時点、服用開始日、調剤グループの種類や対象行に誤った形式の値が届いた場合、処理を中断した原因の項目を返します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["薬剤と調剤グループで服用時点の検査を共通化しました。保存できる服用時点は従来どおりです。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_rp.py", "mcs/homecare/pharmacy/pharmacy_prescriptions.py"]
+}

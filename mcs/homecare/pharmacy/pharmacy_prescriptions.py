@@ -101,18 +101,16 @@ def _clean_line(line, bad, where):
         row[field] = line.get(field) or None
         if row[field] is not None and not calendar_date(row[field]):
             errors.append(field)
+            row[field] = None
     if row["started_on"] is not None and row["ended_on"] is not None and row["ended_on"] < row["started_on"]:
         errors.extend(("started_on", "ended_on"))
     import pharmacy_usage as _usage
     kind = line.get("line_kind") or ""
-    if kind and kind not in _usage.LINE_KINDS:
+    if not isinstance(kind, str) or kind and kind not in _usage.LINE_KINDS:
         errors.append("line_kind")
-    row["line_kind"] = kind if kind in _usage.LINE_KINDS else ""
-    timings = line.get("timings", [])
-    if not isinstance(timings, list) or any(timing not in _usage.TIMING_WORDS for timing in timings):
-        errors.append("timings")
-        timings = []
-    row["timings"] = json.dumps(sorted({timing for timing in timings if timing in _usage.TIMING_WORDS}), ensure_ascii=False)
+        kind = ""
+    row["line_kind"] = kind
+    row["timings"] = json.dumps(rp.clean_timings(line.get("timings", []), errors), ensure_ascii=False)
     row["per_day"] = line.get("per_day")
     if row["per_day"] is not None and (type(row["per_day"]) is not int or not 1 <= row["per_day"] <= 24):
         errors.append("per_day")
