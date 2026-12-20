@@ -17960,6 +17960,81 @@ async function checkPrescriptionDoPrevious() {
     await settle();
     const next = find(two, node => node.tagName === "button" && /^続けて 合成整形外科 .*をDo$/.test(node.textContent));
     assert.ok(next, "after the save the other source is offered");
+    assert.ok(next && !next.disabled, "another source is available only after saving");
+    const holder = new Element("div");
+    holder.append(two);
+    h.type(two, "合成の再編集", two.querySelector('[name="note"]'));
+    h.review(() => false);
+    await next.onclick(); await settle();
+    assert.match(h.reviews.at(-1).title, /未保存の入力/);
+    assert.ok(holder.querySelector(".rx-form") === two);
+    assert.equal(two.querySelector('[name="note"]').value, "合成の再編集");
+    h.review(() => true);
+    let finishUpdate;
+    h.writes["pharmacy/prescription.update"] = body => new Promise(resolve => {
+      finishUpdate = () => resolve({ok: true, data: {record: {...body.values, patient_id: 1, prescription_id: body.id,
+        version: body.expected_version + 1, entry_method: "copy"}}});
+    });
+    const pendingUpdate = two.onsubmit({preventDefault() {}});
+    await settle();
+    assert.ok(next.disabled, "the current update has not returned");
+    await next.onclick();
+    assert.ok(holder.querySelector(".rx-form") === two);
+    finishUpdate();
+    await pendingUpdate; await settle();
+    const go = two.querySelector(".rx-do-next");
+    assert.ok(go && !go.disabled);
+    // The latest prescription from the first source now has a different ID.
+    sources = [{...refs(previous), prescription_id: 51}, refs(other)];
+    await go.onclick(); await settle();
+    const last = holder.querySelector(".rx-form");
+    assert.equal(last.querySelector('[name="institution"]').value, other.institution);
+    last.querySelector('[name="issued_on"]').value = "2026-12-19";
+    await last.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(last.querySelector(".rx-do-next"), null, "a new ID from the same unlinked source is not offered again");
+
+    // A drug with no name yet can already carry an entered dose.
+    sources = [refs(previous)];
+    const partial = h.run("rxForm")(1, null, () => {});
+    await settle();
+    h.type(partial, "7錠", partial.querySelector('[name="dose"]'));
+    h.review(() => false);
+    await partial.querySelector(".rx-do").onclick();
+    assert.match(h.reviews.at(-1).title, /入力中の内容/);
+    assert.equal(partial.querySelector('[name="dose"]').value, "7錠");
+    h.review(() => true);
+
+    // A replaced draft has not consumed its source. A merged source keeps its identity after a spelling change.
+    sources = [{...refs(previous), effective_source_id: 71}, {...refs(other), effective_source_id: 72}];
+    const switched = h.run("rxForm")(1, null, () => {});
+    holder.replaceChildren(switched);
+    await settle();
+    await switched.querySelector(".rx-do").onclick();
+    h.press(switched, "1"); await settle();
+    await switched.querySelector(".rx-do").onclick(); await settle();
+    switched.querySelector('[name="issued_on"]').value = "2026-12-19";
+    await switched.onsubmit({preventDefault() {}}); await settle();
+    const goBack = switched.querySelector(".rx-do-next");
+    assert.match(goBack.textContent, /合成クリニック/);
+    sources[1] = {...sources[1], institution: "統合後の合成名", prescription_id: 70};
+    await goBack.onclick(); await settle();
+    const back = holder.querySelector(".rx-form");
+    assert.equal(back.querySelector('[name="institution"]').value, previous.institution);
+    back.querySelector('[name="issued_on"]').value = "2026-12-19";
+    await back.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(back.querySelector(".rx-do-next"), null, "the merged source is not offered again");
+
+    // The saved institution can differ from the source chosen for the draft.
+    sources = [refs(previous), refs(other)];
+    const redirected = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await redirected.querySelector(".rx-do").onclick();
+    h.press(redirected, "1"); await settle();
+    h.type(redirected, other.institution, redirected.querySelector('[name="institution"]'));
+    h.type(redirected, other.department, redirected.querySelector('[name="department"]'));
+    redirected.querySelector('[name="issued_on"]').value = "2026-12-19";
+    await redirected.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(redirected.querySelector(".rx-do-next"), null, "neither the chosen nor the saved source is re-offered");
   } finally {sandbox.__realNow = realNow; h.run("Date.now = __realNow; delete globalThis.__realNow"); h.restore();}
 }
 
