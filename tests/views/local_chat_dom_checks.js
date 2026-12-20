@@ -19991,6 +19991,7 @@ function rxWorkspaceHarness({pharmacist = false} = {}) {
       const values = sent.values || {};
       return {ok: true, data: {record: {...values, prescription_id: sent.id ?? 50, patient_id: 1, version: (sent.expected_version ?? 0) + 1,
         lines: values.lines || [], prep_groups: values.prep_groups || [], mixes: values.mixes || [], rp_numbers: (values.lines || []).map(line => line.rp_no),
+        period_confirmed_by: sent.confirm_periods ? 1 : null,
         period_confirmed_at: sent.confirm_periods ? 1797000000 : null, entry_method: values.copied_from ? "copy" : "manual"}}};
     }
     throw new Error(`unexpected write ${op}`);
@@ -20064,7 +20065,8 @@ async function checkPrescriptionPendingRegistration() {
     } finally {h.restore();}
   }
 
-  for (const change of ["none", "actor", "value", "cancelled", "denied", "noKey"]) {
+  for (const change of ["none", "actor", "value", "cancelled", "denied", "noKey",
+      "missingActor", "wrongActor", "missingTime", "zeroTime", "storage_unavailable", "access_log_unavailable"]) {
     const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
     try {
       const key = "00000000-0000-4000-8000-000000000001";
@@ -20076,7 +20078,17 @@ async function checkPrescriptionPendingRegistration() {
       await settle();
       let finish;
       h.writes["pharmacy/prescription.create"] = async sent => {
-        if (h.created().length === 1) return {unknown: true};
+        if (h.created().length === 1) {
+          if (["missingActor", "wrongActor", "missingTime", "zeroTime"].includes(change)) {
+            return {ok: true, data: {record: {...sent.values, prescription_id: 50, version: 1,
+              period_confirmed_by: change === "missingActor" ? undefined : change === "wrongActor" ? 9 : 1,
+              period_confirmed_at: change === "missingTime" ? undefined : change === "zeroTime" ? 0 : 1000}}};
+          }
+          return {unknown: true};
+        }
+        if (change.endsWith("_unavailable") && h.created().length === 2) {
+          return {ok: false, status: 503, data: {error: change}};
+        }
         if (change === "cancelled") return {ok: false, data: {error: "version_conflict"}};
         if (change === "denied") return {ok: false, data: {error: "invalid_fields", request_key_unused: true, fields: ["issued_on"]}};
         return new Promise(resolve => {finish = () => resolve({ok: true, data: {record: {...sent.values, version: 2,
@@ -20096,7 +20108,7 @@ async function checkPrescriptionPendingRegistration() {
       assert.match(original.request_key, /^[0-9]{13}-00000000-0000-4000-8000-000000000001$/);
       if (change === "actor") h.model.actor = 9;
       if (change === "value") h.type(form, "2", form.grid.rows()[0].inputs.amount);
-      const retrying = retry.onclick();
+      let retrying = retry.onclick();
       await settle();
       if (change === "actor" || change === "value") {
         await retrying;
@@ -20106,13 +20118,23 @@ async function checkPrescriptionPendingRegistration() {
       }
       assert.deepEqual(h.created()[1][1], original, "same patient, allergy review, period choice, amounts and key");
       assert.equal(h.reviews.length, 1);
-      if (change === "none") {
+      const succeeds = !["cancelled", "denied"].includes(change);
+      if (succeeds) {
+        if (change.endsWith("_unavailable")) {
+          await retrying;
+          assert.ok(!retry.hidden && !retry.disabled && save.disabled);
+          assert.equal(saved.length, 0);
+          assert.equal(h.created().length, 2);
+          retrying = retry.onclick();
+          await settle();
+          assert.deepEqual(h.created()[2][1], original);
+        }
         await retry.onclick();
-        assert.equal(h.created().length, 2);
+        assert.equal(h.created().length, change.endsWith("_unavailable") ? 3 : 2);
         finish();
       }
       await retrying;
-      assert.equal(saved.length, change === "none" ? 1 : 0);
+      assert.equal(saved.length, succeeds ? 1 : 0);
       assert.equal(save.disabled, change === "cancelled", "only a definite rollback lets the user edit an unregistered draft");
       assert.ok(retry.hidden);
       if (change === "none") {

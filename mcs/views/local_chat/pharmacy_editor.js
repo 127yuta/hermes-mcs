@@ -283,6 +283,9 @@ function rxProfession() {
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   return !!staff?.active && staff.qualifications?.includes("pharmacy.pharmacist");
 }
+function rxPeriodConfirmed(record, actor) {
+  return record.period_confirmed_by === actor && Number.isFinite(record.period_confirmed_at) && record.period_confirmed_at > 0;
+}
 function rxConfirmation(patientId, record, onSaved, form, lock = null) {
   const area = el("div", null, "rx-period-status");
   if (record.period_confirmed_at) {
@@ -318,8 +321,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null) {
       const {record: saved} = await hcPost("pharmacy/prescription.confirm-periods",
         {id: record.prescription_id, expected_version: record.version, ...review}, {verify: ({record: item}) =>
           item?.prescription_id === record.prescription_id && item.patient_id === patientId &&
-          Number.isSafeInteger(item.version) && item.version > record.version &&
-          item.period_confirmed_by === actor && Number.isFinite(item.period_confirmed_at)});
+          Number.isSafeInteger(item.version) && item.version === record.version + 1 && rxPeriodConfirmed(item, actor)});
       label.textContent = "服用期間を確定しました。";
       if (confirm.isConnected) await refreshAfterWrite(() => onSaved(saved));
     } catch (error) {
@@ -1042,7 +1044,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const send = async approved => {
     const {op, body, checked} = approved;
     try {
-      const result = await saveRecord(op, body, "prescription_id", current, patientId, record => rxMatchesReview(record, checked));
+      const result = await saveRecord(op, body, "prescription_id", current, patientId, record =>
+        rxMatchesReview(record, checked) && (!body.confirm_periods || rxPeriodConfirmed(record, approved.actor)));
       current = result.record;
       pending = null;
       blocked = false;
@@ -1057,7 +1060,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!pending && !(error.code === "outcome_unknown" && body.request_key)) return reportFailure(error);
       pending = approved;
       blocked = true;
-      resend.hidden = error.code !== "outcome_unknown";
+      resend.hidden = !["outcome_unknown", "storage_unavailable", "access_log_unavailable"].includes(error.code);
       message.dataset.tone = "warn";
       message.textContent = resend.hidden ? "再送できません。処方履歴で登録結果を確認してください。" :
         "登録結果が不明です。通信の回復後に再送してください。";
