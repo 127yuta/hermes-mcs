@@ -2478,6 +2478,13 @@ function boardStatus(person) {
   const marked = person.days.some(day => day.marks.length);
   return {person, marked, incomplete, missing, uncertain: incomplete || missing.length > 0};
 }
+// Compact boards hide days without marks. Keep the coverage gap beside the name.
+function appendBoardCoverage(name, missing) {
+  if (!missing.length) return;
+  const start = dayLabel(missing[0]), end = dayLabel(missing[missing.length - 1]);
+  const period = missing.length === 1 ? start : `${start}〜${end}`;
+  name.append(el("p", `${period}は取得未確認`, "board-coverage board-compact"));
+}
 function boardRow({person, marked, incomplete, missing}) {
   const row = el("tr"), name = el("th");
   row.setAttribute("role", "row"); name.scope = "row"; name.setAttribute("role", "rowheader");
@@ -2488,11 +2495,7 @@ function boardRow({person, marked, incomplete, missing}) {
   if (person.is_archived) name.append(chip("アーカイブ", "muted"));
   if (person.status) name.append(el("div", person.status, "board-status"));
   if (incomplete) name.append(chip(fetchStateLabel(person.fetch_state), "warn"));
-  if (missing.length) {
-    const start = dayLabel(missing[0]), end = dayLabel(missing[missing.length - 1]);
-    const period = missing.length === 1 ? start : `${start}〜${end}`;
-    name.append(el("p", `${period}は取得未確認`, "board-coverage board-compact"));
-  }
+  appendBoardCoverage(name, missing);
   if (!incomplete && !missing.length && !marked) name.append(el("p", "この期間に表示する印はありません。", "hc-quiet board-compact"));
   row.append(name, ...person.days.map(day => boardDay(person, day)));
   return row;

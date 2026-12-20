@@ -9896,6 +9896,11 @@ async function checkFacilityBoard() {
   const summary = content(view.querySelector(".facility-board-summary"));
   assert.match(summary, /確認項目あり 1人（2件）[\s\S]*うち緊急 1人[\s\S]*未集計 2人[\s\S]*不在 1人/);
   assert.doesNotMatch(summary, /次の施設訪問/);
+  const partiallyCovered = run(`facilityBoardRow({...boardData.items[1], days: boardData.items[1].days.map(
+    (day, i) => i === 4 || i === 5 ? {...day, state: "unverified"} : day)})`);
+  assert.match(content(partiallyCovered.querySelector(".board-coverage")), /11\/1.*〜11\/2.*取得未確認/);
+  assert.equal(run('facilityBoardRow(boardData.items[1])').querySelector(".board-coverage"), null);
+  assert.equal(run('facilityBoardRow({...boardData.items[2], waiting: null})').querySelector(".board-coverage").textContent, "取得不足");
   // The meaning of 取得不足 shows because a resident has it; 未確認 does not appear on this board.
   assert.match(text, /「取得不足」は一部または全部が未取得です。未集計の方は確認項目の件数に含みません。/);
   assert.doesNotMatch(text, /「未確認」/);

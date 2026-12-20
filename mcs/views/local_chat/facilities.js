@@ -368,6 +368,9 @@ function facilityBoardRow(row, facility = null, ambiguous = false) {
   if (row.next_visit) name.append(el("div", `次回訪問 ${dayLabel(row.next_visit)}`, "board-status"));
   tr.append(name);
   if (row.days?.length) {
+    const {missing, incomplete} = boardStatus(row);
+    appendBoardCoverage(name, missing);
+    if (incomplete && row.waiting == null) name.append(el("p", "取得不足", "board-coverage board-compact"));
     const subject = {...row, patient_name: ambiguous ? `${title}（患者ID ${row.patient_id}）` : title};
     tr.append(...row.days.map(day => boardDay(subject, day)));
   } else tr.append(facilityRowGuide(row, facility));
