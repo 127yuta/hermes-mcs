@@ -293,12 +293,12 @@ class GovernedExporter:
         return entry
 
     def deliver(self, envelope: dict, sink: LocalSink,
-                auth_path=None) -> dict:
+                auth_path=None, *, implicit_legacy_sink=False) -> dict:
         """One governed delivery attempt — idempotent, fail-held."""
         with self._locked():
-            return self._deliver(envelope, sink, auth_path)
+            return self._deliver(envelope, sink, auth_path, implicit_legacy_sink)
 
-    def _deliver(self, envelope, sink, auth_path):
+    def _deliver(self, envelope, sink, auth_path, implicit_legacy_sink):
         eid = None
         auth = None
         try:
@@ -313,6 +313,11 @@ class GovernedExporter:
             _require_authorized_envelope(envelope, auth, now)
             prior = self._journal(eid)
             if prior and prior["status"] != "refused":
+                # An omitted legacy transport can report a pending handoff.
+                # Keep the original root and intent checks before returning held.
+                if (implicit_legacy_sink and prior["status"] in ("sent", "held")
+                        and prior.get("sink_kind") == "handoff"):
+                    sink = HandoffSink(sink.root)
                 _require_sink_binding(prior, sink)
             # The owned copy is not handed to the sink until after the reservation below.
             intent = export_contract.export_intent_hash(envelope)
