@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "在宅機能へ操作者と閲覧範囲を引き継ぐ",
+  "summary": "処方のプレビューや保存で、ログイン中の職員と閲覧できる部屋の範囲を同じ方法で確認できるようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "入力した担当者とログイン中の職員を分けて扱います。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "tests/homecare/test_homecare_composition.py"
+  ]
+}
