@@ -7915,6 +7915,28 @@ async function checkAbsenceCancelAndUndo() {
   assert.match(content(question.controls[0]), /10:15/);
   assert.match(content(question.controls[2]), /12\/20.*巡回が実施済みか取り消し済みです/);
   assert.deepEqual(posted, [], "the plan alone writes nothing");
+  const beforeItems = plan.items;
+  plan.items = [{...visits[0], revertible: true}, {...visits[0], visit_id: 2, revertible: false,
+    status: "done", skip_reason: "already_done", actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1}];
+  await undo();
+  assert.match(content(question.controls[0]), /10:15.*訪問番号 1/);
+  assert.match(content(question.controls[2]), /10:15.*訪問番号 2.*実施済みです.*実際 23:40〜翌 00:25/);
+  assert.doesNotMatch(content(run('visitReviewList([{date: "2026-12-11"}], "追加する訪問日")')), /訪問番号/);
+  question = null;
+  plan.items = [plan.items[0]];
+  await undo();
+  assert.match(content(body), /最新の記録を確認できません/);
+  plan.items = beforeItems;
+  preview = {absence};
+  await cancel();
+  assert.doesNotMatch(content(body), /対象となる訪問予定はありません/);
+  assert.equal(question, null); assert.deepEqual(posted, []);
+  const priorBatches = batches;
+  batches = {};
+  await reload();
+  assert.match(content(body), /取り消し履歴を読み込めませんでした/);
+  batches = priorBatches;
+  await reload();
   accept = true;
   await undo();
   assert.deepEqual(posted[0], ["api/hc/visit-batch.revert", {id: 9, expected_digest: "a".repeat(64), actor: 1}]);

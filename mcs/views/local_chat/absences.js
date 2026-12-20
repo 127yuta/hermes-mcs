@@ -45,12 +45,17 @@ function samePeriod(row, period) {
   return period?.absence_id === row.absence_id && period.version === row.version;
 }
 const changedPeriod = () => ({notice: "不在の記録が変わりました。期間を読み直してください。", stale: true});
+function completeVisitPreview(visits, count) {
+  return Array.isArray(visits) && visits.length === count &&
+    visits.every(visit => Number.isSafeInteger(visit?.visit_id) && visit.visit_id > 0);
+}
 async function cancelAbsenceVisits(patient, row) {
   const preview = await api("hc/absence-visits", {absence: row.absence_id});
   if (!samePeriod(row, preview.absence)) return changedPeriod();
   const {visits, count, digest} = preview;
+  if (!completeVisitPreview(visits ?? [], count)) throw new Error("preview");
   if (!count) return {notice: "期間内に取り消しの対象となる訪問予定はありません。"};
-  if (visits?.length !== count || !digest) throw new Error("preview");
+  if (!digest) throw new Error("preview");
   const span = `${dayLabel(preview.first_date)} 〜 ${dayLabel(preview.last_date)}`;
   const scope = preview.open_ended ? `最終日が未定のため、${dayLabel(row.started_on)}以降の訪問予定がすべて対象です。` :
     "開始日と最終日の予定も対象です。";
@@ -67,8 +72,11 @@ async function cancelAbsenceVisits(patient, row) {
 async function restoreAbsenceVisits(patient, row, batch) {
   const plan = await api("hc/visit-batch", {id: batch.batch_id, plan: 1});
   if (!samePeriod(row, plan.absence)) return changedPeriod();
+  if (!completeVisitPreview(plan.items, batch.item_count) || plan.items.some(item => typeof item.revertible !== "boolean") ||
+      (plan.batch && plan.batch.batch_id !== batch.batch_id)) throw new Error("preview");
   const restore = plan.items.filter(item => item.revertible), skipped = plan.items.filter(item => !item.revertible);
-  const reason = item => `${visitWhen(item)}　${BATCH_SKIPS[item.skip_reason] || "戻せない状態です"}`;
+  const reason = item => [visitWhen(item), `訪問番号 ${item.visit_id}`, BATCH_SKIPS[item.skip_reason] || "戻せない状態です",
+    visitActualText(item)].filter(Boolean).join("　");
   if (!restore.length) return {notice: ["元に戻せる訪問予定はありません。", ...skipped.map(reason)].join("\n")};
   if (!plan.digest) throw new Error("preview");
   const controls = [visitReviewList(restore, "元に戻す訪問予定")];
@@ -134,9 +142,10 @@ async function patientAbsences(box, patientId, reload, current, initial = null, 
   } else {
     const history = await api("hc/visit-batches", {patient: patientId, kind: "core.absence"}).catch(() => null);
     if (!current()) return;
-    if (!history) rows.push(readProblem("訪問予定の取り消し履歴を読み込めませんでした。", null, reload));
     const grouped = new Map(periods.map(period => [period.absence_id, []]));
-    for (const batch of history?.items || []) grouped.get(batch.absence_id)?.push(batch);
+    if (Array.isArray(history?.items) && history.items.every(item => item?.batch_id && item.absence_id)) {
+      for (const batch of history.items) grouped.get(batch.absence_id)?.push(batch);
+    } else rows.push(readProblem("訪問予定の取り消し履歴を読み込めませんでした。", null, reload));
     for (const period of periods) rows.push(absenceEntry(data.patient, period, grouped.get(period.absence_id), reload, refreshVisits));
   }
   if (!preserveEditors(box, reload, "不在期間")) box.replaceChildren(...rows);

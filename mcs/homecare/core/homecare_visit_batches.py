@@ -30,7 +30,7 @@ def batch(db, batch_id):
     answer = dict(row)
     answer["items"] = [dict(item) for item in db.execute(
         "SELECT i.*, v.visit_date, v.start_time, v.status, v.kind, v.staff_id, v.version AS current_version, "
-        "r.status AS round_status, p.name AS patient_name "
+        "v.actual_start_time, v.actual_end_time, v.actual_end_next_day, r.status AS round_status, p.name AS patient_name "
         "FROM visit_batch_items i JOIN visits v USING(visit_id) JOIN patients p USING(patient_id) "
         "LEFT JOIN visit_rounds r ON r.round_id=v.round_id "
         "WHERE batch_id=? ORDER BY item_order", (batch_id,))]
@@ -155,11 +155,12 @@ def revert_plan(db, registry, batch_id):
     rows = []
     for item in current["items"]:
         reason = None
-        if item["current_version"] != item["after_version"]:
+        if item["status"] == "done":
+            # Recording a completed visit also changes its version. Show the more specific reason.
+            reason = "already_done"
+        elif item["current_version"] != item["after_version"]:
             # This also covers an item an earlier partial revert of the same batch already restored.
             reason = "changed_after_batch"
-        elif item["status"] == "done":
-            reason = "already_done"
         elif item["round_status"] not in (None, "planned"):
             reason = "round_not_planned"
         elif item["operation"] == "update":
