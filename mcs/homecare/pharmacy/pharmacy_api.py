@@ -803,6 +803,7 @@ def _register_prescription(db, body, ctx):
         raise InvalidFields(["confirm_periods"])
     with transaction(db):
         record = prescriptions.create_tx(db, body.get("values"), actor=ctx.actor,
+                                         expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
                                          expected_source_version=body.get("expected_source_version"),
                                          expected_previous_key=body.get("expected_previous_key"),
                                          expected_allergies_digest=_allergies_review(body),
@@ -822,12 +823,14 @@ def _write_prescription_preview(db, body, op, ctx):
     date after its own lines and the difference from the partner a save would be compared with. Nothing is saved."""
     edited = body.get("id")
     draft = prescriptions.draft(db, body.get("values"), prescription_id=None if edited in (None, "") else _id(edited),
+                                expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
                                 expected_previous_key=body.get("expected_previous_key"))
     subject = {**draft, "prescription_id": draft["prescription_id"] or _DRAFT_ID}
     selection = copying.select_comparison(db, subject)
     previous = selection["previous"]
     return {"lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
+            "header": {field: draft[field] for field in prescriptions.HEADER_FIELDS}, "digest": draft["digest"],
             "rp_numbers": draft["rp_numbers"], "unverified_products": draft["unverified_products"],
             "expected_next": None if draft["prescription_kind"] == "temporary"
             else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"]),
@@ -847,6 +850,7 @@ def _prescription_review(body):
 def _write_prescription_update(db, body, op, ctx):
     with transaction(db):
         record = prescriptions.update_tx(db, _id(body.get("id")), body.get("values"),
+                                         expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
                                          expected_allergies_digest=_allergies_review(body),
                                          actor=ctx.actor, **_prescription_review(body))
         return _prescription_result(db, record)

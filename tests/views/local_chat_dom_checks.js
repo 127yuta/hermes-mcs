@@ -19671,7 +19671,12 @@ async function rxFillLine(h, form, line = rxElectronicLine(), row = form.grid.ro
   return row;
 }
 function rxChecked({values}, fields = {}) {
-  return {ok: true, data: {lines: values.lines, prep_groups: values.prep_groups, mixes: values.mixes,
+  const header = {patient_id: values.patient_id || 1};
+  for (const key of ["issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note"]) {
+    header[key] = values[key]?.trim() || (key === "received_at" ? null : "");
+  }
+  return {ok: true, data: {header, digest: "b".repeat(64), lines: values.lines.map(line => ({...line, timings: [...line.timings].sort()})),
+    prep_groups: values.prep_groups, mixes: values.mixes,
     rp_numbers: values.lines.map(line => line.rp_no), unverified_products: [], expected_next: null,
     comparison_state: "none", unchosen: [], previous: null, differences: [], ...fields}};
 }
@@ -21079,6 +21084,68 @@ async function checkPrescriptionDailyAndKind() {
     assert.ok(saved.amountCheck);
     await form.onsubmit({preventDefault() {}});
     assert.equal(h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkPrescriptionReviewConsistency() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => assert.fail("a mismatched receipt cannot close the form"));
+    await settle();
+    h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+    const row = await rxFillLine(h, form, rxElectronicLine("合成薬一"));
+    const send = () => form.onsubmit({preventDefault() {}});
+    const note = form.querySelector(".rx-next").querySelector(".state-note");
+    for (const change of [
+      data => {data.header.patient_id = 2;}, data => {data.header.prescriber = "合成医";},
+      data => {data.digest = "";}, data => {data.lines[0].days++;},
+      data => {data.lines[0].dosage.amount = "2";}, data => {data.lines[0].dosage.potency = "2";},
+      data => {data.lines[0].direction.supplements = [{kind: "6", text: "左"}];},
+      data => {data.lines[0].dosage.single = "1/2";}, data => {data.lines[0].dosage.portions = ["1", "1"];},
+      data => {data.prep_groups = [{kind: "one_pack", positions: [1]}];}, data => {data.mixes = null;},
+    ]) {
+      h.writes["pharmacy/prescription.preview"] = sent => {
+        const reply = rxChecked(sent);
+        change(reply.data);
+        return reply;
+      };
+      await send();
+      assert.match(content(note), /確認結果が入力と一致しません/);
+      assert.equal(h.reviews.length, 0);
+      assert.equal(h.created().length, 0);
+    }
+    assert.equal(row.inputs.amount.value, "1");
+    delete h.writes["pharmacy/prescription.preview"];
+    h.writes["pharmacy/prescription.create"] = sent => {
+      assert.equal(sent.expected_digest, "b".repeat(64));
+      return {ok: false, data: {error: "invalid_fields", fields: ["expected_digest"], request_key_unused: true}};
+    };
+    await send();
+    assert.match(content(note), /照合結果.*もう一度確認/);
+    assert.equal(h.reviews.length, 1);
+    assert.equal(row.inputs.drug_name.value, "合成薬一");
+    h.writes["pharmacy/prescription.create"] = sent => ({ok: true, data: {record: {...sent.values, prescription_id: 10,
+      patient_id: 1, version: 1, department: "別の診療科"}}});
+    await send();
+    assert.equal(h.reviews.length, 2);
+    assert.equal(h.created().length, 2);
+    assert.match(content(note), /登録できたか確認できません|登録結果が不明/);
+    assert.ok(h.run("hasEditors")(form));
+
+    const same = h.run("rxSamePrescriptionLine");
+    const input = rxElectronicLine("合成散", {amount: "０２．００", unit: "ｍｇ", single: "０２／０３"});
+    input.dosage.conversion = "000.0123450";
+    input.dosage.standard_unit = "ｇ";
+    const cleaned = {...input, dosage: {...input.dosage, amount: "2", unit: "mg", single: "2/3",
+      standard_unit: "g", conversion: "0.01235"}};
+    assert.equal(same(cleaned, input), true);
+    const slots = ["morning", "noon", "evening"];
+    assert.equal(same({...cleaned, timings: [...slots].sort()}, {...input, timings: slots}), true);
+    assert.equal(same({...cleaned, timings: ["evening"]}, {...input, timings: slots}), false);
+    assert.deepEqual(slots, ["morning", "noon", "evening"]);
+    assert.equal(same({...cleaned, dosage: {...cleaned.dosage, conversion: "0.01234"}}, input), false);
+    assert.equal(h.run("rxReviewedAmount")("9.999995", true), "10");
+    assert.equal(h.run("rxReviewedAmount")("0.000005", true), "0.00001");
   } finally {h.restore();}
 }
 
@@ -24031,6 +24098,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowsKeepFilledValues", checkPrescriptionRowsKeepFilledValues);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsEditAfterMove", checkUsagePresetsEditAfterMove);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDailyAndKind", checkPrescriptionDailyAndKind);
+  if (pharmacyLoaded) await collectCheck("処方の入力・確認・保存の一致", checkPrescriptionReviewConsistency);
   if (pharmacyLoaded) await collectCheck("処方の分量内訳", checkPrescriptionAmountDetails);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMenusAndPanels", checkPrescriptionMenusAndPanels);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOutlookComparison", checkPrescriptionOutlookComparison);

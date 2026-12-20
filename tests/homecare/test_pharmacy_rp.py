@@ -509,6 +509,51 @@ def test_the_preview_of_a_correction_compares_with_the_partner_its_save_will_hav
                            actor=actor, registry=REGISTRY)
 
 
+def test_review_covers_normalized_header_doses_and_verification_in_both_writes(ledger, monkeypatch):
+    import drug_catalog
+    db, actor, pid = ledger
+
+    def send(action, **body):
+        return pharmacy_api.write(db, "prescription." + action, body, actor=actor, registry=REGISTRY)
+
+    values = _new(pid, [_rp_line("合成薬", 1, amount="１．０")], note=" 合成 ")
+    known = {"690000001": {"name": "合成薬", "unit": "錠"}}
+    monkeypatch.setattr(drug_catalog, "lookup_many", lambda cfg, codes: known)
+    preview = send("preview", values=values)
+    assert preview["header"]["note"] == "合成" and preview["header"]["patient_id"] == pid
+    assert preview["header"]["received_at"] is None and preview["unverified_products"] == []
+    digest = preview["digest"]
+    equivalent = dict(values, lines=[_rp_line("合成薬", 1)], note="合成")
+    assert len(digest) == 64 and digest == send("preview", values=equivalent)["digest"]
+    before = _counts(db, "pharmacy_prescriptions", "pharmacy_rx_sources", "audit_events")
+    for changed in (dict(values, department="合成科"), dict(values, lines=[_rp_line("合成薬", 1, amount="2")]),
+                    dict(values, lines=[_rp_line("合成薬", 1, supplements=[{"kind": "6", "text": "左"}])])):
+        with pytest.raises(records.InvalidFields) as raised:
+            send("create", values=changed, expected_digest=digest)
+        assert raised.value.fields == ["expected_digest"]
+    known.clear()
+    for old in (digest, None, ""):
+        with pytest.raises(records.InvalidFields) as raised:
+            send("create", values=values, expected_digest=old)
+        assert raised.value.fields == ["expected_digest"]
+    assert _counts(db, "pharmacy_prescriptions", "pharmacy_rx_sources", "audit_events") == before
+    checked = send("preview", values=values)
+    assert checked["unverified_products"] == [1] and checked["digest"] != digest
+    new = send("create", values=equivalent, expected_digest=checked["digest"])["record"]
+    assert new["lines"] == checked["lines"]
+    edit = {"id": new["prescription_id"], "expected_version": new["version"], "values": {"note": "訂正"}}
+    change = send("preview", **edit)
+    with pytest.raises(records.InvalidFields):
+        send("update", **edit, expected_digest=checked["digest"])
+    assert rx.prescription(db, edit["id"]) == new
+    assert send("update", **edit, expected_digest=change["digest"])["record"]["note"] == "訂正"
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        send("preview", **edit)
+    voided = rx.void(db, edit["id"], "entry_error", "", expected_version=new["version"] + 1, actor=actor)
+    with pytest.raises(ValueError, match="prescription_voided"):
+        send("preview", **{**edit, "expected_version": voided["version"]})
+
+
 def test_the_preview_pairs_a_brand_change_as_the_saved_comparison_does(ledger, monkeypatch):
     # #630: the saved comparison pairs a brand change through the approved dictionary; the preview the
     # workspace shows while typing must name the same difference, not a stop and an add.

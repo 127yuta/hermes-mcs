@@ -217,26 +217,51 @@ function rxProblems(form, serverFields = []) {
   }
   return [...issues.values()];
 }
-// A stale or mixed response must never be shown in a different prescription's review.
-function rxSamePrescriptionLine(line, input) {
-  return Boolean(line?.dosage?.amount && line.dosage.unit && line.dosage.potency &&
-    line.direction?.code && line.direction.form && Array.isArray(line.direction.supplements) &&
-    ["drug_name", "drug_code", "code_system", "rp_no", "usage", "line_kind"].every(key => line[key] === input[key]) &&
-    line.direction.code === input.direction?.code && line.direction.form === input.direction?.form &&
-    line.direction.edition === input.direction?.edition);
+// Compare the actual data, not JSON member order. The receipt is read back from the ledger.
+function rxEqual(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
+      Array.isArray(left) !== Array.isArray(right)) return false;
+  const fields = Object.keys(left);
+  return fields.length === Object.keys(right).length &&
+    fields.every(key => Object.hasOwn(right, key) && rxEqual(left[key], right[key]));
 }
-// The preview and the receipt are normalized by the same server code. Field order
-// in a JSON object can differ between a calculation and a database read.
+function rxSameHeader(header, input, patientId) {
+  return header?.patient_id === patientId && RX_FORM.every(([key]) => {
+    const value = input[key];
+    return key === "received_at" && (value === null || value === "") ? header[key] === null || header[key] === "" :
+      typeof value === "string" && header[key] === value.trim();
+  });
+}
+// The server validates the numbers. Allow only its spelling changes and the prescribed
+// rounding of 211. Compare as strings, including each of the doses and both sides of a fraction.
+function rxReviewedAmount(value, coefficient = false) {
+  if (!/^[0-9０-９]+(?:[.．/／][0-9０-９]+)?$/.test(value)) return value;
+  const text = value.normalize("NFKC");
+  if (text.includes("/")) return text.split("/").map(part => part.replace(/^0+(?=\d)/, "")).join("/");
+  const [whole, tail = ""] = text.split(".");
+  const head = whole.replace(/^0+(?=\d)/, "");
+  if (coefficient && tail.length > 5) {
+    const digits = String(BigInt(head + tail.slice(0, 5)) + (tail[5] >= "5" ? 1n : 0n)).padStart(6, "0");
+    return rxReviewedAmount(digits.slice(0, -5) + "." + digits.slice(-5));
+  }
+  const fraction = tail.replace(/0+$/, "");
+  return fraction ? head + "." + fraction : head;
+}
+function rxSamePrescriptionLine(line, input) {
+  if (!line?.direction?.code || !line.dosage?.amount || !line.dosage.unit || !line.dosage.potency) return false;
+  const {dosage, ...fields} = input;
+  // Only these checkboxes are a set. The display order differs from the ledger's sorted keys.
+  fields.timings = [...fields.timings].sort();
+  if (!Object.keys(fields).every(key => rxEqual(line[key], fields[key]))) return false;
+  return rxEqual(line.dosage, {...dosage, amount: rxReviewedAmount(dosage.amount),
+    unit: dosage.unit.normalize("NFKC"), standard_unit: dosage.standard_unit.normalize("NFKC"),
+    conversion: rxReviewedAmount(dosage.conversion, true), single: rxReviewedAmount(dosage.single),
+    portions: dosage.portions.map(value => rxReviewedAmount(value))});
+}
 function rxMatchesReview(record, checked) {
-  const equal = (left, right) => {
-    if (left === right) return true;
-    if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
-        Array.isArray(left) !== Array.isArray(right)) return false;
-    const fields = Object.keys(left);
-    return fields.length === Object.keys(right).length &&
-      fields.every(key => Object.hasOwn(right, key) && equal(left[key], right[key]));
-  };
-  return ["lines", "prep_groups", "mixes"].every(key => equal(record[key], checked[key]));
+  return rxSameHeader(checked.header, record, record.patient_id) &&
+    ["lines", "prep_groups", "mixes"].every(key => rxEqual(record[key], checked[key]));
 }
 // The lines a form would save (the server takes them in this shape).
 function rxLines(form) {return form.grid.collect().lines;}
@@ -448,7 +473,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
   let previewTimer = null, previewTurn = 0;
   const values = plan => ({...formValues(form, RX_FORM), ...grid.collect(plan)});
-  const asRequest = input => current ? {id: current.prescription_id, values: input} : {
+  const asRequest = input => current ? {id: current.prescription_id, expected_version: current.version, values: input} : {
     values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom.id} : {})},
     ...(copiedFrom ? {expected_source_version: copiedFrom.version} : {}),
     ...(selectedSource ? {expected_previous_key: rxDoSourceKey(selectedSource)} : {}),
@@ -465,7 +490,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
           HC_ERRORS[data?.error] || "処方の内容を確認できません。";
         throw Object.assign(new Error(reason), {code: data?.error, fields: Array.isArray(data?.fields) ? data.fields : []});
       }
-      if (!Array.isArray(data?.lines) || data.lines.length !== input.lines.length ||
+      if (!rxSameHeader(data?.header, input, patientId) || typeof data.digest !== "string" || !/^[a-f0-9]{64}$/.test(data.digest) ||
+          !rxEqual(data.prep_groups, input.prep_groups) || !rxEqual(data.mixes, input.mixes) ||
+          !Array.isArray(data.lines) || data.lines.length !== input.lines.length ||
           !Array.isArray(data.unverified_products) || data.unverified_products.some(index =>
             !Number.isInteger(index) || index < 1 || index > input.lines.length) ||
           data.lines.some((line, i) => !rxSamePrescriptionLine(line, input.lines[i]))) {
@@ -949,10 +976,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
         return;
       }
       const op = current ? "pharmacy/prescription.update" : "pharmacy/prescription.create";
-      const body = current ? {...asRequest(input), expected_version: current.version, ...review} : {
+      const body = current ? {...asRequest(input), ...review} : {
         ...asRequest(input), expected_patient_version: review.expected_patient_version,
         ...(review.expected_allergies_digest ? {expected_allergies_digest: review.expected_allergies_digest} : {}),
       };
+      body.expected_digest = checked.digest;
       if (!current && choice?.confirm) body.confirm_periods = true;
       const key = !current && newRequestKey();
       const at = Date.now();
@@ -972,6 +1000,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (error.code === "version_conflict") {
       if (!current && !copiedFrom) message.textContent = "患者情報が変わったため、登録していません。入力は残っています。";
       recheckPatient();
+    }
+    if (error.fields?.includes("expected_digest")) {
+      message.textContent = "処方内容か薬品の照合結果が変わりました。保存せずに入力を残しました。もう一度確認してください。";
+      changed();
     }
     if (error.fields?.includes("request_key")) message.textContent = "受付番号を照合できません。端末の日時と登録済みの処方を確認してください。";
     lock(false);
