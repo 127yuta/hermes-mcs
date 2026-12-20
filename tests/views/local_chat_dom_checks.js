@@ -24446,6 +24446,28 @@ async function checkPrescriptionPrepFollows() {
     await replaced.onsubmit({preventDefault() {}});
     await settle();
     assert.equal(carry(h.reviews.at(-1)), undefined, "saving the same drug again does not ask twice");
+
+    for (const insert of [false, true]) {
+      const supplements = [{kind: "2", text: "合成包装"}, {kind: "4", text: "合成粉砕"}];
+      const source = rxPreviousRecord({period_confirmed_at: null, lines: [rxElectronicLine("見本錠A", {supplements})],
+        rp_numbers: [1], prep_groups: [], mixes: []});
+      const edit = h.run("rxForm")(1, source, () => {});
+      const original = edit.grid.rows()[0];
+      const drug = insert ? edit.grid.insertRow(edit.grid.rpOf(original)) : original;
+      if (insert) edit.grid.removeRow(original);
+      const nextDrug = rxElectronicLine("見本錠B", {drug_code: "690000002"});
+      for (const key of ["drug_name", "code_system", "drug_code"]) h.type(edit, nextDrug[key], drug.inputs[key]);
+      for (const key of ["amount", "unit", "potency"]) h.type(edit, nextDrug.dosage[key], drug.inputs[key]);
+      if (drug.amountCheck && !drug.amountCheck.hidden) drug.amountCheck.onclick();
+      await settle();
+      const count = h.updated().length;
+      await edit.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.updated().length, count, "supplements require approval on a different drug");
+      const review = h.reviews.at(-1);
+      assert.ok(carry(review)?.required && !carry(review).checked);
+      assert.match(JSON.stringify(review.fields), /見本錠B.*一包化 合成包装.*粉砕 合成粉砕/);
+    }
   } finally {h.restore();}
 }
 

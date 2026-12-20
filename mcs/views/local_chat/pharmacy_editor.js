@@ -833,13 +833,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const fields = [];
     rows.forEach((row, index) => {
       const was = row.line, line = input.lines[index];
-      if (!was.drug_name || (was.drug_name === line.drug_name && (was.drug_code || null) === line.drug_code &&
-          (was.code_system || null) === line.code_system)) return;
-      const carried = rxPrepDetails({...line, drug_code: null, comment: line.comment === was.comment ? line.comment : ""}, index + 1, input);
+      if (was.drug_name === line.drug_name && (was.drug_code || null) === line.drug_code &&
+          (was.code_system || null) === line.code_system) return;
+      const carried = was.drug_name ? rxPrepDetails({...line, drug_code: null, comment: line.comment === was.comment ? line.comment : ""}, index + 1, input) : [];
+      const original = grid.rpOf(row).originalSupplements;
+      for (const item of line.direction.supplements) {
+        if (["2", "4"].includes(item.kind) && original.some(old => old.kind === item.kind && old.text === item.text)) {
+          carried.push(RX_EP_SUPPLEMENTS[item.kind] + " " + item.text);
+        }
+      }
       if (!carried.length) return;
       const label = drug => [drug.drug_name, rxPublicDrugCode(drug)].filter(Boolean).join("　");
-      const change = label(was) === label(line) ? label(line) + "（同名の別製品）" : label(was) + " → " + label(line);
-      fields.push([`剤${line.rp_no}　${change}`, carried.join("／")]);
+      const change = !was.drug_name ? label(line) : label(was) === label(line) ? label(line) + "（同名の別製品）" : label(was) + " → " + label(line);
+      fields.push([`剤${line.rp_no}　引継ぎ`, change + "　" + carried.join("／")]);
     });
     return fields;
   }
@@ -965,8 +971,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const carry = carried.length ? el("input", null, "", {type: "checkbox", name: "carry_prep", required: true}) : null;
       if (carry) {
         details.push(...carried);
-        controls.unshift(el("p", "調剤指示を引き継がない場合は「戻る」で元の薬剤を行ごと外し、新しい行に入力してください。"),
-          el("label", null, "rx-confirm-periods", carry, el("span", "薬剤の変更後も上記の指示・コメントを引き継ぐ")));
+        controls.unshift(el("label", null, "rx-confirm-periods", carry, el("span", "変更後の薬にも適用する")));
       }
       const release = plan.changes.size ? el("input", null, "", {type: "checkbox", name: "release_mixes", required: true}) : null;
       if (release) {

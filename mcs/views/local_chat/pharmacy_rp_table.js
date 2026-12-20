@@ -367,6 +367,7 @@ function rxGrid(record, options = {}) {
   function rpBody(lines, pending = false) {
     const rp = el("tbody", null, pending ? "rx-new-rp" : "rx-rp");
     const first = lines[0] || {};
+    rp.originalSupplements = first.direction?.supplements || [];
     const legacy = {regular: "1", prn: "2", topical: "3", injection: "5"};
     // A saved guess from either the old text parser or the product dictionary must not
     // turn into a manual selection on correction, copying or a previous-prescription draft.
