@@ -92,6 +92,8 @@ def _rows(dictionary) -> tuple:
     if _INDEX[0] == key:
         return _INDEX[1]
     hints = drug_search_file.load(where)
+    # A code match alone can carry the generic mark, never another edition's search terms or ranking.
+    same_edition = hints is not None and hints.dict_id == dictionary.dict_id
     generic_names = _generic_names(dictionary)
     products, texts, codes = {}, {}, {}
     for entry in dictionary.entries.values():
@@ -105,7 +107,8 @@ def _rows(dictionary) -> tuple:
     rows = []
     for code, product in products.items():
         hint = hints.rows.get(code) if hints is not None else None
-        kana = drug_map.fold(hint[1]) if hint else ""
+        price = hint[0].casefold() if same_edition and hint else ""
+        kana = drug_map.fold(hint[1]) if same_edition and hint else ""
         name = drug_map.fold(product.name)
         unit = drug_map.fold(product.unit)
         generic_name = generic_names.get(code)
@@ -113,7 +116,7 @@ def _rows(dictionary) -> tuple:
         rows.append(_Row(product, generic_name, name, kana,
                          _SEP.join(sorted(_text_key(w) for w in words if w)),
                          frozenset(_decimal(n) for n in _NUMBER.findall(name + _SEP + unit)),
-                         tuple(sorted(codes[code] | ({hint[0].casefold()} if hint and hint[0] else set()))),
+                         tuple(sorted(codes[code] | ({price} if price else set()))),
                          hint[2] if hint else None))
     rows.sort(key=lambda row: (row.name, row.product.medicine))
     # keyed by the stat of the file actually read: a file replaced meanwhile rebuilds next time
