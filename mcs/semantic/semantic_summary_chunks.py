@@ -258,7 +258,7 @@ class PartStore:
         return int(row[0] or 0) if row is not None else 0
 
     def load(self, key: str):
-        """The stored answer of the part ``key`` names, or None."""
+        """Return the stored answer or split instruction for this request, if any."""
         import semantic_store
         from inference_version import is_current
         from mcs_util import loads_dict
@@ -279,6 +279,9 @@ class PartStore:
             if not semantic_store.producer_current(KIND_SUMMARY_CHUNK, row["model"], meta):
                 return None
             content = loads_dict(artifact_content.json_text(row["content"]))
+            if content is not None and "split_size" in content:
+                size = content["split_size"]
+                return {"split_size": size} if type(size) is int and size > 0 else None
             if (content is None or not isinstance(content.get("claims"), list)
                     or not isinstance(content.get("limitations"), list)):
                 return None
@@ -293,6 +296,13 @@ class PartStore:
 
     def save(self, key: str, claims: list, limitations: list, provider: str | None) -> None:
         """Record one answered part so a later pass resumes after it."""
+        self._save(key, {"claims": claims, "limitations": limitations}, provider)
+
+    def save_split(self, key: str, size: int) -> None:
+        """Keep the subdivision, never the rejected or incomplete response."""
+        self._save(key, {"split_size": size}, None)
+
+    def _save(self, key: str, content: dict, provider: str | None) -> None:
         import semantic_transport
         from inference_version import CURRENT_VERSION, VERSION_KEY
         if self.guard is not None:
@@ -308,7 +318,7 @@ class PartStore:
             meta["publication_mode"] = self.publication_mode
         self.ledger.artifact_add(
             KIND_SUMMARY_CHUNK,
-            json.dumps({"claims": claims, "limitations": limitations}, ensure_ascii=False),
+            json.dumps(content, ensure_ascii=False),
             project_id=self.project_id, message_id=self.message_id,
             model=semantic_transport.llm_model(),
             meta=meta)
