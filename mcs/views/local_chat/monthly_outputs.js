@@ -31,7 +31,7 @@ function monthlyReviewCsvRows(review) {
         patient.patient_id,
         patient.name,
         visit.date,
-        visit.start_time || "時刻未定",
+        visit.actual_start_time || visit.start_time || "時刻未定",
         MONTH_VISIT_STATUS[visit.status] || visit.status,
         visit.kind,
         who,
@@ -122,8 +122,10 @@ function monthlyPatient(row, flags) {
       const who = visit.staff_id ? `${visit.staff}（職員ID ${visit.staff_id}）` : "担当未定";
       const link = el("button", "この日の訪問", "text-button", {type: "button"});
       link.onclick = () => setScreen("visits", {date: visit.date});
+      const actual = visitActualText(visit);
+      const time = actual && visit.start_time ? `${actual}（予定 ${visit.start_time}）` : actual || visit.start_time || "時刻未定";
       const line = el("div", null, "month-visit",
-        el("div", null, "hc-inline", el("b", `${dayLabel(visit.date)} ${visit.start_time || "時刻未定"}`), chip(...badge)),
+        el("div", null, "hc-inline", el("b", `${dayLabel(visit.date)} ${time}`), chip(...badge)),
         el("p", `${visit.kind} ・ ${who}`, "hc-quiet"));
       for (const flag of flags.get(visit.visit_id) || []) line.append(el("p", MONTH_FLAGS[flag] || "内容を確認してください。", "hc-caution"));
       line.append(link);

@@ -135,3 +135,17 @@ def test_marking_a_month_checks_the_month_and_the_fingerprint(world, month, fing
         with homecare_store.transaction(db):
             monthly.mark_reviewed(db, month, fingerprint, actor=actor)
     assert error.value.fields == fields
+
+
+@pytest.mark.parametrize("planned", [None, "23:30"])
+def test_monthly_preserves_schedule_and_overnight_actual_times(world, planned):
+    db, actor, pid = world
+    day = homecare_visits.site_today()
+    actual = {"actual_start_time": "23:50", "actual_end_time": "00:15", "actual_end_next_day": 1}
+    homecare_visits.create(db, REGISTRY, {
+        "patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day,
+        "status": "done", "start_time": planned, **actual,
+    }, actor=actor)
+    visit, = monthly.review(db, REGISTRY, day[:7])["patients"][0]["visits"]
+    assert visit["start_time"] == planned
+    assert {key: visit[key] for key in actual} == actual

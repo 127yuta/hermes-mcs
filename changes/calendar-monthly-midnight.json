@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "日付をまたぐ訪問の終了時刻を月間予定に表示",
+  "summary": "深夜に始まる訪問が翌日に終わるときも、月間予定で終了時刻を確認できます。",
+  "details": [
+    "月間予定のCSVの列数は変わりません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/core/homecare_monthly.py",
+    "mcs/views/local_chat/monthly_outputs.js",
+    "tests/homecare/test_homecare_monthly.py"
+  ]
+}
