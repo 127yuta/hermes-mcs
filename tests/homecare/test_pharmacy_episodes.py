@@ -314,3 +314,64 @@ def test_invalid_due_date_does_not_clear_the_existing_date(db, actor, patient, b
     cleared = episodes.update_work_item(db, item["work_item_id"], {"due_date": ""},
                                         expected_version=item["version"], actor=actor["staff_id"])
     assert cleared["due_date"] is None
+
+
+def test_non_integer_targets_cannot_alias_an_existing_episode_or_work_item(db, actor, patient):
+    item = make_work_item(db, actor, patient)
+    parent = episodes.episode(db, item["episode_id"])
+    assert parent["episode_id"] == item["work_item_id"] == 1
+    actor_id = actor["staff_id"]
+    for bad in (True, 1.0, "1", 2**63):
+        with pytest.raises(records.InvalidFields, match="invalid_fields"):
+            episodes.update_episode(db, bad, {"accompanying": "yes"}, expected_version=1, actor=actor_id)
+        with pytest.raises(records.InvalidFields, match="invalid_fields"):
+            episodes.update_work_item(db, bad, {"priority": "urgent"}, expected_version=1, actor=actor_id)
+        with pytest.raises(records.InvalidFields, match="invalid_fields"):
+            episodes.assign_work_item(db, bad, actor_id, expected_version=1, actor=actor_id)
+    assert episodes.episode(db, parent["episode_id"]) == parent
+    assert episodes.work_item(db, item["work_item_id"]) == item
+    assert len(episodes.episode_events(db, parent["episode_id"])) == 1
+
+
+def test_work_item_invalid_text_and_empty_edits_leave_versions_and_audit_unchanged(db, actor, patient):
+    item = make_work_item(db, actor, patient, due_date="2028-02-29", priority="high")
+    actor_id = actor["staff_id"]
+    base = {"episode_id": item["episode_id"], "kind": "report"}
+    target = {"id": item["work_item_id"], "expected_version": item["version"]}
+    with pytest.raises(records.InvalidFields) as empty:
+        pharmacy_api.write(db, "work_item.update", {**target, "values": {}}, actor=actor_id, registry=REGISTRY)
+    assert empty.value.fields == ["values"]
+    for title in ("\x00合成", "合成\x00記入", "合成\ud800"):
+        for op, body in (("work_item.create", {"values": {**base, "title": title}}),
+                         ("work_item.update", {**target, "values": {"title": title}})):
+            with pytest.raises(records.InvalidFields) as err:
+                pharmacy_api.write(db, op, body, actor=actor_id, registry=REGISTRY)
+            assert err.value.fields == ["title"]
+    assert episodes.work_items(db) == [item]
+    assert [row["kind"] for row in db.execute(
+        "SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.work_item.%'")] == ["pharmacy.work_item.create"]
+    result = pharmacy_api.write(db, "work_item.update", {**target, "values": {"title": " 合成の修正𠮷 "}},
+                                actor=actor_id, registry=REGISTRY)["record"]
+    assert (result["title"], result["due_date"], result["priority"]) == ("合成の修正𠮷", "2028-02-29", "high")
+    assert result["version"] == item["version"] + 1
+
+
+def test_assign_rejects_workflow_instructions_without_updating_the_work_item(db, actor, patient):
+    item = make_work_item(db, actor, patient)
+    base = {"id": item["work_item_id"], "actor": actor["staff_id"], "staff_id": actor["staff_id"],
+            "expected_version": item["version"]}
+
+    def assign(body):
+        return pharmacy_api.write(db, "work_item.assign", body, actor=actor["staff_id"], registry=REGISTRY)["record"]
+
+    for extra in ({"status": "done"}, {"blocked_reason": "合成の保留"}, {"completed_by": actor["staff_id"]},
+                  {"completed_at": 1.0}, {"patient_id": patient["patient_id"]}, {"episode_id": item["episode_id"]}):
+        for payload in (extra, {"values": extra}):
+            with pytest.raises(records.InvalidFields) as err:
+                assign(base | payload)
+            assert err.value.fields == ["values"]
+    assert episodes.work_item(db, item["work_item_id"]) == item
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='pharmacy.work_item.assign'").fetchone()[0] == 0
+    assigned = assign(base)
+    assert assigned["assignee_staff_id"] == actor["staff_id"] and assigned["status"] == "open"
+    assert assigned["version"] == item["version"] + 1

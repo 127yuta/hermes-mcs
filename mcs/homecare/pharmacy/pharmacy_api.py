@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import homecare_locations
 import homecare_registry
-from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id
+from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, unknown_fields
 from homecare_store import Conflict, transaction
 import pharmacy_adopted as adopted
 import pharmacy_drug_search as drug_search
@@ -575,6 +575,9 @@ def _write_work_item_update(db, body, op, ctx):
 
 
 def _write_work_item_assign(db, body, op, ctx):
+    # Assignment has no metadata or workflow payload. Reject mixed instructions before changing the assignee.
+    if unknown_fields(body, ("actor", "id", "staff_id", "expected_version")):
+        raise InvalidFields(["values"])
     return {"record": episodes.assign_work_item(db, _id(body.get("id")), body.get("staff_id"),
                                                 expected_version=body.get("expected_version"), actor=ctx.actor)}
 

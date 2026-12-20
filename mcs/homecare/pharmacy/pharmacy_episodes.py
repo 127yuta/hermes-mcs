@@ -9,9 +9,12 @@ database triggers as well.
 """
 from __future__ import annotations
 
+import re
 import time
 
-from homecare_records import InvalidFields, calendar_date, get, optional_positive_id, require_actor, text_field, unknown_fields
+from homecare_records import (
+    InvalidFields, calendar_date, get, optional_positive_id, require_actor, require_write_target, text_field, unknown_fields,
+)
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
 
@@ -153,11 +156,9 @@ def create_episode(db, values, *, actor):
 
 
 def update_episode_tx(db, episode_id, values, *, expected_version, actor):
-    if not db.in_transaction:
-        raise RuntimeError("episode write outside transaction")
+    require_write_target(db, actor, "episode", episode_id)
     if not isinstance(values, dict) or type(expected_version) is not int:
         raise InvalidFields(["values"])
-    require_actor(db, actor)
     bad = unknown_fields(values, EPISODE_UPDATE_FIELDS)
     accompanying = values.get("accompanying")
     if accompanying not in ACCOMPANYING:
@@ -188,6 +189,21 @@ def _due_date(values, bad):
     return value
 
 
+def _work_item_details(values, bad, *, before=None):
+    if before is not None and "title" not in values:
+        title = before["title"]
+    else:
+        title = text_field(values, bad, "title", 100, required=True)
+        # SQLite length() stops at NUL, and unpaired JSON surrogates cannot be bound as UTF-8.
+        if re.search(r"[\x00\ud800-\udfff]", title):
+            bad.append("title")
+    priority = values.get("priority", before["priority"] if before else "normal")
+    if priority not in PRIORITIES:
+        bad.append("priority")
+    due_date = before["due_date"] if before and "due_date" not in values else _due_date(values, bad)
+    return title, priority, due_date
+
+
 def _clean_work_item_create(db, values):
     bad = unknown_fields(values, WORK_ITEM_CREATE_FIELDS)
     episode_id = values.get("episode_id")
@@ -196,15 +212,11 @@ def _clean_work_item_create(db, values):
     kind = values.get("kind")
     if kind not in WORK_ITEM_KINDS:
         bad.append("kind")
-    title = text_field(values, bad, "title", 100, required=True)
-    priority = values.get("priority", "normal")
-    if priority not in PRIORITIES:
-        bad.append("priority")
+    title, priority, due_date = _work_item_details(values, bad)
     assignee = optional_positive_id(values, bad, "assignee_staff_id")
     if assignee is not None and db.execute(
             "SELECT 1 FROM staff WHERE staff_id=? AND active=1", (assignee,)).fetchone() is None:
         bad.append("assignee_staff_id")
-    due_date = _due_date(values, bad)
     if bad:
         raise InvalidFields(bad)
     return {"episode_id": episode_id, "kind": kind, "title": title, "priority": priority,
@@ -239,19 +251,12 @@ def create_work_item(db, values, *, actor):
 
 
 def update_work_item_tx(db, work_item_id, values, *, expected_version, actor):
-    if not db.in_transaction:
-        raise RuntimeError("work item write outside transaction")
-    if not isinstance(values, dict) or type(expected_version) is not int:
+    require_write_target(db, actor, "work_item", work_item_id)
+    if not isinstance(values, dict) or not values or type(expected_version) is not int:
         raise InvalidFields(["values"])
-    require_actor(db, actor)
     before = work_item(db, work_item_id)
-    merged = {field: before[field] for field in WORK_ITEM_UPDATE_FIELDS} | values
     bad = unknown_fields(values, WORK_ITEM_UPDATE_FIELDS)
-    title = text_field(merged, bad, "title", 100, required=True)
-    priority = merged.get("priority", "normal")
-    if priority not in PRIORITIES:
-        bad.append("priority")
-    due_date = _due_date(merged, bad)
+    title, priority, due_date = _work_item_details(values, bad, before=before)
     if bad:
         raise InvalidFields(bad)
     if before["version"] != expected_version:
@@ -270,11 +275,9 @@ def update_work_item(db, work_item_id, values, *, expected_version, actor):
 
 
 def assign_work_item_tx(db, work_item_id, staff_id, *, expected_version, actor):
-    if not db.in_transaction:
-        raise RuntimeError("work item write outside transaction")
+    require_write_target(db, actor, "work_item", work_item_id)
     if type(expected_version) is not int:
         raise InvalidFields(["values"])
-    require_actor(db, actor)
     if not positive(staff_id) or db.execute(
             "SELECT 1 FROM staff WHERE staff_id=? AND active=1", (staff_id,)).fetchone() is None:
         raise InvalidFields(["staff_id"])
