@@ -74,6 +74,46 @@ def test_late_fourth_generation_keeps_its_interval_across_midnight(db):
     assert quota.next_generation(db, 1, now=midnight + 2 * HOUR)["state"] == "open"
 
 
+def test_next_run_rounds_up_the_display_only_even_across_new_year(db):
+    midnight = datetime(2027, 1, 1, tzinfo=JST).timestamp()
+    until = midnight - 0.25
+    generation(db, at=until - quota.INTERVAL)
+    now = midnight - HOUR
+    assert quota.next_generation(db, 1, now=now) == {"state": "interval", "at": until}
+    result = notify_views.context_status_lines(db, 1, EV, now=now, history=False, next_run=True)
+    assert "次の作成予定: 2027/01/01 00:00 以降（作成の間隔）" in result
+    assert quota.next_generation(db, 1, now=until)["state"] == "open"
+
+
+def test_next_run_rounds_the_interval_after_the_daily_cap_resets(db):
+    midnight = NOW + 12 * HOUR
+    for hours, key in ((12, "a"), (9, "b"), (6, "c"), (3, "d")):
+        generation(db, at=midnight - hours * HOUR + 0.5, key=key)
+    for now in (midnight - 1, midnight):
+        result = notify_views.context_status_lines(db, 1, EV, now=now, history=False, next_run=True)
+        assert "次の作成予定: 03/11 00:01 以降（作成の間隔）" in result
+
+
+def test_next_run_is_unknown_when_rounding_would_overflow_the_calendar(db):
+    last = datetime(9999, 12, 31, 23, 59, 59, tzinfo=JST).timestamp()
+    generation(db, at=last - quota.INTERVAL)
+    result = notify_views.context_status_lines(db, 1, EV, now=last - HOUR, history=False, next_run=True)
+    assert "次の作成予定: 不明" in result
+
+
+def test_next_run_is_absent_only_for_explicitly_disabled_or_out_of_scope_patients(db):
+    for state, reason in (("off", "患者コンテキストの作成は無効です"),
+                          ("out_of_scope", "患者コンテキストの作成対象外です")):
+        ev = {"coverage": {"inference": {"status": state, "complete": False}}}
+        result = notify_views.context_status_lines(db, 1, ev, now=NOW, history=False, next_run=True)
+        assert [line for line in result if line.startswith("次の作成予定")] == ["次の作成予定: なし"]
+        assert reason in result
+    ev = {"coverage": {"inference": {"status": "unacquired", "complete": False}}}
+    generation(db, at=NOW - HOUR)
+    result = notify_views.context_status_lines(db, 1, ev, now=NOW, history=False, next_run=True)
+    assert "次の作成予定: 03/10 14:00 以降（作成の間隔）" in result
+
+
 def test_a_running_generation_and_an_unreadable_history_are_shown_as_such(db, monkeypatch):
     generation(db, at=NOW - 60, state="started")
     assert next_line(db) == "次の作成予定: 作成中"

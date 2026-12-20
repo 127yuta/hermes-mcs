@@ -9,6 +9,7 @@ come from notify_render.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from datetime import datetime
@@ -119,7 +120,12 @@ def _next_run_line(db, project_id, now) -> str:
     if state == "open":
         return "次の作成予定: 新しい記録があれば次の順番で作成します"
     if state in _NEXT_RUN_REASONS:
-        stamp = _stamp_time(datetime.fromtimestamp(upcoming["at"], JST), now)
+        # Only a whole minute is shown. Never advertise one that starts before the limit lifts.
+        minute = math.ceil(upcoming["at"] / 60) * 60
+        try:
+            stamp = _stamp_time(datetime.fromtimestamp(minute, JST), now)
+        except (OverflowError, OSError, ValueError):  # rounding beyond the last representable year
+            return "次の作成予定: 不明"
         return f"次の作成予定: {stamp} 以降（{_NEXT_RUN_REASONS[state]}）"
     return "次の作成予定: 不明"
 
@@ -130,13 +136,14 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run
     coverage — the status lines every patient-context view ends with."""
     status = []
     context_coverage = ev["coverage"].get("context") or ev["coverage"].get("nightly") or {}
+    inference = ev["coverage"].get("inference") or {}
     if ev.get("as_of"):
         status.append("患者コンテキストの反映時点: " + _stamp_time(datetime.fromtimestamp(ev["as_of"], JST), now))
     if next_run:
-        status.append(_next_run_line(db, project_id, now))
+        stopped = inference.get("status") in ("off", "out_of_scope")
+        status.append("次の作成予定: なし" if stopped else _next_run_line(db, project_id, now))
     if history:
         status.append(_coverage_line(db, project_id))
-    inference = ev["coverage"].get("inference") or {}
     if analysis_incomplete(ev):
         status.append(_analysis_line(inference.get("sources")))
         # every coverage state has wording; an unrecognised one is shown as unknown, never dropped
