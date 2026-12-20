@@ -330,6 +330,34 @@ def test_returning_an_overnight_visit_to_planned_checks_the_current_round(db):
     assert change(completed, status="planned")["round_id"] is None
 
 
+@pytest.mark.parametrize("start_time", ["10:00", None])
+def test_absence_cannot_reactivate_a_round_over_its_replacement(db, start_time):
+    actor = _staff(db)
+    other = _staff(db, "合成 別担当", actor=actor)
+    facility, (unit,) = _facility(db, actor)
+    patient, second = _residents(db, actor, facility, unit, 2)
+    old = _round(db, actor, facility, unit, staff_id=actor, start_time=start_time, patient_ids=[patient])["record"]
+    period = {"patient_id": patient, "kind": "hospital", "started_on": DAY, "ended_on": DAY}
+    absence = _write(db, "absence.start", {"values": period}, actor)["record"]["absence_id"]
+    digest = _read(db, "absence-visits", {"absence": absence})["digest"]
+    batch, = _write(db, "absence.cancel-visits", {"id": absence, "expected_digest": digest}, actor)["record"]["batch_ids"]
+    before = _read(db, "visit-batch", {"id": batch, "plan": "1"})
+    assert not before["items"][0].get("leaves_round")
+    new = _round(db, actor, facility, unit, staff_id=other, start_time=start_time, patient_ids=[second])["record"]
+    with pytest.raises(homecare_store.Conflict, match="round_already_planned"):
+        _write(db, "round.add", {"id": old["round_id"], "expected_version": old["version"],
+                                 "values": {"patient_id": second}}, actor)
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        _write(db, "visit-batch.revert", {"id": batch, "expected_digest": before["digest"]}, actor)
+    reviewed = _read(db, "visit-batch", {"id": batch, "plan": "1"})
+    assert reviewed["items"][0]["leaves_round"]
+    restored, = _write(db, "visit-batch.revert", {"id": batch, "expected_digest": reviewed["digest"]},
+                       actor)["record"]["reverted"]
+    assert restored["round_id"] is None and restored["staff_id"] == actor and restored["patient_id"] == patient
+    live = db.execute("SELECT round_id,patient_id,staff_id FROM visits WHERE round_id IS NOT NULL AND status='planned'")
+    assert [tuple(row) for row in live] == [(new["round_id"], second, other)]
+
+
 def test_restoring_an_absence_reviews_the_new_round_assignment_before_detaching(db):
     actor = _staff(db)
     other = _staff(db, "合成 別担当", actor=actor)

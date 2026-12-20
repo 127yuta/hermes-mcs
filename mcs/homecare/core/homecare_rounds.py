@@ -193,7 +193,8 @@ def can_rejoin(db, visit_id, restored):
     """Only a resident without another live visit may return to this planned round."""
     parent = db.execute(f"SELECT parent.* {_MEMBERS} WHERE v.visit_id=? AND r.residency_id IS NOT NULL "
                         f"AND NOT {_DUPLICATE}", (visit_id,)).fetchone()
-    return parent is not None and parent["status"] == "planned" and visits.matches_round(restored, parent)
+    return (parent is not None and parent["status"] == "planned" and visits.matches_round(restored, parent)
+            and not _duplicate_round(db, parent, parent["start_time"], own=parent["round_id"]))
 
 
 def routable_visits(db, visit_ids):
@@ -231,12 +232,17 @@ def _bump(db, round_id, version, sets="", args=()):
                (*args, time.time(), round_id, version))
 
 
+def _duplicate_round(db, place, start_time, *, own=None):
+    """An empty planned round can be replaced. Adding or restoring a member must not revive it over its replacement."""
+    return db.execute(
+        "SELECT 1 FROM visit_rounds r WHERE facility_id=? AND unit_id IS ? AND round_date=? AND start_time IS ? "
+        "AND status='planned' AND round_id IS NOT ? "
+        "AND EXISTS(SELECT 1 FROM visits v WHERE v.round_id=r.round_id AND v.status!='cancelled')",
+        (place["facility_id"], place["unit_id"], place["round_date"], start_time, own)).fetchone() is not None
+
+
 def _refuse_duplicate(db, place, start_time, *, own=None):
-    """Refuse a second planned round for one place, day and start time; a round with no live visit does not count."""
-    if db.execute("SELECT 1 FROM visit_rounds r WHERE facility_id=? AND unit_id IS ? AND round_date=? AND start_time IS ? "
-                  "AND status='planned' AND round_id IS NOT ? "
-                  "AND EXISTS(SELECT 1 FROM visits v WHERE v.round_id=r.round_id AND v.status!='cancelled')",
-                  (place["facility_id"], place["unit_id"], place["round_date"], start_time, own)).fetchone():
+    if _duplicate_round(db, place, start_time, own=own):
         raise homecare_store.Conflict("round_already_planned")
 
 
@@ -286,6 +292,7 @@ def add(db, registry, round_id, values, *, expected_version, actor, expected_dig
         if not any(stay["patient_id"] == patient_id for stay in rows) \
                 or any(child["patient_id"] == patient_id and child["status"] != "cancelled" for child in children):
             raise records.InvalidFields(["patient_id", *_named([patient_id])])
+        _refuse_duplicate(db, before, before["start_time"], own=round_id)
         kind = values.get("kind") or next((child["kind"] for child in children), None)
         added = visits.create_tx(db, registry, {
             "patient_id": patient_id, "staff_id": before["staff_id"], "kind": kind, "visit_date": before["round_date"],
