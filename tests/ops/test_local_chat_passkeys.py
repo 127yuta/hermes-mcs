@@ -290,6 +290,18 @@ class PasskeyTests(unittest.TestCase):
         devices.approve(self.db, PERSONAL, shared=False)
         self.assertFalse(self.personal.request("/api/session")["authenticated"])
 
+    def test_refusal_audit_uses_the_fixed_phase_without_input_or_error_detail(self):
+        tab = Browser(self.server, PERSONAL)
+        with patch.object(chat.ChatHandler, "_denied") as denied:
+            tab.request(BEGIN, {"action": "synthetic-invalid-action"}, expect=403)
+            denied.assert_called_once_with(OWNER, "passkey_begin_failed")
+            denied.reset_mock()
+            tab.request(FINISH, {}, expect=403)
+            denied.assert_called_once_with(OWNER, "passkey_finish_failed")
+            denied.reset_mock()
+            self.personal.request("/" + auth.ACTIVITY, {}, expect=403)
+            denied.assert_called_once_with(OWNER, "session_activity_failed")
+
     def test_personal_login_form_with_a_live_session_does_not_start_or_renew_a_login(self):
         # A navigation can show the login page before same-origin requests include the cookie.
         tab = Browser(self.server, PERSONAL)
@@ -297,7 +309,9 @@ class PasskeyTests(unittest.TestCase):
         tab.cookies = self.personal.cookies.copy()
         before = tab.request("/api/session")["device"]
         expiry = self.db.execute("SELECT expires_at FROM staff_sessions").fetchall()
-        self.assertEqual(tab.request(BEGIN, {"action": "login"}, expect=403), {"error": "screen_changed"})
+        with patch.object(chat.ChatHandler, "_denied") as denied:
+            self.assertEqual(tab.request(BEGIN, {"action": "login"}, expect=403), {"error": "screen_changed"})
+            denied.assert_not_called()
         self.assertFalse(tab.headers)
         self.assertFalse(self.server.ceremonies.pending)
         self.assertEqual(tab.request("/api/session")["device"], before)

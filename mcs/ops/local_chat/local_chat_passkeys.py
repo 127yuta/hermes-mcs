@@ -16,8 +16,11 @@ import homecare_store
 import local_chat_homecare as hc
 import local_chat_webauthn as webauthn
 
-ROUTES = frozenset({"api/hc/passkey.begin", "api/hc/passkey.finish"})
+BEGIN, FINISH = "api/hc/passkey.begin", "api/hc/passkey.finish"
+ROUTES = frozenset({BEGIN, FINISH})
 ACTIVITY = "api/hc/session.activity"
+# Only the server-side phase is recorded. Never log request data or an exception.
+_DENIAL_KIND = {BEGIN: "passkey_begin_failed", FINISH: "passkey_finish_failed", ACTIVITY: "session_activity_failed"}
 _COOKIE = "__Host-mcs_ceremony"
 _TTL = 120
 _LIMIT = 256
@@ -173,14 +176,14 @@ def handle(handler, route, body):
                 handler._json(200, {"idle_seconds": user["idle_seconds"]})
             elif policy.mode == "new":
                 raise ValueError("device_not_approved")
-            elif route == "api/hc/passkey.begin":
+            elif route == BEGIN:
                 _begin(db, handler, policy, body, cookie)
-            elif route == "api/hc/passkey.finish":
+            elif route == FINISH:
                 _finish(db, handler, policy, body, cookie)
             else:
                 raise ValueError("passkey_invalid")
     except (ValueError, TypeError, RecursionError, OverflowError) as exc:
-        handler._denied(handler.login, "passkey_failed")
+        handler._denied(handler.login, _DENIAL_KIND.get(route, "passkey_failed"))
         known = {"device_not_approved", "passkey_expired", "passkey_busy", "passkey_recent_login", "passkey_limit",
                  "passkey_external", "enrollment_expired", "enrollment_invalid", "enrollment_login_mismatch"}
         handler._error(403, str(exc) if str(exc) in known else "passkey_invalid")
