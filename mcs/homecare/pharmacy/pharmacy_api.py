@@ -13,7 +13,6 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_staff
 import pharmacy_supply
-import pharmacy_usage as usage_rules
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
@@ -319,20 +318,17 @@ def _read_pending_periods(db, params, ctx):
 
 
 def _read_usage_review(db, params, ctx):
-    # Lines without a kind, read by the rules for a person to check; nothing is saved here.
-    lines, truncated = _office_list(db.execute(
-        "SELECT l.prescription_id, l.position, l.dose, l.usage, p.patient_id, pa.name, p.issued_on, p.institution "
+    # Historical rows with no kind: keep the original wording and never derive a proposed prescription.
+    rows, truncated = _office_list(db.execute(
+        "SELECT l.prescription_id, l.position, l.drug_name, l.dose, l.usage, p.patient_id, pa.name, p.issued_on, p.institution "
         "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
         "JOIN patients pa ON pa.patient_id=p.patient_id "
         f"WHERE l.line_kind='' AND {prescriptions.EFFECTIVE} "
         "ORDER BY p.issued_on DESC, p.prescription_id DESC, l.position LIMIT ?", (OFFICE_LIST_LIMIT + 1,)))
-    rows = []
-    for line in lines:
-        read = usage_rules.read(line["dose"], line["usage"])
-        rows.append({"prescription_id": line["prescription_id"], "position": line["position"], "patient_id": line["patient_id"],
-                     "name": line["name"], "issued_on": line["issued_on"], "institution": line["institution"],
-                     "usage": line["usage"], "read": read, "readable": bool(read["line_kind"] or read["per_day"] or read["timings"])})
     _hide_names_out_of_range(db, ctx.allowed, rows)
+    for row in rows:
+        if row["name"] is None:
+            row["drug_name"] = row["dose"] = row["usage"] = None
     return {"items": rows, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
 
 

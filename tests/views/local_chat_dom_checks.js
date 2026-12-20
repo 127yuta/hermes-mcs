@@ -15150,7 +15150,9 @@ async function checkPharmacyOfficeScreen() {
     missing = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, issued_on: "2026-11-02", institution: "合成医院"},
       {patient_id: 3, name: "範囲外 患者", prescription_id: 42, issued_on: "2026-11-01", institution: ""}], truncated: false, limit: 200};
     usage = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, position: 2, issued_on: "2026-11-02", institution: "合成医院",
-      usage: "朝食後", read: {line_kind: "", per_day: 1, timings: []}, readable: true}], truncated: true, limit: 200};
+      drug_name: "合成確認錠", dose: "1回1錠", usage: "朝食後"},
+    {patient_id: 3, name: "範囲外 患者", prescription_id: 42, position: 1, issued_on: "2026-11-01",
+      drug_name: "範囲外の薬", dose: "範囲外の分量", usage: "範囲外の用法"}], truncated: true, limit: 200};
     run("showPharmacyOfficeScreen")({start: "2026-12-28", end: "2027-01-04"});
     const status = find(section("休日準備"), node => node.role === "status");
     assert.ok(status, "the holiday card has its live region before the read");
@@ -15190,7 +15192,13 @@ async function checkPharmacyOfficeScreen() {
     assert.ok(button(section("用法の確認"), "合成 花子"), "a row inside the range is named");
     assert.match(content(section("用法の確認")), /新しい順に200件を表示中。ほかにもあります。/);
     assert.doesNotMatch(content(section("服用開始の未入力")), /ほかにもあります/);
-    assert.match(content(section("用法の確認")), /内服・頓服などの種類が未入力の行[\s\S]*用法から読み取った内容（保存されません）/);
+    const review = section("用法の確認");
+    assert.match(content(review), /剤形未入力の薬剤[\s\S]*合成確認錠/);
+    assert.doesNotMatch(content(review), /用法から読み取った|範囲外の(薬|分量|用法)/);
+    const original = review.querySelector(".rx-recorded-text");
+    assert.equal(original.tagName, "details");
+    assert.ok(!original.open);
+    assert.match(content(original), /原文[\s\S]*1回1錠　朝食後/);
     // The period stays when the screen opens again without one.
     run("showPharmacyOfficeScreen")({}); await settle();
     const periods = reads.filter(([kind]) => kind === "hc/pharmacy/holiday-prep").map(([, params]) => `${params.start}~${params.end}`);

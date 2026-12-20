@@ -255,25 +255,21 @@ function usageReviewCard(current) {
     (data, reload) => {
       const problem = officeListProblem(data, title, reload);
       if (problem) return problem;
-      const rows = rowTable(["患者", "処方・行", "用法の記載", "用法から読み取った内容（保存されません）"], {label: title});
+      const rows = rowTable(["患者", "処方・行", "剤形未入力の薬剤"], {label: title});
       for (const row of data.items) {
         const line = el("tr");
-        const place = el("td");
-        place.append(...coopScopedOpen(pharmacyRxLabel(row, row.position), scopeAllowsPatient(row.patient_id), pharmacyPatientOpen(row.patient_id, "prescriptions")));
-        const read = row.read || {};
-        const bits = [];
-        if (read.line_kind) bits.push(RX_LINE_KINDS[read.line_kind] || read.line_kind);
-        if (read.per_day) bits.push(`1日${read.per_day}回`);
-        if (read.timings?.length) bits.push(read.timings.map(key => RX_TIMINGS[key] || key).join("・"));
-        const verdict = el("td");
-        verdict.append(el("span", bits.join("・") || "読み取れません", row.readable ? "hc-quiet" : "visit-caution"));
-        line.append(pharmacyPatientCell(row), place, el("td", row.usage || "—"), verdict);
+        const place = el("td"), allowed = scopeAllowsPatient(row.patient_id);
+        place.append(...coopScopedOpen(pharmacyRxLabel(row, row.position), allowed, pharmacyPatientOpen(row.patient_id, "prescriptions")));
+        const drug = el("td", allowed && row.drug_name || "—");
+        if (allowed && (row.dose || row.usage)) {
+          drug.append(el("details", null, "rx-recorded-text", el("summary", "原文"),
+            el("div", [row.dose, row.usage].filter(Boolean).join("　"))));
+        }
+        line.append(pharmacyPatientCell(row), place, drug);
         rows.body.append(line);
       }
-      if (!data.items.length) rows.body.append(emptyRow("内服・頓服などの種類が未入力の行はありません。", 4));
-      return el("div", null, "",
-        el("p", "内服・頓服などの種類が未入力の行です。読み取った内容は決まった規則によるもので、保存はしません。内容は処方の編集で確かめてください。", "hc-note"),
-        officeListCut(data), rows.table);
+      if (!data.items.length) return el("p", "剤形が未入力の薬剤はありません。", "hc-quiet");
+      return el("div", null, "", officeListCut(data), rows.table);
     });
   return card(title, [part.box], {wide: true});
 }
