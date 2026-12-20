@@ -617,6 +617,31 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .review-evidence summary { padding: 10px 0; cursor: pointer; font-weight: 700; color: var(--accent); }
 .review-evidence { border-top: 1px solid var(--line); }
 .pharmacy-evidence { padding: 4px 0 12px; min-width: 0; }
+.rx-estimates { container: rx-estimates / inline-size; }
+.rx-estimate-table td:first-child:not(:only-child) { width: 19%; }
+.rx-estimate-table td:last-child:not(:only-child) { width: 18%; }
+.rx-estimate-table .hc-toggle { min-height: 36px; max-width: 100%; overflow-wrap: anywhere; }
+.rx-estimate-date p, .rx-estimate-source p { margin: 3px 0; }
+.rx-estimate-date strong { display: inline-block; }
+.rx-early > span { display: block; }
+.rx-early > span + span { color: var(--ink-2); font-size: var(--fs-sm); }
+.rx-estimate-source summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); padding-block: 4px; }
+.rx-estimate-extra > .hc-quiet { display: none; }
+.rx-estimate-visits { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
+.rx-estimate-visits time { display: inline-block; white-space: nowrap; }
+@container rx-estimates (max-width: 42rem) {
+  .rx-estimate-table, .rx-estimate-table tbody { display: block; }
+  .rx-estimate-table thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
+  .rx-estimate-table .rx-estimate-row { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(44%); gap: 3px 8px; align-items: center; padding-block: 8px; border-bottom: 1px solid var(--line); }
+  .rx-estimate-table .rx-estimate-row td:nth-child(n) { display: block; width: auto; min-width: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
+  .rx-estimate-table .rx-estimate-date { grid-column: 1 / -1; grid-row: 2; }
+  .rx-estimate-extra { text-align: end; }
+  .rx-estimate-extra > .hc-quiet { display: inline; }
+  .rx-estimate-row:has(.rx-estimate-visits) .rx-estimate-extra { grid-row: 2; grid-column: 1 / -1; text-align: start; }
+  .rx-estimate-row:has(.rx-estimate-visits) .rx-estimate-date { grid-row: 3; }
+  .rx-estimate-visits { vertical-align: top; max-width: calc(100% - 3em); }
+  .rx-estimate-table .hc-toggle, .rx-estimate-source summary { min-height: 40px; align-content: center; }
+}
 .previsit-carry dd, .pharmacy-record-text dd { white-space: pre-wrap; }
 .pharmacy-entry { border-top: 1px solid var(--line); }
 .pharmacy-entry-head { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(8rem, 1fr) minmax(0, 2fr) auto 16px; align-items: center; gap: 4px 12px; cursor: pointer; padding: 14px 4px; list-style: none; }

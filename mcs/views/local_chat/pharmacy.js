@@ -81,9 +81,12 @@ function expectedNextNodes(width, computed = width?.expected) {
     } else if (first?.date && first.date < (width?.adjusted || computed)) {
       const other = first.prescription_id && basis?.prescription_id && first.prescription_id !== basis.prescription_id;
       const source = other && (inScope && first.institution && first.institution !== basis.institution ? first.institution : "別の処方");
-      const detail = [longDay(first.date), source, first.position && `${first.position}行目`, inScope && first.drug_name].filter(Boolean).join("・");
+      const detail = [source, first.position && `${first.position}行目`, inScope && first.drug_name].filter(Boolean).join("・");
       const how = derivation(first);
-      lines.push(el("p", `先に切れる可能性　${detail}${how ? `（${how}）` : ""}`, "rx-expected-basis"));
+      const early = el("p", null, "rx-expected-basis rx-early",
+        el("span", "先に切れる可能性　" + longDay(first.date)));
+      if (detail || how) early.append(el("span", detail + (how ? `（${how}）` : "")));
+      lines.push(early);
     }
     if (!basis) return lines;
     if (basis.counted_without_days) {
@@ -94,8 +97,12 @@ function expectedNextNodes(width, computed = width?.expected) {
     }
     const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, inScope && basis.institution].filter(Boolean).join(" ");
     const how = derivation(basis);
-    lines.push(el("p", `計算のもと　${where ? where + "の処方" : "直近の処方"}・服用は${dayLabel(basis.end)}まで${how ? `（${how}）` : ""}`, "hc-quiet rx-expected-basis"));
-    if (width.pairs) lines.push(el("p", `傾向の補正は、過去${width.pairs}回分の見込みと処方日のずれの中央値です。`, "hc-quiet rx-expected-basis"));
+    const substitute = basis.derivation === "issue_day_substituted";
+    const source = el("details", null, "rx-estimate-source",
+      el("summary", substitute ? "計算のもと（交付日を代用）" : "計算のもと"),
+      el("p", `${where ? where + "の処方" : "直近の処方"}・服用は${dayLabel(basis.end)}まで${how ? `（${how}）` : ""}`, "hc-quiet rx-expected-basis"));
+    if (width.pairs) source.append(el("p", `傾向の補正は、過去${width.pairs}回分の見込みと処方日のずれの中央値です。`, "hc-quiet rx-expected-basis"));
+    lines.push(source);
     return lines;
   };
   if (width?.human_adjustment) {
@@ -139,6 +146,14 @@ function uncomputableList(patients) {
   list.append(el("p", "処方歴で薬の区分・日数・終了日を確認してください。間隔指定のある内服は終了日が必要です。", "hc-quiet"), rows.table);
   return list;
 }
+function expectedRow(row, tail, label, cls = "") {
+  const line = el("tr", null, "rx-estimate-row", {role: "row"});
+  const name = pharmacyPatientCell(row);
+  name.setAttribute("role", "cell");
+  line.append(name, el("td", null, "rx-estimate-date", {role: "cell"}, ...expectedNextNodes(row)),
+    el("td", null, "rx-estimate-extra " + cls, {role: "cell"}, el("span", label, "hc-quiet", {"aria-hidden": "true"}), tail));
+  return line;
+}
 // A table of patients with an expected day, followed by those whose day could not be calculated. Those are never
 // counted as "none": an empty table only speaks for the patients that could be calculated, and points to the list.
 function expectedTable(rows, shown, uncomputable, none, noneAmongComputed, columns) {
@@ -148,7 +163,8 @@ function expectedTable(rows, shown, uncomputable, none, noneAmongComputed, colum
       ? `${noneAmongComputed}見込み日を計算できない患者が ${missing} 人います（下の「見込み日を計算できない患者」を確認）。`
       : none, columns));
   }
-  const result = el("div", null, "", rows.table);
+  rows.table.classList.add("rx-estimate-table");
+  const result = el("div", null, "rx-estimates", rows.table);
   if (missing) {
     if (shown) result.append(el("p", `見込み日を計算できない患者が ${missing} 人います。この表には含まれていません。`, "visit-caution"));
     result.append(uncomputableList(uncomputable));
@@ -190,12 +206,11 @@ function holidayPrepCard(current, options = {}) {
       pharmacyHolidayPeriod = {start: prep.start, end: prep.end};
       const rows = rowTable(["患者", "次回処方の見込み", "期間内の予定"], {label: "休日準備"});
       for (const row of prep.patients) {
-        const line = el("tr");
-        const expected = el("td");
-        expected.append(...expectedNextNodes(row));
-        const visits = (row.visits_in_period || []).map(visit => `${dayLabel(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}`).join("、");
-        line.append(pharmacyPatientCell(row), expected, el("td", visits || "期間内の訪問予定なし", visits ? null : "hc-quiet"));
-        rows.body.append(line);
+        const visits = (row.visits_in_period || []).map(({visit_date, start_time}) =>
+          el("time", [dayLabel(visit_date), start_time].filter(Boolean).join(" "), "",
+            {dateTime: [visit_date, start_time].filter(Boolean).join("T")}));
+        rows.body.append(visits.length ? expectedRow(row, el("span", null, "rx-estimate-visits", ...visits), "訪問 ") :
+          expectedRow(row, "期間内の訪問予定なし", "", "hc-quiet"));
       }
       done(expectedTable(rows, prep.patients.length, prep.uncomputable, "この期間に見込み日が来る患者はいません。",
         "この期間に見込み日が来る患者はいません。ただし", 3));
@@ -206,9 +221,7 @@ function holidayPrepCard(current, options = {}) {
   };
   form.onsubmit = event => {event.preventDefault(); load();};
   load();
-  return card("休日準備", [
-    el("p", "休みの間に次回処方の見込み日が来る患者です。薬剤師が直した日を優先します。見込み日は予約日とは異なります。前倒しの依頼や訪問の調整は人が行います。", "hc-note"),
-    form, status, box], {wide: true});
+  return card("休日準備", [form, status, box], {wide: true});
 }
 // A list reply is drawn only when it says whether it was cut; an unexpected shape is a failed read, not an empty list.
 function officeListProblem(data, title, reload) {
@@ -227,15 +240,11 @@ function overdueCard(current) {
       if (!Array.isArray(overdue?.patients) || !Array.isArray(overdue.uncomputable)) return readProblem(`${title}を読み込めませんでした。`, null, reload);
       const rows = rowTable(["患者", "次回処方の見込み", "過ぎた日数"], {label: title});
       for (const row of overdue.patients) {
-        const line = el("tr"), expected = el("td");
-        expected.append(...expectedNextNodes(row));
-        line.append(pharmacyPatientCell(row), expected, el("td", `${row.days_past}日`));
-        rows.body.append(line);
+        rows.body.append(expectedRow(row, `${row.days_past}日`, "経過 "));
       }
       return el("div", null, "",
-        el("p", "見込み日を過ぎても新しい処方が登録されていない患者です。古い順に並べています。" +
-          "過ぎた日数は、薬剤師が直した日、傾向で補正した日、服用期間からの計算日の順で優先して数えます。" +
-          "処方の確認や連絡は人が行います。", "hc-note"),
+        el("details", null, "rx-estimate-source", el("summary", "見込み日の優先順"),
+          el("p", "過ぎた日数は、薬剤師が直した日、傾向で補正した日、服用期間からの計算日の順で優先して数えます。", "hc-note")),
         expectedTable(rows, overdue.patients.length, overdue.uncomputable, "見込み日を過ぎた患者はいません。",
           "見込み日を計算できた患者の中には、見込み日を過ぎた患者はいません。", 3));
     });

@@ -15190,7 +15190,7 @@ async function checkPharmacyOfficeScreen() {
     const early = {date: "2026-12-04", drug_name: "合成同名錠", position: 2, prescription_id: 42,
       institution: "合成B院", derivation: "issue_day_substituted"};
     const split = outlook(early, {counted_without_days: 1, interval_without_end: 2});
-    assert.match(split, /先に切れる可能性.*12月4日.*合成B院・2行目・合成同名錠（開始日の入力がないため交付日から計算）/);
+    assert.match(split, /先に切れる可能性.*12月4日.*合成B院・2行目・合成同名錠（開始日の入力がないため交付日から計算）/s);
     assert.match(split, /合成A院の処方・服用は.*まで（入力された服用終了日）/);
     assert.match(split, /日数・終了日が未入力の1件.*間隔指定のある2件.*終了日未入力/s);
     assert.match(outlook({...early, institution: "合成A院", derivation: "started_days"}),
@@ -15209,7 +15209,11 @@ async function checkPharmacyOfficeScreen() {
     assert.doesNotMatch(content(section("休日準備")), /日数か終了日の入った定期の薬がありません/);
     // #624: the day is never bare — the prescription it comes from and the derivation are named next to it.
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
-      /計算のもと　11\/13\(.+\) 合成医院の処方・服用は12\/10\(.+\)まで（開始日の入力がないため交付日から計算）/);
+      /計算のもと（交付日を代用）\s*11\/13\(.+\) 合成医院の処方・服用は12\/10\(.+\)まで（開始日の入力がないため交付日から計算）/);
+    const basis = section("次回処方の見込み日を過ぎた患者").querySelectorAll(".rx-estimate-source")
+      .find(item => item.parentNode.className === "rx-estimate-date");
+    assert.ok(basis && !basis.open, "the substituted date remains labelled with the full explanation folded");
+    assert.match(content(basis.querySelector("summary")), /交付日を代用/);
     assert.match(content(section("次回処方の見込み日を過ぎた患者")), /傾向の補正は、過去3回分の見込みと処方日のずれの中央値です/);
     assert.ok(!content(section("休日準備")).includes("計算のもと"), "a row without a basis stays bare of provenance");
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
