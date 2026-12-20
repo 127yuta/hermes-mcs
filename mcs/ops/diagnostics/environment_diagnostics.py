@@ -662,6 +662,13 @@ def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
                 or not all(isinstance(slot, dict) for slot in slots):
             return [], ["ローカルAIの同時処理枠を読み取れないため、設定との一致を確認できません"]
         if len(slots) == 1 and _single_strata_slot(endpoint, model, models_raw):
+            import llm_switch
+
+            n_ctx = slots[0].get("n_ctx")
+            if not llm_switch.sufficient_context(n_ctx):
+                reason = f"{n_ctx}トークンで不足しています" if type(n_ctx) is int and n_ctx > 0 else "不明です"
+                return [f"Strataの文脈長（n_ctx）が{reason}。"
+                        f"{llm_switch.MIN_SLOT_CONTEXT}トークン以上が必要です"], []
             return [], []
         if len(slots) < local_llm.SLOT_COUNT:
             errors.append(

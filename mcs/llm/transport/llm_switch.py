@@ -22,6 +22,7 @@ ROOT = Path.home() / ".mcs-llm-switch"
 LABELS = ("ai.mcs.llamaserver", "ai.hermes.llamacpp")
 DOMAIN = f"gui/{os.getuid()}"
 RESERVE = 5 * 1024**3
+MIN_SLOT_CONTEXT = 16384
 ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
 
 
@@ -174,13 +175,18 @@ def model_matches(model):
     return len(data) == 1 and data[0]["id"] == model
 
 
+def sufficient_context(n_ctx):
+    """Share the token limit between the managed server check and its diagnostics."""
+    return type(n_ctx) is int and n_ctx >= MIN_SLOT_CONTEXT
+
+
 def idle(model):
     if not model_matches(model):
         return False
     slots = probe("/slots")
     return (isinstance(slots, list) and bool(slots)
-            and all(s.get("is_processing") is False and s.get("n_ctx", 0) >= 16384
-                    for s in slots))
+            and all(isinstance(s, dict) and s.get("is_processing") is False
+                    and sufficient_context(s.get("n_ctx")) for s in slots))
 
 
 def run(*args):

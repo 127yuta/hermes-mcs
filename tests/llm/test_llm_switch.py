@@ -138,6 +138,14 @@ class SwitchTests(unittest.TestCase):
             self.change("inkling")
         self.assertFalse(self.events)
 
+    def test_idle_requires_model_and_integer_context_for_every_slot(self):
+        sw.idle.side_effect = _idle
+        for n_ctx, ok in ((None, False), ("16384", False), (16383, False), (16384, True), (32768, True)):
+            slots = [{"n_ctx": 32768, "is_processing": False}, {"is_processing": False, "n_ctx": n_ctx}]
+            sw.probe.side_effect = {"/v1/models": {"data": [{"id": "Qwen"}]}, "/slots": slots}.__getitem__
+            with self.subTest(n_ctx=n_ctx):
+                self.assertIs(sw.idle("Qwen"), ok)
+
     def test_processing_model_is_identifiable_but_cannot_switch(self):
         sw.probe.side_effect = {"/v1/models": {"data": [{"id": "Qwen"}]},
                                 "/slots": [{"is_processing": True, "n_ctx": 16384}]}.__getitem__
