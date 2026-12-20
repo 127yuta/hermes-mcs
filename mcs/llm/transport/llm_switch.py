@@ -1,0 +1,318 @@
+"""Optional macOS session switch for a preinstalled local Inkling server."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+ROOT = Path.home() / ".mcs-llm-switch"
+LABELS = ("ai.mcs.llamaserver", "ai.hermes.llamacpp")
+DOMAIN = f"gui/{os.getuid()}"
+RESERVE = 5 * 1024**3
+ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
+
+
+class SwitchBusy(BlockingIOError):
+    """No HTTP request has been sent."""
+
+
+class Refused(RuntimeError):
+    """Safe operator-facing reason, never contains model responses."""
+
+
+@contextmanager
+def guard(path, exclusive=True):
+    with path.open("a+b") as handle:
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(handle, mode | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise SwitchBusy("backend busy") from exc
+        yield
+
+
+@contextmanager
+def wire(endpoint, body):
+    """Hold the lock through the entire HTTP call. No new files by default."""
+    if endpoint != ENDPOINT or not ROOT.is_dir():
+        yield body
+        return
+    with guard(ROOT / "lock", False):
+        if (ROOT / "pending").exists():
+            raise SwitchBusy("switch incomplete")
+        marker = ROOT / "active"
+        if not marker.exists():
+            yield body
+            return
+        with guard(ROOT / "serial"):
+            model = marker.read_text().strip()
+            if not model:
+                raise SwitchBusy("unknown backend")
+            # launchd restores the original plist on a new login. Never
+            # transmit using stale Inkling metadata after a login or crash.
+            service = current()
+            if not service or service[1] != ROOT / "inkling.plist":
+                if service and service[1] == Path.home() / "Library/LaunchAgents" / (service[0] + ".plist"):
+                    yield body
+                    return
+                raise SwitchBusy("backend unavailable")
+            adapted = dict(body, model=model, reasoning_effort="low")
+            adapted.pop("id_slot", None)
+            adapted.pop("chat_template_kwargs", None)
+            yield adapted
+
+
+def probe(path):
+    # Fixed loopback only. HTTPConnection follows neither proxies nor redirects.
+    client = http.client.HTTPConnection("127.0.0.1", 8080, timeout=2)
+    try:
+        client.request("GET", path, headers={"Connection": "close"})
+        response = client.getresponse()
+        data = response.read(65537)
+        if response.status != 200 or len(data) > 65536:
+            raise Refused("probe failed")
+        return json.loads(data)
+    finally:
+        client.close()
+
+
+def idle(model):
+    data = probe("/v1/models")["data"]
+    slots = probe("/slots")
+    return (len(data) == 1 and data[0]["id"] == model
+            and isinstance(slots, list) and bool(slots)
+            and all(s.get("is_processing") is False and s.get("n_ctx", 0) >= 16384
+                    for s in slots))
+
+
+def run(*args):
+    return subprocess.run(args, capture_output=True, text=True, timeout=20, check=False)
+
+
+def current():
+    found = []
+    for label in LABELS:
+        result = run("/bin/launchctl", "print", f"{DOMAIN}/{label}")
+        if result.returncode:
+            if result.returncode != 113 and "Could not find service" not in result.stderr:
+                raise Refused("launchctl print failed")
+            continue
+        path = re.search(r"(?m)^\s*path = (.+)$", result.stdout)
+        pid = re.search(r"(?m)^\s*pid = (\d+)$", result.stdout)
+        if not path:
+            raise Refused("unknown service path")
+        found.append((label, Path(path[1]), int(pid[1]) if pid else None))
+    if len(found) > 1:
+        raise Refused("multiple registered services")
+    return found[0] if found else None
+
+
+def vacant():
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", 8080))
+        except OSError:
+            return False
+    return True
+
+
+def group_alive(group):
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def wait(check, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            if check():
+                return
+        except (OSError, ValueError, KeyError, TypeError, AttributeError,
+                http.client.HTTPException, Refused):
+            pass
+        time.sleep(0.5)
+    raise Refused("service did not reach expected state")
+
+
+def owns_port(pid):
+    result = run("/usr/sbin/lsof", "-nP", "-a", "-iTCP:8080", "-sTCP:LISTEN", "-Fpn")
+    lines = result.stdout.splitlines()
+    pids = [int(line[1:]) for line in lines if line.startswith("p")]
+    names = [line[1:] for line in lines if line.startswith("n")]
+    return (not result.returncode and bool(pids) and set(names) == {"127.0.0.1:8080"}
+            and all(os.getpgid(owner) == pid for owner in pids))
+
+
+def stop(label, path):
+    service = current()
+    if not service:
+        if not vacant():
+            raise Refused("port occupied")
+        return
+    if service[:2] != (label, path):
+        raise Refused("unexpected service; not stopping")
+    pid = service[2]
+    group = os.getpgid(pid) if pid else None
+    if group and group != pid:
+        raise Refused("not an isolated launchd process group")
+    if not vacant() and (not pid or not owns_port(pid)):
+        raise Refused("unexpected listener; not stopping")
+    if run("/bin/launchctl", "bootout", f"{DOMAIN}/{label}").returncode:
+        raise Refused("bootout failed")
+    wait(lambda: not current() and (not group or not group_alive(group)) and vacant(), 45)
+
+
+def start(label, path, model):
+    if current() or not vacant():
+        raise Refused("service or port still active")
+    if run("/bin/launchctl", "bootstrap", DOMAIN, str(path)).returncode:
+        raise Refused("bootstrap failed")
+    def ready():
+        service = current()
+        return (service and service[:2] == (label, path) and service[2]
+                and owns_port(service[2]) and idle(model))
+    wait(ready, 150)
+
+
+def preflight(profile):
+    binary = Path(profile["strata"])
+    config = Path(profile["config"])
+    if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
+        raise Refused("missing Strata executable")
+    if not config.is_absolute() or not config.is_file():
+        raise Refused("missing Strata run config")
+    settings = json.loads(config.read_text())
+    if settings.get("api_monitor") or settings.get("open_browser") or settings.get("lazy_load"):
+        raise Refused("turn off request monitoring, browser and lazy load")
+    if "inkling" not in json.dumps(settings).lower() or "sq-10" not in json.dumps(settings).lower():
+        raise Refused("expected an Inkling SQ-10 run profile")
+    for key, minimum in (("weights", 10_000_000_000), ("draft", 500_000_000)):
+        path = Path(profile[key])
+        if (not path.is_absolute() or not path.is_file() or path.stat().st_size < minimum
+                or not os.access(path, os.R_OK)):
+            raise Refused(f"missing or incomplete {key}")
+        if shutil.disk_usage(path.parent).free < RESERVE:
+            raise Refused("model volume below 5 GiB reserve")
+    if shutil.disk_usage(ROOT).free < RESERVE:
+        raise Refused("home volume below 5 GiB reserve")
+    args = [str(binary), "serve", "--profile", str(config),
+            "--port", "8080"]
+    if run(*args, "--plan", "--output", "json").returncode:
+        raise Refused("Strata profile plan failed")
+    return args
+
+
+def switch(target, profile):
+    label = profile["label"]
+    if label not in LABELS:
+        raise Refused("unsupported launch agent")
+    original = Path.home() / "Library/LaunchAgents" / (label + ".plist")
+    other = ROOT / "inkling.plist"
+    pending, active = ROOT / "pending", ROOT / "active"
+    if plistlib.loads(original.read_bytes())["Label"] != label:
+        raise Refused("original plist mismatch")
+    service = current()
+    if service and (service[0] != label or service[1] not in (original, other)):
+        raise Refused("unmanaged service")
+    prior = "inkling" if service and service[1] == other else "qwen"
+    models = {key: profile[key] for key in ("inkling", "qwen")}
+    if not all(isinstance(v, str) and v.strip() for v in models.values()) or models["qwen"] == models["inkling"]:
+        raise Refused("invalid model IDs")
+    if target == "inkling":
+        args = preflight(profile)
+        if pending.exists() or not service:
+            raise Refused("recover with qwen first")
+    if service and service[2] and (not owns_port(service[2]) or not idle(models[prior])):
+        raise Refused("model mismatch, busy or incompatible slots")
+    if service and not service[2] and prior == target:
+        raise Refused("job not running")
+    if service and prior == target:
+        publish(target, models[target])
+        return
+    if target == "inkling":
+        other.write_bytes(plistlib.dumps(dict(Label=label, ProgramArguments=args,
+            RunAtLoad=True, KeepAlive=False, WorkingDirectory=str(Path(profile["config"]).parent),
+            EnvironmentVariables={"STRATA_BIND": "127.0.0.1"})))
+    paths = {"inkling": other, "qwen": original}
+    pending.touch()
+    stop(label, paths[prior])
+    try:
+        start(label, paths[target], models[target])
+    except (Exception, KeyboardInterrupt):
+        if target == "inkling":
+            stop(label, other)
+            start(label, original, models["qwen"])
+            publish("qwen", models["qwen"])
+            raise Refused("Inkling failed; Qwen restored") from None
+        raise
+    publish(target, models[target])
+
+
+def publish(target, model):
+    marker = ROOT / "active"
+    if target == "inkling":
+        marker.write_text(model)
+    else:
+        marker.unlink(missing_ok=True)
+    (ROOT / "pending").unlink(missing_ok=True)
+
+
+def storage_plan(directory):
+    # Model, vision and draft plus one temporary copy of the largest file.
+    needed = 11_700_000_000 + 10_500_000_000 + RESERVE
+    free = shutil.disk_usage(directory).free
+    print(f"Initial download estimate incl. reserve: {needed / 1024**3:.1f} GiB")
+    if free < needed or shutil.disk_usage(Path.home()).free < RESERVE:
+        raise Refused("insufficient space; use another volume or defer download")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--volume", type=Path, default=Path.home())
+    parser.add_argument("action", choices=["plan", "status", "check", "inkling", "qwen"])
+    args = parser.parse_args()
+    action = args.action
+    if sys.platform != "darwin":
+        raise Refused("macOS only")
+    free = shutil.disk_usage(Path.home()).free
+    print(f"Home free: {free / 1024**3:.1f} GiB; reserve: 5 GiB")
+    if action == "plan":
+        storage_plan(args.volume)
+        return
+    if action == "status":
+        service = current()
+        print("job:", service and service[1].name, "pending:", (ROOT / "pending").exists())
+        return
+    profile = json.loads((ROOT / "profile.json").read_text())
+    if action == "check":
+        preflight(profile)
+        print("local files ready")
+        return
+    with guard(ROOT / "lock"):
+        switch(action, profile)
+        print("ready:", action)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Refused as exc:
+        sys.exit(str(exc))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError,
+            http.client.HTTPException) as exc:
+        sys.exit(f"switch refused ({type(exc).__name__}); check status and recover with qwen")
