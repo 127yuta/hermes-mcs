@@ -187,7 +187,12 @@ body[data-mode="chats"] #timeline .post-heading > .timestamp::before { content: 
 .chat-col-head[draggable="true"] { cursor: grab; }
 .chat-col.chat-col-max { flex: 1 1 auto !important; max-width: none; }
 .chat-col-collapsed { flex: 0 0 auto !important; inline-size: auto; }
-.chat-col-collapsed > :not(.chat-col-head, .chat-flow-bar), .chat-col-collapsed .chat-col-head > :not(.chat-col-title, .chat-feed-fold) { display: none !important; }
+.chat-col-collapsed > :not(.chat-col-head, .chat-flow-bar), .chat-col-collapsed .chat-col-head > :not(.chat-col-title, .chat-feed-fold, .chat-deck-entries) { display: none !important; }
+/* 「訪問の順に開く」 and 「保存」 sit in the head as its own items; a patient column shows its pair only while
+   the feed is off the screen (the hidden attribute, set by the script). */
+.chat-deck-entries { display: contents; }
+.chat-deck-entries[hidden] { display: none; }
+.chat-filter-reasons { margin: 4px 2px 0; font-size: var(--fs-xs); }
 .chat-feed-fold { flex-shrink: 0; color: var(--muted); font-size: var(--fs-xs); }
 @media (max-width: 899px) { .chat-col-arrange, .chat-feed-fold { display: none; } }
 /* 「開いている患者」 above the patient list on the チャット screen. */

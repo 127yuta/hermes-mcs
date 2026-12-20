@@ -41,6 +41,13 @@
 
 これら9つの宣言（`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors`）のうち、`event_kinds` と `unavailable_events` は職員の予定（`homecare_schedule`）で、`system_actors` は `system_audit` の検証で使う。予定チェックは `homecare_checks.py` が共通規則に加えて各モジュールの `api.schedule_checks`（薬局は `pharmacy_checks.py`）を呼び出して実行する。お知らせは `homecare_notices.py` が共通規則を計算し（複数モジュール時は `visit_kinds` ごとに分離）、候補作成は `homecare_post_suggestions.py`、取込は `homecare_mcs_import.py` と `pharmacy_cooperation_import.py` が担う。`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs` の辞書宣言自体は、現時点では名前空間の検査と画面への一覧（`describe`）に用いる。ただし `importers` は、定期処理の導出（`run_derive.py`）が有効なモジュールの宣言から `api.run_importer` を呼ぶ起動にも使う。宣言が無い構成では何も呼ばず、従来の理由 `pharmacy_module_disabled` で飛ばす。
 
+## core の訪問
+
+- 訪問（`visits`）は core が持ち、書ける欄は `homecare_visits.py` の `FIELDS` が決める。種類（`kind`）だけをモジュールが `visit_kinds` で宣言する。
+- 実施済みの訪問は、予定の開始時刻（`start_time`）とは別に、実際の開始（`actual_start_time`）・実際の終了（`actual_end_time`）・終了は翌日（`actual_end_next_day`）を持てる（`ACTUAL_FIELDS`）。時刻は `HH:MM` か未入力、印は 0・1 か未入力である。終了には開始が要り、印がなければ開始より後、印があれば開始より前の時刻とする。実施済みでない訪問は3欄を持たない。
+- 3欄は訪問の版つき更新（`visit.update`）と監査の経路だけで書く。モジュールは自分の表に写しを持たない。薬局の訪問記録の画面は、実際の時刻を `visit.update` で先に保存し、応答が返す訪問の新しい版を記録の保存の `expected_visit_version` に使う。
+- 集計・帳票・点検の日付は開始日（`visit_date`）のままで、帳票の列に3欄は出さない。
+
 ## 人でない実行者
 
 - `system_actors` にない符号を名乗る監査や、宣言にない種類の監査は作れない（`unknown_system_actor`、何も書かない）。職員の行を仕組みのために作ってはいけない。

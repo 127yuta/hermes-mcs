@@ -11,6 +11,8 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_sources as sources
 import pharmacy_usage
+import drug_catalog
+import drug_map
 
 FORMATS = {"full": "処方の全体", "diff": "前回との違い", "line": "1行だけ"}
 
@@ -141,6 +143,34 @@ def _shown(value):
     return value if value not in (None, "") else "（空）"
 
 
+def generic_resolver():
+    """generic-name lookup for the matching stages, or None when the approved dictionary cannot answer.
+
+    The dictionary entry of the pharmacy module is drug_catalog (issue #630). Any config or dictionary
+    failure degrades to None: the text stages still run, and a brand change then simply cannot be seen.
+    """
+    try:
+        from mcs_util import load_config
+        cfg = load_config()
+        if drug_catalog.status(cfg) != "active":
+            return None
+    except Exception:
+        return None
+    cache = {}
+
+    def resolve(code):
+        if not code:
+            return None
+        if code not in cache:
+            try:
+                item = drug_catalog.lookup(cfg, code)
+            except Exception:
+                item = None
+            cache[code] = (item or {}).get("generic_name") or None
+        return cache[code]
+    return resolve
+
+
 # The compared fields and their names; a line identical in all of them is no difference. The rp form adds the
 # count, the total, the route, the administration and the exclusion (design 2.11); old lines have them empty.
 _COMPARED = (("dose", "用量"), ("usage", "用法"), ("days", "日数"), ("times", "回数"), ("total", "総量"),
@@ -157,24 +187,93 @@ def _compared(line, field):
     return line.get(field)
 
 
-def compare_lines(previous, current):
-    """Line-level difference by drug name: added / not written this time / changed (before → after).
+def compare_lines(previous, current, generics=None):
+    """Line-level difference: added / not written this time / changed (before → after).
 
     Lines identical in every compared field pair up regardless of order first, so rewriting the same
-    lines in a different order is no difference. What remains pairs by drug name in the order of the lines."""
+    lines in a different order is no difference. What remains pairs in stages of declining evidence:
+    the same official code, the same generic name in the approved dictionary (``generics``, a brand
+    change), the same folded name, and finally the same base of the surface (a strength or form change —
+    a product's code differs per strength, so code-only matching would report those as stop+add).
+    The folded name pairs before the base surface: it is strictly stronger evidence, and pairing a
+    strength variant first would invent a false change. Ambiguous lines are never called unchanged:
+    only an exact pair silences a line."""
     before, after = list(previous), list(current)
     used = [False] * len(before)
     partner = [None] * len(after)
-    for pass_exact in (True, False):
+    surfaces = {}
+
+    def surface_of(line):
+        key = id(line)
+        if key not in surfaces:
+            try:
+                surfaces[key] = drug_map.split_surface((line.get("drug_name") or "").strip())
+            except Exception:
+                surfaces[key] = None
+        return surfaces[key]
+
+    def same_code(old, line):
+        return bool(old.get("drug_code")) and old.get("code_system") == line.get("code_system") \
+            and old.get("drug_code") == line.get("drug_code")
+
+    def same_generic(old, line):
+        # The dictionary is the mhlw medicine master: a code of any other system means nothing to it,
+        # however the strings happen to overlap.
+        if not generics or not old.get("drug_code") or not line.get("drug_code"):
+            return False
+        if old.get("code_system") != drug_catalog.CODE_SYSTEM or line.get("code_system") != drug_catalog.CODE_SYSTEM:
+            return False
+        known = generics(old["drug_code"])
+        return bool(known) and known == generics(line["drug_code"])
+
+    def same_fold(old, line):
+        folded = drug_map.fold(old.get("drug_name") or "")
+        return bool(folded) and folded == drug_map.fold(line.get("drug_name") or "")
+
+    def same_base(old, line):
+        left, right = surface_of(old), surface_of(line)
+        return bool(left and right and left["base"]) and left["base"] == right["base"]
+
+    def differs(old, line, field):
+        """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
+        if field in ("dose", "usage"):
+            return drug_map.fold(str(old.get(field) or "")) != drug_map.fold(str(line.get(field) or ""))
+        return _shown(_compared(old, field)) != _shown(_compared(line, field))
+
+    def exact(old, line):
+        return old["drug_name"] == line["drug_name"] and not any(differs(old, line, field) for field, _label in _COMPARED)
+
+    def name_change(old, line):
+        """How the drug name itself changed inside a pair; None when it did not in any way that matters."""
+        if old["drug_name"] == line["drug_name"] or same_fold(old, line):
+            return None
+        left, right = surface_of(old), surface_of(line)
+        if left and right and left["base"] and left["base"] == right["base"]:
+            try:
+                compared = drug_map.compare_surfaces(old["drug_name"], line["drug_name"])
+                reasons = set(compared["reasons"])
+            except ValueError:
+                reasons = set()
+            if reasons == {"strength_difference"}:
+                return "規格の変更"
+            if reasons == {"form_difference"}:
+                return "剤形の変更"
+            # both differ, or the surface parse could not separate them: the names still differ
+            return "規格・剤形の変更"
+        if generics and old.get("drug_code") and line.get("drug_code"):
+            known = generics(old["drug_code"])
+            if known and known == generics(line["drug_code"]):
+                return "銘柄の変更"
+        return "変更"
+
+    for stage in (exact, same_code, same_generic, same_fold, same_base):
         for j, line in enumerate(after):
             if partner[j] is not None:
                 continue
             for i, old in enumerate(before):
                 if used[i]:
                     continue
-                matched = old["drug_name"] == line["drug_name"] and (not pass_exact or all(
-                    _shown(_compared(old, field)) == _shown(_compared(line, field)) for field, _label in _COMPARED))
-                if matched:
+                if stage(old, line):
                     used[i] = True
                     partner[j] = i
                     break
@@ -185,9 +284,13 @@ def compare_lines(previous, current):
             continue
         old = before[partner[j]]
         changes = [f"{label} {_shown(_compared(old, field))} → {_shown(_compared(line, field))}"
-                   for field, label in _COMPARED if _shown(_compared(old, field)) != _shown(_compared(line, field))]
-        if changes:
-            out.append(f"変更 {line['drug_name']}（{'、'.join(changes)}）")
+                   for field, label in _COMPARED if differs(old, line, field)]
+        renamed = name_change(old, line)
+        if renamed and renamed != "変更":
+            changes.insert(0, renamed)
+        if changes or renamed:
+            head = f"変更 {line['drug_name']}" if not renamed else f"変更 {old['drug_name']} → {line['drug_name']}"
+            out.append(f"{head}（{'、'.join(changes)}）" if changes else f"{head}")
     for i, old in enumerate(before):
         if not used[i]:
             out.append(f"今回の処方に記載なし {_line_text(old)}")
@@ -231,7 +334,7 @@ def select_comparison(db, rx):
     other = _previous(db, rx, None)
     if other is None:
         return {"previous": None, "state": "first", "unchosen": None}
-    unchosen = _reference(prescriptions.prescription(db, other["prescription_id"]))
+    unchosen = reference(prescriptions.prescription(db, other["prescription_id"]))
     state = "unlinked" if key is None else "no_same_source"
     return {"previous": None, "state": state, "unchosen": unchosen}
 
@@ -245,15 +348,52 @@ def newest_comparable(db, patient_id):
     return prescriptions.prescription(db, row["prescription_id"]) if row else None
 
 
-def _reference(rx):
+def preview_partner(db, patient_id, institution, department="", before=None):
+    """The partner a new prescription's comparison will use once saved: the newest effective
+    non-temporary prescription of the same source the entered institution resolves to — the pairing
+    ``select_comparison`` applies, answered before anything exists to save. The entered spelling is
+    resolved through the source register first, so a merged institution's prescriptions pair under
+    either spelling. Rows without a source link never pair: a saved prescription compares inside
+    its source only, so promising them here would show a difference the save never asks about
+    (the office's backfill links them). ``before`` drops only the rows issued after the date being
+    entered: a save sorts after every same-day row, so the same day is still a partner — exactly
+    what ``select_comparison`` answers for the saved record. No entered
+    institution and no same-source match means no partner — never a silent cross-source comparison."""
+    key = sources.fold_of(institution, department)
+    if not key:
+        return None
+    found = db.execute("SELECT source_id, merged_into FROM pharmacy_rx_sources WHERE fold_key=?", (key,)).fetchone()
+    surviving = (found["merged_into"] or found["source_id"]) if found is not None else None
+    if surviving is None:
+        # A spelling no source carries yet becomes a new source at the save, and a new source has no past.
+        return None
+    rows = db.execute(
+        f"SELECT prescription_id, issued_on, institution, department, source_id FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND prescription_kind<>'temporary' "
+        "ORDER BY issued_on DESC, prescription_id DESC", (patient_id,)).fetchall()
+    resolved = {}
+    for row in rows:
+        if before and row["issued_on"] and row["issued_on"] > before:
+            continue
+        if row["source_id"] is not None:
+            if row["source_id"] not in resolved:
+                source = db.execute("SELECT merged_into FROM pharmacy_rx_sources WHERE source_id=?",
+                                    (row["source_id"],)).fetchone()
+                resolved[row["source_id"]] = (source["merged_into"] or row["source_id"]) if source is not None else row["source_id"]
+            if resolved[row["source_id"]] == surviving:
+                return prescriptions.prescription(db, row["prescription_id"])
+    return None
+
+
+def reference(rx):
     return {key: rx[key] for key in ("prescription_id", "issued_on", "institution", "department", "version")} if rx else None
 
 
 def comparison(db, rx):
     """Use the same two prescription identities for the displayed dates and the actual comparison."""
     selection = select_comparison(db, rx)
-    return {"prescription_diff": _diff_text(rx, selection), "prescription": _reference(rx),
-            "previous": _reference(selection["previous"]), "comparison_state": selection["state"]}
+    return {"prescription_diff": _diff_text(rx, selection), "prescription": reference(rx),
+            "previous": reference(selection["previous"]), "comparison_state": selection["state"]}
 
 
 def _diff_text(rx, selection):
@@ -272,7 +412,7 @@ def _diff_text(rx, selection):
     previous = selection["previous"]
     if previous is None:
         return "\n".join(head + ["比べる前回の処方はありません。"])
-    rows = compare_lines(previous["lines"], rx["lines"])
+    rows = compare_lines(previous["lines"], rx["lines"], generics=generic_resolver())
     caution = []
     if (not rx["prescription_kind"] or not previous["prescription_kind"]) and len(rx["lines"]) < len(previous["lines"]):
         caution = ["定期・臨時の区別が未入力の処方を含む比較です。行が減っているのは、比べる相手が違うためかもしれません。"]
@@ -303,8 +443,9 @@ def _selection(db, prescription_id, fmt, position):
 def review(db, prescription_id, fmt, position=None):
     """Only identity and comparison metadata. Generating the actual text requires a recorded output."""
     rx, patient, selection, digest = _selection(db, prescription_id, fmt, position)
-    prior = _reference(selection["previous"])
+    prior = reference(selection["previous"])
     return {"prescription_id": prescription_id, "version": rx["version"], "patient": patient,
+            "format": fmt, "position": position if fmt == "line" else None,
             "previous": prior, "digest": digest, "comparison_state": selection["state"], "unchosen": selection["unchosen"]}
 
 

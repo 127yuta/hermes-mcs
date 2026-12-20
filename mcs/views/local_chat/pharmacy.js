@@ -63,12 +63,30 @@ function pharmacyRxLabel(row, position = null) {
 // The trend's wording stays even when no adjusted day came with it.
 function expectedNextNodes(width, computed = width?.expected) {
   const main = (label, day) => el("p", null, "expected-next-main", el("span", label, "hc-quiet"), " ", el("strong", longDay(day)));
+  // The day is never bare: the prescription and the derivation it comes from are named next to it.
+  const provenance = () => {
+    const basis = width?.basis;
+    if (!basis) return [];
+    const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, basis.institution || null].filter(Boolean).join(" ");
+    const how = basis.derivation === "entered_end" ? "入力された服用終了日" :
+      basis.derivation === "issue_day_substituted" ? "開始日の入力がないため交付日から計算" : "服用開始日と日数から計算";
+    const lines = [el("p", `計算のもと　${where ? where + "の処方" : "直近の処方"}・服用は${dayLabel(basis.end)}まで（${how}）`, "hc-quiet rx-expected-basis")];
+    if (width.pairs) lines.push(el("p", `傾向の補正は、過去${width.pairs}回分の見込みと処方日のずれの中央値です。`, "hc-quiet rx-expected-basis"));
+    return lines;
+  };
+  if (width?.human_adjustment) {
+    // A pharmacist's correction is never dressed as a calculation: their date leads under its own
+    // name, and the day the calculation would have given stays visible next to the reason.
+    const correction = width.human_adjustment;
+    return [main("薬剤師が直した見込み日", computed),
+      el("p", `服用期間からの計算日 ${longDay(correction.calculated)}・直した理由　${correction.reason}`, "hc-quiet"), ...provenance()];
+  }
   if (width?.adjusted) {
     return [main("見込み日（傾向で補正）", width.adjusted),
-      el("p", `服用期間からの計算日 ${longDay(width.expected)}${width.label ? `・${width.label}` : ""}`, "hc-quiet")];
+      el("p", `服用期間からの計算日 ${longDay(width.expected)}${width.label ? `・${width.label}` : ""}`, "hc-quiet"), ...provenance()];
   }
   if (!computed) return [];
-  return [main("服用期間からの計算日", computed), ...(width?.label ? [el("p", `これまでの傾向・${width.label}`, "hc-quiet")] : [])];
+  return [main("服用期間からの計算日", computed), ...(width?.label ? [el("p", `これまでの傾向・${width.label}`, "hc-quiet")] : []), ...provenance()];
 }
 
 // ---------- 事業所全体の確認 ----------

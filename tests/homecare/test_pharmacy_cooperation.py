@@ -161,6 +161,51 @@ def test_a_blank_enrollment_backup_pharmacy_uses_the_configured_default(db):
     assert cleared["backup_pharmacy_name"] == ""
 
 
+def test_migration_0023_empties_the_schema_default_without_rewriting_rows(db, tmp_path):
+    """0023: 既定値に実在の薬局名が入らない。既存行は利用者の入力と区別がつかないので書き換えない。"""
+    # A ledger migrated only up to 0022, holding one enrollment that relied on the old schema default.
+    old_sql = tmp_path / "old_migrations"
+    old_sql.mkdir()
+    for sql in sorted(pharmacy_module.MODULE.migrations.glob("00*.sql")):
+        if not sql.name.startswith("0023_"):
+            shutil.copy(sql, old_sql / sql.name)
+    stale = dataclasses.replace(pharmacy_module.MODULE, migrations=old_sql)
+    registry = homecare_modules.Registry([stale], bundled=[stale])
+    path = tmp_path / "old.db"
+    old = homecare_store.connect(path, registry.modules)
+    actor = records.create(old, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                           actor=None, registry=registry)["staff_id"]
+    pid = records.create(old, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=registry)["patient_id"]
+    now = time.time()
+    old.execute("INSERT INTO pharmacy_cooperation_enrollments(patient_id,created_at,updated_at) VALUES(?,?,?)", (pid, now, now))
+    before = old.execute("SELECT backup_pharmacy_name FROM pharmacy_cooperation_enrollments WHERE patient_id=?",
+                         (pid,)).fetchone()[0]
+    assert before != "", "the old schema default must fire for this test to prove anything"
+    old.close()
+
+    # Reopening with the current migrations rebuilds the table but copies every row verbatim.
+    migrated = homecare_store.connect(path, REGISTRY.modules)
+    kept = migrated.execute("SELECT backup_pharmacy_name FROM pharmacy_cooperation_enrollments WHERE patient_id=?",
+                            (pid,)).fetchone()[0]
+    assert kept == before
+    # The rebuilt schema no longer names a specific pharmacy when an insert omits the column.
+    other = records.create(migrated, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
+                           registry=REGISTRY)["patient_id"]
+    migrated.execute("INSERT INTO pharmacy_cooperation_enrollments(patient_id,created_at,updated_at) VALUES(?,?,?)",
+                     (other, now, now))
+    assert migrated.execute("SELECT backup_pharmacy_name FROM pharmacy_cooperation_enrollments WHERE patient_id=?",
+                            (other,)).fetchone()[0] == ""
+    migrated.close()
+
+
+def test_fresh_ledger_enrollment_default_is_empty(db):
+    """新しい台帳ではバックアップ薬局名の既定は空（#1129 の受入）。"""
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    created = cooperation.save_enrollment(db, {"patient_id": row["patient_id"]}, actor=actor["staff_id"])
+    assert created["backup_pharmacy_name"] == ""
+
+
 def test_template_classifier_recognizes_all_shared_templates():
     examples = {
         1: "■ 開始手続きの完了状況\n・患者との契約: 済\n\n■ 薬学的管理指導計画\n計画",

@@ -72,3 +72,61 @@ def test_only_daily_lines_set_the_expectation(world):
                                         {**line, "drug_name": "合成頓用薬", "started_on": "2026-01-10", "days": 90,
                                          "line_kind": "prn"}]}, actor=actor)
     assert expected.expected_next(db, pid) == "2026-02-07"
+
+def _rx_lines(db, actor, pid, issued_on, lines):
+    return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": "合成医院",
+                                     "department": "", "prescriber": "合成医", "note": "", "lines": lines},
+                                actor=actor)
+
+
+def _full_line(drug_name, days, started_on, ended_on="", line_kind="regular"):
+    return {"drug_name": drug_name, "code_system": "", "drug_code": "", "dose": "", "usage": "",
+            "days": days, "started_on": started_on, "ended_on": ended_on, "timings": [], "line_kind": line_kind}
+
+
+def test_provenance_names_the_prescription_and_the_derivation(world):
+    """見込み日の出典: どの処方の、いつまでの服用期間か、終わりはどう決まったかが分かる（#624）。"""
+    db, actor, pid = world
+    rx = _rx_lines(db, actor, pid, "2026-01-01", [_full_line("合成薬", 28, "2026-01-03")])
+    width = expected.expected_with_width(db, pid)
+    assert width["basis"]["prescription_id"] == rx["prescription_id"]
+    assert width["basis"]["institution"] == "合成医院" and width["basis"]["issued_on"] == "2026-01-01"
+    assert width["basis"]["end"] == "2026-01-30" and width["basis"]["derivation"] == "started_days"
+    assert width["basis"]["days"] == 28
+
+
+def test_provenance_marks_issue_day_substitution_and_entered_end(world):
+    """開始日のない行は交付日の代用と分かり、終了日の入力は入力と分かる。黙って代用しない。"""
+    db, actor, pid = world
+    _rx_lines(db, actor, pid, "2026-01-01", [_full_line("合成薬", 7, "")])
+    width = expected.expected_with_width(db, pid)
+    assert width["basis"]["derivation"] == "issue_day_substituted" and width["basis"]["end"] == "2026-01-07"
+    other = homecare_records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=world[1],
+                                    registry=REGISTRY)["patient_id"]
+    _rx_lines(db, actor, other, "2026-01-01", [_full_line("合成薬", 14, "2026-01-01", ended_on="2026-01-05")])
+    width = expected.expected_with_width(db, other)
+    assert width["basis"]["derivation"] == "entered_end" and width["basis"]["end"] == "2026-01-05"
+
+
+def test_provenance_follows_the_longest_counted_line(world):
+    """7日と28日の混在では28日の行が出典になる。頓服の長い行は出典にならない。"""
+    db, actor, pid = world
+    _rx_lines(db, actor, pid, "2026-01-01", [_full_line("合成薬7日", 7, "2026-01-01"),
+                                             _full_line("合成薬28日", 28, "2026-01-01"),
+                                             _full_line("合成頓服60日", 60, "2026-01-01", line_kind="prn")])
+    width = expected.expected_with_width(db, pid)
+    assert width["expected"] == "2026-01-29"
+    assert width["basis"]["days"] == 28 and width["basis"]["end"] == "2026-01-28"
+
+
+def test_holiday_prep_rows_carry_the_provenance(world):
+    """休日準備・期限超過の一覧の行にも出典が乗る。出典なしの見込み日を出さない。"""
+    import pharmacy_holiday_prep as prep
+    db, actor, pid = world
+    _rx_lines(db, actor, pid, "2026-01-01", [_full_line("合成薬", 28, "2026-01-01")])
+    rows = prep.overdue(db, "2026-02-10")["patients"]
+    assert rows and rows[0]["basis"]["end"] == "2026-01-28"
+    assert rows[0]["basis"]["derivation"] == "started_days"
+    due = prep.due_during(db, "2026-01-20", "2026-02-05")["patients"]
+    assert due and due[0]["basis"]["prescription_id"] == rows[0]["basis"]["prescription_id"]
+
