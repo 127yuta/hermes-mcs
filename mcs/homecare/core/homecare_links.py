@@ -406,10 +406,20 @@ def in_scope_patient_ids(db, allowed):
     return {row["patient_id"] for row in reserved_rows(db) if row["project_id"] in allowed}
 
 
+def intersect_patient_filter(filter_ids, scope_ids):
+    """Narrow a display filter's patient set by the launch scope; None on either side is unbounded (#1206)."""
+    if filter_ids is None:
+        return scope_ids
+    if scope_ids is None:
+        return filter_ids
+    return filter_ids & scope_ids
+
+
 def require_patient_scope(db, patient_id, allowed):
     """Refuse a patient outside the launch scope with the fixed ``project_not_allowed``."""
     if positive(patient_id) and not patient_in_scope(db, patient_id, allowed):
         raise ValueError("project_not_allowed")
+
 
 def patients_clause(patients, column):
     """SQL fragment and its values limiting ``column`` to the given patient set (#1206).

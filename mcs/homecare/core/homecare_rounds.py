@@ -276,8 +276,12 @@ def candidates(db, round_date, *, facility_id, unit_id=None):
             for row in rows]
 
 
-def candidate_review(db, round_date, *, facility_id, unit_id=None):
-    """Bind the selected place and date to the residents, names, rooms and absence flags presented for review."""
+def candidate_review(db, round_date, *, facility_id, unit_id=None, patients=None):
+    """Bind the selected place and date to the residents, names, rooms and absence flags presented for review.
+
+    ``patients`` limits only the items handed back (None includes all): the digest still covers the whole
+    roster, because the review it confirms is the roster itself — round creation and addition recompute it
+    without a filter and keep working exactly as before for every launch (#1206)."""
     items = candidates(db, round_date, facility_id=facility_id, unit_id=unit_id)
     facility = facilities.require_facility(db, facility_id)
     unit = db.execute("SELECT name,active FROM facility_units WHERE facility_id=? AND unit_id=?",
@@ -286,7 +290,8 @@ def candidate_review(db, round_date, *, facility_id, unit_id=None):
               "facility_name": facility["name"], "unit_name": unit["name"] if unit else None}
     content = (review, facility["active"], unit["active"] if unit else None)
     digest = hashlib.sha256(json.dumps(content, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
-    return {**review, "digest": digest}
+    shown = items if patients is None else [row for row in items if row["patient_id"] in patients]
+    return {**review, "items": shown, "digest": digest}
 
 
 def _reviewed_candidates(db, row, expected):

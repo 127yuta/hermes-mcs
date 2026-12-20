@@ -356,6 +356,111 @@ def test_partial_schedule_change_flags_compare_like_for_like(world):
     assert changed["handovers"][0]["same_schedule"] is False
 
 
+def test_round_candidates_filter_rows_but_keep_the_roster_digest(world):
+    """#1206: the review's items are scoped, but the digest still covers the whole roster — round
+    creation recomputes it without a filter and keeps working exactly as before for every launch."""
+    db, actor, inside, outside = world
+    facility = _write(db, "facility.create", {"values": {"name": "合成ホーム"}, "actor": actor})["record"]["facility_id"]
+    for pid in (inside, outside):
+        _write(db, "residency.start", {"values": {"patient_id": pid, "facility_id": facility, "started_on": TODAY},
+                                       "actor": actor})
+    params = {"facility": str(facility), "unit": "", "date": TODAY}
+    restricted = _read(db, "round-candidates", params, {11})
+    office = _read(db, "round-candidates", params, None)
+    assert {row["patient_id"] for row in restricted["items"]} == {inside}
+    assert {row["patient_id"] for row in office["items"]} == {inside, outside}
+    # 確認版は全件の名簿を対象にするため、制限した起動でも事業所全体でも同じ値
+    assert restricted["digest"] == office["digest"]
+
+    # 制限した起動が読んだ確認版で、範囲内の入居者の巡回を従来どおり作れる
+    created = homecare_api.write(db, "round.create", {
+        "actor": actor, "expected_candidates": restricted["digest"],
+        "values": {"facility_id": facility, "unit_id": None, "round_date": TODAY, "start_time": "10:00",
+                   "staff_id": actor, "kind": "pharmacy.home_visit", "patient_ids": [inside], "note": ""}},
+        registry=REGISTRY, allowed={11}, mcs_patients=lambda: ROOMS)
+    assert [visit["patient_id"] for visit in created["record"]["visits"]] == [inside]
+
+
+def test_schedule_checks_hide_out_of_scope_findings(world):
+    """#1206: the display filter is not the launch scope — findings and their counts only cover
+    patients the launch reaches, however the display filter is set."""
+    import datetime
+    db, actor, inside, outside = world
+    day = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
+    for pid in (inside, outside):
+        _visit(db, actor, pid, day=day)
+        _visit(db, actor, pid, day=day)  # 同じ患者の同じ日の重複で findings を起こす
+    start = datetime.date.today().isoformat()
+    end = (datetime.date.today() + datetime.timedelta(days=30)).isoformat()
+
+    def findings(allowed):
+        result = _read(db, "schedule-checks", {"start": start, "end": end}, allowed)["check"]
+        return result["findings"]
+
+    restricted = findings({11})
+    patients = {finding["detail"].get("patient_id") for finding in restricted}
+    assert outside not in patients, "範囲外の患者の指摘は出ない"
+    assert inside in patients, "範囲内の患者の指摘は出る"
+    office = findings(None)
+    office_patients = {finding["detail"].get("patient_id") for finding in office}
+    assert {inside, outside} <= office_patients, "事業所全体では両患者の指摘が出る"
+
+
+def test_handover_changed_drops_out_of_scope_patient_rows(world):
+    """#1206: handover-changed compares office-wide but displays patient rows only in scope,
+    like recipient-schedule-stale."""
+    db, actor, inside, outside = world
+    month = TODAY[:7]
+    for pid in (inside, outside):
+        _visit(db, actor, pid)
+
+    def write(op, body):
+        return homecare_api.write(db, op, {"actor": actor, **body}, registry=REGISTRY, allowed=None,
+                                  mcs_patients=lambda: ROOMS)
+
+    def preview(pid):
+        return _read(db, "recipient-schedule", {"recipient_type": "patient", "recipient_id": str(pid),
+                                                "month": month, "preview": "1"}, None)
+
+    # 両患者の予定表を発行・受け渡ししたあと、両方の予定を増やして差分を起こす
+    for pid in (inside, outside):
+        target = {"recipient_type": "patient", "recipient_id": pid, "month": month}
+        write("recipient-schedule.issue", {**target, "expected_preview": preview(pid)["revision"]})
+        write("handover.record", {"values": {**target, "method": "hand", "handed_on": TODAY},
+                                  "expected_preview": preview(pid)["revision"]})
+    _visit(db, actor, inside)
+    _visit(db, actor, outside)
+
+    restricted = _read(db, "handover-changed", {"month": month}, {11})["handovers"]["changed"]
+    assert {row["recipient_id"] for row in restricted if row["recipient_type"] == "patient"} == {inside}
+    office = _read(db, "handover-changed", {"month": month}, None)["handovers"]["changed"]
+    assert {row["recipient_id"] for row in office if row["recipient_type"] == "patient"} == {inside, outside}
+
+
+def test_visit_batch_items_drop_out_of_scope_rows(world):
+    """#1206: a batch's items name their patients — a restricted launch reads only in-scope rows,
+    and a partially visible batch carries no revert digest because reverting undoes every item at once."""
+    import homecare_visit_batches
+    db, actor, inside, outside = world
+    operations = [{"op": "create", "values": {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                              "visit_date": TODAY, "start_time": "09:00", "status": "planned"}}
+                  for pid in (inside, outside)]
+    created = homecare_visit_batches.apply(db, REGISTRY, "core.series", operations, actor=actor)
+    batch_id = created["batch"]["batch_id"]
+
+    restricted = _read(db, "visit-batch", {"id": str(batch_id)}, {11})["record"]
+    assert {row["patient_id"] for row in restricted["items"]} == {inside}
+    office = _read(db, "visit-batch", {"id": str(batch_id)}, None)["record"]
+    assert {row["patient_id"] for row in office["items"]} == {inside, outside}
+
+    # 一部だけ見えるまとめ操作の確認版には digest が出ない（元に戻す操作は全件を対象にするため）
+    plan = _read(db, "visit-batch", {"id": str(batch_id), "plan": "1"}, {11})
+    assert plan["digest"] is None
+    assert {row["patient_id"] for row in plan["items"]} == {inside}
+    office_plan = _read(db, "visit-batch", {"id": str(batch_id), "plan": "1"}, None)
+    assert office_plan["digest"] is not None
+
+
 def test_in_scope_patient_recipient_documents_still_work(world):
     db, actor, inside, outside = world
     month = TODAY[:7]

@@ -29,7 +29,7 @@ def batch(db, batch_id):
         raise ValueError("not_found")
     answer = dict(row)
     answer["items"] = [dict(item) for item in db.execute(
-        "SELECT i.*, v.visit_date, v.start_time, v.status, v.kind, v.staff_id, v.version AS current_version, "
+        "SELECT i.*, v.patient_id, v.visit_date, v.start_time, v.status, v.kind, v.staff_id, v.version AS current_version, "
         "r.status AS round_status, p.name AS patient_name "
         "FROM visit_batch_items i JOIN visits v USING(visit_id) JOIN patients p USING(patient_id) "
         "LEFT JOIN visit_rounds r ON r.round_id=v.round_id "

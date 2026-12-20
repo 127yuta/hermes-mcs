@@ -318,7 +318,13 @@ def _read_handover_changed(db, params, ctx):
     month = params.get("month") or ""
     if not records.calendar_month(month):
         raise ValueError("bad_request")
-    return {"handovers": homecare_handovers.changed_after_handover(db, ctx.registry, month)}
+    found = homecare_handovers.changed_after_handover(db, ctx.registry, month)
+    # The comparison itself stays office-wide; only the display of patient-type rows is scoped (#1206).
+    inside = links.in_scope_patient_ids(db, ctx.allowed)
+    if inside is not None:
+        found["changed"] = [row for row in found["changed"]
+                            if row["recipient_type"] != "patient" or row["recipient_id"] in inside]
+    return {"handovers": found}
 
 
 def _read_recipient_schedule_stale(db, params, ctx):
@@ -411,6 +417,7 @@ def _read_schedule_checks(db, params, ctx):
         raise ValueError("period_too_long")
     scope, actor = _ledger_scope(params)
     patients = homecare_scope.visit_filter(db, scope, actor=actor)
+    patients = links.intersect_patient_filter(patients, links.in_scope_patient_ids(db, ctx.allowed))
     result = homecare_checks.run(db, ctx.registry, start, end, patient_ids=patients)
     result.update(max_days=MAX_CHECK_DAYS, overlap_minutes=homecare_checks.OVERLAP_MINUTES)
     return {"check": result}
@@ -655,7 +662,8 @@ def _read_rounds(db, params, ctx):
 def _read_round_candidates(db, params, ctx):
     unit = params.get("unit")
     return homecare_rounds.candidate_review(db, params.get("date"), facility_id=_id(params.get("facility")),
-                                             unit_id=None if unit in (None, "") else _id(unit))
+                                             unit_id=None if unit in (None, "") else _id(unit),
+                                             patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
 def _read_visit_batches(db, params, ctx):
@@ -680,9 +688,28 @@ def _read_absence_visits(db, params, ctx):
 
 def _read_visit_batch(db, params, ctx):
     batch_id = _id(params.get("id"))
+    inside = links.in_scope_patient_ids(db, ctx.allowed)
+
+    def scoped(rows):
+        # The batch's items name their patients; a restricted launch never reads out-of-scope rows (#1206).
+        if inside is None:
+            return rows, False
+        kept = [row for row in rows if row["patient_id"] in inside]
+        return kept, len(kept) != len(rows)
+
     if params.get("plan"):
-        return homecare_visit_batches.revert_plan(db, ctx.registry, batch_id)
-    return {"record": homecare_visit_batches.batch(db, batch_id)}
+        plan = homecare_visit_batches.revert_plan(db, ctx.registry, batch_id)
+        items, dropped = scoped(plan["items"])
+        plan["batch"]["items"], batch_dropped = scoped(plan["batch"]["items"])
+        plan["items"] = items
+        if dropped or batch_dropped:
+            # Reverting undoes every revertible item of the batch at once, so a partially visible batch
+            # must not present a confirmation: without the digest the write's binding cannot be satisfied.
+            plan["digest"] = None
+        return plan
+    record = homecare_visit_batches.batch(db, batch_id)
+    record["items"], _ = scoped(record["items"])
+    return {"record": record}
 
 
 def _read_scope(db, params, ctx):
