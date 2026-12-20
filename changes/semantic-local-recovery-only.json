@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "ローカル判定への切り替え後にクラウドへの追加送信を防止",
+  "summary": "semantic.judge が local の場合、過去のクラウド予約がある対象でも、別のプロンプトを新たにクラウドへ送りません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["処理開始時と送信時のどちらかで local が指定されていれば、新規予約と送信を止めます。", "同じ依頼の確定済み回答は、従来の範囲と履歴の確認を経て回収できます。"],
+  "refs": ["mcs/llm/cloud_inference.py", "tests/semantic/test_semantic_local_recovery_only.py"]
+}
