@@ -219,7 +219,7 @@ def _members(db, round_ids):
 
 
 def _children(db, before, expected_digest):
-    # Writes use creation order (including the default kind for a late addition), not today's room order.
+    # Writes use creation order, not today's room order.
     children = sorted(_members(db, [before["round_id"]]), key=lambda child: child["visit_id"])
     # A single visit can change independently without a new version of the parent round.
     if expected_digest is not None and _review_digest(db, before["round_date"], children) != expected_digest:
@@ -273,6 +273,15 @@ def update(db, registry, round_id, values, *, expected_version, actor, expected_
     return after
 
 
+def _additional_kind(children, *, legacy=False):
+    """A late addition has no default if the remaining visits disagree."""
+    kinds = {child["kind"] for child in children if child["status"] != "cancelled"}
+    if not kinds and legacy:
+        # Older callers can re-add a cancelled visit without a kind when all had the same kind.
+        kinds = {child["kind"] for child in children}
+    return next(iter(kinds)) if len(kinds) == 1 else None
+
+
 def add(db, registry, round_id, values, *, expected_version, actor, expected_digest=None, expected_candidates=None):
     """Add one more resident of the round's place to a planned round as a visit of its own."""
     if not isinstance(values, dict):
@@ -293,7 +302,9 @@ def add(db, registry, round_id, values, *, expected_version, actor, expected_dig
                 or any(child["patient_id"] == patient_id and child["status"] != "cancelled" for child in children):
             raise records.InvalidFields(["patient_id", *_named([patient_id])])
         _refuse_duplicate(db, before, before["start_time"], own=round_id)
-        kind = values.get("kind") or next((child["kind"] for child in children), None)
+        kind = values.get("kind")
+        if kind in (None, ""):
+            kind = _additional_kind(children, legacy=True)
         added = visits.create_tx(db, registry, {
             "patient_id": patient_id, "staff_id": before["staff_id"], "kind": kind, "visit_date": before["round_date"],
             "start_time": before["start_time"], "note": before["note"], "round_id": round_id}, actor=actor)
@@ -373,6 +384,7 @@ def for_day(db, round_date, *, facility_id=None):
         db, round_date, [visit["patient_id"] for visits_of in children.values() for visit in visits_of])
     for row in rows:
         row["visits"] = children[row["round_id"]]
+        row["suggested_kind"] = _additional_kind(row["visits"])
         row["visits_digest"] = _digest_with(row["visits"], absences)
     return rows
 

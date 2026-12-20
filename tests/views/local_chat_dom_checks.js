@@ -9541,6 +9541,42 @@ async function checkFacilityRounds() {
   assert.match(content(openEnd), /実際 23:40〜（終了は未入力）/);
   assert.match(run("visitChecks")({warnings: [], leaves_round: true}, false).map(content).join(" "), /巡回から外れます/);
   assert.match(content(run("visitReviewList")([{...previousAppointment, leaves_round: true}], "復元")), /巡回から外して個別に復元/);
+  // Additional residents need a reviewed kind even when the last child moved away.
+  const oldApi = sandbox.api, current = run("hc"), oldScope = current.scope;
+  current.scope = "all";
+  current.meta.visit_kinds["pharmacy.delivery"] = "配薬のみ";
+  sandbox.api = async () => ({facility_id: 2, unit_id: 5, round_date: "2026-11-24", digest: "b".repeat(64),
+    items: [{patient_id: 33, name: "合成 追加", absence_kind: "hospital"}]});
+  try {
+    for (const suggested of ["pharmacy.home_visit", null, "unavailable"]) {
+      const round = {...sandbox.round, visits: suggested ? sandbox.round.visits : [], suggested_kind: suggested};
+      const added = [];
+      const area = run("roundAdder")(round, (...args) => added.push(args));
+      document.body.append(area);
+      area.open = true;
+      await area.listeners.toggle();
+      const form = area.querySelector("form"), [who, kind] = form.querySelectorAll("select");
+      who.selectedIndex = 1; who.value = "33"; who.onchange();
+      assert.equal(kind.value, suggested === "pharmacy.home_visit" ? suggested : "");
+      assert.equal(form.querySelector("button").disabled, !kind.value);
+      if (!kind.value) {
+        await form.onsubmit({preventDefault() {}});
+        assert.equal(added.length, 0);
+      }
+      kind.value = "pharmacy.delivery"; kind.onchange();
+      await form.onsubmit({preventDefault() {}});
+      const [[op, values, candidate, digest]] = added;
+      assert.equal(op, "round.add");
+      assert.equal(values.patient_id, 33);
+      assert.equal(values.kind, kind.value);
+      assert.equal(digest, "b".repeat(64));
+      const review = run("roundDecision")(round, op, values, candidate);
+      assert.match(JSON.stringify(review.fields), /合成 追加.*入院中.*訪問種別.*配薬のみ/);
+      area.remove();
+    }
+  } finally {
+    sandbox.api = oldApi; current.scope = oldScope; delete current.meta.visit_kinds["pharmacy.delivery"];
+  }
   const roundBox = run("roundCard(round)");
   assert.match(content(roundBox), /合成 花子[\s\S]*入院中/);
   const buttons = roundBox.querySelectorAll("button").map(node => node.textContent);

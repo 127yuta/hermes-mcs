@@ -422,6 +422,51 @@ def test_a_late_resident_joins_a_planned_round(db):
         _write(db, "round.add", {"id": made["round_id"], "expected_version": 1, "values": {"patient_id": late}}, actor)
 
 
+def test_added_member_follows_the_remaining_kind_and_mixed_rounds_require_a_choice(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    first, second, late, extra, last = _residents(db, actor, facility, unit, 5)
+    made = _round(db, actor, facility, unit, patient_ids=[first, second])["record"]
+    _write(db, "visit.update", {"id": made["visits"][0]["visit_id"], "expected_version": 1,
+                                "values": {"kind": "pharmacy.delivery", "status": "cancelled"}}, actor)
+
+    def current():
+        row, = _read(db, "rounds", {"date": DAY})["items"]
+        return row
+
+    def add(patient, **values):
+        row = current()
+        return _write(db, "round.add", {"id": row["round_id"], "expected_version": row["version"],
+                                         "expected_digest": row["visits_digest"],
+                                         "values": {"patient_id": patient, **values}}, actor)["record"]["added"]
+
+    assert current()["suggested_kind"] == KIND
+    assert add(late)["kind"] == KIND
+    assert add(extra, kind="pharmacy.delivery")["kind"] == "pharmacy.delivery"
+    before = current()
+    assert before["suggested_kind"] is None
+    with pytest.raises(records.InvalidFields) as error:
+        add(last)
+    assert error.value.fields == ["kind"]
+    assert current() == before
+    assert add(last, kind=KIND)["kind"] == KIND
+
+
+def test_empty_round_accepts_an_explicit_kind_after_its_only_visit_moves(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    first, late = _residents(db, actor, facility, unit, 2)
+    made = _round(db, actor, facility, unit, start_time="10:00", patient_ids=[first])["record"]
+    _write(db, "visit.update", {"id": made["visits"][0]["visit_id"], "expected_version": 1,
+                                "values": {"start_time": "11:00"}}, actor)
+    row, = _read(db, "rounds", {"date": DAY})["items"]
+    assert row["visits"] == [] and row["suggested_kind"] is None
+    added = _write(db, "round.add", {"id": row["round_id"], "expected_version": row["version"],
+                                     "expected_digest": row["visits_digest"],
+                                     "values": {"patient_id": late, "kind": KIND}}, actor)["record"]["added"]
+    assert added["kind"] == KIND and added["start_time"] == "10:00" and added["round_id"] == row["round_id"]
+
+
 def test_unit_and_facility_end_wait_for_residents_and_residency_end_checks_its_version(db):
     actor = _staff(db)
     facility, (unit,) = _facility(db, actor)

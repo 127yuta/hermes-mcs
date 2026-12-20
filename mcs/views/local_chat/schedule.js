@@ -312,7 +312,7 @@ function roundDecision(round, op, values, candidate) {
   const details = [["施設", roundPlace(round)], ["巡回", `${longDay(round.round_date)} ${round.start_time || "時刻未定"}`],
     ["担当", round.staff_name || assignedName(round.staff_id)]];
   if (op === "round.add") {
-    details.push(["追加する方", candidate]);
+    details.push(["追加する方", candidate], ["訪問種別", kindLabel(values.kind)]);
     return {title: "この巡回に追加しますか", fields: details, accept: "1件を追加"};
   }
   const edit = op === "round.update", complete = op === "round.complete";
@@ -427,7 +427,12 @@ function roundAdder(round, send) {
   const who = el("select", null, null, {required: true, "aria-label": "追加する入居者"});
   const status = el("div", null, "hc-quiet", {role: "status"});
   const add = el("button", "巡回に追加", "button", {type: "submit", disabled: true, "aria-haspopup": "dialog"});
-  form.append(el("label", "追加する入居者", "hc-field", who), add);
+  const kinds = hc.meta.visit_kinds || {};
+  const suggested = Object.hasOwn(kinds, round.suggested_kind) ? round.suggested_kind : "";
+  const kindField = field(["kind", "訪問種別", "select", {"": "選択してください", ...kinds}], suggested, "round-add");
+  const kind = kindField.querySelector("select");
+  kind.required = true;
+  form.append(el("label", "追加する入居者", "hc-field", who), kindField, add);
   const resetAdd = guardForm(form, "巡回への入居者追加");
   area.append(el("summary", "入居者を巡回に追加"), status, form);
   let turn = 0, digest = "";
@@ -436,7 +441,8 @@ function roundAdder(round, send) {
     digest = "";
     if (!area.open) return;
     status.textContent = "入居者を読み込んでいます…";
-    who.disabled = add.disabled = true;
+    who.disabled = kind.disabled = add.disabled = true;
+    kind.value = suggested;
     who.replaceChildren(new Option("入居者を選択", ""));
     resetAdd();
     const data = await api("hc/round-candidates", {facility: round.facility_id, unit: round.unit_id ?? "", date: round.round_date}).catch(() => null);
@@ -453,15 +459,16 @@ function roundAdder(round, send) {
       who.append(new Option(label.filter(Boolean).join("・"), String(row.patient_id)));
     }
     status.textContent = left.length ? "" : "この範囲で追加できる入居者はいません。";
-    who.disabled = !left.length;
+    who.disabled = kind.disabled = !left.length;
     resetAdd();
   };
   area.addEventListener("toggle", load);
-  who.onchange = () => {add.disabled = !who.value;};
+  who.onchange = kind.onchange = () => {add.disabled = !who.value || !kind.value;};
   form.onsubmit = async event => {
     event.preventDefault();
-    if (add.disabled || !digest || !who.value || !scopeAllowsPatient(Number(who.value))) return;
-    const result = await send("round.add", {patient_id: Number(who.value)}, who.options[who.selectedIndex].textContent, digest);
+    if (add.disabled || !digest || !who.value || !Object.hasOwn(kinds, kind.value) || !scopeAllowsPatient(Number(who.value))) return;
+    const result = await send("round.add", {patient_id: Number(who.value), kind: kind.value},
+      who.options[who.selectedIndex].textContent, digest);
     if (result) resetAdd();
     return result;
   };
