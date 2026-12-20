@@ -165,3 +165,10 @@ def test_differences_name_counts_totals_route_and_exclusions():
         "変更 見本注射液（経路 中心静脈 → 皮下）",
         "変更 見本錠（包外 （空） → 吸湿）"]
     assert copying.compare_lines([prn, drip, tablet], [prn, drip, tablet]) == []
+
+
+def test_exclusion_note_alone_is_a_difference():
+    before = dict(drug_name="合成錠", dose="", usage="", pack_exclusion="other", pack_exclusion_note="理由甲")
+    after = dict(before, pack_exclusion_note="理由乙")
+    assert copying.compare_lines([before], [after]) == ["変更 合成錠（包外 その他・理由甲 → その他・理由乙）"]
+    assert copying.compare_lines([before, after], [after, before]) == []

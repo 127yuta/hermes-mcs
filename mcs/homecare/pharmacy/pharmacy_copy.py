@@ -78,6 +78,12 @@ def _timings(timings):
     return "・".join(word for key, word in pharmacy_usage.TIMING_WORDS.items() if key in timings)
 
 
+def _exclusion(line):
+    reason = line.get("pack_exclusion")
+    label = rp.PACK_EXCLUSIONS.get(reason, reason)
+    return "・".join(part for part in (label, line.get("pack_exclusion_note")) if part)
+
+
 def _prep_texts(rx):
     """One line per kind of preparation group, then the drugs kept out of the pack, then the mixes."""
     names = {position: line["drug_name"] for position, line in enumerate(rx["lines"], 1)}
@@ -95,8 +101,7 @@ def _prep_texts(rx):
     kept_out = []
     for line in rx["lines"]:
         if line.get("pack_exclusion"):
-            why = (rp.PACK_EXCLUSIONS.get(line["pack_exclusion"], line["pack_exclusion"]), line.get("pack_exclusion_note"))
-            kept_out.append(f"{line['drug_name']}（{'・'.join(part for part in why if part)}）")
+            kept_out.append(f"{line['drug_name']}（{_exclusion(line)}）")
     if kept_out:
         out.append(f"包外: {'、'.join(kept_out)}")
     mixes = []
@@ -189,7 +194,7 @@ def _compared(line, field):
     if field == "route":
         return rp.ROUTES.get(line.get("route") or "", line.get("route"))
     if field == "pack_exclusion":
-        return rp.PACK_EXCLUSIONS.get(line.get("pack_exclusion") or "", line.get("pack_exclusion"))
+        return _exclusion(line)
     return line.get(field)
 
 
