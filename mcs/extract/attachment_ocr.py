@@ -225,11 +225,11 @@ def _latest(db, source):
 def _matching(doc, source):
     return (isinstance(doc, dict) and doc.get("schema") == SCHEMA
             and doc.get("runtime_contract") == RUNTIME_CONTRACT
-            and doc.get("attachment_id") == source["attachment_id"]
+            and type(doc.get("attachment_id")) is int and doc["attachment_id"] == source["attachment_id"]
             and doc.get("input_sha256") == source["sha256"] and valid_hash(source["sha256"])
             and type(doc.get("input_bytes")) is int and doc["input_bytes"] == source["bytes"]
             and 0 <= doc["input_bytes"] <= MAX_INPUT
-            and doc.get("state") in _STATES)
+            and isinstance(doc.get("state"), str) and doc["state"] in _STATES)
 
 
 def _valid_pages(pages):
@@ -256,10 +256,15 @@ def tables_unrecovered(pages):
 
 
 def _completed(doc):
-    return (doc.get("state") in ("complete", "empty")
-            and doc.get("engine") == "yomitoku" and doc.get("engine_version") == ENGINE_VERSION
-            and _valid_pages(doc.get("pages"))
-            and doc.get("text_hash") == _hash(json.dumps(doc["pages"], ensure_ascii=False, sort_keys=True))
+    if (doc.get("state") not in ("complete", "empty") or doc.get("engine") != "yomitoku"
+            or doc.get("engine_version") != ENGINE_VERSION or not _valid_pages(doc.get("pages"))):
+        return False
+    try:
+        # The document hash covers extra page fields as well as the validated text.
+        digest = _hash(json.dumps(doc["pages"], ensure_ascii=False, sort_keys=True))
+    except (UnicodeError, RecursionError):
+        return False
+    return (doc.get("text_hash") == digest
             and (doc["state"] == "empty") == (not any(p["text"].strip() for p in doc["pages"])))
 
 
