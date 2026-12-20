@@ -15284,6 +15284,41 @@ async function checkPharmacyExpectationAndCandidates() {
       const fields = Object.fromEntries(h.reviews.at(-1).fields);
       assert.match(fields["比較項目"], /薬剤コード.*頓用回数.*包外/);
       assert.match(fields["比較対象外"], /調剤グループ.*混合/);
+      const prepared = rxPreviousRecord();
+      Object.assign(prepared.lines[0], {drug_name: "合成錠", usage: "", daily_quantity: 1, quantity_unit: "錠", interval_days: 2,
+        comment: "合成コメント"});
+      Object.assign(prepared.lines[1], {drug_name: "合成錠", rp_no: 2, usage: "", timings: ["evening"], one_pack: null,
+        pack_exclusion: "other", pack_exclusion_note: "合成理由"});
+      prepared.lines[2].rp_no = prepared.lines[3].rp_no = prepared.mixes[0].rp_no = 3;
+      prepared.rp_numbers = [1, 2, 3, 3];
+      prepared.prep_groups[0].positions = [1];
+      prepared.prep_groups[0].note = "合成調剤メモ";
+      prepared.mixes[0].note = "合成混合メモ";
+      h.answers["hc/pharmacy/prescription-copy"] = {...prepared, patient: h.patient, digest: "synthetic"};
+      const panel = run("rxCopyButtons")(prepared, () => {});
+      const choices = panel.querySelector(".rx-copy-lines").querySelectorAll("button");
+      assert.match(content(panel), /どの書式にも患者名が入ります/);
+      assert.match(choices[0].textContent, /1行目.*合成錠.*朝.*1日1回.*1日量 1錠.*間隔 2日.*一包化1\(朝\)/);
+      assert.match(choices[1].textContent, /2行目.*合成錠.*夕.*包外/);
+      assert.doesNotMatch(choices[1].textContent, /朝|一包化|合成理由/);
+      assert.match(choices[2].textContent, /見本軟膏L.*混合1/);
+      assert.equal(choices[2].textContent.match(/1日2回/g).length, 1);
+      assert.doesNotMatch(choices[2].textContent, /見本クリームM|1:1|合成混合メモ/);
+      const manual = run("rxLineLabel")({...prepared.lines[1], usage: "朝食後", mixing: true}, 1);
+      assert.match(manual, /朝食後.*夕.*混合/);
+      assert.doesNotMatch(content(panel), /合成コメント|合成調剤メモ|合成混合メモ|包A/);
+      for (const choice of choices) {
+        await choice.onclick();
+        const review = h.reviews.at(-1);
+        assert.equal(Object.fromEntries(review.fields)["対象"], choice.textContent);
+        assert.match(review.title, /患者名を含めて/);
+        assert.equal(review.controls.length, 0);
+      }
+      await button(panel, "全体を写す").onclick();
+      const all = content(h.reviews.at(-1).controls[0]);
+      assert.match(all, /合成調剤メモ[\s\S]*1日量 1錠[\s\S]*間隔 2日[\s\S]*合成理由[\s\S]*混合1　1:1　合成混合メモ/);
+      assert.doesNotMatch(all, /合成コメント/);
+      assert.match(content(run("rxTable")(prepared.lines, prepared)), /合成コメント/);
       assert.equal(h.posts.length, 0);
     } finally {h.restore();}
     sandbox.setScreen = (key, options) => {moves.push([key, options]);};

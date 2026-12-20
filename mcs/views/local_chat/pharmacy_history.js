@@ -23,31 +23,44 @@ function rxAdministration(line) {
   return [route, line.administration && "投与方法 " + line.administration].filter(Boolean);
 }
 const rxTimings = timings => Object.keys(RX_TIMINGS).filter(key => timings?.includes(key)).map(key => RX_TIMINGS[key]).join("・");
-function rxPrepDetails(line, position, prep) {
+function rxPrepDetails(line, position, prep, copyFormat = "") {
+  const single = copyFormat === "line";
   const groups = (prep.prep_groups || []).filter(group => group.positions.includes(position));
   const details = [];
-  if (line.drug_code) details.push("コード " + line.drug_code);
+  if (!copyFormat && line.drug_code) details.push("コード " + line.drug_code);
   // Old marks still carry instructions when there is no matching group.
   const marks = [line.one_pack && !groups.some(group => group.kind === "one_pack") && "一包化",
     line.mixing && !line.mix_no && "混合"].filter(Boolean);
-  if (marks.length) details.push("指示　" + marks.join("・"));
+  if (marks.length) details.push((single ? "" : "指示　") + marks.join("・"));
   for (const group of groups) {
     const kind = RX_PREP_KINDS[group.kind] || group.kind;
-    details.push([`${kind}${group.group_no}`, group.label, rxTimings(group.timings), group.note].filter(Boolean).join("　"));
+    const name = `${kind}${group.group_no}`, timings = rxTimings(group.timings);
+    if (single) details.push(timings ? `${name}(${timings})` : name);
+    else details.push([name, group.label, timings, group.note].filter(Boolean).join("　"));
   }
   if (line.pack_exclusion) {
     const reason = RX_PACK_EXCLUSIONS[line.pack_exclusion] || line.pack_exclusion;
-    details.push(["包外", reason, line.pack_exclusion_note].filter(Boolean).join("　"));
+    details.push(single ? "包外" : ["包外", reason, line.pack_exclusion_note].filter(Boolean).join("　"));
   }
   if (line.mix_no) {
     const mix = prep.mixes?.find(item => item.mix_no === line.mix_no);
-    details.push([`混合${line.mix_no}`, mix?.ratio_text, mix?.note].filter(Boolean).join("　"));
+    details.push(single ? `混合${line.mix_no}` : [`混合${line.mix_no}`, mix?.ratio_text, mix?.note].filter(Boolean).join("　"));
   }
-  if (line.comment) details.push("コメント　" + line.comment);
+  if (!copyFormat && line.comment) details.push("コメント　" + line.comment);
   return details;
 }
+function rxUsageDetails(line, compact = false) {
+  const usage = rxAdministration(line);
+  const timings = rxTimings(line.timings);
+  const words = compact ? (line.usage || "").split(/[、\s]+/) : [];
+  if (timings && !words.some(word => word.replace(/食(直前|前|後|間)$/, "") === timings)) usage.push(timings);
+  if (line.per_day && !words.includes(`1日${line.per_day}回`)) usage.push(`1日${line.per_day}回`);
+  if (line.daily_quantity) usage.push("1日量 " + rxQuantity(line.daily_quantity, line.quantity_unit));
+  if (line.interval_days) usage.push(`間隔 ${line.interval_days}日`);
+  return usage;
+}
 // The read view of the lines: one row per drug, the rp number first; an as-needed count reads as 回分.
-function rxTable(lines, prep = {}) {
+function rxTable(lines, prep = {}, copyFormat = "") {
   // One 服用期間 column holds both dates, so the headings match the cells.
   const labels = ["剤", "薬剤名", "用量", "用法", "日数・回数", "服用期間", "区分"];
   const {table, body} = rowTable(labels, {label: "処方薬と服用期間", className: "rx-table"});
@@ -57,12 +70,7 @@ function rxTable(lines, prep = {}) {
     // Each cell names its field, which phones show in place of the hidden column headings.
     const period = rxPeriodText(line.started_on, line.ended_on);
     const kind = line.line_kind ? RX_LINE_KINDS[line.line_kind] || "" : "未設定";
-    const usage = rxAdministration(line);
-    if (line.timings?.length) usage.push(rxTimings(line.timings));
-    if (line.per_day) usage.push(`1日${line.per_day}回`);
-    if (line.daily_quantity) usage.push("1日量 " + rxQuantity(line.daily_quantity, line.quantity_unit));
-    if (line.interval_days) usage.push(`間隔 ${line.interval_days}日`);
-    const details = [[], rxPrepDetails(line, position + 1, prep), [], usage];
+    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), [], rxUsageDetails(line, Boolean(copyFormat))];
     [position === 0 || numbers[position - 1] !== numbers[position] ? `剤${numbers[position]}` : "", line.drug_name, rxDose(line), line.usage, rxLineCount(line), period, kind].forEach((value, column) => {
       const more = details[column] || [];
       const cell = el("td", value || (more.length ? "" : "—"), !value && !more.length ? "hc-none" : "", {role: "cell"});
@@ -160,8 +168,9 @@ function rxComparisonLabel(other, state) {
     unlinked: "処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。"};
   return reasons[state] || "比べる前回の処方はありません。";
 }
-function rxLineLabel(line, i) {
-  return [`${i + 1}行目　${line.drug_name}`, rxDose(line), line.usage, ...rxAdministration(line), rxLineCount(line)].filter(Boolean).join(" ・ ");
+function rxLineLabel(line, i, rx = {}) {
+  return [`${i + 1}行目　${line.drug_name}`, rxDose(line), line.usage, ...rxUsageDetails(line, true), rxLineCount(line),
+    ...rxPrepDetails(line, i + 1, rx, "line")].filter(Boolean).join(" ・ ");
 }
 function rxCopyButtons(rx, reload) {
   const actions = recordActions("処方を写す", reload);
@@ -199,11 +208,11 @@ function rxCopyButtons(rx, reload) {
         if (info.previous) fields.push(["比較項目", RX_DIFF_FIELDS], ["比較対象外", RX_DIFF_EXCLUDED]);
       } else if (format === "full") {
         fields.push(["対象", `処方全体（薬剤${rx.lines.length}件）`], ["処方のメモ", rx.note]);
-      } else fields.push(["対象", rxLineLabel(rx.lines[index], index)]);
+      } else fields.push(["対象", rxLineLabel(rx.lines[index], index, rx)]);
       return {op: "pharmacy/prescription.copy-text", body: {...params, expected_digest: info.digest},
         review: {title: "患者名を含めて写しますか？", fields,
           description: "端末のクリップボードに写します。貼り付け先を確認してください。出力したことは記録に残ります。",
-          controls: format === "full" ? [rxTable(rx.lines, rx)] : [], accept: "患者名を含めて写す"},
+          controls: format === "full" ? [rxTable(rx.lines, rx, format)] : [], accept: "患者名を含めて写す"},
         progress: "出力を記録しています…", staleNotice: "確認中に内容が変わりました。出力を止めました。最新の記録を読み直してください。",
         onResult: delivered};
     });
@@ -211,10 +220,9 @@ function rxCopyButtons(rx, reload) {
   const full = el("button", "全体を写す", "button", {type: "button", onclick: () => choose("full")});
   const diff = el("button", "前回との違いを写す", "button", {type: "button", onclick: () => choose("diff")});
   const lines = el("div", null, "rx-copy-lines");
-  rx.lines.forEach((line, index) => lines.append(el("button", rxLineLabel(line, index), "text-button",
+  rx.lines.forEach((line, index) => lines.append(el("button", rxLineLabel(line, index, rx), "text-button",
     {type: "button", onclick: () => choose("line", index)})));
-  actions.controls.append(el("div", null, "hc-inline", full, diff),
-    el("p", "比較は同じ処方元の前回の処方だけを使います。処方元の違う処方とは比べません。", "hc-quiet"),
+  actions.controls.append(el("div", null, "hc-inline", full, diff, el("span", "比較は同じ処方元のみ", "hc-quiet")),
     el("h4", "1行だけ写す"), lines);
   const caution = rx.void_kind === "wrong_patient" ? "取り違えで取り消した処方です。取消し前に登録された患者名が入ります。" :
     "どの書式にも患者名が入ります。";

@@ -697,7 +697,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .rx-panel .record-actions > button, .rx-draft > button { justify-self: start; }
 .rx-panel .record-actions h4, .rx-panel .record-actions p, .rx-draft p, .rx-copy .hc-caution { margin: 0; }
 .rx-copy-lines { display: grid; gap: 2px; }
-.rx-copy-lines button { width: 100%; min-width: 0; border-top: 1px solid var(--line); text-align: left; overflow-wrap: anywhere; padding: 8px; }
+.rx-copy-lines button { width: 100%; min-width: 0; border-top: 1px solid var(--line); justify-content: start; text-align: start; overflow-wrap: anywhere; padding: 8px; }
 .rx-copy .hc-caution { padding: 8px 10px; background: var(--warn-bg); border-inline-start: 4px solid var(--warn-ink); margin-bottom: 10px; }
 .rx-output .rx-selectable { min-height: 8em; font-size: 16px; }
 .rx-source-tasks > summary { grid-template-columns: minmax(0, 1fr) 16px; font-weight: 600; color: var(--accent-ink); }
