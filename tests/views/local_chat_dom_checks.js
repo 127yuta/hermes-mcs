@@ -3302,6 +3302,7 @@ async function checkChatSavedTray() {
     assert.match(content(tray()), /このタブだけ[\s\S]*閉じると消え/, "the tray says the saves live in this tab only");
     assert.match(content(row("101:1")), /合成 花子[\s\S]*合成 職員[\s\S]*状態 1/, "rows show the patient, the sender and the zone line");
     const compare = tray().querySelector(".chat-tray-compare");
+    assert.equal(compare.hidden, false);
     assert.equal(compare.disabled, true, "comparison needs two picks");
     // Only two posts of one patient's own chat compare: rooms of one chart yes; a same-named other
     // person or a facility's shared room no.
@@ -3356,7 +3357,9 @@ async function checkChatSavedTray() {
     assert.match(content(row("102:2")), /削除された投稿/);
     assert.match(content(row("103:3")), /閲覧範囲の外/, "a refused read is out of scope");
     assert.doesNotMatch(content(tray()), /合成の本文 2|合成の本文 3/, "no old text of an unusable post shows");
-    assert.ok(pick("104:4"), "a valid post can still be picked");
+    assert.ok(pick("104:4").hidden, "only one valid post remains");
+    assert.ok(tray().querySelector(".chat-tray-compare").hidden);
+    assert.equal(tray().querySelector(".chat-tray-hint").textContent, "");
 
     // 「すべて外す」 empties the tray.
     tray().querySelector(".chat-tray-clear").onclick();
@@ -3537,6 +3540,9 @@ async function checkChatColumnNavigation() {
       "the switcher offers all patients, the open columns and a patient search");
     const openRows = sheet().querySelectorAll(".chat-switcher-section")[1].querySelectorAll(".chat-switcher-row");
     assert.equal(openRows.length, 2, "one row per open patient column");
+    assert.equal(a1Run("chatSubIds")(null, 101, "MCS ID 101"), "");
+    assert.equal(a1Run("chatSubIds")(null, 101, "合成"), "MCS ID 101");
+    assert.ok(sheet().querySelector("h3").className.includes("sr-only"));
     assert.match(content(openRows[0]), /合成 花子[\s\S]*MCS ID 101 \/ 105 · 合成 ステーション[\s\S]*表示中/, "rows carry the secondary identifiers");
     sheet().listeners.keydown({key: "Escape", isComposing: true});
     assert.ok(sheet(), "cancelling IME composition keeps the switcher open");

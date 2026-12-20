@@ -1893,15 +1893,15 @@ function chatSavedName(row) {
 
 // ---------- columns ----------
 // The secondary identifiers that tell same-named patients apart: MCS ids and the place.
-function chatSubIds(row, project = null) {
-  if (!row) return project == null ? "" : `MCS ID ${project}`;
-  return [mcsIds(row), ...placeNames(row)].join(" · ");
+function chatSubIds(row, project = null, name = null) {
+  const ids = row ? mcsIds(row) : project == null ? "" : `MCS ID ${project}`;
+  return [ids === name ? "" : ids, ...(row ? placeNames(row) : [])].filter(Boolean).join(" · ");
 }
 function syncChatColumnHead(cs) {
   if (!cs.headEls) return;
   const name = chatColumnName(cs) || `MCS ID ${cs.project}`;
   cs.headEls.name.textContent = name;
-  if (cs.headEls.sub) cs.headEls.sub.textContent = chatSubIds(chatPatientRow(cs.project), cs.project);
+  if (cs.headEls.sub) cs.headEls.sub.textContent = chatSubIds(chatPatientRow(cs.project), cs.project, name);
   cs.el.setAttribute("aria-label", cs.feed ? "すべての患者の投稿" : `${name} の投稿`);
 }
 function chatFocusHead(cs) {
@@ -2590,7 +2590,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   // The heading button is the column's focus target (selection, re-selection, closing a
   // neighbour); a patient column also names its MCS ids and place under the name.
   const titleName = el("span", cs.feed ? "すべての患者" : chatColumnName(cs) || `MCS ID ${cs.project}`, "chat-col-name");
-  const titleSub = cs.feed ? null : el("span", chatSubIds(chatPatientRow(cs.project), cs.project), "chat-col-sub");
+  const titleSub = cs.feed ? null : el("span", chatSubIds(chatPatientRow(cs.project), cs.project, titleName.textContent), "chat-col-sub");
   const titleButton = el("button", null, "chat-col-title-button", {type: "button"}, titleName, titleSub);
   titleButton.onclick = () => {if (mobileColumns()) openChatSwitcher();}
   title.append(titleButton);
@@ -3161,16 +3161,17 @@ function openChatSwitcher() {
     chatFocusHead(chatColumnState.get(key));
   };
   const feed = chatColumn("feed");
-  const all = chatSwitcherRow("すべての患者", "範囲内のすべての投稿", {current: chatWorkspace.activeKey === "feed",
+  const all = chatSwitcherRow("範囲内のすべての患者", "", {current: chatWorkspace.activeKey === "feed",
     note: feed.stale ? "表示すると更新" : null, iconName: "chat"});
   all.onclick = () => choose("feed");
-  body.append(el("section", null, "chat-switcher-section", el("h3", "すべて"), all));
+  body.append(el("section", null, "chat-switcher-section", el("h3", "すべて", "sr-only"), all));
   const open = el("section", null, "chat-switcher-section", el("h3", "開いている患者"));
   const patientKeys = chatWorkspace.columns.filter(key => key !== "feed");
   if (!patientKeys.length) open.append(el("p", "開いている患者の列はありません。", "chat-switcher-hint"));
   for (const key of patientKeys) {
     const cs = chatColumn(key);
-    const row = chatSwitcherRow(chatColumnName(cs) || `MCS ID ${cs.project}`, chatSubIds(chatPatientRow(cs.project), cs.project),
+    const name = chatColumnName(cs);
+    const row = chatSwitcherRow(name, chatSubIds(chatPatientRow(cs.project), cs.project, name),
       {current: key === chatWorkspace.activeKey, note: cs.stale ? "表示すると更新" : null});
     row.onclick = () => choose(key);
     open.append(row);
@@ -3262,27 +3263,32 @@ function chatTraySnippet(row) {
   const letters = Array.from(summary);
   return el("p", letters.slice(0, 60).join("") + (letters.length > 60 ? "…" : ""), "chat-tray-snippet");
 }
-const CHAT_SAVED_NOTE = "一時保存はこのタブだけに残り、タブを閉じると消えます。範囲や操作者を切り替えたときと、その患者の列を閉じたときにも消えます。本文は保存せず、開くたびに読み直して確かめます。";
+const CHAT_SAVED_NOTE = "保存はこのタブだけです。タブや患者の列を閉じると消えます。範囲や操作者の変更でも消えます。";
 function openChatSavedTray() {
   if (chatTraySheet) {closeChatSavedTray(); return;}
   const opener = document.activeElement;
   const sheet = el("div", null, "chat-switcher chat-tray", {id: "chat-tray"});
   const panel = el("div", null, "chat-switcher-panel chat-tray-panel", {role: "dialog", "aria-label": "あとで確認の投稿"});
-  panel.append(el("h2", "あとで確認の投稿", "chat-switcher-title"), el("p", CHAT_SAVED_NOTE, "chat-tray-note"));
+  const note = el("p", CHAT_SAVED_NOTE, "chat-tray-note");
+  panel.append(el("h2", "あとで確認の投稿", "chat-switcher-title"), note);
   const list = el("div", null, "chat-tray-list");
   const picked = new Set();
+  const choices = new Map();  // eligible posts only
   const resolved = new Map();  // key -> {ref, row?, problem?}
   let ledgerShared;  // undefined while checking, null when the ledger cannot be read
   const hint = el("p", null, "chat-tray-hint", {role: "status"});
   const compareButton = el("button", "2件を比較する", "button chat-tray-compare", {type: "button", disabled: true});
   const clearAll = el("button", "すべて外す", "text-button chat-tray-clear", {type: "button"});
   const close = el("button", "閉じる", "button chat-switcher-close", {type: "button"});
-  const empty = () => list.replaceChildren(el("p", "一時保存した投稿はありません。投稿の「あとで確認」で追加できます。", "state-note"));
+  const empty = () => list.replaceChildren(el("p", null, "chat-tray-note", "投稿の ", icon("bookmark"), el("span", "あとで確認", "sr-only"), " で一時保存できます。"));
   const syncCompare = () => {
     const [a, b] = [...picked].map(key => resolved.get(key));
     const problem = picked.size === 2 ? chatSavedCompareProblem(a, b, ledgerShared) : null;
     compareButton.disabled = picked.size !== 2 || problem !== null;
-    hint.textContent = picked.size < 2 ? "比較する投稿を、同じ患者の個人のチャットから2件選んでください。"
+    compareButton.hidden = choices.size < 2;
+    if (choices.size <= 2) for (const choice of choices.values()) choice.hidden = compareButton.hidden;
+    note.hidden = !chatSavedPosts.size;
+    hint.textContent = compareButton.hidden ? "" : picked.size < 2 ? "同じ患者の個人チャットから2件を選択"
       : ledgerShared === undefined ? "患者の対応付けを確認しています…"
       : problem === "unknown" ? "患者を確かめられないため比較できません。"
         : problem ? "別の患者・施設の共有部屋・関係を確認できない部屋の投稿は比較できません。" : "";
@@ -3292,6 +3298,7 @@ function openChatSavedTray() {
     chatSavedPosts.delete(key);
     picked.delete(key);
     resolved.delete(key);
+    choices.delete(key);
     // Focus moves to the next row (else the previous one, else 閉じる), never to the page.
     const row = list.querySelector(`.chat-tray-row[data-key="${key}"]`);
     const rows = [...list.querySelectorAll(".chat-tray-row")];
@@ -3301,7 +3308,7 @@ function openChatSavedTray() {
     if (!chatSavedPosts.size) empty();
     syncChatSaved();
     syncCompare();
-    (neighbour?.querySelector("button") || close).focus({preventScroll: true});
+    ([...(neighbour?.querySelectorAll("button") || [])].find(button => !button.hidden) || close).focus({preventScroll: true});
   };
   const fill = (item, key, result) => {
     resolved.set(key, result);
@@ -3327,6 +3334,7 @@ function openChatSavedTray() {
       const pick = el("button", "比較に選ぶ", "text-button chat-tray-pick", {type: "button"});
       pick.setAttribute("aria-pressed", "false");
       pick.dataset.key = key;
+      choices.set(key, pick);
       pick.onclick = () => {
         // Two picks at most; a third replaces the oldest, so the pair is always the latest choice.
         if (picked.has(key)) picked.delete(key);
@@ -3348,6 +3356,7 @@ function openChatSavedTray() {
     actions.append(remove);
     nodes.push(actions);
     item.replaceChildren(...nodes);
+    if (choices.size <= 2) syncCompare();
   };
   const entries = [...chatSavedPosts];
   if (!entries.length) empty();
@@ -3368,6 +3377,7 @@ function openChatSavedTray() {
     chatSavedPosts.clear();
     picked.clear();
     resolved.clear();
+    choices.clear();
     empty();
     syncChatSaved();
     syncCompare();
@@ -3414,7 +3424,9 @@ const CHAT_COMPARE_LINES = 8;
 function chatCompareCard(row) {
   const card = el("article", null, "chat-compare-card");
   const head = el("div", null, "chat-compare-head");
-  head.append(el("strong", chatSavedName(row)),
+  const name = chatSavedName(row);
+  if (name !== `MCS ID ${row.project_id}`) head.append(el("strong", name));
+  head.append(
     el("span", `元の部屋: MCS ID ${row.project_id}`, "chat-compare-room"),
     el("span", [row.sender_name, row.profession].filter(Boolean).join(" · "), "chat-compare-sender"),
     el("time", postTime(row.posted_at_ts), "timestamp"));
@@ -3598,7 +3610,7 @@ function openChatFlow(opener = document.activeElement) {
   const sheet = el("div", null, "chat-switcher chat-flow", {id: "chat-flow"});
   const panel = el("div", null, "chat-switcher-panel chat-flow-panel", {role: "dialog", "aria-label": "訪問の順にチャットを開く"});
   panel.append(el("h2", "訪問の順にチャットを開く", "chat-switcher-title"),
-    el("p", `${longDay(date)}の予定から選んだ患者のチャットを、選んだ順に1人ずつ開きます。開くだけで訪問や確認の記録は付きません。`, "chat-tray-note"));
+    el("p", `${longDay(date)}の予定　開くだけでは訪問や確認の記録は付きません。`, "chat-tray-note"));
   const kinds = el("div", null, "chat-feed-views chat-flow-kinds", {role: "group", "aria-label": "候補の種類"});
   const list = el("div", null, "chat-flow-list");
   const status = el("p", null, "chat-tray-hint", {role: "status"});
