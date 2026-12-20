@@ -543,19 +543,18 @@ def _open_urgent_followups(view, allowed, *, after_cursor=None, batch_limit=100)
         cur_ts, cur_item = float(after_cursor[0]), str(after_cursor[1] or "")
         clauses.append("(f.first_seen_at > ? OR (f.first_seen_at = ? AND f.item_id > ?))")
         args.extend([cur_ts, cur_ts, cur_item])
-    try:
-        rows = view.db.execute(
-            "SELECT f.item_id, f.project_id, f.message_id, f.first_seen_at, "
-            "m.sender_id, m.sender_name, m.body_text, m.body_state, p.patient_name "
-            "FROM followup_items f "
-            "LEFT JOIN messages m ON m.message_id=f.message_id "
-            "LEFT JOIN patients p ON p.project_id=f.project_id "
-            f"WHERE {' AND '.join(clauses)} "
-            "ORDER BY f.first_seen_at ASC, f.item_id ASC LIMIT ?",
-            (*args, batch_limit + 1),
-        ).fetchall()
-    except sqlite3.Error:
-        return [], False, after_cursor
+    # A failed read is not an empty page. Let sync_notifications retry this generation
+    # without committing a cursor or caching its snapshot signature.
+    rows = view.db.execute(
+        "SELECT f.item_id, f.project_id, f.message_id, f.first_seen_at, "
+        "m.sender_id, m.sender_name, m.body_text, m.body_state, p.patient_name "
+        "FROM followup_items f "
+        "LEFT JOIN messages m ON m.message_id=f.message_id "
+        "LEFT JOIN patients p ON p.project_id=f.project_id "
+        f"WHERE {' AND '.join(clauses)} "
+        "ORDER BY f.first_seen_at ASC, f.item_id ASC LIMIT ?",
+        (*args, batch_limit + 1),
+    ).fetchall()
     more_urgent = len(rows) > batch_limit
     page = rows[:batch_limit]
     last_cursor = (
@@ -578,11 +577,8 @@ def _open_urgent_followups(view, allowed, *, after_cursor=None, batch_limit=100)
 
 
 def _snapshot_has_first_seen(view):
-    try:
-        cols = {row[1] for row in view.db.execute("PRAGMA table_info(messages)")}
-        return "first_seen" in cols
-    except sqlite3.Error:
-        return False
+    # Only a successful schema read distinguishes an older snapshot from a transient failure.
+    return any(row[1] == "first_seen" for row in view.db.execute("PRAGMA table_info(messages)"))
 
 
 def _project_max_cursors(view, allowed, *, has_first_seen):

@@ -576,13 +576,17 @@ def test_urgent_followup_can_arrive_before_its_post_page_only_once(db, tmp_path,
     assert homecare_notifications.project_sync_cursors(db)[101] == (base + count, count)
 
 
-def test_failed_urgent_lookup_aborts_the_sync_instead_of_downgrading_to_normal(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failed_sql", ["DISTINCT message_id", "FROM followup_items f", "PRAGMA table_info(messages)"])
+def test_failed_urgent_lookup_aborts_the_sync_instead_of_downgrading_to_normal(db, tmp_path, monkeypatch, failed_sql):
     import ledger
 
     sender, recipient, _s3, _p1 = _setup_tenant(db)
     homecare_identities.create(db, sender, "mcs_sender", "77", actor=sender)
     base = 1_800_000_000.0
-    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=0, now=base)
+    # The follow-up may become urgent after the original post was already synced.
+    late = failed_sql == "FROM followup_items f"
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=int(late), now=base,
+                                         project_baselines={101: (base + 1, 1)} if late else None)
     path = tmp_path / "synthetic.db"
     store = ledger.Ledger(str(path))
     try:
@@ -604,13 +608,13 @@ def test_failed_urgent_lookup_aborts_the_sync_instead_of_downgrading_to_normal(d
                              allowed={101}, snapshot=snapshot)
 
     class FailingDb:
-        """Fails only the per-page urgent lookup, like a transient read error after the batch read."""
+        """Fail one read without changing the snapshot or its generation."""
 
         def __init__(self, real):
             self._real = real
 
         def execute(self, sql, *args):
-            if "DISTINCT message_id" in sql:
+            if failed_sql in sql:
                 raise sqlite3.OperationalError("synthetic read failure")
             return self._real.execute(sql, *args)
 
@@ -630,7 +634,7 @@ def test_failed_urgent_lookup_aborts_the_sync_instead_of_downgrading_to_normal(d
     # The aborted sync wrote nothing: no normal downgrade of the urgent post, and the cursor stayed.
     assert db.execute(
         "SELECT count(*) FROM staff_notifications WHERE category IN ('mcs_post','mcs_urgent')").fetchone()[0] == 0
-    assert 101 not in homecare_notifications.project_sync_cursors(db)
+    assert homecare_notifications.project_sync_cursors(db).get(101) == ((base + 1, 1) if late else None)
 
     # After the transient failure clears, the same post arrives as an urgent notification.
     monkeypatch.setattr(hc, "View", real_view)
