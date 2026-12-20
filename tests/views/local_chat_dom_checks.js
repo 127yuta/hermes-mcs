@@ -19890,6 +19890,42 @@ async function checkPrescriptionLatestDo() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionCopySafety() {
+  const h = rxWorkspaceHarness();
+  try {
+    const previous = rxPreviousRecord();
+    h.answers["hc/pharmacy/prescriptions"] = {items: [previous], previous: [previous], more: false};
+    const old = {...h.patient, caution_note: "以前の注意", allergies: {items: [], none: {allergy: {confirmed_on: "2026-12-01"}}}};
+    const fresh = {...old, version: 3, caution_note: "最新の注意", allergies: {items: [{kind: "allergy", cause: "合成原因"}], none: {}}};
+    h.model.patientIdentity = old;
+    const check = form => {
+      assert.match(content(form.querySelector(".rx-allergies")), /合成原因/);
+      assert.doesNotMatch(content(form), /以前の注意|確認してなし/);
+      assert.match(content(form.querySelector(".rx-patient-caution")), /最新の注意/);
+    };
+    for (const delayed of [false, true]) {
+      let finish;
+      h.answers["hc/patient"] = delayed ? () => new Promise(resolve => {finish = resolve;}) : {patient: old};
+      const form = h.run("rxForm")(1, null, () => {});
+      await settle();
+      if (!delayed) assert.match(content(form), /確認してなし/);
+      h.answers["hc/patient"] = {patient: fresh};
+      await form.querySelector(".rx-do").onclick();
+      await settle();
+      check(form);
+      if (delayed) {finish({patient: old}); await settle(); check(form);}
+    }
+    const draft = h.run("rxDraftFrom")(previous, async () => {});
+    await button(draft, "下書きを作る").onclick();
+    await settle();
+    check(draft.querySelector("form"));
+    h.answers["hc/patient"] = {patient: {...fresh, caution_note: ""}};
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    assert.equal(form.querySelector(".rx-patient-caution"), null, "a cleared note replaces the older chart note");
+  } finally {h.restore();}
+}
+
 // Design 3.6: 前回Do copies every rp, group, mix and comment; only the issue date is left; entered rows are replaced
 // only after asking; two sources make a menu; after the save the other source is offered.
 async function checkPrescriptionDoPrevious() {
@@ -22841,6 +22877,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKeyboardEntry", checkPrescriptionKeyboardEntry);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionReception", checkPrescriptionReception);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionCopySafety", checkPrescriptionCopySafety);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionLatestDo", checkPrescriptionLatestDo);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionConfirmOnRegister", checkPrescriptionConfirmOnRegister);

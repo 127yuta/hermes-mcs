@@ -184,7 +184,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const form = el("form", null, "rx-form rx-workspace", {noValidate: true});
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
   const identity = () => rxPatient(patientId);
-  const allergies = prescriptionAllergies(patientId, copiedFrom?.patient.allergies);
+  const updatePatient = patient => {
+    if (!Object.hasOwn(patient, "caution_note")) return;
+    form.querySelector(".rx-patient-caution")?.remove();
+    if (patient.caution_note) allergies.after(el("p", `患者の注意事項　${patient.caution_note}`, "rx-patient-caution"));
+  };
+  const allergies = prescriptionAllergies(patientId, copiedFrom?.patient.allergies, updatePatient);
   let current = record?.prescription_id && !copiedFrom ? record : null;
   const usedSources = new Set(options.used || []);
   // The table reports changes while it is built; the rail listens once it exists.
@@ -247,10 +252,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const next = el("section", null, "rx-next", el("h2", "次にすること", "sr-only"), nextText, save, message);
   const rail = el("aside", null, "rx-rail", {"aria-label": "処方の確認"}, next, outlook, after);
   // The safety band (design 3.1): the allergies and the patient's own cautions, above every line being entered.
-  const caution = ledgerPatient(patientId)?.caution_note;
   form.append(el("p", identity()[1], "rx-person"), allergies,
-    ...(caution ? [el("p", `患者の注意事項　${caution}`, "rx-patient-caution")] : []),
     problems.summary, el("div", null, "rx-layout", main, rail));
+  const initialPatient = copiedFrom?.patient || ledgerPatient(patientId);
+  if (initialPatient) updatePatient(initialPatient);
 
   const reset = guardForm(form, "処方");
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
@@ -460,6 +465,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "患者の情報が変わったため写していません。台帳を読み直してください。";
         return;
       }
+      // The patient snapshot used for this copy supersedes even a pending initial safety read.
+      allergies.updatePatient(patient);
       setSources(found);
       if (selectedSource) selectedSource = sources.find(item => sameDoSource(item, selectedSource)) || selectedSource;
       const latest = availableSources().find(item => sameDoSource(item, source));

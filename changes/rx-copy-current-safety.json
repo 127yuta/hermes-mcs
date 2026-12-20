@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前回Doや処方履歴からの下書きに最新のアレルギー・注意事項を表示",
+  "summary": "前回Doで患者情報を読み直したとき、アレルギー・副作用歴と注意事項も同じ時点の内容に更新します。処方履歴から下書きを作るときも、以前の注意事項が残らないようにしました。",
+  "upgrade": "追加操作は不要です。保存済みの患者情報や処方は変わりません。",
+  "details": ["処方画面を開いたときの応答が前回Doの後に届いても、新しい表示を古い内容で上書きしません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/clinical.js", "tests/views/local_chat_dom_checks.js"]
+}
