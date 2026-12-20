@@ -100,17 +100,34 @@ def _injection(line):
     return [part for part in (rp.ROUTES.get(route, route), line.get("administration") or "") if part]
 
 
+def _usage_details(line, usage):
+    """Match only displayed words, as in rxUsageDetails. Never derive instructions from the text."""
+    electronic = bool(line.get("direction"))
+    words = re.split(r"[、\s]+", unicodedata.normalize("NFKC", usage) if electronic else usage)
+    at = [word for word in words if re.search(r"朝|昼|夕|眠前|起床時", word)]
+    counts = [word for word in words if "回" in word]
+    count = f"1日{line['per_day']}回" if line.get("per_day") else ""
+    # Official names can join the daily count to the first meal, e.g. １日３回朝昼夕食後.
+    tail = counts[0][len(count):] if electronic and count and len(counts) == 1 and counts[0].startswith(count) else ""
+    same_count = len(counts) == 1 and (counts[0] == count or re.fullmatch(r"[朝昼夕就寝起床][^回]*", tail))
+    if same_count and tail and at and at[0] == counts[0]:
+        at[0] = tail
+    meal = re.sub(r"食(直前|前|後|間)$", "", at[0]) if len(at) == 1 else ""
+    timings = _timings(line.get("timings") or [])
+    extra = []
+    if timings and meal != timings and not (electronic and meal == timings.replace("・", "")):
+        extra.append("服用時点 " + timings)
+    if count and not same_count:
+        extra.append(count)
+    if line.get("interval_days"):
+        extra.append(f"間隔 {line['interval_days']}日")
+    return extra
+
+
 def _copy_usage(line):
     """Keep the entered text, and identify stored details it does not already express."""
     usage = line["usage"] or ""
-    read = pharmacy_usage.read("", usage)
-    extra = []
-    if line.get("timings") and set(line["timings"]) != set(read["timings"]):
-        extra.append("服用時点 " + _timings(line["timings"]))
-    if line.get("per_day") and line["per_day"] != read["per_day"]:
-        extra.append(f"1日{line['per_day']}回")
-    if line.get("interval_days") and line["interval_days"] != read["interval_days"]:
-        extra.append(f"間隔 {line['interval_days']}日")
+    extra = _usage_details(line, usage)
     if extra:
         details = "、".join(extra)
         usage = f"{usage}［内訳 {details}］" if usage else details

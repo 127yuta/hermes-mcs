@@ -82,3 +82,36 @@ def test_single_fraction_unit_and_historical_text():
     prior = {"drug_name": "合成薬甲", "dose": "1回1錠", "usage": "朝食後", "days": 7, "direction": None, "dosage": None}
     assert copying.full_text(_rx(prior)) == "処方日 2026-12-01\n合成薬甲 1回1錠 朝食後 7日分"
     assert copying.compare_lines([prior], [dict(prior, dose="1回2錠")]) == ["変更 合成薬甲（用量 1回1錠 → 1回2錠）"]
+
+
+def test_copy_preserves_recorded_details_without_interpreting_old_or_electronic_text(monkeypatch):
+    def unexpected_read(*args):
+        raise AssertionError("a copy must not reinterpret a prescription")
+
+    monkeypatch.setattr(copying.pharmacy_usage, "read", unexpected_read, raising=False)
+    old = {"drug_name": "合成錠", "dose": "1錠", "usage": "毎朝 週1回", "days": 7,
+           "timings": ["morning"], "interval_days": 7, "direction": None, "dosage": None}
+    dummy = _line(usage="毎食後 隔日", timings=["morning", "noon", "evening"], per_day=3, interval_days=2, days=7)
+    dummy["direction"]["supplements"] = [{"kind": "3", "text": "奇数日"}]
+    official = _line(usage="１日３回朝昼夕食後　服用", timings=["morning", "noon", "evening"], per_day=3,
+                     interval_days=2, days=7)
+    official["direction"].update(code="1013044400000000", supplements=[{"kind": "3", "text": "偶数日"}])
+    for line, expected in (
+        (old, "毎朝 週1回［内訳 服用時点 朝、間隔 7日］"),
+        (dummy, "毎食後 隔日［内訳 服用時点 朝・昼・夕、1日3回、間隔 2日］ 隔日 奇数日"),
+        (official, "１日３回朝昼夕食後　服用［内訳 間隔 2日］ 隔日 偶数日"),
+    ):
+        rx = _rx(line)
+        for text in (copying.full_text(rx), copying.line_text(rx, 1),
+                     copying.compare_lines([], [line])[0], copying.compare_lines([line], [])[0]):
+            assert expected in text
+
+
+def test_copy_suppresses_only_a_literal_matching_count_or_timing():
+    line = _line(usage="1日1回 朝食直前", timings=["morning"], per_day=1, days=7)
+    assert "内訳" not in copying.line_text(_rx(line), 1)
+    for text in ("1日1回まで 毎朝", "1日1回 朝食後 または 1日2回 夕食後", "1日2回 夕食後"):
+        copied = copying.line_text(_rx(dict(line, usage=text)), 1)
+        assert text + "［内訳 服用時点 朝、1日1回］" in copied
+    old = {"drug_name": "合成錠", "dose": "1錠", "usage": "１日１回朝食後", "timings": ["morning"], "per_day": 1}
+    assert "１日１回朝食後［内訳 服用時点 朝、1日1回］" in copying.line_text(_rx(old), 1)
