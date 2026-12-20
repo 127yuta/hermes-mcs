@@ -529,12 +529,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     (following || save).focus();
   }
 
-  // Keep the last approved identity per row even when groups change position or a second edit follows a save.
-  const approvedDrugs = new WeakMap();
+  // A row starts from the last approved identity even when groups change position.
   function carriedPrep(rows, input) {
     const fields = [];
     rows.forEach((row, index) => {
-      const was = approvedDrugs.get(row) || row.line, line = input.lines[index];
+      const was = row.line, line = input.lines[index];
       if (!was.drug_name || (was.drug_name === line.drug_name && (was.drug_code || null) === line.drug_code &&
           (was.code_system || null) === line.code_system)) return;
       const carried = rxPrepDetails({...line, drug_code: null, comment: line.comment === was.comment ? line.comment : ""}, index + 1, input);
@@ -559,14 +558,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
     menu.close(false);
     problems.clear(); message.textContent = ""; message.dataset.tone = "";
     lock(true);
-    let choice, plan, submitted;
+    let choice, input;
     try {
       // Committing from a field can start its blur read. Review the settled values, never a second live read.
       await Promise.all(grid.rps().map(rp => rp.settleReads()));
       if (actor !== hc.actor) {message.textContent = "操作者が変わりました。もう一度、入力内容を確認してください。"; lock(false); return;}
       if (problems.show(rxProblems(form)) || !form.isConnected) {lock(false); return;}
-      plan = grid.mixPlan();
-      const input = values(plan), before = JSON.stringify(input);
+      const plan = grid.mixPlan();
+      input = values(plan);
+      const before = JSON.stringify(input);
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
       const details = [identity(), ["処方日", input.issued_on], ["受付日時（日本時間）", input.received_at.replace("T", " ")],
@@ -589,7 +589,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
           el("p", "下の表の服用期間で確定します。あとから日数や日付を変えると、確定し直しになります。", "hc-quiet"));
       }
       const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
-      submitted = rows.map((row, index) => [row, input.lines[index]]);
       const carried = carriedPrep(rows, input);
       const carry = carried.length ? el("input", null, "", {type: "checkbox", name: "carry_prep", required: true}) : null;
       if (carry) {
@@ -634,8 +633,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       problems.show(rxProblems(form, error.fields));
       return;
     }
-    for (const [row, line] of submitted) approvedDrugs.set(row, line);
-    grid.saved(plan);
+    grid.saved(input);
     saved();
     doButton.hidden = true;
     after.replaceChildren(rxConfirmation(patientId, current, onSaved, form));

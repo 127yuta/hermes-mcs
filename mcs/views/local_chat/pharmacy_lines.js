@@ -110,7 +110,8 @@ function drugPicker(row, name, line) {
     close();
     row.drugChanged?.();
   };
-  select({code: line.drug_code, code_system: line.code_system, name: line.drug_name, form_code: line.form_code});
+  select({code: line.drug_code, code_system: line.code_system, name: line.drug_name, form_code: line.form_code,
+    unit: line.masterUnit, adopted: line.adopted});
   const lookup = async () => {
     close();
     const query = name.value.trim(), version = token;

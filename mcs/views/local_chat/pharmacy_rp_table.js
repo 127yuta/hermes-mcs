@@ -320,6 +320,7 @@ function rxGrid(record, options = {}) {
     rp.kind = first.line_kind || "";
     rp.kindSource = first.kind_source || "";
     rp.usageKind = rp.kindSource === "usage" ? rp.kind : "";
+    let chosenKind = "";
     kindSelect.hidden = pending || !(rp.kindSource === "manual" || (first.usage && !rp.kind));
     rp.inputs = {usage, days, times, line_kind: kindSelect, per_day: perDay, interval_days: interval, started_on: started,
       ended_on: ended, route, administration, usage_read: usageRead};
@@ -357,6 +358,12 @@ function rxGrid(record, options = {}) {
       applyKind();
       rp.refreshPeriod(same);
     };
+    const matchesMaster = row => row.line.kind_source === "master" &&
+      row.line.drug_name === row.inputs.drug_name.value.trim() && (row.line.drug_code || "") === row.dataset.code &&
+      (row.line.code_system || "") === row.dataset.system;
+    // A fresh dose reading cannot override a saved master decision when the form codes are absent.
+    const sameMaster = rows => rp.kindSource === "master" && rows.length && rows.length === lines.length &&
+      rows.every(row => row.readFrom === rp && matchesMaster(row)) && usage.value.trim() === (first.usage || "").trim();
     rp.decide = () => {
       if (rp.kindSource === "manual") return;
       const rows = named(rp);
@@ -364,9 +371,8 @@ function rxGrid(record, options = {}) {
       const decided = rxDecideKind(drugsNow, rp.usageKind);
       // Saved lines may lack a form code. Their recorded kind only describes those same drugs.
       const known = drugsNow.length > 0 && drugsNow.every(drug => drug.code && drug.form);
-      const lostMaster = rp.kindSource === "master" && (!rows.length || rows.some(row =>
-        row.line.kind_source !== "master" || row.line.drug_name !== row.inputs.drug_name.value.trim() ||
-        (row.line.drug_code || "") !== row.dataset.code || (row.line.code_system || "") !== row.dataset.system));
+      const lostMaster = rp.kindSource === "master" && (!rows.length || !rows.every(matchesMaster));
+      if (!known && !chosenKind && sameMaster(rows)) return;
       if (decided.kind || known || lostMaster || rp.kindSource === "usage") rp.setKind(decided.kind, decided.source);
       if (!rp.kind && (rp.read || known || lostMaster)) {kindSelect.hidden = false; applyKind();}
     };
@@ -439,7 +445,6 @@ function rxGrid(record, options = {}) {
     // A read is of the first dose and the usage together; the daily amount it filled is dropped when either changes.
     const readKey = text => `${named(rp)[0]?.inputs.dose.value.trim() ?? String(first.dose ?? "").trim()}\n${text}`;
     let lastRead = `${String(first.dose ?? "").trim()}\n${usage.value.trim()}`, readTurn = 0;
-    let chosenKind = "";
     const clearReview = () => {
       if (!rp.usageCheck) return;
       options.unmark?.(rp.usageCheck);
@@ -552,7 +557,7 @@ function rxGrid(record, options = {}) {
         if (!rp.isConnected || turn !== readTurn || named(rp)[0] !== drug || readKey(usage.value.trim()) !== asked) return;
         if (!ok || !Array.isArray(data?.read?.timings)) throw new Error();
         // A dose-only edit must not turn the ceiling of a chosen PRN usage into a fixed daily schedule.
-        const prior = first.kind_source === "usage" && text === first.usage?.trim() ? first.line_kind : "";
+        const prior = (first.kind_source === "usage" && text === first.usage?.trim()) || sameMaster(named(rp)) ? first.line_kind : "";
         const prn = (rp.kindSource === "manual" ? rp.kind : chosenKind || prior) === "prn";
         const reading = prn && data.read.line_kind !== "prn" ?
           {...data.read, line_kind: "prn", per_day: null, daily_quantity: null, quantity_unit: ""} : data.read;
@@ -978,14 +983,15 @@ function rxGrid(record, options = {}) {
     if (changes.has(line.mix_no)) line.mixing = null;
     line.mix_no = numbers.get(line.mix_no) ?? null;
   }
-  grid.saved = ({changes, numbers}) => {
-    dropUndo();
-    for (const row of rps().flatMap(named)) row.recordedDrug = true;
-    if (!changes.size) return;
-    const kept = prep.mixes.filter(mix => !changes.has(mix.mix_no));
-    for (const {line} of allRows()) applyMix(line, changes, numbers);
-    prep.mixes = kept.map(mix => ({...mix, mix_no: numbers.get(mix.mix_no)}));
-    drawPreparation();
+  // A successful save can leave the workspace open. Reopen the approved rows here too, so every
+  // usage check, quantity and preparation instruction starts from that save. Picker marks stay local.
+  grid.saved = ({lines, prep_groups, mixes}) => {
+    const rows = rps().flatMap(named);
+    const saved = lines.map((line, index) => {
+      const {form, adopted, masterUnit} = rows[index].dataset;
+      return {...line, form_code: form, adopted: adopted ? adopted === "1" : null, masterUnit};
+    });
+    grid.load(saved, prep_groups, mixes);
   };
 
   // ---- Menus.
