@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 from contextlib import nullcontext
+from functools import wraps
 import mcs_util
 from mcs_util import strict_json
 from inference_version import CURRENT_VERSION, VERSION_KEY, current_meta_pred, valid_meta_pred
@@ -357,9 +358,10 @@ def _repair(run, t):
     repair_answers = []
     repair_parts = []
 
-    def summary_repair_llm(prompt):
+    @wraps(llm_fn)
+    def summary_repair_llm(prompt, **kwargs):
         previous_requests = set(semantic_transport.inference_requests())
-        value = dispatch(prompt)
+        value = dispatch(prompt, **kwargs)
         record = (None if empty_repair else
                   semantic_transport.repair_answer_record(prompt, value, previous_requests))
         if record is not None:

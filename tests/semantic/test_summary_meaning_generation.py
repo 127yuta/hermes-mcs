@@ -2,6 +2,8 @@
 import hashlib
 import json
 
+import pytest
+
 import semantic_drain as drain
 import semantic_jev
 import semantic_llm
@@ -188,3 +190,69 @@ def test_a_failed_replacement_keeps_the_earlier_generation_summary_shown(store, 
     assert _shown(store, cfg)["artifact_id"] == old_id
     assert store.db.execute("SELECT count(*) FROM artifacts WHERE kind='semantic_audit'").fetchone()[0] == audits
     assert _state(store, cfg) == "legacy_passed"
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_repair_keeps_findings_and_legacy_pass_until_resume(store, monkeypatch, crash):
+    import time
+    import semantic_job_audit
+    import semantic_transport
+    from semantic_testkit import _FakeJev, _llm
+
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _evaluated(store, cfg, "history_import")
+    old = _shown(store, cfg)
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    _settle(store, cfg)
+    monkeypatch.setattr(semantic_job_audit, "audit_code", lambda *_: [{"code": "fact_dropped"}])
+    monkeypatch.setattr(semantic_transport, "summary_output_cap", lambda local_llm_chars=None: 2048)
+    caps = []
+
+    def reserved():
+        return store.db.execute("SELECT 1 FROM artifacts WHERE kind=? AND message_id=1",
+                                (semantic_policy.KIND_REPAIR,)).fetchone() is not None
+
+    def pending_count():
+        row = store.artifacts(semantic_policy.KIND_AUDIT, message_id=1)[-1]
+        audit = json.loads(row["content"])
+        assert audit["status"] == "PENDING"
+        assert {"code": "fact_dropped"} in audit["findings"]
+        assert _shown(store, cfg)["meta"]["audit_status"] == "PENDING"
+        assert _state(store, cfg) == "legacy_passed"
+        return json.loads(row["meta"])["repair_count"]
+
+    observed = []
+
+    def refuse_repair(prompt, max_tokens=None):
+        if reserved():
+            caps.append(max_tokens)
+            observed.append(pending_count())
+            if crash:
+                raise RuntimeError("synthetic_repair_crash")
+            raise semantic_runtime.LLMNotSent("llm_unreachable")
+        return _llm(prompt)
+
+    drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300,
+                  jev_client=_FakeJev(), llm_fn=refuse_repair)
+    assert caps == [2048]
+    assert observed == [1]
+    assert reserved() == crash
+    assert pending_count() == int(crash)
+    assert _shown(store, cfg)["artifact_id"] != old["artifact_id"]
+    assert _job(store)["state"] != "done"
+
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+    resumed = []
+
+    def resume(prompt, max_tokens=None):
+        if "前回の出力は監査で不合格" in prompt:
+            resumed.append(max_tokens)
+        return _llm(prompt)
+
+    drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300,
+                  jev_client=_FakeJev(), llm_fn=resume)
+    assert resumed == ([] if crash else [2048])
+    assert _shown(store, cfg)["meta"]["audit_status"] == "NEEDS_REVIEW"
+    assert _state(store, cfg) != "legacy_passed"

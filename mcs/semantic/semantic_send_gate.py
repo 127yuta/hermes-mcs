@@ -470,7 +470,7 @@ def _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mo
 
 
 def usable_summary_verification(db, project_id, message_id, revision, mode, *,
-                                bundle, fact_source=None, status=None, policy=None):
+                                bundle, fact_source=None, status=None, policy=None, for_coverage=False):
     """Newest verified PASS/SKIPPED pair whose input generation is unchanged.
 
     ``policy`` (the caller's own policy fingerprint) bounds adoption across
@@ -487,7 +487,7 @@ def usable_summary_verification(db, project_id, message_id, revision, mode, *,
 
     return semantic_store.usable_summary_pair(
         db, project_id, message_id, bundle, revision, mode, verify, status=status,
-        policy=policy, registry=semantic_jev.REGISTRY_VERSION)
+        policy=policy, registry=semantic_jev.REGISTRY_VERSION, for_coverage=for_coverage)
 
 
 def _status_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode, status, *,

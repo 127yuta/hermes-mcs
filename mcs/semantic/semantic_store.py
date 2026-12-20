@@ -193,14 +193,23 @@ def valid_fingerprint(value) -> bool:
     return type(value) is str and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
 
+def _known_summary_generation(meta):
+    """Missing metadata denotes generation one. Reject malformed or future values."""
+    import semantic_summary_chunks
+    value = meta.get(semantic_summary_chunks.META_KEY, 1)
+    if type(value) is int and 1 <= value <= semantic_summary_chunks.summary_meaning_generation():
+        return value
+    return None
+
+
 def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revision: str,
                         mode: str, verify_pair, *, status: str | None = None,
-                        policy: str | None = None, registry: str | None = None):
+                        policy: str | None = None, registry: str | None = None, for_coverage=False):
     """Newest input-current, quality-passing summary/audit pair.
 
-    This resolver owns the stacking rule: a newer NEEDS_REVIEW removes only
-    the exact summary artifact it audited, while a failed audit of a newer
-    different summary does not hide an older passing summary.  ``verify_pair``
+    NEEDS_REVIEW and PENDING retire the fingerprint and policy for publication.
+    Only the processing status may count an earlier verified PASS while a
+    newer meaning generation is pending.  ``verify_pair``
     performs the caller's cryptographic pair/content validation for one
     candidate audit row; this function owns input-generation and supersession
     selection. Positive rows are verified before the policy/registry adoption
@@ -219,6 +228,7 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
         return None
     rejected_summaries = set()
     dead_generations = set()
+    pending_limits = {}
     input_cache = {}
     first = True
     for row in rows:
@@ -237,9 +247,7 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
         first = False
         if not input_matches:
             continue
-        # The newest result of one processing generation rules that generation:
-        # its NEEDS_REVIEW or PENDING retires the whole generation, but never
-        # hides a verified PASS/SKIPPED of an older different generation.
+        # Keep supersession local to the processing fingerprint and policy.
         if generation in dead_generations:
             continue
         summary_id = meta.get("summary_artifact_id")
@@ -252,7 +260,17 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
             continue
         if (audit_status == "PENDING" and meta.get("target_revision") == revision
                 and meta.get("publication_mode") == mode):
-            dead_generations.add(generation)
+            if not for_coverage or (registry is not None and
+                                    meta.get("registry", jev.UNRECORDED_REGISTRY_VERSION) != registry):
+                dead_generations.add(generation)
+                continue
+            # Apply the same input, fact and receipt checks to both sides of a repair.
+            pending = verify_pair(fp, generation[1], revision, mode, "PENDING", row, input_cache=input_cache)
+            limit = _known_summary_generation(pending[0]["meta"]) if pending else None
+            if limit is None or limit == 1 or pending[0]["artifact_id"] >= row["artifact_id"]:
+                dead_generations.add(generation)
+            else:
+                pending_limits[generation] = min(limit, pending_limits.get(generation, limit))
             continue
         if status is not None and audit_status != status:
             continue
@@ -271,6 +289,12 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
             # reviving an older row behind it. Only a well-formed NEEDS_REVIEW of
             # a different summary is allowed to pass through above.
             return None
+        if generation in pending_limits:
+            meaning = _known_summary_generation(pair[0]["meta"])
+            if meaning is None:
+                return None
+            if audit_status != "PASS" or meaning >= pending_limits[generation]:
+                continue
         # Assessment rules are the adoption boundary: a generation written
         # under different thresholds/calibration/judge (policy) or a different
         # proposition registry was judged by rules the caller no longer
@@ -1212,7 +1236,7 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
         import semantic_send_gate
         pair = semantic_send_gate.usable_summary_verification(
             ledger.db, pid, mid, member['revision'], scfg['summary_mode'],
-            bundle=bundle, fact_source=scfg.get('fact_source'), policy=policy)
+            bundle=bundle, fact_source=scfg.get('fact_source'), policy=policy, for_coverage=True)
         if pair is None:
             return None
         summary_receipt, audit_receipt = pair
