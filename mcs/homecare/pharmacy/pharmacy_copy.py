@@ -219,8 +219,8 @@ def _compared(line, field):
 def compare_lines(previous, current, generics=None):
     """Line-level difference: added / not written this time / changed (before → after).
 
-    Lines identical in every compared field pair up regardless of order first, so rewriting the same
-    lines in a different order is no difference. What remains pairs in stages of declining evidence:
+    Match unchanged lines regardless of order or spelling, pairing identical codes and two
+    uncoded lines before mixing the two. What remains pairs in stages of declining evidence:
     the same official code, the same generic name in the approved dictionary (``generics``, a brand
     change), the same folded name, and finally the same base of the surface (a strength or form change —
     a product's code differs per strength, so code-only matching would report those as stop+add).
@@ -231,6 +231,8 @@ def compare_lines(previous, current, generics=None):
     used = [False] * len(before)
     partner = [None] * len(after)
     surfaces = {}
+    lines = before + after
+    folded = {id(line): drug_map.fold(line["drug_name"]) for line in lines}
 
     def surface_of(line):
         key = id(line)
@@ -241,9 +243,15 @@ def compare_lines(previous, current, generics=None):
                 surfaces[key] = None
         return surfaces[key]
 
+    def comparable_codes(old, line):
+        return bool(old.get("drug_code") and line.get("drug_code") and old.get("code_system")
+                    and old["code_system"] == line.get("code_system"))
+
     def same_code(old, line):
-        return bool(old.get("drug_code")) and old.get("code_system") == line.get("code_system") \
-            and old.get("drug_code") == line.get("drug_code")
+        return comparable_codes(old, line) and old["drug_code"] == line["drug_code"]
+
+    def changed_code(old, line):
+        return comparable_codes(old, line) and old["drug_code"] != line["drug_code"]
 
     def same_generic(old, line):
         # The dictionary is the mhlw medicine master: a code of any other system means nothing to it,
@@ -256,8 +264,13 @@ def compare_lines(previous, current, generics=None):
         return bool(known) and known == generics(line["drug_code"])
 
     def same_fold(old, line):
-        folded = drug_map.fold(old.get("drug_name") or "")
-        return bool(folded) and folded == drug_map.fold(line.get("drug_name") or "")
+        return old["drug_name"] == line["drug_name"] or bool(folded[id(old)]) and folded[id(old)] == folded[id(line)]
+
+    def identified(line):
+        # Keep changes to two products with the same name distinguishable, including stops and additions.
+        if any(same_fold(other, line) and changed_code(other, line) for other in lines):
+            return {**line, "drug_name": f"{line['drug_name']}［薬剤コード {line['drug_code']}］"}
+        return line
 
     def same_base(old, line):
         left, right = surface_of(old), surface_of(line)
@@ -270,11 +283,16 @@ def compare_lines(previous, current, generics=None):
         return _shown(_compared(old, field)) != _shown(_compared(line, field))
 
     def exact(old, line):
-        return old["drug_name"] == line["drug_name"] and not any(differs(old, line, field) for field, _label in _COMPARED)
+        return (not changed_code(old, line) and same_fold(old, line)
+                and not any(differs(old, line, field) for field, _label in _COMPARED))
+
+    def identical(old, line):
+        return (old.get("code_system") == line.get("code_system")
+                and old.get("drug_code") == line.get("drug_code") and exact(old, line))
 
     def name_change(old, line):
         """How the drug name itself changed inside a pair; None when it did not in any way that matters."""
-        if old["drug_name"] == line["drug_name"] or same_fold(old, line):
+        if same_fold(old, line):
             return None
         left, right = surface_of(old), surface_of(line)
         if left and right and left["base"] and left["base"] == right["base"]:
@@ -289,13 +307,11 @@ def compare_lines(previous, current, generics=None):
                 return "剤形の変更"
             # both differ, or the surface parse could not separate them: the names still differ
             return "規格・剤形の変更"
-        if generics and old.get("drug_code") and line.get("drug_code"):
-            known = generics(old["drug_code"])
-            if known and known == generics(line["drug_code"]):
-                return "銘柄の変更"
+        if same_generic(old, line):
+            return "銘柄の変更"
         return "変更"
 
-    for stage in (exact, same_code, same_generic, same_fold, same_base):
+    for stage in (identical, exact, same_code, same_generic, same_fold, same_base):
         for j, line in enumerate(after):
             if partner[j] is not None:
                 continue
@@ -309,20 +325,23 @@ def compare_lines(previous, current, generics=None):
     out = []
     for j, line in enumerate(after):
         if partner[j] is None:
-            out.append(f"追加 {_line_text(line)}")
+            out.append(f"追加 {_line_text(identified(line))}")
             continue
         old = before[partner[j]]
         changes = [f"{label} {_shown(_compared(old, field))} → {_shown(_compared(line, field))}"
                    for field, label in _COMPARED if differs(old, line, field)]
         renamed = name_change(old, line)
+        if not renamed and changed_code(old, line):
+            changes.insert(0, f"薬剤コード {old['drug_code']} → {line['drug_code']}")
         if renamed and renamed != "変更":
             changes.insert(0, renamed)
         if changes or renamed:
-            head = f"変更 {line['drug_name']}" if not renamed else f"変更 {old['drug_name']} → {line['drug_name']}"
+            name = identified(line)["drug_name"] if same_code(old, line) and not renamed else line["drug_name"]
+            head = f"変更 {name}" if not renamed else f"変更 {old['drug_name']} → {name}"
             out.append(f"{head}（{'、'.join(changes)}）" if changes else f"{head}")
     for i, old in enumerate(before):
         if not used[i]:
-            out.append(f"今回の処方に記載なし {_line_text(old)}")
+            out.append(f"今回の処方に記載なし {_line_text(identified(old))}")
     return out
 
 

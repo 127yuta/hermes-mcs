@@ -14652,6 +14652,24 @@ async function checkPharmacyExpectationAndCandidates() {
     review = run("previsitReview")(1, () => true, readPart); await settle();
     assert.match(content(review.node), /見込み日（傾向で補正）[\s\S]*服用期間からの計算日[\s\S]*早く来ることが多い/);
     assert.doesNotMatch(content(review.node), /読み込めませんでした|訪問前に準備内容を確認/);
+    const current = rxPreviousRecord(), previous = rxPreviousRecord({prescription_id: 6});
+    sheet.prescription_diff = {state: "no_change", items: [], evidence: [current, previous]};
+    review = run("previsitReview")(1, () => true, readPart); await settle();
+    const change = content(review.node.querySelector(".previsit-change"));
+    assert.match(change, /比較した項目に違いはありません/);
+    assert.match(change, /薬剤コード.*頓用回数.*包外/);
+    assert.match(change, /調剤グループ.*混合.*比較していません/);
+    const h = rxWorkspaceHarness();
+    try {
+      h.answers["hc/pharmacy/prescription-copy"] = {...current, patient: h.patient, previous, digest: "synthetic"};
+      h.review(() => false);
+      const copy = run("rxCopyButtons")(current, () => {});
+      await button(copy, "前回との違いを写す").onclick();
+      const fields = Object.fromEntries(h.reviews.at(-1).fields);
+      assert.match(fields["比較項目"], /薬剤コード.*頓用回数.*包外/);
+      assert.match(fields["比較対象外"], /調剤グループ.*混合/);
+      assert.equal(h.posts.length, 0);
+    } finally {h.restore();}
     sandbox.setScreen = (key, options) => {moves.push([key, options]);};
     let candidates = [{date: "2026-12-22", start: "10:00", staff_id: null}];
     sandbox.api = async (kind, params) => {

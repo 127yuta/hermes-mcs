@@ -144,6 +144,9 @@ function rxRestore(rx, reload) {
   return actions.box;
 }
 
+const RX_DIFF_FIELDS = "薬剤名・薬剤コード（両方に同じ体系のコードがある場合）・区分・用量・1日量・用法・服用時点・1日の回数・間隔・日数・頓用回数・総量・経路・投与方法・包外の理由と補足";
+const RX_DIFF_EXCLUDED = "調剤グループ・一包化や混合の指示・服用開始日と終了日・コメント";
+
 function rxComparisonLabel(other, state) {
   if (other) return [other.issued_on, other.institution, other.department].filter(Boolean).join(" ・ ");
   const reasons = {temporary: "臨時の処方は前回の処方と比べていません。",
@@ -186,8 +189,8 @@ function rxCopyButtons(rx, reload) {
       const fields = [patientRef(info.patient), ...rxIdentity(rx).slice(1, 3)];
       if (rx.voided_at) fields.push(["状態", `取消し済み（${RX_VOID_KINDS[rx.void_kind]}）`]);
       if (format === "diff") {
-        fields.push(["対象", "前回との違い（薬剤名・用量・用法・日数）"],
-          ["比較する処方", rxComparisonLabel(info.previous, info.comparison_state)]);
+        fields.push(["対象", "前回との違い"], ["比較する処方", rxComparisonLabel(info.previous, info.comparison_state)]);
+        if (info.previous) fields.push(["比較項目", RX_DIFF_FIELDS], ["比較対象外", RX_DIFF_EXCLUDED]);
       } else if (format === "full") {
         fields.push(["対象", `処方全体（薬剤${rx.lines.length}件）`], ["処方のメモ", rx.note]);
       } else fields.push(["対象", rxLineLabel(rx.lines[index], index)]);

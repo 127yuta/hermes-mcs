@@ -420,6 +420,36 @@ def test_code_and_fold_stages_pair_spelling_variants():
     assert rows == ["変更 合成A錠2mg（用量 1回1錠 → 1回2錠）"], rows
 
 
+def test_same_name_with_a_different_product_code_is_not_unchanged():
+    a = _line("合成液", code="900000001")
+    b = _line("合成液", code="900000002")
+    assert copying.compare_lines([a], [b]) == ["変更 合成液（薬剤コード 900000001 → 900000002）"]
+    # A code absent on one side or from an unrelated system does not establish a product change.
+    free = _line("合成液")
+    assert copying.compare_lines([a], [free]) == []
+    assert copying.compare_lines([free], [a]) == []
+    assert copying.compare_lines([a], [{**b, "code_system": "receipt"}]) == []
+    assert copying.compare_lines([free, a], [a, b]) == []
+    for pair in ([free, b], [b, free]):
+        assert copying.compare_lines([free, a], pair) == ["変更 合成液（薬剤コード 900000001 → 900000002）"]
+    assert copying.compare_lines([a, b], [b, a]) == []
+    assert copying.compare_lines([a, b], [b]) == ["今回の処方に記載なし 合成液［薬剤コード 900000001］ 1回1錠 朝食後 14日分"]
+    # Match by code even when two products with identical names exchange their usages.
+    assert copying.compare_lines([a, {**b, "usage": "夕食後"}], [b, {**a, "usage": "夕食後"}]) == [
+        "変更 合成液［薬剤コード 900000002］（用法 夕食後 → 朝食後）",
+        "変更 合成液［薬剤コード 900000001］（用法 朝食後 → 夕食後）"]
+
+
+@pytest.mark.parametrize("code", [None, "900000003"])
+def test_reordered_doses_pair_before_and_after_cosmetic_spelling_changes(code):
+    morning = _line("合成錠 5mg", code=code)
+    evening = {**morning, "usage": "夕食後"}
+    current = [{**line, "drug_name": "合成錠５ｍｇ"} for line in (evening, morning)]
+    assert copying.compare_lines([morning, evening], current) == []
+    current[1]["dose"] = "1回2錠"
+    assert copying.compare_lines([morning, evening], current) == ["変更 合成錠５ｍｇ（用量 1回1錠 → 1回2錠）"]
+
+
 def test_same_day_strength_mix_reorders_without_false_differences(db):
     # 同日・別規格・同名複数行の順序変更で偽差分を出さない（#630 完了条件）
     actor = _staff(db)
