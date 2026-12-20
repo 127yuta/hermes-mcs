@@ -110,7 +110,7 @@ function usagePresetsPanel(current, readPart = api) {
   // since the list (and an open correction) is drawn again from a fresh read. An answer speaks only for what sent it:
   // ``form`` is the correction it closes (never another one opened meanwhile), and ``live`` says whether its words
   // still belong on screen (an import of a file chosen before another). The list is read again either way.
-  const write = async (op, body, done, {note = message, form = null, live = () => true} = {}) => {
+  const write = async (op, body, done, {note = message, form = null, live = () => true, keep = () => false} = {}) => {
     if (!hc.actor) {note.textContent = HC_ERRORS.actor_required; return null;}
     if (busy) return null;
     busy = true;
@@ -119,7 +119,8 @@ function usagePresetsPanel(current, readPart = api) {
       if (!box.isConnected || !current()) return null;
       const said = done(result.record || {});
       if (live()) {note.textContent = ""; message.textContent = said;}
-      if (form && editForm === form) editing = null;
+      // A correction typed on while it was saved stays open with what was typed (``keep``).
+      if (form && editForm === form && !keep()) editing = null;
       await load();
       return result;
     } catch (error) {
@@ -152,6 +153,8 @@ function usagePresetsPanel(current, readPart = api) {
   const editRow = row => {
     const form = el("form", null, "rx-preset-edit", {"aria-label": `${row.text}を直す`, noValidate: true});
     const own = rxPresetFields(row), note = el("p", "", "rx-preset-note", {role: "status"});
+    // The row the correction is based on: the saved one once a save answers, so the next save is at its version.
+    let base = row;
     const cancel = () => {editing = null; focusId = row.preset_id; render();};
     form.append(own.node, note, el("div", null, "rx-preset-form-actions",
       el("button", "やめる", "button", {type: "button", onclick: cancel}), el("button", "保存する", "button", {type: "submit"})));
@@ -163,9 +166,14 @@ function usagePresetsPanel(current, readPart = api) {
       // A move renumbers the versions of the rows it swaps: a row whose fields are as they were when the correction
       // began is saved against its version now; a row someone else changed keeps the old version and is refused.
       const now = data.items.find(item => item.preset_id === row.preset_id);
-      const version = now && RX_PRESET_EDITED.every(key => JSON.stringify(now[key]) === JSON.stringify(row[key])) ? now.version : row.version;
-      return write("pharmacy/usage-preset.update", {id: row.preset_id, expected_version: version, ...body},
-        () => `「${body.text}」を保存しました。`, {note, form: tr});
+      const version = now && RX_PRESET_EDITED.every(key => JSON.stringify(now[key]) === JSON.stringify(base[key])) ? now.version : base.version;
+      const typedOn = () => JSON.stringify(own.read()) !== JSON.stringify(body);
+      const result = await write("pharmacy/usage-preset.update", {id: row.preset_id, expected_version: version, ...body}, record => {
+        if (record.preset_id === row.preset_id) base = record;
+        return `「${body.text}」を保存しました。`;
+      }, {note, form: tr, keep: typedOn});
+      if (result && editForm === tr && editing === row.preset_id) note.textContent = "保存した後に入れた内容は、まだ保存していません。";
+      return result;
     };
     const cell = el("td", null, "rx-preset-edit-cell", form);
     cell.colSpan = RX_PRESET_COLUMNS.length;
@@ -196,7 +204,7 @@ function usagePresetsPanel(current, readPart = api) {
         onclick: () => {editing = row.preset_id; render();}}),
       el("button", "外す", "text-button", {type: "button", "aria-label": `${row.text}を外す`,
         onclick: () => write("pharmacy/usage-preset.remove", {id: row.preset_id, expected_version: row.version},
-          () => `「${row.text}」を外しました。処方の候補には出なくなります。`)}));
+          () => `「${row.text}」を外しました。番号つきの候補には出なくなります（患者の前回の処方で使った用法は、前回として番号なしで出ます）。`)}));
     } else {
       actions.append(el("button", "戻す", "text-button", {type: "button", "aria-label": `${row.text}を戻す`,
         onclick: () => write("pharmacy/usage-preset.restore", {id: row.preset_id, expected_version: row.version},
