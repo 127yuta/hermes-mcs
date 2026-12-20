@@ -160,6 +160,12 @@ def enrollment(db, enrollment_id):
     return dict(row)
 
 
+def default_backup_pharmacy_name(db):
+    """The office setting used only at the start of a new enrollment."""
+    return homecare_settings.stored_value(
+        db, pharmacy_settings.SETTINGS, "pharmacy.cooperation.default_backup_pharmacy_name") or ""
+
+
 def save_enrollment_tx(db, values, *, actor, expected_version=None):
     """Create or replace a patient's cooperative-pharmacy enrollment inside a caller's transaction."""
     if not db.in_transaction:
@@ -178,8 +184,7 @@ def save_enrollment_tx(db, values, *, actor, expected_version=None):
         # The office's configured cooperating pharmacy fills a blank at creation, so the agreements
         # and reports carry it without retyping. An update can still clear or replace the value.
         if not row["backup_pharmacy_name"]:
-            row["backup_pharmacy_name"] = homecare_settings.stored_value(
-                db, pharmacy_settings.SETTINGS, "pharmacy.cooperation.default_backup_pharmacy_name") or ""
+            row["backup_pharmacy_name"] = default_backup_pharmacy_name(db)
         enrollment_id = db.execute(
             f"INSERT INTO pharmacy_cooperation_enrollments({','.join(row)},created_at,updated_at) VALUES"
             f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid

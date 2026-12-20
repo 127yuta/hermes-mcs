@@ -455,6 +455,25 @@ def test_plan_share_updates_the_start_checklist_without_guessing_the_contract_da
     assert enrollment["contracted_on"] is None
 
 
+def test_plan_share_uses_office_default_only_when_starting_an_enrollment(db, ledger):
+    actor = pharmacist(db)["staff_id"]
+    patient_id = patient(db, actor)["patient_id"]
+    links.link(db, patient_id, 11, actor=actor)
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,version,updated_by,updated_at,created_at) "
+               "VALUES(?,?,?,1,?,?,?)", ("pharmacy.cooperation.default_backup_pharmacy_name",
+                                         "pharmacy", '"合成協力薬局"', actor, 1.0, 1.0))
+    add_message(ledger, 1, 11, "■ 開始手続きの完了状況\n・患者との契約: 済\n■ 薬学的管理指導計画")
+    assert importing.scan_messages(ledger, db, REGISTRY, now=1700000000)["imported"] == 1
+    created = cooperation.enrollment_of(db, patient_id)
+    assert created["backup_pharmacy_name"] == "合成協力薬局"
+    cooperation.save_enrollment(db, {"patient_id": patient_id, "backup_pharmacy_name": ""},
+                                actor=actor, expected_version=created["version"])
+    add_message(ledger, 2, 11, "■ 開始手続きの完了状況\n・関係職種への説明: 済\n■ 薬学的管理指導計画")
+    assert importing.scan_messages(ledger, db, REGISTRY, now=1700000001)["imported"] == 1
+    updated = cooperation.enrollment_of(db, patient_id)
+    assert updated["professions_explained"] == 1 and updated["backup_pharmacy_name"] == ""
+
+
 def test_generated_settlement_confirmation_is_recognized_by_the_importer_and_uses_only_management_numbers(db):
     actor = pharmacist(db)
     row = patient(db, actor["staff_id"])

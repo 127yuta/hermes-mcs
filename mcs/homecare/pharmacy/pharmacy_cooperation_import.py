@@ -400,16 +400,11 @@ def _enrollment_text(field, parsed):
     return cooperation.clip_text({field: parsed.get(field) or ""}, cooperation.ENROLLMENT_TEXT_LIMITS)[field]
 
 
-def _enrollment_row(db, patient_id):
-    row = db.execute("SELECT * FROM pharmacy_cooperation_enrollments WHERE patient_id=?", (patient_id,)).fetchone()
-    return None if row is None else dict(row)
-
-
 def _apply_plan_share(db, registry, patient_id, parsed, source, now):
     checklist = parsed.get("checklist") or {}
     complete = all(checklist.get(key) for key in
                    ("contracted", "patient_explained", "professions_explained", "initial_document_delivered"))
-    before = _enrollment_row(db, patient_id)
+    before = cooperation.enrollment_of(db, patient_id)
     if before is None:
         contracted_on = _japanese_date(parsed.get("contracted_on_text"), source.get("posted_at") or "")
         delivered_on = _japanese_date(parsed.get("initial_document_delivered_on_text"), source.get("posted_at") or "")
@@ -421,8 +416,9 @@ def _apply_plan_share(db, registry, patient_id, parsed, source, now):
             (patient_id, "active" if complete else "preparing", int(bool(checklist.get("contracted"))), contracted_on,
              int(bool(checklist.get("patient_explained"))), int(bool(checklist.get("professions_explained"))),
              int(bool(checklist.get("initial_document_delivered"))), delivered_on,
-             _enrollment_text("professions_explained_detail", parsed), "", "MCSの共有から取り込み", now, now)).lastrowid
-        after = _enrollment_row(db, patient_id)
+             _enrollment_text("professions_explained_detail", parsed), cooperation.default_backup_pharmacy_name(db),
+             "MCSの共有から取り込み", now, now)).lastrowid
+        after = cooperation.enrollment_of(db, patient_id)
         system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.create", enrollment_id,
                      None, after, source=source)
         return
@@ -445,7 +441,7 @@ def _apply_plan_share(db, registry, patient_id, parsed, source, now):
     db.execute("UPDATE pharmacy_cooperation_enrollments SET " + ",".join(f"{field}=?" for field in changes) +
                ",version=version+1,updated_at=? WHERE enrollment_id=?",
                (*changes.values(), now, before["enrollment_id"]))
-    after = _enrollment_row(db, patient_id)
+    after = cooperation.enrollment_of(db, patient_id)
     system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.update", before["enrollment_id"],
                  before, after, source=source)
 
@@ -455,7 +451,7 @@ def _apply_termination(db, registry, patient_id, parsed, source, now):
         raise UnverifiedTerminationSender("unverified_termination_sender")
     ended_on = _japanese_date(parsed.get("ended_on_text"), source.get("posted_at") or "")
     reason = _enrollment_text("end_reason", parsed)
-    before = _enrollment_row(db, patient_id)
+    before = cooperation.enrollment_of(db, patient_id)
     if before is None:
         enrollment_id = db.execute(
             "INSERT INTO pharmacy_cooperation_enrollments(patient_id,status,contracted,contracted_on,patient_explained,"
@@ -463,7 +459,7 @@ def _apply_termination(db, registry, patient_id, parsed, source, now):
             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (patient_id, "ended", 0, None, 0, 0, 0, "", "MCSの終了連絡から取り込み",
              ended_on, reason, now, now)).lastrowid
-        after = _enrollment_row(db, patient_id)
+        after = cooperation.enrollment_of(db, patient_id)
         system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.create", enrollment_id,
                      None, after, source=source)
         return
@@ -477,7 +473,7 @@ def _apply_termination(db, registry, patient_id, parsed, source, now):
     db.execute("UPDATE pharmacy_cooperation_enrollments SET " + ",".join(f"{field}=?" for field in changes) +
                ",version=version+1,updated_at=? WHERE enrollment_id=?",
                (*changes.values(), now, before["enrollment_id"]))
-    after = _enrollment_row(db, patient_id)
+    after = cooperation.enrollment_of(db, patient_id)
     system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.update", before["enrollment_id"],
                  before, after, source=source)
 
@@ -565,7 +561,7 @@ def _case_values(values):
 def _apply_case_event(db, registry, patient_id, parsed, source, now):
     kind = parsed["event_kind"]
     if kind == "request":
-        enrollment = _enrollment_row(db, patient_id)
+        enrollment = cooperation.enrollment_of(db, patient_id)
         if enrollment and enrollment["status"] == "ended":
             return None
         values = _case_values({"needed_by": parsed.get("needed_by") or "", "reason": parsed.get("reason") or "",
@@ -593,7 +589,7 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
                                 "planned_visit_at": parsed.get("planned_visit_at") or "",
                                 "visitor_name": parsed.get("visitor_name") or ""})
         if before is None:
-            enrollment = _enrollment_row(db, patient_id)
+            enrollment = cooperation.enrollment_of(db, patient_id)
             if enrollment and enrollment["status"] == "ended":
                 return None
             before = _insert_case(db, registry, patient_id, {**changes, "requested_at": source.get("posted_at") or ""}, source, now)
@@ -633,7 +629,7 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
                     and reported["report_summary"] == changes["report_summary"]
                     and (not parsed.get("visitor_name") or reported["visitor_name"] == changes["visitor_name"])):
                 return reported["case_id"]
-            enrollment = _enrollment_row(db, patient_id)
+            enrollment = cooperation.enrollment_of(db, patient_id)
             if enrollment and enrollment["status"] == "ended":
                 return None
             before = _insert_case(db, registry, patient_id, {**changes, "requested_at": reported_at}, source, now)
