@@ -17,7 +17,7 @@ DEFAULT_MAX_LENGTH = 500
 CORE_SCHEMA = {
     "core.office.name": {
         "label": "事業所名", "type": "str", "default": "", "max_length": 120,
-        "description": "帳票や案内に表示する事業所の名称",
+        "description": "設定と変更履歴に保存します。ほかの画面や帳票の事業所名には反映されません。",
         "admin_only": True, "implemented": True,
     },
     "core.office.lat": {
@@ -34,12 +34,12 @@ CORE_SCHEMA = {
     },
     "core.office.open_hour": {
         "label": "営業開始時刻（時）", "type": "int", "default": 9, "min": 0, "max": 23,
-        "description": "事業所の通常営業の開始時刻（0〜23時）",
+        "description": "通常営業の開始時刻（0〜23時）。ほかの画面や帳票、訪問時刻には反映されません。",
         "admin_only": True, "implemented": True,
     },
     "core.office.close_hour": {
         "label": "営業終了時刻（時）", "type": "int", "default": 18, "min": 1, "max": 24,
-        "description": "事業所の通常営業の終了時刻（1〜24時）",
+        "description": "通常営業の終了時刻（1〜24時）。ほかの画面や帳票、訪問時刻には反映されません。",
         "admin_only": True, "implemented": True,
     },
     "core.security.normal_mode_write_level": {
