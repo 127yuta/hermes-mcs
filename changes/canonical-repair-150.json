@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "要約の修復待ちに処理状況から過去の合格結果が消える問題を修正",
+  "summary": "canonical モードでも、同じ入力で以前の監査に合格した要約を修復中の処理状況に反映します。通知は引き続き保留します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["事実の監査に合格し、事実から再生成した内容が保存済みの投影と一致する場合に限り、旧世代の合格結果を集計します。"],
+  "refs": ["mcs/semantic/semantic_send_gate.py", "tests/semantic/test_canonical_repair_coverage.py"]
+}
