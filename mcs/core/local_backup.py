@@ -1342,13 +1342,12 @@ def preupdate_homecare_backup(*, deadline: float | None = None) -> str | None:
         # Cleanup leaves withdrawn rows behind. A later retention change cannot restore deleted bytes.
         if missing and any(sha in missing for sha, _ in homecare_file_rows(Path(path), deadline, active_only=True)):
             raise MaintenanceError("backup_files_failed")
-    except MaintenanceError:
+    except BaseException as error:
         discard_homecare_preupdate(path)
+        if isinstance(error, (OSError, sqlite3.Error)):
+            _check_backup_deadline(deadline)
+            raise MaintenanceError("backup_files_failed") from error
         raise
-    except (OSError, sqlite3.Error) as error:
-        discard_homecare_preupdate(path)
-        _check_backup_deadline(deadline)
-        raise MaintenanceError("backup_files_failed") from error
     return path
 
 

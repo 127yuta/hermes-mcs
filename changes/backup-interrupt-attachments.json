@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "更新前の添付コピーを中断した場合に未完成のバックアップを残さない",
+  "summary": "更新前のバックアップ中に添付ファイルのコピーが中断された場合、今回の不完全な台帳を破棄し、それまでの復元用の世代を残します。",
+  "details": [
+    "途中で停止した理由は呼び出し元に伝えます。復元や保持期間の設定は変更しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/core/local_backup.py",
+    "tests/core/test_local_backup_homecare.py"
+  ]
+}

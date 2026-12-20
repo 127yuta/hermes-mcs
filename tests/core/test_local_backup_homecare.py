@@ -376,6 +376,24 @@ def test_preupdate_allows_cleaned_withdrawals_unless_hash_is_still_active(world)
     assert local_backup._homecare_preupdate_backups() == [kept]
 
 
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, SystemExit, RuntimeError])
+def test_interrupted_preupdate_discards_only_incomplete_copy(world, monkeypatch, failure):
+    homecare, backups, _ = world
+    _records(homecare, "合成").close()
+    local_backup.preupdate_homecare_backup()
+    before = {p: p.read_bytes() for p in backups.glob("homecare-preupdate-*")}
+    error = failure()
+
+    def interrupt(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(local_backup, "_backup_homecare_files", interrupt)
+    with pytest.raises(failure) as caught:
+        local_backup.preupdate_homecare_backup()
+    assert caught.value is error
+    assert {p: p.read_bytes() for p in backups.glob("homecare-preupdate-*")} == before
+
+
 def test_missing_preupdate_content_discards_only_failed_snapshot(world):
     homecare, backups, _ = world
     _records(homecare, "合成").close()
