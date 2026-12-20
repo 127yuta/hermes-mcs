@@ -19516,7 +19516,12 @@ async function checkUsagePresetsOldImportQuiet() {
     await choose("古い.csv", "1,合成 古い\n");
     const importing = button(panel, "この内容で取り込む").onclick();
     await settle();
+    assert.equal(button(panel, "やめる").disabled, true, "a submitted file can no longer be cancelled");
     await choose("新しい.csv", "2,合成 新しい\n");
+    assert.match(content(panel.querySelector(".rx-preset-review")), /新しい\.csv[\s\S]*お待ちください/);
+    assert.equal(button(panel, "この内容で取り込む").disabled, true, "the new review waits for the other write");
+    await button(panel, "この内容で取り込む").onclick();
+    assert.equal(h.posts.filter(([path]) => path.endsWith("usage-preset.import")).length, 1);
     const listReads = h.reads.filter(([kind]) => kind === "hc/pharmacy/usage-presets").length;
     release();
     await importing;
@@ -19524,8 +19529,61 @@ async function checkUsagePresetsOldImportQuiet() {
     assert.match(content(panel), /新しい\.csv/, "the newer file's review stays");
     assert.doesNotMatch(content(panel.querySelector(".rx-preset-message")), /ほかの人が先に/,
       "the older file's refusal is not said over the newer file's review");
+    assert.match(content(panel), /古い\.csv.*取り込んでいません/, "the older result names its file outside the new review");
     assert.equal(button(panel, "この内容で取り込む").disabled, false, "the newer file can still be imported");
     assert.ok(h.reads.filter(([kind]) => kind === "hc/pharmacy/usage-presets").length > listReads, "the list is read again");
+  } finally {h.restore();}
+}
+
+async function checkUsagePresetsReviewConcurrentEdit() {
+  const h = rxWorkspaceHarness();
+  try {
+    let row = {preset_id: 1, number: 1, text: "合成 元", reading: "", line_kind: "", timings: [], per_day: null,
+      interval_days: null, sort_order: 1, active: 1, version: 1};
+    h.answers["hc/pharmacy/usage-presets"] = () => ({items: [row], digest: "d".repeat(64)});
+    h.writes["pharmacy/usage-preset.preview"] = () => ({ok: true, data: {digest: "a".repeat(64),
+      rows: [{line: 1, number: 1, text: "合成 CSV", reading: "", existing: true}]}});
+    h.writes["pharmacy/usage-preset.import"] = () => {
+      row = {...row, version: 2, text: "合成 CSV"};
+      return {ok: true, data: {record: {updated: 1}}};
+    };
+    h.writes["pharmacy/usage-preset.update"] = body => {
+      if (body.expected_version !== row.version) return {ok: false, status: 409, data: {error: "version_conflict"}};
+      row = {...row, text: body.text, version: row.version + 1};
+      return {ok: true, data: {record: row}};
+    };
+    const panel = h.run("usagePresetsPanel")(() => true, sandbox.api);
+    await settle();
+    await button(panel, "直す").onclick();
+    const form = panel.querySelector(".rx-preset-edit");
+    h.type(panel, "合成 手入力", form.querySelector('[name="text"]'));
+    const file = panel.querySelector(".rx-preset-file"), bytes = new TextEncoder().encode("1,合成 CSV\n");
+    file.files = [{name: "上書き.csv", size: bytes.length, arrayBuffer: async () => bytes.buffer}];
+    await file.onchange();
+    await button(panel, "この内容で取り込む").onclick();
+    await settle();
+    assert.match(content(panel), /上書き\.csv.*取り込みました/);
+    const updates = () => h.posts.filter(([path]) => path.endsWith("usage-preset.update"));
+    const checkBlocked = async text => {
+      assert.equal(panel.querySelector(".rx-preset-edit"), form);
+      assert.equal(form.querySelector('[name="text"]').value, "合成 手入力");
+      assert.ok(content(form).includes(text));
+      assert.equal(button(form, "保存する").disabled, true);
+      const count = updates().length;
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(updates().length, count, "Enter cannot bypass review");
+    };
+    await checkBlocked("合成 CSV");
+    await button(form, "最新の内容を確認した").onclick();
+    assert.equal(updates().length, 0, "acknowledging does not save");
+    row = {...row, version: 3, text: "合成 別タブ"};
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(updates()[0][1].expected_version, 2);
+    await checkBlocked("合成 別タブ");
+    await button(form, "最新の内容を確認した").onclick();
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(updates()[1][1].expected_version, 3);
+    assert.equal(row.text, "合成 手入力");
   } finally {h.restore();}
 }
 
@@ -19913,6 +19971,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsFirstLoadLate", checkUsagePresetsFirstLoadLate);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsAddKeepsNext", checkUsagePresetsAddKeepsNext);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsOldImportQuiet", checkUsagePresetsOldImportQuiet);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsReviewConcurrentEdit", checkUsagePresetsReviewConcurrentEdit);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");
