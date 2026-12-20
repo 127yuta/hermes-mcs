@@ -237,7 +237,8 @@ def _write_lines(db, prescription_id, lines, prep):
                    [(prescription_id, mix["mix_no"], mix["rp_no"], mix["ratio_text"], mix["note"]) for mix in prep["mixes"]])
 
 
-def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None):
+def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
+              expected_previous_key=None):
     """The checked prescription creation inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
@@ -249,16 +250,26 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     if expected_patient_version is not None:
         if type(expected_patient_version) is not int or get(db, "patient", row["patient_id"])["version"] != expected_patient_version:
             raise Conflict("version_conflict")
-    if copied_from is None and expected_source_version is not None:
+    if copied_from is None and (expected_source_version is not None or expected_previous_key is not None):
         raise InvalidFields(["copied_from"])
     if copied_from is not None:
         if not positive(copied_from):
             raise InvalidFields(["copied_from"])
         origin = prescription(db, copied_from)
-        require_same_version(origin, expected_source_version, optional=True)
+        require_same_version(origin, expected_source_version, optional=expected_previous_key is None)
         if origin["patient_id"] != row["patient_id"]:
             # Never across patients (#1084): a wrong-patient void is entered again for the right patient.
             raise ValueError("copy_not_allowed")
+        # 前回Do alone promises the latest effective record. An insertion or a source merge
+        # does not increment the copied prescription's version. Check inside this write transaction.
+        if expected_previous_key is not None:
+            if not isinstance(expected_previous_key, str) or not expected_previous_key:
+                raise InvalidFields(["expected_previous_key"])
+            previous = next((item for item in sources.previous_for_patient(db, row["patient_id"])
+                             if item["prescription_id"] == copied_from), None)
+            if previous is None or sources.group_key(previous["effective_source_id"], previous["institution"],
+                                                     previous["department"]) != expected_previous_key:
+                raise Conflict("version_conflict")
         # A copy must not silently flatten a structured prescription on an older screen.
         _check_carry_over(origin, values, copying=True)
     row["entry_method"] = "copy" if copied_from is not None else "manual"
@@ -273,10 +284,11 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     return created
 
 
-def create(db, values, *, actor, expected_source_version=None, expected_patient_version=None):
+def create(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
+           expected_previous_key=None):
     with transaction(db):
         return create_tx(db, values, actor=actor, expected_source_version=expected_source_version,
-                         expected_patient_version=expected_patient_version)
+                         expected_patient_version=expected_patient_version, expected_previous_key=expected_previous_key)
 
 
 def update_tx(db, prescription_id, values, *, expected_version, actor):

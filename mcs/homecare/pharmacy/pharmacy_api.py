@@ -386,9 +386,10 @@ def _read_prescriptions(db, params, ctx):
         record = prescriptions.prescription(db, _id(params["id"]))
         if record["patient_id"] != patient_id:
             raise ValueError("not_found")
-        return {"items": [record], "more": False}
-    result = page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
-                  params, size=20)
+        result = {"items": [record], "more": False}
+    else:
+        result = page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
+                      params, size=20)
     if params.get("previous") == "1":
         result["previous"] = sources.previous_for_patient(db, patient_id)
     return result
@@ -768,6 +769,7 @@ def _write_prescription_create(db, body, op, ctx):
     with transaction(db):
         record = prescriptions.create_tx(db, body.get("values"), actor=ctx.actor,
                                          expected_source_version=body.get("expected_source_version"),
+                                         expected_previous_key=body.get("expected_previous_key"),
                                          expected_patient_version=body.get("expected_patient_version"))
         if confirm:
             record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
