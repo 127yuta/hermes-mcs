@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "一括抽出で回答の形式に問題があった件数を正しく集計",
+  "summary": "複数の投稿をまとめて抽出したとき、回答に必須項目が欠けていた場合も監視用の集計に含めます。その投稿の再試行に成功しても、初回の問題を件数に残します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["検証で回答を採用できず、項目ごとのエラーがない場合も repair_issues の structure に数えます。再試行の条件や保存する抽出内容は変わりません。"],
+  "refs": ["mcs/extract/llm/extract_llm_runner.py", "tests/extract/llm/test_current_response_contract.py"],
+  "meaning_contract": "unchanged"
+}

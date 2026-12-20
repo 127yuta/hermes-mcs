@@ -208,20 +208,20 @@ def _run_batch_call(tups, target, deadline: float,
             out.pop(tups[i][0], None)
             continue
         seen.add(i)
-        if not _response_has_required_fields(item):
-            continue
         index, r = tups[i][0], tups[i][1]
         drops: dict = {}
-        v = extract_validation.validate({k: val for k, val in item.items() if k != "i"},
-                      r["body_text"], drops)
+        v = None
+        if _response_has_required_fields(item):
+            v = extract_validation.validate({k: val for k, val in item.items() if k != "i"},
+                                            r["body_text"], drops)
+        if v is None or drops:
+            extract_quality.record_validation_issues(meta, drops, invalid=v is None)
         # an item with a drop a repair can fix joins the residue: the
         # single lane's repair pass gets one feedback re-ask at recovering
         # the lost evidence/items — batch items must not settle for the
         # degraded output a single would have repaired. A value the quote
         # leaves open ("attr") alone is kept: the single lane would not
         # repair it either.
-        if drops:
-            extract_quality.record_validation_issues(meta, drops, invalid=v is None)
         if v is not None and not extract_quality.repair_drops(drops):
             v.pop("reply", None)   # batch rows are context-free
             if vital_policy:
