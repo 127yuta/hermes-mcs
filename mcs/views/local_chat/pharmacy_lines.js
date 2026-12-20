@@ -108,6 +108,9 @@ function drugPicker(row, name, line) {
     current.textContent = "";
   };
   const select = item => {
+    row.selectionDigest = typeof item.selection_digest === "string" && /^[a-f0-9]{64}$/.test(item.selection_digest)
+      ? item.selection_digest : null;
+    row.selectedIngredient = row.selectionDigest ? item.generic_name : null;
     const prior = row.dataset.code;
     const next = item.code || "";
     if (prior && (prior !== next || row.dataset.system !== item.code_system)) row.checkAmount("薬品を変更");
@@ -223,6 +226,7 @@ function drugPicker(row, name, line) {
   });
   row.closeDrugPicker = close;
   for (const field of [row.inputs.drug_code, row.inputs.code_system]) field.addEventListener("input", () => {
+    row.selectionDigest = row.selectedIngredient = null;
     showManual();
     if (row.dataset.code === row.inputs.drug_code.value.trim() && row.dataset.system === row.inputs.code_system.value) return;
     if (row.dataset.code) row.checkAmount("薬品の指定を変更");
@@ -509,6 +513,7 @@ function rxDrugValues(row) {
   const {drug_name, drug_code, code_system, amount, unit, potency} = row.inputs;
   const {comment, single, standard_unit, conversion} = row.more;
   return {drug_name: text(drug_name), code_system: code_system.value, drug_code: text(drug_code),
+    ...(row.selectionDigest ? {selection_digest: row.selectionDigest} : {}),
     dosage: {amount: text(amount), unit: text(unit), potency: potency.value, single: text(single),
       portions: rxPortions(row), standard_unit: text(standard_unit), conversion: text(conversion)},
     comment: text(comment), one_pack: row.line.one_pack === true || null, mixing: row.line.mixing === true || null,

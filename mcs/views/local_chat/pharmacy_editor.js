@@ -93,6 +93,7 @@ function rxSourcePicker(form, patientId) {
 }
 
 const RX_EP_ERRORS = {
+  "drug_name.selection": "薬品情報が変わりました。候補を選び直してください。",
   drug_name: "薬品名とコードを照合してください。名称は180バイトまでです。",
   code_system: "薬品のコード種別と剤形を確認してください。",
   drug_code: "医薬品・材料は9桁、YJ・一般名は12桁です。原本を確認してください。",
@@ -265,7 +266,7 @@ function rxReviewedAmount(value, coefficient = false) {
 }
 function rxSamePrescriptionLine(line, input) {
   if (!line?.direction?.code || !line.dosage?.amount || !line.dosage.unit || !line.dosage.potency) return false;
-  const {dosage, ...fields} = input;
+  const {dosage, selection_digest, ...fields} = input;
   // Only these checkboxes are a set. The display order differs from the ledger's sorted keys.
   fields.timings = [...fields.timings].sort();
   if (!Object.keys(fields).every(key => rxEqual(line[key], fields[key]))) return false;
@@ -1048,7 +1049,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";
         return current ? "変更を保存" : box?.checked ? "登録して服用期間を確定" : "処方を登録";
       };
-      const controls = [rxTable(checked.lines, {...input, ...checked}), ...comparisonParts(checked, true)];
+      const displayLines = checked.lines.map((line, index) => ({
+        ...line, selectedIngredient: rows[index].selectedIngredient,
+      }));
+      const controls = [rxTable(displayLines, {...input, ...checked}), ...comparisonParts(checked, true)];
       if (box) {
         box.onchange = () => {
           const send = box.closest?.("form")?.querySelector(".button-primary");

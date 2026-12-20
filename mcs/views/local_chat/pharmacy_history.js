@@ -53,6 +53,9 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
   const single = copyFormat === "line";
   const groups = (prep.prep_groups || []).filter(group => group.positions.includes(position));
   const details = [];
+  if (!copyFormat && line.selectedIngredient && !directoryKey(line.drug_name).includes(directoryKey(line.selectedIngredient))) {
+    details.push("一般名 " + line.selectedIngredient);
+  }
   if (!copyFormat && rxPublicDrugCode(line)) {
     const system = line.direction && RX_CODE_SYSTEMS[line.code_system];
     details.push((system || "コード") + " " + line.drug_code);

@@ -161,3 +161,29 @@ def test_only_prescription_search_uses_annex_units(monkeypatch):
     assert search.search(None, {}, "合成", prescription=True)["items"][0]["unit"] == "キット"
     assert search.search(None, {}, "合成")["items"][0]["unit"] == "瓶"
     assert products.prescription_unit("610444134", "g") == "20000単位"
+
+
+def test_selection_checks_visible_identity_in_one_lookup(monkeypatch):
+    item = {"name": "合成名", "unit": "錠", "generic_name": "合成成分", "form_code": "1", "generic": True}
+    code = "900000001"
+    known = {code: item}
+    calls = _stub(monkeypatch, known)
+    token = products.selection_digest("mhlw_medicine", code, item)
+    assert len(token) == 64 and token == bytes.fromhex(token).hex()
+
+    def check(value):
+        bad = []
+        products.validate([_line(), _line()], bad, selections={2: value})
+        return bad
+
+    known[code] = dict(item, source_edition={"dict_id": "別版"}, adopted=True, recent=True)
+    assert not check(token)
+    assert calls == [{code}]
+    error = ["lines.2.drug_name.selection"]
+    for invalid in (None, False, [], "", token.upper(), token[:-1], "0" * 64):
+        assert check(invalid) == error
+    for key, value in (("generic_name", "別成分"), ("generic", False), ("form_code", "6"), ("unit", "瓶")):
+        known[code] = dict(item, **{key: value})
+        assert error[0] in check(token)
+    known.clear()
+    assert check(token) == error

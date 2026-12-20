@@ -1,6 +1,8 @@
 """電子処方箋の薬品コード・名称と単位を、処方編201・211と単位設定の別紙に照らす。"""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import unicodedata
 
@@ -138,7 +140,20 @@ def _unit_error(line, item):
     return None
 
 
-def validate(lines, bad, *, identities=None):
+def _identity(item):
+    form = item.get("form_code")
+    return (item.get("generic_name") or "", item.get("unit") or "",
+            form if form in _MASTER_FORM.values() else "", item.get("generic") is True)
+
+
+def selection_digest(system, code, item):
+    """Bind a picker choice to the displayed product, including annex unit overrides."""
+    ingredient, unit, form, generic = _identity(item)
+    fields = (system, code, item["name"], ingredient, prescription_unit(code, unit), form, generic)
+    return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
+
+
+def validate(lines, bad, *, identities=None, selections=None):
     """Check one prescription in one approved lookup. Return positions requiring a check against the original.
 
     When requested, collect visible product details from the same lookup for the review digest.
@@ -159,10 +174,15 @@ def validate(lines, bad, *, identities=None):
     unverified = []
     for position, prefix, line in products:
         item = known.get(line["drug_code"], {}) if line["code_system"] == "mhlw_medicine" else {}
+        if selections and position in selections:
+            token = selections[position]
+            if (not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token)
+                    or not item or item["name"] != line["drug_name"]
+                    or token != selection_digest(line["code_system"], line["drug_code"], item)):
+                bad.append(prefix + "drug_name.selection")
+                continue
         if item and identities is not None:
-            form = item.get("form_code")
-            identities[line["drug_code"]] = (item.get("generic_name") or "", item.get("unit") or "",
-                                              form if form in _MASTER_FORM.values() else "", item.get("generic") is True)
+            identities[line["drug_code"]] = _identity(item)
         if not (item.get("unit") or "").strip():
             unverified.append(position)
         if item and item["name"] != line["drug_name"]:

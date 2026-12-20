@@ -92,6 +92,10 @@ def test_prescription_search_matches_display_and_dictionary_units(db, search, tm
     page = search.search(db, cfg, "合成薬 キット", today=TODAY, prescription=True)
     assert _codes(page) == [code]
     assert page["items"][0]["unit"] == "キット"
+    item = page["items"][0]
+    assert item["selection_digest"] == search.products.selection_digest(
+        "mhlw_medicine", code, dict(item, unit="瓶"))
+    assert "selection_digest" not in search.search(db, cfg, "合成薬", today=TODAY)["items"][0]
     assert not page["items"][0]["ambiguous"]
     assert set(_codes(search.search(db, cfg, "合成薬 瓶", today=TODAY, prescription=True))) == {code, _code(0)}
     assert not search.search(db, cfg, "合成薬 キット", today=TODAY)["items"]

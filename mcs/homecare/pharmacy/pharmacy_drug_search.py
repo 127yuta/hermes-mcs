@@ -106,6 +106,7 @@ def search(db, cfg, query, *, today=None, prescription=False):
     if prescription:
         for item in result["items"]:
             item["unit"] = products.prescription_unit(item["code"], item["unit"])
+            item["selection_digest"] = products.selection_digest(item["code_system"], item["code"], item)
     if page["items"]:
         # Bind adoption to the dictionary that actually yielded the displayed candidates.
         result["catalog_sha256"] = page["items"][0]["source_edition"]["sha256"]

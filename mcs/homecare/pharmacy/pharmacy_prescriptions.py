@@ -67,7 +67,10 @@ def _clean(db, values):
     if not bad:
         directions.check_supplements(cleaned, bad)
     identities = {}
-    unverified = products.validate(cleaned, bad, identities=identities) if not bad else []
+    unverified = []
+    if not bad:
+        selections = {i: line["selection_digest"] for i, line in enumerate(lines, 1) if "selection_digest" in line}
+        unverified = products.validate(cleaned, bad, identities=identities, selections=selections)
     groups, mixes = [], []
     if not bad:
         groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), cleaned, bad)
@@ -84,7 +87,7 @@ def _line_value(line, field, blank):
 
 
 def _clean_line(line, bad, where):
-    if not isinstance(line, dict) or any(key not in LINE_FIELDS for key in line):
+    if not isinstance(line, dict) or any(key not in LINE_FIELDS and key != "selection_digest" for key in line):
         bad.append(where)
         return {}
     errors = []

@@ -20182,6 +20182,7 @@ async function checkPrescriptionDrugSearch() {
     const key = (input, name) => input.listeners.keydown({key: name, preventDefault() {prevented++;}, stopPropagation() {}, isComposing: false});
     const items = [
       {name: "見本錠J 5mg", generic_name: "見本ジピン", code: "6200000J1", code_system: "mhlw_medicine", unit: "錠",
+        selection_digest: "a".repeat(64),
         form_code: "1", adopted: true, recent: false, generic: true},
       {name: "見本錠S 5mg", generic_name: "見本エス", code: "6200000S1", code_system: "mhlw_medicine", unit: "錠",
         form_code: "6", adopted: false, recent: true, generic: false},
@@ -20247,6 +20248,12 @@ async function checkPrescriptionDrugSearch() {
     assert.doesNotMatch(content(row), /6200000|レセ電/);
     assert.equal(row.inputs.unit.value, "錠");
 
+    assert.equal(sandbox.rxDrugValues(row).selection_digest, items[0].selection_digest);
+    assert.equal(row.selectedIngredient, items[0].generic_name);
+    assert.doesNotMatch(content(row), /a{64}/);
+    const problem = sandbox.rxServerProblem(row, null, "drug_name.selection");
+    assert.equal(problem.target, name);
+    assert.match(problem.text, /選び直して/);
     // A cancelled IME edit must not detach the confirmed code.
     name.listeners.compositionstart();
     name.value = "見本錠J 5mgあ";
@@ -20256,7 +20263,10 @@ async function checkPrescriptionDrugSearch() {
     name.listeners.compositionend();
     assert.equal(row.dataset.code, items[0].code);
     assert.equal(timers.size, 0);
+    assert.equal(sandbox.rxDrugValues(row).selection_digest, items[0].selection_digest);
     type(name, "見本錠S");
+    assert.equal(sandbox.rxDrugValues(row).selection_digest, undefined);
+    assert.equal(row.selectedIngredient, null);
     assert.equal(row.dataset.masterUnit, "", "free input no longer shows the previous product unit");
     assert.equal(row.dataset.code, "");
     fire();
@@ -22256,6 +22266,10 @@ async function checkPrescriptionReviewConsistency() {
     const cleaned = {...input, dosage: {...input.dosage, amount: "2", unit: "mg", single: "2/3",
       standard_unit: "g", conversion: "0.01235"}};
     assert.equal(same(cleaned, input), true);
+    assert.equal(same(cleaned, {...input, selection_digest: "b".repeat(64)}), true);
+    const preview = h.run("rxTable")([{...cleaned, selectedIngredient: "架空の成分"}]);
+    assert.match(content(preview), /一般名 架空の成分/);
+    assert.doesNotMatch(content(preview), /レセ電|b{64}/);
     const slots = ["morning", "noon", "evening"];
     assert.equal(same({...cleaned, timings: [...slots].sort()}, {...input, timings: slots}), true);
     assert.equal(same({...cleaned, timings: ["evening"]}, {...input, timings: slots}), false);

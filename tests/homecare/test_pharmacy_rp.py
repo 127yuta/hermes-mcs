@@ -778,3 +778,25 @@ def test_copy_cannot_silently_flatten_an_rp_prescription(ledger):
     copied = rx.create(db, {**values, "lines": made["lines"], "prep_groups": made["prep_groups"], "mixes": []},
                        expected_source_version=made["version"], actor=actor)
     assert copied["lines"] == made["lines"] and copied["prep_groups"] == made["prep_groups"]
+
+
+def test_selection_before_first_preview_is_transient(ledger, monkeypatch):
+    import drug_catalog
+    db, actor, pid = ledger
+    item = {"name": "合成薬", "unit": "錠", "generic_name": "合成成分甲", "form_code": "1"}
+    monkeypatch.setattr(drug_catalog, "lookup_many", lambda cfg, codes: {"690000001": item})
+    values = _new(pid, [_rp_line("合成薬", 1)])
+    legacy = rx.draft(db, values)
+    line = values["lines"][0]
+    line["selection_digest"] = rx.products.selection_digest("mhlw_medicine", "690000001", item)
+    item["generic_name"] = "合成成分乙"
+    with pytest.raises(records.InvalidFields) as raised:
+        rx.draft(db, values)
+    assert raised.value.fields == ["lines.1.drug_name.selection"]
+    item.update(generic_name="合成成分甲", source_edition={"dict_id": "別版"})
+    current = rx.draft(db, values)
+    assert current["digest"] == legacy["digest"]
+    assert "selection_digest" not in current["lines"][0]
+    with homecare_store.transaction(db):
+        saved = rx.create_tx(db, values, actor=actor, expected_digest=current["digest"])
+    assert saved["lines"] == current["lines"]
