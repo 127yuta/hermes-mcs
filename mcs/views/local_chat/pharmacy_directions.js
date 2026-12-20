@@ -210,7 +210,7 @@ function rxSupplementFields(saved, changed) {
   const relabel = prefix => {label = prefix; refresh();};
   const at = name => {
     const [key, pos] = name.split(".");
-    if (key === "supplements" || key === "single") return fields[Number(pos) - 1]?.input || plus;
+    if (["supplements", "single", "site_mismatch"].includes(key)) return fields[Number(pos) - 1]?.input || plus;
     return fields.find(field => field.kind.value === (key === "extra" ? "5" : "6"))?.input || plus;
   };
   return {panel, fields, values, required, relabel, at, refresh};

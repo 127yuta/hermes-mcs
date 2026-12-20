@@ -22,7 +22,12 @@ def valid_text(value, limit):
             and len(value.encode("utf-8")) <= limit)
 
 
-def _supplements(items, errors):
+# Match only standalone site labels. Never interpret an instruction or infer a site from a side.
+_SITE_PREFIX = {"耳": "2G", "眼": "2H", "目": "2H", "鼻": "2J", "鼻腔": "2J", "鼻孔": "2J"}
+_SITE_LABEL = re.compile(r"[左右両]側?の?(" + "|".join(_SITE_PREFIX) + ")")
+
+
+def _supplements(items, entry, errors):
     # 181 follows the order on the form. Kinds 5 and 6 carry text without a JAMI supplement or site code.
     if not isinstance(items, list) or len(items) > 99:
         errors.append("direction.supplements")
@@ -33,6 +38,10 @@ def _supplements(items, errors):
                 or item["kind"] not in SUPPLEMENTS or not valid_text(item["text"], 150) or item in supplements):
             errors.append(f"direction.supplements.{index}")
         else:
+            if item["kind"] == "6" and entry and entry["site"] == 2:
+                label = _SITE_LABEL.fullmatch(_compact(item["text"]))
+                if label and _SITE_PREFIX[label[1]] != entry["code"][:2]:
+                    errors.append(f"direction.site_mismatch.{index}")
             supplements.append({"kind": item["kind"], "text": item["text"]})
     return supplements
 
@@ -160,9 +169,9 @@ def _direction(raw, name, errors):
         errors.append("direction.form_name")
     if raw.get("edition") != master.EDITION:
         errors.append("direction.edition")
-    supplements = _supplements(raw.get("supplements", []), errors)
     code = raw.get("code")
     entry = master.get(code)
+    supplements = _supplements(raw.get("supplements", []), entry, errors)
     if not valid_text(name, 150):
         errors.append("usage")
     if code == master.DUMMY_CODE:

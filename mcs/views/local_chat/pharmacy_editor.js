@@ -105,6 +105,7 @@ const RX_EP_ERRORS = {
   "direction.extra": "用法の続きに条件や時刻、回数を記入してください。",
   "direction.side": "部位に左・右・両側のいずれかを明記してください。",
   "direction.site": "部位の補足を追加してください。",
+  "direction.site_mismatch": "用法と部位が合いません。",
   "direction.single": "補足の1回使用量と薬の分量が合いません。",
   "direction.supplements": "補足は重複を避け、1件150バイトまでで記入してください。",
   "dosage.amount": "分量は0より大きい数で、整数6桁・小数5桁までです。",
@@ -125,7 +126,7 @@ const RX_EP_ERRORS = {
 function rxServerProblem(row, rp, name) {
   const [group, part] = name.split(".");
   const key = group === "dosage" || group === "direction" ? part : group;
-  const target = group === "direction" && ["extra", "side", "site", "supplements", "single"].includes(part)
+  const target = group === "direction" && ["extra", "side", "site", "site_mismatch", "supplements", "single"].includes(part)
     ? rp.directions.supplements.at(name.slice("direction.".length))
     : key === "timings" ? rp.timingBoxes[0]
     : key === "portions" ? row.portions[0]

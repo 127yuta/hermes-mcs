@@ -113,3 +113,22 @@ def test_clock_annotations_preserve_explicit_times_and_prose(text):
     assert not errors
     assert row["direction"]["supplements"] == [{"kind": "5", "text": text}]
     assert row["per_day"] == 2 and not row.get("timings")
+
+
+@pytest.mark.parametrize("prefix,site", [
+    ("2H", "右耳"), ("2H", "左 鼻腔"), ("2G", "両眼"), ("2G", "右の目"),
+    ("2J", "左耳"), ("2J", "両目"), ("2G", "右側の鼻"), ("2H", "両鼻孔"),
+])
+def test_explicit_other_site_reports_original_supplement_number(prefix, site):
+    _, errors = _check(prefix + "71000000000000", "3", extra=["合成補足"], site=site)
+    assert errors == ["direction.site_mismatch.2"]
+
+
+@pytest.mark.parametrize("prefix,site", [
+    ("2H", "左側"), ("2H", "両目"), ("2H", "右眼"), ("2G", "左耳"),
+    ("2J", "右鼻腔"), ("2J", "両鼻"), ("2H", "右耳には使用しない"),
+])
+def test_matching_sites_and_free_text_are_preserved(prefix, site):
+    row, errors = _check(prefix + "71000000000000", "3", site=site)
+    assert not errors
+    assert row["direction"]["supplements"] == [{"kind": "6", "text": site}]
