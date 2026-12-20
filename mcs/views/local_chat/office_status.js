@@ -182,7 +182,7 @@ function configSummaryCard(summary, notes) {
 }
 
 function stampSystemStatus() {
-  const problem = stampSendProblem();
+  const problem = stampRestriction()?.message;
   if (!problem) return "利用可";
   if (!hc.staffAdmin || !opsAvailable()) return problem;
   if (hc.stamps === "not_operator" && Number.isSafeInteger(hc.user.staff_id)) {

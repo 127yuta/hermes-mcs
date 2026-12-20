@@ -41,23 +41,30 @@ function renderStampAttempt(box, attempt) {
   toggle.setAttribute("aria-label", `${toggle.textContent} ${box.dataset.subject}`);
 }
 
-function stampSendProblem() {
-  if (!hc.resident || hc.readOnly) return "閲覧専用のため、スタンプは書き込み可能なケアボードで送信してください。";
-  if (!hc.user) return "スタンプ送信には職員のログインが必要です。";
-  if (hc.stamps === true) return "";
-  if (hc.stamps === "intake_unavailable") return "スタンプの送信準備ができていません。管理者に取込設定の確認を依頼してください。";
-  if (hc.stamps === "not_operator") return "スタンプの操作者に登録されていません。管理者に職員IDを伝えてください。";
-  if (hc.stamps === "sending_disabled") return "スタンプを送信できません。管理者に送信設定とMCSアカウントの確認を依頼してください。";
-  return "スタンプの送信可否を確認できません。画面を読み直してください。";
+function stampRestriction() {
+  if (!hc.resident) return {cause: "端末用画面", message: "端末用の画面では送信できません。書き込みが有効なケアボードに職員としてログインしてください。"};
+  if (hc.readOnly) return {cause: "閲覧専用", message: "閲覧専用のため、スタンプは書き込み可能なケアボードで送信してください。"};
+  if (!hc.user) return {cause: "ログインが必要", message: "スタンプ送信には職員のログインが必要です。"};
+  if (hc.stamps === true) return null;
+  if (hc.stamps === "intake_unavailable") return {cause: "取込設定を確認", message: "スタンプの送信準備ができていません。管理者に取込設定の確認を依頼してください。"};
+  if (hc.stamps === "not_operator") return {cause: "操作者未登録", message: "スタンプの操作者に登録されていません。管理者に職員IDを伝えてください。"};
+  if (hc.stamps === "sending_disabled") return {cause: "送信設定を確認", message: "スタンプを送信できません。管理者に送信設定とMCSアカウントの確認を依頼してください。"};
+  return {cause: "送信可否が不明", message: "スタンプの送信可否を確認できません。画面を読み直してください。"};
 }
 
 function localStampControls(row, room = null) {
-  if (typeof hc === "undefined" || !hc.resident || !hc.user || row.body_state === "deleted") return null;
-  let problem = stampSendProblem();
-  if (!problem && row.body_state !== "full") problem = "投稿の本文を取得できていないためスタンプを送信できません。";
-  if (!problem && row.stamps?.refresh_failed) problem = "スタンプの再取得に失敗しました。更新して状態を確認してください。";
-  if (!problem && row.stamps?.state !== "observed") problem = "スタンプの取得後に送信できます。";
-  if (!problem && !row.generation_id) problem = "投稿の取得時点が不明です。画面を読み直してからスタンプを選んでください。";
+  if (typeof hc === "undefined" || row.body_state === "deleted") return null;
+  // A session restriction repeats on every card. Leave the cause in view and fold the instructions.
+  const restriction = stampRestriction();
+  if (restriction) {
+    return el("details", null, "stamp-unavailable", el("summary", `スタンプ送信不可（${restriction.cause}）`),
+      el("p", restriction.message, "state-note"));
+  }
+  let problem = "";
+  if (row.body_state !== "full") problem = "投稿の本文を取得できていないためスタンプを送信できません。";
+  else if (row.stamps?.refresh_failed) problem = "スタンプの再取得に失敗しました。更新して状態を確認してください。";
+  else if (row.stamps?.state !== "observed") problem = "スタンプの取得後に送信できます。";
+  else if (!row.generation_id) problem = "投稿の取得時点が不明です。画面を読み直してからスタンプを選んでください。";
   if (problem) return el("span", problem, "stamp-unavailable");
   const box = el("div", null, "stamp-picker"), options = el("details"), toggle = el("summary", "スタンプ");
   const choices = el("div", null, "stamp-controls"), status = el("div", null, "stamp-status");

@@ -10268,10 +10268,16 @@ async function checkLocalStampControls() {
   unavailable({...observed, generation_id: null}, /取得時点/);
   const admin = run("hc.staffAdmin"), reader = run("hc.readOnly");
   try {
-    run("hc.readOnly = true");
+    run("hc.resident = false");
+    const local = run("localStampControls")(observed);
+    assert.match(content(local.querySelector("summary")), /スタンプ送信不可.*端末用/);
+    assert.equal(Boolean(local.open), false);
+    assert.deepEqual(buttonTexts(local), []);
+    run("hc.resident = true; hc.readOnly = true");
     unavailable(observed, /閲覧専用/);
     run("hc.readOnly = false; hc.staffAdmin = false; hc.stamps = 'not_operator'");
     unavailable(observed, /操作者/);
+    assert.match(content(run("localStampControls")(observed).querySelector("summary")), /操作者未登録/);
     assert.doesNotMatch(run("stampSystemStatus()"), /homecare:/);
     run("hc.staffAdmin = true");
     assert.match(run("stampSystemStatus()"), /homecare:1/);
