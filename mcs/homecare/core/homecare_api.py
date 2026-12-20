@@ -463,20 +463,39 @@ def _read_history_batch(db, params, ctx):
     return homecare_history.of_batch(db, _id(params.get("id")))
 
 
+def _day_cards(db, items, day, allowed, *, schedule):
+    """Enrich only visible visits. The schedule needs display fields, not editable records."""
+    scope = links.in_scope_patient_ids(db, allowed)
+    if scope is not None:
+        items = [row for row in items if row["patient_id"] in scope]
+    ids = [row["patient_id"] for row in items]
+    residencies = homecare_facilities.residencies_on(db, ids, day)
+    conditions = homecare_conditions.primary_of(db, ids)
+    allergies = homecare_conditions.allergies_of(db, ids)
+    if schedule:
+        residencies = {pid: {"label": stay["label"]} for pid, stay in residencies.items()}
+        allergies = {pid: {
+            "items": [{key: item[key] for key in ("kind", "cause", "symptom")} for item in data["items"]],
+            "none": {kind: {"confirmed_on": marker["confirmed_on"]} for kind, marker in data["none"].items()},
+        } for pid, data in allergies.items()}
+    else:
+        memos = homecare_memos.for_visits(db, [row["visit_id"] for row in items])
+        for row in items:
+            row["memo"] = memos.get(row["visit_id"])
+    for row in items:
+        pid = row["patient_id"]
+        row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
+                   allergies=allergies.get(pid))
+    return items
+
+
 def _read_visits(db, params, ctx):
     visit_id = _id(params["visit"]) if "visit" in params else None
     if params.get("date"):
         if visit_id is not None or "on" in params:
             raise ValueError("bad_request")
         items = visits.for_day(db, params["date"])
-        residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in items], params["date"])
-        conditions = homecare_conditions.primary_of(db, [row["patient_id"] for row in items])
-        allergies = homecare_conditions.allergies_of(db, [row["patient_id"] for row in items])
-        memos = homecare_memos.for_visits(db, [row["visit_id"] for row in items])
-        return {"items": [{**row, "current_residency": residencies.get(row["patient_id"]),
-                           "primary_condition": conditions.get(row["patient_id"]),
-                           "allergies": allergies.get(row["patient_id"]),
-                           "memo": memos.get(row["visit_id"])} for row in items]}
+        return {"items": _day_cards(db, items, params["date"], ctx.allowed, schedule=False)}
     patient_id = _id(params.get("patient"))
     conditions = homecare_conditions.primary_of(db, [patient_id])
     allergies = homecare_conditions.allergies_of(db, [patient_id])
@@ -724,7 +743,10 @@ def _read_facility_candidates(db, params, ctx):
 
 
 def _read_schedule(db, params, ctx):
-    return homecare_schedule.for_day(db, params.get("date") or visits.site_today())
+    day = params.get("date") or visits.site_today()
+    result = homecare_schedule.for_day(db, day)
+    result["visits"] = _day_cards(db, result["visits"], day, ctx.allowed, schedule=True)
+    return result
 
 
 def _read_rounds(db, params, ctx):

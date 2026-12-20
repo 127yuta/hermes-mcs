@@ -678,3 +678,27 @@ def test_the_facility_list_names_the_next_planned_round_from_today_on(db):
     assert {key: listed[facility]["next_round"][key] for key in ("round_date", "start_time", "unit_name")} == {
         "round_date": "2026-06-20", "start_time": "09:00", "unit_name": "北棟"}
     assert listed[other]["next_round"] is None
+
+
+def test_schedule_uses_visit_day_and_only_visible_patients(db):
+    actor = _actor(db)
+    mine = _patient(db, actor, "合成 転居")
+    other = _patient(db, actor, "合成 範囲外")
+    links.link(db, mine, 11, actor=actor, reason="合成")
+    links.link(db, other, 12, actor=actor, reason="合成")
+    first, _ = _place(db, actor)
+    second = _write(db, "facility.create", {"values": {"name": "合成第二施設"}, "actor": actor})["record"]["facility_id"]
+    stay = _start(db, actor, mine, first, "2020-01-02")
+    _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2020-01-03", "expected_version": 1,
+                                 "actor": actor})
+    _start(db, actor, mine, second, "2020-01-05")
+    for number, label in enumerate((None, "合成施設", "合成施設", None, "合成第二施設"), 1):
+        day = f"2020-01-{number:02}"
+        for patient in (mine, other):
+            _write(db, "visit.create", {"actor": actor, "values": {"patient_id": patient,
+                                                                   "kind": "pharmacy.home_visit", "visit_date": day}})
+        for route_name, key in (("schedule", "visits"), ("visits", "items")):
+            card, = homecare_api.read(db, route_name, {"date": day}, registry=REGISTRY, allowed={11})[key]
+            assert card["patient_id"] == mine
+            if route_name == "schedule":
+                assert card["current_residency"] == ({"label": label} if label else None)

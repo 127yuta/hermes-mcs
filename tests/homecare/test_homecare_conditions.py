@@ -188,6 +188,13 @@ def test_reads_reach_the_patient_the_sheet_and_the_visit_cards(db):
     assert read["patient"]["allergies"]["items"][0]["cause"] == "合成ペニシリン"
     assert read["patient"]["allergies"]["none"]["side_effect"]["confirmed_on"] == "2026-01-15"
     day = homecare_api.read(db, "visits", {"date": "2026-06-15"}, registry=REGISTRY, mcs_patients=list)["items"][0]
+    card = homecare_api.read(db, "schedule", {"date": "2026-06-15"}, registry=REGISTRY)["visits"][0]
+    assert card["primary_condition"] == day["primary_condition"]
+    assert card["allergies"] == {
+        "items": [{key: day["allergies"]["items"][0][key] for key in ("kind", "cause", "symptom")}],
+        "none": {"side_effect": {"confirmed_on": "2026-01-15"}},
+    }
+    assert "memo" not in card
     assert day["primary_condition"] == "合成型糖尿病"
     assert day["allergies"]["items"][0]["cause"] == "合成ペニシリン"
     sheet = homecare_api.read(db, "sheet", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)
