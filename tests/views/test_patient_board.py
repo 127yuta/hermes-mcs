@@ -141,6 +141,39 @@ def test_board_marks_planned_homecare_visits_for_linked_patients(tmp_path):
         store.close()
 
 
+def test_board_merges_same_day_visits_into_one_counted_mark(tmp_path):
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+
+    store = _store(tmp_path)
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    admin = homecare_records.create(hc, "staff", {"name": "合成 管理者"}, actor=None, registry=registry)
+    patient = homecare_records.create(hc, "patient", {"name": "合成 二件", "phone": "000"}, actor=admin["staff_id"], registry=registry)
+    day = patient_board.datetime.fromtimestamp(JST_DAY + 7200, patient_board.JST).date().isoformat()
+    try:
+        with hc:
+            hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,kind,actor_staff_id,at) VALUES(?,?,?,?,?,?)",
+                       (patient["patient_id"], 1, "link", "patient_room", admin["staff_id"], 1000.0))
+            for _ in range(2):
+                hc.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                           (patient["patient_id"], "core.visit", day, "planned", "", 1000.0, 1000.0))
+        snap = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
+        view = mcs_view.View(snap)
+        try:
+            found = patient_board.board(view, None, homecare_db=hc, now=JST_DAY + 7200)
+            visits = [row for row in found["items"][0]["days"][-1]["marks"] if row["kind"] == "visit"]
+            assert len(visits) == 1
+            assert visits[0]["count"] == 2 and visits[0]["ref_count"] == 2
+            assert len(visits[0]["refs"]) == 2 and all(list(ref) == ["visit_id"] for ref in visits[0]["refs"])
+        finally:
+            view.close()
+    finally:
+        hc.close()
+        store.close()
+
+
 def test_board_status_names_the_next_planned_visit_beyond_the_seven_days(tmp_path):
     import homecare_catalog
     import homecare_records
