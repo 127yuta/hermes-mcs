@@ -6581,6 +6581,10 @@ async function checkChatA2bInlineReplySave() {
     await a1Flush();
     const reply = () => a1Col("feed").querySelector(".chat-inline-reply");
     assert.ok(reply(), "the reply opens inside the card");
+    assert.equal(a1Col("feed").querySelector(".reply-link").textContent, "詳細");
+    assert.match(a1Col("feed").querySelector(".reply-link").getAttribute("aria-label"), /詳細・返信 1件/);
+    assert.equal(reply().querySelector(".reply-link").textContent, "詳細");
+    assert.ok(!reply().querySelectorAll(".chip").some(chip => chip.textContent === "返信"));
     const button = () => reply().querySelector(".chat-save");
     assert.ok(button(), "the reply offers 「あとで確認」");
     assert.equal(button().dataset.key, "101:51", "for the reply itself");
@@ -7613,10 +7617,12 @@ async function checkChatCardDensity() {
     }
     const reply = card(row(96, "返信", {parent_id: 11, reply_card: {snippet: "親の抜粋"}}));
     const paired = row(114, "返信", {room_kind: "patient", parent_id: 11, reply_card: {snippet: "親の抜粋"}});
-    for (const node of [card(paired), run("chatInlineReply")(paired), run("post")(paired)]) {
+    const inlineReply = run("chatInlineReply")(paired);
+    for (const node of [card(paired), inlineReply, run("post")(paired)]) {
       assert.match(content(node), /患者側/);
       assert.doesNotMatch(content(node), /返信の検索結果/);
-      assert.ok(node.querySelectorAll(".chip-info").some(chip => chip.textContent === "返信"));
+      assert.equal(node.querySelectorAll(".chip-info").some(chip => chip.textContent === "返信"), node !== inlineReply,
+        "the thread already identifies an inline reply, standalone posts still need the label");
     }
     const quote = reply.querySelector(".chat-reply-quote");
     assert.equal(quote.tagName, "details");

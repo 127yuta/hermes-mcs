@@ -1320,7 +1320,7 @@ function postOriginal(row, body, summarized, expandOriginal = false) {
   }
   return original;
 }
-function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null, searchResult = false} = {}) {
+function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null, searchResult = false, inlineThread = false} = {}) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
   const avatar = el("span", Array.from(name)[0], "avatar");
@@ -1348,16 +1348,17 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   else content.append(original || body);
   if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
   if (!detailed) {
-    const button = el("button", `詳細・返信${row.stored_replies ? ` ${row.stored_replies}件` : ""}`, "reply-link");
+    const detailLabel = `詳細・返信${row.stored_replies ? ` ${row.stored_replies}件` : ""}`;
+    const button = el("button", inlineThread ? "詳細" : detailLabel, "reply-link");
     button.type = "button";
-    button.setAttribute("aria-label", `${button.textContent}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
+    button.setAttribute("aria-label", `${detailLabel}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
     button.setAttribute("aria-controls", "detail");
     button.setAttribute("aria-expanded", "false");
     button.onclick = () => openDetail(row, {sheet, opener: button});
     footer.append(button);
     const files = attachmentChip(row.attachments, row.attachments_ocr);
     if (files) {files.classList.add("post-primary"); footer.append(files);}
-    if (row.parent_id) footer.append(chip(searchResult ? "返信の検索結果" : "返信", "info"));
+    if (row.parent_id && !inlineThread) footer.append(chip(searchResult ? "返信の検索結果" : "返信", "info"));
     const latest = lastReplyChip(row.last_reply, row.reply_count, row.stored_replies);
     if (latest) footer.append(latest);
   }

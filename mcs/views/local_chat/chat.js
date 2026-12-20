@@ -375,7 +375,7 @@ function chatDensityLabel(key) {return CHAT_DENSITIES.find(([value]) => value ==
 // column as its scroll panel. An opened thread is column state: a re-render re-attaches the
 // same section instead of reading it again, and a new snapshot generation reads it afresh.
 function chatInlineReply(reply, root = null) {
-  const card = post(namedPost(reply, root), false);
+  const card = post(namedPost(reply, root), false, null, {inlineThread: true});
   card.className += " chat-inline-reply";
   // A reply opened in the card is saved like any card: a reference to the reply and its post (#1071).
   // The thread's rows name no unit; the post they answer was read in the same room by the same column
@@ -465,7 +465,8 @@ function chatReviewedButton(cs, card) {
 }
 function chatPost(row, cs, {feed = false, cont = false} = {}) {
   const density = chatDensity(cs);
-  const card = post(row, false);
+  const inlineThread = !row.parent_id && row.stored_replies > 0;
+  const card = post(row, false, null, {inlineThread});
   card.dataset.message = `${row.project_id}:${row.message_id}`;
   if (cont) card.classList.add("chat-post-cont");
   if (density !== "standard") card.dataset.density = density;
@@ -523,7 +524,7 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   chatHoistRequests(card, content);
   // A root with stored replies opens them in place; the toggle sits beside the detail link.
   const key = card.dataset.message;
-  const replyToggle = !row.parent_id && row.stored_replies > 0 ? chatInlineToggle(row, cs, key, content) : null;
+  const replyToggle = inlineThread ? chatInlineToggle(row, cs, key, content) : null;
   if (replyToggle) {
     const link = content.querySelector(".reply-link");
     if (link) link.after(replyToggle);

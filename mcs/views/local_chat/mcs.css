@@ -154,12 +154,12 @@ body[data-mode="chats"] #timeline {
 }
 .chat-invite .text-button { color: var(--accent-ink); }
 /* Separated cards and floating day pills, in every column. */
-body[data-mode="chats"] #timeline .post {
+body[data-mode="chats"] #timeline .post:not(.chat-inline-reply) {
   margin: 0 0 12px; padding: 12px 13px 11px;
   background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
   box-shadow: 0 1px 2px #102f3c0a;
 }
-body[data-mode="chats"] #timeline .post + .post { border-radius: var(--radius); border-top-color: var(--line); }
+body[data-mode="chats"] #timeline .post + .post:not(.chat-inline-reply) { border-radius: var(--radius); border-top-color: var(--line); }
 body[data-mode="chats"] #timeline .post:hover { background: var(--bg); border-color: var(--line-strong); }
 body[data-mode="chats"] #timeline .post:has(.reply-link[aria-expanded="true"]) {
   background: var(--bg); box-shadow: inset 3px 0 var(--accent), 0 1px 2px #102f3c0a;
@@ -263,7 +263,7 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
   body[data-mode="chats"] #timeline { scroll-snap-type: none; gap: 0; overflow-x: hidden; }
   body[data-mode="chats"] .chat-col { flex: 1 1 100%; min-width: 0; scroll-snap-align: none; }
   body[data-mode="chats"] .chat-invite { display: none; }
-  body[data-mode="chats"] #timeline .post { padding: 11px 11px 10px; margin-bottom: 10px; }
+  body[data-mode="chats"] #timeline .post:not(.chat-inline-reply) { padding: 11px 11px 10px; margin-bottom: 10px; }
 }
 /* The deck tracks each column's own scroll offset. Keep that scroll port on
    narrow screens too, even where single-column ledger pages use the document. */
@@ -686,11 +686,11 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .stamp-controls .stamp-button {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   padding: 3px 0; font-size: .75rem; letter-spacing: -.04em; min-height: 46px; min-width: 0; line-height: 1.25;
-  white-space: normal; overflow-wrap: anywhere; border-color: transparent;
+  white-space: normal; overflow-wrap: anywhere; border: 0;
 }
 .stamp-controls .stamp-image { font-size: 23px; }
-.stamp-controls .stamp-button:hover { border-color: var(--accent); background-color: var(--accent-soft); }
-.stamp-controls .stamp-cancel { color: var(--danger); background: var(--accent-soft); border-color: var(--accent); }
+.stamp-controls .stamp-button:hover, .stamp-controls .stamp-cancel { box-shadow: inset 0 0 0 1px var(--accent); background-color: var(--accent-soft); }
+.stamp-controls .stamp-cancel { color: var(--danger); }
 
 .stamp-status { padding: 6px 10px; background: var(--info-bg); color: var(--info-ink); border-radius: var(--radius-sm); }
 .stamp-status[data-state="confirmed"] { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-block: 0; }
@@ -883,10 +883,13 @@ summary.chat-reply-quote-head time { margin-inline-start: 8px; }
 @media (max-width: 899px), (any-pointer: coarse) { .chat-col-head .chat-density { font-size: max(1rem, 16px); } }
 /* Replies opened inside a card: one quiet rule, then the replies at the card's own rhythm. */
 .chat-inline-replies-toggle { font-size: 0.9em; }
-.chat-inline-thread { margin-block-start: 6px; padding-block-start: 4px; border-block-start: 1px solid var(--line); }
+.chat-inline-thread { margin: 6px 0 0; padding-block: 4px 0; border-block-start: 1px solid var(--line); border-block-end: 0; }
 .chat-inline-thread > h3 { margin: 0 0 2px; font-size: var(--fs-xs); color: var(--muted); }
 .chat-inline-thread .thread-list { display: grid; gap: 2px; }
-.chat-inline-thread .post { margin: 0; padding-inline: 0; }
+.chat-inline-thread .post { margin: 0; padding: 5px 0; }
+@container post (max-width: 16.5rem) {
+  .chat-inline-reply > .avatar { display: none; }
+}
 /* Column heading: the name, then the MCS ids and place that tell same-named patients apart. */
 .chat-col-title-button { display: inline-flex; flex-direction: column; max-inline-size: 100%; min-inline-size: 0; }
 .chat-col-name, .chat-col-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
