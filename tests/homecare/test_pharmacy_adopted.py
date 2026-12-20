@@ -161,6 +161,37 @@ def test_single_adoption_checks_the_product_seen_in_search_and_in_the_removed_li
     assert add(current)["name"] == row["name"]
 
 
+def test_readoption_checks_removed_row_identity_and_version(db, adopted, tmp_path, monkeypatch):
+    import mcs_util
+    cfg, actor = _cfg(tmp_path), _people(db)["clerk"]
+    monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
+    code = PRODUCTS[0][0]
+    original = adopted.add(db, cfg, code, actor=actor)
+    key = original["adopted_id"]
+    adopted.remove(db, key, expected_version=1, actor=actor)
+
+    def submit(**fields):
+        return pharmacy_api.write(db, "adopted-drug.add", {"code": code, **fields}, actor=actor, registry=REGISTRY)["record"]
+
+    for invalid in ({"id": key}, {"expected_version": 2}, {"id": True, "expected_version": 2},
+                    {"id": key, "expected_version": True}, {"id": None, "expected_version": None}):
+        with pytest.raises(InvalidFields):
+            submit(**invalid)
+    for changed in ({"id": key + 1, "expected_version": 2}, {"code": PRODUCTS[1][0], "id": key, "expected_version": 2}):
+        with pytest.raises(Conflict, match="version_conflict"):
+            submit(**changed)
+    assert len(_rows(db)) == 1
+    assert submit(id=key, expected_version=2)["version"] == 3
+    with pytest.raises(Conflict, match="version_conflict"):
+        submit(id=key, expected_version=3)
+    removed = adopted.remove(db, key, expected_version=3, actor=actor)
+    with pytest.raises(Conflict, match="version_conflict"):
+        submit(id=key, expected_version=2)
+    assert adopted.get(db, key) == removed
+    assert len(_audits(db, adopted.KIND_ADD)) == 2
+    assert submit(id=key, expected_version=4)["version"] == 5
+
+
 def test_listing_shows_removed_rows_and_marks_a_drug_gone_from_the_master(db, adopted, tmp_path):
     cfg, people = _cfg(tmp_path), _people(db)
     actor = people["clerk"]

@@ -129,7 +129,9 @@ function adoptedDrugsPanel(current, readPart = api) {
 
   const adopt = (button, item, sha256, again = false) => {
     const expected = {sha256, name: item.name, unit: item.unit};
-    return writeOnce(button, "pharmacy/adopted-drug.add", {code: item.code || item.drug_code, expected_product: expected},
+    const body = {code: item.code || item.drug_code, expected_product: expected};
+    if (again) Object.assign(body, {id: item.adopted_id, expected_version: item.version});
+    return writeOnce(button, "pharmacy/adopted-drug.add", body,
       () => `${rxDrugLabel(item)}を${again ? "もう一度" : ""}採用しました。`);
   };
 

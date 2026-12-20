@@ -19408,7 +19408,7 @@ async function checkPrescriptionDrugSearch() {
     answer = () => ({ok: false, data: {error: "version_conflict"}});
     const readsBefore = panelReads.length;
     await button(panel, "もう一度採用する").onclick();
-    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.add", {actor: 1, code: "6200000L1",
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.add", {actor: 1, code: "6200000L1", id: 3, expected_version: 2,
       expected_product: {sha256: "a".repeat(64), name: "見本軟膏L 0.1%", unit: "g"}}]);
     assert.equal(panelReads.length, readsBefore + 1);
     assert.match(content(panel.querySelector(".rx-adopted-message")), /保存していません/);

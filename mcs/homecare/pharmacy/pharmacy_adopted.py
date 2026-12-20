@@ -42,10 +42,17 @@ def _find(db, code_system, code):
     return dict(row) if row else None
 
 
-def _adopt_tx(db, item, actor):
+def _adopt_tx(db, item, actor, *, readoption=None):
     """Adopt one catalog product inside the caller's transaction: "added", "readopted" or "unchanged"."""
     now = time.time()
     before = _find(db, item["code_system"], item["code"])
+    if readoption is not None:
+        adopted_id, version = readoption
+        if not positive(adopted_id) or not positive(version):
+            raise InvalidFields(["id" if not positive(adopted_id) else "expected_version"])
+        if (not before or before["adopted_id"] != adopted_id or before["version"] != version
+                or before["removed_at"] is None):
+            raise Conflict("version_conflict")
     if before is None:
         adopted_id = db.execute(
             "INSERT INTO pharmacy_adopted_drugs(code_system,drug_code,name,adopted_at,adopted_by,created_at,updated_at) "
@@ -61,8 +68,8 @@ def _adopt_tx(db, item, actor):
     return "readopted", before["adopted_id"]
 
 
-def add(db, cfg, code, *, actor, expected_product=None):
-    """Adopt one product of the approved dictionary by its official code; adding an adopted one changes nothing."""
+def add(db, cfg, code, *, actor, expected_product=None, readoption=None):
+    """Adopt by official code. A readoption from the removed list also pins its (id, version)."""
     with transaction(db):
         require_master_editor(db, actor)
         if not isinstance(code, str) or not code.strip() or len(code) > 64:
@@ -74,7 +81,7 @@ def add(db, cfg, code, *, actor, expected_product=None):
             raise Conflict("version_conflict")
         if item is None:
             raise InvalidFields(["drug_code"])
-        _, adopted_id = _adopt_tx(db, item, actor)
+        _, adopted_id = _adopt_tx(db, item, actor, readoption=readoption)
         return get(db, adopted_id)
 
 

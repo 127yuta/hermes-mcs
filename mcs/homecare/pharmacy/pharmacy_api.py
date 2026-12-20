@@ -917,8 +917,11 @@ def _write_source_backfill(db, body, op, ctx):
 def _write_adopted_drug_add(db, body, op, ctx):
     if "expected_product" in body and not isinstance(body["expected_product"], dict):
         raise InvalidFields(["expected_product"])
+    readoption = None
+    if "id" in body or "expected_version" in body:
+        readoption = (body.get("id"), body.get("expected_version"))
     return {"record": adopted.add(db, drug_search.config(), body.get("code"), actor=ctx.actor,
-                                  expected_product=body.get("expected_product"))}
+                                  expected_product=body.get("expected_product"), readoption=readoption)}
 
 
 def _write_adopted_drug_remove(db, body, op, ctx):
