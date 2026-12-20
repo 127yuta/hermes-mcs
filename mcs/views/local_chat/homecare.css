@@ -1336,8 +1336,10 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-grid-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
 /* The table: one tbody per rp; the usage row closes it. */
 .rx-grid { width: 100%; min-width: 760px; border-collapse: collapse; table-layout: fixed; font-size: var(--fs); }
-.rx-grid .rx-c-no { width: 3.4em; } .rx-grid .rx-c-qty { width: 7.4em; } .rx-grid .rx-c-total { width: 8em; }
-.rx-grid .rx-c-prep { width: 7em; } .rx-grid .rx-c-kind { width: 6.6em; } .rx-grid .rx-c-period { width: 8.6em; } .rx-grid .rx-c-op { width: 2.8em; }
+@media (min-width: 760px) {
+  .rx-grid .rx-c-no { width: 3.4em; } .rx-grid .rx-c-qty { width: 7.4em; } .rx-grid .rx-c-total { width: 11.5em; }
+  .rx-grid .rx-c-prep { width: 7em; } .rx-grid .rx-c-kind { width: 6.6em; } .rx-grid .rx-c-period { width: 8.6em; } .rx-grid .rx-c-op { width: 2.8em; }
+}
 .rx-grid thead th { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 4px 6px; border-bottom: 1px solid var(--line-strong);
   text-align: start; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
 .rx-grid :is(td, th) { padding: 2px 6px; vertical-align: middle; min-width: 0; }
@@ -1365,6 +1367,10 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-cell { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .rx-cell input { flex: 1 1 auto; min-width: 2.5em; }
 .rx-unit, .rx-auto { flex: none; font-size: var(--fs-xs); color: var(--ink-2); }
+/* Keep the automatic calculation note below the amount and unit, outside their input widths. */
+.rx-total:not([hidden]) { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 3px; }
+.rx-total .rx-auto { grid-column: 1 / -1; }
+.rx-grid .rx-total input:not([type=checkbox]) { padding-inline: 3px; }
 .rx-was:empty, .rx-auto:empty { display: none; }
 .rx-review-note { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 2px 0 0; font-size: var(--fs-xs); color: var(--warn-ink); }
 .rx-usage > :is(td, th) { background: var(--bg-soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line-strong); }
@@ -1434,7 +1440,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 }
 @media (max-width: 899px) and (min-width: 760px) {
   .rx-grid { font-size: 14px; min-width: 700px; }
-  .rx-grid .rx-c-qty { width: 5.6em; } .rx-grid .rx-c-total { width: 6em; } .rx-grid .rx-c-prep { width: 5.6em; }
+  .rx-grid .rx-c-qty { width: 5.6em; } .rx-grid .rx-c-prep { width: 5.6em; }
   .rx-grid .rx-c-kind { width: 4.6em; } .rx-grid .rx-c-period { width: 6em; }
   .rx-kind .chip, .rx-kind-change { display: none; }
 }
