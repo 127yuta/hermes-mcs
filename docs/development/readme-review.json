@@ -25,7 +25,7 @@
       ]
     },
     "demos": {
-      "notes": "Slackを先頭に、投稿と返信、対象を選んで行う操作、本人に返す回答、タスクの確定手順を確認しました。Slackの合成図14点とLINE WORKSの合成図3点は、生成スクリプトで原稿と画像を照合しました。ケアボードの「今日」で部屋と患者を区別し、職員が行う操作と自動処理の違いが伝わるようにしました。",
+      "notes": "新規導入の標準であるケアボードを先頭にしました。合成データでチャット、今日、患者・施設、処方、訪問、連絡・タスクを操作してPC幅とスマートフォン幅の計15画面を確認し、依頼を読んでから申し送るまでを図と表で案内しました。外部通知の例はサービス別に折りたたみ、本人に返す回答と人が確定する操作を確認しました。Slackの合成図14点とLINE WORKSの合成図3点は生成スクリプトで原稿と照合しました。",
       "sources": [
         "README.md",
         "docs/screenshots/slack-gallery/README.md",
@@ -35,7 +35,12 @@
         "docs/guides/USER_GUIDE.md",
         "scripts/development/generate_slack_gallery.py",
         "scripts/development/generate_lineworks_gallery.py",
-        "mcs/views/local_chat/today.js"
+        "mcs/views/local_chat/today.js",
+        "docs/screenshots/careboard/README.md",
+        "docs/screenshots/careboard/careboard-day.svg",
+        "mcs/views/local_chat/chat.js",
+        "mcs/views/local_chat/homecare.js",
+        "mcs/views/local_chat/pharmacy_rp_table.js"
       ]
     },
     "quickstart": {
