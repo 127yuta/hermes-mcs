@@ -167,7 +167,7 @@ def test_migration_0023_empties_the_schema_default_without_rewriting_rows(db, tm
     old_sql = tmp_path / "old_migrations"
     old_sql.mkdir()
     for sql in sorted(pharmacy_module.MODULE.migrations.glob("00*.sql")):
-        if not sql.name.startswith("0023_"):
+        if int(sql.name[:4]) < 23:  # every migration before 0023, later ones too would leave a gap
             shutil.copy(sql, old_sql / sql.name)
     stale = dataclasses.replace(pharmacy_module.MODULE, migrations=old_sql)
     registry = homecare_modules.Registry([stale], bundled=[stale])
