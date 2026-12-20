@@ -655,7 +655,7 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .request-outcome[data-state="rejected"] { background: var(--warn-bg); border-left-color: var(--warn-ink); color: var(--warn-ink); }
 .request-create { min-height: var(--control); }
 .post-commands { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-top: 4px; }
-.stamp-picker { min-width: 0; flex: 1 0 min(100%, 242px); max-width: 290px; color: var(--ink); font-size: var(--fs-sm); }
+.stamp-picker { min-width: 0; min-height: 54px; flex: 1 0 min(100%, 242px); max-width: 290px; color: var(--ink); font-size: var(--fs-sm); }
 .stamp-heading:not([hidden]) { display: flex; overflow-wrap: anywhere; align-items: baseline; gap: 2px 6px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }
 /* MCS ご利用ガイド 基本操作 p.8「リアクションアイコンを押す」の操作欄の5画像。
    https://about.medical-care.net/html/usersguide/download/pdf/mcs_guide.pdf#page=8

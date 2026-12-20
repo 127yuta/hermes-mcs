@@ -407,10 +407,12 @@ function chatInlineThread(row, cs, key) {
     read: (kind, values) => chatQueueSideRead(cs, signal => api(kind, values, {signal}), current), render: reply => chatInlineReply(reply, row),
     scrollPanel: () => cs.postsEl || $("timeline")});
   thread.className += " chat-inline-thread";
+  thread.dataset.focusKey = "replies:" + key;
+  thread.tabIndex = -1;
   entry.thread = thread;
   kept?.thread.remove();
   cs.inlineThreads.set(key, entry);
-  void readReplies(null);
+  entry.loaded = readReplies(null);
   return entry;
 }
 function chatInlineToggle(row, cs, key, content) {
@@ -984,6 +986,9 @@ function renderChatPosts(cs, {switched = false, top = false} = {}) {
   // A toggle inside the posts re-renders them: focus returns to the same control afterwards.
   const active = document.activeElement;
   const focusKey = active && posts.contains?.(active) ? active.dataset?.focusKey : null;
+  const inline = focusKey ? active.closest?.(".chat-inline-thread") : null;
+  const threadKey = inline?.closest(".post")?.dataset.message;
+  const height = inline?.getBoundingClientRect?.().height;
   const fragment = document.createDocumentFragment();
   const items = chatFilteredItems(cs);
   if (cs.feed && cs.feedView === "patient") renderChatPatientView(cs, fragment, items);
@@ -1005,7 +1010,12 @@ function renderChatPosts(cs, {switched = false, top = false} = {}) {
   const status = el("p", null, "empty", {role: "status"});
   const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
   more.hidden = true;
+  // The reply page arrives separately. Keep its space so the browser won't clamp
+  // a reader at the end of a long thread back to the first post while it loads.
+  const replacement = threadKey && cs.inlineThreads.get(threadKey);
   posts.replaceChildren(fragment, status, more);
+  const next = replacement?.thread;
+  if (next && next !== inline && height && posts.contains(next)) next.style.minHeight = height + "px";
   syncChatSaveButtons();
   syncChatColumnTail(cs);
   syncChatFilterBar(cs);
@@ -1018,7 +1028,21 @@ function renderChatPosts(cs, {switched = false, top = false} = {}) {
       cs.seek = null;
     }
   }
-  if (focusKey) posts.querySelector(`[data-focus-key="${focusKey}"]`)?.focus({preventScroll: true});
+  if (!focusKey) return;
+  const selector = `[data-focus-key="${focusKey}"]`;
+  if (inline && (!next || !posts.contains(next))) return;
+  if (!next || next === inline) {
+    const restored = active === next ? next : (next || posts).querySelector(selector);
+    restored?.focus({preventScroll: true});
+    return;
+  }
+  next.focus({preventScroll: true});
+  const position = posts.scrollTop;
+  replacement.loaded.then(() => {
+    const stayed = document.activeElement === next && posts.scrollTop === position;
+    next.style.minHeight = "";
+    if (stayed && next.isConnected) next.querySelector(selector)?.focus({preventScroll: true});
+  });
 }
 // A column whose every room is closed to the collection (column_state "no_access", D-05) stays open and
 // says why in the patient list's own words. The reason is the collecting MCS account's, never the reader's.

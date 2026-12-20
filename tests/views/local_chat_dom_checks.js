@@ -10939,6 +10939,7 @@ async function checkStampRefresh() {
   const snapshot = run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
   const picker = () => a1Col("feed").querySelector(".stamp-picker");
   let generation = "initial", own = "", other = null, hold, receipt, writes = 0, reads = 0;
+  let replyHold, replyOwn = "";
   try {
     residentSession();
     run('hc.login = "synthetic"; hc.readOnly = hc.staffAdmin = hc.personalViewer = false; hc.device = null; state.generation = "initial"; pendingSnapshot(null)');
@@ -10950,9 +10951,14 @@ async function checkStampRefresh() {
       }
       if (kind === "generation") return {generation_id: generation, generated_at: a1Day};
       if (kind === "hc/stamp-status") return receipt || {state: "confirmed"};
+      if (kind === "thread") {
+        if (replyHold) await replyHold;
+        return {project_id: 101, items: [a1Post(331, {parent_id: 330, generation_id: generation,
+          stamps: {state: "observed", self: replyOwn}})], next_cursor: null};
+      }
       if (kind === "chats") {
         reads++;
-        const row = a1Post(330, {generation_id: generation, stamps: {state: "observed", self: own}});
+        const row = a1Post(330, {generation_id: generation, stored_replies: 1, reply_count: 1, stamps: {state: "observed", self: own}});
         const items = [row];
         if (other !== null) items.push(a1Post(329, {generation_id: generation, stamps: {state: "observed", self: other}}));
         return {generation_id: generation, items, next_cursor: null, replies: []};
@@ -11045,6 +11051,21 @@ async function checkStampRefresh() {
     assert.equal(reads, priorReads + 1);
     assert.deepEqual(requests, [[330, "accepted"], [329, "thanked"]]);
     assert.deepEqual(cards().map(box => box.querySelector(".stamp-cancel").dataset.stampKind), ["accepted", "thanked"]);
+    a1Col("feed").querySelector(".chat-inline-replies-toggle").onclick(); await a1Flush();
+    const child = () => a1Col("feed").querySelector(".chat-inline-reply").querySelector(".stamp-picker");
+    for (const leave of [false, true]) {
+      replyHold = new Promise(resolve => {resume = resolve;});
+      generation = leave ? "reply-two" : "reply-one";
+      replyOwn = leave ? "🙏" : "🙆";
+      await button(child(), leave ? "感謝" : "承知").onclick(); await a1Flush();
+      const thread = a1Col("feed").querySelector(".chat-inline-thread");
+      assert.ok(document.activeElement === thread, "a new reply page holds focus until the receipt can be shown");
+      if (leave) document.body.focus();
+      resume(); await a1Flush();
+      assert.ok(document.activeElement === (leave ? document.body : child()), "only restore the reply when focus stayed");
+      assert.equal(child().querySelector(".stamp-cancel").dataset.stampKind, leave ? "thanked" : "accepted");
+    }
+    assert.deepEqual(requests.slice(2), [[331, "accepted"], [331, "thanked"]]);
   } finally {
     document.querySelectorAll = querySelectorAll;
     sandbox.fetch = fetch;
