@@ -20046,6 +20046,21 @@ async function checkPrescriptionUsagePresets() {
     await settle();
     assert.equal(usage5.value, "7", "a number no preset has stays as typed");
     assert.equal(document.activeElement, rp5.querySelector('[name="days"]'));
+    // The CSV and the lookup accept zero padding, including before the list finishes loading.
+    h.answers["hc/pharmacy/usage-candidates"] = ({q}) => ({items: Number(q.normalize("NFKC")) === 4 ? [evening] : [], more: 0});
+    for (const [typed, wait, expected] of [["004", true, evening.text], ["００４", false, evening.text],
+      ["000", false, "000"], ["0007", true, "0007"], ["1004", false, "1004"], ["4.0", true, "4.0"]]) {
+      const fresh = h.run("rxForm")(1, null, () => {});
+      await settle();
+      const body = rxRps(fresh)[0], field = body.querySelector('[name="usage"]');
+      field.focus();
+      h.type(fresh, typed);
+      if (wait) {h.flush(); await settle();}
+      h.press(fresh, "Enter");
+      await settle();
+      assert.equal(field.value, expected);
+      assert.equal(Boolean(body.querySelector('[name="timing-evening"]').checked), expected === evening.text);
+    }
   } finally {h.restore();}
 }
 

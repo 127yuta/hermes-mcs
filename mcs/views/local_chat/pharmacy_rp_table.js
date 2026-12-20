@@ -700,7 +700,9 @@ function rxGrid(record, options = {}) {
       };
       const plain = event.key === "Enter" && !event.altKey && !event.ctrlKey && !event.metaKey;
       const text = usage.value.trim().normalize("NFKC");
-      const byNumber = list => /^\d+$/.test(text) ? list.find(entry => String(entry.number) === text) : null;
+      // CSV import and candidate lookup treat zero-padded decimal numbers as the same preset.
+      const number = /^\d+$/.test(text) ? Number(text) : null;
+      const byNumber = list => number >= 1 && number <= RX_PRESET_MAX_NUMBER ? list.find(entry => entry.number === number) : null;
       if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !event.altKey) {
         event.preventDefault();
         if (!shown.length) {candidates(usage.value.trim()); return;}
@@ -712,7 +714,7 @@ function rxGrid(record, options = {}) {
         // A number typed alone takes the candidate of that number; the arrows take the marked one. Enter goes on.
         const item = active >= 0 ? items[active] : byNumber(items);
         if (item) choose(item); else closeChoices();
-      } else if (plain && /^\d+$/.test(text)) {
+      } else if (plain && number !== null) {
         // A number and Enter before the list came: wait for it, take that number if it is there, then go on.
         event.preventDefault(); event.stopPropagation();
         const typedNow = usage.value;
