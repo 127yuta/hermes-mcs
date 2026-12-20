@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import tempfile
 import time
 from pathlib import Path
 
+import homecare_settings
 from homecare_content import MAX_SIZE, read_verified
 from homecare_records import InvalidFields, calendar_date, record_id, require_actor, text_field
 from homecare_store import audit
@@ -229,8 +229,11 @@ def add_tx(db, values, content, *, actor, _prepared=None):
             (patient_id,)).fetchone()["n"]
         if live >= MAX_PER_PATIENT:
             raise ValueError("too_many_files")
+    floor = homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, "core.security.upload_free_floor_mb")
+    if floor is None:
+        raise ValueError("upload_floor_invalid")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not enough_free(root, len(cleaned), floor_mb=_setting_int(db, "core.security.upload_free_floor_mb", 500)):
+    if not enough_free(root, len(cleaned), floor_mb=floor):
         raise ValueError("disk_full")
     _store(root, digest, cleaned)
     now = time.time()
@@ -367,43 +370,6 @@ def enough_free(root, needed, *, floor_mb=None):
         return False
 
 
-def _setting_int(db, key, default):
-    try:
-        row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
-    except Exception:
-        return default
-    if row is None:
-        return default
-    try:
-        raw = row["value_json"]
-    except (TypeError, KeyError, IndexError):
-        raw = row[0]
-    try:
-        return int(json.loads(raw))
-    except (ValueError, TypeError):
-        return default
-
-
-def _setting_int_strict(db, key, default):
-    """Read a setting int for destructive use: ``default`` applies only when the row is absent.
-
-    A transient read error or a corrupt value raises instead of falling back, because callers use
-    the result for irreversible deletion — falling back could shorten a longer configured retention
-    and destroy content early.  The value must be a genuine JSON integer: booleans are ints in
-    Python, so ``false`` would otherwise read as 0 and clamp to the shortest retention."""
-    row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
-    if row is None:
-        return default
-    try:
-        raw = row["value_json"]
-    except (TypeError, KeyError, IndexError):
-        raw = row[0]
-    value = json.loads(raw)
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError("setting value is not an integer")
-    return value
-
-
 def prune_withdrawn(db, root, *, days=None, now=None):
     """Delete the content of rows withdrawn longer than ``days`` ago, unless a live row names the same content.
 
@@ -425,11 +391,10 @@ def prune_withdrawn(db, root, *, days=None, now=None):
         with transaction(lockdb):
             # A longer retention may have committed while this cleanup waited for the writer.
             if days is None:
-                days = _setting_int_strict(lockdb, "core.security.output_retention_days", 30)
-                if days < 1:
-                    # The schema declares min 1, so a non-positive value is corruption; clamping it to
-                    # one day would delete nearly everything instead of protecting the content.
-                    raise ValueError("output_retention_days below 1")
+                days = homecare_settings.stored_value(
+                    lockdb, homecare_settings.CORE_SCHEMA, "core.security.output_retention_days")
+                if days is None:
+                    raise ValueError("invalid output_retention_days")
             now = time.time() if now is None else now
             cutoff = now - days * 86400
             rows = lockdb.execute(

@@ -202,6 +202,20 @@ def test_wrong_type_does_not_turn_on_a_setting(db, staff, key):
                                  "ORDER BY event_id DESC LIMIT 1").fetchone()[0])["value"] == "false"
 
 
+def test_unreadable_setting_is_distinct_from_missing_and_can_be_repaired(db, staff):
+    admin, _ = staff
+    key = "core.security.upload_free_floor_mb"
+    _update(db, admin, [{"key": key, "value": 80, "expected_version": 0}])
+    db.execute("UPDATE homecare_settings SET value_json='not-json' WHERE key=?", (key,))
+    snapshot = homecare_settings.read(db, REGISTRY)["settings"]
+    assert snapshot[key]["invalid"] is True and snapshot[key]["value"] is None
+    assert snapshot["core.security.output_retention_days"]["value"] == 30
+    _update(db, admin, [{"key": key, "value": 100, "expected_version": 1}])
+    assert homecare_settings.value(db, REGISTRY, key) == 100
+    changed = homecare_settings.history(db, REGISTRY)["items"][0]
+    assert changed["before_invalid"] is True and changed["after"] == 100
+
+
 @pytest.mark.parametrize("invalid", [True, 6, 181, "7"])
 def test_invalid_stored_horizon_cannot_generate_a_series(db, staff, monkeypatch, invalid):
     admin, _ = staff

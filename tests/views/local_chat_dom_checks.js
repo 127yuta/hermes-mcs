@@ -9741,6 +9741,31 @@ async function checkOfficeReloads() {
     assert.equal(home.page.querySelector(".settings-form"), form);
     assert.equal(field.value, "2");
     run("trackEditor")(form, false);
+    const broken = {invalid: true, value: null, version: 3};
+    sandbox.api = async kind => kind === "hc/settings" ? {settings: {
+      key: {label: "合成設定", type: "int", value: 1, version: 1},
+      floor: {...broken, label: "下限", type: "int", default: 500},
+      names: {...broken, label: "職員名", type: "bool", default: true},
+      level: {...broken, label: "範囲", type: "enum", default: "read_only", enum: ["read_only"]},
+    }} : {items: [], more: false};
+    let approved;
+    sandbox.reviewAction = async review => {approved = review.fields; return false;};
+    await run("showOfficeSettings()");
+    const repair = home.page.querySelector(".settings-form");
+    assert.match(content(repair), /要再設定/);
+    const numbers = repair.querySelectorAll("input"), choices = repair.querySelectorAll("select");
+    assert.ok(!numbers[1].required);
+    assert.equal(choices[0].value, "");
+    assert.equal(choices[1].value, "");
+    numbers[0].value = "2"; repair.listeners.input();
+    await repair.onsubmit({preventDefault() {}}); await new Promise(setImmediate);
+    assert.equal(approved.length, 1, "saving another field must not silently set defaults");
+    choices[0].value = "false"; repair.listeners.input();
+    await repair.onsubmit({preventDefault() {}}); await new Promise(setImmediate);
+    assert.equal(approved[1][1], "無効な設定 → 無効");
+    button(repair, "入力を元に戻す").onclick();
+    assert.equal(choices[0].value, "");
+    run("trackEditor")(repair, false);
   } finally {
     Object.assign(sandbox, previous);
     Object.assign(home, savedHome);

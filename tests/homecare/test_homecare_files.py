@@ -282,6 +282,17 @@ def test_prune_withdrawn_removes_old_content_but_keeps_live_references(db):
     assert len(files.of_patient(db, patient, include_withdrawn=True)) == 2
 
 
+@pytest.mark.parametrize("saved", ["false", "49", "102401", '"500"', "1.5", "not-json", "1e400"])
+def test_invalid_disk_floor_cannot_lower_the_upload_guard(db, saved):
+    actor, patient = _setup(db)
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at)"
+               " VALUES('core.security.upload_free_floor_mb','core',?,?,?,?)", (saved, actor, 1, 1))
+    with pytest.raises(ValueError, match="upload_floor_invalid"):
+        files.add(db, {"patient_id": patient, "kind": "other", "title": "合成"}, _jpeg(), actor=actor)
+    assert not files.root_for(db).exists()
+    assert not db.execute("SELECT 1 FROM patient_files").fetchone()
+
+
 def _retention_setting(db, value_json, actor):
     now = time.time()
     db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at)"
@@ -305,7 +316,7 @@ def test_prune_honors_a_longer_configured_retention(db):
     assert not (root / written["sha256"]).exists()
 
 
-@pytest.mark.parametrize("bad_value", ["not-json{", "false", "true", "0", "-5", "\"90\"", "null"])
+@pytest.mark.parametrize("bad_value", ["not-json{", "false", "true", "0", "-5", "3651", "\"90\"", "null"])
 def test_prune_aborts_on_a_corrupt_retention_setting_without_deleting(db, bad_value):
     actor, patient = _setup(db)
     written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)

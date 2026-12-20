@@ -6,6 +6,7 @@ import time
 import homecare_locations as locations
 import homecare_records as records
 from homecare_store import audit
+from mcs_util import strict_json
 
 DEFAULT_MAX_LENGTH = 500
 
@@ -56,8 +57,8 @@ CORE_SCHEMA = {
         "implemented": True,
     },
     "core.security.upload_free_floor_mb": {
-        "label": "保存を止める空き容量の下限(MB)", "type": "int", "default": 500, "min": 50, "max": 102400,
-        "description": "ファイルを上げる操作は、保存後にこの空きを残せないとき保存の前に止まる",
+        "label": "添付保存後に残す空き容量（MB）", "type": "int", "default": 500, "min": 50, "max": 102400,
+        "description": "下限を割る場合は保存しません。",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
     },
@@ -148,16 +149,19 @@ def _validate(declaration, value):
             raise ValueError("invalid_fields")
 
 
-def _effective_value(row, declaration):
-    """Only missing settings inherit defaults. A stored value outside the declaration is unavailable."""
+def _stored_state(row, declaration):
+    """Return the original value for audit, and whether it must be withheld from consumers."""
     if row is None:
-        return declaration["default"]
-    saved = json.loads(row["value_json"])
+        return declaration["default"], False
+    try:
+        saved = strict_json(row["value_json"])
+    except (ValueError, RecursionError, TypeError):
+        return None, True
     try:
         _validate(declaration, saved)
     except ValueError:
-        return None
-    return saved
+        return saved, True
+    return saved, False
 
 
 def read(db, registry, *, module=None):
@@ -171,8 +175,10 @@ def read(db, registry, *, module=None):
     values = {}
     for key, meta in declared.items():
         row = rows.get(key)
-        values[key] = {"value": _effective_value(row, meta),
-                       "version": row["version"] if row else 0, **meta}
+        saved, invalid = _stored_state(row, meta)
+        values[key] = {"value": None if invalid else saved, "version": row["version"] if row else 0, **meta}
+        if invalid:
+            values[key]["invalid"] = True
     return {"settings": values}
 
 
@@ -214,7 +220,7 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         row = db.execute("SELECT setting_id,version,value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
         current = row if row else {"version": 0}
         records.require_same_version(current, change.get("expected_version"))
-        before = json.loads(row["value_json"]) if row else declaration["default"]
+        before, invalid = _stored_state(row, declaration)
         if row:
             db.execute("UPDATE homecare_settings SET value_json=?,version=version+1,updated_by=?,updated_at=? "
                        "WHERE setting_id=?", (json.dumps(value), actor, now, row["setting_id"]))
@@ -224,6 +230,8 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
                              "VALUES(?,?,?,?,?,?)", (key, meta["module"], json.dumps(value), actor, now, now))
             setting_id = cur.lastrowid
         previous = {"key": key, "value": before}
+        if invalid:
+            previous["invalid"] = True
         if key == "core.tasks.default_due_days":
             # 最初の保存前はスキーマ上の値が7でも、作成画面は当日を使う。
             previous["version"] = current["version"]
@@ -245,7 +253,8 @@ def stored_value(db, settings, key):
     if declaration is None:
         return None
     row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
-    return _effective_value(row, declaration)
+    saved, invalid = _stored_state(row, declaration)
+    return None if invalid else saved
 
 
 def office_coordinates(db, registry):
@@ -276,6 +285,7 @@ def history(db, registry, *, limit=50, offset=0):
             "key": key,
             "label": labels.get(key, key),
             "before": before.get("value"),
+            **({"before_invalid": True} if before.get("invalid") is True else {}),
             **({"before_version": before["version"]} if "version" in before else {}),
             "after": after.get("value"),
             "reason": after.get("reason", ""),

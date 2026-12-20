@@ -19,12 +19,16 @@ function formatSettingValue(value, meta = null) {
 function settingControl(key, meta, disabled) {
   const id = `hc-setting-${++recordControlId}`;
   let control;
-  if (meta.type === "bool") {
+  if (meta.invalid && meta.type === "bool") {
+    control = pickList([["", "選択してください"], ["true", "有効"], ["false", "無効"]]);
+    control.id = id; control.name = key; control.value = ""; control.disabled = disabled;
+  } else if (meta.type === "bool") {
     control = el("input", null, "", {id, name: key, type: "checkbox", checked: Boolean(meta.value), disabled});
   } else if (meta.type === "enum") {
     const choices = (meta.enum || []).map(v => [v, SETTING_ENUM_LABELS[v] || String(v)]);
+    if (meta.invalid) choices.unshift(["", "選択してください"]);
     control = pickList(choices);
-    control.id = id; control.name = key; control.value = meta.value ?? meta.default ?? "";
+    control.id = id; control.name = key; control.value = meta.invalid ? "" : meta.value ?? meta.default ?? "";
     control.disabled = disabled;
   } else if (meta.type === "int" || meta.type === "number") {
     const attrs = {
@@ -36,7 +40,8 @@ function settingControl(key, meta, disabled) {
     };
     if (meta.min != null) attrs.min = String(meta.min);
     if (meta.max != null) attrs.max = String(meta.max);
-    if (meta.nullable) attrs.placeholder = "未設定";
+    if (meta.invalid) attrs.placeholder = "要確認";
+    else if (meta.nullable) attrs.placeholder = "未設定";
     else attrs.required = true;
     control = el("input", null, "", attrs);
   } else if (meta.format === "date") {
@@ -51,7 +56,8 @@ function settingControl(key, meta, disabled) {
 }
 
 function readSettingControl(control, meta) {
-  if (meta.type === "bool") return {ok: true, value: Boolean(control.checked)};
+  if (meta.invalid && control.value === "" && !control.validity?.badInput) return {ok: true, unchanged: true};
+  if (meta.type === "bool") return {ok: true, value: meta.invalid ? control.value === "true" : Boolean(control.checked)};
   if (meta.type === "int" || meta.type === "number") {
     const raw = control.value.trim();
     if (raw === "") {
@@ -84,7 +90,7 @@ function exportSettingsJson(settings) {
     exported_at: new Date().toISOString(),
     settings: Object.fromEntries(Object.entries(settings).map(([key, meta]) => [key, {
       module: meta.module, label: meta.label, value: meta.value, default: meta.default,
-      version: meta.version, implemented: meta.implemented !== false,
+      version: meta.version, implemented: meta.implemented !== false, ...(meta.invalid ? {invalid: true} : {}),
     }])),
   };
   const json = JSON.stringify(payload, null, 2);
@@ -118,7 +124,7 @@ function settingsHistoryCard(initial, settings, current) {
         Number.isFinite(row.at) ? postTime(row.at) : "時刻未取得",
         row.actor || "仕組み",
         row.label || row.key,
-        row.key === TASK_DUE_SETTING && row.before_version === 0 ? "未設定（当日）" : formatSettingValue(row.before, meta),
+        row.before_invalid ? "無効な設定" : row.key === TASK_DUE_SETTING && row.before_version === 0 ? "未設定（当日）" : formatSettingValue(row.before, meta),
         formatSettingValue(row.after, meta),
         row.reason || "—",
       ]);
@@ -208,8 +214,6 @@ async function showOfficeSettings() {
     intro.append(el("p", "閲覧専用で表示しています。設定を変更するには、管理者の操作者を選んでください。", "state-note"), operatorPrompt());
   } else if (!isAdmin) {
     intro.append(el("p", "閲覧専用で表示しています。設定を変更できるのは管理者のみです。", "state-note"));
-  } else {
-    intro.append(el("p", "変更した項目だけをまとめて保存します。保存時に前後差分を確認し、変更理由を記録します。", "hc-quiet"));
   }
   const exportBtn = el("button", "設定をJSONで書き出す", "button", {
     type: "button",
@@ -236,9 +240,13 @@ async function showOfficeSettings() {
       const control = settingControl(key, meta, !editable);
       controls.set(key, {control, meta, editable});
       const badges = el("span", null, "chips");
+      if (meta.invalid) {
+        badges.append(chip("要再設定", "warn"));
+        control.setAttribute("aria-label", meta.label + "（要再設定）");
+      }
       if (meta.implemented === false) badges.append(chip("保存可・今後の版で動作連携予定", "muted"));
       if (meta.security_sensitive) badges.append(chip("安全設定", "warn"));
-      if (meta.resident_required) badges.append(chip("事業所の画面でのみ変更", "muted"));
+      if (residentBlocked) badges.append(chip("事業所の画面でのみ変更", "muted"));
       if (meta.clinical) badges.append(chip("薬学設定", "info"));
 
       const label = el("label", meta.label, "settings-label", {htmlFor: control.id});
@@ -267,7 +275,8 @@ async function showOfficeSettings() {
 
   resetBtn.onclick = () => {
     for (const {control, meta} of controls.values()) {
-      if (meta.type === "bool") control.checked = Boolean(meta.value);
+      if (meta.invalid) control.value = "";
+      else if (meta.type === "bool") control.checked = Boolean(meta.value);
       else control.value = meta.value == null ? "" : String(meta.value);
       control.setCustomValidity?.("");
     }
@@ -290,9 +299,9 @@ async function showOfficeSettings() {
         control.focus();
         return;
       }
-      if (parsed.value !== meta.value) {
+      if (!parsed.unchanged && parsed.value !== meta.value) {
         changes.push({key, value: parsed.value, expected_version: meta.version});
-        diffFields.push([meta.label, `${formatSettingValue(meta.value, meta)} → ${formatSettingValue(parsed.value, meta)}`]);
+        diffFields.push([meta.label, `${meta.invalid ? "無効な設定" : formatSettingValue(meta.value, meta)} → ${formatSettingValue(parsed.value, meta)}`]);
       }
     }
     if (!changes.length) {

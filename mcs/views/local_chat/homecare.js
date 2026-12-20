@@ -37,6 +37,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   pdf_document_only: "PDFは埋め込みの情報を落とせないため、区分「書類」だけで登録できます。",
   too_many_files: "1人に登録できるファイルは20件までです。いらないものを取り下げてください。",
   file_missing: "ファイルの実体が見つかりません。写しから戻す必要があるかもしれません。事業所の画面で件数を確かめてください。",
+  upload_floor_invalid: "事業所の設定で「添付保存後に残す空き容量」を確認してください。",
   disk_full: "保存する場所の空きが足りません。いらないファイルを減らしてからやり直してください。",
   unknown_setting: "その設定はありません。",
   module_disabled: "その設定の機能はいま使われていません。",
