@@ -19085,7 +19085,18 @@ async function checkTenantCollabAndNotifications() {
     search.closest("form").onsubmit({preventDefault() {}});
     await tick();
     assert.deepEqual(queries.at(-1), [1, "合成患者"]);
+    // A polling restart preserves the operator's choices. Their successor starts with visible notifications.
+    const noticeFilters = () => Array.from(run(`[collabState.notifFilter, collabState.notifCategory,
+      collabState.notifSeverity, collabState.notifQuery, collabState.notifSort, notifState.drawerFilter,
+      notifState.category, notifState.severity, notifState.query, notifState.sort, collabState.notifShowPrefs]`));
+    run(`Object.assign(collabState, {notifShowPrefs: true, notifFilter: "dismissed", notifCategory: "task_assigned",
+      notifSeverity: "urgent", notifSort: "oldest"});
+      Object.assign(notifState, {drawerFilter: "bookmarked", severity: "important", query: "合成", sort: "severity"});`);
+    const beforeRestart = noticeFilters();
+    run("hc.readOnly = true; startNotificationCenter(); hc.readOnly = false; startNotificationCenter()");
+    assert.deepEqual(noticeFilters(), beforeRestart);
     run("hc.actor = 2; startNotificationCenter()");
+    assert.deepEqual(noticeFilters(), ["all", "", "", "", "newest", "unread", "", "", "", "newest", false]);
     await run('setScreen("collab", {section: "notifications"})');
     await tick();
     assert.deepEqual(queries.at(-1), [2, undefined]);

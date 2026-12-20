@@ -36,6 +36,14 @@ const NOTIF_MAX_BACKOFF_MS = 180000;
 const NOTIF_TAB_DEDUP_MS = 12000;
 let baseDocTitle = "";
 
+const DRAWER_NOTIF_DEFAULTS = Object.freeze({
+  drawerFilter: "unread", // "unread" | "snoozed" | "bookmarked" | "dismissed" | "all"
+  category: "",
+  severity: "",
+  query: "",
+  sort: "newest", // "newest" | "oldest" | "severity"
+});
+
 const notifState = {
   actor: null,
   filterActor: null,
@@ -52,11 +60,7 @@ const notifState = {
   quietActive: false,
   browserNotify: false,
   open: false,
-  drawerFilter: "unread", // "unread" | "snoozed" | "bookmarked" | "dismissed" | "all"
-  category: "",
-  severity: "",
-  query: "",
-  sort: "newest", // "newest" | "oldest" | "severity"
+  ...DRAWER_NOTIF_DEFAULTS,
   showSettings: false,
   busy: false,
   queuedForce: false,
@@ -819,7 +823,7 @@ function startNotificationCenter() {
   // Polling can stop temporarily for the same operator without ending their search.
   if (notifState.filterActor !== hc.actor) {
     notifState.filterActor = hc.actor;
-    notifState.query = "";
+    Object.assign(notifState, DRAWER_NOTIF_DEFAULTS);
     if (typeof resetCollabActor === "function") resetCollabActor();
   }
   if (!notifEnabled() || notifState.actor !== hc.actor) {

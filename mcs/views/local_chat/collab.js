@@ -37,15 +37,19 @@ function freshMessageDraft() {
   };
 }
 
-const collabState = {
-  tab: "notifications",
-  focusId: null,
+const COLLAB_NOTIF_DEFAULTS = Object.freeze({
+  notifShowPrefs: false,
   notifFilter: "all", // "all" | "unread" | "snoozed" | "bookmarked" | "dismissed"
   notifCategory: "",
   notifSeverity: "",
   notifQuery: "",
   notifSort: "newest", // "newest" | "oldest" | "severity"
-  notifShowPrefs: false,
+});
+
+const collabState = {
+  tab: "notifications",
+  focusId: null,
+  ...COLLAB_NOTIF_DEFAULTS,
   notifNextBefore: null,
   notifItems: [],
   msgChannel: "",
@@ -85,7 +89,7 @@ function resetCollabActor() {
   invalidateCollabList();
   collabState.focusId = null;
   collabState.reloadList = null;
-  collabState.notifQuery = "";
+  Object.assign(collabState, COLLAB_NOTIF_DEFAULTS);
   resetMessageFilters();
   resetTaskFilters();
   getActorMessageDraft();
