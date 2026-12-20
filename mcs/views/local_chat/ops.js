@@ -115,7 +115,7 @@ function syncStampControls(root) {
 function stampIcon(kind) {
   const img = el("img", null, "stamp-image stamp-" + kind, {alt: "", "aria-hidden": "true"});
   img.onerror = () => {
-    // Names are already visible on the choices. Show the name beside a bare count as well.
+    // Restore the text fallback on both the picker and the bare counts.
     img.parentElement?.classList.add("stamp-image-missing");
     img.hidden = true;
   };

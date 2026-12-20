@@ -2800,10 +2800,10 @@ async function checkChatNewDiff() {
   assert.match(pillAfter.textContent, /編集 1件/, "edits stay until acknowledged");
 
   // With only edits or late records left, the pill jumps to the first changed card in
-  // reading order (here the late record, which sits above the edit).
+  // reading order (here the edit precedes the late record).
   pillAfter.onclick();
-  const lateCard = feedEl.querySelector('[data-message="101:4"]');
-  assert.ok(lateCard?.scrollOptions, "the pill jumps to the first changed card");
+  const editedCard = feedEl.querySelector('[data-message="101:3"]');
+  assert.ok(editedCard?.scrollOptions, "the pill jumps to the first changed card");
   assert.ok(!feedEl.querySelector(".chat-new-pill"), "acknowledging clears the pill");
 
   // A refresh without changes never raises the pill.
@@ -2845,11 +2845,15 @@ async function checkChatReadWindow() {
   for (let i = 0; i < 20 && !run('chatColumnState.get("feed").loaded'); i++) await new Promise(resolve => setTimeout(resolve, 0));
   const read = () => run('chatColumnState.get("feed")');
   assert.equal(read().items.length, 3, "the first page loaded");
+  const firstCard = read().postsEl.querySelector(".post");
+  firstCard.querySelector(".post-original").open = true;
 
   // Page deeper: the window grows and the continuation cursor advances.
   await run('chatReadColumn(chatColumnState.get("feed"), {page: true})');
   for (let i = 0; i < 20 && read().items.length < 5; i++) await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(read().items.length, 5, "paging extends the window");
+  assert.equal(read().postsEl.querySelector(".post"), firstCard, "paging keeps the same card");
+  assert.ok(firstCard.querySelector(".post-original").open);
   assert.equal(read().cursor, "c2", "the cursor sits at the window's end");
 
   // A refresh re-reads the first page only, with one new post at the top. The loaded
@@ -3066,6 +3070,20 @@ async function checkChatLoader() {
     assert.equal(asked.at(-1), 203, "selecting it again reads it");
     await drain();
     assert.ok(run("chatReadStats.peak") <= 3);
+    await run('setScreen("patients", {view: "mcs"})');
+
+    fresh();
+    sandbox.location.hash = "#screen=chats&cols=201,202,203";
+    await run("restoreScreenFromHash()");
+    for (const key of ["p201", "p202", "p203"]) run(`setActiveChatColumn("${key}")`);
+    assert.ok(run('chatColumnState.get("p203").queued'));
+    await run('setScreen("patients", {view: "mcs"})');
+    assert.equal(run('chatColumnState.get("p203").queued'), false);
+    await drain();
+    assert.deepEqual(asked, ["feed", 201, 202], "leaving cancels the unsent mobile column");
+    await run('setScreen("chats")');
+    await drain();
+    assert.deepEqual(asked, ["feed", 201, 202, 203], "return reads only the missing selection");
     await run('setScreen("patients", {view: "mcs"})');
 
     // A PC without IntersectionObserver reads the columns it shows, three at a time.
@@ -4076,7 +4094,8 @@ async function checkChatPatientBrief() {
     patient_context: [], ...extra});
   const rows = [
     post(1, 101, "合成 職員A", [zone("action", "合成 依頼1"), zone("condition", "残薬あり")]),
-    post(2, 101, "合成 職員B", [zone("action", "合成 依頼2")]),
+    post(2, 101, "合成 職員B", [zone("action", "合成 依頼2"), zone("conditional", "合成 依頼1"),
+      {...zone("condition", "残薬あり"), label: "🩺 状態（対象未確認）"}]),
     post(3, 102, "合成 職員C", [zone("action", "合成 依頼3"), zone("condition", "残薬あり")]),
     post(4, 101, "合成 職員A", [zone("action", "合成 依頼4（条件つき）"), zone("unverified", "合成 確かめる")], {urgency: {level: null, label: null, reasons: [], qc_note: "", review: "subject_unconfirmed", review_label: "要確認"}}),
     {...post(5, 101, "合成 職員B"), parent_id: 1}, {...post(6, 102, "合成 職員C"), parent_id: 1}, {...post(7, 101, "合成 職員A"), parent_id: 1},
@@ -4112,12 +4131,15 @@ async function checkChatPatientBrief() {
     assert.equal(lines.length, 3, "three brief lines lead");
     const more = chart.querySelector(".chat-group-more");
     assert.equal(more.tagName, "button", "the rest is a button, reachable by keyboard");
-    assert.equal(more.textContent, "ほか3件の要点を表示（依頼 1件・原文で確かめる 1件）", "the hidden lines name the requests and checks they hold");
+    assert.equal(more.textContent, "ほか5件の要点を表示（依頼 1件・条件付き依頼 1件・原文で確かめる 1件）", "the hidden lines name the requests and checks they hold");
     assert.equal(more.getAttribute("aria-expanded"), "false");
     more.onclick();
     const chartNow = () => feedEl().querySelectorAll(".chat-group").find(card => content(card).includes("合成 依頼4"));
     lines = chartNow().querySelectorAll(".chat-group-line");
-    assert.equal(lines.length, 6, "every brief line is reachable");
+    assert.equal(lines.length, 8, "every brief line is reachable");
+    assert.ok(lines.some(line => content(line).includes("条件付き依頼") && content(line).includes("合成 依頼1")));
+    assert.equal(lines.filter(line => content(line).includes("残薬あり")).length, 2);
+    assert.ok(lines.some(line => content(line).includes("状態（対象未確認）")));
     const repeated = lines.find(line => content(line).includes("残薬あり"));
     assert.match(content(repeated.querySelector(".chat-group-jump")), /MCS ID 102/, "the newest report names its time, sender and room");
     assert.match(content(repeated.querySelector(".chat-group-jump")), /合成 職員C/);
@@ -4134,6 +4156,16 @@ async function checkChatPatientBrief() {
     assert.match(content(feedEl().querySelectorAll(".chat-group").find(card => content(card).includes("合成 不明"))), /患者を確認できない部屋/);
     const timeless = run('chatPatientGroups([{project_id: 999, message_id: 99, patient_name: "合成 時刻不明", posted_at_ts: null, body_state: "full"}])');
     assert.equal(timeless[0].latest, null, "a group with no known post time has no epoch-zero latest time");
+    view("change").onclick();
+    const sections = posts().querySelectorAll(".chat-change-zone");
+    const changes = title => sections.find(section => content(section.querySelector("h3")) === title);
+    assert.match(content(changes("条件付き依頼")), /合成 依頼1/);
+    assert.match(content(changes("依頼")), /合成 依頼1/);
+    const conditions = changes("状態").querySelectorAll(".chat-group-line");
+    assert.equal(conditions.length, 3, "room and subject certainty both distinguish reports");
+    assert.equal(conditions.filter(line => content(line).includes("対象未確認")).length, 1);
+    assert.equal(run('CHAT_FILTERS.find(([key]) => key === "action")[3]({summary_zones: [{key: "conditional", items: [{text: "合成"}]}]})'), true);
+    view("patient").onclick();
     // Each arrangement keeps its place.
     posts().scrollTop = 40;
     posts().listeners.scroll({});
@@ -4185,7 +4217,16 @@ async function checkChatFilters() {
     const count = key => button(key).querySelector(".chat-filter-count").textContent;
     const toggle = feedEl().querySelector(".chat-filter-toggle");
     assert.equal(bar().hidden, true, "the bar starts folded");
+    const quick = feedEl().querySelector(".chat-quick-filters");
+    assert.ok(!quick.hidden);
+    const drug = quick.querySelector('[data-filter="medication"]');
+    assert.equal(drug.querySelector(".chat-filter-count").textContent, "1");
+    drug.onclick();
+    assert.deepEqual(keysOf(posts()), ["101:2"]);
+    assert.equal(drug.getAttribute("aria-pressed"), "true");
+    drug.onclick();
     toggle.onclick();
+    assert.ok(quick.hidden, "do not show the same filter twice");
     // The first row is the hierarchy すべて・依頼・薬剤・返信・その他; the rest waits behind その他.
     const firstRow = bar().querySelector(".chat-filter-row");
     assert.deepEqual(firstRow.querySelectorAll(".chat-filter").map(node => node.querySelector("span")?.textContent || node.textContent),
@@ -4216,6 +4257,20 @@ async function checkChatFilters() {
     assert.deepEqual(keysOf(posts()), before, "clearing shows the whole window again");
     assert.equal(posts().scrollTop, 77, "and returns to the place before filtering");
     assert.equal(feedEl().querySelector(".chat-filter-active").hidden, true);
+    // Clearing in another arrangement restores both unfiltered reading positions.
+    const switchView = mode => feedEl().querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === mode).onclick();
+    switchView("patient");
+    posts().scrollTop = 35;
+    posts().listeners.scroll({});
+    switchView("time");
+    button("action").onclick();
+    posts().scrollTop = 12;
+    posts().listeners.scroll({});
+    switchView("patient");
+    button("all").onclick();
+    assert.equal(posts().scrollTop, 35, "clearing restores the patient groups' own position");
+    switchView("time");
+    assert.equal(posts().scrollTop, 77, "time order returns to its unfiltered position");
     // The other conditions: three-valued, and a condition nothing loaded can decide is disabled.
     bar().querySelector(".chat-filter-more").onclick();
     assert.equal(bar().querySelector(".chat-filter-more-row").hidden, false);
@@ -4346,6 +4401,15 @@ async function checkChatArrangement() {
     assert.equal(col("p102").classList.contains("chat-col-hidden"), false);
     await flush();
     assert.equal(asked.length, reads, "maximizing and restoring read nothing again");
+
+    // An explicit schedule destination takes precedence over the saved left edge.
+    deck().scrollLeft = 0;
+    deck().listeners.scroll({});
+    await run('setScreen("patients", {view: "mcs"})');
+    await run('setScreen("chats", {project: 102})');
+    await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "p102");
+    assert.equal(col("p102").scrollOptions?.inline, "nearest", "the rightmost patient is brought into view");
 
     // 「開いている患者」 lists the open columns in deck order and moves to one.
     const openList = byId("chat-open-list");
@@ -6090,8 +6154,30 @@ async function checkChatA2LateReplies() {
     await a1Open(async kind => kind === "chats"
       ? {items: [a1Post(3), a1Post(2), a1Post(1)], next_cursor: null, replies: replies.map(row => ({...row})), replies_next_cursor: null}
       : {items: [], next_cursor: null});
+    const news = () => a1Col("feed").querySelector(".chat-new-pill");
+    replies = [reply(51, 27), ...replies];
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    const posts = a1Col("feed").querySelector(".chat-col-posts");
+    posts.listeners.scroll({});
+    assert.match(news().textContent, /返信 1件/, "a newer reply below the newest root remains pending at the top");
+    a1Run('chatSetFilters(chatColumnState.get("feed"), new Set(["attachment"]))');
+    assert.equal(news().disabled, true);
+    assert.match(news().textContent, /絞り込み対象外/);
+    news().onclick();
+    assert.equal(a1Run('chatColumnState.get("feed").filters.has("attachment")'), true);
+    a1Run('chatSetFilters(chatColumnState.get("feed"), new Set())');
+    news().onclick();
+    assert.equal(posts.querySelector('[data-message="101:51"]').scrollOptions.block, "start");
+    assert.equal(news(), null);
     a1Run('chatColumnState.get("feed").scrollTop = 200');
-    replies = [reply(60, 40), reply(50, 25), reply(55, 22)];
+    replies = [reply(52, 28), ...replies];
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    news().onclick();
+    assert.equal(posts.querySelector('[data-message="101:52"]').scrollOptions.block, "start");
+    a1Run('chatColumnState.get("feed").scrollTop = 200');
+    replies = [reply(60, 40), ...replies, reply(55, 22)];
     await a1Run("refreshChatDeck()");
     await a1Flush();
     const pill = a1Col("feed").querySelector(".chat-new-pill");
@@ -7502,7 +7588,10 @@ async function checkChatC5FilterReasons() {
     assert.match(content(line), /判定できない条件: [^\n]*添付/, "naming the condition");
     assert.match(content(line), /判定に必要な情報がありません/, "and the reason");
     await a1Close(saved);
-    const none = await reasons([decided]);
+    const noZones = await reasons([decided]);
+    assert.ok(!noZones.hidden && content(noZones).includes("薬剤"), "plain summaries cannot prove a medication is absent");
+    await a1Close(saved);
+    const none = await reasons([{...decided, summary_zones: [{key: "condition", label: "状態", items: [{text: "合成の要約"}]}]}]);
     assert.ok(!none || none.hidden, "with every condition decidable the line is absent");
   } finally {await a1Close(saved);}
 }
@@ -7639,6 +7728,14 @@ async function checkChatCardDensity() {
         "the thread already identifies an inline reply, standalone posts still need the label");
     }
     const quote = reply.querySelector(".chat-reply-quote");
+    const attachment = card(row(98, "返信", {parent_id: 13, reply_card: {body_state: "full", snippet: ""}}));
+    assert.doesNotMatch(content(attachment.querySelector(".chat-reply-quote")), /本文は未取得/);
+    const noZones = row(99, "合成本文", {summary_zones: [], summary_lines: ["分類のない合成要約"]});
+    assert.equal(run('chatFilterTest("medication")')(noZones), null);
+    const grouped = document.createDocumentFragment();
+    run("renderChatChangeView")(run('chatColumn("feed")'), grouped, [noZones]);
+    assert.match(content(grouped.querySelector(".chat-plain-summaries")), /分類のない合成要約/);
+    assert.ok(!grouped.querySelector(".chat-plain-summaries").open);
     assert.equal(quote.tagName, "details");
     assert.ok(!quote.open);
     assert.match(content(quote), /親の抜粋/);
@@ -7722,7 +7819,8 @@ async function checkChatCardDensity() {
     const root = () => feedEl().querySelector('[data-message="101:3"]');
     const toggle = root().querySelector(".chat-inline-replies-toggle");
     assert.ok(toggle, "a root with stored replies offers them in place");
-    assert.equal(toggle.textContent, "返信2件をここで開く");
+    assert.equal(toggle.textContent, "返信 2件");
+    assert.equal(toggle.getAttribute("aria-label"), "返信 2件をここで開く");
     assert.equal(toggle.getAttribute("aria-expanded"), "false");
     calls.length = 0;
     toggle.onclick();
@@ -7793,7 +7891,7 @@ async function checkChatCardDensity() {
     feedSelect.onchange();
     root().querySelector(".chat-inline-replies-toggle").onclick();
     assert.ok(!content(root()).includes("合成の返信 一"), "closing removes the replies");
-    assert.equal(root().querySelector(".chat-inline-replies-toggle").textContent, "返信2件をここで開く");
+    assert.equal(root().querySelector(".chat-inline-replies-toggle").textContent, "返信 2件");
   } finally {
     Object.assign(sandbox, saved);
     run('chatWorkspace.density = "standard"');
@@ -8021,6 +8119,25 @@ async function checkScreenRegistryAndHash() {
   assert.equal(beforeSession.includes("patients"), false, "no implicit MCS patient on the work list");
   assert.equal(beforeSession.includes("people"), false, "nor the linked-people read");
   assert.equal(beforeSession.includes("timeline"), false);
+
+  const startupReads = [];
+  let finishPlaces;
+  sandbox.api = async kind => {
+    startupReads.push(kind);
+    if (kind === "session") return {homecare: true, resident: false, user: null};
+    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}};
+    if (kind === "hc/facilities") return new Promise(resolve => {finishPlaces = resolve;});
+    return {items: [], next_cursor: null, replies: []};
+  };
+  sandbox.location.hash = "#screen=chats";
+  run('state.startupHash = "#screen=chats"; chatColumnState.clear(); chatWorkspace.columns = []');
+  const openingDeck = run("initHomecare()");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(startupReads.includes("chats") && startupReads.indexOf("chats") < startupReads.indexOf("hc/facilities"));
+  finishPlaces({items: [{name: "合成施設", facility_id: 401}]});
+  await openingDeck;
+  assert.ok([...byId("hc-scope").options].some(option => option.value === "facility:401"));
+  assert.equal(run("hc.scope"), "all");
 
   sandbox.api = async kind => {
     if (kind === "session") return {csrf: "", homecare: true, routes: false, resident: false, user: null, stamps: {}, vocabulary: {}};

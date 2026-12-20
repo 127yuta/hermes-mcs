@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "チャットの追加読込を軽くし、薬剤や測定値の投稿を絞り込めるようにする",
+  "summary": "チャットで読み込み済みの投稿を薬剤・状態・測定・依頼・要確認の件数から絞り込めます。過去の投稿を追加するときは、表示済みの投稿を再利用します。",
+  "details": [
+    "要約の分類がない投稿は判定できないものとして残し、条件付きの依頼や対象の未確認を区別します。返信と原文は必要なときに開けます。",
+    "スタンプ画像や操作を小さくまとめ、タッチ操作の範囲を確保しました。スタンプの送信・切り替え・取り消しの条件は変わりません。",
+    "表示を離れた列で待っている取得を取り消します。画面を戻したときは必要な列の取得を再開します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/chat.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/mcs.css",
+    "mcs/views/local_chat/ops.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

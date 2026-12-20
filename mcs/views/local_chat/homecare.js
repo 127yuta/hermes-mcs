@@ -2030,6 +2030,10 @@ function scopeChoices(facilities) {
   if (!hc.enabled) return options;
   if (hc.user?.staff_id != null) options.push(new Option("自分の担当", "mine"));
   options.push(new Option("個人宅", "home"));
+  return options.concat(facilityScopeChoices(facilities));
+}
+function facilityScopeChoices(facilities) {
+  const options = [];
   const count = new Map();
   for (const row of facilities) count.set(row.name, (count.get(row.name) || 0) + 1);
   for (const facility of facilities) {
@@ -2714,7 +2718,9 @@ function setScreen(key, options = {}) {
   const {keep, position} = patientListTransition(key, options);
   const definition = resolved.definition || hcScreens.definition(key);
   if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it
+  const leavingChats = hc.mode === "chats" && key !== "chats";
   hc.mode = key;
+  if (leavingChats && typeof chatDropHiddenReads === "function") chatDropHiddenReads();
   if (key === "patients") preparePatientScreen(options);
   if (key.includes(".")) hc.patient = options.invalidTarget ? null : options.patient ?? options.id ?? hc.patient;
   if (key === "visits") hc.day = options.date || hc.day || siteToday();
@@ -2911,14 +2917,25 @@ async function initHomecare() {
       } else await restoreScreenFromHash();
       return;
     }
-    // Only after session verification. These independent reads share no state until all three settle.
+    // Only a plain local all-scope deck can open before the facility choices arrive.
+    const plainDeck = params => [...params.keys()].every(key => ["screen", "scope"].includes(key)) &&
+      params.getAll("screen").length <= 1 && (params.get("screen") ?? "chats") === "chats" &&
+      params.getAll("scope").length <= 1 && (params.get("scope") ?? "all") === "all" &&
+      hashScreenRequest(params).screen === "chats";
+    const readPlaces = () => api("hc/facilities").catch(() => null);
+    const deferPlaces = session.resident === false && !session.user && plainDeck(startupHashParams()) && plainDeck(hashParams());
     const [meta, staff, places] = await Promise.all([
-      api("hc/meta"), api("hc/staff"), api("hc/facilities").catch(() => null),
+      api("hc/meta"), api("hc/staff"), deferPlaces ? null : readPlaces(),
     ]);
     if (closingSession) return;
     hc.meta = meta;
     installStaff(staff.items);
-    if (!await loadScopeBar(places)) return;
+    const startupHash = startupHashParams();
+    const setupStaff = !hc.staff.length && !startupHash.get("screen") && !startupHash.get("mode") &&
+      !startupHash.has("project") && !startupHash.has("item");
+    const earlyDeck = deferPlaces && !setupStaff && plainDeck(hashParams());
+    const facilities = earlyDeck ? {items: []} : deferPlaces ? await readPlaces() : places;
+    if (closingSession || !await loadScopeBar(facilities)) return;
     watchScreenLinks();
     $("hc-tools").hidden = false;
     installAccountMenu();
@@ -2955,9 +2972,19 @@ async function initHomecare() {
         case "hc": return loadHcPatients({searchMode: "submit"}).catch(fail);
       }
     };
-    const startupHash = startupHashParams();
-    if (!hc.staff.length && !startupHash.get("screen") && !startupHash.get("mode") && !startupHash.has("project") && !startupHash.has("item")) await setScreen("office", {section: "staff"});
-    else await restoreScreenFromHash();
+    if (setupStaff) await setScreen("office", {section: "staff"});
+    else {
+      const opening = restoreScreenFromHash();
+      if (earlyDeck) {
+        // Append only. A scope change during the read must keep its selection and status.
+        const choices = readPlaces().then(rows => {
+          if (closingSession) return;
+          if (rows) $("hc-scope").append(...facilityScopeChoices(rows.items || []));
+          else if (hc.scope === "all" && $("hc-scope").value === "all") scopeNote("施設の一覧は取得できませんでした。「更新」で読み直せます。");
+        });
+        await Promise.all([opening, choices]);
+      } else await opening;
+    }
   } catch (error) {
     patientUnavailable("画面を開けませんでした", "「更新」で読み直してください。");
     fail(error);

@@ -1889,7 +1889,7 @@ function detailReply(row, access, info, selected) {
 }
 // The room and the round read the same paged, newest-first thread.
 // A selected reply is shown exactly once even when it lives on an older page.
-function replySection({source, project, current, render, read = api, selected = null, selectedId = null, ready = null,
+function replySection({source, project, current, render, read = api, selected = null, selectedId = null, ready = null, inline = false,
                        scrollPanel = () => $("detail")}) {
   const thread = section(selectedId && !selected ? "同じ投稿へのほかの返信" : "返信");
   const list = el("div", null, "thread-list");
@@ -1897,7 +1897,8 @@ function replySection({source, project, current, render, read = api, selected = 
   if (selected) thread.append(selected);
   older.type = "button"; older.hidden = true;
   thread.append(older, feedback, list);
-  if (source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
+  // Inline replies already have this warning on the parent, even with its secondary actions closed.
+  if (!inline && source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
   const readReplies = async (cursor = null, opening = null) => {
     if (!current() || older.disabled) return;
     older.disabled = true;
