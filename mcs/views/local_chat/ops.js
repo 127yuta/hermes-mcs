@@ -16,11 +16,19 @@ const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタ�
 // A timeline copy and its open detail can both show the same post. Keep only the
 // outcome for this page in memory. No reason, name or command ID is kept here.
 const stampAttempts = new Map();
-function renderStampAttempt(box, attempt) {
+function renderStampAttempt(box, attempt, recheck = null) {
   const choices = box.querySelector(".stamp-controls");
   for (const button of choices.querySelectorAll("button")) button.disabled = attempt.locked;
   const status = box.querySelector(".stamp-status");
+  status.replaceChildren();
   status.textContent = attempt.message;
+  if (recheck) {
+    const check = el("button", "送信結果を再確認", "text-button stamp-recheck", {type: "button"});
+    check.onclick = () => {
+      if (!check.disabled && stampAttempts.get(box.dataset.stampKey) === attempt) return recheck();
+    };
+    status.append(check);
+  }
   status.dataset.state = attempt.state;
   status.hidden = false;
   const toggle = box.querySelector("summary");
@@ -90,12 +98,12 @@ async function sendLocalStamp(row, kind, label, box, room) {
     reason: {label: "理由（必須・200文字以内）", limit: 200},
   });
   if (!reason || !current() || stampAttempts.get(key)?.locked) return;
-  const update = (status, message, pending = false) => {
+  const update = (status, message, pending = false, recheck = null) => {
     const attempt = {message, state: status, label, pending, locked: status !== "refused", generation: state.generation};
     if (attempt.locked) stampAttempts.set(key, attempt);
     else stampAttempts.delete(key);
     const copies = new Set([box, ...document.querySelectorAll(".stamp-picker")]);
-    for (const copy of copies) if (copy.dataset.stampKey === key) renderStampAttempt(copy, attempt);
+    for (const copy of copies) if (copy.dataset.stampKey === key) renderStampAttempt(copy, attempt, recheck);
   };
   box.querySelector("summary").focus({preventScroll: true});
   update("pending", "送信を受け付けたか確認しています…", true);
@@ -111,18 +119,26 @@ async function sendLocalStamp(row, kind, label, box, room) {
     return;
   }
   update("queued", stampOutcomes.queued, true);
-  pollStampStatus(answer.data.command_id, update);
+  pollStampStatus(answer.data.command_id, update, user);
 }
 
-function pollStampStatus(commandId, update) {
-  pollUntil(async attempt => {
-    if (attempt > 5) {
-      update("unknown", "結果不明（この送信結果の確認は終了しました。再送せず「更新」で投稿のスタンプを確かめてください）");
-      return true;
+function pollStampStatus(commandId, update, user) {
+  // A manual check reads one receipt only. Keep the command id out of page state and markup.
+  const expired = message => update("unknown", message, false, recheck);
+  const recheck = async () => {
+    if (hc.user !== user || !hc.resident || hc.stamps !== true) {
+      update("unknown", "操作した職員の画面で「更新」を押し、投稿のスタンプを確認してください。");
+      return;
     }
+    update("checking", "送信結果を確認しています…", true);
+    const state = await read();
+    if (state === "queued") expired("まだ送信結果が届いていません。再送せずにお待ちください。");
+    else if (state === "failed") expired("送信結果を取得できません。再送せず「更新」で投稿を確認してください。");
+  };
+  const read = async () => {
     try {
       const data = await api("hc/stamp-status", {id: commandId});
-      if (data.state === "confirmed") {update(data.state, stampOutcomes.confirmed); return true;}
+      if (data.state === "confirmed") {update(data.state, stampOutcomes.confirmed); return "done";}
       if (data.state === "rejected") {
         let reason = stampErrors[data.error];
         if (data.error === "stamp_account_mismatch") {
@@ -130,14 +146,21 @@ function pollStampStatus(commandId, update) {
           if (data.stamp_account_check === "mismatch") reason = "ログイン中のMCSアカウントが設定と異なります";
         }
         update(data.state, `${stampOutcomes.rejected}（${reason || "理由を判別できません"}）`);
-        return true;
+        return "done";
       }
       if (data.state === "unknown") {
         update(data.state, "結果不明。再送せず「更新」で投稿のスタンプを確かめてください。");
-        return true;
+        return "done";
       }
-    } catch { /* poll again within the same bounded number of attempts */ }
-    return false;
+      return data.state === "queued" ? "queued" : "failed";
+    } catch {return "failed";}
+  };
+  pollUntil(async attempt => {
+    if (attempt > 5) {
+      expired("結果不明。自動確認を終了しました。再送せず、送信結果を再確認するか「更新」で投稿を確認してください。");
+      return true;
+    }
+    return await read() === "done";
   });
 }
 

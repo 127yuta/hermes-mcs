@@ -616,6 +616,7 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .stamp-button { padding-inline: 10px; }
 .stamp-cancel { color: var(--danger); }
 .stamp-status { padding: 6px 10px; background: var(--info-bg); color: var(--info-ink); border-radius: var(--radius-sm); }
+.stamp-recheck { display: block; margin-top: 4px; }
 .stamp-status:is([data-state="unknown"], [data-state="refused"], [data-state="rejected"]) { background: var(--warn-bg); color: var(--warn-ink); }
 .stamp-unavailable { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
 

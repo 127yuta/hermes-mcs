@@ -10375,7 +10375,23 @@ async function checkLocalStampSend() {
   states = [];
   await press.onclick(); await settle();
   for (let i = 0; i < 10 && timers.length; i++) await runTimers();
-  assert.match(statusOf(box)[0].textContent, /結果不明（この送信結果の確認は終了しました/);
+  assert.match(statusOf(box)[0].textContent, /結果不明。自動確認を終了しました/);
+  const checks = [];
+  sandbox.fetch = async (route, options) => {
+    checks.push([route, options?.method || "GET"]);
+    return reply({state: checks.length === 1 ? "queued" : "confirmed"});
+  };
+  const retry = button(box, "送信結果を再確認");
+  await Promise.all([retry.onclick(), retry.onclick()]);
+  assert.equal(checks.length, 1);
+  assert.match(statusOf(box)[0].textContent, /まだ送信結果が届いていません/);
+  assert.ok(press.disabled);
+  await button(box, "送信結果を再確認").onclick();
+  assert.equal(checks.length, 2);
+  assert.ok(checks.every(([route, method]) => route.includes("stamp-status?id=11111111-1111-4111-8111-111111111111") && method === "GET"));
+  assert.equal(statusOf(box)[0].textContent, "送信確認済み");
+  assert.ok(press.disabled);
+  assert.equal(timers.length, 0, "a manual receipt read does not restart polling");
   run("stampAttempts.clear()");
   sandbox.reviewAction = previousReview;
   sandbox.api = previousApi;
