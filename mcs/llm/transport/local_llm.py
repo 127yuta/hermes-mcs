@@ -1128,29 +1128,33 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
             return None
         # The acquired turn owns the wire slot, including legacy and nested calls.
         body["id_slot"] = turn
-        from llm_switch import SwitchBusy, wire
+        from llm_switch import wire
+        outgoing = None
+        sent_slot = None
         try:
             with wire(endpoint, body) as outgoing:
-                status, _headers, raw = send(
-                    endpoint, "POST", outgoing,
-                    max(timeout, wire_floor(
-                        "".join(m["content"] for m in messages), max_tokens)),
-                    deadline)
-        except SwitchBusy:
-            if error_out is not None:
-                error_out["kind"] = "busy"
-            return None
-        except urllib.error.HTTPError as error:
-            status = error.code
-            try:
-                raw = error.read(4096)
-            except Exception:
-                raw = b""
+                sent_slot = outgoing.get("id_slot")
+                try:
+                    status, _headers, raw = send(
+                        endpoint, "POST", outgoing,
+                        max(timeout, wire_floor(
+                            "".join(m["content"] for m in messages), max_tokens)),
+                        deadline)
+                except urllib.error.HTTPError as error:
+                    status = error.code
+                    try:
+                        raw = error.read(4096)
+                    except Exception:
+                        raw = b""
         except Exception as error:
-            # Transport seam failures fail closed; runtime guards still
-            # propagate so budget/circuit stops are never swallowed.
             if error.__class__.__name__ == "RuntimeGuardError":
                 raise
+            # A failed switch check (including its own HTTP probe) never
+            # entered the generation request. Retire the admission permit.
+            if outgoing is None:
+                if error_out is not None:
+                    error_out["kind"] = "busy"
+                return None
             reason = getattr(error, "reason", error)
             kind = ("not_sent" if isinstance(error, bounded_http.NotSentTimeout)
                     else "unreachable"
@@ -1162,8 +1166,7 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
             # on our slot: keep the turn until the slot reports idle
             if kind == "transport" and isinstance(error, OSError) \
                     and (_turn_path() or scheduling_enabled()) \
-                    and wait_for_idle:
-                sent_slot = body["id_slot"]
+                    and wait_for_idle and sent_slot is not None:
                 confirmed = _wait_slot_idle(send, endpoint, sent_slot,
                                             deadline, error_out)
                 if scheduling_enabled():
@@ -1176,12 +1179,12 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
                         llm_slot_schedule.mark_stuck(directory,
                                                      sent_slot)
             return None
-        if status == 200 and scheduling_enabled():
+        if status == 200 and sent_slot is not None and scheduling_enabled():
             # proven usable while the turn still holds the slot lock, so a
             # later call's failure record cannot be erased by this release
             import llm_slot_schedule
             llm_slot_schedule.clear_stuck(os.environ[SCHEDULE_ENV],
-                                          body["id_slot"])
+                                          sent_slot)
     if status != 200 or len(raw) > bounded_http.MAX_RESPONSE_BYTES:
         return {"text": None, "finish_reason": None, "usage": None,
                 "status": status, "rejection": _rejection_kind(status, raw)}
