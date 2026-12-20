@@ -117,9 +117,8 @@ def _without_plans(db, start, end, visits, findings, patient_ids):
         for row in series.of_patient(db, pid):
             if row.get("stopped_at") or row["start_date"] > end or row["end_date"] and row["end_date"] < start:
                 continue
-            days = series.expand(row["rule"], row["weekday"], row["start_date"],
-                                 min(row["end_date"] or end, end), horizon_days=horizon, today=start)
-            if any(start <= day <= end for day in days):
+            days = series.pending_dates(db, row, start, horizon_days=horizon, series_id=row["series_id"])
+            if any(day <= end for day in days):
                 break
         else:
             _finding(findings, "no_visits_in_period", f"no-visit:{pid}:{start}:{end}", [],

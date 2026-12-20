@@ -300,3 +300,28 @@ def test_series_writes_need_an_actor_and_existing_references(db, world):
     created = series.create(db, REGISTRY, values, actor=actor)
     with pytest.raises(ValueError, match="actor_required"):
         series.stop(db, REGISTRY, created["series_id"], expected_version=1, actor=None)
+
+
+def test_weekday_change_cancels_obsolete_occurrences(db, world, monkeypatch):
+    actor, pid = world
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2027-01-01")
+    made = series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                        **_weekly("2027-01-04"), "end_date": "2027-01-17"}, actor=actor)
+    sid = made["series_id"]
+    series.update(db, REGISTRY, sid, {"weekday": 1}, expected_version=1, actor=actor)
+    assert sorted((v["visit_date"], v["status"]) for v in homecare_visits.for_patient(db, pid)) == [
+        ("2027-01-04", "cancelled"), ("2027-01-05", "planned"),
+        ("2027-01-11", "cancelled"), ("2027-01-12", "planned")]
+    assert series.generate(db, REGISTRY, sid, actor=actor)["created"] == 0
+    # Putting the old rule back must not silently leave holes or duplicate cancelled occurrences.
+    series.update(db, REGISTRY, sid, {"weekday": 0}, expected_version=2, actor=actor)
+    visits = homecare_visits.for_patient(db, pid)
+    assert len(visits) == 4
+    assert sorted(v["visit_date"] for v in visits if v["status"] == "planned") == ["2027-01-04", "2027-01-11"]
+    manual = next(v for v in visits if v["visit_date"] == "2027-01-04")
+    homecare_visits.update(db, REGISTRY, manual["visit_id"], {"status": "cancelled"},
+                           expected_version=manual["version"], actor=actor)
+    series.update(db, REGISTRY, sid, {"exceptions": ["2027-01-11"]}, expected_version=3, actor=actor)
+    assert not any(v["status"] == "planned" for v in homecare_visits.for_patient(db, pid))
+    series.update(db, REGISTRY, sid, {"exceptions": []}, expected_version=4, actor=actor)
+    assert [v["visit_date"] for v in homecare_visits.for_patient(db, pid) if v["status"] == "planned"] == ["2027-01-11"]

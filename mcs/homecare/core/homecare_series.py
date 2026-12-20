@@ -125,8 +125,8 @@ def create_tx(db, registry, values, *, actor):
 
 
 def update_tx(db, registry, series_id, values, *, expected_version, actor):
-    """Edit the rule; future planned visits the series wrote and nobody touched since move with it. Past, done,
-    cancelled or hand-edited visits never change (#441 acceptance: 過去実績保護)."""
+    """Move untouched future plans with the rule. Only a cancellation by this rule edit path can be
+    undone here. Past, done, hand-edited or independently cancelled visits never change (#441)."""
     if not db.in_transaction:
         raise RuntimeError("series write outside transaction")
     records.require_actor(db, actor)
@@ -155,13 +155,28 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
     # move the untouched future planned visits onto the new rule's shape
     today = visits.site_today()
     operations = []
-    for visit_row in _future(db, row, today, untouched=True):
+    future = _future(db, row, today, untouched=True)
+    if not future:
+        return {"moved": 0}
+    # Include previously generated visits even if the generation horizon has since shrunk.
+    last = future[-1]["visit_date"]
+    valid = set(expand(cleaned["rule"], cleaned["weekday"], cleaned["start_date"],
+                       min(cleaned["end_date"] or last, last), horizon_days=0, today=last))
+    valid.difference_update(cleaned["exceptions"])
+    for visit_row in future:
+        # Only a previous rule edit can release a date and then put it back. Never
+        # revive manual/absence cancellations or duplicate a moved occurrence.
+        if visit_row["visit_date"] in valid:
+            fields = {"start_time": cleaned["start_time"], "staff_id": staff_id, "kind": kind, "status": "planned"}
+        elif visit_row["status"] == "planned":
+            fields = {"status": "cancelled"}
+        else:
+            continue
         operations.append({"op": "update", "visit_id": visit_row["visit_id"], "expected_version": visit_row["version"],
-                           "values": {"start_time": cleaned["start_time"], "staff_id": staff_id,
-                                      "kind": kind}})
+                           "values": fields})
     for start in range(0, len(operations), batches.MAX_OPERATIONS):
         batches.apply_tx(db, registry, "core.series", operations[start:start + batches.MAX_OPERATIONS],
-                         actor=actor, source={"series_id": series_id})
+                         actor=actor, source={"series_id": series_id, "rule_edit": True})
     return {"moved": len(operations)}
 
 
@@ -169,15 +184,24 @@ def _future(db, rule, today, *, untouched=False):
     """Only visits owned by this rule's patient, even if old rows have an incorrect series link."""
     # The previous automatic edit also raised the version. Follow it only if this same series wrote
     # the exact version still on the visit: a later hand edit, reassignment or undo stays independent.
-    automatic = (
-        "AND (v.version=1 OR EXISTS (SELECT 1 FROM visit_batch_items i JOIN visit_batches b USING(batch_id) "
-        "WHERE i.visit_id=v.visit_id AND i.after_version=v.version AND i.operation='update' "
-        "AND b.kind='core.series' AND b.status='confirmed' AND json_extract(b.source_json,'$.series_id')=v.series_id)) "
-        if untouched else "")
+    fields = "visit_id,version,visit_date,start_time,kind,staff_id"
+    eligible = "status='planned'"
+    if untouched:
+        fields += ",status"
+        eligible = """(v.status='planned' AND v.version=1) OR EXISTS (
+            SELECT 1 FROM visit_batch_items i JOIN visit_batches b USING(batch_id)
+            WHERE i.visit_id=v.visit_id AND i.after_version=v.version AND i.operation='update'
+            AND b.kind='core.series' AND b.status='confirmed' AND json_extract(b.source_json,'$.series_id')=v.series_id
+            AND (v.status='planned' OR (
+                v.status='cancelled' AND json_extract(b.source_json,'$.rule_edit')=1 AND NOT EXISTS (
+                    SELECT 1 FROM visits other WHERE other.series_id=v.series_id AND other.patient_id=v.patient_id
+                    AND other.visit_date=v.visit_date AND other.visit_id!=v.visit_id
+                )
+            ))
+        )"""
     return [dict(row) for row in db.execute(
-        "SELECT visit_id,version,visit_date,start_time,kind,staff_id FROM visits v "
-        "WHERE series_id=? AND patient_id=? AND status='planned' AND visit_date>=? "
-        + automatic + "ORDER BY visit_date,start_time,visit_id", (rule["series_id"], rule["patient_id"], today))]
+        f"SELECT {fields} FROM visits v WHERE series_id=? AND patient_id=? AND visit_date>=? AND ({eligible}) "
+        "ORDER BY visit_date,start_time,visit_id", (rule["series_id"], rule["patient_id"], today))]
 
 
 def _generation_dates(db, registry, rule, today, *, series_id=None, horizon_days=None):
@@ -185,6 +209,11 @@ def _generation_dates(db, registry, rule, today, *, series_id=None, horizon_days
         horizon_days = homecare_settings.value(db, registry, "core.schedule.generation_horizon_days")
         if horizon_days is None:
             raise ValueError("invalid_fields")
+    return pending_dates(db, rule, today, horizon_days=horizon_days, series_id=series_id)
+
+
+def pending_dates(db, rule, today, *, horizon_days, series_id):
+    """Return rule dates still available for generation in the requested window."""
     excluded = set()
     if series_id is not None:
         excluded.update(r[0] for r in db.execute(
