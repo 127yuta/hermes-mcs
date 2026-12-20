@@ -11818,11 +11818,18 @@ async function checkCooperationScreens() {
   button(main, "合成 花子").onclick();
   assert.equal(JSON.stringify(moves), JSON.stringify([["patients", {patient: 1, tab: "edit", section: "cooperation"}]]));
   // A row outside the chosen patient range says so instead of offering a link that cannot open.
+  assert.ok(button(main, "確認文を写す"), "the whole-office launch offers the settlement copy");
+  assert.ok(button(main, "実績報告の下書きを写す"), "the whole-office launch offers the report copy");
   run('hc.scope = "mine"; hc.scopeResolved = {patients: [], projects: []}');
   await run('showCooperationScreen({month: "2026-11"})'); await settle();
   assert.match(content(main), /合成 花子[\s\S]*（選んだ範囲の外）/);
   assert.ok(button(main, "全体に切り替えて開く"));
   assert.equal(button(main, "合成 花子"), null);
+  // Office-wide copy buttons that the scope guard would refuse are notes in a scoped launch (#1206).
+  assert.equal(button(main, "確認文を写す"), null);
+  assert.equal(button(main, "実績報告の下書きを写す"), null);
+  assert.match(content(main), /精算の確認文は事業所全体の文書のため、範囲を限定した閲覧では写せません/);
+  assert.match(content(main), /実績報告の下書きは事業所全体の文書のため、範囲を限定した閲覧では写せません/);
   run('hc.scope = "all"; hc.scopeResolved = null');
   sandbox.setScreen = savedSetScreen;
   // A refused clipboard write leaves the fetched text selectable by hand.

@@ -7,12 +7,14 @@
     "対象は pharmacy/missing-starts・pending-periods・usage-review・holiday-prep・expected-overdue・cooperation/cases・cooperation/incidents・cooperation/enrollments・cooperation/settlement です。",
     "絞り込みは SQL で行うため、件数の上限やページの境界は従来どおり正しく数えられます。",
     "範囲外の行を落とすだけで、範囲内の行の内容・並び順に変更はありません。",
-    "精算の確認文と実績報告の写しは事業所全体の文書のため、制限した起動では作れません（一部だけの文書が月全体に見えるのを防ぐため）。事業所全体の起動では従来どおり作れます。"
+    "精算の確認文と実績報告の写しは事業所全体の文書のため、制限した起動では作れません（一部だけの文書が月全体に見えるのを防ぐため）。事業所全体の起動では従来どおり作れます。",
+    "制限した起動の精算・報告の画面では、使えない「確認文を写す」「実績報告の下書きを写す」のボタンを出さず、事業所全体の文書である旨の説明を表示します。"
   ],
   "refs": [
     "mcs/homecare/core/homecare_links.py",
     "mcs/homecare/pharmacy/pharmacy_api.py",
     "mcs/homecare/pharmacy/pharmacy_cooperation.py",
-    "tests/homecare/test_patient_scope_guard.py"
+    "tests/homecare/test_patient_scope_guard.py",
+    "mcs/views/local_chat/pharmacy_cooperation.js"
   ]
 }
