@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "チャットの初回表示を高速化",
+  "summary": "チャットを開いたとき、最新の投稿と返信を既存の時刻索引から読み込めるようにしました。閲覧範囲や表示順は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["時刻が不明な投稿と最小の時刻が混在し、表示順に影響する場合は従来の並べ方で取得します。"],
+  "refs": ["mcs/views/mcs_view.py", "tests/views/test_chat_first_page_index.py"]
+}
