@@ -15904,6 +15904,63 @@ async function checkCollabWriteSafety(run) {
   }
 }
 
+async function checkCollabSearchConsistency(run) {
+  const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged;
+  const state = run("collabState"), previous = {...state};
+  const model = run("hc"), previousScope = {scope: model.scope, scopeResolved: model.scopeResolved};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    sandbox.collabChanged = () => {};
+    run("resetTaskFilters(); resetMessageFilters()");
+    for (const section of ["tasks", "messages"]) {
+      Object.assign(state, {tab: section, focusId: null});
+      let complete = false;
+      sandbox.api = async () => complete ? {items: [], counts: {}} : {counts: {}};
+      await run("mountCollabFeed")(host, section);
+      assert.doesNotMatch(content(host), /該当する.+はありません/);
+      assert.match(content(host.querySelector(".feed-notice")), /再読み込み/);
+      complete = true;
+      await host.querySelector(".feed-notice").querySelector("button").onclick();
+      assert.match(content(host), /該当する.+はありません/);
+    }
+
+    const task = {task_id: 88, title: "合成", detail: "本文", patient_id: 12, status: "in_progress",
+      priority: "normal", assignee_staff_id: 1, version: 1, comments: [], checklist: []};
+    const fitsTask = run("taskMatchesActiveFilters"), fitsMessage = run("messageMatchesActiveFilters");
+    state.taskQuery = state.msgQuery = "合成 本文";
+    assert.equal(fitsMessage({title: "合成", body: "本文"}), false);
+    assert.equal(fitsTask(task), false);
+    assert.equal(fitsTask({...task, checklist: [{text: "合成"}, {text: "本文"}]}), false);
+    state.taskQuery = state.msgQuery = "a_50%\\";
+    assert.ok(fitsMessage({body: "合成 A_50%\\"}));
+    assert.ok(fitsTask({...task, checklist: [{text: "A_50%\\"}]}));
+    assert.equal(fitsTask({...task, title: "AX500"}), false);
+    state.msgQuery = "Ä";
+    assert.equal(fitsMessage({title: "ä"}), false);
+
+    Object.assign(model, {scope: "person:12", scopeResolved: {patients: [12], projects: []}});
+    Object.assign(state, {tab: "tasks", focusId: null, taskScopeOnly: true, taskQuery: "合成"});
+    const calls = [];
+    sandbox.api = async (path, params) => {
+      calls.push(params);
+      return params.overview ? {counts: {total_open: params.scope ? 0 : 9}} : {items: [task], counts: {total_open: 1}};
+    };
+    sandbox.hcPost = async () => ({record: {...task, version: 2, status: "done"}});
+    await run("mountCollabFeed")(host, "tasks", {patient_id: 12, name: "合成患者"});
+    await host.querySelectorAll("button").find(b => content(b).trim() === "完了にする").onclick();
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1].overview);
+    assert.ok(calls.every(params => params.scope === "person:12" && params.patient === 12));
+    assert.equal(host.querySelectorAll(".feed-count").at(-1).textContent, "0");
+  } finally {
+    host.remove();
+    sandbox.api = api; sandbox.hcPost = post; sandbox.collabChanged = changed;
+    Object.assign(state, previous);
+    Object.assign(model, previousScope);
+  }
+}
+
 async function checkFeedWriteOrder(run) {
   const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged;
   const state = run("collabState"), previous = {...state};
@@ -15979,6 +16036,7 @@ async function checkTenantCollabAndNotifications() {
     await checkCollabComposer(run);
     await checkCollabWriteSafety(run);
     await checkFeedWriteOrder(run);
+    await checkCollabSearchConsistency(run);
 
     // The notification count has its own poll. Do not wait for the task counters or reuse another actor's unread.
     const saves = run("({page:hc.page, actor:notifState.actor, unread:notifState.unreadTotal})");

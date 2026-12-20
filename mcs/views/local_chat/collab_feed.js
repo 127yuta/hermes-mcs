@@ -164,6 +164,10 @@ function feedControls(isTask, composer, change, canChange = () => true) {
   return {bar: el("div", null, "feed-controls", composer, search.form, groups), sync, showCounts};
 }
 
+function taskFeedScope(params) {
+  return collabState.taskScopeOnly && hc.scope && hc.scope !== "all" ? scopeParams(params) : params;
+}
+
 function feedQuery(isTask) {
   const s = collabState;
   if (isTask) {
@@ -173,7 +177,7 @@ function feedQuery(isTask) {
       due_bucket: s.taskDueBucket || null, sort: s.taskSort !== "default" ? s.taskSort : null,
       bookmarked: s.taskBookmarkedOnly ? "1" : null, q: s.taskQuery,
     };
-    return s.taskScopeOnly && hc.scope && hc.scope !== "all" ? scopeParams(params) : params;
+    return taskFeedScope(params);
   }
   return {channel: s.msgChannel, limit: 30, q: s.msgQuery, mentions: s.msgMentionsOnly ? "1" : null,
     unacked: s.msgUnackedOnly ? "1" : null, unresolved: s.msgUnresolvedOnly ? "1" : null,
@@ -613,7 +617,7 @@ function mountCollabFeed(container, section, patient = null) {
   async function refreshCounts() {
     const req = ++countRequest;
     try {
-      const data = await api("hc/tasks", {actor, overview: "1", ...(patient && {patient: patient.patient_id})});
+      const data = await api("hc/tasks", taskFeedScope({actor, overview: "1", ...(patient && {patient: patient.patient_id})}));
       if (active() && countRequest === req) controls.showCounts(data.counts);
     } catch {
       if (active() && countRequest === req) controls.showCounts(null);
@@ -675,6 +679,11 @@ function mountCollabFeed(container, section, patient = null) {
     if (showLoading) {
       rememberEntry();
       rows.clear();
+      if (isTask) {
+        countRequest++;
+        controls.showCounts(null);
+        syncBulkBar();
+      }
       showCard(null);
       list.replaceChildren(buildLoadingSkeleton(3, {compact: true, label: label + "を読み込んでいます…"}));
     } else if (spinner) container.prepend(spinner);
@@ -684,7 +693,8 @@ function mountCollabFeed(container, section, patient = null) {
       if (append) params.before = before;
       const data = await api("hc/" + section, params, {signal});
       if (!current()) return;
-      const page = data.items || [];
+      if (!Array.isArray(data?.items)) throw new Error(label + "の一覧を取得できませんでした。");
+      const page = data.items;
       if (!page.every(inScope)) throw new Error("一覧の患者を照合できませんでした。");
       const target = !append && focus && !page.some(item => itemId(item) === focus);
       let linked = null;

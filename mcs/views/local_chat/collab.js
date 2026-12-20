@@ -684,17 +684,20 @@ function buildReactionBar(message, reload) {
   return bar;
 }
 
+function collabSearchMatches(query, fields) {
+  // Match the API's literal SQLite LIKE per field, including its ASCII-only case folding.
+  const fold = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
+  const needle = fold(query.trim());
+  return fields.some(value => typeof value === "string" && fold(value).includes(needle));
+}
+
 function messageMatchesActiveFilters(msg) {
   if (collabState.msgChannel && msg.channel !== collabState.msgChannel) return false;
   if (collabState.msgMentionsOnly && !msg.mentioned_me) return false;
   if (collabState.msgUnackedOnly && (msg.author_staff_id === hc.actor || msg.acked_by_me)) return false;
   if (collabState.msgUnresolvedOnly && !(msg.needs_resolution && !msg.resolved)) return false;
   if (collabState.msgBookmarkedOnly && !msg.bookmarked) return false;
-  if (collabState.msgQuery) {
-    const q = collabState.msgQuery.toLowerCase();
-    const hay = `${msg.title || ""} ${msg.body || ""} ${msg.patient_name || ""}`.toLowerCase();
-    if (!hay.includes(q)) return false;
-  }
+  if (collabState.msgQuery && !collabSearchMatches(collabState.msgQuery, [msg.title, msg.body, msg.patient_name])) return false;
   return true;
 }
 
@@ -1265,12 +1268,9 @@ function taskMatchesActiveFilters(task) {
     if (!allowed) return false;
   }
   if (collabState.taskBookmarkedOnly && !task.bookmarked) return false;
-  if (collabState.taskQuery) {
-    const q = collabState.taskQuery.toLowerCase();
-    const checks = (task.checklist || []).map(i => i.text || "").join(" ");
-    const hay = `${task.title || ""} ${task.detail || ""} ${task.patient_name || ""} ${task.assignee_name || ""} ${checks}`.toLowerCase();
-    if (!hay.includes(q)) return false;
-  }
+  if (collabState.taskQuery && !collabSearchMatches(collabState.taskQuery, [
+    task.title, task.detail, task.patient_name, task.assignee_name, ...(task.checklist || []).map(item => item.text),
+  ])) return false;
   return true;
 }
 
