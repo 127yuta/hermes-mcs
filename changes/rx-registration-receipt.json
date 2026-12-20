@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "同じ処方の再送による二重登録を防止",
+  "summary": "受付済みの処方を同じ依頼番号で再送しても、登録と服用期間の確定は1回だけ行います。",
+  "details": [
+    "処方登録の応答を在宅台帳に24時間保持します。再送では操作者、権限、参照範囲、登録内容が一致するかを確認します。",
+    "登録後に訂正や取消があった場合は現在の記録を確認する必要があります。保持期限を過ぎた番号は再登録に使えません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_write_requests.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "tests/homecare/test_pharmacy_create_once.py"
+  ]
+}

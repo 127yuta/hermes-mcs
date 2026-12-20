@@ -1202,7 +1202,11 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
         return spec["handler"](db, body, op, ctx)
     module, _, sub_op = op.partition("/")
     if sub_op:
-        return registry.module(module).api.write(db, sub_op, body, actor=body.get("actor"), registry=registry)
+        api = registry.module(module).api
+        if op in homecare_write_requests.DATED_MODULE_OPS and "request_key" in body:
+            return api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
+                             staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
+        return api.write(db, sub_op, body, actor=body.get("actor"), registry=registry)
     raise ValueError("bad_request")
 
 

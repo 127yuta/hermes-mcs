@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import homecare_locations
 import homecare_registry
-from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, unknown_fields
+import homecare_write_requests
+from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
 from homecare_store import Conflict, transaction
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
 import pharmacy_drug_search as drug_search
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
+import pharmacy_staff
 import pharmacy_supply
 import pharmacy_usage as usage_rules
 import pharmacy_usage_master as usage_master
@@ -584,11 +586,11 @@ READS = {
 
 
 
-def write(db, op, body, *, actor, registry=None):
+def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
     """POST api/hc/pharmacy/<op>; one registry entry per op (#933)."""
     spec = WRITES.get(op)
     if spec is not None:
-        ctx = homecare_registry.context(registry=registry, actor=actor)
+        ctx = homecare_registry.context(registry=registry, actor=actor, staff_id=staff_id, allowed=allowed)
         return spec["handler"](db, body, op, ctx)
     raise ValueError("bad_request")
 
@@ -769,6 +771,30 @@ def _allergies_review(body):
 
 
 def _write_prescription_create(db, body, op, ctx):
+    """Recheck the caller on every attempt. Never replay a subsequently edited or voided record."""
+    if "request_key" not in body:
+        return _register_prescription(db, body, ctx)
+    actor, staff_id = ctx.actor, ctx.staff_id
+    if (staff_id is not None and (type(staff_id) is not int or staff_id != actor)
+            or "actor" in body and (type(body["actor"]) is not int or body["actor"] != actor)):
+        raise ValueError("actor_required")
+    with transaction(db):
+        if body.get("confirm_periods") is True:
+            pharmacy_staff.require_pharmacist(db, actor, ctx.registry)
+        else:
+            require_actor(db, actor)
+        answer = homecare_write_requests.once(
+            db, "pharmacy/" + op, {**body, "actor": actor},
+            lambda clean: _register_prescription(db, clean, ctx), staff_id=staff_id, allowed=ctx.allowed)
+        record = answer["record"]
+        if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=? "
+                          "AND version=? AND voided_at IS NULL",
+                          (record["prescription_id"], record["patient_id"], record["version"])).fetchone():
+            raise Conflict("version_conflict")
+        return answer
+
+
+def _register_prescription(db, body, ctx):
     """A registration; with ``confirm_periods`` a pharmacist's registration and confirmation in one transaction.
 
     The confirmation is refused as a whole (pharmacist_required, a missing start): no registration is left behind.
