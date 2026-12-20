@@ -446,6 +446,9 @@ function rxGrid(record, options = {}) {
       } catch {
         if (turn !== readTurn) return;
         lastRead = null;
+        // The kind the usage before gave is not this usage's: it leaves, as with a usage that reads as nothing.
+        rp.usageKind = "";
+        rp.decide();
         usageNote.textContent = "用法を読み取れませんでした。内訳を確かめて入れてください。";
       }
     };
@@ -474,6 +477,8 @@ function rxGrid(record, options = {}) {
     };
     const choose = item => {
       closeChoices();
+      // What the usage before filled leaves first, so the chosen one fills its own breakdown; typed values stay.
+      invalidate();
       usage.value = item.text;
       lastRead = readKey(item.text);
       readTurn++;
@@ -489,7 +494,7 @@ function rxGrid(record, options = {}) {
       if (coded) Object.assign(params, {code_system: coded.dataset.system, drug_code: coded.dataset.code});
       try {
         const data = await api("hc/pharmacy/usage-candidates", params);
-        if (turn !== candidateTurn || !rp.isConnected) return;
+        if (turn !== candidateTurn || !rp.isConnected) return false;
         items = data.items || [];
         choices.replaceChildren(...items.map((item, index) => {
           const source = {previous: "前回", frequent: "よく使う"}[item.source];
@@ -502,8 +507,11 @@ function rxGrid(record, options = {}) {
           return option;
         }));
         usage.setAttribute("aria-expanded", String(items.length > 0));
+        return true;
       } catch {
-        if (turn === candidateTurn) usageNote.textContent = "用法の候補を読み込めませんでした。用法は文字のまま入れられます。";
+        if (turn !== candidateTurn) return false;
+        usageNote.textContent = "用法の候補を読み込めませんでした。用法は文字のまま入れられます。";
+        return true;
       }
     };
     const typed = () => {
@@ -552,8 +560,9 @@ function rxGrid(record, options = {}) {
         if (candidateTimer) clearTimeout(candidateTimer);
         candidateTimer = null;
         const typedNow = usage.value;
-        candidates(usage.value.trim()).then(() => {
-          if (!rp.isConnected || usage.value !== typedNow) return;
+        // Only the latest answer takes the number: an older one (Enter pressed twice) leaves the list to the newer.
+        candidates(usage.value.trim()).then(latest => {
+          if (!latest || !rp.isConnected || usage.value !== typedNow) return;
           const item = byNumber(items);
           if (item) choose(item); else closeChoices();
           // The staff may have gone on meanwhile: the focus moves only from the usage field.
@@ -593,7 +602,8 @@ function rxGrid(record, options = {}) {
     // A read answers for the first drug and its dose: a change of either drops what it filled and any read on its way.
     const dropRead = () => {readTurn++; dropDaily(); lastRead = null;};
     // A row leaving the rp (moved, joined or taken out) takes no daily amount read for this rp's usage.
-    rp.release = row => {if (autoDaily?.row === row) dropDaily();};
+    // The daily amount a read filled leaves with its drug; the read goes too, so a drug brought back is read again.
+    rp.release = row => {if (autoDaily?.row === row) {dropDaily(); lastRead = null;}};
     let firstDrug = null;
     // The drugs of the rp changed (one taken out, moved, split off or restored): the kind and the read follow them.
     rp.drugsChanged = () => {
@@ -831,7 +841,7 @@ function rxGrid(record, options = {}) {
         const next = left ? rowsOf(left)[Math.min(index, rowsOf(left).length - 1)] : rps()[Math.min(at, rps().length - 1)]?.querySelector(".rx-drug");
         (next?.inputs.drug_name || undoBar.querySelector("button"))?.focus();
       }},
-      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, run: () => {grid.joinPrevious(rp); back.focus();}},
+      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, run: () => joinInto(rp, back)},
       {label: "ここから下を新しい剤に分ける", hint: "S", keys: ["s", "S"], disabled: index < 1, run: () => {grid.split(row); back.focus();}},
       {label: "別の剤へ移す", hint: "M", keys: ["m", "M"], run: () => openMoveMenu(row, back)},
       {label: "詳細を開く", hint: "D", keys: ["d", "D"], run: () => {rp.detail.hidden = false; row.more.daily_quantity.focus();}},
@@ -857,10 +867,16 @@ function rxGrid(record, options = {}) {
       }},
       {label: "区分を選ぶ", hint: "K", keys: ["k", "K"], run: () => {rp.inputs.line_kind.hidden = false; rp.applyKind(); rp.inputs.line_kind.focus();}},
       {label: "薬剤を足す", hint: "O", keys: ["o"], disabled: grid.full(), run: () => grid.insertRow(rp)?.inputs.drug_name.focus()},
-      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, run: () => {grid.joinPrevious(rp); back.focus();}},
+      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, run: () => joinInto(rp, back)},
     ];
     grid.menu.show(rp.usageRow.querySelector(".rx-c-op"), "rx-menu", `${rp.getAttribute("aria-label")}の操作`, items, back,
       rp.usageRow.querySelector(".rx-op"));
+  }
+  // Joined, an rp's own fields are gone: the focus goes to the usage of the rp it joined when it came from them.
+  function joinInto(rp, back) {
+    const target = rps()[rps().indexOf(rp) - 1];
+    grid.joinPrevious(rp);
+    (back?.isConnected ? back : target?.inputs.usage)?.focus();
   }
   grid.openRowMenu = openRowMenu;
   grid.openRpMenu = openRpMenu;
