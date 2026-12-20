@@ -393,7 +393,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     doButton.disabled = true;
     try {
       const data = await api("hc/pharmacy/prescriptions", {patient: patientId, previous: "1"});
-      if (!form.isConnected) return;
+      if (!form.isConnected || current) return;
       setSources(data);
       const retried = retrySources;
       retrySources = false;
@@ -405,7 +405,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         else message.textContent = "前回の処方が変わりました。" + sourceAdvice();
       }
     } catch {
-      if (!form.isConnected) return;
+      if (!form.isConnected || current) return;
       retrySources = true;
       doButton.disabled = false;
       doButton.lastChild.textContent = "読み込めませんでした。もう一度読み込む";
@@ -420,10 +420,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     doButton.lastChild.textContent = !open.length ? none : open.length === 1 ? doLabel(open[0]) : `処方元 ${open.length}か所から選ぶ`;
     doButton.setAttribute("aria-label", open.length ? `前回Do　${doButton.lastChild.textContent}` : `前回Do（${none}）`);
   };
-  // One source is read at a time: a second choice while one reads is not taken.
+  // A continuation can still be loading its source list when a manual registration finishes.
+  // The same form is now an editor. Never start a copy into a saved or saving record.
   let doReading = false;
+  const canCopy = () => !doReading && !busy && !current && form.isConnected;
   const doFrom = async source => {
-    if (doReading) return;
+    if (!canCopy()) return;
     const actor = hc.actor;
     // Anything typed by hand is asked about first: the drugs, and the heading 前回Do writes over (the received time
     // the screen filled is not the staff's own).
@@ -433,11 +435,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
       fields: [identity(), ["前回Do", doLabel(source)]],
       description: "入れた剤と薬剤、医療機関・診療科・処方医・定期/臨時・メモを、前回の処方の内容に置き換えます。処方日は空欄になります。",
       accept: "置き換える"})) return;
-    if (!form.isConnected || actor !== hc.actor) return;
-    if (doReading) return;
+    if (!canCopy() || actor !== hc.actor) return;
     // What the read is laid over: the rows as typed (every edit counts) and the record as saved (a save while it reads
     // makes the rows a saved prescription, which 前回Do never replaces).
-    const generation = edits, savedAs = current, selected = ledgerPatient(patientId);
+    const generation = edits, selected = ledgerPatient(patientId);
     message.textContent = "前回の処方を読み込んでいます…";
     doReading = true;
     doButton.disabled = true;
@@ -447,7 +448,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         api("hc/patient", {patient: patientId})]);
       const previous = found?.items?.[0];
       if (!form.isConnected) return;
-      if (current !== savedAs) {
+      if (current) {
         message.textContent = "読み込むあいだに処方を保存したので、前回Do を写していません。";
         return;
       }

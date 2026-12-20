@@ -20954,6 +20954,41 @@ async function checkPrescriptionTotalBadInput() {
 
 // Review (CodeRabbit, third pass) 2026-12-20: 前回Do answered after the prescription was saved is not laid over the saved form.
 async function checkPrescriptionDoAfterSave() {
+  // The source list for 続けて…をDo can arrive after the new workspace was filled by hand.
+  for (const pending of ["review", "saved"]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const previous = rxPreviousRecord();
+      let release, decide;
+      const page = {items: [previous], more: false, previous: [previous]};
+      h.answers["hc/pharmacy/prescriptions"] = params => params.id ? page :
+        new Promise(resolve => {release = () => resolve(page);});
+      const form = h.run("rxForm")(1, null, () => {throw new Error("synthetic reload failure");}, {doFrom: previous});
+      await settle();
+      const drug = () => form.querySelector('[name="drug_name"]');
+      h.type(form, "入力薬A", drug());
+      h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+      if (pending === "review") h.review(() => new Promise(resolve => {decide = resolve;}));
+      const registration = form.onsubmit({preventDefault() {}});
+      await settle();
+      const accept = decide;
+      release();
+      await settle();
+      assert.equal(h.reviews.length, 1, "a delayed list must not start a second decision");
+      assert.equal(h.reads.some(([kind, params]) => kind === "hc/pharmacy/prescriptions" && params.id), false);
+      if (pending === "review") accept(true);
+      await registration; await settle();
+      assert.equal(h.created().length, 1);
+      assert.match(content(form), /保存しました。画面を読み直せませんでした/);
+      assert.equal(drug().value, "入力薬A");
+      h.review(() => true);
+      h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+      await form.onsubmit({preventDefault() {}}); await settle();
+      assert.equal(h.updated()[0][1].id, 50);
+      assert.equal(h.updated()[0][1].values.lines[0].drug_name, "入力薬A");
+    } finally {h.restore();}
+  }
+
   const h = rxWorkspaceHarness();
   try {
     const previous = rxPreviousRecord();
