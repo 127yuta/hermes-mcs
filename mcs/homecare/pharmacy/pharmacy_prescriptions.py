@@ -260,8 +260,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
             # Never across patients (#1084): a wrong-patient void is entered again for the right patient.
             raise ValueError("copy_not_allowed")
         # A copy must not silently flatten a structured prescription on an older screen.
-        if _rp_form(origin):
-            _check_carry_over(origin, values)
+        _check_carry_over(origin, values, copying=True)
     row["entry_method"] = "copy" if copied_from is not None else "manual"
     now = time.time()
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
@@ -313,7 +312,29 @@ def _rp_form(record):
     return any(line["rp_no"] is not None for line in record["lines"]) or bool(record["prep_groups"] or record["mixes"])
 
 
-def _check_carry_over(before, values):
+def _check_line_fields(previous, lines):
+    """A retained drug must carry its 0020 fields even without an Rp number.
+
+    Lines have no stable id. Count explicit fields per drug and kind, allowing for added, removed or
+    reordered rows. Never transfer a missing instruction to another line. An explicit blank clears it.
+    """
+    fields = ("times", "total_quantity", "total_unit", "route", "administration",
+              "pack_exclusion", "pack_exclusion_note", "kind_source")
+    for name, kind in {(line["drug_name"], line["line_kind"]) for line in previous}:
+        old = [line for line in previous if line["drug_name"] == name and line["line_kind"] == kind]
+        required = {field for field in fields if any(line[field] for line in old)}
+        if not required:
+            continue
+        sent = [line for line in lines if isinstance(line, dict) and isinstance(line.get("drug_name"), str)
+                and line["drug_name"].strip() == name and line.get("line_kind", kind) == kind]
+        removed = max(0, len(old) - len(sent))
+        for field in required:
+            supplied = sum(field in line or (field == "times" and line.get("days") is not None) for line in sent)
+            if supplied + removed < sum(bool(line[field]) for line in old):
+                raise ValueError("stale_client")
+
+
+def _check_carry_over(before, values, *, copying=False):
     """What an update takes over from before (the table of design 2.8), judged on what was sent.
 
     No lines: everything carries over. Lines with rp numbers: groups and mixes are sent too, never filled from
@@ -323,10 +344,11 @@ def _check_carry_over(before, values):
         return
     if any(isinstance(line, dict) and line.get("rp_no") is not None for line in lines):
         missing = [key for key in ("prep_groups", "mixes") if key not in values]
-        if missing:
+        if missing and (not copying or _rp_form(before)):
             raise InvalidFields(missing)
     elif _rp_form(before):
         raise ValueError("stale_client")
+    _check_line_fields(before["lines"], lines)
 
 
 def draft(db, values, *, prescription_id=None):

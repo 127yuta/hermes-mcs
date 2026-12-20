@@ -462,6 +462,48 @@ def test_invalid_nested_input_reports_the_field(ledger, section, field, value):
     assert not rx.for_patient(db, pid)
 
 
+@pytest.mark.parametrize("details, missing", [
+    ({"line_kind": "prn", "times": 10}, ("times",)),
+    ({"line_kind": "topical", "total_quantity": 5, "total_unit": "g"}, ("total_quantity", "total_unit")),
+    ({"line_kind": "injection", "route": "intravenous", "administration": "合成指示"}, ("administration",)),
+    ({"line_kind": "regular", "pack_exclusion": "light", "pack_exclusion_note": "合成補足"}, ("pack_exclusion_note",)),
+])
+def test_saved_details_cannot_disappear_on_unnumbered_lines(ledger, details, missing):
+    db, actor, pid = ledger
+    line = {"drug_name": "合成薬", "days": None, **details}
+    made = rx.create(db, _new(pid, [line]), actor=actor)
+    rid = made["prescription_id"]
+    stale = {key: value for key, value in line.items() if key not in missing}
+    values = {"lines": [stale]}
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.draft(db, values, prescription_id=rid)
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.update(db, rid, values, expected_version=made["version"], actor=actor)
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.create(db, _new(pid, [stale], copied_from=rid), expected_source_version=made["version"], actor=actor)
+    assert rx.for_patient(db, pid) == [made]
+    cleared = {**line, **{key: NEW_DEFAULTS[key] for key in missing}}
+    edited = rx.update(db, rid, {"lines": [cleared]}, expected_version=made["version"], actor=actor)
+    assert all(edited["lines"][0][key] == NEW_DEFAULTS[key] for key in missing)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        rx.update(db, rid, values, expected_version=made["version"], actor=actor)
+    assert rx.prescription(db, rid) == edited
+
+
+def test_unnumbered_counts_allow_days_and_explicit_row_changes(ledger):
+    db, actor, pid = ledger
+    line = {"drug_name": "合成薬", "line_kind": "prn"}
+    other = {"drug_name": "合成薬", "line_kind": "regular", "days": 7}
+    made = rx.create(db, _new(pid, [{**line, "times": 5}, other, {**line, "times": 8}]), actor=actor)
+    rid = made["prescription_id"]
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.update(db, rid, {"lines": [other, {**line, "times": 8}, line]}, expected_version=1, actor=actor)
+    edited = rx.update(db, rid, {"lines": [other, {**line, "days": 8}]}, expected_version=1, actor=actor)
+    assert [(row["days"], row["times"]) for row in edited["lines"]] == [(7, None), (None, 8)]
+    changed = rx.update(db, rid, {"lines": [other]}, expected_version=edited["version"], actor=actor)
+    assert changed["lines"] == [edited["lines"][0]]
+
+
 def test_copy_cannot_silently_flatten_an_rp_prescription(ledger):
     db, actor, pid = ledger
     group = {"group_no": 1, "kind": "separate", "positions": [1]}
