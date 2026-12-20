@@ -17295,9 +17295,67 @@ async function checkPrescriptionOutlookComparison() {
     await settle();
     assert.equal(answers.length, 4);
     assert.equal(answers[3][0].id, 7, "an edited prescription is compared as its save will be");
+    // Review 2026-12-20 (medium 1): a correction is previewed as it is saved — the id, never the patient (the server
+    // refuses a patient in the values of a correction, and the outlook would only say it could not compare).
+    assert.ok(!Object.hasOwn(answers[3][0].values, "patient_id"), "a correction's preview sends no patient, as its update does");
     answers[3][1]({ok: true, data: compared});
     await settle();
     h.run("trackEditor")(edit, false);
+  } finally {h.restore();}
+}
+
+// Review 2026-12-20 (medium 2, #1122 check 12 on the rp table): a problem link reaches a field in a closed rp detail
+// row — the row opens; and the period confirmation (#1122 check 9) is one reviewed write, offered only when every
+// line has its start.
+async function checkPrescriptionProblemLinkAndConfirmation() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const form = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+    await settle();
+    const rp = rxRps(form)[0];
+    rp.inputs.started_on.value = "2026-12-10";
+    rp.inputs.ended_on.value = "2026-12-01";
+    rp.detail.hidden = true;
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.posts.filter(([path]) => path.endsWith("prescription.update")).length, 0, "nothing is saved with a problem");
+    const link = find(form, node => node.tagName === "button" && node.textContent.includes("終了日には開始日以降の日付を入力してください。"));
+    assert.ok(link, "the problem is listed as a link");
+    assert.equal(rp.detail.hidden, true);
+    link.onclick();
+    assert.equal(rp.detail.hidden, false, "the link opens the closed detail row of the rp");
+    assert.equal(document.activeElement, rp.inputs.ended_on, "and moves to the field");
+    h.run("trackEditor")(form, false);
+
+    // The confirmation: one review, one write of confirm-periods, and the result said.
+    const confirms = [];
+    h.writes["pharmacy/prescription.confirm-periods"] = sent => {confirms.push(sent); return {ok: true, data: {record: {}}};};
+    let reloads = 0;
+    const waiting = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+    const saved = h.run("rxForm")(1, waiting, async () => {reloads++;});
+    await settle();
+    const status = saved.querySelector(".rx-period-status");
+    const go = find(status, node => node.tagName === "button" && node.textContent === "服用期間を確定する（薬剤師）");
+    assert.ok(go && !go.hidden, "a pharmacist is offered the confirmation when every line has its start");
+    const reviewsBefore = h.reviews.length;
+    await go.onclick();
+    await settle();
+    assert.deepEqual(h.reviews.slice(reviewsBefore).map(review => [review.title, review.accept]),
+      [["保存済みの服用期間を確認", "服用期間を確定"]], "one review before the confirmation");
+    assert.equal(confirms.length, 1, "the acceptance writes the confirmation once");
+    assert.deepEqual([confirms[0].id, confirms[0].expected_version], [7, 3]);
+    assert.match(content(status), /服用期間を確定しました/);
+    assert.equal(reloads, 1);
+
+    // A line without its start: guidance with the count, and no confirmation button.
+    const partial = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+    partial.lines[3].started_on = null;
+    const missing = h.run("rxForm")(1, partial, () => {});
+    await settle();
+    const guidance = missing.querySelector(".rx-period-status");
+    assert.match(content(guidance), /残り1件/);
+    assert.equal(find(guidance, node => node.tagName === "button" && node.textContent.includes("服用期間を確定")), null,
+      "no confirmation while a start is missing");
   } finally {h.restore();}
 }
 
@@ -18007,6 +18065,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDailyAndKind", checkPrescriptionDailyAndKind);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMenusAndPanels", checkPrescriptionMenusAndPanels);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOutlookComparison", checkPrescriptionOutlookComparison);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionProblemLinkAndConfirmation", checkPrescriptionProblemLinkAndConfirmation);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");
