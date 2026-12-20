@@ -221,6 +221,9 @@ def _check_value(f, value):
     if f.type == "number":
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return "数値でない"
+        # 整数は常に有限。float への変換は巨大な整数で OverflowError になるため、有限の検査は浮動小数だけに行う。
+        if isinstance(value, int):
+            return ""
         return "" if math.isfinite(value) else "有限でない"
     if f.type == "boolean":
         return "" if isinstance(value, bool) else "真偽でない"

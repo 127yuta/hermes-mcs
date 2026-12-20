@@ -164,6 +164,7 @@ def test_number_fields_reject_nan_and_infinity():
         reject(lambda bad=bad: c.read_instance("pharmacy.care_plan", 1, {**base, "coverage_ratio": bad}),
                "invalid_instance")
     assert c.read_instance("pharmacy.care_plan", 1, {**base, "coverage_ratio": 0.1})["coverage_ratio"] == 0.1
+    assert c.read_instance("pharmacy.care_plan", 1, {**base, "coverage_ratio": 10 ** 309})["coverage_ratio"] == 10 ** 309
 
 
 def test_subject_errors_never_embed_input_values():
