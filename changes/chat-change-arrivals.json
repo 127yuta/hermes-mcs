@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "変化別で新着を残し、更新帯から該当投稿を開く",
+  "summary": "変化別を先頭で見ていても新着の通知は残ります。更新帯を押すと投稿順に切り替わり、新着を確認できます。",
+  "details": [
+    "絞り込み中は件数不明の表示を保ち、読み込み範囲外の通知と絞り込み対象外を区別します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/chat.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

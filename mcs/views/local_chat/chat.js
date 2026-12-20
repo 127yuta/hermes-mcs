@@ -2142,6 +2142,7 @@ function chatDiffTally(diff) {
 }
 // Roots and replies have separate cursors but share one chronological list.
 function chatDiffSeenTop(cs) {
+  if (cs.feed && cs.feedView === "change") return;
   const diff = cs.pendingDiff;
   // A restarted window has no exact overlap. A retained reply can sit ahead of
   // its entire first page, so reaching the unfiltered top accepts the new page.
@@ -2182,7 +2183,10 @@ function syncChatNewPill(cs) {
     const key = `${row.project_id}:${row.message_id}`;
     if (pending.kinds.has(key)) visible.add(key);
   }
-  const hidden = visible.size < pending.kinds.size;
+  const outside = new Set(pending.kinds.keys());
+  for (const row of cs.items) outside.delete(`${row.project_id}:${row.message_id}`);
+  const hidden = visible.size + outside.size < pending.kinds.size;
+  const switchToTime = cs.feed && cs.feedView === "change" && (visible.size || pending.unknown);
   if (!pill) {
     pill = el("button", null, "chat-new-pill", {type: "button"});
     cs.postsEl.before(pill);
@@ -2191,11 +2195,18 @@ function syncChatNewPill(cs) {
   pill.onclick = () => {
     if (pill.disabled) return;
     for (const key of visible) pending.kinds.delete(key);
-    pending.unknown = false;
+    if (!cs.filters.size) {
+      for (const key of outside) pending.kinds.delete(key);
+      pending.unknown = false;
+    }
+    if (switchToTime) {
+      const time = [...cs.el.querySelectorAll(".chat-feed-view")].find(button => button.dataset.feedView === "time");
+      time.onclick();
+    }
     if (cs.feed && cs.feedView === "patient") renderChatPosts(cs);
     const target = [...cs.postsEl.querySelectorAll(".post")].find(card => visible.has(card.dataset.message));
     if (target) target.scrollIntoView({block: "start"});
-    else cs.postsEl.scrollTo({top: 0, behavior: "smooth"});
+    else if (visible.size || !outside.size || switchToTime) cs.postsEl.scrollTo({top: 0, behavior: "smooth"});
     syncChatNewPill(cs);
   };
   const diff = chatDiffTally(cs.pendingDiff), parts = [];
@@ -2211,7 +2222,9 @@ function syncChatNewPill(cs) {
   if (diff.edits) parts.push(`編集 ${diff.edits}件`);
   if (diff.deleted) parts.push(`削除 ${diff.deleted}件`);
   if (diff.reanalyzed) parts.push(`要約の更新 ${diff.reanalyzed}件`);
-  if (hidden || pill.disabled) parts.push(visible.size ? "一部は絞り込み対象外" : "絞り込み対象外");
+  if (outside.size) parts.push(visible.size || hidden ? "一部は読込範囲外" : "読込範囲外");
+  if (hidden || (pill.disabled && pending.unknown && !outside.size)) parts.push(visible.size ? "一部は絞り込み対象外" : "絞り込み対象外");
+  if (switchToTime && !pill.disabled) parts.push("投稿順で見る");
   pill.textContent = (pill.disabled ? "" : "↑ ") + parts.join("・");
 }
 

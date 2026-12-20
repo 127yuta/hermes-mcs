@@ -6185,6 +6185,36 @@ async function checkChatA2LateReplies() {
     assert.match(pill.textContent, /あとから届いた返信 1件/, "a reply older than the newest reply is counted as late");
     assert.match(pill.textContent, /返信 1件/, "only the newer reply counts as a new reply");
     assert.doesNotMatch(pill.textContent, /返信 2件/);
+    pill.onclick();
+    a1Col("feed").querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === "change").onclick();
+    posts.scrollTop = 0;
+    posts.listeners.scroll({});
+    replies = [reply(61, 50), ...replies];
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    posts.listeners.scroll({});
+    assert.match(news().textContent, /返信 1件.*投稿順で見る/);
+    news().onclick();
+    assert.equal(a1Run('chatColumnState.get("feed").feedView'), "time");
+    assert.equal(posts.querySelector('[data-message="101:61"]').scrollOptions.block, "start");
+    assert.equal(news(), null);
+
+    a1Run(`{
+      const cs = chatColumnState.get("feed");
+      cs.pendingDiff.unknown = true;
+      chatDiffAdd(cs.pendingDiff, "101:61", "edits");
+      chatDiffAdd(cs.pendingDiff, "101:99", "deleted");
+      chatSetFilters(cs, new Set(["reply"]));
+    }`);
+    assert.equal(news().disabled, false);
+    news().onclick();
+    assert.match(news().textContent, /件数は確認できません/);
+    assert.match(news().textContent, /読込範囲外/);
+    assert.doesNotMatch(news().textContent, /絞り込み対象外/);
+    a1Run('chatSetFilters(chatColumnState.get("feed"), new Set())');
+    assert.match(news().textContent, /削除 1件.*読込範囲外/);
+    news().onclick();
+    assert.equal(news(), null);
   } finally {await a2Close(saved);}
 }
 
