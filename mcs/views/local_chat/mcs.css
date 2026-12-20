@@ -831,7 +831,13 @@ summary.chat-reply-quote-head time { margin-inline-start: 8px; }
   margin-block: 4px;
 }
 .chat-tiers { margin-block-start: 4px; font-size: 0.9em; }
-.chat-tiers > summary { cursor: pointer; color: var(--muted); }
+.chat-tiers > summary { cursor: pointer; color: var(--muted); width: fit-content; padding-block: 5px; min-height: 32px; }
+.chat-tiers > summary:hover { color: var(--accent-ink); text-decoration: underline; }
+.chat-footer-keep :is(.chat-save, .chat-reviewed-toggle) { justify-content: center; min-width: 32px; min-height: 32px; }
+@media (pointer: coarse) {
+  .chat-tiers > summary { padding-block: 11px; min-height: 44px; }
+  .chat-footer-keep :is(.chat-save, .chat-reviewed-toggle) { min-width: 44px; min-height: 44px; }
+}
 .chat-tiers .post-footer { padding-block-start: 4px; }
 .chat-footer-keep { display: flex; flex-wrap: wrap; gap: 4px; }
 .chat-post-cont { margin-block-start: -6px; border-block-start-style: dotted; }

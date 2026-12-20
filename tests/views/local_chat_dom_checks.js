@@ -7606,7 +7606,15 @@ async function checkChatCardDensity() {
     assert.ok(!states.open);
     assert.match(content(states), /既読 2\/5/);
     assert.doesNotMatch(content(states), /変更を検知|未取得の返信があります/);
-    assert.ok(!states.querySelector(".post-commands"));
+    const direct = standard.querySelector(".chat-footer-keep");
+    assert.ok(direct.querySelector(".chat-save") && direct.querySelector(".chat-reviewed-toggle"));
+    assert.ok(direct.querySelector(".post-original") && direct.querySelector(".reply-link"));
+    assert.ok(!states.querySelector(".stamp-picker") && !states.querySelector(".stamp-unavailable"));
+    run("hc.actor = 7");
+    const actions = card(long).querySelector(".chat-tiers");
+    assert.ok(!actions.open && actions.querySelector(".post-collab-actions"));
+    assert.match(content(actions.querySelector("summary")), /連絡・タスク/);
+    run("hc.actor = null");
     assert.match(content(standard.querySelector(".chat-footer-keep")), /@自分宛て/);
     assert.match(content(standard.querySelector(".chat-footer-keep")), /添付 2件/);
     run('chatWorkspace.density = "compact"');

@@ -311,15 +311,15 @@ function chatHoistRequests(card, content) {
     return;
   }
 }
-// Fold secondary states, and in compact mode also secondary commands, into one
+// Fold secondary states and follow-up actions, including bookmarks in compact mode, into one
 // disclosure. What decides care — urgency, missing bodies, missing replies, uncertainty —
 // is a warning and never folds; neither does an observed edit or deletion of the post.
 function chatFoldTiers(content, compact = false) {
   const footer = content.querySelector(".post-footer");
   const commands = content.querySelector(".post-commands");
   if (!footer && !commands) return;
-  const details = el("details", null, "chat-tiers",
-    el("summary", compact ? "状態・確認・操作" : "状態・確認"));
+  const label = el("summary");
+  const details = el("details", null, "chat-tiers", label);
   const keep = el("div", null, "post-footer chat-footer-keep");
   const states = el("div", null, "post-footer");
   if (footer) {
@@ -333,15 +333,29 @@ function chatFoldTiers(content, compact = false) {
     footer.remove();
     if (states.children.length) details.append(states);
   }
-  if (compact && commands) {
-    // The stamp picker has its own disclosure. Keep it or the reason it is unavailable beside the reply link.
-    const stamp = commands.querySelector(".stamp-picker") || commands.querySelector(".stamp-unavailable");
-    if (stamp) keep.append(stamp);
-    if (commands.children.length) details.append(commands);
-    else commands.remove();
+  const labels = states.children.length ? ["状態・確認"] : [];
+  if (commands) {
+    // One direct path to stamps at every density, including replies.
+    const direct = [".stamp-picker", ".stamp-unavailable"];
+    if (!compact) direct.push(".chat-save", ".chat-reviewed-toggle");
+    for (const selector of direct) {
+      const node = commands.querySelector(selector);
+      if (node) keep.append(node);
+    }
+    if (commands.children.length) {
+      if (compact) labels.push("操作");
+      else {
+        if (commands.querySelector(".request-create")) labels.push("依頼");
+        if (commands.querySelector(".post-collab-actions")) labels.push("連絡・タスク");
+      }
+      details.append(commands);
+    } else commands.remove();
   }
-  if (keep.children.length) content.insertBefore(keep, compact ? null : commands);
-  if (details.children.length > 1) content.append(details);
+  if (keep.children.length) content.append(keep);
+  if (details.children.length > 1) {
+    label.textContent = labels.join("・") || "操作";
+    content.append(details);
+  }
 }
 // Three densities, deck-wide with a per-column override.
 const CHAT_DENSITIES = [["standard", "標準"], ["compact", "コンパクト"], ["original", "原文重視"]];
@@ -470,7 +484,6 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   const footer = content.querySelector(".post-footer");
   const original = footer?.querySelector(".post-original") || content.querySelector(".post-original");
   if (original) {
-    if (original.parentNode === footer) content.insertBefore(original, footer);
     if (density === "original" && !cs.expandedPostsTouched.has(card.dataset.message)) original.open = true;
     // The open/closed original is part of the column state: it survives navigation.
     if (cs.expandedPosts.has(card.dataset.message)) original.open = true;
