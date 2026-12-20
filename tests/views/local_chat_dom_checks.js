@@ -8664,6 +8664,25 @@ async function checkOrganizationDrafts() {
     assert.deepEqual(writes.at(-1), ["organization.update", 2]);
     assert.equal(entries()[0], first);
     assert.equal(loadList, 1);
+    const register = button(root, "＋ 機関を登録");
+    register.onclick();
+    const area = root.querySelector(".hc-adder");
+    const create = area.querySelector("form");
+    type(create, "name", "合成機関3");
+    create.querySelector('[name="kind"]').value = "office";
+    sandbox.hcPost = async (op, body) => {
+      writes.push([op, body.values.name]);
+      return {record: {...body.values, organization_id: 3, version: 1}};
+    };
+    await create.onsubmit({preventDefault() {}});
+    assert.deepEqual(writes.at(-1), ["organization.create", "合成機関3"]);
+    assert.equal(loadList, 1);
+    assert.equal(orgName.isConnected, true);
+    assert.equal(orgName.value, "編集中の機関");
+    assert.equal(area.hidden, true);
+    assert.equal(area.querySelector("form"), null);
+    register.onclick();
+    assert.equal(area.querySelector('[name="name"]').value, "");
     await button(root, "関係機関一覧を読み直す").onclick();
     assert.equal(loadList, 2);
     assert.notEqual(entries()[0], first);

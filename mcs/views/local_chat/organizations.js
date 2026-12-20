@@ -669,7 +669,7 @@ async function renderOrganizationDirectory(root, current) {
   const statusFilter = pickList([["active", "有効のみ"], ["all", "すべて"], ["inactive", "無効のみ"]]);
   statusFilter.value = "active";
   statusFilter.setAttribute("aria-label", "状態で絞り込み");
-  const add = adder("＋ 機関を登録", () => directoryForm(data, null, reload));
+  const add = sectionAdder("＋ 機関を登録", saved => directoryForm(data, null, saved), reload);
   const tools = el("div", null, "staff-tools", search, kindFilter, statusFilter, add.button);
   const count = el("p", null, "hc-quiet", {role: "status"});
   const list = el("div", null, "staff-rows");
