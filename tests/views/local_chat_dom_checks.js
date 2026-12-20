@@ -17814,13 +17814,16 @@ async function checkCollabComposer(run) {
 }
 
 async function checkCollabWriteSafety(run) {
-  const post = sandbox.hcPost, changed = sandbox.collabChanged, review = sandbox.reviewAction;
+  const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged, review = sandbox.reviewAction;
   const host = document.createElement("div");
   document.body.append(host);
   const flush = () => new Promise(resolve => setImmediate(resolve));
   const staffName = (id, name) => name || "合成職員";
   try {
     sandbox.collabChanged = () => {};
+    // Completing a write requests a badge refresh. Let it settle before the separate poll-cursor checks.
+    sandbox.api = async (path, ...args) => path === "hc/notifications.poll" ?
+      {latest_id: 0, new_items: [], unread_total: 0, unread_urgent: 0} : api(path, ...args);
     // The harness context has no WebCrypto; keyed writes need a deterministic stand-in.
     let keyCounter = 0;
     sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-" + String(++keyCounter).padStart(12, "0")};
@@ -17907,8 +17910,15 @@ async function checkCollabWriteSafety(run) {
     assert.equal(replyResend.hidden, false, "resend remains offered even when input differs");
     const firstKey = calls[0].body.request_key;
     assert.ok(firstKey, "the first send carried a request key");
-    replyResend.onclick();
+    msgCard.remove();
+    const reopened = run("buildMessageCard")(msg, {staffName, preserveReplyDraft: "別の返信", onRefreshSingle: () => {}});
+    host.append(reopened);
+    const retry = reopened.querySelectorAll("button").find(b => content(b).trim() === "同じ内容で再送");
+    assert.equal(retry.hidden, false);
+    retry.onclick();
     await flush();
+    assert.equal(reopened.querySelector("textarea").value, "別の返信");
+    reopened.remove();
     assert.equal(calls.length, 2, "the resend goes out");
     assert.equal(calls[1].body.request_key, firstKey, "the resend reuses the same key");
     assert.equal(calls[1].body.values.body, "返信1", "the resend sends the original body, not the edited input");
@@ -18038,6 +18048,7 @@ async function checkCollabWriteSafety(run) {
     taskCard4.remove();
   } finally {
     host.remove();
+    sandbox.api = api;
     sandbox.hcPost = post;
     sandbox.collabChanged = changed;
     delete sandbox.crypto;
@@ -18403,6 +18414,39 @@ async function checkTenantCollabAndNotifications() {
     indexRows[0].onclick();
     assert.equal(panelView.querySelectorAll(".collab-msg-card").length, 1);
     assert.match(content(panelView.querySelector(".feed-context")), /患者ID 31/);
+    {
+      const savedApi = sandbox.api, savedPost = sandbox.hcPost;
+      let finish, calls = 0;
+      sandbox.hcPost = () => {
+        calls++;
+        return new Promise(resolve => {finish = resolve;});
+      };
+      sandbox.api = async () => ({record: previews[0]});
+      const form = () => panelView.querySelector(".collab-reply-form");
+      const input = () => form().querySelector("textarea");
+      input().value = "合成返信";
+      input().listeners.input({});
+      const sending = form().onsubmit({preventDefault() {}});
+      indexRows[1].onclick();
+      indexRows[0].onclick();
+      assert.equal(findBtn(form(), "返信を送信").disabled, true);
+      await form().onsubmit({preventDefault() {}});
+      assert.equal(calls, 1);
+      finish({record: {message_id: 901}});
+      await sending;
+      assert.equal(input().value, "");
+      let complete;
+      sandbox.api = () => new Promise(resolve => {complete = resolve;});
+      const refreshing = run("collabState.reloadList({background: true})");
+      indexRows[1].onclick();
+      complete({items: [previews[0]]});
+      await refreshing;
+      assert.equal(panelView.querySelector(".collab-msg-card").dataset.messageId, "511");
+      assert.equal(run("collabState.focusId"), 511);
+      indexRows[0].onclick();
+      sandbox.api = savedApi;
+      sandbox.hcPost = savedPost;
+    }
     const draftText = panelView.querySelector(".collab-reply-textarea");
     draftText.value = "台帳31だけの返信下書き";
     draftText.listeners.input({});

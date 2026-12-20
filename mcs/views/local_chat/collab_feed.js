@@ -673,8 +673,8 @@ function mountCollabFeed(container, section, patient = null) {
   async function load({append = false, background = false, reset = false, created = null} = {}) {
     if (!active() || (background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
     const {req, signal} = beginCollabListFetch();
-    const current = () => active() && req === collabState.request;
     const focus = collabState.focusId;
+    const current = () => active() && req === collabState.request && (append || focus === collabState.focusId);
     const button = append ? nextButton : null;
     const showLoading = reset || !rows.size;
     const spinner = !showLoading && !append ? buildRevalidateBar(label + "を更新しています…") : null;

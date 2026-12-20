@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "画面を切り替えても送信中の返信を二重に送れないようにする",
+  "summary": "返信の送信中にほかの連絡を開いて戻っても、同じ返信を重ねて送れません。送信後に書き足した下書きは残ります。",
+  "details": [
+    "職員と元の投稿ごとに、送信中の状態と結果を確認できなかった返信の再送キーを保持します。",
+    "背景更新の途中で別の連絡を選んだ場合は、最新の選択を維持します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/collab.js",
+    "mcs/views/local_chat/collab_feed.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

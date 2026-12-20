@@ -59,6 +59,7 @@ const collabState = {
   msgBookmarkedOnly: false,
   msgQuery: "",
   entryDrafts: new Map(),
+  pendingReplies: new Map(),
   msgDraft: freshMessageDraft(),
   msgDraftsByActor: new Map(),
   taskView: "mine",
@@ -1036,55 +1037,68 @@ function buildMessageCard(msg, handlers) {
   replyForm.append(attachMentionAutocomplete(replyInput), mentionQuickBar(replyInput),
     el("div", null, "card-actions", replySubmit, replyResend));
   const resetReply = guardForm(replyForm, "メッセージの返信");
-  let uncertainReply = null;
-  let replyInFlight = false;
+  const actor = hc.actor;
+  const pending = collabState.pendingReplies;
+  const slot = actor + "/message/" + msg.message_id;
   const syncReplyButtons = () => {
-    // A keyed uncertain send owns the form until the same key resolves it: sending different
-    // content with a new key would lose the only handle that can confirm or deduplicate it.
-    const keyed = Boolean(uncertainReply && uncertainReply.key);
-    replySubmit.disabled = replyInFlight || keyed;
-    replyResend.hidden = !keyed;
+    const send = pending.get(slot);
+    replySubmit.disabled = Boolean(send?.busy || send?.key);
+    replyResend.hidden = !send?.key || Boolean(send.busy);
+    replyResend.disabled = Boolean(send?.busy);
   };
+  // Only an outstanding request needs a reference to the most recently mounted form.
+  const finishReply = (sent, notice) => {
+    if (sent && replyInput.value.trim() === sent) {
+      replyInput.value = "";
+      resetReply();
+    }
+    if (notice) status.textContent = notice;
+    syncReplyButtons();
+  };
+  const existing = pending.get(slot);
+  if (existing?.busy) existing.finish = finishReply;
+  finishReply(null, existing?.notice);
   replyInput.addEventListener("input", syncReplyButtons);
   const sendReply = async (sentBody, reuseKey = null) => {
-    const startedAt = Date.now();
+    const previous = pending.get(slot);
+    if (hc.actor !== actor || previous?.busy || (previous?.key && previous.key !== reuseKey)) return;
+    const startedAt = previous?.at ?? Date.now();
     const key = reuseKey || (hc.meta?.request_key_ops?.includes?.("message.create") ? newRequestKey() : null);
     const body = key ? {values: {parent_id: msg.message_id, body: sentBody}, request_key: key}
       : {values: {parent_id: msg.message_id, body: sentBody}};
-    replyInFlight = true;
+    const send = {busy: true, key, finish: finishReply};
+    pending.set(slot, send);
     setButtonBusy(replySubmit, true, "送信中…");
-    replyResend.disabled = true;
+    syncReplyButtons();
     try {
       await hcPost("message.create", body, {quiet: true});
-      uncertainReply = null;
-      if (replyInput.value.trim() === sentBody) replyInput.value = "";
-      resetReply();
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      await reloadCard({forceThreadOpen: true, sentReplyText: sentBody});
     } catch (err) {
-      setButtonBusy(replySubmit, false);
-      replyResend.disabled = false;
+      pending.delete(slot);
+      let notice = err.message || "返信できませんでした";
       if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
-        uncertainReply = {body: sentBody, key: key && !err.requestKeyUnused ? key : null,
-          at: uncertainReply?.at ?? startedAt};
-        status.textContent = uncertainReply.key
+        const retryKey = key && !err.requestKeyUnused ? key : null;
+        notice = retryKey
           ? "返信の送信結果を確認できません。「同じ内容で再送」を押すと二重送信せず安全に再送できます。"
           : "返信の送信結果を確認できません。画面を更新して確認してください。";
-      } else {
-        if (err.requestKeyUnused) uncertainReply = null;
-        status.textContent = err.message || "返信できませんでした";
+        if (retryKey) pending.set(slot, {body: sentBody, key: retryKey, at: startedAt, notice});
       }
-    } finally {
-      replyInFlight = false;
-      syncReplyButtons();
+      setButtonBusy(replySubmit, false);
+      send.finish(null, notice);
+      return;
     }
+    pending.delete(slot);
+    setButtonBusy(replySubmit, false);
+    send.finish(sentBody);
+    notifState.pollEtag = "";
+    broadcastNotifSync();
+    pollNotifications({force: true});
+    await reloadCard({forceThreadOpen: true, sentReplyText: sentBody});
   };
   replyResend.onclick = () => {
-    if (!uncertainReply?.key || replyResend.disabled || replyInFlight) return;
+    const uncertainReply = pending.get(slot);
+    if (!uncertainReply?.key || replyResend.disabled || uncertainReply.busy) return;
     if (Date.now() - uncertainReply.at > RESEND_WINDOW_MS) {
-      uncertainReply = null;
+      pending.delete(slot);
       status.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
       syncReplyButtons();
       return;
