@@ -7,7 +7,6 @@
     "引用を含む一文で採血日を確認します。「前日より低下」「前日と同じ」などの比較や、次の文で前日に触れた場合は、明記された測定日を残します。"
   ],
   "refs": [
-    "mcs/patients/patient_context_projection.py",
     "mcs/patients/measurement_timeline.py",
     "mcs/views/project_metadata_view.py",
     "tests/patients/test_measurement_sources.py"

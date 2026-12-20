@@ -743,6 +743,8 @@ def test_other_symptom_negation_does_not_negate_the_temperature(store, body):
     "直前の結果は間違っていました。",
     "正しくは38.4℃です。",
     "体温は誤入力です。",
+    "正しくは、38.4℃です。",
+    "正しくは、体温38.4℃です。",
 ])
 def test_adjacent_retraction_cannot_confirm_vital(store, suffix):
     body = "本人の2026-10-02測定で体温36.4℃でした。" + suffix

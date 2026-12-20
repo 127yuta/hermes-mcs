@@ -391,6 +391,20 @@ def test_sampling_date_uses_the_whole_source_sentence(tail, expected):
     assert invalid == 0 and item["measured_on"] == expected
 
 
+@pytest.mark.parametrize("tail,held", [
+    ("。正しくは、CRP 0.5 mg/dLです。", True), ("。正しくはCRP 0.5 mg/dLです。", True),
+    ("。正しくは、0.5 mg/dLです。", True), ("、正しくは、0.5 mg/dLです。", True),
+    ("。正しくはCr 0.5 mg/dLです。", False),
+])
+def test_corrected_lab_is_bound_to_its_name_or_unit(tail, held):
+    quote = "2026-10-02受診時の検査結果 CRP 5.2 mg/dL"
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": quote + tail}
+    lab = {**_lab(quote, 5.2), "name": "CRP", "measured_on": "2026-10-02"}
+    [record], invalid = measurement_sources._labs(message, {"labs": [lab]}, 1, None, True)
+    assert invalid == 0 and (record["verification"] == "unverified") is held
+
+
 def test_named_lab_correction_does_not_confirm_the_old_value():
     quote = "本人の2026-10-02採血でCr 1.1mg/dLでした。"
     body = quote + "Crの値は誤りです。"

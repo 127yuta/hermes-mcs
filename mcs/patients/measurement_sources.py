@@ -13,8 +13,7 @@ import clinical_medication_text
 import extract_llm
 import inference_dependency_loss
 import initial_import_state
-from measurement_timeline import ambiguous_patient_context, vital_unit_tail
-from patient_context_projection import measurement_sentence
+from measurement_timeline import ambiguous_patient_context, measurement_sentence, vital_unit_tail
 from clinical_scope import FAMILY_PERSON, OTHER_PERSON, source_assertion_span, source_axes
 from mcs_queries import (current_extract_pred, current_fact_pred, decode_current_extractions,
                          extraction_consumer_content, item_unverified)
@@ -52,10 +51,9 @@ _SENTENCE = re.compile(r"[。！？!?;；\n]")
 _UNIT = re.compile(r"^(℃|mmHg|mg/dL|回/分|回／分|%|％)", re.I)
 _VALUE_CORRECTION = re.compile(
     r"正しくは(?:ない|ありません|なく)|"
-    r"(?:誤入力|入力ミス|転記ミス)(?!(?:では|じゃ)(?:ない|ありません|なく)|して(?:いない|いません))|"
-    r"正しくは\s*[:：]?\s*(?=(?:体温|血圧|脈拍|呼吸数|血糖|SpO[2₂]|酸素飽和度)?\s*[+＋−-]?[0-9０-９])", re.I)
-_REPLACEMENT_VALUE = re.compile(
-    r"(?:正しくは|実際は)\s*[:：]?\s*[+＋−-]?\d+(?:[.．]\d+)?(?:\s*[/／]\s*\d+)?\s*")
+    r"(?:誤入力|入力ミス|転記ミス)(?!(?:では|じゃ)(?:ない|ありません|なく)|して(?:いない|いません))")
+_REPLACEMENT_START = re.compile(r"(?:正しくは|実際は)[\s:：、,，]*")
+_REPLACEMENT_NUMBER = re.compile(r"[+＋−-]?\d+(?:[.．]\d+)?(?:\s*[/／]\s*\d+)?")
 _CORRECTION = re.compile(
     r"誤り(?!では(?:ない|ありません|なく))|誤記|正しく(?:ない|ありません|なく)|"
     r"間違(?!いでは(?:ない|ありません|なく)|って(?:いない|いません))|"
@@ -156,7 +154,49 @@ def _correction_candidate(body, *, measurement_context=False):
     return False
 
 
-def _adjacent_measurement_retraction(body, span, *, target=None):
+def _target_label(target, target_class):
+    pattern = clinical_values._VITAL_LABELS.get(target_class)
+    if pattern is None and isinstance(target, str) and 0 < len(target) <= 120:
+        left = r"(?<![A-Za-z])" if target[0].isascii() and target[0].isalpha() else ""
+        right = r"(?![A-Za-z])" if target[-1].isascii() and target[-1].isalpha() else ""
+        pattern = re.compile(left + re.escape(target) + right, re.I)
+    return pattern
+
+
+def _replacement_for(sentence, start, label, unit):
+    """A numeric correction must identify this item or repeat this reading's own unit."""
+    if not start:
+        return False
+    named = label.match(sentence, start.end()) if label else None
+    pos = named.end() if named else start.end()
+    tail = sentence[pos:pos + 128].lstrip("は:： \t　")
+    value = _REPLACEMENT_NUMBER.match(tail)
+    if not value:
+        return False
+    if named:
+        return True
+    if not isinstance(unit, str) or not unit.strip() or len(unit) > 40:
+        return False
+    suffix = clinical_values.fold_width(tail[value.end():]).lstrip().casefold()
+    expected = clinical_values.fold_width(unit).strip().casefold()
+    return suffix.startswith(expected) and not re.match(r"[a-z/]", suffix[len(expected):])
+
+
+def measurement_retracted(body, span, *, target, unit=None):
+    """Hold corrected readings in summary, rollup and timeline, without inferring a new value."""
+    context = measurement_sentence(body, span)
+    if not context:
+        return False
+    if _correction_candidate(context, measurement_context=True):
+        return True
+    label = _target_label(target, clinical_values._VITAL_CLASS.get(target))
+    for start in _REPLACEMENT_START.finditer(context):
+        if _replacement_for(context, start, label, unit):
+            return True
+    return _adjacent_measurement_retraction(body, span, target=target, unit=unit)
+
+
+def _adjacent_measurement_retraction(body, span, *, target=None, unit=None):
     """Hold a measurement when the next sentence questions that value."""
     if not isinstance(body, str) or not span:
         return False
@@ -185,22 +225,15 @@ def _adjacent_measurement_retraction(body, span, *, target=None):
             target_class = "bs" if analyte == "blood_glucose" else "lab_other"
     if _instrument_failure(sentence, target_class):
         return True
-    target_label = clinical_values._VITAL_LABELS.get(target_class)
-    if target_label is None and isinstance(target, str) and 0 < len(target) <= 120:
-        left = r"(?<![A-Za-z])" if target[0].isascii() and target[0].isalpha() else ""
-        right = r"(?![A-Za-z])" if target[-1].isascii() and target[-1].isalpha() else ""
-        target_label = re.compile(left + re.escape(target) + right, re.I)
+    target_label = _target_label(target, target_class)
     if _clearly_separate_followup(sentence, target_label):
         return False
-    replacement = _REPLACEMENT_VALUE.match(sentence)
-    if replacement:
-        unit = _UNIT.match(sentence[replacement.end():])
-        if unit and unit[0].casefold() in body[span[0]:boundary.start()].casefold():
-            return True
+    if _replacement_for(sentence, _REPLACEMENT_START.match(sentence), target_label, unit):
+        return True
     if target_label:
         for clause in re.split(r"[、,]", sentence):
             corrected = _correction_candidate(clause, measurement_context=True)
-            candidate = corrected or _ADJACENT_UNCERTAIN.search(clause)
+            candidate = corrected or _REPLACEMENT_START.search(clause) or _ADJACENT_UNCERTAIN.search(clause)
             if not candidate:
                 continue
             matches = list(itertools.islice(target_label.finditer(clause), 65))
@@ -243,7 +276,8 @@ def _adjacent_measurement_retraction(body, span, *, target=None):
     if (distinct and re.fullmatch(r"(?:正しい(?:です|でした|ですが)|誤りでは(?:ない|ありません)(?:が)?|"
                                   r"間違って(?:いない|いません)(?:が)?)", first[reference.end():].strip())):
         sentence = first
-    return bool(_correction_candidate(sentence, measurement_context=True) or _ADJACENT_UNCERTAIN.search(sentence))
+    return bool(_correction_candidate(sentence, measurement_context=True) or _REPLACEMENT_START.search(sentence)
+                or _ADJACENT_UNCERTAIN.search(sentence))
 
 
 def _source_record(message, ref, kind, key, value, unit, evidence, span, *, name=None,
@@ -304,8 +338,7 @@ def _labs(message, doc, ref, patient_name, verified):
                          and subject == axes[0] == "patient" and period == axes[1]
                          and scope in ("patient", "past", "planned", "conditional")
                          and context and not _UNCERTAIN.search(context) and not ambiguous_patient_context(body, anchor)
-                         and not _correction_candidate(context, measurement_context=True)
-                         and not _adjacent_measurement_retraction(body, span, target=name) and condition_ok)
+                         and not measurement_retracted(body, span, target=name, unit=item.get("unit")) and condition_ok)
         observed = clinical_dates.measurement_day(actual) if planned else None
         measured_on = (observed[1].isoformat() if observed and observed[0] == "ymd" else
                        candidate["measured_on"])
@@ -315,6 +348,34 @@ def _labs(message, doc, ref, patient_name, verified):
                    status=period, subject=subject,
                    verified=source_ok, index=index))
     return out, invalid
+
+
+def _vital_matches(folded, key, value):
+    return [m for m in clinical_values._vital_numbers(folded)
+            if clinical_values._bp_number(m[0]) == value
+            and clinical_values._nearest_vital_label(folded, *m.span()) == clinical_values._VITAL_CLASS[key]]
+
+
+def _vital_unit(body, folded, match, key):
+    suffix = _UNIT.match(vital_unit_tail(folded if key in ("sbp", "dbp") else body, match, key))
+    return suffix[0] if suffix else None
+
+
+def unretracted_vitals(body, values):
+    """Filter a validated set without filling any missing keys from the correction."""
+    if not values or not isinstance(body, str):
+        return values
+    folded = clinical_values.fold_width(body)
+    kept = dict(values)
+    for key, value in values.items():
+        if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
+            continue
+        for match in _vital_matches(folded, key, value):
+            unit = _vital_unit(body, folded, match, key)
+            if measurement_retracted(folded, match.span(), target=key, unit=unit):
+                kept.pop(key)
+                break
+    return kept
 
 
 def _vitals(message, doc, ref, verified):
@@ -329,9 +390,7 @@ def _vitals(message, doc, ref, verified):
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             invalid += 1
             continue
-        matches = [m for m in clinical_values._vital_numbers(folded)
-                   if clinical_values._bp_number(m[0]) == value
-                   and clinical_values._nearest_vital_label(folded, *m.span()) == clinical_values._VITAL_CLASS[key]]
+        matches = _vital_matches(folded, key, value)
         match = matches[0] if len(matches) == 1 else None
         if match:
             left = max((m.end() for m in _SENTENCE.finditer(body, 0, match.start())), default=0)
@@ -341,14 +400,13 @@ def _vitals(message, doc, ref, verified):
             subject, period = source_axes(folded, *match.span())
             date_value = clinical_dates.measurement_day(quote)
             measured = date_value[1].isoformat() if date_value and date_value[0] == "ymd" else None
-            suffix = _UNIT.match(vital_unit_tail(folded if key in ("sbp", "dbp") else body, match, key))
-            unit = suffix[0] if suffix else None
+            unit = _vital_unit(body, folded, match, key)
         else:
             span = quote = measured = unit = None
             subject = period = "unknown"
         source_ok = bool(verified and match and subject == "patient" and period in ("current", "past")
-                         and quote and not _UNCERTAIN.search(quote) and not _correction_candidate(quote, measurement_context=True)
-                         and not _adjacent_measurement_retraction(folded, span, target=key)
+                         and quote and not _UNCERTAIN.search(quote)
+                         and not measurement_retracted(folded, match.span(), target=key, unit=unit)
                          and not ambiguous_patient_context(folded, match.start()))
         out.append(_source_record(message, ref, "vital", key, value, unit, quote, span,
                                   measured_on=measured, status=period, subject=subject, verified=source_ok))

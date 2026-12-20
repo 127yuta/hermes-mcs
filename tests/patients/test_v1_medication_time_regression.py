@@ -8,6 +8,7 @@ import pytest
 import extract_validation
 import inference_version as inference
 import patient_context_projection
+import measurement_timeline
 import rollup
 from extract_testkit import _hash, _ledger, _message
 
@@ -112,13 +113,13 @@ def test_measurement_date_requires_a_consistent_anchor(suffix, usable, conflict)
     quote = f"本人の体温36.4℃、受診日2026-10-02{suffix}に測定。"
     saved = "2026-10-02"
     expected = saved if usable else None
-    assert patient_context_projection.measurement_display_dates(quote, saved, saved) == (expected, expected)
-    assert patient_context_projection.measurement_date_conflict(quote, posted) is conflict
+    assert measurement_timeline.measurement_display_dates(quote, saved, saved) == (expected, expected)
+    assert measurement_timeline.measurement_date_conflict(quote, posted) is conflict
 
 
 def test_previous_day_comparison_preserves_explicit_measurement_date():
     quote = "本人の体温36.4℃、2026-10-02に測定（前日比変化なし）。"
-    assert not patient_context_projection.measurement_date_conflict(quote, POSTED_DAY)
+    assert not measurement_timeline.measurement_date_conflict(quote, POSTED_DAY)
 
 
 def test_relative_weekday_uses_jst_and_requires_observed_posting_time():

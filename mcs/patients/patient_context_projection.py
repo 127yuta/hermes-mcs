@@ -75,37 +75,6 @@ def _day(posted):
         return None
 
 
-_MEASUREMENT_END = re.compile(r"[。！？!?;；\n]")
-_EVENT_DAY = re.compile(r"(?:前日|翌日)(?![ 　]*(?:比|より|と(?:同じ|同様|比較|比べ|変わら)))")
-
-
-def measurement_sentence(body, span):
-    """Expand a located measurement to its source sentence, including any trailing qualifier."""
-    if not span or not isinstance(body, str):
-        return None
-    start, end = span
-    left = max((body.rfind(mark, 0, start) for mark in "。！？!?;；\n"), default=-1) + 1
-    right = _MEASUREMENT_END.search(body, max(start, end - 1))
-    return body[left:right.end() if right else len(body)]
-
-
-def _has_event_relative_day(quote: str) -> bool:
-    """A comparison with the previous day does not move the measurement date."""
-    return _EVENT_DAY.search(quote) is not None
-
-
-def measurement_display_dates(evidence, measured_on, reported_time):
-    """Do not show a written reference day as a sampling date; retain imprecise wording."""
-    if isinstance(evidence, str) and _has_event_relative_day(evidence):
-        return None, None if written_day(reported_time) is not None else reported_time
-    return measured_on, reported_time
-
-
-def measurement_date_conflict(quote, posted_at_ts):
-    """Check the original when reading both new and previously extracted measurements."""
-    return _has_event_relative_day(quote) or paired_date_conflict(quote, posted_at_ts)
-
-
 def paired_date_conflict(quote, posted_at_ts):
     """Detect contradictory or unbound weekday and relative-date references."""
     posted_day = _day(posted_at_ts)

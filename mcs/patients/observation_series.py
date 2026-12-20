@@ -7,7 +7,7 @@ from clinical_values import _FLOW_AFTER, _nearest_vital_label, _vital_numbers, f
 from clinical_scope import FAMILY_PERSON, OTHER_PERSON, STAFF_PERSON
 from clinical_labs import lab_candidate
 from clinical_dates import measurement_day, written_day
-from patient_context_projection import measurement_date_conflict
+from measurement_timeline import measurement_date_conflict
 from mcs_util import valid_hash
 import original_source_keys
 from site_time import JST as _JST

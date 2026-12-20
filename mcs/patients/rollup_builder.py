@@ -11,6 +11,7 @@ from clinical_medication_text import fold_surface
 from clinical_labs import lab_analyte, lab_candidate
 import patient_context
 import patient_context_projection as context_state
+from measurement_timeline import measurement_date_conflict, measurement_sentence
 import inference_version as inference
 import inference_dependency_loss as dependency_loss
 from patient_context import context_items, extract_context, merged_context
@@ -553,10 +554,10 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
                     checked, invalid = measurement_sources._labs(dict(m), {"labs": [lb]}, 1,
                                                                   patient_name, bound_source)
                     span = locate_quote_span(m["body_text"], lb["evidence"])
-                    sentence = context_state.measurement_sentence(m["body_text"], span)
+                    sentence = measurement_sentence(m["body_text"], span)
                     verified = (not invalid and len(checked) == 1
                                 and checked[0].get("verification") == "quote_supported"
-                                and not context_state.measurement_date_conflict(sentence, m["posted_at_ts"]))
+                                and not measurement_date_conflict(sentence, m["posted_at_ts"]))
                     candidate = lab_candidate(lb["name"], lb.get("value", ""), lb.get("unit"), lb["evidence"],
                                               measured_on=lb.get("measured_on"), subject=lb.get("subject"),
                                               status=lb.get("status"), patient_name=patient_name)

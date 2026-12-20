@@ -36,10 +36,10 @@ import drug_map
 from mcs_queries import (FACT_KINDS_SQL, current_extract_pred, current_fact_pred,
                          med_is_patient_current, item_unverified)
 from mcs_util import loads_dict
-from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals, vital_line
+from clinical_display import item_scope, lab_retracted, medication_display_name, room_subject, scoped_vitals, vital_line
 from semantic_render import FACT_ATTRIBUTE_LABELS
 import clinical_urgency
-from patient_context_projection import measurement_display_dates, measurement_sentence
+from measurement_timeline import measurement_display_dates, measurement_sentence
 import mcs_queries
 
 
@@ -305,6 +305,8 @@ def _lab_lines(llm: dict, body: str | None = None, *, patient_name=None, default
             continue
         evidence = lb.get("evidence")
         span = locate_quote_span(body, evidence) if isinstance(evidence, str) and body is not None else None
+        if lab_retracted(lb, body, span):
+            continue
         contextual = (lb.get("subject") in ("family", "other")
                       or lb.get("status") == "planned" or bool(lb.get("condition")))
         scope = item_scope(lb, (body, patient_name, default), lb["name"])

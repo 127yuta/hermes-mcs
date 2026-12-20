@@ -10,8 +10,39 @@ from clinical_values import (_BP_PAIR, _VITAL_CLASS, _nearest_vital_label, _vita
 from clinical_medication_text import fold_surface
 from clinical_labs import lab_analyte, lab_candidate
 from clinical_dates import written_day
-from patient_context_projection import measurement_date_conflict, measurement_sentence
+from patient_context_projection import paired_date_conflict
 from site_time import JST
+
+
+_MEASUREMENT_END = re.compile(r"[。！？!?;；\n]")
+_EVENT_DAY = re.compile(r"翌日|前日(?![ 　]*(?:比|より|と(?:同じ|同様|比較|比べ|変わら)))")
+
+
+def measurement_sentence(body, span):
+    """Expand a located measurement to its source sentence, including any trailing qualifier."""
+    if not span or not isinstance(body, str):
+        return None
+    start, end = span
+    left = max((body.rfind(mark, 0, start) for mark in "。！？!?;；\n"), default=-1) + 1
+    right = _MEASUREMENT_END.search(body, max(start, end - 1))
+    return body[left:right.end() if right else len(body)]
+
+
+def _has_event_relative_day(quote: str) -> bool:
+    """A comparison with the previous day does not move the measurement date."""
+    return _EVENT_DAY.search(quote) is not None
+
+
+def measurement_display_dates(evidence, measured_on, reported_time):
+    """Do not show a written reference day as a sampling date; retain imprecise wording."""
+    if isinstance(evidence, str) and _has_event_relative_day(evidence):
+        return None, None if written_day(reported_time) is not None else reported_time
+    return measured_on, reported_time
+
+
+def measurement_date_conflict(quote, posted_at_ts):
+    """Check the original when reading both new and previously extracted measurements."""
+    return _has_event_relative_day(quote) or paired_date_conflict(quote, posted_at_ts)
 
 
 _OTHER_PERSON_CUE = re.compile(rf"(?:{FAMILY_PERSON}|{OTHER_PERSON})(?:さん|様)?(?:の|に|は|が|も|を)")

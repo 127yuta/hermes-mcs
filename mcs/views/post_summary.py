@@ -6,9 +6,9 @@ import json
 import re
 
 import clinical_dates
-from patient_context_projection import measurement_display_dates, measurement_sentence
+from measurement_timeline import measurement_display_dates, measurement_sentence
 import clinical_labs
-from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals
+from clinical_display import item_scope, lab_retracted, medication_display_name, room_subject, scoped_vitals
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
 from patient_context import noncurrent_detail
 from medication_queries import item_unverified
@@ -218,6 +218,8 @@ def _lab_rows(llm, context):
                       or scope not in ('patient', 'past') or bool(item.get('condition')))
         evidence = item.get('evidence') if isinstance(item.get('evidence'), str) else None
         span = locate_quote_span(body, evidence) if evidence else None
+        if lab_retracted(item, body, span):
+            continue
         fields = {'name': item['name'], 'value': item['value']}
         if isinstance(item.get('unit'), str) and item['unit']:
             fields['unit'] = item['unit']

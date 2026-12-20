@@ -196,6 +196,17 @@ def test_partial_evidence_does_not_hide_relative_sampling_date(store, tmp_path):
     assert "BODY_CANARY" not in json.dumps(result)
 
 
+def test_retracted_chat_result_is_excluded_from_comparison(store, tmp_path):
+    _structured(store, "observation_items")
+    quote = "2026-10-02採血 CRP 5.2 mg/dL"
+    lab = {**CHAT_LAB, "name": "CRP", "value": 5.2, "unit": "mg/dL", "evidence": quote}
+    _chat(store, body=quote + "。正しくはCRP 0.5 mg/dLです。", content={"labs": [lab]})
+    result = _read(store, tmp_path, "observation_items", include_chat=True)
+    assert result["chat_candidates"]["rows"] == []
+    assert result["chat_candidates"]["excluded_items"] == 1
+    assert result["chat_candidates"]["state"] == "partial"
+
+
 def test_unknown_sampling_date_is_not_filled_from_message_posting(store, tmp_path):
     _structured(store, "observation_values", item_id=55, definition=LAB)
     _chat(store, content={"labs": [{"name": "fiction-chat", "value": 0, "unit": None}]})

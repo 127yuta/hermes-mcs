@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "投稿の要約と検査値の比較から訂正前の値を除外",
+  "summary": "検査値やバイタルの直後に訂正がある場合、測定表だけでなく投稿の要約、詳細、患者集計、検査値の比較でも訂正前の値を使わないようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "訂正の対象を項目名や該当する測定値の単位で確認します。訂正後の値を自動では補いません。",
+    "測定用の日付判定を患者要約の生成処理から分離し、日付表示だけの変更で患者要約を作り直さないようにしました。"
+  ],
+  "refs": [
+    "mcs/patients/measurement_sources.py",
+    "mcs/patients/measurement_timeline.py",
+    "mcs/patients/rollup_vitals.py",
+    "mcs/views/clinical_display.py",
+    "tests/views/test_post_summary_ir.py"
+  ]
+}

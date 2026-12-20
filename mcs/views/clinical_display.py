@@ -46,10 +46,22 @@ def scoped_vitals(values, context):
         return values
     # a card shows only readings its own body supports
     values = clinical_values.patient_current_vitals(values, body, patient_name=name, unmentioned=False)
+    if values:
+        from measurement_sources import unretracted_vitals
+        values = unretracted_vitals(body, values)
     if default != "patient":
         values = {key: value for key, value in values.items()
                   if item_scope({}, context, str(value)) == "patient"}
     return values
+
+
+def lab_retracted(item, body, span):
+    """A partial quote must not override an explicit correction in the original message."""
+    if not span:
+        return False
+    from measurement_sources import measurement_retracted
+
+    return measurement_retracted(body, span, target=item["name"], unit=item.get("unit"))
 
 
 def vital_line(llm: dict | None, v1: dict, body=None, *, patient_name=None, default="patient"):

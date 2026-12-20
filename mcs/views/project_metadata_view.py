@@ -6,11 +6,12 @@ from datetime import date
 import math
 import time
 
+from clinical_display import lab_retracted
 from mcs_contract import SchemaError
 from project_metadata_contract import ARTIFACT_KIND, CLINICAL_DATASETS, JSON, MAX_ROWS, accepted_reasons, attempt_state, clinical_definition_fingerprint, metadata_target, normalize_rows
 import mcs_queries
 from mcs_util import locate_quote_span
-from patient_context_projection import measurement_display_dates, measurement_sentence
+from measurement_timeline import measurement_display_dates, measurement_sentence
 
 
 def _text(value) -> bool:
@@ -63,6 +64,8 @@ def _chat_item(item, *, medication: bool, rule: bool, body=None) -> dict[str, JS
         sampled = normalized.get("measured_on") if isinstance(normalized, dict) else None
         evidence = item.get("evidence")
         span = locate_quote_span(body, evidence) if isinstance(body, str) and isinstance(evidence, str) else None
+        if lab_retracted(item, body, span):
+            return None
         sampled, row["reported_time"] = measurement_display_dates(
             measurement_sentence(body, span) or evidence, sampled, item.get("measured_on"))
         if isinstance(sampled, str):

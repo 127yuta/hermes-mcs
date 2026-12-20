@@ -3,7 +3,7 @@ import re
 from datetime import date, datetime
 
 import clinical_scope
-import patient_context_projection as context_state
+from measurement_timeline import measurement_date_conflict
 from clinical_dates import written_day
 from clinical_values import VITAL_PATTERNS, vital_match_values
 from mcs_queries import JST
@@ -57,10 +57,10 @@ def _posted_measurement_day(m, value):
 
 def _dated_vitals(m, values, patient_name):
     """Return (source_bound, date) for a single panel; date may be unknown."""
-    from measurement_sources import _adjacent_measurement_retraction
+    from measurement_sources import unretracted_vitals
 
     body = m["body_text"]
-    if not isinstance(body, str) or not values:
+    if not isinstance(body, str) or not values or unretracted_vitals(body, values) != values:
         return False, None
     spans = []
     for key, value in values.items():
@@ -80,8 +80,7 @@ def _dated_vitals(m, values, patient_name):
             return False, None
         left, right = assertion
         if (_VITAL_UNCERTAIN_PREFIX.search(body[left:matches[0].start()])
-                or _VITAL_UNCERTAIN_TAIL.search(body[matches[0].end():right])
-                or _adjacent_measurement_retraction(body, assertion, target=key)):
+                or _VITAL_UNCERTAIN_TAIL.search(body[matches[0].end():right])):
             return False, None
         spans.append(matches[0].span())
     start = max((body.rfind(mark, 0, min(s for s, _ in spans)) for mark in "。！？!?;；\n"), default=-1) + 1
@@ -95,7 +94,7 @@ def _dated_vitals(m, values, patient_name):
     if (len(marker) != 1 or day is None or day[0] != "ymd"
             or clause[marker[0].end():min(s for s, _ in spans) - start].strip()
             or written_day(marker[0].group(1)) != day
-            or context_state.measurement_date_conflict(clause, m["posted_at_ts"])):
+            or measurement_date_conflict(clause, m["posted_at_ts"])):
         return True, None
     # The date can carry a different owner from the measurement label:
     # "家族の2026-09-19測定でP72" must not become the patient's pulse.
