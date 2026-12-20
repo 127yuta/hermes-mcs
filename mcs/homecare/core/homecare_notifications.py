@@ -665,6 +665,13 @@ def _full_message_preview(title, summary, heading, body, author_name, patient_na
     return title == _compact(full_title) and summary == _compact(full_summary)
 
 
+# A reassignment notice to the former owner leads to the task details, never to a
+# one-click completion of the new owner's work. Match task_unassign: exactly,
+# keeping the separate task_unassigned: notices for open, unclaimed tasks.
+_INBOX_TASK_SQL = ("n.dismissed_at IS NULL AND n.title NOT LIKE '%…' "
+                   "AND COALESCE(n.dedupe_key,'') NOT GLOB 'task_unassign:*'")
+
+
 def _inbox_ack_sql(db, actor):
     """Require an intact original message. The calling inbox or write already scopes the project."""
     # An ellipsis can be literal even at the limit. Only ambiguous previews need
@@ -675,7 +682,7 @@ def _inbox_ack_sql(db, actor):
         db.create_function("mcs_full_message_preview", 8, _full_message_preview, deterministic=True)
     visible, args = visible_threads_sql(actor, None)
     return f"""
-        n.entity_type='tenant_message' AND n.summary<>''
+        n.entity_type='tenant_message' AND n.dismissed_at IS NULL AND n.summary<>''
         AND n.dedupe_key IN ('tmsg:'||n.entity_id||':mention', 'tmsg:'||n.entity_id||':broadcast')
         AND EXISTS (
           SELECT 1 FROM tenant_messages m
@@ -795,19 +802,21 @@ def listing(
         )
         SELECT n.*,
                ({can_ack}) AS can_ack,
-               t.status AS task_status, t.version AS task_version, t.assignee_staff_id AS task_assignee,
+               CASE WHEN {_INBOX_TASK_SQL} AND t.updated_at<=n.created_at
+                    AND t.status IN ('open','in_progress') THEN t.status END AS task_status,
+               t.version AS task_version, t.assignee_staff_id AS task_assignee, t.visit_id AS task_visit_id,
                CASE WHEN json_valid(t.checklist_json) THEN
                  CASE WHEN json_type(t.checklist_json)='array' THEN json_array_length(t.checklist_json) END
                END AS task_steps
           FROM inbox JOIN staff_notifications n USING(notification_id)
           LEFT JOIN tenant_tasks t ON n.entity_type='tenant_task' AND t.task_id=n.entity_id
-           AND t.project_id IS n.project_id AND t.patient_id IS n.patient_id AND t.updated_at<=n.created_at
-           AND n.title NOT LIKE '%…' AND t.status IN ('open','in_progress')
+           AND t.project_id IS n.project_id AND t.patient_id IS n.patient_id
          ORDER BY {outer_order}
         """, (*args, limit + 1, *ack_args),
     ).fetchall()
     has_more = len(rows) > limit
     items = _hydrate_notifications(db, rows[:limit], actor=actor, now=now)
+    attach_task_visits(db, items)
     for item in items:
         item["can_ack"] = bool(item["can_ack"])
         item["quick_task"] = {
@@ -1047,7 +1056,7 @@ def mark_entity_read_tx(db, *, actor, entity_type, entity_id, record, now, notif
             where += f" AND ({can_ack})"
             args.extend(ack_args)
         else:
-            where += " AND title NOT LIKE '%…'"
+            where += f" AND {_INBOX_TASK_SQL}"
     cursor = db.execute(
         f"UPDATE staff_notifications AS n SET read_at=COALESCE(read_at, ?), snoozed_until=NULL WHERE {where}",
         args,
@@ -1972,6 +1981,21 @@ def sync_mcs_posts(
     return emitted
 
 
+def attach_task_visits(db, items):
+    """Add current visit context only to the scoped task page, never across a patient boundary."""
+    keys = [(item.pop("task_visit_id", item.get("visit_id")), item.get("patient_id")) for item in items]
+    ids = {vid for vid, patient in keys if vid and patient}
+    if not ids:
+        return
+    marks, args = in_values(ids)
+    visits = {(row["visit_id"], row["patient_id"]): dict(row) for row in db.execute(
+        f"SELECT visit_id,patient_id,visit_date,start_time,status FROM visits WHERE visit_id IN ({marks})", args)}
+    for item, key in zip(items, keys):
+        visit = visits.get(key)
+        if visit:
+            item["visit"] = visit
+
+
 def _open_task_rows(db, *, today, now_hhmm, allowed_projects, limit, patient_id=None):
     """Use one deadline and priority order for the shift and patient summaries."""
     import homecare_tasks
@@ -1984,7 +2008,8 @@ def _open_task_rows(db, *, today, now_hhmm, allowed_projects, limit, patient_id=
         fields, join = "", ""
     rows = db.execute(
         f"SELECT t.task_id, t.title, {fields}t.status, t.priority, t.assignee_staff_id, t.created_by, "
-        f"t.patient_id, t.project_id, t.mcs_message_id, t.due_date, t.due_time, t.version, t.updated_at, "
+        f"t.patient_id, t.project_id, t.mcs_message_id, t.visit_id AS task_visit_id, "
+        f"t.due_date, t.due_time, t.version, t.updated_at, "
         f"json_array_length(t.checklist_json) AS checklist_total, ({rank_sql}) AS sort_rank, "
         f"a.name AS assignee_name, c.name AS creator_name FROM tenant_tasks t "
         f"LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
@@ -1999,6 +2024,7 @@ def _open_task_rows(db, *, today, now_hhmm, allowed_projects, limit, patient_id=
         rank = item.pop("sort_rank")
         item.update(overdue=rank == 0, due_today=rank == 1)
         items.append(item)
+    attach_task_visits(db, items)
     return items
 
 

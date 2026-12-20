@@ -1142,7 +1142,8 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
   const live = () => actor === hc.actor && actor === item.recipient_staff_id && card.isConnected;
   const timeEl = el("span", notifTime(item.created_at), "notif-time");
   if (item.created_at) timeEl.title = postTime(item.created_at);
-  const task = item.entity_type === "tenant_task" ? item.quick_task : null;
+  const task = !item.dismissed_at && item.entity_type === "tenant_task" && !item.dedupe_key?.startsWith("task_unassign:")
+    ? item.quick_task : null;
   const top = el("span", null, "notif-item-head",
     chip(meta.label, meta.tone),
     item.snoozed_active ? chip("後で " + postTime(item.snoozed_until), "planned") : (!item.read ? chip("未読", "info") : null),
@@ -1153,7 +1154,8 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
   const summary = item.summary ? el("span", item.summary, "notif-item-summary") : null;
   const open = el("button", null, "notif-open", {type: "button", title: item.title,
     onclick: () => live() && openNotificationTarget(item)},
-    top, el("span", null, "notif-copy", text, summary),
+    top, el("span", null, "notif-copy", text,
+      item.visit ? el("span", taskVisitLabel(item.visit), item.visit.status === "cancelled" ? "hc-caution" : "hc-quiet") : null, summary),
     el("span", "を開く", "sr-only"), icon("chevron"));
   const actions = el("div", null, "notif-item-actions");
   const status = el("div", null, "notif-item-status", {role: "status"});
@@ -1204,7 +1206,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     actions.append(button);
     return button;
   };
-  if (item.entity_type === "tenant_message" && item.can_ack === true && item.summary) {
+  if (!item.dismissed_at && item.entity_type === "tenant_message" && item.can_ack === true && item.summary) {
     card.classList.add("can-confirm");
     add("確認", "送信者に確認済みと伝える", () => acknowledgeCollab(item.entity_id, id), change);
   } else if (task && task.task_id === item.entity_id && Number.isSafeInteger(task.version) && task.version > 0

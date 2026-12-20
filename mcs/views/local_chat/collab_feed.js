@@ -227,7 +227,11 @@ function feedRowContent(item, isTask, staffName) {
   const heading = el("span", null, "feed-heading", el("strong", subject, "feed-subject"));
   const preview = isTask ? item.detail : item.body;
   if (item.title && preview) heading.append(el("span", preview.replace(/\s+/g, " ").trim().slice(0, 100), "feed-snippet"));
-  return [meta, heading, info];
+  const lines = [meta, heading, info];
+  if (isTask && item.visit) lines.push(el("span", null, "feed-row-info",
+    el("span", taskVisitLabel(item.visit, true), item.visit.status === "cancelled" ? "feed-alert" : "",
+      {title: taskVisitLabel(item.visit)})));
+  return lines;
 }
 
 function mountCollabFeed(container, section, patient = null) {

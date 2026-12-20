@@ -3816,7 +3816,7 @@ function syncChatFlowBars({focus = false} = {}) {
     message.onclick = () => openQuickMessageDialog({patientId: step.patientId, patientName: step.name, contextNote: context});
     const task = el("button", "タスクを作る", "text-button chat-flow-task", {type: "button"});
     task.onclick = () => openVisitTaskDialog({patient_id: step.patientId, patient_name: step.name, visit_date: step.visitDate || chatFlow.date,
-      start_time: step.time, kind: step.kind});
+      visit_id: step.visitId, status: step.status, start_time: step.time, kind: step.kind});
     actions.append(message, task);
   }
   bar.append(actions);

@@ -393,6 +393,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (fields.patientId || preset?.patientId) values.patient_id = fields.patientId || preset.patientId;
     if (preset?.projectId) values.project_id = preset.projectId;
     if (preset?.mcsMessageId) values.mcs_message_id = preset.mcsMessageId;
+    if (task && preset?.visitId) values.visit_id = preset.visitId;
     if (task && preset?.sourceMessageId) values.source_message_id = preset.sourceMessageId;
     return values;
   }
@@ -637,17 +638,23 @@ function openQuickTaskDialog(preset = {}) {
   if (notifEnabled()) buildComposer("task", {preset, onCreated: preset.onCreated});
 }
 
+function taskVisitLabel(visit, compact = false) {
+  const parts = [visit.visit_id && `訪問番号 ${visit.visit_id}`, VISIT_STATUS[visit.status]];
+  if (!compact && visit.visit_date) parts.push([longDay(visit.visit_date), visit.start_time].filter(Boolean).join(" "));
+  return parts.filter(Boolean).join(" ・ ");
+}
+
 // Quick task creation from a planned or recorded visit: patient, due date and visit context
 // are prefilled, and the rest of the dialog behaves exactly like every other quick task.
 function openVisitTaskDialog(visit, {onCreated = null} = {}) {
   const date = typeof visit.visit_date === "string" ? visit.visit_date : "";
-  const when = [date ? longDay(date) : "", visit.start_time || ""].filter(Boolean).join(" ");
-  const context = [when && `訪問 ${when}`, visit.kind ? kindLabel(visit.kind) : ""].filter(Boolean).join("・");
+  const context = [taskVisitLabel(visit), visit.kind ? kindLabel(visit.kind) : ""].filter(Boolean).join(" ・ ");
   // A past visit keeps the usual initial due date (today); the visit day is still named in the context line.
   const upcoming = date && date >= siteToday();
   openQuickTaskDialog({
     patientId: visit.patient_id,
     patientName: visit.patient_name,
+    visitId: visit.visit_id,
     dueDate: upcoming ? date : "",
     dueTime: upcoming ? (visit.start_time || "") : "",
     contextNote: context,

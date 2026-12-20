@@ -166,7 +166,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
         const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, reload));
         if (notifEnabled()) {
           editor.prepend(el("div", null, "schedule-buttons",
-            visitQuickTaskButton({patient_id: patient.patient_id, ...visit, patient_name: patient.name})));
+            visitQuickTaskButton({...visit, patient_id: patient.patient_id, patient_name: patient.name})));
         }
         return editor;
       }, 5);

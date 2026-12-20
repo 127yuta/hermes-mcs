@@ -286,6 +286,7 @@ def _hydrate(db, rows, *, actor, today, now_hhmm=None, allowed_projects=None):
         }
         item.pop("checklist_json", None)
         out.append(item)
+    notifications.attach_task_visits(db, out)
     return out
 
 
@@ -374,6 +375,8 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         if src is None:
             bad.append("source_message_id")
         else:
+            if visit_row is not None and src["patient_id"] not in (None, visit_row["patient_id"]):
+                bad.append("source_message_id")
             if patient_id is None:
                 patient_id = src["patient_id"]
             if project_id is None:
@@ -381,6 +384,8 @@ def create_tx(db, values, *, actor, allowed_projects=None):
             if mcs_message_id is None:
                 mcs_message_id = src["mcs_message_id"]
 
+    if visit_row is not None and patient_id is None and "patient_id" not in bad:
+        patient_id = visit_row["patient_id"]
     if "patient_id" not in bad and "project_id" not in bad:
         patient_id, project_id = notifications.resolve_patient_and_project(
             db, patient_id, project_id, allowed_projects=allowed_projects)
@@ -406,6 +411,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     audit(db, actor, "tenant_task.create", task_id, None, {
         "title": title, "priority": priority, "assignee_staff_id": assignee,
         "patient_id": patient_id, "project_id": project_id, "source_message_id": source_message_id,
+        **({"visit_id": visit_id} if visit_id is not None else {}),
         "checklist_count": len(checklist), "due_date": due_date,
     })
 

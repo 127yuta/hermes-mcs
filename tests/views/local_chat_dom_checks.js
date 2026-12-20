@@ -4507,7 +4507,15 @@ async function checkChatVisitFlow() {
     sandbox.openQuickMessageDialog = saved.quick;
     assert.equal(quick[0].contextNote, `${when("15:00")}の訪問`, "the office message names the visit by day and time");
     assert.equal(run(`chatFlowWhen({time: null}, ${JSON.stringify(date)})`), run(`dayLabel(${JSON.stringify(date)})`), "no time: the day only");
-    assert.ok(bar()[0].querySelector(".chat-flow-task"));
+    const openTask = sandbox.openVisitTaskDialog;
+    try {
+      let chosen;
+      sandbox.openVisitTaskDialog = row => {chosen = row;};
+      bar()[0].querySelector(".chat-flow-task").onclick();
+      assert.deepEqual([chosen.visit_id, chosen.patient_id, chosen.status], [14, 1, "planned"]);
+    } finally {
+      sandbox.openVisitTaskDialog = openTask;
+    }
     assert.match(byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open").textContent, /訪問の順 1\/2/);
     // 訪問メモ opens the patient's 訪問・業務 tab; coming back keeps the step and the focus.
     const memo = bar()[0].querySelector(".chat-flow-memo");
@@ -16893,6 +16901,54 @@ async function checkTaskDueSettings(run) {
   }
 }
 
+async function checkVisitTaskNotices(run) {
+  const api = sandbox.api, post = sandbox.hcPost, oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const visit = {visit_id: 41, patient_id: 13, patient_name: "合成 同名", status: "cancelled",
+    visit_date: run("shiftDay(siteToday(), 3)"), start_time: "10:00"};
+  const item = {recipient_staff_id: 1, notification_id: 8, category: "task_updated", entity_type: "tenant_task",
+    entity_id: 4, title: "合成の依頼", summary: "合成の担当変更", visit, patient_id: 13,
+    quick_task: {task_id: 4, version: 2, status: "open", assignee_staff_id: 2, checklist_total: 0}};
+  const actions = attrs => content(sandbox.buildNotificationCard({...item, ...attrs}).querySelector(".notif-item-actions"));
+  assert.match(actions({dedupe_key: "task_unassigned:4:v1"}), /着手[\s\S]*完了/);
+  assert.doesNotMatch(actions({dedupe_key: "task_unassign:4:v2:1"}), /着手|完了/);
+  assert.doesNotMatch(actions({dismissed_at: 1}), /着手|完了/);
+  assert.doesNotMatch(actions({entity_type: "tenant_message", dismissed_at: 1, can_ack: true}), /確認/);
+  assert.match(content(sandbox.buildNotificationCard(item)), /訪問番号 41[\s\S]*中止/);
+  const task = {...item.quick_task, title: "合成の確認", status: "cancelled", visit, comments: [], checklist: [], priority: "normal"};
+  const card = sandbox.buildTaskCard(task, {staffName: () => "合成職員"});
+  assert.match(content(card.querySelector(".chips")), /取消[\s\S]*訪問番号 41[\s\S]*中止/);
+  const lines = sandbox.feedRowContent(task, true, () => "合成職員");
+  assert.match(lines.map(line => content(line)).join(" "), /取消[\s\S]*訪問番号 41[\s\S]*中止/);
+  const writes = [];
+  let dialog;
+  try {
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.api = async () => ({settings: {}});
+    sandbox.hcPost = async (op, data) => {
+      writes.push({op, ...data.values});
+      throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
+    };
+    for (const [id, status, label] of [[41, "cancelled", "中止"], [42, "planned", "予定"]]) {
+      sandbox.openVisitTaskDialog({...visit, visit_id: id, status});
+      dialog = document.body.querySelector(".compose-dialog");
+      const header = content(dialog.querySelector(".review-header"));
+      assert.ok(header.includes("訪問番号 " + id) && header.includes(label) && header.includes("10:00"));
+      const title = dialog.querySelector('[name="title"]');
+      title.value = "合成の依頼"; title.listeners.input({});
+      await dialog.querySelector("form").onsubmit({preventDefault() {}});
+      const write = writes.at(-1);
+      assert.deepEqual([write.op, write.visit_id, write.patient_id, write.due_date], ["task.create", id, 13, visit.visit_date]);
+      dialog.close(); dialog.remove();
+    }
+    assert.equal(writes.length, 2);
+  } finally {
+    dialog?.remove();
+    sandbox.api = api; sandbox.hcPost = post;
+    Element.prototype.showModal = oldShow; Element.prototype.close = oldClose;
+  }
+}
+
 async function checkCollabComposer(run) {
   const api = sandbox.api, post = sandbox.hcPost, oldScope = run("hc.scope");
   const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
@@ -17346,6 +17402,7 @@ async function checkTenantCollabAndNotifications() {
       collabState.taskDraftsByActor = new Map();`);
 
     await checkTaskDueSettings(run);
+    await checkVisitTaskNotices(run);
     await checkCollabComposer(run);
     await checkCollabWriteSafety(run);
     await checkFeedWriteOrder(run);

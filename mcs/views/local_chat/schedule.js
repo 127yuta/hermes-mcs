@@ -338,7 +338,7 @@ function roundCard(round) {
     link.append(visitChip(visit));
     link.onclick = () => openPatient(visit.patient_id);
     item.append(link);
-    if (notifEnabled()) item.append(visitQuickTaskButton({...visit, visit_date: round.round_date}));
+    if (notifEnabled()) item.append(visitQuickTaskButton({...visit, visit_date: visit.visit_date || round.round_date}));
     if (typeof chatOpenButton === "function" && chatFlowAvailable()) item.append(chatOpenButton(visit.patient_id, visit.patient_name));
     rows.append(item);
   }

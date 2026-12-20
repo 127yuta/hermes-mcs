@@ -1456,6 +1456,7 @@ function buildTaskCard(task, handlers) {
     chip(`優先度: ${TASK_PRIORITIES[task.priority] || task.priority}`, prioTone),
     task.overdue ? chip("期限超過", "warn") : task.due_today ? chip("本日締切", "info") : null,
     task.due_date ? chip(`期限 ${dayLabel(task.due_date)}${task.due_time ? " " + task.due_time : ""}`, task.overdue ? "warn" : "muted") : null,
+    task.visit ? chip(taskVisitLabel(task.visit), task.visit.status === "cancelled" ? "warn" : "muted") : null,
     task.checklist_total > 0 ? chip(`手順 ${task.checklist_done}/${task.checklist_total}`, task.checklist_done === task.checklist_total ? "done" : "info") : null,
     task.bookmarked ? chip("しおり", "info") : null,
     task.source_message_id ? el("button", `元の連絡: ${task.source_message_label || `#${task.source_message_id}`}`, "chip chip-muted", {
