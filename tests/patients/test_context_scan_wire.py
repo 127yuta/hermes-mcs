@@ -483,3 +483,27 @@ def test_only_repair_the_original_summary_group_with_its_own_answer_index(bad_gr
         start += len(page['text'])
     assert start == initial[bad_group][-1]['span'][1]
     assert saved['complete'] and saved['repairs'] == 1 and len(saved['facts']) == 1
+
+
+@pytest.mark.parametrize("repair", [False, True])
+def test_length_stop_on_later_summary_keeps_grounded_pages_and_reports_gap(repair):
+    source = _source("合成の管理者が服薬を支援。")
+    source["derived_summaries"] = [{"kind": "extract_v1", "text": "甲" * 19000}]
+    good = {"u": [0], "category": "medication_management", "subject": "patient",
+            "details": [{"key": "medication_manager", "value": "合成の管理者"}]}
+    bad = {**good, "details": [{"key": "medication_manager", "value": "原文に無い値"}]}
+    calls = []
+
+    def answer(payload):
+        start = payload["derived_summaries"][0]["span"][0]
+        if repair and "rejected" not in payload:
+            return {"new": [bad]}
+        calls.append(start)
+        if start:
+            raise ValueError("patient_context_length_stop")
+        return {"new": [good]}
+
+    saved = patient_context_scan.scan_source(source, {}, "w", answer_for=answer, clock=lambda: 1)
+    assert len(calls) == 2 and calls[0] == 0 and calls[1] > 0
+    assert saved["complete"] and saved["dropped"]["truncated"] == 1
+    assert [fact["category"] for fact in saved["facts"]] == ["medication_management"]

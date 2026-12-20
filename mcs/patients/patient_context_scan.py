@@ -155,18 +155,6 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
                     for pages in _summary_groups(body, group, repair=True):
                         answer, _ = restored(answer_for({**body, **({"derived_summaries": pages} if pages else {})}))
                         answers.append(answer)
-            if len(answers) == 1:
-                answer = answers[0]
-            else:
-                merged = []
-                for answer in answers:
-                    if set(answer) != {"patient_context"}:
-                        break
-                    for item in answer["patient_context"]:
-                        if item not in merged:
-                            merged.append(item)
-                else:
-                    answer = {"patient_context": merged}
         except ValueError as exc:
             stopped = str(exc) == "patient_context_length_stop"
             if not stopped and str(exc) not in ("patient_context_invalid_response", "patient_context_prompt_capacity"):
@@ -176,14 +164,24 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
                 return None, replan
             if not stopped or source_repair is not None:
                 raise
-            # one sentence still stopped: no answer to keep, the sentence is a recorded gap
-            stops[:] = [True]
-            return {"patient_context": []}, None
+            # Only the interrupted page lacks an answer. Validate earlier replies as usual,
+            # without certifying that the complete sentence was covered.
+            stops.append(True)
         if any(stops):
             replan = finer_or_gap()
             if replan is not None:
                 return None, replan
-        return answer, None
+        if len(answers) == 1:
+            return answers[0], None
+        merged = []
+        for answer in answers:
+            if set(answer) != {"patient_context"}:
+                return answer, None
+            for item in answer["patient_context"]:
+                if item not in merged:
+                    merged.append(item)
+        return {"patient_context": merged}, None
+
     answer, replan = asked()
     if replan:
         return replan
