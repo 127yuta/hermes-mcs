@@ -210,7 +210,10 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
         # the per-part JOIN is skipped in that case.
         if oldest is not None and now - oldest > CARD_STALL_S:
             _phase("card_render_progress")
-            progress = notify_delivery_health.last_delivered_at(db, transport=transport)
+            # Older receipts cannot clear this stall. Keep the upper end open:
+            # a future-dated maximum must still invalidate that progress signal.
+            since = now - CARD_STALL_S
+            progress = notify_delivery_health.last_delivered_at(db, transport=transport, since=since)
             if progress is not None and progress <= now and now - progress <= CARD_STALL_S:
                 latest_progress = progress
             else:
@@ -218,8 +221,8 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
                 part_progress = db.execute(
                     "SELECT MAX(p.updated_at) FROM notification_render_parts p "
                     "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
-                    "WHERE p.state='delivered' AND r.transport=?",
-                    (transport,)).fetchone()[0]
+                    "WHERE p.state='delivered' AND p.updated_at>=? AND r.transport=?",
+                    (since, transport)).fetchone()[0]
                 latest_progress = max((v for v in (progress, part_progress)
                                        if v is not None and v <= now), default=None)
             if latest_progress is None or now - latest_progress > CARD_STALL_S:

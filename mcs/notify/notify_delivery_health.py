@@ -482,12 +482,18 @@ def _delivery_completion(db, cfg, now, observation=None, *, latency=True):
             **sample}
 
 
-def last_delivered_at(db, *, transport=None):
-    """Use the time index so a delivery-id scan never reads every historical render."""
-    scope = " AND transport=?" if transport is not None else ""
-    return db.execute(
-        "SELECT MAX(updated_at) FROM notification_renders INDEXED BY idx_nrenders_state_updated "
-        "WHERE state='delivered'" + scope, (transport,) if scope else ()).fetchone()[0]
+def last_delivered_at(db, *, transport=None, since=None):
+    """Read the latest whole delivery, limiting stall checks to their progress window."""
+    sql = ("SELECT MAX(updated_at) FROM notification_renders INDEXED BY idx_nrenders_state_updated "
+           "WHERE state='delivered'")
+    args = []
+    if since is not None:
+        sql += " AND updated_at>=?"
+        args.append(since)
+    if transport is not None:
+        sql += " AND transport=?"
+        args.append(transport)
+    return db.execute(sql, args).fetchone()[0]
 
 
 def health_cards(db, cfg=None, *, observation=None, latency=False) -> dict:

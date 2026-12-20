@@ -283,6 +283,11 @@ def test_delivery_time_and_card_sweep_stay_on_their_own_indexes(tmp_path):
         with db:
             db.execute("UPDATE notification_renders SET state='cancelled' WHERE updated_at=1280")
             db.execute("UPDATE notification_renders SET transport='slack' WHERE updated_at=1279")
+        missing, steps = _operations(
+            db, lambda db: notify_delivery_health.last_delivered_at(db, transport='lineworks', since=1278))
+        assert missing is None and steps < 5
+        assert notify_delivery_health.last_delivered_at(db, transport='discord', since=1278) == 1278
+        assert notify_delivery_health.last_delivered_at(db, transport='discord', since=1279) is None
         statements = []
         db.set_trace_callback(statements.append)
         try:
