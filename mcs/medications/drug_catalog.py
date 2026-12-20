@@ -207,9 +207,9 @@ def _search(cfg, query, limit, preferred, exclude=frozenset(), display_unit=None
         raise ValueError("drug_catalog_limit")
     words = _words(query)
     ranks = _preferred(preferred)
-    dictionary, _ = _dictionary(cfg)
+    dictionary, state = _dictionary(cfg)
     if dictionary is None:
-        return None, [], ranks
+        return None, [], ranks, state
     rows = _rows(dictionary)
     if len(words) == 1 and words[0][0] == "text":
         # A display unit only adds text. Most products retain their dictionary unit.
@@ -240,7 +240,7 @@ def _search(cfg, query, limit, preferred, exclude=frozenset(), display_unit=None
             # stable: the default (name, code) order stays within each rank
             return row.name != exact, tier, -recent.get(code, 0) if tier == 1 else 0, not head
         hits.sort(key=rank)
-    return dictionary, hits, ranks
+    return dictionary, hits, ranks, state
 
 
 def search(cfg, query, *, limit=20) -> list[dict]:
@@ -249,12 +249,12 @@ def search(cfg, query, *, limit=20) -> list[dict]:
     A text word matches a name, alias, generic name, kana or unit; a letter/digit word also
     the head of an official, drug-price or general-name code; a digits-only word only
     a number of the name or unit or, from four digits, a code head. Ordered by product name."""
-    dictionary, rows, _ = _search(cfg, query, limit, None)
+    dictionary, rows, _, _ = _search(cfg, query, limit, None)
     return [_item(dictionary, row.product, row.generic_name) for row in rows[:limit]]
 
 
 def search_page(cfg, query, *, limit=20, preferred=None, exclude=frozenset(),
-                display_key=None, display_unit=None) -> dict:
+                display_key=None, display_unit=None, include_status=False) -> dict:
     """``search`` with marks and the count beyond ``limit``, optionally ranked.
 
     ``preferred`` is None (the default order of ``search``) or a mapping with
@@ -262,8 +262,9 @@ def search_page(cfg, query, *, limit=20, preferred=None, exclude=frozenset(),
     one, exact product names come first, then adopted, recent by count and the rest; within
     each, a word at the head of the name or kana first. Apply excluded medicine
     codes and ranking before counting or cutting the page. A display_unit(code, unit)
-    callback adds a searchable unit while preserving the dictionary unit."""
-    dictionary, rows, ranks = _search(cfg, query, limit, preferred, exclude, display_unit)
+    callback adds a searchable unit while preserving the dictionary unit.
+    With include_status, report the state from the same dictionary read."""
+    dictionary, rows, ranks, state = _search(cfg, query, limit, preferred, exclude, display_unit)
     adopted, recent = ranks or (frozenset(), {})
     counts = Counter(map(display_key, rows)) if display_key else None
     items = []
@@ -274,7 +275,10 @@ def search_page(cfg, query, *, limit=20, preferred=None, exclude=frozenset(),
         if counts is not None:
             item["ambiguous"] = counts[display_key(row)] > 1
         items.append(item)
-    return {"items": items, "more": len(rows) - len(items)}
+    page = {"items": items, "more": len(rows) - len(items)}
+    if include_status:
+        page["status"] = state
+    return page
 
 
 def exact_name_key(name: str) -> str:

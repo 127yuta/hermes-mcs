@@ -92,7 +92,8 @@ def search(db, cfg, query, *, today=None, prescription=False):
     if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
         raise ValueError("bad_request")
     try:
-        page = drug_catalog.search_page(cfg, query, limit=LIMIT, preferred=preferred(db, today=today),
+        page = drug_catalog.search_page(cfg, query, limit=LIMIT, include_status=True,
+                                        preferred=preferred(db, today=today),
                                         display_unit=products.prescription_unit if prescription else None,
                                         display_key=lambda row: _display_key(row, prescription),
                                         exclude=products.excluded_medicines() if prescription else frozenset())
@@ -100,7 +101,7 @@ def search(db, cfg, query, *, today=None, prescription=False):
         if str(exc) == "drug_catalog_query":
             raise ValueError("bad_request") from None
         raise
-    result = {"status": drug_catalog.status(cfg), "items": [{key: item[key] for key in FIELDS} for item in page["items"]],
+    result = {"status": page["status"], "items": [{key: item[key] for key in FIELDS} for item in page["items"]],
               "more": page["more"]}
     if prescription:
         for item in result["items"]:

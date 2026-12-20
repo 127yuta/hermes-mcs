@@ -172,6 +172,9 @@ def test_the_default_order_stays_by_name_and_the_api_fields_are_unchanged(tmp_pa
     assert set(items[0]) == {"code", "code_system", "name", "generic_name", "unit",
                              "form_code", "source_edition"}
     page = drug_catalog.search_page(cfg, "見本")
+    assert set(page) == {"items", "more"}
+    assert drug_catalog.search_page(cfg, "該当なし", include_status=True) == {
+        "items": [], "more": 0, "status": "active"}
     assert _codes(page["items"]) == _codes(items) and page["more"] == 0
     assert not any(item["adopted"] or item["recent"] for item in page["items"])
     # ranked (even with nothing adopted): a word at the head of the name first

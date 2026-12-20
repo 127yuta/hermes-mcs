@@ -243,3 +243,15 @@ def test_hidden_duplicate_blocks_only_within_current_search(db, search, tmp_path
     assert [item["code"] for item in page["items"] if item["ambiguous"]] == ["900000691"]
     narrowed = search.search(db, cfg, "900000691", today=TODAY)
     assert narrowed["items"][0]["ambiguous"] is False
+
+
+def test_candidates_and_status_share_one_dictionary_read(db, search, tmp_path, monkeypatch):
+    import drug_catalog
+
+    cfg = _cfg(tmp_path)
+    snapshots = iter([drug_catalog._dictionary(cfg), (None, "invalid")])
+    monkeypatch.setattr(drug_catalog, "_dictionary", lambda cfg: next(snapshots))
+    page = search.search(db, cfg, "見本 5", today=TODAY)
+    assert page["status"] == "active" and len(page["items"]) == 20
+    assert page["catalog_sha256"] == cfg["drug_map"]["sha256"]
+    assert search.search(db, cfg, "見本 5", today=TODAY) == {"status": "invalid", "items": [], "more": 0}

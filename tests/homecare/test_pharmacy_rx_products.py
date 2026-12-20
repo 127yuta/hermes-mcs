@@ -156,8 +156,8 @@ def test_only_prescription_search_uses_annex_units(monkeypatch):
                 source_edition={"sha256": "a" * 64})
     monkeypatch.setattr(search, "preferred", lambda *args, **kwargs: {})
     monkeypatch.setattr(products, "excluded_medicines", frozenset)
-    monkeypatch.setattr(drug_catalog, "search_page", lambda *args, **kwargs: {"items": [item], "more": False})
-    monkeypatch.setattr(drug_catalog, "status", lambda cfg: {})
+    monkeypatch.setattr(drug_catalog, "search_page", lambda *args, **kwargs: {
+        "items": [item], "more": False, "status": "active"})
     assert search.search(None, {}, "合成", prescription=True)["items"][0]["unit"] == "キット"
     assert search.search(None, {}, "合成")["items"][0]["unit"] == "瓶"
     assert products.prescription_unit("610444134", "g") == "20000単位"

@@ -141,6 +141,10 @@ function drugPicker(row, name, line) {
       // Adopted and recently used drugs first, ranked before the cut (design 3.12); api/drugs stays ledger-free.
       const data = await api("hc/pharmacy/drug-search", {q: query, prescription: "1"}, {signal: pending.signal});
       if (!fresh()) return;
+      if (data.status !== "active") {
+        current.textContent = {unapproved: "辞書未承認", unconfigured: "辞書未設定"}[data.status] || "辞書を確認できません。";
+        return;
+      }
       for (const item of data.items) {
         const choice = rxDrugChoice(item, choices.id + "-" + choices.children.length, data.items);
         // Keep focus on the text field so a pointer selection survives blur.
@@ -155,8 +159,7 @@ function drugPicker(row, name, line) {
         choices.append(choice);
       }
       name.setAttribute("aria-expanded", String(data.items.length > 0));
-      current.textContent = data.items.length ? rxDrugCount(data) :
-        data.status === "active" ? "候補なし" : "辞書未設定";
+      current.textContent = data.items.length ? rxDrugCount(data) : "候補なし";
     } catch {
       if (fresh()) current.textContent = "薬品を検索できません。";
     } finally {if (version === token) pending = null;}

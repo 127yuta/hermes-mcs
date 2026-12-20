@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "薬の検索候補と辞書の状態のずれを修正",
+  "summary": "検索中に辞書が切り替わっても、薬の候補と一緒に、その候補を検索した時点の辞書の状態を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["検索後に辞書を読み直す処理を省き、候補と辞書の状態を一度の読み取りで取得します。","辞書の承認を確認できないときは、候補の選択と単位の自動入力を止めます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_drug_search.py", "mcs/medications/drug_catalog.py","mcs/views/local_chat_view.py","mcs/views/local_chat/pharmacy_lines.js"]
+}

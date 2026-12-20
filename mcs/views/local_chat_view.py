@@ -967,8 +967,8 @@ def _catalog_products(cfg, query):
     """Project catalog results without ledger-specific marks, keeping the count past the cut."""
     import drug_catalog
 
-    page = drug_catalog.search_page(cfg, query, limit=20)
-    return {"status": drug_catalog.status(cfg), "more": page["more"],
+    page = drug_catalog.search_page(cfg, query, limit=20, include_status=True)
+    return {"status": page["status"], "more": page["more"],
             "items": [{key: item[key] for key in DRUG_FIELDS} for item in page["items"]]}
 
 

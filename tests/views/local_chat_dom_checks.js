@@ -20187,6 +20187,18 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(other.dataset.code, "");
     assert.equal(other.querySelector(".rx-choices").children.length, 0);
 
+    // A delayed or inconsistent response may still have rows. Never use its unit or product.
+    for (const status of ["invalid", "unapproved", "unconfigured", undefined]) {
+      type(otherName, "利用不可" + status);
+      fire();
+      reads.at(-1)[2]({status, items, more: 0});
+      await settle();
+      assert.equal(other.querySelector(".rx-choices").children.length, 0);
+      assert.equal(otherName.getAttribute("aria-expanded"), "false");
+      assert.equal(other.dataset.code, "");
+      assert.equal(other.inputs.unit.value, "");
+      assert.match(other.querySelector(".rx-code").textContent, /辞書/);
+    }
     // The server also sees a visually identical product beyond the page boundary.
     type(otherName, "規格");
     fire();
