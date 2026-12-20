@@ -1361,10 +1361,15 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   footer.append(...flagChips(row.flags), ...observedChanges(row));
   for (const item of confirmationChips(row)) footer.append(item);
   const stampNotes = detailed && row.stamps ? stampDetail(row.stamps) : [];
-  const foldActors = stampNotes.length && row.stamps.state === "observed" && row.stamps.actors?.state === "complete" &&
-    !row.stamps.refresh_failed && !stampIncomplete.test(row.stamp_line || "");
   const stampLine = row.stamp_line && chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted");
-  if (stampLine && !foldActors) footer.append(stampLine);
+  const actors = row.stamps?.actors, actorWarning = actorStates()[actors?.state];
+  const foldActors = row.stamps?.state === "observed" && row.stamps.counts?.length &&
+    (actorWarning || actors?.state === "complete") &&
+    (stampLine && actors.items?.length || stampNotes.length && ["stale", "complete"].includes(actors.state));
+  if (foldActors) {
+    if (actorWarning) footer.append(chip(`押した人 ${actorWarning}`, "warn"));
+    if (row.stamps.refresh_failed) footer.append(chip(`スタンプ 再${acquisitionLabel("fetch_failed")}`, "warn"));
+  } else if (stampLine) footer.append(stampLine);
   if (row.stamps?.self) footer.append(chip(`自分のスタンプ ${row.stamps.self}`, "info"));
   if (row.body_text && !row.body_complete && row.body_state !== "deleted") footer.append(chip("本文は一部未取得です", "warn"));
   if ((detailed || !row.last_reply) && row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
@@ -1474,7 +1479,7 @@ function stampDetail(stamps) {
   const actors = stamps.actors || {};
   if (stamps.state === "observed" && stamps.counts?.length) {
     if (actors.state === "complete" || actors.state === "stale") {
-      const names = actors.items.map(actor => `${actor.emoji} ${actor.name || "氏名不明"}${actor.profession ? `（${actor.profession}）` : ""}${actor.self ? "（自分）" : ""}`);
+      const names = (actors.items || []).map(actor => `${actor.emoji} ${actor.name || "氏名不明"}${actor.profession ? `（${actor.profession}）` : ""}${actor.self ? "（自分）" : ""}`);
       lines.push(el("p", `押した人${actors.state === "stale" ? "（古い情報）" : ""}: ${names.join(" / ") || "氏名の記録なし"}${actors.observed_at != null ? ` · ${postTime(actors.observed_at)} 時点` : ""}`, "post-note"));
     } else lines.push(el("p", `押した人: ${actorStates()[actors.state] || "状態不明"}`, "post-note state-note"));
   }

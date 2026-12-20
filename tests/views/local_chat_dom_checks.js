@@ -1098,7 +1098,16 @@ async function checkMcsData() {
   const names = complete.querySelector(".stamp-actors");
   assert.ok(!names.open);
   assert.match(content(names), /押した人: 👍 合成 医師/);
-  assert.ok(!run("post")(row, true).querySelector(".stamp-actors"), "a stale observation remains visible");
+  for (const detail of [true, false]) {
+    const stale = run("post")({...row, stamp_line: "スタンプ 👍1 合成 医師 · 押した人 古い情報",
+      stamps: {...row.stamps, refresh_failed: true}}, detail);
+    const people = stale.querySelector(".stamp-actors"), status = content(stale.querySelector(".post-footer"));
+    assert.ok(people && !people.open);
+    assert.match(content(people), /合成 医師/);
+    assert.doesNotMatch(status, /合成 医師/);
+    assert.match(status, /押した人 古い情報/);
+    assert.match(status, /スタンプ 再取得失敗/);
+  }
   const sourcePost = run("post")(row);
   const disclosure = sourcePost.querySelector(".chip-urgent"), reason = sourcePost.querySelector(".urgency-reasons");
   assert.equal(disclosure.tagName, "button"); assert.equal(reason.hidden, true);
