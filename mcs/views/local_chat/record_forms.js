@@ -494,7 +494,7 @@ function formValues(form, spec, prefix = "") {
 }
 // Only a matching, versioned record can become the basis of the next edit. The series
 // creation response instead describes the generated batch; it is never an editable version.
-function saveRecord(op, body, key, current, patientId = null) {
+function saveRecord(op, body, key, current, patientId = null, matchesReview = null) {
   return hcPost(op, body, {verify: ({record, warnings}) => {
     if (warnings != null && (!Array.isArray(warnings) || warnings.some(item => !item || typeof item !== "object"))) return false;
     const id = record?.[key];
@@ -507,6 +507,7 @@ function saveRecord(op, body, key, current, patientId = null) {
       record.lines.length !== body.values.lines.length ||
       record.lines.some((line, index) => line?.drug_name !== body.values.lines[index].drug_name))) return false;
     if (!Number.isSafeInteger(record.version) || record.version <= (current?.version ?? 0)) return false;
+    if (matchesReview && !matchesReview(record)) return false;
     return patientId == null || record.patient_id === patientId;
   }});
 }

@@ -47,11 +47,6 @@ function rxDrugCount(data) {
   const more = data.more ? `ほかに ${data.more} 件。規格や剤形を足すと絞れます。` : "";
   return `候補${data.items.length}件${lead}。${more}上下キーで選び、Enterで決めます。`;
 }
-function rxAdoptedState(code, adopted, unit) {
-  if (!code) return "";
-  return [unit, `マスターのコード　${code}`, adopted === "1" ? "採用薬" : adopted === "0" ? "未採用" : ""].filter(Boolean).join("・");
-}
-
 function rxAdoptedEntry() {
   return el("p", null, "rx-adopted-entry",
     el("button", "採用薬を開く", "text-button", {type: "button", onclick: () => setScreen("pharmacy.adopted")}));

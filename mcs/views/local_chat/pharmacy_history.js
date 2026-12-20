@@ -4,14 +4,44 @@
 // entry where a mistake reaches the patient. Narrow screens keep reading and correction. Every create path carries
 // the `rx-create-entry` CSS gate, which reacts to rotation live in both directions.
 const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
+function rxAsNeeded(line) {
+  return line.direction ? line.direction.form === "2" : line.line_kind === "prn" || Boolean(line.times);
+}
 function rxLineCount(line) {
-  const prn = line.line_kind === "prn" || Boolean(line.times);
-  const count = prn ? line.times ?? line.days : line.days;
+  const prn = rxAsNeeded(line);
+  // Only pre-0027 records may have a PRN count stored as days.
+  const count = prn ? line.times ?? (line.direction ? null : line.days) : line.days;
   return count ? `${count}${prn ? "回分" : "日分"}` : "";
 }
+function rxShownForm(line) {
+  const dir = line.direction;
+  if (!dir) return line.line_kind ? RX_LINE_KINDS[line.line_kind] || "" : "未設定";
+  const form = RX_EP_FORMS[dir.form] || "未設定";
+  return dir.form_name ? `${form}（${dir.form_name}）` : form;
+}
+// Keep recorded decimals and fractions as text. Do not join the amount to a numeric package size.
+function rxRecordedQuantity(value, unit = "") {
+  return String(value === "" || value == null ? "—" : value) + (/^[\p{N}.．,，]/u.test(unit) ? " " : "") + (unit || "");
+}
+function rxDoseParts(line) {
+  const dose = line.dosage;
+  const total = line.total_quantity == null ? "" : rxQuantity(line.total_quantity, line.total_unit);
+  if (!dose) return line.direction ? [] : [line.dose, total && "総量 " + total].filter(Boolean);
+  const {amount, unit, single, portions, conversion, standard_unit: standard} = dose;
+  const form = line.direction?.form;
+  const quantity = rxRecordedQuantity(amount, unit);
+  const same = form === "1" && single && single === amount;
+  const label = same ? "1日量・1回量" : form === "1" ? "1日量" : form === "2" ? "1回量" :
+    RX_EP_FORMS[form] ? "総量" : "用量";
+  const parts = [`${label} ${quantity}${dose.potency === "2" ? "（力価）" : ""}`];
+  if (single && !same) parts.push("1回量 " + rxRecordedQuantity(single, unit));
+  if (Array.isArray(portions) && portions.length) parts.push("不均等 " + portions.map(part => rxRecordedQuantity(part, unit)).join("・"));
+  if (conversion) parts.push(`換算 ${rxRecordedQuantity("1", unit)}＝${rxRecordedQuantity(conversion, standard)}`);
+  if (form === "2" && total && !(Number(line.times) === 1 && total === quantity)) parts.push("総量 " + total);
+  return parts;
+}
 function rxDose(line) {
-  const total = line.total_quantity == null ? "" : "総量 " + rxQuantity(line.total_quantity, line.total_unit);
-  return [line.dose, total].filter(Boolean).join(" ／ ");
+  return rxDoseParts(line).join(" ／ ");
 }
 function rxAdministration(line) {
   const route = line.route && "経路 " + (RX_ROUTES[line.route] || line.route);
@@ -22,7 +52,10 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
   const single = copyFormat === "line";
   const groups = (prep.prep_groups || []).filter(group => group.positions.includes(position));
   const details = [];
-  if (!copyFormat && line.drug_code) details.push("コード " + line.drug_code);
+  if (!copyFormat && line.drug_code) {
+    const system = line.direction && RX_CODE_SYSTEMS[line.code_system];
+    details.push((system || "コード") + " " + line.drug_code);
+  }
   // Old marks still carry instructions when there is no matching group.
   const marks = [line.one_pack && !groups.some(group => group.kind === "one_pack") && "一包化",
     line.mixing && !line.mix_no && "混合"].filter(Boolean);
@@ -47,15 +80,25 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
 function rxUsageDetails(line) {
   const usage = rxAdministration(line);
   const timings = rxTimings(line.timings);
-  const words = (line.usage || "").split(/[、\s]+/);
+  for (const item of line.direction?.supplements || []) {
+    if (item?.text) usage.push((RX_EP_SUPPLEMENTS[item.kind] || "補足") + " " + item.text);
+  }
+  const text = line.usage || "";
+  const words = (line.direction ? text.normalize("NFKC") : text).split(/[、\s]+/);
   const at = words.filter(word => /朝|昼|夕|眠前|起床時/.test(word));
   const counts = words.filter(word => word.includes("回"));
   const count = line.per_day ? `1日${line.per_day}回` : "";
+  // Standard names often have no space between the daily count and the first meal.
+  const afterCount = count && line.direction && counts.length === 1 && counts[0].startsWith(count)
+    ? counts[0].slice(count.length) : "";
+  const includesCount = counts.length === 1 && (counts[0] === count || /^[朝昼夕就寝起床][^回]*$/.test(afterCount));
+  if (includesCount && afterCount && at[0] === counts[0]) at[0] = afterCount;
   // Only suppress a literal repeat. A different structured value remains visible beside the text.
-  const details = [timings && (at.length !== 1 || at[0].replace(/食(直前|前|後|間)$/, "") !== timings) && timings,
-    count && (counts.length !== 1 || counts[0] !== count) && count].filter(Boolean);
+  const meal = at.length === 1 ? at[0].replace(/食(直前|前|後|間)$/, "") : "";
+  const sameTiming = meal === timings || (line.direction && meal === timings.replaceAll("・", ""));
+  const details = [!sameTiming && timings, count && !includesCount && count].filter(Boolean);
   if (details.length) usage.push((line.usage ? "内訳　" : "") + details.join(" ・ "));
-  if (line.daily_quantity) usage.push("1日量 " + rxQuantity(line.daily_quantity, line.quantity_unit));
+  if (!line.direction && !line.dosage && line.daily_quantity) usage.push("1日量 " + rxQuantity(line.daily_quantity, line.quantity_unit));
   if (line.interval_days) usage.push(`間隔 ${line.interval_days}日`);
   return usage;
 }
@@ -65,17 +108,30 @@ function rxTable(lines, prep = {}, copyFormat = "") {
   const labels = ["剤", "薬剤名", "用量", "用法", "日数・回数", "服用期間", "区分"];
   const {table, body} = rowTable(labels, {label: "処方薬と服用期間", className: "rx-table"});
   const numbers = prep.rp_numbers?.length === lines.length ? prep.rp_numbers : rxRpNumbers(lines);
+  let previous;
   lines.forEach((line, position) => {
     const row = el("tr", null, "", {role: "row"});
-    // Each cell names its field, which phones show in place of the hidden column headings.
     const period = rxPeriodText(line.started_on, line.ended_on);
-    const kind = line.line_kind ? RX_LINE_KINDS[line.line_kind] || "" : "未設定";
-    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), [], rxUsageDetails(line)];
-    [position === 0 || numbers[position - 1] !== numbers[position] ? `剤${numbers[position]}` : "", line.drug_name, rxDose(line), line.usage, rxLineCount(line), period, kind].forEach((value, column) => {
+    const [amount, ...doseDetails] = rxDoseParts(line);
+    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), doseDetails, rxUsageDetails(line)];
+    const first = position === 0 || numbers[position - 1] !== numbers[position];
+    const shared = [line.usage, rxLineCount(line), period, rxShownForm(line)];
+    // Keep the complete instruction in the DOM for mobile and assistive technology.
+    const key = line.direction && JSON.stringify([line.direction, shared, details[3]]);
+    const repeat = !first && key && key === previous;
+    previous = key;
+    [first ? `剤${numbers[position]}` : "", line.drug_name, amount, ...shared].forEach((value, column) => {
       const more = details[column] || [];
-      const cell = el("td", value || (more.length ? "" : "—"), !value && !more.length ? "hc-none" : "", {role: "cell"});
-      for (const text of more) cell.append(el("small", text));
-      cell.dataset.label = labels[column] === "日数・回数" ? (line.line_kind === "prn" || line.times ? "回数" : "日数") : labels[column];
+      const warning = column === 1 && !copyFormat && prep.unverified_products?.includes(position + 1);
+      const empty = !value && !more.length && !warning;
+      const repeated = repeat && column >= 3;
+      const cell = el("td", null, [empty && "hc-none", repeated && "rx-rp-repeat"].filter(Boolean).join(" "), {role: "cell"});
+      const content = repeated ? el("span", null, "rx-rp-value") : cell;
+      content.textContent = value || (empty ? "—" : "");
+      if (warning) content.append(el("small", "薬品コード未照合", "hc-caution rx-product-warning"));
+      for (const text of more) content.append(el("small", text));
+      if (repeated) cell.append(content);
+      cell.dataset.label = labels[column] === "日数・回数" ? (rxAsNeeded(line) ? "回数" : "日数") : labels[column];
       row.append(cell);
     });
     body.append(row);
@@ -163,8 +219,8 @@ function rxRestore(rx, reload) {
   return actions.box;
 }
 
-const RX_DIFF_FIELDS = "薬剤名・薬剤コード（両方に同じ体系のコードがある場合）・区分・用量・1日量・用法・服用時点・1日の回数・間隔・日数・頓用回数・総量・経路・投与方法・包外の理由と補足";
-const RX_DIFF_EXCLUDED = "調剤グループ・一包化や混合の指示・服用開始日と終了日・コメント";
+const RX_DIFF_FIELDS = "薬剤名・薬剤コード（両方に同じ体系のコードがある場合）・区分・用量・1日量・1回量・不均等量・力価・換算・用法・用法コード・用法補足・服用時点・1日の回数・間隔・日数・頓用回数・総量・経路・投与方法・包外の理由と補足";
+const RX_DIFF_EXCLUDED = "調剤グループ・薬剤の一包化や混合の印・服用開始日と終了日・コメント";
 
 function rxComparisonLabel(other, state) {
   if (other) return [other.issued_on, other.institution, other.department].filter(Boolean).join(" ・ ");
@@ -174,7 +230,7 @@ function rxComparisonLabel(other, state) {
   return reasons[state] || "比べる前回の処方はありません。";
 }
 function rxLineLabel(line, i, rx = {}) {
-  return [`${i + 1}行目　${line.drug_name}`, rxDose(line), line.usage, ...rxUsageDetails(line), rxLineCount(line),
+  return [`${i + 1}行目　${line.drug_name}`, rxDose(line), line.direction && rxShownForm(line), line.usage, ...rxUsageDetails(line), rxLineCount(line),
     ...rxPrepDetails(line, i + 1, rx, "line")].filter(Boolean).join(" ・ ");
 }
 function rxCopyButtons(rx, reload) {

@@ -741,8 +741,13 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .rx-table :is(th, td):nth-child(6) { width: 16%; }
 .rx-table :is(th, td):nth-child(7) { width: 7%; }
 .rx-table small { display: block; color: var(--ink-2); font-size: var(--fs-sm); margin-top: 2px; font-weight: 400; }
+.rx-table small.rx-product-warning { color: var(--warn-ink); font-weight: 600; }
 /* A chart column can be narrow on a desktop, while a tablet dialog may fit the full table. */
 @media screen {
+  @container (width >= 46rem) {
+    .rx-table td.rx-rp-repeat .rx-rp-value { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .rx-table td.rx-rp-repeat:nth-child(4)::after { content: "同じ用法"; font-size: var(--fs-xs); color: var(--muted); }
+  }
   @container (width < 46rem) {
     .rx-table, .rx-table tbody { display: block; }
     .rx-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -1345,9 +1350,9 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-form .state-note[data-tone="done"] { color: var(--done-ink); }
 .rx-form .state-note[data-tone="warn"] { color: var(--warn-ink); }
 /* #1084 the prescription workspace: the reception band, the rp table (one tbody per rp) and the rail. */
-.rx-workspace { --control: 34px; }
+.rx-workspace { --control: 34px; container: rx-editor / inline-size; }
 .rx-layout { display: grid; gap: 10px 16px; grid-template-columns: minmax(0, 1fr) 280px; align-items: start; }
-.rx-main-area { min-width: 0; display: grid; gap: 8px; align-content: start; }
+.rx-main-area { container: rx-main / inline-size; min-width: 0; display: grid; gap: 8px; align-content: start; }
 .rx-rail { display: grid; gap: 10px; position: sticky; top: 10px; min-width: 0; }
 .rx-recv { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); position: relative; }
 .rx-field { display: grid; gap: 2px; min-width: 0; font-size: var(--fs-sm); color: var(--ink-2); }
@@ -1375,17 +1380,19 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-prep-legend:empty { display: none; }
 .rx-legend-title { font-weight: 600; color: var(--ink-2); }
 .rx-count { margin: 0; font-size: var(--fs-xs); }
-.rx-grid-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
-/* The table: one tbody per rp; the usage row closes it. */
-.rx-grid { width: 100%; min-width: 760px; border-collapse: collapse; table-layout: fixed; font-size: var(--fs); }
-@media (min-width: 760px) {
-  .rx-grid .rx-c-no { width: 3.4em; } .rx-grid .rx-c-qty { width: 7.4em; } .rx-grid .rx-c-total { width: 11.5em; }
-  .rx-grid .rx-c-prep { width: 7em; } .rx-grid .rx-c-kind { width: 6.6em; } .rx-grid .rx-c-period { width: 8.6em; } .rx-grid .rx-c-op { width: 2.8em; }
-}
+.rx-grid-scroll { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
+/* One tbody per Rp. Size the editor against the chart column, not the screen. */
+.rx-grid { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--fs); }
+.rx-grid .rx-c-no { width: 3.4em; }
+.rx-grid .rx-c-qty { width: 29%; }
+.rx-grid .rx-c-potency { width: 7.5em; }
+.rx-grid .rx-c-prep { width: 7em; }
+.rx-grid .rx-c-op { width: 3em; }
 .rx-grid thead th { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 4px 6px; border-bottom: 1px solid var(--line-strong);
   text-align: start; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
-.rx-grid :is(td, th) { padding: 2px 6px; vertical-align: middle; min-width: 0; }
-.rx-grid input:not([type=checkbox]), .rx-grid select { width: 100%; min-width: 0; min-height: var(--control); padding: 2px 7px; font-size: var(--fs); }
+.rx-grid :is(td, th) { padding: 4px 6px; vertical-align: top; min-width: 0; }
+.rx-grid tbody th { padding-top: 10px; }
+.rx-grid input:not([type=checkbox]), .rx-form .rx-grid select { width: 100%; min-width: 0; min-height: var(--control); padding: 2px 7px; font-size: var(--fs); }
 .rx-grid :is(input, select):focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
 .rx-grid tbody tr:focus-within > :is(td, th) { background: var(--accent-soft); }
 .rx-sheet > tr > td { padding: 6px 8px; background: var(--tone-bg, var(--bg-soft)); border-bottom: 1px solid var(--line-strong); }
@@ -1408,13 +1415,21 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-marks .chip { padding: 0 5px; }
 .rx-cell { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .rx-cell input { flex: 1 1 auto; min-width: 2.5em; }
-.rx-unit, .rx-auto { flex: none; font-size: var(--fs-xs); color: var(--ink-2); }
-/* Keep the automatic calculation note below the amount and unit, outside their input widths. */
-.rx-total:not([hidden]) { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 3px; }
-.rx-total :is(.rx-auto, .field-problem) { grid-column: 1 / -1; }
-.rx-grid .field-problem { color: var(--danger); }
-.rx-grid .rx-total input:not([type=checkbox]) { padding-inline: 3px; }
-.rx-was:empty, .rx-auto:empty { display: none; }
+.rx-unit { flex: none; font-size: var(--fs-xs); color: var(--ink-2); }
+.rx-product-codes { display: grid; grid-template-columns: minmax(7.2em, 2fr) minmax(0, 3fr); gap: 5px; margin-top: 4px; }
+.rx-form .rx-product-codes :is(input:not([type=checkbox]), select) { font-size: var(--fs-sm); color: var(--ink-2); }
+.rx-amount { display: grid; align-items: center; grid-template-columns: auto minmax(0, 3fr) minmax(0, 2fr); gap: 5px; }
+.rx-amount-label { color: var(--ink-2); font-weight: 600; font-size: var(--fs-sm); }
+.rx-amount input, .rx-product-codes input, .rx-portions input { font-variant-numeric: tabular-nums; }
+.rx-amount-meta { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+.rx-amount-summary { font-size: var(--fs-xs); color: var(--ink-2); overflow-wrap: anywhere; }
+.rx-grid :is(.rx-amount-detail, .rx-rp-detail, .rx-supplements .text-button) { flex: none; min-height: 32px; padding: 2px 5px; font-size: var(--fs-sm); }
+.rx-grid .field-problem { color: var(--danger); grid-column: 1 / -1; }
+.rx-grid .rx-cell:has(.field-problem) { flex-wrap: wrap; }
+.rx-grid .rx-cell .field-problem { flex-basis: 100%; }
+.rx-recorded-text { margin-top: 4px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.rx-recorded-text summary, .rx-supplements summary { cursor: pointer; color: var(--accent-ink); font-weight: 600; }
+.rx-recorded-text p { margin: 3px 0; white-space: pre-wrap; }
 .rx-review-note { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 2px 0 0; font-size: var(--fs-xs); color: var(--warn-ink); }
 .rx-usage > :is(td, th) { background: var(--bg-soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line-strong); }
 .rx-usage > th { font-size: var(--fs-xs); font-weight: 700; color: var(--tone-ink, var(--ink-2)); text-align: start; }
@@ -1424,13 +1439,24 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   max-height: 16rem; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm); box-shadow: 0 6px 18px rgb(0 0 0 / .12); }
 .rx-usage-choices:empty { display: none; }
-.rx-usage-choice { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 8px; border-radius: 5px; cursor: pointer; }
+.rx-instructions { display: grid; grid-template-columns: 8em minmax(0, 1fr) 8em auto; align-items: start; gap: 4px 8px; }
+.rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: 8em minmax(0, 1fr) 7em 7em auto; }
+.rx-instruction-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 10px; }
+.rx-period-text { margin-left: auto; font-size: var(--fs-sm); color: var(--ink-2); }
+.rx-period-text:empty, .rx-direction-code:empty, .rx-usage-status:empty, .rx-direction-warning:empty { display: none; }
+.rx-usage-status, .rx-direction-warning { margin: 3px 0 0; color: var(--warn-ink); font-size: var(--fs-sm); }
+.rx-usage-picker, .rx-instructions > * { min-width: 0; }
+.rx-usage-choice { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 8px; min-height: 36px;
+  padding: 5px 8px; border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }
+.rx-usage-choice small { font-variant-numeric: tabular-nums; font-size: var(--fs-xs); color: var(--muted); }
 .rx-usage-choice:hover, .rx-usage-choice[aria-selected="true"] { background: var(--accent-soft); outline: 2px solid var(--focus); outline-offset: -2px; }
-.rx-usage-number { min-width: 2.2em; font-weight: 700; color: var(--accent-ink); }
-.rx-kind { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: var(--fs-sm); }
-.rx-kind .chip { padding: 0 4px; font-size: var(--fs-xs); }
-.rx-kind-change { font-size: var(--fs-xs); min-height: 28px; }
-.rx-period-text { font-size: var(--fs-sm); line-height: 1.25; }
+.rx-usage-shortcut .rx-usage-text { color: var(--accent-ink); }
+.rx-usage-other { border-top: 1px solid var(--line); }
+.rx-supplements { max-width: 100%; min-width: 0; }
+.rx-supplements[open] { flex: 1 0 100%; }
+.rx-supplements summary { font-size: var(--fs-sm); padding: 3px 0; line-height: 1.5; }
+.rx-supplement-line { display: grid; gap: 4px 6px; grid-template-columns: 9em minmax(0, 1fr) auto; margin: 4px 0; align-items: center; }
+.rx-direction-code { font-variant-numeric: tabular-nums; font-size: var(--fs-xs); flex-basis: 100%; color: var(--muted); }
 .rx-op { display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: 30px; border-radius: var(--radius-sm); color: var(--ink-2); }
 .rx-op:hover, .rx-op[aria-expanded="true"] { background: var(--bg-hover); color: var(--ink); }
 .rx-dots { width: 18px; height: 18px; fill: currentColor; }
@@ -1442,8 +1468,12 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-detail-group > legend { font-size: var(--fs-sm); font-weight: 600; color: var(--ink); margin-bottom: 4px; }
 .rx-detail-group .rx-field { flex: 1 1 8em; }
 .rx-detail-drugs { grid-column: 1 / -1; display: grid; gap: 6px; }
-.rx-more { display: grid; grid-template-columns: minmax(8em, 1fr) 6em 5em minmax(10em, 2fr); align-items: end; gap: 4px 10px; }
-.rx-more-name { font-size: var(--fs-sm); font-weight: 600; align-self: center; overflow-wrap: anywhere; }
+.rx-more { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: end; gap: 6px 12px; padding-top: 6px; border-top: 1px solid var(--line); }
+.rx-more-name { grid-column: 1 / -1; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.rx-portion-fields { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(7em, 1fr) minmax(0, 5fr); align-items: end; gap: 12px; }
+.rx-conversion { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.rx-portions { display: grid; margin: 0; padding: 0; border: 0; min-width: 0; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
+.rx-portions legend { padding: 0; font-size: var(--fs-sm); color: var(--ink-2); font-weight: 600; }
 .rx-timing { min-height: 34px; display: inline-flex; align-items: center; gap: 4px; padding: 0 4px; font-size: var(--fs-sm); }
 .rx-timing:has(:checked) { background: var(--accent-soft); border-radius: var(--radius-sm); }
 .rx-timings legend { font-size: var(--fs-sm); color: var(--ink-2); font-weight: 400; }
@@ -1466,7 +1496,9 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-next { display: grid; gap: 7px; padding: 11px 13px; border: 1px solid var(--info-line); border-radius: var(--radius); background: var(--info-bg); color: var(--info-ink); }
 .rx-next p { margin: 0; font-size: var(--fs-sm); }
 .rx-next .rx-reload-person { display: block; min-height: var(--control); padding-inline: 0; }
-.rx-next .button-primary { min-height: 44px; font-size: var(--fs); }
+.rx-next :is(.button-primary, .rx-resend) { min-height: 44px; font-size: var(--fs); }
+.rx-next:has(.rx-resend:not([hidden])) { border-color: var(--warn-line, var(--line-strong)); background: var(--warn-bg); }
+.rx-next:has(.rx-resend:not([hidden])) .state-note { order: -1; }
 .rx-next-text.hc-caution { color: var(--warn-ink); }
 .rx-outlook:empty, .rx-after:empty { display: none; }
 .rx-outlook { padding: 9px 13px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
@@ -1477,48 +1509,56 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-do-next { justify-self: start; min-height: 44px; text-align: start; }
 .rx-confirm-periods { display: flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 600; }
 .rx-period-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
-/* 1180px and narrower: the rail goes above the table. */
-@media (max-width: 1180px) {
+@container rx-editor (max-width: 1180px) {
   .rx-layout { grid-template-columns: minmax(0, 1fr); }
   .rx-rail { position: static; order: -1; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); }
 }
-@media (max-width: 899px) and (min-width: 760px) {
-  .rx-grid { font-size: 14px; min-width: 700px; }
-  .rx-grid .rx-c-qty { width: 5.6em; } .rx-grid .rx-c-prep { width: 5.6em; }
-  .rx-grid .rx-c-kind { width: 4.6em; } .rx-grid .rx-c-period { width: 6em; }
-  .rx-kind .chip, .rx-kind-change { display: none; }
-}
-@media (any-pointer: coarse) { .rx-workspace { --control: 44px; } .rx-menu-item, .rx-usage-choice { min-height: 44px; } }
-/* Phones: each rp becomes a block in DOM order (drugs, then the usage). New prescriptions are entered on a wider screen. */
-@media (max-width: 759px) {
+@media (any-pointer: coarse) {
   .rx-workspace { --control: 44px; }
+  .rx-menu-item, .rx-usage-choice, .rx-grid :is(.rx-amount-detail, .rx-rp-detail, .rx-supplements .text-button) { min-height: 44px; }
+}
+/* Narrow chart and phone: one block per Rp in its original reading order. */
+@container rx-main (width < 48rem) {
+  .rx-grid-scroll { --control: 40px; }
   .rx-grid, .rx-grid > tbody { display: block; min-width: 0; }
-  .rx-grid-scroll { overflow: visible; }
-  .rx-grid > thead { display: none; }
-  .rx-grid > tbody > tr { display: grid; grid-template-columns: 2.6em minmax(0, 1fr) 6.6em 40px; gap: 4px 6px; padding: 6px 8px; align-items: center; }
+  .rx-grid > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .rx-grid > tbody > tr { display: grid; grid-template-columns: 2.2em minmax(0, 1fr) 7em 34px; gap: 5px 6px; padding: 6px 8px; align-items: start; }
   .rx-grid > tbody > tr > :is(td, th) { padding: 0; border: 0; width: auto; }
-  .rx-grid input:not([type=checkbox]), .rx-grid select { font-size: 16px; }
-  .rx-drug > .rx-c-name { grid-column: 2; grid-row: 1; }
-  .rx-drug > .rx-c-qty { grid-column: 3; grid-row: 1; }
-  .rx-drug > .rx-c-op { grid-column: 4; grid-row: 1; }
-  .rx-drug > .rx-c-total { grid-column: 2 / 4; grid-row: 2; }
-  .rx-drug > .rx-c-prep { grid-column: 2 / 4; grid-row: 3; }
-  .rx-drug > :is(.rx-c-usage, .rx-c-kind, .rx-c-period) { display: none; }
-  .rx-drug > .rx-c-prep:empty, .rx-drug > .rx-c-total:has(.rx-total[hidden]) { display: none; }
+  .rx-grid > tbody > .rx-drug { border-top: 1px solid var(--line); }
+  .rx-grid > tbody > .rx-usage { background: var(--bg-soft); border-block: 1px solid var(--line); }
+  .rx-grid input:not([type=checkbox]), .rx-form .rx-grid select { font-size: 16px; }
+  .rx-drug > .rx-c-name { grid-column: 2 / 4; grid-row: 1; }
+  .rx-drug > .rx-c-op, .rx-usage > .rx-c-op { grid-column: 4; grid-row: 1; }
+  .rx-drug > .rx-c-qty { grid-column: 1 / 3; grid-row: 2; }
+  .rx-drug > .rx-c-potency { grid-column: 3 / -1; grid-row: 2; }
+  .rx-drug > .rx-c-prep { grid-column: 1 / -1; grid-row: 3; }
+  .rx-drug > .rx-c-prep:not(:has(.rx-prep-cell > *)) { display: none; }
   .rx-usage > .rx-c-usagefield { grid-column: 1 / 4; grid-row: 1; }
   .rx-usage > .rx-c-no { display: none; }
-  .rx-usage > .rx-c-op { grid-column: 4; grid-row: 1; }
-  .rx-usage > .rx-c-total { grid-column: 1 / 3; grid-row: 2; }
-  .rx-usage > .rx-c-kind { grid-column: 3 / -1; grid-row: 2; }
-  .rx-usage > .rx-c-period { grid-column: 1 / -1; grid-row: 3; }
-  .rx-usage > .rx-c-prep { display: none; }
   .rx-detail > td, .rx-sheet > tr > td { grid-column: 1 / -1; }
-  .rx-sheet-fields :is(.rx-field, .rx-kind-field) { flex: 1 1 100%; }
+  .rx-sheet-fields :is(.rx-field, .rx-kind-field) { flex: 1 1 11em; }
   .rx-usage-choices { position: static; width: auto; margin-top: 4px; box-shadow: none; }
-  .rx-more { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .rx-more-name, .rx-more > :last-child { grid-column: 1 / -1; }
+  .rx-instructions, .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: 8em minmax(0, 1fr) auto; }
+  .rx-usage-picker { grid-column: 1 / -1; grid-row: 2; }
+  .rx-more, .rx-portion-fields { grid-template-columns: minmax(0, 1fr); }
   .rx-popup { right: 0; width: min(19em, 86vw); }
   .rx-keys { display: none; }
+}
+@container rx-main (width < 28rem) {
+  .rx-grid > tbody > tr { grid-template-columns: 2em minmax(0, 1fr) 5.6em 32px; }
+  .rx-grid .rx-product-codes { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+  .rx-amount { grid-template-columns: auto minmax(0, 1fr) minmax(0, .9fr); }
+  .rx-portions { grid-template-columns: repeat(auto-fit, minmax(4.4em, 1fr)); }
+  .rx-supplement-line { grid-template-columns: minmax(0, 1fr) auto; }
+  .rx-supplement-line input { grid-column: 1 / -1; grid-row: 2; }
+  .rx-instructions, .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: 7em minmax(0, 1fr) auto; }
+}
+@container rx-main (width < 21rem) {
+  .rx-drug > .rx-c-qty { grid-column: 1 / -1; }
+  .rx-drug > .rx-c-potency { grid-column: 1 / 3; grid-row: 3; }
+  .rx-drug > .rx-c-prep { grid-column: 3 / -1; grid-row: 3; }
+  .rx-grid .rx-product-codes, .rx-instructions, .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  .rx-portions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-height: 600px) { .rx-rail, .rx-grid thead th { position: static; } }
 
