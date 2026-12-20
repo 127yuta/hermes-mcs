@@ -254,7 +254,8 @@ function recordActions(label, reload, refreshScope = null) {
         return;
       }
       showNotice(saved, "done");
-      if (refreshScope) message.textContent = saved;
+      // A different unsaved edit can keep these controls mounted after a successful save.
+      message.textContent = saved || "保存しました。";
       await refreshAfterWrite(readCurrent);
     } finally {
       box.closest("form")?.removeAttribute("aria-busy");

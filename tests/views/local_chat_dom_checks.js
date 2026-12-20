@@ -8601,6 +8601,80 @@ async function checkPatientOrganizations() {
   }
 }
 
+// Only the saved item may lose its draft. A retry must not replace an unrelated form.
+async function checkOrganizationDrafts() {
+  const run = code => vm.runInContext(code, sandbox);
+  const root = new Element("section");
+  const previous = {api: sandbox.api, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const directory = {kinds: {office: "事業所"}, facilities: [], items: [1, 2].map(id =>
+    ({organization_id: id, name: "合成機関" + id, active: true, kind: "office", version: 1}))};
+  const entries = () => root.querySelectorAll(".organization-dir-entry");
+  const writes = [];
+  let loadList = 0, loadContacts = 0, allow = true, mismatch = true;
+  const type = (form, name, text) => {
+    const field = form.querySelector('[name="' + name + '"]');
+    field.value = text; field.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    assert.equal(form.dataset.unsaved, "true");
+    return field;
+  };
+  try {
+    Element.prototype.setCustomValidity = function(value) {this.customValidity = value;};
+    sandbox.api = async (path, {id, contacts_only}) => {
+      if (path === "hc/organizations") {loadList++; return directory;}
+      assert.equal(path, "hc/organization");
+      assert.equal(contacts_only, 1);
+      loadContacts++;
+      return {contacts: [1, 2].map(n => ({organization_id: mismatch ? 3 : id, contact_id: n,
+        name: mismatch ? "別機関の担当" : "合成担当" + n, version: 1}))};
+    };
+    sandbox.reviewAction = async () => allow;
+    sandbox.hcPost = async (op, body) => {writes.push([op, body.id]); return {ok: true};};
+    await run("renderOrganizationDirectory")(root, () => true);
+    const [first, second] = entries();
+    first.open = true; first.ontoggle(); await tick();
+    assert.doesNotMatch(content(first), /別機関の担当/);
+    button(first, "機関情報を編集").onclick();
+    const orgForm = first.querySelector(".organization-edit-form");
+    const orgName = type(orgForm, "name", "編集中の機関");
+    mismatch = false;
+    await button(first, "もう一度読み込む").onclick();
+    assert.equal(first.querySelector(".organization-edit-form"), orgForm);
+    const contacts = first.querySelector(".organization-dir-contacts");
+    for (const li of contacts.querySelectorAll("li")) button(li, "編集").onclick();
+    const [saving, editing] = contacts.querySelectorAll(".organization-contact-edit");
+    const draft = type(editing, "name", "別の担当者の入力");
+    type(saving, "name", "保存する担当者");
+    saving.reportValidity = () => true;
+    saving.onsubmit({preventDefault() {}}); await tick();
+    assert.deepEqual(writes, [["organization-contact.update", 1]]);
+    assert.match(content(saving), /担当者情報を更新しました/);
+    assert.doesNotMatch(content(saving), /保存しています/);
+    assert.equal(loadContacts, 2);
+    const read = button(contacts, "担当者一覧を読み直す");
+    allow = false; await read.onclick();
+    assert.equal(draft.value, "別の担当者の入力");
+    assert.equal(run("hasEditors")(contacts), true);
+    assert.equal(loadContacts, 2);
+    allow = true; await read.onclick();
+    assert.equal(loadContacts, 3);
+    assert.equal(orgName.value, "編集中の機関");
+    assert.equal(run("hasEditors")(root), true);
+    second.open = true; second.ontoggle(); await tick();
+    await button(second, "無効にする").onclick();
+    assert.deepEqual(writes.at(-1), ["organization.update", 2]);
+    assert.equal(entries()[0], first);
+    assert.equal(loadList, 1);
+    await button(root, "関係機関一覧を読み直す").onclick();
+    assert.equal(loadList, 2);
+    assert.notEqual(entries()[0], first);
+    assert.equal(run("hasEditors")(root), false);
+  } finally {
+    for (const form of run("editingControls")(root)) run("trackEditor")(form, false);
+    Object.assign(sandbox, previous);
+    delete Element.prototype.setCustomValidity;
+  }
+}
+
 async function checkCoordination() {
   const run = code => vm.runInContext(code, sandbox);
   const previousFetch = sandbox.fetch, posted = [];
@@ -25900,7 +25974,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   await checkModuleCheckRules();
   await checkMcsProfessionals();
   await checkStaleSnapshotBand();
-  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkPatientOrganizations(); await checkOrganizationDrafts(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionDraftGuard(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkAdminUx(); await checkRoundFailures(); await checkTodayApprovalAndReceipt(); await checkDailyWorkUx();
   await checkNotificationOperationsScreen();
   await collectCheck("1084 checkPrescriptionDrugSearch", checkPrescriptionDrugSearch);
