@@ -60,8 +60,8 @@ HOMECARE_COUNT_TABLES = tuple(local_backup.HOMECARE_TABLE_MIGRATIONS)
 HOMECARE_COUNT_TABLES_ADDED = frozenset(
     table for table, (module, number) in local_backup.HOMECARE_TABLE_MIGRATIONS.items()
     if module == "pharmacy" and number >= 20)
-# Pharmacy 0024 shipped before its three additional counts. Freeze the exact earlier
-# inventory here so that adding other tables later cannot widen this read-only exception.
+# The original 0024 and 0025 writers omitted the three episode counts. Freeze both
+# shapes so adding other tables later cannot widen this read-only exception.
 _HOMECARE_0024_ORIGINAL_TABLES = frozenset({
     "schema_migrations", "staff", "staff_qualifications", "patients", "care_team", "patient_mcs_links",
     "audit_events", "visits", "patient_absences", "patient_locations", "facilities",
@@ -69,6 +69,10 @@ _HOMECARE_0024_ORIGINAL_TABLES = frozenset({
     "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes", "pharmacy_adopted_drugs",
     "pharmacy_supply_adjustments",
 })
+_HOMECARE_ORIGINAL_TABLES = {
+    24: _HOMECARE_0024_ORIGINAL_TABLES,
+    25: _HOMECARE_0024_ORIGINAL_TABLES | {"pharmacy_usage_presets"},
+}
 
 
 def bundle_ceiling(policy) -> int:
@@ -1276,7 +1280,7 @@ def homecare_inventory_matches(path: Path, expected: HomecareInventory, *,
     if actual["migrations"] != migrations or any(actual["counts"][table] != n for table, n in counts.items()):
         return False
     # Both the verified schema and all saved counts must match before recognizing the old shape.
-    if migrations.get("pharmacy") == 24 and counts.keys() == _HOMECARE_0024_ORIGINAL_TABLES:
+    if counts.keys() == _HOMECARE_ORIGINAL_TABLES.get(migrations.get("pharmacy")):
         return True
     return all(actual["counts"][table] is None for table in set(HOMECARE_COUNT_TABLES) - set(counts))
 

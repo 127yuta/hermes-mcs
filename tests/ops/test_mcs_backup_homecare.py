@@ -423,11 +423,13 @@ def _without_added(inventory):
 
 
 EPISODE_TABLES = ("pharmacy_visit_episodes", "pharmacy_episode_events", "pharmacy_work_items")
+USAGE_PRESETS = "pharmacy_usage_presets"
 
 
 def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
+    assert len(inventory["counts"]) == 22
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
         "pharmacy_prescription_mixes": 0, "pharmacy_adopted_drugs": 0, "pharmacy_supply_adjustments": 0,
@@ -435,7 +437,7 @@ def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch)
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
     changed = {**inventory, "counts": {**inventory["counts"], "pharmacy_prescription_mixes": 1}}
     assert not backup_evidence.homecare_inventory_matches(paired, changed)
-    for table in EPISODE_TABLES:
+    for table in (*EPISODE_TABLES, USAGE_PRESETS):
         altered = dict(inventory["counts"])
         altered[table] = 1
         assert not backup_evidence.homecare_inventory_matches(paired, {**inventory, "counts": altered})
@@ -452,14 +454,19 @@ def _pharmacy_through(tmp_path, version):
     return replace(pharmacy_module.MODULE, migrations=previous)
 
 
-def test_grouped_restore_accepts_the_original_complete_0024_inventory(world, monkeypatch, tmp_path):
-    monkeypatch.setattr(pharmacy_module, "MODULE", _pharmacy_through(tmp_path, 24))
+@pytest.mark.parametrize(("version", "omitted", "size"), [
+    (24, (*EPISODE_TABLES, USAGE_PRESETS), 18),
+    (24, (USAGE_PRESETS,), 21),
+    (25, EPISODE_TABLES, 19),
+])
+def test_grouped_restore_accepts_complete_older_inventories(world, monkeypatch, tmp_path, version, omitted, size):
+    monkeypatch.setattr(pharmacy_module, "MODULE", _pharmacy_through(tmp_path, version))
     _live, paired = _paired_homecare(world, monkeypatch)
     policy = world[3]
     # Create the synthetic bundle with the old writer's table set, then restore with today's reader.
     with monkeypatch.context() as legacy:
         legacy.setattr(backup_evidence, "HOMECARE_COUNT_TABLES", tuple(
-            key for key in backup_evidence.HOMECARE_COUNT_TABLES if key not in EPISODE_TABLES))
+            key for key in backup_evidence.HOMECARE_COUNT_TABLES if key not in omitted))
         receipt = _create(world)
     parent = tmp_path / "legacy-terminal"
     parent.mkdir(mode=0o700)
@@ -468,11 +475,23 @@ def test_grouped_restore_accepts_the_original_complete_0024_inventory(world, mon
     assert backup.file_sha256(target / "homecare.db") == backup.file_sha256(paired)
     assert mcs_restore.plan(str(target), source_sha256=receipt["sha256"])["plan_sha256"]
     saved = json.loads((target / "bundle_members.json").read_text())["members"][1]["inventory"]
-    assert len(saved["counts"]) == 18 and saved["migrations"]["pharmacy"] == 24
-    assert len(backup_evidence.homecare_inventory_snapshot(paired)["counts"]) == 21
+    assert len(saved["counts"]) == size and saved["migrations"]["pharmacy"] == version
+    current = backup_evidence.homecare_inventory_snapshot(paired)
+    assert len(current["counts"]) == 22
+    assert current["counts"][USAGE_PRESETS] == (22 if version == 25 else None)
     for wrong in ({**saved["counts"], "patients": 1},
                   {key: n for key, n in saved["counts"].items() if key != "pharmacy_supply_adjustments"}):
         assert not backup_evidence.homecare_inventory_matches(paired, {**saved, "counts": wrong})
+    if version == 25:
+        for wrong in ({**saved["counts"], USAGE_PRESETS: 0},
+                      {key: n for key, n in saved["counts"].items() if key != USAGE_PRESETS}):
+            assert not backup_evidence.homecare_inventory_matches(paired, {**saved, "counts": wrong})
+    elif size == 18:
+        extra = {**saved["counts"], USAGE_PRESETS: None}
+        assert not backup_evidence.homecare_inventory_matches(paired, {**saved, "counts": extra})
+    if size in (18, 19):
+        partial = {**saved["counts"], EPISODE_TABLES[0]: 0}
+        assert not backup_evidence.homecare_inventory_matches(paired, {**saved, "counts": partial})
 
 
 @pytest.mark.parametrize("pharmacy", [False, True])
@@ -484,15 +503,17 @@ def test_inventory_before_episodes_or_without_pharmacy_accepts_the_old_table_set
     homecare_store.connect(path, modules).close()
     inventory = backup_evidence.homecare_inventory_snapshot(path)
     assert all(inventory["counts"][table] is None for table in EPISODE_TABLES)
-    old = {key: value for key, value in inventory["counts"].items() if key not in EPISODE_TABLES}
+    old = {key: value for key, value in inventory["counts"].items() if key not in (*EPISODE_TABLES, USAGE_PRESETS)}
+    assert len(old) == 18
     assert backup_evidence.homecare_inventory_matches(path, {**inventory, "counts": old})
 
 
-def test_inventory_keeps_episode_counts_when_pharmacy_is_later_disabled(tmp_path):
+@pytest.mark.parametrize("version", [24, 25])
+def test_inventory_keeps_episode_counts_when_pharmacy_is_later_disabled(tmp_path, version):
     import homecare_records
     import homecare_visits
     import pharmacy_episodes
-    registry = homecare_modules.Registry([_pharmacy_through(tmp_path, 24)])
+    registry = homecare_modules.Registry([_pharmacy_through(tmp_path, version)])
     path = tmp_path / "records.db"
     db = homecare_store.connect(path, registry.modules)
     try:
@@ -510,12 +531,13 @@ def test_inventory_keeps_episode_counts_when_pharmacy_is_later_disabled(tmp_path
     homecare_store.connect(path, [homecare_modules.CORE]).close()
     inventory = backup_evidence.homecare_inventory_snapshot(path)
     assert [inventory["counts"][table] for table in EPISODE_TABLES] == [1, 1, 1]
-    legacy = {table: n for table, n in inventory["counts"].items() if table not in EPISODE_TABLES}
+    omitted = (*EPISODE_TABLES, USAGE_PRESETS) if version == 24 else EPISODE_TABLES
+    legacy = {table: n for table, n in inventory["counts"].items() if table not in omitted}
     assert backup_evidence.homecare_inventory_matches(path, {**inventory, "counts": legacy})
 
 
 @pytest.mark.parametrize("table", ["pharmacy_prescription_mixes", "pharmacy_adopted_drugs",
-                                   "pharmacy_supply_adjustments", "patient_absences", *EPISODE_TABLES])
+                                   "pharmacy_supply_adjustments", "patient_absences", *EPISODE_TABLES, USAGE_PRESETS])
 def test_inventory_rejects_missing_tables_after_their_migrations(world, monkeypatch, table):
     _live, paired = _paired_homecare(world, monkeypatch)
     db = sqlite3.connect(paired)
