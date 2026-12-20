@@ -5073,6 +5073,11 @@ async function checkChatReviewFixes() {
       cs.cursor = "deep"; cs.loaded = true;
       cs.expandedPosts.add("300:501"); cs.expandedPosts.add("300:500");
       cs.expandedPostsTouched.add("300:501"); cs.expandedPostsTouched.add("300:500");
+      for (const set of [cs.expandedPosts, cs.expandedPostsTouched]) {
+        set.add("inline:300:501:42");
+        set.add("inline:300:500:43");
+      }
+      cs.expandedPostsTouched.add("inline:300:501:44");
       cs.openReplies.add("300:501"); cs.openReplies.add("300:500");
       cs.inlineThreads.set("300:500", {thread: {remove() {cs.threadRemoved = (cs.threadRemoved || 0) + 1;}}});
       chatDiffAdd(cs.pendingDiff, "300:500", "edits");
@@ -5081,6 +5086,9 @@ async function checkChatReviewFixes() {
       syncChatColumnTail(cs);
       return {length: cs.items.length, last: cs.items[cs.items.length - 1].message_id,
         keptExpansion: cs.expandedPosts.has("300:501"), droppedExpansion: cs.expandedPosts.has("300:500"),
+        keptInline: cs.expandedPosts.has("inline:300:501:42") && cs.expandedPostsTouched.has("inline:300:501:42"),
+        keptClosed: !cs.expandedPosts.has("inline:300:501:44") && cs.expandedPostsTouched.has("inline:300:501:44"),
+        droppedInline: !cs.expandedPosts.has("inline:300:500:43") && !cs.expandedPostsTouched.has("inline:300:500:43"),
         keptTouched: cs.expandedPostsTouched.has("300:501"), droppedTouched: cs.expandedPostsTouched.has("300:500"),
         keptReplies: cs.openReplies.has("300:501"), droppedReplies: cs.openReplies.has("300:500"),
         keptThread: cs.inlineThreads.has("300:501"), droppedThread: cs.inlineThreads.has("300:500"), threadRemoved: cs.threadRemoved || 0,
@@ -5093,6 +5101,7 @@ async function checkChatReviewFixes() {
     assert.equal(limited.keptTouched, true);
     assert.equal(limited.droppedTouched, false);
     assert.equal(limited.keptReplies, true);
+    assert.ok(limited.keptInline && limited.keptClosed && limited.droppedInline, "inline originals follow their parent");
     assert.equal(limited.droppedReplies, false);
     assert.equal(limited.droppedThread, false, "the cached thread outside the window is dropped");
     assert.equal(limited.threadRemoved, 1, "and its DOM is detached");
@@ -7558,6 +7567,43 @@ async function checkChatC5FocusRule() {
     await a1Flush();
     assert.equal(document.activeElement?.dataset?.message, "101:5", "after older replies load, focus is on the first one added");
   } finally {await a1Close(saved);}
+  for (const [selector, id] of [[".chat-more", 1], [".chat-replies-more", 5]]) {
+    const previous = a1Saved();
+    try {
+      await a1Open(api, {cols: []});
+      const button = a1Col("feed").querySelector(selector);
+      const posts = a1Col("feed").querySelector(".chat-col-posts");
+      button.focus();
+      button.onclick();
+      posts.scrollTop = 173;
+      await a1Flush();
+      assert.ok(a1Run('chatColumnState.get("feed").items').some(row => row.message_id === id));
+      assert.notEqual(document.activeElement?.dataset?.message, "101:" + id);
+      assert.equal(posts.scrollTop, 173, "a scroll while waiting wins over the automatic jump");
+    } finally {await a1Close(previous);}
+  }
+  for (const reply of [false, true]) {
+    const previous = a1Saved();
+    try {
+      await a1Open(api, {cols: []});
+      const cs = a1Run('chatColumnState.get("feed")');
+      const seek = reply ? "101:5" : "101:1";
+      cs.items.push(a1Post(reply ? 5 : 1, reply ? {parent_id: 2} : {}));
+      cs.anchor = {message: seek, delta: -4};
+      cs.postsEl.scrollTop = 172;
+      a1Run('chatSetFilters(chatColumnState.get("feed"), new Set(["medication"]))');
+      // Refreshing the filtered view discarded the older pages.
+      cs.items.pop();
+      cs.anchor = null;
+      cs.postsEl.scrollTop = 0;
+      const calls = asked.length;
+      a1Run('chatSetFilters(chatColumnState.get("feed"), new Set())');
+      await a1Flush();
+      assert.equal(cs.restoreFailed, reply, "report the missing reply without searching parent pages");
+      assert.equal(asked.length - calls, reply ? 0 : 1);
+      if (!reply) assert.ok(cs.items.some(item => item.message_id === 1));
+    } finally {await a1Close(previous);}
+  }
 }
 
 // A3-2 (#1061): the switcher sheet chooses a patient at the column limit: the sheet closes, the feed says

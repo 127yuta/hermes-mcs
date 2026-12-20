@@ -420,7 +420,8 @@ function chatInlineReply(reply, root = null, cs = chatColumn("feed")) {
   const commands = content.querySelector(".post-commands");
   if (commands) commands.append(save);
   else content.append(el("div", null, "post-commands", save));
-  chatOriginalDensity(content, cs, `inline:${reply.project_id}:${reply.message_id}`, density);
+  const parent = root?.message_id ?? reply.parent_id;
+  chatOriginalDensity(content, cs, `inline:${reply.project_id}:${parent}:${reply.message_id}`, density);
   chatFoldTiers(content, density === "compact");
   // Reuse the loaded page and its continuation. Only the replies whose layout
   // changed need new cards, including pages read while the column was hidden.
@@ -677,13 +678,24 @@ function chatFilteredItems(cs) {
   return cs.items.filter(row => keep.has(row));
 }
 function chatRememberViewPlace(cs) {
-  cs.viewPlaces[cs.feedView] = {top: cs.postsEl?.scrollTop ?? cs.scrollTop,
-    anchor: cs.feedView === "time" ? chatCaptureAnchor(cs) || cs.anchor : null};
+  const anchor = cs.feedView === "time" ? chatCaptureAnchor(cs) || cs.anchor : null;
+  const reply = Boolean(anchor && cs.items.find(row => `${row.project_id}:${row.message_id}` === anchor.message)?.parent_id);
+  cs.viewPlaces[cs.feedView] = {top: cs.postsEl?.scrollTop ?? cs.scrollTop, anchor, reply};
 }
 function chatRestoreViewPlace(cs) {
   const back = cs.viewPlaces[cs.feedView] || {top: 0, anchor: null};
   cs.scrollTop = back.top;
   cs.anchor = back.anchor;
+  cs.restoreFailed = false;
+  // Refreshing a filtered list can discard older pages. Reuse the bounded search
+  // used on snapshot changes; a reply is never found by paging parent posts.
+  const missing = back.anchor && !cs.items.some(row => `${row.project_id}:${row.message_id}` === back.anchor.message);
+  cs.seek = missing ? {pages: 0, reply: back.reply} : null;
+  renderChatPosts(cs, {switched: true});
+  if (cs.seek && !cs.loading && !cs.queued) {
+    if (cs.stale || cs.windowMoved) chatSeekFailed(cs);
+    else chatContinueSeek(cs);
+  }
 }
 // Filtered arrangements keep their own positions until the last condition is cleared.
 function chatSetFilters(cs, keys) {
@@ -697,9 +709,8 @@ function chatSetFilters(cs, keys) {
   if (!keys.size) cs.showUndecided = false;
   if (before && !keys.size && cs.unfilteredPlace) {
     cs.viewPlaces = cs.unfilteredPlace;
-    chatRestoreViewPlace(cs);
     cs.unfilteredPlace = null;
-    renderChatPosts(cs, {switched: true});
+    chatRestoreViewPlace(cs);
   } else renderChatPosts(cs);
 }
 function chatFilterButton(cs, key, label, title) {
@@ -1253,7 +1264,7 @@ function syncChatColumnTail(cs) {
   more.hidden = !cs.cursor || limitReached;
   more.disabled = busy;
   more.textContent = busy && cs.readKind === "page" ? "読込中…" : "さらに過去の投稿を表示";
-  more.onclick = () => {if (cs.cursor) {cs.focusAdded = {kind: "page", from: document.activeElement}; chatReadColumn(cs, {page: true});}};
+  more.onclick = () => {if (cs.cursor) {cs.focusAdded = {kind: "page", from: document.activeElement, top: posts.scrollTop}; chatReadColumn(cs, {page: true});}};
   let limitNote = posts.querySelector(".chat-post-limit");
   if (limitReached) {
     if (!limitNote) {
@@ -1344,7 +1355,7 @@ function syncChatColumnTail(cs) {
   repliesMore.hidden = !cs.repliesCursor || limitReached;
   repliesMore.disabled = busy;
   repliesMore.textContent = busy && cs.readKind === "replies" ? "読込中…" : "以前の返信を表示";
-  repliesMore.onclick = () => {if (cs.repliesCursor) {cs.focusAdded = {kind: "replies", from: document.activeElement}; chatReadColumn(cs, {replies: true});}};
+  repliesMore.onclick = () => {if (cs.repliesCursor) {cs.focusAdded = {kind: "replies", from: document.activeElement, top: posts.scrollTop}; chatReadColumn(cs, {replies: true});}};
   let note = posts.querySelector(".chat-replies-note");
   const continued = Boolean(cs.repliesCursor && !limitReached);
   const truncated = !continued && cs.repliesTruncated && !cs.repliesContinuation;
@@ -1451,7 +1462,10 @@ function chatEnforcePostLimit(cs) {
   cs.items = cs.items.slice(0, CHAT_POST_LIMIT);
   const kept = new Set(cs.items.map(item => `${item.project_id}:${item.message_id}`));
   for (const set of [cs.expandedPosts, cs.expandedPostsTouched, cs.openReplies]) {
-    for (const key of [...set]) if (!kept.has(key)) set.delete(key);
+    for (const key of set) {
+      const owner = key.startsWith("inline:") ? key.slice("inline:".length, key.lastIndexOf(":")) : key;
+      if (!kept.has(owner)) set.delete(key);
+    }
   }
   for (const [key, entry] of [...cs.inlineThreads]) {
     if (kept.has(key)) continue;
@@ -1629,13 +1643,15 @@ async function chatPerformRead(cs, kind) {
     if (cs.newestKey == null && rows.length) cs.newestKey = `${rows[0].project_id}:${rows[0].message_id}`;
     if (known) cs.focusAdded = null;
     if (!cs.postsEl) return;
+    const moved = reader && cs.postsEl.scrollTop !== reader.top;
+    if (moved) cs.scrollTop = cs.postsEl.scrollTop;
     renderChatPosts(cs, {top: showTop, extend: !first});
     if (recovery && first && live() && chatColumnShown(cs)) {
       const folded = !mobileColumns() && chatWorkspace.activeKey === "feed" && chatWorkspace.feedCollapsed;
       const visibleFallback = folded && (!globalThis.IntersectionObserver || cs.inView);
       if (cs.key === chatWorkspace.activeKey || visibleFallback) screenReadSucceeded(recovery);
     }
-    if (known && !cs.el?.classList.contains("chat-col-hidden") && chatReaderStayed(reader.from)) chatFocusAdded(cs, known);
+    if (known && !moved && !cs.el?.classList.contains("chat-col-hidden") && chatReaderStayed(reader.from)) chatFocusAdded(cs, known);
     chatContinueSeek(cs);
   } catch (error) {
     if (!live()) return;
@@ -2859,13 +2875,12 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
         // coming back returns there (by post in the time order).
         chatRememberViewPlace(cs);
         cs.feedView = mode;
-        chatRestoreViewPlace(cs);
         for (const peer of views.children) {
           const on = peer.dataset.feedView === mode;
           peer.classList.toggle("active", on);
           peer.setAttribute("aria-pressed", String(on));
         }
-        renderChatPosts(cs, {switched: true});
+        chatRestoreViewPlace(cs);
       };
       views.append(button);
     }
