@@ -267,7 +267,8 @@ def test_answered_parts_are_kept_across_a_deadline(tmp_path, monkeypatch):
 def test_a_cloud_producer_sizes_parts_by_its_own_ceiling(tmp_path, monkeypatch):
     db, bundle = _bundle(tmp_path)
     try:
-        provider = SimpleNamespace(selection={"max_tokens": 8192}, model="synthetic-cloud")
+        provider = SimpleNamespace(selection={"provider": "anthropic", "max_tokens": 8192},
+                                   model="synthetic-cloud")
         token = semantic_transport._job_model.set(provider)
         sent = []
 
