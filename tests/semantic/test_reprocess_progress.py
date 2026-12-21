@@ -210,3 +210,52 @@ def test_adoption_waits_while_the_drain_holds_a_full_reprocess_backlog(store, mo
     resumed = drain.reprocess_step(store, UNCAPPED, limit=2)
     assert resumed['processed'] > 0 and 'cap_backlog' not in resumed
     assert _job(store, 3) is not None
+
+
+def test_patient_cap_resumes_only_deferred_patients_from_their_own_posts(store, monkeypatch):
+    """No list of deferred post IDs: one position per patient, and the walk back
+    reads only those patients, so nobody else is evaluated twice."""
+    from datetime import datetime
+    from site_time import JST
+    _patient(store, 2)
+    for mid, pid in ((1, 1), (2, 1), (3, 2), (4, 1), (5, 2)):
+        _save(store, mid, pid)
+    clock = [datetime(2026, 12, 1, 12, tzinfo=JST).timestamp()]
+    monkeypatch.setattr(time, 'time', lambda: clock[0])
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
+    first = drain.reprocess_step(store, cfg, limit=10)
+    assert 'cap_deferred_ids' not in first and first['counts']['cap_deferred'] == 3
+    assert first['cap_resume_filter'] == {'1': 2, '2': 5} and first['cap_resume'] == {}
+    assert first['cursor'] == first['seed_cursor'] == 1 and first['cap_wait_until'] is not None
+    assert drain.reprocess_step(store, cfg, limit=10)['status'] == 'cap_waiting'
+
+    evaluated = []
+    plan = semantic_reprocess._reprocess_row_plan
+
+    def spy(ledger, row, *args, **kwargs):
+        evaluated.append(row['message_id'])
+        return plan(ledger, row, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_reprocess, '_reprocess_row_plan', spy)
+    clock[0] = datetime(2026, 12, 2, 9, tzinfo=JST).timestamp()
+    second = drain.reprocess_step(store, cfg, limit=10)
+    # post 3 was walked yesterday and is not read again; post 4 waits for patient 1 once more
+    assert evaluated == [2, 5]
+    assert _job(store, 2) is not None and _job(store, 5, 2) is not None and _job(store, 4) is None
+    assert second['cap_resume_filter'] == {'1': 4}
+    clock[0] = datetime(2026, 12, 3, 9, tzinfo=JST).timestamp()
+    third = drain.reprocess_step(store, cfg, limit=10)
+    assert _job(store, 4) is not None and third['phase'] == 'verify'
+    assert 'cap_resume_filter' not in third and third['cap_resume'] == {}
+
+
+def test_a_deferred_id_list_from_an_earlier_version_is_resumed_once(store):
+    for mid in (1, 2, 3):
+        _save(store, mid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    assert drain.reprocess_step(store, cfg, limit=1)['cursor'] == 1
+    with drain._sched_update(store) as sched:
+        sched['inference_reprocess'].update(cursor=3, seed_cursor=3, cap_deferred_ids=[2, 3])
+    report = drain.reprocess_step(store, cfg, limit=10)
+    assert 'cap_deferred_ids' not in report and report['phase'] == 'verify'
+    assert report['counts'] == {} and _job(store, 2) is not None and _job(store, 3) is not None

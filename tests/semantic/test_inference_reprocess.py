@@ -2421,14 +2421,15 @@ def test_reprocess_patient_deferrals_survive_a_daily_cap_stop_over_the_day_chang
     monkeypatch.setattr(time, 'time', lambda: clock[0])
     cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2, reprocess_patient_daily_limit=1)
     first = _replay(store, cfg, limit=10)
-    # Post 2 waits for patient 1's window; the daily cap stops before post 4.
-    assert first['cap_deferred_ids'] == [2] and first['cursor'] == 3
+    # Posts 2 and 4 wait for their patients' windows; the walk goes back to post 1.
+    assert first['cap_resume_filter'] == {'1': 2, '2': 4} and first['cursor'] == 1
     assert _job(store, 2) is None and _job(store, 4, 2) is None
     clock[0] = _jst(2, 9)
     second = _replay(store, cfg, limit=10)
     assert _job(store, 2) is not None and _job(store, 4, 2) is not None
     assert second['cap_day'] == '2026-12-02' and second['cap_total'] == 2
-    assert second['cap_deferred_ids'] == [] and second['phase'] == 'verify'
+    assert 'cap_resume_filter' not in second and second['cap_resume'] == {}
+    assert second['phase'] == 'verify'
 
 
 def test_reprocess_cap_day_follows_jst_midnight_not_the_host_zone(monkeypatch):

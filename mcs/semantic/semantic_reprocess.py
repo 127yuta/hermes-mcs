@@ -518,36 +518,51 @@ def _reprocess_next_day(now):
     return semantic_store._jst_day_start(now) + 86400
 
 
+def _resume_positions(value):
+    """Per-patient resume positions as stored: {str(patient ID): first deferred post ID}."""
+    return isinstance(value, dict) and all(
+        isinstance(key, str) and key.isdigit() and type(mid) is int and mid > 0
+        for key, mid in value.items())
+
+
 def _reprocess_cap_state(progress, now, backlog=None):
     """Mutable per-JST-day adoption counts stored in scheduler progress.
 
     ``backlog`` (due reprocess-only jobs, from _reprocess_backlog) at or above
     _REPROCESS_BACKLOG_MAX is kept as cap_backlog and stops adoption until the
     drain brings it below; it is read again on every pass, never waited out.
-    A new day resets only the counters. Posts deferred by the per-patient
-    cap stay recorded, and a seed pass resumes from the first of them, so a
-    daily-cap stop on a later post never skips them in this round."""
+    A new day resets only the counters. A patient over its daily cap is left
+    out of the rest of the seed walk, and only its first deferred post is kept
+    (cap_resume, one entry per patient). When the walk reaches its end it goes
+    back over those patients alone from their own positions (cap_resume_filter),
+    so no deferred post is skipped in this round and nobody else is walked twice."""
     day = datetime.fromtimestamp(now, JST).date().isoformat()
     patients = progress.get("cap_patients")
     valid_patients = isinstance(patients, dict) and all(
         type(key) in (int, str) and str(key).isdigit() and type(value) is int and value >= 0
         for key, value in patients.items())
+    # cap_deferred_ids is the list an earlier version kept, one ID per deferred post
     deferred = progress.get("cap_deferred_ids", [])
     valid_deferred = isinstance(deferred, list) and all(type(mid) is int and mid > 0 for mid in deferred)
+    resume, resume_filter = progress.get("cap_resume", {}), progress.get("cap_resume_filter")
+    valid_resume = _resume_positions(resume) and (resume_filter is None or _resume_positions(resume_filter))
     valid_total = type(progress.get("cap_total")) is int and progress.get("cap_total", -1) >= 0
     wait = progress.get("cap_wait_until")
     valid_wait = wait is None or type(wait) in (int, float) and math.isfinite(wait) and 0 <= wait < 1e12
-    if not valid_patients or not valid_deferred or not valid_total or not valid_wait:
-        progress.update(cap_day=day, cap_total=0, cap_patients={}, cap_wait_until=None,
-                        cap_deferred_ids=[])
+    if not valid_patients or not valid_deferred or not valid_resume or not valid_total or not valid_wait:
+        progress.update(cap_day=day, cap_total=0, cap_patients={}, cap_wait_until=None, cap_resume={})
+        progress.pop("cap_resume_filter", None)
+        deferred = []
     elif progress.get("cap_day") != day:
         progress.update(cap_day=day, cap_total=0, cap_patients={}, cap_wait_until=None)
-        if deferred and progress['phase'] == 'seed':
-            restart = min(progress['cursor'], min(deferred) - 1)
-            progress.update(cursor=restart, seed_cursor=min(progress['seed_cursor'], restart),
-                            cap_deferred_ids=[])
     else:
         progress["cap_patients"] = {int(key): value for key, value in patients.items()}
+    progress.setdefault("cap_resume", {})
+    progress.pop("cap_deferred_ids", None)
+    if deferred and progress['phase'] == 'seed':
+        # once, for a list an earlier version left: resume from its first post
+        restart = min(progress['cursor'], min(deferred) - 1)
+        progress.update(cursor=restart, seed_cursor=min(progress['seed_cursor'], restart))
     if type(backlog) is int and backlog >= _REPROCESS_BACKLOG_MAX:
         progress["cap_backlog"] = backlog
     else:
@@ -921,14 +936,21 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     bulk_limit = limit - (priority_limit if priority_planned else 0)
     priority_mids = {row['message_id'] for row, _plan in priority_planned}
 
+    resume_filter = cap_state.get('cap_resume_filter')
     rows = ledger.db.execute(
         'SELECT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
         'p.project_id AS patient_id,p.fetch_reason FROM messages m '
         'LEFT JOIN patients p ON p.project_id=m.project_id '
-        'WHERE m.message_id>? AND m.message_id<=? ORDER BY m.message_id LIMIT ?',
-        (progress['cursor'], progress['upper'], bulk_limit)).fetchall()
+        'WHERE m.message_id>? AND m.message_id<=? '
+        # a resume walk reads only the deferred patients, each from its own post
+        + ('AND EXISTS (SELECT 1 FROM json_each(?) r WHERE r.key=CAST(m.project_id AS TEXT) '
+           'AND m.message_id>=r.value) ' if resume_filter is not None else '')
+        + 'ORDER BY m.message_id LIMIT ?',
+        (progress['cursor'], progress['upper'],
+         *([json.dumps(resume_filter)] if resume_filter is not None else []), bulk_limit)).fetchall()
     planned, sources = [], {}
     cap_stopped = False
+    patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
     # Without a reader of the job results the pass still observes coverage
     # but queues nothing; enabling one changes the proof generation and the
     # next round seeds what it then finds outdated.
@@ -938,20 +960,26 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
             if planned or not live:
                 break
             row_deadline = time.monotonic() + _REPROCESS_FLOOR_ROW_S
+        if (progress['phase'] == 'seed' and patient_limit
+                and cap_state['cap_patients'].get(row['project_id'], 0) >= patient_limit):
+            # over its cap for today: left out of this walk, resumed from here
+            key = str(row['project_id'])
+            resume = cap_state['cap_resume']
+            resume[key] = min(resume.get(key, row['message_id']), row['message_id'])
+            planned.append((row, 'cap_deferred', None))
+            continue
         state, replay, reasons = _reprocess_row_plan(
             ledger, row, scfg, cfg, generation, sources, adopt, row_deadline)
         if row['message_id'] in priority_mids:
             replay, reasons = None, []
         if reasons:
             daily_limit = scfg.get('reprocess_daily_job_limit', 0)
-            patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
             patient_count = cap_state['cap_patients'].get(row['project_id'], 0)
             if daily_limit and cap_state['cap_total'] >= daily_limit:
                 cap_state['cap_wait_until'] = _reprocess_next_day(now)
                 cap_stopped = True
                 break
             if patient_limit and patient_count >= patient_limit:
-                cap_state.setdefault('cap_deferred_ids', []).append(row['message_id'])
                 planned.append((row, 'cap_deferred', None))
                 continue
             cap_state['cap_total'] += 1
@@ -977,13 +1005,17 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
                 progress['seed_cursor'] = row['message_id']
         if not cap_stopped and len(planned) == len(rows) and (len(rows) < bulk_limit or progress['cursor'] >= progress['upper']):
             if progress['phase'] == 'seed':
-                deferred_ids = cap_state.get('cap_deferred_ids') or []
-                if deferred_ids:
-                    restart = max(0, min(deferred_ids) - 1)
+                resume = cap_state['cap_resume']
+                if resume:
+                    restart = max(0, min(resume.values()) - 1)
                     progress['cursor'] = progress['seed_cursor'] = restart
-                    progress['cap_wait_until'] = _reprocess_next_day(now)
-                    cap_state['cap_deferred_ids'] = []
+                    progress.update(cap_resume_filter=resume, cap_resume={})
+                    if patient_limit and all(cap_state['cap_patients'].get(int(key), 0) >= patient_limit
+                                             for key in resume):
+                        # nobody deferred can move before the next JST day
+                        progress['cap_wait_until'] = _reprocess_next_day(now)
                 else:
+                    progress.pop('cap_resume_filter', None)
                     progress['seed_cursor'] = max(progress['seed_cursor'], progress['upper'])
                     progress.update(phase='verify', cursor=0, counts={}, dirty=False, verify_epochs=dict(epochs),
                                     proof_generation=proof_generation)

@@ -145,14 +145,17 @@ def _reprocess_cap_report(progress) -> dict:
     if 'cap_day' not in progress:
         return dict(unknown, status='none_observed')
     day, wait = progress['cap_day'], progress.get('cap_wait_until')
-    total, deferred = progress.get('cap_total'), progress.get('cap_deferred_ids')
-    backlog = progress.get('cap_backlog')
+    total, backlog = progress.get('cap_total'), progress.get('cap_backlog')
+    # patients with posts deferred by their daily cap: collected by the walk
+    # (cap_resume) or being walked again (cap_resume_filter)
+    resume, resume_filter = progress.get('cap_resume', {}), progress.get('cap_resume_filter') or {}
     if (not isinstance(day, str) or type(total) is not int or total < 0
-            or not isinstance(deferred, list)
+            or not isinstance(resume, dict) or not isinstance(resume_filter, dict)
             or backlog is not None and (type(backlog) is not int or backlog < 0)
             or wait is not None and (type(wait) not in (int, float) or not math.isfinite(wait))):
         return unknown
     waiting = wait is not None and time.time() < wait
+    deferred = set(resume) | set(resume_filter)
     return {'status': 'cap_waiting' if waiting or backlog is not None
             else 'cap_deferred' if deferred else 'none_observed',
             'wait_until': wait if waiting else None,
