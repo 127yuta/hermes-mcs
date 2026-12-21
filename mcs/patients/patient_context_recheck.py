@@ -1,10 +1,14 @@
 """Release one patient's stored patient-context holds and failures under one receipted human approval (#901).
 
 The worker keeps a held or failed scan, overview or source audit held until its inputs, code or
-model change (``patient_context_refresh_readiness._ready``). This operation clears exactly the
-retry state the worker itself clears when a retry signal changes (``_reopened``), plus the source
-audit's hold key, on the one patient's current stored rows, so its normal turn checks the patient
-again. It erases no result: scanned facts (chunks), overviews, quality receipts and the refusal
+model change (``patient_context_refresh_readiness._ready``). For a held or failed row this operation
+only marks its retry signal as older code (it drops ``retry_generation``), exactly the state a code
+change leaves: the worker's own path then finds the row due and clears its failure when a unit binds
+it (``_reopened``). The failure stays on disk until that retry saves, so a scan that failed keeps
+reading as an explicit gap and a published overview stays shown (``_scan_publishable``). A source
+audit's or overview's quality wait has no failure; its wait (``quality_hold_key``, ``next_try``) is
+dropped instead, which changes no publication: its ``quality_state`` keeps it out as before. It
+erases no result: scanned facts (chunks), overviews, quality receipts and the refusal
 markers of a judgement (``quality_state``, ``quality_refused_sig``) stay, so a refused judgement
 still stands until a new audit verifies it. It promises no time; the patient waits for its turn.
 
@@ -18,39 +22,50 @@ import hashlib
 import json
 import os
 
+import mcs_queries
 import patient_context_quota
+import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 import patient_context_status
 from inference_version import CURRENT_VERSION, current_meta_pred
 from mcs_util import load_config_checked, loads_dict, payload_hash, valid_hash, valid_text
 
 COMMAND = "ops.patient_context_recheck"
-# The retry state ``patient_context_refresh_readiness._reopened`` clears for a changed retry signal.
+# The retry state ``patient_context_refresh_readiness._reopened`` clears for a changed retry signal;
+# a quality wait drops it (it holds no failure) together with its hold key.
 RETRY_KEYS = ("failure", "held", "attempts", "failure_at", "next_try", "same_reason", "same_reason_streak")
+# The marker whose absence reads as a retry signal of older code (``_retry_signal_changed``).
+RETRY_SIGNAL = "retry_generation"
 # The key that keeps an unsettled quality verdict waiting while its input is unchanged.
 HOLD_KEY = "quality_hold_key"
 CATEGORIES = ("held", "failed", "quality_held")
 REFUSALS = frozenset({
-    "config_unreadable", "patient_context_disabled", "patient_not_active", "generation_active",
+    "config_unreadable", "patient_context_disabled", "patient_not_active", "patient_out_of_scope",
+    "generation_active",
     "quality_claim_active", "nothing_to_release", "preview_changed", "patient_busy"})
 
 
-def _category(doc):
-    """Which hold a stored row's retry state is, or None when it holds nothing to release."""
-    if doc.get("held"):
-        return "held"
+def _category(doc, cfg):
+    """Which hold a stored row's retry state is, or None when it holds nothing to release.
+
+    A failure whose retry signal already reads as older code is due for the worker's own retry
+    (``_ready``), so it holds nothing more to release."""
     if doc.get("failure"):
-        return "failed"
+        if readiness._retry_signal_changed(doc, cfg):
+            return None
+        return "held" if doc.get("held") else "failed"
     if doc.get(HOLD_KEY) is not None and state.quality_unsettled(doc.get("quality_state")):
         return "quality_held"
     return None
 
 
 def _released(doc):
+    if doc.get("failure"):  # the failure and its counts stay until the worker's retry clears them
+        return {key: value for key, value in doc.items() if key != RETRY_SIGNAL}
     return {key: value for key, value in doc.items() if key not in RETRY_KEYS and key != HOLD_KEY}
 
 
-def _targets(db, pid):
+def _targets(db, pid, cfg):
     """The patient's current progress row and current source scan rows that hold something, read once.
 
     A scan row of a source that changed, was deleted or emptied is no longer read by anyone
@@ -64,7 +79,7 @@ def _targets(db, pid):
         doc = loads_dict(row[1])
         if doc is None:
             unreadable += 1
-        elif _category(doc):
+        elif _category(doc, cfg):
             found.append(("progress", row[0], row[1], doc, loads_dict(row[2]) or {}))
     for artifact_id, mid, content, raw_meta in db.execute(
             "SELECT artifact_id,message_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
@@ -74,7 +89,7 @@ def _targets(db, pid):
         if doc is None or meta is None:
             unreadable += 1
             continue
-        if not _category(doc):
+        if not _category(doc, cfg):
             continue
         key = meta.get("source_key", mid)
         try:
@@ -95,6 +110,9 @@ def _refusal(db, pid, cfg, now, targets):
         return "patient_context_disabled"
     if db.execute("SELECT 1 FROM patients WHERE project_id=? AND COALESCE(is_archived,0)=0", (pid,)).fetchone() is None:
         return "patient_not_active"
+    # MCS refused this patient: the worker never selects it (``_out_of_scope``), so a release would wait forever.
+    if state._out_of_scope({"scope": mcs_queries.patient_context_scope(db, pid)}):
+        return "patient_out_of_scope"
     if patient_context_quota.next_generation(db, pid, now=now)["state"] == "active":
         return "generation_active"
     if db.execute("SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=? AND next_try>? LIMIT 1",
@@ -110,11 +128,11 @@ def preview(db, pid, *, cfg, now):
 
     ``cfg`` None reads as an unreadable configuration. ``other_patients`` is always 0: only the
     named patient's rows are ever read as targets, and the counts say so."""
-    targets, unreadable = _targets(db, pid)
+    targets, unreadable = _targets(db, pid, cfg)
     released = {kind: dict.fromkeys(CATEGORIES, 0) for kind in ("progress", "scan")}
     codes = {}
     for kind, _, _, doc, _ in targets:
-        released[kind][_category(doc)] += 1
+        released[kind][_category(doc, cfg)] += 1
         if doc.get("failure"):
             code = patient_context_status.reason_code(doc["failure"])
             codes[code] = codes.get(code, 0) + 1
@@ -176,7 +194,7 @@ def apply_tx(ledger, req, now, *, cfg=None, filesystem_changes=None):
             return found["refusal"], {}
         if found["preview_hash"] != req["preview_hash"]:
             return "preview_changed", {}
-        targets, _ = _targets(db, pid)
+        targets, _ = _targets(db, pid, cfg)
         db.execute("SAVEPOINT patient_context_recheck")
         for kind, artifact_id, content, doc, meta in targets:
             if kind == "progress":

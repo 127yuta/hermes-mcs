@@ -17,6 +17,7 @@ from datetime import datetime
 from patient_context import DETAIL_LABELS, LABELS
 import patient_context_status
 from mcs_contract import project_url
+import mcs_queries
 from mcs_queries import JST
 import notify_card_identity
 from notify_card_identity import inline_text, patient_label
@@ -155,6 +156,14 @@ def _held_or_failed(ev) -> bool:
     return any(type(sources.get(key, 0)) is not int or sources.get(key, 0) != 0 for key in ("held", "failed"))
 
 
+def _paused(db, project_id) -> bool:
+    """Whether the patient is paused; an unreadable control state reads as paused (no place on a guess)."""
+    try:
+        return mcs_queries.paused(db, project_id)
+    except sqlite3.Error:
+        return True
+
+
 def _record_lines(db, project_id, ev, upcoming, now) -> list[str]:
     """The selected patient's last ingest, newest stored overview and publication, and its place in the
     fair turn while it waits (``upcoming`` is None once generation is stopped). Stored times only:
@@ -173,9 +182,10 @@ def _record_lines(db, project_id, ev, upcoming, now) -> list[str]:
         lines.append("直近の作成より後に取り込んだ投稿があります")
     # Waiting: the limits allow an overview now, posts or analysis are not reflected yet, and nothing is
     # held or failed — a hold stays until its input, code or model changes or a person rechecks it, so
-    # the turn alone would not move it (the analysis lines already name the hold).
+    # the turn alone would not move it (the analysis lines already name the hold). A patient paused by
+    # ``control pause`` is not selected until ``resume`` (``mcs_queries.paused``, which fails closed).
     if (upcoming is not None and upcoming["state"] == "open" and (newer or analysis_incomplete(ev))
-            and not _held_or_failed(ev)):
+            and not _held_or_failed(ev) and not _paused(db, project_id)):
         place = patient_context_status.queue_position(db, project_id)
         lines.append("順番待ち: 巡回順で前に最大 " + str(place["ahead_max"]) + "人（ほかの順番で早まることがあります）"
                      if place["state"] == "known" else "順番待ち: 不明")

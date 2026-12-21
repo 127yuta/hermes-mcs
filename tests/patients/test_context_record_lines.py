@@ -188,3 +188,24 @@ def test_a_held_or_failed_patient_is_not_shown_as_waiting_for_its_turn(db, infer
     bookmarks(db, patient_scan=fair(1, 5), patient_scan_local=fair(1, 5))
     found = lines(db, 4, {"coverage": {"inference": inference}})
     assert any(line.startswith("順番待ち") for line in found) is waiting
+
+
+def test_a_paused_patient_is_not_shown_as_waiting_until_it_is_resumed(db):
+    """``control pause`` keeps the worker from choosing the patient until ``resume`` (mcs_queries.paused)."""
+    import mcs_queries
+    bookmarks(db, patient_scan=fair(1, 5), patient_scan_local=fair(1, 5))
+    place = "順番待ち: 巡回順で前に最大 1人（ほかの順番で早まることがあります）"
+
+    def control(content, at):
+        with db:
+            db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+                       "VALUES(?,4,NULL,?,'cco','{}',?)", (mcs_queries.SEMANTIC_CONTROL_KIND, content, at))
+    assert place in lines(db, 4)
+    control("paused", NOW - HOUR)
+    found = lines(db, 4)
+    assert not any(line.startswith("順番待ち") for line in found)
+    assert any(line.startswith("最終取込") for line in found)   # the stored times stay shown
+    # another patient keeps its place; the paused one still counts ahead, as the bookmark reads it
+    assert "順番待ち: 巡回順で前に最大 2人（ほかの順番で早まることがあります）" in lines(db, 5)
+    control("running", NOW - HOUR / 2)
+    assert place in lines(db, 4)

@@ -108,7 +108,9 @@ def test_a_held_scan_is_released_and_the_worker_scans_it_again_keeping_every_res
     assert receipt["outcome"] == "applied", receipt
     assert receipt["released"] == found["released"] and receipt["rows"] == found["rows"]
     scan = document(led, state.SCAN, 1)
-    assert not set(scan) & {*recheck.RETRY_KEYS, recheck.HOLD_KEY}
+    # only the retry signal reads as older code: the failure stays until the worker's own retry clears it
+    assert scan["held"] and scan["failure"] == _SCAN_FAILURE and recheck.RETRY_SIGNAL not in scan
+    assert readiness._retry_signal_changed(scan, CFG)
     # rewritten in place: the same rows, ids and metadata the readers choose from
     assert led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1",
                           (state.SCAN,)).fetchall() == scan_before
@@ -137,13 +139,15 @@ def test_a_held_overview_is_released_and_its_fence_moves(runtime):
     receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
     assert receipt["outcome"] == "applied", receipt
     released = document(led, state.PROGRESS)
-    assert not set(released) & {*recheck.RETRY_KEYS, recheck.HOLD_KEY}
+    assert released["held"] and released["failure"] == "patient_context_length_stop"
+    assert recheck.RETRY_SIGNAL not in released and readiness._retry_signal_changed(released, CFG)
     assert released["source_sig"] and released["checks"] == state._checks()
     # a new progress row: a unit suspended before the release cannot save its retry state over it
     assert state._published_version(led.db, 1) != fence
     assert _kinds(led, 1, (state.SCAN, state.CHUNK, state.KIND, state.LEGACY_KIND)) == kept
     _, progress, pending = readiness._pending(led.db, 1, CFG, now=clock.wall)
-    assert not progress.get("held") and pending["A"]
+    # still held on disk until the unit that binds it clears it (_reopened); due now all the same
+    assert progress["held"] and pending["A"]
 
 
 def _scan_view(led, cfg=CFG):
@@ -224,6 +228,9 @@ def _disabled(cfg):
     ("config_unreadable", "config_unreadable"),
     ("unknown_patient", "patient_not_active"),
     ("archived_patient", "patient_not_active"),
+    ("forbidden", "patient_out_of_scope"),
+    ("permission_denied", "patient_out_of_scope"),
+    ("access_revoked", "patient_out_of_scope"),
     ("patient_busy", "patient_busy"),
     ("quality_claim", "quality_claim_active"),
     ("generation_running", "generation_active"),
@@ -257,6 +264,11 @@ def test_every_refusal_changes_no_row_of_any_patient(runtime, monkeypatch, case,
     elif case == "archived_patient":
         with led.db:
             led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    elif case in ("forbidden", "permission_denied", "access_revoked"):
+        # MCS refused the patient after the hold: the worker never selects it again (_out_of_scope)
+        with led.db:
+            led.db.execute("UPDATE patients SET fetch_state='failed',fetch_reason=? WHERE project_id=1", (case,))
+        assert recheck.preview(led.db, 1, cfg=CFG, now=time.time())["refusal"] == expected
     elif case == "patient_busy":
         monkeypatch.setattr(recheck, "_patient_lock", lambda db, pid: None)   # the real lock: below
     elif case == "quality_claim":
@@ -374,17 +386,54 @@ def test_the_care_board_shows_no_queue_line_while_held_and_one_after_the_release
     """The waiting line is judged on the coverage the real reader builds, not on a hand-written one."""
     led, clock, _ = runtime
     seed(led)
-    _hold_scan(runtime, monkeypatch)
 
     def queue_lines():
         ev = patient_context_view.evidence(led.db, 1, cfg=CFG)
         lines = notify_views.context_status_lines(led.db, 1, ev, now=clock.wall, history=False, next_run=True)
         return ev, lines, [line for line in lines if line.startswith("順番待ち")]
+    # a waiting patient with nothing held has its place shown
+    ev, _, waiting = queue_lines()
+    assert ev["coverage"]["inference"]["status"] == "scan_pending" and len(waiting) == 1
+
+    _hold_scan(runtime, monkeypatch)
     ev, lines, held = queue_lines()
     # every other condition of the waiting line holds: the generation is open and newer posts wait
     assert "直近の作成より後に取り込んだ投稿があります" in lines
     assert (ev["coverage"]["inference"]["status"], notify_views._held_or_failed(ev), held) == ("held", True, [])
 
+    # released, the failure stays on the row until the worker retries it, so the coverage still names
+    # the hold and shows no place; the worker's reader has the scan due all the same
     assert mcs_requests.apply_command(led, _request(led), cfg=CFG)["outcome"] == "applied"
     ev, _, waiting = queue_lines()
-    assert not notify_views._held_or_failed(ev) and len(waiting) == 1
+    assert notify_views._held_or_failed(ev) and waiting == []
+    assert readiness._pending(led.db, 1, CFG, now=state.time.time())[2]["B"]
+
+
+def test_a_published_overview_stays_shown_until_the_released_scan_is_redone(runtime, monkeypatch):
+    """A recheck of a failed scan never hides the published overview: the scan stays an explicit gap
+    until the worker scans it again, and the redone scan then reaches the overview."""
+    from test_patient_context_refresh import finish
+    led, clock, _ = runtime
+    seed(led)
+    finish(runtime)
+    published = readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert published is not None
+    seed(led, mid=2, body="生活環境: 合成の新着報告。")
+    real_scan = patient_context_quality_controller._scan
+    _hold_scan(runtime, monkeypatch)
+    shown = readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert shown is not None and shown["summary"] == published["summary"]
+
+    assert mcs_requests.apply_command(led, _request(led), cfg=CFG)["outcome"] == "applied"
+    # before any rescan the overview is still read, with the held source still counted as unreflected
+    after = readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert after is not None and after["summary"] == published["summary"]
+    assert after["coverage"]["unreflected"] == shown["coverage"]["unreflected"] >= 1
+    assert readiness._pending(led.db, 1, CFG, now=state.time.time())[2]["B"]
+
+    monkeypatch.setattr(patient_context_quality_controller, "_scan", real_scan)
+    finish(runtime)
+    scan = document(led, state.SCAN, 1)
+    assert scan["complete"] and not scan.get("failure") and not scan.get("held")
+    redone = readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert any(fact["quote"] == "生活環境: 合成の新着報告。" for fact in redone["facts"])
