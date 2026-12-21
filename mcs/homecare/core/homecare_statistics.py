@@ -29,14 +29,31 @@ def office_labels(registry):
     return labels
 
 
+def _missing_table(exc):
+    """Only an absent table means an older ledger; a lock, corruption or a schema mismatch is a read failure."""
+    return isinstance(exc, sqlite3.OperationalError) and "no such table" in str(exc)
+
+
 def office_counts(db, registry):
     """The modules' office counts; a module whose tables are missing adds nothing, so an older ledger keeps them
-    distinct from observed zeros."""
+    distinct from observed zeros.
+
+    Any other read failure names the module under the reserved ``unavailable_modules`` key (a list of
+    ``{"module", "label"}``), so a broken read never looks like a module whose items are merely absent (#1221)."""
     out = {}
-    for collect in _parts(registry, "office_counts"):
+    failed = []
+    for module in registry.bundled:
+        collect = getattr(module.statistics, "office_counts", None)
+        if collect is None:
+            continue
         try:
             found = collect(db)
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            if _missing_table(exc):
+                continue
+            failed.append({"module": module.name, "label": module.label or module.name})
             continue
         merge(out, found, "office counts")
+    if failed:
+        merge(out, {"unavailable_modules": failed}, "office counts")
     return out

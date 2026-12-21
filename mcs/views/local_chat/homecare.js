@@ -736,7 +736,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
 }
 // Each caller chooses its own search terms. A form on an open patient
 // must never inherit a filter entered in the sidebar.
-async function readPatientRows({unified = false, q = "", partialId = false, onImport = null, filters = null} = {}) {
+async function readPatientRows({unified = false, q = "", partialId = false, onImport = null, onMcsUnavailable = null, filters = null} = {}) {
   const params = unified ? {q} : {q, directory: "1"};
   if (unified && filters) {
     if (filters.sort !== "name") params.sort = filters.sort;
@@ -746,7 +746,10 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
   if (partialId) params.partial_id = 1;
   const data = await api(unified ? "people" : "hc/patients", scopeParams(params));
   if (!Array.isArray(data?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
-  if (!unified) return scopedRows(data.items, "patient");
+  if (!unified) {
+    onMcsUnavailable?.(data.mcs_unavailable === true);
+    return scopedRows(data.items, "patient");
+  }
   onImport?.(data.patient_import);
   // A shared MCS room may include patients outside the selected unit.
   return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
@@ -787,9 +790,9 @@ async function loadHcPatients({searchMode, position = null} = {}) {
       $("patients").replaceChildren(el("div", null, "empty", hint, clearPatientSearch(loadHcPatients)), ...directoryActions(true));
       return false;
     }
-    let imported;
+    let imported, mcsUnavailable = false;
     const rows = await readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
-      onImport: status => {imported = status;}});
+      onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;}});
     if (request !== hc.request) return;
     const typed = search.value.trim();
     if (q && queryChanged()) return confirming ? false : loadHcPatients({searchMode: "input"});
@@ -801,6 +804,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
         position: unchanged ? position : null});
     }
     $("patients").querySelector(".directory-import")?.remove();
+    $("patients").querySelector(".directory-mcs-state")?.remove();
+    if (mcsUnavailable) {
+      $("patients").prepend(el("p", "MCSの部屋を確認できないため、連携の状態は台帳の記録だけをもとに表示しています。", "state-note directory-mcs-state", {role: "status"}));
+    }
     if (imported?.state === "unavailable") {
       $("patients").prepend(el("p", "MCSからの患者登録を確認できません。自動で再試行します。", "state-note directory-import", {role: "status"}));
     } else if (imported?.deferred && hc.scope === "all" && !q) {

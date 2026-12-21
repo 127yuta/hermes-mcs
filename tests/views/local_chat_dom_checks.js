@@ -1033,6 +1033,76 @@ async function checkDisplayGaps() {
   assert.doesNotMatch(dataNote.textContent, /synthetic_new_warning/);
   assert.equal(byId("snapshot-update").hidden, true);
   assert.equal(byId("refresh-label").hidden, false);
+  // The pipeline line appears only for trouble: healthy collection and analysis show nothing.
+  assert.equal(run("state.pipeline = null; pipelineWarnings()").length, 0);
+  run('state.pipeline = {collection_state: "ok", analysis_state: "busy", analysis_pending: 3, analysis_oldest_age_s: 600}');
+  assert.equal(run("pipelineWarnings()").length, 0, "a backlog inside two hours is normal processing");
+  run('state.pipeline = {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok", analysis_pending: 0}');
+  const failedLine = run("pipelineWarnings()");
+  assert.equal(failedLine.length, 1);
+  assert.match(failedLine[0], /MCSの取得に失敗しています（最終取得 /);
+  run('state.pipeline = {collection_state: "ok", analysis_state: "busy", analysis_pending: 5, analysis_oldest_age_s: 3 * 3600}');
+  assert.match(run("pipelineWarnings()")[0], /要約などの処理が滞留しています/);
+  run('state.pipeline = {collection_state: "ok", analysis_state: "disabled", analysis_pending: 5, analysis_oldest_age_s: 3 * 3600}');
+  assert.equal(run("pipelineWarnings()").length, 0, "items left waiting when the analysis was turned off are no stall");
+  run('state.pipeline = {collection_state: "partial", incomplete_rooms: 2, analysis_state: "attention", analysis_failed: 1}');
+  const partialLines = run("pipelineWarnings()");
+  assert.equal(partialLines.length, 2);
+  assert.match(partialLines[0], /一部の部屋を取得できていません/);
+  assert.match(partialLines[1], /失敗または状態不明のものがあります/);
+  assert.doesNotMatch(JSON.stringify(run("pipelineWarnings()")), /合成|患者/, "the line carries no patient or post content");
+  // The snapshot-wide line lives in the workspace itself, so it remains visible when a phone
+  // chat column hides the sidebar. The age-only bands of the list and today screen stay separate.
+  run('state.pipeline = {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, false);
+  assert.match(byId("pipeline-band").textContent, /MCSの取得に失敗しています/);
+  const markup = fs.readFileSync(require("node:path").join(require("node:path").dirname(process.argv[2]), "index.html"), "utf8");
+  assert.match(markup, /<p id="pipeline-band"[^>]*role="status"[^>]*hidden>/);
+  assert.doesNotMatch(byId("directory-tools").querySelector(".stale-band")?.textContent || "", /MCSの取得に失敗/);
+  run('state.pipeline = {collection_state: "ok", analysis_state: "ok"}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, true);
+  assert.equal(byId("pipeline-band").textContent, "");
+  // Adopting a new generation forgets the freshness facts of the reads before it.
+  run('state.pipeline = {collection_state: "failed"}; pendingSnapshotGeneration = {generation_id: "g2", generated_at: 1797000000}; usePendingSnapshot()');
+  assert.equal(run("state.pipeline"), null);
+  run('state.generation = "g"; pendingSnapshotGeneration = null; state.snapshotAt = 1797000000');
+  // A failed collection publishes no new generation: the probe of the shown generation carries the
+  // newer status line and its validator. Only the band follows; nothing is adopted or re-read.
+  {
+    const probed = [];
+    sandbox.fetch = async (url, init) => {
+      probed.push([url, init?.headers?.["If-None-Match"]]);
+      return {ok: true, status: 200, headers: {get: name => name === "ETag" ? '"g.synthetic"' : null},
+        json: async () => ({generation_id: "g", generated_at: 1797000000,
+          pipeline: {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok"}})};
+    };
+    run('state.pipeline = {collection_state: "ok", analysis_state: "ok"}; snapshotNote()');
+    assert.equal(byId("pipeline-band").hidden, true);
+    await run("checkSnapshotGeneration()");
+    assert.equal(run("state.generation"), "g", "the same generation stays shown");
+    assert.equal(run("pendingSnapshotGeneration"), null, "nothing waits to be adopted");
+    assert.equal(byId("pipeline-band").hidden, false, "the band shows the failure without a new generation");
+    assert.match(byId("pipeline-band").textContent, /MCSの取得に失敗しています/);
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(probed.map(([url]) => url), ["api/generation?", "api/generation?"], "only the probe was read");
+    assert.equal(probed[1][1], '"g.synthetic"', "the next probe sends the shown generation's validator");
+    run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
+  }
+  // A newer generation held back while the reader is in older posts: a later failed collection still
+  // reaches the band, and the shown generation and its data times stay as they are.
+  {
+    sandbox.fetch = async () => ({ok: true, status: 200, headers: {get: () => null},
+      json: async () => ({generation_id: "g3", generated_at: 1797000600,
+        pipeline: {collection_state: "failed", run_state: "failed", run_at: 1797000700,
+                   collected_at: 1797000500, analysis_state: "ok"}})});
+    run('state.pipeline = {collection_state: "ok", collected_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
+    await run("generationProbe()");
+    assert.equal(run("state.generation"), "g", "the held-back generation is not adopted");
+    assert.equal(byId("pipeline-band").hidden, false, "the failure reaches the band over a held-back generation");
+    assert.match(byId("pipeline-band").textContent, /MCSの取得に失敗しています/);
+    assert.equal(run("state.pipeline.collected_at"), 1797000000, "the shown data's times stay those of the shown generation");
+    run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
+  }
   sandbox.fetch = () => new Promise(() => {});
   // F4: a context item opens the full record at its group, by keyboard or touch.
   run("state.project = 101");
@@ -1237,7 +1307,17 @@ async function checkMcsData() {
   // Summary states: attention and unknown are warnings next to pending/failed, on the row and in the detail.
   const summary = (value, label, detailed) => {const node = find(run("post")({message_id: 20, body_state: "full", body_complete: true, body_text: "合成", summary_state: value, summary_state_label: label}, detailed), node => node.textContent === label); return node && node.className;};
   assert.equal(summary("attention", "要約 要確認"), "chip chip-warn"); assert.equal(summary("unknown", "要約 状況不明", true), "chip chip-warn");
-  assert.equal(summary("pending", "要約 処理待ち"), "chip chip-muted"); assert.equal(summary("failed", "要約 作成失敗", true), "chip chip-warn");
+  assert.equal(summary("pending", "要約準備中"), "chip chip-info"); assert.equal(summary("failed", "要約 作成失敗", true), "chip chip-warn");
+  const partialPending = run("post")({message_id: 21, body_state: "preview", body_complete: false, body_text: "一部",
+    summary_state: "pending", summary_state_label: "要約 処理待ち"});
+  assert.equal(partialPending.querySelector(".post-preview"), null);
+  assert.match(content(partialPending), /本文は一部未取得/);
+  // A complete post whose summary is still being prepared shows its opening lines instead,
+  // marked as in preparation — never as a failed or missing read.
+  const waitingSummary = run("post")({message_id: 24, body_state: "full", body_complete: true, body_text: "合成の本文\n続き",
+    summary_state: "pending", summary_state_label: "要約 処理待ち"});
+  assert.match(content(waitingSummary.querySelector(".post-preview")), /要約準備中[\s\S]*合成の本文/);
+  assert.equal(find(waitingSummary, node => node.textContent === "要約 処理待ち"), null);
   // Attachment chip: OCR failed / unprocessed turn it amber; unreadable OCR settings stay off the row.
   const files = (groups, ocr) => {const node = run("attachmentChip")(groups, ocr); return node && `${node.className}|${node.textContent}`;};
   assert.equal(files([{state: "downloaded", count: 2}], [{state: "failed", count: 1}, {state: "unprocessed", count: 1}]), "chip chip-warn|添付 2件（OCR失敗 1・OCR未作成 1）");
@@ -2909,6 +2989,25 @@ async function checkChatReadWindow() {
   await run('chatReadColumn(chatColumnState.get("feed"), {page: true})');
   for (let i = 0; i < 20 && !read().exhausted; i++) await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(cursors.join("|"), "c1|c2|n1", "the old generation's cursor is never sent again");
+
+  // A reconnect while the reader is back in a column's history: readingSnapshot cannot see the
+  // column's own scroll, so the deck's own check decides. The newer generation waits and the
+  // window the reader is in stays; only a column that never loaded would retry by itself.
+  const windowBefore = run('chatColumnState.get("feed").items.map(r => r.message_id).join(",")');
+  read().postsEl.scrollTop = 200;
+  // Only the column's own scroll holds the reader: the screen-wide check sees nothing, so the
+  // previous automatic deck refresh would have adopted the new generation here.
+  assert.equal(run("readingSnapshot()"), false, "the screen-wide check cannot see the column's scroll");
+  assert.equal(run("chatReadingHistory()"), true, "the deck's own check sees it");
+  serverGeneration = "g-synthetic-3";
+  run("connectionFailed(true); connectionRestored(); afterReconnect(true)");
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(run("pendingSnapshotGeneration?.generation_id"), "g-synthetic-3", "the reconnect probed and found the newer generation");
+  assert.equal(read().generation, "g-synthetic-2", "a reconnect does not adopt a generation under a reader in history");
+  assert.equal(run('chatColumnState.get("feed").items.map(r => r.message_id).join(",")'), windowBefore,
+    "the window the reader is in stays after a reconnect");
+  read().postsEl.scrollTop = 0;
+  run("hideConnectionBand(); connection.recovery = null; pendingSnapshot(null)");
   run('setScreen("patients", {view: "mcs"})');
   run("state.generation = " + JSON.stringify(savedGeneration));
 }
@@ -8054,7 +8153,12 @@ async function checkChatCardDensity() {
     for (const [status, label] of [["pending", "要約 処理待ち"], ["completeness", "要約 抽出漏れの可能性"]]) {
       const waiting = card(row(97, "確認用", {summary_state: status, summary_state_label: label, summary_lines: []}));
       assert.equal(isOpen(waiting), false);
-      assert.ok(content(waiting.querySelector(".chat-footer-keep")).includes(label));
+      if (status === "pending") {
+        assert.match(content(waiting.querySelector(".post-preview")), /要約準備中[\s\S]*確認用/);
+      } else {
+        assert.equal(waiting.querySelector(".post-preview"), null);
+        assert.ok(content(waiting.querySelector(".chat-footer-keep")).includes(label));
+      }
       assert.ok(!waiting.querySelector(".post-summary"));
     }
     // Three densities on a long post with an observed edit and a missing reply.

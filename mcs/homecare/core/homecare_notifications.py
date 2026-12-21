@@ -12,7 +12,7 @@ import homecare_links
 import homecare_records as records
 from homecare_store import Conflict, audit, escape_like, in_values, transaction
 from mcs_util import positive
-from homecare_visits import SITE_TIME, site_today
+from homecare_visits import SITE_TIME
 
 CATEGORIES = (
     "mcs_post", "mcs_urgent", "message", "mention",
@@ -1261,8 +1261,9 @@ def dismiss(db, notification_id, *, actor, allowed_projects=None):
 def sync_overdue_tasks(db, *, today=None, now_hhmm=None):
     """Emit at-most-once-per-day overdue notifications for open/in-progress tasks past their due date/time."""
     import homecare_tasks
-    today = today or site_today()
-    now_hhmm = homecare_tasks._site_now_hhmm() if now_hhmm is None else now_hhmm
+    # One clock observation for the pair: separate reads can straddle midnight and combine
+    # yesterday's date with 00:00, silently missing every due-time comparison of the new day.
+    today, now_hhmm = homecare_tasks.site_reference(today, now_hhmm)
     # Polls normally find nothing new. Check both current recipients (including a
     # replacement assignee) before taking a writer lock, then recheck under it.
     pending = """
@@ -2053,7 +2054,7 @@ def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
     """Compact summary of open tasks and recent/unresolved tenant messages for one patient sheet."""
     import homecare_tasks
     records.require_actor(db, actor)
-    today, now_hhmm = homecare_tasks._site_reference(today)
+    today, now_hhmm = homecare_tasks.site_reference(today)
     visible, args = visible_threads_sql(actor, allowed_projects)
     message_limit, task_limit = 8, 10
     messages = _brief_messages(db, f"m.patient_id=? AND {visible}", (int(patient_id), *args),
@@ -2073,7 +2074,7 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
     """Shift handover summary: unacknowledged/unresolved messages, due/overdue tasks, and recent MCS activity."""
     import homecare_tasks
     records.require_actor(db, actor)
-    today, now_hhmm = homecare_tasks._site_reference(today)
+    today, now_hhmm = homecare_tasks.site_reference(today)
     now = time.time()
     since = now - max(1, min(int(hours or 24), 168)) * 3600
 

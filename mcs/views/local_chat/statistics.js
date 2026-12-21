@@ -284,6 +284,11 @@ function mcsStatsCards(data) {
       ["締めた日", "days", "日"], ["確認済み", "confirmed"], ["担当あり", "assigned"], ["保留", "deferred"],
       ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
       ["読取不能な記録", "malformed"]]));
+  // A failed module read names itself in the counts; its missing numbers must not read as zeros or absent tables.
+  const unreadable = Array.isArray(c.unavailable_modules) ? c.unavailable_modules : [];
+  if (unreadable.length) {
+    grid.prepend(el("p", `取得できなかった集計があります: ${unreadable.map(row => row.label || row.module).join("、")}。そのモジュールの項目は集計できていません。`, "state-note card-wide", {role: "status"}));
+  }
   return grid;
 }
 

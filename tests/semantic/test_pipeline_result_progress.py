@@ -46,6 +46,28 @@ def test_pending_ages_use_first_seen_and_enqueue_time_instead_of_post_time(tmp_p
         assert ledger.db.total_changes == before
 
 
+def test_retired_semantic_jobs_are_counted_apart_from_other_failures(tmp_path):
+    with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
+        _patient(ledger)
+        ledger.save_messages([_message(1), _message(2)], project_id=1)
+        retired = _job(ledger, 1, state='failed')['job_id']
+        _job(ledger, 2, state='failed')
+        ledger.db.execute("UPDATE fetch_jobs SET reason_code='semantic_retired' WHERE job_id=?", (retired,))
+        slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
+        assert slot['failed'] == 2 and slot['retired'] == 1
+
+
+def test_a_snapshot_without_reason_codes_still_counts_its_queues(tmp_path):
+    """A supported older snapshot has no reason_code column: retired counts 0 and the queue read stays."""
+    with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
+        _patient(ledger)
+        ledger.save_messages([_message(1)], project_id=1)
+        _job(ledger, 1, state='failed')
+        ledger.db.execute('ALTER TABLE fetch_jobs DROP COLUMN reason_code')
+        slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
+        assert slot['failed'] == 1 and slot['retired'] == 0
+
+
 @pytest.mark.parametrize('first_seen', [None, 'invalid', -1, NOW + 1, float('inf')])
 def test_missing_or_invalid_acquisition_is_unknown_without_post_time_fallback(tmp_path, first_seen):
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:

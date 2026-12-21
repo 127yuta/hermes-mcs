@@ -299,7 +299,8 @@ class PatientImportTest(unittest.TestCase):
             raise OSError("no publication")
 
         directory = homecare_api.read(self.db, "patients", {}, registry=REGISTRY, mcs_patients=missing)
-        self.assertEqual(directory["items"][0]["mcs_state"], "on_hold")
+        self.assertTrue(directory["mcs_unavailable"])
+        self.assertNotIn("mcs_state", directory["items"][0])
         self.assertEqual(directory["items"][0]["patient_id"], pid)
 
     def test_later_disambiguation_registers_once_even_when_no_room_is_new(self):
