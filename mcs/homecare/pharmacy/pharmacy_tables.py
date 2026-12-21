@@ -3,34 +3,33 @@ from __future__ import annotations
 
 from homecare_schema_contract import APPEND_ONLY, CHILD, MUTABLE_ROOT, PROJECTION, Table
 
-_NO_AUDIT_KIND = "no dedicated audit kind in the write paths; audit coverage is a hardening candidate"
 _PREDATES_TIMESTAMPS = "predates the created_at/updated_at convention; recorded as a deviation, not rewritten"
 _COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor"
 _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
 
 TABLES = {
-    "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as prescription.*"),
+    "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
     "pharmacy_prescription_prep_groups": Table(CHILD),
     "pharmacy_prescription_prep_members": Table(CHILD),
     "pharmacy_prescription_mixes": Table(CHILD),
-    "pharmacy_rx_sources": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    "pharmacy_rx_sources": Table(MUTABLE_ROOT, audit="audited as pharmacy.source.* for the operator merge/unmerge/backfill; row creation is automatic when a prescription links a source"),
     # Removing keeps the row (#1084); adding again clears removed_at.
     "pharmacy_adopted_drugs": Table(MUTABLE_ROOT, audit="audited as pharmacy.adopted-drug.*"),
     # Removing keeps the row (active 0); 0025 inserts general usages with no staff as their author (#1084).
     "pharmacy_usage_presets": Table(MUTABLE_ROOT, audit="audited as pharmacy.usage-preset.*"),
-    "pharmacy_patient_coverages": Table(MUTABLE_ROOT, audit="audited as coverage.*",
+    "pharmacy_patient_coverages": Table(MUTABLE_ROOT, audit="audited as pharmacy.coverage.*",
                                         allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                         note=_PREDATES_TIMESTAMPS),
     "pharmacy_care_reviews": Table(APPEND_ONLY),
     "pharmacy_visit_tasks": Table(APPEND_ONLY),
-    "pharmacy_count_exceptions": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND,
+    "pharmacy_count_exceptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.count_exception.*",
                                        allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                        note=_PREDATES_TIMESTAMPS),
     "pharmacy_care_plans": Table(MUTABLE_ROOT, audit="audited as care_plan.*"),
     "pharmacy_care_plan_revisions": Table(APPEND_ONLY),
-    "pharmacy_visit_records": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    "pharmacy_visit_records": Table(MUTABLE_ROOT, audit="audited as visit_record.* with content snapshots in pharmacy_visit_record_revisions"),
     "pharmacy_visit_record_revisions": Table(APPEND_ONLY),
     "pharmacy_reports": Table(MUTABLE_ROOT, audit="audited as report.*"),
     "pharmacy_building_confirmations": Table(MUTABLE_ROOT, audit="audited as building.confirm",
