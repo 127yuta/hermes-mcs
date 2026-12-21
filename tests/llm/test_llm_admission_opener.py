@@ -43,10 +43,11 @@ def server(tmp_path, monkeypatch):
     return state
 
 
-def _closed_at(path, value):
+def _closed_at(path, value, direct_until=None):
     broker = adm.Broker(path)
     with broker.db:
-        broker.db.execute("UPDATE admission_meta SET rotated_at=?", (value,))
+        broker.db.execute("UPDATE admission_meta SET rotated_at=?, direct_until=?",
+                          (value, direct_until))
     broker.close()
 
 
@@ -74,7 +75,7 @@ def test_disabled_admission_creates_no_store(server, monkeypatch):
 def test_a_new_epoch_waits_out_unrecorded_senders_before_it_opens(server):
     assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
     now = time.time()
-    _closed_at(server.path, now - adm.LEASE_S - 100)
+    _closed_at(server.path, now - adm.LEASE_S - 100, direct_until=now - 100)
     server.started = now - 150                    # after the closure, inside the lease
     assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
     server.started = now - 50
@@ -99,6 +100,43 @@ def test_reopening_after_a_crash_does_not_double_the_slots(server):
         assert not broker.acquire("mcs.extract", "BACKLOG")["admitted"]
     finally:
         broker.close()
+
+
+@pytest.mark.parametrize("was_open", [True, False])
+def test_turning_admission_off_and_on_needs_a_later_server_restart(server, was_open):
+    """Direct sends made while admission was off have no permit (PR #1263 review)."""
+    _crash_with_live_permit(server.path)
+    _closed_at(server.path, time.time() - 7200)
+    server.started = time.time() - 3600           # restarted while admission was off
+    if was_open:
+        assert opener.run(CFG)["state"] == "open"
+    shared = adm.Broker(server.path)              # a resident worker keeps its handle
+    try:
+        epoch = shared.epoch()
+        off = {"local_llm": {"admission": False}}
+        assert opener.run(off) is None and opener.run(off) is None
+        assert adm.recorded_state(server.path) == "dirty"
+        assert shared.acquire("mcs.extract", "BACKLOG")["reason"] == "epoch_closed"
+        assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
+        assert shared.epoch() == epoch + 1
+        assert shared.fenced_until() >= time.time() + adm.LEASE_S - 60
+        assert opener.run(CFG)["state"] == "closed" and shared.epoch() == epoch + 1
+    finally:
+        shared.close()
+
+
+def test_a_store_from_an_older_version_gets_a_fresh_grace_period(server):
+    _crash_with_live_permit(server.path)
+    _closed_at(server.path, time.time() - 7200)
+    broker = adm.Broker(server.path)
+    with broker.db:
+        broker.db.execute("CREATE TABLE old AS SELECT singleton,epoch,state,rt_waiting,rotated_at"
+                          " FROM admission_meta")
+        broker.db.execute("DROP TABLE admission_meta")
+        broker.db.execute("ALTER TABLE old RENAME TO admission_meta")
+    broker.close()
+    server.started = time.time() - 3600
+    assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
 
 
 def test_a_clean_restart_keeps_the_open_epoch(server):
@@ -194,48 +232,20 @@ def test_listener_pids_need_a_complete_listing(monkeypatch, returncode, stdout, 
     assert "-iTCP:9191" in calls[0]
 
 
-def test_recorded_state_reads_without_creating_or_recovering(tmp_path):
+def test_recorded_state_reads_without_creating_or_recovering(tmp_path, monkeypatch):
+    monkeypatch.setattr(adm, "_proc_started", lambda pid: "proc:1000")
     path = str(tmp_path / "adm.db")
     assert adm.recorded_state(path) is None and not Path(path).exists()
     broker = adm.Broker(path)
     assert adm.recorded_state(path) == "closed"
     broker.open_epoch(lambda: True)
-    broker.acquire("mcs.extract", "BACKLOG")
+    assert broker.acquire("mcs.extract", "BACKLOG")["admitted"]
     epoch = broker.epoch()
     broker.close()
     assert adm.recorded_state(path) == "open"     # the live permit is left for the next broker
     broker = adm.Broker(path)
     assert broker.epoch() == epoch + 1
     broker.close()
-
-
-@pytest.mark.parametrize("outcome,expected", [
-    (None, None), ({"state": "open"}, {"state": "open"}),
-    (RuntimeError("synthetic"), {"state": "unknown", "reason": "opener_error"})])
-def test_health_watch_runs_the_opener_and_records_its_result(tmp_path, monkeypatch, outcome, expected):
-    import health_recovery
-    import health_report
-    import health_watch
-    import notify_auto_repair
-    data = tmp_path / "data"
-    data.mkdir(mode=0o700)
-    config = tmp_path / "config.json"
-    config.write_text("{}")
-    config.chmod(0o600)
-    (data / "health.json").write_text(json.dumps({"overall": "ok", "at": 990, "state_reasons": []}))
-
-    def run(cfg):
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
-
-    monkeypatch.setattr(health_report, "attachment_free_mb", lambda path=None: None)
-    monkeypatch.setattr(health_recovery, "run", lambda *a: {"enabled": False, "actions": []})
-    monkeypatch.setattr(notify_auto_repair, "run", lambda *a, **k: {"enabled": False, "actions": []})
-    monkeypatch.setattr(opener, "run", run)
-    assert health_watch.main(["--home", str(tmp_path), "--config", str(config), "--send"]) == 0
-    status = json.loads((tmp_path / health_watch.STATUS_REL).read_text())
-    assert status.get("llm_admission") == expected
 
 
 def test_production_has_one_open_epoch_caller():

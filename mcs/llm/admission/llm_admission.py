@@ -305,7 +305,15 @@ class Broker:
                 epoch INTEGER NOT NULL,
                 state TEXT NOT NULL,
                 rt_waiting INTEGER NOT NULL DEFAULT 0,
-                rotated_at REAL)""")
+                rotated_at REAL,
+                direct_until REAL)""")
+            if "direct_until" not in {r[1] for r in self.db.execute(
+                    "PRAGMA table_info(admission_meta)")}:
+                # An older store never recorded whether admission was off since.
+                self.db.execute(
+                    "ALTER TABLE admission_meta ADD COLUMN direct_until REAL")
+                self.db.execute("UPDATE admission_meta SET direct_until=?",
+                                (time.time() + LEASE_S,))
             self.db.execute("""
               CREATE TABLE IF NOT EXISTS permits(
                 permit_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -382,8 +390,9 @@ class Broker:
             f" {_LIVE_IN}", (epoch, *LIVE))
         self.db.execute(
             "UPDATE admission_meta SET epoch=?,"
+            " direct_until=CASE WHEN state='dirty' THEN ? ELSE direct_until END,"
             " state='closed', rt_waiting=0, rotated_at=?"
-            " WHERE singleton=1", (epoch + 1, time.time()))
+            " WHERE singleton=1", (epoch + 1, time.time() + LEASE_S, time.time()))
 
     def _fence_unsafe_epoch(self) -> None:
         """Close hidden owner-death work before dispatch or pruning in this tx."""
@@ -410,8 +419,9 @@ class Broker:
             if row is None:
                 self.db.execute(
                     "INSERT INTO admission_meta"
-                    "(singleton,epoch,state,rt_waiting,rotated_at)"
-                    " VALUES(1,1,'closed',0,?)", (time.time(),))
+                    "(singleton,epoch,state,rt_waiting,rotated_at,direct_until)"
+                    " VALUES(1,1,'closed',0,?,?)",
+                    (time.time(), time.time() + LEASE_S))
                 return
             live = self.db.execute(
                 "SELECT COUNT(*) FROM permits WHERE epoch=? AND state "
@@ -443,15 +453,32 @@ class Broker:
         return True
 
     @_serialized
+    def suspend(self) -> None:
+        """Mark the epoch dirty while admission is off: direct sends then
+        reach the backend without a permit, so it cannot simply continue."""
+        with self._write_tx():
+            self.db.execute(
+                "UPDATE admission_meta SET state='dirty' WHERE singleton=1")
+
+    @_serialized
+    def resume(self) -> None:
+        """Replace a dirty epoch with a new closed one once admission is on."""
+        with self._write_tx():
+            meta = self._meta()
+            if meta["state"] == "dirty":
+                self._rotate_epoch(meta["epoch"])
+
+    @_serialized
     def fenced_until(self) -> float | None:
         """Wall-clock time after which no request from before this epoch can
         still reach the backend, or None when the closure time is unknown.
 
         That is the closure itself once every fenced owner is gone. A fenced
-        owner that may still run, and the unrecorded direct callers from before
-        the first epoch, can post until their job budget ends (LEASE_S)."""
-        epoch, closed_at = self.db.execute(
-            "SELECT epoch,rotated_at FROM admission_meta"
+        owner that may still run can post until its job budget ends (LEASE_S).
+        ``direct_until`` gives the same budget to unrecorded direct callers from
+        before admission was turned on."""
+        epoch, closed_at, direct_until = self.db.execute(
+            "SELECT epoch,rotated_at,direct_until FROM admission_meta"
             " WHERE singleton=1").fetchone()
         if not isinstance(closed_at, float):
             return None
@@ -461,10 +488,11 @@ class Broker:
             (epoch - 1,)).fetchall()
         probes = {}
         budget = time.monotonic() + PROBE_BUDGET_S
-        may_post = epoch == 1 or any(
+        may_post = any(
             _pid_alive(pid) and not self._replaced(pid, started, probes, budget)
             for pid, started in owners)
-        return closed_at + LEASE_S if may_post else closed_at
+        return max(closed_at + LEASE_S if may_post else closed_at,
+                   direct_until if direct_until is not None else closed_at)
 
     @_serialized
     def epoch(self) -> int:
