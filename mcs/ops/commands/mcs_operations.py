@@ -219,7 +219,9 @@ def _apply_semantic_retire_tx(db, req: dict, now: float) -> tuple[str | None, di
     progress, kinds = retire_progress_sql()
     # Use the already verified targets. A legacy JSON object may contain
     # repeated keys, and SQLite and Python need not pick the same occurrence.
-    checked = canonical({"targets": targets}).decode("utf-8")
+    # input_changed_at is carried from the same parsed object for the same reason.
+    checked = canonical({"targets": targets, **{key: payload[key] for key in ("input_changed_at",)
+                                                 if key in payload}}).decode("utf-8")
     if db.execute(
             "WITH job(project_id,message_id,payload) AS (VALUES(?,?,?)) "
             f"SELECT 1 FROM job WHERE EXISTS ({progress})",

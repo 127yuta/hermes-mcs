@@ -436,6 +436,40 @@ def test_refetched_body_of_an_old_post_is_neither_listed_nor_retired(world, caps
     assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
 
 
+def test_withdrawn_attachment_restamps_input_and_blocks_retirement(world, capsys):
+    import mcs_contract
+    ledger, job, payload, cfg = prepare_retirable(world)
+
+    def capture(files):
+        ledger.save_messages([mcs_contract.Message(
+            message_id=42, project_id=1, parent_id=None, sender_id=7, sender_name='synthetic', sender_type='user',
+            profession='', organization='', posted_at='2026-01-01T00:00:00+09:00',
+            body_html='<p>synthetic body</p>', body_state='full', is_unread=False, reply_count=0,
+            attachments=[mcs_contract.Attachment('f1', 'synthetic.pdf', 'https://example.invalid/f1')] if files else [],
+            files_present=True)], project_id=1, semantic=True)
+
+    capture(True)
+    # Make every stored time old, so only the recorded input change can tell.
+    with ledger.db:
+        ledger.db.execute("UPDATE fetch_jobs SET created_at=1,updated_at=1,"
+                          "payload=json_set(payload,'$.input_changed_at',1) WHERE job_id=?", (job,))
+        ledger.db.execute('UPDATE messages SET first_seen=1 WHERE message_id=42')
+        ledger.db.execute('UPDATE message_revisions SET observed_at=1 WHERE message_id=42')
+        ledger.db.execute('UPDATE attachments SET created_at=1,downloaded_at=1 WHERE message_id=42')
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert [item['job_id'] for item in json.loads(capsys.readouterr().out)['jobs']] == [job]
+    capture(False)  # the file is withdrawn; its stored times do not change
+    assert tuple(ledger.db.execute("SELECT state,created_at FROM attachments WHERE message_id=42").fetchone()) == ("withdrawn", 1)
+    row = ledger.db.execute('SELECT state,attempts,payload FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    stored = json.loads(row['payload'])
+    assert (row['state'], row['attempts']) == ('pending', 0) and stored['input_changed_at'] > 1
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    req = retire_request(world, expected_payload_hash=payload_hash(stored))
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_age_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
 def test_reply_only_job_with_root_bundle_is_neither_listed_nor_retired(world, capsys):
     from semantic_policy import KIND_BUNDLE
     ledger, job, payload, cfg = prepare_retirable(world)

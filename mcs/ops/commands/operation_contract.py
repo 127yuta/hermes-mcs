@@ -199,12 +199,19 @@ def retire_progress_sql():
 def retire_fresh_input_sql(cutoff):
     """Correlate thread input newer than cutoff with the enclosing job.
 
-    A reseed keeps created_at while it merges new posts, a refetched body or
-    a changed attachment into the job. Check the root, its replies and the
-    targets: first capture, recorded body revisions and attachments. Unknown
-    times count as new.
+    A reseed keeps created_at while it changes the input. The seed records
+    payload.input_changed_at whenever the input digest changes; a value that
+    is not a number counts as new. Every row is also checked against the
+    stored times, the only evidence for rows seeded before that field
+    existed: first capture, recorded body revisions and attachments of the
+    root, its replies and the targets. Unknown times count as new.
     """
     return ("""
+        SELECT 1 WHERE CASE json_type(job.payload, '$.input_changed_at')
+            WHEN 'integer' THEN json_extract(job.payload, '$.input_changed_at')>?
+            WHEN 'real' THEN json_extract(job.payload, '$.input_changed_at')>?
+            ELSE json_type(job.payload, '$.input_changed_at') IS NOT NULL END
+        UNION ALL
         SELECT 1 FROM (
             SELECT +job.message_id AS mid
             UNION SELECT +target.value FROM json_each(job.payload, '$.targets') target
@@ -221,7 +228,7 @@ def retire_fresh_input_sql(cutoff):
                OR EXISTS (SELECT 1 FROM main.attachments attachment
                           WHERE attachment.message_id=message.message_id
                             AND (attachment.downloaded_at>? OR attachment.created_at>?)))
-    """, (cutoff,) * 4)
+    """, (cutoff,) * 6)
 
 
 def retry_error(row, payload: dict, additional_attempts=None) -> str | None:

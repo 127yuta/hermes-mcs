@@ -464,7 +464,7 @@ class LedgerSemanticSourcesMixin:
         from inference_version import CURRENT_VERSION, VERSION_KEY
         payload = {"targets": sorted(set(ids)), VERSION_KEY: CURRENT_VERSION,
                    "origin": intent.origin, "generation": uuid.uuid4().hex,
-                   "source_generation": source_generation}
+                   "source_generation": source_generation, "input_changed_at": int(intent.now)}
         intent.apply_replay(payload)
         if intent.eligible:
             payload["eligible"] = True
@@ -510,6 +510,9 @@ class LedgerSemanticSourcesMixin:
                 or bool(old.get("notification_free")) != bool(payload.get("notification_free"))):
             payload["generation"] = uuid.uuid4().hex
         payload["source_generation"] = source_generation
+        if change.source_changed:
+            # Retirement (mcs jobs retire) measures age from the last input change.
+            payload["input_changed_at"] = int(intent.now)
         if change.input_changed:
             self._invalidate_thread_projections(
                 intent.project_id, root, invalidated_roots=invalidated_roots,
