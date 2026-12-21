@@ -499,6 +499,36 @@ def test_disarm_clears_the_hard_deadline(monkeypatch):
     assert run_check._hard_deadline() is None
 
 
+@pytest.mark.parametrize(("errors", "incomplete", "expected"), [
+    (["deadline_deferred:derive,housekeeping"], [], "ok"),
+    (["cmd_int_drain_deadline"], [], "ok"),
+    (["deadline_deferred:derive", "project 7: http_error(status=503)"], [], "partial"),
+    (["deadline_deferred:derive", "rollup_source_changed"], [], "partial"),
+    (["deadline_deferred:derive"], [7], "partial"),
+])
+def test_finish_run_keeps_a_deferral_only_run_ok(tmp_path, monkeypatch, errors, incomplete, expected):
+    import notify_cards
+    import notify_spool
+    import notify_cmds
+    db = _ledger(tmp_path)
+    run_id = db.begin_run(None)
+    monkeypatch.setattr(run_check, "_hard_deadline", lambda: None)
+    monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
+    monkeypatch.setattr(notify_spool, "publish_flags", lambda *a, **k: None)
+    monkeypatch.setattr(notify_spool, "publish_restore_holds", lambda *a, **k: None)
+    monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda _l: False)
+    monkeypatch.setattr(maintenance, "refresh_snapshot", lambda *a, **k: "unchanged")
+    result = {"errors": list(errors), "incomplete": incomplete, "notify": {}}
+    try:
+        assert run_check._finish_run(db, {}, result, run_id, time.monotonic() + 60) == expected
+        status, error = db.db.execute(
+            "SELECT status,error FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        # the deferral stays in the recorded run either way
+        assert status == expected and error == "; ".join(errors)
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize(("dirty", "state", "cleared", "errors"), [
     (False, "unchanged", False, []),
     (True, "published", True, []),

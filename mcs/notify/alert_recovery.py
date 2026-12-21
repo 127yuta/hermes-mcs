@@ -83,10 +83,12 @@ def _run_failed_recovered(db, ev):
     if failed is None or failed["kind"] not in ("tick", "deep"):
         return False
     latest = db.execute(
-        "SELECT status,finished_at FROM runs WHERE run_id>? AND kind=? "
+        "SELECT status,finished_at,error FROM runs WHERE run_id>? AND kind=? "
         "AND finished_at IS NOT NULL AND status != 'running' "
         "ORDER BY run_id DESC LIMIT 1", (run_id, failed["kind"])).fetchone()
-    return latest is not None and latest["status"] == "ok" and latest["finished_at"] is not None
+    # An 'ok' run that deferred stages to the next pass did not run them.
+    return (latest is not None and latest["status"] == "ok" and latest["finished_at"] is not None
+            and not latest["error"])
 
 
 def suppression_reason(db, ev):
