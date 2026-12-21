@@ -721,9 +721,11 @@ function afterReconnect(missed) {
     }, {current}).catch(fail);
   };
   connectionBand(editing ? "接続が戻りました。入力中の内容はそのまま残しています。" : "接続が戻りました。", again);
-  // Nothing the reader holds moves, so the deck re-reads at once: a folded feed can then
-  // issue no request of its own, and a successful read retires the notice by itself.
-  if (automatic) return refreshChatDeck().catch(fail);
+  // readingSnapshot cannot see a chat column's own scroll position. The deck's periodic check can:
+  // it adopts a newer generation only while no column is read back (chatReadingHistory) and
+  // retries by itself only the shown columns whose first page never loaded. A successful
+  // retry retires the notice; anything else keeps the explicit button.
+  if (automatic) return Promise.resolve(pollSnapshotGeneration()).catch(fail);
 }
 function rereadScreen() {
   $("error").hidden = true;

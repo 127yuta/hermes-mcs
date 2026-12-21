@@ -2950,6 +2950,20 @@ async function checkChatReadWindow() {
   await run('chatReadColumn(chatColumnState.get("feed"), {page: true})');
   for (let i = 0; i < 20 && !read().exhausted; i++) await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(cursors.join("|"), "c1|c2|n1", "the old generation's cursor is never sent again");
+
+  // A reconnect while the reader is back in a column's history: readingSnapshot cannot see the
+  // column's own scroll, so the deck's own check decides. The newer generation waits and the
+  // window the reader is in stays; only a column that never loaded would retry by itself.
+  const windowBefore = run('chatColumnState.get("feed").items.map(r => r.message_id).join(",")');
+  read().postsEl.scrollTop = 200;
+  serverGeneration = "g-synthetic-3";
+  run("connectionFailed(true); connectionRestored(); afterReconnect(true)");
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(read().generation, "g-synthetic-2", "a reconnect does not adopt a generation under a reader in history");
+  assert.equal(run('chatColumnState.get("feed").items.map(r => r.message_id).join(",")'), windowBefore,
+    "the window the reader is in stays after a reconnect");
+  read().postsEl.scrollTop = 0;
+  run("hideConnectionBand(); connection.recovery = null; pendingSnapshot(null)");
   run('setScreen("patients", {view: "mcs"})');
   run("state.generation = " + JSON.stringify(savedGeneration));
 }
