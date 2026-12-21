@@ -101,7 +101,8 @@ function mcsLink(box, data, reload) {
   const input = fieldBox.querySelector("input");
   input.inputMode = "numeric"; input.maxLength = 20;
   const submit = el("button", "部屋を確認", "button", {type: "submit"});
-  manual.append(fieldBox, submit);
+  const problems = formProblems(manual);
+  manual.append(problems.summary, fieldBox, submit);
   const clear = guardForm(manual, "MCS の部屋ID");
   const propose = project => actions.submit(async () => {
     let room;
@@ -135,11 +136,9 @@ function mcsLink(box, data, reload) {
   manual.onsubmit = event => {
     event.preventDefault();
     const project = roomNumber(input.value);
-    if (project) return propose(project);
-    actions.message.textContent = "MCS の部屋IDを数字で入力してください。";
-    input.setAttribute("aria-invalid", "true"); input.focus();
+    if (project) {problems.clear(); return propose(project);}
+    problems.show([{input, text: "MCS の部屋IDを数字で入力してください。"}]);
   };
-  input.oninput = () => {input.removeAttribute("aria-invalid"); actions.message.textContent = "";};
   actions.controls.append(manual); box.append(actions.box);
 }
 

@@ -145,6 +145,16 @@ function reviewField(label, control, hint = "") {
   return row;
 }
 
+// A review control the browser would refuse, said the way formProblems says it on every other form.
+function reviewIssueText(control) {
+  const label = (control.closest?.(".review-reason")?.firstChild?.textContent || "入力").replace(/（必須）$/, "");
+  const validity = control.validity || {}, day = value => value.replaceAll("-", "/");
+  if (validity.customError) return control.validationMessage;
+  if (validity.valueMissing) return control.type === "date" ? `${label}を選んでください。` : `${label}を入力してください。`;
+  if (validity.rangeUnderflow) return `${label}は${day(control.min)}以降の日付にしてください。`;
+  if (validity.rangeOverflow) return `${label}は${day(control.max)}以前の日付にしてください。`;
+  return `${label}を確かめてください。`;
+}
 function reviewDate(label, day, {min = "", max = ""} = {}) {
   const input = el("input", null, "", {type: "date", value: day, required: true});
   if (min) input.min = min;
@@ -235,6 +245,9 @@ let reviewSequence = 0;
 function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null}) {
   const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
+  // The dialog names refused fields in its own summary, never in the browser's bubble.
+  form.noValidate = true;
+  const problems = formProblems(form);
   const heading = el("h2", title), cancel = el("button", "戻る", "button"), send = el("button", accept, "button button-primary");
   heading.id = `action-review-title-${seq}`;
   dialog.setAttribute("aria-labelledby", heading.id);
@@ -255,7 +268,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   if (estimate) evidence.append(estimate);
   if (fields.length) evidence.append(kv(fields));
   if (description) evidence.append(el("p", description));
-  evidence.append(...controls);
+  evidence.append(problems.summary, ...controls);
   // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
   details.addEventListener("focusin", event => {
     const target = event.target;
@@ -268,7 +281,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     input.required = true; input.rows = 3; input.maxLength = reason.limit;
     input.value = reason.value || "";
     input.autocomplete = "off";
-    input.oninput = () => input.setCustomValidity(input.value.trim() ? "" : "理由を入力してください。");
+    input.oninput = () => input.setCustomValidity?.(input.value.trim() ? "" : "理由を入力してください。");
     evidence.append(reviewField(reason.label, input));
   }
   cancel.type = "button"; send.type = "submit";
@@ -283,7 +296,12 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
     form.onsubmit = event => {
       event.preventDefault();
-      if (input && !input.value.trim()) {input.oninput(); input.reportValidity(); return;}
+      if (input) input.oninput();
+      const refused = [...form.querySelectorAll("input, textarea, select")]
+        .filter(control => !control.disabled && control.checkValidity?.() === false);
+      if (input && !input.value.trim() && !refused.includes(input)) refused.push(input);
+      if (problems.show(refused.map(control => ({input: control,
+        text: control === input && !input.value.trim() ? "理由を入力してください。" : reviewIssueText(control)})))) return;
       choice = collect ? collect() : input ? input.value.trim() : true;
       if (choice == null) return;
       dialog.close();

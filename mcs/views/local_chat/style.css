@@ -255,6 +255,7 @@ button.chip:hover { filter: brightness(.96); }
 .action-review p { margin: 0; font-size: var(--fs-sm); color: var(--ink-2); }
 .review-reason { display: grid; gap: 5px; }
 .review-reason span { font-size: var(--fs-sm); font-weight: 600; }
+.review-reason .field-problem { color: var(--danger); }
 .review-actions { display: flex; justify-content: end; gap: 10px; flex-wrap: wrap; }
 .review-actions button { min-height: 44px; white-space: normal; text-wrap: balance; }
 @container review (max-width: 16rem) {

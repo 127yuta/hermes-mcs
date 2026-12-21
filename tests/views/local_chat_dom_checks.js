@@ -13568,6 +13568,9 @@ async function checkGroupLinkScreens() {
     form.querySelector("input").value = id;
     await form.onsubmit({preventDefault() {}});
     assert.match(content(linkBox), /部屋IDを数字で入力/);
+    // The same summary and field mark as every other patient form, not a line of its own.
+    assert.equal(form.querySelector("input").getAttribute("aria-invalid"), "true");
+    assert.equal(form.querySelector(".form-problems").hidden, false);
   }
   form.querySelector("input").value = "１３";
   sandbox.reviewAction = async review => {dialog = review; return false;};
@@ -16755,6 +16758,11 @@ async function checkRecordProblems() {
     assert.match(issue("cause", "あ".repeat(101)), /長さと内容/);
     assert.match(issue("name", "合成病名", "hc-condition-name-1"), /既往歴の病名は「現在の病名に戻す」/);
     assert.doesNotMatch(issue("name", "合成 患者", "hc-patient-name-1"), /既往歴/);
+    // A review dialog's refused date is worded like the forms' problems, never left to the browser's bubble.
+    const ended = run("reviewDate")("終了日", "", {min: "2026-03-01"});
+    const said = validity => run("reviewIssueText")(Object.assign(ended.input, {validity}));
+    assert.equal(said({valueMissing: true}), "終了日を選んでください。");
+    assert.equal(said({rangeUnderflow: true}), "終了日は2026/03/01以降の日付にしてください。");
     const imported = run('recordForm("patient", PATIENT_FORM, {patient_id: 88, name: "合成 新規", preferred_contact: "patient", awaiting_phone: true}, () => {})');
     assert.equal(imported.querySelector('[name="phone"]').getAttribute("aria-required"), "false");
     const contact = imported.querySelector('[name="preferred_contact"]');
