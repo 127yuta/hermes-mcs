@@ -186,7 +186,9 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
     return result
 
 
-_NOT_STARTED = ("busy", "gateway_restart_pending", "writer_busy", "restart_yield",
+# writer_blocked alone is an update in progress refusing the drain before it began;
+# a drain that met the fence returns its counts with it and is still recorded.
+_NOT_STARTED = ("busy", "gateway_restart_pending", "writer_busy", "writer_blocked", "restart_yield",
                 "awaiting_initial_collection")
 
 

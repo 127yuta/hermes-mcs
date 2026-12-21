@@ -782,7 +782,8 @@ def test_live_restart_intent_yields_before_opening_the_database(tmp_path, monkey
     assert mcs_ocr.run(cfg) == {"reason": "restart_yield"}
 
 
-@pytest.mark.parametrize("refusal", ["writer_busy", "restart_yield", "busy", "gateway_restart_pending"])
+@pytest.mark.parametrize("refusal", ["writer_busy", "writer_blocked", "restart_yield", "busy",
+                                     "gateway_restart_pending"])
 def test_a_run_refused_before_the_drain_keeps_the_last_aggregate_until_it_is_stale(
         tmp_path, monkeypatch, refusal):
     import health_report
@@ -813,7 +814,9 @@ def test_a_refusal_after_the_drain_started_still_replaces_the_aggregate(tmp_path
     cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
     monkeypatch.setattr(mcs_ocr, "DATA", str(tmp_path))
     monkeypatch.setattr(mcs_ocr.sys, "argv", ["mcs_ocr", "--run"])
-    monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {"reason": "writer_blocked"})
+    # An update that met the drain's generation fence returns the drain's counts with the reason.
+    monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {"local_done": 0, "local_deferred": 1,
+                                                     "reason": "writer_blocked"})
     mcs_ocr.main()
     status = tmp_path / "attachment_ocr_status.json"
     assert mcs_ocr.json.loads(status.read_text())["reason"] == "writer_blocked"
