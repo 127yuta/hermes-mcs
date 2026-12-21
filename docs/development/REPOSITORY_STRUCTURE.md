@@ -96,6 +96,7 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 - MCSの値・例外は`mcs_contract`、登録データの検証は`project_metadata_contract`が正本です。読取側が通信クライアントや取得CLIの実装をimportする必要を減らします。
 - ルールとLLMは共通の臨床scope/値を利用します。臨床scopeが抽出統括へ戻る循環は作りません。
 - LLM統括はschema/検証/品質を呼びます。純粋な検証moduleは`extract_llm`のglobals、endpoint、call notesを操作しません。
+- `cloud_profile_contract`は`cloud_policy`を読み込み、逆向きのimportは作りません。`cloud_policy.refusal_code`が使う切替先の判定は、`cloud_profile_contract`が読み込み時に`set_failover_judge`で登録します。常駐サービス（ケアボード、standalone、LINE WORKS、Hermesのgateway）は、更新後のファイルが稼働中のprocessに混ざらないよう、起動時に`cloud_profile_contract`を読み込みます。
 - semanticの処理はtransport/store/QC/renderの正本を呼び、CLI moduleへの遅延importやmodule全体の引数注入を使いません。
 - semanticのlive/cache/repairは同じ純粋な組立てを利用します。cache再構築は呼出元のconnectionを借用し、擬似writerやLLMの代用品を作りません。chunk・preflight・関係判定が未完了なら再構築成功として返しません。
 - semanticの停止理由と品質診断は各job、補助抽出の集計は各passが所有し、必要な処理へ明示的に渡します。入れ子の実行や次のQC jobへ診断を持ち越しません。公平性のturnと再投入の抑制時刻は、常駐workerの状態として別に保持します。

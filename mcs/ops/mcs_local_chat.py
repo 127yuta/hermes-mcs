@@ -27,6 +27,7 @@ from cli_args import JapaneseArgumentParser
 from mcs_config import TAILNET_HOST, remote_access, remote_authority
 from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
+import cloud_profile_contract  # noqa: F401  held from the start: an update on disk must not reach a running service
 import access_log
 import safe_io
 import local_chat_homecare as hc
