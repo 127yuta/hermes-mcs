@@ -105,14 +105,20 @@ def message_preview(heading, body, *, author_name, patient_name, channel, needs_
 
 
 def project_scope_sql(column, allowed_projects):
-    """SQL clause and parameters restricting nullable ``column`` to ``allowed_projects`` when scoped."""
+    """SQL clause and parameters restricting nullable ``column`` to ``allowed_projects`` when scoped.
+
+    A row without a room is office-wide only when it names no patient either: a restricted launch never
+    sees a row about a patient that has no room inside its scope (#1206). ``column`` is a fixed literal
+    ending in ``project_id``, and the same table carries ``patient_id`` beside it."""
     if allowed_projects is None:
         return "1=1", ()
+    patient_column = column[: -len("project_id")] + "patient_id"
+    unscoped = f"({column} IS NULL AND {patient_column} IS NULL)"
     allowed = sorted(pid for pid in allowed_projects if positive(pid))
     if not allowed:
-        return f"{column} IS NULL", ()
+        return unscoped, ()
     marks, params = in_values(allowed)
-    return f"({column} IS NULL OR {column} IN ({marks}))", params
+    return f"({unscoped} OR {column} IN ({marks}))", params
 
 
 def visible_threads_sql(actor, allowed_projects, *, alias="m"):

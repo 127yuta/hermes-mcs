@@ -13,9 +13,11 @@ import homecare_conditions as conditions
 import homecare_files
 import homecare_keypersons as keypersons
 import homecare_links as links
+import homecare_messages
 import homecare_records as records
 import homecare_route as route
 import homecare_store
+import homecare_tasks
 import homecare_visits as visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -212,3 +214,23 @@ def test_route_plan_op_passes_the_launch_scope_and_stays_outside_a_transaction(w
     _write(db, "route.plan", {"actor": actor, "date": DAY}, {11})
     assert seen["allowed"] == {11} and seen["in_transaction"] is False
     assert homecare_api.WRITES["route.plan"]["transactional"] is False
+
+
+def test_unroomed_patient_messages_and_tasks_stay_out_of_a_restricted_launch(world):
+    """#1206: a row without a room is office-wide only when it names no patient either."""
+    db, actor, p = world
+    office = homecare_messages.create(db, {"channel": "general", "body": "合成の全体連絡"}, actor=actor)
+    about = homecare_messages.create(db, {"channel": "patient", "patient_id": p["unlinked"], "body": "合成の患者連絡"},
+                                     actor=actor)
+    assert db.execute("SELECT project_id FROM tenant_messages WHERE message_id=?",
+                      (about["message_id"],)).fetchone()[0] is None
+    task = homecare_tasks.create(db, {"title": "合成の患者タスク", "patient_id": p["unlinked"]}, actor=actor)
+    shown = {row["message_id"] for row in homecare_messages.listing(db, actor=actor, allowed_projects={11})["items"]}
+    assert office["message_id"] in shown and about["message_id"] not in shown
+    tasks = {row["task_id"] for row in homecare_tasks.listing(db, actor=actor, view="all",
+                                                                         allowed_projects={11})["items"]}
+    assert task["task_id"] not in tasks
+    # 事業所全体では従来どおりすべて見える
+    shown = {row["message_id"] for row in homecare_messages.listing(db, actor=actor)["items"]}
+    assert {office["message_id"], about["message_id"]} <= shown
+    assert task["task_id"] in {row["task_id"] for row in homecare_tasks.listing(db, actor=actor, view="all")["items"]}
