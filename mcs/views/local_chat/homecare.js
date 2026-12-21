@@ -1403,13 +1403,28 @@ async function drawSheet(data, current, pending, full) {
 // When the shown sheet was read. Coming back to a sheet left open past SHEET_STALE_MS reads it again in place,
 // so a sheet open since the morning never passes for current; an open editor or dialog keeps what is on screen.
 const SHEET_STALE_MS = 5 * 60 * 1000;
+// A section the reader opened or closed is named by its class and summary, so the re-read sheet shows it the same way.
+const sheetDetailsKey = node => `${node.className}|${node.querySelector("summary")?.textContent.trim() || ""}`;
+function sheetDetailsState(root) {
+  return new Map([...root.querySelectorAll("details")].map(node => [sheetDetailsKey(node), node.open]));
+}
+function restoreSheetDetails(root, state) {
+  for (const node of root.querySelectorAll("details")) {
+    const key = sheetDetailsKey(node);
+    if (state.has(key) && node.open !== state.get(key)) node.open = state.get(key);
+  }
+}
 function sheetStamp(patientId, current) {
   const readAt = Date.now();
   const stamp = el("p", null, "hc-quiet sheet-stamp");
   stamp.reread = () => {
     if (!current() || !stamp.isConnected || hc.patient !== patientId) return;
-    const top = scroller().scrollTop;
-    showHcPatient(patientId, "sheet", "", () => {scroller().scrollTop = top;});
+    const top = scroller().scrollTop, sections = sheetDetailsState(stamp.closest(".hc-sheet") || stamp);
+    showHcPatient(patientId, "sheet", "", () => {
+      const sheet = hc.page?.querySelector(".hc-sheet");
+      if (sheet) restoreSheetDetails(sheet, sections);
+      scroller().scrollTop = top;
+    });
   };
   stamp.stale = () => Date.now() - readAt >= SHEET_STALE_MS;
   stamp.append(el("span", `${fmt(readAt / 1000, {hour: "2-digit", minute: "2-digit"})} 時点の内容`),

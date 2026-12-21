@@ -14252,6 +14252,15 @@ async function checkDailyWorkUx() {
     assert.equal(stamp.stale(), false);
     run("Date.now = () => __readAt + SHEET_STALE_MS");
     assert.equal(stamp.stale(), true);
+    // A section the reader opened (a visit's change history) is open again after the re-read; one left closed stays closed.
+    const sheet = () => run(`el("div", null, "hc-sheet",
+      el("details", null, "visit-history", el("summary", "変更の履歴")), el("details", null, "clinical-history", el("summary", "既往歴　1件")))`);
+    const before = sheet();
+    before.children[0].open = true;
+    const state = run("sheetDetailsState")(before), after = sheet();
+    run("restoreSheetDetails")(after, state);
+    assert.equal(after.children[0].open, true, "an opened history survives the automatic re-read");
+    assert.ok(!after.children[1].open);
   } finally {sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow; delete globalThis.__readAt");}
 }
 async function checkTodayScreen() {
