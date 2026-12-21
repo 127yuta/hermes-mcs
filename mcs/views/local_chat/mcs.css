@@ -342,6 +342,14 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 .post-summary { margin: 4px 0 0; overflow-wrap: anywhere; }
 .post-summary p { margin: 3px 0; white-space: pre-wrap; font-size: var(--fs); line-height: var(--lh); }
 .post-original[open] { margin: 2px 0; }
+.post-preview { display: block; margin-block: 4px; }
+.post-preview-text {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  margin: 4px 0 0; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line;
+}
+.post-content:has(> .post-original[open], > .post-footer > .post-original[open]) > .post-preview .post-preview-text { display: none; }
+.chat-pending-source { padding: 6px 8px; overflow-wrap: anywhere; }
+.chat-pending-source .timestamp { margin-inline-start: 6px; }
 .post-original > summary, .context-source > summary { padding-block: 7px; font-size: var(--fs-sm); color: var(--accent); font-weight: 600; min-height: 36px; width: fit-content; }
 .post-original > summary:hover, .context-source > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
 .post-original .post-body { margin: 0 0 8px; padding: 10px 12px; background: var(--bg-soft); border-radius: var(--radius-sm); }

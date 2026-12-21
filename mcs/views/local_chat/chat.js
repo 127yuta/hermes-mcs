@@ -258,6 +258,9 @@ function chatColumnShown(cs) {
 }
 // A shown column reads what it is missing: its first page, or the refresh it skipped
 // while hidden. Columns already reading or waiting are left alone.
+function chatFirstPageConnectionFailure(cs) {
+  return !cs.items.length && ["connection_failed", "read_timeout"].includes(cs.error?.code);
+}
 function chatEnsureRead(cs) {
   if (!chatColumnShown(cs)) return;
   if (cs.sideWaiting.length) {
@@ -269,6 +272,9 @@ function chatEnsureRead(cs) {
     chatSetStale(cs, false);
     chatReadColumn(cs, {restart: true});
   } else if (!cs.loaded && !cs.error) chatReadColumn(cs, {});
+  // A first page that only failed on the connection holds nothing: showing the column again
+  // is the retry the error control would offer, without losing anything.
+  else chatRetryFailedFirstPage(cs);
 }
 // Waiting reads of columns that are no longer shown are dropped (they re-queue when shown
 // again); reads already on the wire finish and fill the column's cache.
@@ -849,7 +855,8 @@ function chatGroupBrief(group) {
       }
     }
   }
-  const unsummarized = group.rows.filter(row => row.body_state !== "deleted" && !postHasSummary(row)).length;
+  const unsummarized = group.rows.filter(row => row.body_state !== "deleted" &&
+    !postHasSummary(row) && !postAwaitingSummary(row)).length;
   const warnings = group.rows.filter(row => row.urgency?.label || row.urgency?.review).length;
   return {bullets: [...lines.values()], unsummarized, warnings};
 }
@@ -909,6 +916,16 @@ function chatPlainSummaries(rows) {
   }
   return box;
 }
+function chatPendingSource(row) {
+  // A post whose summary is still in preparation shows as itself: source, time and the
+  // opening of its text, never as a classified line. Opens the original directly.
+  const jump = el("button", null, "chat-group-jump chat-pending-source", {type: "button", title: "原文を開く"});
+  jump.dataset.room = String(row.project_id);
+  jump.append(el("span", row.patient_name || `MCS ID ${row.project_id}`, "chat-group-zone"),
+    el("time", postTime(row.posted_at_ts), "timestamp"), postPreview(row));
+  jump.onclick = () => openDetail(row, {opener: jump, expandOriginal: true});
+  return jump;
+}
 function renderChatPatientView(cs, fragment, items) {
   // While news waits in the pill, the patients keep the order the reader last accepted: a
   // refresh never moves a card under the reader's eyes. Accepting (the pill, or the top) re-sorts.
@@ -940,6 +957,9 @@ function renderChatPatientView(cs, fragment, items) {
     if (warnings) meta.append(el("span", `緊急・要確認 ${warnings}件`, "chat-group-warn"));
     head.append(meta);
     card.append(head);
+    if (!cs.expandedGroups.has("g" + group.project)) {
+      for (const row of group.rows) if (postAwaitingSummary(row)) card.append(chatPendingSource(row));
+    }
     if (bullets.length) {
       const briefKey = "b" + group.project;
       const all = cs.expandedGroups.has(briefKey);
@@ -1013,6 +1033,7 @@ function renderChatPatientView(cs, fragment, items) {
 function renderChatChangeView(cs, fragment, items) {
   const byZone = new Map(), unclassified = [];
   for (const row of items) {
+    if (postAwaitingSummary(row)) {fragment.append(chatPendingSource(row)); continue;}
     const items = chatZoneItems(row);
     if (!items.length) {unclassified.push(row); continue;}
     for (const item of items) {
@@ -1108,6 +1129,10 @@ function extendChatTimeline(posts, nodes) {
     else posts.append(node);
   }
 }
+// A folded feed, like a hidden patient column, has no scroll box to measure.
+function chatPostsHidden(cs) {
+  return Boolean(cs.el?.classList.contains("chat-col-hidden") || cs.el?.classList.contains("chat-col-collapsed"));
+}
 function renderChatPosts(cs, {switched = false, top = false, extend = false} = {}) {
   const posts = cs.postsEl;
   if (!posts) return;
@@ -1116,7 +1141,7 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
   // switching arrangements restores the place that arrangement had.
   // A hidden column (a phone's other columns, the others of a maximized one) has no layout: its scroll box
   // reads 0 and takes no position, so its place is kept as it was and put back when it shows (chatShowPlace).
-  const hidden = Boolean(cs.el?.classList.contains("chat-col-hidden"));
+  const hidden = chatPostsHidden(cs);
   const live = cs.seek || switched || hidden ? null : chatCaptureAnchor(cs);
   const anchor = live || cs.anchor;
   // A toggle inside the posts re-renders them: focus returns to the same control afterwards.
@@ -1180,7 +1205,7 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
       cs.seek = null;
     }
   }
-  if (!focusKey) return;
+  if (hidden || !focusKey) return;
   const selector = `[data-focus-key="${focusKey}"]`;
   if (inline && (!next || !posts.contains(next))) return;
   if (!next || next === inline) {
@@ -1314,7 +1339,9 @@ function syncChatColumnTail(cs) {
       const label = target === previous ? "更新に失敗しました。前回取得した投稿です。" :
         kind === "replies" ? "以前の返信を取得できませんでした。" : kind === "page" ? "過去の投稿を取得できませんでした。" : "投稿を取得できませんでした。";
       target.replaceChildren(readProblem(label, cs.error, () => {
-        if (target.isConnected) chatReadColumn(cs, {page: kind === "page", replies: kind === "replies"});
+        if (!target.isConnected) return;
+        if (cs.error?.code === "cursor_scope_or_generation_changed") return refreshChatDeck();
+        chatReadColumn(cs, {page: kind === "page", replies: kind === "replies"});
       }));
     }
     if (target === previous) target.querySelector("button").disabled = busy;
@@ -1396,7 +1423,7 @@ function chatRestoreAnchor(cs, anchor) {
 // hidden: the kept place is put back, once.
 function chatShowPlace(cs) {
   const posts = cs.postsEl;
-  if (!posts || !cs.loaded) return;
+  if (!posts || !cs.loaded || chatPostsHidden(cs)) return;
   posts.scrollTop = cs.scrollTop;
   cs.lastSetTop = posts.scrollTop;
   if (chatRestoreAnchor(cs, cs.anchor)) cs.seek = null;
@@ -1659,9 +1686,14 @@ async function chatPerformRead(cs, kind) {
       return;
     }
     if (cs.seek) {cs.seek = null; cs.restoreFailed = true;}
+    // A newly opened column can race publication: its first read is refused as belonging to
+    // a generation the screen has not adopted. Probe once, so the deck can adopt and restart
+    // instead of leaving the failed first page as the column's final state.
+    const movedOnOpen = first && !cs.loaded && error?.code === "cursor_scope_or_generation_changed";
     cs.error = error;
     cs.errorKind = kind;
     cs.loaded = true;
+    if (movedOnOpen && chatColumnShown(cs)) pollSnapshotGeneration();
     if (!cs.postsEl) return;
     renderChatPosts(cs);  // syncChatColumnTail draws the failure and its retry
   } finally {
@@ -1824,28 +1856,74 @@ function settleChatStamp(box, target) {
   if (active === box && target.attempt.state === "confirmed") stampRefreshTargets.set(box, target);
   if (stampRefreshTargets.has(active) && !hasPendingStamps()) pollSnapshotGeneration();
 }
-async function refreshConfirmedStamp() {
+// The reader is into the column's history when any of these hold. An automatic refresh then
+// waits: it would restart the window and search for the post under the reader's eyes.
+function chatReadingHistory() {
+  return chatWorkspace.columns.some(key => {
+    const cs = chatColumnState.get(key);
+    return cs && chatColumnShown(cs) && (cs.postsEl?.scrollTop > 80 || cs.seek || cs.loading || cs.queued ||
+      cs.postsEl?.querySelector(".post-original[open]:not([data-density-open]), .chat-tiers[open], .chat-inline-thread"));
+  });
+}
+let publishedChatRefreshing = false;
+// Adopt the published generation when nothing the reader holds would move. A confirmed stamp
+// on the focused card may follow it further (its own stricter conditions); an idle deck adopts
+// on its own, so a screen left open shows what arrived without tearing down any input.
+async function refreshPublishedChat() {
   const box = document.activeElement, target = stampRefreshTargets.get(box);
-  if (!target || target.refreshing) return;
-  const ready = () => box.isConnected && document.activeElement === box && hc.user === target.user &&
-    hc.stamps === true && stampAttempts.get(box.dataset.stampKey) === target.attempt &&
-    pendingSnapshotGeneration && !document.hidden && box.closest(".chat-col-posts")?.scrollTop === target.top &&
+  if (publishedChatRefreshing) return;
+  const scope = chatScopeSig(), generation = pendingSnapshotGeneration?.generation_id;
+  // Re-checked after the read queue and the session probe: anything the reader started
+  // meanwhile (a draft, a disclosure, scrolling back, focus inside a post) keeps the old window.
+  const ready = () => pendingSnapshotGeneration?.generation_id === generation && generation &&
+    chatScopeSig() === scope && !document.hidden && !connection.lost && !connection.newer &&
     !pageDrafts.size && !hasEditors(document.body) && !snapshotEditing() &&
     !$("detail").classList.contains("open") && !document.body.classList.contains("list-open") &&
-    // The density setting opens every original again on redraw. Only a reader's own
-    // disclosure needs to defer the focused, confirmed stamp update.
-    !document.querySelector?.("dialog[open], .post-original[open]:not([data-density-open]), [data-keep-snapshot]") &&
-    globalThis.getSelection?.()?.isCollapsed !== false && !hasPendingStamps();
+    !document.querySelector?.("dialog[open], [aria-modal=true], [data-keep-snapshot]") &&
+    globalThis.getSelection?.()?.isCollapsed !== false && !hasPendingStamps() &&
+    (target ? box.isConnected && document.activeElement === box && hc.user === target.user &&
+      hc.stamps === true && stampAttempts.get(box.dataset.stampKey) === target.attempt &&
+      box.closest(".chat-col-posts")?.scrollTop === target.top &&
+      !document.querySelector?.(".post-original[open]:not([data-density-open])") :
+      !document.activeElement?.closest?.(".chat-col-posts, #patients, input, textarea, select, [contenteditable]") &&
+      !chatReadingHistory());
   if (!ready()) return;
-  target.refreshing = true;
+  publishedChatRefreshing = true;
   try {await refreshChatDeck(ready);}
   catch { /* A dropped read can be retried with the regular refresh button. */ }
-  finally {target.refreshing = false;}
+  finally {publishedChatRefreshing = false;}
 }
 function refreshChatDeck(ready = null) {
   // Adopting a snapshot can immediately reopen threads. Keep a slot for the sidebar until its read settles.
   const screen = hc.view;
   return chatQueueSideRead(null, () => chatPerformRefresh(screen, ready));
+}
+async function retryChatAfterReconnect(current) {
+  const foldedOnly = () => !mobileColumns() && chatWorkspace.feedCollapsed && chatWorkspace.columns.length === 1;
+  const reveal = foldedOnly();
+  await refreshChatDeck();
+  // Only an explicit retry opens the sole folded column. The refresh already
+  // marked it stale, so showing it performs exactly one first-page read.
+  if (reveal && current() && foldedOnly()) chatToggleFeed();
+}
+function chatRetryFailedFirstPage(cs) {
+  if (!chatFirstPageConnectionFailure(cs)) return false;
+  cs.error = null;
+  cs.errorKind = null;
+  cs.loaded = false;
+  chatReadColumn(cs, {restart: true});
+  return true;
+}
+// A shown column whose first page failed to load holds nothing yet: retrying it loses no
+// position, draft or disclosure. Refused rooms and malformed ids are not retried — they fail
+// again the same way; a generation race is settled through the probe instead.
+function chatRetryFailedVisible() {
+  if (hc.mode !== "chats") return;
+  for (const key of chatWorkspace.columns) {
+    const cs = chatColumnState.get(key);
+    if (!cs || !chatColumnShown(cs) || cs.loading || cs.queued || !cs.error) continue;
+    chatRetryFailedFirstPage(cs);
+  }
 }
 async function refreshChatDetail() {
   if (state.detailPatient) return state.detailPatient.refresh();
@@ -2660,7 +2738,10 @@ function syncChatArrangement() {
     if (!cs?.el) continue;
     if (cs.feed) {
       const collapsed = chatWorkspace.feedCollapsed && !mobileColumns();
+      const wasCollapsed = cs.el.classList.contains("chat-col-collapsed");
       cs.el.classList.toggle("chat-col-collapsed", collapsed);
+      // A collapsed column's box measured nothing: the kept place goes back once it shows.
+      if (wasCollapsed && !collapsed) chatShowPlace(cs);
       const fold = cs.el.querySelector(".chat-feed-fold");
       if (fold) {
         fold.setAttribute("aria-expanded", String(!collapsed));
@@ -2973,7 +3054,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   // Scroll position is column state: capture it continuously so any rebuild restores it.
   posts.addEventListener("scroll", () => {
     // A hiding column's box drops to 0 without the reader: its kept place stays.
-    if (section.classList.contains("chat-col-hidden")) return;
+    if (chatPostsHidden(cs)) return;
     // A scroll to a position the page did not set (a scrollbar drag included) is the reader's own.
     if (cs.seek && posts.scrollTop !== cs.lastSetTop) chatUserMoved(cs);
     cs.scrollTop = posts.scrollTop;

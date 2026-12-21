@@ -1033,6 +1033,37 @@ async function checkDisplayGaps() {
   assert.doesNotMatch(dataNote.textContent, /synthetic_new_warning/);
   assert.equal(byId("snapshot-update").hidden, true);
   assert.equal(byId("refresh-label").hidden, false);
+  // The pipeline line appears only for trouble: healthy collection and analysis show nothing.
+  assert.equal(run("state.pipeline = null; pipelineWarnings()").length, 0);
+  run('state.pipeline = {collection_state: "ok", analysis_state: "busy", analysis_pending: 3, analysis_oldest_age_s: 600}');
+  assert.equal(run("pipelineWarnings()").length, 0, "a backlog inside two hours is normal processing");
+  run('state.pipeline = {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok", analysis_pending: 0}');
+  const failedLine = run("pipelineWarnings()");
+  assert.equal(failedLine.length, 1);
+  assert.match(failedLine[0], /MCSの取得に失敗しています（最終取得 /);
+  run('state.pipeline = {collection_state: "ok", analysis_state: "busy", analysis_pending: 5, analysis_oldest_age_s: 3 * 3600}');
+  assert.match(run("pipelineWarnings()")[0], /要約などの処理が滞留しています/);
+  run('state.pipeline = {collection_state: "partial", incomplete_rooms: 2, analysis_state: "attention", analysis_failed: 1}');
+  const partialLines = run("pipelineWarnings()");
+  assert.equal(partialLines.length, 2);
+  assert.match(partialLines[0], /一部の部屋を取得できていません/);
+  assert.match(partialLines[1], /失敗または状態不明のものがあります/);
+  assert.doesNotMatch(JSON.stringify(run("pipelineWarnings()")), /合成|患者/, "the line carries no patient or post content");
+  // The snapshot-wide line lives in the workspace itself, so it remains visible when a phone
+  // chat column hides the sidebar. The age-only bands of the list and today screen stay separate.
+  run('state.pipeline = {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, false);
+  assert.match(byId("pipeline-band").textContent, /MCSの取得に失敗しています/);
+  const markup = fs.readFileSync(require("node:path").join(require("node:path").dirname(process.argv[2]), "index.html"), "utf8");
+  assert.match(markup, /<p id="pipeline-band"[^>]*role="status"[^>]*hidden>/);
+  assert.doesNotMatch(byId("directory-tools").querySelector(".stale-band")?.textContent || "", /MCSの取得に失敗/);
+  run('state.pipeline = {collection_state: "ok", analysis_state: "ok"}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, true);
+  assert.equal(byId("pipeline-band").textContent, "");
+  // Adopting a new generation forgets the freshness facts of the reads before it.
+  run('state.pipeline = {collection_state: "failed"}; pendingSnapshotGeneration = {generation_id: "g2", generated_at: 1797000000}; usePendingSnapshot()');
+  assert.equal(run("state.pipeline"), null);
+  run('state.generation = "g"; pendingSnapshotGeneration = null; state.snapshotAt = 1797000000');
   sandbox.fetch = () => new Promise(() => {});
   // F4: a context item opens the full record at its group, by keyboard or touch.
   run("state.project = 101");
@@ -1237,7 +1268,17 @@ async function checkMcsData() {
   // Summary states: attention and unknown are warnings next to pending/failed, on the row and in the detail.
   const summary = (value, label, detailed) => {const node = find(run("post")({message_id: 20, body_state: "full", body_complete: true, body_text: "合成", summary_state: value, summary_state_label: label}, detailed), node => node.textContent === label); return node && node.className;};
   assert.equal(summary("attention", "要約 要確認"), "chip chip-warn"); assert.equal(summary("unknown", "要約 状況不明", true), "chip chip-warn");
-  assert.equal(summary("pending", "要約 処理待ち"), "chip chip-muted"); assert.equal(summary("failed", "要約 作成失敗", true), "chip chip-warn");
+  assert.equal(summary("pending", "要約準備中"), "chip chip-info"); assert.equal(summary("failed", "要約 作成失敗", true), "chip chip-warn");
+  const partialPending = run("post")({message_id: 21, body_state: "preview", body_complete: false, body_text: "一部",
+    summary_state: "pending", summary_state_label: "要約 処理待ち"});
+  assert.equal(partialPending.querySelector(".post-preview"), null);
+  assert.match(content(partialPending), /本文は一部未取得/);
+  // A complete post whose summary is still being prepared shows its opening lines instead,
+  // marked as in preparation — never as a failed or missing read.
+  const waitingSummary = run("post")({message_id: 24, body_state: "full", body_complete: true, body_text: "合成の本文\n続き",
+    summary_state: "pending", summary_state_label: "要約 処理待ち"});
+  assert.match(content(waitingSummary.querySelector(".post-preview")), /要約準備中[\s\S]*合成の本文/);
+  assert.equal(find(waitingSummary, node => node.textContent === "要約 処理待ち"), null);
   // Attachment chip: OCR failed / unprocessed turn it amber; unreadable OCR settings stay off the row.
   const files = (groups, ocr) => {const node = run("attachmentChip")(groups, ocr); return node && `${node.className}|${node.textContent}`;};
   assert.equal(files([{state: "downloaded", count: 2}], [{state: "failed", count: 1}, {state: "unprocessed", count: 1}]), "chip chip-warn|添付 2件（OCR失敗 1・OCR未作成 1）");
@@ -8054,7 +8095,12 @@ async function checkChatCardDensity() {
     for (const [status, label] of [["pending", "要約 処理待ち"], ["completeness", "要約 抽出漏れの可能性"]]) {
       const waiting = card(row(97, "確認用", {summary_state: status, summary_state_label: label, summary_lines: []}));
       assert.equal(isOpen(waiting), false);
-      assert.ok(content(waiting.querySelector(".chat-footer-keep")).includes(label));
+      if (status === "pending") {
+        assert.match(content(waiting.querySelector(".post-preview")), /要約準備中[\s\S]*確認用/);
+      } else {
+        assert.equal(waiting.querySelector(".post-preview"), null);
+        assert.ok(content(waiting.querySelector(".chat-footer-keep")).includes(label));
+      }
       assert.ok(!waiting.querySelector(".post-summary"));
     }
     // Three densities on a long post with an observed edit and a missing reply.

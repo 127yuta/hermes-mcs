@@ -698,7 +698,9 @@ function afterReconnect(missed) {
   if (!missed || connection.newer) return screenReadSucceeded(connection.recovery);
   // Re-read what failed while the server was away, unless that would move the reader or drop an entry.
   const editing = hasEditors(document.body) || pageDrafts.size;
-  if (!editing && !readingSnapshot()) {
+  const automatic = !editing && !readingSnapshot();
+  // The chat deck re-reads in place: a full screen re-read would drop the columns' windows.
+  if (automatic && hc.mode !== "chats") {
     hideConnectionBand();
     return Promise.resolve(rereadScreen()).catch(fail);
   }
@@ -710,7 +712,7 @@ function afterReconnect(missed) {
       !connection.lost && !closingSession && !connection.newer;
     return leaveEditors(document.body, async () => {
       // Queued deck reads and handled timeline failures resolve without confirming a render.
-      if (hc.mode === "chats") return refreshChatDeck();
+      if (hc.mode === "chats") return retryChatAfterReconnect(current);
       const reading = rereadScreen();
       const restoredView = hc.view;
       const timeline = hc.mode === "patients" && hc.patientView === "mcs" && !state.panel && !state.query;
@@ -719,6 +721,9 @@ function afterReconnect(missed) {
     }, {current}).catch(fail);
   };
   connectionBand(editing ? "接続が戻りました。入力中の内容はそのまま残しています。" : "接続が戻りました。", again);
+  // Nothing the reader holds moves, so the deck re-reads at once: a folded feed can then
+  // issue no request of its own, and a successful read retires the notice by itself.
+  if (automatic) return refreshChatDeck().catch(fail);
 }
 function rereadScreen() {
   $("error").hidden = true;

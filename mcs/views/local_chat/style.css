@@ -137,8 +137,11 @@ select:where(:not([size], [multiple])) { height: max(var(--control), 2.625em); }
 .connection-band p { margin: 0; flex: 1 1 16rem; }
 .connection-band .button { min-height: var(--control); }
 /* Shown data older than normal running leaves it; sits first on the today screen and the patient list. */
-.stale-band { margin: 0; padding: 8px 12px; background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: var(--radius-sm); color: var(--warn-ink); font-size: var(--fs-sm); }
+.stale-band { margin: 0; padding: 8px 12px; background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: var(--radius-sm); color: var(--warn-ink); font-size: var(--fs-sm); white-space: pre-line; }
 .hc-today > .stale-band, #directory-tools > .stale-band { grid-column: 1 / -1; }
+/* Collection/analysis trouble is snapshot-wide. It stays visible above whichever workspace the reader is in,
+   including a phone chat column whose sidebar is closed. */
+.pipeline-band { margin: 6px var(--gutter) 0; }
 /* Shared PC: the lock warning floats above the grid; the countdown is visual only (resident_session.js). */
 .shared-idle-warning { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 80; width: min(34rem, calc(100% - 16px)); display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; padding: 12px 16px; border: 1px solid var(--warn-line); border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-ink); box-shadow: 0 8px 24px #00000029; }
 .shared-idle-warning p { margin: 0; flex: 1 1 16rem; font-weight: 600; }

@@ -325,7 +325,7 @@ def _patients(view, allowed, *, query, cursor, sort, filters, station, focus, ho
     page["items"] = [_patient(view, row, signals, settings, pairs) for row in page["items"]]
     if focus is not None:
         page["focused"] = _patient(view, pinned, signals, settings, pairs) if pinned is not None else None
-    return {"snapshot": view.meta, **page}
+    return {"snapshot": view.meta, "pipeline": _pipeline_status(view), **page}
 
 
 def _reply_counts_expire(view):
@@ -464,6 +464,81 @@ _CACHE = generation_store._CACHE
 
 def _generation_id(view):
     return view.meta["generation_id"]
+
+
+def _finite_time(value):
+    """A finite non-negative epoch, else None. Recorded times outside the valid shape never reach the screen."""
+    return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+
+
+def _pipeline_status(view):
+    """Collection and analysis freshness of this snapshot, for the compact status line.
+
+    Times, counts and state labels only — never a post's or a patient's content. The snapshot
+    is immutable, so the answer is cached per generation. Anything unreadable degrades to
+    "unknown", which the screen treats as no information rather than as a fault.
+    """
+    gen = _generation_id(view)
+    key = "pipeline-status-v1"
+    cached = generation_store.get(gen, key, _MISSING)
+    if cached is not _MISSING:
+        return cached
+    now = view.meta["generated_at"]
+    result = {"observed_at": now, "collected_at": None, "collection_state": "unknown",
+              "incomplete_rooms": 0, "run_at": None, "run_state": "unknown",
+              "analysis_state": "unknown", "analysis_pending": 0, "analysis_failed": 0,
+              "analysis_oldest_age_s": None}
+    try:
+        row = view.db.execute(
+            "SELECT MAX(last_complete_fetch),"
+            " SUM(CASE WHEN fetch_state='incomplete' THEN 1 ELSE 0 END)"
+            " FROM patients WHERE COALESCE(is_archived,0)=0").fetchone()
+        if row is not None:
+            result["collected_at"] = _finite_time(row[0])
+            result["incomplete_rooms"] = int(row[1] or 0)
+        # Collection runs are the tick/init/deep rows. A row still open in the static copy
+        # died with the writer, which the next open already records as crashed.
+        run = view.db.execute(
+            "SELECT status, finished_at FROM runs WHERE status IS NOT NULL AND status != 'running'"
+            " ORDER BY run_id DESC LIMIT 1").fetchone()
+        if run is not None:
+            result["run_state"] = run[0] if type(run[0]) is str and len(run[0]) <= 32 else "unknown"
+            result["run_at"] = _finite_time(run[1])
+        if result["run_state"] in ("crashed", "error", "failed", "session_expired"):
+            result["collection_state"] = "failed"
+        elif result["run_state"] == "partial" or result["incomplete_rooms"]:
+            result["collection_state"] = "partial"
+        elif result["run_state"] in ("ok", "done", "complete") or result["collected_at"] is not None:
+            result["collection_state"] = "ok"
+    except (sqlite3.Error, ValueError, TypeError, KeyError):
+        pass
+    try:
+        cfg = _settings()[0]
+        if cfg is not None:
+            import operational_progress
+            progress = operational_progress.pipeline_progress(view.db, cfg, now=now)
+            if progress.get("status") == "recorded":
+                queues = progress["queues"]
+                backlog = sum(queues[stage]["pending"] for stage in ("arrival", "backfill"))
+                failed = sum(queues[stage]["failed"] + queues[stage]["unknown"]
+                             for stage in ("arrival", "backfill"))
+                ages = [queues[stage]["oldest_acquired_age_s"]
+                        for stage in ("arrival", "backfill")
+                        if type(queues[stage]["oldest_acquired_age_s"]) in (int, float)]
+                result["analysis_pending"] = backlog
+                result["analysis_failed"] = failed
+                result["analysis_oldest_age_s"] = max(ages) if ages else None
+                if not progress.get("enabled", True):
+                    result["analysis_state"] = "disabled"
+                elif failed:
+                    result["analysis_state"] = "attention"
+                elif backlog:
+                    result["analysis_state"] = "busy"
+                else:
+                    result["analysis_state"] = "ok"
+    except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError):
+        pass
+    return generation_store.set(gen, key, result)
 
 
 def _signal_counts(view):
@@ -1680,7 +1755,9 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
         column = {"project_ids": list(projects),
                   "column_state": "unknown_room" if not rooms else "ok" if projects else "no_access"}
     if not projects:
-        return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False,
+        empty = {"pipeline": _pipeline_status(view)} if cursor is None and replies_cursor is None else {}
+        return {"snapshot": view.meta, **empty, "items": [], "next_cursor": None,
+                "replies": [], "replies_truncated": False,
                 "replies_next_cursor": None, **column}
     # A filter or a linked pair may contain only old posts. Keep selective room
     # scans for them instead of walking the entire global time index.
@@ -1728,7 +1805,10 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     replies = [build(row) for row in reply_rows]
     for row, message in zip(reply_rows, replies):
         message["reply_card"] = excerpts.get((row["project_id"], row["parent_id"]))
-    return {"snapshot": view.meta, "items": messages, "next_cursor": next_cursor,
+    first_page = cursor is None and replies_cursor is None
+    pipeline = {"pipeline": _pipeline_status(view)} if first_page else {}
+    return {"snapshot": view.meta, **pipeline, "items": messages,
+            "next_cursor": next_cursor,
             "replies": replies, "replies_truncated": replies_next_cursor is not None,
             "replies_next_cursor": replies_next_cursor, **column}
 
