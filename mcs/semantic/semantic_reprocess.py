@@ -1,5 +1,6 @@
 """Resume bounded whole-corpus inference reprocessing from scheduler witnesses."""
 from __future__ import annotations
+import ledger_schema
 import mcs_util
 import semantic_store
 import copy
@@ -419,7 +420,8 @@ def _stub_reprocess_sql(db, limit, generation):
     These are the summaries a newer generation can actually fix (output or
     input too large for one request), so they are replayed before any other
     stale job. Once adopted, the job's payload names the current generation
-    and the post leaves this shape."""
+    and the post leaves this shape. The summary condition is the partial
+    index's own text, so only stub rows are read, never every summary."""
     return db.execute(
         'SELECT DISTINCT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
         'p.project_id AS patient_id,p.fetch_reason FROM artifacts a '
@@ -427,9 +429,7 @@ def _stub_reprocess_sql(db, limit, generation):
         'JOIN fetch_jobs j ON j.kind=? AND j.project_id=m.project_id '
         'AND j.message_id=COALESCE(m.parent_id,m.message_id) '
         'LEFT JOIN patients p ON p.project_id=m.project_id '
-        "WHERE a.kind='semantic_summary' AND json_valid(a.meta) "
-        "AND (json_extract(a.meta,'$.output_overlong')=1 OR json_extract(a.meta,'$.input_oversize')=1) "
-        "AND json_type(a.meta,'$.summary_meaning_generation') IS NULL "
+        f'WHERE {ledger_schema.summary_stub_where("a.")} '
         "AND j.state IN ('pending','done','failed') "
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN "
         "json_extract(j.payload,'$.execution_generation') ELSE NULL END,'')!=? "
