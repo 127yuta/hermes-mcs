@@ -473,6 +473,16 @@ def _mark_priority_reviewed(ledger, key, generation):
         "UPDATE fetch_jobs SET payload=? WHERE job_id=?", (raw, row['job_id'])).rowcount == 1
 
 
+# Share of a pass's remaining time kept for the bulk keyset walk. The priority
+# slices (stub and active-patient scans plus their planning) stop at the rest,
+# so a slow priority query can no longer leave the cursor where it was; the
+# walk is the completeness backstop and the only path for archived patients.
+_REPROCESS_BULK_RESERVE = 0.3
+# Evaluation window for the one row a live pass always plans when its own
+# deadline has already run out, so a loop-only check is not cut short.
+_REPROCESS_FLOOR_ROW_S = 1.0
+
+
 def _reprocess_next_day(now):
     """JST midnight after ``now``, the deterministic cap reset boundary."""
     return semantic_store._jst_day_start(now) + 86400
@@ -515,6 +525,9 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         raise ValueError('inference_reprocess_limit')
     if ledger.db.in_transaction:
         raise ValueError('inference_reprocess_transaction_active')
+    # A pass entered with time left always moves the bulk cursor by at least
+    # one row; one entered after its deadline changes nothing, as before.
+    live = deadline is None or time.monotonic() < deadline
     cfg = copy.deepcopy(cfg)
     scfg, errors = runtime_config(cfg)
     if errors or scfg['mode'] == 'off':
@@ -770,21 +783,25 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
     # take this slice first, then active patients' newest jobs.
     adopt = primary_verdicts_consumed(scfg)
     priority_limit = limit // 2
+    priority_deadline = deadline
+    if deadline is not None:
+        started = time.monotonic()
+        priority_deadline = started + max(0.0, deadline - started) * (1 - _REPROCESS_BULK_RESERVE)
     stub_rows, stub_scan_skip = (_priority_reprocess_rows(
-        ledger.db, min(priority_limit, 32), generation, deadline, query=_stub_reprocess_sql)
+        ledger.db, min(priority_limit, 32), generation, priority_deadline, query=_stub_reprocess_sql)
         if adopt and priority_limit else ([], None))
     # Active patients keep their whole read slice: a stub row this pass cannot
     # plan (patient cap, hold) must not take their place on every pass; the
     # planned replays of both together stay within the priority half.
     priority_rows, priority_scan_skip = (_priority_reprocess_rows(
-        ledger.db, min(priority_limit, 32), generation, deadline)
+        ledger.db, min(priority_limit, 32), generation, priority_deadline)
         if adopt and priority_limit else ([], None))
     priority_rows = [*stub_rows, *priority_rows]
     priority_planned, priority_sources, priority_seen = [], {}, set()
     priority_review_keys = []
     if priority_rows:
         for row in priority_rows:
-            if deadline is not None and time.monotonic() >= deadline:
+            if priority_deadline is not None and time.monotonic() >= priority_deadline:
                 break
             if len(priority_planned) >= priority_limit:
                 break
@@ -793,7 +810,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                 continue
             priority_seen.add(key)
             _state, replay, reasons = _reprocess_row_plan(
-                ledger, row, scfg, cfg, generation, priority_sources, adopt, deadline)
+                ledger, row, scfg, cfg, generation, priority_sources, adopt, priority_deadline)
             if not reasons:
                 # repair_required/failed rows are unresolved evidence, not scan noise.
                 if _state in ('current', 'current_skipped', 'legacy_passed',
@@ -827,10 +844,13 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
     # but queues nothing; enabling one changes the proof generation and the
     # next round seeds what it then finds outdated.
     for row in rows:
+        row_deadline = deadline
         if deadline is not None and time.monotonic() >= deadline:
-            break
+            if planned or not live:
+                break
+            row_deadline = time.monotonic() + _REPROCESS_FLOOR_ROW_S
         state, replay, reasons = _reprocess_row_plan(
-            ledger, row, scfg, cfg, generation, sources, adopt, deadline)
+            ledger, row, scfg, cfg, generation, sources, adopt, row_deadline)
         if row['message_id'] in priority_mids:
             replay, reasons = None, []
         if reasons:
