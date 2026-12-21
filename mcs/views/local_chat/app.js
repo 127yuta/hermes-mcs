@@ -1,6 +1,9 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
 const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, snapshotReady: null, awaitingFirstSnapshot: false, mainRequest: 0, detailRequest: 0, navRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, countNotes: null, openPatient: null, listOpener: null, detailOpener: null, detailReturn: null, detailProject: null, onSelect: null, onSearch: null};
+// The parts of the patient view that read on their own: the main column, the background, the heading counts and the side rail.
+const sectionReads = {main: sectionRuntime(state, "mainRequest"), context: sectionRuntime(state, "contextRequest"),
+  counts: sectionRuntime(state, "countRequest"), side: sectionRuntime(state, "sideRequest")};
 const INITIAL_SNAPSHOT_NOTE = "初回のMCS収集が完了すると、ここにMCSの投稿や確認項目が表示されます（在宅台帳の患者登録や訪問予定はそのまま使えます）。";
 function initialSnapshotPending() {
   const ready = typeof hc !== "undefined" && typeof hc.snapshotReady === "boolean" ? hc.snapshotReady : state.snapshotReady;
@@ -153,19 +156,6 @@ if (globalThis.ResizeObserver) new ResizeObserver(revealPatientInput).observe($(
 function scroller(panel = $("timeline-panel"), page = document.scrollingElement || document.documentElement) {
   const style = globalThis.getComputedStyle?.(panel);
   return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
-}
-// A newer read of the same kind supersedes the one in flight. Abort it, so the server is not left building an answer
-// the page will drop. Abort only together with the request counter that already drops the answer, so an aborted read
-// is always a stale one and never shown as an error.
-const pendingReads = {};
-function abortRead(kind) {
-  try {pendingReads[kind]?.abort();} catch {}
-  pendingReads[kind] = null;
-}
-function replaceRead(kind) {
-  abortRead(kind);
-  pendingReads[kind] = globalThis.AbortController ? new AbortController() : null;
-  return pendingReads[kind]?.signal || null;
 }
 async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal = null} = {}) {
   const params = new URLSearchParams();
@@ -769,7 +759,7 @@ async function rememberedPatient(id = rememberedId(), current = () => true, sign
 }
 // Drop both the visible posts and the action that holds the previous cursor.
 function clearTimeline() {
-  ++state.mainRequest; abortRead("main");
+  sectionReads.main.cancel();
   for (const id of ["timeline-tools", "timeline", "timeline-status"]) $(id).hidden = true;
   const timeline = $("timeline"), older = $("older");
   older.onclick = null;
@@ -781,7 +771,7 @@ function clearTimeline() {
   $("timeline-status").replaceChildren();
 }
 function patientUnavailable(title, message, project = null) {
-  clearTimeline(); ++state.contextRequest; abortRead("context");
+  clearTimeline(); sectionReads.context.cancel();
   shell.heading(title, project == null ? "" : `ID ${project}`);
   $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
   $("panel-view").hidden = true;
@@ -1222,8 +1212,8 @@ function replacePatientInfo(target, ...nodes) {
 }
 async function loadCounts(initial = null) {
   // Heading counts for the open patient: open signals and reply checks, each a way into its tab.
-  const request = ++state.countRequest, project = state.project, box = state.countBox, signal = replaceRead("counts");
-  const current = () => request === state.countRequest && project === state.project && box.isConnected;
+  const project = state.project, box = state.countBox;
+  const {signal, current} = sectionReads.counts.begin(() => project === state.project && box.isConnected);
   try {
     const data = initial || await patientApi("counts", {project}, signal);
     if (!current()) return;
@@ -1391,8 +1381,8 @@ function contextDisclosure(current) {
   return {details, show};
 }
 async function loadPatientContext(project, {side = false, firstPosts = null} = {}) {
-  const request = ++state.contextRequest, panel = $("patient-context"), signal = replaceRead("context");
-  const current = () => request === state.contextRequest && project === state.project && !closingSession;
+  const panel = $("patient-context");
+  const {signal, current} = sectionReads.context.begin(() => project === state.project && !closingSession);
   const background = contextDisclosure(current);
   replacePatientInfo(panel, el("h2", "患者の背景"), background.details);
   try {
@@ -1409,7 +1399,7 @@ async function loadPatientContext(project, {side = false, firstPosts = null} = {
     return data.side;
   } catch (error) {
     if (!current()) return;
-    const focus = panel.contains(document.activeElement);
+    const restore = holdFocus(panel);
     $("show-context").removeAttribute("aria-expanded");
     const problem = readProblem("背景情報を取得できませんでした。", error, () => {
       if (!current()) return;
@@ -1418,7 +1408,7 @@ async function loadPatientContext(project, {side = false, firstPosts = null} = {
       return retry;
     });
     replacePatientInfo(panel, el("h2", "患者の背景"), problem);
-    if (focus) problem.querySelector("button").focus({preventScroll: true});
+    restore(problem.querySelector("button"));
   }
 }
 const karteStates = () => ({not_fetched: acquisitionLabel("not_fetched"), unknown: "未確認", failed: acquisitionLabel("fetch_failed"), empty: "空（MCS に記載がありません）", present: "あり"});
@@ -1825,8 +1815,8 @@ function preserveFollowing(area, following, render) {
 // newly appended rows only while the reader is still waiting at this button.
 function listContinuation(page, read, append, failure) {
   const {more, feedback, valid} = page;
-  const request = state.mainRequest, project = state.project;
-  const current = () => more.isConnected && (valid ? valid() : request === state.mainRequest && project === state.project);
+  const project = state.project, shown = sectionReads.main.follow(() => project === state.project);
+  const current = () => more.isConnected && (valid || shown)();
   bindReadButton(more, async label => {
     feedback.replaceChildren();
     more.scrollIntoView({block: "nearest", inline: "nearest"});
@@ -1893,8 +1883,9 @@ function timelineMatches(channel, data) {
 function loadTimeline({room = null, patient = null, current = () => true, readPage = null, readPost = null, firstPage = null} = {}) {
   const project = room ? room.project_id : state.project;
   if (!project) return;
-  const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status"), signal = replaceRead("main");
-  const active = () => request === state.mainRequest && current();
+  const timeline = $("timeline"), status = $("timeline-status");
+  // One read for the whole view: its later pages keep the same generation and signal.
+  const {signal, current: active} = sectionReads.main.begin(current);
   const sheet = room ? {room, patient, scope: hc.scope, current: active, read: readPost} : null;
   const tools = $("timeline-tools"), older = $("older");
   let cursor = null;
