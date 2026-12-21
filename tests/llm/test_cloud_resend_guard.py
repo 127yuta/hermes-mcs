@@ -1313,7 +1313,7 @@ def test_c1_completed_semantic_quality_repair_is_rebuilt_once_under_sonnet(tmp_p
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     selected = _anthropic_profile('semantic_backlog', 'quality_repair')
     assert (selected['model'], selected['effort'], selected['profile']) == (
-        anthropic_client.SONNET_MODEL, 'high', 'sonnet-high')
+        anthropic_client.SONNET56_MODEL, 'high', 'sonnet56-high')
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', 'anthropic', route='semantic_backlog',
                             unit='old', owner=_owner())
@@ -1323,7 +1323,7 @@ def test_c1_completed_semantic_quality_repair_is_rebuilt_once_under_sonnet(tmp_p
         rebuilt = _reserve(ledger, 'synthetic prompt', 'anthropic', route='semantic_backlog',
                            unit='new', owner=_owner(),
                            max_tokens=selected['max_tokens'], selection=selected)
-        assert rebuilt['model'] == anthropic_client.SONNET_MODEL
+        assert rebuilt['model'] == anthropic_client.SONNET56_MODEL
         cloud_usage_record.record_result(ledger, rebuilt, {
             **_result(rebuilt, 'http_200', None),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
