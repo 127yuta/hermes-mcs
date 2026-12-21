@@ -820,6 +820,12 @@ def test_a_refusal_after_the_drain_started_still_replaces_the_aggregate(tmp_path
     mcs_ocr.main()
     status = tmp_path / "attachment_ocr_status.json"
     assert mcs_ocr.json.loads(status.read_text())["reason"] == "writer_blocked"
+    # Saved progress and then the update fence: recorded, and still not a clean exit.
+    monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {"local_done": 1, "local_deferred": 0,
+                                                     "reason": "writer_blocked"})
+    assert mcs_ocr.main() == 1
+    monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {"reason": "writer_blocked"})
+    assert mcs_ocr.main() == 0
     monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {"local_done": 1, "local_deferred": 0,
                                                      "reason": "restart_yield"})
     mcs_ocr.main()
