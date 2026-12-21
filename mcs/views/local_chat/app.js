@@ -267,7 +267,8 @@ function pipelineWarnings() {
   }
   if (p.analysis_state === "attention") {
     out.push("要約などの処理で失敗または状態不明のものがあります。本文は投稿から開けます。");
-  } else if (p.analysis_pending > 0 && Number.isFinite(p.analysis_oldest_age_s) && p.analysis_oldest_age_s > 2 * 3600) {
+  } else if (p.analysis_state === "busy" && p.analysis_pending > 0 && Number.isFinite(p.analysis_oldest_age_s) && p.analysis_oldest_age_s > 2 * 3600) {
+    // A disabled analysis still reports what waited before it stopped; that is no stall.
     out.push(`要約などの処理が滞留しています（最長${ageText(p.analysis_oldest_age_s)}）。本文は投稿から開けます。`);
   }
   return out;

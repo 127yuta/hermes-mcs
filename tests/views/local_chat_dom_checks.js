@@ -1043,6 +1043,8 @@ async function checkDisplayGaps() {
   assert.match(failedLine[0], /MCSの取得に失敗しています（最終取得 /);
   run('state.pipeline = {collection_state: "ok", analysis_state: "busy", analysis_pending: 5, analysis_oldest_age_s: 3 * 3600}');
   assert.match(run("pipelineWarnings()")[0], /要約などの処理が滞留しています/);
+  run('state.pipeline = {collection_state: "ok", analysis_state: "disabled", analysis_pending: 5, analysis_oldest_age_s: 3 * 3600}');
+  assert.equal(run("pipelineWarnings()").length, 0, "items left waiting when the analysis was turned off are no stall");
   run('state.pipeline = {collection_state: "partial", incomplete_rooms: 2, analysis_state: "attention", analysis_failed: 1}');
   const partialLines = run("pipelineWarnings()");
   assert.equal(partialLines.length, 2);
