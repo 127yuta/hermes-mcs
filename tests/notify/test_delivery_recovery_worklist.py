@@ -127,7 +127,7 @@ def test_unrecognized_code_still_collapses_without_leaking(stored):
 def test_page_parameters_are_strictly_validated(stored):
     import pytest
     for bad in ({"limit": -1}, {"limit": 0}, {"limit": 21}, {"limit": "20"},
-                {"limit": True}, {"offset": -1}, {"offset": "0"}, {"offset": True}):
+                {"limit": True}, {"offset": -1}, {"offset": 2**63}, {"offset": "0"}, {"offset": True}):
         with pytest.raises(ValueError):
             notify_recovery.recovery_worklist(stored, SLACK, **bad)
 
