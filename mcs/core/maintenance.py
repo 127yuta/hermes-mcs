@@ -29,6 +29,7 @@ from maintenance_errors import MaintenanceError
 import local_backup
 import history_retention
 import json_state
+import patient_channels
 from history_retention import PRUNE_BATCH, _quote, _tables
 import sql_deadline
 import stamp_instance
@@ -436,11 +437,17 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
                     "SELECT MAX(updated_at) FROM requests").fetchone()[0]
             if "patients" in sig:
                 digest = hashlib.sha256()
-                for row in execute(
+                _, fields = patient_channels.patient_fields(con, (
+                    "group_id", "group_name", "karte_id", "is_archived", "fetch_state", "fetch_reason"))
+                # A room may move to another chart or become unavailable
+                # without any new row. Ordinary fetch progress is not a
+                # membership change and must not force a copy on every tick.
+                for *identity, state, reason in execute(
                         "SELECT project_id,project_type,patient_name,disease,"
-                        "station_name,url FROM patients ORDER BY project_id"):
+                        f"station_name,url,{fields} FROM patients ORDER BY project_id"):
                     check_deadline()
-                    digest.update(json.dumps(row).encode())
+                    restricted = patient_channels.inactive({"fetch_state": state, "fetch_reason": reason})
+                    digest.update(json.dumps([*identity, restricted]).encode())
                 sig["patients@content"] = digest.hexdigest()
             # A local stamp may settle after its queued receipt was already published. Both changes
             # are in place, so MAX(rowid) alone cannot tell the board when to reload that post.
@@ -520,11 +527,15 @@ def _publish_skip(prev: dict, sig, dest: str, *, dirty: bool, now: float) -> str
 
 
 def _commands_urgent(prev: dict, sig, dest: str, *, dirty: bool, now: float) -> bool:
-    """Copy on a chat arrival even after dirty was cleared, a dirty mark with no
+    """Copy on a chat arrival or patient change even after dirty was cleared, a dirty mark with no
     fresh copy, with more than appended rows, or once the last publish is
     SNAPSHOT_MIN_INTERVAL_S old; or any content change after that interval."""
+    old = prev.get("sig")
+    patients_changed = (isinstance(old, dict) and isinstance(sig, dict)
+                        and "patients@content" in old and "patients@content" in sig
+                        and old["patients@content"] != sig["patients@content"])
     return bool(
-        _chat_arrived(prev.get("sig"), sig)
+        _chat_arrived(old, sig) or patients_changed
         or dirty and (not _published_copy_fresh(prev, dest, now)
                    or sig is not None and not _rows_appended_only(prev.get("sig"), sig)
                    or not _recent(prev.get("published_at"), now, SNAPSHOT_MIN_INTERVAL_S))
