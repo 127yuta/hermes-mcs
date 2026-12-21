@@ -20,6 +20,7 @@ import homecare_store
 import homecare_visit_batches
 import homecare_write_requests
 import homecare_route as route
+import homecare_visit_map
 import homecare_team as team
 import homecare_followups
 import homecare_absences
@@ -41,6 +42,7 @@ import homecare_participation
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot, transaction
+from mcs_util import positive
 
 # Route handlers' dependencies, hoisted to module level; none of these modules imports this api.
 import datetime
@@ -231,7 +233,10 @@ def _check_proposal_scope(db, params, ids, allowed):
     for patient_id in ids:
         links.require_patient_scope(db, patient_id, allowed)
     scope, actor = _ledger_scope(params)
-    if scope != "all" and not set(ids) <= homecare_scope.scope_patients(db, scope, actor=actor):
+    target_day = params.get("day")
+    if target_day is not None and not records.calendar_date(target_day):
+        raise ValueError("bad_request")
+    if scope != "all" and not set(ids) <= homecare_scope.scope_patients(db, scope, actor=actor, today=target_day):
         raise ValueError("bad_scope")
 
 
@@ -398,6 +403,12 @@ def _read_visit_move_preview(db, params, ctx):
     elif not records.clock_time(start_time):
         raise ValueError("bad_request")
     hypothetical = dict(row, visit_date=day, staff_id=staff, start_time=start_time)
+    if "planned_minutes" in params:
+        minutes = params["planned_minutes"]
+        hypothetical["planned_minutes"] = None if minutes == "none" else _id(minutes)
+    minutes = hypothetical.get("planned_minutes")
+    if minutes is not None and (minutes > 600 or start_time and homecare_schedule._minutes_of(start_time) + minutes > 1440):
+        raise records.InvalidFields(["planned_minutes"])
     if params.get("as_planned") == "1":
         hypothetical["status"] = "planned"
     detached = visits.leaves_round(db, row, hypothetical)
@@ -1460,6 +1471,8 @@ _WRITE_ROW_REFS = {
 # be placed in one of the three groups.
 _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "meeting.create", "visit-suggestions.generate", "suggestion.propose", "visit-proposal.confirm",
+    "route.map", "route.location", "route.location.save",
+    "visit-proposal.preview",
     "external-visit.create", "patient-preferences.update", "organization.create", "organization.update",
     "organization-contact.create", "organization-contact.update", "patient-organization.link",
     "patient-professional.link", "patient-professional.end", "monthly-review.mark", "handover.record",
@@ -1657,15 +1670,36 @@ def _write_suggestion_propose(db, body, op, ctx):
     return {"record": made["record"], "reused": made["reused"]}
 
 
+def _preview_visit_proposal(db, body, op, ctx):
+    actor = body.get("actor")
+    ids = body.get("patient_ids")
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 100 or not all(positive(pid) for pid in ids)
+            or not isinstance(body.get("kind"), str)):
+        raise ValueError("bad_request")
+    with transaction(db):
+        homecare_visit_map.require_access(db, ctx.registry, actor)
+        _check_proposal_scope(db, body, ids, ctx.allowed)
+        origin = homecare_locations.optional_coordinates(body.get("origin_lat"), body.get("origin_lon"))
+        if origin is None:
+            base = homecare_visit_map.origin(db, ctx.registry, ctx.route_settings)
+            origin = base[::-1] if base else None
+        result = proposals.propose(db, ctx.registry, body.get("day"), ids, _id(body.get("staff")), body["kind"],
+                                   depart_time=body.get("depart_time", "09:00"), origin=origin,
+                                   minutes=body.get("minutes", homecare_schedule.DEFAULT_VISIT_MINUTES))
+        homecare_store.audit(db, actor, op, actor, None, {"patients": len(ids)})
+    return {"proposal": result}
+
+
 def _write_visit_proposal_confirm(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
+        homecare_visit_map.require_access(db, ctx.registry, actor)
         proposal = body.get("proposal")
         if body.get("scope", "all") != "all" or ctx.allowed is not None:
             if not isinstance(proposal, dict) or not isinstance(proposal.get("items"), list):
                 raise records.InvalidFields(["items"])
             # 提案のどの患者も起動範囲の中だけ（#1206）。表示フィルタの検査も続けて行う
-            _check_proposal_scope(db, body, [_id(item.get("patient_id")) for item in proposal["items"]
+            _check_proposal_scope(db, dict(body, day=proposal.get("day")), [_id(item.get("patient_id")) for item in proposal["items"]
                                              if isinstance(item, dict)], ctx.allowed)
         written = proposals.confirm_tx(db, ctx.registry, proposal, actor=actor,
                                        request_key=body.get("request_key"))
@@ -1890,11 +1924,11 @@ def _write_settings_update(db, body, op, ctx):
 
 def _write_route_plan(db, body, op, ctx):
     actor = body.get("actor")
-    # Sends addresses out, so it is a deliberate POST with an actor, never a page load.
+    # Local only. Points and any manual order stay in the authenticated request body.
     staff = body.get("staff")
     return route.plan(db, ctx.route_settings, body.get("date"), actor=actor,
                       staff_id=None if staff in (None, "") else _id(staff), patient_scope=body.get("patient_scope", "all"),
-                      allowed=ctx.allowed)
+                      allowed=ctx.allowed, registry=ctx.registry, options=body.get("options"))
 
 
 def _write_facility_create(db, body, op, ctx):
@@ -2508,6 +2542,7 @@ WRITES = {
     "suggestion.reject": homecare_registry.write(_write_suggestion_reject),
     "suggestion.propose": homecare_registry.write(_write_suggestion_propose, idempotent=True),
     "visit-proposal.confirm": homecare_registry.write(_write_visit_proposal_confirm),
+    "visit-proposal.preview": homecare_registry.write(_preview_visit_proposal),
     "external-visit.create": homecare_registry.write(_write_external_visit_create),
     "external-visit.update": homecare_registry.write(_write_external_visit_update),
     "patient-preferences.update": homecare_registry.write(_write_patient_preferences_update),
@@ -2534,6 +2569,9 @@ WRITES = {
     "settings.update": homecare_registry.write(_write_settings_update),
     # Sends addresses out after recording the request, so the network work stays outside any transaction.
     "route.plan": homecare_registry.write(_write_route_plan, transactional=False),
+    "route.map": homecare_registry.write(homecare_visit_map.handle),
+    "route.location": homecare_registry.write(homecare_visit_map.handle),
+    "route.location.save": homecare_registry.write(homecare_visit_map.handle),
     "facility.create": homecare_registry.write(_write_facility_create),
     "facility.update": homecare_registry.write(_write_facility_update),
     "facility.import": homecare_registry.write(_write_facility_import),

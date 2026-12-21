@@ -213,6 +213,21 @@ def test_adoption_waits_while_the_drain_holds_a_full_reprocess_backlog(store, mo
     assert _job(store, 3) is not None
 
 
+def test_backlog_counts_only_runnable_projects(store):
+    for mid in range(1, 5):
+        _save(store, mid)
+    drain.reprocess_step(store, UNCAPPED, limit=2)
+    now = time.time() + 1
+    assert semantic_reprocess._reprocess_backlog(store.db, now, [1]) == 2
+    assert semantic_reprocess._reprocess_backlog(store.db, now, [2]) == 0
+    assert semantic_reprocess._reprocess_backlog(store.db, now, []) == 0
+    for control, expected in (("paused", 0), ("broken", 0), ("running", 2)):
+        with store.db:
+            store.db.execute("INSERT INTO artifacts(project_id,kind,content,created_at) VALUES(1,'semantic_control',?,?)",
+                             (control, now))
+        assert semantic_reprocess._reprocess_backlog(store.db, now, [1]) == expected
+
+
 @pytest.mark.parametrize('was_arrival', [False, True])
 def test_legacy_quiet_jobs_the_drain_never_selects_do_not_fill_the_backlog(store, monkeypatch, was_arrival):
     """Only the bulk walk re-seeds a legacy notification-free job; counting it

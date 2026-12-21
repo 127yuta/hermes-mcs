@@ -30,7 +30,7 @@ function moduleCheckExplanation(item, data) {
 function checkExplanation(item, data) {
   const d = item.detail;
   switch (item.rule) {
-    case "staff_time_overlap": return `同じ担当者の訪問が${data.overlap_minutes}分未満の間隔で続きます。`;
+    case "staff_time_overlap": return "同じ担当者の訪問時間が重なっています。";
     case "staff_meeting_overlap": return "会議の時間　" + d.times.map(([start, end]) => start && end ? `${start}〜${end}` : "時刻未定").join("、");
     case "staff_event_overlap": return `職員の不在・業務予定が${d.events.length}件あります。`;
     case "during_absence": return `不在の理由　${absentLabel(d.kind)}`;
@@ -170,7 +170,7 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
   }
   more.onclick = () => {const from = filters.limit; filters.limit += 30; present(from, true);};
   const foot = el("details", null, "check-help", el("summary", "判定の範囲と目安"),
-    el("p", `訪問の重なりは1件${data.overlap_minutes}分で見ます。同じ巡回の訪問はまとめて1件と数えます。時刻未定の予定は、担当や曜日の確認にも表示されることがあります。`),
+    el("p", `訪問の重なりは予定の所要時間で見ます。未入力なら1件${data.overlap_minutes}分が目安です。同じ巡回はまとめて1件と数えます。時刻未定の予定も担当や曜日を確認できます。`),
     el("p", "「期間内に訪問予定なし」は、利用中で予定状態の訪問も、期間に重なる繰り返し予定もない患者です。実施と中止だけの患者も含みます。"));
   for (const module of hc.meta.modules || []) {
     const help = hc.modules[module.name]?.checkHelp?.(module);

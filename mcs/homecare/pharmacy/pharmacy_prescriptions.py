@@ -379,10 +379,10 @@ def _period_name(line):
     return (line.get("drug_name") or "").strip()
 
 
-def _period_product(line, legacy_names):
+def _period_product(line):
     """The visible product identity used only to notice repeated courses on one prescription."""
     code = line.get("drug_code") or ""
-    if code and _period_name(line) not in legacy_names:
+    if code:
         return "code", line.get("code_system") or "", code, _period_name(line)
     return "name", _period_name(line)
 
@@ -443,10 +443,20 @@ def _same_periods(before, current):
     # Count a newly coded course under the same name as its uncoded predecessor.
     # Otherwise every old dose appears removed and every new one appears added.
     # Pairing still checks every known code independently in _product_compatible.
+    known_before = Counter(_period_product(line) for line in before if line.get("drug_code"))
+    known_after = Counter(_period_product(line) for line in current if line.get("drug_code"))
     legacy_names = {_period_name(line) for line in before if not line.get("drug_code")}
 
+    def group(line):
+        product = _period_product(line)
+        # A known product with the same number of rows cannot have gained a
+        # legacy row. A namesake gaining a different code does not duplicate it.
+        if _period_name(line) in legacy_names and known_after[product] > known_before[product]:
+            return "name", _period_name(line)
+        return product
+
     def dose_keys(lines):
-        return [(_period_product(line, legacy_names), _period_course(line), _period_dose(line)) for line in lines]
+        return [(group(line), _period_course(line), _period_dose(line)) for line in lines]
 
     old, new = dose_keys(before), dose_keys(current)
     before_counts = Counter(key[0] for key in old)

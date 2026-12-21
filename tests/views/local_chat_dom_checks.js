@@ -9447,9 +9447,11 @@ async function checkFacilityCandidateCard() {
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
-  const route = run('routeCard("2026-11-27")', sandbox), form = route.card.querySelector("form"), select = form.querySelector("select"), result = route.card.querySelector(".route-result");
+  const route = run('routeCard("2026-11-27")', sandbox), form = route.card.querySelector("form"), select = route.card.querySelector("select"), result = route.card.querySelector(".route-result");
   assert.ok(form && select && result);
-  assert.match(content(form), /施設の住所が未登録の場合は、複数の入居者の住所を送ることがあります/);
+  assert.match(content(form), /住所や位置は外部に送りません/);
+  assert.doesNotMatch(content(form), /国土地理院|位置を送って/);
+  assert.equal(form.querySelector("button").disabled, true, "a route requires one staff member");
   let answer1, answer2;
   sandbox.fetch = (_url, options) => {
     const body = JSON.parse(options.body);
@@ -9457,6 +9459,7 @@ async function checkRouteStaffRace() {
       .then(plan => ({ok: true, json: async () => plan}));
   };
   select.value = "1";
+  select.listeners.change();
   const first = form.onsubmit({preventDefault() {}});
   for (let i = 0; i < 20 && !answer1; i++) await Promise.resolve();
   select.value = "2";
@@ -9492,7 +9495,7 @@ async function checkRouteStaffRace() {
   assert.match(content(result), /訪問が1件あり、ルートから外しました/);
   assert.match(content(result), /訪問が2件あり、ルートに入れていません。施設や患者の住所/);
   assert.doesNotMatch(content(result), /前後15分/);
-  assert.deepEqual(sent, {date: "2026-11-27", staff: 1, patient_scope: "facility:5", actor: 1});
+  assert.deepEqual(sent, {date: "2026-11-27", staff: 1, patient_scope: "facility:5", actor: 1, options: {mode: "roads"}});
   sandbox.fetch = async () => ({ok: true, json: async () => ({stops: [], unscheduled: [13], unlocated: []})});
   await form.onsubmit({preventDefault() {}});
   assert.match(content(result), /組み込めなかった訪問が1件/);

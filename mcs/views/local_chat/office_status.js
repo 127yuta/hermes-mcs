@@ -241,7 +241,10 @@ function systemDetails(data) {
     card("この画面で使える機能", [kv([["ケアボードの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
       ["スタンプ送信", stampSystemStatus()], ["まとめ配信", hc.summary ? "有効" : "無効"],
-      ["訪問ルートの計算", hc.routes ? "利用可" : "利用不可"]])]),
+      ["訪問ルートの計算", !hc.visitMap ? "利用不可" : ({
+        ready: "端末内の道路・手入力", invalid_region: "地域データの確認が必要（手入力可）",
+        legacy: "旧形式の設定を停止中", addresses: "住所辞書・移動時間は手入力"
+      }[hc.routeState] || "移動時間を手入力")]])]),
     configCard);
   const lines = Array.isArray(operation.lines) ? operation.lines : [];
   const details = el("details", null, "system-notes", el("summary", "運用記録の詳細"));

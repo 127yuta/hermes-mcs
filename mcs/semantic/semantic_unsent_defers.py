@@ -15,11 +15,10 @@ from __future__ import annotations
 
 import json
 
+from ledger_semantic_sources import UNSENT_DEFERS_KEY as PAYLOAD_KEY, reset_unsent_defers as reset
 from mcs_util import loads_dict, payload_hash
 import semantic_transport
 
-# payload に持つ回数の置き場所
-PAYLOAD_KEY = "unsent_defers"
 # 連続して数えたこの回数で failed に落とす。保留中の再選択は1分から1時間間隔なので、
 # 十数分から半日ほど同じ保留が続いたジョブを止める。止めたジョブは revive_failed が
 # 6時間後から最大5回まで戻すので、1入力あたりの保留は最大でこの6倍になる。保留の
@@ -82,11 +81,6 @@ def current_count(payload: dict, execution: str | None = None) -> int:
         return 0
     value = entry.get("count")
     return value if type(value) is int and value >= 0 else 0
-
-
-def reset(payload: dict) -> None:
-    """再試行や世代の更新で終了した連続保留の記録だけを除く。"""
-    payload.pop(PAYLOAD_KEY, None)
 
 
 def binding_digest(payload: dict) -> str:

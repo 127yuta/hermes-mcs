@@ -1,9 +1,4 @@
-"""Order a day's planned visits with two external services, sending addresses only and only when asked.
-
-Addresses go to the GSI address search (国土地理院) to become coordinates; coordinates go to
-openrouteservice to order the visits by road. Names, IDs, notes and phone numbers are never sent. The feature
-is off unless a private settings file names the openrouteservice key and the starting address.
-"""
+"""訪問の順序と移動時間を端末内で計算する。旧方式は明示的に渡されたスタブでの互換検証専用。"""
 from __future__ import annotations
 
 import json
@@ -14,13 +9,14 @@ import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 
-from mcs_util import NoRedirect, no_proxy_opener, positive
+from mcs_util import NoRedirect, no_proxy_opener, positive, strict_json
 from safe_io import read_regular_nofollow
 from homecare_records import clock_time, require_actor
 from homecare_store import audit, in_values, transaction
 from homecare_facilities import RESIDENT_ON
 import homecare_links
 import homecare_locations as locations
+import homecare_roads as roads
 import homecare_rounds
 import homecare_scope
 import homecare_visits as visits
@@ -39,9 +35,9 @@ _HOSTS = ("msearch.gsi.go.jp", "api.openrouteservice.org")
 
 
 class RouteSettings:
-    """``{"openrouteservice_key", "origin_address", "depart_time"?}`` from a file only its owner can read."""
+    """An explicitly local private file. A legacy key can never enable routing on the server."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, server=False):
         # A symlink fails to open (OSError); the checks run on the opened descriptor, not on the path.
         raw, info = read_regular_nofollow(path, _SETTINGS_LIMIT, lambda: SystemExit(_PRIVATE),
                                          check_size=False, with_stat=True)
@@ -50,11 +46,36 @@ class RouteSettings:
         if len(raw) > _SETTINGS_LIMIT:
             raise SystemExit("route settings file is too large")
         try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+            data = strict_json(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
             raise SystemExit("route settings must be a JSON object") from None
         if not isinstance(data, dict):
             raise SystemExit("route settings must be a JSON object")
+        self.region = self.office = None
+        self.local = False
+        self.state = "legacy"
+        if "mode" in data:
+            if data.get("mode") != "local" or set(data) - {"mode", "depart_time", "origin", "region_sha256"}:
+                raise SystemExit("訪問ルートの設定には端末内計算の項目だけを指定してください。")
+            depart = data.get("depart_time", "09:00")
+            if not clock_time(depart):
+                raise SystemExit("route settings depart_time must be HH:MM")
+            self.local = True
+            self.depart = _seconds(depart)
+            self.state = "manual"
+            if "origin" in data:
+                try:
+                    self.office = roads.point(data["origin"])
+                except ValueError:
+                    raise SystemExit("出発地の経度・緯度を確認してください。") from None
+            if "region_sha256" in data:
+                try:
+                    self.region = roads.load(path, data["region_sha256"])
+                except (OSError, ValueError, RecursionError, OverflowError):
+                    self.state = "invalid_region"
+                else:
+                    self.state = "ready" if self.region.segments else "addresses"
+            return
         key, origin = data.get("openrouteservice_key"), data.get("origin_address")
         if not isinstance(key, str) or not 10 <= len(key) <= 200 or not isinstance(origin, str) \
                 or not 1 <= len(origin.strip()) <= 200:
@@ -62,7 +83,8 @@ class RouteSettings:
         depart = data.get("depart_time", "09:00")
         if not clock_time(depart):
             raise SystemExit("route settings depart_time must be HH:MM")
-        self.key, self.origin, self.depart = key, origin.strip(), _seconds(depart)
+        if not server:
+            self.key, self.origin, self.depart = key, origin.strip(), _seconds(depart)
 
 
 def _seconds(clock):
@@ -87,7 +109,7 @@ def _fetch(request):
         return json.loads(response.read(2_000_000))
 
 
-def geocode(address, *, fetch=_fetch):
+def geocode(address, *, fetch):
     """(lon, lat) when the search names one place inside Japan; None when it finds none or several apart.
 
     A search that cannot be reached or answers in an unexpected shape is a failure, not an unlocated address.
@@ -216,12 +238,13 @@ class _PlanLocations:
 
     def _save(self, db, pid, point, located_at):
         # A lookup or a preceding stop can outlive the link authorizing this write.
-        if not homecare_links.patient_in_scope(db, pid, self.allowed):
-            return
-        db.execute("INSERT INTO patient_locations VALUES(?,?,?,?,?) ON CONFLICT(patient_id) DO UPDATE SET "
-                   "address_sha256=excluded.address_sha256, lon=excluded.lon, lat=excluded.lat, "
-                   "located_at=excluded.located_at",
-                   (pid, locations.address_digest(self.addresses[pid]), *point, located_at))
+        with transaction(db):
+            if not homecare_links.patient_in_scope(db, pid, self.allowed):
+                return
+            db.execute("INSERT INTO patient_locations VALUES(?,?,?,?,?) ON CONFLICT(patient_id) DO UPDATE SET "
+                       "address_sha256=excluded.address_sha256, lon=excluded.lon, lat=excluded.lat, "
+                       "located_at=excluded.located_at",
+                       (pid, locations.address_digest(self.addresses[pid]), *point, located_at))
 
 
 def _located_facility(db, facility_id, address, *, fetch):
@@ -292,7 +315,22 @@ def _locate_stops(db, grouped, homes, *, fetch, allowed=None):
     return stops
 
 
-def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all", fetch=_fetch, allowed=None):
+def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all", fetch=None, allowed=None,
+         registry=None, options=None):
+    """The application always uses the local planner. No network default or fallback."""
+    if fetch is None:
+        if registry is None or settings is not None and not getattr(settings, "local", False):
+            raise ValueError("route_unavailable")
+        import homecare_local_route
+        return homecare_local_route.plan(db, registry, settings, visit_date, actor=actor, staff_id=staff_id,
+                                         patient_scope=patient_scope, allowed=allowed, options=options)
+    if fetch is _fetch or getattr(settings, "local", False):
+        raise ValueError("route_unavailable")
+    return _compatibility_plan(db, settings, visit_date, actor=actor, staff_id=staff_id,
+                               patient_scope=patient_scope, fetch=fetch, allowed=allowed)
+
+
+def _compatibility_plan(db, settings, visit_date, *, actor, staff_id, patient_scope, fetch, allowed):
     """The day's planned visits in driving order from the starting address and back, with arrival estimates.
 
     A booked time is a window the route must meet. Visits without a usable address, and visits the route cannot

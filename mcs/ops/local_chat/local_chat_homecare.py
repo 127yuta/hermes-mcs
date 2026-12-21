@@ -1020,13 +1020,14 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
+                                     "planned_minutes"}),
     "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),
     "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
     "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
     "professional-candidates": frozenset({"patient"}),
-    "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
     "notifications": frozenset({
         "actor", "unread", "snoozed", "bookmarked", "dismissed",
@@ -1054,6 +1055,9 @@ _READ_FIELDS = {
 
 def _read_params(route, query):
     """A scoped preview includes the patient filter and acting staff in addition to the selected record."""
+    if route == "visit-proposal":
+        # Patient sequences and coordinates must not appear in URLs, browser history or referrers.
+        raise ValueError("stale_client")
     fields = _READ_FIELDS.get(route)
     params = parse_qs(query, keep_blank_values=True, max_num_fields=len(fields) if fields else 5)
     if fields and not fields.issuperset(params):

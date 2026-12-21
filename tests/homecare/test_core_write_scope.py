@@ -165,6 +165,10 @@ def test_a_round_picks_only_residents_inside_the_scope(world):
 
 def test_file_upload_is_refused_outside_the_scope(world):
     db, actor, p = world
+    # Even unreadable content must fail at the scope gate before the image parser or file count.
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_files.add(db, {"patient_id": p["outside"], "kind": "document", "title": "合成書類"}, b"",
+                           actor=actor, allowed={11})
     with pytest.raises(ValueError, match="project_not_allowed"):
         homecare_files.add(db, {"patient_id": p["outside"], "kind": "document", "title": "合成書類"}, _jpeg(),
                            actor=actor, allowed={11})

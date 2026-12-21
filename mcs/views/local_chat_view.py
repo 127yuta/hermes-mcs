@@ -1952,9 +1952,9 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None, pipe
         return {"snapshot": view.meta, **empty, "items": [], "next_cursor": None,
                 "replies": [], "replies_truncated": False,
                 "replies_next_cursor": None, **column}
-    # A filter or a linked pair may contain only old posts. Keep selective room
-    # scans for them instead of walking the entire global time index.
-    selective = len(projects) > 1 and (project is not None or allowed is not None)
+    # A linked pair may have only old posts. For a launch scope, _chat_time_index
+    # already compares the visible count with the snapshot's room count.
+    selective = len(projects) > 1 and project is not None
     rows, next_cursor = [], None
     if replies_cursor is None:
         page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,

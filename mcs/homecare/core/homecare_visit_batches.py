@@ -12,7 +12,7 @@ import homecare_visits as visits
 
 MAX_OPERATIONS = 200
 CORE_KINDS = {"core.series", "core.facility_visit", "core.absence", "core.proposal", "core.reassign", "core.revert"}
-VISIT_FIELDS = ("staff_id", "kind", "visit_date", "start_time", "status", "note",
+VISIT_FIELDS = ("staff_id", "kind", "visit_date", "start_time", "planned_minutes", "status", "note",
                 "actual_start_time", "actual_end_time", "actual_end_next_day")
 
 
@@ -151,7 +151,7 @@ def _replay(db, found, kind, operations, actor, source):
         elif operation.get("visit_id") != row["visit_id"]:
             raise records.InvalidFields(["request_key"])
         if kind == "core.proposal" and any(row[key] != operation["values"].get(key)
-                                           for key in ("staff_id", "kind", "visit_date", "start_time")):
+                                           for key in ("staff_id", "kind", "visit_date", "start_time", "planned_minutes")):
             raise records.InvalidFields(["request_key"])
     return {"batch": found, "reused": True, "visits": rows}
 

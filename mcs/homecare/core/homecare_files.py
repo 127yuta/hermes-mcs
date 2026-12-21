@@ -197,9 +197,10 @@ def _validate_add_fields(values):
     return patient_id, kind, title, taken_on
 
 
-def _prepare_add(db, values, content, *, actor):
+def _prepare_add(db, values, content, *, actor, allowed=None):
     require_actor(db, actor)
     patient_id, kind, title, taken_on = _validate_add_fields(values)
+    homecare_links.require_patient_scope(db, patient_id, allowed)
     if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
         raise ValueError("not_found")
     cleaned, fmt, orientation = clean(content, kind)
@@ -273,8 +274,7 @@ def add(db, values, content, *, actor, allowed=None):
     """Register a patient photo or document; metadata is stripped outside the write lock, bytes inside it.
 
     ``allowed`` is the launch scope: a restricted launch adds files only to its own patients (#1206)."""
-    prepared = _prepare_add(db, values, content, actor=actor)
-    homecare_links.require_patient_scope(db, prepared[0], allowed)
+    prepared = _prepare_add(db, values, content, actor=actor, allowed=allowed)
     with transaction(db):
         # The room may have been unlinked or put on hold while the content was cleaned.
         homecare_links.require_patient_scope(db, prepared[0], allowed)

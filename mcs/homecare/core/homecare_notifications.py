@@ -923,6 +923,8 @@ def release_due_snoozes(db, *, actor, allowed_projects=None, now=None):
         return []
     claimed = []
     with transaction(db):
+        # The probe can avoid a write lock, but must not grant access to a later claim.
+        scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
         # Never-delivered generations come first: a full page of re-emitting rows must not starve them.
         rows = db.execute(
             f"SELECT * FROM staff_notifications "
@@ -942,7 +944,7 @@ def release_due_snoozes(db, *, actor, allowed_projects=None, now=None):
             )
             if cur.rowcount:
                 claimed.append(r)
-    return _hydrate_notifications(db, claimed, actor=actor, now=now)
+        return _hydrate_notifications(db, claimed, actor=actor, now=now)
 
 
 def _snooze_generations(generations, ids):
