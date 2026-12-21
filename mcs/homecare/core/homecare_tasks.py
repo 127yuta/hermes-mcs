@@ -115,10 +115,6 @@ def _parse_checklist(raw_json):
         return []
 
 
-def _site_now_hhmm():
-    return datetime.datetime.now(SITE_TIME).strftime("%H:%M")
-
-
 def _site_observation():
     # The site's date and time-of-day from one clock read: a pair split across two reads can
     # straddle midnight and combine yesterday's date with 00:00, misjudging every due-time comparison.
@@ -126,7 +122,7 @@ def _site_observation():
     return observed.date().isoformat(), observed.strftime("%H:%M")
 
 
-def _site_reference(today=None, now_hhmm=None):
+def site_reference(today=None, now_hhmm=None):
     # The effective (today, now_hhmm) pair; explicit test overrides win, the rest comes from a
     # single clock observation so the pair is never split across midnight.
     if today is not None and now_hhmm is not None:
@@ -181,7 +177,7 @@ def _emit_unassigned_overdue_tx(db, row, *, actor, today, now):
 
 def sync_overdue_unassigned(db, *, today=None, now_hhmm=None):
     """Emit at-most-once-per-day overdue notifications for unassigned tasks to on-duty staff or admins."""
-    today, now_hhmm = _site_reference(today, now_hhmm)
+    today, now_hhmm = site_reference(today, now_hhmm)
     now = time.time()
     fallback = overdue_fallback_recipients(db, now=now)
     if not fallback:
@@ -247,7 +243,7 @@ def _source_titles(db, rows, actor, allowed_projects):
 def _hydrate(db, rows, *, actor, today, now_hhmm=None, allowed_projects=None):
     if not rows:
         return []
-    today, now_hhmm = _site_reference(today, now_hhmm)
+    today, now_hhmm = site_reference(today, now_hhmm)
     task_ids = [r["task_id"] for r in rows]
     marks, params = in_values(task_ids)
     saved = notifications.bookmarked_ids(db, actor, "task", task_ids)
@@ -920,7 +916,7 @@ def listing(
         if reference:
             ref_today = reference.group(1)
             ref_hhmm = f"{reference.group(2)[:2]}:{reference.group(2)[2:]}"
-    today, now_hhmm = _site_reference(
+    today, now_hhmm = site_reference(
         today if today is not None else ref_today,
         now_hhmm if now_hhmm is not None else ref_hhmm)
     limit = max(1, min(int(limit or 60), 100))

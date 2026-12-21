@@ -615,25 +615,41 @@ def collect_system_alerts(server, *, now=None):
                     "summary": "ケアボードの TLS 証明書更新でエラーが続いています。Tailscale と証明書の状態を確認してください。",
                 })
 
-    live_db = _live_db(server)
-    if live_db is not None:
-        import time
-        import sql_deadline
-        sql_deadline.stop_at(live_db, time.monotonic() + 2.0, steps=1000, clock=time.monotonic)
-        try:
-            held_items, more = _retirement_rows(live_db, limit=5)
-        except (OSError, sqlite3.Error, ValueError, RecursionError):
-            held_items, more = [], False
-        finally:
-            sql_deadline.release(live_db)
-            live_db.close()
-        if held_items:
-            count_text = f"{len(held_items)}+" if more else str(len(held_items))
+    # A server without a live ledger has no notification outbox at all, so there is nothing
+    # to check. With one configured, an unreadable or too-slow read is never the same as
+    # "no holds": unknown send outcomes could be waiting, so the admins get one distinct alert.
+    if getattr(server, "live_ledger", None) is not None:
+        holds_unreadable = False
+        live_db = _live_db(server)
+        if live_db is None:
+            holds_unreadable = True
+        else:
+            import time
+            import sql_deadline
+            try:
+                sql_deadline.stop_at(live_db, time.monotonic() + 2.0, steps=1000, clock=time.monotonic)
+                held_items, more = _retirement_rows(live_db, limit=5)
+            except (OSError, sqlite3.Error, ValueError, RecursionError):
+                held_items, more = [], False
+                holds_unreadable = True
+            finally:
+                sql_deadline.release(live_db)
+                live_db.close()
+            if held_items:
+                count_text = f"{len(held_items)}+" if more else str(len(held_items))
+                alerts.append({
+                    "code": "notification_holds",
+                    "severity": "important",
+                    "title": f"【システム】送信結果不明の保留通知が {count_text} 件あります",
+                    "summary": "送信結果が確認できていない運用通知が保留されています。運用画面から確認・取り下げを行ってください。",
+                })
+        # No paths, exception text or counts: the alert only says the check itself could not run.
+        if holds_unreadable:
             alerts.append({
-                "code": "notification_holds",
+                "code": "notification_holds_unreadable",
                 "severity": "important",
-                "title": f"【システム】送信結果不明の保留通知が {count_text} 件あります",
-                "summary": "送信結果が確認できていない運用通知が保留されています。運用画面から確認・取り下げを行ってください。",
+                "title": "【システム】送信結果が不明な通知の確認ができませんでした",
+                "summary": "保留中の運用通知を読み取れませんでした。送信結果が不明な通知が残っていないか、運用画面と台帳の状態を確認してください。",
             })
 
     return alerts
