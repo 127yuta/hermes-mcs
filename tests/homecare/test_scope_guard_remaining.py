@@ -204,7 +204,7 @@ def test_nested_id_writes_are_refused_outside_the_scope(world, rows):
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):
             _write(db, op, body, {11})
-    # 間接 id の不在は従来どおり経路自身の応答（not_found か invalid_fields）— スコープの有無で存在を探れない
+    # 間接 id の不在は従来どおり経路自身の応答（not_found か invalid_fields）。存在する範囲外 id とは応答が異なる
     with pytest.raises(ValueError) as missing:
         _write(db, "prescription.update", {"actor": actor, "id": 99999, "expected_version": 1, "values": {}}, {11})
     assert "project_not_allowed" not in str(missing.value)
