@@ -47,10 +47,24 @@ def _queue():
             "reprocess": 0, "oldest_new_acquired_at": None, "oldest_new_acquired_age_s": None}
 
 
-# A notification-free reprocess of an already analysed post (semantic_due_selection's
-# _REPROCESS_LAST_SQL): it improves a result the reader already has, so its wait is no stall.
-_REPROCESS_SQL = ("(json_valid(payload) AND json_type(payload,'$.reprocess_only')='true' "
-                  "AND json_type(payload,'$.notification_free')='true')")
+def _analysed_reprocess_sql():
+    """1 for a notification-free reprocess (semantic_due_selection's _REPROCESS_LAST_SQL) whose every
+    target already has analysis output, else 0 — never NULL, so it can be negated. Such a job refines a
+    result the reader already has, so its wait is no stall. The same flags also mark a first adoption of
+    posts never analysed (initial_adoption); those, and a job with any target still unanalysed, stay
+    in the backlog."""
+    from semantic_policy import RETIRE_PROGRESS_KINDS
+    kinds = ",".join("'" + kind + "'" for kind in RETIRE_PROGRESS_KINDS
+                     if kind.replace("_", "").replace(".", "").isalnum())
+    return ("(CASE WHEN NOT json_valid(payload) THEN 0 "
+            "WHEN json_type(payload,'$.reprocess_only') IS NOT 'true' "
+            "OR json_type(payload,'$.notification_free') IS NOT 'true' "
+            "OR json_type(payload,'$.targets') IS NOT 'array' "
+            "OR json_array_length(payload,'$.targets')=0 THEN 0 "
+            "WHEN EXISTS (SELECT 1 FROM json_each(fetch_jobs.payload,'$.targets') target "
+            "WHERE NOT EXISTS (SELECT 1 FROM artifacts artifact "
+            f"WHERE artifact.kind IN ({kinds}) AND artifact.project_id=fetch_jobs.project_id "
+            "AND artifact.message_id=+target.value)) THEN 0 ELSE 1 END)")
 
 
 def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
@@ -97,6 +111,7 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
     db.create_function("_mcs_progress_cohort", 2, classify, deterministic=True)
     # A retired job carries reason_code; a supported older snapshot (v8) has no such column and
     # no retired jobs, so its count is 0 there instead of losing the whole queue read.
+    analysed = _analysed_reprocess_sql()
     retired = ("SUM(CASE WHEN state='failed' AND kind='semantic'"
                " AND reason_code IS 'semantic_retired' THEN 1 ELSE 0 END)")
     try:
@@ -116,8 +131,8 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
               SUM(CASE WHEN state='pending' AND {numeric('m.first_seen')}
                        AND m.first_seen<=:now THEN 1 ELSE 0 END) AS acquired_known,
               {retired} AS retired,
-              SUM(CASE WHEN state='pending' AND {_REPROCESS_SQL} THEN 1 ELSE 0 END) AS reprocess,
-              MIN(CASE WHEN state='pending' AND NOT {_REPROCESS_SQL} AND {numeric('m.first_seen')}
+              SUM(CASE WHEN state='pending' AND {analysed}=1 THEN 1 ELSE 0 END) AS reprocess,
+              MIN(CASE WHEN state='pending' AND {analysed}=0 AND {numeric('m.first_seen')}
                        AND m.first_seen<=:now THEN m.first_seen END) AS new_acquired
             FROM fetch_jobs LEFT JOIN messages m ON fetch_jobs.state='pending'
               AND m.message_id=fetch_jobs.message_id AND m.project_id=fetch_jobs.project_id

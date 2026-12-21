@@ -61,18 +61,28 @@ def test_reprocess_jobs_are_counted_apart_from_unanalysed_posts(tmp_path):
     """A notification-free reprocess keeps its months-old post: counted apart, out of the new-post age."""
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         _patient(ledger)
-        ledger.save_messages([_message(1), _message(2)], project_id=1)
+        ledger.save_messages([_message(1), _message(2), _message(3)], project_id=1)
         _job(ledger, 1, state='pending')
-        old = ledger.job_add('semantic', 1, 2, payload={'generation': 'synthetic-generation',
-                                                         'reprocess_only': True, 'notification_free': True})
+        flags = {'generation': 'synthetic-generation', 'reprocess_only': True, 'notification_free': True}
+        old = ledger.job_add('semantic', 1, 2, payload={**flags, 'targets': [2]})
+        # A first adoption of a never-analysed post carries the same flags but stays in the backlog.
+        first = ledger.job_add('semantic', 1, 3, payload={**flags, 'targets': [3]})
+        ledger.db.execute('UPDATE fetch_jobs SET created_at=?,updated_at=?,next_try=0 WHERE job_id=?',
+                          (NOW - 20, NOW - 10, first))
+        from semantic_policy import RETIRE_PROGRESS_KINDS
+        ledger.artifact_add(RETIRE_PROGRESS_KINDS[0], '{}', project_id=1, message_id=2)
         ledger.db.execute('UPDATE fetch_jobs SET created_at=?,updated_at=?,next_try=0 WHERE job_id=?',
                           (NOW - 20, NOW - 10, old))
         ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=1', (NOW - 40,))
-        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=2', (NOW - 90 * 86400,))
+        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id IN (2,3)', (NOW - 90 * 86400,))
         slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
-        assert slot['pending'] == 2 and slot['reprocess'] == 1
+        assert slot['pending'] == 3 and slot['reprocess'] == 1
         assert slot['oldest_acquired_age_s'] == 90 * 86400
-        assert slot['oldest_new_acquired_age_s'] == 40
+        # The never-analysed adoption keeps the backlog's age; only the analysed reprocess is set apart.
+        assert slot['oldest_new_acquired_age_s'] == 90 * 86400
+        ledger.db.execute('DELETE FROM fetch_jobs WHERE job_id=?', (first,))
+        slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
+        assert slot['reprocess'] == 1 and slot['oldest_new_acquired_age_s'] == 40
 
 
 def test_a_snapshot_without_reason_codes_still_counts_its_queues(tmp_path):

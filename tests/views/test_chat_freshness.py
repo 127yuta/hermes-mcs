@@ -398,13 +398,15 @@ def test_pipeline_status_names_a_room_gone_from_mcs_apart_from_a_fetch_gap(tmp_p
     view = mcs_view.View(snapshot)
     try:
         _health(tmp_path, {"run_status": "partial", "collection": "incomplete", "at": 1700000700.0,
-                           "incomplete_projects": [9], "coverage_stalled": [], "frontier_waiting": 1},
+                           "incomplete_projects": [9], "coverage_stalled": [], "frontier_waiting": 1,
+                           "collection_detail": "missing_rooms_rechecking"},
                 stamp=1_700_000_700_000_000_000)
         status = local_chat_view._pipeline_status(view)
         assert status["collection_state"] == "rechecking" and status["missing_rooms"] == 1
         _health(tmp_path, {"run_status": "partial", "collection": "incomplete", "at": 1700001300.0,
-                           "incomplete_projects": [9, 10], "coverage_stalled": [], "frontier_waiting": 1},
+                           "incomplete_projects": [9], "coverage_stalled": [], "frontier_waiting": 1},
                 stamp=1_700_001_300_000_000_000)
+        # A count carried over from an earlier run (a stopped collection) proves no other room was read.
         assert local_chat_view._pipeline_status(view)["collection_state"] == "partial"
     finally:
         view.close()

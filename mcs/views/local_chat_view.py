@@ -536,7 +536,10 @@ def _collector_health():
             # rooms gone from MCS's list that the collector is still re-checking (frontier_retry).
             "incomplete_rooms": length(health.get("incomplete_projects")),
             "stalled_rooms": length(health.get("coverage_stalled")),
-            "missing_rechecking": count(health.get("frontier_waiting"))}
+            "missing_rechecking": count(health.get("frontier_waiting")),
+            # Set by the collector only when this very run read the rooms and its sole gap was
+            # rooms gone from MCS's list; a carried-over count or a stopped run never sets it.
+            "rechecking_only": health.get("collection_detail") == "missing_rooms_rechecking"}
 
 
 def _pipeline_status(view):
@@ -607,10 +610,9 @@ def _collection_state(result, health):
     missing = health.get("missing_rechecking") if collection == "incomplete" else None
     if result["run_state"] in _RUN_FAILED:
         result["collection_state"] = "failed"
-    elif (missing and not result["incomplete_rooms"] and health.get("stalled_rooms") == 0
-          and health.get("incomplete_rooms") is not None and health["incomplete_rooms"] <= missing):
-        # Every room the collector counts as unread is one gone from MCS's list and still being
-        # re-checked: the other rooms were read, so this is no fetch failure.
+    elif missing and not result["incomplete_rooms"] and health.get("rechecking_only") is True:
+        # The collector observed in this run that every room it counts as unread is one gone from
+        # MCS's list and still being re-checked: the other rooms were read, so no fetch failure.
         result["collection_state"] = "rechecking"
         result["missing_rooms"] = missing
     elif collection == "incomplete" or result["incomplete_rooms"]:
