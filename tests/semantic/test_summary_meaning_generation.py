@@ -301,3 +301,61 @@ def test_an_earlier_generation_summary_outside_active_recent_posts_stays_in_use(
     assert report["coverage"]["counts"].get("legacy_kept") == 1
     assert "legacy_passed" not in report["waiting_reasons"]["messages"]
     assert _shown(store, cfg)["artifact_id"] == old_id
+
+
+def _pair_rows(store, mid):
+    return store.db.execute("SELECT artifact_id,kind,meta FROM artifacts WHERE message_id=? "
+                            "AND kind IN ('semantic_summary','semantic_audit') ORDER BY artifact_id",
+                            (mid,)).fetchall()
+
+
+def test_a_generation_only_replay_redoes_the_recent_replies_and_keeps_the_older_parent(store, monkeypatch):
+    """#1241: the job covers the whole thread, but a generation-only replay
+    redoes only the posts it names; the older parent's audited pair stays as is."""
+    from datetime import datetime, timedelta
+    import semantic_qc
+    from semantic_testkit import _message
+    from site_time import JST
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    parent_at = (datetime.now(JST) - timedelta(hours=3)).isoformat()
+    store.save_messages([_message(1, body="合成の親投稿です。", posted_at=parent_at),
+                         _message(2, parent=1, body="合成の返信その一です。"),
+                         _message(3, parent=1, body="合成の返信その二です。")], project_id=1, semantic=True)
+    _drain(store, cfg)
+    assert _job(store)["state"] == "done"
+    parent_pair = _pair_rows(store, 1)
+    assert parent_pair and all(semantic_summary_chunks.META_KEY not in json.loads(row["meta"])
+                               for row in parent_pair)
+    # the parent (three hours old) falls outside a two-hour QC window; both replies are inside
+    monkeypatch.setattr(semantic_qc, "QC_REALTIME_MAX_AGE_S", 2 * 3600)
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    _settle(store, cfg)
+    payload = json.loads(_job(store)["payload"])
+    assert _job(store)["state"] == "pending" and sorted(payload["targets"]) == [1, 2, 3]
+    # listed once for the whole thread, though only one reply was adopted
+    assert payload["summary_redo_targets"] == [2, 3]
+
+    _drain(store, cfg)
+    assert _job(store)["state"] == "done"
+    assert _pair_rows(store, 1) == parent_pair      # nothing written over the parent
+    for mid in (2, 3):
+        newest = [row for row in _pair_rows(store, mid) if row["kind"] == "semantic_summary"][-1]
+        assert json.loads(newest["meta"])[semantic_summary_chunks.META_KEY] == 2
+    # the kept parent is not queued again
+    _settle(store, cfg)
+    assert _job(store)["state"] == "done"
+
+
+def test_an_arrival_onto_a_narrowed_replay_redoes_every_target(store, monkeypatch):
+    from semantic_testkit import _message
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _evaluated(store, cfg, "history_import")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    _settle(store, cfg)
+    assert json.loads(_job(store)["payload"])["summary_redo_targets"] == [1]
+    store.save_messages([_message(2, parent=1, body="合成の新着返信です。")], project_id=1,
+                        semantic=True, notify={"source": "unread"})
+    payload = json.loads(_job(store)["payload"])
+    assert "summary_redo_targets" not in payload and sorted(payload["targets"]) == [1, 2]

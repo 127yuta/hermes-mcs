@@ -45,6 +45,11 @@ REPROCESS_FLOOR_ROW_S = 1.0
 # kept adding to it whatever the drain managed.
 REPROCESS_BACKLOG_MAX = 500
 
+# Replay reasons meaning only the generation moved, never the input or the
+# targets: a finished job adopted for these alone redoes only the summaries
+# semantic_reprocess._summary_redo_targets lists (payload summary_redo_targets).
+GENERATION_ONLY_REASONS = frozenset({'stale_execution_generation', 'legacy_summary_generation'})
+
 # Scheduler key counting consecutive live passes that moved nothing although
 # work could remain; health reads it as semantic_jobs.reprocess_idle.
 IDLE_KEY = 'inference_reprocess_idle'

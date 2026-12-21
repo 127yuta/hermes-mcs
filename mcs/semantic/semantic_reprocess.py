@@ -235,12 +235,17 @@ def _reprocess_seed_origin(generation, arrival):
 
 
 def _reprocess_adopt(ledger, project_id, message_ids, generation, arrival,
-                     source_generation, reasons):
-    """Single adoption path shared by the bulk pass and one-job repair."""
+                     source_generation, reasons, summary_redo=None):
+    """Single adoption path shared by the bulk pass and one-job repair.
+
+    ``summary_redo`` (generation-only replays of a finished job, see
+    _summary_redo_targets) names the posts whose summaries are redone; the
+    seed keeps it only while nothing but the generation moved."""
     ledger.semantic_seed_tx(project_id, message_ids,
                             _reprocess_seed_origin(generation, arrival),
                             _source_generation=source_generation,
-                            _reprocess_reasons=reasons)
+                            _reprocess_reasons=reasons,
+                            _summary_redo_targets=summary_redo)
 
 
 def _reprocess_reasons(pl, generation, source_generation, row, *, had_job):
@@ -303,6 +308,26 @@ def _summary_redo_due(row, recent_since):
     return not row['patient_archived'] and posted is not None and posted >= recent_since
 
 
+def _summary_redo_targets(db, row, old, reasons, recent_since):
+    """Posts of this thread whose summaries a generation-only replay redoes, or None for all.
+
+    A finished job re-bound only because the generation moved redoes this
+    post and every post _summary_redo_due names in its thread (an active
+    patient's posts inside the semantic QC window), listed once for the whole
+    thread: a sibling met later finds the job already bound and is not
+    adopted again. The other targets keep their audited earlier-generation
+    pairs (the executor's choice; size stubs are always redone). New posts,
+    changed input and every other reason redo the whole thread, as before."""
+    if (old is None or old['state'] != 'done' or not reasons
+            or not set(reasons) <= _limits.GENERATION_ONLY_REASONS):
+        return None
+    root = row['parent_id'] or row['message_id']
+    recent = [] if row['patient_archived'] else [mid for (mid,) in db.execute(
+        'SELECT message_id FROM messages WHERE project_id=? AND (message_id=? OR parent_id=?) '
+        'AND posted_at_ts>=?', (row['project_id'], root, root, recent_since))]
+    return sorted({row['message_id'], *recent})
+
+
 def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, deadline, recent_since):
     """Evaluate one message and prepare its replay without owning caps or cursor state."""
     extra = {'deadline': deadline} if scfg['summary_mode'] == 'off' and scfg['loop_mode'] != 'off' else {}
@@ -342,7 +367,8 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
             arrival = _reprocess_arrival_event(
                 ledger.db, row['project_id'], [row['message_id']],
                 old['state'] if old is not None else None, pl)
-            replay = (sources[key], arrival, reasons)
+            replay = (sources[key], arrival, reasons,
+                      _summary_redo_targets(ledger.db, row, old, reasons, recent_since))
     return state, replay, reasons
 
 
@@ -1019,11 +1045,11 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
             priority_reviewed += int(_mark_priority_reviewed(ledger, key, generation))
         for row, replay in priority_planned:
             _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
-                             generation, replay[1], replay[0], replay[2])
+                             generation, replay[1], replay[0], replay[2], replay[3])
         for row, state, replay in planned:
             if replay is not None:
                 _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
-                                 generation, replay[1], replay[0], replay[2])
+                                 generation, replay[1], replay[0], replay[2], replay[3])
             progress['counts'][state] = progress['counts'].get(state, 0) + 1
             progress['cursor'] = row['message_id']
             if progress['phase'] == 'seed':
