@@ -200,6 +200,15 @@ def _awaiting_initial_collection():
     ))
 
 
+def _defer_publish(result, outcome):
+    """Record a deferred snapshot publish after saved pages. A processing failure of the
+    same pass stays the reason: the publish wait must not hide it from the health verdict."""
+    if result.get('reason') == 'local_processing_failed':
+        return
+    result['reason'] = 'snapshot_deferred'
+    result['snapshot_publish'] = outcome
+
+
 def _status_text(result, at):
     """Serialize the status record; the optional deferral breakdowns yield to the reader's size limit."""
     visible = {k: v for k, v in result.items() if k != "stage_error_types"}
@@ -272,8 +281,7 @@ def run(cfg=None, *, retry_errors=False):
                   expected_code_stamp=generation[1],
                   marker_path=os.path.join(DATA, writer_lock.UPDATE_MARKER_NAME)) if remaining > 0 else None)
             if fd is None:
-                result['reason'] = 'snapshot_deferred'
-                result['snapshot_publish'] = 'waiting'
+                _defer_publish(result, 'waiting')
                 result['snapshot_failure'] = {'reason': ('publish_window_exhausted'
                                                          if remaining <= 0 else 'writer_lock_wait')}
             else:
@@ -290,8 +298,7 @@ def run(cfg=None, *, retry_errors=False):
                         state = maintenance.refresh_snapshot(DB, dirty=True, deadline=deadline)
                         timing = snapshots.last_timing()
                         if state is None or (state == "deferred" and timing.get("defer_reason")):
-                            result['reason'] = 'snapshot_deferred'
-                            result['snapshot_publish'] = 'failed' if state is None else 'waiting'
+                            _defer_publish(result, 'failed' if state is None else 'waiting')
                             failure = snapshots.last_failure()
                             if not failure and timing.get("defer_reason") \
                                     == "publication_lock_busy":

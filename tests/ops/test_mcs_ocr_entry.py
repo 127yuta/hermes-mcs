@@ -865,6 +865,18 @@ def test_saved_ocr_snapshot_waits_out_the_publish_interval(tmp_path, monkeypatch
     assert result["complete"] == 1
 
 
+@pytest.mark.parametrize("outcome", ["waiting", "failed"])
+def test_a_deferred_publish_never_hides_a_processing_failure_of_the_same_pass(outcome):
+    """A pass that saved a page but whose local stage raised keeps local_processing_failed:
+    recording the publish wait over it would let health treat a real failure as progress."""
+    failed = {"complete": 1, "reason": "local_processing_failed", "local_deferred": 1}
+    mcs_ocr._defer_publish(failed, outcome)
+    assert failed["reason"] == "local_processing_failed" and "snapshot_publish" not in failed
+    saved = {"complete": 1}
+    mcs_ocr._defer_publish(saved, outcome)
+    assert saved == {"complete": 1, "reason": "snapshot_deferred", "snapshot_publish": outcome}
+
+
 def test_start_wait_fits_inside_the_minute_cadence():
     """The start wait covers most of the minute but ends before the next cron run."""
     import scheduled_jobs
