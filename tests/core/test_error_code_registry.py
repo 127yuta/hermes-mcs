@@ -1,5 +1,6 @@
 """Every fixed code that runtime code raises as a ValueError message is in error_codes (AST scan)."""
 import ast
+import hashlib
 import re
 from pathlib import Path
 
@@ -54,7 +55,7 @@ def test_homecare_refusals_are_safe_to_log_but_not_patient_summary_diagnostics()
     import patient_context_refresh_state as refresh
     from error_codes import HOMECARE_ERROR_CODES, SHARED_ERROR_CODES
 
-    assert {"bad_route_data", "billing_on_hold", "visit_settled"} <= HOMECARE_ERROR_CODES
+    assert {"bad_route_data", "billing_on_hold", "stamp_operator_invalid", "visit_settled"} <= HOMECARE_ERROR_CODES
     assert SHARED_ERROR_CODES.isdisjoint(HOMECARE_ERROR_CODES)
     for code in HOMECARE_ERROR_CODES:
         assert code in KNOWN_ERROR_CODES
@@ -62,3 +63,14 @@ def test_homecare_refusals_are_safe_to_log_but_not_patient_summary_diagnostics()
         assert mcs_util.safe_error_code(ValueError(code + ": synthetic")) == "ValueError"
         assert refresh.bounded_quality_detail(code) == "unclassified"
     assert refresh.bounded_quality_detail("bad_request") == "bad_request"
+
+
+def test_ledger_and_care_board_codes_do_not_restale_the_analysis_approval():
+    """The shared set is read into ``candidate_fingerprint``: a code added there voids every stored candidate."""
+    from error_codes import SHARED_ERROR_CODES
+
+    digest = hashlib.sha256("\n".join(sorted(SHARED_ERROR_CODES)).encode()).hexdigest()
+    assert digest == "8c7c32282c77bc69ed37230777ba5418d4a22a52086bcb57db31807aa27be779", (
+        "SHARED_ERROR_CODES changed, so stored analysis candidates and their approval become stale. "
+        "Register codes of the ledger or the care board in HOMECARE_ERROR_CODES. If the analysis itself "
+        "raises the code, update this digest and state the re-approval in changes/.")

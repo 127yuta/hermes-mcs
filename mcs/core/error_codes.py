@@ -14,8 +14,9 @@ literal messages (sentences, non-ASCII text) stay unregistered and return
 the type name, matching the previous code-shape contract.
 """
 
-# The shared set is also the vocabulary for patient-summary quality reports.
-# New codes specific to the home-care ledger belong to the separate set below.
+# The shared set is also the vocabulary for patient-summary quality reports, so it is part of the
+# analysis fingerprint: adding a code here makes every stored candidate and its approval stale.
+# Codes of the home-care ledger and of the care board's settings belong to the separate set below.
 SHARED_ERROR_CODES = frozenset({
     "RELEASE_REGISTRATION_INVALID", "SDC_BODY_TOO_LARGE", "SDC_CONFIRM_UNCERTAIN", "SDC_CONSENT_REQUIRED", "SDC_CONSENT_UNSAVED", "SDC_CREDENTIAL_APPROVAL_INVALID", "SDC_CREDENTIAL_APPROVAL_REQUIRED", "SDC_CREDENTIAL_APPROVAL_STALE",
     "SDC_CREDENTIAL_DEADLINE", "SDC_CREDENTIAL_DEADLINE_INVALID", "SDC_CREDENTIAL_IDENTITY_MISMATCH", "SDC_CREDENTIAL_LOCK_REENTRY", "SDC_CREDENTIAL_LOCK_REQUIRED", "SDC_CREDENTIAL_MUTATION_HELD", "SDC_CREDENTIAL_MUTATION_MISMATCH", "SDC_CREDENTIAL_MUTATION_UNRESOLVED",
@@ -147,7 +148,6 @@ SHARED_ERROR_CODES = frozenset({
     "slack_setup_state_unverified", "slack_setup_summary_profile_unverified", "slack_setup_system_channel_invalid", "slack_setup_unverified", "slack_setup_worker_pending", "slack_socket_stopped", "slack_worker_not_ready", "slack_worker_start_failed", "slack_worker_stopped",
     "snapshot_changed", "snapshot_hot_journal", "snapshot_lock_unverified", "snapshot_schema", "snapshot_time_unrepresentable", "snapshot_upgrade_required", "source_hash_missing", "source_incomplete",
     "source_json", "source_missing", "source_shape", "spec_archive_conflict", "spend_changed", "sqlite_runtime_unsafe", "stage_order_required", "stage_prerequisites_unverified",
-    "stamp_account_required", "stamp_config_invalid", "stamp_operator_invalid", "stamp_operator_limit", "stamp_operator_unchanged",
     "stage_reason_invalid", "stale_plan", "standalone_credentials_invalid", "standalone_destination_invalid", "standalone_everyone_role_forbidden", "standalone_generation_changed", "standalone_grants_invalid", "standalone_interactive_not_selected",
     "standalone_restart_busy", "standalone_restart_request_unverified", "standalone_scope_invalid", "standalone_service_path_invalid", "standalone_service_platform_unsupported", "standalone_status_unavailable", "standalone_transport_invalid", "stat_not_exportable",
     "stat_or_preset_required", "state_unverified", "static_snapshot_required", "status_fields_invalid", "status_too_large", "summary_artifact_invalid", "summary_identity_invalid", "summary_repair_reference_invalid",
@@ -185,7 +185,10 @@ SHARED_ERROR_CODES = frozenset({
 })
 
 
-HOMECARE_ERROR_CODES = frozenset({"bad_route_data", "billing_on_hold", "visit_settled"})
+HOMECARE_ERROR_CODES = frozenset({
+    "bad_route_data", "billing_on_hold", "route_busy", "route_plan_expired", "route_timeout", "stamp_account_required", "stamp_config_invalid",
+    "stamp_operator_invalid", "stamp_operator_limit", "stamp_operator_unchanged", "urgent_already_booked", "visit_settled",
+})
 KNOWN_ERROR_CODES = SHARED_ERROR_CODES | HOMECARE_ERROR_CODES
 
 __all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES"]
