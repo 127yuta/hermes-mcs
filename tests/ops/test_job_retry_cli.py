@@ -452,6 +452,26 @@ def test_refetched_body_of_an_old_post_is_neither_listed_nor_retired(world, caps
     assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
 
 
+@pytest.mark.parametrize('state,created,downloaded,eligible', [
+    ('pending', 1, None, True), ('pending', None, None, False),
+    ('downloaded', 1, 2, True), ('downloaded', 1, None, False),
+    ('downloaded', 1, float('-inf'), False), ('downloaded', 1, 'new', False),
+])
+def test_retirement_requires_known_attachment_times(world, state, created, downloaded, eligible):
+    ledger, job, _, cfg = prepare_retirable(world)
+    with ledger.db:
+        ledger.db.execute("INSERT INTO attachments(message_id,file_id,state,created_at,downloaded_at) "
+                          "VALUES(42,'synthetic',?,?,?)", (state, created, downloaded))
+    jobs, _ = job_cli._retirable_jobs(ledger.db, 30, 1)
+    assert [item['job_id'] for item in jobs] == ([job] if eligible else [])
+    receipt = mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)
+    if eligible:
+        assert receipt['outcome'] == 'applied'
+    else:
+        assert receipt['error'] == 'retire_age_unverified'
+        assert ledger.db.execute("SELECT state FROM fetch_jobs WHERE job_id=?", (job,)).fetchone()[0] == 'pending'
+
+
 def test_withdrawn_attachment_restamps_input_and_blocks_retirement(world, capsys):
     import mcs_contract
     ledger, job, payload, cfg = prepare_retirable(world)
@@ -558,7 +578,8 @@ def test_cli_retirable_skips_malformed_payload_json(world, capsys):
     assert [item['job_id'] for item in out['jobs']] == [job]
 
 
-@pytest.mark.parametrize('problem', ['target_range', 'blob', 'too_large', 'infinite_time'])
+@pytest.mark.parametrize('problem', ['target_range', 'root_range', 'blob', 'too_large', 'infinite_time',
+                                     'negative_time', 'unknown_seen', 'negative_change'])
 def test_unverifiable_job_is_neither_listed_nor_retired(world, capsys, problem):
     from operation_contract import RETRY_PAYLOAD_MAX_BYTES
     ledger, job, payload, cfg = prepare_retirable(world)
@@ -566,16 +587,23 @@ def test_unverifiable_job_is_neither_listed_nor_retired(world, capsys, problem):
         payload['targets'] = [42, 2**63]
     if problem == 'too_large':
         payload['padding'] = 'x' * RETRY_PAYLOAD_MAX_BYTES
+    if problem == 'negative_change':
+        payload['input_changed_at'] = -1
     raw = json.dumps(payload)
-    stamp = float('-inf') if problem == 'infinite_time' else 1
+    stamp = {'infinite_time': float('-inf'), 'negative_time': -1}.get(problem, 1)
     with ledger.db:
+        if problem == 'root_range':
+            ledger.db.execute("UPDATE fetch_jobs SET message_id=0 WHERE job_id=?", (job,))
+        if problem == 'unknown_seen':
+            ledger.db.execute("UPDATE messages SET first_seen=? WHERE message_id=42", (float('-inf'),))
         ledger.db.execute("UPDATE fetch_jobs SET payload=?,created_at=?,updated_at=? WHERE job_id=?",
                           (raw.encode() if problem == 'blob' else raw, stamp, stamp, job))
     assert job_cli.main(['retirable']) == 0
     assert json.loads(capsys.readouterr().out)['jobs'] == []
     request = retire_request(world)
     receipt = mcs_requests.apply_command(ledger, request, cfg=cfg)
-    assert receipt['error'] == ('retire_age_unverified' if problem == 'infinite_time' else 'invalid_payload')
+    age_problem = problem in ('infinite_time', 'negative_time', 'unknown_seen', 'negative_change')
+    assert receipt['error'] == ('retire_age_unverified' if age_problem else 'invalid_payload')
     assert mcs_requests.apply_command(ledger, request, cfg=cfg) == receipt
     assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
 
