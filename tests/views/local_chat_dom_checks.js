@@ -1076,6 +1076,20 @@ async function checkDisplayGaps() {
   assert.equal(recheckLines.length, 1);
   assert.match(recheckLines[0], /MCSの一覧から外れた部屋が1件あり、再確認しています。ほかの部屋は取得できています。/);
   assert.doesNotMatch(recheckLines[0], /取得できていません/);
+  run('snapshotNote(); dismissPipelineBand(); state.pipeline.missing_rooms = 12; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, true, "a changed count alone is not another kind of warning");
+  run('state.pipeline.review_rooms = 2; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, false);
+  assert.match(byId("pipeline-band-text").textContent, /未取得の部屋が2件/);
+  assert.doesNotMatch(byId("pipeline-band-text").textContent, /ほかの部屋は取得できています/);
+  run('state.pipeline = {collection_state: "ok", review_rooms: 1}; snapshotNote()');
+  assert.match(byId("pipeline-band-text").textContent, /未取得の部屋が1件.*参加状況/);
+  run('state.pipeline = {collection_state: "rechecking", missing_rooms: 12}; snapshotNote(); dismissPipelineBand()');
+  run('state.pipeline = null; snapshotNote(); state.pipeline = {collection_state: "rechecking", missing_rooms: 2}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, true, "an outstanding status read is not a recovery");
+  run('state.pipeline = {collection_state: "ok", analysis_state: "ok"}; snapshotNote()');
+  run('state.pipeline = {collection_state: "rechecking", missing_rooms: 2}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, false, "trouble after a confirmed recovery is announced again");
   // The snapshot-wide line lives in the workspace itself, so it remains visible when a phone
   // chat column hides the sidebar. The age-only bands of the list and today screen stay separate.
   run('state.pipeline = {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
@@ -1083,6 +1097,7 @@ async function checkDisplayGaps() {
   assert.match(byId("pipeline-band-text").textContent, /MCSの取得に失敗しています/);
   const markup = fs.readFileSync(require("node:path").join(require("node:path").dirname(process.argv[2]), "index.html"), "utf8");
   assert.match(markup, /<div id="pipeline-band"[^>]*hidden><p id="pipeline-band-text" role="status">/);
+  assert.match(markup, /<p id="reader-age" class="stale-band" role="status" hidden><\/p>/);
   assert.match(markup, /<button type="button" id="pipeline-band-close"[^>]*aria-label="この警告を閉じる"/);
   // The reader may close the band: it stays closed while the same kinds of trouble only change their
   // times, and returns for a new kind of trouble or after a day.
@@ -1143,6 +1158,20 @@ async function checkDisplayGaps() {
     assert.equal(byId("pipeline-band").hidden, false, "the failure reaches the band over a held-back generation");
     assert.match(byId("pipeline-band-text").textContent, /MCSの取得に失敗しています/);
     assert.equal(run("state.pipeline.collected_at"), 1797000000, "the shown data's times stay those of the shown generation");
+    sandbox.fetch = async () => ({ok: true, status: 200, headers: {get: () => null},
+      json: async () => ({generation_id: "g4", generated_at: 1797000800,
+        pipeline: {collection_state: "rechecking", missing_rooms: 3, review_rooms: 1, collected_at: 1797000750}})});
+    await run("generationProbe()");
+    assert.match(byId("pipeline-band-text").textContent, /部屋が3件あり、再確認/);
+    assert.match(byId("pipeline-band-text").textContent, /未取得の部屋が1件/);
+    assert.equal(run("state.pipeline.collected_at"), 1797000000);
+    sandbox.fetch = async () => ({ok: true, status: 200, headers: {get: () => null},
+      json: async () => ({generation_id: "g5", generated_at: 1797000900,
+        pipeline: {collection_state: "ok", review_rooms: 0, collected_at: 1797000850}})});
+    await run("generationProbe()");
+    assert.equal(byId("pipeline-band").hidden, true, "a resolved recheck clears while the reader holds an older page");
+    assert.equal(run("state.pipeline.collected_at"), 1797000000);
+    assert.equal(run("state.generation"), "g");
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
   sandbox.fetch = () => new Promise(() => {});
@@ -2416,8 +2445,11 @@ async function checkChatScreen() {
   };
   sandbox.location.hash = "";
   run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
+  run('fail(new Error("前の画面の合成エラー"))');
   await run('setScreen("chats")');
   assert.equal(run("hc.mode"), "chats");
+  assert.equal(byId("error").hidden, true);
+  assert.equal(byId("error").textContent, "", "navigation removes the old screen's error");
   assert.equal(document.body.dataset.listKind, "mcs", "the deck keeps the MCS patient list");
   assert.equal(byId("patient-name").textContent, "チャット");
   assert.ok(calls.some(([kind]) => kind === "chats"), "the feed reads the chats route");
@@ -2428,6 +2460,27 @@ async function checkChatScreen() {
   assert.match(content(feedCol), /合成 3[\s\S]*合成 2[\s\S]*合成 1/, "posts stay in the newest-first order the server sent");
   assert.equal(feedCol.querySelectorAll(".chat-patient").length, 3, "every feed card names its patient");
   assert.equal(feedCol.querySelectorAll(".date-divider").length, 1, "one day, one divider");
+  // The Japan day starts at 15:00 UTC even if this test runner's local clock is already in Japan.
+  const clock = run("Date.now"), query = document.querySelectorAll;
+  const midnight = Date.parse("2026-11-01T00:00:00+09:00") / 1000;
+  const headings = [midnight - 1, midnight, midnight + 16 * 3600, null].map(ts =>
+    run("relativeDayHeading")(ts, run("postDay"), "date-divider"));
+  try {
+    document.querySelectorAll = selector => selector.includes(".date-divider") ? headings : [];
+    run(`Date.now = () => ${midnight - 1} * 1000; refreshDayHeadings()`);
+    run(`Date.now = () => ${midnight + 86399} * 1000; refreshDayHeadings()`);
+    assert.equal(run('chatVisitSince("today")'), midnight);
+    assert.match(headings[0].textContent, /^昨日　/);
+    assert.match(headings[1].textContent, /^今日　/);
+    assert.match(headings[2].textContent, /^今日　/);
+    assert.equal(headings[3].textContent, "時刻未取得");
+    run(`Date.now = () => ${midnight + 86400} * 1000; refreshDayHeadings()`);
+    assert.doesNotMatch(headings[0].textContent, /昨日|今日/);
+    assert.match(headings[1].textContent, /^昨日　/);
+  } finally {
+    document.querySelectorAll = query;
+    sandbox.__clock = clock; run("Date.now = __clock; delete globalThis.__clock; refreshDayHeadings()");
+  }
   assert.equal(content(feedCol.querySelector(".chat-col-head").firstElementChild).trim(), "すべての患者", "the feed column never takes a patient name");
   assert.equal(params().get("screen"), "chats");
   assert.ok(timeline.querySelector(".chat-invite"), "the empty width invites opening patient columns");
@@ -2483,6 +2536,11 @@ async function checkChatScreen() {
     sender_name: "合成 職員", posted_at_ts: day + 10, stored_replies: 0, reply_count: 0});
   assert.match(content(byId("detail-content")), /合成 1/, "detail content renders in the chat deck");
   assert.match(content(byId("detail-position")), /投稿 1/);
+  assert.equal(byId("detail-title").textContent, "合成 花子", "a deck detail uses the matching patient's name");
+  await run("openDetail")(row(2, 102, "合成 次郎", day + 20));
+  assert.equal(byId("detail-title").textContent, "合成 次郎", "a partial list and a nameless evidence read keep the card's own name");
+  assert.match(content(byId("detail-position")), /MCS ID 102/);
+  assert.match(content(byId("detail-position")), /投稿 2/);
   run("closeDetail()");
 
   // 「前回の訪問からの変化」: the column reuses the visit sheet's read, and the evidence
@@ -7658,7 +7716,12 @@ async function checkChatC5DetailSave() {
     const button = key => detail.querySelectorAll(".chat-save").find(node => node.dataset.key === key);
     assert.ok(button("101:1"), "the detail offers 「あとで確認」 for the post");
     assert.ok(button("101:51"), "and for the reply in its thread");
+    const untouched = button("101:51").firstElementChild, mark = button("101:1").firstElementChild;
+    assert.match(content(button("101:1")), /一時保存/);
     button("101:1").onclick();
+    assert.equal(button("101:1").firstElementChild, mark, "toggling does not rebuild its controls");
+    assert.equal(button("101:51").firstElementChild, untouched, "other replies are left alone");
+    assert.equal(button("101:1").getAttribute("aria-label"), "あとで確認に一時保存");
     assert.equal(button("101:1").getAttribute("aria-pressed"), "true", "the post is saved from the detail");
     assert.deepEqual(JSON.parse(a1Run('JSON.stringify(Object.keys(chatSavedPosts.get("101:1")).sort())')),
       ["changedAt", "generation", "message", "parent", "project", "savedAt", "unit", "unitKind"], "as a reference only, no text and no name");
@@ -8703,12 +8766,17 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("project"), "222");
 
   await run('setScreen("visits", {date: "2026-12-04"})');
+  const initialWide = run("hc.officeWide");
+  run("hc.officeWide = true");
   await run('setScreen("office", {section: "closing"})');
   assert.equal(params().get("section"), "closing", "the office link names the screen just opened");
   assert.equal(byId("panel-view").querySelector(".office-switch").querySelector("select").value, "closing");
   assert.equal(byId("panel-view").querySelector(".tabs").children.length, 9, "navigation also works without a staff session");
+  run("hc.officeWide = false");
   await run('setScreen("office", {section: "staff"})');
   assert.equal(params().get("section"), "staff");
+  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 8, "restricted launches omit statistics");
+  run("hc").officeWide = initialWide;
   assert.equal(document.body.dataset.listKind, "none", "the staff directory does not need a patient list");
   await run("loadHcPatients()");
   await button(byId("patients"), "＋ 患者を登録").onclick();
@@ -9425,6 +9493,16 @@ async function checkRouteStaffRace() {
   assert.match(content(result), /訪問が2件あり、ルートに入れていません。施設や患者の住所/);
   assert.doesNotMatch(content(result), /前後15分/);
   assert.deepEqual(sent, {date: "2026-11-27", staff: 1, patient_scope: "facility:5", actor: 1});
+  sandbox.fetch = async () => ({ok: true, json: async () => ({stops: [], unscheduled: [13], unlocated: []})});
+  await form.onsubmit({preventDefault() {}});
+  assert.match(content(result), /組み込めなかった訪問が1件/);
+  assert.match(content(result), /時刻指定がある場合は、予定の前後15分以内/);
+  assert.doesNotMatch(content(result), /着けない/);
+  sandbox.fetch = async () => ({ok: false, status: 403, json: async () => ({error: "project_not_allowed"})});
+  await form.onsubmit({preventDefault() {}});
+  assert.match(content(result), /閲覧範囲が変わりました。訪問一覧を読み直して/);
+  assert.doesNotMatch(content(result), /合成二の患者|組み込めなかった/);
+  assert.equal(form.querySelector("button").disabled, false);
   run('hc.scope = "all"');
 }
 
@@ -11921,7 +11999,17 @@ async function checkStampOperatorSettings() {
     assert.equal(posts[1][1].version, "revision-2");
     assert.match(content(again), /別の変更/);
     assert.equal(posts.length, 2, "a conflict only re-reads, never re-submits");
-    const stale = again.querySelector("button");
+    people[0].allowed = false;
+    view.registration_full = true;
+    again.open = false; again.ontoggle();
+    await open(again);
+    assert.match(content(again), /上限/);
+    assert.equal(again.querySelector("button").disabled, true);
+    assert.equal(again.querySelectorAll("button")[1].disabled, false);
+    await again.querySelector("button").onclick();
+    assert.equal(posts.length, 2, "a full roster still allows removal, never an extra registration");
+    const stale = again.querySelectorAll("button")[1];
+    assert.equal(stale.disabled, false);
     hc.user = {...hc.user, staff_id: 4};
     await stale.onclick();
     assert.equal(posts.length, 2, "a different login cannot act on the old list");
@@ -14062,6 +14150,11 @@ async function checkSummaryScreen() {
     await tick(); await tick();
     assert.match(content(searchBox), /一致する投稿・OCR記録は見つかりませんでした/);
     assert.match(content(searchBox), /検索できていない部分があります（取得が完了していない部屋2件、本文を取得できていない投稿3件、OCRで検索できない添付4件）。/);
+    sandbox.searchAnswer = {items: [], truncated: true, scan_interrupted: true,
+      coverage: {range_complete: false, scan_interrupted: true}};
+    await searchBox.querySelector("form").onsubmit({preventDefault() {}});
+    assert.match(content(searchBox), /時間内に検索を完了できませんでした[\s\S]*範囲を絞る/);
+    assert.doesNotMatch(content(searchBox), /一致する投稿・OCR記録は見つかりません|上限に達した/);
     for (const [why, note] of [["disabled", "添付OCRは設定で無効"], ["settings", "添付OCRの設定を確認できません"], ["unavailable", "添付OCRの記録を参照できません"]]) {
       sandbox.searchAnswer = {items: [], coverage: {range_complete: false, ocr_pending: null, ocr_skipped: why}};
       searchBox.querySelector("form").onsubmit({preventDefault() {}});
@@ -14434,6 +14527,18 @@ async function checkDailyWorkUx() {
     assert.equal(run('todayPatient({project_id: 22, patient_id: 5, patient_name: "合成 二部屋"})'), "合成 二部屋");
     assert.equal(run('todayPatient({project_id: 5, patient_name: "合成 番号"})'), "合成 番号（MCS ID 5）");
     assert.equal(run('todayPatient({project_id: 25, patient_name: "合成 部屋"})'), "合成 部屋（MCS ID 25）");
+    // Partial results must never present an unknown count as a confirmed absence.
+    notices = {items: [], acked_items: [], unavailable: [{module: "nursing", label: "訪問看護"}]};
+    await run("showToday()"); await tick(); await tick();
+    const partialCard = byId("panel-view").querySelector(".hc-notices");
+    const partialBand = byId("panel-view").querySelector(".today-notice-band");
+    assert.match(content(partialBand), /一部未取得/);
+    assert.match(content(partialCard), /取得分 0件.*訪問看護/s);
+    assert.doesNotMatch(content(partialCard), /未確認のお知らせはありません/);
+    notices = {items: [], acked_items: []};
+    await button(partialCard, "もう一度読み込む").onclick(); await tick();
+    assert.equal(partialBand.hidden, true);
+    assert.match(content(partialCard), /未確認のお知らせはありません/);
     // A failed carry-over read offers a retry, like the other sections; a failed notice read hides the band.
     carry = Object.assign(new Error("合成の失敗"), {});
     notices = new Error("合成の失敗");
@@ -14786,6 +14891,8 @@ async function checkStaleSnapshotBand() {
       assert.equal(band.getAttribute("role"), "status");
       assert.equal(band.textContent, "表示は1時間前のものです。新着なしとは限りません。");
     }
+    assert.equal(byId("reader-age").hidden, false);
+    assert.equal(byId("reader-age").textContent, listBands()[0].textContent);
     await run("showToday()");
     run("snapshotNote(); snapshotNote()");
     assert.equal(listBands().length, 1, "repeated notes keep one band on the list");
@@ -14793,6 +14900,11 @@ async function checkStaleSnapshotBand() {
     assert.equal(todayBands()[0].hidden, false, "a redrawn today screen shows the band at once");
     run(`state.snapshotAt = ${now} - 600; snapshotNote()`);
     assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "a fresh snapshot clears both bands");
+    assert.equal(byId("reader-age").hidden, true);
+    assert.equal(byId("reader-age").textContent, "");
+    run(`state.snapshotAt = ${now} - 7200; snapshotNote(); state.snapshotAt = null; snapshotNote()`);
+    assert.equal(byId("reader-age").hidden, true, "a reader with no snapshot cannot inherit an old age");
+    assert.equal(byId("refresh").classList.contains("stale"), false);
   } finally {
     sandbox.api = saved.api;
     sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow");
@@ -15254,6 +15366,12 @@ function checkResidencyDisplay() {
   assert.match(content(homeCard), /合成市1-2-3　旧入力 101/);
 }
 async function checkOfficeSystem() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previousWide = run("hc.officeWide");
+  run('hc.officeWide = false');
+  assert.equal(run('officeSection("stats")'), "outputs");
+  assert.doesNotMatch(content(run('officePage("outputs")')), /統計/);
+  run('hc.officeWide = true');
   // The ledger, MCS and period report remain independently accessible from the office statistics screen.
   sandbox.api = async kind => {
     if (kind === "hc/stats") return {
@@ -15272,6 +15390,7 @@ async function checkOfficeSystem() {
     throw new Error(`unexpected ${kind}`);
   };
   await vm.runInContext('showOffice({section: "stats"})', sandbox);
+  run("hc").officeWide = previousWide;
   const stats = content(document.getElementById("panel-view"));
   for (const label of ["訪問の数", "今日", "今週", "今月", "今日の時刻未定　1件", "職員の負荷", "患者と登録状況",
                        "利用中の患者", "41", "次の訪問予定がない患者", "担当職員がいない患者", "記録と文書（今月）",
@@ -18317,6 +18436,10 @@ async function checkSeriesReassignment() {
 // The member's login list, the revoke-all result and the administrator's audit log, all on synthetic records.
 async function checkStaffVisitAssignments() {
   await checkSeriesReassignment();
+  const privateProfile = content(sandbox.staffProfile({staff_id: 18}, false));
+  assert.match(privateProfile, /本人と管理者/);
+  assert.doesNotMatch(privateProfile, /未登録/);
+  assert.match(content(sandbox.staffProfile({staff_id: 18, tailscale_login: null}, false)), /未登録/);
   const workspace = vm.runInContext("hc", sandbox);
   const saved = {actor: workspace.actor, api: sandbox.api, review: sandbox.reviewAction, csrfPost: sandbox.csrfPost};
   const member = {staff_id: 18, name: "合成職員", active: true, admin: false, version: 2, tailscale_login: ""};
@@ -18375,7 +18498,7 @@ async function checkStaffSecurityScreens() {
   const workspace = run("hc");
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, downloadBlob: sandbox.downloadBlob,
     Blob: sandbox.Blob, closeResidentScreen: sandbox.closeResidentScreen, fetch: sandbox.fetch,
-    user: workspace.user, actor: workspace.actor, staff: workspace.staff, device: workspace.device};
+    user: workspace.user, actor: workspace.actor, staff: workspace.staff, device: workspace.device, officeWide: workspace.officeWide};
   const reviews = [], posts = [], reads = [], closed = [];
   const plain = value => JSON.parse(JSON.stringify(value));
   try {
@@ -18450,6 +18573,15 @@ async function checkStaffSecurityScreens() {
       reads.push([kind, params]);
       return structuredClone(params.tab === "device" ? device : params.tab === "output" ? output : audit);
     };
+    reads.length = 0;
+    workspace.officeWide = false;
+    const limited = new Element("div");
+    sandbox.renderAuditLog(limited, () => true);
+    await tick(); await tick();
+    assert.deepEqual(reads.map(([, params]) => params.tab), ["device"]);
+    assert.ok(limited.querySelector("select").hidden);
+    assert.match(content(limited), /全患者を対象/);
+    workspace.officeWide = true;
     reads.length = 0;
     sandbox.renderAuditLog(root, () => true);
     await tick(); await tick();
@@ -18599,7 +18731,7 @@ async function checkStaffSecurityScreens() {
     for (const key of ["api", "hcPost", "reviewAction", "downloadBlob", "Blob", "closeResidentScreen", "fetch"]) {
       if (saved[key] === undefined) delete sandbox[key]; else sandbox[key] = saved[key];
     }
-    Object.assign(workspace, {user: saved.user, actor: saved.actor, staff: saved.staff, device: saved.device});
+    Object.assign(workspace, {user: saved.user, actor: saved.actor, staff: saved.staff, device: saved.device, officeWide: saved.officeWide});
   }
 }
 async function checkDeviceGuide() {
@@ -26329,6 +26461,26 @@ async function checkPrescriptionCarryInstructions() {
       h.type(edit, "6", edit.grid.rps()[0].inputs.days);
       await settle();
       assert.equal(edit.grid.rps()[0].inputs.ended_on.value, "2026-12-25", "editing days resumes calculation");
+    }
+    for (const move of [false, true]) {
+      const first = {...oral, started_on: null, ended_on: null};
+      const second = {...oral, drug_name: "合成錠B", drug_code: "690000002",
+        started_on: "2026-12-20", ended_on: "2026-12-26"};
+      const edit = await open({...record([first, second]), rp_numbers: [1, 2]});
+      const [target, source] = edit.grid.rps();
+      const band = edit.querySelector('[name="start_all"]');
+      h.type(edit, "2026-12-20", band);
+      await target.periodRead;
+      assert.ok(target.carry().startFromBand && target.carry().endDerived);
+      if (move) edit.grid.moveRow(edit.grid.rows()[1], target);
+      else assert.equal(edit.grid.joinPrevious(source), true);
+      assert.equal(edit.grid.rps().length, 1);
+      h.type(edit, "2026-12-21", band);
+      h.type(edit, "9", target.inputs.days);
+      await settle();
+      assert.equal(target.inputs.started_on.value, "2026-12-20");
+      assert.equal(target.inputs.ended_on.value, "2026-12-26");
+      assert.match(target.periodWarning.textContent, /終了日は入力済み/);
     }
     for (const calculating of [0, 1]) {
       const first = {...oral, started_on: "2026-12-20", ended_on: null};

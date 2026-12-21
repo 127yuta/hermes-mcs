@@ -98,10 +98,12 @@ def _module_notices(db, registry, today):
         try:
             items = hook(db, today)
         except (sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError):
-            unavailable.append({"module": module.name, "label": getattr(module, "label", None) or module.name})
-            continue
+            items = None
+        problem = {"module": module.name, "label": getattr(module, "label", None) or module.name}
         if not isinstance(items, (list, tuple)):
+            unavailable.append(problem)
             continue
+        previous = len(out)
         prefix = f"{module.name}."
         for item in items:
             if not isinstance(item, dict):
@@ -138,6 +140,9 @@ def _module_notices(db, registry, today):
                 "label": label,
                 "notice_id": f"{module.name}:{rule}:{key}",
             })
+        if len(out) - previous != len(items):
+            # Keep usable entries, but never claim a complete count after discarding malformed rows.
+            unavailable.append(problem)
     return out, unavailable
 
 

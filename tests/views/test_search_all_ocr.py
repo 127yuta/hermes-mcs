@@ -8,6 +8,7 @@ import pytest
 import attachment_ocr
 import local_chat_view
 import sql_deadline
+from mcs_util import search_fold
 
 
 @pytest.fixture(autouse=True)
@@ -77,6 +78,47 @@ def test_a_term_written_only_in_an_ocr_attachment_is_found(view):
 def test_chat_body_hits_are_unaffected(view):
     result = local_chat_view.search_all(view, None, "合成の本文")
     assert [hit["source"] for hit in result["items"]] == ["chat"]
+
+
+def test_search_all_stops_after_one_extra_match_and_folds_only_visible_rows(view, monkeypatch):
+    view.db.executescript("""
+        INSERT INTO patients VALUES(2, '合成 範囲外', 0, 'complete', NULL, -1);
+        INSERT INTO patients VALUES(3, '合成 失効', 0, 'complete', 'access_revoked', -1);
+        INSERT INTO messages VALUES(2, 25, '', '', 205, '範囲外', 'full', NULL);
+        INSERT INTO messages VALUES(3, 24, '', '', 204, '失効', 'full', NULL);
+        INSERT INTO messages VALUES(1, 23, '', '', 203, '削除', 'deleted', NULL);
+        INSERT INTO messages VALUES(1, 22, '', '', 202, '資料　ＡＢＣ１２３とﾊﾟﾀｰﾝ', 'full', NULL);
+        INSERT INTO messages VALUES(1, 21, '', '', 202, '資料 ABC123とパターン', 'full', NULL);
+        INSERT INTO messages VALUES(1, 30, '', '', NULL, '時刻不明 ABC123とパターン', 'full', NULL);
+    """)
+    checked = []
+    check = local_chat_view._contains_search_terms
+
+    def record(text, terms):
+        checked.append(text)
+        return check(text, terms)
+
+    monkeypatch.setattr(local_chat_view, "_contains_search_terms", record)
+    result = local_chat_view.search_all(view, {1, 3}, "abc１２３ パターン abc123", limit=1)
+    assert checked == ["資料　ＡＢＣ１２３とﾊﾟﾀｰﾝ", "資料 ABC123とパターン"]
+    assert result["truncated"] and [r["message_id"] for r in result["items"]] == [22]
+    assert result["items"][0]["match_text"] == "ＡＢＣ１２３"
+    all_hits = local_chat_view.search_all(view, {1, 3}, "パターン", limit=3)
+    assert [r["message_id"] for r in all_hits["items"]] == [22, 21, 30]
+    assert not all_hits["truncated"]
+    # A legacy sentinel and NULL share the same final position, ordered by message ID.
+    view.db.execute("UPDATE messages SET posted_at_ts=? WHERE message_id=21", (-(2**63),))
+    tied = local_chat_view.search_all(view, {1, 3}, "パターン", limit=2)
+    assert [r["message_id"] for r in tied["items"]] == [22, 30]
+    assert tied["truncated"]
+
+
+def test_search_preprocessing_agrees_with_original_nfkc_and_casefold():
+    text = "　".join(chr(cp) for cp in range(0xFF01, 0xFF5F)) + "Ａ\u030a ﾊﾟ カ\u3099 ㎎ ① ß"
+    expected = search_fold(text)
+    assert local_chat_view._contains_search_terms(text, [expected])
+    assert not local_chat_view._contains_search_terms(text, [expected + "!"])
+    assert not local_chat_view._contains_search_terms(b"not text", ["text"])
 
 
 def test_archived_or_forbidden_patients_stay_out(view):

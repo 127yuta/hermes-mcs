@@ -6,7 +6,7 @@ from patient_name_search import matches_patient, patient_name_key
 import patient_channels
 
 
-def people(view, allowed, hc, *, query="", patient_ids=None, partial_id=False,
+def people(view, allowed, hc, *, query="", patient_ids=None, schedule_patients=None, partial_id=False,
            sort="name", filters=(), station=""):
     """Unified patient rows without joining the two databases.
 
@@ -116,7 +116,8 @@ def people(view, allowed, hc, *, query="", patient_ids=None, partial_id=False,
                     row["activity"]["waiting"] = info["_waiting"] if info["_waiting_known"] else None
     # The schedule belongs to the care-board record, never to a room. Several
     # residents can share one room and a held link can be reassigned later.
-    visible = [row["patient_id"] for row in rows if row["ledger"]]
+    visible = [row["patient_id"] for row in rows if row["ledger"]
+               and (schedule_patients is None or row["patient_id"] in schedule_patients)]
     if visible:
         dates = homecare_visits.next_planned_dates(hc, homecare_visits.site_today(), visible)
         for row in rows:

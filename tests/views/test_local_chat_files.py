@@ -114,6 +114,11 @@ def test_upload_is_refused_for_a_patient_outside_the_launch_scope(ledger):
 
 def test_upload_rejects_incomplete_files_and_ambiguous_headers(ledger):
     path, actor, patient = ledger
+    for value, expected in (("²", 411), ("9" * 5000, 413)):
+        obj, sent, _, _ = _handler(path, actor, body=b"{}")
+        obj.headers.replace_header("Content-Length", value)
+        local_chat_files.upload(obj, "")
+        assert sent == [(expected,)] and obj.rfile.tell() == 0
     fields = {"patient_id": patient, "kind": "document", "title": "合成", "taken_on": ""}
     text = json.dumps(fields).encode()
     for header in [b"[]", b"\xff", json.dumps({**fields, "actor": actor}).encode(),
@@ -192,6 +197,26 @@ def test_verified_attachment_stream_stops_at_the_verified_length(tmp_path):
     body = local_chat_files._AttachmentBody(fd, 4)
     assert body.read(10) == b"1234" and body.read(10) == b""
     body.close()
+
+
+def test_hidden_and_missing_file_ids_have_the_same_http_response(ledger):
+    path, actor, patient = ledger
+    db = homecare_store.connect(path, REGISTRY.modules)
+    try:
+        file_id = homecare_files.add(db, {"patient_id": patient, "kind": "document", "title": "合成"},
+                                     _jpeg(), actor=actor)["file_id"]
+    finally:
+        db.close()
+    for method, route in (("GET", "file"), ("POST", "file.withdraw")):
+        answers = []
+        for target in (file_id, file_id + 1):
+            obj, _, jsoned, _ = _handler(path, actor, allowed={11})
+            obj.server.snapshot = path.parent / "unused"
+            obj.server.route_settings = None
+            hc.handle(obj, method, route, query=f"id={target}", body={"id": target, "actor": actor})
+            answers.append(jsoned[0])
+        assert answers[0] == answers[1]
+        assert answers[0][0] == 400 and answers[0][1]["error"] == "not_found"
 
 
 def test_a_short_stream_closes_the_connection_instead_of_desynchronizing_it():

@@ -195,6 +195,11 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                                     diagnostics["unsent_worker_wait"] = True
                                 if parked:
                                     diagnostics["unsent_parked"] = True
+                            else:
+                                # A capacity wait, deadline or unproven refusal on any
+                                # member breaks the run. A partial assessment reports
+                                # only the first cause, not every held member.
+                                diagnostics["unsent_settled"] = False
                             raise
                         finally:
                             if llm_timing is not None:

@@ -992,9 +992,14 @@ function routeCard(date) {
       }
       if (!plan.stops.length) result.append(el("p", "ルートに入れられる予定の訪問がありません。"));
       if (plan.invalid_round_visits?.length) result.append(el("p", `巡回先と入居先が異なるか、巡回内で重複している訪問が${plan.invalid_round_visits.length}件あり、ルートから外しました。巡回の一覧を確認してください。`, "state-note"));
-      if (plan.unscheduled.length) result.append(el("p", `予定の時刻の前後15分に着けない訪問が${plan.unscheduled.length}件あり、ルートに入れていません。時刻か担当を見直してください。`, "state-note"));
+      if (plan.unscheduled.length) result.append(el("p", `ルートに組み込めなかった訪問が${plan.unscheduled.length}件あります。担当や訪問時刻を見直してください。時刻指定がある場合は、予定の前後15分以内に訪問を始める条件で計算します。`, "state-note"));
       if (plan.unlocated.length) result.append(el("p", `住所から場所を1か所に決められなかった訪問が${plan.unlocated.length}件あり、ルートに入れていません。施設や患者の住所を台帳で番地まで確かめてください。`, "state-note"));
-    } catch (error) {if (current === request) result.replaceChildren(el("p", error.message, "state-note"));}
+    } catch (error) {
+      if (current !== request) return;
+      const message = error.code === "project_not_allowed" ? "患者の閲覧範囲が変わりました。訪問一覧を読み直してからルートを作成してください。"
+        : error.code === "outcome_unknown" ? "ルートの計算結果を受け取れませんでした。通信状態を確認してください。" : error.message;
+      result.replaceChildren(el("p", message, "state-note"));
+    }
     finally {if (current === request) make.disabled = false;}
   };
   const select = staffPick.querySelector("select");

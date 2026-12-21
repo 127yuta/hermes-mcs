@@ -309,23 +309,28 @@ def _pair_rows(store, mid):
                             (mid,)).fetchall()
 
 
-def _thread_with_an_older_parent(store, cfg):
+def _thread_with_an_older_parent(store, cfg, *, status="PASS"):
     """A finished generation-1 thread: a parent three hours old and two newer replies.
 
     Every body is the testkit's BODY, which carries the fixed evidence the
-    stub extractor and summarizer return, so each post's pair PASSes (a
-    NEEDS_REVIEW pair would be an unrelated hold the replay leaves alone)."""
+    stub extractor and summarizer return. Without a judge the same inputs
+    produce verified SKIPPED pairs."""
     from datetime import datetime, timedelta
-    from semantic_testkit import _message
+    from semantic_testkit import _FakeJev, _message
     from site_time import JST
+    from unittest.mock import patch
     parent_at = (datetime.now(JST) - timedelta(hours=3)).isoformat()
     store.save_messages([_message(1, posted_at=parent_at), _message(2, parent=1), _message(3, parent=1)],
                         project_id=1, semantic=True)
-    _drain(store, cfg)
+    if status == "SKIPPED":
+        with patch.object(_FakeJev, "api_key", "", create=True), patch.object(semantic_jev, "api_key", return_value=None):
+            _drain(store, cfg)
+    else:
+        _drain(store, cfg)
     assert _job(store)["state"] == "done"
     for mid in (1, 2, 3):
         audit = [row for row in _pair_rows(store, mid) if row["kind"] == "semantic_audit"][-1]
-        assert json.loads(audit["meta"])["audit_status"] == "PASS", mid
+        assert json.loads(audit["meta"])["audit_status"] == status, mid
 
 
 def _bump_with_a_two_hour_window(monkeypatch):
@@ -335,12 +340,13 @@ def _bump_with_a_two_hour_window(monkeypatch):
     monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
 
 
-def test_a_generation_only_replay_redoes_the_recent_replies_and_keeps_the_older_parent(store, monkeypatch):
+@pytest.mark.parametrize("status", ["PASS", "SKIPPED"])
+def test_a_generation_only_replay_redoes_the_recent_replies_and_keeps_the_older_parent(store, monkeypatch, status):
     """#1241: the job covers the whole thread, but a generation-only replay
     redoes only the posts it names; the older parent's audited pair stays as is."""
     cfg = _cfg(loop_mode="off")
     monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
-    _thread_with_an_older_parent(store, cfg)
+    _thread_with_an_older_parent(store, cfg, status=status)
     parent_pair = _pair_rows(store, 1)
     assert parent_pair and all(semantic_summary_chunks.META_KEY not in json.loads(row["meta"])
                                for row in parent_pair)
@@ -360,6 +366,23 @@ def test_a_generation_only_replay_redoes_the_recent_replies_and_keeps_the_older_
     # the kept parent is not queued again
     _settle(store, cfg)
     assert _job(store)["state"] == "done"
+
+
+def test_a_skipped_parent_whose_receipt_no_longer_verifies_is_regenerated(store, monkeypatch):
+    """#1246: a recorded skip alone cannot authorize keeping the pair."""
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _thread_with_an_older_parent(store, cfg, status="SKIPPED")
+    _bump_with_a_two_hour_window(monkeypatch)
+    _settle(store, cfg)
+    assert json.loads(_job(store)["payload"])["summary_redo_targets"] == [2, 3]
+    with store.db:
+        store.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.code_checks') "
+                         "WHERE message_id=1 AND kind='semantic_audit'")
+    _drain(store, cfg)
+    assert _job(store)["state"] == "done"
+    parent = [r for r in _pair_rows(store, 1) if r["kind"] == "semantic_summary"]
+    assert [semantic_summary_chunks.row_generation(json.loads(r["meta"])) for r in parent] == [1, 2]
 
 
 def test_a_generation_only_replay_keeps_the_kept_posts_projections(store, monkeypatch):

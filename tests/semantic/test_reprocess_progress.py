@@ -213,7 +213,8 @@ def test_adoption_waits_while_the_drain_holds_a_full_reprocess_backlog(store, mo
     assert _job(store, 3) is not None
 
 
-def test_legacy_quiet_jobs_the_drain_never_selects_do_not_fill_the_backlog(store, monkeypatch):
+@pytest.mark.parametrize('was_arrival', [False, True])
+def test_legacy_quiet_jobs_the_drain_never_selects_do_not_fill_the_backlog(store, monkeypatch, was_arrival):
     """Only the bulk walk re-seeds a legacy notification-free job; counting it
     as backlog would stop that walk for good."""
     from inference_version import LEGACY_VERSION, VERSION_KEY
@@ -225,13 +226,37 @@ def test_legacy_quiet_jobs_the_drain_never_selects_do_not_fill_the_backlog(store
         row = _job(store, mid)
         payload = json.loads(row['payload'])
         payload[VERSION_KEY] = LEGACY_VERSION
-        payload.pop('eligible', None)
+        if was_arrival:
+            payload['eligible'] = True  # a quiet re-seed keeps the old priority flag
+        else:
+            payload.pop('eligible', None)
         with store.db:
             store.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
                              (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
     assert semantic_reprocess._reprocess_backlog(store.db, time.time() + 1) == 0
     resumed = drain.reprocess_step(store, UNCAPPED, limit=2)
     assert 'cap_backlog' not in resumed and resumed['processed'] > 0
+
+
+def test_only_a_real_legacy_arrival_remains_selectable_before_its_upgrade(store):
+    from inference_version import LEGACY_VERSION, VERSION_KEY
+    from semantic_due_selection import selectable_version_sql
+    for mid in (1, 2):
+        _save(store, mid)
+    drain.reprocess_step(store, UNCAPPED, limit=2)
+    for mid in (1, 2):
+        row = _job(store, mid)
+        payload = json.loads(row['payload'])
+        payload.update({VERSION_KEY: LEGACY_VERSION, 'eligible': True})
+        if mid == 2:
+            payload.pop('notification_free')
+            payload.pop('reprocess_only')
+        with store.db:
+            store.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                             (json.dumps(payload), row['job_id']))
+    rows = store.db.execute("SELECT message_id FROM fetch_jobs WHERE kind='semantic' AND "
+                            + selectable_version_sql()).fetchall()
+    assert [r[0] for r in rows] == [2]
 
 
 def _stale_done(store, mid):
@@ -266,6 +291,38 @@ def test_a_full_backlog_holds_only_the_bulk_walk(store, monkeypatch):
     report = drain.reprocess_step(store, capped, limit=4)
     assert report['status'] == 'cap_waiting' and report['processed'] == 0
     assert _job(store, 5)['state'] == 'done'
+
+
+@pytest.mark.parametrize('cap', ['patient', 'global', 'older_bookmark'])
+def test_verification_resumes_new_work_after_midnight_without_reporting_a_stall(store, monkeypatch, cap):
+    """A job can become stale after seeding has consumed the day's allowance."""
+    now = time.time()
+    midnight = semantic_reprocess._reprocess_next_day(now)
+    monkeypatch.setattr(time, 'time', lambda: now)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2 if cap == 'global' else 0,
+               reprocess_patient_daily_limit=0 if cap == 'global' else 2)
+    for mid in (1, 2):
+        _save(store, mid)
+    assert drain.reprocess_step(store, cfg, limit=8)['phase'] == 'verify'
+    if cap == 'older_bookmark':
+        assert _finish_round(store, cfg)['phase'] == 'waiting'
+        with drain._sched_update(store) as sched:
+            progress = sched['inference_reprocess']
+            progress['coverage']['counts'] = {'pending': 1, 'cap_deferred': 1}
+    _stale_done(store, 1)
+    for _ in range(2):
+        wait = drain.reprocess_step(store, cfg, limit=8)
+        assert wait['status'] == 'cap_waiting' and wait['cap_wait_until'] == midnight
+        assert wait['remaining_stages'] == ['reprocess_cap_window']
+        assert wait['cap_total'] == 2 and _job(store, 1)['state'] == 'done'
+        if cap != 'global':
+            assert wait['cap_resume_filter'] == {'1': 1}
+        assert _idle(store) is None
+    now = midnight
+    resumed = drain.reprocess_step(store, cfg, limit=8)
+    assert resumed['cap_total'] == 1 and _job(store, 1)['state'] == 'pending'
+    assert 'cap_resume_filter' not in resumed
+    assert 'cap_deferred' not in _finish_round(store, cfg)['coverage']['counts']
 
 
 def test_patient_cap_resumes_only_deferred_patients_from_their_own_posts(store, monkeypatch):

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import csv
-from datetime import date, timedelta
 import hashlib
 import json
 import re
@@ -15,7 +14,7 @@ import homecare_records as records
 from homecare_store import Conflict, audit, read_snapshot, transaction
 from mcs_util import positive
 from patient_name_search import patient_name_key
-import pharmacy_prescriptions as prescriptions
+import pharmacy_recent
 from pharmacy_staff import require_master_editor
 
 KIND_CREATE = "pharmacy.usage-preset.create"
@@ -34,12 +33,7 @@ MAX_LINES = 500
 MAX_LINE = 100
 MAX_QUERY = 150
 LIMIT = 20
-RECENT_DAYS = 90
-# The use counts read the prescription lines of 90 days; they are kept this long per ledger and day.
-RECENT_SECONDS = 300
 _KATAKANA_ONLY = re.compile(r"[\u30a1-\u30fa\u30fc]+")
-_clock = time.monotonic
-_RECENT: dict = {}  # (ledger file, first day) -> (read at, {usage key: prescriptions using it})
 
 
 def _key(text):
@@ -180,58 +174,33 @@ def _order_digest(rows):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def _ledger_file(db):
-    return next((row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"), "")
-
-
-def _today(today):
-    if today is None:
-        import homecare_visits  # deferred: the site's calendar day only matters for the recent window
-        today = date.fromisoformat(homecare_visits.site_today())
-    return today
-
-
-def _days(today):
-    """The first day of the recent window and today: a prescription dated after today is still to come."""
-    today = _today(today)
-    return (today - timedelta(days=RECENT_DAYS - 1)).isoformat(), today.isoformat()
-
-
-def use_counts(db, *, today=None):
-    """{usage key: effective prescriptions of the last 90 days using it}, kept five minutes per ledger and day."""
-    first_day, last_day = _days(today)
-    key = (_ledger_file(db), first_day)
-    kept = _RECENT.get(key)
-    if kept is not None and _clock() - kept[0] < RECENT_SECONDS:
-        return kept[1]
+def _usage_counts(db, where, args):
     users: dict = {}
     for prescription_id, usage in db.execute(
             "SELECT DISTINCT l.prescription_id, l.usage FROM pharmacy_prescription_lines l "
             "JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
-            f"WHERE p.{prescriptions.EFFECTIVE} AND p.issued_on BETWEEN ? AND ? AND l.usage<>''", (first_day, last_day)):
+            f"WHERE {where} AND l.usage<>''", args):
         usage_key = _key(usage)
         if usage_key:
             users.setdefault(usage_key, set()).add(prescription_id)
-    counts = {usage_key: len(ids) for usage_key, ids in users.items()}
-    # This ledger's older days and any expired set are dropped when the set is read again.
-    now = _clock()
-    for entry, (read_at, _) in list(_RECENT.items()):
-        if entry[0] == key[0] or now - read_at >= RECENT_SECONDS:
-            _RECENT.pop(entry, None)
-    _RECENT[key] = (now, counts)
-    return counts
+    return {usage_key: len(ids) for usage_key, ids in users.items()}
 
 
-def listing(db, *, today=None):
+def use_counts(db, *, today=None, patients=None):
+    """Usage keys and the number of distinct visible prescriptions containing each one."""
+    return dict(pharmacy_recent.counts(db, _usage_counts, today=today, patients=patients))
+
+
+def listing(db, *, today=None, patients=None):
     """Every preset, removed ones last, with its use in the last 90 days and the digest a reorder sends back."""
     rows = _ordered(db)
-    counts = use_counts(db, today=today)
+    counts = use_counts(db, today=today, patients=patients)
     items = [{**{field: row[field] for field in LIST_FIELDS},
               "use_count": counts.get(_key(row["text"]), 0)} for row in rows]
     return {"items": items, "digest": _order_digest(rows)}
 
 
-def reorder(db, ids, digest, *, actor, today=None):
+def reorder(db, ids, digest, *, actor, today=None, patients=None):
     """Put the active presets in the order given; the order the screen showed must still be the current one."""
     with transaction(db):
         require_master_editor(db, actor)
@@ -249,7 +218,7 @@ def reorder(db, ids, digest, *, actor, today=None):
             db.execute("UPDATE pharmacy_usage_presets SET sort_order=?,version=version+1,updated_at=?,updated_by=? "
                        "WHERE preset_id=? AND sort_order<>?", (order, now, actor, preset_id, order))
         audit(db, actor, KIND_REORDER, 0, {"order": active}, {"order": ids})
-        return listing(db, today=today)
+        return listing(db, today=today, patients=patients)
 
 
 # ---- candidates for one usage field ----

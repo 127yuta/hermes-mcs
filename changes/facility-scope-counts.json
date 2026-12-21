@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "対象患者が約500人のときに施設一覧を開けない問題を修正",
+  "summary": "表示範囲を限定したとき、一部の環境で施設一覧の読み込みに失敗する問題を修正しました。入居者数と不在者数は、一覧に表示する入居記録のうち、当日に有効なものから集計します。入居予定の患者は当日の人数に含めません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["対象患者の一覧を施設ごとの集計にも再利用します。"],
+  "refs": ["mcs/homecare/core/homecare_facilities.py", "tests/homecare/test_office_scope_filtering.py"]
+}

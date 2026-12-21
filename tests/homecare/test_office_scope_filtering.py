@@ -7,6 +7,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_facilities as facilities
 import homecare_links as links
 import homecare_meetings as meetings
 import homecare_records as records
@@ -296,6 +297,22 @@ def test_facilities_drop_out_of_scope_residents(world):
     assert office["residents"] == 2
 
 
+def test_facility_counts_use_visible_current_stays_under_sqlite_limit(world):
+    db, actor, inside, outside = world
+    facility = facilities.create_facility(db, {"name": "合成ホーム"}, actor=actor)["facility_id"]
+    for pid, day in ((inside, "2026-01-01"), (outside, "2026-12-01")):
+        facilities.start_residency(db, {"patient_id": pid, "facility_id": facility, "started_on": day}, actor=actor)
+    db.execute("INSERT INTO patient_absences(patient_id,kind,started_on,created_at,updated_at) "
+               "VALUES(?,'hospital','2026-02-01',0,0)", (inside,))
+    db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+    patients = {inside, outside, *range(1000, 1498)}
+    row, = facilities.list_facilities(db, today="2026-06-01", patients=patients)
+    assert len(row["residencies"]) == 2
+    assert row["residents"] == row["absent"] == 1
+    row, = facilities.list_facilities(db, today="2026-06-01", patients=patients - {inside})
+    assert row["residents"] == row["absent"] == 0
+
+
 def test_visit_proposal_refuses_patients_outside_the_launch_scope(world):
     """#1206: the patients list key is invisible to the central scan; the launch scope is enforced
     on every proposed patient, separately from the display filter."""
@@ -461,6 +478,30 @@ def test_schedule_checks_hide_out_of_scope_findings(world):
     assert {inside, outside} <= office_patients, "事業所全体では両患者の指摘が出る"
 
 
+def test_handover_counts_match_visible_patients_and_visits(world):
+    import homecare_handovers as handovers
+    import homecare_recipient_schedules as schedules
+
+    db, actor, inside, outside = world
+    day = visits.site_today()
+    month = day[:7]
+    facility = facilities.create_facility(db, {"name": "合成ホーム"}, actor=actor)["facility_id"]
+    for pid in (inside, outside):
+        _visit(db, actor, pid, day)
+        facilities.start_residency(db, {"patient_id": pid, "facility_id": facility, "started_on": day}, actor=actor)
+        schedules.issue(db, REGISTRY, "patient", pid, month, actor=actor)
+
+    def changed(allowed):
+        return _read(db, "handover-changed", {"month": month}, allowed)["handovers"]
+
+    assert [changed(scope)["unrecorded_count"] for scope in ({11}, {12}, set(), None)] == [1, 1, 0, 2]
+    handovers.record(db, REGISTRY, {"recipient_type": "facility", "recipient_id": facility,
+                                    "month": month, "method": "hand", "handed_on": day}, actor=actor)
+    _visit(db, actor, outside, day)
+    assert changed({11})["changed"][0]["differences"]["count"] == 1
+    assert changed(None)["changed"][0]["differences"]["count"] == 3
+
+
 def test_handover_changed_drops_out_of_scope_patient_rows(world):
     """#1206: handover-changed compares office-wide but displays patient rows only in scope,
     like recipient-schedule-stale."""
@@ -516,6 +557,43 @@ def test_visit_batch_items_drop_out_of_scope_rows(world):
     assert office_plan["digest"] is not None
 
 
+def test_batch_history_and_counts_share_the_visit_scope(world):
+    import homecare_visit_batches as batches
+    db, actor, inside, outside = world
+
+    def create(patients):
+        ops = [{"op": "create", "values": {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                           "visit_date": day, "status": "planned"}} for pid, day in patients]
+        return batches.apply(db, REGISTRY, "core.series", ops, actor=actor, source={"patients": patients},
+                             request_key=f"synthetic-{len(ops)}")["batch"]
+
+    mixed = create([(outside, "2026-01-02"), (inside, "2026-01-03")])
+    hidden = create([(outside, "2026-01-02")])
+    params = {"id": str(mixed["batch_id"])}
+    visible_id = mixed["items"][1]["visit_id"]
+    assert _read(db, "visit-batches", {"date": "2026-01-02"}, {11})["items"] == []
+    row, = batches.list_batches(db, patients={inside}, limit=1)
+    assert row["batch_id"] == mixed["batch_id"] and row["item_count"] == 1
+    assert row["source_json"] is None and row["request_key"] is None
+    assert len(_read(db, "visit-batches", {}, None)["items"]) == 2
+    assert _read(db, "visit-batches", {}, set())["items"] == []
+    assert not _read(db, "history/batch", {"id": str(hidden["batch_id"])}, {11})["entries"]
+    with pytest.raises(ValueError, match="not_found"):
+        _read(db, "visit-batch", {"id": str(hidden["batch_id"])}, {11})
+    plan = _read(db, "visit-batch", {**params, "plan": "1"}, {11})
+    assert plan["digest"] is None and plan["batch"]["source_json"] is None
+    assert plan["items"][0]["item_order"] == plan["batch"]["items"][0]["item_order"] == 1
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.write(db, "visit-batch.revert", {"id": mixed["batch_id"], "actor": actor},
+                           registry=REGISTRY, allowed={11}, mcs_patients=lambda: ROOMS)
+    batches.revert(db, REGISTRY, mixed["batch_id"], actor=actor)
+    history = _read(db, "history/batch", params, {11})
+    assert history["visits"] == [visible_id]
+    fields = {f["field"]: f["after"] for entry in history["entries"] for f in entry["fields"]}
+    assert fields["count"] == 1 and fields["visit_ids"] == fields["reverted_items"] == [visible_id]
+    assert len(_read(db, "history/batch", params, None)["visits"]) == 2
+
+
 def test_in_scope_patient_recipient_documents_still_work(world):
     db, actor, inside, outside = world
     month = TODAY[:7]
@@ -538,12 +616,29 @@ def test_in_scope_patient_recipient_documents_still_work(world):
 
 def test_patient_rows_annotate_launch_scope_only_in_restricted_launches(world):
     db, actor, inside, outside = world
+    unlinked = records.create(db, "patient", {"name": "合成 未連携", "phone": "000", "birth_date": "2000-01-01"},
+                              actor=actor, registry=REGISTRY)["patient_id"]
+    for pid in (inside, outside, unlinked):
+        _visit(db, actor, pid, "2099-01-02")
     rows = _read(db, "patients", {}, {11})["items"]
     by_id = {row["patient_id"]: row for row in rows}
     assert by_id[inside]["in_launch_scope"] is True
     assert by_id[outside]["in_launch_scope"] is False
+    assert by_id[inside]["phone"] and by_id[inside]["next_visit"]
+    for params in ({}, {"directory": "1"}, {"choices": "1"}):
+        limited = {row["patient_id"]: row for row in _read(db, "patients", params, {11})["items"]}
+        for pid in (outside, unlinked):
+            row = limited[pid]
+            assert row["in_launch_scope"] is False and not row.get("next_visit")
+            assert set(row) <= {"patient_id", "name", "kana", "status", "in_launch_scope",
+                                "project_id", "next_visit", "mcs_state"}
+    assert _read(db, "link-candidates", {}, {11})["patients"][0]["birth_date"] is None
+    assert _read(db, "participation", {}, {11})["unlinked"][0]["next_visit"] is None
     office = _read(db, "patients", {}, None)["items"]
     assert all("in_launch_scope" not in row for row in office), "事業所全体の応答は変わらない"
+    assert all(row["phone"] and row["next_visit"] for row in office)
+    assert _read(db, "link-candidates", {}, None)["patients"][0]["birth_date"] == "2000-01-01"
+    assert _read(db, "participation", {}, None)["unlinked"][0]["next_visit"]
 
 
 def test_patients_clause_stays_under_sqlite_bind_limit():

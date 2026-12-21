@@ -2,9 +2,11 @@
 import base64
 import binascii
 from collections import Counter
+from contextlib import closing
 from functools import cached_property
 import hashlib
 import hmac
+from itertools import islice
 import json
 import math
 import os
@@ -13,9 +15,10 @@ import secrets
 import sqlite3
 import time
 
-from mcs_contract import project_url
+from mcs_contract import project_url, valid_id
 import generation_store
 from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_search_fold
+from mcs_util import search_fold
 from message_metadata import flags, mentions_own_station
 from notify_preview import extraction_failures
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
@@ -249,20 +252,22 @@ def directory_activity(view, allowed, rooms, pairs, *, sort, filters, station, m
 
 
 def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station="", focus=None,
-             homecare_db=None, partial_id=False, deadline=None):
+             homecare_db=None, partial_id=False, deadline=None, pipeline_scope=_MISSING):
     """The launch scope's patients, sorted before paging by activity, waiting work, or name.
 
     With a monotonic ``deadline`` the read's statements are interrupted once it passes and the whole read
     raises ReadDeadline: an interrupted row may have degraded to a failed state, so no part of it is answered.
     Failed reads are never kept for the generation, so a later read starts again."""
+    if pipeline_scope is _MISSING:
+        pipeline_scope = allowed
     if deadline is None:
         return _patients(view, allowed, query=query, cursor=cursor, sort=sort, filters=filters, station=station,
-                         focus=focus, homecare_db=homecare_db, partial_id=partial_id)
+                         focus=focus, homecare_db=homecare_db, partial_id=partial_id, pipeline_scope=pipeline_scope)
     import sql_deadline
     sql_deadline.stop_at(view.db, deadline, clock=time.monotonic)
     try:
         result = _patients(view, allowed, query=query, cursor=cursor, sort=sort, filters=filters, station=station,
-                           focus=focus, homecare_db=homecare_db, partial_id=partial_id)
+                           focus=focus, homecare_db=homecare_db, partial_id=partial_id, pipeline_scope=pipeline_scope)
     except sqlite3.OperationalError:
         if time.monotonic() >= deadline:
             raise ReadDeadline() from None
@@ -274,7 +279,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     return result
 
 
-def _patients(view, allowed, *, query, cursor, sort, filters, station, focus, homecare_db, partial_id):
+def _patients(view, allowed, *, query, cursor, sort, filters, station, focus, homecare_db, partial_id, pipeline_scope):
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
     filters = set(filters or ())
@@ -326,7 +331,7 @@ def _patients(view, allowed, *, query, cursor, sort, filters, station, focus, ho
     page["items"] = [_patient(view, row, signals, settings, pairs) for row in page["items"]]
     if focus is not None:
         page["focused"] = _patient(view, pinned, signals, settings, pairs) if pinned is not None else None
-    return {"snapshot": view.meta, "pipeline": _pipeline_status(view), **page}
+    return {"snapshot": view.meta, "pipeline": _pipeline_status(view, pipeline_scope), **page}
 
 
 def _reply_counts_expire(view):
@@ -357,6 +362,11 @@ def _valid_waiting_reply_projects(view, ids, digest, now):
     return valid
 
 
+def _fresh_reply_entry(generation, key, now):
+    entry = generation_store.get(generation, key)
+    return entry if entry is not None and now < entry[1] else None
+
+
 def _live_waiting_reply_table(view, ids, settings, now):
     """One-call temp table of live reply waiting counts for patients without usable stored rows.
 
@@ -370,12 +380,16 @@ def _live_waiting_reply_table(view, ids, settings, now):
     missing = sorted(set(ids) - _valid_waiting_reply_projects(view, ids, digest, now))
     if not missing:
         return False
+    # Read hits before inserting misses. In project order a list slightly larger
+    # than the cache can evict every next hit, rebuilding the whole list on each page.
+    generation = _generation_id(view)
+    missing.sort(key=lambda pid: _fresh_reply_entry(generation, ("reply-counts", pid, settings[1]), now) is None)
     rows = []
     for project in missing:
         replies = _replies(view, project, settings, judge_analysis=False)
         if type(replies.get("not_found")) is int and type(replies.get("unknown")) is int:
             rows.append((project, replies["not_found"] + replies["unknown"]))
-    view.db.execute("DROP TABLE IF EXISTS live_reply_waiting")
+    view.db.execute("DROP TABLE IF EXISTS temp.live_reply_waiting")
     view.db.execute("CREATE TEMP TABLE live_reply_waiting(project_id INTEGER PRIMARY KEY,waiting INTEGER NOT NULL)")
     view.db.executemany("INSERT INTO live_reply_waiting(project_id,waiting) VALUES(?,?)", rows)
     return True
@@ -507,7 +521,7 @@ def _health_signature(live=True):
     return st.st_mtime_ns, st.st_size, st.st_ino
 
 
-def _collector_health():
+def _collector_health(allowed=None):
     """The collector's own verdict of its last run from data/health.json, or None when absent or unreadable.
 
     Every tick writes it, a failed one too (a lapsed MCS login, a collection error), while a failed tick
@@ -524,29 +538,30 @@ def _collector_health():
     status = health.get("run_status")
     collection = health.get("collection")
 
-    def count(value):
-        return value if type(value) is int and 0 <= value < 2**31 else None
+    def room_count(value):
+        if not isinstance(value, list):
+            return None
+        return len({pid for pid in value if valid_id(pid) and (allowed is None or pid in allowed)})
 
-    def length(value):
-        return len(value) if isinstance(value, list) else None
+    incomplete = health.get("incomplete_projects")
+    missing = room_count(incomplete)
+    rechecking = health.get("collection_detail") == "missing_rooms_rechecking"
+    # Only this specific verdict proves the gap consists entirely of
+    # missing rooms. Other gaps can be global and must stay visible.
+    if (allowed is not None and collection == "incomplete" and rechecking and missing == 0
+            and incomplete and all(valid_id(pid) for pid in incomplete) and not health.get("coverage_stalled")):
+        collection = "ok"
     return {"run_state": status if type(status) is str and len(status) <= 32 else "unknown",
             "run_at": _finite_time(health.get("at")),
             "collection": collection if collection in ("ok", "incomplete") else None,
-            # The breakdown of "incomplete": rooms left unread, rooms whose history stalled, and
-            # rooms gone from MCS's list that the collector is still re-checking (frontier_retry).
-            "incomplete_rooms": length(health.get("incomplete_projects")),
-            "stalled_rooms": length(health.get("coverage_stalled")),
+            # These rooms are no longer retried, even with an otherwise healthy collection.
+            "review_rooms": room_count(health.get("frontier_review")) or 0,
             # Every unread room is one being re-checked when the collector says so; its waiting
             # count (frontier_waiting) misses a room whose re-check is due but not read this run.
-            "missing_rechecking": (length(health.get("incomplete_projects"))
-                                   if health.get("collection_detail") == "missing_rooms_rechecking"
-                                   else count(health.get("frontier_waiting"))),
-            # Set by the collector only when this very run read the rooms and its sole gap was
-            # rooms gone from MCS's list; a carried-over count or a stopped run never sets it.
-            "rechecking_only": health.get("collection_detail") == "missing_rooms_rechecking"}
+            "missing_rechecking": missing if rechecking else None}
 
 
-def _pipeline_status(view):
+def _pipeline_status(view, allowed=None):
     """Collection and analysis freshness for the compact status line.
 
     Times, counts and state labels only — never a post's or a patient's content. The data times and
@@ -560,17 +575,18 @@ def _pipeline_status(view):
     """
     gen = _generation_id(view)
     cfg, settings_sig = _settings()
-    key = _pipeline_key(getattr(view, "path", None), settings_sig)
+    scope = None if allowed is None else frozenset(allowed)
+    key = _pipeline_key(getattr(view, "path", None), settings_sig, scope)
     cached = generation_store.get(gen, key, _MISSING)
     if cached is not _MISSING:
         return cached
-    health = _collector_health() if key[1] is not None else None
+    health = _collector_health(scope) if key[1] is not None else None
     # The analysis half depends on the settings (processing and its result readers on or off), so a
     # changed setting reads the queues again within the same generation.
-    base_key = ("pipeline-snapshot-v3", settings_sig)
+    base_key = ("pipeline-snapshot-v4", settings_sig, scope)
     base = generation_store.get(gen, base_key, _MISSING)
     if base is _MISSING:
-        base, complete = _snapshot_pipeline(view, cfg)
+        base, complete = _snapshot_pipeline(view, cfg, scope)
         if not complete:
             # An interrupted (deadline) or failed read is answered as unknown but never kept,
             # so a later request of the same generation reads again.
@@ -580,26 +596,27 @@ def _pipeline_status(view):
     return generation_store.set_bounded(gen, key, result, group="pipeline-status", limit=4)
 
 
-def probe_pipeline_status(generation_id, open_view, snapshot_path):
+def probe_pipeline_status(generation_id, open_view, snapshot_path, *, allowed=None):
     """The status line for the periodic generation probe, which carries no patient data.
 
     A failed run changes only the collector's health record, not the published generation, so a screen
     left open learns of it here. The cached answer of this generation and health record is returned
     without opening the snapshot; ``open_view()`` runs only when it is missing. None when the snapshot
     opened is no longer ``generation_id``."""
-    cached = generation_store.get(generation_id, _pipeline_key(snapshot_path, _settings()[1]), _MISSING)
+    scope = None if allowed is None else frozenset(allowed)
+    cached = generation_store.get(generation_id, _pipeline_key(snapshot_path, _settings()[1], scope), _MISSING)
     if cached is not _MISSING:
         return cached
     view = open_view()
     try:
-        return _pipeline_status(view) if _generation_id(view) == generation_id else None
+        return _pipeline_status(view, scope) if _generation_id(view) == generation_id else None
     finally:
         view.close()
 
 
-def _pipeline_key(snapshot_path, settings_sig):
+def _pipeline_key(snapshot_path, settings_sig, scope):
     """The status line's cache key within a generation: the collector's health record and the settings reading."""
-    return ("pipeline-status", _health_signature(_live_snapshot(snapshot_path)), settings_sig)
+    return ("pipeline-status", _health_signature(_live_snapshot(snapshot_path)), settings_sig, scope)
 
 
 def _collection_state(result, health):
@@ -608,13 +625,14 @@ def _collection_state(result, health):
     if health is not None and (snapshot_run_at is None or (health["run_at"] or 0) >= snapshot_run_at):
         # The newer record of the same collector decides; the data times stay those of the snapshot.
         result["run_state"], result["run_at"] = health["run_state"], health["run_at"]
+        result["review_rooms"] = health["review_rooms"]
         collection = health["collection"]
     else:
         collection = None
     missing = health.get("missing_rechecking") if collection == "incomplete" else None
     if result["run_state"] in _RUN_FAILED:
         result["collection_state"] = "failed"
-    elif missing and not result["incomplete_rooms"] and health.get("rechecking_only") is True:
+    elif missing and not result["incomplete_rooms"]:
         # The collector observed in this run that every room it counts as unread is one gone from
         # MCS's list and still being re-checked: the other rooms were read, so no fetch failure.
         result["collection_state"] = "rechecking"
@@ -626,7 +644,7 @@ def _collection_state(result, health):
     return result
 
 
-def _snapshot_pipeline(view, cfg):
+def _snapshot_pipeline(view, cfg, allowed=None):
     """``(status, complete)``: the snapshot's own part of the status (data times, room fetch states, last
     recorded run, analysis queues); ``complete`` is False when a read failed or was interrupted."""
     complete = True
@@ -634,12 +652,14 @@ def _snapshot_pipeline(view, cfg):
     result = {"observed_at": now, "collected_at": None, "collection_state": "unknown",
               "incomplete_rooms": 0, "run_at": None, "run_state": "unknown",
               "analysis_state": "unknown", "analysis_pending": 0, "analysis_failed": 0,
-              "analysis_oldest_age_s": None, "analysis_reprocess": 0, "missing_rooms": 0}
+              "analysis_oldest_age_s": None, "analysis_reprocess": 0, "missing_rooms": 0, "review_rooms": 0}
     try:
         row = view.db.execute(
             "SELECT MAX(last_complete_fetch),"
             " SUM(CASE WHEN fetch_state='incomplete' THEN 1 ELSE 0 END)"
-            " FROM patients WHERE COALESCE(is_archived,0)=0").fetchone()
+            " FROM patients WHERE COALESCE(is_archived,0)=0"
+            " AND (:rooms IS NULL OR project_id IN (SELECT value FROM json_each(:rooms)))",
+            {"rooms": None if allowed is None else json.dumps(sorted(allowed))}).fetchone()
         if row is not None:
             result["collected_at"] = _finite_time(row[0])
             result["incomplete_rooms"] = int(row[1] or 0)
@@ -659,7 +679,7 @@ def _snapshot_pipeline(view, cfg):
     try:
         if cfg is not None:
             import operational_progress
-            progress = operational_progress.pipeline_progress(view.db, cfg, now=now)
+            progress = operational_progress.pipeline_progress(view.db, cfg, now=now, allowed=allowed)
             if progress.get("status") == "recorded":
                 queues = progress["queues"]
                 # A reprocess of an analysed post refines a result the reader already has: counted
@@ -667,8 +687,12 @@ def _snapshot_pipeline(view, cfg):
                 reprocess = sum(queues[stage].get("reprocess", 0) for stage in ("arrival", "backfill"))
                 backlog = sum(queues[stage]["pending"] for stage in ("arrival", "backfill")) - reprocess
                 # Jobs retired by a person's approval stay failed rows but need no action: not a fault.
-                failed = sum(queues[stage]["failed"] - queues[stage].get("retired", 0) + queues[stage]["unknown"]
+                failed = sum(operational_progress.attention_count(queues[stage])
                              for stage in ("arrival", "backfill"))
+                # A malformed semantic job has no known cohort, but the
+                # reader still needs to know if it cannot be processed.
+                if unclassified := queues.get("unclassified"):
+                    failed += operational_progress.attention_count(unclassified) + unclassified["pending"]
                 ages = [queues[stage].get("oldest_new_acquired_age_s")
                         for stage in ("arrival", "backfill")
                         if type(queues[stage].get("oldest_new_acquired_age_s")) in (int, float)]
@@ -1383,12 +1407,13 @@ def _replies(view, project, settings, *, judge_analysis=True):
     gen = _generation_id(view)
     key = ("replies", project, settings[1])
     # Reply matching depends on the clock, so a kept result lasts until its evaluation expires.
-    cached_replies = generation_store.get(gen, key)
-    if cached_replies is not None and time.time() < cached_replies[1]:
+    now = time.time()
+    cached_replies = _fresh_reply_entry(gen, key, now)
+    if cached_replies is not None:
         return cached_replies[0]
     counted = ("reply-counts", project, settings[1])
-    cached_counts = generation_store.get(gen, counted)
-    if cached_counts is not None and time.time() < cached_counts[1]:
+    cached_counts = _fresh_reply_entry(gen, counted, now)
+    if cached_counts is not None:
         counts, valid_until = cached_counts
     else:
         counts, kept, valid_until = _count_replies(view, project, settings[0])
@@ -1676,13 +1701,28 @@ def _excerpt(text, terms, *, width=160):
             "source_span": [start, end], "match_text": quote.replace("<", "＜").replace(">", "＞")}
 
 
+# NFKC's full-string composition path is costly even for a single full-width
+# space in an otherwise normalized Japanese post. Apply just these one-to-one
+# compatibility mappings first. The usual fold still handles kana, combining
+# marks, expansions and whitespace; the displayed text and offsets stay original.
+_WIDE_ASCII = re.compile("[\u3000\uff01-\uff5e]")
+_ASCII_MAP = {0x3000: 0x20, **{cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)}}
+
+
+def _contains_search_terms(text, terms):
+    if not isinstance(text, str):
+        return False
+    if _WIDE_ASCII.search(text):
+        text = text.translate(_ASCII_MAP)
+    folded = search_fold(text)
+    return all(term in folded for term in terms)
+
+
 def _ocr_match_page(pages, terms):
     """Return (page_number, text) of the first validated OCR page holding every term."""
-    from mcs_util import search_fold
 
     for entry in pages:
-        folded = search_fold(entry["text"])
-        if all(term in folded for term in terms):
+        if _contains_search_terms(entry["text"], terms):
             return entry["page"], entry["text"]
     return None, ""
 
@@ -1730,21 +1770,20 @@ def _search_all_coverage(view, patient_sql, scope_sql, ocr_pending):
 
 def _search_all(view, allowed, query, *, limit=50, deadline=None):
     """Uncapped cross-patient search body; ``search_all`` owns its statement deadline."""
-    from mcs_util import search_fold
+    from mcs_view import needs_time_tiebreak
 
     if not isinstance(query, str) or len(query) > QUERY_LIMIT:
         raise ValueError("bad_query")
     if type(limit) is not int or not 1 <= limit <= SEARCH_ALL_LIMIT:
         raise ValueError("bad_arguments")
     trimmed = query.strip()
-    terms = [search_fold(word) for word in trimmed.split() if search_fold(word)]
+    terms = list(dict.fromkeys(filter(None, map(search_fold, trimmed.split()))))
     if not terms:
         raise ValueError("search_query_empty")
     empty_coverage = {"range_complete": True, "rooms_incomplete": 0, "body_unavailable": 0, "ocr_pending": 0}
     if allowed is not None and not allowed:
         return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": False, "items": [],
                 "coverage": empty_coverage}
-    register_search_fold(view.db)
     from patient_read_scope import patient_available_sql
     patient_sql = patient_available_sql("p")
     import attachment_ocr
@@ -1756,22 +1795,33 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
         ocr_skipped = "disabled"
     elif not table_exists(view.db, "artifacts") or not table_exists(view.db, "attachments"):
         ocr_skipped = "unavailable"
-    scope_sql = ""
+    scope_sql = chat_scope = ""
     if allowed is not None:
         import scope_temp
-        scope_sql = " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(
-            view.db, sorted(allowed)) + ")"
-    chat_conds = " AND ".join("instr(mcs_fold(m.body_text), ?) > 0" for _ in terms)
-    chat_rows = view.db.execute(
+        scope = "p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+        scope_sql = " AND " + scope
+        # Do not turn a multi-room scope into a per-room scan followed by a
+        # temporary sort of every body. Both sides of this test are integer IDs.
+        chat_scope = " AND +" + scope
+    # SQLite orders NULL timestamps last on a descending scan. Keep the native
+    # (timestamp, rowid) order so the existing time index can stop at limit + 1.
+    # Only authorized rows reach Python, and each body is folded once for all terms.
+    body_sql = (
         "SELECT m.project_id, m.message_id, m.sender_name, m.posted_at, m.posted_at_ts, "
         "m.body_text, p.patient_name "
         "FROM messages m JOIN patients p ON p.project_id = m.project_id "
         "WHERE m.body_state = 'full' AND m.body_text IS NOT NULL AND m.body_text != '' "
-        f"AND {patient_sql} "
-        f"{scope_sql} AND {chat_conds} "
-        f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, m.message_id DESC LIMIT ?",
-        [*terms, limit + 1],
-    ).fetchall()
+        f"AND {patient_sql}{chat_scope} ")
+
+    def matches(order):
+        with closing(view.db.execute(body_sql + f"ORDER BY {order} DESC, m.message_id DESC")) as cursor:
+            return list(islice((row for row in cursor if _contains_search_terms(row["body_text"], terms)), limit + 1))
+
+    chat_rows = matches("m.posted_at_ts")
+    if needs_time_tiebreak(chat_rows, limit):
+        chat_rows = matches(f"COALESCE(m.posted_at_ts, {UNKNOWN_TIME})")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise sqlite3.OperationalError("interrupted")
     chat_truncated = len(chat_rows) > limit
     hits = []
     for row in chat_rows[:limit]:
@@ -1869,7 +1919,7 @@ CHATS_LIMIT = 50
 CHATS_REPLIES_LIMIT = 30
 
 
-def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
+def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None, pipeline_scope=_MISSING):
     """Newest-first feed of processed posts across the caller's scope, or one patient's rooms.
 
     The same per-post processing as the room timeline applies (summaries, stamps, urgency), so the
@@ -1878,44 +1928,37 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     room set and generation as the first page)."""
     if cursor is not None and replies_cursor is not None:
         raise ValueError("bad_arguments")
-    rooms, column = None, {}
+    if pipeline_scope is _MISSING:
+        pipeline_scope = allowed
+    column = {}
     if project is not None:
         require_project(project, allowed)
         projects, rooms = _channel(view, allowed, project)
-    elif allowed is not None:
-        projects = sorted(allowed)
-    else:
-        from patient_read_scope import patient_available_sql
-        projects = [row["project_id"] for row in view.db.execute(
-            "SELECT project_id FROM patients WHERE " + patient_available_sql() + " ORDER BY project_id")]
-    if rooms is not None:
         # A directly opened column retains archived history, but never revoked rooms.
         revoked = {row["project_id"] for row in rooms
                    if patient_channels.inactive({**row, "is_archived": False})}
         projects = [pid for pid in projects if pid not in revoked]
-    elif projects and allowed is not None:
-        from patient_read_scope import patient_available_sql
-        excluded = {row[0] for row in view.db.execute(
-            "SELECT project_id FROM patients WHERE NOT " + patient_available_sql()
-            + " AND project_id IN (" + ",".join("?" for _ in projects) + ")", projects)}
-        projects = [pid for pid in projects if pid not in excluded]
-    if project is not None:
-        # The column names the rooms it reads; empty only when every room was closed to it. A room the
-        # snapshot's patients do not list is read as before and said apart from a closed one.
+        # Preserve the requested ID for the unknown-room state, without reading orphaned posts.
         column = {"project_ids": list(projects),
                   "column_state": "unknown_room" if not rooms else "ok" if projects else "no_access"}
-    if not projects:
-        empty = {"pipeline": _pipeline_status(view)} if cursor is None and replies_cursor is None else {}
+    else:
+        # A launch list can outlive a room. Use the same snapshot rows for
+        # admission, names and pairing in the scoped and unscoped feed.
+        rooms = patient_channels.rooms(view.db, allowed)
+        projects = [row["project_id"] for row in rooms
+                    if row.get("is_archived") == 0 and not patient_channels.inactive(row)]
+    if not rooms or not projects:
+        empty = {"pipeline": _pipeline_status(view, pipeline_scope)} if cursor is None and replies_cursor is None else {}
         return {"snapshot": view.meta, **empty, "items": [], "next_cursor": None,
                 "replies": [], "replies_truncated": False,
                 "replies_next_cursor": None, **column}
     # A filter or a linked pair may contain only old posts. Keep selective room
     # scans for them instead of walking the entire global time index.
-    indexed_chat = len(projects) == 1 or (project is None and allowed is None)
+    selective = len(projects) > 1 and (project is not None or allowed is not None)
     rows, next_cursor = [], None
     if replies_cursor is None:
         page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,
-                              projects=tuple(projects), chat_page=indexed_chat)
+                              projects=tuple(projects), chat_page=True, selective=selective)
         rows, next_cursor = page["items"], page["next_cursor"]
     # Late answers to old roots never enter the roots-only feed, so the first page carries
     # the scope's newest replies independently and ``replies_next_cursor`` continues them.
@@ -1923,7 +1966,7 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     reply_rows, replies_next_cursor = [], None
     if cursor is None:
         reply_page = view._messages("replies", projects[0], CHATS_REPLIES_LIMIT, replies_cursor, None, None, None,
-                                    None, projects=tuple(projects), chat_page=indexed_chat)
+                                    None, projects=tuple(projects), chat_page=True, selective=selective)
         reply_rows, replies_next_cursor = reply_page["items"], reply_page["next_cursor"]
     both = rows + reply_rows
     # One read of the page's per-post details for every room on it, not one per room.
@@ -1934,7 +1977,6 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     if project is not None:
         units = dict.fromkeys(projects, (projects[0],))
     elif both:
-        rooms = patient_channels.rooms(view.db, allowed)
         units = patient_channels.pairs(rooms, separate=getattr(view, "separate_projects", ()))
     else:
         rooms, units = [], {}
@@ -1956,7 +1998,7 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     for row, message in zip(reply_rows, replies):
         message["reply_card"] = excerpts.get((row["project_id"], row["parent_id"]))
     first_page = cursor is None and replies_cursor is None
-    pipeline = {"pipeline": _pipeline_status(view)} if first_page else {}
+    pipeline = {"pipeline": _pipeline_status(view, pipeline_scope)} if first_page else {}
     return {"snapshot": view.meta, **pipeline, "items": messages,
             "next_cursor": next_cursor,
             "replies": replies, "replies_truncated": replies_next_cursor is not None,

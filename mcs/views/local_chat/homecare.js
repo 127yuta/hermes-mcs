@@ -455,11 +455,12 @@ async function showLocalAI() {
 function officeSection(key) {
   const requested = key || hc.officeSection;
   if (requested === "local-ai" && !localAIAllowed()) return "settings";
+  if (requested === "stats" && !hc.officeWide) return "outputs";
   return OFFICE_SECTIONS.has(requested) ? requested : "staff";
 }
 function officePage(current, ...nodes) {
   const page = el("div", null, "office-page");
-  const choices = [...OFFICE_SECTIONS].filter(([key]) => key !== "local-ai" || localAIAllowed()).map(([key, [label]]) => [key, label]);
+  const choices = [...OFFICE_SECTIONS].filter(([key]) => officeSection(key) === key).map(([key, [label]]) => [key, label]);
   const go = async key => {
     if (key === current) return;
     const focus = () => {

@@ -546,7 +546,9 @@ class LedgerSemanticSourcesMixin:
                 or old.get("origin") != payload.get("origin")
                 or bool(old.get("eligible")) != bool(payload.get("eligible"))
                 or bool(old.get("notification_free")) != bool(payload.get("notification_free"))):
+            import semantic_unsent_defers
             payload["generation"] = uuid.uuid4().hex
+            semantic_unsent_defers.reset(payload)
         payload["source_generation"] = source_generation
         if change.source_changed:
             # Retirement (mcs jobs retire) measures age from the last input change.

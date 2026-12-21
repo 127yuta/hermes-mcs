@@ -112,6 +112,28 @@ def test_batch_changes_carry_the_batch_kind(db, world):
     assert not any(item["field"] == "備考" for item in second["items"][0]["fields"])
 
 
+def test_restricted_admin_sees_devices_but_not_office_audit_reasons_or_output_details(db, world):
+    actor, patient = world
+    params = {"actor": str(actor)}
+    homecare_store.audit(db, actor, "visit.cancel", 1, None, {"patient_id": patient, "reason": "合成の理由"})
+    db.commit()
+    assert "合成の理由" in str(homecare_api.read(db, "audit-log", params, registry=REGISTRY))
+    for scope in ({101}, set()):
+        for more in ({}, {"tab": "audit"}, {"tab": "output"}):
+            with pytest.raises(ValueError, match="project_not_allowed"):
+                homecare_api.read(db, "audit-log", {**params, **more}, registry=REGISTRY, allowed=scope)
+        devices = homecare_api.read(db, "audit-log", {**params, "tab": "device"}, registry=REGISTRY, allowed=scope)
+        assert devices["tab"] == "device" and "合成の理由" not in str(devices)
+
+
+@pytest.mark.parametrize("field", ["offset", "through"])
+def test_audit_log_rejects_values_beyond_sqlite_range(db, world, field):
+    actor, _ = world
+    for value in (str(2**63), "9" * 5000):
+        with pytest.raises(ValueError, match="^bad_request$"):
+            homecare_api.read(db, "audit-log", {"actor": str(actor), field: value}, registry=REGISTRY)
+
+
 def test_audit_log_end_day_at_the_calendar_maximum_does_not_overflow(db, world):
     """Finding: end_day 9999-12-31 must not overflow datetime.date when the exclusive bound is computed."""
     actor, pid = world

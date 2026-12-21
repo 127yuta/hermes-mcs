@@ -312,6 +312,21 @@ def test_only_the_first_staff_member_needs_no_actor_and_becomes_administrator(db
                                              (clerk["staff_id"], "patient.create")]
 
 
+def test_staff_directory_only_discloses_logins_to_their_owner_and_admins(db):
+    admin = first_staff(db, tailscale_login="admin@example.invalid")["staff_id"]
+    member = staff(db, admin, tailscale_login="member@example.invalid")["staff_id"]
+
+    def directory(params):
+        rows = homecare_api.read(db, "staff", params, registry=REGISTRY)["items"]
+        return {row["staff_id"]: row for row in rows}
+
+    limited = directory({"actor": str(member)})
+    assert limited[member]["tailscale_login"] == "member@example.invalid"
+    assert "tailscale_login" not in limited[admin] and limited[admin]["name"]
+    for params in ({"actor": str(admin)}, {}):
+        assert directory(params)[member]["tailscale_login"] == "member@example.invalid"
+
+
 @pytest.mark.parametrize("codes", [["nursing.nurse"], ["core.clerk", "core.clerk"], "core.clerk", [1]])
 def test_staff_need_known_distinct_qualifications(db, codes):
     with pytest.raises(records.InvalidFields) as error:
@@ -725,7 +740,9 @@ def without(name, replacement=None, length=None):
     (without("Origin"), 403), (without("Origin", "null"), 403), (without("Origin", "http://evil.invalid"), 403),
     (without("Sec-Fetch-Site", "same-site"), 403), (without("Sec-Fetch-Site", "none"), 403),
     (without("X-MCS-CSRF"), 403), (without("X-MCS-CSRF", "guess"), 403),
-    (without("Content-Type", "text/plain"), 403), (without("Content-Length"), 411)])
+    (without("Content-Type", "text/plain"), 403), (without("Content-Length"), 411),
+    (without("Content-Length", "²"), 411), (without("Content-Length", "9" * 5000), 413),
+    (without("Content-Length", str(len(json.dumps(BODY).encode()) + 1)), 400)])
 def test_writes_need_same_origin_csrf_json_and_length(server, headers, status):
     assert post(server, BODY, headers)[0] == status
     assert homecare_store.connect(server.homecare, REGISTRY.modules).execute(

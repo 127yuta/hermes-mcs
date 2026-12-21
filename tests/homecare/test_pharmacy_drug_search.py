@@ -13,6 +13,7 @@ import homecare_catalog
 import homecare_records as records
 import homecare_store
 import pharmacy_api
+import pharmacy_recent
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import historical
 from medications_testkit import _source_document
@@ -154,8 +155,49 @@ def test_recent_covers_ninety_calendar_days_through_today(db, search):
     assert search.preferred(db, today=TODAY + timedelta(days=1))["recent"] == {_code(0): 1, _code(1): 1}
 
 
+def test_recent_marks_and_preset_usage_follow_the_launch_even_after_reorder_or_unlink(db, search, tmp_path, monkeypatch):
+    import homecare_links
+    import homecare_visits
+    import pharmacy_usage_presets
+
+    actor, patient = _ledger(db)
+    other = records.create(db, "patient", {"name": "合成 別室", "phone": "000"}, actor=actor,
+                           registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, patient, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    cfg = _cfg(tmp_path)
+    monkeypatch.setattr(search, "config", lambda: cfg)
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY.isoformat())
+    _adopt(db, actor, _code(3))
+    usage = "合成 用法"
+    pharmacy_usage_presets.create(db, {"number": 755, "text": usage, "reading": ""}, actor=actor)
+    for pid, code in ((patient, _code(1)), (other, _code(2)), (other, _code(2))):
+        line = {"drug_name": "合成薬", "code_system": "mhlw_medicine", "drug_code": code, "usage": usage}
+        historical(db, {"patient_id": pid, "issued_on": TODAY.isoformat(), "lines": [line]}, actor=actor)
+
+    def check(allowed, codes, count):
+        found = pharmacy_api.read(db, "drug-search", {"q": "見本 5"}, registry=REGISTRY, allowed=allowed)
+        assert found["items"][0]["adopted"]
+        assert {row["code"] for row in found["items"] if row["recent"]} == codes
+        listed = pharmacy_api.read(db, "usage-presets", {}, registry=REGISTRY, allowed=allowed)
+        ids = [row["preset_id"] for row in listed["items"] if row["active"]]
+        reordered = pharmacy_api.write(db, "usage-preset.reorder", {"ids": ids[::-1], "digest": listed["digest"]},
+                                       actor=actor, registry=REGISTRY, allowed=allowed)["record"]
+        for result in (listed, reordered):
+            assert next(row["use_count"] for row in result["items"] if row["number"] == 755) == count
+
+    check(None, {_code(1), _code(2)}, 3)
+    check({11}, {_code(1)}, 1)
+    check({12}, {_code(2)}, 2)
+    check(set(), set(), 0)
+    check(None, {_code(1), _code(2)}, 3)
+    check({11}, {_code(1)}, 1)
+    homecare_links.unlink(db, patient, 11, actor=actor)
+    check({11}, set(), 0)
+
+
 def test_unnamed_ledgers_do_not_share_recent_counts(db, search, monkeypatch):
-    monkeypatch.setattr(search, "_ledger_file", lambda connection: "")
+    monkeypatch.setattr(pharmacy_recent, "_ledger_file", lambda connection: "")
     actor, patient = _ledger(db)
     assert search.preferred(db, today=TODAY)["recent"] == {}
     _prescribe(db, actor, patient, [_code(1)], days_ago=0)
@@ -166,7 +208,7 @@ def test_the_recent_set_is_kept_for_five_minutes_but_adoption_shows_at_once(db, 
     cfg = _cfg(tmp_path)
     actor, patient = _ledger(db)
     clock = [1000.0]
-    monkeypatch.setattr(search, "_clock", lambda: clock[0])
+    monkeypatch.setattr(pharmacy_recent, "_clock", lambda: clock[0])
     _prescribe(db, actor, patient, [_code(20)], days_ago=1)
     assert _codes(search.search(db, cfg, "見本 5", today=TODAY))[0] == _code(20)
     _adopt(db, actor, _code(21))

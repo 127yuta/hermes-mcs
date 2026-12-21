@@ -40,6 +40,15 @@ from view_status import _reason
 
 from mcs_queries import UNKNOWN_TIME
 WARNINGS = ["history_completeness_unverified", "snapshot_may_lag_live_state"]
+
+
+def needs_time_tiebreak(rows, limit):
+    """The index puts NULL last, while the public order ties it with INT64_MIN by message ID."""
+    return (bool(rows) and (len(rows) > limit or rows[-1]["posted_at_ts"] is None)
+            and any(isinstance(row["posted_at_ts"], (int, float)) and row["posted_at_ts"] <= UNKNOWN_TIME
+                    for row in rows[:limit]))
+
+
 def _attachment_reason(value):
     """An attachment fetch failure: the collector records an HTTP failure with its status (``http_404``)."""
     if isinstance(value, str) and len(value) == 8 and value.startswith("http_") and value[5:].isascii() \
@@ -128,8 +137,7 @@ class View:
             # INTEGER PRIMARY KEY breaks ties in both time indexes. SQLite puts NULL last,
             # while the cursor order interleaves it with INT64_MIN by message_id.
             rows = fetch(("m.posted_at_ts", "m.message_id"))
-            if any(isinstance(r["posted_at_ts"], (int, float)) and r["posted_at_ts"] <= UNKNOWN_TIME
-                   for r in rows[:limit]) and (len(rows) > limit or rows[-1]["posted_at_ts"] is None):
+            if needs_time_tiebreak(rows, limit):
                 rows = fetch(columns)
         else:
             rows = fetch(columns)
@@ -242,9 +250,11 @@ class View:
         # Keep selective room scans for narrow scopes, even with many messages elsewhere.
         return room_count * 2 >= self._chat_room_count > 0
 
-    def _messages(self, kind, pid, limit, cursor, query, message_id, since, until, *, projects=(), chat_page=False):
+    def _messages(self, kind, pid, limit, cursor, query, message_id, since, until, *, projects=(), chat_page=False,
+                  selective=False):
         sources = projects or (pid,)
-        first_chat = (chat_page and not cursor and kind in ("timeline", "replies")
+        # A selective chat still batches its captures. Only the choice of time index differs.
+        first_chat = (chat_page and not selective and not cursor and kind in ("timeline", "replies")
                       and self._chat_time_index(len(sources)))
         params = list(sources)
         sql = """SELECT m.message_id,m.project_id,m.parent_id,m.sender_id,m.sender_name,m.posted_at,

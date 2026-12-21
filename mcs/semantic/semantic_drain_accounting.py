@@ -327,9 +327,11 @@ def _apply_job_status(ledger, token, limit: int, status: str,
             token.payload_raw, unsent_hold and status in ("deferred", "deferred_backoff"),
             execution)
         if counted_payload is not None and unsent_count >= semantic_unsent_defers.LIMIT:
-            runtime.transition(ledger, token, "failed", reason_code=semantic_unsent_defers.REASON,
-                               payload=counted_payload)
-            out["failed"] += 1
+            failed = runtime.transition(ledger, token, "failed", reason_code=semantic_unsent_defers.REASON,
+                                        payload=counted_payload)
+            # A newer owner or intake hold can fence out the transition.
+            # Report it as stale (deferred), never a failure of the new job.
+            out["failed" if failed else "deferred"] += 1
             return False
     payload_update = {"payload": counted_payload} if counted_payload is not None else {}
     if status == "done":
@@ -377,9 +379,9 @@ def _apply_job_status(ledger, token, limit: int, status: str,
         if budget_short:
             return True  # same reason as deferred_short: no call fits
     elif status == "failed":
-        runtime.transition(ledger, token, "retry", max_attempts=1,
-                           reason_code=reason_code)
-        out["failed"] += 1
+        failed = runtime.transition(ledger, token, "retry", max_attempts=1,
+                                    reason_code=reason_code)
+        out["failed" if failed else "deferred"] += 1
     elif status == "stale":
         # A changed row belongs to its replacement generation: never
         # defer/retry/done it by ID alone. An off refusal holds the same

@@ -216,6 +216,8 @@ def test_cli_recovery_parts_and_card_part_check(led, tmp_path, capsys):
     assert isinstance(page['total'], int) and isinstance(page['items'], list)
     assert mcs_view.main(common + ['recovery_parts', '--limit=-1']) == 1
     assert json.loads(capsys.readouterr().out)['error'] == 'bad_page'
+    assert mcs_view.main(common + ['recovery_parts', '--offset', str(2**63)]) == 1
+    assert json.loads(capsys.readouterr().out)['error'] == 'bad_page'
     assert mcs_view.main(common + ['card_part_check', '--delivery-id', req['delivery_id'],
                                    '--part-id', req['part_id'],
                                    '--data-dir', str(tmp_path / 'absent')]) == 1

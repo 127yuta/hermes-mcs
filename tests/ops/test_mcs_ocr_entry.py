@@ -886,6 +886,40 @@ def test_a_deferred_publish_never_hides_a_processing_failure_of_the_same_pass(ou
     assert saved == {"complete": 1, "reason": "snapshot_deferred", "snapshot_publish": outcome}
 
 
+@pytest.mark.parametrize("reason", ["busy", "memory_deferred"])
+def test_an_ocr_wait_does_not_hide_a_local_failure_after_saved_progress(tmp_path, monkeypatch, reason):
+    import ocr_health
+    cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku", "timeout_seconds": 120}}
+    calls = iter([{"done": 1, "deferred": 0}])
+
+    def local(*args, **kwargs):
+        if (saved := next(calls, None)) is not None:
+            return saved
+        raise ValueError("synthetic")
+
+    monkeypatch.setattr(mcs_ocr.writer_lock, "updater_state", lambda: (False, 1))
+    monkeypatch.setattr(attachment_inference, "run_pending", local)
+    monkeypatch.setattr(mcs_ocr.attachment_ocr, "run_pending", lambda *args, **kwargs: {
+        "complete": 0, "failed": 0, "deferred": 1, "reason": reason})
+    result = mcs_ocr._drain(SimpleNamespace(), cfg, (False, 1), mcs_ocr.time.monotonic() + 600, live_config=False)
+    assert result["local_done"] == result["local_deferred"] == 1
+    assert result["reason"] == "local_processing_failed"
+    mcs_ocr._defer_publish(result, "waiting")
+    path = tmp_path / "attachment_ocr_status.json"
+    path.write_text(mcs_ocr._status_text(result, 1000))
+    path.chmod(0o600)
+    report = ocr_health._attachment_ocr_status(str(tmp_path), cfg, 1001)
+    assert report["reason"] == "attachment_ocr_processing_failed"
+    assert ocr_health.degrades_overall(report)
+
+
+@pytest.mark.parametrize("reason", ["writer_blocked", "runtime_unavailable", "config_invalid"])
+def test_a_snapshot_wait_preserves_an_earlier_ocr_failure(reason):
+    result = {"local_done": 1, "reason": reason}
+    mcs_ocr._defer_publish(result, "waiting")
+    assert result == {"local_done": 1, "reason": reason}
+
+
 def test_start_wait_fits_inside_the_minute_cadence():
     """The start wait covers most of the minute but ends before the next cron run."""
     import scheduled_jobs

@@ -91,6 +91,32 @@ def test_signature_moves_on_in_place_request_and_patient_edits(tmp_path):
     db.close()
 
 
+def test_patient_membership_changes_republish_without_waiting_for_a_new_message(tmp_path):
+    path = str(tmp_path / "ledger.db")
+    db = ledger.Ledger(path)
+    dest = tmp_path / "copy.db"
+    dest.touch()
+    try:
+        db.ensure_patient(1)
+        before = maintenance._content_signature(path)
+        for change in ("is_archived=1", "is_archived=0", "karte_id=99", "karte_id=100",
+                       "fetch_state='forbidden'", "fetch_state='complete'",
+                       "fetch_reason='access_revoked'", "fetch_reason=NULL",
+                       "group_id=55", "group_name='synthetic'"):
+            with db.db:
+                db.db.execute(f"UPDATE patients SET {change} WHERE project_id=1")
+            after = maintenance._content_signature(path)
+            prev = {"published_at": 1000, "sig": before}
+            assert maintenance._publish_skip(prev, after, str(dest), dirty=False, now=1001) is None
+            assert maintenance._commands_urgent(prev, after, str(dest), dirty=False, now=1001)
+            before = after
+        with db.db:
+            db.db.execute("UPDATE patients SET fetch_state='pending',last_seen=123,last_complete_fetch=123")
+        assert maintenance._content_signature(path) == before
+    finally:
+        db.close()
+
+
 OLD = time.time() - history_retention.RETENTION_S - 86400
 
 

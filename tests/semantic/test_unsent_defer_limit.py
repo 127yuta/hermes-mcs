@@ -13,7 +13,9 @@ import semantic_drain_accounting
 import semantic_runtime as runtime
 import semantic_unsent_defers
 from semantic_testkit import _ledger, _message
-from test_free_defer_backoff import _job, _processor, _row, _run, jobs_db as jobs_db
+from test_free_defer_backoff import (
+    _cloud_drain, _cloud_lane, _job, _processor, _row, _run, jobs_db as jobs_db,
+)
 
 
 def _seeded_job(tmp_path):
@@ -92,8 +94,22 @@ def test_revival_starts_a_new_series(tmp_path):
         assert revived["revived"] == 1
         row = _row_of(db)
         assert row["state"] == "pending" and _count(row) == 0
+        assert semantic_unsent_defers.health_detail(db.db, lambda read: read(None))["unsent_defer_max"] == 0
         _apply(db, "deferred", True)
         assert _count(_row_of(db)) == 1 and _row_of(db)["state"] == "pending"
+    finally:
+        db.close()
+
+
+def test_a_new_reply_resets_the_displayed_count_before_the_next_run(tmp_path):
+    db = _seeded_job(tmp_path)
+    try:
+        _apply(db, "deferred", True)
+        db.save_messages([_message(2, parent=1)], project_id=1)
+        db.semantic_seed(1, [1, 2], {"source": "history_import"})
+        detail = semantic_unsent_defers.health_detail(db.db, lambda read: read(None))
+        assert detail["unsent_defer_pending"] == detail["unsent_defer_max"] == 0
+        assert _count(_row_of(db)) == 0
     finally:
         db.close()
 
@@ -196,6 +212,48 @@ def test_a_transient_hold_of_another_target_breaks_the_run(jobs_db, monkeypatch)
     # before the change the mixed pass counted as the 3rd hold
     assert _drain_count(jobs_db, held) == 0
     assert _row(jobs_db, held)["state"] == "pending"
+
+
+@pytest.mark.parametrize("wait", ["cloud_capacity", "cloud_guard"])
+def test_a_temporary_wait_breaks_the_run_even_if_another_member_finished(jobs_db, monkeypatch, wait):
+    """A partial assessment does not issue held_target_codes for the whole thread."""
+    from semantic_testkit import _llm
+    jobs_db.save_messages([_message(1), _message(2, parent=1), _message(3, parent=1)], project_id=1)
+    jobs_db.semantic_seed(1, [1, 2, 3], {"source": "synthetic"})
+    actions = iter(["cloud_unit_unresolved", wait, "ok"])
+
+    def answer(root, prompt):
+        action = next(actions)
+        if action == "ok":
+            return _llm(prompt)
+        error = runtime.LLMNotSent(action)
+        if action == "cloud_unit_unresolved":
+            error.settled_repeat = True
+        raise error
+
+    _cloud_lane(monkeypatch, answer)
+    result = _cloud_drain(jobs_db, 1)
+    assert next(actions, None) is None
+    assert result["deferred"] == 1 and result["failed"] == 0
+    assert semantic_unsent_defers.PAYLOAD_KEY not in runtime.parse_payload(_row_of(jobs_db))
+
+
+@pytest.mark.parametrize("status", ["deferred", "failed"])
+def test_a_fenced_failure_is_not_reported_as_a_failed_job(tmp_path, status):
+    db = _seeded_job(tmp_path)
+    try:
+        for _ in range(semantic_unsent_defers.LIMIT - 1):
+            _apply(db, "deferred", True)
+        token = runtime.JobToken.from_row(_row_of(db))
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET attempts=attempts+1")
+        out = {"done": 0, "deferred": 0, "failed": 0}
+        semantic_drain_accounting._apply_job_status(db, token, 6, status, False, out, unsent_hold=True)
+        assert out["deferred"] == 1 and out["failed"] == 0
+        assert _row_of(db)["state"] == "pending"
+        assert _count(_row_of(db)) == semantic_unsent_defers.LIMIT - 1
+    finally:
+        db.close()
 
 
 def test_a_new_execution_generation_starts_a_new_run(tmp_path):

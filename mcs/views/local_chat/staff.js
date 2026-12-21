@@ -254,7 +254,12 @@ function staffEntry(person, manage, refresh, initial) {
 }
 
 function staffProfile(person, manage, reload) {
-  const profile = el("div", null, "staff-profile", el("p", `Tailscale のログイン名　${person.tailscale_login || "未登録"}`));
+  const profile = el("div", null, "staff-profile");
+  if (person.tailscale_login === undefined) {
+    profile.append(el("p", "ログイン名は本人と管理者だけが確認できます。", "hc-quiet"));
+  } else {
+    profile.append(el("p", `Tailscale のログイン名　${person.tailscale_login || "未登録"}`));
+  }
   if (manage) {
     const edit = adder("職員情報を編集", () => staffForm(person, reload));
     profile.append(edit.button, edit.area);
@@ -806,11 +811,13 @@ function renderAuditLog(root, current) {
     root.replaceChildren(el("p", "監査ログは管理者だけが見られます。", "state-note"));
     return;
   }
-  let activeTab = "audit", offset = 0, lastItems = [], lastKindOptions = [], loadSeq = 0, pinThrough = null, lastQuery = null;
+  let activeTab = hc.officeWide ? "audit" : "device";
+  let offset = 0, lastItems = [], lastKindOptions = [], loadSeq = 0, pinThrough = null, lastQuery = null;
   const limit = 50;
   const tabBar = el("div", null, "audit-tab-bar");
   const kindSelect = pickList([["", "すべての種別"]]);
   kindSelect.setAttribute("aria-label", "イベント種別");
+  kindSelect.hidden = activeTab !== "audit";
   const staffSelect = pickList([["", "すべての操作者"], ...hc.staff.map(s => [String(s.staff_id), `${s.name}（ID ${s.staff_id}）`])]);
   staffSelect.setAttribute("aria-label", "操作者で絞り込み");
   const fromInput = el("input", null, "", {type: "date", id: "audit-from"});
@@ -830,6 +837,11 @@ function renderAuditLog(root, current) {
   root.replaceChildren(tabBar, filterForm, status, tableWrap, pager);
 
   function renderTabs() {
+    if (!hc.officeWide) {
+      tabBar.replaceChildren(el("h3", AUDIT_TABS.device),
+        el("p", "監査イベントと出力履歴は、全患者を対象に起動したときに確認できます。", "hc-quiet"));
+      return;
+    }
     const strip = tabs(
       Object.entries(AUDIT_TABS),
       activeTab,

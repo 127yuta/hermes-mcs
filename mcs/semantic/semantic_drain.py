@@ -1285,6 +1285,8 @@ def _revive_kind(ledger, kind, now, execution, out) -> None:
         # one more attempt per revival, never a refill up to an earlier limit
         pl["manual_attempt_limit"] = attempts + 1
         pl["retry_command_id"] = f"auto-{int(now)}-{row['job_id']}"
+        if kind == JOB_KIND:
+            semantic_unsent_defers.reset(pl)
         with ledger.db:
             changed = ledger.db.execute(
                 "UPDATE fetch_jobs SET state='pending',payload=?,next_try=?,"

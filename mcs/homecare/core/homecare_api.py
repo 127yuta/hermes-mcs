@@ -144,9 +144,14 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
         raise ValueError("bad_request")
 
 
-def _read_stats(db, params, ctx):
+def _require_office_wide(ctx):
+    """Only a launch that can read the whole office may confirm an office-wide result."""
     if ctx.allowed is not None:
         raise ValueError("project_not_allowed")
+
+
+def _read_stats(db, params, ctx):
+    _require_office_wide(ctx)
     day = params.get("day") or None
     return homecare_stats.overview(db, ctx.registry, today=day)
 
@@ -161,11 +166,8 @@ def _read_settings_history(db, params, ctx):
     actor = _id(params.get("actor")) if params.get("actor") not in (None, "") else None
     records.require_actor(db, actor, admin=True)
     limit = _opt_int(params, "limit") or 50
-    try:
-        offset = int(params.get("offset") or 0)
-    except ValueError:
-        raise ValueError("bad_request") from None
-    if limit > 100 or offset < 0:
+    offset = 0 if params.get("offset") in (None, "") else records.page_offset(params)
+    if limit > 100:
         raise ValueError("bad_request")
     return homecare_settings.history(db, ctx.registry, limit=limit, offset=offset)
 
@@ -306,8 +308,7 @@ def _read_professional_candidates(db, params, ctx):
 
 
 def _read_monthly_review(db, params, ctx):
-    if ctx.allowed is not None:
-        raise ValueError("project_not_allowed")
+    _require_office_wide(ctx)
     month = params.get("month") or ""
     if not records.calendar_month(month):
         raise ValueError("bad_request")
@@ -318,13 +319,8 @@ def _read_handover_changed(db, params, ctx):
     month = params.get("month") or ""
     if not records.calendar_month(month):
         raise ValueError("bad_request")
-    found = homecare_handovers.changed_after_handover(db, ctx.registry, month)
-    # The comparison itself stays office-wide; only the display of patient-type rows is scoped (#1206).
     inside = links.in_scope_patient_ids(db, ctx.allowed)
-    if inside is not None:
-        found["changed"] = [row for row in found["changed"]
-                            if row["recipient_type"] != "patient" or row["recipient_id"] in inside]
-    return {"handovers": found}
+    return {"handovers": homecare_handovers.changed_after_handover(db, ctx.registry, month, patients=inside)}
 
 
 def _read_recipient_schedule_stale(db, params, ctx):
@@ -465,7 +461,7 @@ def _read_history_day(db, params, ctx):
 
 
 def _read_history_batch(db, params, ctx):
-    return homecare_history.of_batch(db, _id(params.get("id")))
+    return homecare_history.of_batch(db, _id(params.get("id")), patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
 def _day_cards(db, items, day, allowed, *, schedule):
@@ -726,8 +722,14 @@ def _read_meta(db, params, ctx):
 
 
 def _read_staff(db, params, ctx):
+    # The resident server replaces actor with the authenticated session member.
+    # A local operator needs the complete register to set up the first login.
+    actor = _opt_int(params, "actor")
+    manage = actor is None or records.actor_is_admin(db, actor)
     items = records.staff_list(db)
     for row in items:
+        if not manage and row["staff_id"] != actor:
+            row.pop("tailscale_login", None)
         row["identities"] = homecare_identities.identities_of(db, row["staff_id"])
         row["duties"] = homecare_duties.duties_of(db, row["staff_id"])
     return {"items": items}
@@ -781,6 +783,7 @@ def _read_visit_batches(db, params, ctx):
         links.require_row_patient_scope(db, "patient_absences", "absence_id", _id(absence), ctx.allowed)
     return {"items": homecare_visit_batches.list_batches(db, visit_id=None if visit in (None, "") else _id(visit),
                                                          day=params.get("date"), kind=params.get("kind"),
+                                                         patients=links.in_scope_patient_ids(db, ctx.allowed),
                                                          absence_id=None if absence in (None, "") else _id(absence))}
 
 
@@ -793,25 +796,12 @@ def _read_visit_batch(db, params, ctx):
     batch_id = _id(params.get("id"))
     inside = links.in_scope_patient_ids(db, ctx.allowed)
 
-    def scoped(rows):
-        # The batch's items name their patients; a restricted launch never reads out-of-scope rows (#1206).
-        if inside is None:
-            return rows, False
-        kept = [row for row in rows if row["patient_id"] in inside]
-        return kept, len(kept) != len(rows)
-
     if params.get("plan"):
         plan = homecare_visit_batches.revert_plan(db, ctx.registry, batch_id)
-        items, dropped = scoped(plan["items"])
-        plan["batch"]["items"], batch_dropped = scoped(plan["batch"]["items"])
-        plan["items"] = items
-        if dropped or batch_dropped:
-            # Reverting undoes every revertible item of the batch at once, so a partially visible batch
-            # must not present a confirmation: without the digest the write's binding cannot be satisfied.
-            plan["digest"] = None
+        homecare_visit_batches.restrict_batch(plan["batch"], inside, plan=plan)
         return plan
     record = homecare_visit_batches.batch(db, batch_id)
-    record["items"], _ = scoped(record["items"])
+    homecare_visit_batches.restrict_batch(record, inside)
     return {"record": record}
 
 
@@ -885,17 +875,20 @@ def _read_patients(db, params, ctx):
     summary = choices or params.get("directory") == "1"
     rows = records.patient_rows(db, query=params.get("q", ""), choices=summary, patient_id=patient_id,
                                 partial_id=partial_id == "1")
-    # in_launch_scope tells pickers which patients the launch can act on; the register itself stays
-    # fully listed, and an office-wide launch annotates nothing (#1206).
+    # The register keeps the same identity columns as a picker for linking. An
+    # out-of-scope patient never gains a full record just by omitting "directory".
     inside = links.in_scope_patient_ids(db, ctx.allowed)
     if inside is not None:
-        rows = ({**row, "in_launch_scope": row["patient_id"] in inside} for row in rows)
+        rows = ({**row, "in_launch_scope": True} if row["patient_id"] in inside else
+                {**{key: row[key] for key in records.DIRECTORY_FIELDS}, "in_launch_scope": False}
+                for row in rows)
     eligible = (row for row in rows if (visible is None or row["patient_id"] in visible)
                 and (not unlinked or row["patient_id"] not in linked))
     if choices:
         return records.page(lambda limit, offset: list(islice(eligible, offset, offset + limit)), params, size=30)
     upcoming = visits.next_planned(db, visits.site_today())
-    result = {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"]),
+    result = {"items": [{**row, "project_id": linked.get(row["patient_id"]),
+                         "next_visit": upcoming.get(row["patient_id"]) if row.get("in_launch_scope", True) else None,
                          **({"mcs_state": "on_hold" if row["patient_id"] in paused else "out_of_scope"}
                             if row["patient_id"] in linked and linked[row["patient_id"]] is None else {})}
                         for row in eligible]}
@@ -1020,7 +1013,8 @@ def _read_link_candidates(db, params, ctx):
     for row in records.patient_list(db):
         if row["patient_id"] in linked:
             continue
-        patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"), "birth_date": row.get("birth_date"),
+        patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"),
+                         "birth_date": row.get("birth_date") if ctx.allowed is None else None,
                          "expected_patient_version": row["version"], "expected_history": history.get(row["patient_id"], 0),
                          "candidates": links.matching_rooms(row, index)})
     patients.sort(key=lambda row: (not row["candidates"], row["kana"] or "", row["name"], row["patient_id"]))
@@ -1162,6 +1156,10 @@ def _read_audit_log(db, params, ctx):
     actor = _id(params.get("actor"))
     records.require_actor(db, actor, admin=True)
     tab = params.get("tab") or "audit"
+    # Reasons and output scopes may name patients. These office logs
+    # have no complete patient binding with which to filter a page.
+    if tab in ("audit", "output"):
+        _require_office_wide(ctx)
     kind = params.get("kind") or None
     target_staff = _opt_int(params, "staff") if params.get("staff") not in (None, "") else _opt_int(params, "staff_id")
     start_day = params.get("from") or None
@@ -1174,17 +1172,14 @@ def _read_audit_log(db, params, ctx):
         start_day = parts[0] or None
         end_day = parts[1] or None
     raw_offset = params.get("offset")
-    if raw_offset in (None, ""):
-        offset = 0
-    elif isinstance(raw_offset, str) and raw_offset.isascii() and raw_offset.isdigit():
-        offset = int(raw_offset)
-    else:
+    if raw_offset not in (None, "") and not (isinstance(raw_offset, str) and raw_offset.isascii()):
         raise ValueError("bad_request")
+    offset = 0 if raw_offset in (None, "") else records.page_offset(params)
     raw_through = params.get("through")
     if raw_through in (None, ""):
         through = None
     elif isinstance(raw_through, str) and raw_through.isascii() and raw_through.isdigit():
-        through = int(raw_through)
+        through = _id(raw_through)
     else:
         raise ValueError("bad_request")
     limit = _opt_int(params, "limit") or 50
@@ -1753,6 +1748,7 @@ def _write_patient_organization_end(db, body, op, ctx):
 
 
 def _write_monthly_review_mark(db, body, op, ctx):
+    _require_office_wide(ctx)
     actor = body.get("actor")
     with transaction(db):
         month = body.get("month") or ""

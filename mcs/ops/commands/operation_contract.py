@@ -139,7 +139,9 @@ def retry_updated_payload(payload, command_id: str, additional_attempts, attempt
     exact bytes it would persist.  Raises ValueError/TypeError on values
     the canonical encoder rejects (e.g. non-finite numbers).
     """
+    import semantic_unsent_defers
     updated = dict(payload)
+    semantic_unsent_defers.reset(updated)
     updated["retry_command_id"] = command_id
     if additional_attempts is not None:
         updated["manual_attempt_limit"] = attempts + additional_attempts
@@ -210,8 +212,8 @@ def retire_fresh_input_sql(cutoff):
     """
     return ("""
         SELECT 1 WHERE CASE json_type(job.payload, '$.input_changed_at')
-            WHEN 'integer' THEN json_extract(job.payload, '$.input_changed_at')>?
-            WHEN 'real' THEN json_extract(job.payload, '$.input_changed_at')>?
+            WHEN 'integer' THEN json_extract(job.payload, '$.input_changed_at') NOT BETWEEN 0 AND ?
+            WHEN 'real' THEN json_extract(job.payload, '$.input_changed_at') NOT BETWEEN 0 AND ?
             ELSE json_type(job.payload, '$.input_changed_at') IS NOT NULL END
         UNION ALL
         SELECT 1 FROM (
@@ -222,14 +224,18 @@ def retire_fresh_input_sql(cutoff):
         ) member
         CROSS JOIN main.messages message
         WHERE message.message_id=member.mid AND message.project_id=job.project_id
-          AND (typeof(message.first_seen) NOT IN ('integer','real') OR message.first_seen>?
+          AND (typeof(message.first_seen) NOT IN ('integer','real') OR message.first_seen NOT BETWEEN 0 AND ?
                OR EXISTS (SELECT 1 FROM main.message_revisions revision
                           WHERE revision.message_id=message.message_id
                             AND (typeof(revision.observed_at) NOT IN ('integer','real')
-                                 OR revision.observed_at>?))
+                                 OR revision.observed_at NOT BETWEEN 0 AND ?))
                OR EXISTS (SELECT 1 FROM main.attachments attachment
                           WHERE attachment.message_id=message.message_id
-                            AND (attachment.downloaded_at>? OR attachment.created_at>?)))
+                            AND (typeof(attachment.created_at) NOT IN ('integer','real')
+                                 OR attachment.created_at NOT BETWEEN 0 AND ?
+                                 OR ((attachment.state='downloaded' OR attachment.downloaded_at IS NOT NULL)
+                                     AND (typeof(attachment.downloaded_at) NOT IN ('integer','real')
+                                          OR attachment.downloaded_at NOT BETWEEN 0 AND ?)))))
     """, (cutoff,) * 6)
 
 

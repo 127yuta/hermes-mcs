@@ -8,8 +8,8 @@ failed に落とす。回数は defer と同じ UPDATE で書く（呼出元の 
 
 同じ入力の判定は payload の世代・ソース世代・人や自動の再試行ID・実行世代・
 試行上限と、そのパスで実効の実行世代（モデル・評価方針）の組で行い、どれかが
-変われば回数は0から数え直す。再投入・人の再試行・
-``revive_failed`` の書込み側は変えずに済む。
+変われば回数は0から数え直す。再投入・人の再試行・自動再試行で新しい入力に
+切り替える際は、次の実行を待たずに稼働状況にも反映するため古い回数を消す。
 """
 from __future__ import annotations
 
@@ -84,6 +84,11 @@ def current_count(payload: dict, execution: str | None = None) -> int:
     return value if type(value) is int and value >= 0 else 0
 
 
+def reset(payload: dict) -> None:
+    """再試行や世代の更新で終了した連続保留の記録だけを除く。"""
+    payload.pop(PAYLOAD_KEY, None)
+
+
 def binding_digest(payload: dict) -> str:
     """実行記録と失敗ジョブの診断を結び付ける payload の digest（回数の記録を除く）。
 
@@ -107,7 +112,7 @@ def next_payload(payload_raw: str, hold: bool,
         count = current_count(payload, execution) + 1
         payload[PAYLOAD_KEY] = {"key": series_key(payload, execution), "count": count}
     elif PAYLOAD_KEY in payload:
-        payload.pop(PAYLOAD_KEY)
+        reset(payload)
         count = 0
     else:
         return None, 0

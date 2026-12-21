@@ -573,6 +573,22 @@ function rxGrid(record, options = {}) {
       if (state.direction.selected?.name === usage.value) directions.restore(state.direction);
       rp.restoreReview(state.review);
     };
+    // Equal dates can have different origins. An explicit choice on either
+    // course must survive a later change of the common start or day count.
+    rp.keepEnteredDates = other => {
+      const fixedStart = started.value && Boolean(rp.startFromBand) !== Boolean(other.startFromBand);
+      const fixedEnd = ended.value && derived !== other.endDerived;
+      if (fixedStart) rp.startFromBand = false;
+      if (fixedEnd) {
+        derived = false;
+        periodNote.textContent = "個別に入力した終了日";
+      }
+      if (!ended.value && other.endCleared) endCleared = true;
+      if (fixedStart || fixedEnd) {
+        const fields = [fixedStart && "開始日", fixedEnd && "終了日"].filter(Boolean).join("と");
+        options.message?.(`まとめた剤の${fields}は個別の入力を優先し、自動では変更しません。`);
+      }
+    };
     rp.hasInstructions = () => [form, formName, usage, days, times, perDay, interval, route, administration]
       .some(input => input.value.trim() || input.validity?.badInput) || timingBoxes.some(box => box.checked) ||
       supplements.fields.length || started.validity?.badInput || ended.validity?.badInput ||
@@ -746,8 +762,9 @@ function rxGrid(record, options = {}) {
     rxNotify(removed.row.inputs.drug_name);
   };
   // A move may never change the meaning of a dosage or discard a shared instruction.
-  function canCombine(from, target, rows) {
-    const incomplete = Object.values(from.inputs).find(input => input.validity?.badInput);
+  function prepareMove(from, target, rows) {
+    const incomplete = [...Object.values(from.inputs), ...Object.values(target?.inputs || {})]
+      .find(input => input.validity?.badInput);
     if (incomplete) {
       revealEditorField(incomplete);
       options.message?.(incomplete.getAttribute("aria-label") + "を最後まで入力してください。");
@@ -766,7 +783,8 @@ function rxGrid(record, options = {}) {
       options.message?.("投与経路や投与方法が異なります。注射の指示を確認してください。");
       return false;
     }
-    if (from.carry().calculating !== target.carry().calculating) {
+    const state = from.carry();
+    if (state.calculating !== target.carry().calculating) {
       options.message?.("終了日の計算が終わってから移してください。");
       return false;
     }
@@ -774,13 +792,14 @@ function rxGrid(record, options = {}) {
       options.message?.("用法・補足・日数・期間が一致する剤にだけ移せます。");
       return false;
     }
+    target.keepEnteredDates(state);
     return true;
   }
   grid.joinPrevious = rp => {
     const list = rps(), at = list.indexOf(rp);
     if (at < 1) return false;
     const target = list[at - 1], rows = rowsOf(rp);
-    if (!canCombine(rp, target, rows)) return false;
+    if (!prepareMove(rp, target, rows)) return false;
     for (const row of rows) target.insertBefore(row, target.usageRow);
     removeRp(rp);
     target.applyKind();
@@ -790,7 +809,7 @@ function rxGrid(record, options = {}) {
   // Rows from this one down become a new rp with the same usage.
   grid.split = row => {
     const rp = grid.rpOf(row), rows = rowsOf(rp), at = rows.indexOf(row);
-    if (at < 1 || !canCombine(rp, null, rows.slice(at))) return;
+    if (at < 1 || !prepareMove(rp, null, rows.slice(at))) return;
     const shared = rp.values();
     const next = rpBody([{...shared}]);
     rowsOf(next).forEach(blank => blank.remove());
@@ -806,7 +825,7 @@ function rxGrid(record, options = {}) {
   };
   grid.moveRow = (row, target) => {
     const rp = grid.rpOf(row);
-    if (!canCombine(rp, target, [row])) return;
+    if (!prepareMove(rp, target, [row])) return;
     if (!target) {
       const next = rpBody([{...rp.values()}]);
       rowsOf(next).forEach(blank => blank.remove());

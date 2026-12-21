@@ -436,12 +436,16 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
+    # The status band covers this launch, even when a display filter
+    # narrows the current list. The periodic probe must see the same scope.
+    pipeline_scope = allowed if launch_scope is _NO_LAUNCH_SCOPE else launch_scope
     if route == "generation":
         if project is not None or message is not None or cursor or text:
             raise ValueError("bad_arguments")
         meta = _generation_meta(snapshot)
         # Times, counts and state labels only: the probe stays free of patient data.
-        pipeline = local_chat_view.probe_pipeline_status(meta["generation_id"], lambda: View(snapshot), snapshot)
+        pipeline = local_chat_view.probe_pipeline_status(
+            meta["generation_id"], lambda: View(snapshot), snapshot, allowed=pipeline_scope)
         return meta if pipeline is None else {**meta, "pipeline": pipeline}
     if route in ("summaries", "followups", "board", "facility-board", "digest"):
         if project is not None or message is not None or text or (route == "digest" and cursor):
@@ -479,24 +483,34 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             deadline = time.monotonic() + LIST_DEADLINE_S
             key = ("patients", str(snapshot), view.meta["generation_id"], query,
                    None if allowed is None else frozenset(allowed),
+                   None if pipeline_scope is None else frozenset(pipeline_scope),
                    None if homecare_path is None else str(homecare_path))
 
             def read_patients():
                 with hc.directory_snapshot(homecare_path) as db:
                     return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
                                                     filters=filters, station=station, focus=focus, homecare_db=db,
-                                                    partial_id=partial_id == "1", deadline=deadline)
+                                                    partial_id=partial_id == "1", deadline=deadline,
+                                                    pipeline_scope=pipeline_scope)
 
             return single_flight(key, read_patients, deadline)
         if route in ("people", "board", "facility-board"):
             with hc.directory_snapshot(homecare_path) as db:
+                # "allowed" also carries the current display filter. Only the
+                # launch restriction limits access to the ledger itself.
+                inside = None
+                if db is not None and route != "board" and launch_scope is not _NO_LAUNCH_SCOPE:
+                    import homecare_links
+                    inside = homecare_links.in_scope_patient_ids(db, launch_scope)
                 if route == "facility-board":
                     if db is None:
                         raise ValueError("bad_request")
                     import facility_board
                     if facility is None:
-                        return facility_board.facility_summaries(view, db, allowed, patient_ids=patient_ids)
-                    return facility_board.facility_board(view, db, int(facility), allowed, patient_ids=patient_ids)
+                        return facility_board.facility_summaries(view, db, allowed, patient_ids=patient_ids,
+                                                                 launch_patients=inside)
+                    return facility_board.facility_board(view, db, int(facility), allowed, patient_ids=patient_ids,
+                                                         launch_patients=inside)
                 if route == "board":
                     import patient_board
                     return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
@@ -504,6 +518,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                     raise ValueError("bad_request")
                 import patient_directory
                 return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids,
+                                                schedule_patients=inside,
                                                 partial_id=partial_id == "1", sort=sort, filters=filters,
                                                 station=station)
         if route == "followups":
@@ -524,7 +539,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if route == "digest":
             return local_chat_view.digest(view, allowed, days=days)
         if route == "chats":
-            return local_chat_view.chats(view, allowed, project=project, cursor=cursor, replies_cursor=replies_cursor)
+            return local_chat_view.chats(view, allowed, project=project, cursor=cursor,
+                                         replies_cursor=replies_cursor, pipeline_scope=pipeline_scope)
         if route == "search-all":
             return local_chat_view.search_all(view, allowed, text, limit=search_limit)
         if route == "drug-search":
@@ -1490,15 +1506,14 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def _read_json(self, limit=MAX_BODY):
         """The JSON request body, or ``_NO_BODY`` once a refusal was sent."""
-        length = self.headers.get("Content-Length", "")
-        if not length.isdigit():
-            self._send(411)
-            return _NO_BODY
-        if int(length) > limit:
-            self._send(413)
+        length = hc.body_length(self, limit)
+        if length is None:
             return _NO_BODY
         try:
-            return strict_json(self.rfile.read(int(length)) or b"null")
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ValueError("bad_request")
+            return strict_json(raw or b"null")
         except (ValueError, RecursionError):
             self._error(400, "bad_request")
             return _NO_BODY

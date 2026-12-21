@@ -47,6 +47,11 @@ def _queue():
             "reprocess": 0, "oldest_new_acquired_at": None, "oldest_new_acquired_age_s": None}
 
 
+def attention_count(slot):
+    """Failed or unknown jobs still requiring attention, excluding approved retirements."""
+    return slot["failed"] - slot.get("retired", 0) + slot["unknown"]
+
+
 def _progress_kinds_sql():
     """The reader-facing result of a post: its summary. A thread's preparation record or other partial
     output (the retire gate's RETIRE_PROGRESS_KINDS) is no result a reader has, so it never counts."""
@@ -64,11 +69,15 @@ def _unanalysed_target_sql(kinds):
     """A target of the enclosing job with no summary yet."""
     # A size-failure stub (semantic_reprocess's no-claims stub: input_oversize/output_overlong) is a
     # failed output, not a summary the reader has: its replay stays in the backlog.
-    return (f"NOT EXISTS (SELECT 1 FROM artifacts artifact WHERE artifact.kind IN ({kinds}) "
-            "AND artifact.project_id=fetch_jobs.project_id AND artifact.message_id=+target.value "
-            "AND (CASE WHEN json_valid(artifact.meta) THEN "
+    # Summaries are retained. Only the latest record can prove the target
+    # has a result; an older success cannot hide a newer failure stub.
+    return ("(target.type IS NOT 'integer' OR target.value<=0 OR COALESCE(("
+            "SELECT CASE WHEN json_valid(artifact.meta) THEN "
             "COALESCE(json_extract(artifact.meta,'$.output_overlong'),0)=1 "
-            "OR COALESCE(json_extract(artifact.meta,'$.input_oversize'),0)=1 ELSE 0 END)=0)")
+            "OR COALESCE(json_extract(artifact.meta,'$.input_oversize'),0)=1 ELSE 0 END "
+            f"FROM artifacts artifact WHERE artifact.kind IN ({kinds}) "
+            "AND artifact.project_id=fetch_jobs.project_id AND artifact.message_id=+target.value "
+            "ORDER BY artifact.artifact_id DESC LIMIT 1), 1))")
 
 
 def _analysed_reprocess_sql():
@@ -253,7 +262,7 @@ def progress_reason_label(reason):
     label = _PROGRESS_REASON_LABELS.get(reason) if isinstance(reason, str) else None
     return f'{label}（{reason}）' if label else '理由を確認できません'
 
-def pipeline_progress(db, cfg, *, now, checkpoint=lambda: None,
+def pipeline_progress(db, cfg, *, now, allowed=None, checkpoint=lambda: None,
                       payload_checkpoint=lambda raw: None):
     """Read within the caller's bounded snapshot; scheduled due is not admission."""
     if _time(now) is None:
@@ -264,6 +273,8 @@ def pipeline_progress(db, cfg, *, now, checkpoint=lambda: None,
     if errors:
         return {"status": "unavailable", "reason": "config_invalid", "observed_at": now}
     projects = policy["project_ids"]
+    if allowed is not None:
+        projects = sorted(allowed if projects is None else set(projects).intersection(allowed))
     queues = _queue_counts(db, projects, now, checkpoint, payload_checkpoint)
     if queues is None:
         return {"status": "unavailable", "reason": "observation_size_exceeded", "observed_at": now}
@@ -286,7 +297,7 @@ def pipeline_progress(db, cfg, *, now, checkpoint=lambda: None,
                   "qc_disabled" if cohort == "qc" and policy["extract_qc"] != "annotate" else
                   "new_arrivals_not_forecast" if cohort == "arrival" else
                   "unclassified_jobs" if cohort == "unclassified" else
-                  "queue_requires_attention" if slot["failed"] or slot["unknown"]
+                  "queue_requires_attention" if attention_count(slot)
                   or slot["retry_wait"] or slot["schedule_unknown"] else
                   rate.get("reason") if rate["status"] != "recorded" else
                   "insufficient_samples" if rate["completed"] < ETA_MIN_COMPLETIONS

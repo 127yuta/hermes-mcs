@@ -67,7 +67,7 @@ function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section
   page.append(outputPeriod(month, move));
   const panels = new Map();
   const schedule = target => showOutputs({month, section: "schedule", recipient: target});
-  if (!scoped) panels.set("review", ["月の実績", reload => {
+  if (hc.officeWide && !scoped) panels.set("review", ["月の実績", reload => {
     hc.outputSection = "review"; return monthReview(month, reload);
   }]);
   panels.set("schedule", ["予定表と記録", () => {
@@ -79,8 +79,12 @@ function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section
     hc.outputSection = "changed"; return changedSchedules(month, schedule, reload);
   }]);
   hcMain(officePage("outputs", page));
+  if (!hc.officeWide) {
+    page.append(el("p", "部屋を指定して起動しています。月の実績と統計は、全患者を対象に起動したときに確認できます。", "hc-quiet"));
+  }
   if (scoped) {
-    page.append(el("div", null, "monthly-scope", el("p", `${scopeLabel()}の患者向け予定表です。月の実績・施設・事業所・変更一覧は全体で確認できます。`, "hc-quiet"),
+    const other = hc.officeWide ? "月の実績・施設・事業所・変更一覧" : "施設・事業所・変更一覧";
+    page.append(el("div", null, "monthly-scope", el("p", `${scopeLabel()}の患者向け予定表です。${other}は全体で確認できます。`, "hc-quiet"),
       el("button", "全体に切り替える", "text-button", {type: "button", onclick: async () => {
         if (await applyScope("all") && current()) return setScreen("office", {section: "outputs"});
       }})));

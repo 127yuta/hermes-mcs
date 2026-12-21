@@ -144,9 +144,9 @@ def _retirable_jobs(db, min_age_days, limit):
     progress, kinds = retire_progress_sql()
     fresh, fresh_params = retire_fresh_input_sql(cutoff)
     query = f"""
-        SELECT job_id,payload,created_at FROM main.fetch_jobs job
+        SELECT job_id,project_id,message_id,payload,created_at FROM main.fetch_jobs job
         WHERE kind='semantic' AND state='pending' AND attempts=0
-          AND created_at<=?
+          AND created_at BETWEEN 0 AND ?
           AND typeof(payload)='text' AND octet_length(payload)<=? AND json_valid(payload)
           AND NOT EXISTS ({progress}) AND NOT EXISTS ({fresh})
         ORDER BY created_at,job_id LIMIT ? OFFSET ?
@@ -162,7 +162,8 @@ def _retirable_jobs(db, min_age_days, limit):
         with closing(db.execute(query, (*params, offset))) as rows:
             for row in rows:
                 seen += 1
-                if not finite_number(row["created_at"]):
+                if (not finite_number(row["created_at"])
+                        or not all(mcs_util.positive(row[key]) for key in ("job_id", "project_id", "message_id"))):
                     continue
                 try:
                     payload = mcs_util.strict_json(row["payload"])

@@ -7,11 +7,7 @@ const summaryClock = ts => fmt(ts, {hour: "2-digit", minute: "2-digit"});
 // A time on the same JST day as `base` is shown without its date.
 const summaryWhen = (ts, base) => ts != null && summaryDay(ts) === summaryDay(base) ? summaryClock(ts) : postTime(ts);
 const summarySlot = record => Date.parse(record.slot) / 1000;
-function summaryDayLabel(ts) {
-  const now = Date.now() / 1000, label = `${shortDate(ts)}（${fmt(ts, {weekday: "short"})}）`;
-  const near = summaryDay(ts) === summaryDay(now) ? "今日" : summaryDay(ts) === summaryDay(now - 86400) ? "昨日" : "";
-  return near ? `${near}　${label}` : label;
-}
+const summaryDayLabel = ts => `${shortDate(ts)}（${fmt(ts, {weekday: "short"})}）`;
 function summaryOpen(entry, hit = null) {
   const id = mcsIds(entry), name = entry.name || "名前未登録";
   const post = entry.message_id != null;
@@ -142,7 +138,7 @@ function appendSummarySlots(rail, records, buttons, previous, onPick) {
   let day = previous ? summaryDay(summarySlot(previous)) : null;
   for (const record of records) {
     const slot = summarySlot(record);
-    if (summaryDay(slot) !== day) {day = summaryDay(slot); rail.append(el("h3", summaryDayLabel(slot), "summary-day"));}
+    if (summaryDay(slot) !== day) {day = summaryDay(slot); rail.append(relativeDayHeading(slot, summaryDayLabel, "summary-day"));}
     const morning = Boolean(record.morning_brief);
     const button = el("button", null, record.total || morning ? "summary-slot" : "summary-slot summary-slot-empty"); button.type = "button";
     const count = record.total ? `${record.total}件` : "新着の記録なし";
@@ -275,6 +271,11 @@ function summarySearchAllSection(current) {
 
 function renderSummarySearchAll(body, data) {
   const items = data?.items || [];
+  if (data?.scan_interrupted && !items.length) {
+    body.replaceChildren(el("p", "時間内に検索を完了できませんでした。該当する投稿や添付があるかは確認できていません。", "state-note", {role: "status"}),
+      el("p", "患者の範囲を絞るか、患者の投稿画面から検索してください。", "hc-quiet"));
+    return;
+  }
   const coverage = searchCoverageText(data?.coverage);
   if (!items.length) {
     const incomplete = coverage || data?.truncated;
@@ -282,7 +283,7 @@ function renderSummarySearchAll(body, data) {
       ? "検索できた範囲では一致する投稿・OCR記録は見つかりませんでした。"
       : "一致する投稿・OCR記録は見つかりませんでした。", "empty")];
     if (data?.truncated) {
-      nodes.push(el("p", data?.scan_interrupted ? "時間内に検索が終わらなかったため、結果は一部です。" : "上限に達したため、結果は一部です。", "hc-quiet", {role: "status"}));
+      nodes.push(el("p", "上限に達したため、結果は一部です。", "hc-quiet", {role: "status"}));
     }
     if (coverage) nodes.push(el("p", coverage, "hc-quiet", {role: "status"}));
     body.replaceChildren(...nodes);

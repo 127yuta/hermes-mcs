@@ -11,6 +11,18 @@ from __future__ import annotations
 
 UNCLASSIFIED = "unclassified"
 
+# Only a wait (or no earlier reason) can be superseded by a later wait
+# without hiding a processing failure in the saved OCR status.
+WAITING_REASONS = (None, "busy", "writer_busy", "snapshot_deferred", "memory_deferred", "restart_yield")
+
+
+def writer_fence_wait(detail):
+    """A changed source stopped the writer at its generation fence, not an engine failure."""
+    return (detail.get("reason") == "writer_blocked"
+            and detail.get("writer_reason") == "source_generation_changed"
+            and detail.get("writer_stage") == "generation_fence")
+
+
 # Fixed defer reasons the shared local extraction call records on its
 # per-thread notes while a page run is processed. Only these exact codes may
 # reach the status record. A reason observed across a whole run is not proof

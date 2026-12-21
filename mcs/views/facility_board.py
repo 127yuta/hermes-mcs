@@ -47,18 +47,24 @@ def _merge_days(boards):
     return days
 
 
-def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
+def _resident_rows(view, hc_db, allowed, *, now, patient_ids, launch_patients, facility_id=None):
     """Residents on the board's day with their MCS state, plus the per-facility outside and unselected counts."""
     found, upcoming, current = patient_board.board_and_visits(
         view, allowed, homecare_db=hc_db, now=now, patient_ids=None if patient_ids is None else set(patient_ids))
     today = found["days"][-1]
     residents = homecare_facilities.resident_rows(hc_db, today=today, facility_id=facility_id)
-    hidden = {}
-    if patient_ids is not None:
+    hidden, outside = {}, {}
+    if launch_patients is not None or patient_ids is not None:
+        selected = []
         for row in residents:
-            if row["patient_id"] not in patient_ids:
-                hidden[row["facility_id"]] = hidden.get(row["facility_id"], 0) + 1
-        residents = [row for row in residents if row["patient_id"] in patient_ids]
+            facility = row["facility_id"]
+            if launch_patients is not None and row["patient_id"] not in launch_patients:
+                outside[facility] = outside.get(facility, 0) + 1
+            elif patient_ids is not None and row["patient_id"] not in patient_ids:
+                hidden[facility] = hidden.get(facility, 0) + 1
+            else:
+                selected.append(row)
+        residents = selected
     ids = sorted({row["patient_id"] for row in residents})
     absences, personal = {}, {}
     if ids:
@@ -77,7 +83,7 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
     for item in found["items"]:
         for project_id in item.get("project_ids", [item["project_id"]]):
             by_room[project_id] = item
-    rows, outside = [], {}
+    rows = []
     for resident in residents:
         rooms = personal.get(resident["patient_id"], [])
         visible = [room for room in rooms if allowed is None or room in allowed]
@@ -134,14 +140,14 @@ def _tally(rows):
             "absent": sum(1 for row in rows if row["absence_kind"])}
 
 
-def facility_board(view, hc_db, facility_id, allowed, *, now=None, patient_ids=None):
+def facility_board(view, hc_db, facility_id, allowed, *, now=None, patient_ids=None, launch_patients=None):
     """One facility's residents grouped by unit (unit order, then round order, room and name)."""
     facility = hc_db.execute("SELECT facility_id,name,active FROM facilities WHERE facility_id=?",
                              (facility_id,)).fetchone()
     if facility is None:
         raise ValueError("bad_request")
     found, rows, outside, hidden = _resident_rows(view, hc_db, allowed, now=now, patient_ids=patient_ids,
-                                                  facility_id=facility_id)
+                                                  launch_patients=launch_patients, facility_id=facility_id)
     surnames = {}
     for row in rows:
         key = _surname(row["name"]) or row["name"]
@@ -170,9 +176,10 @@ def facility_board(view, hc_db, facility_id, allowed, *, now=None, patient_ids=N
             "computed": found["computed"], "open_computed": found["open_computed"]}
 
 
-def facility_summaries(view, hc_db, allowed, *, now=None, patient_ids=None):
+def facility_summaries(view, hc_db, allowed, *, now=None, patient_ids=None, launch_patients=None):
     """Per-facility waiting counts for the facility directory, from the same rows as the board."""
-    found, rows, outside, hidden = _resident_rows(view, hc_db, allowed, now=now, patient_ids=patient_ids)
+    found, rows, outside, hidden = _resident_rows(view, hc_db, allowed, now=now, patient_ids=patient_ids,
+                                                  launch_patients=launch_patients)
     by_facility = {}
     for row in rows:
         by_facility.setdefault(row["facility_id"], []).append(row)

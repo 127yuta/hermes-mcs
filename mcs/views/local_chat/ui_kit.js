@@ -47,6 +47,26 @@ function fmt(ts, options) {
 function fileSize(bytes) {return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;}
 // A date without the year when it falls in the current JST year: 11/18, otherwise 2025/11/18.
 const jstYear = ms => new Date(ms + 9 * 3600e3).getUTCFullYear();
+// The host's own time zone never enters the calculation. Keep the same boundary as the 「今日」 filter.
+const jstDayStart = ts => Math.floor((ts + 9 * 3600) / 86400) * 86400 - 9 * 3600;
+const postDay = ts => fmt(ts, {year: "numeric", month: "long", day: "numeric", weekday: "short"});
+function relativeDayHeading(ts, format, className) {
+  const node = el("h3", null, className);
+  const day = Number.isFinite(ts) ? jstDayStart(ts) : null;
+  node.updateDay = today => {
+    const prefix = day === today ? "今日　" : day === today - 86400 ? "昨日　" : "";
+    node.textContent = prefix + format(ts);
+  };
+  node.updateDay(jstDayStart(Date.now() / 1000));
+  return node;
+}
+let headingDay = jstDayStart(Date.now() / 1000);
+function refreshDayHeadings() {
+  const today = jstDayStart(Date.now() / 1000);
+  if (today === headingDay) return;
+  headingDay = today;
+  for (const node of document.querySelectorAll(".date-divider, .summary-day")) node.updateDay?.(today);
+}
 // Times carry the year only when it is not the current JST year.
 const postTime = ts => fmt(ts, {...(ts != null && jstYear(ts * 1000) !== jstYear(Date.now()) ? {year: "numeric"} : {}), month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
 const shortDate = ts => fmt(ts, jstYear(ts * 1000) === jstYear(Date.now()) ? {month: "numeric", day: "numeric"} : {year: "numeric", month: "numeric", day: "numeric"});
@@ -560,6 +580,11 @@ function readProblem(label, error, retry) {
   return notice;
 }
 function fail(error) {$("error").textContent = error.message || "表示できませんでした。「更新」を押して読み直してください。"; $("error").hidden = false;}
+function clearPageError() {
+  const banner = $("error");
+  banner.hidden = true;
+  banner.textContent = "";
+}
 // A same-origin POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when
 // the reply is not JSON. A refusal the server answered (a code, or a bare 4xx from its gate) is definite. No connection, a bare
 // 5xx (a proxy in front) or an unreadable success is `unknown`: the write may have happened, so the caller must not offer a new one.
@@ -777,7 +802,7 @@ function afterReconnect(missed) {
   if (automatic) return Promise.resolve(pollSnapshotGeneration()).catch(fail);
 }
 function rereadScreen() {
-  $("error").hidden = true;
+  clearPageError();
   if (typeof restoreScreenFromHash === "function" && document.body.dataset.mode) return restoreScreenFromHash();
   // The first screen never opened, so nothing on it can be lost.
   location.reload();

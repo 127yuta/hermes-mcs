@@ -12,6 +12,7 @@ from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
 
 RULES = {"weekly": "毎週", "biweekly": "隔週", "monthly": "月1"}
+_RULE_FIELDS = ("rule", "weekday", "start_date", "end_date", "start_time", "note", "staff_id", "kind")
 
 
 def expand(rule, weekday, start_date, end_date, *, horizon_days, today=None):
@@ -57,8 +58,7 @@ def _days_in(year, month):
 
 
 def _clean(values):
-    if not isinstance(values, dict) or records.unknown_fields(values, ("patient_id", "kind", "staff_id", "rule", "weekday",
-                                                                       "start_date", "end_date", "start_time", "note", "exceptions")):
+    if not isinstance(values, dict) or records.unknown_fields(values, (*_RULE_FIELDS, "patient_id", "exceptions")):
         raise records.InvalidFields(["values"])
     rule = values.get("rule")
     weekday = values.get("weekday")
@@ -67,21 +67,21 @@ def _clean(values):
         raise records.InvalidFields(["rule", "weekday"])
     if not records.calendar_date(start):
         raise records.InvalidFields(["start_date"])
-    end = values.get("end_date", "") or ""
-    if end and (not records.calendar_date(end) or end < start):
+    end = values.get("end_date")
+    if end not in (None, "") and (not records.calendar_date(end) or end < start):
         raise records.InvalidFields(["end_date"])
-    start_time = values.get("start_time", "") or ""
-    if start_time and not records.clock_time(start_time):
+    start_time = values.get("start_time")
+    if start_time not in (None, "") and not records.clock_time(start_time):
         raise records.InvalidFields(["start_time"])
     bad = []
     note = records.text_field(values, bad, "note", 200)
     if bad:
         raise records.InvalidFields(bad)
-    exceptions = values.get("exceptions") or []
+    exceptions = values.get("exceptions", [])
     if not isinstance(exceptions, list) or not all(records.calendar_date(d) for d in exceptions):
         raise records.InvalidFields(["exceptions"])
-    return {"rule": rule, "weekday": weekday, "start_date": start, "end_date": end,
-            "start_time": start_time, "note": note, "exceptions": sorted(set(exceptions))}
+    return {"rule": rule, "weekday": weekday, "start_date": start, "end_date": end or "",
+            "start_time": start_time or "", "note": note, "exceptions": sorted(set(exceptions))}
 
 
 def _check_references(db, registry, patient_id, kind, staff_id):
@@ -150,7 +150,9 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
             raise records.InvalidFields(["values"])
         if row["stopped_at"] is not None or visits.staff_allowed(db, row["staff_id"], None):
             raise Conflict("batch_stale")
-    before = {key: row[key] for key in ("rule", "weekday", "start_date", "end_date", "start_time", "note", "staff_id", "kind")}
+    elif records.unknown_fields(values, (*_RULE_FIELDS, "exceptions")):
+        raise records.InvalidFields(["values"])
+    before = {key: row[key] for key in _RULE_FIELDS}
     before["exceptions"] = [r[0] for r in db.execute(
         "SELECT exception_date FROM visit_series_exceptions WHERE series_id=? ORDER BY exception_date", (series_id,))]
     merged = {key: values[key] if values.get(key) is not None else old for key, old in before.items()}
@@ -184,9 +186,11 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
         # revive manual/absence cancellations or duplicate a moved occurrence.
         if visit_row["visit_date"] in valid:
             # A handover for new visits can leave earlier visits with their original assignee.
-            fields = {"start_time": cleaned["start_time"], "kind": kind, "status": "planned"}
+            fields = {"start_time": cleaned["start_time"] or None, "kind": kind, "status": "planned"}
             if "staff_id" in values or visit_row["status"] == "cancelled":
                 fields["staff_id"] = staff_id
+            if all(visit_row[key] == value for key, value in fields.items()):
+                continue
         elif visit_row["status"] == "planned":
             fields = {"status": "cancelled"}
         else:

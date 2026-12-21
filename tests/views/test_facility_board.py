@@ -190,6 +190,18 @@ def test_facility_board_route_validates_its_arguments(tmp_path):
     assert board["facility"]["facility_id"] == facility and board["outside"] == 1
     summary = mcs_local_chat.response(snapshot, {1, 2, 3, 9}, "facility-board", "", homecare_path=path)
     assert [item["facility_id"] for item in summary["items"]] == [facility]
+    # A restricted launch also excludes unlinked residents. An office user
+    # choosing the very same rooms as a display filter can still see them.
+    for launch, count in (({1, 2, 3, 9}, 3), (None, 4), (set(), 0)):
+        selected = set() if launch == set() else {1, 2, 3, 9}
+        board = mcs_local_chat.response(snapshot, selected, "facility-board", f"facility={facility}",
+                                        homecare_path=path, launch_scope=launch)
+        assert board["totals"]["residents"] == count
+        assert board["outside"] == 5 - count and board["not_selected"] == 0
+        assert ("未連携 さくら" in str(board)) == (launch is None)
+        summary = mcs_local_chat.response(snapshot, selected, "facility-board", "", homecare_path=path,
+                                          launch_scope=launch)
+        assert summary["items"][0]["residents"] == count
     # A scope narrower than the launch needs its resolved patients, like the patient board.
     with pytest.raises(ValueError, match="bad_scope"):
         mcs_local_chat.response(snapshot, None, "facility-board", f"facility={facility}&scope=unit:1", homecare_path=path)

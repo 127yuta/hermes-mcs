@@ -102,6 +102,22 @@ def test_reprocess_jobs_are_counted_apart_from_unanalysed_posts(tmp_path):
         assert pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']['reprocess'] == 0
 
 
+@pytest.mark.parametrize("flag", ["input_oversize", "output_overlong"])
+def test_latest_summary_failure_is_not_hidden_by_an_older_summary(tmp_path, flag):
+    from semantic_policy import KIND_SUMMARY
+    with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
+        _patient(ledger)
+        ledger.save_messages([_message(1)], project_id=1)
+        ledger.db.execute("UPDATE messages SET first_seen=?", (NOW - 9000,))
+        ledger.job_add("semantic", 1, 1, payload={"generation": "synthetic", "reprocess_only": True,
+                                                "notification_free": True, "targets": [1]})
+        for meta, expected in (({}, 1), ({flag: True}, 0), ({}, 1)):
+            ledger.artifact_add(KIND_SUMMARY, "{}", project_id=1, message_id=1, meta=meta)
+            slot = pipeline_progress(ledger.db, _cfg(), now=NOW)["queues"]["backfill"]
+            assert slot["reprocess"] == expected
+            assert slot["oldest_new_acquired_age_s"] == (None if expected else 9000)
+
+
 def test_a_snapshot_without_reason_codes_still_counts_its_queues(tmp_path):
     """A supported older snapshot has no reason_code column: retired counts 0 and the queue read stays."""
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:

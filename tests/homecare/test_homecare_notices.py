@@ -165,6 +165,10 @@ def test_a_failing_module_hook_is_named_instead_of_vanishing(db):
     notices.counts(db, registry, TODAY, unavailable=failed)
     assert failed == listed["unavailable"], "counts でも同じ失敗が拾える"
 
+    for missing in (None, {}, [None], [{"rule": "nursing.invalid"}]):
+        module.api = SimpleNamespace(notices=lambda conn, today, result=missing: result)
+        assert notices.listing(db, registry, TODAY)["unavailable"] == failed
+
     # 0件と失敗は別物: フックが直れば unavailable は消える
     module.api = SimpleNamespace(notices=lambda conn, today: [])
     assert "unavailable" not in notices.listing(db, registry, TODAY)
@@ -183,3 +187,8 @@ def test_a_working_module_hook_still_contributes_notices(db):
     listed = notices.listing(db, registry, TODAY)
     assert [row["rule"] for row in listed["items"]] == ["nursing.no_visit_plan"]
     assert "unavailable" not in listed, "正常なモジュールで失敗の印は出ない"
+    good = module.api.notices(db, TODAY)
+    module.api = SimpleNamespace(notices=lambda conn, today: [*good, None])
+    partial = notices.listing(db, registry, TODAY)
+    assert partial["items"] == listed["items"]
+    assert partial["unavailable"] == [{"module": "nursing", "label": "訪問看護"}]

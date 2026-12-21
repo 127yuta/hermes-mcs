@@ -108,16 +108,6 @@ function chatColumn(key) {
   return cs;
 }
 
-function chatDayLabel(ts) {
-  const day = fmt(ts, {year: "numeric", month: "long", day: "numeric", weekday: "short"});
-  if (ts == null) return day;
-  const jstDay = ms => new Date(ms + 9 * 3600e3).toDateString();
-  const today = jstDay(Date.now()), own = jstDay(ts * 1000);
-  if (own === today) return `今日　${day}`;
-  const yesterday = jstDay(Date.now() - 86400e3);
-  return own === yesterday ? `昨日　${day}` : day;
-}
-
 function writeChatCols(cols) {
   state.chatCols = cols;
   writeScreenHash({cols: cols.length ? cols.join(",") : null});
@@ -446,11 +436,8 @@ function chatInlineThread(row, cs, key) {
   if (kept && kept.generation === state.generation) {
     for (const card of kept.thread.querySelectorAll(".chat-inline-reply")) card.syncDensity();
     syncStampControls(kept.thread);
-    // A thread put back after closing: its save buttons left the registry while it was off the page.
-    for (const button of kept.thread.querySelectorAll(".chat-save")) {
-      chatSaveButtons.add(button);
-      syncChatSaveButton(button);
-    }
+    // A collapsed thread was off the page when the same post could be saved elsewhere.
+    for (const button of kept.thread.querySelectorAll(".chat-save")) syncChatSaveButton(button);
     return kept;
   }
   const project = row.project_id;
@@ -500,12 +487,12 @@ function chatInlineToggle(row, cs, key, content) {
 function chatReviewedButton(cs, card) {
   const key = card.dataset.message, base = card.className;
   const button = el("button", null, "chat-reviewed-toggle", {type: "button"});
+  button.append(icon("check"), el("span", "ここまで確認", "chat-action-label"));
   button.syncReviewed = () => {
     const on = cs.reviewedKey === key;
     button.classList.toggle("active", on);
     button.setAttribute("aria-pressed", String(on));
     button.title = on ? "確認の位置の印をはずす" : "この投稿まで確認した印をつける";
-    button.replaceChildren(icon("check"), el("span", on ? "確認位置" : "ここまで確認", "sr-only"));
     card.className = on ? base + " chat-reviewed" : base;
     const strip = card.querySelector(".chat-reviewed-strip");
     if (on && !strip) card.prepend(el("div", "ここまで確認済み", "chat-reviewed-strip", {role: "note"}));
@@ -1174,10 +1161,13 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
       for (const card of posts.children) if (card.chatRow) previousCards.set(card.chatRow, card);
     }
     const append = node => incremental ? fragment.push(node) : fragment.append(node);
-    let lastDay = null, previous = null;
+    let lastDay, previous = null;
     for (const row of items) {
-      const day = chatDayLabel(row.posted_at_ts);
-      if (day !== lastDay) {append(el("h3", day, "date-divider")); lastDay = day; previous = null;}
+      const day = Number.isFinite(row.posted_at_ts) ? jstDayStart(row.posted_at_ts) : null;
+      if (day !== lastDay) {
+        append(relativeDayHeading(row.posted_at_ts, postDay, "date-divider"));
+        lastDay = day; previous = null;
+      }
       // Consecutive posts by the same sender in the same room and thread read as one train
       // of thought: tighter spacing, never merged identity; each keeps its own time.
       // Patients, threads and days always break the run.
@@ -1203,7 +1193,6 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
   else posts.replaceChildren(fragment, status, more);
   const next = replacement?.thread;
   if (next && next !== inline && height && posts.contains(next)) next.style.minHeight = height + "px";
-  syncChatSaveButtons();
   syncChatColumnTail(cs);
   syncChatFilterBar(cs);
   syncChatNewPill(cs);
@@ -2015,9 +2004,6 @@ async function chatPerformRefresh(screen, ready) {
 // The tray lives in this tab's memory only: a scope or operator change, and closing the
 // column of the post's patient, drop it. A new generation keeps it; the next opening checks it.
 const chatSavedPosts = new Map();  // "project:message" -> {project, message, parent, generation, changedAt, savedAt}
-// The same post can sit in the feed and a patient column at once: every mounted toggle is
-// registered, so one click syncs them all. Disconnected buttons drop out of the registry.
-const chatSaveButtons = new Set();
 function chatSaveKey(row) {return `${row.project_id}:${row.message_id}`;}
 // The server's unit of the row (unit_id, unit_kind) is kept with the reference: the comparison requires
 // the posts read again (evidence, which names the unit at that read) to name this same unit (#1071). An
@@ -2031,21 +2017,21 @@ function chatSaveRef(row, unitRow = row) {
     ...(row.source_hash ? {sourceHash: row.source_hash} : {}),
     ...(named ? {unit: unitRow.unit_id ?? null, unitKind: unitRow.unit_kind ?? null} : {})};
 }
-function syncChatSaveButtons() {
-  for (const node of [...chatSaveButtons]) {
-    if (!node.isConnected) chatSaveButtons.delete(node);
-    else syncChatSaveButton(node);
+// A post can appear in several columns and the detail at once. Keep no references
+// to discarded cards or their patient data. New cards start in their current state.
+function syncChatSaved(key = null) {
+  for (const area of [$("timeline"), $("detail-content")]) {
+    for (const button of area.querySelectorAll(".chat-save")) {
+      if (key == null || button.dataset.key === key) syncChatSaveButton(button);
+    }
   }
-}
-function syncChatSaved() {
-  syncChatSaveButtons();
   syncChatSavedBadge();
 }
 function chatToggleSave(row, unitRow = row) {
   const key = chatSaveKey(row);
   if (chatSavedPosts.has(key)) chatSavedPosts.delete(key);
   else chatSavedPosts.set(key, chatSaveRef(row, unitRow));
-  syncChatSaved();
+  syncChatSaved(key);
 }
 // Closing a patient's column drops the saved posts of that patient's rooms.
 // The rooms of a column's chart as the list knows them, and the rooms the column itself read (a
@@ -2079,31 +2065,27 @@ function syncChatSaveButton(button) {
   button.setAttribute("aria-pressed", String(on));
   button.classList.toggle("active", on);
   button.title = on ? "あとで確認から外す" : "あとで確認に一時保存";
-  button.replaceChildren(icon("bookmark"), el("span", on ? "一時保存済み" : "あとで確認", "sr-only"));
 }
 function chatSaveButton(row, unitRow = row) {
   const button = el("button", null, "chat-save", {type: "button"});
+  button.append(icon("bookmark"), el("span", "一時保存", "chat-action-label"));
+  button.setAttribute("aria-label", "あとで確認に一時保存");
   button.dataset.key = chatSaveKey(row);
   button.onclick = () => chatToggleSave(row, unitRow);
   syncChatSaveButton(button);
-  chatSaveButtons.add(button);
   return button;
 }
 // The post detail opened on the chat screen offers the same 「あとで確認」 (#1071): a reply in its thread names
 // no unit, so the root read with it lends its unit (chatSaveRef takes it only for the same room). A visit
 // sheet's detail (access.room) and other screens add nothing.
 detailToolSlot = (row, access) => hc.mode === "chats" && !access.room ? chatSaveButton(row, row.parent_id ? access.root : row) : null;
-const chatSavedOpeners = new Set();
 function chatSavedBadge(node) {
   const count = chatSavedPosts.size;
   node.replaceChildren(icon("bookmark"), el("span", count ? `保存 ${count}` : "保存"));
   node.title = "あとで確認の投稿を開く";
 }
 function syncChatSavedBadge() {
-  for (const node of [...chatSavedOpeners]) {
-    if (!node.isConnected) {chatSavedOpeners.delete(node); continue;}
-    chatSavedBadge(node);
-  }
+  for (const opener of $("timeline").querySelectorAll(".chat-saved-open")) chatSavedBadge(opener);
 }
 // Read a saved reference again (the single-post read the evidence links use) and decide whether
 // it still points at the same post. A different room, post or parent is never substituted.
@@ -2388,7 +2370,7 @@ function chatVisitTitle(period) {
 // The start of a period, in epoch seconds; null for 「指定日時以降」 before a start is accepted.
 function chatVisitSince(period, cs) {
   const now = Math.floor(Date.now() / 1000);
-  if (period === "today") return Math.floor((now + 9 * 3600) / 86400) * 86400 - 9 * 3600;  // 0:00 JST
+  if (period === "today") return jstDayStart(now);
   if (period === "day") return now - 86400;
   if (period === "week") return now - 7 * 86400;
   if (period === "since") return cs?.visitSince ?? null;
@@ -2918,9 +2900,7 @@ function chatDeckEntries() {
   }
   const savedOpen = el("button", null, "chat-feed-view chat-saved-open", {type: "button"});
   savedOpen.onclick = () => openChatSavedTray();
-  // Drawn now: the column is not on the page yet, so the registry's sync would skip it.
   chatSavedBadge(savedOpen);
-  chatSavedOpeners.add(savedOpen);
   box.append(savedOpen);
   return box;
 }

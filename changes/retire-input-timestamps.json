@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "入力の古さを確認できない解析ジョブを退役候補から除く",
+  "summary": "添付の作成日時や取得済みファイルのダウンロード日時が不明な場合、古い未実行ジョブとして退役できる問題を直しました。投稿や添付の不正な日時も候補の表示時と実行時に確認します。親投稿のIDなどが不正で実行できない候補も表示しません。",
+  "upgrade": "追加操作は不要です。既定の日数、本人の確認、理由の入力と受領記録の条件は変わりません。",
+  "details": ["未取得の添付にダウンロード日時は求めません。"],
+  "refs": ["mcs/ops/commands/operation_contract.py", "mcs/ops/commands/mcs_operations.py", "mcs/ops/commands/job_cli.py"]
+}

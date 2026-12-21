@@ -584,20 +584,13 @@ def list_facilities(db, *, today=None, patients=None):
     ``patients`` limits the residencies, both counts and the next round to visible patients.
     None includes the entire office, including rounds without members (#1206)."""
     today = today or visits.site_today()
-    absent_on = ("EXISTS (SELECT 1 FROM patient_absences a WHERE a.patient_id=r.patient_id AND a.started_on<=? "
-                 "AND (a.ended_on IS NULL OR a.ended_on>=?))")
-    clause, scope_values = links.patients_clause(patients, "r.patient_id")
     facilities = [dict(row) for row in db.execute(
-        "SELECT f.*,"
-        f"(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id AND {RESIDENT_ON}{clause}) AS residents,"
-        f"(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id AND {RESIDENT_ON} "
-        f"AND {absent_on}{clause}) AS absent "
-        "FROM facilities f ORDER BY f.active DESC,f.name,f.facility_id",
-        (today, today) + scope_values + (today, today, today, today) + scope_values)]
+        "SELECT * FROM facilities ORDER BY active DESC,name,facility_id")]
     units, stays, contacts = {}, {}, {}
     for row in db.execute("SELECT unit_id,facility_id,name,sort_order,active FROM facility_units "
                           "ORDER BY sort_order IS NULL,sort_order,name,unit_id"):
         units.setdefault(row["facility_id"], []).append(dict(row))
+    clause, scope_values = links.patients_clause(patients, "r.patient_id")
     for row in db.execute(
             "SELECT r.residency_id,r.version,r.facility_id,r.unit_id,r.patient_id,p.name,p.birth_date,r.started_on,r.ended_on,"
             "r.room_label,r.round_order,r.note,a.kind AS absence_kind "
@@ -620,7 +613,14 @@ def list_facilities(db, *, today=None, patients=None):
         "r.start_time IS NULL,r.start_time,r.round_id) AS n FROM visit_rounds r "
         "LEFT JOIN facility_units u ON u.unit_id=r.unit_id WHERE r.status='planned' AND r.round_date>=?"
         f"{visible}) WHERE n=1", (today,) + visit_values)}
-    return [{**row, "units": units.get(row["facility_id"], []),
-             "residencies": stays.get(row["facility_id"], []),
-             "contacts": contacts.get(row["facility_id"], []),
-             "next_round": rounds.get(row["facility_id"])} for row in facilities]
+    for facility in facilities:
+        key = facility["facility_id"]
+        rows = stays.get(key, [])
+        # _CURRENT_OR_FUTURE already resolved transfers and the launch scope.
+        # Count that same list once, without binding a large patient set twice.
+        current = [row for row in rows if row["started_on"] <= today]
+        facility.update(residents=len({row["patient_id"] for row in current}),
+                        absent=len({row["patient_id"] for row in current if row["absence_kind"]}),
+                        units=units.get(key, []), residencies=rows, contacts=contacts.get(key, []),
+                        next_round=rounds.get(key))
+    return facilities

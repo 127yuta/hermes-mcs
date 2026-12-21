@@ -211,7 +211,8 @@ def _apply_semantic_retire_tx(db, req: dict, now: float) -> tuple[str | None, di
     # without running the job. A reseed keeps the earlier targets, so output an
     # earlier run left still blocks the retirement, and the thread input it
     # merged in must be as old as the job (retire_fresh_input_sql).
-    if not finite_number(row["created_at"]) or now - row["created_at"] < req["min_age_days"] * 86400:
+    if (not finite_number(row["created_at"]) or row["created_at"] < 0
+            or now - row["created_at"] < req["min_age_days"] * 86400):
         return "retire_age_unverified", {"job_id": row["job_id"]}
     targets = payload.get("targets")
     if not valid_semantic_targets(targets) or not valid_semantic_targets([row["message_id"]]):
