@@ -204,6 +204,16 @@ def _job_identity_same(token, current):
             and token.payload_raw == current.payload_raw)
 
 
+def _retired(job):
+    """A job a human retired through the receipt path; replay never revives it."""
+    return job['state'] == 'failed' and job['reason_code'] == 'semantic_retired'
+
+
+# Retired jobs (failed with reason_code semantic_retired) never enter either
+# priority candidate query: they would hold a slot on every pass.
+_NOT_RETIRED_SQL = "AND j.reason_code IS NOT 'semantic_retired' "
+
+
 # Target states the bulk pass may replay; current/current_skipped and
 # every unlisted judgment are never re-seeded by repair.
 _REPAIR_REPLAY_STATES = frozenset({'pending', 'repair_required', 'held', 'failed', 'legacy_passed', 'legacy_skipped'})
@@ -294,9 +304,11 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
     if adopt and state in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'pending', 'repair_required', 'held', 'failed'):
         root = row['parent_id'] or row['message_id']
         key = (row['project_id'], root)
-        old = ledger.db.execute('SELECT substr(payload,1,?) AS payload,state FROM fetch_jobs WHERE kind=? '
-                                'AND project_id=? AND message_id=?',
+        old = ledger.db.execute('SELECT substr(payload,1,?) AS payload,state,reason_code FROM fetch_jobs '
+                                'WHERE kind=? AND project_id=? AND message_id=?',
                                 (_REPROCESS_JOB_MAX_BYTES + 1, JOB_KIND, *key)).fetchone()
+        if old is not None and _retired(old):
+            return state, None, []
         pl = semantic_store._reprocess_job_payload(ledger, old, *key) if old is not None else {}
         import semantic_intake_hold
         semantic_intake_hold.validate_indexes(ledger.db)
@@ -387,7 +399,7 @@ def _priority_reprocess_sql(db, limit, generation):
         'p.project_id AS patient_id,p.fetch_reason FROM fetch_jobs j '
         'JOIN patients p ON p.project_id=j.project_id AND COALESCE(p.is_archived,0)=0 '
         'JOIN messages m ON m.project_id=j.project_id AND COALESCE(m.parent_id,m.message_id)=j.message_id '
-        "WHERE j.kind=? AND j.state IN ('pending','done','failed') "
+        "WHERE j.kind=? AND j.state IN ('pending','done','failed') " + _NOT_RETIRED_SQL +
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN ("
         "(json_type(j.payload,'$.execution_contract')='integer' "
         "AND json_extract(j.payload,'$.execution_contract')=1 "
@@ -430,7 +442,7 @@ def _stub_reprocess_sql(db, limit, generation):
         'AND j.message_id=COALESCE(m.parent_id,m.message_id) '
         'LEFT JOIN patients p ON p.project_id=m.project_id '
         f'WHERE {ledger_schema.summary_stub_where("a.")} '
-        "AND j.state IN ('pending','done','failed') "
+        "AND j.state IN ('pending','done','failed') " + _NOT_RETIRED_SQL +
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN "
         "json_extract(j.payload,'$.execution_generation') ELSE NULL END,'')!=? "
         # the same review marker as the active-patient slice: a job this

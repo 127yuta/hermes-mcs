@@ -484,7 +484,11 @@ class LedgerSemanticSourcesMixin:
         # A held job can have unreadable timing data. Consult it only
         # after validation so the new arrival can still be preserved.
         existing = self.db.execute(
-            "SELECT job_id,state,attempts,next_try FROM fetch_jobs WHERE job_id=?", (job_id,)).fetchone()
+            "SELECT job_id,state,attempts,next_try,reason_code FROM fetch_jobs WHERE job_id=?",
+            (job_id,)).fetchone()
+        if (intent.execution is not None and existing["state"] == "failed"
+                and existing["reason_code"] == "semantic_retired"):
+            return  # A human-approved retirement is never revived by a replay; arrivals still are.
         stored = old.get("targets")
         targets = {mid for mid in stored if type(mid) is int} if isinstance(stored, list) else set()
         preserve_live = self._preserve_live_arrival(intent, existing["state"], old, targets)

@@ -1,11 +1,14 @@
 """The inference reprocess pass keeps moving on large ledgers (synthetic only)."""
+import json
 import time
 from types import SimpleNamespace
 
 import pytest
 
 import semantic_drain as drain
+import semantic_policy
 import semantic_reprocess
+import semantic_runtime
 from semantic_testkit import _cfg, _ledger, _message, _patient
 
 UNCAPPED = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
@@ -88,3 +91,39 @@ def test_a_slow_priority_slice_still_moves_the_bulk_cursor(store, monkeypatch, o
     clock.now = time.monotonic()
     nxt = drain.reprocess_step(store, UNCAPPED, limit=128, deadline=clock.now + 5.0)
     assert nxt['cursor'] > progress['cursor']
+
+
+def _job(store, mid=1, pid=1):
+    return store.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic' "
+                            'AND project_id=? AND message_id=?', (pid, mid)).fetchone()
+
+
+def _retire_stale_job(store, mid=1):
+    """A replay-only job bound to an older generation, then retired by a human."""
+    row = _job(store, mid)
+    payload = json.loads(row['payload'])
+    payload.update(execution_contract=1, execution_generation='f' * 64)
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET payload=?,state='failed',attempts=0,next_try=0,"
+                         "reason_code='semantic_retired' WHERE job_id=?",
+                         (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
+
+
+def test_a_retired_job_is_never_revived_by_the_reprocess_pass(store):
+    for mid in (1, 2):
+        _save(store, mid)
+    assert drain.reprocess_step(store, UNCAPPED, limit=8)['phase'] == 'verify'
+    generation = semantic_runtime.execution_generation(semantic_policy.runtime_config(UNCAPPED)[0])
+    _retire_stale_job(store, 1)
+    retired = tuple(_job(store, 1))
+    # neither priority query offers it, so it holds no slot on any pass
+    assert semantic_reprocess._priority_reprocess_sql(store.db, 8, generation) == []
+    for _ in range(4):
+        drain.reprocess_step(store, UNCAPPED, limit=8)
+    assert tuple(_job(store, 1)) == retired
+    # the shared re-seed path refuses a replay of it as well
+    with store.db:
+        store.semantic_seed_tx(1, [1], {'source': 'inference_reprocess', 'notification_free': True,
+                                        'inference_generation': generation},
+                               _reprocess_reasons=['stale_execution_generation'])
+    assert tuple(_job(store, 1)) == retired
