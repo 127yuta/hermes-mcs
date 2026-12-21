@@ -128,6 +128,19 @@ def test_writes_through_a_record_id_are_refused_outside_the_scope(world):
     assert records.get(db, "patient", out)["phone"] == "111"
 
 
+def test_file_upload_is_refused_outside_the_scope(world):
+    db, actor, p = world
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_files.add(db, {"patient_id": p["outside"], "kind": "document", "title": "合成書類"}, _jpeg(),
+                           actor=actor, allowed={11})
+    assert not db.execute("SELECT 1 FROM patient_files").fetchone()
+    homecare_files.add(db, {"patient_id": p["inside"], "kind": "document", "title": "合成書類"}, _jpeg(),
+                       actor=actor, allowed={11})
+    homecare_files.add(db, {"patient_id": p["outside"], "kind": "document", "title": "合成書類"}, _jpeg(),
+                       actor=actor)
+    assert db.execute("SELECT count(*) FROM patient_files").fetchone()[0] == 2
+
+
 def test_scope_check_holds_the_write_lock_until_the_write(world, tmp_path, monkeypatch):
     """範囲の確認と書込みを1つのトランザクションで行い、その間に連携解除などの別の書込みを挟ませない。"""
     db, actor, p = world
