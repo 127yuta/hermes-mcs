@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "訪問・不在・一括変更のモジュールの循環参照を解消",
+  "summary": "動作は変わりません。訪問の一覧、日程、朝の通知に出る不在の表示は、これまでと同じ内容と順序です。訪問の読取りから不在の読取りを分け、必要な画面と通知だけが不在を付けるようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "訪問のモジュールが不在のモジュールを読み込まなくなり、依存の向きが「不在 → 一括変更 → 訪問」の一方向になりました。",
+    "不在の種類を訪問に付ける処理を不在のモジュールに置き、1日の訪問一覧・日程・朝の通知から使います。",
+    "地図とルートの計算は訪問に付いた不在の種類を使っていなかったため、その読取りを省きました。地図とルートの不在の判定は、従来どおり患者ごとの不在期間で行います。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_visits.py",
+    "mcs/homecare/core/homecare_absences.py",
+    "mcs/homecare/core/homecare_schedule.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/notify/notify_morning_brief.py"
+  ]
+}
