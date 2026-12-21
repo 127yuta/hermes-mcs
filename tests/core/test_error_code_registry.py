@@ -47,3 +47,18 @@ def test_scan_reads_the_shapes_the_registry_describes():
                      "def _invalid():\n    return ValueError('returned_code')\n"
                      "def _other():\n    return RuntimeError('not_a_value_error')\n")
     assert [code for code, _ in _raised_codes(tree)] == ["synthetic_code", "other_code", "returned_code"]
+
+
+def test_homecare_refusals_are_safe_to_log_but_not_patient_summary_diagnostics():
+    import mcs_util
+    import patient_context_refresh_state as refresh
+    from error_codes import HOMECARE_ERROR_CODES, SHARED_ERROR_CODES
+
+    assert {"bad_route_data", "billing_on_hold", "visit_settled"} <= HOMECARE_ERROR_CODES
+    assert SHARED_ERROR_CODES.isdisjoint(HOMECARE_ERROR_CODES)
+    for code in HOMECARE_ERROR_CODES:
+        assert code in KNOWN_ERROR_CODES
+        assert mcs_util.safe_error_code(ValueError(code)) == code
+        assert mcs_util.safe_error_code(ValueError(code + ": synthetic")) == "ValueError"
+        assert refresh.bounded_quality_detail(code) == "unclassified"
+    assert refresh.bounded_quality_detail("bad_request") == "bad_request"

@@ -14,7 +14,9 @@ literal messages (sentences, non-ASCII text) stay unregistered and return
 the type name, matching the previous code-shape contract.
 """
 
-KNOWN_ERROR_CODES = frozenset({
+# The shared set is also the vocabulary for patient-summary quality reports.
+# New codes specific to the home-care ledger belong to the separate set below.
+SHARED_ERROR_CODES = frozenset({
     "RELEASE_REGISTRATION_INVALID", "SDC_BODY_TOO_LARGE", "SDC_CONFIRM_UNCERTAIN", "SDC_CONSENT_REQUIRED", "SDC_CONSENT_UNSAVED", "SDC_CREDENTIAL_APPROVAL_INVALID", "SDC_CREDENTIAL_APPROVAL_REQUIRED", "SDC_CREDENTIAL_APPROVAL_STALE",
     "SDC_CREDENTIAL_DEADLINE", "SDC_CREDENTIAL_DEADLINE_INVALID", "SDC_CREDENTIAL_IDENTITY_MISMATCH", "SDC_CREDENTIAL_LOCK_REENTRY", "SDC_CREDENTIAL_LOCK_REQUIRED", "SDC_CREDENTIAL_MUTATION_HELD", "SDC_CREDENTIAL_MUTATION_MISMATCH", "SDC_CREDENTIAL_MUTATION_UNRESOLVED",
     "SDC_CREDENTIAL_REQUIRED", "SDC_CREDENTIAL_STORE_FIXED", "SDC_CREDENTIAL_STORE_INVALID", "SDC_CREDENTIAL_STORE_REQUIRED", "SDC_CREDENTIAL_UNCERTAIN", "SDC_DIAGNOSTIC_ANCHOR_IMMUTABLE", "SDC_DIAGNOSTIC_INVALID", "SDC_DIAGNOSTIC_PROVIDER_INVALID",
@@ -46,7 +48,7 @@ KNOWN_ERROR_CODES = frozenset({
     "bad_part_id", "bad_part_identity", "bad_part_index", "bad_part_keys", "bad_part_kind", "bad_part_sha256", "bad_parts", "bad_patient_history_parts",
     "bad_compare", "bad_filter", "bad_payload", "bad_period", "bad_phase", "bad_plan", "bad_post_action", "bad_post_action_id", "bad_post_actions", "bad_post_source",
     "bad_preview_text", "bad_prior_owner_message_id", "bad_prior_remote_id", "bad_processing_display", "bad_profession_map", "bad_project", "bad_project_scope", "bad_provider_states",
-    "bad_publication", "bad_query", "bad_value", "bad_receipt_identity", "bad_render_rev", "bad_request_id", "bad_route_data", "bad_route_epoch", "bad_schema", "bad_search_filter",
+    "bad_publication", "bad_query", "bad_value", "bad_receipt_identity", "bad_render_rev", "bad_request_id", "bad_route_epoch", "bad_schema", "bad_search_filter",
     "bad_search_scope", "bad_section_divider_version", "bad_services", "bad_slack_file_group", "bad_slack_response", "bad_slack_schema", "bad_slack_scope", "bad_slack_thread_policy", "bad_source_thread",
     "bad_spec", "bad_status", "bad_thread_body_parts", "bad_thread_drug_actions", "bad_thread_name", "bad_thread_notice", "bad_thread_part", "bad_time_arg",
     "bad_time_range", "bad_transport", "bad_transport_parts", "bad_wait_seconds", "baseline_malformed", "body_part_count", "body_part_sha256", "body_part_too_long",
@@ -165,7 +167,7 @@ KNOWN_ERROR_CODES = frozenset({
     "provider_pending_missing", "provider_pending_not_committed", "provider_pending_readback_failed", "provider_profile_invalid", "queue_unverified", "receipt_inconsistent", "remote_access_not_configured", "reserve_fn_invalid", "resident_socket_parent_unavailable", "resident_socket_parent_unsafe", "resident_socket_path_in_use",
     "restart_unverified", "restore_time_invalid", "role_not_allowed", "route_failed", "route_unavailable", "semantic_prior_registry_config_invalid", "semantic_prior_registry_source_unverified", "semantic_prior_registry_state_unverified",
     "semantic_prior_registry_unavailable", "slack_setup_client_unverified", "still_assigned", "tally_invalid", "too_many_stops", "unknown_module", "unknown_importer", "unknown_section", "upgrade_scope_kind_invalid",
-    "upgrade_scope_version_invalid", "visit_not_planned", "visit_not_qualified", "visit_settled", "billing_on_hold",
+    "upgrade_scope_version_invalid", "visit_not_planned", "visit_not_qualified",
     "homecare_modules_invalid", "round_not_planned", "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use", "unknown_system_actor", "output_unknown", "output_unencodable", "batch_stale", "batch_already_reverted", "batch_revert_not_allowed", "batch_nothing_to_revert", "batch_forbidden_kind", "item_not_found", "item_not_batchable", "bad_close_date", "bad_as_of", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "not_voided", "period_too_long", "pharmacist_required", "copy_not_allowed", "coverage_overlap", "source_merged", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "upload_floor_invalid", "unknown_setting", "module_disabled", "resident_required", "reason_required",
     "llm_admission_path_unset", "registered_unfetched_items_limit", "stale_client",
     "birth_mismatch", "database_identity", "launchd_pid_mismatch", "marker_present",
@@ -183,4 +185,7 @@ KNOWN_ERROR_CODES = frozenset({
 })
 
 
-__all__ = ["KNOWN_ERROR_CODES"]
+HOMECARE_ERROR_CODES = frozenset({"bad_route_data", "billing_on_hold", "visit_settled"})
+KNOWN_ERROR_CODES = SHARED_ERROR_CODES | HOMECARE_ERROR_CODES
+
+__all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES"]

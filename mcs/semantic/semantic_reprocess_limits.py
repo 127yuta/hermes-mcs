@@ -14,6 +14,9 @@ so none of them lands back in a fingerprinted module."""
 # priority candidate query: they would hold a slot on every pass.
 NOT_RETIRED_SQL = "AND NOT (j.state='failed' AND j.reason_code IS 'semantic_retired') "
 
+# The job count and both patient checks must exclude the same revoked rooms.
+DENIED_REASONS = ('forbidden', 'permission_denied', 'access_revoked')
+
 # Rows one patient may take of a priority read (at most 16 when a pass reads
 # 32): one active patient's backlog can no longer fill the whole slice, and
 # patients past their daily cap are not read at all.
