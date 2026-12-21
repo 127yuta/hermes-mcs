@@ -1,5 +1,6 @@
 """担当・服薬期間・希望・時間指定を守る訪問提案。一時台帳と完全合成の道路・処方を使う。"""
 from datetime import datetime
+import sqlite3
 from unittest.mock import patch
 
 import homecare_absences as absences
@@ -9,6 +10,7 @@ import homecare_meetings as meetings
 import homecare_notices as notices
 import homecare_preferences as preferences
 import homecare_records as records
+import homecare_route_candidates as candidates
 import homecare_schedule as schedule
 import homecare_stats as stats
 import homecare_store as store
@@ -201,7 +203,7 @@ class SuggestionTest(VisitMapCase):
         self.now = self.now.replace(hour=9, minute=20)
         self.assertEqual(self.request()["previous"]["visit_id"], old)
         plan = self.preview(from_visit=old, urgent_patient_id=self.b, urgent_minutes=15)
-        self.assertEqual(plan["stops"][0]["arrival"], "09:27")
+        self.assertEqual(plan["stops"][0]["arrival"], "09:32")
         overnight = self.visit(self.a)
         visits.update(self.db, self.registry, overnight, {"status": "done", "actual_start_time": "23:40",
                       "actual_end_time": "09:40", "actual_end_next_day": True}, actor=self.actor, expected_version=1)
@@ -288,8 +290,8 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(self.request()["previous"]["visit_id"], old)
         args = {"urgent_patient_id": self.b, "urgent_minutes": 10, "from_visit": old}
         result = self.preview(**args)
-        self.assertEqual(result["departure"], "10:05")
-        self.assertEqual(result["stops"][0]["arrival"], "10:12")
+        self.assertEqual(result["departure"], "10:10")
+        self.assertEqual(result["stops"][0]["arrival"], "10:17")
         self.assertEqual(result["stops"][0]["travel_seconds"], 420)
         self.assertEqual(result["excluded"][0]["reason"], "started")
         self.assertTrue(result["stops"][0]["urgent"])
@@ -301,6 +303,102 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(visits.visit(self.db, old)["status"], "done")
         self.assertEqual(visits.visit(self.db, later)["start_time"], result["changes"][1]["after"])
         self.assertEqual(visits.for_patient(self.db, self.b)[0]["kind"], "pharmacy.emergency_visit")
+
+    def test_todays_plan_can_be_read_and_confirmed_until_its_departure(self):
+        self.save(self.b, NORTH)
+        self.now = datetime.fromisoformat(DAY + "T10:01:20+09:00")
+        args = {"urgent_patient_id": self.b, "urgent_minutes": 10}
+        self.assertEqual(self.preview(**args, options={"depart_time": "10:00"})["departure"], "10:10")
+        self.assertEqual(self.preview(**args, options={"depart_time": "10:03"})["departure"], "10:03")
+        plan = self.preview(**args)
+        self.assertEqual(plan["departure"], "10:10")
+        args["options"] = {"depart_time": plan["departure"]}
+        self.now = self.now.replace(minute=11)
+        with self.assertRaisesRegex(ValueError, "route_plan_expired"):
+            self.apply(plan, **args)
+        self.now = self.now.replace(minute=9)
+        real = homecare_local_route.calculate
+
+        def slow(*given):
+            answer = real(*given)
+            self.now = self.now.replace(minute=12)
+            return answer
+
+        with patch.object(homecare_local_route, "calculate", slow), self.assertRaisesRegex(ValueError, "route_plan_expired"):
+            self.apply(plan, **args)
+        self.assertFalse(visits.for_day(self.db, DAY))
+        self.now = self.now.replace(minute=9)
+        self.assertEqual(self.apply(plan, **args)["count"], 1)
+
+    def test_urgent_patient_already_booked_with_someone_else_is_explained(self):
+        self.save(self.a, EAST)
+        visits.create(self.db, self.registry, {"patient_id": self.a, "kind": "pharmacy.home_visit", "visit_date": DAY,
+                                               "staff_id": self.clerk}, actor=self.actor)
+        with self.assertRaisesRegex(store.Conflict, "urgent_already_booked"):
+            self.preview(urgent_patient_id=self.a)
+
+    def test_a_stop_shared_with_people_out_of_view_is_not_moved(self):
+        self.residence(self.a, self.b)
+        for pid in (self.a, self.b):
+            self.visit(pid, "10:00", minutes=20)
+        plan = self.preview(allowed={11}, flexible=True)
+        stop, = plan["stops"]
+        self.assertEqual((stop["arrival"], stop["locked"], stop["service_seconds"]), ("10:00", True, 40 * 60))
+        self.assertFalse(plan["changes"])
+        self.assertNotIn("合成 <患者> 2", str(plan))
+
+    def test_a_visit_without_a_fixed_place_does_not_stop_the_rest_from_being_applied(self):
+        self.save(self.b, NORTH)
+        errand = self.errand(self.a, start="13:00")
+        args = {"urgent_patient_id": self.b}
+        plan = self.preview(**args)
+        self.assertEqual([(r["visit_id"], r["reason"], r["key"]) for r in plan["excluded"]],
+                         [(errand, "manual_destination", None)])
+        self.assertFalse(plan["ready"])
+        self.assertTrue(plan["can_apply"])
+        self.assertEqual(self.apply(plan, **args)["count"], 1)
+        self.assertEqual(visits.visit(self.db, errand)["version"], 1)
+
+    def test_suggestions_share_the_calculation_seats(self):
+        with homecare_local_route.calculation(), homecare_local_route.calculation():
+            with self.assertRaisesRegex(ValueError, "route_busy"):
+                self.preview()
+
+    def test_candidates_are_withheld_if_the_scope_changes_or_the_audit_fails(self):
+        self.assign(self.a)
+        self.rx(self.a)
+        real, calls = candidates.context, []
+
+        def narrowed(*args):
+            rules, visible, minutes = real(*args)
+            calls.append(visible)
+            return rules, visible if len(calls) < 3 else set(), minutes
+
+        with patch.object(candidates, "context", narrowed), self.assertRaises(store.Conflict):
+            self.request()
+        self.assertEqual(len(calls), 3)
+        self.assertFalse(self.db.execute("SELECT 1 FROM audit_events WHERE kind='route.candidates'").fetchone())
+        self.db.execute("CREATE TRIGGER reject_candidates BEFORE INSERT ON audit_events "
+                        "WHEN NEW.kind='route.candidates' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.request()
+
+    def test_candidates_are_searched_without_blocking_other_writes(self):
+        self.assign(self.a)
+        real, searched = candidates.find, []
+        other = sqlite3.connect(self.root / "test.db", timeout=0, isolation_level=None)
+        self.addCleanup(other.close)
+
+        def find(*args):
+            other.execute("BEGIN IMMEDIATE")
+            other.execute("ROLLBACK")
+            searched.append(real(*args))
+            return searched[-1]
+
+        with patch.object(candidates, "find", find):
+            for allowed in (None, {11}):
+                self.assertEqual(self.request(allowed=allowed), searched[-1])
+        self.assertEqual(len(searched), 2)
 
     def test_unassigned_manual_destinations_stay_off_the_automatic_route(self):
         self.assign(self.a)
@@ -343,7 +441,7 @@ class SuggestionTest(VisitMapCase):
         self.prefer(self.a, "11:00")
         with self.assertRaises(store.Conflict):
             self.apply(result)
-        real = homecare_local_route._calculate
+        real = homecare_local_route.calculate
 
         def change(*args):
             self.assertFalse(self.db.in_transaction)
@@ -351,7 +449,7 @@ class SuggestionTest(VisitMapCase):
             self.prefer(self.a, "14:00", version=1)
             return answer
 
-        with patch.object(homecare_local_route, "_calculate", change), self.assertRaises(store.Conflict):
+        with patch.object(homecare_local_route, "calculate", change), self.assertRaises(store.Conflict):
             self.preview()
         self.assertFalse(self.db.execute("SELECT 1 FROM visit_batches").fetchone())
         self.assertIsNone(visits.for_patient(self.db, self.a)[0]["start_time"])

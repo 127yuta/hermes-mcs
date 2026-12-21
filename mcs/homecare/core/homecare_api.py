@@ -2619,12 +2619,13 @@ WRITES = {
     "map.cancel": homecare_registry.write(_write_map_update),
     "map.restore": homecare_registry.write(_write_map_update, transactional=False),
     "route.background": homecare_registry.write(homecare_visit_map.background, transactional=False),
-    # Sends addresses out after recording the request, so the network work stays outside any transaction.
+    # Calculated on this Mac; nothing is sent out. The calculation stays outside the write transaction, and its
+    # input is checked again in the short one that records it.
     "route.plan": homecare_registry.write(_write_route_plan, transactional=False),
-    "route.candidates": homecare_registry.write(homecare_route_candidates.handle),
+    "route.candidates": homecare_registry.write(homecare_route_candidates.handle, transactional=False),
     "route.suggest": homecare_registry.write(homecare_route_suggestions.handle, transactional=False),
     "route.apply": homecare_registry.write(homecare_route_suggestions.handle, transactional=False),
-    "route.map": homecare_registry.write(homecare_visit_map.handle),
+    "route.map": homecare_registry.write(homecare_visit_map.handle, transactional=False),
     "route.location": homecare_registry.write(homecare_visit_map.handle),
     "route.location.save": homecare_registry.write(homecare_visit_map.handle),
     "facility.create": homecare_registry.write(_write_facility_create),

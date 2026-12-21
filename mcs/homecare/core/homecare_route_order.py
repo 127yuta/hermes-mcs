@@ -8,6 +8,7 @@ class Estimates:
     """Only on explicit selection, with the same approximation as the existing office planner."""
 
     def __init__(self, points):
+        self.snaps = {point: point for point in points}
         self.costs = {}
         for origin in set(points):
             for target in set(points):
@@ -43,21 +44,23 @@ def arrange(jobs, evaluate):
 
     The evaluator drives the exact same schedule as the final route, including directed roads, office lunch,
     walks, reserves and unavailable intervals. A route that misses a fixed booking can never be applied.
+    A missed booking keeps its slot, so an untimed visit never gains anything by displacing one.
     """
     def priority(job):
-        return not job["locked"], not job["urgent"], job["new"], not job["preferred"]
+        return not job["locked"], not job["urgent"], job["new"], not job["start_time"], not job["preferred"]
 
     def key(job):
         return priority(job), job["upper"], job["lower"], job["service_seconds"], job["id"]
 
     def rank(trial, cost):
         return (-sum(j["locked"] for j in trial), -sum(j["urgent"] for j in trial),
-                -sum(not j["new"] for j in trial), -sum(j["visits"] for j in trial), cost)
+                -sum(not j["new"] for j in trial), -sum(bool(j["start_time"]) for j in trial),
+                -sum(j["visits"] for j in trial), cost)
 
     first = sorted(jobs, key=key)
     order, cost = _insert(first, evaluate)
     if len(order) < len(jobs):
-        alternate = sorted(jobs, key=lambda j: (priority(j)[:3], j["service_seconds"] + 2 * j["walk_seconds"], key(j)))
+        alternate = sorted(jobs, key=lambda j: (priority(j)[:4], j["service_seconds"] + 2 * j["walk_seconds"], key(j)))
         if alternate != first:
             other, other_cost = _insert(alternate, evaluate)
             if rank(other, other_cost) < rank(order, cost):

@@ -238,8 +238,9 @@ def timed_stops(rows):
 def _timed_bookings(db, staff_id, day, *, include_done=False, at=None):
     """Read staff bookings without patient names for the calendar, routing and conflict checks."""
     rows = db.execute(
-        "SELECT v.visit_id,v.start_time,v.planned_minutes,v.round_id,r.facility_id,"
-        "v.actual_start_time,v.actual_end_time,v.actual_end_next_day FROM visits v "
+        "SELECT v.visit_id,v.patient_id,v.kind,p.status AS patient_status,v.start_time,v.planned_minutes,v.round_id,"
+        "r.facility_id,v.actual_start_time,v.actual_end_time,v.actual_end_next_day "
+        "FROM visits v JOIN patients p USING(patient_id) "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT +
         " WHERE v.staff_id=? AND v.visit_date=? AND ((v.status='planned' AND v.start_time IS NOT NULL)"
         " OR (? AND v.status='done' AND (v.start_time IS NOT NULL OR v.actual_start_time IS NOT NULL)))"
@@ -265,24 +266,52 @@ def _stop_duration(db, visit):
                          and stop_key(row, row["facility_id"]) == key)
 
 
-def booked_minutes(db, staff_id, day, *, excluding=(), include_done=False):
-    """Return occupied times only, even for staff bookings outside the current patient's scope."""
-    booked, actual = [], []
+def _day_bookings(db, staff_id, day, *, include_done):
+    """Spans that were recorded as done, and the rows that still stand at their planned time."""
+    planned, actual = [], []
     for row in _timed_bookings(db, staff_id, day, include_done=include_done):
-        if row["visit_id"] in excluding:
-            continue
         if row["actual_start_time"]:
             start = _minutes_of(row["actual_start_time"])
             end = _minutes_of(row["actual_end_time"]) if row["actual_end_time"] else start + duration(row)
             actual.append((start, 1440 if row["actual_end_next_day"] else end))
         else:
-            booked.append(row)
+            planned.append(row)
     if include_done:
         for row in db.execute(
                 "SELECT actual_end_time FROM visits WHERE staff_id=? AND visit_date=date(?,'-1 day') "
                 "AND status='done' AND actual_end_next_day=1", (staff_id, day)):
             actual.append((0, _minutes_of(row["actual_end_time"])))
-    return actual + [(start, end) for start, end, _ in timed_stops(booked)]
+    return actual, planned
+
+
+def booked_minutes(db, staff_id, day, *, include_done=False):
+    """Return occupied times only, even for staff bookings outside the current patient's scope."""
+    actual, planned = _day_bookings(db, staff_id, day, include_done=include_done)
+    return actual + [(start, end) for start, end, _ in timed_stops(planned)]
+
+
+def around_stops(db, registry, staff_id, day, stops):
+    """Divide the other bookings between the planner's ``stops`` ({stop_key: its visit ids}) and other busy times.
+
+    A booking at the same stop is not a second place to be. It only adds its minutes there, without saying whose
+    they are, and none for a patient who is away or no longer active. A visit with no fixed place is always separate."""
+    actual, planned = _day_bookings(db, staff_id, day, include_done=True)
+    chosen = set().union(*stops.values())
+    peers, separate = [], []
+    for row in planned:
+        if row["visit_id"] in chosen:
+            continue
+        key = stop_key(row, row["facility_id"])
+        if key in stops and row["kind"] not in registry.manual_destinations:
+            peers.append((key, row))
+        else:
+            separate.append(row)
+    away = homecare_absences.active_on(db, day, [row["patient_id"] for _, row in peers])
+    minutes = {}
+    for key, row in peers:
+        if row["patient_status"] == "active" and row["patient_id"] not in away:
+            minutes[key] = minutes.get(key, 0) + duration(row)
+    return minutes, actual + [(start, end) for start, end, _ in timed_stops(separate)]
 
 
 def _meeting_windows(db, staff_id, day):
@@ -336,7 +365,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
             needed.update(module.done_requires.get(kind, ()))
         if needed:
             qualified = {row["staff_id"] for row in db.execute("SELECT staff_id FROM staff WHERE active=1") if
-                         needed & set(_qualifications_of(db, row["staff_id"]))}
+                         needed & set(records.qualifications(db, row["staff_id"]))}
     staff_rows = db.execute("SELECT staff_id FROM staff WHERE active=1").fetchall()
     out = {}
     for staff_row in staff_rows:
@@ -363,7 +392,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
             for start_min, end_min in busy + [(close, close)]:
                 end_cap = min(start_min, close)
                 if end_cap - cursor >= minutes:
-                    windows.append({"date": day_text, "start": _clock(cursor), "end": _clock(end_cap),
+                    windows.append({"date": day_text, "start": clock_text(cursor), "end": clock_text(end_cap),
                                     "minutes": end_cap - cursor})
                 cursor = max(cursor, end_min)
                 if cursor >= close:
@@ -373,9 +402,5 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
     return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間が未入力の訪問は60分を目安に計算します。"}
 
 
-def _clock(minutes):
+def clock_text(minutes):
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
-
-
-def _qualifications_of(db, staff_id):
-    return [row[0] for row in db.execute("SELECT code FROM staff_qualifications WHERE staff_id=?", (staff_id,))]
