@@ -1,6 +1,7 @@
 """The pharmacy module's prescription history: a prescription and its drug lines, versioned and audited."""
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 import time
@@ -365,7 +366,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     _write_lines(db, prescription_id, lines, prep)
     # Reading an old as-needed count as times changes no period.
     # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
-    if _periods(before["lines"]) != _periods(lines):
+    if not _same_periods(before["lines"], lines):
         # A pharmacist's confirmation covers the periods they saw; changed periods need it again.
         db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
                    "WHERE prescription_id=?", (prescription_id,))
@@ -374,8 +375,78 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     return after
 
 
-def _periods(lines):
-    return [(line["started_on"], line["ended_on"], line["days"], directions.spacing(line)) for line in lines]
+def _period_name(line):
+    return (line.get("drug_name") or "").strip()
+
+
+def _period_product(line):
+    """The visible product identity used only to notice repeated courses on one prescription."""
+    code = line.get("drug_code") or ""
+    if code:
+        return "code", line.get("code_system") or "", code, _period_name(line)
+    return "name", _period_name(line)
+
+
+def _frozen(value):
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return value
+
+
+def _period_course(line):
+    """Details that tell two courses of one product apart. They are not part of the period itself."""
+    return tuple(_frozen(line.get(field)) for field in ("usage", "line_kind", "timings", "per_day", "direction"))
+
+
+def _product_compatible(before, current):
+    before_code, current_code = before.get("drug_code") or "", current.get("drug_code") or ""
+    if before_code and current_code:
+        return before_code == current_code and (before.get("code_system") or "") == (current.get("code_system") or "")
+    if before_code:
+        # Losing the code makes the product less certain, even under an unchanged display name.
+        return False
+    return bool(_period_name(before)) and _period_name(before) == _period_name(current)
+
+
+def _period(line):
+    return line["started_on"], line["ended_on"], line["days"], directions.spacing(line)
+
+
+def _same_periods(before, current):
+    """Whether the same drug courses keep the same periods, independent of row order.
+
+    A positional comparison both drops a confirmation after a harmless move and, worse, can keep it after two drugs
+    exchange periods while changing places. Product identity is enough for unique drugs. When one visible product
+    occurs in several courses, add the usage identity only for those duplicates; timing or frequency edits of a
+    unique line do not by themselves invalidate a period confirmation. A legacy row gains a product code through
+    its unchanged name, while a change from one known code to another never matches."""
+    if len(before) != len(current):
+        return False
+    before_counts = Counter(_period_product(line) for line in before)
+    current_counts = Counter(_period_product(line) for line in current)
+    before_detailed = {_period_product(line) for line in before if before_counts[_period_product(line)] > 1}
+    current_detailed = {_period_product(line) for line in current if current_counts[_period_product(line)] > 1}
+
+    def compatible(pair_before, pair_current):
+        if not _product_compatible(pair_before, pair_current) or _period(pair_before) != _period(pair_current):
+            return False
+        detailed = (_period_product(pair_before) in before_detailed or
+                    _period_product(pair_current) in current_detailed)
+        return not detailed or _period_course(pair_before) == _period_course(pair_current)
+
+    matches = [-1] * len(current)
+
+    def attach(before_index, seen):
+        for current_index, pair_current in enumerate(current):
+            if current_index in seen or not compatible(before[before_index], pair_current):
+                continue
+            seen.add(current_index)
+            if matches[current_index] == -1 or attach(matches[current_index], seen):
+                matches[current_index] = before_index
+                return True
+        return False
+
+    return all(attach(index, set()) for index in range(len(before)))
 
 
 def _rp_form(record):
