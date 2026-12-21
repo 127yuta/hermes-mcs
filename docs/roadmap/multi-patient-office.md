@@ -1,6 +1,6 @@
 # 多数患者の事業所向け機能: 流入を「読む対象」から「締める対象」へ
 
-> この文書は記載日・基準版での計画と判断の履歴です。現在の実装・受入の確認先は[現行ロードマップ](../ROADMAP.md#現行コードの確認先と残る受入)を参照してください。当時の未完了・版割当・実測は現在の状態や操作許可を示しません。
+> この文書は記載日・基準版での計画と判断の履歴です。現在の実装・受入の確認先は[ロードマップ](../ROADMAP.md)を参照してください。当時の未完了・版割当・実測は現在の状態や操作許可を示しません。
 
 記載日: **2026-12-01**。基準: `origin/main d43dd67`（v1.3.3 の次）。提案と実装計画で、この文書の追加はコードを変えません。
 版の割当は計画で、実装・有効化・配備・実機操作の承認ではありません。タスクの一覧と issue 番号は末尾の「タスク一覧」を正とします。
@@ -181,7 +181,7 @@ work item の表には書き込まず、画面の入口だけを #446・#450 の
 | 4 規模と事業所に耐える | v1.12.0 | 患者と拠点が増えても崩れない | F8・F9・F10・N9・F11 | 11/30 の速度改善計画の残り |
 | 5 先へ | v1.10.0〜v1.12.0 | ほかに無い機能 | N3・N7・N10 | 締めの記録の蓄積、運営会社の許諾 |
 
-版は 2026-12-07 に、開いている issue 全体を版ラベル正本で見直しました。全体の表と、画面の構成・読取りの最適化（MP-100〜MP-129）は[画面構成と読取りの計画](multi-patient-ux.md)にあります。
+版は 2026-12-07 に、開いている issue 全体を版ラベル正本で見直しました（さらに 2026-12-13 に132件の版ラベルを動かす見直しがあります）。現在の割当の正本は各 issue の版ラベルと #926 で、この文書の版の記載は 2026-12-07 時点の計画の記録です。全体の表と、画面の構成・読取りの最適化（MP-100〜MP-129）は[画面構成と読取りの計画](multi-patient-ux.md)にあります。
 通知を止める・分ける機能（第3段）は、締めの記録（第2段）で、未確認のまま残った件を毎日数えられるようになってから入れます。
 締めは未確認ゼロを保証しないので、開始の判断には次の形で使います（案。値は所有者が実証先の記録を見て決めます）。未取得・取得失敗があった日は判断の材料から外します。
 残りの日について、未確認のまま残った件に緊急と自事業所宛ての依頼が含まれない日が2週間続いたら、第3段を有効にしてよいとします。急ぎでない投稿の未確認が残っていることは開始を妨げません。
@@ -206,51 +206,51 @@ work item の表には書き込まず、画面の入口だけを #446・#450 の
 
 ## タスク一覧
 
-優先順位は段の順、段の中は上から順です。番号の issue に、現在コードの分析・設計・実装範囲・非対象・完了条件・検証・依存を書きます。
+優先順位は段の順、段の中は上から順です。番号の issue に、現在コードの分析・設計・実装範囲・非対象・完了条件・検証・依存を書きます。 issue の状態と版の割当は GitHub が正本で、版は issue の版ラベルと #926 を見てください（表に版を写すと、ラベルを動かすたびに古くなります）。
 
-| 計画 ID | issue | 段 | 版 | 規模 | 内容 |
-| --- | --- | --- | --- | --- | --- |
-| MP-00 | [#515](https://github.com/yusuketakuma/hermes-mcs/issues/515) | 親（roadmap） | 版未定 | — | 多数患者の事業所向けに、MCS の流入を「読む対象」から「締める対象」へ変える |
-| MP-01 | [#516](https://github.com/yusuketakuma/hermes-mcs/issues/516) | 0 計測 | v1.4.0 | S | 流入を「締め」の観点で数える統計 inflow を追加する（日付と通知先ごとの通知数を含む） |
-| MP-02 | [#517](https://github.com/yusuketakuma/hermes-mcs/issues/517) | 0 計測 | v1.4.0 | S | 実証先での流入計測と聞き取りの手順を作る（数字は MP-01 と同じ単位で残す） |
-| MP-03 | [#518](https://github.com/yusuketakuma/hermes-mcs/issues/518) | 1 見える（前提） | v1.4.0 | M | 依頼の宛先が Loop 候補に残らない理由を整理し、依頼追従候補の昇格条件を決める |
-| MP-04 | [#519](https://github.com/yusuketakuma/hermes-mcs/issues/519) | 1 見える（前提） | v1.4.0 | S | MCS のメンションから「自事業所宛て」を判定する（ステーション宛ての自局判定を含む） |
-| MP-05 | [#520](https://github.com/yusuketakuma/hermes-mcs/issues/520) | 1 見える（前提） | v1.4.0 | M | 「自事業所宛て」の判定を1か所に集め、職種の設定から作る |
-| MP-06 | [#521](https://github.com/yusuketakuma/hermes-mcs/issues/521) | 1 見える（前提） | v1.4.0 | M | 日次一覧の集計を読取り関数へ切り出し、受信箱と共用する |
-| MP-07 | [#522](https://github.com/yusuketakuma/hermes-mcs/issues/522) | 1 見える（前提） | v1.4.0 | M | 過去投稿の再処理が推論の処理量の大半を占める原因を調べる |
-| MP-08 | [#523](https://github.com/yusuketakuma/hermes-mcs/issues/523) | 1 見える（前提） | v1.4.0 | M | 在宅台帳を使い始める手順と、MCS グループとの紐づけ候補の一括確認を整える |
-| MP-10 | [#524](https://github.com/yusuketakuma/hermes-mcs/issues/524) | 1 見える | v1.5.0 | M | 患者横断の「対応待ち」受信箱を作る（F1） |
-| MP-11 | [#525](https://github.com/yusuketakuma/hermes-mcs/issues/525) | 1 見える | v1.5.0 | S | 患者一覧に絞り込みと「対応待ちの多い順」を足す（F2） |
-| MP-12 | [#526](https://github.com/yusuketakuma/hermes-mcs/issues/526) | 1 見える | v1.5.0 | S | MCS の外で済んだ対応（電話・FAX・対面）を一押しで記録する（N2） |
-| MP-13 | [#527](https://github.com/yusuketakuma/hermes-mcs/issues/527) | 1 見える | v1.5.0 | S | いつもの投稿が途絶えた患者を知らせる「沈黙」シグナルを足す（N6） |
-| MP-14 | [#528](https://github.com/yusuketakuma/hermes-mcs/issues/528) | 1 見える | v1.5.0 | S | 投稿集中を固定閾値から「患者ごとの平常との比」に変える（F12） |
-| MP-15 | [#529](https://github.com/yusuketakuma/hermes-mcs/issues/529) | 1 見える | v1.5.0 | S | MCS に参加できていない在宅患者を一覧にする（N11） |
-| MP-16 | [#530](https://github.com/yusuketakuma/hermes-mcs/issues/530) | 1 見える | v1.5.0 | S | 運用系の通知を患者の通知から分け、同じ内容の繰り返しをまとめる |
-| MP-20 | [#531](https://github.com/yusuketakuma/hermes-mcs/issues/531) | 2 締める | v1.6.0 | M | 在宅台帳の職員と、チャットの利用者・MCS の送信者を結ぶ表を作る |
-| MP-21 | [#532](https://github.com/yusuketakuma/hermes-mcs/issues/532) | 2 締める | v1.6.0 | M | 確認の記録を1つの読取りに集める（カード・画面・MCS のスタンプと返信・外部対応） |
-| MP-22 | [#533](https://github.com/yusuketakuma/hermes-mcs/issues/533) | 2 締める | v1.6.0 | M | 巡回モードを作る（N1 前半、1件ずつ確認・担当・まとめへ回す） |
-| MP-23 | [#534](https://github.com/yusuketakuma/hermes-mcs/issues/534) | 2 締める | v1.6.0 | M | 1日1回の締め処理と締めの記録を作る（N1 後半） |
-| MP-24 | [#535](https://github.com/yusuketakuma/hermes-mcs/issues/535) | 2 締める | v1.6.0 | M | 対応状態をチームで共有し、確認の記録がない依頼・緊急を再通知する（F5） |
-| MP-25 | [#536](https://github.com/yusuketakuma/hermes-mcs/issues/536) | 2 締める | v1.6.0 | M | 全患者ボード（患者×直近7日、変化だけ色が付く）を作る（N5） |
-| MP-26 | [#537](https://github.com/yusuketakuma/hermes-mcs/issues/537) | 2 締める | v1.6.0 | M | 勤務開始時に「前回見た時点から」の差分を1通にまとめる（F7） |
-| MP-30 | [#538](https://github.com/yusuketakuma/hermes-mcs/issues/538) | 並行 施設 | v1.13.0 | M | 患者の単位（部屋か、部屋＋入居者か）を1か所で決める（N4 の前提） |
-| MP-31 | [#539](https://github.com/yusuketakuma/hermes-mcs/issues/539) | 並行 施設 | v1.5.0 | S | 施設グループの入居者照合を完全合成データで評価する |
-| MP-32 | [#540](https://github.com/yusuketakuma/hermes-mcs/issues/540) | 並行 施設 | v1.13.0 | L | 投稿に「入居者の参照」を足す（抽出世代の改版） |
-| MP-33 | [#541](https://github.com/yusuketakuma/hermes-mcs/issues/541) | 並行 施設 | v1.13.0 | M | 施設グループと入居者の紐づけを1部屋:多患者へ広げ、仕分けを画面に影で出す |
-| MP-34 | [#542](https://github.com/yusuketakuma/hermes-mcs/issues/542) | 並行 施設 | v1.13.0 | L | 施設グループの入居者単位を通知・シグナル・患者コンテキストへ広げる |
-| MP-70〜MP-92 | [#557](https://github.com/yusuketakuma/hermes-mcs/issues/557)（子は #558〜#579） | 施設在宅 | v1.5.0〜v1.10.0 | — | 施設在宅を施設・ユニット単位で扱う。一覧は[施設在宅の計画](facility-home-care.md#タスク一覧) |
-| MP-100〜MP-129 | [#582](https://github.com/yusuketakuma/hermes-mcs/issues/582)（子は #583〜#603） | 画面と読取り | v1.4.0〜v1.8.0 | — | 画面を5つの場所に組み替え、読取りを多数患者に耐える形にする（[画面構成と読取りの計画](multi-patient-ux.md)） |
-| VS-00〜VS-149 | [#618](https://github.com/yusuketakuma/hermes-mcs/issues/618)（子は #619〜#726） | 予定と処方 | v1.5.0〜v1.13.0 | — | 処方の到着・見込み日・訪問の予定を1つの流れにし、推論で入力を先回りする。#432 の子で、一覧は[訪問の予定・処方・残薬の計画](visit-scheduling.md#タスク一覧) |
-| MP-40 | [#543](https://github.com/yusuketakuma/hermes-mcs/issues/543) | 3 静かにする・分ける | v1.6.0 | L | 通知先を1件から複数件へ一般化する（第3段の前提） |
-| MP-41 | [#544](https://github.com/yusuketakuma/hermes-mcs/issues/544) | 3 静かにする・分ける | v1.8.0 | M | 患者ごとの通知レベルを選べるようにする（F3） |
-| MP-42 | [#545](https://github.com/yusuketakuma/hermes-mcs/issues/545) | 3 静かにする・分ける | v1.8.0 | M | 急ぎでない投稿を患者ごとにまとめて配信する（F6） |
-| MP-43 | [#546](https://github.com/yusuketakuma/hermes-mcs/issues/546) | 3 静かにする・分ける | v1.6.0 | M | 受け持ちに従って通知を担当者・チームの経路へ振り分ける（F4） |
-| MP-44 | [#547](https://github.com/yusuketakuma/hermes-mcs/issues/547) | 3 静かにする・分ける | v1.8.0 | S | 集中モード（調剤中・訪問中は止めて、終わりにまとめて渡す）を作る（N8） |
-| MP-50 | [#548](https://github.com/yusuketakuma/hermes-mcs/issues/548) | 4 規模に耐える | v1.12.0 | M | 新しい患者の受け入れ待ちと、終了候補の整理を作る（F8） |
-| MP-51 | [#549](https://github.com/yusuketakuma/hermes-mcs/issues/549) | 4 規模に耐える | v1.12.0 | M | 患者コンテキストを「次に使う患者」から更新する（F9） |
-| MP-52 | [#550](https://github.com/yusuketakuma/hermes-mcs/issues/550) | 4 規模に耐える | v1.12.0 | M | 事業所の状況ボードを作る（F10） |
-| MP-53 | [#551](https://github.com/yusuketakuma/hermes-mcs/issues/551) | 4 規模に耐える | v1.12.0 | S | 明日・今週の負荷予報を出す（N9） |
-| MP-54 | [#552](https://github.com/yusuketakuma/hermes-mcs/issues/552) | 4 規模に耐える | v1.12.0 | M | 条件で患者を洗い出す保存検索を作る（F11） |
-| MP-60 | [#553](https://github.com/yusuketakuma/hermes-mcs/issues/553) | 5 先へ | v1.12.0 | L | 締めの記録から事業所ごとに育つ優先順位を影で評価する（N7） |
-| MP-61 | [#554](https://github.com/yusuketakuma/hermes-mcs/issues/554) | 5 先へ | v1.12.0 | L | 自然文で全患者に問いかける検索（根拠つき）を作る（N10） |
-| MP-62 | [#555](https://github.com/yusuketakuma/hermes-mcs/issues/555) | 5 先へ | v1.10.0 | M | 了解スタンプを1回の承認でまとめて押す（N3） |
+| 計画 ID | issue | 段 | 規模 | 内容 |
+| --- | --- | --- | --- | --- |
+| MP-00 | [#515](https://github.com/yusuketakuma/hermes-mcs/issues/515) | 親（roadmap） | — | 多数患者の事業所向けに、MCS の流入を「読む対象」から「締める対象」へ変える |
+| MP-01 | [#516](https://github.com/yusuketakuma/hermes-mcs/issues/516) | 0 計測 | S | 流入を「締め」の観点で数える統計 inflow を追加する（日付と通知先ごとの通知数を含む） |
+| MP-02 | [#517](https://github.com/yusuketakuma/hermes-mcs/issues/517) | 0 計測 | S | 実証先での流入計測と聞き取りの手順を作る（数字は MP-01 と同じ単位で残す） |
+| MP-03 | [#518](https://github.com/yusuketakuma/hermes-mcs/issues/518) | 1 見える（前提） | M | 依頼の宛先が Loop 候補に残らない理由を整理し、依頼追従候補の昇格条件を決める |
+| MP-04 | [#519](https://github.com/yusuketakuma/hermes-mcs/issues/519) | 1 見える（前提） | S | MCS のメンションから「自事業所宛て」を判定する（ステーション宛ての自局判定を含む） |
+| MP-05 | [#520](https://github.com/yusuketakuma/hermes-mcs/issues/520) | 1 見える（前提） | M | 「自事業所宛て」の判定を1か所に集め、職種の設定から作る |
+| MP-06 | [#521](https://github.com/yusuketakuma/hermes-mcs/issues/521) | 1 見える（前提） | M | 日次一覧の集計を読取り関数へ切り出し、受信箱と共用する |
+| MP-07 | [#522](https://github.com/yusuketakuma/hermes-mcs/issues/522) | 1 見える（前提） | M | 過去投稿の再処理が推論の処理量の大半を占める原因を調べる |
+| MP-08 | [#523](https://github.com/yusuketakuma/hermes-mcs/issues/523) | 1 見える（前提） | M | 在宅台帳を使い始める手順と、MCS グループとの紐づけ候補の一括確認を整える |
+| MP-10 | [#524](https://github.com/yusuketakuma/hermes-mcs/issues/524) | 1 見える | M | 患者横断の「対応待ち」受信箱を作る（F1） |
+| MP-11 | [#525](https://github.com/yusuketakuma/hermes-mcs/issues/525) | 1 見える | S | 患者一覧に絞り込みと「対応待ちの多い順」を足す（F2） |
+| MP-12 | [#526](https://github.com/yusuketakuma/hermes-mcs/issues/526) | 1 見える | S | MCS の外で済んだ対応（電話・FAX・対面）を一押しで記録する（N2） |
+| MP-13 | [#527](https://github.com/yusuketakuma/hermes-mcs/issues/527) | 1 見える | S | いつもの投稿が途絶えた患者を知らせる「沈黙」シグナルを足す（N6） |
+| MP-14 | [#528](https://github.com/yusuketakuma/hermes-mcs/issues/528) | 1 見える | S | 投稿集中を固定閾値から「患者ごとの平常との比」に変える（F12） |
+| MP-15 | [#529](https://github.com/yusuketakuma/hermes-mcs/issues/529) | 1 見える | S | MCS に参加できていない在宅患者を一覧にする（N11） |
+| MP-16 | [#530](https://github.com/yusuketakuma/hermes-mcs/issues/530) | 1 見える | S | 運用系の通知を患者の通知から分け、同じ内容の繰り返しをまとめる |
+| MP-20 | [#531](https://github.com/yusuketakuma/hermes-mcs/issues/531) | 2 締める | M | 在宅台帳の職員と、チャットの利用者・MCS の送信者を結ぶ表を作る |
+| MP-21 | [#532](https://github.com/yusuketakuma/hermes-mcs/issues/532) | 2 締める | M | 確認の記録を1つの読取りに集める（カード・画面・MCS のスタンプと返信・外部対応） |
+| MP-22 | [#533](https://github.com/yusuketakuma/hermes-mcs/issues/533) | 2 締める | M | 巡回モードを作る（N1 前半、1件ずつ確認・担当・まとめへ回す） |
+| MP-23 | [#534](https://github.com/yusuketakuma/hermes-mcs/issues/534) | 2 締める | M | 1日1回の締め処理と締めの記録を作る（N1 後半） |
+| MP-24 | [#535](https://github.com/yusuketakuma/hermes-mcs/issues/535) | 2 締める | M | 対応状態をチームで共有し、確認の記録がない依頼・緊急を再通知する（F5） |
+| MP-25 | [#536](https://github.com/yusuketakuma/hermes-mcs/issues/536) | 2 締める | M | 全患者ボード（患者×直近7日、変化だけ色が付く）を作る（N5） |
+| MP-26 | [#537](https://github.com/yusuketakuma/hermes-mcs/issues/537) | 2 締める | M | 勤務開始時に「前回見た時点から」の差分を1通にまとめる（F7） |
+| MP-30 | [#538](https://github.com/yusuketakuma/hermes-mcs/issues/538) | 並行 施設 | M | 患者の単位（部屋か、部屋＋入居者か）を1か所で決める（N4 の前提） |
+| MP-31 | [#539](https://github.com/yusuketakuma/hermes-mcs/issues/539) | 並行 施設 | S | 施設グループの入居者照合を完全合成データで評価する |
+| MP-32 | [#540](https://github.com/yusuketakuma/hermes-mcs/issues/540) | 並行 施設 | L | 投稿に「入居者の参照」を足す（抽出世代の改版） |
+| MP-33 | [#541](https://github.com/yusuketakuma/hermes-mcs/issues/541) | 並行 施設 | M | 施設グループと入居者の紐づけを1部屋:多患者へ広げ、仕分けを画面に影で出す |
+| MP-34 | [#542](https://github.com/yusuketakuma/hermes-mcs/issues/542) | 並行 施設 | L | 施設グループの入居者単位を通知・シグナル・患者コンテキストへ広げる |
+| MP-70〜MP-92 | [#557](https://github.com/yusuketakuma/hermes-mcs/issues/557)（子は #558〜#579） | 施設在宅 | — | 施設在宅を施設・ユニット単位で扱う。一覧は[施設在宅の計画](facility-home-care.md#タスク一覧) |
+| MP-100〜MP-129 | [#582](https://github.com/yusuketakuma/hermes-mcs/issues/582)（子は #583〜#603） | 画面と読取り | — | 画面を5つの場所に組み替え、読取りを多数患者に耐える形にする（[画面構成と読取りの計画](multi-patient-ux.md)） |
+| VS-00〜VS-149 | [#618](https://github.com/yusuketakuma/hermes-mcs/issues/618)（子は #619〜#726） | 予定と処方 | — | 処方の到着・見込み日・訪問の予定を1つの流れにし、推論で入力を先回りする。#432 の子で、一覧は[訪問の予定・処方・残薬の計画](visit-scheduling.md#タスク一覧) |
+| MP-40 | [#543](https://github.com/yusuketakuma/hermes-mcs/issues/543) | 3 静かにする・分ける | L | 通知先を1件から複数件へ一般化する（第3段の前提） |
+| MP-41 | [#544](https://github.com/yusuketakuma/hermes-mcs/issues/544) | 3 静かにする・分ける | M | 患者ごとの通知レベルを選べるようにする（F3） |
+| MP-42 | [#545](https://github.com/yusuketakuma/hermes-mcs/issues/545) | 3 静かにする・分ける | M | 急ぎでない投稿を患者ごとにまとめて配信する（F6） |
+| MP-43 | [#546](https://github.com/yusuketakuma/hermes-mcs/issues/546) | 3 静かにする・分ける | M | 受け持ちに従って通知を担当者・チームの経路へ振り分ける（F4） |
+| MP-44 | [#547](https://github.com/yusuketakuma/hermes-mcs/issues/547) | 3 静かにする・分ける | S | 集中モード（調剤中・訪問中は止めて、終わりにまとめて渡す）を作る（N8） |
+| MP-50 | [#548](https://github.com/yusuketakuma/hermes-mcs/issues/548) | 4 規模に耐える | M | 新しい患者の受け入れ待ちと、終了候補の整理を作る（F8） |
+| MP-51 | [#549](https://github.com/yusuketakuma/hermes-mcs/issues/549) | 4 規模に耐える | M | 患者コンテキストを「次に使う患者」から更新する（F9） |
+| MP-52 | [#550](https://github.com/yusuketakuma/hermes-mcs/issues/550) | 4 規模に耐える | M | 事業所の状況ボードを作る（F10） |
+| MP-53 | [#551](https://github.com/yusuketakuma/hermes-mcs/issues/551) | 4 規模に耐える | S | 明日・今週の負荷予報を出す（N9） |
+| MP-54 | [#552](https://github.com/yusuketakuma/hermes-mcs/issues/552) | 4 規模に耐える | M | 条件で患者を洗い出す保存検索を作る（F11） |
+| MP-60 | [#553](https://github.com/yusuketakuma/hermes-mcs/issues/553) | 5 先へ | L | 締めの記録から事業所ごとに育つ優先順位を影で評価する（N7） |
+| MP-61 | [#554](https://github.com/yusuketakuma/hermes-mcs/issues/554) | 5 先へ | L | 自然文で全患者に問いかける検索（根拠つき）を作る（N10） |
+| MP-62 | [#555](https://github.com/yusuketakuma/hermes-mcs/issues/555) | 5 先へ | M | 了解スタンプを1回の承認でまとめて押す（N3） |
