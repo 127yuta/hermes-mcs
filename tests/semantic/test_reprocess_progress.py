@@ -268,6 +268,38 @@ def test_a_full_backlog_holds_only_the_bulk_walk(store, monkeypatch):
     assert _job(store, 5)['state'] == 'done'
 
 
+@pytest.mark.parametrize('cap', ['patient', 'global', 'older_bookmark'])
+def test_verification_resumes_new_work_after_midnight_without_reporting_a_stall(store, monkeypatch, cap):
+    """A job can become stale after seeding has consumed the day's allowance."""
+    now = time.time()
+    midnight = semantic_reprocess._reprocess_next_day(now)
+    monkeypatch.setattr(time, 'time', lambda: now)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2 if cap == 'global' else 0,
+               reprocess_patient_daily_limit=0 if cap == 'global' else 2)
+    for mid in (1, 2):
+        _save(store, mid)
+    assert drain.reprocess_step(store, cfg, limit=8)['phase'] == 'verify'
+    if cap == 'older_bookmark':
+        assert _finish_round(store, cfg)['phase'] == 'waiting'
+        with drain._sched_update(store) as sched:
+            progress = sched['inference_reprocess']
+            progress['coverage']['counts'] = {'pending': 1, 'cap_deferred': 1}
+    _stale_done(store, 1)
+    for _ in range(2):
+        wait = drain.reprocess_step(store, cfg, limit=8)
+        assert wait['status'] == 'cap_waiting' and wait['cap_wait_until'] == midnight
+        assert wait['remaining_stages'] == ['reprocess_cap_window']
+        assert wait['cap_total'] == 2 and _job(store, 1)['state'] == 'done'
+        if cap != 'global':
+            assert wait['cap_resume_filter'] == {'1': 1}
+        assert _idle(store) is None
+    now = midnight
+    resumed = drain.reprocess_step(store, cfg, limit=8)
+    assert resumed['cap_total'] == 1 and _job(store, 1)['state'] == 'pending'
+    assert 'cap_resume_filter' not in resumed
+    assert 'cap_deferred' not in _finish_round(store, cfg)['coverage']['counts']
+
+
 def test_patient_cap_resumes_only_deferred_patients_from_their_own_posts(store, monkeypatch):
     """No list of deferred post IDs: one position per patient, and the walk back
     reads only those patients, so nobody else is evaluated twice."""
