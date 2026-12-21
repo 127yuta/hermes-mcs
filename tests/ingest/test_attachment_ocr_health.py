@@ -178,6 +178,12 @@ def test_only_acknowledged_failures_and_progressing_deferrals_keep_overall_ok(
       "retained_originals": {"count": 1}}, False),
     ({"state": "failed", "reason": "attachment_ocr_processing_failed"}, True),
     ({"state": "deferred", "reason": "attachment_ocr_processing_deferred", "complete": 1}, False),
+    ({"state": "deferred", "reason": "attachment_ocr_processing_deferred", "complete": 1,
+      "snapshot_publish": "waiting"}, False),
+    ({"state": "deferred", "reason": "attachment_ocr_processing_deferred", "complete": 1,
+      "snapshot_publish": "failed"}, True),
+    ({"state": "deferred", "reason": "attachment_ocr_processing_deferred", "complete": 1,
+      "snapshot_publish": "unverified"}, True),
     ({"state": "deferred", "reason": "attachment_ocr_local_inference_deferred", "local_done": 1,
       "retained_originals": {"count": 1}}, False),
     ({"state": "deferred", "reason": "attachment_ocr_processing_deferred", "complete": 0,
@@ -192,6 +198,45 @@ def test_only_acknowledged_failures_and_progressing_deferrals_keep_overall_ok(
 ])
 def test_ocr_degrades_overall_only_for_unacknowledged_or_stopped_processing(detail, degrades):
     assert ocr_health.degrades_overall(detail) is degrades
+
+
+@pytest.mark.parametrize("extra,overall", [
+    # the publish after the saved page waited for its window: the next pass publishes it
+    ({"snapshot_publish": "waiting", "snapshot_failure": {"reason": "snapshot_lock_busy"}}, "ok"),
+    # the copy failed (refresh_snapshot returned None): the saved page is not visible
+    ({"snapshot_publish": "failed", "snapshot_failure": {"reason": "copy_oserror", "errno": 28}},
+     "degraded"),
+    # a producer that did not record the outcome cannot show it was only a wait
+    ({"snapshot_failure": {"reason": "copy_oserror", "errno": 28}}, "degraded"),
+])
+def test_snapshot_publish_failure_after_saved_pages_still_degrades_overall(
+        tmp_path, monkeypatch, extra, overall):
+    _status(tmp_path, reason="snapshot_deferred", complete=1, local_done=0, local_deferred=0, **extra)
+    monkeypatch.setattr(health_report.time, "time", lambda: 1000)
+    monkeypatch.setattr(health_report, "HEALTH_FILE", str(tmp_path / "missing.json"))
+    monkeypatch.setattr(health_report, "attachment_free_mb", lambda path=None: 10000)
+    monkeypatch.setattr(recovery_postcheck, "last_failed", lambda: None)
+    ledger = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        report = health_report.build_health(ledger.db, {"errors": [], "notify": {}}, "ok", cfg=CFG)
+    finally:
+        ledger.close()
+    ocr = report["attachment_ocr"]
+    # the OCR verdict itself is the same wait in every case
+    assert (ocr["state"], ocr["reason"]) == ("deferred", "attachment_ocr_processing_deferred")
+    assert ocr["complete"] == 1
+    assert report["overall"] == overall
+
+
+@pytest.mark.parametrize("updates", [
+    {"snapshot_publish": "waiting"},                                  # no snapshot deferral
+    {"reason": "snapshot_deferred", "complete": 1, "snapshot_publish": "done"},
+    {"reason": "snapshot_deferred", "complete": 1, "snapshot_publish": True},
+])
+def test_snapshot_publish_outcome_outside_its_fixed_codes_is_corrupt(tmp_path, updates):
+    _status(tmp_path, **updates)
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
+        "state": "unknown", "reason": "attachment_ocr_status_corrupt"}
 
 
 def test_live_watcher_detects_missing_then_failure_then_recovery_with_dedup(tmp_path):

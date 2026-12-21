@@ -273,6 +273,7 @@ def run(cfg=None, *, retry_errors=False):
                   marker_path=os.path.join(DATA, writer_lock.UPDATE_MARKER_NAME)) if remaining > 0 else None)
             if fd is None:
                 result['reason'] = 'snapshot_deferred'
+                result['snapshot_publish'] = 'waiting'
                 result['snapshot_failure'] = {'reason': ('publish_window_exhausted'
                                                          if remaining <= 0 else 'writer_lock_wait')}
             else:
@@ -284,11 +285,13 @@ def run(cfg=None, *, retry_errors=False):
                         # 保存した頁は ledger に公開待ちの印（snapshot_dirty）を残しているので、
                         # 収集と同じ間隔の判定に従う。間隔待ちの "deferred"（理由の記録なし）は
                         # 次の収集・コマンド処理が公開する。公開ロック競合・窓不足などの
-                        # "deferred" と失敗（None）は snapshot_deferred として扱う
+                        # "deferred" と失敗（None）は snapshot_deferred として扱い、
+                        # 次回に回る待ち（waiting）と公開の失敗（failed）を snapshot_publish に残す
                         state = maintenance.refresh_snapshot(DB, dirty=True, deadline=deadline)
                         timing = snapshots.last_timing()
                         if state is None or (state == "deferred" and timing.get("defer_reason")):
                             result['reason'] = 'snapshot_deferred'
+                            result['snapshot_publish'] = 'failed' if state is None else 'waiting'
                             failure = snapshots.last_failure()
                             if not failure and timing.get("defer_reason") \
                                     == "publication_lock_busy":

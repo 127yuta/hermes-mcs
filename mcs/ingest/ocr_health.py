@@ -212,7 +212,9 @@ def degrades_overall(detail: dict) -> bool:
     - a deferral with progress: 'deferred' whose last pass saved OCR or local-analysis
       results (complete or local_done, the progress mcs_ocr.main accepts beside a
       deferral), from a status fresh within the freshness deadline (a stale one is
-      'unknown'), except _STOPPED_DEFERRALS.
+      'unknown'), except _STOPPED_DEFERRALS and a snapshot publish after the saved
+      results that failed or whose outcome was not recorded (snapshot_publish other than
+      'waiting').
     Unacknowledged failures, unverifiable states and deferrals without progress still do."""
     state = detail.get("state")
     if state in ("ok", "disabled"):
@@ -221,6 +223,7 @@ def degrades_overall(detail: dict) -> bool:
         return detail.get("alert_required") is not False
     if state == "deferred":
         return (detail.get("reason") in _STOPPED_DEFERRALS
+                or detail.get("snapshot_publish", "waiting") != "waiting"
                 or not (detail.get("complete") or detail.get("local_done")))
     return True
 
@@ -247,6 +250,7 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
     policy_fields = ('policy_binding', 'policy_rejected_failed',
                      'policy_rejected_exhausted', 'policy_rejected_unacknowledged')
     snapshot_fields = ("snapshot_failure", "snapshot_timing")
+    publish_field = "snapshot_publish"
     defer_field = "local_deferred_reasons"
     observed_field = "local_llm_defer_reasons"
     try:
@@ -254,7 +258,7 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
         if (not isinstance(value, dict) or set(value) - {
                 "at", "reason", "queue_status", "paid_recovery_pending", *counts, *writer_fields,
                 *failure_fields, *ack_fields, *ack_optional, *policy_fields, 'failure_cohort', *snapshot_fields,
-                defer_field, observed_field}
+                publish_field, defer_field, observed_field}
                 or not finite_number(value.get("at")) or not 0 <= value["at"] <= now):
             raise ValueError("ocr_status_invalid")
         # mcs_ocr records why its publish after new pages was deferred; the
@@ -266,6 +270,10 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
                  "database_unavailable", "runtime_unavailable", "local_processing_failed",
                  "snapshot_deferred", "status_unavailable", "memory_deferred", "restart_yield"}
         if not isinstance(reason, (str, type(None))) or reason not in known:
+            raise ValueError("ocr_status_invalid")
+        # how the publish after saved pages ended: a wait the next pass publishes, or a failure
+        if publish_field in value and (reason != "snapshot_deferred"
+                                       or value[publish_field] not in ("waiting", "failed")):
             raise ValueError("ocr_status_invalid")
         if any(key in value and (type(value[key]) is not int or value[key] < 0) for key in counts):
             raise ValueError("ocr_status_invalid")
@@ -341,10 +349,13 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
     observed_detail = ({observed_field: observed_reasons}
                        if attachment_inference_deferral.observed_valid(
                            observed_reasons, value.get("local_deferred")) else {})
+    # a status from a producer that did not record the publish outcome cannot show it was a wait
+    publish_detail = ({publish_field: value.get(publish_field, "unverified")}
+                      if reason == "snapshot_deferred" else {})
     detail = {"at": value["at"], "age_s": round(now - value["at"], 1),
               **{key: value[key] for key in (*counts, "paid_recovery_pending", "queue_status", 'failure_cohort') if key in value},
               **writer_detail, **failure_detail, **ack_detail, **policy_detail, **defer_detail,
-              **observed_detail}
+              **observed_detail, **publish_detail}
     if now - value["at"] > freshness_deadline(cfg):
         return {**detail, "state": "unknown", "reason": "attachment_ocr_status_stale"}
     # restart_yield: the drain stopped between items for a gateway restart.
