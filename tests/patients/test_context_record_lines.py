@@ -211,9 +211,9 @@ def test_a_paused_patient_is_not_shown_as_waiting_until_it_is_resumed(db):
     assert place in lines(db, 4)
 
 
-def test_a_pause_state_read_without_named_rows_fails_closed_without_losing_the_status(tmp_path):
-    """A reader without ``sqlite3.Row`` rows cannot read the pause state by name: no place is shown
-    on a guess, and the rest of the status still renders."""
+def test_a_pause_state_unreadable_without_named_rows_fails_closed(tmp_path):
+    """A reader without ``sqlite3.Row`` rows cannot read the pause state by name: ``_paused`` then
+    fails closed as paused, so no place is shown on a guess."""
     import mcs_queries
     ledger = Ledger(str(tmp_path / "plain.db"))
     with ledger.db:
