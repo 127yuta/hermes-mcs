@@ -77,7 +77,7 @@ def test_master_lookup_preserves_the_official_name_and_keeps_history_out(db, mon
     blank = _read(db, master="1", q="", **params)
     assert blank == _read(db, master="1") == _read(db, master="1", q="　")
     assert blank["master"] == {"edition": master.EDITION, "items": [], "listed": False}
-    assert len(blank["items"]) == 20 and blank["more"] == 2
+    assert len(blank["items"]) == 20 and blank["more"] == 8
     assert all(set(item) == {"number", "text", "reading"} for item in blank["items"])
 
 

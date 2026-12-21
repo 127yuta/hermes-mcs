@@ -21,8 +21,11 @@ def _normalize(text):
 
 # The 2025-11 sheet's layout (2, 4, 6) defines the first three characters of a *known* code.
 # The mapping to our form and route fields is a local contradiction check, not a prescribing rule.
-_ROUTES = {"30": ("intravenous", "central_venous"), "31": ("central_venous", "intravenous"),
-           "32": ("subcutaneous", "continuous_sc"), "33": ("intramuscular",)}
+_ROUTES = {"30": ("intravenous", "central_venous", "peripheral_iv_drip", "continuous_iv"),
+           "31": ("central_venous", "intravenous", "continuous_iv"),
+           "32": ("subcutaneous", "continuous_sc"), "33": ("intramuscular",), "3A": ("epidural",)}
+# A one-shot injection is neither a drip nor a continuous infusion.
+_NOT_ONE_SHOT = frozenset({"continuous_sc", "peripheral_iv_drip", "continuous_iv"})
 _SLOTS = (("起床時", "waking"), ("朝", "morning"), ("昼", "noon"), ("夕", "evening"), ("就寝", "bedtime"))
 
 
@@ -48,8 +51,8 @@ def _constraints(row):
     # instillation sites. Keep the precise route on 111, with no extra route or "other"
     # for an explicit site outside that subset. A local lesion alone doesn't specify one.
     routes = _ROUTES.get(code[:2], ("other",) if code[0] in "34" and code[1] != "Z" else ())
-    if code.startswith("32") and "ワンショット" in row["name"]:
-        routes = ("subcutaneous",)
+    if code[0] == "3" and "ワンショット" in row["name"]:
+        routes = tuple(route for route in routes if route not in _NOT_ONE_SHOT)
     return {"as_needed": as_needed, "forms": forms + ("6", "9"), "routes": routes, "timings": slots}
 
 

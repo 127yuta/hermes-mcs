@@ -14,8 +14,8 @@ const RX_CODE_SYSTEMS = {mhlw_medicine: "医薬品", yj: "YJ", general_name: "�
 const rxPublicDrugCode = line => ["yj", "general_name"].includes(line.code_system) ? line.drug_code || line.code : "";
 const RX_EP_BASIS = form => form === "1" ? "1日量" : form === "2" ? "1回量" : form ? "総量" : "分量";
 const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
-// The provisional lists of pharmacy_rp.py: codes are stored, names are shown.
-const RX_ROUTES = {subcutaneous: "皮下", intravenous: "静脈", intramuscular: "筋肉", continuous_sc: "持続皮下", central_venous: "中心静脈", other: "その他"};
+// The lists of pharmacy_rp.py (the routes owner-decided, #1097): codes are stored, names are shown.
+const RX_ROUTES = {subcutaneous: "皮下", intravenous: "静脈", intramuscular: "筋肉", continuous_sc: "持続皮下", central_venous: "中心静脈", peripheral_iv_drip: "点滴静注（末梢）", continuous_iv: "持続静注", epidural: "硬膜外", other: "その他"};
 const RX_PACK_EXCLUSIONS = {moisture: "吸湿", light: "遮光", size: "大きさ", shape: "形", physician: "医師の指示",
   preference: "本人や家族の希望", prn: "頓用", other: "その他"};
 const RX_PREP_KINDS = {one_pack: "一包化", crush: "粉砕", separate: "別包"};

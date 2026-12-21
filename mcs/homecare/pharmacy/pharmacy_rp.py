@@ -12,9 +12,11 @@ RP_SHARED = ("usage", "line_kind", "kind_source", "timings", "per_day", "interva
 MAX_RP = 60
 MAX_GROUPS = 20
 MAX_MIXES = 20
-# Provisional list of injection routes (owner decision 2026-12-19): codes are stored, names are shown.
+# Injection routes (owner decisions 2026-12-19 and 2026-12-20, #1097): codes are stored, names are shown.
+# The list lives here, not in a SQL CHECK; pharmacy_lines.js shows the same names.
 ROUTES = {"subcutaneous": "皮下", "intravenous": "静脈", "intramuscular": "筋肉", "continuous_sc": "持続皮下",
-          "central_venous": "中心静脈", "other": "その他"}
+          "central_venous": "中心静脈", "peripheral_iv_drip": "点滴静注（末梢）", "continuous_iv": "持続静注",
+          "epidural": "硬膜外", "other": "その他"}
 PACK_EXCLUSIONS = {"moisture": "吸湿", "light": "遮光", "size": "大きさ", "shape": "形", "physician": "医師の指示",
                    "preference": "本人や家族の希望", "prn": "頓用", "other": "その他"}
 # An electronic form is chosen on the prescription. Historical sources are read as stored.
