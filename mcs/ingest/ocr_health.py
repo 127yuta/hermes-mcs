@@ -172,8 +172,9 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
     observed = _ocr_originals(data, cfg, now, until)
     if observed is None:
         return detail
-    # One reason per observation: a warning, or an unconfirmed walk, replaces only
-    # 'ok'; under any other reason the result rides along in the detail and its text.
+    # One reason per observation: a warning, or an unconfirmed walk, replaces
+    # 'ok' or a deferral that is not already stopped; under any other reason
+    # the result rides along in the detail and its text.
     if observed == OCR_RETAINED_UNVERIFIED:
         detail = {**detail, "retained_originals": dict(OCR_RETAINED_UNVERIFIED)}
         state, reason = "unknown", "attachment_ocr_original_retained_unverified"
