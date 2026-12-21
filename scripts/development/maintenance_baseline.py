@@ -163,7 +163,9 @@ def largest_files(top, rel_paths=None):
         if not path.is_file():
             continue
         try:
-            sizes.append((rel, path.read_text(encoding="utf-8").count("\n") + 1))
+            # splitlines counts the way wc -l does for newline-terminated files —
+            # count("\n")+1 would report one phantom line on every one of them
+            sizes.append((rel, len(path.read_text(encoding="utf-8").splitlines())))
         except UnicodeDecodeError:
             continue
     sizes.sort(key=lambda kv: kv[1], reverse=True)
