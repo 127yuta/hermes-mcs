@@ -289,7 +289,7 @@ def source_repair(runtime, cloud, monkeypatch):
     monkeypatch.setattr(worker.cloud_backlog, 'request_slot', lambda *_args: nullcontext(True))
     monkeypatch.setattr(worker.cloud_backlog, 'owner_alive', lambda: True)
     original_provider = cloud_inference.CloudInferenceUnit
-    control = {'sent':[], 'fault':None, 'qa_fault':None}
+    control = {'sent':[], 'models':[], 'fault':None, 'qa_fault':None}
     monkeypatch.setattr(worker.writer_lock, 'updater_state', lambda: (False, 1))
     monkeypatch.setattr(worker.cloud_policy, 'pricing_valid',
                         lambda *_args, **_kwargs: True)
@@ -308,6 +308,7 @@ def source_repair(runtime, cloud, monkeypatch):
         assert not led.db.in_transaction and timeout > 0
         prompt = json.loads(body['messages'][0]['content'])
         control['sent'].append(prompt)
+        control['models'].append(body['model'])
         if control['fault'] == 'timeout':
             raise TimeoutError('synthetic transport only')
         items = [{'category':'living','subject':'patient','text':text,'evidence':text,'details':[]}

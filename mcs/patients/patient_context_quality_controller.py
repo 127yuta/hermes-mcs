@@ -482,17 +482,23 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             bind_answers(header['meta']['repair_provider'])
         return _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
                                       claim, current, deadline)
+    unit_pin = None
     if header is not None:
         # Continue the provider that produced the paid parts. Legacy headers
         # identify it by the original scan contract.
         producer = header['meta'].get('repair_provider') or header['meta'].get('provider')
         if not isinstance(producer, dict):
             return 'held', None
-        pin = cloud_profile_contract.route_contract(
+        offered = pin = cloud_profile_contract.route_contract(
             cfg, {'provider': producer.get('backend')}, route='patient_context',
             purpose='quality_repair', root=extract_llm.HOME)
         if 'repair_provider' in header['meta']:
             pin = cloud_profile_contract.repair_pin(pin, producer)
+        # The send check compares an unpinned unit with today's profile, so a new part of a
+        # repair begun under another one carries its contract. A reserved part keeps the shape
+        # its own reservation records.
+        if pin != offered and not reserved_units:
+            unit_pin = pin
         state = cloud_profile_contract.resolve_contract(
             cfg, pin, route='patient_context', purpose='quality_repair', root=extract_llm.HOME)
         if state.state != 'usable':
@@ -583,7 +589,8 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         current=lambda: current() and patient_context_quality_receipts._quality_owns(ledger.db, pid, identity['input_key'], claim),
         dispatch=lambda fn, **_kwargs:fn(), reserve_dispatch=reserve_dispatch, on_reserved_tx=on_reserved,
         owner={'repair_input_key':repair_key,'unit_key':unit_key},
-        purpose='quality_repair', selection=selection, input_binding=patient_context_refresh_state._digest(origin))
+        purpose='quality_repair', selection=selection, pin=unit_pin,
+        input_binding=patient_context_refresh_state._digest(origin))
     try:
         response = []
         result = _scan(cfg, source, saved, workday_id, deadline, admit, provider=provider,

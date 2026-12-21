@@ -398,7 +398,8 @@ def test_source_repair_sealing_checkpoint_resumes_without_repeating_a_completed_
     assert len(source_repair['sent']) == before == 2
 
 
-def test_source_repair_finishes_under_the_model_that_began_it(runtime, source_repair, monkeypatch):
+@pytest.mark.parametrize('save_fails', [False, True])
+def test_source_repair_finishes_under_the_model_that_began_it(runtime, source_repair, monkeypatch, save_fails):
     """A changed repair default (an update, or the owner's setting) reaches only new repairs."""
     led, _, _ = runtime
     for _ in range(25):
@@ -412,9 +413,21 @@ def test_source_repair_finishes_under_the_model_that_began_it(runtime, source_re
     began = json.loads(rows[0]['meta'])['repair_provider']
     monkeypatch.setitem(CFG, 'cloud_llm', {**CFG['cloud_llm'], 'provider_profiles': {
         'anthropic': {'quality_repair': 'sonnet-medium'}}})
+    if save_fails:   # the second answer is paid but not saved: it is recovered, not asked for again
+        with monkeypatch.context() as failing:
+            failing.setattr(patient_context_refresh_sources, '_source_repair_update_tx',
+                            lambda *_args: (_ for _ in ()).throw(ValueError('synthetic save failure')))
+            for _ in range(25):
+                step(runtime)
+                if len(led.artifacts('cloud_usage_result', project_id=1)) == 2:
+                    break
+            else:
+                pytest.fail('the second repair answer did not reach its receipt')
+        runtime[1].wall += 3600   # past the failed save's backoff
     drain(runtime)
     slots = led.artifacts(patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE, project_id=1)
     assert len(source_repair['sent']) == 2
+    assert source_repair['models'] == [began['model']] * 2
     assert [json.loads(row['meta'])['repair_provider'] for row in slots] == [began] * len(slots)
 
 
