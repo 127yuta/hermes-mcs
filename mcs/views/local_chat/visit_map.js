@@ -98,9 +98,8 @@ function visitDrawing(box, data, choose) {
   const editHint = el("span", null, "map-edit-hint");
   box.append(el("div", null, "map-buttons", nearer, further, reset, extent, editHint), canvas, note);
   if (area) box.append(el("div", null, "map-credit",
-    el("a", "© OpenStreetMap contributors", "", {href: "https://www.openstreetmap.org/copyright",
-      target: "_blank", rel: "noopener noreferrer", referrerPolicy: "no-referrer"}),
-    el("span", "ODbL · Geofabrik · " + area.edition + " 版")));
+    el("span", "© OpenStreetMap contributors"), el("span", "Open Database License (ODbL) 1.0"),
+    el("span", "Geofabrik · " + area.edition + " 配布")));
   function scale(factor) {
     if (!center) center = candidate || data.items.find(v => v.key === selected)?.position || null;
     zoom = Math.max(area ? 1 / 256 : 1, Math.min(128, zoom * factor));
