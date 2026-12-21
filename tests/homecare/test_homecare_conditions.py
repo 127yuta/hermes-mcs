@@ -253,7 +253,7 @@ def test_primary_change_checks_the_current_and_replacement_records(db):
                 "expected_primary": {"id": before["condition_id"], "version": before["version"]} if before else {},
                 "expected_version": target["version"] if target else None}
         return homecare_api.write(db, "condition.set-primary", body, registry=REGISTRY,
-                                  mcs_patients=list, allowed=set())["record"]
+                                  mcs_patients=list, allowed=None)["record"]
 
     first, second = (conditions.create_condition(db, patient, {"name": name, "source": "other"}, actor=actor)
                      for name in ("合成甲", "合成乙"))
@@ -279,7 +279,7 @@ def test_registration_and_check_cannot_replace_unseen_allergy_marker(db):
 
     def post(op, marker, **body):
         return homecare_api.write(db, "allergy." + op, {"actor": actor, "patient": patient,
-                                  "expected_none": marker, **body}, registry=REGISTRY, mcs_patients=list, allowed=set())
+                                  "expected_none": marker, **body}, registry=REGISTRY, mcs_patients=list, allowed=None)
 
     def create(marker):
         return post("create", marker, values={"kind": "side_effect", "cause": "合成の原因", "source": "patient_family"})

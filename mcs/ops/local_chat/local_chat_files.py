@@ -92,7 +92,7 @@ def upload(handler, query):
     try:
         db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
         try:
-            written = homecare_files.add(db, values, content, actor=handler.user["staff_id"])
+            written = homecare_files.add(db, values, content, actor=handler.user["staff_id"], allowed=server.allowed)
         except homecare_store.Conflict as exc:
             handler._json(409, homecare_api.error_body(exc))
             return

@@ -34,11 +34,13 @@ def read(handler, *, actor="none", subject):
 
 
 def write(handler, *, actor="required", transactional=True, idempotent=False):
-    """One write op's entry: the handler takes ``(db, body, ctx)``.
+    """One write op's entry: the handler takes ``(db, body, op, ctx)``.
 
     ``transactional`` records that the op's writes happen inside one transaction (the handler or its
     domain functions open it; the dispatcher opens one only to keep a restricted launch's scope check
-    and the write atomic, and file and network work stays outside). ``idempotent`` records that repeating the same request cannot double-apply.
+    and the write atomic). An op that does file or network work outside its transaction is marked False,
+    so the dispatcher never holds the write lock across that work. ``idempotent`` records that repeating
+    the same request cannot double-apply.
     """
     return {"handler": handler, "actor": actor, "transactional": transactional,
             "idempotent": idempotent, "kind": "write"}

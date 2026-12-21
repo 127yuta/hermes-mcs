@@ -9,6 +9,7 @@ import pytest
 
 import homecare_catalog
 import homecare_files
+import homecare_links
 import homecare_records
 import homecare_store
 import local_chat_files
@@ -39,10 +40,11 @@ def _jpeg():
     return bytes(out)
 
 
-def _handler(ledger_path, staff_id, *, tailnet=True, user=True, csrf="token", body=b"", ctype="application/octet-stream"):
+def _handler(ledger_path, staff_id, *, tailnet=True, user=True, csrf="token", body=b"", ctype="application/octet-stream",
+             allowed=None):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
     obj.server = SimpleNamespace(tailnet_host="unit.test.ts.net" if tailnet else None,
-                                 csrf=csrf, homecare=str(ledger_path), homecare_registry=REGISTRY)
+                                 csrf=csrf, homecare=str(ledger_path), homecare_registry=REGISTRY, allowed=allowed)
     obj.user = {"staff_id": staff_id} if user else None
     obj.rfile = io.BytesIO(body)
     obj.headers = Message()
@@ -89,6 +91,25 @@ def test_upload_keeps_fields_in_body_and_uses_authenticated_staff(ledger):
         obj, sent, _, _ = _handler(path, actor, body=wire, **opts)
         local_chat_files.upload(obj, "")
         assert sent[0][0] == status and obj.rfile.tell() == 0
+
+
+def test_upload_is_refused_for_a_patient_outside_the_launch_scope(ledger):
+    """#1206: a restricted launch adds files only to the patients of its own rooms."""
+    path, actor, patient = ledger
+    fields = {"patient_id": patient, "kind": "document", "title": "合成", "taken_on": ""}
+    wire = json.dumps(fields).encode() + b"\n" + _jpeg()
+    obj, sent, jsoned, errors = _handler(path, actor, body=wire, allowed={11})
+    local_chat_files.upload(obj, "")
+    assert jsoned and jsoned[0][0] == 400 and jsoned[0][1]["error"] == "project_not_allowed"
+    db = homecare_store.connect(path, REGISTRY.modules)
+    try:
+        assert not homecare_files.of_patient(db, patient)
+        homecare_links.link(db, patient, 11, actor=actor)
+    finally:
+        db.close()
+    obj, sent, jsoned, errors = _handler(path, actor, body=wire, allowed={11})
+    local_chat_files.upload(obj, "")
+    assert jsoned[0][0] == 200 and not sent and not errors
 
 
 def test_upload_rejects_incomplete_files_and_ambiguous_headers(ledger):

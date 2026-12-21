@@ -89,13 +89,13 @@ def test_malformed_and_missing_ids_keep_the_endpoints_own_answers(db, linked):
         _read(db, "visits", {}, {11})
 
 
-def test_writes_are_not_part_of_this_guard(db, linked):
-    """The write side keeps its existing scope mechanisms (#1147 is about reads returning data);
-    reconciling writes with the write-request scope recording is a separate design."""
+def test_writes_follow_the_same_launch_scope(db, linked):
+    """#1206: the write side refuses an out-of-scope patient too (tests/homecare/test_core_write_scope.py)."""
     version = records.get(db, "patient", linked["outside"])["version"]
-    answer = _write(db, "patient.update", {"actor": linked["actor"], "id": linked["outside"],
-                                           "expected_version": version, "values": {"phone": "111"}}, {11})
-    assert answer is not None
+    body = {"actor": linked["actor"], "id": linked["outside"], "expected_version": version, "values": {"phone": "111"}}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write(db, "patient.update", dict(body), {11})
+    assert _write(db, "patient.update", dict(body), None) is not None
 
 
 def test_held_room_does_not_grant_clinical_access(db, linked):

@@ -542,6 +542,41 @@ def require_row_patient_scope(db, table, key, row_id, allowed):
     ``key`` are fixed literals at the call sites, never request input."""
     if allowed is None or not positive(row_id):
         return
-    row = db.execute(f"SELECT patient_id FROM {table} WHERE {key}=?", (row_id,)).fetchone()
-    if row is not None:
+    # Every matching row: a key that groups rows (a round's visits) is in scope only when all of them are.
+    for row in db.execute(f"SELECT patient_id FROM {table} WHERE {key}=?", (row_id,)).fetchall():
         require_patient_scope(db, row["patient_id"], allowed)
+
+
+def _lenient_id(value):
+    """The id if it parses as a record id, else None; malformed ids are the endpoint's own validation answer."""
+    try:
+        return record_id(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def require_write_scope(db, allowed, body, row_refs=()):
+    """The write mirror of the reads' central guard (#1206): refuse with ``project_not_allowed`` a write
+    whose target patient is outside the launch scope, however the rest of the request is shaped.
+
+    Direct keys (``patient``/``patient_id`` and a ``patient_ids`` list, in the body or its ``values``)
+    are checked in one scan; ``row_refs`` are the op's record-id references ``(key, table, column,
+    nested)`` — ``nested`` reads the key from ``values`` — resolved through ``require_row_patient_scope``.
+    Ids that are missing or malformed are skipped; the endpoint's own validation answers those. Call it
+    inside the write's own transaction so an unlink cannot slip between the check and the write. The
+    whole office (``allowed`` None) is never refused."""
+    if allowed is None or not isinstance(body, dict):
+        return
+    values = body.get("values")
+    for mapping in (body, values):
+        if not isinstance(mapping, dict):
+            continue
+        require_params_in_scope(db, allowed, mapping)
+        ids = mapping.get("patient_ids")
+        if isinstance(ids, list):
+            for value in ids:
+                require_patient_scope(db, _lenient_id(value), allowed)
+    for key, table, column, nested in row_refs:
+        source = values if nested else body
+        if isinstance(source, dict):
+            require_row_patient_scope(db, table, column, _lenient_id(source.get(key)), allowed)

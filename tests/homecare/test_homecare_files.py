@@ -230,7 +230,7 @@ def test_api_routes_list_serve_and_withdraw(db):
     views = db.execute("SELECT count(*) AS n FROM audit_events WHERE kind='file.view'").fetchone()["n"]
     assert views == 1
     homecare_api.write(db, "file.withdraw", {"actor": actor, "id": written["file_id"]},
-                       registry=REGISTRY, allowed=set(), mcs_patients=[])
+                       registry=REGISTRY, allowed=None, mcs_patients=[])
     with pytest.raises(ValueError, match="not_found"):
         homecare_api.read(db, "file", {"id": str(written["file_id"]), "actor": str(actor)},
                           registry=REGISTRY, mcs_patients=[])
