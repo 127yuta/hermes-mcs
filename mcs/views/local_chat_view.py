@@ -639,7 +639,9 @@ def _snapshot_pipeline(view):
                 result["analysis_pending"] = backlog
                 result["analysis_failed"] = failed
                 result["analysis_oldest_age_s"] = max(ages) if ages else None
-                if not progress.get("enabled", True):
+                # Processing switched off, or kept on with no reader of its results (summary and loop
+                # off): the held jobs are not run on purpose, so they are neither a stall nor a fault.
+                if not progress.get("enabled", True) or progress.get("semantic_results_consumed") is False:
                     result["analysis_state"] = "disabled"
                 elif failed:
                     result["analysis_state"] = "attention"

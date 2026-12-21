@@ -280,6 +280,26 @@ def test_pipeline_status_does_not_keep_an_interrupted_read(tmp_path, monkeypatch
         view.close()
 
 
+def test_pipeline_status_treats_unread_analysis_results_as_disabled(tmp_path, monkeypatch):
+    """With the processing on but no reader of its results, held and failed jobs are not run on purpose:
+    the chat reports the analysis as disabled, never as a stall or a fault."""
+    import operational_progress
+
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build)
+    held = {"pending": 4, "failed": 1, "unknown": 0, "oldest_acquired_age_s": 3 * 3600}
+    monkeypatch.setattr(operational_progress, "pipeline_progress",
+                        lambda *a, **k: {"status": "recorded", "enabled": True, "semantic_results_consumed": False,
+                                         "queues": {"arrival": dict(held), "backfill": dict(held)}})
+    view = mcs_view.View(snapshot)
+    try:
+        assert local_chat_view._pipeline_status(view)["analysis_state"] == "disabled"
+    finally:
+        view.close()
+
+
 def test_pipeline_status_survives_unreadable_analysis(tmp_path, monkeypatch):
     """A queue read that fails degrades to unknown, never to a fabricated fault."""
     def build(db):
