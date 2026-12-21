@@ -389,6 +389,27 @@ def test_pipeline_status_does_not_call_a_reprocess_backlog_a_stall(tmp_path, mon
         view.close()
 
 
+def test_review_rooms_remain_visible_as_counts_until_the_collector_clears_them(tmp_path):
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build, live=True)
+    view = mcs_view.View(snapshot)
+    try:
+        record = {"run_status": "ok", "collection": "ok", "at": 1700000700.0,
+                  "frontier_review": [4567899876543, 4567899876543, 4567899876544, True, None, [], "invalid"]}
+        _health(tmp_path, record, stamp=1_700_000_700_000_000_000)
+        status = local_chat_view._pipeline_status(view)
+        assert status["collection_state"] == "ok" and status["review_rooms"] == 2
+        assert "frontier_review" not in status and "4567899876543" not in json.dumps(status)
+        _health(tmp_path, dict(record, frontier_review=[]), stamp=1_700_000_800_000_000_000)
+        assert local_chat_view._pipeline_status(view)["review_rooms"] == 0
+        _health(tmp_path, dict(record, at=1700000000.0), stamp=1_700_000_900_000_000_000)
+        assert local_chat_view._pipeline_status(view)["review_rooms"] == 0
+    finally:
+        view.close()
+
+
 def test_pipeline_status_names_a_room_gone_from_mcs_apart_from_a_fetch_gap(tmp_path):
     """The only "incomplete" room is one gone from MCS's list and still re-checked: not a fetch failure."""
     def build(db):

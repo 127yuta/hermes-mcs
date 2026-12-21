@@ -15,7 +15,7 @@ import secrets
 import sqlite3
 import time
 
-from mcs_contract import project_url
+from mcs_contract import project_url, valid_id
 import generation_store
 from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_search_fold
 from mcs_util import search_fold
@@ -541,6 +541,7 @@ def _collector_health():
 
     def length(value):
         return len(value) if isinstance(value, list) else None
+    review = health.get("frontier_review")
     return {"run_state": status if type(status) is str and len(status) <= 32 else "unknown",
             "run_at": _finite_time(health.get("at")),
             "collection": collection if collection in ("ok", "incomplete") else None,
@@ -548,6 +549,8 @@ def _collector_health():
             # rooms gone from MCS's list that the collector is still re-checking (frontier_retry).
             "incomplete_rooms": length(health.get("incomplete_projects")),
             "stalled_rooms": length(health.get("coverage_stalled")),
+            # These rooms are no longer retried, even with an otherwise healthy collection.
+            "review_rooms": len({pid for pid in review if valid_id(pid)}) if isinstance(review, list) else 0,
             # Every unread room is one being re-checked when the collector says so; its waiting
             # count (frontier_waiting) misses a room whose re-check is due but not read this run.
             "missing_rechecking": (length(health.get("incomplete_projects"))
@@ -620,6 +623,7 @@ def _collection_state(result, health):
     if health is not None and (snapshot_run_at is None or (health["run_at"] or 0) >= snapshot_run_at):
         # The newer record of the same collector decides; the data times stay those of the snapshot.
         result["run_state"], result["run_at"] = health["run_state"], health["run_at"]
+        result["review_rooms"] = health["review_rooms"]
         collection = health["collection"]
     else:
         collection = None
@@ -646,7 +650,7 @@ def _snapshot_pipeline(view, cfg):
     result = {"observed_at": now, "collected_at": None, "collection_state": "unknown",
               "incomplete_rooms": 0, "run_at": None, "run_state": "unknown",
               "analysis_state": "unknown", "analysis_pending": 0, "analysis_failed": 0,
-              "analysis_oldest_age_s": None, "analysis_reprocess": 0, "missing_rooms": 0}
+              "analysis_oldest_age_s": None, "analysis_reprocess": 0, "missing_rooms": 0, "review_rooms": 0}
     try:
         row = view.db.execute(
             "SELECT MAX(last_complete_fetch),"

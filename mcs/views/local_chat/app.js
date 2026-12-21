@@ -262,13 +262,17 @@ function pipelineWarnings() {
   const out = [];
   const at = time => Number.isFinite(time) ?
     fmt(time, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
+  const review = Number.isInteger(p.review_rooms) && p.review_rooms > 0;
   if (p.collection_state === "failed") {
     out.push(`MCSの取得に失敗しています${p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : ""}。新着は届き次第反映されます。`);
   } else if (p.collection_state === "rechecking") {
     const n = Number.isInteger(p.missing_rooms) && p.missing_rooms > 0 ? `${p.missing_rooms}件` : "";
-    out.push(`MCSの一覧から外れた部屋が${n || ""}あり、再確認しています。ほかの部屋は取得できています。`);
+    out.push(`MCSの一覧から外れた部屋が${n}あり、再確認しています。${review ? "" : "ほかの部屋は取得できています。"}`);
   } else if (p.collection_state === "partial") {
     out.push(`MCSの一部の部屋を取得できていません${p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : ""}。`);
+  }
+  if (review) {
+    out.push(`再確認後も未取得の部屋が${p.review_rooms}件あります。MCSで参加状況を確認してください。`);
   }
   if (p.analysis_state === "attention") {
     out.push("要約などの処理で失敗または状態不明のものがあります。本文は投稿から開けます。");
@@ -392,8 +396,8 @@ async function generationProbe() {
     // A newer generation is held back (the reader is in older posts) and the collector failed or recovered
     // since: the collector's state is current whatever generation is shown, so the band follows it. The
     // shown data's own facts (times, rooms, analysis) stay those of the shown generation until adopted.
-    const {collection_state, run_state, run_at, missing_rooms} = data.pipeline;
-    state.pipeline = {...state.pipeline, collection_state, run_state, run_at, missing_rooms};
+    const {collection_state, run_state, run_at, missing_rooms, review_rooms} = data.pipeline;
+    state.pipeline = {...state.pipeline, collection_state, run_state, run_at, missing_rooms, review_rooms};
     syncPipelineBand();
   }
   return data;

@@ -1078,6 +1078,13 @@ async function checkDisplayGaps() {
   assert.doesNotMatch(recheckLines[0], /取得できていません/);
   run('snapshotNote(); dismissPipelineBand(); state.pipeline.missing_rooms = 12; snapshotNote()');
   assert.equal(byId("pipeline-band").hidden, true, "a changed count alone is not another kind of warning");
+  run('state.pipeline.review_rooms = 2; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, false);
+  assert.match(byId("pipeline-band-text").textContent, /未取得の部屋が2件/);
+  assert.doesNotMatch(byId("pipeline-band-text").textContent, /ほかの部屋は取得できています/);
+  run('state.pipeline = {collection_state: "ok", review_rooms: 1}; snapshotNote()');
+  assert.match(byId("pipeline-band-text").textContent, /未取得の部屋が1件.*参加状況/);
+  run('state.pipeline = {collection_state: "rechecking", missing_rooms: 12}; snapshotNote(); dismissPipelineBand()');
   run('state.pipeline = null; snapshotNote(); state.pipeline = {collection_state: "rechecking", missing_rooms: 2}; snapshotNote()');
   assert.equal(byId("pipeline-band").hidden, true, "an outstanding status read is not a recovery");
   run('state.pipeline = {collection_state: "ok", analysis_state: "ok"}; snapshotNote()');
@@ -1153,9 +1160,10 @@ async function checkDisplayGaps() {
     assert.equal(run("state.pipeline.collected_at"), 1797000000, "the shown data's times stay those of the shown generation");
     sandbox.fetch = async () => ({ok: true, status: 200, headers: {get: () => null},
       json: async () => ({generation_id: "g4", generated_at: 1797000800,
-        pipeline: {collection_state: "rechecking", missing_rooms: 3, collected_at: 1797000750}})});
+        pipeline: {collection_state: "rechecking", missing_rooms: 3, review_rooms: 1, collected_at: 1797000750}})});
     await run("generationProbe()");
     assert.match(byId("pipeline-band-text").textContent, /部屋が3件あり、再確認/);
+    assert.match(byId("pipeline-band-text").textContent, /未取得の部屋が1件/);
     assert.equal(run("state.pipeline.collected_at"), 1797000000);
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
