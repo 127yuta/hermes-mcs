@@ -284,14 +284,48 @@ function syncStaleBands(ageSeconds) {
     band.hidden = !text;
   }
 }
+// A reader may close the band. It stays closed for the same kinds of trouble (times and counts in
+// brackets aside) and comes back when another kind appears or after a day, so a lasting fault is not
+// forgotten. Only the kinds are kept on this device: no patient, post or time.
+const PIPELINE_DISMISS_KEY = "mcs-pipeline-band-dismissed", PIPELINE_DISMISS_MS = 24 * 3600 * 1000;
+let pipelineDismissed = null;
+function pipelineTroubleKey(lines) {
+  return lines.map(line => line.replace(/（[^）]*）/g, "")).join("|");
+}
+function readPipelineDismissal() {
+  if (pipelineDismissed) return pipelineDismissed;
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(PIPELINE_DISMISS_KEY) || "null");
+    if (saved && typeof saved.key === "string" && Number.isFinite(saved.at)) pipelineDismissed = saved;
+  } catch {}
+  return pipelineDismissed;
+}
+function dismissPipelineBand() {
+  const lines = pipelineWarnings();
+  if (!lines.length) return;
+  pipelineDismissed = {key: pipelineTroubleKey(lines), at: Date.now()};
+  try { globalThis.localStorage?.setItem(PIPELINE_DISMISS_KEY, JSON.stringify(pipelineDismissed)); } catch {}
+  syncPipelineBand();
+}
+function pipelineBandClosed(lines) {
+  const saved = readPipelineDismissal();
+  return Boolean(saved && saved.key === pipelineTroubleKey(lines) && Date.now() - saved.at < PIPELINE_DISMISS_MS);
+}
 function syncPipelineBand() {
   // Pipeline trouble belongs to the snapshot as a whole, not to one list. Keep it in the
   // workspace itself: a phone reading one chat column hides the sidebar and often the header.
   const band = $("pipeline-band");
   if (!band) return;
-  const text = pipelineWarnings().join("\n");
-  if (band.textContent !== text) band.textContent = text;
+  const text$ = $("pipeline-band-text") || band;
+  const lines = pipelineWarnings();
+  const text = lines.length && !pipelineBandClosed(lines) ? lines.join("\n") : "";
+  if (text$.textContent !== text) text$.textContent = text;
+  const close = $("pipeline-band-close");
+  if (close && !close.onclick) close.onclick = dismissPipelineBand;
+  const wasShown = !band.hidden;
   band.hidden = !text;
+  // Closing moves focus off the removed button to the workspace heading rather than to the page top.
+  if (wasShown && band.hidden && document.activeElement === close) $("patient-name")?.focus?.();
 }
 // Keep freshness warnings on the refresh control. Format the full timestamp and
 // coverage notes only for a reader who has opened the patient background.

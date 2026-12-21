@@ -1057,7 +1057,21 @@ async function checkDisplayGaps() {
   assert.equal(byId("pipeline-band").hidden, false);
   assert.match(byId("pipeline-band").textContent, /MCSの取得に失敗しています/);
   const markup = fs.readFileSync(require("node:path").join(require("node:path").dirname(process.argv[2]), "index.html"), "utf8");
-  assert.match(markup, /<p id="pipeline-band"[^>]*role="status"[^>]*hidden>/);
+  assert.match(markup, /<div id="pipeline-band"[^>]*hidden><p id="pipeline-band-text" role="status">/);
+  assert.match(markup, /<button type="button" id="pipeline-band-close"[^>]*aria-label="この警告を閉じる"/);
+  // The reader may close the band: it stays closed while the same kinds of trouble only change their
+  // times, and returns for a new kind of trouble or after a day.
+  run("pipelineDismissed = null; dismissPipelineBand()");
+  assert.equal(byId("pipeline-band").hidden, true, "closing hides the band");
+  run('state.pipeline = {collection_state: "failed", collected_at: 1797000600, analysis_state: "ok"}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, true, "a newer time of the same trouble keeps it closed");
+  run('state.pipeline = {collection_state: "failed", collected_at: 1797000600, analysis_state: "attention", analysis_failed: 1}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, false, "another kind of trouble shows the band again");
+  run("dismissPipelineBand(); pipelineDismissed.at -= 25 * 3600 * 1000; snapshotNote()");
+  assert.equal(byId("pipeline-band").hidden, false, "a closed band returns after a day");
+  assert.doesNotMatch(JSON.stringify(run("pipelineDismissed")), /合成|患者|最終取得/, "only the kinds of trouble are kept");
+  run('pipelineDismissed = null; state.pipeline = {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, false);
   assert.doesNotMatch(byId("directory-tools").querySelector(".stale-band")?.textContent || "", /MCSの取得に失敗/);
   run('state.pipeline = {collection_state: "ok", analysis_state: "ok"}; snapshotNote()');
   assert.equal(byId("pipeline-band").hidden, true);
