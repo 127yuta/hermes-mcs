@@ -16870,7 +16870,9 @@ async function checkConditionAllergyDisplay() {
   assert.equal(run("allergyNotice(undefined)"), null);
   const unchecked = run('allergyNotice({items: [], none: {}}, "visit-caution", "visit-line")');
   assert.equal(unchecked.className, "visit-line", "an unchecked state is stated quietly, not as a warning");
-  assert.match(unchecked.textContent, /アレルギー：確認の記録なし　／　副作用：確認の記録なし/);
+  assert.equal(unchecked.textContent, "アレルギー・副作用：確認の記録なし", "both kinds unchecked take one line");
+  const half = run('allergyNotice({items: [], none: {allergy: {confirmed_on: "2026-01-15"}}}, "visit-caution", "visit-line")');
+  assert.match(half.textContent, /アレルギー：確認してなし.*／　副作用：確認の記録なし/);
   assert.equal(run('allergyNotice(__a, "visit-caution", "visit-line")').className, "visit-caution");
   const patient = {name: "合成 恵", patient_id: 12};
   // An ended condition can come back: the history row offers to reopen it, the editor's read-only list does not.

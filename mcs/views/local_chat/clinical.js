@@ -205,9 +205,13 @@ function allergyLines(allergies) {
   if (!Array.isArray(allergies?.items)) return [];
   return Object.keys(ALLERGY_KINDS).flatMap(kind => allergyKindLines(allergies, kind));
 }
+// A visit card holds one short line; neither kind ever checked is said once for both.
 function allergyNotice(allergies, cls = "hc-caution", quiet = "hc-quiet") {
   const lines = allergyLines(allergies);
-  return lines.length ? el("p", lines.join("　／　"), allergies.items.length ? cls : quiet) : null;
+  if (!lines.length) return null;
+  if (allergies.items.length) return el("p", lines.join("　／　"), cls);
+  const checked = Object.keys(ALLERGY_KINDS).some(kind => allergies.none?.[kind]);
+  return el("p", checked ? lines.join("　／　") : `${Object.values(ALLERGY_KINDS).join("・")}：確認の記録なし`, quiet);
 }
 
 // Keep the safety band on this patient and discard older reads after a copy or a clinical update.
