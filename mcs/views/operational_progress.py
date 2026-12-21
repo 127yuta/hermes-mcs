@@ -66,8 +66,9 @@ def _unanalysed_target_sql(kinds):
     # failed output, not a summary the reader has: its replay stays in the backlog.
     return (f"NOT EXISTS (SELECT 1 FROM artifacts artifact WHERE artifact.kind IN ({kinds}) "
             "AND artifact.project_id=fetch_jobs.project_id AND artifact.message_id=+target.value "
-            "AND NOT (json_valid(artifact.meta) AND (json_extract(artifact.meta,'$.output_overlong')=1 "
-            "OR json_extract(artifact.meta,'$.input_oversize')=1)))")
+            "AND (CASE WHEN json_valid(artifact.meta) THEN "
+            "COALESCE(json_extract(artifact.meta,'$.output_overlong'),0)=1 "
+            "OR COALESCE(json_extract(artifact.meta,'$.input_oversize'),0)=1 ELSE 0 END)=0)")
 
 
 def _analysed_reprocess_sql():
