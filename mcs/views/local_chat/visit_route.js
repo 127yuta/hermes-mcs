@@ -11,7 +11,8 @@ const ROUTE_REASON = {
   round_time: "巡回の開始時刻を先に設定してください"
 };
 const travelLabel = seconds => Math.floor(seconds / 60) + "分" + (seconds % 60 ? seconds % 60 + "秒" : "");
-const routeLabel = stop => visitIdentity(stop) + (stop.visits > 1 ? `（${stop.visits}件）` : "");
+const routeLabel = stop => visitIdentity(stop) + (stop.visits > 1 ? `（${stop.visits}件）` : "") +
+  (stop.kinds?.length ? " ・ " + stop.kinds.map(kindLabel).join("、") : "");
 
 function routeTable(result, plan, choose, previous) {
   result.replaceChildren();
@@ -70,7 +71,7 @@ function routeTable(result, plan, choose, previous) {
   if (plan.excluded?.length && plan.excluded.some(row => row.reason !== "travel_required")) {
     const list = el("ul", null, "map-unplaced");
     for (const row of plan.excluded) {
-      const label = [row.patient_name ? visitIdentity(row) : "訪問 " + row.visit_id, row.start_time,
+      const label = [row.patient_name ? visitIdentity(row) : "訪問 " + row.visit_id, row.kind && kindLabel(row.kind), row.start_time,
         ROUTE_REASON[row.reason] || "要確認"].filter(Boolean).join("　");
       list.append(el("li", null, "", row.key ? mapAction(label, () => choose(row.key), "map-link") : label));
     }
@@ -172,7 +173,7 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
           job.start_time || "時刻未定", travelLabel(job.service_seconds),
           skip ? "保留中" : ""].filter(Boolean).join(" ・ "))),
         manual && !skip ? leg(id) : null, el("div", null, "map-buttons", up, down,
-          plan.review && (!job.new || job.urgent) ? null : toggle)));
+          plan.review && (!job.new || job.urgent || job.locked) ? null : toggle)));
     }
     if (manual && hold.size < jobs.size) rows.append(leg("office"));
     undo.disabled = !history.length; submit.disabled = hold.size === jobs.size;

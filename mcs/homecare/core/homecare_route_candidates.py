@@ -6,6 +6,7 @@ import homecare_absences as absences
 import homecare_availability as availability
 import homecare_links as links
 import homecare_locations as locations
+import homecare_meetings as meetings
 import homecare_records as records
 import homecare_schedule as schedule
 import homecare_store as store
@@ -69,7 +70,7 @@ def upcoming(db, patients, first, last):
     """Even an unassigned or differently staffed appointment requires review before adding a duplicate."""
     clause, args = links.patients_clause(patients, "patient_id")
     return dict(db.execute(
-        "SELECT patient_id, MIN(visit_date) FROM visits WHERE status!='cancelled' AND visit_date BETWEEN ? AND ?"
+        f"SELECT patient_id, MIN(visit_date) FROM {visits.CARE_VISITS} WHERE status!='cancelled' AND visit_date BETWEEN ? AND ?"
         + clause + " GROUP BY patient_id", (first, last, *args)))
 
 
@@ -225,8 +226,17 @@ def _candidates(db, body, ctx, now):
                                     "kind", "planned_minutes")} for row in unassigned(db, roster, first)]
     previous = last_stop(db, visible, staff, first, now)
     history = batches.list_batches(db, day=first, route_staff=staff, patients=visible, limit=10)
+    commitments = [{"kind": r["kind"], "start": r["start_time"], "end": r["end_time"], "place": r["place"],
+                    "travel_before": r["travel_before"], "travel_after": r["travel_after"]}
+                   for r in meetings.staff_busy_rows(db, staff, first)
+                   if visible is None or r["patient_id"] in visible]
+    commitments.extend({"kind": r["kind"], "start": r["start_time"], "end": r["end_time"], "place": ""}
+                       for r in schedule.events_for_day(db, first)
+                       if r["staff_id"] == staff and r["kind"] in ctx.registry.unavailable_events)
+    commitments.sort(key=lambda r: r["start"] or "")
     missing = [{"patient_id": pid, "name": person["name"]} for pid, person in roster.items() if pid not in needs]
     return {"date": first, "staff_id": staff, "days": days, "items": rows, "unassigned": pending,
+            "activities": list(rules["activities"]), "commitments": commitments,
             "previous": {k: previous[k] for k in ("visit_id", "patient_id", "name")} if previous else None,
             "unknown": len(missing), "missing": missing, "target": work["daily_target"],
             "history": [{k: r[k] for k in ("batch_id", "at", "actor_name", "item_count", "status")} for r in history],

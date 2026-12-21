@@ -143,6 +143,11 @@
 .suggest-output .state-note, .suggest-output .visit-review-list { margin: 0; }
 .suggest-urgent, .suggest-confirm, .route-history { border-block: 1px solid var(--line); }
 .suggest-urgent .map-tools, .suggest-confirm, .suggest-candidates h4 { padding-block: 8px; }
+.suggest-activity .map-tools, .day-conference .map-tools, .day-conference .hc-checks { margin-block: 8px; }
+.day-conference .hc-field { min-width: 0; }
+.day-conference select, .day-conference input:not([type=checkbox]) { min-height: 40px; max-width: 100%; }
+.suggest-activity .map-buttons { margin-top: 8px; }
+.suggest-activities:empty { display: none; }
 .suggest-item { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding-block: 8px; border-top: 1px solid var(--line); }
 .suggest-item > span:first-of-type { flex: 1 1 14rem; min-width: 0; }
 .suggest-item small { display: block; font-size: var(--fs-sm); color: var(--ink-2); line-height: 1.6; }

@@ -13,7 +13,7 @@ from homecare_route import MAX_STOPS
 from mcs_util import positive
 
 _FIELDS = candidates.FIELDS | {"patient_ids", "unassigned_ids", "urgent_patient_id", "urgent_minutes",
-                                "substitute_for", "from_visit", "flexible", "options"}
+                                "substitute_for", "from_visit", "flexible", "options", "activities"}
 
 
 def _ids(body, field):
@@ -43,8 +43,8 @@ def _urgent(db, body, rules, visible, additions):
         raise ValueError("project_not_allowed")
     minutes = candidates.check_minutes(body.get("urgent_minutes", 60))
     scheduled = db.execute(
-        "SELECT visit_id,staff_id,round_id FROM visits WHERE patient_id=? AND visit_date=? AND status='planned'",
-        (pid, body["date"])).fetchall()
+        "SELECT visit_id,staff_id,round_id FROM visits WHERE patient_id=? AND visit_date=? AND status='planned' "
+        "AND kind IN (?,?)", (pid, body["date"], rules["regular"], rules["urgent"])).fetchall()
     if scheduled:
         if (len(scheduled) != 1 or scheduled[0]["round_id"] or
                 scheduled[0]["staff_id"] != body["staff"] and scheduled[0]["visit_id"] not in body.get("unassigned_ids", [])):
@@ -52,6 +52,39 @@ def _urgent(db, body, rules, visible, additions):
         return scheduled[0]["visit_id"]
     additions.append(_provisional(db, pid, rules["urgent"], minutes, body["date"]))
     return -pid
+
+
+def _activities(db, body, rules, visible, additions):
+    """Appointments explicitly added to the draft may share a patient, but not a kind on the same day."""
+    rows = body.get("activities", [])
+    if not isinstance(rows, list) or len(rows) + len(additions) > MAX_STOPS:
+        raise ValueError("bad_request")
+    day = body["date"]
+    booked = {(row["patient_id"], row["kind"]) for row in additions}
+    used = {row["visit_id"] for row in additions}
+    key = -1
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - {"kind", "patient_id", "minutes", "start_time", "time_confirmed"}:
+            raise ValueError("bad_request")
+        pid, kind = row.get("patient_id"), row.get("kind")
+        start, confirmed = row.get("start_time"), row.get("time_confirmed", False)
+        if (not positive(pid) or kind not in rules["activities"] or type(confirmed) is not bool
+                or start is not None and not records.clock_time(start) or confirmed and not start):
+            raise ValueError("bad_request")
+        if visible is not None and pid not in visible:
+            raise ValueError("project_not_allowed")
+        minutes = candidates.check_minutes(row.get("minutes"))
+        if (pid, kind) in booked or db.execute(
+                "SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND kind=? AND status!='cancelled'",
+                (pid, day, kind)).fetchone():
+            raise store.Conflict("version_conflict")
+        booked.add((pid, kind))
+        while key in used:
+            key -= 1
+        used.add(key)
+        visit = _provisional(db, pid, kind, minutes, day)
+        visit.update(visit_id=key, start_time=start, time_confirmed=int(confirmed))
+        additions.append(visit)
 
 
 def _prepare(db, body, ctx, now):
@@ -85,6 +118,7 @@ def _prepare(db, body, ctx, now):
             raise store.Conflict("version_conflict")
         additions.append(_provisional(db, pid, rules["regular"], minutes, day))
     urgent = _urgent(db, body, rules, visible, additions)
+    _activities(db, body, rules, visible, additions)
     flexible = body.get("flexible", urgent is not None)
     if type(flexible) is not bool:
         raise ValueError("bad_request")
@@ -99,7 +133,8 @@ def _prepare(db, body, ctx, now):
     if day == now.date().isoformat():
         cutoff = (now.hour * 60 + now.minute + int(bool(now.second or now.microsecond))) * 60
     return {"additions": additions, "cutoff": cutoff, "previous": previous, "urgent": urgent, "buffer": buffer,
-            "flexible": flexible, "needs": needs, "team": [p["assignment_id"] for p in selected.values()] +
+            "flexible": flexible, "needs": needs, "joint": rules["joint"],
+            "team": [p["assignment_id"] for p in selected.values()] +
             [roster[entry["patient_id"]]["assignment_id"] for entry in additions if entry["visit_id"] > 0]}
 
 
@@ -133,14 +168,15 @@ def _changes(data, result):
             values = {"staff_id": data["staff"], "start_time": start}
             if vid < 0:
                 values.update(patient_id=row["patient_id"], kind=row["kind"], visit_date=data["day"],
-                              planned_minutes=row["planned_minutes"])
+                              planned_minutes=row["planned_minutes"], time_confirmed=row["time_confirmed"])
                 operations.append({"op": "create", "values": values})
             else:
                 operations.append({"op": "update", "visit_id": vid, "expected_version": row["version"], "values": values})
             changes.append({"visit_id": vid if vid > 0 else None, "name": row["patient_name"],
                             "patient_id": row["patient_id"], "kind": row["kind"], "before": row["start_time"],
                             "assigned": row["staff_id"] is not None, "after": start, "urgent": stop["urgent"],
-                            "minutes": row["planned_minutes"], "series": bool(row["series_id"])})
+                            "minutes": row["planned_minutes"], "time_confirmed": bool(row["time_confirmed"]),
+                            "series": bool(row["series_id"])})
     return changes, operations
 
 
@@ -148,10 +184,11 @@ def _review(data, controls, result, body):
     changes, operations = _changes(data, result)
     for row in result["excluded"]:
         patient = data["sources"][row["visit_id"]]
-        row.update(patient_name=patient["patient_name"], patient_id=patient["patient_id"],
+        row.update(patient_name=patient["patient_name"], patient_id=patient["patient_id"], kind=patient["kind"],
                    start_time=patient["start_time"], time_confirmed=patient["time_confirmed"])
     blocked = any(row["visit_id"] == data["draft"]["urgent"]
-                  or row["visit_id"] > 0 and row["reason"] != "started" for row in result["excluded"])
+                  or row["visit_id"] > 0 and row["reason"] != "started"
+                  or row["visit_id"] < 0 and row["start_time"] for row in result["excluded"])
     result.update(changes=changes, can_apply=bool(operations) and not blocked, blocked=blocked,
                   over_target=result["placed"] > data["work"]["daily_target"])
     # The digest binds the exact operation, including unchanged appointments and ordered travel.

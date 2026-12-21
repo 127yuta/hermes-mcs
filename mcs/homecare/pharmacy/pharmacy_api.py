@@ -73,8 +73,11 @@ def schedule_checks(db, registry, start, end):
 
 def route_rules():
     """Keep the occupation's team role, visit codes and prescription evidence in this module."""
+    from pharmacy_module import TASKS
     return {"role": "pharmacy.primary_pharmacist", "regular": "pharmacy.home_visit",
-            "urgent": "pharmacy.emergency_visit", "needs": pharmacy_visit_candidates.route_needs}
+            "urgent": "pharmacy.emergency_visit", "needs": pharmacy_visit_candidates.route_needs,
+            "activities": ("pharmacy.physician_joint", *TASKS, "pharmacy.delivery"),
+            "joint": "pharmacy.physician_joint"}
 
 
 def run_importer(code, ledger_db, homecare_db, registry, *, limit):

@@ -1,0 +1,22 @@
+{
+  "category": "added",
+  "title": "会議と訪問診療同行・集金・契約・過誤対応・不足薬対応を予定に追加",
+  "summary": "訪問予定から退院前カンファレンス、サービス担当者会議、デスカンファレンスを登録できます。出席する職員は、会議の時間と前後に指定した移動時間を空けて訪問します。患者宅や入居先に立ち寄る用件は、訪問ルートの案に追加できます。",
+  "upgrade": "追加設定は不要です。更新後の起動時に会議の移動時間を保存する欄が増えます。既存の会議と未入力の場合は前後とも0分です。",
+  "details": [
+    "訪問診療同行には既存の「医師と同時の訪問」と同じ種類を使います。開始時刻のある同行は自動提案で固定します。",
+    "集金・契約・過誤対応・不足薬対応は担当職員の時間を使います。これらの用件は薬切れ前の訪問候補や次回訪問の確認に影響せず、薬歴の作成対象や通常の訪問実績にも含めません。過誤対応と不足薬対応を実施済みにするには担当者と操作者の両方に薬剤師の資格が必要です。",
+    "患者にひも付けない会議や用件は、職員だけの予定として登録できます。会議の保存と訪問ルートの反映はそれぞれ別の操作です。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_meetings.py",
+    "mcs/homecare/core/migrations/0055_meeting_travel.sql",
+    "mcs/homecare/core/homecare_route_suggestions.py",
+    "mcs/homecare/core/homecare_visits.py",
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "mcs/views/local_chat/meetings.js",
+    "mcs/views/local_chat/pharmacy_routes.js",
+    "tests/homecare/test_homecare_route_suggestions.py"
+  ],
+  "meaning_contract": "unchanged"
+}

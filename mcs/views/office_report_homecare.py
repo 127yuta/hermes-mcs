@@ -12,6 +12,7 @@ import json
 import homecare_catalog
 from homecare_facilities import RESIDENT_ON_VISIT
 from office_report import UNREAD, average, day_at, middle, ratio
+from homecare_visits import CARE_VISITS
 from snapshot_access import table_exists
 
 
@@ -64,7 +65,7 @@ def patients(r, db, today, linked):
         if p in active:
             absence[kind].add(p)
     recent = {p for p, in db.execute(
-        "SELECT DISTINCT patient_id FROM visits WHERE status='done' AND visit_date BETWEEN date(?,'-29 days') AND ?",
+        f"SELECT DISTINCT patient_id FROM {CARE_VISITS} WHERE status='done' AND visit_date BETWEEN date(?,'-29 days') AND ?",
         (day, day))}
     r.add("利用中の患者・現在", ("利用中", len(active), "人"), ("休止中", suspended, "人"), ("終了", ended_now, "人"),
           ("施設入居", len(active & residents), "人"),
@@ -81,8 +82,8 @@ def visits(r, db, today=None):
     cohort, cohort_args = _visit_where(r)
     args = [r.start.isoformat(), r.end.isoformat(), *cohort_args]
     rows = [dict(row) for row in db.execute(
-        """SELECT v.visit_id,v.patient_id,v.staff_id,v.visit_date,v.start_time,v.status,v.kind,v.created_at,
-                  v.series_id,v.round_id FROM visits v WHERE v.visit_date BETWEEN ? AND ?""" + cohort +
+        f"""SELECT v.visit_id,v.patient_id,v.staff_id,v.visit_date,v.start_time,v.status,v.kind,v.created_at,
+                  v.series_id,v.round_id FROM {CARE_VISITS} v WHERE v.visit_date BETWEEN ? AND ?""" + cohort +
         " ORDER BY visit_date,visit_id", args)]
     done = [v for v in rows if v["status"] == "done"]
     planned = [v for v in rows if v["status"] == "planned"]
@@ -164,7 +165,7 @@ def forecast(r, db, today):
     query_end = max(last, today + timedelta(days=30))
     rows = [(date.fromisoformat(day), patient, staff, start, vid, round_id)
             for day, patient, staff, start, vid, round_id in db.execute(
-                "SELECT visit_date,patient_id,staff_id,start_time,visit_id,round_id FROM visits "
+                f"SELECT visit_date,patient_id,staff_id,start_time,visit_id,round_id FROM {CARE_VISITS} "
                 "WHERE status='planned' AND visit_date>=? AND visit_date<=?", (str(today), str(query_end)))
             if r.kind != "staff" or staff == r.value]
     # 翌月末までを読む指標は、30日の窓用に延長した抽出から該当の日までに絞る
@@ -194,7 +195,7 @@ def forecast(r, db, today):
     # 次回訪問の有無は翌月末までの予測とは別に、上限なく調べる（月またぎの先の予定を「なし」と誤らない）
     staff_where = "AND staff_id=?" if r.kind == "staff" else ""
     upcoming = {patient: date.fromisoformat(day) for patient, day in db.execute(
-        "SELECT patient_id,MIN(visit_date) FROM visits WHERE status='planned' AND visit_date>=? "
+        f"SELECT patient_id,MIN(visit_date) FROM {CARE_VISITS} WHERE status='planned' AND visit_date>=? "
         + staff_where + " GROUP BY patient_id", (str(today), *([r.value] if r.kind == "staff" else [])))}
     all_active = {p for p, in db.execute("SELECT patient_id FROM patients WHERE status='active'")}
     if r.kind == "staff":
@@ -302,7 +303,7 @@ def staff_period_load(r, db):
     emergency = Counter()
     staff_ids = set()
     for vid, sid, kind, round_id in db.execute(
-            "SELECT v.visit_id,v.staff_id,v.kind,v.round_id FROM visits v "
+            f"SELECT v.visit_id,v.staff_id,v.kind,v.round_id FROM {CARE_VISITS} v "
             "WHERE v.status='done' AND v.visit_date BETWEEN ? AND ?" + cohort,
             args):
         staff_ids.add(sid)

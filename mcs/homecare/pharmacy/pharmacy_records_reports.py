@@ -89,7 +89,7 @@ def create_tx(db, values, *, actor, expected_visit_version=None):
     visit_id, patient_id = values.get("visit_id"), values.get("patient_id")
     # The record belongs to a pharmacy visit of that very patient.
     if not positive(visit_id) or not positive(patient_id) or db.execute(
-            "SELECT 1 FROM visits WHERE visit_id=? AND patient_id=? AND kind GLOB 'pharmacy.*'",
+            f"SELECT 1 FROM {homecare_visits.CARE_VISITS} WHERE visit_id=? AND patient_id=? AND kind GLOB 'pharmacy.*'",
             (visit_id, patient_id)).fetchone() is None:
         raise records.InvalidFields(["visit_id"])
     _visit_version(db, visit_id, expected_visit_version)

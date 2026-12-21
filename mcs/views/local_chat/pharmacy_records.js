@@ -67,7 +67,7 @@ function chooseRecordVisit(patientId, data, reload) {
       }
       seen += page.items.length;
       for (const visit of page.items) {
-        if (!visit.kind.startsWith("pharmacy.") || visits.has(visit.visit_id)) continue;
+        if (!visit.kind.startsWith("pharmacy.") || visit.kind.startsWith("pharmacy.task.") || visits.has(visit.visit_id)) continue;
         visits.set(visit.visit_id, visit);
         const recorded = done.has(visit.visit_id);
         const label = [recordVisitLabel(visit), recorded ? "記録あり" : ""].filter(Boolean).join(" ・ ");

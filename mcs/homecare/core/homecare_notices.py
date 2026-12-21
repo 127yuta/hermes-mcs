@@ -6,7 +6,7 @@ import time
 
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field
 from homecare_store import audit, transaction
-from homecare_visits import site_today
+from homecare_visits import CARE_VISITS, site_today
 from mcs_util import positive
 
 # The core's rules. Weights: high=要対応 (act), normal=要確認 (confirm what happened).
@@ -33,9 +33,9 @@ def _no_next(db, registry, today, actives):
     modules = [module for module in reg_modules if module.visit_kinds and module.name != "core"]
     single = len(modules) <= 1
     # Only the kinds each patient has and has planned from today on are read, never every visit row.
-    planned = db.execute("SELECT DISTINCT patient_id, kind FROM visits WHERE status='planned' AND visit_date>=?",
+    planned = db.execute(f"SELECT DISTINCT patient_id, kind FROM {CARE_VISITS} WHERE status='planned' AND visit_date>=?",
                          (today,)).fetchall()
-    seen = [] if single else db.execute("SELECT DISTINCT patient_id, kind FROM visits").fetchall()
+    seen = [] if single else db.execute(f"SELECT DISTINCT patient_id, kind FROM {CARE_VISITS}").fetchall()
     out = []
     for module in (modules or [None]):
         prefix = tuple() if module is None else tuple(module.visit_kinds)

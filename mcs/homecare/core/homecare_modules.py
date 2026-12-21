@@ -131,13 +131,16 @@ class Module:
                 raise ValueError(f"{self.name} declares a document kind outside its namespace: {schema.kind}")
 
 
+CONFERENCES = {"core.discharge_conference": "退院前カンファレンス", "core.care_team_meeting": "サービス担当者会議",
+               "core.death_conference": "デスカンファレンス"}
+
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               qualifications={"core.clerk": "事務", "core.other": "その他"},
               visit_kinds={"core.other": "その他の訪問"},
-              event_kinds={"core.leave": "休み", "core.meeting": "会議", "core.training": "研修", "core.other": "その他"},
-              meeting_kinds={"core.discharge_conference": "退院前カンファレンス",
-                             "core.care_team_meeting": "サービス担当者会議"},
-              unavailable_events=("core.leave", "core.meeting", "core.training"),
+              event_kinds={"core.leave": "休み", "core.meeting": "会議", **CONFERENCES,
+                           "core.training": "研修", "core.other": "その他"},
+              meeting_kinds=CONFERENCES,
+              unavailable_events=("core.leave", "core.meeting", "core.training", *CONFERENCES),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
                              "core.suggestions": SystemActor("候補の作成", ("suggestion.",))},
               tables=CORE_TABLES, settings=CORE_SCHEMA)

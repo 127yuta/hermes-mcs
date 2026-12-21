@@ -16,7 +16,7 @@ LIMITS = {"place": 100, "discharge_rx_note": 200, "medication_handover": 500, "n
 FIELDS = ("kind", "meeting_date", "start_time", "end_time", "place", "discharge_planned_on", "discharge_rx_note",
           "first_visit_pref_date", "medication_handover", "next_steps", "note",
           "meeting_reason", "caremanager_organization_id", "attendance", "conveyed_note", "decided_note",
-          "careplan_received_on")
+          "careplan_received_on", "travel_before", "travel_after")
 REASONS = {"new": "新規", "renewal": "更新", "care_level_change": "区分の変更", "service_change": "サービスの変更",
            "other": "その他"}
 ATTENDANCE = {"attend": "出席", "absent_with_reply": "欠席して照会に回答", "absent": "欠席"}
@@ -53,6 +53,17 @@ def _clean(db, registry, values):
     if row["start_time"] and row["end_time"] and not {"start_time", "end_time"}.intersection(bad) \
             and row["end_time"] <= row["start_time"]:
         bad.append("end_time")
+    for key in ("travel_before", "travel_after"):
+        value = values.get(key, 0)
+        if type(value) is not int or not 0 <= value < 1440:
+            bad.append(key)
+        elif value:
+            if not all(records.clock_time(row[field]) for field in ("start_time", "end_time")):
+                bad.append(key)
+            elif value > (records.clock_minutes(row["start_time"]) if key == "travel_before" else
+                          1440 - records.clock_minutes(row["end_time"])):
+                bad.append(key)
+        row[key] = value
     for field, limit in LIMITS.items():
         value = text(field)
         if len(value) > limit:
@@ -105,16 +116,9 @@ def create_tx(db, registry, patient_id, values, *, actor):
     row = _clean(db, registry, values)
     staff_ids = _attendees(db, values.get("staff_ids", []))
     now = time.time()
-    db.execute(
-        "INSERT INTO patient_meetings(patient_id,kind,meeting_date,start_time,end_time,place,discharge_planned_on,"
-        "discharge_rx_note,first_visit_pref_date,medication_handover,next_steps,note,meeting_reason,"
-        "caremanager_organization_id,attendance,conveyed_note,decided_note,careplan_received_on,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (patient_id, row["kind"], row["meeting_date"], row["start_time"], row["end_time"], row["place"],
-         row["discharge_planned_on"], row["discharge_rx_note"], row["first_visit_pref_date"],
-         row["medication_handover"], row["next_steps"], row["note"], row["meeting_reason"],
-         row["caremanager_organization_id"], row["attendance"], row["conveyed_note"], row["decided_note"],
-         row["careplan_received_on"], now, now))
+    db.execute(f"INSERT INTO patient_meetings(patient_id,{','.join(FIELDS)},created_at,updated_at) "
+               f"VALUES(?,{','.join('?' * len(FIELDS))},?,?)",
+               (patient_id, *(row[key] for key in FIELDS), now, now))
     meeting_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
     for staff_id in staff_ids:
         db.execute("INSERT INTO patient_meeting_staff(meeting_id,staff_id) VALUES(?,?)", (meeting_id, staff_id))
@@ -133,16 +137,9 @@ def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
         staff_ids = _attendees(db, values["staff_ids"], _staff_ids(db, meeting_id))
     merged = {field: values.get(field, before[field]) for field in FIELDS}
     row = _clean(db, registry, merged)
-    db.execute(
-        "UPDATE patient_meetings SET kind=?,meeting_date=?,start_time=?,end_time=?,place=?,discharge_planned_on=?,"
-        "discharge_rx_note=?,first_visit_pref_date=?,medication_handover=?,next_steps=?,note=?,meeting_reason=?,"
-        "caremanager_organization_id=?,attendance=?,conveyed_note=?,decided_note=?,careplan_received_on=?,"
-        "version=version+1,updated_at=? WHERE meeting_id=?",
-        (row["kind"], row["meeting_date"], row["start_time"], row["end_time"], row["place"],
-         row["discharge_planned_on"], row["discharge_rx_note"], row["first_visit_pref_date"],
-         row["medication_handover"], row["next_steps"], row["note"], row["meeting_reason"],
-         row["caremanager_organization_id"], row["attendance"], row["conveyed_note"], row["decided_note"],
-         row["careplan_received_on"], time.time(), meeting_id))
+    db.execute(f"UPDATE patient_meetings SET {','.join(key + '=?' for key in FIELDS)},"
+               "version=version+1,updated_at=? WHERE meeting_id=?",
+               (*(row[key] for key in FIELDS), time.time(), meeting_id))
     if "staff_ids" in values:
         db.execute("DELETE FROM patient_meeting_staff WHERE meeting_id=?", (meeting_id,))
         for staff_id in staff_ids:
@@ -161,7 +158,8 @@ def of_patient(db, patient_id):
 def on_day(db, day, *, patients=None):
     """Meetings on one day. ``patients`` limits the rows to those patients (None includes all, empty none) (#1206)."""
     rows = [_with_staff(db, row) for row in db.execute(
-        "SELECT * FROM patient_meetings WHERE meeting_date=?", (day,))]
+        "SELECT m.*,p.name AS patient_name FROM patient_meetings m JOIN patients p USING(patient_id) "
+        "WHERE meeting_date=? ORDER BY m.start_time='',m.start_time,m.meeting_id", (day,))]
     if patients is not None:
         rows = [row for row in rows if row["patient_id"] in patients]
     return rows

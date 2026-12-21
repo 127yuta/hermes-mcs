@@ -517,6 +517,14 @@ function staffEventForm(date, record, saved) {
                 ["all_day", "終日", "checkbox"], ["start_time", "開始", "time"], ["end_time", "終了", "time"],
                 ["title", "予定名（必須）", "text"], ["note", "メモ", "textarea"]];
   const form = recordForm("staff-event", spec, record, saved, {idField: "event_id", defaults: {event_date: date}});
+  if (!record) {
+    const kind = form.querySelector('[name="kind"]'), title = form.querySelector('[name="title"]');
+    let suggested = "";
+    kind.addEventListener("change", () => {
+      if (title.value.trim() && title.value !== suggested) return;
+      suggested = title.value = kinds[kind.value] || "";
+    });
+  }
   // A kind whose module is switched off stays on its row, shown and kept, so the rest of the row can still be saved.
   if (record && !(record.kind in kinds)) {
     const select = form.querySelector('[name="kind"]'), held = el("option", `${record.kind}（今は使えない種類）`);
@@ -831,7 +839,8 @@ function dayTools(date) {
   };
   const grid = addPanel("時間表", "day-grid", "day-grid");
   const form = addPanel("＋ 会議・研修・休み", "day-event", "card event-add");
-  form.append(staffEventForm(date, null, () => changeScheduleDay(date)));
+  if (Object.keys(hc.meta.meeting_kinds || {}).length) form.append(scheduleConference(date, null, () => changeScheduleDay(date)));
+  form.append(el("h4", "職員だけの予定"), staffEventForm(date, null, () => changeScheduleDay(date)));
   return {box, grid, form};
 }
 
@@ -841,6 +850,7 @@ function dayMeetingsSection(rows) {
   const kinds = {
     "core.discharge_conference": "退院前カンファレンス",
     "core.care_team_meeting": "サービス担当者会議",
+    "core.death_conference": "デスカンファレンス",
     ...(hc.meta?.meeting_kinds || {}),
   };
   const attendanceLabels = hc.meta?.meeting_attendance || {attend: "出席", absent_with_reply: "欠席して照会に回答", absent: "欠席"};
@@ -851,7 +861,7 @@ function dayMeetingsSection(rows) {
     const who = el("button", ledgerIdentity(row.patient_name, row.patient_id), "text-button", {type: "button"});
     who.onclick = () => openPatient(row.patient_id);
     const attendees = (row.staff_ids || []).map(assignedName).join("・");
-    const details = [row.place, attendees && `出席: ${attendees}`, row.attendance && attendanceLabels[row.attendance]].filter(Boolean).join("　");
+    const details = [row.place, meetingTravelText(row), attendees && `出席: ${attendees}`, row.attendance && attendanceLabels[row.attendance]].filter(Boolean).join("　");
     const entry = el("li", null, null, el("strong", time), " ", chip(kind, "info"), " ", who);
     if (details) entry.append(" ", el("span", details, "hc-quiet"));
     if (row.note) entry.append(el("p", row.note, "hc-quiet"));

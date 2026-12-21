@@ -106,7 +106,7 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
         lower, upper = 0, 86400
         confirmed = any(r["time_confirmed"] for r, _ in group)
         locked = bool(first["start_time"] and (confirmed or draft and (
-            not draft["flexible"] or first["round_id"] or len(group) > 1)))
+            not draft["flexible"] or first["round_id"] or len(group) > 1 or ids[0] < 0 or first["kind"] == draft["joint"])))
         if first["start_time"] and (not draft or locked):
             booked = _seconds(first["start_time"])
             tolerance = 0 if locked else WINDOW_SECONDS
@@ -131,6 +131,7 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
                      "patient_id": None if shared else first["patient_id"],
                      "patient_name": item["name"] if shared else first["patient_name"],
                      "start_time": first["start_time"], "time_confirmed": confirmed, "lower": lower, "upper": upper,
+                     "kinds": list(dict.fromkeys(r["kind"] for r, _ in group)),
                      "service_seconds": service, "estimated": any(r["planned_minutes"] is None for r, _ in group),
                      "walk_seconds": item["walk_minutes"] * 60, "position": item["position"]})
         if draft:
@@ -191,7 +192,7 @@ def _controls(data, settings, options):
         if (not isinstance(ids, list) or len(ids) > MAX_STOPS or not all(type(i) is int for i in ids)
                 or len(set(ids)) != len(ids) or set(ids) - jobs.keys()):
             raise ValueError("bad_request")
-    if draft and any(not jobs[i]["new"] or jobs[i]["urgent"] for i in hold):
+    if draft and any(not jobs[i]["new"] or jobs[i]["urgent"] or jobs[i]["locked"] for i in hold):
         raise ValueError("bad_request")
     if set(order) != jobs.keys():
         raise ValueError("bad_request")

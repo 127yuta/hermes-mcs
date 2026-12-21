@@ -17,6 +17,9 @@ ACTUAL_FIELDS = ("actual_start_time", "actual_end_time", "actual_end_next_day")
 FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id",
           "planned_minutes", "time_confirmed", *ACTUAL_FIELDS)
 STATUSES = ("planned", "done", "cancelled")
+# A <module>.task.* appointment uses the same scheduling, scope, history and undo as a visit.
+# Keep these errands out of care follow-up and clinical counts, including when a module is disabled.
+CARE_VISITS = "(SELECT * FROM visits WHERE kind NOT GLOB '*.task.*')"
 # Visit dates and times are wall-clock times at the site, which is in Japan.
 SITE_TIME = JST
 # Soonest first within a day: timed visits in time order, then untimed ones.
@@ -260,7 +263,9 @@ def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None, on=None):
         "LIMIT ? OFFSET ?", (*args, limit, offset))]
 
 
-_LISTED = "SELECT v.*, s.name AS staff_name FROM visits v LEFT JOIN staff s USING(staff_id) WHERE v.patient_id=? "
+_PATIENT_LIST = "SELECT v.*, s.name AS staff_name FROM {} v LEFT JOIN staff s USING(staff_id) WHERE v.patient_id=? "
+_LISTED = _PATIENT_LIST.format("visits")
+_CARE_LISTED = _PATIENT_LIST.format(CARE_VISITS)
 
 
 def for_dates(db, patient_id, days):
@@ -294,7 +299,7 @@ def site_today():
 def upcoming(db, patient_id, today, *, limit=3):
     """The next planned visits from ``today`` on, soonest first; an overdue plan is not a next visit."""
     return [dict(row) for row in db.execute(
-        _LISTED + f"AND v.status='planned' AND v.visit_date>=? ORDER BY v.visit_date, {_IN_DAY} LIMIT ?",
+        _CARE_LISTED + f"AND v.status='planned' AND v.visit_date>=? ORDER BY v.visit_date, {_IN_DAY} LIMIT ?",
         (patient_id, today, limit))]
 
 
@@ -303,7 +308,7 @@ def next_planned_dates(db, today, patient_ids):
     if not patient_ids:
         return {}
     rows = db.execute(
-        "SELECT ids.value, (SELECT MIN(v.visit_date) FROM visits v "
+        f"SELECT ids.value, (SELECT MIN(v.visit_date) FROM {CARE_VISITS} v "
         "WHERE v.patient_id=ids.value AND v.status='planned' AND v.visit_date>=?) "
         "FROM json_each(?) ids", (today, json.dumps(patient_ids)))
     return {pid: day for pid, day in rows if day is not None}
@@ -313,14 +318,14 @@ def next_planned(db, today):
     """Each patient's next planned visit from ``today`` on, as ``{patient_id: {"visit_date", "start_time"}}``."""
     return {row["patient_id"]: {"visit_date": row["visit_date"], "start_time": row["start_time"]} for row in db.execute(
         "SELECT patient_id, visit_date, start_time FROM (SELECT v.patient_id, v.visit_date, v.start_time, "
-        f"ROW_NUMBER() OVER (PARTITION BY v.patient_id ORDER BY v.visit_date, {_IN_DAY}) AS n FROM visits v "
+        f"ROW_NUMBER() OVER (PARTITION BY v.patient_id ORDER BY v.visit_date, {_IN_DAY}) AS n FROM {CARE_VISITS} v "
         "WHERE v.status='planned' AND v.visit_date>=?) WHERE n=1", (today,))}
 
 
 def done(db, patient_id, *, limit=3):
     """The latest visits that took place, newest first."""
     return [dict(row) for row in db.execute(
-        _LISTED + "AND v.status='done' ORDER BY v.visit_date DESC, "
+        _CARE_LISTED + "AND v.status='done' ORDER BY v.visit_date DESC, "
         "COALESCE(v.actual_start_time, v.start_time) DESC, v.visit_id DESC LIMIT ?", (patient_id, limit))]
 
 

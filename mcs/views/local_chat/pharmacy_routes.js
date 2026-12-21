@@ -50,42 +50,69 @@ function routeCandidatesList(data, selectDay, substitute) {
   return {box, checks};
 }
 
-function routeUrgentPicker(current, changed) {
-  const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "氏名・フリガナ・患者ID"});
-  const pick = pickList([["", "患者を選択"]]), note = el("span", null, "hc-quiet", {role: "status"});
-  const minutes = el("input", null, "", {type: "number", value: 60, min: 1, max: 600, inputMode: "numeric"});
+function routeUrgentPicker(changed) {
+  const minutes = el("input", null, "", {type: "number", value: 60, min: 1, max: 600, disabled: true, inputMode: "numeric"});
   const summary = el("summary", "緊急訪問を追加");
+  const patient = scheduledPatientPicker("緊急訪問の患者", {changed: id => {
+    summary.textContent = id ? "緊急訪問　" + patientRef(patient.selected())[1] : "緊急訪問を追加";
+    minutes.disabled = !id;
+    changed(id);
+  }});
   const box = el("details", null, "map-times suggest-urgent", summary, el("div", null, "map-tools",
-    mapField("患者を探す", search), mapField("緊急訪問の患者", pick), mapField("新規の訪問時間（分）", minutes)), note,
-    el("p", "同じ担当者に当日の予定があれば、その訪問を優先します。連絡済みの時刻は固定します。", "hc-quiet"));
-  let people = null, loading = false;
-  function update() {
-    const patient = Number(pick.value);
-    summary.textContent = patient ? "緊急訪問　" + pick.selectedOptions[0].textContent : "緊急訪問を追加";
-    minutes.disabled = !patient;
-    changed(patient);
+    ...patient.fields, mapField("新規の訪問時間（分）", minutes)), patient.note,
+    el("p", "同じ担当者に当日の定期・緊急訪問があれば、その訪問を優先します。連絡済みの時刻は固定します。", "hc-quiet"));
+  box.ontoggle = () => {if (box.open) return patient.load();};
+  return {box, values: () => patient.pick.value ? {urgent_patient_id: Number(patient.pick.value), urgent_minutes: minutes.valueAsNumber} : {}};
+}
+
+function routeActivityPicker(data, invalidate) {
+  const items = [], kind = pickList(data.activities.map(code => [code, kindLabel(code)]));
+  const summary = el("summary", "同行・集金・契約などを追加");
+  const time = el("input", null, "", {type: "time"}), minutes = el("input", null, "",
+    {type: "number", min: 1, max: 600, inputMode: "numeric", value: 30});
+  const confirmed = el("input", null, "", {type: "checkbox", disabled: true});
+  const resetContact = () => {confirmed.checked = false; confirmed.disabled = !time.value;};
+  const patient = scheduledPatientPicker("訪問先の患者", {changed: resetContact});
+  const rows = el("div", null, "suggest-activities"), note = el("p", null, "hc-quiet", {role: "status"});
+  const add = mapAction("案に追加", () => {
+    const row = patient.selected();
+    if (!row) {note.textContent = "訪問先の患者を選択してください。"; patient.pick.focus(); return;}
+    if (!minutes.value || !minutes.checkValidity() || !time.checkValidity()) {
+      note.textContent = "所要時間を1〜600分で入力し、時刻を確認してください。"; return;
+    }
+    if (items.some(item => item.patient_id === row.patient_id && item.kind === kind.value)) {
+      note.textContent = "同じ患者の同じ用件がすでに入っています。"; return;
+    }
+    const values = {patient_id: row.patient_id, kind: kind.value, minutes: minutes.valueAsNumber,
+      start_time: time.value || null, time_confirmed: confirmed.checked};
+    items.push({...values, name: row.name});
+    time.value = ""; resetContact(); patient.reset(); note.textContent = "";
+    draw();
+  });
+  time.oninput = kind.onchange = resetContact;
+  const box = el("details", null, "map-times suggest-activity", summary,
+    el("div", null, "map-tools", mapField("用件", kind), ...patient.fields), patient.note,
+    el("div", null, "map-tools", mapField("所要時間（分）", minutes), mapField("開始時刻（空欄なら自動）", time)),
+    el("label", null, "hc-field hc-check", confirmed, el("span", visitTimeSpec[1])),
+    el("p", "患者宅や入居先への立ち寄りを追加します。開始時刻を入力すると、今回の案では固定します。", "hc-quiet"),
+    el("div", null, "map-buttons", add, note));
+  box.ontoggle = () => {if (box.open) return patient.load();};
+  function draw() {
+    invalidate();
+    rows.replaceChildren(...items.map((item, i) => {
+      const label = kindLabel(item.kind) + "　" + patientRef(item)[1];
+      const remove = mapAction("外す", () => {items.splice(i, 1); draw();});
+      remove.setAttribute("aria-label", label + "を案から外す");
+      return el("div", null, "suggest-item", el("span", null, "", el("b", label),
+        el("small", (item.start_time || "時刻を自動提案") + " ・ " + item.minutes + "分" + (item.time_confirmed ? " ・ 連絡済み" : ""))), remove);
+    }));
   }
-  function filter() {
-    const key = directoryKey(search.value);
-    const available = (people || []).filter(p => p.in_launch_scope !== false && scopeAllowsPatient(p.patient_id) &&
-      p.status === "active" && directoryKey([p.name, p.kana, p.patient_id].join(" ")).includes(key));
-    pick.replaceChildren(el("option", available.length ? "選択なし" : "該当する患者がいません", "", {value: ""}),
-      ...available.map(row => el("option", patientRef(row)[1], "", {value: String(row.patient_id)})));
-    pick.disabled = !available.length;
-  }
-  pick.disabled = minutes.disabled = true;
-  box.ontoggle = async () => {
-    if (!box.open || loading || people) return;
-    loading = true; note.textContent = "患者を読み込んでいます…";
-    try {
-      const rows = await readPatientRows();
-      if (current() && box.isConnected) {people = rows; filter(); note.textContent = "";}
-    } catch {if (current()) note.textContent = "患者を読み込めませんでした。開き直してください。";}
-    finally {loading = false;}
-  };
-  search.oninput = () => {const selected = pick.value; filter(); if (selected) update();};
-  pick.onchange = update;
-  return {box, values: () => pick.value ? {urgent_patient_id: Number(pick.value), urgent_minutes: minutes.valueAsNumber} : {}};
+  return {box, rows, values: () => items.map(({name, ...item}) => item),
+    ready() {
+      if (!patient.pick.value) return true;
+      box.open = true; note.textContent = "選択した用件を「案に追加」するか、患者を「選択なし」に戻してください。";
+      add.focus(); return false;
+    }};
 }
 
 function routeHistory(data, reload) {
@@ -130,7 +157,8 @@ async function reverseRoute(row, data) {
 function routeChangeList(plan) {
   return el("ul", null, "visit-review-list", plan.changes.map(row => {
     const when = row.visit_id ? (row.before || "時刻未定") + " → " + row.after : "新規 " + row.after;
-    return el("li", [patientRef(row)[1], when, row.urgent ? "緊急対応" : "", kindLabel(row.kind),
+    return el("li", [patientRef(row)[1], when, row.urgent ? "緊急対応" : "", kindLabel(row.kind), row.time_confirmed ? "連絡済み" : "",
+      row.minutes ? row.minutes + "分" : "",
       row.visit_id && !row.assigned ? "担当を設定" : "", row.series ? "定期予定の今回分だけ変更" : ""].filter(Boolean).join("　"));
   }));
 }
@@ -140,7 +168,7 @@ function routeConfirmation(plan, request, substitute, reload) {
   const box = el("section", null, "suggest-confirm");
   const count = plan.changes.length;
   if (plan.over_target) box.append(el("p", "この日の訪問件数が担当者の目安を超えます。", "state-note"));
-  if (plan.blocked) box.append(el("p", "登録済みの予定または緊急訪問が収まりません。下の理由を確認して、条件を調整してください。", "state-note"));
+  if (plan.blocked) box.append(el("p", "登録済みの予定、固定時刻の用件、緊急訪問のいずれかが収まりません。理由を確認して、条件を調整してください。", "state-note"));
   else if (!count) box.append(el("p", "反映する変更はありません。", "hc-quiet"));
   if (!plan.can_apply || !count) return box;
   const actions = recordActions("訪問予定に反映", reload);
@@ -155,7 +183,7 @@ function routeConfirmation(plan, request, substitute, reload) {
         ...(substitute ? [["代行元", staffLabel(substitute.primary) + "（ケアチームは変更しません）"]] : [])],
       description: "患者への連絡は行いません。" + (plan.over_target ? "担当者の1日の目安を超えます。" : ""),
       controls: [routeChangeList(plan), ...(omitted ? [el("h3", omitted), el("ul", null, "visit-review-list",
-        excluded.map(row => el("li", visitIdentity(row) + "　" + (ROUTE_REASON[row.reason] || "要確認"))))] : [])],
+        excluded.map(row => el("li", visitIdentity(row) + "　" + kindLabel(row.kind) + "　" + (ROUTE_REASON[row.reason] || "要確認"))))] : [])],
       accept: count + "件を反映"
     },
     saved: "訪問予定に" + count + "件の変更を反映しました。自動提案の反映履歴から元に戻せます。",
@@ -242,7 +270,9 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
     updateTravel(); mode.onchange = updateTravel;
     const make = el("button", "ルートを提案", "button button-primary", {type: "submit"});
     let urgent = 0;
-    const picker = !substitute && routeUrgentPicker(active, patient => {
+    const invalidate = () => {make.disabled = false; clearResult();};
+    const activities = routeActivityPicker(data, invalidate);
+    const picker = !substitute && routeUrgentPicker(patient => {
       if (patient && !urgent) {
         for (const {input} of list.checks) input.checked = false;
       }
@@ -256,18 +286,26 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
       make.textContent = patient ? "緊急訪問を含めて再計算" : "ルートを提案";
       clearResult();
     });
-    const controls = el("form", null, "suggest-form", picker ? picker.box : null, list.box,
+    const controls = el("form", null, "suggest-form", picker ? picker.box : null, activities.box, activities.rows, list.box,
       el("div", null, "map-tools", mapField("出発地", from), mapField("移動時間", mode)),
       travel, timing.timing, el("label", null, "hc-field hc-check", flexible, el("span", "未連絡の予定は時刻を組み直す")),
-      el("p", "連絡済み・実施済み・開始時刻を過ぎた予定と巡回の時刻は固定します。反映前に変更点を確認できます。", "hc-quiet"),
+      el("p", "連絡済み・実施済み・開始時刻を過ぎた予定、巡回、訪問診療同行の時刻は固定します。", "hc-quiet"),
       el("div", null, "map-buttons", make));
     const batches = routeHistory(data, reload);
     if (batches) history.append(batches);
-    inputs.append(controls);
-    controls.oninput = () => {make.disabled = false; clearResult();};
+    if (data.commitments.length) {
+      const fixed = el("ul", null, "visit-review-list", data.commitments.map(row => {
+        const kind = hc.meta.meeting_kinds?.[row.kind] || hc.meta.event_kinds?.[row.kind] || "職員の予定";
+        const time = row.start && row.end ? row.start + "〜" + row.end : "終日を確保";
+        return el("li", [time, kind, row.place, meetingTravelText(row)].filter(Boolean).join("　"));
+      }));
+      inputs.append(el("h4", "先に確保する時間"), fixed);
+    }
+    inputs.append(scheduleConference(data.date, data.staff_id, reload), controls);
+    controls.oninput = invalidate;
     controls.onsubmit = event => {event.preventDefault(); return calculate();};
     async function calculate(extra = {}) {
-      if (!active() || make.disabled || !controls.reportValidity()) return;
+      if (!active() || make.disabled || !activities.ready() || !controls.reportValidity()) return;
       const request = {...params, flexible: flexible.checked, patient_ids: [], unassigned_ids: [],
         options: {mode: mode.value, ...timing.values(), ...extra}, ...(picker ? picker.values() : {})};
       if (substitute) {
@@ -280,6 +318,7 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
         else request.patient_ids.push(row.patient_id);
       }
       if (from.value) request.from_visit = Number(from.value);
+      request.activities = activities.values();
       const previous = lastPlan;
       clearResult(Boolean(extra.order));
       const token = calculation, live = () => active() && token === calculation;

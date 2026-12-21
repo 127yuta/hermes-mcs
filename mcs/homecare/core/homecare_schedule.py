@@ -229,7 +229,8 @@ def _meeting_windows(db, staff_id, day):
     import homecare_meetings as meetings
     for meeting in meetings.staff_busy_rows(db, staff_id, day):
         if meeting["start_time"] and meeting["end_time"]:
-            yield meeting, (_minutes_of(meeting["start_time"]), _minutes_of(meeting["end_time"]))
+            yield meeting, (_minutes_of(meeting["start_time"]) - meeting["travel_before"],
+                            _minutes_of(meeting["end_time"]) + meeting["travel_after"])
         else:
             yield meeting, (0, 24 * 60)
 

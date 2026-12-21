@@ -4,14 +4,20 @@ from unittest.mock import patch
 
 import homecare_absences as absences
 import homecare_local_route
+import homecare_meetings as meetings
+import homecare_notices as notices
 import homecare_preferences as preferences
 import homecare_records as records
 import homecare_schedule as schedule
+import homecare_stats as stats
 import homecare_store as store
 import homecare_team as team
 import homecare_visit_batches as batches
 import homecare_visits as visits
+import pharmacy_counting as counting
+import pharmacy_module
 import pharmacy_prescriptions as prescriptions
+import pharmacy_records_reports as reports
 import pharmacy_supply as supply
 from rx_testkit import line
 from test_homecare_visit_map import DAY, EAST, NORTH, VisitMapCase
@@ -46,6 +52,98 @@ class SuggestionTest(VisitMapCase):
 
     def apply(self, result, **params):
         return self.request("route.apply", review=result["review"], confirmed=True, **params)
+
+    def test_three_conferences_block_only_attendees_and_never_create_visits(self):
+        self.save(self.a, EAST)
+        for hour, kind in enumerate(("core.discharge_conference", "core.care_team_meeting", "core.death_conference"), 9):
+            self.call("meeting.create", patient=self.b, values={"kind": kind, "meeting_date": DAY,
+                      "place": "合成会場", "staff_ids": [self.actor], "start_time": f"{hour:02}:00",
+                      "end_time": f"{hour + 1:02}:00"})
+        self.assertFalse(visits.for_day(self.db, DAY))
+        self.assertEqual(len(self.request()["commitments"]), 3)
+        self.assertEqual(self.request(allowed={11})["commitments"], [])
+        self.assertTrue(meetings.on_day(self.db, DAY)[0]["patient_name"])
+        self.assertFalse(schedule.blocked_minutes(self.db, self.registry, self.clerk, DAY))
+        plan = self.preview(allowed={11}, urgent_patient_id=self.a, urgent_minutes=15)
+        self.assertEqual(plan["stops"][0]["arrival"], "12:05")
+        self.assertNotIn("合成会場", str(plan))
+        self.assertEqual(plan["totals"]["blocked_seconds"], 3 * 3600)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.call("meeting.create", allowed={11}, patient=self.b, values={"kind": "core.death_conference",
+                      "meeting_date": DAY, "staff_ids": [self.actor]})
+
+    def test_business_stops_share_routing_without_suppressing_care_or_generating_clinical_counts(self):
+        self.save(self.a, EAST)
+        self.assign(self.a)
+        self.rx(self.a, days=2)
+        tasks = [{"kind": kind, "patient_id": self.a, "minutes": 10} for kind in pharmacy_module.TASKS]
+        tasks[0].update(start_time="10:00", time_confirmed=True)
+        plan = self.preview(activities=tasks)
+        self.assertEqual(len(plan["changes"]), 4)
+        self.assertEqual(plan["totals"]["buffer_seconds"], 1200)
+        self.apply(plan, activities=tasks)
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 4)
+        self.assertNotIn(self.a, visits.next_planned_dates(self.db, DAY, [self.a]))
+        self.assertNotIn(self.a, visits.next_planned(self.db, DAY))
+        self.assertFalse(visits.upcoming(self.db, self.a, DAY))
+        self.assertTrue(notices._no_next(self.db, self.registry, DAY, {self.a}))
+        self.assertEqual(self.request()["items"][0]["day"], DAY)
+        self.assertEqual(self.preview(patient_ids=[self.a])["placed"], 5)
+        with self.assertRaises(store.Conflict):
+            self.preview(activities=tasks)
+        for visit in visits.for_day(self.db, DAY):
+            if visit["kind"] == "pharmacy.task.collection":
+                self.assertTrue(visit["time_confirmed"])
+                self.assertEqual(visit["start_time"], "10:00")
+            with self.assertRaises(records.InvalidFields), store.transaction(self.db):
+                reports.create_tx(self.db, {"visit_id": visit["visit_id"], "patient_id": self.a}, actor=self.actor)
+            visits.update(self.db, self.registry, visit["visit_id"], {"status": "done"}, expected_version=1, actor=self.actor)
+        self.assertFalse(visits.done(self.db, self.a))
+        self.assertEqual(set(counting.month_counts(self.db, pharmacy_module.MODULE, self.a, DAY[:7])["groups"].values()), {0})
+        self.assertEqual(stats._visit_stats(self.db, self.now.date())["today"]["total"], 0)
+        self.assertEqual(stats._record_stats(self.db, self.now.date())["memo_missing"], 0)
+
+    def test_meeting_travel_blocks_slots_and_changes_invalidate_review(self):
+        self.save(self.a, EAST)
+        args = {"urgent_patient_id": self.a, "urgent_minutes": 20}
+        values = {"kind": "core.discharge_conference", "meeting_date": DAY, "start_time": "09:40", "end_time": "10:20",
+                  "staff_ids": [self.actor], "travel_before": 15, "travel_after": 10}
+        meeting = self.call("meeting.create", patient=self.a, values=values)["record"]
+        result = self.preview(**args)
+        self.assertEqual(schedule.blocked_minutes(self.db, self.registry, self.actor, DAY), [(565, 630)])
+        self.assertEqual(result["stops"][0]["arrival"], "10:35")
+        self.assertEqual(self.request()["commitments"][0]["travel_before"], 15)
+        self.call("meeting.update", id=meeting["meeting_id"], expected_version=1, values={"travel_after": 20})
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **args)
+        for bad in ({"travel_before": 600}, {"travel_before": True}, {"travel_after": -1},
+                    {"end_time": ""}, {"travel_after": 1000}):
+            with self.assertRaises(records.InvalidFields):
+                self.call("meeting.create", patient=self.a, values=values | bad)
+
+    def test_joint_appointment_and_fixed_business_errand_remain_fixed_during_emergency(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        joint = {"kind": "pharmacy.physician_joint", "patient_id": self.a, "minutes": 20, "start_time": "10:30"}
+        self.apply(self.preview(activities=[joint]), activities=[joint])
+        task = {"kind": "pharmacy.task.contract", "patient_id": self.b, "minutes": 10, "start_time": "11:50"}
+        args = {"activities": [task], "urgent_patient_id": self.b, "urgent_minutes": 15}
+        result = self.preview(**args)
+        self.assertEqual([s["arrival"] for s in result["stops"]], ["09:12", "10:30", "11:50"])
+        self.assertEqual([s["locked"] for s in result["stops"]], [False, True, True])
+        self.assertEqual([c["kind"] for c in result["changes"]], ["pharmacy.emergency_visit", "pharmacy.task.contract"])
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.preview(activities=[task], allowed={11})
+        for invalid in (dict(task, kind="core.death_conference"), dict(task, time_confirmed=True, start_time=None),
+                        dict(task, minutes=0), dict(task, start_time="25:00"), dict(task, actor=self.clerk)):
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                self.preview(activities=[invalid])
+        with self.assertRaises(store.Conflict):
+            self.preview(activities=[task, task])
+        changed = dict(task, kind="pharmacy.task.collection")
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **{**args, "activities": [changed]})
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 1)
 
     def test_substitute_is_a_separate_option_after_all_primary_days_fail(self):
         self.assign(self.a)
