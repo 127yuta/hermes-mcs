@@ -5,6 +5,7 @@ import hmac
 import json
 from pathlib import Path
 import sqlite3
+import sys
 from contextlib import closing, contextmanager, nullcontext
 import threading
 import time
@@ -711,6 +712,19 @@ def _maybe_prune_notifications(db, now_wall):
         homecare_notifications.prune_notifications(db, now=now_wall)
 
 
+def _sync_error_log(memo, item, err, now_mono):
+    """One JSON line on stderr (the agent's log) when a periodic sync step fails: fixed item and error
+    type codes only, never a path, host or patient data. Throttled per item so a persistent failure
+    stays visible without flooding the log."""
+    key = f"syncerr_{item}"
+    if memo is not None:
+        if now_mono - memo.get(key, 0.0) < 20.0:
+            return
+        memo[key] = now_mono
+    print(json.dumps({"event": "local_chat_sync_error", "item": item, "error": type(err).__name__}),
+          file=sys.stderr, flush=True)
+
+
 def sync_notifications(db, snapshot, allowed, *, homecare_path=None, server=None):
     """Synchronize overdue task alerts, newly arrived MCS posts, late urgent promotions, system alerts, and pruning.
 
@@ -727,34 +741,42 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None, server=None
         now_mono = time.monotonic()
         now_wall = time.time()
         if memo is None or now_mono - memo.get("overdue_at", 0.0) >= 20.0:
+            sync_ok = True
             try:
                 homecare_notifications.sync_overdue_tasks(db)
-            except (OSError, sqlite3.Error, ValueError):
-                pass
+            except (OSError, sqlite3.Error, ValueError) as err:
+                sync_ok = False
+                _sync_error_log(memo, "overdue_tasks", err, now_mono)
             if snapshot is not None:
                 import local_chat_notifications
                 from mcs_util import config_read_state
                 try:
                     local_chat_notifications.renotify_urgent(db, snapshot, config_read_state()[0], allowed=allowed)
-                except (OSError, sqlite3.Error, ValueError):
-                    pass
+                except (OSError, sqlite3.Error, ValueError) as err:
+                    sync_ok = False
+                    _sync_error_log(memo, "renotify_urgent", err, now_mono)
             try:
                 _maybe_prune_notifications(db, now_wall)
-            except (OSError, sqlite3.Error, ValueError):
-                pass
+            except (OSError, sqlite3.Error, ValueError) as err:
+                sync_ok = False
+                _sync_error_log(memo, "prune_notifications", err, now_mono)
             if memo_key is not None:
                 if len(_SYNC_MEMO) >= 32 and memo is None:
                     _SYNC_MEMO.clear()
                 memo = _SYNC_MEMO.setdefault(memo_key, {})
-                memo["overdue_at"] = now_mono
+                # A failed step must not look done: leave overdue_at stale so the next poll retries it.
+                if sync_ok:
+                    memo["overdue_at"] = now_mono
 
         if server is not None and (memo is None or now_mono - memo.get("sysalert_at", 0.0) >= _SYSTEM_ALERT_INTERVAL_S):
             import local_chat_notifications
+            alert_ok = True
             try:
                 local_chat_notifications.sync_system_alerts(db, server, now=now_wall)
-            except (OSError, sqlite3.Error, ValueError):
-                pass
-            if memo_key is not None:
+            except (OSError, sqlite3.Error, ValueError) as err:
+                alert_ok = False
+                _sync_error_log(memo, "system_alerts", err, now_mono)
+            if memo_key is not None and alert_ok:
                 memo = _SYNC_MEMO.setdefault(memo_key, {})
                 memo["sysalert_at"] = now_mono
 
