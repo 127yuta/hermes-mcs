@@ -408,7 +408,9 @@ def _reply_layout(root, rooms, per_room):
 # run (Actions 50504546969) measured 440 before the unit contract; the contract takes the patient names from
 # the room rows the column already reads, so one statement fewer. Reusing the empty extraction candidate set saves 50 more.
 # The 50 failure lookups are now one batched read, plus one index check (389 - 49 + 1).
-COLUMN_READ_STATEMENTS = 341
+# The chat's acquisition status adds five reads once per snapshot generation (room fetch states, last run,
+# the analysis queues' oversized-payload check, queue counts and their oldest item); they do not grow with posts.
+COLUMN_READ_STATEMENTS = 346
 
 
 class ChatFeedReadsTest(unittest.TestCase):
