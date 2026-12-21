@@ -7,6 +7,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_facilities as facilities
 import homecare_links as links
 import homecare_meetings as meetings
 import homecare_records as records
@@ -294,6 +295,22 @@ def test_facilities_drop_out_of_scope_residents(world):
     office = _read(db, "facilities", {}, None)["items"][0]
     assert {row["name"] for row in office["residencies"]} == {"合成 中", "合成 外"}
     assert office["residents"] == 2
+
+
+def test_facility_counts_use_visible_current_stays_under_sqlite_limit(world):
+    db, actor, inside, outside = world
+    facility = facilities.create_facility(db, {"name": "合成ホーム"}, actor=actor)["facility_id"]
+    for pid, day in ((inside, "2026-01-01"), (outside, "2026-12-01")):
+        facilities.start_residency(db, {"patient_id": pid, "facility_id": facility, "started_on": day}, actor=actor)
+    db.execute("INSERT INTO patient_absences(patient_id,kind,started_on,created_at,updated_at) "
+               "VALUES(?,'hospital','2026-02-01',0,0)", (inside,))
+    db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+    patients = {inside, outside, *range(1000, 1498)}
+    row, = facilities.list_facilities(db, today="2026-06-01", patients=patients)
+    assert len(row["residencies"]) == 2
+    assert row["residents"] == row["absent"] == 1
+    row, = facilities.list_facilities(db, today="2026-06-01", patients=patients - {inside})
+    assert row["residents"] == row["absent"] == 0
 
 
 def test_visit_proposal_refuses_patients_outside_the_launch_scope(world):
