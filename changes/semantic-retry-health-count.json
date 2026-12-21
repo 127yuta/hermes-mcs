@@ -4,5 +4,6 @@
   "summary": "手動や自動の再試行、返信の追加などで解析をやり直すとき、次の実行まで以前の保留件数と最大回数が表示されていました。処理の切り替えと同時に古い連続保留の記録を取り除きます。",
   "upgrade": "追加操作は不要です。試行回数の履歴、自動再試行の上限、手動操作の承認条件は変わりません。",
   "meaning_contract": "unchanged",
+  "details": ["自動で再試行した場合と、人が再試行した場合の両方に適用します。"],
   "refs": ["mcs/semantic/semantic_unsent_defers.py", "mcs/semantic/semantic_drain.py", "mcs/ops/commands/operation_contract.py", "mcs/core/ledger/ledger_semantic_sources.py"]
 }

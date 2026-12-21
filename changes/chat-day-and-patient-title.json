@@ -3,5 +3,6 @@
   "title": "チャットの日付区切りと投稿詳細の患者名を修正",
   "summary": "チャットの「今日」「昨日」を端末の時差にかかわらず日本時間の午前0時で区切ります。日付が変わると、チャットとまとめ配信の見出しを読み直しなしで更新します。複数の患者が並ぶチャットでは、詳細を開いた投稿の患者名とMCS IDを確認できます。",
   "upgrade": "追加操作は不要です。投稿の取得範囲や表示順は変わりません。",
+  "details": ["返信先の詳細には、開いた投稿の患者名を表示します。"],
   "refs": ["mcs/views/local_chat/chat.js", "mcs/views/local_chat/app.js", "mcs/views/local_chat/ui_kit.js", "mcs/views/local_chat/summary.js"]
 }
