@@ -98,3 +98,8 @@ def test_hour_interval_goto_finds_the_official_master_entry():
     assert "1022000000000000" in [hit["code"] for hit in hits]
     assert master.match_name("１日２回　１２時間毎　服用")["code"] == "1022000000000000"
     assert master.is_listed("１日２回　１２時間ごと　服用")
+    # Whitespace inside the interval is noise and never hides the official entry,
+    # in either the candidates or the listed check that guards free text.
+    spaced = "1日2回 12時間 毎 服用"
+    assert "1022000000000000" in [hit["code"] for hit in master.search(spaced)]
+    assert master.is_listed(spaced)

@@ -15,11 +15,16 @@ _SHA256 = "f01c64b5b4cc4dd108205e868391dbd25e2fbc4cb69dfe96ba67ca89c29f8f40"
 _KATAKANA = str.maketrans({i: i + 0x60 for i in range(0x3041, 0x3097)})
 
 
+_INTERVAL_GOTO = re.compile(r"時間\s*毎")
+
+
 def _normalize(text):
     # 時間毎 is read じかんごと and often written that way; fold it into one spelling on both
-    # the master and the query side, the way NFKC folds width. 毎食・毎日 keep their own reading.
+    # the master and the query side, the way NFKC folds width. Whitespace inside the interval
+    # is noise because the exact and contiguous keys strip all of it afterwards.
+    # 毎食・毎日 keep their own reading.
     folded = unicodedata.normalize("NFKC", text).translate(_KATAKANA).upper()
-    return folded.replace("時間毎", "時間ゴト")
+    return _INTERVAL_GOTO.sub("時間ゴト", folded)
 
 
 # The 2025-11 sheet's layout (2, 4, 6) defines the first three characters of a *known* code.
