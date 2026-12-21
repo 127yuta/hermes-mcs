@@ -230,6 +230,12 @@ def test_unroomed_patient_messages_and_tasks_stay_out_of_a_restricted_launch(wor
     tasks = {row["task_id"] for row in homecare_tasks.listing(db, actor=actor, view="all",
                                                                          allowed_projects={11})["items"]}
     assert task["task_id"] not in tasks
+    # 部屋のない行も、患者が範囲内の部屋につながれば見える（共有の施設部屋の入居者など）
+    links.link(db, p["unlinked"], 13, actor=actor)
+    shown = {row["message_id"] for row in homecare_messages.listing(db, actor=actor, allowed_projects={13})["items"]}
+    assert about["message_id"] in shown
+    assert task["task_id"] in {row["task_id"] for row in homecare_tasks.listing(db, actor=actor, view="all",
+                                                                                 allowed_projects={13})["items"]}
     # 事業所全体では従来どおりすべて見える
     shown = {row["message_id"] for row in homecare_messages.listing(db, actor=actor)["items"]}
     assert {office["message_id"], about["message_id"]} <= shown

@@ -232,7 +232,7 @@ def _source_titles(db, rows, actor, allowed_projects):
     ids = {row["source_message_id"] for row in rows if row["source_message_id"] is not None}
     if not ids:
         return {}
-    source, args = notifications.message_reference_sql(actor, allowed_projects, ids)
+    source, args = notifications.message_reference_sql(db, actor, allowed_projects, ids)
     titles = {}
     for row in db.execute(f"SELECT m.message_id, m.title, m.body {source}", args):
         label = (row["title"] or row["body"] or "").strip()
@@ -366,7 +366,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         if visit_row is None:
             bad.append("visit_id")
     if source_message_id is not None:
-        source, args = notifications.message_reference_sql(actor, allowed_projects, (source_message_id,))
+        source, args = notifications.message_reference_sql(db, actor, allowed_projects, (source_message_id,))
         src = db.execute(f"SELECT m.patient_id, m.project_id, m.mcs_message_id {source}", args).fetchone()
         if src is None:
             bad.append("source_message_id")
@@ -947,7 +947,7 @@ def listing(
             if type(assignee_staff_id) is bool or assignee_filter <= 0:
                 raise ValueError("bad_request")
 
-    scope_sql, scope_args = notifications.project_scope_sql("t.project_id", allowed_projects)
+    scope_sql, scope_args = notifications.project_scope_sql(db, "t.project_id", allowed_projects)
     if patient_id is not None:
         scope_sql += " AND t.patient_id=?"
         scope_args += (int(patient_id),)
