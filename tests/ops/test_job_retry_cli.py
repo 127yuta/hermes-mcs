@@ -290,6 +290,7 @@ def retire_request(world, **extra):
 def prepare_retirable(world):
     ledger, job, payload, cfg = world
     ledger.db.execute("UPDATE fetch_jobs SET state='pending',attempts=0,created_at=1,updated_at=1 WHERE job_id=?", (job,))
+    ledger.db.execute("UPDATE messages SET first_seen=1 WHERE message_id=42")
     ledger.db.commit()
     return ledger, job, payload, cfg
 
@@ -364,17 +365,139 @@ def test_cli_retirable_lists_content_free_hash_for_old_unstarted_jobs(world, cap
     assert report['jobs'][0]['age_days'] > 30
 
 
-def test_semantic_retire_rejects_reseeded_or_partially_started_job(world):
+def test_semantic_retire_rejects_reseeded_or_partially_started_job(world, capsys):
     ledger, job, payload, cfg = prepare_retirable(world)
-    req = retire_request(world)
-    ledger.db.execute('UPDATE fetch_jobs SET updated_at=created_at+1 WHERE job_id=?', (job,))
-    ledger.db.commit()
-    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_age_unverified'
-    ledger.db.execute('UPDATE fetch_jobs SET updated_at=created_at WHERE job_id=?', (job,))
+    # A revival resets attempts and bumps updated_at; the earlier run's
+    # output for the target is what proves the job already started.
+    ledger.db.execute('UPDATE fetch_jobs SET updated_at=? WHERE job_id=?', (time.time(), job))
     ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) VALUES('semantic_summary',1,42,'{}','{}',1)")
     ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
     req = retire_request(world)
     assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_progress_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_deferred_unrun_job_is_listed_and_retired(world, capsys):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # Defers and replay adoption touch updated_at without running the job.
+    ledger.db.execute('UPDATE fetch_jobs SET updated_at=?,next_try=? WHERE job_id=?',
+                      (time.time(), time.time() + 300, job))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [item['job_id'] for item in report['jobs']] == [job]
+    assert report['jobs'][0]['age_days'] > 30
+    receipt = mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)
+    assert receipt['outcome'] == 'applied'
+    row = ledger.db.execute('SELECT state,attempts,reason_code FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    assert (row['state'], row['attempts'], row['reason_code']) == ('failed', 0, 'semantic_retired')
+
+
+@pytest.mark.parametrize('first_seen', ['new', None])
+def test_old_job_with_a_newly_merged_post_is_neither_listed_nor_retired(world, capsys, first_seen):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # A new arrival reseeds the old row: created_at stays, targets grow.
+    stamp = time.time() if first_seen == 'new' else None
+    ledger.db.execute("INSERT INTO messages(message_id,project_id,parent_id,body_text,body_state,first_seen) "
+                      "VALUES(43,1,42,'synthetic-private','full',?)", (stamp,))
+    ledger.db.commit()
+    ledger.semantic_seed(1, [43], {'source': 'history_import'})
+    row = ledger.db.execute('SELECT state,attempts,created_at,payload FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    assert (row['state'], row['attempts'], row['created_at']) == ('pending', 0, 1)
+    merged = json.loads(row['payload'])
+    assert merged['targets'] == [42, 43]
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    req = retire_request(world, expected_payload_hash=payload_hash(merged))
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_age_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_refetched_body_of_an_old_post_is_neither_listed_nor_retired(world, capsys):
+    import mcs_contract
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # Capture adopts a new body for the old post: first_seen stays, the
+    # capture path records the revision and reseeds the same job.
+    ledger.save_messages([mcs_contract.Message(
+        message_id=42, project_id=1, parent_id=None, sender_id=7, sender_name='synthetic', sender_type='user',
+        profession='', organization='', posted_at='2026-01-01T00:00:00+09:00',
+        body_html='<p>synthetic refetched body</p>', body_state='full', is_unread=False, reply_count=0)],
+        project_id=1, semantic=True)
+    assert ledger.db.execute('SELECT first_seen FROM messages WHERE message_id=42').fetchone()[0] == 1
+    assert ledger.db.execute('SELECT count(*) FROM message_revisions WHERE message_id=42').fetchone()[0] > 0
+    row = ledger.db.execute('SELECT state,attempts,created_at,payload FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    assert (row['state'], row['attempts'], row['created_at']) == ('pending', 0, 1)
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    req = retire_request(world, expected_payload_hash=payload_hash(json.loads(row['payload'])))
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_age_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_withdrawn_attachment_restamps_input_and_blocks_retirement(world, capsys):
+    import mcs_contract
+    ledger, job, payload, cfg = prepare_retirable(world)
+
+    def capture(files):
+        ledger.save_messages([mcs_contract.Message(
+            message_id=42, project_id=1, parent_id=None, sender_id=7, sender_name='synthetic', sender_type='user',
+            profession='', organization='', posted_at='2026-01-01T00:00:00+09:00',
+            body_html='<p>synthetic body</p>', body_state='full', is_unread=False, reply_count=0,
+            attachments=[mcs_contract.Attachment('f1', 'synthetic.pdf', 'https://example.invalid/f1')] if files else [],
+            files_present=True)], project_id=1, semantic=True)
+
+    capture(True)
+    # Make every stored time old, so only the recorded input change can tell.
+    with ledger.db:
+        ledger.db.execute("UPDATE fetch_jobs SET created_at=1,updated_at=1,"
+                          "payload=json_set(payload,'$.input_changed_at',1) WHERE job_id=?", (job,))
+        ledger.db.execute('UPDATE messages SET first_seen=1 WHERE message_id=42')
+        ledger.db.execute('UPDATE message_revisions SET observed_at=1 WHERE message_id=42')
+        ledger.db.execute('UPDATE attachments SET created_at=1,downloaded_at=1 WHERE message_id=42')
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert [item['job_id'] for item in json.loads(capsys.readouterr().out)['jobs']] == [job]
+    capture(False)  # the file is withdrawn; its stored times do not change
+    assert tuple(ledger.db.execute("SELECT state,created_at FROM attachments WHERE message_id=42").fetchone()) == ("withdrawn", 1)
+    row = ledger.db.execute('SELECT state,attempts,payload FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    stored = json.loads(row['payload'])
+    assert (row['state'], row['attempts']) == ('pending', 0) and stored['input_changed_at'] > 1
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    req = retire_request(world, expected_payload_hash=payload_hash(stored))
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_age_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_reply_only_job_with_root_bundle_is_neither_listed_nor_retired(world, capsys):
+    from semantic_policy import KIND_BUNDLE
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # The worker records the thread bundle on the root before assessing a reply.
+    reply_payload = {**payload, 'targets': [43]}
+    ledger.db.execute("INSERT INTO messages(message_id,project_id,parent_id,body_text,body_state,first_seen) "
+                      "VALUES(43,1,42,'synthetic-private','full',1)")
+    ledger.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?', (json.dumps(reply_payload), job))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert [item['job_id'] for item in json.loads(capsys.readouterr().out)['jobs']] == [job]
+    ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) VALUES(?,1,42,'{}','{}',1)",
+                      (KIND_BUNDLE,))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    req = retire_request(world, expected_payload_hash=payload_hash(reply_payload))
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_progress_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_touched_job_with_attempts_is_neither_listed_nor_retired(world, capsys):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    ledger.db.execute('UPDATE fetch_jobs SET attempts=1,updated_at=? WHERE job_id=?', (time.time(), job))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    assert mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)['error'] == 'retire_attempted'
     assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
 
 
@@ -477,6 +600,32 @@ def test_retired_job_is_diagnosed_as_retired_not_as_an_unknown_failure(world):
     assert report['reason_code'] == 'semantic_retired'
     assert report['remediation_code'] == 'retired' and 'retired' in report['blockers']
     assert 'reason_unverified' not in report['warnings']
+
+
+def test_retired_job_is_refused_by_retry_routes_without_a_diagnosis(world):
+    """The control route (Hermes /mcs, mcs_view) sends ops.retry without a
+    diagnosis; its preview and its writer refuse a retired job like jobs retry."""
+    from types import SimpleNamespace
+    from adapters.common.human_commands import _semantic_job
+    ledger, job, payload, cfg = prepare_retirable(world)
+    assert mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)['outcome'] == 'applied'
+    ledger.db.execute('BEGIN')
+    try:
+        assert _semantic_job(SimpleNamespace(db=ledger.db), 1, job) == (None, 'retry_blocked', None)
+    finally:
+        ledger.db.rollback()
+    req = {'version': 1, 'cmd': 'ops.retry', 'command_id': str(uuid.uuid4()),
+           'actor': 'synthetic-operator', 'human_confirmed': True, 'project_id': 1,
+           'job_id': job, 'expected_payload_hash': payload_hash(payload)}
+    receipt = mcs_requests.apply_command(ledger, req, cfg=cfg)
+    assert (receipt['outcome'], receipt['error']) == ('rejected', 'retry_blocked')
+    row = ledger.db.execute('SELECT state,reason_code FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    assert (row['state'], row['reason_code']) == ('failed', 'semantic_retired')
+    # The diagnosis keeps reporting the retirement as its own blocker only.
+    ledger.db.execute('BEGIN')
+    report = job_diagnostics.diagnose_job(ledger.db, cfg, job)
+    ledger.db.rollback()
+    assert 'retired' in report['blockers'] and 'retry_blocked' not in report['blockers']
 
 
 @pytest.mark.parametrize('kind', ['semantic_facts_v4', 'semantic_extraction_chunk_v2', 'semantic_coverage'])

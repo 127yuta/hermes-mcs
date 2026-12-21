@@ -28,6 +28,7 @@ def reference_path(data_dir, name: str, stage: str) -> str:
 
 
 _MAX_ADDITIONAL_ATTEMPTS = 3
+RETIRED_REASON = "semantic_retired"  # written by ops.semantic_retire
 
 _FEATURE = "semantic"
 RETRY_PAYLOAD_MAX_BYTES = 1024 * 1024
@@ -70,7 +71,8 @@ def retry_job_row(db, project_id, job_id):
     select = (f'SELECT "{alias}" AS retry_rowid,\'{alias}\' AS retry_rowid_alias,'
               'job_id,kind,project_id,state,attempts,'
               + ('created_at,' if 'created_at' in columns else 'NULL AS created_at,')
-              + ('updated_at,' if 'updated_at' in columns else 'NULL AS updated_at,')
+              + ('message_id,' if 'message_id' in columns else 'NULL AS message_id,')
+              + ('reason_code,' if 'reason_code' in columns else 'NULL AS reason_code,')
               + f"typeof(payload) AS payload_type FROM main.fetch_jobs{indexed} "
               "WHERE project_id=? AND job_id=? COLLATE BINARY AND kind='semantic' LIMIT 2")
     rows = db.execute(select, (project_id, job_id)).fetchall()
@@ -175,17 +177,60 @@ def valid_semantic_targets(targets):
 
 
 def retire_progress_sql():
-    """Correlate progress with the enclosing job.project_id and job.payload."""
+    """Correlate progress with the enclosing job.project_id, job.message_id and job.payload.
+
+    The job's root carries thread-level output (the evaluated bundle), so a
+    job whose targets are only replies has started once its root has output.
+    """
     from semantic_policy import RETIRE_PROGRESS_KINDS
     marks = ",".join("?" for _ in RETIRE_PROGRESS_KINDS)
-    # The unary + removes json_each.value's affinity. Compare like a bound ID,
+    # The unary + removes the operand's affinity. Compare like a bound ID,
     # including in old ledgers that stored message_id as text.
     return (f"""
+        SELECT 1 FROM main.artifacts artifact
+        WHERE artifact.project_id=job.project_id AND artifact.message_id=+job.message_id
+          AND artifact.kind IN ({marks})
+        UNION ALL
         SELECT 1 FROM json_each(job.payload, '$.targets') target
         CROSS JOIN main.artifacts artifact
         WHERE artifact.project_id=job.project_id AND artifact.message_id=+target.value
           AND artifact.kind IN ({marks})
-    """, RETIRE_PROGRESS_KINDS)
+    """, RETIRE_PROGRESS_KINDS * 2)
+
+
+def retire_fresh_input_sql(cutoff):
+    """Correlate thread input newer than cutoff with the enclosing job.
+
+    A reseed keeps created_at while it changes the input. The seed records
+    payload.input_changed_at whenever the input digest changes; a value that
+    is not a number counts as new. Every row is also checked against the
+    stored times, the only evidence for rows seeded before that field
+    existed: first capture, recorded body revisions and attachments of the
+    root, its replies and the targets. Unknown times count as new.
+    """
+    return ("""
+        SELECT 1 WHERE CASE json_type(job.payload, '$.input_changed_at')
+            WHEN 'integer' THEN json_extract(job.payload, '$.input_changed_at')>?
+            WHEN 'real' THEN json_extract(job.payload, '$.input_changed_at')>?
+            ELSE json_type(job.payload, '$.input_changed_at') IS NOT NULL END
+        UNION ALL
+        SELECT 1 FROM (
+            SELECT +job.message_id AS mid
+            UNION SELECT +target.value FROM json_each(job.payload, '$.targets') target
+            UNION SELECT reply.message_id FROM main.messages reply
+                  WHERE reply.parent_id=job.message_id AND reply.project_id=job.project_id
+        ) member
+        CROSS JOIN main.messages message
+        WHERE message.message_id=member.mid AND message.project_id=job.project_id
+          AND (typeof(message.first_seen) NOT IN ('integer','real') OR message.first_seen>?
+               OR EXISTS (SELECT 1 FROM main.message_revisions revision
+                          WHERE revision.message_id=message.message_id
+                            AND (typeof(revision.observed_at) NOT IN ('integer','real')
+                                 OR revision.observed_at>?))
+               OR EXISTS (SELECT 1 FROM main.attachments attachment
+                          WHERE attachment.message_id=message.message_id
+                            AND (attachment.downloaded_at>? OR attachment.created_at>?)))
+    """, (cutoff,) * 6)
 
 
 def retry_error(row, payload: dict, additional_attempts=None) -> str | None:
@@ -208,6 +253,11 @@ def retry_error(row, payload: dict, additional_attempts=None) -> str | None:
         else row.get("attempts")
     if state not in {"failed", "pending"}:
         return "job_not_retryable"
+    reason = row["reason_code"] if not isinstance(row, dict) else row.get("reason_code")
+    if state == "failed" and reason == RETIRED_REASON:
+        # A human-approved retirement is final for every retry route, with or
+        # without a diagnosis (the diagnosis reports it as the "retired" blocker).
+        return "retry_blocked"
     if type(attempts) is not int or attempts < 0:
         return "invalid_attempts"
     from semantic_runtime import MAX_SQL_INTEGER, attempt_limit
