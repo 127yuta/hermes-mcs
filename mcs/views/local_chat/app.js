@@ -392,9 +392,9 @@ async function generationProbe() {
     }
   } else if (asked && data.generation_id !== asked && state.generation === asked && state.pipeline
              && data.pipeline && typeof data.pipeline === "object"
-             && (data.pipeline.collection_state === "failed" || state.pipeline.collection_state === "failed")) {
-    // A newer generation is held back (the reader is in older posts) and the collector failed or recovered
-    // since: the collector's state is current whatever generation is shown, so the band follows it. The
+             && ["ok", "partial", "rechecking", "failed"].includes(data.pipeline.collection_state)) {
+    // A newer generation is held back (the reader is in older posts). Rechecks and
+    // rooms awaiting review can change without a collection failure. The
     // shown data's own facts (times, rooms, analysis) stay those of the shown generation until adopted.
     const {collection_state, run_state, run_at, missing_rooms, review_rooms} = data.pipeline;
     state.pipeline = {...state.pipeline, collection_state, run_state, run_at, missing_rooms, review_rooms};

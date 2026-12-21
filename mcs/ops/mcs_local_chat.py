@@ -436,12 +436,16 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
+    # The status band covers this launch, even when a display filter
+    # narrows the current list. The periodic probe must see the same scope.
+    pipeline_scope = allowed if launch_scope is _NO_LAUNCH_SCOPE else launch_scope
     if route == "generation":
         if project is not None or message is not None or cursor or text:
             raise ValueError("bad_arguments")
         meta = _generation_meta(snapshot)
         # Times, counts and state labels only: the probe stays free of patient data.
-        pipeline = local_chat_view.probe_pipeline_status(meta["generation_id"], lambda: View(snapshot), snapshot)
+        pipeline = local_chat_view.probe_pipeline_status(
+            meta["generation_id"], lambda: View(snapshot), snapshot, allowed=pipeline_scope)
         return meta if pipeline is None else {**meta, "pipeline": pipeline}
     if route in ("summaries", "followups", "board", "facility-board", "digest"):
         if project is not None or message is not None or text or (route == "digest" and cursor):
@@ -479,13 +483,15 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             deadline = time.monotonic() + LIST_DEADLINE_S
             key = ("patients", str(snapshot), view.meta["generation_id"], query,
                    None if allowed is None else frozenset(allowed),
+                   None if pipeline_scope is None else frozenset(pipeline_scope),
                    None if homecare_path is None else str(homecare_path))
 
             def read_patients():
                 with hc.directory_snapshot(homecare_path) as db:
                     return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
                                                     filters=filters, station=station, focus=focus, homecare_db=db,
-                                                    partial_id=partial_id == "1", deadline=deadline)
+                                                    partial_id=partial_id == "1", deadline=deadline,
+                                                    pipeline_scope=pipeline_scope)
 
             return single_flight(key, read_patients, deadline)
         if route in ("people", "board", "facility-board"):
@@ -533,7 +539,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if route == "digest":
             return local_chat_view.digest(view, allowed, days=days)
         if route == "chats":
-            return local_chat_view.chats(view, allowed, project=project, cursor=cursor, replies_cursor=replies_cursor)
+            return local_chat_view.chats(view, allowed, project=project, cursor=cursor,
+                                         replies_cursor=replies_cursor, pipeline_scope=pipeline_scope)
         if route == "search-all":
             return local_chat_view.search_all(view, allowed, text, limit=search_limit)
         if route == "drug-search":

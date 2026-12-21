@@ -252,20 +252,22 @@ def directory_activity(view, allowed, rooms, pairs, *, sort, filters, station, m
 
 
 def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station="", focus=None,
-             homecare_db=None, partial_id=False, deadline=None):
+             homecare_db=None, partial_id=False, deadline=None, pipeline_scope=_MISSING):
     """The launch scope's patients, sorted before paging by activity, waiting work, or name.
 
     With a monotonic ``deadline`` the read's statements are interrupted once it passes and the whole read
     raises ReadDeadline: an interrupted row may have degraded to a failed state, so no part of it is answered.
     Failed reads are never kept for the generation, so a later read starts again."""
+    if pipeline_scope is _MISSING:
+        pipeline_scope = allowed
     if deadline is None:
         return _patients(view, allowed, query=query, cursor=cursor, sort=sort, filters=filters, station=station,
-                         focus=focus, homecare_db=homecare_db, partial_id=partial_id)
+                         focus=focus, homecare_db=homecare_db, partial_id=partial_id, pipeline_scope=pipeline_scope)
     import sql_deadline
     sql_deadline.stop_at(view.db, deadline, clock=time.monotonic)
     try:
         result = _patients(view, allowed, query=query, cursor=cursor, sort=sort, filters=filters, station=station,
-                           focus=focus, homecare_db=homecare_db, partial_id=partial_id)
+                           focus=focus, homecare_db=homecare_db, partial_id=partial_id, pipeline_scope=pipeline_scope)
     except sqlite3.OperationalError:
         if time.monotonic() >= deadline:
             raise ReadDeadline() from None
@@ -277,7 +279,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     return result
 
 
-def _patients(view, allowed, *, query, cursor, sort, filters, station, focus, homecare_db, partial_id):
+def _patients(view, allowed, *, query, cursor, sort, filters, station, focus, homecare_db, partial_id, pipeline_scope):
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
     filters = set(filters or ())
@@ -329,7 +331,7 @@ def _patients(view, allowed, *, query, cursor, sort, filters, station, focus, ho
     page["items"] = [_patient(view, row, signals, settings, pairs) for row in page["items"]]
     if focus is not None:
         page["focused"] = _patient(view, pinned, signals, settings, pairs) if pinned is not None else None
-    return {"snapshot": view.meta, "pipeline": _pipeline_status(view), **page}
+    return {"snapshot": view.meta, "pipeline": _pipeline_status(view, pipeline_scope), **page}
 
 
 def _reply_counts_expire(view):
@@ -519,7 +521,7 @@ def _health_signature(live=True):
     return st.st_mtime_ns, st.st_size, st.st_ino
 
 
-def _collector_health():
+def _collector_health(allowed=None):
     """The collector's own verdict of its last run from data/health.json, or None when absent or unreadable.
 
     Every tick writes it, a failed one too (a lapsed MCS login, a collection error), while a failed tick
@@ -536,32 +538,30 @@ def _collector_health():
     status = health.get("run_status")
     collection = health.get("collection")
 
-    def count(value):
-        return value if type(value) is int and 0 <= value < 2**31 else None
+    def room_count(value):
+        if not isinstance(value, list):
+            return None
+        return len({pid for pid in value if valid_id(pid) and (allowed is None or pid in allowed)})
 
-    def length(value):
-        return len(value) if isinstance(value, list) else None
-    review = health.get("frontier_review")
+    incomplete = health.get("incomplete_projects")
+    missing = room_count(incomplete)
+    rechecking = health.get("collection_detail") == "missing_rooms_rechecking"
+    # Only this specific verdict proves the gap consists entirely of
+    # missing rooms. Other gaps can be global and must stay visible.
+    if (allowed is not None and collection == "incomplete" and rechecking and missing == 0
+            and incomplete and all(valid_id(pid) for pid in incomplete) and not health.get("coverage_stalled")):
+        collection = "ok"
     return {"run_state": status if type(status) is str and len(status) <= 32 else "unknown",
             "run_at": _finite_time(health.get("at")),
             "collection": collection if collection in ("ok", "incomplete") else None,
-            # The breakdown of "incomplete": rooms left unread, rooms whose history stalled, and
-            # rooms gone from MCS's list that the collector is still re-checking (frontier_retry).
-            "incomplete_rooms": length(health.get("incomplete_projects")),
-            "stalled_rooms": length(health.get("coverage_stalled")),
             # These rooms are no longer retried, even with an otherwise healthy collection.
-            "review_rooms": len({pid for pid in review if valid_id(pid)}) if isinstance(review, list) else 0,
+            "review_rooms": room_count(health.get("frontier_review")) or 0,
             # Every unread room is one being re-checked when the collector says so; its waiting
             # count (frontier_waiting) misses a room whose re-check is due but not read this run.
-            "missing_rechecking": (length(health.get("incomplete_projects"))
-                                   if health.get("collection_detail") == "missing_rooms_rechecking"
-                                   else count(health.get("frontier_waiting"))),
-            # Set by the collector only when this very run read the rooms and its sole gap was
-            # rooms gone from MCS's list; a carried-over count or a stopped run never sets it.
-            "rechecking_only": health.get("collection_detail") == "missing_rooms_rechecking"}
+            "missing_rechecking": missing if rechecking else None}
 
 
-def _pipeline_status(view):
+def _pipeline_status(view, allowed=None):
     """Collection and analysis freshness for the compact status line.
 
     Times, counts and state labels only — never a post's or a patient's content. The data times and
@@ -575,17 +575,18 @@ def _pipeline_status(view):
     """
     gen = _generation_id(view)
     cfg, settings_sig = _settings()
-    key = _pipeline_key(getattr(view, "path", None), settings_sig)
+    scope = None if allowed is None else frozenset(allowed)
+    key = _pipeline_key(getattr(view, "path", None), settings_sig, scope)
     cached = generation_store.get(gen, key, _MISSING)
     if cached is not _MISSING:
         return cached
-    health = _collector_health() if key[1] is not None else None
+    health = _collector_health(scope) if key[1] is not None else None
     # The analysis half depends on the settings (processing and its result readers on or off), so a
     # changed setting reads the queues again within the same generation.
-    base_key = ("pipeline-snapshot-v3", settings_sig)
+    base_key = ("pipeline-snapshot-v4", settings_sig, scope)
     base = generation_store.get(gen, base_key, _MISSING)
     if base is _MISSING:
-        base, complete = _snapshot_pipeline(view, cfg)
+        base, complete = _snapshot_pipeline(view, cfg, scope)
         if not complete:
             # An interrupted (deadline) or failed read is answered as unknown but never kept,
             # so a later request of the same generation reads again.
@@ -595,26 +596,27 @@ def _pipeline_status(view):
     return generation_store.set_bounded(gen, key, result, group="pipeline-status", limit=4)
 
 
-def probe_pipeline_status(generation_id, open_view, snapshot_path):
+def probe_pipeline_status(generation_id, open_view, snapshot_path, *, allowed=None):
     """The status line for the periodic generation probe, which carries no patient data.
 
     A failed run changes only the collector's health record, not the published generation, so a screen
     left open learns of it here. The cached answer of this generation and health record is returned
     without opening the snapshot; ``open_view()`` runs only when it is missing. None when the snapshot
     opened is no longer ``generation_id``."""
-    cached = generation_store.get(generation_id, _pipeline_key(snapshot_path, _settings()[1]), _MISSING)
+    scope = None if allowed is None else frozenset(allowed)
+    cached = generation_store.get(generation_id, _pipeline_key(snapshot_path, _settings()[1], scope), _MISSING)
     if cached is not _MISSING:
         return cached
     view = open_view()
     try:
-        return _pipeline_status(view) if _generation_id(view) == generation_id else None
+        return _pipeline_status(view, scope) if _generation_id(view) == generation_id else None
     finally:
         view.close()
 
 
-def _pipeline_key(snapshot_path, settings_sig):
+def _pipeline_key(snapshot_path, settings_sig, scope):
     """The status line's cache key within a generation: the collector's health record and the settings reading."""
-    return ("pipeline-status", _health_signature(_live_snapshot(snapshot_path)), settings_sig)
+    return ("pipeline-status", _health_signature(_live_snapshot(snapshot_path)), settings_sig, scope)
 
 
 def _collection_state(result, health):
@@ -630,7 +632,7 @@ def _collection_state(result, health):
     missing = health.get("missing_rechecking") if collection == "incomplete" else None
     if result["run_state"] in _RUN_FAILED:
         result["collection_state"] = "failed"
-    elif missing and not result["incomplete_rooms"] and health.get("rechecking_only") is True:
+    elif missing and not result["incomplete_rooms"]:
         # The collector observed in this run that every room it counts as unread is one gone from
         # MCS's list and still being re-checked: the other rooms were read, so no fetch failure.
         result["collection_state"] = "rechecking"
@@ -642,7 +644,7 @@ def _collection_state(result, health):
     return result
 
 
-def _snapshot_pipeline(view, cfg):
+def _snapshot_pipeline(view, cfg, allowed=None):
     """``(status, complete)``: the snapshot's own part of the status (data times, room fetch states, last
     recorded run, analysis queues); ``complete`` is False when a read failed or was interrupted."""
     complete = True
@@ -655,7 +657,9 @@ def _snapshot_pipeline(view, cfg):
         row = view.db.execute(
             "SELECT MAX(last_complete_fetch),"
             " SUM(CASE WHEN fetch_state='incomplete' THEN 1 ELSE 0 END)"
-            " FROM patients WHERE COALESCE(is_archived,0)=0").fetchone()
+            " FROM patients WHERE COALESCE(is_archived,0)=0"
+            " AND (:rooms IS NULL OR project_id IN (SELECT value FROM json_each(:rooms)))",
+            {"rooms": None if allowed is None else json.dumps(sorted(allowed))}).fetchone()
         if row is not None:
             result["collected_at"] = _finite_time(row[0])
             result["incomplete_rooms"] = int(row[1] or 0)
@@ -675,7 +679,7 @@ def _snapshot_pipeline(view, cfg):
     try:
         if cfg is not None:
             import operational_progress
-            progress = operational_progress.pipeline_progress(view.db, cfg, now=now)
+            progress = operational_progress.pipeline_progress(view.db, cfg, now=now, allowed=allowed)
             if progress.get("status") == "recorded":
                 queues = progress["queues"]
                 # A reprocess of an analysed post refines a result the reader already has: counted
@@ -1915,7 +1919,7 @@ CHATS_LIMIT = 50
 CHATS_REPLIES_LIMIT = 30
 
 
-def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
+def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None, pipeline_scope=_MISSING):
     """Newest-first feed of processed posts across the caller's scope, or one patient's rooms.
 
     The same per-post processing as the room timeline applies (summaries, stamps, urgency), so the
@@ -1924,6 +1928,8 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     room set and generation as the first page)."""
     if cursor is not None and replies_cursor is not None:
         raise ValueError("bad_arguments")
+    if pipeline_scope is _MISSING:
+        pipeline_scope = allowed
     column = {}
     if project is not None:
         require_project(project, allowed)
@@ -1942,7 +1948,7 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
         projects = [row["project_id"] for row in rooms
                     if row.get("is_archived") == 0 and not patient_channels.inactive(row)]
     if not rooms or not projects:
-        empty = {"pipeline": _pipeline_status(view)} if cursor is None and replies_cursor is None else {}
+        empty = {"pipeline": _pipeline_status(view, pipeline_scope)} if cursor is None and replies_cursor is None else {}
         return {"snapshot": view.meta, **empty, "items": [], "next_cursor": None,
                 "replies": [], "replies_truncated": False,
                 "replies_next_cursor": None, **column}
@@ -1992,7 +1998,7 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     for row, message in zip(reply_rows, replies):
         message["reply_card"] = excerpts.get((row["project_id"], row["parent_id"]))
     first_page = cursor is None and replies_cursor is None
-    pipeline = {"pipeline": _pipeline_status(view)} if first_page else {}
+    pipeline = {"pipeline": _pipeline_status(view, pipeline_scope)} if first_page else {}
     return {"snapshot": view.meta, **pipeline, "items": messages,
             "next_cursor": next_cursor,
             "replies": replies, "replies_truncated": replies_next_cursor is not None,

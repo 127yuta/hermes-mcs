@@ -1165,6 +1165,13 @@ async function checkDisplayGaps() {
     assert.match(byId("pipeline-band-text").textContent, /部屋が3件あり、再確認/);
     assert.match(byId("pipeline-band-text").textContent, /未取得の部屋が1件/);
     assert.equal(run("state.pipeline.collected_at"), 1797000000);
+    sandbox.fetch = async () => ({ok: true, status: 200, headers: {get: () => null},
+      json: async () => ({generation_id: "g5", generated_at: 1797000900,
+        pipeline: {collection_state: "ok", review_rooms: 0, collected_at: 1797000850}})});
+    await run("generationProbe()");
+    assert.equal(byId("pipeline-band").hidden, true, "a resolved recheck clears while the reader holds an older page");
+    assert.equal(run("state.pipeline.collected_at"), 1797000000);
+    assert.equal(run("state.generation"), "g");
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
   sandbox.fetch = () => new Promise(() => {});
@@ -8759,12 +8766,17 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("project"), "222");
 
   await run('setScreen("visits", {date: "2026-12-04"})');
+  const initialWide = run("hc.officeWide");
+  run("hc.officeWide = true");
   await run('setScreen("office", {section: "closing"})');
   assert.equal(params().get("section"), "closing", "the office link names the screen just opened");
   assert.equal(byId("panel-view").querySelector(".office-switch").querySelector("select").value, "closing");
   assert.equal(byId("panel-view").querySelector(".tabs").children.length, 9, "navigation also works without a staff session");
+  run("hc.officeWide = false");
   await run('setScreen("office", {section: "staff"})');
   assert.equal(params().get("section"), "staff");
+  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 8, "restricted launches omit statistics");
+  run("hc").officeWide = initialWide;
   assert.equal(document.body.dataset.listKind, "none", "the staff directory does not need a patient list");
   await run("loadHcPatients()");
   await button(byId("patients"), "＋ 患者を登録").onclick();
@@ -15344,6 +15356,7 @@ function checkResidencyDisplay() {
   assert.match(content(homeCard), /合成市1-2-3　旧入力 101/);
 }
 async function checkOfficeSystem() {
+  const run = code => vm.runInContext(code, sandbox);
   const previousWide = run("hc.officeWide");
   run('hc.officeWide = false');
   assert.equal(run('officeSection("stats")'), "outputs");

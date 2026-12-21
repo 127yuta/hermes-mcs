@@ -252,6 +252,40 @@ def test_patients_and_chats_carry_pipeline_metadata(tmp_path):
         view.close()
 
 
+def test_pipeline_caches_and_probe_are_isolated_by_launch_scope(tmp_path, monkeypatch):
+    import mcs_local_chat
+    from semantic_testkit import _cfg
+
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+        db.execute("INSERT INTO patients(project_id,patient_name,last_complete_fetch,fetch_state,is_archived)"
+                   " VALUES(2,'合成 2',1700000300,'incomplete',0)")
+        db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,payload) VALUES('semantic',2,2,'failed','{}')")
+        db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,payload) VALUES('semantic',1,1,'pending','{}')")
+
+    snapshot = str(_publish(tmp_path, build, live=True))
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: (_cfg(), "both"))
+    _health(tmp_path, {"run_status": "ok", "collection": "incomplete", "at": 1700000410.0,
+                       "collection_detail": "missing_rooms_rechecking", "incomplete_projects": [2],
+                       "frontier_review": [3, 4]}, stamp=1_700_000_500_000_000_000)
+    fields = ("collection_state", "incomplete_rooms", "review_rooms", "analysis_failed",
+              "analysis_pending", "collected_at")
+    whole = ("partial", 1, 2, 1, 1, 1700000300)
+    for scope, expected in ((None, whole), ({1}, ("ok", 0, 0, 0, 1, 1700000000)),
+                            ({2}, ("partial", 1, 0, 1, 0, 1700000300)), (set(), ("ok", 0, 0, 0, 0, None)),
+                            ({1, 3}, ("ok", 0, 1, 0, 1, 1700000000)), (None, whole)):
+        for route in ("generation", "patients", "chats"):
+            status = mcs_local_chat.response(snapshot, scope, route, "")["pipeline"]
+            assert tuple(status[key] for key in fields) == expected
+    # A display filter does not change the launch's warning band.
+    filtered = mcs_local_chat.response(snapshot, {1}, "patients", "", launch_scope=None)["pipeline"]
+    assert tuple(filtered[key] for key in fields) == whole
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: (_cfg(project_ids=[1]), "first-only"))
+    restricted = mcs_local_chat.response(snapshot, {2}, "generation", "")["pipeline"]
+    assert restricted["analysis_failed"] == restricted["analysis_pending"] == 0
+
+
 def test_pipeline_status_does_not_keep_an_interrupted_read(tmp_path, monkeypatch):
     """A read stopped at its deadline answers unknown once; the next request of the same generation reads again."""
     import sqlite3

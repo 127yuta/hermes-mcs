@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "取得時刻と解析待ちの件数を起動時に選んだ部屋に合わせる",
+  "summary": "部屋を指定したケアボードでは、指定外の部屋の最終取得時刻、未取得・確認待ちの件数、解析の失敗や滞留を集計から除きます。患者一覧、チャット、定期更新で集計範囲をそろえました。",
+  "upgrade": "追加操作は不要です。表示だけの変更で、収集や解析の対象に変更はありません。",
+  "details": ["ログイン切れなど収集全体に関わる問題は引き続き表示します。過去の投稿を読んでいる間も、部屋の再確認状況は更新されます。"],
+  "refs": ["mcs/views/local_chat_view.py", "mcs/views/operational_progress.py", "mcs/ops/mcs_local_chat.py", "mcs/views/local_chat/app.js"]
+}

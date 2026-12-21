@@ -262,7 +262,7 @@ def progress_reason_label(reason):
     label = _PROGRESS_REASON_LABELS.get(reason) if isinstance(reason, str) else None
     return f'{label}（{reason}）' if label else '理由を確認できません'
 
-def pipeline_progress(db, cfg, *, now, checkpoint=lambda: None,
+def pipeline_progress(db, cfg, *, now, allowed=None, checkpoint=lambda: None,
                       payload_checkpoint=lambda raw: None):
     """Read within the caller's bounded snapshot; scheduled due is not admission."""
     if _time(now) is None:
@@ -273,6 +273,8 @@ def pipeline_progress(db, cfg, *, now, checkpoint=lambda: None,
     if errors:
         return {"status": "unavailable", "reason": "config_invalid", "observed_at": now}
     projects = policy["project_ids"]
+    if allowed is not None:
+        projects = sorted(allowed if projects is None else set(projects).intersection(allowed))
     queues = _queue_counts(db, projects, now, checkpoint, payload_checkpoint)
     if queues is None:
         return {"status": "unavailable", "reason": "observation_size_exceeded", "observed_at": now}
