@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import sqlite3
@@ -325,7 +326,7 @@ def _patients(view, allowed, *, query, cursor, sort, filters, station, focus, ho
     page["items"] = [_patient(view, row, signals, settings, pairs) for row in page["items"]]
     if focus is not None:
         page["focused"] = _patient(view, pinned, signals, settings, pairs) if pinned is not None else None
-    return {"snapshot": view.meta, **page}
+    return {"snapshot": view.meta, "pipeline": _pipeline_status(view), **page}
 
 
 def _reply_counts_expire(view):
@@ -464,6 +465,201 @@ _CACHE = generation_store._CACHE
 
 def _generation_id(view):
     return view.meta["generation_id"]
+
+
+def _finite_time(value):
+    """A finite non-negative epoch, else None. Recorded times outside the valid shape never reach the screen."""
+    return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+
+
+_RUN_FAILED = ("crashed", "error", "failed", "session_expired")
+
+
+def _health_path():
+    from health_policy import HEALTH_REL
+    from mcs_util import HOME
+    return os.path.join(HOME, HEALTH_REL)
+
+
+def _live_snapshot(path):
+    """Whether ``path`` is this root's own published copy (data/snapshots/ledger-snapshot.db under
+    MCS_ROOT, the copy the resident workspace opens). The collector's health record describes that copy
+    only; a copy named from elsewhere (another root, a synthetic demo) keeps its own observations."""
+    from mcs_util import HOME
+    if not path:
+        return False
+    try:
+        return os.path.realpath(path) == os.path.realpath(
+            os.path.join(HOME, "data", "snapshots", "ledger-snapshot.db"))
+    except (OSError, ValueError):
+        return False
+
+
+def _health_signature(live=True):
+    """Changes whenever the collector rewrites data/health.json; None when it is absent or does not
+    belong to the shown copy."""
+    if not live:
+        return None
+    try:
+        st = os.stat(_health_path(), follow_symlinks=False)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _collector_health():
+    """The collector's own verdict of its last run from data/health.json, or None when absent or unreadable.
+
+    Every tick writes it, a failed one too (a lapsed MCS login, a collection error), while a failed tick
+    publishes no snapshot. ``collection`` is the collector's own verdict ("ok"/"incomplete"), apart from
+    the run status, which also turns "partial" on notification or command trouble."""
+    import safe_io
+    from health_policy import STATUS_MAX_BYTES
+    try:
+        health = safe_io.read_json_nofollow(_health_path(), STATUS_MAX_BYTES)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(health, dict):
+        return None
+    status = health.get("run_status")
+    collection = health.get("collection")
+    return {"run_state": status if type(status) is str and len(status) <= 32 else "unknown",
+            "run_at": _finite_time(health.get("at")),
+            "collection": collection if collection in ("ok", "incomplete") else None}
+
+
+def _pipeline_status(view):
+    """Collection and analysis freshness for the compact status line.
+
+    Times, counts and state labels only — never a post's or a patient's content. The data times and
+    the analysis queues come from this immutable snapshot and are cached per generation. The
+    collection state comes from the collector's health record, which a failed run still updates
+    without publishing a snapshot, so it is cached per generation and health record. That record is
+    overlaid only on this root's own published copy; a copy opened from elsewhere keeps its own
+    observations. Anything
+    unreadable degrades to "unknown", which the screen treats as no information rather than as a fault;
+    a failed or deadline-interrupted read is never kept, so a later request reads again.
+    """
+    gen = _generation_id(view)
+    cfg, settings_sig = _settings()
+    key = _pipeline_key(getattr(view, "path", None), settings_sig)
+    cached = generation_store.get(gen, key, _MISSING)
+    if cached is not _MISSING:
+        return cached
+    health = _collector_health() if key[1] is not None else None
+    # The analysis half depends on the settings (processing and its result readers on or off), so a
+    # changed setting reads the queues again within the same generation.
+    base_key = ("pipeline-snapshot-v3", settings_sig)
+    base = generation_store.get(gen, base_key, _MISSING)
+    if base is _MISSING:
+        base, complete = _snapshot_pipeline(view, cfg)
+        if not complete:
+            # An interrupted (deadline) or failed read is answered as unknown but never kept,
+            # so a later request of the same generation reads again.
+            return _collection_state(dict(base), health)
+        base = generation_store.set_bounded(gen, base_key, base, group="pipeline-snapshot", limit=4)
+    result = _collection_state(dict(base), health)
+    return generation_store.set_bounded(gen, key, result, group="pipeline-status", limit=4)
+
+
+def probe_pipeline_status(generation_id, open_view, snapshot_path):
+    """The status line for the periodic generation probe, which carries no patient data.
+
+    A failed run changes only the collector's health record, not the published generation, so a screen
+    left open learns of it here. The cached answer of this generation and health record is returned
+    without opening the snapshot; ``open_view()`` runs only when it is missing. None when the snapshot
+    opened is no longer ``generation_id``."""
+    cached = generation_store.get(generation_id, _pipeline_key(snapshot_path, _settings()[1]), _MISSING)
+    if cached is not _MISSING:
+        return cached
+    view = open_view()
+    try:
+        return _pipeline_status(view) if _generation_id(view) == generation_id else None
+    finally:
+        view.close()
+
+
+def _pipeline_key(snapshot_path, settings_sig):
+    """The status line's cache key within a generation: the collector's health record and the settings reading."""
+    return ("pipeline-status", _health_signature(_live_snapshot(snapshot_path)), settings_sig)
+
+
+def _collection_state(result, health):
+    """Overlay the collector's newer health record on the snapshot's part and decide the collection state."""
+    snapshot_run_at = result["run_at"]
+    if health is not None and (snapshot_run_at is None or (health["run_at"] or 0) >= snapshot_run_at):
+        # The newer record of the same collector decides; the data times stay those of the snapshot.
+        result["run_state"], result["run_at"] = health["run_state"], health["run_at"]
+        collection = health["collection"]
+    else:
+        collection = None
+    if result["run_state"] in _RUN_FAILED:
+        result["collection_state"] = "failed"
+    elif collection == "incomplete" or result["incomplete_rooms"]:
+        result["collection_state"] = "partial"
+    elif collection == "ok" or result["collected_at"] is not None:
+        result["collection_state"] = "ok"
+    return result
+
+
+def _snapshot_pipeline(view, cfg):
+    """``(status, complete)``: the snapshot's own part of the status (data times, room fetch states, last
+    recorded run, analysis queues); ``complete`` is False when a read failed or was interrupted."""
+    complete = True
+    now = view.meta["generated_at"]
+    result = {"observed_at": now, "collected_at": None, "collection_state": "unknown",
+              "incomplete_rooms": 0, "run_at": None, "run_state": "unknown",
+              "analysis_state": "unknown", "analysis_pending": 0, "analysis_failed": 0,
+              "analysis_oldest_age_s": None}
+    try:
+        row = view.db.execute(
+            "SELECT MAX(last_complete_fetch),"
+            " SUM(CASE WHEN fetch_state='incomplete' THEN 1 ELSE 0 END)"
+            " FROM patients WHERE COALESCE(is_archived,0)=0").fetchone()
+        if row is not None:
+            result["collected_at"] = _finite_time(row[0])
+            result["incomplete_rooms"] = int(row[1] or 0)
+        # Collection runs are the tick/init/deep rows. A row still open in the static copy
+        # died with the writer, which the next open already records as crashed. A "partial"
+        # run may be notification trouble alone, so only the rooms' fetch states mark a partial
+        # collection here.
+        run = view.db.execute(
+            "SELECT status, finished_at FROM runs WHERE status IS NOT NULL AND status != 'running'"
+            " ORDER BY run_id DESC LIMIT 1").fetchone()
+        if run is not None:
+            result["run_state"] = run[0] if type(run[0]) is str and len(run[0]) <= 32 else "unknown"
+            result["run_at"] = _finite_time(run[1])
+    except (sqlite3.Error, ValueError, TypeError, KeyError):
+        complete = False
+    try:
+        if cfg is not None:
+            import operational_progress
+            progress = operational_progress.pipeline_progress(view.db, cfg, now=now)
+            if progress.get("status") == "recorded":
+                queues = progress["queues"]
+                backlog = sum(queues[stage]["pending"] for stage in ("arrival", "backfill"))
+                # Jobs retired by a person's approval stay failed rows but need no action: not a fault.
+                failed = sum(queues[stage]["failed"] - queues[stage].get("retired", 0) + queues[stage]["unknown"]
+                             for stage in ("arrival", "backfill"))
+                ages = [queues[stage]["oldest_acquired_age_s"]
+                        for stage in ("arrival", "backfill")
+                        if type(queues[stage]["oldest_acquired_age_s"]) in (int, float)]
+                result["analysis_pending"] = backlog
+                result["analysis_failed"] = failed
+                result["analysis_oldest_age_s"] = max(ages) if ages else None
+                # Processing switched off, or kept on with no reader of its results (summary and loop
+                # off): the held jobs are not run on purpose, so they are neither a stall nor a fault.
+                if not progress.get("enabled", True) or progress.get("semantic_results_consumed") is False:
+                    result["analysis_state"] = "disabled"
+                elif failed:
+                    result["analysis_state"] = "attention"
+                elif backlog:
+                    result["analysis_state"] = "busy"
+                else:
+                    result["analysis_state"] = "ok"
+    except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError):
+        complete = False
+    return result, complete
 
 
 def _signal_counts(view):
@@ -1680,7 +1876,9 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
         column = {"project_ids": list(projects),
                   "column_state": "unknown_room" if not rooms else "ok" if projects else "no_access"}
     if not projects:
-        return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False,
+        empty = {"pipeline": _pipeline_status(view)} if cursor is None and replies_cursor is None else {}
+        return {"snapshot": view.meta, **empty, "items": [], "next_cursor": None,
+                "replies": [], "replies_truncated": False,
                 "replies_next_cursor": None, **column}
     # A filter or a linked pair may contain only old posts. Keep selective room
     # scans for them instead of walking the entire global time index.
@@ -1728,7 +1926,10 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     replies = [build(row) for row in reply_rows]
     for row, message in zip(reply_rows, replies):
         message["reply_card"] = excerpts.get((row["project_id"], row["parent_id"]))
-    return {"snapshot": view.meta, "items": messages, "next_cursor": next_cursor,
+    first_page = cursor is None and replies_cursor is None
+    pipeline = {"pipeline": _pipeline_status(view)} if first_page else {}
+    return {"snapshot": view.meta, **pipeline, "items": messages,
+            "next_cursor": next_cursor,
             "replies": replies, "replies_truncated": replies_next_cursor is not None,
             "replies_next_cursor": replies_next_cursor, **column}
 

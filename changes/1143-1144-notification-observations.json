@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "期限超過通知の時刻判定と保留通知の読取り失敗を修正",
+  "summary": "期限超過タスクの通知で、日付と時刻を別々に読み取るため日付またぎの瞬間に判定がずれる問題を修正しました。あわせて、送信結果が不明な通知の保留一覧を読めないときに「保留なし」と区別できない問題を修正し、読取り失敗を管理者向けのシステム通知で明示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "日付と時刻は1回の時計読取りから求めるため、深夜0時前後でも同じ観測時点の組で判定します。",
+    "保留一覧の読取りに失敗したときは notification_holds_unreadable のシステム通知を出します。通知にはパスや例外文を含めません。",
+    "台帳を持たない画面では保留通知の確認対象がないため、この通知は出ません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_tasks.py",
+    "mcs/homecare/core/homecare_notifications.py",
+    "mcs/ops/local_chat/local_chat_notifications.py",
+    "tests/homecare/test_scan_1143_1144.py"
+  ]
+}

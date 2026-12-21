@@ -370,6 +370,117 @@ def test_confirmation_survives_totals_counts_groups_and_drops_on_dates_and_days(
     assert dropped["period_confirmed_at"] is None and dropped["period_confirmed_by"] is None
 
 
+def test_period_confirmation_follows_drugs_across_reordering_but_not_an_exchange(ledger):
+    """剤移動で行順だけが変わっても確定を保ち、薬ごとの期間の入れ替えでは落とす。"""
+    db, actor, pid = ledger
+    first = _rp_line("合成錠A", 1, drug_code="690000001", started_on="2026-12-01", ended_on="2026-12-14")
+    second = _rp_line("合成錠B", 2, drug_code="690000002", started_on="2026-12-15", ended_on="2026-12-28")
+    made = rx.create(db, _new(pid, [first, second]), actor=actor)
+    rid = made["prescription_id"]
+    confirmed = rx.confirm_periods(db, rid, expected_version=1, actor=actor, registry=REGISTRY)
+    reordered = [dict(second, rp_no=1), dict(first, rp_no=2)]
+    kept = rx.update(db, rid, {"lines": reordered, "prep_groups": [], "mixes": []},
+                     expected_version=confirmed["version"], actor=actor)
+    assert kept["period_confirmed_at"] == confirmed["period_confirmed_at"]
+    exchanged = [dict(second, rp_no=1, started_on=first["started_on"], ended_on=first["ended_on"]),
+                 dict(first, rp_no=2, started_on=second["started_on"], ended_on=second["ended_on"])]
+    dropped = rx.update(db, rid, {"lines": exchanged, "prep_groups": [], "mixes": []},
+                        expected_version=kept["version"], actor=actor)
+    assert dropped["period_confirmed_at"] is None and dropped["period_confirmed_by"] is None
+
+
+def test_period_matching_does_not_trust_a_removed_product_code():
+    """通常の訂正入力はコード必須だが、照合自身もコード消失を同名のまま信用しない。"""
+    coded = {"drug_name": "合成錠A", "code_system": "mhlw_medicine", "drug_code": "690000001",
+             "started_on": "2026-12-01", "ended_on": "2026-12-14", "days": 14,
+             "usage": "合成朝食後", "line_kind": "regular", "timings": ["morning"], "per_day": 1,
+             "direction": {}}
+    uncoded = {**coded, "code_system": "", "drug_code": ""}
+    assert not rx._same_periods([coded], [uncoded])
+    # 逆方向（コードのない過去行をコード付きへ転記する）は同名なら同じ薬として追える。
+    assert rx._same_periods([uncoded], [coded])
+
+
+def test_period_confirmation_distinguishes_repeated_courses_of_one_product(ledger):
+    """同じ薬が朝・夕の別経過で並ぶときも、期間の付け替えを確定済みのままにしない。"""
+    db, actor, pid = ledger
+
+    def course(usage, timing, rp_no, started, ended):
+        return _rp_line("合成同一錠", rp_no, drug_code="690000009", usage=usage, timings=[timing],
+                        started_on=started, ended_on=ended)
+
+    morning = course("合成朝食後", "morning", 1, "2026-12-01", "2026-12-14")
+    evening = course("合成夕食後", "evening", 2, "2026-12-15", "2026-12-28")
+    made = rx.create(db, _new(pid, [morning, evening]), actor=actor)
+    rid = made["prescription_id"]
+    confirmed = rx.confirm_periods(db, rid, expected_version=1, actor=actor, registry=REGISTRY)
+    reordered = [dict(evening, rp_no=1), dict(morning, rp_no=2)]
+    kept = rx.update(db, rid, {"lines": reordered, "prep_groups": [], "mixes": []},
+                     expected_version=confirmed["version"], actor=actor)
+    assert kept["period_confirmed_at"] == confirmed["period_confirmed_at"]
+    exchanged = [dict(evening, rp_no=1, started_on=morning["started_on"], ended_on=morning["ended_on"]),
+                 dict(morning, rp_no=2, started_on=evening["started_on"], ended_on=evening["ended_on"])]
+    dropped = rx.update(db, rid, {"lines": exchanged, "prep_groups": [], "mixes": []},
+                        expected_version=kept["version"], actor=actor)
+    assert dropped["period_confirmed_at"] is None and dropped["period_confirmed_by"] is None
+
+
+def test_period_confirmation_distinguishes_doses_of_one_product_and_usage(ledger):
+    """同じ薬・同じ用法で用量だけが違う剤の期間を入れ替えたら確定を外し、期間を変えない量の訂正では保つ。"""
+    db, actor, pid = ledger
+
+    def course(amount, rp_no, started, ended):
+        return _rp_line("合成同一錠", rp_no, amount=amount, drug_code="690000009",
+                        started_on=started, ended_on=ended)
+
+    one = course("1", 1, "2026-12-01", "2026-12-14")
+    two = course("2", 2, "2026-12-15", "2026-12-28")
+    made = rx.create(db, _new(pid, [one, two]), actor=actor)
+    rid = made["prescription_id"]
+    confirmed = rx.confirm_periods(db, rid, expected_version=1, actor=actor, registry=REGISTRY)
+    three = course("3", 2, two["started_on"], two["ended_on"])
+    corrected = rx.update(db, rid, {"lines": [one, three], "prep_groups": [], "mixes": []},
+                          expected_version=confirmed["version"], actor=actor)
+    assert corrected["period_confirmed_at"] == confirmed["period_confirmed_at"]
+    exchanged = [dict(one, started_on=three["started_on"], ended_on=three["ended_on"]),
+                 dict(three, started_on=one["started_on"], ended_on=one["ended_on"])]
+    dropped = rx.update(db, rid, {"lines": exchanged, "prep_groups": [], "mixes": []},
+                        expected_version=corrected["version"], actor=actor)
+    assert dropped["period_confirmed_at"] is None and dropped["period_confirmed_by"] is None
+
+
+def test_period_confirmation_tells_apart_one_code_under_two_names():
+    """同じ薬品コードで薬品名が違う2経過の期間を入れ替えたら、期間確認を残さない。"""
+    def course(name, started, ended):
+        return {"drug_name": name, "code_system": "mhlw_medicine", "drug_code": "690000009",
+                "started_on": started, "ended_on": ended, "days": 14, "usage": "合成朝食後",
+                "line_kind": "regular", "timings": ["morning"], "per_day": 1, "direction": {}}
+
+    first = course("合成名錠N1", "2026-12-01", "2026-12-14")
+    second = course("合成名錠N2", "2026-12-15", "2026-12-28")
+    assert rx._same_periods([first, second], [second, first])
+    exchanged = [dict(first, started_on=second["started_on"], ended_on=second["ended_on"]),
+                 dict(second, started_on=first["started_on"], ended_on=first["ended_on"])]
+    assert not rx._same_periods([first, second], exchanged)
+
+
+def test_period_confirmation_ignores_a_total_only_correction_of_a_topical_drug():
+    """外用薬の分量は総量なので、同じ外用薬・用法の2剤で総量だけを直しても期間確認を残す。内服の1日量は区別する。"""
+    def course(form, amount, started, ended):
+        return {"drug_name": "合成外用剤", "code_system": "mhlw_medicine", "drug_code": "690000010",
+                "started_on": started, "ended_on": ended, "days": 14, "usage": "合成患部塗布",
+                "line_kind": "topical" if form == "3" else "regular", "timings": [], "per_day": None,
+                "direction": {"form": form, "form_name": "", "code": "0X0XXXXXXXXX0000", "edition": "20251101",
+                              "supplements": []},
+                "dosage": {"amount": amount, "unit": "g", "potency": "1", "standard_unit": "", "conversion": "",
+                           "portions": [], "single": ""}}
+
+    for form, kept in (("3", True), ("1", False)):
+        before = [course(form, "10", "2026-12-01", "2026-12-14"), course(form, "20", "2026-12-15", "2026-12-28")]
+        corrected = [course(form, "20", "2026-12-01", "2026-12-14"), course(form, "10", "2026-12-15", "2026-12-28")]
+        assert rx._same_periods(before, corrected) is kept, form
+
+
 # ---- 2.8: update の引継ぎ4通りと stale_client ----
 
 def test_update_carries_groups_requires_both_keys_and_refuses_a_stale_screen(ledger):

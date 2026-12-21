@@ -139,6 +139,7 @@ function overviewCards(data) {
     ["渡した記録がない発行先", observedCount(output.issued_without_handover)]];
   const count = [["未確認", countLink(notices.open, "件", "今日の画面でお知らせを確認する", () => setScreen("today", {focusNotices: true}))],
     ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
+  if (notices.unavailable) count.push(["取得できなかったモジュール", observedCount(notices.unavailable)]);
   return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), noNext, noTeam, stale]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
       el("h4", "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}, data.date),
@@ -283,6 +284,11 @@ function mcsStatsCards(data) {
       ["締めた日", "days", "日"], ["確認済み", "confirmed"], ["担当あり", "assigned"], ["保留", "deferred"],
       ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
       ["読取不能な記録", "malformed"]]));
+  // A failed module read names itself in the counts; its missing numbers must not read as zeros or absent tables.
+  const unreadable = Array.isArray(c.unavailable_modules) ? c.unavailable_modules : [];
+  if (unreadable.length) {
+    grid.prepend(el("p", `取得できなかった集計があります: ${unreadable.map(row => row.label || row.module).join("、")}。そのモジュールの項目は集計できていません。`, "state-note card-wide", {role: "status"}));
+  }
   return grid;
 }
 

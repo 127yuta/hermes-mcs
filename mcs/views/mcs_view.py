@@ -50,6 +50,8 @@ def _attachment_reason(value):
 
 class View:
     def __init__(self, path):
+        # Where this copy was opened from: only the root's own published copy pairs with its collector's health.
+        self.path = str(path)
         self.reader = LedgerReader(str(path))
         self.db = self.reader.db
         try:

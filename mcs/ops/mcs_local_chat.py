@@ -301,6 +301,16 @@ def _generation_meta(snapshot):
     return meta
 
 
+def _generation_tag(result):
+    """The probe's validator: the generation, and the status line when the answer carries one, so a
+    collection failure that publishes no new generation still reaches a screen left open."""
+    pipeline = result.get("pipeline")
+    if pipeline is None:
+        return result["generation_id"]
+    digest = hashlib.sha256(json.dumps(pipeline, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return result["generation_id"] + "." + digest[:16]
+
+
 _NO_LAUNCH_SCOPE = object()
 
 
@@ -429,7 +439,10 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     if route == "generation":
         if project is not None or message is not None or cursor or text:
             raise ValueError("bad_arguments")
-        return _generation_meta(snapshot)
+        meta = _generation_meta(snapshot)
+        # Times, counts and state labels only: the probe stays free of patient data.
+        pipeline = local_chat_view.probe_pipeline_status(meta["generation_id"], lambda: View(snapshot), snapshot)
+        return meta if pipeline is None else {**meta, "pipeline": pipeline}
     if route in ("summaries", "followups", "board", "facility-board", "digest"):
         if project is not None or message is not None or text or (route == "digest" and cursor):
             raise ValueError("bad_arguments")
@@ -1465,7 +1478,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             # The catalogue routes and the generation probe carry no patient record.
             if route in ("sections", "drugs", "drug-search", "generation") or self._recorded(route, query, result):
                 if route == "generation":
-                    etag = '"' + result["generation_id"] + '"'
+                    etag = '"' + _generation_tag(result) + '"'
                     if etag_matches(self.headers.get("If-None-Match"), etag):
                         self._send(304, b"", "text/plain; charset=utf-8", (("ETag", etag),))
                     else:

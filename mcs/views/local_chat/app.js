@@ -219,6 +219,8 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   state.snapshotReady = true; state.awaitingFirstSnapshot = false;
   if (typeof hc !== "undefined") hc.snapshotReady = true;
   if (Array.isArray(data.warnings)) state.snapshotWarnings = data.warnings;
+  // The collection/analysis freshness the answer carries belongs to its snapshot generation.
+  if (data.pipeline && typeof data.pipeline === "object") state.pipeline = data.pipeline;
   snapshotNote();
   return data;
 }
@@ -251,6 +253,27 @@ const STALE_BAND_S = 3600 + 2 * 600;
 function staleBand() {
   return el("p", null, "stale-band", {role: "status", hidden: true});
 }
+// Where a new arrival is stuck: the collection (MCS取得), the analysis (要約などの処理) or the
+// screen's own data (表示データ). Only trouble raises a line; a healthy pipeline shows nothing.
+function pipelineWarnings() {
+  const p = state.pipeline;
+  if (!p || typeof p !== "object") return [];
+  const out = [];
+  const at = time => Number.isFinite(time) ?
+    fmt(time, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
+  if (p.collection_state === "failed") {
+    out.push(`MCSの取得に失敗しています${p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : ""}。新着は届き次第反映されます。`);
+  } else if (p.collection_state === "partial") {
+    out.push(`MCSの一部の部屋を取得できていません${p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : ""}。`);
+  }
+  if (p.analysis_state === "attention") {
+    out.push("要約などの処理で失敗または状態不明のものがあります。本文は投稿から開けます。");
+  } else if (p.analysis_state === "busy" && p.analysis_pending > 0 && Number.isFinite(p.analysis_oldest_age_s) && p.analysis_oldest_age_s > 2 * 3600) {
+    // A disabled analysis still reports what waited before it stopped; that is no stall.
+    out.push(`要約などの処理が滞留しています（最長${ageText(p.analysis_oldest_age_s)}）。本文は投稿から開けます。`);
+  }
+  return out;
+}
 function syncStaleBands(ageSeconds) {
   // The list's band leads its controls, which move with the list between the sidebar and the directory.
   const list = $("directory-tools");
@@ -262,12 +285,22 @@ function syncStaleBands(ageSeconds) {
     band.hidden = !text;
   }
 }
+function syncPipelineBand() {
+  // Pipeline trouble belongs to the snapshot as a whole, not to one list. Keep it in the
+  // workspace itself: a phone reading one chat column hides the sidebar and often the header.
+  const band = $("pipeline-band");
+  if (!band) return;
+  const text = pipelineWarnings().join("\n");
+  if (band.textContent !== text) band.textContent = text;
+  band.hidden = !text;
+}
 // Keep freshness warnings on the refresh control. Format the full timestamp and
 // coverage notes only for a reader who has opened the patient background.
 function snapshotNote() {
   if (state.snapshotAt == null) return;
   const ageSeconds = Date.now() / 1000 - state.snapshotAt;
   syncStaleBands(ageSeconds);
+  syncPipelineBand();
   const refresh = $("refresh"), stale = ageSeconds > 30 * 60;
   if (!refresh) return;
   refresh.classList.toggle("stale", stale);
@@ -283,16 +316,21 @@ function snapshotNote() {
   if (note.textContent !== text) note.textContent = text;
 }
 globalThis.setInterval?.(snapshotNote, 60000);
-// The generation probe is the only periodic snapshot read: it carries no patient data and, when the generation is unchanged,
-// the server answers 304 without reading any patient's rows. A changed generation refreshes only the open snapshot-backed place.
+// The generation probe is the only periodic snapshot read: it carries no patient data and, when neither the generation nor
+// its status line changed, the server answers 304. A changed generation refreshes only the open snapshot-backed place; a
+// changed status line alone (a failed collection publishes no new generation) only redraws the pipeline band.
 // The notification poll (notifications.js) is the other periodic read, only while a signed-in staff member's notifications
 // are on: every 15 s while the reader is active, less often when idle or in the background.
 let pendingSnapshotGeneration = null, generationCheckBusy = false, generationCheckRunning = null;
+// The validator of the last probe answer for the shown generation, status line included.
+let shownGenerationTag = null;
 async function generationProbe() {
-  let data;
+  let data, tag = "";
+  const asked = state.generation;
   try {
     data = await api("generation", {}, {
-      ifNoneMatch: state.generation ? `"${state.generation}"` : "",
+      ifNoneMatch: asked ? (shownGenerationTag?.generation === asked ? shownGenerationTag.tag : `"${asked}"`) : "",
+      onEtag: value => {tag = value;},
       signal: globalThis.AbortSignal?.timeout ? AbortSignal.timeout(15000) : null,
     });
   } catch (error) {
@@ -301,6 +339,24 @@ async function generationProbe() {
   }
   if (data === null) return null;
   if (!data?.generation_id) throw new Error("generation_unavailable");
+  // Same generation, newer status line: only the band follows; nothing the reader holds moves.
+  // A newer generation keeps no validator until it is adopted, so the probe keeps reporting it.
+  if (asked && data.generation_id === asked && state.generation === asked) {
+    if (tag) shownGenerationTag = {generation: asked, tag};
+    if (data.pipeline && typeof data.pipeline === "object") {
+      state.pipeline = data.pipeline;
+      syncPipelineBand();
+    }
+  } else if (asked && data.generation_id !== asked && state.generation === asked && state.pipeline
+             && data.pipeline && typeof data.pipeline === "object"
+             && (data.pipeline.collection_state === "failed" || state.pipeline.collection_state === "failed")) {
+    // A newer generation is held back (the reader is in older posts) and the collector failed or recovered
+    // since: the collector's state is current whatever generation is shown, so the band follows it. The
+    // shown data's own facts (times, rooms, analysis) stay those of the shown generation until adopted.
+    const {collection_state, run_state, run_at} = data.pipeline;
+    state.pipeline = {...state.pipeline, collection_state, run_state, run_at};
+    syncPipelineBand();
+  }
   return data;
 }
 function dirtyInput(input) {
@@ -350,6 +406,8 @@ function usePendingSnapshot() {
   state.generation = pendingSnapshotGeneration.generation_id;
   state.snapshotAt = pendingSnapshotGeneration.generated_at;
   state.snapshotWarnings = [];
+  // The freshness facts belonged to the read that carried them; the next read names them again.
+  state.pipeline = null;
   pendingSnapshot(null);
   snapshotNote();
   // The chat deck forgets the previous generation's cursors and closed columns; saved posts stay as references.
@@ -361,6 +419,7 @@ async function checkSnapshotGeneration() {
   generationCheckBusy = true;
   generationCheckRunning = (async () => {
     const initial = state.generation, screen = hc.view;
+    let adopt = false;
     try {
       // A staff member can be working only in the ledger, with no snapshot open yet.
       if (!initial) {
@@ -374,28 +433,43 @@ async function checkSnapshotGeneration() {
       pendingSnapshot(latest);
       if (typeof pollNotifications === "function") pollNotifications({force: true});
       if (document.hidden || screen !== hc.view || readingSnapshot()) return;
+      adopt = true;
+    } catch {
+      // A failed probe cannot replace open data. The next tick uses the current ETag.
+      return;
+    } finally {
+      // The probe ends here. The screen reads below run outside the busy window,
+      // so a check they start never waits on the very run that started them.
+      generationCheckBusy = false;
+      generationCheckRunning = null;
+    }
+    if (!adopt) return;
+    try {
       if (hc.mode === "today" || hc.mode === "summary") await setScreen(hc.mode);
       else if (hc.mode === "patients" && hc.patientView === "mcs") {
         await setScreen("patients", {view: "mcs", project: state.project});
       }
       // A ledger-backed screen stays put. The next full navigation can take the update.
-    } catch {
-      // A failed probe cannot replace open data. The next tick uses the current ETag.
-    }
+    } catch { /* the next probe or the reader's own retry reads again */ }
   })();
-  try {await generationCheckRunning;}
-  finally {generationCheckBusy = false; generationCheckRunning = null;}
+  return generationCheckRunning;
 }
 const pollSnapshotGeneration = async () => {
   const screen = hc.view;
   await checkSnapshotGeneration();
-  if (screen === hc.view && hc.mode === "chats" && pendingSnapshotGeneration && typeof refreshPublishedChat === "function") {
+  if (screen !== hc.view || hc.mode !== "chats") return;
+  if (pendingSnapshotGeneration && typeof refreshPublishedChat === "function") {
     await refreshPublishedChat();
   }
+  // Columns whose first page failed while the screen was away read again on return.
+  if (typeof chatRetryFailedVisible === "function") chatRetryFailedVisible();
 };
 globalThis.setInterval?.(pollSnapshotGeneration, 60000);
 document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
 globalThis.addEventListener?.("online", () => {if (!document.hidden) pollSnapshotGeneration();});
+// A window focus without a visibility change (a second monitor, the app switcher) is the
+// same return: the cheap probe decides whether anything reads again.
+globalThis.addEventListener?.("focus", () => {if (!document.hidden) pollSnapshotGeneration();});
 // The room's own heading (same names carry facility and ID; group rooms their group name).
 const patientTitle = patient => patient.is_group && !patient.group_name && patient.patient_name
   ? patient.patient_name : patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
@@ -1309,11 +1383,14 @@ function postHasSummary(row) {
     (row.summary_lines?.some(line => line.trim()) || row.summary_zones?.some(zone => zone.items?.some(item => item.text?.trim())));
 }
 function postAwaitingSummary(row) {
+  // A full body whose summary is still being prepared: the post itself already shows,
+  // marked as in preparation — distinct from a body never fetched or a failed read.
   return row.summary_state === "pending" && row.body_state === "full" &&
     Boolean(row.body_complete && row.body_text?.trim());
 }
 function postPreview(row) {
-  // Pending can include queued work. Show the source, never an unfinished extraction.
+  // The opening lines stand in for the summary until it is ready. The closed
+  // original disclosure still holds the full text; nothing here is a classification.
   const progress = chip("要約準備中", "info");
   progress.title = "要約ができるまで原文の冒頭を表示します";
   return el("span", null, "post-preview", progress, el("span", "原文の冒頭", "sr-only"),

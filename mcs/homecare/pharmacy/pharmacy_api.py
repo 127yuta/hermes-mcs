@@ -638,9 +638,101 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
         # Preview is a read with a POST body. Keep the scope check and the comparison on one snapshot.
         if op == "prescription.preview" and not db.in_transaction:
             with read_snapshot(db):
+                _require_write_scope(db, op, body, ctx.allowed)
                 return spec["handler"](db, body, op, ctx)
-        return spec["handler"](db, body, op, ctx)
+        if allowed is None or not spec["transactional"]:
+            _require_write_scope(db, op, body, ctx.allowed)
+            return spec["handler"](db, body, op, ctx)
+        # A restricted launch checks the scope in the write's own transaction; the handler's transaction joins
+        # it, so an unlink committed between the check and the write cannot let the write reach that patient.
+        with transaction(db):
+            _require_write_scope(db, op, body, ctx.allowed)
+            return spec["handler"](db, body, op, ctx)
     raise ValueError("bad_request")
+
+
+# ---- write-side launch scope (#1206 item 4): no write reaches a patient outside the launch scope ----
+
+# Write ops that name their patient indirectly, through a record id in the body or its ``values``:
+# ``op -> ((key, table, column, nested), ...)``, resolved with the same ``require_row_patient_scope``
+# the reads use. The tables and columns are fixed literals here, never request input.
+_WRITE_ROW_REFS = {
+    "external-visit.accompany": (("id", "external_visits", "external_id", False),),
+    "visit-record.create": (("visit_id", "visits", "visit_id", True),),
+    "visit-record.update": (("id", "pharmacy_visit_records", "record_id", False),),
+    "visit-record.confirm": (("id", "pharmacy_visit_records", "record_id", False),),
+    "visit-record.correct": (("id", "pharmacy_visit_records", "record_id", False),),
+    "report.draft": (("record_id", "pharmacy_visit_records", "record_id", False),),
+    "report.confirm": (("id", "pharmacy_reports", "report_id", False),),
+    "report.provided": (("id", "pharmacy_reports", "report_id", False),),
+    "care-plan-document.issue": (("plan_id", "pharmacy_care_plans", "plan_id", False),),
+    "care-plan.update": (("id", "pharmacy_care_plans", "plan_id", False),),
+    "care-plan.confirm": (("id", "pharmacy_care_plans", "plan_id", False),),
+    "care-plan.revise": (("id", "pharmacy_care_plans", "plan_id", False),),
+    "cooperation/case.update": (("id", "pharmacy_cooperation_cases", "case_id", False),),
+    "cooperation/contact.update": (("id", "pharmacy_cooperation_direct_contacts", "contact_id", False),),
+    "cooperation/incident.update": (("id", "pharmacy_cooperation_incidents", "incident_id", False),),
+    "prescription.create": (("copied_from", "pharmacy_prescriptions", "prescription_id", True),),
+    "prescription.update": (("id", "pharmacy_prescriptions", "prescription_id", False),),
+    "prescription.void": (("id", "pharmacy_prescriptions", "prescription_id", False),
+                          ("superseded_by", "pharmacy_prescriptions", "prescription_id", False)),
+    "prescription.restore": (("id", "pharmacy_prescriptions", "prescription_id", False),),
+    "prescription.confirm-periods": (("id", "pharmacy_prescriptions", "prescription_id", False),),
+    "prescription.copy-text": (("id", "pharmacy_prescriptions", "prescription_id", False),),
+    "coverage.update": (("id", "pharmacy_patient_coverages", "coverage_id", False),),
+    "count-exception.update": (("id", "pharmacy_count_exceptions", "exception_id", False),),
+    "count-exception.end": (("id", "pharmacy_count_exceptions", "exception_id", False),),
+    "supply.adjust": (("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),),
+    "supply.clear": (("id", "pharmacy_supply_adjustments", "adjustment_id", False),),
+    "episode.create": (("visit_id", "visits", "visit_id", True),),
+    "episode.update": (("id", "pharmacy_visit_episodes", "episode_id", False),),
+    "work_item.create": (("episode_id", "pharmacy_visit_episodes", "episode_id", True),),
+    "work_item.update": (("id", "pharmacy_work_items", "work_item_id", False),),
+    "work_item.assign": (("id", "pharmacy_work_items", "work_item_id", False),),
+}
+
+# Writes that rewrite rows across the whole office whatever patient they started from: a source merge
+# or backfill rewrites the prescriptions of every patient, in scope or not. They cannot be partial,
+# so a restricted launch refuses them entirely — the same answer as the office-wide copy-out documents.
+_OFFICE_WIDE_WRITES = frozenset({"source.merge", "source.unmerge", "source.backfill"})
+
+
+def _lenient_id(value):
+    """The id if it parses as a record id, else None; malformed ids are the domain's own validation answer."""
+    try:
+        return _id(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def _require_write_scope(db, op, body, allowed):
+    """Refuse a write that targets a patient outside the launch scope with ``project_not_allowed`` (#1206).
+
+    The write mirror of the reads' central guard: direct keys (``patient``/``patient_id`` in the body or
+    its ``values``, plus the building pair's ``patient_a``/``patient_b``) are checked in one scan, and
+    record-id references resolve their row's patient through ``require_row_patient_scope`` before the
+    handler runs — however the rest of the request is shaped. Ids that are missing or malformed are
+    skipped here; the endpoint's own validation answers those. The whole office (``allowed`` None) is
+    never refused, and reference-data ops (drug adoption, usage presets) carry no patient key at all."""
+    if allowed is None or not isinstance(body, dict):
+        return
+    if op in _OFFICE_WIDE_WRITES:
+        raise ValueError("project_not_allowed")
+    homecare_links.require_params_in_scope(db, allowed, body)
+    values = body.get("values")
+    if isinstance(values, dict):
+        homecare_links.require_params_in_scope(db, allowed, values)
+    for key in ("patient_a", "patient_b"):
+        patient_id = _lenient_id(body.get(key))
+        if patient_id is not None:
+            homecare_links.require_patient_scope(db, patient_id, allowed)
+    for key, table, column, nested in _WRITE_ROW_REFS.get(op, ()):
+        source = values if nested else body
+        if not isinstance(source, dict):
+            continue
+        row_id = _lenient_id(source.get(key))
+        if row_id is not None:
+            homecare_links.require_row_patient_scope(db, table, column, row_id, allowed)
 
 
 def _check_episode_body(body, *fields):

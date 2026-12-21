@@ -861,14 +861,21 @@ def _read_patients(db, params, ctx):
                                    or not params.get("q", "").strip()):
         raise ValueError("bad_arguments")
     unlinked = params.get("link") == "unlinked"
+    mcs_unavailable = False
     if choices:
         linked = links.current(db, allowed=ctx.allowed) if unlinked else {}
     else:
         try:
             rooms = ctx.mcs_patients()
+            if rooms is None:
+                raise ValueError("mcs rooms unavailable")
         except (OSError, sqlite3.Error, ValueError):
-            # The local directory remains available even before the first publication.
-            rooms = []
+            # Before the first publication ``mcs_patients`` returns an empty list, so landing here means
+            # the rooms could not be read at all. An empty list would mark every channel inactive and show
+            # each linked patient as on hold; ``None`` skips the observation-dependent holds instead, and
+            # the response says the rooms are unconfirmed (#1216).
+            rooms = None
+            mcs_unavailable = True
         linked, paused = links.directory_links(db, rooms=rooms, allowed=ctx.allowed)
     patient_id = _id(params["id"]) if choices and "id" in params else None
     visible = None
@@ -888,10 +895,14 @@ def _read_patients(db, params, ctx):
     if choices:
         return records.page(lambda limit, offset: list(islice(eligible, offset, offset + limit)), params, size=30)
     upcoming = visits.next_planned(db, visits.site_today())
-    return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"]),
-                       **({"mcs_state": "on_hold" if row["patient_id"] in paused else "out_of_scope"}
-                          if row["patient_id"] in linked and linked[row["patient_id"]] is None else {})}
-                      for row in eligible]}
+    result = {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"]),
+                         **({"mcs_state": "on_hold" if row["patient_id"] in paused else "out_of_scope"}
+                            if row["patient_id"] in linked and linked[row["patient_id"]] is None else {})}
+                        for row in eligible]}
+    if mcs_unavailable:
+        # The link states above are the ledger's decisions alone, unverified against the MCS rooms.
+        result["mcs_unavailable"] = True
+    return result
 
 
 def _register_sections(db, ctx, patient_id, *, visits_only=False):

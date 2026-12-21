@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "事業所統計で読めなかった集計を明示する",
+  "summary": "事業所統計で、職種モジュールの集計の読取りに失敗すると、その項目が理由なく消える問題を修正しました。テーブルがまだ無い古い台帳だけは従来どおり項目を省略し、ロック・破損・スキーマ不一致などの失敗では、取得できなかったモジュール名を画面に表示します。取得できたモジュールの数値は従来どおり表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "no such table だけを古い台帳として扱い、それ以外の SQLite の読取り失敗は unavailable_modules として応答に載せます。",
+    "画面には「取得できなかった集計があります」とモジュール名を表示し、失敗したモジュールの項目が0件や未導入に見えないようにしました。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_statistics.py",
+    "mcs/views/local_chat/statistics.js",
+    "tests/homecare/test_scan_1216_1221.py"
+  ]
+}

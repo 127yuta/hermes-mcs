@@ -43,7 +43,7 @@ def _queue():
             "due_by_schedule": 0, "retry_wait": 0, "schedule_unknown": 0,
             "oldest_age_s": None, "oldest_enqueued_at": None,
             "oldest_acquired_at": None, "oldest_acquired_age_s": None,
-            "acquisition_time_unknown": 0}
+            "acquisition_time_unknown": 0, "retired": 0}
 
 
 def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
@@ -88,8 +88,13 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
 
     queues = {stage: _queue() for stage in _STAGES}
     db.create_function("_mcs_progress_cohort", 2, classify, deterministic=True)
+    # A retired job carries reason_code; a supported older snapshot (v8) has no such column and
+    # no retired jobs, so its count is 0 there instead of losing the whole queue read.
+    retired = ("SUM(CASE WHEN state='failed' AND kind='semantic'"
+               " AND reason_code IS 'semantic_retired' THEN 1 ELSE 0 END)")
     try:
-        for row in db.execute(f"""
+        try:
+            cursor = db.execute(query := f"""
             SELECT _mcs_progress_cohort(kind,payload) AS cohort,
               CASE WHEN state IN ('pending','failed','done') THEN state
                    ELSE 'unknown' END AS status, COUNT(*) AS count,
@@ -102,14 +107,23 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
               MIN(CASE WHEN state='pending' AND {numeric('m.first_seen')}
                        AND m.first_seen<=:now THEN m.first_seen END) AS acquired,
               SUM(CASE WHEN state='pending' AND {numeric('m.first_seen')}
-                       AND m.first_seen<=:now THEN 1 ELSE 0 END) AS acquired_known
+                       AND m.first_seen<=:now THEN 1 ELSE 0 END) AS acquired_known,
+              {retired} AS retired
             FROM fetch_jobs LEFT JOIN messages m ON fetch_jobs.state='pending'
               AND m.message_id=fetch_jobs.message_id AND m.project_id=fetch_jobs.project_id
             WHERE {scope} GROUP BY cohort,status
-        """, params):
+        """, params)
+        except sqlite3.OperationalError as error:
+            if "reason_code" not in str(error):
+                raise
+            cursor = db.execute(query.replace(retired, "0"), params)
+        for row in cursor:
             checkpoint()
             slot = queues[row["cohort"]]
             slot[row["status"]] = row["count"]
+            if row["status"] == "failed":
+                # Retired by a person's approval: counted as failed, but needs no investigation or retry.
+                slot["retired"] = row["retired"] or 0
             if row["status"] == "pending":
                 slot["due_by_schedule"] = row["due"]
                 slot["retry_wait"] = row["waiting"]

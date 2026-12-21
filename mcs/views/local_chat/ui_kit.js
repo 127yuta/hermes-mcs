@@ -717,6 +717,7 @@ function afterReconnect(missed) {
   // Re-read what failed while the server was away, unless that would move the reader or drop an entry.
   const editing = hasEditors(document.body) || pageDrafts.size;
   const automatic = !editing && !readingSnapshot();
+  // The chat deck re-reads in place: a full screen re-read would drop the columns' windows.
   if (automatic && hc.mode !== "chats") {
     hideConnectionBand();
     return Promise.resolve(rereadScreen()).catch(fail);
@@ -738,9 +739,11 @@ function afterReconnect(missed) {
     }, {current}).catch(fail);
   };
   connectionBand(editing ? "接続が戻りました。入力中の内容はそのまま残しています。" : "接続が戻りました。", again);
-  // A folded feed may not issue any post request until the reader opens it.
-  // Retire the offline-only button now and the notice on a successful read.
-  if (automatic) return refreshChatDeck().catch(fail);
+  // readingSnapshot cannot see a chat column's own scroll position. The deck's periodic check can:
+  // it adopts a newer generation only while no column is read back (chatReadingHistory) and
+  // retries by itself only the shown columns whose first page never loaded. A successful
+  // retry retires the notice; anything else keeps the explicit button.
+  if (automatic) return Promise.resolve(pollSnapshotGeneration()).catch(fail);
 }
 function rereadScreen() {
   $("error").hidden = true;
