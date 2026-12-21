@@ -132,8 +132,9 @@ def test_a_symlinked_queue_is_never_followed(ledger, tmp_path):
     outside.mkdir()
     (outside / "a.json").write_text("{}")
     os.utime(outside / "a.json", (NOW - CMD_INT_STALL_S - 60,) * 2)
-    (root / "cmd_int").symlink_to(outside, target_is_directory=True)
-    intake = health_report.command_intake_backlog(str(root / "cmd_int"), NOW, 5.0)
+    link = tmp_path / "spool"
+    link.symlink_to(outside, target_is_directory=True)
+    intake = health_report.command_intake_backlog(str(link), NOW, 5.0)
     assert intake["state"] == "unknown"
 
 

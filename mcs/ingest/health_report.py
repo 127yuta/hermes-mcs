@@ -1345,6 +1345,7 @@ def build_health(db, result: dict, status: str,
     # import never spends the SQL budget
     import extract_llm
     import notify_scope  # noqa: F401
+    import notify_spool
 
     extract_version = extract_llm.EXTRACT_VERSION
     now = time.time()
@@ -1360,6 +1361,11 @@ def build_health(db, result: dict, status: str,
     def remaining():
         return max(0.0, observation_end - time.monotonic())
 
+    # first, before the SQL sections can spend the window: a slow ledger is when a
+    # drain deadline leaves commands behind. A deadline's leftovers are a
+    # deferral; still queued past CMD_INT_STALL_S, repeated drains missed them.
+    command_intake = command_intake_backlog(
+        notify_spool.notify_dirs(notify_spool.data_root(db))["cmd_int"], now, remaining())
     notify = _notification_section(db, result, cfg, now, remaining)
     incomplete_parts = notify["incomplete_parts"]
     queue_rows = _queue_rows(db, remaining)
@@ -1395,17 +1401,12 @@ def build_health(db, result: dict, status: str,
         for relation in guards["relations"])
     backup = _backup_section(cfg, now)
     backup_bad = backup["state"] not in ("ok", "disabled")
-    import notify_spool
     ocr = ocr_health.attachment_ocr_health(notify_spool.data_root(db), cfg if checked else None, now,
                                            deadline=observation_end)
     watch = watcher_health(notify_spool.data_root(db), cfg if checked else None, now)
     access = access_log_health(notify_spool.data_root(db))
     access_bad = access["state"] != "ok"
     stall_marks["health_watch_bad_since"] = watch["bad_since"]
-    # commands a drain deadline left behind are a deferral; still queued past
-    # CMD_INT_STALL_S, repeated drains have missed them and intake is stalled
-    command_intake = command_intake_backlog(
-        notify_spool.notify_dirs(notify_spool.data_root(db))["cmd_int"], now, remaining())
     if command_intake["state"] == "stalled":
         stalls = [*stalls, "cmd_int_backlog_stalled"]
     ocr_bad = ocr_health.degrades_overall(ocr)
