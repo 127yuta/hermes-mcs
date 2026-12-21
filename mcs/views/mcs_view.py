@@ -247,8 +247,9 @@ class View:
             return False
         if not hasattr(self, "_chat_room_count"):
             self._chat_room_count = self.db.execute("SELECT count(*) FROM patients").fetchone()[0]
-        # Keep selective room scans for narrow scopes, even with many messages elsewhere.
-        return room_count * 2 >= self._chat_room_count > 0
+        # Use the global time index only for a strict majority. At half coverage the
+        # excluded rooms can still contain virtually all recent activity.
+        return room_count * 2 > self._chat_room_count > 0
 
     def _messages(self, kind, pid, limit, cursor, query, message_id, since, until, *, projects=(), chat_page=False,
                   selective=False):
