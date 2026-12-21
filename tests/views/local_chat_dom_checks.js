@@ -1055,7 +1055,7 @@ async function checkDisplayGaps() {
   // chat column hides the sidebar. The age-only bands of the list and today screen stay separate.
   run('state.pipeline = {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
   assert.equal(byId("pipeline-band").hidden, false);
-  assert.match(byId("pipeline-band").textContent, /MCSの取得に失敗しています/);
+  assert.match(byId("pipeline-band-text").textContent, /MCSの取得に失敗しています/);
   const markup = fs.readFileSync(require("node:path").join(require("node:path").dirname(process.argv[2]), "index.html"), "utf8");
   assert.match(markup, /<div id="pipeline-band"[^>]*hidden><p id="pipeline-band-text" role="status">/);
   assert.match(markup, /<button type="button" id="pipeline-band-close"[^>]*aria-label="この警告を閉じる"/);
@@ -1067,6 +1067,9 @@ async function checkDisplayGaps() {
   assert.equal(byId("pipeline-band").hidden, true, "a newer time of the same trouble keeps it closed");
   run('state.pipeline = {collection_state: "failed", collected_at: 1797000600, analysis_state: "attention", analysis_failed: 1}; snapshotNote()');
   assert.equal(byId("pipeline-band").hidden, false, "another kind of trouble shows the band again");
+  // Back to the closed combination after the band reappeared: the earlier close no longer applies.
+  run('state.pipeline = {collection_state: "failed", collected_at: 1797000600, analysis_state: "ok"}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, false, "a close is spent once the band has reappeared");
   run("dismissPipelineBand(); pipelineDismissed.at -= 25 * 3600 * 1000; snapshotNote()");
   assert.equal(byId("pipeline-band").hidden, false, "a closed band returns after a day");
   assert.doesNotMatch(JSON.stringify(run("pipelineDismissed")), /合成|患者|最終取得/, "only the kinds of trouble are kept");
@@ -1075,7 +1078,7 @@ async function checkDisplayGaps() {
   assert.doesNotMatch(byId("directory-tools").querySelector(".stale-band")?.textContent || "", /MCSの取得に失敗/);
   run('state.pipeline = {collection_state: "ok", analysis_state: "ok"}; snapshotNote()');
   assert.equal(byId("pipeline-band").hidden, true);
-  assert.equal(byId("pipeline-band").textContent, "");
+  assert.equal(byId("pipeline-band-text").textContent, "");
   // Adopting a new generation forgets the freshness facts of the reads before it.
   run('state.pipeline = {collection_state: "failed"}; pendingSnapshotGeneration = {generation_id: "g2", generated_at: 1797000000}; usePendingSnapshot()');
   assert.equal(run("state.pipeline"), null);
@@ -1096,7 +1099,7 @@ async function checkDisplayGaps() {
     assert.equal(run("state.generation"), "g", "the same generation stays shown");
     assert.equal(run("pendingSnapshotGeneration"), null, "nothing waits to be adopted");
     assert.equal(byId("pipeline-band").hidden, false, "the band shows the failure without a new generation");
-    assert.match(byId("pipeline-band").textContent, /MCSの取得に失敗しています/);
+    assert.match(byId("pipeline-band-text").textContent, /MCSの取得に失敗しています/);
     await run("checkSnapshotGeneration()");
     assert.deepEqual(probed.map(([url]) => url), ["api/generation?", "api/generation?"], "only the probe was read");
     assert.equal(probed[1][1], '"g.synthetic"', "the next probe sends the shown generation's validator");
@@ -1113,7 +1116,7 @@ async function checkDisplayGaps() {
     await run("generationProbe()");
     assert.equal(run("state.generation"), "g", "the held-back generation is not adopted");
     assert.equal(byId("pipeline-band").hidden, false, "the failure reaches the band over a held-back generation");
-    assert.match(byId("pipeline-band").textContent, /MCSの取得に失敗しています/);
+    assert.match(byId("pipeline-band-text").textContent, /MCSの取得に失敗しています/);
     assert.equal(run("state.pipeline.collected_at"), 1797000000, "the shown data's times stay those of the shown generation");
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }

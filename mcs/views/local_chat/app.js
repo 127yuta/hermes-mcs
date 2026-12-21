@@ -286,7 +286,8 @@ function syncStaleBands(ageSeconds) {
 }
 // A reader may close the band. It stays closed for the same kinds of trouble (times and counts in
 // brackets aside) and comes back when another kind appears or after a day, so a lasting fault is not
-// forgotten. Only the kinds are kept on this device: no patient, post or time.
+// forgotten. Only the kinds and the closing time are kept in this browser (shared by the staff of a
+// shared PC): no patient, post or collection time.
 const PIPELINE_DISMISS_KEY = "mcs-pipeline-band-dismissed", PIPELINE_DISMISS_MS = 24 * 3600 * 1000;
 let pipelineDismissed = null;
 function pipelineTroubleKey(lines) {
@@ -309,7 +310,13 @@ function dismissPipelineBand() {
 }
 function pipelineBandClosed(lines) {
   const saved = readPipelineDismissal();
-  return Boolean(saved && saved.key === pipelineTroubleKey(lines) && Date.now() - saved.at < PIPELINE_DISMISS_MS);
+  if (!saved) return false;
+  if (saved.key === pipelineTroubleKey(lines) && Date.now() - saved.at < PIPELINE_DISMISS_MS) return true;
+  // The trouble changed (or the day passed): the close is spent, so a later return to the same
+  // combination shows the band until the reader closes it again.
+  pipelineDismissed = null;
+  try { globalThis.localStorage?.removeItem(PIPELINE_DISMISS_KEY); } catch {}
+  return false;
 }
 function syncPipelineBand() {
   // Pipeline trouble belongs to the snapshot as a whole, not to one list. Keep it in the
