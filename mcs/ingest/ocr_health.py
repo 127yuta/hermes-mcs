@@ -126,9 +126,10 @@ def _failure_accepted(db, attachment_id, cfg, until) -> bool:
         return False
 
 
-def _ocr_originals(data, cfg, now, until=None):
+def _ocr_originals(data, cfg, now, until=None, accepted_failures=False):
     """Count originals kept for OCR past the warning age (``retained_originals``, with
-    ``accepted`` for those whose failure is acknowledged or excluded by policy) and
+    ``accepted`` for those whose failure is acknowledged or excluded by policy, looked up
+    only when ``accepted_failures`` says the last pass recorded any) and
     pruned originals whose refetch failed (``refetch_failing``: all of them, those past
     the warning count, and the daily refetches failing in a row); None when neither was
     observed.
@@ -160,7 +161,8 @@ def _ocr_originals(data, cfg, now, until=None):
                             more = True
                             break
                         ages.append(now - row["downloaded_at"])
-                        accepted += _failure_accepted(db, row["attachment_id"], cfg, until)
+                        accepted += (accepted_failures
+                                     and _failure_accepted(db, row["attachment_id"], cfg, until))
             if time.monotonic() >= until:
                 return OCR_RETAINED_UNVERIFIED
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -190,7 +192,9 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
     if detail["state"] == "disabled" or detail.get("reason") in (
             "attachment_ocr_config_unavailable", "attachment_ocr_config_invalid"):
         return detail
-    observed = _ocr_originals(data, cfg, now, until)
+    # The per-original lookup shares the read budget, so it runs only when there is one to find.
+    observed = _ocr_originals(data, cfg, now, until,
+                              bool(detail.get("acknowledged_exhausted") or detail.get("policy_rejected_failed")))
     if observed is None:
         return detail
     if observed == OCR_RETAINED_UNVERIFIED:
