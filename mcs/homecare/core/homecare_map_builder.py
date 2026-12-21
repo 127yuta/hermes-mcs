@@ -201,6 +201,22 @@ class Builder:
                         self.db.execute("INSERT OR IGNORE INTO turns VALUES(?,?,?,?)", (mid, source, dest, code))
 
 
+def _remove_excluded(db):
+    """Drop unusable connectors without losing shared junctions or one-way endpoints."""
+    if not db.execute("SELECT 1 FROM excluded LIMIT 1").fetchone():
+        return
+    # Only interpolated nodes belong to a single way. For real nodes, keep
+    # the temporary set small by starting with just the excluded endpoints.
+    db.execute("DELETE FROM nodes WHERE way IN (SELECT way FROM excluded)")
+    db.execute("""DELETE FROM nodes WHERE id IN (
+        SELECT a FROM arcs WHERE way IN (SELECT way FROM excluded)
+        UNION SELECT b FROM arcs WHERE way IN (SELECT way FROM excluded)
+        EXCEPT SELECT a FROM arcs WHERE way NOT IN (SELECT way FROM excluded)
+        EXCEPT SELECT b FROM arcs WHERE way NOT IN (SELECT way FROM excluded)
+    )""")
+    db.execute("DELETE FROM arcs WHERE way IN (SELECT way FROM excluded)")
+
+
 def build(path, center, radius, load, report):
     """Construct and validate a fresh private SQLite file. Never open a downloaded database."""
     # Reserve the name exclusively. The shared opener verifies the empty file
@@ -217,8 +233,7 @@ def build(path, center, radius, load, report):
             osm.read(stream, builder, report)
         report("verifying")
         check_space(path.parent)
-        if db.execute("SELECT 1 FROM excluded LIMIT 1").fetchone():
-            db.execute("DELETE FROM arcs WHERE way IN (SELECT way FROM excluded)")
+        _remove_excluded(db)
         db.execute("DROP TABLE excluded")
         db.execute("DROP TABLE processed")
         lines = db.execute("SELECT count(*) FROM lines").fetchone()[0]

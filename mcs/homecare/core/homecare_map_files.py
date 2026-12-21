@@ -141,9 +141,12 @@ class Files:
                     if not current or row["update_id"] != current["update_id"]:
                         raise store.Conflict("version_conflict")
 
-                configured = SimpleNamespace(region=region, local=True, state="ready", recheck=recheck,
-                                             office=getattr(configured, "office", None),
-                                             depart=getattr(configured, "depart", 32400))
+                local = SimpleNamespace(region=region, local=True, state="ready", recheck=recheck,
+                                        office=getattr(configured, "office", None))
+                # Without a profile the planner defaults to this staff member's shift start.
+                if hasattr(configured, "depart"):
+                    local.depart = configured.depart
+                configured = local
             try:
                 yield configured, display
             finally:
