@@ -386,8 +386,11 @@ def test_overdue_tick_defers_later_stages_but_records_run_and_health(
         "deferred_stages": result["deferred_stages"]}
     assert health["overall"] == "degraded"
     assert "run_deadline_exceeded" in health["state_reasons"]
+    # deferred stages alone leave the run 'ok' (the overshoot degrades health);
+    # any other recorded error keeps it partial
+    others = [e for e in result["errors"] if not e.startswith("deadline_deferred:")]
     with closing(sqlite3.connect(data / "ledger.db")) as db, db:
-        assert db.execute("SELECT status FROM runs").fetchone()[0] == "partial"
+        assert db.execute("SELECT status FROM runs").fetchone()[0] == ("partial" if others else "ok")
 
 
 def test_crash_before_config_load_reports_backup_unknown(

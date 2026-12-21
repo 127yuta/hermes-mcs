@@ -432,6 +432,10 @@ def classify_health(path: str, now: float, deadline_s: int) -> dict:
     access = h.get("access_log")
     since = access.get("since") if isinstance(access, dict) else None
     report["access_log_since"] = since if finite_number(since) and since >= 0 else None
+    intake = h.get("command_intake") if isinstance(h.get("command_intake"), dict) else {}
+    report["cmd_int_oldest_age_s"], report["cmd_int_count"] = (
+        value if finite_number(value) and value >= 0 else None
+        for value in (intake.get("oldest_age_s"), intake.get("count")))
     last_ok = h.get("last_ok_at")
     report["last_ok_at"] = (last_ok if finite_number(last_ok)
                             and last_ok >= 0 else None)

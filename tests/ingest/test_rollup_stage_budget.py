@@ -361,7 +361,7 @@ def test_scan_and_rebuild_deadline_use_one_deferred_marker(derive_case):
     assert result['deferred_stages'] == ['rollup_scan', 'rollup_rebuild']
 
 
-def test_scan_deadline_stays_partial_and_reaches_existing_health_deferred_guidance(
+def test_scan_deadline_only_run_stays_ok_and_reaches_existing_health_deferred_guidance(
         derive_case, monkeypatch, tmp_path):
     import notify_cards
     import notify_cmds
@@ -376,9 +376,10 @@ def test_scan_deadline_stays_partial_and_reaches_existing_health_deferred_guidan
     monkeypatch.setattr(notify_cards, 'snapshot_dirty', lambda *a, **k: False)
     monkeypatch.setattr(run_check.maintenance, 'refresh_snapshot', lambda *a, **k: 'unchanged')
     run_id = ledger.begin_run(None)
-    assert run_check._finish_run(ledger, {}, result, run_id, 200) == 'partial'
+    # only a deferral was recorded: the run stays 'ok' and keeps the entry (owner 2026-12-21)
+    assert run_check._finish_run(ledger, {}, result, run_id, 200) == 'ok'
     stored = ledger.db.execute('SELECT status,error FROM runs WHERE run_id=?', (run_id,)).fetchone()
-    assert tuple(stored) == ('partial', 'deadline_deferred:rollup_scan')
+    assert tuple(stored) == ('ok', 'deadline_deferred:rollup_scan')
     block = health_report.collection_diagnostics_health(ledger.db, result['errors'], 3700)
     assert block['errors']['categories']['deferred'] == 1
     assert block['errors']['categories']['postprocess'] == 0
@@ -393,7 +394,7 @@ def test_scan_deadline_stays_partial_and_reaches_existing_health_deferred_guidan
     assert '収集後の処理が失敗しました' not in lines
 
 
-def test_rebuild_deadline_stays_partial_and_reaches_existing_health_guidance(
+def test_rebuild_deadline_only_run_stays_ok_and_reaches_existing_health_guidance(
         derive_case, monkeypatch):
     import notify_cards
     import notify_cmds
@@ -408,9 +409,9 @@ def test_rebuild_deadline_stays_partial_and_reaches_existing_health_guidance(
     monkeypatch.setattr(notify_cards, 'snapshot_dirty', lambda *a, **k: False)
     monkeypatch.setattr(run_check.maintenance, 'refresh_snapshot', lambda *a, **k: 'unchanged')
     run_id = ledger.begin_run(None)
-    assert run_check._finish_run(ledger, {}, result, run_id, 200) == 'partial'
+    assert run_check._finish_run(ledger, {}, result, run_id, 200) == 'ok'
     stored = ledger.db.execute('SELECT status,error FROM runs WHERE run_id=?', (run_id,)).fetchone()
-    assert tuple(stored) == ('partial', 'deadline_deferred:rollup_rebuild')
+    assert tuple(stored) == ('ok', 'deadline_deferred:rollup_rebuild')
     block = health_report.collection_diagnostics_health(ledger.db, result['errors'], 3700)
     assert block['errors']['categories']['deferred'] == 1
     assert block['errors']['categories']['postprocess'] == 0

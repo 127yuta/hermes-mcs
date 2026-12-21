@@ -836,8 +836,13 @@ def test_a_refusal_after_the_drain_started_still_replaces_the_aggregate(tmp_path
     assert (report["state"], report["reason"]) == ("deferred", "attachment_ocr_processing_deferred")
 
 
-@pytest.mark.parametrize("timing,deferred", [({}, False), ({"defer_reason": "disk_low"}, True)])
-def test_saved_ocr_snapshot_waits_out_the_publish_interval(tmp_path, monkeypatch, timing, deferred):
+@pytest.mark.parametrize("timing,state,publish", [
+    ({}, "deferred", None),
+    ({"defer_reason": "disk_low"}, "deferred", "waiting"),
+    # refresh_snapshot returns None when the copy or its check failed
+    ({}, None, "failed"),
+])
+def test_saved_ocr_snapshot_waits_out_the_publish_interval(tmp_path, monkeypatch, timing, state, publish):
     """An interval wait (deferred with no recorded reason) is the normal outcome: the
     pages' dirty mark stays for the next tick or commands run. Any recorded reason
     is still reported as snapshot_deferred."""
@@ -859,13 +864,26 @@ def test_saved_ocr_snapshot_waits_out_the_publish_interval(tmp_path, monkeypatch
         calls.append(kwargs)
         snapshots._reset_status()
         snapshots._record_timing(**timing)
-        return "deferred"
+        return state
 
     monkeypatch.setattr(maintenance, "refresh_snapshot", refresh)
     result = mcs_ocr.run(cfg)
     assert [sorted(call) for call in calls] == [["deadline", "dirty"]] and calls[0]["dirty"] is True
-    assert (result.get("reason") == "snapshot_deferred") is deferred
+    assert (result.get("reason") == "snapshot_deferred") is (publish is not None)
+    assert result.get("snapshot_publish") == publish
     assert result["complete"] == 1
+
+
+@pytest.mark.parametrize("outcome", ["waiting", "failed"])
+def test_a_deferred_publish_never_hides_a_processing_failure_of_the_same_pass(outcome):
+    """A pass that saved a page but whose local stage raised keeps local_processing_failed:
+    recording the publish wait over it would let health treat a real failure as progress."""
+    failed = {"complete": 1, "reason": "local_processing_failed", "local_deferred": 1}
+    mcs_ocr._defer_publish(failed, outcome)
+    assert failed["reason"] == "local_processing_failed" and "snapshot_publish" not in failed
+    saved = {"complete": 1}
+    mcs_ocr._defer_publish(saved, outcome)
+    assert saved == {"complete": 1, "reason": "snapshot_deferred", "snapshot_publish": outcome}
 
 
 def test_start_wait_fits_inside_the_minute_cadence():

@@ -23,7 +23,8 @@ def _require_closed_transaction(ledger, result):
 def _defer_stage(result, name):
     deferred = result.setdefault("deferred_stages", [])
     deferred.append(name)
-    # skipped work is not success: the run record must be partial.
+    # Skipped work is recorded as a 'deferred' error; a run with nothing
+    # else wrong still finishes 'ok' (run_check._finish_run).
     # One compact entry so later errors survive the runs.error [:8] cut.
     errors = result.setdefault("errors", [])
     prev = "deadline_deferred:" + ",".join(deferred[:-1])
