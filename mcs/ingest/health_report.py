@@ -1356,7 +1356,7 @@ def build_health(db, result: dict, status: str,
     access = access_log_health(notify_spool.data_root(db))
     access_bad = access["state"] != "ok"
     stall_marks["health_watch_bad_since"] = watch["bad_since"]
-    ocr_bad = ocr["state"] not in ("ok", "disabled")
+    ocr_bad = ocr_health.degrades_overall(ocr)
     skipped = result.get("backup_skipped")
     disk_low = attachment_disk_low(free_mb) or skipped == "disk_low"
     # M7: a backup skipped for lack of time is news only once the newest

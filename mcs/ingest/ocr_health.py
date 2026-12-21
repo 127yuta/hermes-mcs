@@ -181,8 +181,7 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
         detail = {**detail, **observed}
         if "retained_originals" in observed:
             state, reason = "deferred", "attachment_ocr_original_retained"
-        elif (observed["refetch_failing"]["persistent"] or observed["refetch_failing"]["failed_in_row"]
-              >= attachment_refetch.WARN_RETRIES):
+        elif _refetch_warning(observed):
             state, reason = "deferred", "attachment_ocr_original_refetch_failing"
         else:
             # Fewer than WARN_RETRIES failures, on one original or in a row since no
@@ -192,6 +191,34 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
     if detail["state"] == "ok":
         detail.update(state=state, reason=reason)
     return detail
+
+
+def _refetch_warning(observed: dict) -> bool:
+    """Whether refetching pruned originals failed past the warning count."""
+    failing = observed.get("refetch_failing")
+    return bool(failing) and bool(failing["persistent"]
+                                  or failing["failed_in_row"] >= attachment_refetch.WARN_RETRIES)
+
+
+def degrades_overall(detail: dict) -> bool:
+    """Whether this OCR observation degrades the collection's overall verdict.
+
+    Two kinds do not (owner decision 2026-12-21); their state and reason are still
+    reported, and whether they alert is decided elsewhere, unchanged:
+    - failures only of acknowledged causes: 'failed' with alert_required False, which
+      is set only after _ocr_ack_current proved the acknowledgements still current;
+    - a deferral with progress: 'deferred' from a status fresh within the freshness
+      deadline (a stale one is 'unknown'), while no original has waited for OCR past
+      the warning age and no refetch has failed past its warning count.
+    Unacknowledged failures, unverifiable states and stopped processing still do."""
+    state = detail.get("state")
+    if state in ("ok", "disabled"):
+        return False
+    if "retained_originals" in detail or _refetch_warning(detail):
+        return True
+    if state == "failed":
+        return detail.get("alert_required") is not False
+    return state != "deferred"
 
 
 def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) -> dict:

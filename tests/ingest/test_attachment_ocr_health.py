@@ -8,6 +8,7 @@ import health_report
 import ocr_health
 import health_watch
 import health_alert_text
+import recovery_postcheck
 from ledger import Ledger
 
 
@@ -126,6 +127,66 @@ def test_health_producer_includes_ocr_failure_and_degrades(tmp_path, monkeypatch
         assert "attachment_ocr_processing_failed" in report["state_reasons"]
     finally:
         ledger.close()
+
+
+ACKNOWLEDGED = {"pending_failed": 1, "failure_reason_counts": {"output_schema_table_overlap": 1},
+                "exhausted_failed": 1, "acknowledged_exhausted": 1,
+                "unacknowledged_pending_failed": 0, "failure_cohort": "0" * 64}
+
+
+@pytest.mark.parametrize("updates,ocr_state,overall", [
+    ({"local_done": 1, "local_deferred": 1}, "deferred", "ok"),
+    ({"reason": "memory_deferred", "deferred": 1}, "deferred", "ok"),
+    (ACKNOWLEDGED, "failed", "ok"),
+    ({**ACKNOWLEDGED, "local_deferred": 1}, "deferred", "ok"),
+    ({**ACKNOWLEDGED, "acknowledged_exhausted": 0, "unacknowledged_pending_failed": 1}, "failed", "degraded"),
+    ({"failed": 1}, "failed", "degraded"),
+    ({"reason": "runtime_unavailable"}, "failed", "degraded"),
+])
+def test_only_acknowledged_failures_and_progressing_deferrals_keep_overall_ok(
+        tmp_path, monkeypatch, updates, ocr_state, overall):
+    _status(tmp_path, **updates)
+    # the acknowledgement recheck itself is covered in tests/ops/test_ocr_failure_ack.py
+    monkeypatch.setattr(ocr_health, "_ocr_ack_current", lambda *a, **k: None)
+    monkeypatch.setattr(health_report.time, "time", lambda: 1000)
+    monkeypatch.setattr(health_report, "HEALTH_FILE", str(tmp_path / "missing.json"))
+    monkeypatch.setattr(health_report, "attachment_free_mb", lambda path=None: 10000)
+    monkeypatch.setattr(recovery_postcheck, "last_failed", lambda: None)
+    ledger = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        report = health_report.build_health(ledger.db, {"errors": [], "notify": {}}, "ok", cfg=CFG)
+    finally:
+        ledger.close()
+    ocr = report["attachment_ocr"]
+    assert ocr["state"] == ocr_state
+    assert report["overall"] == overall
+    assert (ocr["reason"] in report["state_reasons"]) is (overall == "degraded")
+    assert (report["last_ok_at"] == 1000) is (overall == "ok")
+
+
+@pytest.mark.parametrize("detail,degrades", [
+    ({"state": "ok"}, False), ({"state": "disabled"}, False),
+    ({"state": "failed", "reason": "attachment_ocr_acknowledged_gap", "alert_required": False}, False),
+    ({"state": "failed", "reason": "attachment_ocr_policy_excluded", "alert_required": False}, False),
+    ({"state": "failed", "reason": "attachment_ocr_processing_failed"}, True),
+    ({"state": "deferred", "reason": "attachment_ocr_processing_deferred"}, False),
+    ({"state": "unknown", "reason": "attachment_ocr_status_stale"}, True),
+    ({"state": "unknown", "reason": "attachment_ocr_ack_reconfirm_required"}, True),
+    # an original waiting past the warning age, or refetches failing past the
+    # warning count, mean processing stopped: these keep degrading
+    ({"state": "deferred", "reason": "attachment_ocr_original_retained",
+      "retained_originals": {"count": 1}}, True),
+    ({"state": "deferred", "reason": "attachment_ocr_local_inference_deferred",
+      "retained_originals": {"count": 1}}, True),
+    ({"state": "failed", "reason": "attachment_ocr_acknowledged_gap", "alert_required": False,
+      "retained_originals": {"unverified": True}}, True),
+    ({"state": "deferred", "reason": "attachment_ocr_original_refetch_failing",
+      "refetch_failing": {"count": 1, "persistent": 1, "failed_in_row": 0}}, True),
+    ({"state": "deferred", "reason": "attachment_ocr_processing_deferred",
+      "refetch_failing": {"count": 1, "persistent": 0, "failed_in_row": 1}}, False),
+])
+def test_ocr_degrades_overall_only_for_unacknowledged_or_stopped_processing(detail, degrades):
+    assert ocr_health.degrades_overall(detail) is degrades
 
 
 def test_live_watcher_detects_missing_then_failure_then_recovery_with_dedup(tmp_path):
