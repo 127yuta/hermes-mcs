@@ -695,8 +695,9 @@ def refresh_snapshot(db_path: str, *, force: bool = False, dirty: bool = False,
     urgent change (more than appended rows since the success marker, or no
     published copy younger than SNAPSHOT_MAX_AGE_S) or, with or without the
     flag, any change once the last publish is SNAPSHOT_MIN_INTERVAL_S old (a
-    ledger whose copy+verify budget eats the window, or any tick that
-    reaches finish late, has no window for its own publish); any other change is
+    tick has no window for its own gated publish when its finish deadline
+    is less than SNAPSHOT_MIN_WINDOW_GATE_S past snapshot_work_deadline, or
+    when it reaches finish with less than that left); any other change is
     'deferred'. ``force`` and every
     other caller publish as before."""
     snapshots._reset_status()
@@ -764,8 +765,9 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
     # A missing or SNAPSHOT_MAX_AGE_S-old copy is urgent too: crashes or
     # restart pauses must not leave readers without any refresh.
     # Any change waits at most SNAPSHOT_MIN_INTERVAL_S even when a tick has
-    # no window left for its own publish (the copy+verify budget eats the
-    # window, or the tick reaches finish late).
+    # no window left for its own gated publish (its finish deadline is less
+    # than SNAPSHOT_MIN_WINDOW_GATE_S past snapshot_work_deadline, or it
+    # reaches finish with less than that left).
     urgent_commands = commands_retry and _commands_urgent(prev, sig, dest, dirty=dirty, now=now)
     if commands_retry and not force and not urgent_commands:
         snapshots._record_timing(defer_reason="commands_background",
