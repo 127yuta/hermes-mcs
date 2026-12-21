@@ -523,9 +523,20 @@ def _collector_health():
         return None
     status = health.get("run_status")
     collection = health.get("collection")
+
+    def count(value):
+        return value if type(value) is int and 0 <= value < 2**31 else None
+
+    def length(value):
+        return len(value) if isinstance(value, list) else None
     return {"run_state": status if type(status) is str and len(status) <= 32 else "unknown",
             "run_at": _finite_time(health.get("at")),
-            "collection": collection if collection in ("ok", "incomplete") else None}
+            "collection": collection if collection in ("ok", "incomplete") else None,
+            # The breakdown of "incomplete": rooms left unread, rooms whose history stalled, and
+            # rooms gone from MCS's list that the collector is still re-checking (frontier_retry).
+            "incomplete_rooms": length(health.get("incomplete_projects")),
+            "stalled_rooms": length(health.get("coverage_stalled")),
+            "missing_rechecking": count(health.get("frontier_waiting"))}
 
 
 def _pipeline_status(view):
@@ -593,8 +604,15 @@ def _collection_state(result, health):
         collection = health["collection"]
     else:
         collection = None
+    missing = health.get("missing_rechecking") if collection == "incomplete" else None
     if result["run_state"] in _RUN_FAILED:
         result["collection_state"] = "failed"
+    elif (missing and not result["incomplete_rooms"] and health.get("stalled_rooms") == 0
+          and health.get("incomplete_rooms") is not None and health["incomplete_rooms"] <= missing):
+        # Every room the collector counts as unread is one gone from MCS's list and still being
+        # re-checked: the other rooms were read, so this is no fetch failure.
+        result["collection_state"] = "rechecking"
+        result["missing_rooms"] = missing
     elif collection == "incomplete" or result["incomplete_rooms"]:
         result["collection_state"] = "partial"
     elif collection == "ok" or result["collected_at"] is not None:
@@ -610,7 +628,7 @@ def _snapshot_pipeline(view, cfg):
     result = {"observed_at": now, "collected_at": None, "collection_state": "unknown",
               "incomplete_rooms": 0, "run_at": None, "run_state": "unknown",
               "analysis_state": "unknown", "analysis_pending": 0, "analysis_failed": 0,
-              "analysis_oldest_age_s": None}
+              "analysis_oldest_age_s": None, "analysis_reprocess": 0, "missing_rooms": 0}
     try:
         row = view.db.execute(
             "SELECT MAX(last_complete_fetch),"
@@ -621,8 +639,9 @@ def _snapshot_pipeline(view, cfg):
             result["incomplete_rooms"] = int(row[1] or 0)
         # Collection runs are the tick/init/deep rows. A row still open in the static copy
         # died with the writer, which the next open already records as crashed. A "partial"
-        # run may be notification trouble alone, so only the rooms' fetch states mark a partial
-        # collection here.
+        # run may be notification trouble alone, so the run status does not mark a partial
+        # collection: the rooms' fetch states here and the collector's own verdict
+        # (_collection_state) do.
         run = view.db.execute(
             "SELECT status, finished_at FROM runs WHERE status IS NOT NULL AND status != 'running'"
             " ORDER BY run_id DESC LIMIT 1").fetchone()
@@ -637,14 +656,18 @@ def _snapshot_pipeline(view, cfg):
             progress = operational_progress.pipeline_progress(view.db, cfg, now=now)
             if progress.get("status") == "recorded":
                 queues = progress["queues"]
-                backlog = sum(queues[stage]["pending"] for stage in ("arrival", "backfill"))
+                # A reprocess of an analysed post refines a result the reader already has: counted
+                # apart, never a stall. Its rows keep the age of the post, often months.
+                reprocess = sum(queues[stage].get("reprocess", 0) for stage in ("arrival", "backfill"))
+                backlog = sum(queues[stage]["pending"] for stage in ("arrival", "backfill")) - reprocess
                 # Jobs retired by a person's approval stay failed rows but need no action: not a fault.
                 failed = sum(queues[stage]["failed"] - queues[stage].get("retired", 0) + queues[stage]["unknown"]
                              for stage in ("arrival", "backfill"))
-                ages = [queues[stage]["oldest_acquired_age_s"]
+                ages = [queues[stage].get("oldest_new_acquired_age_s")
                         for stage in ("arrival", "backfill")
-                        if type(queues[stage]["oldest_acquired_age_s"]) in (int, float)]
+                        if type(queues[stage].get("oldest_new_acquired_age_s")) in (int, float)]
                 result["analysis_pending"] = backlog
+                result["analysis_reprocess"] = reprocess
                 result["analysis_failed"] = failed
                 result["analysis_oldest_age_s"] = max(ages) if ages else None
                 # Processing switched off, or kept on with no reader of its results (summary and loop

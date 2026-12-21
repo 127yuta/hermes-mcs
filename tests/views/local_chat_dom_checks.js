@@ -1051,6 +1051,11 @@ async function checkDisplayGaps() {
   assert.match(partialLines[0], /一部の部屋を取得できていません/);
   assert.match(partialLines[1], /失敗または状態不明のものがあります/);
   assert.doesNotMatch(JSON.stringify(run("pipelineWarnings()")), /合成|患者/, "the line carries no patient or post content");
+  run('state.pipeline = {collection_state: "rechecking", missing_rooms: 1, analysis_state: "ok"}');
+  const recheckLines = run("pipelineWarnings()");
+  assert.equal(recheckLines.length, 1);
+  assert.match(recheckLines[0], /MCSの一覧から外れた部屋が1件あり、再確認しています。ほかの部屋は取得できています。/);
+  assert.doesNotMatch(recheckLines[0], /取得できていません/);
   // The snapshot-wide line lives in the workspace itself, so it remains visible when a phone
   // chat column hides the sidebar. The age-only bands of the list and today screen stay separate.
   run('state.pipeline = {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok"}; snapshotNote()');

@@ -57,6 +57,24 @@ def test_retired_semantic_jobs_are_counted_apart_from_other_failures(tmp_path):
         assert slot['failed'] == 2 and slot['retired'] == 1
 
 
+def test_reprocess_jobs_are_counted_apart_from_unanalysed_posts(tmp_path):
+    """A notification-free reprocess keeps its months-old post: counted apart, out of the new-post age."""
+    with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
+        _patient(ledger)
+        ledger.save_messages([_message(1), _message(2)], project_id=1)
+        _job(ledger, 1, state='pending')
+        old = ledger.job_add('semantic', 1, 2, payload={'generation': 'synthetic-generation',
+                                                         'reprocess_only': True, 'notification_free': True})
+        ledger.db.execute('UPDATE fetch_jobs SET created_at=?,updated_at=?,next_try=0 WHERE job_id=?',
+                          (NOW - 20, NOW - 10, old))
+        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=1', (NOW - 40,))
+        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=2', (NOW - 90 * 86400,))
+        slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
+        assert slot['pending'] == 2 and slot['reprocess'] == 1
+        assert slot['oldest_acquired_age_s'] == 90 * 86400
+        assert slot['oldest_new_acquired_age_s'] == 40
+
+
 def test_a_snapshot_without_reason_codes_still_counts_its_queues(tmp_path):
     """A supported older snapshot has no reason_code column: retired counts 0 and the queue read stays."""
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:

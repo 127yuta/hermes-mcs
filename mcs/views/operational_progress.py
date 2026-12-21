@@ -43,7 +43,14 @@ def _queue():
             "due_by_schedule": 0, "retry_wait": 0, "schedule_unknown": 0,
             "oldest_age_s": None, "oldest_enqueued_at": None,
             "oldest_acquired_at": None, "oldest_acquired_age_s": None,
-            "acquisition_time_unknown": 0, "retired": 0}
+            "acquisition_time_unknown": 0, "retired": 0,
+            "reprocess": 0, "oldest_new_acquired_at": None, "oldest_new_acquired_age_s": None}
+
+
+# A notification-free reprocess of an already analysed post (semantic_due_selection's
+# _REPROCESS_LAST_SQL): it improves a result the reader already has, so its wait is no stall.
+_REPROCESS_SQL = ("(json_valid(payload) AND json_type(payload,'$.reprocess_only')='true' "
+                  "AND json_type(payload,'$.notification_free')='true')")
 
 
 def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
@@ -108,7 +115,10 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
                        AND m.first_seen<=:now THEN m.first_seen END) AS acquired,
               SUM(CASE WHEN state='pending' AND {numeric('m.first_seen')}
                        AND m.first_seen<=:now THEN 1 ELSE 0 END) AS acquired_known,
-              {retired} AS retired
+              {retired} AS retired,
+              SUM(CASE WHEN state='pending' AND {_REPROCESS_SQL} THEN 1 ELSE 0 END) AS reprocess,
+              MIN(CASE WHEN state='pending' AND NOT {_REPROCESS_SQL} AND {numeric('m.first_seen')}
+                       AND m.first_seen<=:now THEN m.first_seen END) AS new_acquired
             FROM fetch_jobs LEFT JOIN messages m ON fetch_jobs.state='pending'
               AND m.message_id=fetch_jobs.message_id AND m.project_id=fetch_jobs.project_id
             WHERE {scope} GROUP BY cohort,status
@@ -133,6 +143,10 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
                 slot["oldest_acquired_at"] = row["acquired"]
                 slot["oldest_acquired_age_s"] = None if row["acquired"] is None else now - row["acquired"]
                 slot["acquisition_time_unknown"] = row["count"] - row["acquired_known"]
+                slot["reprocess"] = row["reprocess"] or 0
+                slot["oldest_new_acquired_at"] = row["new_acquired"]
+                slot["oldest_new_acquired_age_s"] = (None if row["new_acquired"] is None
+                                                     else now - row["new_acquired"])
     except sqlite3.Error:
         if callback_error is not None:
             raise callback_error from None
