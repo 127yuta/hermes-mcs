@@ -1,0 +1,58 @@
+# 在宅文書の用途別コンテキストと根拠参照の契約（documents B01）
+
+この文書は、在宅台帳の文書を生成するときの**用途の検証**と**根拠の固定**、**生成セッションの束縛**の正本である。実装の正本は `mcs/homecare/core/homecare_document_context.py` で、ここに書く規則はコードが機械的に強制する。A02（種別・項目の契約、`homecare-document-contract.md`）の上に乗るが、この契約自体は DB・API・画面を持たない。セッションの永続化と生成への配線は B02（共通文書生成パイプライン）が行う。統合ルーム越しのコンテキスト取得は #1068 の後に足す（所有者の決定 2026-12-20）。
+
+## 用語
+
+- **用途（context request）**: 生成しようとする文書1件の指定。患者・文書種別（`kind`）・版（`version`）に、任意で訪問（`visit_id`）・期間（`period`、ISO 日付の inclusive な両端）・提供先（`recipient`）を添える。
+- **提供先（recipient）**: 文書の届け先。関係事業所（`organization_id`）と任意でその担当者（`contact_id`）。`relation` を挙げたときは、患者と事業所の結びつきがその関係でなければ拒む。
+- **根拠の記述子（evidence source）**: 根拠の表の形の宣言。符号（`<module>.<name>`）・表・主キー・患者列・版列・確認状態の列・日付列を持つ。記述子はモジュールのコードが宣言するもので、要求の入力は混ぜない。core は core の表（この事業所の訪問 `core.visit`）だけを持ち、職種モジュールの表はそのモジュールのパイプラインが記述子を渡す。
+- **根拠ピン（evidence pin）**: 根拠1行の固定。原本ID（`row_id`）・版・確認状態・観測時点（`observed_at`）・台帳の版（`ledger_version`、監査履歴の世代）を保持する。
+- **生成セッション（generation session）**: 用途の検証を通した生成の単位。actor・対象（患者）・目的（種別・版）・入力 digest・期限に束縛し、確定のときに出力 digest を加えて閉じる。
+- **結びつきの世代（link generation）**: 患者の結びつき履歴（`patient_mcs_links`）の最大 `link_id`。結びつきは追記だけなので、世代が進めば結びつきの追加・解除があったと分かる。
+
+## 検証規則
+
+用途の検証（`validate_request`）は、生成に入る前にすべて確かめる。拒否は入力値をエラーに含めない。
+
+- 種別・版は文書契約（A02）で解決する。未知の種別（`unknown_document_kind`）・版（`unknown_version`）は契約の符号のまま拒む。
+- 訪問はスキーマの `subjects` が `encounter` を許す種別に限り、期間は `period` を許す種別に限る（`unsupported_context`）。
+- 患者は台帳に存在すること（`unknown_patient`）。起動の範囲（`allowed` は MCS 部屋の集合、`None` は事業所全体）に届くこと（`project_not_allowed`）。`homecare_scope.scope_patients` はフィルタであって認可ではないため、この契約が actor・範囲・結びつきを自ら検証する。
+- actor は active な職員に限る（`unknown_actor`）。
+- 期間は実在する日付の対で、終了は開始以降に限る（`invalid_period`）。
+- 訪問は患者本人のものに限り（`unknown_visit`・`visit_other_patient`）、期間と併用するときは期間の内側に限る（`visit_outside_period`）。
+- 提供先は存在し active な関係事業所に限り（`unknown_recipient`・`inactive_recipient`）、担当者はその事業所のものに限る。患者との現在の結びつき（`started_on` に達し `ended_on` を過ぎていないもの）が無ければ拒む（`unlinked_recipient`）。
+
+## 根拠ピンの規則
+
+生成が読んだ行は `pin_evidence` で1行ずつ固定する。読んだものを明示しなければ束縛できない形にすることで、必要最小限の取得を強制する。
+
+- 別患者の行はピンに入らない（`evidence_other_patient`）。行が無ければ `evidence_missing`。
+- 期間の文書では、日付列のある根拠は期間の内側の行に限る（`evidence_outside_period`）。
+- 範囲外の患者の行は入らない（`project_not_allowed`）。
+- 記述子の形が不正なもの（名前空間の無い符号・識別子でない表や列の名）は拒む（`invalid_evidence_source`）。
+- 同じ行の重複は1つに丸め、観測は新しいものに更新する。
+- 入力 digest（`input_digest`）は患者・目的・訪問/期間・提供先と、ピンの原本ID・版・確認状態の正準な写し。ピンの順序は結果に影響しない（集合として束縛する）。
+
+## 再検証の区別
+
+`revalidate_pin` はピンの写しと現在の行を見比べ、3つを区別する。内容は保存せず、版と確認状態だけで確かめる（#664 の候補の非永続化と両立する）。
+
+- **unchanged**: 観測時と同じ版・同じ確認状態。
+- **corrected（訂正済み）**: 版か確認状態が変わっている。
+- **missing**: 行が消えたか最初から無い。
+
+## 生成セッションの束縛
+
+- セッションは `open_session` が用途の検証をすべて通してから開く。期限は生成から確定までの幅で、8時間（`SESSION_TTL`）を超える束縛は作らない（`invalid_context`）。
+- 確定の前の点検（`inspect_session`）は問題の符号の並びを返し、空なら束縛は保たれている。`verify_session` は問題があれば最初の符号で拒否し、`close_session` は検証を通ったセッションだけを出力 digest で閉じる。
+- 点検で区別するもの: 閉じ済み（`session_closed`）・期限切れ（`session_expired`）・結びつきの変更（`link_changed`）・範囲外（`project_not_allowed`）・actor の失効（`unknown_actor`）・提供先の結びつきの変化（`unlinked_recipient` 等、開くときと同じ検証の符号）・根拠の訂正（`evidence_corrected`）と消失（`evidence_missing`）。
+- ピンに現れた符号の記述子が点検に渡されなければ `unknown_evidence_source` として明示する（黙って通さない）。
+- 出力の digest（`digest_output`）は、確定の経路が同じ計算をできるよう、文字列は utf-8 のまま、辞書・リストは正準な JSON にしてから求める。計算できない値は拒む（`invalid_output`）。
+
+## 非目標
+
+- セッションの永続化・生成の実行・確定の経路（B02・B04）、共通エディタ（C 系列）、修正フィードバック（D 系列）はこの契約の範囲外。
+- 統合ルーム越しのコンテキスト取得は #1068 の後（所有者の決定 2026-12-20: 器を先に作る）。
+- 他の事業所の訪問（`external_visits`）など患者を直接持たない行の患者への解決は後の課題。初期の記述子は患者列を直接持つ表に限る。
+- この契約の追加だけでは実行時の挙動は変わらない。どの画面・経路からもまだ使われない。
