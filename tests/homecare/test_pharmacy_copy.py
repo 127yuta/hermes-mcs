@@ -725,6 +725,37 @@ def test_course_prep_groups_sharing_members_pair_conservatively(monkeypatch):
     assert len(rows) == 1 and rows[0].startswith("今回の一包化2") and "服用時点 夕" in rows[0]
 
 
+def test_course_prep_groups_exact_then_unique_remainder_pairs_as_a_change(monkeypatch):
+    # Exact groups pair first; when exactly one group with the same kind+members remains on each side,
+    # it is the same group with edited attributes — the arrow shows, never removal+addition.
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    lines = [_line("合成薬A"), _line("合成薬B")]
+    morning = _pack([1, 2], group_no=1, timings=["morning"])
+    evening = _pack([1, 2], group_no=2, timings=["evening"])
+    noon = _pack([1, 2], group_no=2, timings=["noon"])
+    old = {"lines": lines, "prep_groups": [morning, evening], "mixes": []}
+    rows = [row for row in copying.compare_course(old, dict(old, prep_groups=[dict(morning), noon])) if "一包化" in row]
+    assert len(rows) == 1 and "服用時点 夕 → 昼" in rows[0], rows
+    assert not any(row.startswith(("前回の", "今回の")) for row in rows)
+
+
+def test_course_prep_groups_duplicated_keys_never_invent_arrows(monkeypatch):
+    # Both sides keep two groups over the same members: no exact match, and the key is not unique —
+    # the output is removals and additions, never a guessed attribute arrow.
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    lines = [_line("合成薬A"), _line("合成薬B")]
+    morning = _pack([1, 2], group_no=1, timings=["morning"])
+    evening = _pack([1, 2], group_no=2, timings=["evening"])
+    noted_morning = dict(morning, note="指示メモ")
+    noted_evening = dict(evening, note="指示メモ")
+    old = {"lines": lines, "prep_groups": [morning, evening], "mixes": []}
+    rows = [row for row in copying.compare_course(old, dict(old, prep_groups=[noted_morning, noted_evening]))
+            if "一包化" in row]
+    assert len(rows) == 4 and not any("→" in row for row in rows), rows
+    assert sum(row.startswith("前回の") for row in rows) == 2
+    assert sum(row.startswith("今回の") for row in rows) == 2
+
+
 def test_course_prep_group_heads_always_show_the_kind(monkeypatch):
     # A labeled group still reads as its kind: 一包化 → 粉砕 never collapses into two lookalike label lines.
     monkeypatch.setattr(copying, "generic_resolver", lambda: None)

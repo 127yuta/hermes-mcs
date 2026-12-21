@@ -457,7 +457,8 @@ def _prep_changes(prior, present):
         return _shown(_timings(group[field]) if field == "timings" else group[field])
 
     def attrs(group):
-        return [f"{label} {shown(group, k)}" for k, label in fields if group[k]]
+        # The head already carries the label as ［名前］; repeating it as 名前 … would say it twice.
+        return [f"{label} {shown(group, k)}" for k, label in fields if group[k] and k != "label"]
 
     pool = {}
     for j, entry in enumerate(present):
