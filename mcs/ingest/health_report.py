@@ -11,7 +11,7 @@ import stat
 import time
 from contextlib import suppress
 
-from health_policy import (CARD_STALL_S, COVERAGE_COUNT_S, HEALTH_REL, HUMAN_WAIT_S,
+from health_policy import (CARD_STALL_S, CMD_INT_STALL_S, COVERAGE_COUNT_S, HEALTH_REL, HUMAN_WAIT_S,
                            PATIENT_CONTEXT_CARRY_S, STATUS_MAX_BYTES, RUN_GRACE_S, WATCH_STATUS_REL,
                            freshness_deadline, human_wait_counts)
 from stats_math import finite_number
@@ -127,6 +127,52 @@ def quarantined_commands(data: str) -> int | None:
         finally:
             os.close(fd)
     return count
+
+
+def command_intake_backlog(directory: str, now: float, seconds: float) -> dict:
+    """Age of the oldest queued data/cmd_int command, from file names and mtimes only.
+
+    A command is never opened (its body may name a patient) and no name is
+    reported. One drain deadline leaves commands for the next pass, so only an
+    oldest command past CMD_INT_STALL_S is 'stalled'. The scan shares the
+    health window; cut short by it or by its entry bound, it still proves a
+    stall when the oldest command it saw is past the bound, else 'unknown'."""
+    block = {"state": "unknown", "oldest_age_s": None, "count": None,
+             "stall_after_s": CMD_INT_STALL_S, "observed_at": now}
+    stop = time.monotonic() + min(QUARANTINE_SCAN_S, max(0.0, seconds))
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {**block, "state": "ok", "count": 0}
+    except OSError:
+        return block
+    count, seen, oldest, complete = 0, 0, None, True
+    try:
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                seen += 1
+                if seen > QUARANTINE_SCAN_MAX or time.monotonic() > stop:
+                    complete = False
+                    break
+                if not entry.name.endswith(".json"):     # the drain's own selection
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue                             # consumed meanwhile
+                if stat.S_ISREG(st.st_mode):
+                    count += 1
+                    oldest = st.st_mtime if oldest is None else min(oldest, st.st_mtime)
+    except OSError:
+        return block
+    finally:
+        os.close(fd)
+    age = None if oldest is None else max(0.0, now - oldest)
+    stalled = age is not None and age > CMD_INT_STALL_S
+    return {**block, "state": "stalled" if stalled else "ok" if complete else "unknown",
+            # a cut-short scan's oldest is only a lower bound: shown once it proves the stall
+            "oldest_age_s": None if age is None or not (complete or stalled) else round(age),
+            "count": count if complete else None}
 
 
 def early_warnings(db, result: dict, free_mb: float | None) -> dict:
@@ -1356,6 +1402,12 @@ def build_health(db, result: dict, status: str,
     access = access_log_health(notify_spool.data_root(db))
     access_bad = access["state"] != "ok"
     stall_marks["health_watch_bad_since"] = watch["bad_since"]
+    # commands a drain deadline left behind are a deferral; still queued past
+    # CMD_INT_STALL_S, repeated drains have missed them and intake is stalled
+    command_intake = command_intake_backlog(
+        notify_spool.notify_dirs(notify_spool.data_root(db))["cmd_int"], now, remaining())
+    if command_intake["state"] == "stalled":
+        stalls = [*stalls, "cmd_int_backlog_stalled"]
     ocr_bad = ocr_health.degrades_overall(ocr)
     skipped = result.get("backup_skipped")
     disk_low = attachment_disk_low(free_mb) or skipped == "disk_low"
@@ -1419,6 +1471,7 @@ def build_health(db, result: dict, status: str,
         **({"heartbeat": heartbeat} if heartbeat is not None else {}),
         "attachment_ocr": ocr,
         "access_log": access,
+        "command_intake": command_intake,
         "at": now,
         "unread_at": unread_at(result, status, now),
         **coll,

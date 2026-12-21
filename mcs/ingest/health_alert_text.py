@@ -8,7 +8,7 @@ from collections import Counter
 from datetime import datetime
 import sys
 
-from health_policy import CARD_STALL_S
+from health_policy import CARD_STALL_S, CMD_INT_STALL_S
 from mcs_queries import JST
 from stats_math import finite_number
 from health_watch import (CONFIG_BLOCKED, STREAK_ALERT, _BACKUP_FAILURE_JA, _DELIVERY_UNVERIFIED,
@@ -140,6 +140,10 @@ _REASON_JA = {
     "backup_local_overdue": ("日次ローカルバックアップが2日以上更新されていません",
                              f"{_COLLECTION_LOG} の backup のエラーと空き容量を確認。"
                              "手元の世代は mcs/ops/mcs_local_backup.py list --verify で確認"),
+    "cmd_int_backlog_stalled": (f"ケアボードやチャットからの操作・通知の受領記録（コマンド）の取込みが{CMD_INT_STALL_S // 60}分以上止まっています",
+                                f"{_COLLECTION_LOG} の cmd_int のエラーと収集の所要時間を確認。"
+                                "送信記録の届いていない受領記録は取り込まれずに残るため、この警報の原因になることがあります。"
+                                "data/cmd_int のファイルは削除しないでください"),
     "stall_check_failed": ("停滞の有無を今回の監視で確認できませんでした",
                            "次回の収集で再判定します。続く場合は data/health.json の stall_check を確認"),
     "semantic_jev_payment_required": ("TypeSafe Jev が支払い未了（HTTP 402）を返しています",
@@ -279,7 +283,7 @@ _AREA_JA = (("run_lock", "収集の開始"), ("semantic", "意味チェック（
             ("cloud_llm", "外部AI処理"), ("external_transfer", "外部AI処理"),
             ("provider_settings", "外部AI処理"),
             ("local_llm", "要約の抽出"), ("llm_endpoint", "要約の抽出"),
-            ("notification", "通知"), ("card_delivery", "通知"),
+            ("notification", "通知"), ("card_delivery", "通知"), ("cmd_int", "操作の取込み"),
             ("collection_incomplete", "一部患者の記録取得"), ("disk_low", "保存"),
             ("ledger", "保存データ"), ("backup", "バックアップ"), ("access_log", "閲覧・操作記録"),
             ("heartbeat", "外部死活監視"), ("recovery_postcheck", "更新後の動作確認"))
@@ -589,6 +593,11 @@ def _reason_rows(report: dict, reasons) -> list[str]:
         elif base == "access_log_unwritable":
             since = report.get("access_log_since")
             extra = f"（{_jst(since)} から）" if finite_number(since) else ""
+        elif base == "cmd_int_backlog_stalled":
+            age, count = report.get("cmd_int_oldest_age_s"), report.get("cmd_int_count")
+            parts = ([f"最古 {age / 60:.0f}分"] if finite_number(age) else []) + (
+                [f"{count}件"] if finite_number(count) else [])
+            extra = f"（{'／'.join(parts)}）" if parts else ""
         elif base in ("backup_not_verified", "backup_deferred_deadline", "backup_local_overdue"):
             extra = ("" if report.get("observations_recorded")
                      else _backup_local_text(report.get("backup_local")))

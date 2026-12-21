@@ -16,6 +16,13 @@ COVERAGE_STALL_S = 24 * 3600
 # notification measurement older than this cannot vouch for renders queued
 # since, so a carried measurement expires at the same age.
 CARD_STALL_S = 1800
+# A data/cmd_int command is normally taken within seconds by the commands-only
+# run launchd starts on each change. One drain that runs out of time
+# (cmd_int_drain_deadline, a deferral) leaves it for the next pass, at worst
+# one tick plus a whole run later (DEFAULT_TICK_S + RUN_GRACE_S = 1080 s).
+# The oldest queued command older than three ticks has been missed by repeated
+# drains, not by one deferral: intake is stalled.
+CMD_INT_STALL_S = 3 * DEFAULT_TICK_S
 # Full extraction-coverage and patient-context COUNTs run at most this often.
 COVERAGE_COUNT_S = 3600
 # A recorded patient-context count is carried, marked stale, while refreshes
