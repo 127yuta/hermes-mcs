@@ -68,7 +68,8 @@ class _Clock:
 def test_a_slow_priority_slice_still_moves_the_bulk_cursor(store, monkeypatch, overrun):
     """Each priority query spends all the time it is given (or more). The bulk
     walk keeps its reserved share, and a live pass moves at least one row."""
-    for mid in range(1, 201):
+    # 300 posts keep both passes inside the seed phase (128 + 128 < 300), so the cursor never rolls over
+    for mid in range(1, 301):
         _save(store, mid)
     clock = _Clock()
     monkeypatch.setattr(semantic_reprocess, 'time', SimpleNamespace(monotonic=clock, time=time.time))

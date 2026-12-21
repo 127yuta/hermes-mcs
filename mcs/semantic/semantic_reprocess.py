@@ -211,7 +211,7 @@ def _retired(job):
 
 # Retired jobs (failed with reason_code semantic_retired) never enter either
 # priority candidate query: they would hold a slot on every pass.
-_NOT_RETIRED_SQL = "AND j.reason_code IS NOT 'semantic_retired' "
+_NOT_RETIRED_SQL = "AND NOT (j.state='failed' AND j.reason_code IS 'semantic_retired') "
 
 
 # Target states the bulk pass may replay; current/current_skipped and
