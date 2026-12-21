@@ -308,9 +308,9 @@ def test_a_pass_leaves_patients_at_their_cap_out_of_the_priority_read(store, mon
     excluded = []
     sql = semantic_reprocess._priority_reprocess_sql
 
-    def spy(db, limit, generation, *, exclude=()):
+    def spy(db, limit, generation, *, exclude=(), now=None):
         excluded.append(list(exclude))
-        return sql(db, limit, generation, exclude=exclude)
+        return sql(db, limit, generation, exclude=exclude, now=now)
 
     monkeypatch.setattr(semantic_reprocess, '_priority_reprocess_sql', spy)
     first = drain.reprocess_step(store, cfg, limit=4)

@@ -2329,27 +2329,35 @@ def _legacy_done_without_repair_reason(store, mid, pid=1):
 
 
 def test_priority_reprocess_marks_no_replay_rows_and_reaches_work_behind_them(store):
+    # A priority read takes at most _PRIORITY_ROWS_PER_PATIENT rows of one
+    # patient, so the 32 no-replay rows fill it across patients 2-9 (equal
+    # activity, lower IDs first) and the stale job of patient 10 sits behind them.
+    per_patient = semantic_reprocess._PRIORITY_ROWS_PER_PATIENT
+    owner = {mid: 2 + (mid - 69) // per_patient for mid in range(69, 101)}
+    owner[68] = max(owner.values()) + 1
+    for pid in sorted(set(owner.values())):
+        _patient(store, pid)
     for mid in range(1, 101):
-        _save(store, mid)
+        _save(store, mid, owner.get(mid, 1))
     uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
     assert _replay(store, uncapped, limit=128)['phase'] == 'verify'
     with store.db:
         store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='semantic'")
     for mid in range(69, 101):
-        _legacy_done_without_repair_reason(store, mid)
-    _stale_done_repair(store, 68)
+        _legacy_done_without_repair_reason(store, mid, owner[mid])
+    _stale_done_repair(store, 68, owner[68])
 
     first = _replay(store, uncapped, limit=64)
     assert first['priority_scan']['candidates'] == 32
     assert first['priority_scan']['reviewed'] == 32
     assert 'priority_processed' not in first
     for mid in range(69, 101):
-        payload = json.loads(_job(store, mid)['payload'])
+        payload = json.loads(_job(store, mid, owner[mid])['payload'])
         assert payload['priority_review']['execution_generation'] == first['execution_generation']
 
     second = _replay(store, uncapped, limit=64)
     assert second['priority_processed'] == 1
-    payload = json.loads(_job(store, 68)['payload'])
+    payload = json.loads(_job(store, 68, owner[68])['payload'])
     assert payload['reprocess_reasons'] == ['stale_execution_generation']
     assert 'priority_review' not in payload
 
