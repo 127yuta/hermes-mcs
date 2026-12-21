@@ -263,6 +263,8 @@ def test_reason_is_required_and_audit_keeps_before_after(db, staff):
 
 def test_settings_history_read_requires_an_administrator(db, staff):
     admin, plain = staff
+    with pytest.raises(ValueError, match="^bad_request$"):
+        homecare_api.read(db, "settings-history", {"actor": str(admin), "offset": str(2**63)}, registry=REGISTRY)
     _update(db, admin, [{"key": "core.tasks.default_due_days", "value": 3, "expected_version": 0}], reason="試験の理由")
     with pytest.raises(ValueError, match="admin_required"):
         homecare_api.read(db, "settings-history", {"actor": str(plain), "limit": "50"}, registry=REGISTRY)

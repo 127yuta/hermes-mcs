@@ -18475,7 +18475,7 @@ async function checkStaffSecurityScreens() {
   const workspace = run("hc");
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, downloadBlob: sandbox.downloadBlob,
     Blob: sandbox.Blob, closeResidentScreen: sandbox.closeResidentScreen, fetch: sandbox.fetch,
-    user: workspace.user, actor: workspace.actor, staff: workspace.staff, device: workspace.device};
+    user: workspace.user, actor: workspace.actor, staff: workspace.staff, device: workspace.device, officeWide: workspace.officeWide};
   const reviews = [], posts = [], reads = [], closed = [];
   const plain = value => JSON.parse(JSON.stringify(value));
   try {
@@ -18550,6 +18550,15 @@ async function checkStaffSecurityScreens() {
       reads.push([kind, params]);
       return structuredClone(params.tab === "device" ? device : params.tab === "output" ? output : audit);
     };
+    reads.length = 0;
+    workspace.officeWide = false;
+    const limited = new Element("div");
+    sandbox.renderAuditLog(limited, () => true);
+    await tick(); await tick();
+    assert.deepEqual(reads.map(([, params]) => params.tab), ["device"]);
+    assert.ok(limited.querySelector("select").hidden);
+    assert.match(content(limited), /全患者を対象/);
+    workspace.officeWide = true;
     reads.length = 0;
     sandbox.renderAuditLog(root, () => true);
     await tick(); await tick();
@@ -18699,7 +18708,7 @@ async function checkStaffSecurityScreens() {
     for (const key of ["api", "hcPost", "reviewAction", "downloadBlob", "Blob", "closeResidentScreen", "fetch"]) {
       if (saved[key] === undefined) delete sandbox[key]; else sandbox[key] = saved[key];
     }
-    Object.assign(workspace, {user: saved.user, actor: saved.actor, staff: saved.staff, device: saved.device});
+    Object.assign(workspace, {user: saved.user, actor: saved.actor, staff: saved.staff, device: saved.device, officeWide: saved.officeWide});
   }
 }
 async function checkDeviceGuide() {

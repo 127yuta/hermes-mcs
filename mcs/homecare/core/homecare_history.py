@@ -4,6 +4,7 @@ import json
 
 import homecare_links as links
 import homecare_records as records
+from mcs_util import positive
 
 _JST = datetime.timezone(datetime.timedelta(hours=9))
 
@@ -257,7 +258,7 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
         raise ValueError("bad_request")
     if type(offset) is not int or not 0 <= offset <= 10**9:
         raise ValueError("bad_request")
-    if through is not None and (type(through) is not int or through <= 0):
+    if through is not None and not positive(through):
         raise ValueError("bad_request")
     start_ts, end_ts = _day_bounds(start_day, end_day)
 

@@ -166,11 +166,8 @@ def _read_settings_history(db, params, ctx):
     actor = _id(params.get("actor")) if params.get("actor") not in (None, "") else None
     records.require_actor(db, actor, admin=True)
     limit = _opt_int(params, "limit") or 50
-    try:
-        offset = int(params.get("offset") or 0)
-    except ValueError:
-        raise ValueError("bad_request") from None
-    if limit > 100 or offset < 0:
+    offset = 0 if params.get("offset") in (None, "") else records.page_offset(params)
+    if limit > 100:
         raise ValueError("bad_request")
     return homecare_settings.history(db, ctx.registry, limit=limit, offset=offset)
 
@@ -1159,6 +1156,10 @@ def _read_audit_log(db, params, ctx):
     actor = _id(params.get("actor"))
     records.require_actor(db, actor, admin=True)
     tab = params.get("tab") or "audit"
+    # Reasons and output scopes may name patients. These office logs
+    # have no complete patient binding with which to filter a page.
+    if tab in ("audit", "output"):
+        _require_office_wide(ctx)
     kind = params.get("kind") or None
     target_staff = _opt_int(params, "staff") if params.get("staff") not in (None, "") else _opt_int(params, "staff_id")
     start_day = params.get("from") or None
@@ -1171,17 +1172,14 @@ def _read_audit_log(db, params, ctx):
         start_day = parts[0] or None
         end_day = parts[1] or None
     raw_offset = params.get("offset")
-    if raw_offset in (None, ""):
-        offset = 0
-    elif isinstance(raw_offset, str) and raw_offset.isascii() and raw_offset.isdigit():
-        offset = int(raw_offset)
-    else:
+    if raw_offset not in (None, "") and not (isinstance(raw_offset, str) and raw_offset.isascii()):
         raise ValueError("bad_request")
+    offset = 0 if raw_offset in (None, "") else records.page_offset(params)
     raw_through = params.get("through")
     if raw_through in (None, ""):
         through = None
     elif isinstance(raw_through, str) and raw_through.isascii() and raw_through.isdigit():
-        through = int(raw_through)
+        through = _id(raw_through)
     else:
         raise ValueError("bad_request")
     limit = _opt_int(params, "limit") or 50

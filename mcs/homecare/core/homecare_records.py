@@ -182,8 +182,11 @@ def page_offset(params):
     """``params["offset"]`` as a checked number of entries to skip: a non-negative integer or digit string, 0 when
     absent; anything else is a bad request."""
     offset = params.get("offset", 0)
-    if isinstance(offset, str) and offset.isdigit():
-        offset = int(offset)
+    if isinstance(offset, str) and offset.isdecimal():
+        try:
+            offset = int(offset)
+        except ValueError:
+            raise ValueError("bad_request") from None
     if type(offset) is not int or not 0 <= offset <= 10**9:
         raise ValueError("bad_request")
     return offset
