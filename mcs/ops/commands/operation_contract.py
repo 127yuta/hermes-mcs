@@ -187,6 +187,20 @@ def retire_progress_sql():
     """, RETIRE_PROGRESS_KINDS)
 
 
+def retire_fresh_target_sql():
+    """Correlate a target first seen after the bound cutoff with the enclosing job.
+
+    A reseed keeps created_at and merges new posts into the targets, so an old
+    row can carry a post that just arrived. An unknown first_seen counts as new.
+    """
+    return """
+        SELECT 1 FROM json_each(job.payload, '$.targets') target
+        CROSS JOIN main.messages message
+        WHERE message.project_id=job.project_id AND message.message_id=+target.value
+          AND (typeof(message.first_seen) NOT IN ('integer','real') OR message.first_seen>?)
+    """
+
+
 def retry_error(row, payload: dict, additional_attempts=None) -> str | None:
     """Validate an ordinary or explicitly extended semantic retry.
 

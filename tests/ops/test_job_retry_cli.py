@@ -290,6 +290,7 @@ def retire_request(world, **extra):
 def prepare_retirable(world):
     ledger, job, payload, cfg = world
     ledger.db.execute("UPDATE fetch_jobs SET state='pending',attempts=0,created_at=1,updated_at=1 WHERE job_id=?", (job,))
+    ledger.db.execute("UPDATE messages SET first_seen=1 WHERE message_id=42")
     ledger.db.commit()
     return ledger, job, payload, cfg
 
@@ -392,6 +393,26 @@ def test_deferred_unrun_job_is_listed_and_retired(world, capsys):
     assert receipt['outcome'] == 'applied'
     row = ledger.db.execute('SELECT state,attempts,reason_code FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
     assert (row['state'], row['attempts'], row['reason_code']) == ('failed', 0, 'semantic_retired')
+
+
+@pytest.mark.parametrize('first_seen', ['new', None])
+def test_old_job_with_a_newly_merged_post_is_neither_listed_nor_retired(world, capsys, first_seen):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # A new arrival reseeds the old row: created_at stays, targets grow.
+    stamp = time.time() if first_seen == 'new' else None
+    ledger.db.execute("INSERT INTO messages(message_id,project_id,parent_id,body_text,body_state,first_seen) "
+                      "VALUES(43,1,42,'synthetic-private','full',?)", (stamp,))
+    ledger.db.commit()
+    ledger.semantic_seed(1, [43], {'source': 'history_import'})
+    row = ledger.db.execute('SELECT state,attempts,created_at,payload FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    assert (row['state'], row['attempts'], row['created_at']) == ('pending', 0, 1)
+    merged = json.loads(row['payload'])
+    assert merged['targets'] == [42, 43]
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    req = retire_request(world, expected_payload_hash=payload_hash(merged))
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_age_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
 
 
 def test_touched_job_with_attempts_is_neither_listed_nor_retired(world, capsys):
