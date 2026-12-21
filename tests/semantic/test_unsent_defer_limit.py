@@ -115,23 +115,86 @@ def test_the_payload_update_is_fenced_by_the_job_token(tmp_path):
         db.close()
 
 
-@pytest.mark.parametrize("code,counted", [
-    ("cloud_unit_unresolved", True), ("cloud_fallback_unavailable", True),
-    ("cloud_superseded_local", True), ("audit_empty_unverified", False),
+def _drain_count(db, job_id):
+    # The drain keys the run with its own effective execution generation; the
+    # key itself is covered by test_a_new_execution_generation_starts_a_new_run.
+    entry = runtime.parse_payload(_row(db, job_id)).get(semantic_unsent_defers.PAYLOAD_KEY)
+    return entry["count"] if isinstance(entry, dict) else 0
+
+
+SETTLED = {"unsent_settled": True}
+
+
+@pytest.mark.parametrize("code,extra,counted", [
+    # proven to wait on an input change: a settled repeat or a parked hand-over
+    ("cloud_unit_unresolved", SETTLED, True),
+    ("cloud_fallback_unavailable", {**SETTLED, "unsent_parked": True}, True),
+    ("cloud_superseded_local", SETTLED, True),
+    # a budget-blocked next send (cloud_send_blocked) is not a settled refusal
+    ("cloud_unit_unresolved", {"unsent_settled": False}, False),
+    ("cloud_unit_unresolved", {}, False),
+    # a send only the backlog worker may make waits for time, not an input change
+    ("cloud_unit_unresolved", {**SETTLED, "unsent_worker_wait": True}, False),
+    # time-outs and capacity clear by themselves
+    ("cloud_guard", SETTLED, False),
+    ("cloud_capacity", SETTLED, False),
+    ("audit_empty_unverified", SETTLED, False),
 ])
-def test_drain_counts_only_member_bound_cloud_holds(jobs_db, monkeypatch, code, counted):
+def test_drain_counts_only_holds_that_wait_on_an_input_change(jobs_db, monkeypatch, code, extra,
+                                                              counted):
     held = _job(jobs_db, 100)
-    _processor(monkeypatch, code=code)
+    _processor(monkeypatch, code=code, extra=extra)
     _run(jobs_db)
-    assert _count(_row(jobs_db, held)) == (1 if counted else 0)
+    assert _drain_count(jobs_db, held) == (1 if counted else 0)
 
 
 @pytest.mark.parametrize("not_sent", ["llm_unreachable", "llm_turn_busy"])
 def test_drain_does_not_count_an_unavailable_local_model(jobs_db, monkeypatch, not_sent):
     held = _job(jobs_db, 100)
-    _processor(monkeypatch, code="cloud_unit_unresolved", not_sent=not_sent)
+    _processor(monkeypatch, code="cloud_unit_unresolved", not_sent=not_sent, extra=SETTLED)
     _run(jobs_db)
-    assert _count(_row(jobs_db, held)) == 0
+    assert _drain_count(jobs_db, held) == 0
+
+
+def test_refused_empty_summary_repair_is_counted_by_its_target_code(jobs_db, monkeypatch):
+    """The first cause stays audit_empty_unverified; the target's own cloud hold counts."""
+    held = _job(jobs_db, 100)
+    _processor(monkeypatch, code="audit_empty_unverified", held_codes="cloud_unit_unresolved",
+               extra=SETTLED)
+    for n in range(1, semantic_unsent_defers.LIMIT):
+        _run(jobs_db)
+        row = _row(jobs_db, held)
+        # before the change the count stayed 0 and the job waited without end
+        assert row["state"] == "pending" and _drain_count(jobs_db, held) == n
+        with jobs_db.db:
+            jobs_db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE job_id=?", (held,))
+    _run(jobs_db)
+    row = _row(jobs_db, held)
+    assert (row["state"], row["reason_code"]) == ("failed", semantic_unsent_defers.REASON)
+
+
+def test_a_new_execution_generation_starts_a_new_run(tmp_path):
+    """A job without a stored execution generation still restarts its count on a model change."""
+    db = _seeded_job(tmp_path)
+    try:
+        assert "execution_generation" not in runtime.parse_payload(_row_of(db))
+        for _ in range(semantic_unsent_defers.LIMIT - 1):
+            out = {"done": 0, "deferred": 0, "failed": 0}
+            semantic_drain_accounting._apply_job_status(
+                db, runtime.JobToken.from_row(_row_of(db)), 6, "deferred", False, out,
+                unsent_hold=True, execution="synthetic-model-a")
+        assert semantic_unsent_defers.current_count(
+            runtime.parse_payload(_row_of(db)), "synthetic-model-a") == semantic_unsent_defers.LIMIT - 1
+        out = {"done": 0, "deferred": 0, "failed": 0}
+        semantic_drain_accounting._apply_job_status(
+            db, runtime.JobToken.from_row(_row_of(db)), 6, "deferred", False, out,
+            unsent_hold=True, execution="synthetic-model-b")
+        row = _row_of(db)
+        # before the change the series key ignored the model and this was the 12th hold
+        assert row["state"] == "pending" and out["failed"] == 0
+        assert semantic_unsent_defers.current_count(runtime.parse_payload(row), "synthetic-model-b") == 1
+    finally:
+        db.close()
 
 
 def test_health_detail_counts_pending_jobs_with_a_run(tmp_path):

@@ -7,7 +7,8 @@
 failed に落とす。回数は defer と同じ UPDATE で書く（呼出元の CAS がそのまま柵になる）。
 
 同じ入力の判定は payload の世代・ソース世代・人や自動の再試行ID・実行世代・
-試行上限の組で行い、どれかが変われば回数は0から数え直す。再投入・人の再試行・
+試行上限と、そのパスで実効の実行世代（モデル・評価方針）の組で行い、どれかが
+変われば回数は0から数え直す。再投入・人の再試行・
 ``revive_failed`` の書込み側は変えずに済む。
 """
 from __future__ import annotations
@@ -27,35 +28,59 @@ PAYLOAD_KEY = "unsent_defers"
 LIMIT = 12
 # 上限で止めたジョブの fetch_jobs.reason_code
 REASON = "semantic_unsent_defer_limit"
-# 数える保留: メンバー単位のクラウド保留とローカル経路の拒否（試行を消費しない）。
-# LLM 停止・GPU の順番待ち・パス時間切れ・入力保留・予算待ちは数えない。
-COUNTED_STAGES = frozenset(semantic_transport.MEMBER_HOLD_STAGES)
-# 同じ入力かどうかを決める payload の項目
+# 数える保留: 入力を変えない限り解けないと送信経路が示したクラウド保留だけ。
+# メンバーの有料単位の未確定・引継ぎ・ローカル経路の拒否のうち、そのパスの送信前拒否が
+# すべて「同じ要求の確定済みの繰返し（settled_repeat）」か「終了した要求の引継ぎ待ち
+# （parked）」だったもの（semantic_job_processor が diagnostics の unsent_settled に記録）。
+# 予算上限で次の送信を断られた保留（cloud_send_blocked）、別プロセスの送信待ち
+# （worker_wait）、処理時間切れ（cloud_guard・cloud_deadline）、容量待ち（cloud_capacity）、
+# LLM 停止・GPU の順番待ち・入力保留は、時間か設定で解け得るので数えない。
+COUNTED_STAGES = frozenset({"cloud_unit_unresolved", "cloud_superseded_local",
+                            semantic_transport.LOCAL_REFUSED_STAGE})
+# 同じ入力かどうかを決める payload の項目（実効の実行世代は呼出元が別に渡す）
 _SERIES_FIELDS = ("generation", "source_generation", "retry_command_id",
                   "execution_generation", "manual_attempt_limit")
 
 
 def counted(status, diagnostics: dict) -> bool:
-    """この結果が、試行に数えずに数える保留かどうか。"""
-    cause = diagnostics.get("not_sent") or diagnostics.get("code")
-    return status in ("deferred", "deferred_backoff") and cause in COUNTED_STAGES
+    """この結果が、試行に数えずに数える保留かどうか。
+
+    ジョブ全体の停止（not_sent）があればその理由だけで判定する。なければ先頭の理由と、
+    対象ごとに確定した保留理由（held_target_codes）のどれかが数える保留であればよい。
+    空の要約の修復を断られた対象は、先頭の理由が audit_empty_unverified のままでも
+    対象ごとの理由で数える。"""
+    if status not in ("deferred", "deferred_backoff"):
+        return False
+    if diagnostics.get("unsent_settled") is not True or diagnostics.get("unsent_worker_wait") is True:
+        return False
+    not_sent = diagnostics.get("not_sent")
+    if not_sent is not None:
+        return not_sent in COUNTED_STAGES
+    held = diagnostics.get("held_target_codes")
+    causes = {diagnostics.get("code"), *(held.values() if isinstance(held, dict) else ())}
+    return not COUNTED_STAGES.isdisjoint(causes)
 
 
-def series_key(payload: dict) -> str:
-    """同じ入力の保留が続いているかを判定する鍵。"""
-    return payload_hash([payload.get(field) for field in _SERIES_FIELDS])
+def series_key(payload: dict, execution: str | None = None) -> str:
+    """同じ入力の保留が続いているかを判定する鍵。
+
+    ``execution`` はそのパスで実効の実行世代（runtime.execution_generation）。通常の
+    取り込みジョブは payload に実行世代を持たないので、モデルや評価方針の変更で
+    数え直すにはこれが要る。"""
+    return payload_hash([[payload.get(field) for field in _SERIES_FIELDS], execution])
 
 
-def current_count(payload: dict) -> int:
-    """今の入力について記録済みの連続回数（別の入力の記録は0）。"""
+def current_count(payload: dict, execution: str | None = None) -> int:
+    """今の入力と実行世代について記録済みの連続回数（別の入力・世代の記録は0）。"""
     entry = payload.get(PAYLOAD_KEY) if isinstance(payload, dict) else None
-    if not isinstance(entry, dict) or entry.get("key") != series_key(payload):
+    if not isinstance(entry, dict) or entry.get("key") != series_key(payload, execution):
         return 0
     value = entry.get("count")
     return value if type(value) is int and value >= 0 else 0
 
 
-def next_payload(payload_raw: str, hold: bool) -> tuple[str | None, int]:
+def next_payload(payload_raw: str, hold: bool,
+                 execution: str | None = None) -> tuple[str | None, int]:
     """この結果で保存する payload と新しい回数。
 
     数える保留なら回数を1増やす。それ以外の結果は連続が途切れたので記録を消す。
@@ -64,8 +89,8 @@ def next_payload(payload_raw: str, hold: bool) -> tuple[str | None, int]:
     if payload is None:
         return None, 0
     if hold:
-        count = current_count(payload) + 1
-        payload[PAYLOAD_KEY] = {"key": series_key(payload), "count": count}
+        count = current_count(payload, execution) + 1
+        payload[PAYLOAD_KEY] = {"key": series_key(payload, execution), "count": count}
     elif PAYLOAD_KEY in payload:
         payload.pop(PAYLOAD_KEY)
         count = 0

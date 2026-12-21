@@ -1126,7 +1126,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                                  reason_code=runtime.failure_reason_code(diagnostics["code"]),
                                  congestion=congested,
                                  unsent_hold=(job["kind"] == JOB_KIND
-                                              and semantic_unsent_defers.counted(status, diagnostics))):
+                                              and semantic_unsent_defers.counted(status, diagnostics)),
+                                 execution=runtime.execution_generation(scfg)):
                 break
             if diagnostics.get("jev_wait"):
                 # the quota ran out inside this job: no later job can call Jev,
