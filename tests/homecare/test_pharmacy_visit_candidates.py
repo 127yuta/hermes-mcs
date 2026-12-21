@@ -11,8 +11,9 @@ import homecare_records
 import homecare_store
 import homecare_visits
 import pharmacy_prescriptions as prescriptions
+import pharmacy_supply as supply
 import pharmacy_visit_candidates as candidates
-from rx_testkit import line
+from rx_testkit import historical, line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -175,3 +176,45 @@ def test_last_calendar_day_never_requires_a_following_date(world):
         result = candidates.candidates(db, REGISTRY, rx)
         assert result["first_dosing_day"] == start and not result["derived_from_issue"]
         assert not result["candidates"]
+
+
+def _supply(db, actor, pid, institution, issued, days, **values):
+    return prescriptions.create(db, {"patient_id": pid, "issued_on": issued, "institution": institution,
+                                     "lines": [line(days=days, started_on=issued)], **values},
+                                actor=actor)["prescription_id"]
+
+
+def test_route_need_uses_the_earliest_supply_of_every_current_source(world):
+    db, actor, pid = world
+
+    def need():
+        return candidates.route_needs(db, [pid]).get(pid)
+
+    assert need() is None
+    replaced = _supply(db, actor, pid, "合成A院", "2026-11-01", 7)
+    assert need()["basis"] == replaced and need()["runout"] == "2026-11-08"
+    earlier = _supply(db, actor, pid, "合成A院", "2026-12-01", 20)
+    latest = _supply(db, actor, pid, "合成B院", "2026-12-10", 28)
+    # A院 runs out while B院, issued later, still has supply. A院's own superseded course is not read.
+    assert need() == {"runout": "2026-12-21", "source": "started_days", "partial": False, "basis": earlier}
+    # A temporary issue neither leads nor ends the other sources.
+    _supply(db, actor, pid, "合成C院", "2026-12-11", 3, prescription_kind="temporary")
+    assert need()["basis"] == earlier
+    # Supply that was already out by the newest issue day was followed by it, and is not overdue.
+    follow = _supply(db, actor, pid, "合成B院", "2026-12-21", 28)
+    assert need() == {"runout": "2027-01-18", "source": "started_days", "partial": False, "basis": follow}
+    assert latest != follow
+
+
+def test_route_need_keeps_a_live_correction_and_discloses_uncounted_lines_of_another_source(world):
+    db, actor, pid = world
+    earlier = historical(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成A院", "lines": [
+        {"drug_name": "合成薬日数なし", "started_on": "2026-12-01"},
+        {"drug_name": "合成薬", "days": 20, "started_on": "2026-12-01"}]}, actor=actor)["prescription_id"]
+    latest = _supply(db, actor, pid, "合成B院", "2026-12-10", 28)
+    assert candidates.route_needs(db, [pid])[pid] == {
+        "runout": "2026-12-21", "source": "started_days", "partial": True, "basis": earlier}
+    corrected = supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2026-12-28", "reason": "合成",
+                                   "basis_prescription_id": latest}, actor=actor, registry=REGISTRY)
+    assert candidates.route_needs(db, [pid])[pid] == {
+        "runout": "2026-12-28", "source": "adjusted", "partial": False, "basis": corrected["adjustment_id"]}

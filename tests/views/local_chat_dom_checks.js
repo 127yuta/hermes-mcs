@@ -9487,7 +9487,7 @@ async function checkRouteStaffRace() {
     const marks = run("visitTaskMarks"), task = run("taskText");
     const row = {visit_id:12, patient_id:3, patient_name:"合成 患者", status:"planned", visit_tasks:tasks};
     assert.match(task(tasks), /集金保留 ・ 振込 ・ 1,234円/);
-    assert.match(content(marks(row)), /区分変更中.*処方せん回収.*書類回収済み/s);
+    assert.match(content(marks(row)), /区分変更中.*処方せん 未回収.*書類 回収済み/s);
     assert.doesNotMatch(content(marks(row)), /未集金|未請求|1,234/);
     assert.equal(marks({...row, status:"cancelled"}), null);
     const summary = run("dayWorkSummary")([row, {...row,status:"cancelled",visit_id:13}]);
@@ -27861,6 +27861,139 @@ function checkBlankChoiceLeads() {
   assert.deepEqual(values({later: "後", earlier: "先"}), ["later", "earlier"], "other choices keep their order");
 }
 
+const visitTasksOf = values => ({collection: "none", method: "", amount_yen: null, service_on: "", prescription: "none",
+  paperwork: "none", claim: "none", billing: {state: "unrecorded", revision: 0, reason: null, no_claim: false, collection_hold: false}, ...values});
+async function checkVisitTaskSummaryAndCancellation() {
+  const run = code => vm.runInContext(code, sandbox);
+  const held = {state: "changing", revision: 1, reason: "changing", no_claim: true, collection_hold: true};
+  const row = {visit_id: 21, patient_id: 3, patient_name: "合成 患者", status: "planned"};
+  const summary = run("dayWorkSummary");
+  assert.equal(summary([{...row, visit_tasks: visitTasksOf({billing: held})}]), null, "a hold alone is not a task to do");
+  const box = summary([{...row, visit_tasks: visitTasksOf({billing: held})},
+    {...row, visit_id: 22, visit_tasks: visitTasksOf({billing: held, paperwork: "pending"})}]);
+  assert.match(content(box.querySelector("summary")), /用件・集金 1件.*保留 1.*書類未回収 1/);
+  const review = run("paymentReview");
+  const cancelled = {kind: "pharmacy.home_visit", status: "cancelled", visit_date: "2026-12-21"};
+  const note = await review(3, cancelled, visitTasksOf({collection: "pending", method: "cash", amount_yen: 2340, prescription: "pending", paperwork: "done"}));
+  assert.match(content(note), /未集金 ・ 現金 ・ 2,340円、処方せん 未回収.*中止すると/);
+  assert.doesNotMatch(content(note), /書類/);
+  assert.equal(await review(3, cancelled, visitTasksOf({})), null);
+  assert.equal(await review(3, cancelled, undefined), null);
+  assert.equal(await review(3, cancelled, visitTasksOf({collection: "waiting", method: "debit"})), null, "the server refuses this cancellation");
+}
+async function checkOutstandingVisitList() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen};
+  const asked = [], moves = [];
+  const visit = {visit_id: 31, patient_id: 3, patient_name: "合成 患者", kind: "pharmacy.home_visit", status: "planned",
+    visit_date: "2026-12-14", start_time: "09:30", staff_id: 2, staff_name: "合成 二", version: 1,
+    visit_tasks: visitTasksOf({collection: "pending", method: "cash", amount_yen: 2340})};
+  const unknown = {...visit, visit_id: 32, visit_tasks: visitTasksOf({collection: "pending"})};
+  try {
+    Object.assign(home, {actor: 1, scope: "all", meta: {...home.meta, visit_kinds: {"pharmacy.home_visit": "訪問"}}});
+    sandbox.api = async (_kind, params) => {
+      asked.push(JSON.parse(JSON.stringify(params)));
+      return params.staff === 5 ? {items: [], more: false, history_revision: "a", totals: {count: 0, collections: 0, amount_yen: 0, without_amount: 0}} :
+        {items: [visit, unknown], more: true, history_revision: "a", totals: {count: 55, collections: 50, amount_yen: 98760, without_amount: 4}};
+    };
+    sandbox.setScreen = (key, options) => {moves.push([key, options]); return Promise.resolve();};
+    const list = run("outstandingVisitTasks")("2026-12-21"), {box} = list;
+    list.pick(5, "合成 五");
+    box.open = true;
+    await box.ontoggle();
+    assert.match(content(box), /担当「合成 五」で絞り込んでいる/);
+    assert.match(content(box), /担当「合成 五」の訪問に、該当する用件はありません/);
+    assert.ok(button(box, "自分"));
+    button(box, "全員の分を表示").onclick();
+    await tick();
+    assert.equal(asked.at(-1).staff, "all");
+    assert.equal(button(box, "全員")["aria-pressed"], "true");
+    assert.match(content(box), /該当 55件 ・ 未集金・入金待ち 50件　金額の合計 98,760円　ほかに金額未入力 4件/, "the sum is the server's, not this page's");
+    assert.match(content(box), /未集金 ・ 現金 ・ 2,340円/);
+    assert.match(content(box), /未集金 ・ 方法未定 ・ 金額未入力/);
+    const task = box.querySelectorAll("select")[0];
+    assert.ok(task.options.some(option => option.value === "hold" && option.textContent === "介護保険の保留"));
+    task.value = "collection"; task.onchange();
+    const method = box.querySelectorAll("select")[1];
+    method.value = "cash"; await method.onchange();
+    button(box, "自分").onclick();
+    await tick();
+    assert.deepEqual([asked.at(-1).staff, asked.at(-1).task, asked.at(-1).method], [1, "collection", "cash"]);
+    // Open one visit, then come back to the same list with the same filters.
+    button(box, run("visitIdentity")(visit)).onclick();
+    assert.equal(moves.at(-1)[1].section.visit, 31);
+    const back = run("outstandingReturn")(visit);
+    assert.equal(run("outstandingReturn")(unknown), null);
+    await back.onclick();
+    assert.equal(moves.at(-1)[0], "visits");
+    assert.equal(moves.at(-1)[1].date, "2026-12-21");
+    const again = run("outstandingVisitTasks")("2026-12-21");
+    again.pick("all", "全員");
+    assert.equal(again.box.open, true);
+    await again.box.ontoggle();
+    assert.deepEqual([asked.at(-1).staff, asked.at(-1).task, asked.at(-1).method], [1, "collection", "cash"]);
+    assert.equal(document.activeElement, again.box.querySelector("summary"));
+    assert.equal(run("outstandingVisitTasks")("2026-12-21").box.open, false, "a list is reopened once");
+  } finally {
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+    run("outstandingOrigin = null; outstandingResume = null;");
+  }
+}
+async function checkCollectionReceiptNextSteps() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const visit = {visit_id: 41, patient_id: 3, patient_name: "合成 患者", kind: "pharmacy.task.collection", status: "planned",
+    visit_date: "2026-12-21", start_time: "14:00", staff_id: 1, version: 1};
+  const tasks = visitTasksOf({collection: "pending", method: "cash", amount_yen: 980, service_on: "2026-12-14"});
+  const owed = (id, day) => ({...visit, visit_id: id, visit_date: day, kind: "pharmacy.home_visit",
+    visit_tasks: visitTasksOf({collection: "pending", method: "cash", amount_yen: 980})});
+  const reviews = [], moves = [];
+  let reloads = 0, fails = false;
+  const settle = async () => {
+    const form = run("visitTaskEditor")(visit, {visit_tasks: tasks, version: 1}, async () => {reloads++;});
+    form.querySelector('[name="collection"]').value = "collected";
+    form.querySelector('[name="amount_yen"]').valueAsNumber = 980;
+    await form.onsubmit({preventDefault() {}});
+    return form;
+  };
+  try {
+    Object.assign(home, {actor: 1, scope: "all", meta: {...home.meta, visit_kinds: {}}});
+    sandbox.api = async (_kind, params) => {
+      if (fails) throw new Error("合成の失敗");
+      assert.deepEqual([params.scope, params.task], ["person:3", "collection"]);
+      return {items: [owed(39, "2026-12-07"), owed(40, "2026-12-14"), {...visit, visit_tasks: tasks}], more: false};
+    };
+    sandbox.setScreen = (key, options) => {moves.push([key, options]); return Promise.resolve();};
+    sandbox.reviewAction = async review => {reviews.push(review); return true;};
+    sandbox.hcPost = async (_op, body, {verify}) => {
+      const result = {record: {visit_id: 41, version: 2, visit_tasks: {...tasks, ...body.values}}};
+      assert.ok(verify(result));
+      return result;
+    };
+    const form = await settle();
+    assert.match(content(reviews[0].controls[0]), /ほかの未集金・入金待ちが2件残っています/);
+    assert.equal(reviews[0].controls[0].querySelectorAll("button").length, 0, "the confirmation cannot navigate away");
+    const message = form.querySelector(".record-result");
+    assert.match(content(message), /更新しました.*2件残っています/s);
+    const open = message.querySelector("ul").querySelectorAll("button");
+    assert.equal(open.length, 2);
+    open[0].onclick();
+    assert.equal(moves.at(-1)[1].section.visit, 40, "the visit of the paid service day comes first");
+    assert.equal(reloads, 0);
+    assert.equal(form.querySelector(".record-actions").disabled, true, "a saved receipt cannot be sent twice");
+    // A failed look-up is disclosed and does not stop the receipt.
+    fails = true;
+    const second = await settle();
+    assert.match(content(reviews[1].controls[0]), /ほかの未集金を確認できませんでした/);
+    assert.match(content(second.querySelector(".record-result")), /更新しました/);
+  } finally {
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+    run("outstandingOrigin = null; outstandingResume = null;");
+  }
+}
+
 // The chat wave-0 checks (A4-1〜A4-7) run through collectCheck: a failure prints its name at once
 // and is collected, the later checks still run, and main() fails the whole run at its end when
 // any was collected. The earlier checks keep their plain awaits.
@@ -27986,6 +28119,9 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   await collectCheck("review closes with its content", checkReviewClosesWithOwner);
   await collectCheck("lookups keep the counts", checkLookupsKeepCounts);
   await collectCheck("blank choice leads", checkBlankChoiceLeads);
+  if (pharmacyLoaded) await collectCheck("visit task summary and cancellation", checkVisitTaskSummaryAndCancellation);
+  if (pharmacyLoaded) await collectCheck("outstanding visit list", checkOutstandingVisitList);
+  if (pharmacyLoaded) await collectCheck("next steps after a collection receipt", checkCollectionReceiptNextSteps);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");

@@ -12,20 +12,32 @@ import pharmacy_expected
 _UNREVIEWED = object()
 
 
+def _need(width):
+    """The first possible gap of one patient, over every source whose supply still counts.
+
+    A live pharmacist's correction answers the first gap as a whole. Otherwise the newest issue day leads, and
+    another source only brings the date forward: supply already out by that issue day belongs to a course the
+    newer prescription follows, so it must not read as overdue."""
+    first = width["first_runout"]
+    correction = first.get("human_adjustment")
+    if correction:
+        return {"runout": first["date"], "source": "adjusted", "partial": False, "basis": correction["adjustment_id"]}
+    newest = width["basis"]
+    bases = [newest, *(item["basis"] for item in width["by_source"]
+                       if item["basis"]["first_runout"]["date"] > newest["issued_on"])]
+    first = min((basis["first_runout"] for basis in bases), key=lambda runout: runout["date"])
+    return {"runout": first["date"], "source": first["derivation"], "basis": first["prescription_id"],
+            "partial": any(basis.get("interval_without_end") or basis["counted_without_days"] for basis in bases)}
+
+
 def route_needs(db, patients):
     """Project only the first possible gap and its origin. No drug, dose or adjustment note leaves the module."""
     needs = {}
     ids = sorted(patients)
     for offset in range(0, len(ids), 500):
         for pid, width in pharmacy_expected.expected_with_width_many(db, ids[offset:offset + 500]).items():
-            first = (width or {}).get("first_runout")
-            if not first:
-                continue
-            correction = first.get("human_adjustment")
-            basis = width.get("basis") or {}
-            needs[pid] = {"runout": first["date"], "source": "adjusted" if correction else first["derivation"],
-                          "partial": not correction and bool(basis.get("interval_without_end") or basis.get("counted_without_days")),
-                          "basis": (correction["adjustment_id"] if correction else first["prescription_id"])}
+            if width and width["first_runout"]:
+                needs[pid] = _need(width)
     return needs
 
 
