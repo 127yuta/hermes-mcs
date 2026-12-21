@@ -392,15 +392,41 @@ def _priority_reprocess_rows(db, limit, generation, deadline=None, query=None):
             raise
 
 
-def _priority_reprocess_sql(db, limit, generation):
-    """The bounded priority candidate query itself."""
+# Rows one patient may take of a priority read (at most 16 when a pass reads
+# 32): one active patient's backlog can no longer fill the whole slice, and
+# patients past their daily cap are not read at all (see ``exclude``).
+_PRIORITY_ROWS_PER_PATIENT = 4
+
+# The columns a planned row needs, read for one post at a time.
+_PLAN_ROW_SQL = ('SELECT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
+                 'p.project_id AS patient_id,p.fetch_reason FROM messages m '
+                 'LEFT JOIN patients p ON p.project_id=m.project_id ')
+
+
+def _plan_row(db, project_id, message_id):
+    """The full row of one post a priority read selected by ID."""
+    return db.execute(_PLAN_ROW_SQL + 'WHERE m.project_id=? AND m.message_id=?',
+                      (project_id, message_id)).fetchone()
+
+
+def _priority_reprocess_sql(db, limit, generation, *, exclude=()):
+    """The bounded priority candidate query itself.
+
+    It returns post IDs only (message_id, project_id, parent_id); bodies are
+    read later, for the rows a pass actually plans. ``exclude`` names patients
+    already at their daily cap, and each patient gives at most
+    _PRIORITY_ROWS_PER_PATIENT rows, so a capped patient cannot hold the
+    slice on every pass."""
     import patient_priority
     return db.execute(
-        'SELECT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
-        'p.project_id AS patient_id,p.fetch_reason FROM fetch_jobs j '
+        'WITH candidate AS (SELECT m.message_id,m.project_id,m.parent_id,m.posted_at_ts FROM fetch_jobs j '
         'JOIN patients p ON p.project_id=j.project_id AND COALESCE(p.is_archived,0)=0 '
-        'JOIN messages m ON m.project_id=j.project_id AND COALESCE(m.parent_id,m.message_id)=j.message_id '
+        # unary + drops the column affinity, so SQLite can match the thread
+        # expression of idx_messages_thread_time instead of reading every post
+        # of the patient for each job (about 3 s on the production ledger)
+        'JOIN messages m ON m.project_id=j.project_id AND COALESCE(m.parent_id,m.message_id)=+j.message_id '
         "WHERE j.kind=? AND j.state IN ('pending','done','failed') " + _NOT_RETIRED_SQL +
+        "AND j.project_id NOT IN (SELECT value FROM json_each(?)) "
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN ("
         "(json_type(j.payload,'$.execution_contract')='integer' "
         "AND json_extract(j.payload,'$.execution_contract')=1 "
@@ -420,13 +446,18 @@ def _priority_reprocess_sql(db, limit, generation):
         "AND json_extract(j.payload,'$.priority_review.job_state')=j.state "
         "ELSE 0 END, 0) "
         "AND (m.body_state IS NULL OR m.body_state='full') "
-        "AND m.body_text IS NOT NULL AND m.body_text!='' "
-        'ORDER BY ' + patient_priority.latest_activity_sql('p.project_id') + ' DESC,p.project_id ASC,'
+        "AND m.body_text IS NOT NULL AND m.body_text!=''), "
+        'ranked AS (SELECT message_id,project_id,parent_id,posted_at_ts,'
+        'ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY posted_at_ts DESC,message_id DESC) AS patient_rank '
+        'FROM candidate) '
+        'SELECT m.message_id,m.project_id,m.parent_id FROM ranked m WHERE m.patient_rank<=? '
+        'ORDER BY ' + patient_priority.latest_activity_sql('m.project_id') + ' DESC,m.project_id ASC,'
         'm.posted_at_ts DESC,m.message_id DESC LIMIT ?',
-            (JOB_KIND, _HASH64_GLOB, generation, CURRENT_VERSION, generation, limit)).fetchall()
+        (JOB_KIND, json.dumps(list(exclude)), _HASH64_GLOB, generation, CURRENT_VERSION, generation,
+         _PRIORITY_ROWS_PER_PATIENT, limit)).fetchall()
 
 
-def _stub_reprocess_sql(db, limit, generation):
+def _stub_reprocess_sql(db, limit, generation, *, exclude=()):
     """Posts whose stored summary is a no-claims stub of an earlier summary meaning
     generation, with their thread job not yet adopted under ``generation``.
 
@@ -434,7 +465,8 @@ def _stub_reprocess_sql(db, limit, generation):
     input too large for one request), so they are replayed before any other
     stale job. Once adopted, the job's payload names the current generation
     and the post leaves this shape. The summary condition is the partial
-    index's own text, so only stub rows are read, never every summary."""
+    index's own text, so only stub rows are read, never every summary.
+    ``exclude`` names patients already at their daily cap."""
     return db.execute(
         'SELECT DISTINCT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
         'p.project_id AS patient_id,p.fetch_reason FROM artifacts a '
@@ -444,6 +476,7 @@ def _stub_reprocess_sql(db, limit, generation):
         'LEFT JOIN patients p ON p.project_id=m.project_id '
         f'WHERE {ledger_schema.summary_stub_where("a.")} '
         "AND j.state IN ('pending','done','failed') " + _NOT_RETIRED_SQL +
+        "AND m.project_id NOT IN (SELECT value FROM json_each(?)) "
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN "
         "json_extract(j.payload,'$.execution_generation') ELSE NULL END,'')!=? "
         # the same review marker as the active-patient slice: a job this
@@ -455,7 +488,8 @@ def _stub_reprocess_sql(db, limit, generation):
         "ELSE 0 END, 0) "
         "AND (m.body_state IS NULL OR m.body_state='full') "
         "AND m.body_text IS NOT NULL AND m.body_text!='' "
-        'ORDER BY m.message_id DESC LIMIT ?', (JOB_KIND, generation, generation, limit)).fetchall()
+        'ORDER BY m.message_id DESC LIMIT ?',
+        (JOB_KIND, json.dumps(list(exclude)), generation, generation, limit)).fetchall()
 
 
 def _mark_priority_reviewed(ledger, key, generation):
@@ -891,14 +925,20 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     if deadline is not None:
         started = time.monotonic()
         priority_deadline = started + max(0.0, deadline - started) * (1 - _REPROCESS_BULK_RESERVE)
+    patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
+    # patients already at their daily cap are not read by either priority query
+    capped = sorted(pid for pid, count in cap_state['cap_patients'].items()
+                    if patient_limit and count >= patient_limit)
     stub_rows, stub_scan_skip = (_priority_reprocess_rows(
-        ledger.db, min(priority_limit, 32), generation, priority_deadline, query=_stub_reprocess_sql)
+        ledger.db, min(priority_limit, 32), generation, priority_deadline,
+        query=lambda db, size, gen: _stub_reprocess_sql(db, size, gen, exclude=capped))
         if adopt and priority_limit else ([], None))
     # Active patients keep their whole read slice: a stub row this pass cannot
     # plan (patient cap, hold) must not take their place on every pass; the
     # planned replays of both together stay within the priority half.
     priority_rows, priority_scan_skip = (_priority_reprocess_rows(
-        ledger.db, min(priority_limit, 32), generation, priority_deadline)
+        ledger.db, min(priority_limit, 32), generation, priority_deadline,
+        query=lambda db, size, gen: _priority_reprocess_sql(db, size, gen, exclude=capped))
         if adopt and priority_limit else ([], None))
     priority_rows = [*stub_rows, *priority_rows]
     priority_planned, priority_sources, priority_seen = [], {}, set()
@@ -913,6 +953,11 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
             if key in priority_seen:
                 continue
             priority_seen.add(key)
+            if 'body_text' not in row.keys():
+                # the active-patient query returns IDs; read this post's body now
+                row = _plan_row(ledger.db, row['project_id'], row['message_id'])
+                if row is None:
+                    continue
             _state, replay, reasons = _reprocess_row_plan(
                 ledger, row, scfg, cfg, generation, priority_sources, adopt, priority_deadline)
             if not reasons:
@@ -923,7 +968,6 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
                         (row['project_id'], row['parent_id'] or row['message_id']))
                 continue
             daily_limit = scfg.get('reprocess_daily_job_limit', 0)
-            patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
             patient_count = cap_state['cap_patients'].get(row['project_id'], 0)
             if daily_limit and cap_state['cap_total'] >= daily_limit:
                 cap_state['cap_wait_until'] = _reprocess_next_day(now)
@@ -938,10 +982,7 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
 
     resume_filter = cap_state.get('cap_resume_filter')
     rows = ledger.db.execute(
-        'SELECT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
-        'p.project_id AS patient_id,p.fetch_reason FROM messages m '
-        'LEFT JOIN patients p ON p.project_id=m.project_id '
-        'WHERE m.message_id>? AND m.message_id<=? '
+        _PLAN_ROW_SQL + 'WHERE m.message_id>? AND m.message_id<=? '
         # a resume walk reads only the deferred patients, each from its own post
         + ('AND EXISTS (SELECT 1 FROM json_each(?) r WHERE r.key=CAST(m.project_id AS TEXT) '
            'AND m.message_id>=r.value) ' if resume_filter is not None else '')
@@ -950,7 +991,6 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
          *([json.dumps(resume_filter)] if resume_filter is not None else []), bulk_limit)).fetchall()
     planned, sources = [], {}
     cap_stopped = False
-    patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
     # Without a reader of the job results the pass still observes coverage
     # but queues nothing; enabling one changes the proof generation and the
     # next round seeds what it then finds outdated.

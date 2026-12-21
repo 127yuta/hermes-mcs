@@ -259,3 +259,79 @@ def test_a_deferred_id_list_from_an_earlier_version_is_resumed_once(store):
     report = drain.reprocess_step(store, cfg, limit=10)
     assert 'cap_deferred_ids' not in report and report['phase'] == 'verify'
     assert report['counts'] == {} and _job(store, 2) is not None and _job(store, 3) is not None
+
+
+def _make_stale(store, mid, pid=1):
+    """The job of a post, bound to an older interpretation (replay candidate)."""
+    row = _job(store, mid, pid)
+    payload = json.loads(row['payload'])
+    payload.update(execution_contract=1, execution_generation='f' * 64)
+    with store.db:
+        store.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?',
+                         (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
+
+
+def _generation():
+    return semantic_runtime.execution_generation(semantic_policy.runtime_config(UNCAPPED)[0])
+
+
+def test_priority_read_bounds_each_patient_and_skips_capped_ones(store):
+    _patient(store, 2)
+    posts = [(mid, 1) for mid in range(1, 9)] + [(9, 2), (10, 2)]
+    for mid, pid in posts:
+        _save(store, mid, pid)
+    _finish_round(store)
+    for mid, pid in posts:
+        _make_stale(store, mid, pid)
+    rows = semantic_reprocess._priority_reprocess_sql(store.db, 16, _generation())
+    by_patient = {}
+    for row in rows:
+        by_patient.setdefault(row['project_id'], []).append(row['message_id'])
+    assert by_patient == {1: [8, 7, 6, 5], 2: [10, 9]}
+    # IDs only: bodies are read for the rows a pass plans
+    assert 'body_text' not in rows[0].keys()
+    rows = semantic_reprocess._priority_reprocess_sql(store.db, 16, _generation(), exclude=[2])
+    assert {row['project_id'] for row in rows} == {1}
+
+
+def test_a_pass_leaves_patients_at_their_cap_out_of_the_priority_read(store, monkeypatch):
+    """Patient 1 (lower ID, same activity) comes first; once it reaches its cap
+    the next pass reads patient 2 instead of the same rows again."""
+    _patient(store, 2)
+    posts = ((1, 1), (2, 1), (3, 2))
+    for mid, pid in posts:
+        _save(store, mid, pid)
+    assert drain.reprocess_step(store, UNCAPPED, limit=8)['phase'] == 'verify'
+    for mid, pid in posts:
+        _make_stale(store, mid, pid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
+    excluded = []
+    sql = semantic_reprocess._priority_reprocess_sql
+
+    def spy(db, limit, generation, *, exclude=()):
+        excluded.append(list(exclude))
+        return sql(db, limit, generation, exclude=exclude)
+
+    monkeypatch.setattr(semantic_reprocess, '_priority_reprocess_sql', spy)
+    first = drain.reprocess_step(store, cfg, limit=4)
+    assert excluded[-1] == [] and first['priority_processed'] == 1
+    assert first['cap_patients'] == {1: 1}
+    second = drain.reprocess_step(store, cfg, limit=4)
+    assert excluded[-1] == [1] and second['priority_processed'] == 1
+    assert json.loads(_job(store, 3, 2)['payload'])['execution_generation'] == _generation()
+
+
+def test_priority_read_finds_thread_jobs_through_the_thread_index(store):
+    """Matching each job's thread against every post of the patient took about
+    3 s on a production ledger; the join must use the thread expression."""
+    _save(store, 1)
+    captured = {}
+
+    class Capture:
+        def execute(self, sql, params=()):
+            captured.update(sql=sql, params=params)
+            return store.db.execute(sql, params)
+
+    semantic_reprocess._priority_reprocess_sql(Capture(), 8, '0' * 64)
+    plans = [row[3] for row in store.db.execute('EXPLAIN QUERY PLAN ' + captured['sql'], captured['params'])]
+    assert any('idx_messages_thread_time' in plan and '<expr>=?' in plan for plan in plans), plans
