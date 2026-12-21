@@ -181,7 +181,8 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
         detail = {**detail, **observed}
         if "retained_originals" in observed:
             state, reason = "deferred", "attachment_ocr_original_retained"
-        elif _refetch_warning(observed):
+        elif (observed["refetch_failing"]["persistent"] or observed["refetch_failing"]["failed_in_row"]
+              >= attachment_refetch.WARN_RETRIES):
             state, reason = "deferred", "attachment_ocr_original_refetch_failing"
         else:
             # Fewer than WARN_RETRIES failures, on one original or in a row since no
@@ -193,11 +194,12 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
     return detail
 
 
-def _refetch_warning(observed: dict) -> bool:
-    """Whether refetching pruned originals failed past the warning count."""
-    failing = observed.get("refetch_failing")
-    return bool(failing) and bool(failing["persistent"]
-                                  or failing["failed_in_row"] >= attachment_refetch.WARN_RETRIES)
+# Deferrals that progress does not clear: an original waiting for OCR past the warning
+# age, refetches failing past their warning count, and a held cloud accounting recovery
+# a person has to check (attachment_ocr_health / _attachment_ocr_status).
+_STOPPED_DEFERRALS = frozenset({"attachment_ocr_original_retained",
+                                "attachment_ocr_original_refetch_failing",
+                                "attachment_ocr_accounting_deferred"})
 
 
 def degrades_overall(detail: dict) -> bool:
@@ -207,18 +209,20 @@ def degrades_overall(detail: dict) -> bool:
     reported, and whether they alert is decided elsewhere, unchanged:
     - failures only of acknowledged causes: 'failed' with alert_required False, which
       is set only after _ocr_ack_current proved the acknowledgements still current;
-    - a deferral with progress: 'deferred' from a status fresh within the freshness
-      deadline (a stale one is 'unknown'), while no original has waited for OCR past
-      the warning age and no refetch has failed past its warning count.
-    Unacknowledged failures, unverifiable states and stopped processing still do."""
+    - a deferral with progress: 'deferred' whose last pass saved OCR or local-analysis
+      results (complete or local_done, the progress mcs_ocr.main accepts beside a
+      deferral), from a status fresh within the freshness deadline (a stale one is
+      'unknown'), except _STOPPED_DEFERRALS.
+    Unacknowledged failures, unverifiable states and deferrals without progress still do."""
     state = detail.get("state")
     if state in ("ok", "disabled"):
         return False
-    if "retained_originals" in detail or _refetch_warning(detail):
-        return True
     if state == "failed":
         return detail.get("alert_required") is not False
-    return state != "deferred"
+    if state == "deferred":
+        return (detail.get("reason") in _STOPPED_DEFERRALS
+                or not (detail.get("complete") or detail.get("local_done")))
+    return True
 
 
 def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) -> dict:

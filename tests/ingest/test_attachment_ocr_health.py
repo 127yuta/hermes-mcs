@@ -136,9 +136,14 @@ ACKNOWLEDGED = {"pending_failed": 1, "failure_reason_counts": {"output_schema_ta
 
 @pytest.mark.parametrize("updates,ocr_state,overall", [
     ({"local_done": 1, "local_deferred": 1}, "deferred", "ok"),
-    ({"reason": "memory_deferred", "deferred": 1}, "deferred", "ok"),
+    ({"reason": "memory_deferred", "deferred": 1, "complete": 1}, "deferred", "ok"),
     (ACKNOWLEDGED, "failed", "ok"),
-    ({**ACKNOWLEDGED, "local_deferred": 1}, "deferred", "ok"),
+    ({**ACKNOWLEDGED, "local_done": 1, "local_deferred": 1}, "deferred", "ok"),
+    # a deferral whose last pass saved nothing is not progress
+    ({"reason": "memory_deferred", "deferred": 1}, "deferred", "degraded"),
+    ({**ACKNOWLEDGED, "local_deferred": 1}, "deferred", "degraded"),
+    # a held cloud accounting recovery needs a person even beside local progress
+    ({"paid_recovery_pending": True, "local_done": 2}, "deferred", "degraded"),
     ({**ACKNOWLEDGED, "acknowledged_exhausted": 0, "unacknowledged_pending_failed": 1}, "failed", "degraded"),
     ({"failed": 1}, "failed", "degraded"),
     ({"reason": "runtime_unavailable"}, "failed", "degraded"),
@@ -168,22 +173,22 @@ def test_only_acknowledged_failures_and_progressing_deferrals_keep_overall_ok(
     ({"state": "ok"}, False), ({"state": "disabled"}, False),
     ({"state": "failed", "reason": "attachment_ocr_acknowledged_gap", "alert_required": False}, False),
     ({"state": "failed", "reason": "attachment_ocr_policy_excluded", "alert_required": False}, False),
-    ({"state": "failed", "reason": "attachment_ocr_processing_failed"}, True),
-    ({"state": "deferred", "reason": "attachment_ocr_processing_deferred"}, False),
-    ({"state": "unknown", "reason": "attachment_ocr_status_stale"}, True),
-    ({"state": "unknown", "reason": "attachment_ocr_ack_reconfirm_required"}, True),
-    # an original waiting past the warning age, or refetches failing past the
-    # warning count, mean processing stopped: these keep degrading
-    ({"state": "deferred", "reason": "attachment_ocr_original_retained",
-      "retained_originals": {"count": 1}}, True),
-    ({"state": "deferred", "reason": "attachment_ocr_local_inference_deferred",
-      "retained_originals": {"count": 1}}, True),
+    # acknowledged originals stay retained for OCR; their age does not undo the acknowledgement
     ({"state": "failed", "reason": "attachment_ocr_acknowledged_gap", "alert_required": False,
-      "retained_originals": {"unverified": True}}, True),
-    ({"state": "deferred", "reason": "attachment_ocr_original_refetch_failing",
+      "retained_originals": {"count": 1}}, False),
+    ({"state": "failed", "reason": "attachment_ocr_processing_failed"}, True),
+    ({"state": "deferred", "reason": "attachment_ocr_processing_deferred", "complete": 1}, False),
+    ({"state": "deferred", "reason": "attachment_ocr_local_inference_deferred", "local_done": 1,
+      "retained_originals": {"count": 1}}, False),
+    ({"state": "deferred", "reason": "attachment_ocr_processing_deferred", "complete": 0,
+      "local_done": 0}, True),
+    ({"state": "deferred", "reason": "attachment_ocr_original_retained", "complete": 1,
+      "retained_originals": {"count": 1}}, True),
+    ({"state": "deferred", "reason": "attachment_ocr_original_refetch_failing", "complete": 1,
       "refetch_failing": {"count": 1, "persistent": 1, "failed_in_row": 0}}, True),
-    ({"state": "deferred", "reason": "attachment_ocr_processing_deferred",
-      "refetch_failing": {"count": 1, "persistent": 0, "failed_in_row": 1}}, False),
+    ({"state": "deferred", "reason": "attachment_ocr_accounting_deferred", "local_done": 2}, True),
+    ({"state": "unknown", "reason": "attachment_ocr_status_stale", "complete": 1}, True),
+    ({"state": "unknown", "reason": "attachment_ocr_ack_reconfirm_required"}, True),
 ])
 def test_ocr_degrades_overall_only_for_unacknowledged_or_stopped_processing(detail, degrades):
     assert ocr_health.degrades_overall(detail) is degrades
