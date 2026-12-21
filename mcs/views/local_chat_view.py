@@ -2,9 +2,11 @@
 import base64
 import binascii
 from collections import Counter
+from contextlib import closing
 from functools import cached_property
 import hashlib
 import hmac
+from itertools import islice
 import json
 import math
 import os
@@ -1756,6 +1758,8 @@ def _search_all_coverage(view, patient_sql, scope_sql, ocr_pending):
 
 def _search_all(view, allowed, query, *, limit=50, deadline=None):
     """Uncapped cross-patient search body; ``search_all`` owns its statement deadline."""
+    from mcs_view import needs_time_tiebreak
+
     if not isinstance(query, str) or len(query) > QUERY_LIMIT:
         raise ValueError("bad_query")
     if type(limit) is not int or not 1 <= limit <= SEARCH_ALL_LIMIT:
@@ -1790,22 +1794,20 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
     # SQLite orders NULL timestamps last on a descending scan. Keep the native
     # (timestamp, rowid) order so the existing time index can stop at limit + 1.
     # Only authorized rows reach Python, and each body is folded once for all terms.
-    cursor = view.db.execute(
+    body_sql = (
         "SELECT m.project_id, m.message_id, m.sender_name, m.posted_at, m.posted_at_ts, "
         "m.body_text, p.patient_name "
         "FROM messages m JOIN patients p ON p.project_id = m.project_id "
         "WHERE m.body_state = 'full' AND m.body_text IS NOT NULL AND m.body_text != '' "
-        f"AND {patient_sql}{chat_scope} "
-        "ORDER BY m.posted_at_ts DESC, m.message_id DESC")
-    chat_rows = []
-    try:
-        for row in cursor:
-            if _contains_search_terms(row["body_text"], terms):
-                chat_rows.append(row)
-                if len(chat_rows) > limit:
-                    break
-    finally:
-        cursor.close()
+        f"AND {patient_sql}{chat_scope} ")
+
+    def matches(order):
+        with closing(view.db.execute(body_sql + f"ORDER BY {order} DESC, m.message_id DESC")) as cursor:
+            return list(islice((row for row in cursor if _contains_search_terms(row["body_text"], terms)), limit + 1))
+
+    chat_rows = matches("m.posted_at_ts")
+    if needs_time_tiebreak(chat_rows, limit):
+        chat_rows = matches(f"COALESCE(m.posted_at_ts, {UNKNOWN_TIME})")
     if deadline is not None and time.monotonic() >= deadline:
         raise sqlite3.OperationalError("interrupted")
     chat_truncated = len(chat_rows) > limit

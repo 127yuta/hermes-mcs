@@ -40,6 +40,15 @@ from view_status import _reason
 
 from mcs_queries import UNKNOWN_TIME
 WARNINGS = ["history_completeness_unverified", "snapshot_may_lag_live_state"]
+
+
+def needs_time_tiebreak(rows, limit):
+    """The index puts NULL last, while the public order ties it with INT64_MIN by message ID."""
+    return (bool(rows) and (len(rows) > limit or rows[-1]["posted_at_ts"] is None)
+            and any(isinstance(row["posted_at_ts"], (int, float)) and row["posted_at_ts"] <= UNKNOWN_TIME
+                    for row in rows[:limit]))
+
+
 def _attachment_reason(value):
     """An attachment fetch failure: the collector records an HTTP failure with its status (``http_404``)."""
     if isinstance(value, str) and len(value) == 8 and value.startswith("http_") and value[5:].isascii() \
@@ -128,8 +137,7 @@ class View:
             # INTEGER PRIMARY KEY breaks ties in both time indexes. SQLite puts NULL last,
             # while the cursor order interleaves it with INT64_MIN by message_id.
             rows = fetch(("m.posted_at_ts", "m.message_id"))
-            if any(isinstance(r["posted_at_ts"], (int, float)) and r["posted_at_ts"] <= UNKNOWN_TIME
-                   for r in rows[:limit]) and (len(rows) > limit or rows[-1]["posted_at_ts"] is None):
+            if needs_time_tiebreak(rows, limit):
                 rows = fetch(columns)
         else:
             rows = fetch(columns)

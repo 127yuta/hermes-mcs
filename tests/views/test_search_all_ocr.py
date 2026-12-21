@@ -106,6 +106,11 @@ def test_search_all_stops_after_one_extra_match_and_folds_only_visible_rows(view
     all_hits = local_chat_view.search_all(view, {1, 3}, "パターン", limit=3)
     assert [r["message_id"] for r in all_hits["items"]] == [22, 21, 30]
     assert not all_hits["truncated"]
+    # A legacy sentinel and NULL share the same final position, ordered by message ID.
+    view.db.execute("UPDATE messages SET posted_at_ts=? WHERE message_id=21", (-(2**63),))
+    tied = local_chat_view.search_all(view, {1, 3}, "パターン", limit=2)
+    assert [r["message_id"] for r in tied["items"]] == [22, 30]
+    assert tied["truncated"]
 
 
 def test_search_preprocessing_agrees_with_original_nfkc_and_casefold():
