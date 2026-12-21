@@ -30,6 +30,7 @@ import homecare_links
 import homecare_schedule
 import homecare_visits as visits
 import pharmacy_care_plans as care_plans
+import pharmacy_care_reviews as care_reviews
 import pharmacy_expected
 import pharmacy_holiday_prep
 import pharmacy_plan_document as plan_document
@@ -37,6 +38,7 @@ import pharmacy_previsit as previsit
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_visit_candidates
+import pharmacy_visit_tasks as visit_tasks
 
 
 def _optional_id(value):
@@ -141,12 +143,25 @@ def _read_visit_counts(db, params, ctx):
 
 
 def _read_coverages(db, params, ctx):
-    return {"items": coverages.for_patient(db, _id(params.get("patient"))),
+    patient = _id(params.get("patient"))
+    return {"items": coverages.for_patient(db, patient), **care_reviews.panel(db, patient),
             "kinds": coverages.KINDS, "methods": coverages.METHODS, "care_levels": list(coverages.CARE_LEVELS)}
 
 
 def _read_coverage_on(db, params, ctx):
-    return {"coverage": coverages.on_day(db, _id(params.get("patient")), params.get("date"))}
+    patient, day = _id(params.get("patient")), params.get("date")
+    if not calendar_date(day):
+        raise ValueError("bad_request")
+    return {"coverage": coverages.on_day(db, patient, day), "billing": care_reviews.of_patient(db, patient, day)}
+
+
+def _read_visit_tasks(db, params, ctx):
+    visit_id = _id(params.get("visit"))
+    homecare_links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
+    row = visits.visit(db, visit_id)
+    visit_tasks.attach(db, [row])
+    return {"visit_id": visit_id, "patient_id": row["patient_id"], "version": row["version"],
+            "visit_tasks": row["visit_tasks"], "items": visit_tasks.history(db, visit_id)}
 
 
 def _read_visit_candidates(db, params, ctx):
@@ -593,6 +608,7 @@ READS = {
     "visit-counts": homecare_registry.read(_read_visit_counts, subject="patient"),
     "coverages": homecare_registry.read(_read_coverages, subject="patient"),
     "coverage-on": homecare_registry.read(_read_coverage_on, subject="patient"),
+    "visit-tasks": homecare_registry.read(_read_visit_tasks, subject="patient"),
     "visit-candidates": homecare_registry.read(_read_visit_candidates, subject="patient"),
     "holiday-prep": homecare_registry.read(_read_holiday_prep, subject="office"),
     "expected-overdue": homecare_registry.read(_read_expected_overdue, subject="office"),
@@ -690,6 +706,10 @@ _WRITE_ROW_REFS = {
     "prescription.confirm-periods": (("id", "pharmacy_prescriptions", "prescription_id", False),),
     "prescription.copy-text": (("id", "pharmacy_prescriptions", "prescription_id", False),),
     "coverage.update": (("id", "pharmacy_patient_coverages", "coverage_id", False),),
+    "care-review.record": (("coverage_id", "pharmacy_patient_coverages", "coverage_id", True),
+                           ("certificate_id", "patient_files", "file_id", True),
+                           ("share_card_id", "patient_files", "file_id", True)),
+    "visit-tasks.save": (("id", "visits", "visit_id", False),),
     "count-exception.update": (("id", "pharmacy_count_exceptions", "exception_id", False),),
     "count-exception.end": (("id", "pharmacy_count_exceptions", "exception_id", False),),
     "supply.adjust": (("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),),
@@ -995,6 +1015,17 @@ def _write_prescription_void(db, body, op, ctx):
                                          actor=ctx.actor, **_prescription_review(body))}
 
 
+def _write_care_review(db, body, op, ctx):
+    return {"record": care_reviews.record(db, _id(body.get("patient")), body.get("values"),
+                                          expected_revision=body.get("expected_revision"), actor=ctx.actor)}
+
+
+def _write_visit_tasks(db, body, op, ctx):
+    return {"record": visit_tasks.save(db, _id(body.get("id")), body.get("values"), actor=ctx.actor,
+                                       expected_version=body.get("expected_version"),
+                                       expected_review=body.get("expected_review"))}
+
+
 def _write_coverage_create(db, body, op, ctx):
     actor = ctx.actor
     return {"record": coverages.create(db, body.get("values"), actor=actor)}
@@ -1216,6 +1247,8 @@ WRITES = {
     "prescription.update": homecare_registry.write(_write_prescription_update),
     "prescription.void": homecare_registry.write(_write_prescription_void),
     "coverage.create": homecare_registry.write(_write_coverage_create),
+    "care-review.record": homecare_registry.write(_write_care_review),
+    "visit-tasks.save": homecare_registry.write(_write_visit_tasks),
     "count-exception.create": homecare_registry.write(_write_count_exception_create),
     "count-exception.update": homecare_registry.write(_write_count_exception_update),
     "count-exception.end": homecare_registry.write(_write_count_exception_end),
@@ -1284,6 +1317,7 @@ def sheet(db, patient_id):
         cases.extend(cooperation.list_cases(db, patient_id=patient_id, status=status, limit=5))
     return {"label": "最近の処方", "prescriptions": prescriptions.effective_for_patient(db, patient_id, limit=3),
             "coverage": coverages.on_day(db, patient_id, today), "coverage_on": today,
+            "billing": care_reviews.of_patient(db, patient_id, today),
             "count_exception": patient_id in count_exceptions.on_day_of(db, [patient_id], today),
             "cooperation_enrollment": enrollment,
             "cooperation_profile": cooperation.profile_of(db, patient_id),

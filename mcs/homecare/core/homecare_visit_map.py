@@ -90,7 +90,8 @@ def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=
     patients = patient_ids(db, actor, day, patient_scope, allowed)
     by_patient = defaultdict(list)
     for row in visits.for_day(db, day):
-        if row["status"] != "planned" or patients is not None and row["patient_id"] not in patients:
+        if (row["status"] != "planned" or row["kind"] in registry.manual_destinations
+                or patients is not None and row["patient_id"] not in patients):
             continue
         if staff_id is not None and row["staff_id"] != (None if staff_id == "none" else staff_id):
             continue

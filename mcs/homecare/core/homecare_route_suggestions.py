@@ -141,7 +141,7 @@ def _prepare(db, body, ctx, now):
     if "from_visit" in body:
         if not positive(body["from_visit"]):
             raise ValueError("bad_request")
-        previous = candidates.last_stop(db, visible, staff, day, now)
+        previous = candidates.last_stop(db, visible, staff, day, now, ctx.registry)
         if not previous or body["from_visit"] != previous["visit_id"]:
             raise store.Conflict("version_conflict")
     cutoff = 0

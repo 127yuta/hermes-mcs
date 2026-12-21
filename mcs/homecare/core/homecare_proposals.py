@@ -63,8 +63,9 @@ def _assess(db, registry, patient_id, day, staff_id, kind, point):
     if db.execute("SELECT 1 FROM patient_absences WHERE patient_id=? AND started_on<=? "
                   "AND (ended_on IS NULL OR ended_on>=?)", (patient_id, day, day)).fetchone():
         out.append("patient_absent")
-    if db.execute("SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND status IN ('planned','done')",
-                  (patient_id, day)).fetchone():
+    if db.execute("SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND status IN ('planned','done') "
+                  "AND (kind=? OR (kind NOT GLOB '*.task.*' AND ? NOT GLOB '*.task.*'))",
+                  (patient_id, day, kind, kind)).fetchone():
         out.append("already_planned")
     if point is None:
         out.append("no_location")

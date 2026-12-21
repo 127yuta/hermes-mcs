@@ -93,6 +93,8 @@ class Module:
     documents: tuple = ()
     api: object = None
     statistics: object = None
+    # These errands need an explicitly arranged destination. Do not assume the patient's usual address.
+    manual_destinations: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -108,6 +110,8 @@ class Module:
         for code in self.unavailable_events:
             if not code.startswith(self.name + "."):
                 raise ValueError(f"{self.name} declares a code outside its namespace: {code}")
+        if not set(self.manual_destinations) <= set(self.visit_kinds):
+            raise ValueError("unknown manual destination kind")
         if not set(self.unavailable_events) <= set(self.event_kinds):
             raise ValueError(f"{self.name} marks an event kind it does not declare as unavailable")
         if any(not actor.kinds for actor in self.system_actors.values()):
@@ -168,6 +172,7 @@ class Registry:
         self.roles = {code: role for module in self.modules for code, role in module.roles.items()}
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
+        self.manual_destinations = {kind for module in self.modules for kind in module.manual_destinations}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules"):

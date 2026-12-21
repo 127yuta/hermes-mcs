@@ -161,6 +161,16 @@ def visit(db, visit_id):
     return dict(row)
 
 
+def touch_tx(db, visit_id, expected_version, now):
+    """An edit to a visit's attached tasks invalidates outstanding reviews, including batch reversals."""
+    if not db.in_transaction:
+        raise RuntimeError("visit write outside transaction")
+    changed = db.execute("UPDATE visits SET version=version+1,updated_at=? WHERE visit_id=? AND version=?",
+                         (now, visit_id, expected_version)).rowcount
+    if not changed:
+        raise Conflict("version_conflict")
+
+
 def create_tx(db, registry, values, *, actor):
     """The checked visit write inside a caller's transaction."""
     if not db.in_transaction:
@@ -219,6 +229,10 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
         merged["time_confirmed"] = 0
     row = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values)
     _require_clinical(db, registry, row, actor, before)
+    for module in registry.modules:
+        tasks = getattr(module.api, "visit_tasks", None)
+        if tasks is not None:
+            tasks.before_change(db, before, row)
     detached = not in_round and leaves_round(db, before, row)
     if expected_leaves_round is not None:
         if type(expected_leaves_round) is not bool:

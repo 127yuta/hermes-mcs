@@ -38,6 +38,8 @@ KIND_LABELS = {
     "route.candidates": "訪問候補日の確認",
     "route.suggest": "訪問ルートの提案", "route.apply": "訪問ルートの反映",
     "pharmacy.prescription.confirm-periods": "服用期間の確定",
+    "pharmacy.care-review.record": "介護保険の申請状況・証の確認",
+    "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",

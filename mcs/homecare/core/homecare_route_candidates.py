@@ -139,17 +139,18 @@ def _candidate(person, need):
             "partial": need["partial"], "day": None, "reason": None}
 
 
-def last_stop(db, visible, staff, day, now):
+def last_stop(db, visible, staff, day, now, registry):
     """Only the last completed visit, with a current confirmed point. No browser geolocation or old caches."""
     if day != now.date().isoformat():
         return None
     row = db.execute(
-        "SELECT v.visit_id,v.patient_id,v.version,p.name,v.actual_end_next_day,"
+        "SELECT v.visit_id,v.patient_id,v.version,p.name,p.status,v.kind,v.actual_end_next_day,"
         "COALESCE(v.actual_end_time,v.actual_start_time,v.start_time) AS finished FROM visits v JOIN patients p USING(patient_id) "
         "WHERE v.staff_id=? AND v.visit_date=? AND v.status='done' "
         "ORDER BY COALESCE(v.actual_end_next_day,0) DESC,finished DESC,v.updated_at DESC,v.visit_id DESC LIMIT 1",
         (staff, day)).fetchone()
-    if (not row or visible is not None and row["patient_id"] not in visible or row["actual_end_next_day"]
+    if (not row or row["status"] != "active" or row["kind"] in registry.manual_destinations
+            or visible is not None and row["patient_id"] not in visible or row["actual_end_next_day"]
             or not row["finished"] or row["finished"] > now.strftime("%H:%M")):
         return None
     found = next(locations.patient_points(db, patient_id=row["patient_id"], day=day, parking=True), None)
@@ -228,7 +229,7 @@ def _candidates(db, body, ctx, now):
                                     "kind", "planned_minutes")} for row in unassigned(db, roster, first)]
     for row in pending:
         row["can_prioritize"] = row["kind"] in (rules["regular"], rules["urgent"])
-    previous = last_stop(db, visible, staff, first, now)
+    previous = last_stop(db, visible, staff, first, now, ctx.registry)
     history = batches.list_batches(db, day=first, route_staff=staff, patients=visible, limit=10)
     commitments = [{"kind": r["kind"], "start": r["start_time"], "end": r["end_time"], "place": r["place"],
                     "travel_before": r["travel_before"], "travel_after": r["travel_after"]}

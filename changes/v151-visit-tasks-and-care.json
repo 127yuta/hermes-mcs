@@ -1,0 +1,21 @@
+{
+  "category": "added",
+  "title": "訪問ごとの集金・処方せん回収と、介護保険の請求保留に対応",
+  "summary": "訪問予定に集金、処方せん回収、書類回収の印を付け、対応状況を記録できます。事務員だけの集金や、ご逝去後の集金も登録できます。介護保険の申請中・区分変更中は保険請求と自己負担金の回収を保留します。",
+  "upgrade": "薬局機能を有効にした台帳に、用件と保険の確認履歴を保存する表を追加します。既存の保険期間と訪問は引き継ぎます。申請状況や支払い方法は自動で決めません。",
+  "details": [
+    "集金方法は現金、振込、口座引落、キャッシュレス決済、その他から選べます。訪問の実施と入金は別々に記録します。外部への請求や決済は行いません。",
+    "集金だけの訪問は、通常の訪問実績や次回訪問に含めません。ご逝去後の集金では利用終了のまま予定を組めます。以前の住所は自動ルートの目的地にしません。",
+    "介護保険証と負担割合証は、既存の患者書類として保存できます。申請状況、確認した介護の区分と期間、負担割合、書類の履歴を患者ごとに確認できます。",
+    "新しい証と適用期間を職員が確認すると、その対象日の保険請求と自己負担金の回収を記録できます。書類の保存や過去の証の登録だけでは保留を解除しません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/migrations/0028_care_reviews.sql",
+    "mcs/homecare/pharmacy/migrations/0029_visit_tasks.sql",
+    "mcs/homecare/pharmacy/pharmacy_care_reviews.py",
+    "mcs/homecare/pharmacy/pharmacy_visit_tasks.py",
+    "mcs/homecare/core/homecare_api.py",
+    "tests/homecare/test_pharmacy_visit_tasks.py"
+  ],
+  "meaning_contract": "unchanged"
+}

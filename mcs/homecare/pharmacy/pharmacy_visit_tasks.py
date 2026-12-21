@@ -1,0 +1,139 @@
+"""訪問の用件と自己負担金の回収。訪問の実施、保険請求、入金の記録を独立に扱う。"""
+import time
+
+import homecare_records as records
+import homecare_store as store
+import homecare_visits as visits
+import pharmacy_care_reviews as insurance
+
+COLLECTION_ONLY = ("pharmacy.task.collection", "pharmacy.task.bereavement")
+COLLECTIONS = ("none", "pending", "waiting", "collected", "waived")
+METHODS = ("", "cash", "transfer", "debit", "cashless", "other")
+TASKS = ("none", "pending", "done")
+CLAIMS = ("none", "pending", "submitted")
+FIELDS = ("collection", "method", "amount_yen", "service_on", "prescription", "paperwork", "claim")
+_PAYMENT = ("collection", "method", "amount_yen", "service_on")
+
+
+def _default(visit):
+    return {"collection": "pending" if visit["kind"] in COLLECTION_ONLY else "none", "method": "",
+            "amount_yen": None, "service_on": "", "prescription": "none", "paperwork": "none", "claim": "none"}
+
+
+def _latest(db, ids):
+    if not ids:
+        return {}
+    marks, args = store.in_values(ids)
+    return {row["visit_id"]: dict(row) for row in db.execute(
+        "SELECT * FROM pharmacy_visit_tasks WHERE task_revision IN "
+        f"(SELECT MAX(task_revision) FROM pharmacy_visit_tasks WHERE visit_id IN ({marks}) GROUP BY visit_id)", args)}
+
+
+def _status(visit, tasks, rows):
+    day = tasks["service_on"] or visit["visit_date"]
+    return {**{key: tasks[key] for key in FIELDS}, "billing": insurance.flags(rows, day)}
+
+
+def attach(db, items):
+    """Enrich only the visits the caller has already authorized. No certificate or bank details on cards."""
+    latest = _latest(db, [v["visit_id"] for v in items])
+    reviews = insurance.histories(db, {v["patient_id"] for v in items})
+    for visit in items:
+        tasks = latest.get(visit["visit_id"]) or _default(visit)
+        visit["visit_tasks"] = _status(visit, tasks, reviews[visit["patient_id"]])
+
+
+def history(db, visit_id):
+    """The timeline is requested for one row, never embedded in the daily schedule."""
+    return [dict(row) for row in db.execute(
+        "SELECT t.*,s.name AS actor_name FROM pharmacy_visit_tasks t JOIN staff s ON s.staff_id=t.actor_staff_id "
+        "WHERE t.visit_id=? ORDER BY t.task_revision DESC", (visit_id,))]
+
+
+def _checked(visit, old, values):
+    if not isinstance(values, dict) or records.unknown_fields(values, FIELDS):
+        raise records.InvalidFields(["values"])
+    row = {k: values.get(k, old[k]) for k in FIELDS}
+    bad = [key for key, choices in (("collection", COLLECTIONS), ("method", METHODS), ("prescription", TASKS),
+                                   ("paperwork", TASKS), ("claim", CLAIMS)) if row[key] not in choices]
+    if visit["status"] == "cancelled":
+        bad.append("status")
+    if row["collection"] == "none" and (row["method"] or row["amount_yen"] is not None or row["service_on"]):
+        bad.append("collection")
+    if row["collection"] in ("waiting", "collected") and not row["method"]:
+        bad.append("method")
+    if row["amount_yen"] is not None and (type(row["amount_yen"]) is not int or not 1 <= row["amount_yen"] <= 99999999):
+        bad.append("amount_yen")
+    if row["service_on"] != "" and (visit["kind"] not in COLLECTION_ONLY or not records.calendar_date(row["service_on"])
+                                    or row["service_on"] > visit["visit_date"]):
+        bad.append("service_on")
+    if visit["kind"] in COLLECTION_ONLY:
+        if row["collection"] == "none":
+            bad.append("collection")
+        if row["prescription"] != "none" or row["paperwork"] != "none":
+            bad.append("prescription")
+    if row["claim"] != "none" and (".task." in visit["kind"] or row["claim"] == "submitted" and visit["status"] != "done"):
+        bad.append("claim")
+    if bad:
+        raise records.InvalidFields(bad)
+    return row
+
+
+def _save_tx(db, visit, values, *, actor, creating=False, expected_review=None):
+    vid = visit["visit_id"]
+    previous = _latest(db, [vid]).get(vid) or _default(visit)
+    tasks = _checked(visit, previous, values)
+    reviews = insurance.histories(db, [visit["patient_id"]])[visit["patient_id"]]
+    current = _status(visit, tasks, reviews)
+    gate = current["billing"]
+    # A planned stop, including a route batch, is never proof of payment. Receipt and claim
+    # confirmations are separate updates to an existing visit and bind the insurance review.
+    received = tasks["collection"] in ("waiting", "collected") and any(tasks[k] != previous[k] for k in _PAYMENT)
+    submitted = tasks["claim"] == "submitted" and previous["claim"] != "submitted"
+    if received or submitted:
+        if gate["no_claim"] or gate["collection_hold"]:
+            raise ValueError("billing_on_hold")
+        if creating or type(expected_review) is not int or expected_review != gate["revision"]:
+            raise store.Conflict("version_conflict")
+    if all(tasks[key] == previous[key] for key in FIELDS):
+        return current
+    now = time.time()
+    if not creating:
+        visits.touch_tx(db, vid, visit["version"], now)
+    revision = db.execute(
+        f"INSERT INTO pharmacy_visit_tasks(visit_id,{','.join(FIELDS)},actor_staff_id,at) "
+        f"VALUES(?,{','.join('?' * len(FIELDS))},?,?)",
+        (vid, *(tasks[k] for k in FIELDS), actor, now)).lastrowid
+    store.audit(db, actor, "pharmacy.visit-tasks.save", vid, {"revision": previous.get("task_revision")},
+                {"revision": revision, "patient_id": visit["patient_id"]})
+    return current
+
+
+def at_creation(db, visit, values, *, actor):
+    """Inside visit.create's scope check, optimistic day check and optional idempotency transaction."""
+    return _save_tx(db, visit, values, actor=actor, creating=True)
+
+
+def save(db, visit_id, values, *, actor, expected_version, expected_review):
+    # A clerk can record a payment against a completed visit without editing any clinical fields.
+    with store.transaction(db):
+        records.require_write_target(db, actor, "visit", visit_id)
+        visit = visits.visit(db, visit_id)
+        records.require_same_version(visit, expected_version)
+        tasks = _save_tx(db, visit, values, actor=actor, expected_review=expected_review)
+        return {"visit_id": visit_id, "visit_tasks": tasks, "version": visits.visit(db, visit_id)["version"]}
+
+
+def before_change(db, before, after):
+    """Do not silently change the subject of a recorded receipt or claim when moving/cancelling a visit."""
+    if all(before[k] == after[k] for k in ("kind", "status", "visit_date")):
+        return
+    saved = _latest(db, [before["visit_id"]]).get(before["visit_id"])
+    if not saved:
+        return
+    if (saved["claim"] == "submitted" or saved["collection"] in ("waiting", "collected")) and (
+            before["kind"] != after["kind"] or before["visit_date"] != after["visit_date"]
+            or after["status"] == "cancelled" or saved["claim"] == "submitted" and after["status"] != "done"):
+        raise ValueError("visit_settled")
+    if after["status"] != "cancelled":
+        _checked(after, saved, {})
