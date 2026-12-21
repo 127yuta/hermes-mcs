@@ -5,6 +5,7 @@
 import json
 import time
 
+import homecare_links
 import homecare_records as records
 from homecare_store import Conflict, audit
 from mcs_util import positive
@@ -54,8 +55,13 @@ def _row(db, suggestion_id):
     return row
 
 
-def pending(db, *, patient_id=None, kind=None, limit=100, patient_ids=None, before=None, allowed_projects=None):
-    """Open candidates for the board; rows older than the retention guide stay in the ledger but leave the list."""
+def pending(db, *, patient_id=None, kind=None, limit=100, patient_ids=None, before=None, allowed_projects=None,
+            scope_patients=None):
+    """Open candidates for the board; rows older than the retention guide stay in the ledger but leave the list.
+
+    ``scope_patients`` is the launch scope's patient set (None for the whole office): a candidate about a patient
+    is listed only while that patient is in scope, the same rule its accept/reject writes apply (#1206).
+    Candidates naming no patient keep their existing rule."""
     query = ("SELECT s.*, p.name AS patient_name, p.version AS patient_version "
              "FROM suggestions s LEFT JOIN patients p USING(patient_id) WHERE s.status='pending' AND s.created_at>=?")
     args = [time.time() - RETENTION_DAYS * 86400]
@@ -64,6 +70,10 @@ def pending(db, *, patient_id=None, kind=None, limit=100, patient_ids=None, befo
         query += (" AND (json_extract(s.evidence_json,'$.project_id') IS NULL OR "
                   "json_extract(s.evidence_json,'$.project_id') IN (SELECT value FROM json_each(?)))")
         args.append(json.dumps(sorted(allowed_projects)))
+    if scope_patients is not None:
+        inside, inside_args = homecare_links.patients_clause(scope_patients, "s.patient_id")
+        query += f" AND (s.patient_id IS NULL OR ({inside.strip().removeprefix('AND ')}))"
+        args.extend(inside_args)
     if patient_id is not None:
         query += " AND s.patient_id=?"
         args.append(patient_id)

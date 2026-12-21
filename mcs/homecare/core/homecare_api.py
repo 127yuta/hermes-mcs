@@ -201,7 +201,7 @@ def _read_suggestions(db, params, ctx):
     scope, actor = _ledger_scope(params)
     ids = homecare_scope.visit_filter(db, scope, actor=actor)
     items = suggestions.pending(db, patient_id=_id(patient) if patient else None, patient_ids=ids,
-                                allowed_projects=ctx.allowed,
+                                allowed_projects=ctx.allowed, scope_patients=links.in_scope_patient_ids(db, ctx.allowed),
                                 before=_id(params["before"]) if params.get("before") else None,
                                 kind=params.get("kind") or None, limit=101)
     current = links.personal_channels(links.current_rows(db), allowed=ctx.allowed)

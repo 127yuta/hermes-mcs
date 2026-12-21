@@ -275,3 +275,29 @@ def test_unroomed_patient_messages_and_tasks_stay_out_of_a_restricted_launch(wor
     shown = {row["message_id"] for row in homecare_messages.listing(db, actor=actor)["items"]}
     assert {office["message_id"], about["message_id"]} <= shown
     assert task["task_id"] in {row["task_id"] for row in homecare_tasks.listing(db, actor=actor, view="all")["items"]}
+
+
+def test_suggestions_list_only_candidates_whose_patient_is_in_scope(world):
+    """候補一覧は採否の書込みと同じ規則: 患者付きの候補は患者が範囲内のときだけ、ページ分割の前に絞る。"""
+    import homecare_suggestions as suggestions
+    db, actor, p = world
+    made = {}
+    with homecare_store.transaction(db):
+        for key, pid in (("inside", p["inside"]), ("outside", p["outside"]), ("none", None)):
+            made[key] = suggestions.propose_tx(db, "visit.move", pid, {"op": "visit.update", "body": {}}, [],
+                                               f"合成の重複キー {key}", mechanism="manual", actor=actor)["record"]
+
+    def listed(allowed):
+        items = homecare_api.read(db, "suggestions", {}, registry=REGISTRY, allowed=allowed,
+                                  mcs_patients=lambda: [])["items"]
+        return {item["suggestion_id"] for item in items}
+
+    ids = {key: row["suggestion_id"] for key, row in made.items()}
+    assert listed({11}) == {ids["inside"], ids["none"]}
+    assert listed(None) == set(ids.values())
+    # 連携を解除すると一覧からも消え、一覧に出るのに不採用が拒否される食い違いがない
+    links.unlink(db, p["inside"], 11, actor=actor)
+    assert listed({11}) == {ids["none"]}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write(db, "suggestion.reject", {"actor": actor, "id": ids["inside"], "expected_version": 1,
+                                         "reason": "not_needed"}, {11})
