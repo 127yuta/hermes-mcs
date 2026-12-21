@@ -1066,6 +1066,28 @@ async function checkDisplayGaps() {
   run('state.pipeline = {collection_state: "failed"}; pendingSnapshotGeneration = {generation_id: "g2", generated_at: 1797000000}; usePendingSnapshot()');
   assert.equal(run("state.pipeline"), null);
   run('state.generation = "g"; pendingSnapshotGeneration = null; state.snapshotAt = 1797000000');
+  // A failed collection publishes no new generation: the probe of the shown generation carries the
+  // newer status line and its validator. Only the band follows; nothing is adopted or re-read.
+  {
+    const probed = [];
+    sandbox.fetch = async (url, init) => {
+      probed.push([url, init?.headers?.["If-None-Match"]]);
+      return {ok: true, status: 200, headers: {get: name => name === "ETag" ? '"g.synthetic"' : null},
+        json: async () => ({generation_id: "g", generated_at: 1797000000,
+          pipeline: {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok"}})};
+    };
+    run('state.pipeline = {collection_state: "ok", analysis_state: "ok"}; snapshotNote()');
+    assert.equal(byId("pipeline-band").hidden, true);
+    await run("checkSnapshotGeneration()");
+    assert.equal(run("state.generation"), "g", "the same generation stays shown");
+    assert.equal(run("pendingSnapshotGeneration"), null, "nothing waits to be adopted");
+    assert.equal(byId("pipeline-band").hidden, false, "the band shows the failure without a new generation");
+    assert.match(byId("pipeline-band").textContent, /MCSの取得に失敗しています/);
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(probed.map(([url]) => url), ["api/generation?", "api/generation?"], "only the probe was read");
+    assert.equal(probed[1][1], '"g.synthetic"', "the next probe sends the shown generation's validator");
+    run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
+  }
   sandbox.fetch = () => new Promise(() => {});
   // F4: a context item opens the full record at its group, by keyboard or touch.
   run("state.project = 101");

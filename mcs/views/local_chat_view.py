@@ -539,6 +539,23 @@ def _pipeline_status(view):
     return generation_store.set_bounded(gen, key, result, group="pipeline-status", limit=4)
 
 
+def probe_pipeline_status(generation_id, open_view):
+    """The status line for the periodic generation probe, which carries no patient data.
+
+    A failed run changes only the collector's health record, not the published generation, so a screen
+    left open learns of it here. The cached answer of this generation and health record is returned
+    without opening the snapshot; ``open_view()`` runs only when it is missing. None when the snapshot
+    opened is no longer ``generation_id``."""
+    cached = generation_store.get(generation_id, ("pipeline-status", _health_signature()), _MISSING)
+    if cached is not _MISSING:
+        return cached
+    view = open_view()
+    try:
+        return _pipeline_status(view) if _generation_id(view) == generation_id else None
+    finally:
+        view.close()
+
+
 def _collection_state(result, health):
     """Overlay the collector's newer health record on the snapshot's part and decide the collection state."""
     snapshot_run_at = result["run_at"]

@@ -315,16 +315,21 @@ function snapshotNote() {
   if (note.textContent !== text) note.textContent = text;
 }
 globalThis.setInterval?.(snapshotNote, 60000);
-// The generation probe is the only periodic snapshot read: it carries no patient data and, when the generation is unchanged,
-// the server answers 304 without reading any patient's rows. A changed generation refreshes only the open snapshot-backed place.
+// The generation probe is the only periodic snapshot read: it carries no patient data and, when neither the generation nor
+// its status line changed, the server answers 304. A changed generation refreshes only the open snapshot-backed place; a
+// changed status line alone (a failed collection publishes no new generation) only redraws the pipeline band.
 // The notification poll (notifications.js) is the other periodic read, only while a signed-in staff member's notifications
 // are on: every 15 s while the reader is active, less often when idle or in the background.
 let pendingSnapshotGeneration = null, generationCheckBusy = false, generationCheckRunning = null;
+// The validator of the last probe answer for the shown generation, status line included.
+let shownGenerationTag = null;
 async function generationProbe() {
-  let data;
+  let data, tag = "";
+  const asked = state.generation;
   try {
     data = await api("generation", {}, {
-      ifNoneMatch: state.generation ? `"${state.generation}"` : "",
+      ifNoneMatch: asked ? (shownGenerationTag?.generation === asked ? shownGenerationTag.tag : `"${asked}"`) : "",
+      onEtag: value => {tag = value;},
       signal: globalThis.AbortSignal?.timeout ? AbortSignal.timeout(15000) : null,
     });
   } catch (error) {
@@ -333,6 +338,15 @@ async function generationProbe() {
   }
   if (data === null) return null;
   if (!data?.generation_id) throw new Error("generation_unavailable");
+  // Same generation, newer status line: only the band follows; nothing the reader holds moves.
+  // A newer generation keeps no validator until it is adopted, so the probe keeps reporting it.
+  if (asked && data.generation_id === asked && state.generation === asked) {
+    if (tag) shownGenerationTag = {generation: asked, tag};
+    if (data.pipeline && typeof data.pipeline === "object") {
+      state.pipeline = data.pipeline;
+      syncPipelineBand();
+    }
+  }
   return data;
 }
 function dirtyInput(input) {

@@ -784,7 +784,9 @@ def test_generation_etag_matches_weak_and_listed_validators():
 
 def test_generation_response_is_metadata_only_and_refuses_arguments(snapshot):
     data = chat.response(snapshot, {1}, "generation", "")
-    assert sorted(data) == ["generated_at", "generation_id"]
+    # The status line (times, counts and state labels) rides along; no patient or post content does.
+    assert sorted(data) == ["generated_at", "generation_id", "pipeline"]
+    assert "合成" not in json.dumps(data, ensure_ascii=False) and "非対象" not in json.dumps(data, ensure_ascii=False)
     assert isinstance(data["generation_id"], str) and isinstance(data["generated_at"], (int, float))
     with pytest.raises(ValueError, match="bad_arguments"):
         chat.response(snapshot, {1}, "generation", "project=1")

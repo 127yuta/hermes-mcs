@@ -157,6 +157,30 @@ def test_pipeline_status_uses_the_collectors_own_verdict_for_a_partial_run(tmp_p
         view.close()
 
 
+def test_generation_probe_reports_a_failed_run_without_a_new_generation(tmp_path):
+    """A screen left open polls only the generation probe; a lapsed login changes its status line and
+    validator while the generation stays, so the band follows without re-reading any patient."""
+    import mcs_local_chat
+
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build)
+    _health(tmp_path, {"run_status": "ok", "collection": "ok", "at": 1700000100.0},
+            stamp=1_700_000_100_000_000_000)
+    before = mcs_local_chat.response(str(snapshot), {1}, "generation", "")
+    assert before["pipeline"]["collection_state"] == "ok"
+    assert mcs_local_chat.response(str(snapshot), {1}, "generation", "") == before
+    _health(tmp_path, {"run_status": "session_expired", "collection": "incomplete", "at": 1700000700.0},
+            stamp=1_700_000_700_000_000_000)
+    after = mcs_local_chat.response(str(snapshot), {1}, "generation", "")
+    assert after["generation_id"] == before["generation_id"]
+    assert after["pipeline"]["collection_state"] == "failed"
+    assert mcs_local_chat._generation_tag(after) != mcs_local_chat._generation_tag(before)
+    assert mcs_local_chat._generation_tag(after).startswith(after["generation_id"] + ".")
+    assert "合成" not in json.dumps(after, ensure_ascii=False)
+
+
 def test_pipeline_status_incomplete_room_marks_partial_despite_ok_run(tmp_path):
     def build(db):
         _base(db, fetch_state="incomplete")
