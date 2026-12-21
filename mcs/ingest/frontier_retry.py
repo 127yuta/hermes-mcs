@@ -1,16 +1,17 @@
-"""Bound repeat reads only for unlisted rooms with paired, first-page 404s.
+"""Bound repeat reads only for unlisted rooms with paired, first-page 404s or 403s.
 
 A room still missing after REVIEW_STRIKES paired observations is set aside for a
 person to check: the paired walk no longer reads it or counts it as unfinished. It
 is reported as unread under ``frontier_review`` until it is listed again or its
 patient is archived. Nothing here archives a room or deletes its posts.
 
-Only a paired 404 advances a room's count, and only a listing or a successful read
-clears it. A tick that does not observe the room (the walk's deadline, an outage
+Only a paired GONE answer advances a room's count, and only a listing or a successful
+read clears it. A tick that does not observe the room (the walk's deadline, an outage
 catch-up, an empty listing, --no-backfill, a long pause) leaves the count as it was,
-and so does a different failure (403, 429, 5xx, a partial walk). From STRIKES on,
-the job drains leave the room's history_head and reconcile jobs alone until a listing
-or a successful read clears it, instead of re-reading the 404 (held_rooms).
+and so does a different failure (429, 5xx, a 403 the session check did not confirm,
+a partial walk). From STRIKES on, the job drains leave the room's history_head and
+reconcile jobs alone until a listing or a successful read clears it, instead of
+re-reading the failure (held_rooms).
 
 The recheck does not depend on self_posts: without the self-post probe, backfill
 probes the latest post itself, only for rooms already recorded, so it never starts
@@ -23,10 +24,17 @@ from mcs_util import loads_dict
 KIND = "frontier_missing_retry_v1"
 STRIKES = 3
 WAIT_S = 2 * 3600
-# STRIKES observed 404s, then one recheck per WAIT_S. The walk visits each room once
+# STRIKES observed GONE answers, then one recheck per WAIT_S. The walk visits each room once
 # every ceil(rooms / WALK_TICK_CAP) ticks, so a recheck comes at the first visit after
-# WAIT_S: at least a day of 404s, longer when a walk cycle exceeds WAIT_S.
+# WAIT_S: at least a day of them, longer when a walk cycle exceeds WAIT_S.
 REVIEW_STRIKES = STRIKES + 12
+# What a room the listing no longer names may answer on both its latest-post probe and
+# its first history page to advance the count. 404: the room is gone. "forbidden" 403:
+# the adapter re-checked the session and it is valid, so access to this room was
+# withdrawn. Neither resolves by retrying, so both reach review after REVIEW_STRIKES.
+# 429 and 5xx are transient, and a 403 without the session check may be an expired
+# session, so those keep the count.
+GONE = frozenset({("http_error", 404), ("forbidden", 403)})
 
 
 def _listed_ids(snapshot):
@@ -63,7 +71,7 @@ def _review(previous):
 
 def held_rooms(ledger):
     """Rooms from STRIKES on: their history_head and reconcile jobs would only re-read
-    the 404, so they wait until the paired walk clears the room."""
+    the same failure, so they wait until the paired walk clears the room."""
     row = ledger.db.execute(
         "SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
         (KIND,)).fetchone()
@@ -114,9 +122,9 @@ def for_snapshot(ledger, snapshot, *, enabled=True, result=None):
     return None
 
 
-def _not_found(error):
-    return (getattr(error, "kind", None) == "http_error"
-            and type(error.status) is int and error.status == 404)
+def _gone(error):
+    status = getattr(error, "status", None)
+    return type(status) is int and (getattr(error, "kind", None), status) in GONE
 
 
 class FrontierRetry:
@@ -147,7 +155,7 @@ class FrontierRetry:
         return [row for row in order if row["project_id"] in self.due]
 
     def probe_failed(self, pid, error):
-        if pid not in self.listed and _not_found(error):
+        if pid not in self.listed and _gone(error):
             self.probes.add(pid)
 
     def probe_read(self, pid):
@@ -160,7 +168,7 @@ class FrontierRetry:
         self.walked.clear()
 
     def history_failed(self, pid, error):
-        if pid in self.probes and _not_found(error):
+        if pid in self.probes and _gone(error):
             self.history.add(pid)
 
     def history_read(self, pid):
@@ -169,7 +177,7 @@ class FrontierRetry:
 
     def finish(self, result):
         # Reappearance clears the record even before this room's turn in the walk.
-        # A paired 404 in a due window advances; a successful read clears. A room the
+        # A paired GONE answer in a due window advances; a successful read clears. A room the
         # tick did not reach, or answered differently, keeps its count and its date.
         # A patient the walk no longer visits (archived) needs no record.
         active = {row["project_id"] for row in self.ledger.frontier_patients()}

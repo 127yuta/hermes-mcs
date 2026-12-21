@@ -119,6 +119,13 @@ def test_backfill_never_walks_a_patient_the_probe_deadline_did_not_reach(db, mon
         assert errors == ["self_probe: deadline_exceeded"]
     assert [[p for k, p in s if k == "probe"] for s, _ in ticks] == [[1, 2], [3, 4], [5, 6]]
 
+def _failure(code):
+    # "forbidden": the adapter's project-level 403 after a valid session check
+    if code == "forbidden":
+        return mcs_contract.MCSError("forbidden", status=403)
+    return mcs_contract.MCSError("http_error", status=code)
+
+
 @pytest.fixture
 def missing_walk(db, monkeypatch):
     """One unavailable room alongside six live rooms. No real account or read ACK."""
@@ -139,7 +146,7 @@ def missing_walk(db, monkeypatch):
         def latest(pid):
             calls.append(("probe", pid))
             if pid == 1 and probe:
-                raise mcs_contract.MCSError("http_error", status=probe)
+                raise _failure(probe)
             return {"message_id": pid * 10, "is_self_only": False}
 
         def fetch(pid, since, **kwargs):
@@ -147,7 +154,7 @@ def missing_walk(db, monkeypatch):
             if pid == 1 and history == "nothing":
                 return mcs_contract.MessageBatch([], pages=0)
             if pid == 1 and history:
-                error = mcs_contract.MCSError("http_error", status=history)
+                error = _failure(history)
                 return mcs_contract.MessageBatch([], pages=int(partial), error=error)
             return mcs_contract.MessageBatch([], pages=1, reached=True)
 
@@ -333,13 +340,23 @@ def test_held_missing_room_jobs_are_not_taken(db, missing_walk, kind, drain):
     assert 1 in adapter.read[1:]
 
 
-def _reach_review(missing_walk):
+def _reach_review(missing_walk, **failure):
     for _ in range(frontier_retry.STRIKES):
-        assert missing_walk()[0] == ["probe", "backfill"]
+        assert missing_walk(**failure)[0] == ["probe", "backfill"]
     for strike in range(frontier_retry.STRIKES + 1, frontier_retry.REVIEW_STRIKES + 1):
-        seen, result = missing_walk(advance=frontier_retry.WAIT_S)
+        seen, result = missing_walk(advance=frontier_retry.WAIT_S, **failure)
         assert seen == ["probe", "backfill"]
         assert result.get("frontier_review") == ([1] if strike == frontier_retry.REVIEW_STRIKES else None)
+
+
+@pytest.mark.parametrize("failure", [
+    {"probe": "forbidden", "history": "forbidden"}, {"probe": "forbidden"}, {"history": "forbidden"}])
+def test_room_whose_access_was_withdrawn_reaches_review(db, missing_walk, failure):
+    # A session-checked 403 does not resolve by retrying, unlike 429 or 5xx.
+    _reach_review(missing_walk, **failure)
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S, **failure)
+    assert not seen and result["frontier_review"] == [1] and result["incomplete"] == []
+    assert frontier_retry.held_rooms(db) == {1}
 
 
 def test_long_missing_room_is_set_aside_for_review_without_incomplete_collection(db, missing_walk):

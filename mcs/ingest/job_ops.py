@@ -533,7 +533,7 @@ def run_history_jobs(adapter, ledger, result, deadline, trickle: bool = False,
     limit = max_jobs or (TRICKLE_PATIENTS if trickle else HISTORY_JOB_LIMIT)
     done_n = 0
     failed_saves = 0
-    # a missing room's head sync would only repeat the 404 until the paired walk clears it
+    # a missing room's head sync would only repeat the 404 or 403 until the paired walk clears it
     held = frontier_retry.held_rooms(ledger)
     # one fair (least-recently-touched) snapshot list; processing bumps
     # updated_at, rotating the job back for the NEXT drain (Oracle F8)
