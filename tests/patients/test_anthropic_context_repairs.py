@@ -1073,6 +1073,20 @@ def test_a_local_lane_repairs_a_failed_summary_without_the_cloud(runtime, cloud,
     assert not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR_CANDIDATE, project_id=1)
 
 
+def test_an_expired_price_table_repairs_a_failed_summary_locally_with_the_cloud_on(
+        runtime, cloud, monkeypatch, tmp_path):
+    """With ``mode`` still on, a price table past its end repairs the failed overview locally; it is
+    audited and published without a send."""
+    led, _, _ = runtime
+
+    def expired(_sends):
+        monkeypatch.setattr(worker.cloud_policy, 'pricing_valid', lambda *_args, **_kwargs: False)
+
+    publish_summary_repair(runtime, monkeypatch, tmp_path, before_repair=expired, expected_sends=0)
+    assert not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR, project_id=1)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+
+
 @pytest.mark.parametrize('save_interrupted', [False, True])
 def test_openai_summary_high_repair_is_audited_published_and_rechecked(runtime, cloud, monkeypatch, tmp_path, save_interrupted):
     """A paid repair remains bound to its response through publication and later reads."""

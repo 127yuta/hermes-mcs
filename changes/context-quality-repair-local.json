@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "外部AIが長く使えないとき、患者コンテキストの品質修復をローカルで進める",
+  "summary": "料金表の期限切れ、月の費用上限、`cloud-llm stop`、すべての提供元の認証・支払いの停止で外部AIが使えない間も、患者コンテキストの品質修復をこのMacの中で進めます。これまでは修復だけが待ち続け、品質確認に合格しなかった資料が概況から外れたままでした。1日の上限や混雑などの一時的な停止では、これまでどおり外部AIの再開を待ちます。公開の条件と費用上限は変わりません。",
+  "upgrade": "追加操作は不要です。外部AIで始めた修復と、送信結果が不明な修復は、二重の処理と課金を避けるためローカルでやり直しません。`cloud-llm stop` の間に外部のJevで品質確認をする環境では、品質確認ごと止まる動作は変わりません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "修復の担い手の判断を、走査・概況と同じ停止理由の分類（cloud_send_admission.classify_refusal）にそろえた。",
+    "品質確認の識別値は変わらず、過去の合格とコンテキストをそのまま使う。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_unit.py",
+    "mcs/patients/patient_context_quality_controller.py",
+    "docs/specs/patient-context.md"
+  ]
+}
