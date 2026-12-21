@@ -405,14 +405,21 @@ def followups(view, allowed, *, cursor=None, kinds=None):
     """One page of open machine-computed follow-up rows in the caller's scope, with the uncounted patients.
 
     The first page also lists the in-scope patients whose fetch is not complete, labelled like the patient
-    list, because their follow-ups may simply not have been read yet. ``computed`` is False on a snapshot
+    list, because their follow-ups may simply not have been read yet, and the rooms the status band only
+    counts as gone from MCS's list. ``computed`` is False on a snapshot
     published before the follow-up table existed, so the screen says "not computed yet" rather than "none"."""
     import followup_items
     page = followup_items.page(view, allowed, cursor=cursor, kinds=kinds)
     uncounted = []
     if not cursor:
-        for row in followup_items.not_counted(view, allowed):
+        unlisted = _unlisted_rooms(view, allowed)
+        for row in followup_items.not_counted(view, allowed, unlisted=unlisted):
             label = _fetch_reason(row.pop("fetch_reason"))[1]  # the stored spelling itself is not returned
+            if row["project_id"] in unlisted:
+                label = unlisted[row["project_id"]]
+                if row["fetch_state"] == "complete":
+                    # The collector's record counts this room as unread; the copy still holds its last full read.
+                    row["fetch_state"] = "incomplete"
             uncounted.append({**row, "fetch_reason_label": label})
     return {"snapshot": view.meta, **page, "counts": followup_items.counts(view, allowed),
             "not_counted": uncounted}
@@ -538,27 +545,58 @@ def _collector_health(allowed=None):
     status = health.get("run_status")
     collection = health.get("collection")
 
-    def room_count(value):
+    def rooms(value):
         if not isinstance(value, list):
             return None
-        return len({pid for pid in value if valid_id(pid) and (allowed is None or pid in allowed)})
+        return frozenset(pid for pid in value if valid_id(pid) and (allowed is None or pid in allowed))
 
     incomplete = health.get("incomplete_projects")
-    missing = room_count(incomplete)
+    missing = rooms(incomplete)
     rechecking = health.get("collection_detail") == "missing_rooms_rechecking"
     # Only this specific verdict proves the gap consists entirely of
     # missing rooms. Other gaps can be global and must stay visible.
-    if (allowed is not None and collection == "incomplete" and rechecking and missing == 0
+    if (allowed is not None and collection == "incomplete" and rechecking and missing == frozenset()
             and incomplete and all(valid_id(pid) for pid in incomplete) and not health.get("coverage_stalled")):
         collection = "ok"
     return {"run_state": status if type(status) is str and len(status) <= 32 else "unknown",
             "run_at": _finite_time(health.get("at")),
             "collection": collection if collection in ("ok", "incomplete") else None,
+            # Room ids inside the scope: the status line shows only how many there are.
             # These rooms are no longer retried, even with an otherwise healthy collection.
-            "review_rooms": room_count(health.get("frontier_review")) or 0,
+            "review_rooms": rooms(health.get("frontier_review")) or frozenset(),
             # Every unread room is one being re-checked when the collector says so; its waiting
             # count (frontier_waiting) misses a room whose re-check is due but not read this run.
             "missing_rechecking": missing if rechecking else None}
+
+
+def _health_is_current(health, snapshot_run_at):
+    """Whether the collector's record is at least as new as the last run the shown copy recorded."""
+    return health is not None and (snapshot_run_at is None or (health["run_at"] or 0) >= snapshot_run_at)
+
+
+# Shown inside the brackets of the fetch-state chip.
+_REVIEW_LABEL = "MCSの一覧になし・参加状況の確認が必要"
+_RECHECK_LABEL = "MCSの一覧から外れ、再確認中"
+
+
+def _unlisted_rooms(view, allowed):
+    """``{project_id: label}`` of the in-scope rooms the status band counts as gone from MCS's list.
+
+    Read from the collector's health record on every call, so a record rewritten within one generation is
+    followed. Empty when the record does not describe this copy or cannot be read: nothing is claimed then."""
+    health = _collector_health(allowed) if _live_snapshot(getattr(view, "path", None)) else None
+    try:
+        if not _health_is_current(health, _last_run(view)[1]):
+            return {}
+    except sqlite3.Error:
+        return {}
+    return {**dict.fromkeys(health["missing_rechecking"] or (), _RECHECK_LABEL),
+            **dict.fromkeys(health["review_rooms"], _REVIEW_LABEL)}
+
+
+# The kept snapshot parts are bounded by the first item of their key, so both sides use this one name.
+_PIPELINE_SNAPSHOT = "pipeline-snapshot"
+_PIPELINE_STATUS = "pipeline-status"
 
 
 def _pipeline_status(view, allowed=None):
@@ -583,7 +621,7 @@ def _pipeline_status(view, allowed=None):
     health = _collector_health(scope) if key[1] is not None else None
     # The analysis half depends on the settings (processing and its result readers on or off), so a
     # changed setting reads the queues again within the same generation.
-    base_key = ("pipeline-snapshot-v4", settings_sig, scope)
+    base_key = (_PIPELINE_SNAPSHOT, settings_sig, scope)
     base = generation_store.get(gen, base_key, _MISSING)
     if base is _MISSING:
         base, complete = _snapshot_pipeline(view, cfg, scope)
@@ -591,9 +629,9 @@ def _pipeline_status(view, allowed=None):
             # An interrupted (deadline) or failed read is answered as unknown but never kept,
             # so a later request of the same generation reads again.
             return _collection_state(dict(base), health)
-        base = generation_store.set_bounded(gen, base_key, base, group="pipeline-snapshot", limit=4)
+        base = generation_store.set_bounded(gen, base_key, base, group=_PIPELINE_SNAPSHOT, limit=4)
     result = _collection_state(dict(base), health)
-    return generation_store.set_bounded(gen, key, result, group="pipeline-status", limit=4)
+    return generation_store.set_bounded(gen, key, result, group=_PIPELINE_STATUS, limit=4)
 
 
 def probe_pipeline_status(generation_id, open_view, snapshot_path, *, allowed=None):
@@ -616,16 +654,16 @@ def probe_pipeline_status(generation_id, open_view, snapshot_path, *, allowed=No
 
 def _pipeline_key(snapshot_path, settings_sig, scope):
     """The status line's cache key within a generation: the collector's health record and the settings reading."""
-    return ("pipeline-status", _health_signature(_live_snapshot(snapshot_path)), settings_sig, scope)
+    return (_PIPELINE_STATUS, _health_signature(_live_snapshot(snapshot_path)), settings_sig, scope)
 
 
 def _collection_state(result, health):
     """Overlay the collector's newer health record on the snapshot's part and decide the collection state."""
     snapshot_run_at = result["run_at"]
-    if health is not None and (snapshot_run_at is None or (health["run_at"] or 0) >= snapshot_run_at):
+    if _health_is_current(health, snapshot_run_at):
         # The newer record of the same collector decides; the data times stay those of the snapshot.
         result["run_state"], result["run_at"] = health["run_state"], health["run_at"]
-        result["review_rooms"] = health["review_rooms"]
+        result["review_rooms"] = len(health["review_rooms"])
         collection = health["collection"]
     else:
         collection = None
@@ -636,12 +674,27 @@ def _collection_state(result, health):
         # The collector observed in this run that every room it counts as unread is one gone from
         # MCS's list and still being re-checked: the other rooms were read, so no fetch failure.
         result["collection_state"] = "rechecking"
-        result["missing_rooms"] = missing
+        result["missing_rooms"] = len(missing)
     elif collection == "incomplete" or result["incomplete_rooms"]:
         result["collection_state"] = "partial"
     elif collection == "ok" or result["collected_at"] is not None:
         result["collection_state"] = "ok"
     return result
+
+
+def _last_run(view):
+    """``(state, finished_at)`` of the last collection run recorded in this copy.
+
+    Collection runs are the tick/init/deep rows. A row still open in the static copy died with the writer,
+    which the next open already records as crashed. A "partial" run may be notification trouble alone, so the
+    run status does not mark a partial collection: the rooms' fetch states and the collector's own verdict
+    (_collection_state) do."""
+    run = view.db.execute(
+        "SELECT status, finished_at FROM runs WHERE status IS NOT NULL AND status != 'running'"
+        " ORDER BY run_id DESC LIMIT 1").fetchone()
+    if run is None:
+        return "unknown", None
+    return run[0] if type(run[0]) is str and len(run[0]) <= 32 else "unknown", _finite_time(run[1])
 
 
 def _snapshot_pipeline(view, cfg, allowed=None):
@@ -663,17 +716,7 @@ def _snapshot_pipeline(view, cfg, allowed=None):
         if row is not None:
             result["collected_at"] = _finite_time(row[0])
             result["incomplete_rooms"] = int(row[1] or 0)
-        # Collection runs are the tick/init/deep rows. A row still open in the static copy
-        # died with the writer, which the next open already records as crashed. A "partial"
-        # run may be notification trouble alone, so the run status does not mark a partial
-        # collection: the rooms' fetch states here and the collector's own verdict
-        # (_collection_state) do.
-        run = view.db.execute(
-            "SELECT status, finished_at FROM runs WHERE status IS NOT NULL AND status != 'running'"
-            " ORDER BY run_id DESC LIMIT 1").fetchone()
-        if run is not None:
-            result["run_state"] = run[0] if type(run[0]) is str and len(run[0]) <= 32 else "unknown"
-            result["run_at"] = _finite_time(run[1])
+        result["run_state"], result["run_at"] = _last_run(view)
     except (sqlite3.Error, ValueError, TypeError, KeyError):
         complete = False
     try:
