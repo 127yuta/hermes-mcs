@@ -336,9 +336,9 @@ function roundDecision(round, op, values, candidate) {
   const absent = planned.filter(visit => visit.absence_kind).length;
   if (absent) controls.push(el("p", `対象のうち${absent}名に不在の記録があります。一覧で状況を確認してください。`, "round-alert"));
   if (planned.length) {
-    const list = el("ol", null, "round-confirm");
+    const list = el("ol", null, "round-confirm"), named = sameNameLabels(round.visits, visit => visit.patient_name);
     for (const visit of planned) {
-      const entry = el("li", null, null, el("strong", visit.patient_name),
+      const entry = el("li", null, null, el("strong", named(visit)),
         el("span", roundMemberLabel(visit)));
       const difference = roundVisitDifferences(round, visit);
       if (difference) entry.append(el("span", difference, "visit-caution"));
@@ -359,14 +359,15 @@ function roundCard(round) {
   title.append(el("b", roundPlace(round), "visit-name"), el("span", "巡回", "visit-kind"), visitChip(round));
   head.append(title, el("span", `担当 ${round.staff_name || "未定"}`, "visit-line"));
   if (round.note) head.append(el("span", round.note, "visit-note"));
-  const rows = el("ol", null, "round-visits"), names = new Map(round.visits.map(visit => [visit.patient_id, visit.patient_name]));
+  const named = sameNameLabels(round.visits, visit => visit.patient_name);
+  const rows = el("ol", null, "round-visits"), names = new Map(round.visits.map(visit => [visit.patient_id, named(visit)]));
   let mismatched = false;
   for (const visit of round.visits) {
     const item = el("li"), link = el("button", null, "round-patient", {type: "button"});
     const difference = roundVisitDifferences(round, visit);
     if (difference && visit.status === "planned") mismatched = true;
     const where = [roundMemberLabel(visit), difference].filter(Boolean);
-    const person = el("span", null, "round-person", el("b", visit.patient_name), el("small", where.join("・")));
+    const person = el("span", null, "round-person", el("b", named(visit)), el("small", where.join("・")));
     const actual = visitActualText(visit);
     if (actual) person.append(el("small", actual, "visit-actual-time"));
     link.append(person);

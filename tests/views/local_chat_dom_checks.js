@@ -14225,6 +14225,19 @@ async function checkDailyWorkUx() {
   assert.match(line({items: [], next_visit: {visit_date: "2026-06-20", start_time: null}}), /時刻未定/);
   assert.match(line({items: [], next_visit: null}), /予定なし/);
   assert.match(line({items: []}), /確認できませんでした/);
+  // A patient whose care ended keeps the plan visible, with a note to cancel it; no plan, no note.
+  const ended = data => content(run("nextVisitLine")(data, "ended"));
+  assert.match(ended({items: [], next_visit: {visit_date: "2026-06-20", start_time: "09:30"}}), /09:30[\s\S]*利用終了の患者に予定が残っています/);
+  assert.doesNotMatch(ended({items: [], next_visit: null}), /利用終了/);
+  assert.doesNotMatch(line({items: [], next_visit: {visit_date: "2026-06-20", start_time: "09:30"}}), /利用終了/);
+  // Two patients of one name are told apart by their patient IDs; a missing room name is never "null".
+  const named = run("sameNameLabels")([{patient_id: 4, name: "合成 花子"}, {patient_id: 5, name: "合成 花子"},
+    {patient_id: 6, name: "合成 一郎"}]);
+  assert.equal(named({patient_id: 5, name: "合成 花子"}), "合成 花子（患者ID 5）");
+  assert.equal(named({patient_id: 6, name: "合成 一郎"}), "合成 一郎");
+  assert.equal(run("roomName")({patient_name: null}), "名称を確認できない部屋");
+  assert.equal(run("groupLabel")(null), "施設グループ");
+  assert.equal(run("groupLabel")(3), "施設グループ（入居者3名）");
 }
 async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);

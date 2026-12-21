@@ -54,7 +54,7 @@ function mcsLink(box, data, reload) {
     return;
   }
   if (mcs.project_id || mcs.on_hold) {
-    const label = mcs.patient_name || "名称を確認できない部屋";
+    const label = roomName(mcs);
     const ids = mcs.decision_projects || channelIds(mcs);
     if (mcs.project_id) box.append(el("p", `${label}（${mcsIds(mcs)}）${shared ? `を${groupLabel(mcs.residents)}として` : "と"}対応付けています。`));
     if (mcs.on_hold) {
@@ -128,7 +128,7 @@ function mcsLink(box, data, reload) {
     };
   });
   for (const candidate of candidates) {
-    const pick = el("button", `${candidate.patient_name}（${mcsIds(candidate)}）を確認`, "button room-candidate", {type: "button"});
+    const pick = el("button", `${roomName(candidate)}（${mcsIds(candidate)}）を確認`, "button room-candidate", {type: "button"});
     pick.onclick = () => propose(candidate.project_id);
     actions.controls.append(pick);
   }
