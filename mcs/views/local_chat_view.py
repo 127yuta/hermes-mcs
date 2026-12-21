@@ -358,6 +358,11 @@ def _valid_waiting_reply_projects(view, ids, digest, now):
     return valid
 
 
+def _fresh_reply_entry(generation, key, now):
+    entry = generation_store.get(generation, key)
+    return entry if entry is not None and now < entry[1] else None
+
+
 def _live_waiting_reply_table(view, ids, settings, now):
     """One-call temp table of live reply waiting counts for patients without usable stored rows.
 
@@ -371,12 +376,16 @@ def _live_waiting_reply_table(view, ids, settings, now):
     missing = sorted(set(ids) - _valid_waiting_reply_projects(view, ids, digest, now))
     if not missing:
         return False
+    # Read hits before inserting misses. In project order a list slightly larger
+    # than the cache can evict every next hit, rebuilding the whole list on each page.
+    generation = _generation_id(view)
+    missing.sort(key=lambda pid: _fresh_reply_entry(generation, ("reply-counts", pid, settings[1]), now) is None)
     rows = []
     for project in missing:
         replies = _replies(view, project, settings, judge_analysis=False)
         if type(replies.get("not_found")) is int and type(replies.get("unknown")) is int:
             rows.append((project, replies["not_found"] + replies["unknown"]))
-    view.db.execute("DROP TABLE IF EXISTS live_reply_waiting")
+    view.db.execute("DROP TABLE IF EXISTS temp.live_reply_waiting")
     view.db.execute("CREATE TEMP TABLE live_reply_waiting(project_id INTEGER PRIMARY KEY,waiting INTEGER NOT NULL)")
     view.db.executemany("INSERT INTO live_reply_waiting(project_id,waiting) VALUES(?,?)", rows)
     return True
@@ -1384,12 +1393,13 @@ def _replies(view, project, settings, *, judge_analysis=True):
     gen = _generation_id(view)
     key = ("replies", project, settings[1])
     # Reply matching depends on the clock, so a kept result lasts until its evaluation expires.
-    cached_replies = generation_store.get(gen, key)
-    if cached_replies is not None and time.time() < cached_replies[1]:
+    now = time.time()
+    cached_replies = _fresh_reply_entry(gen, key, now)
+    if cached_replies is not None:
         return cached_replies[0]
     counted = ("reply-counts", project, settings[1])
-    cached_counts = generation_store.get(gen, counted)
-    if cached_counts is not None and time.time() < cached_counts[1]:
+    cached_counts = _fresh_reply_entry(gen, counted, now)
+    if cached_counts is not None:
         counts, valid_until = cached_counts
     else:
         counts, kept, valid_until = _count_replies(view, project, settings[0])
