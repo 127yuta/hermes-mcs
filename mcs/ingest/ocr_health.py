@@ -189,7 +189,10 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
             # failing original stayed due, ride along as a count only: one transient
             # failure must not alert for days.
             return detail
-    if detail["state"] == "ok":
+    # A progressing deferral may carry a stopped original alongside it. Promote that
+    # stopped observation to the main reason; otherwise the progress carve-out in
+    # degrades_overall() would hide a warning that needs a person.
+    if detail["state"] == "ok" or (detail["state"] == "deferred" and detail.get("reason") not in _STOPPED_DEFERRALS):
         detail.update(state=state, reason=reason)
     return detail
 
