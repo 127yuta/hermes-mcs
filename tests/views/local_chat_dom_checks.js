@@ -10882,6 +10882,12 @@ function checkPostSummaryZones() {
   assert.deepEqual(summary.querySelectorAll(".zone").map(child => child.className),
     ["zone zone-head", "zone zone-change", "zone zone-aside", "zone zone-aside"]);
   assert.equal(summary.querySelectorAll(".summary-rule").length, 1);
+  // what to check in the post itself is folded; its heading counts every item it holds
+  const fold = summary.querySelector(".zone-fold");
+  assert.ok(!fold.open);
+  assert.equal(content(fold.querySelector("summary")), "🔎 本文で確認が必要（3件）");
+  assert.equal(fold.querySelectorAll(".zone").length, 1);
+  assert.equal(fold.querySelector(".zone").querySelector(".zone-label"), null);
   assert.match(content(summary), /ほか2件/);
   assert.equal(summary.querySelectorAll(".zone-source").length, 2);   // the headline quotes nothing, so it is not a button
   const [reading, cough] = summary.querySelectorAll(".zone-source");

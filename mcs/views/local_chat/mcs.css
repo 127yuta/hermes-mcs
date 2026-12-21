@@ -373,6 +373,8 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 .zone-aside { color: var(--muted-ink); }
 .zone-aside .zone-label { font-weight: 400; }
 .zone-more { color: var(--muted); }
+.zone-fold > summary { cursor: pointer; padding: 2px 0; }
+.zone-fold > .zone { padding-left: 1.2em; }
 .summary-rule { width: 100%; border: 0; border-top: 1px dashed var(--muted-line); margin: 3px 0; }
 /* Short labels fit beside their value. A longer entry gets the full next line. */
 @container post (max-width: 30rem) {
