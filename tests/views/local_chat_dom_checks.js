@@ -2785,6 +2785,43 @@ async function checkPublishedChat() {
   }
 }
 
+async function checkFoldedChatReconnect() {
+  const saved = a1Saved(), active = document.activeElement, reading = sandbox.readingSnapshot;
+  const old = a1Run("connection.recovery");
+  let reads = 0;
+  try {
+    await a1Open(async kind => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      reads++;
+      return {items: [a1Post(reads)], replies: [], next_cursor: null};
+    });
+    const feed = a1Col("feed");
+    feed.querySelector(".chat-feed-fold").onclick();
+    assert.ok(feed.classList.contains("chat-col-collapsed"));
+    sandbox.readingSnapshot = () => false;
+    document.activeElement = document.body;
+    a1Run("connection.recovery = {}; waitingBand()");
+    await a1Run("afterReconnect(true)");
+    await a1Flush();
+    const band = document.getElementById("connection-band");
+    assert.doesNotMatch(content(band), /今すぐ再試行|接続を待っています/);
+    assert.equal(reads, 1, "a folded feed stays lazy after reconnect");
+    assert.ok(a1Run("connection.recovery"), "a session response has not refreshed any posts");
+    await band.querySelector("button").onclick();
+    await a1Flush();
+    assert.ok(!feed.classList.contains("chat-col-collapsed"));
+    assert.equal(reads, 2, "the recovery action opens and reads the folded feed once");
+    assert.equal(band.hidden, true);
+    assert.equal(a1Run("connection.recovery"), null);
+  } finally {
+    sandbox.readingSnapshot = reading;
+    a1Run("connection").recovery = old;
+    a1Run("hideConnectionBand()");
+    await a1Close(saved);
+    document.activeElement = active;
+  }
+}
+
 async function checkChatRefreshPatientList() {
   const saved = a1Saved(), byId = id => document.getElementById(id);
   const snapshot = a1Run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
@@ -26841,6 +26878,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   await checkChatReviewedMarker();
   await checkChatRefreshPatientList();
   await checkPublishedChat();
+  await checkFoldedChatReconnect();
   await checkChatPreviousWindow();
   await collectCheck("A4-1 checkChatChannelSeparation", checkChatChannelSeparation); await collectCheck("A4-2 checkChatAlternationWithListAndBand", checkChatAlternationWithListAndBand); await collectCheck("A4-3 checkChatMobileBreakpoint", checkChatMobileBreakpoint); await collectCheck("A4-4 checkChatActorSelect", checkChatActorSelect); await collectCheck("A4-5 checkChatDensityTruthTable", checkChatDensityTruthTable); await collectCheck("A4-6 checkChatFlowFromFacilityRounds", checkChatFlowFromFacilityRounds); await collectCheck("A4-7 checkChatMaximizeScopeAndEsc", checkChatMaximizeScopeAndEsc);
   await collectCheck("A1-1 checkChatA1ReviewFilter", checkChatA1ReviewFilter); await collectCheck("A1-2 checkChatA1PageAfterNewGeneration", checkChatA1PageAfterNewGeneration); await collectCheck("A1-3 checkChatA1CloseClosesDetail", checkChatA1CloseClosesDetail); await collectCheck("A1-4 checkChatA1ReadErrorSurvivesRedraw", checkChatA1ReadErrorSurvivesRedraw); await collectCheck("A1-5 checkChatA1PostLimitWithReplies", checkChatA1PostLimitWithReplies); await collectCheck("A1-6 checkChatA1OriginalDensityReturns", checkChatA1OriginalDensityReturns); await collectCheck("A1-7 checkChatA1TopReaderSeesNews", checkChatA1TopReaderSeesNews); await collectCheck("A1-8 checkChatA1ChangeRepeats", checkChatA1ChangeRepeats); await collectCheck("A1-9 checkChatA1FlowAtColumnLimit", checkChatA1FlowAtColumnLimit); await collectCheck("A1-10 checkChatA1FlowSharedRoom", checkChatA1FlowSharedRoom); await collectCheck("A1-11 checkChatA1SavedOpenerLabel", checkChatA1SavedOpenerLabel);

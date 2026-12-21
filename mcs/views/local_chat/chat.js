@@ -1900,6 +1900,14 @@ function refreshChatDeck(ready = null) {
   const screen = hc.view;
   return chatQueueSideRead(null, () => chatPerformRefresh(screen, ready));
 }
+async function retryChatAfterReconnect(current) {
+  const foldedOnly = () => !mobileColumns() && chatWorkspace.feedCollapsed && chatWorkspace.columns.length === 1;
+  const reveal = foldedOnly();
+  await refreshChatDeck();
+  // Only an explicit retry opens the sole folded column. The refresh already
+  // marked it stale, so showing it performs exactly one first-page read.
+  if (reveal && current() && foldedOnly()) chatToggleFeed();
+}
 async function refreshChatDetail() {
   if (state.detailPatient) return state.detailPatient.refresh();
   const content = $("detail-content"), info = $("message-info");
