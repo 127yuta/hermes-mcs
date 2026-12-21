@@ -8,6 +8,7 @@ import pytest
 import semantic_drain as drain
 import semantic_policy
 import semantic_reprocess
+import semantic_reprocess_limits
 import semantic_runtime
 from semantic_testkit import _cfg, _ledger, _message, _patient
 
@@ -133,7 +134,7 @@ def test_a_retired_job_is_never_revived_by_the_reprocess_pass(store):
 
 
 def _idle(store):
-    return drain._sched_state(store).get(semantic_reprocess.IDLE_KEY)
+    return drain._sched_state(store).get(semantic_reprocess_limits.IDLE_KEY)
 
 
 def test_consecutive_zero_progress_passes_are_counted_for_health(store, monkeypatch):
@@ -190,7 +191,7 @@ def test_a_retired_job_is_counted_apart_and_never_blocks_the_round(store):
 def test_adoption_waits_while_the_drain_holds_a_full_reprocess_backlog(store, monkeypatch):
     """The daily caps alone kept adding replays whatever the drain finished."""
     import semantic
-    monkeypatch.setattr(semantic_reprocess, '_REPROCESS_BACKLOG_MAX', 2)
+    monkeypatch.setattr(semantic_reprocess_limits, 'REPROCESS_BACKLOG_MAX', 2)
     for mid in range(1, 7):
         _save(store, mid)
     first = drain.reprocess_step(store, UNCAPPED, limit=2)
@@ -203,7 +204,7 @@ def test_adoption_waits_while_the_drain_holds_a_full_reprocess_backlog(store, mo
     cap = semantic.status_report(store, UNCAPPED)['reprocess_cap']
     assert cap['status'] == 'cap_waiting' and cap['backlog'] == 2
     # an expected wait, not a stall for health
-    assert drain._sched_state(store).get(semantic_reprocess.IDLE_KEY) is None
+    assert drain._sched_state(store).get(semantic_reprocess_limits.IDLE_KEY) is None
     # once the drain works the queue down, adoption resumes on the next pass
     with store.db:
         store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='semantic'")

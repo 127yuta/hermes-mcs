@@ -2,6 +2,7 @@
 import semantic_drain_accounting
 import semantic_due_selection
 import semantic_reprocess
+import semantic_reprocess_limits
 import cloud_inference
 import json
 import time
@@ -2329,10 +2330,10 @@ def _legacy_done_without_repair_reason(store, mid, pid=1):
 
 
 def test_priority_reprocess_marks_no_replay_rows_and_reaches_work_behind_them(store):
-    # A priority read takes at most _PRIORITY_ROWS_PER_PATIENT rows of one
+    # A priority read takes at most PRIORITY_ROWS_PER_PATIENT rows of one
     # patient, so the 32 no-replay rows fill it across patients 2-9 (equal
     # activity, lower IDs first) and the stale job of patient 10 sits behind them.
-    per_patient = semantic_reprocess._PRIORITY_ROWS_PER_PATIENT
+    per_patient = semantic_reprocess_limits.PRIORITY_ROWS_PER_PATIENT
     owner = {mid: 2 + (mid - 69) // per_patient for mid in range(69, 101)}
     owner[68] = max(owner.values()) + 1
     for pid in sorted(set(owner.values())):

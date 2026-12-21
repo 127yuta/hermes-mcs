@@ -15,6 +15,7 @@ import semantic_runtime as runtime
 from semantic_policy import (JOB_KIND, primary_verdicts_consumed, runtime_config)
 import semantic_notice
 import semantic_transport
+import semantic_reprocess_limits as _limits
 
 from semantic_scheduler_state import (
     _reload_job,
@@ -209,11 +210,6 @@ def _retired(job):
     return job['state'] == 'failed' and job['reason_code'] == 'semantic_retired'
 
 
-# Retired jobs (failed with reason_code semantic_retired) never enter either
-# priority candidate query: they would hold a slot on every pass.
-_NOT_RETIRED_SQL = "AND NOT (j.state='failed' AND j.reason_code IS 'semantic_retired') "
-
-
 # Target states the bulk pass may replay; current/current_skipped and
 # every unlisted judgment are never re-seeded by repair.
 _REPAIR_REPLAY_STATES = frozenset({'pending', 'repair_required', 'held', 'failed', 'legacy_passed', 'legacy_skipped'})
@@ -405,22 +401,9 @@ def _priority_reprocess_rows(db, limit, generation, deadline=None, query=None):
             raise
 
 
-# Rows one patient may take of a priority read (at most 16 when a pass reads
-# 32): one active patient's backlog can no longer fill the whole slice, and
-# patients past their daily cap are not read at all (see ``exclude``).
-_PRIORITY_ROWS_PER_PATIENT = 4
-
-# The columns a planned row needs, read for one post at a time.
-_PLAN_ROW_COLUMNS = ('m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,m.posted_at_ts,'
-                     'p.project_id AS patient_id,p.fetch_reason,'
-                     'COALESCE(p.is_archived,0) AS patient_archived')
-_PLAN_ROW_SQL = ('SELECT ' + _PLAN_ROW_COLUMNS + ' FROM messages m '
-                 'LEFT JOIN patients p ON p.project_id=m.project_id ')
-
-
 def _plan_row(db, project_id, message_id):
     """The full row of one post a priority read selected by ID."""
-    return db.execute(_PLAN_ROW_SQL + 'WHERE m.project_id=? AND m.message_id=?',
+    return db.execute(_limits.PLAN_ROW_SQL + 'WHERE m.project_id=? AND m.message_id=?',
                       (project_id, message_id)).fetchone()
 
 
@@ -430,7 +413,7 @@ def _priority_reprocess_sql(db, limit, generation, *, exclude=(), now=None):
     It returns post IDs only (message_id, project_id, parent_id); bodies are
     read later, for the rows a pass actually plans. ``exclude`` names patients
     already at their daily cap, and each patient gives at most
-    _PRIORITY_ROWS_PER_PATIENT rows, so a capped patient cannot hold the
+    _limits.PRIORITY_ROWS_PER_PATIENT rows, so a capped patient cannot hold the
     slice on every pass. With ``now`` it reads only posts inside the semantic
     QC window (_summary_redo_due): an older post of an active patient keeps an
     earlier-generation summary, so evaluating it here would only refill the slice."""
@@ -444,7 +427,7 @@ def _priority_reprocess_sql(db, limit, generation, *, exclude=(), now=None):
         # expression of idx_messages_thread_time instead of reading every post
         # of the patient for each job (about 3 s on the production ledger)
         'JOIN messages m ON m.project_id=j.project_id AND COALESCE(m.parent_id,m.message_id)=+j.message_id '
-        "WHERE j.kind=? AND j.state IN ('pending','done','failed') " + _NOT_RETIRED_SQL +
+        "WHERE j.kind=? AND j.state IN ('pending','done','failed') " + _limits.NOT_RETIRED_SQL +
         "AND j.project_id NOT IN (SELECT value FROM json_each(?)) "
         f"AND {recent_sql} "
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN ("
@@ -474,7 +457,7 @@ def _priority_reprocess_sql(db, limit, generation, *, exclude=(), now=None):
         'ORDER BY ' + patient_priority.latest_activity_sql('m.project_id') + ' DESC,m.project_id ASC,'
         'm.posted_at_ts DESC,m.message_id DESC LIMIT ?',
         (JOB_KIND, json.dumps(list(exclude)), *recent_params, _HASH64_GLOB, generation, CURRENT_VERSION,
-         generation, _PRIORITY_ROWS_PER_PATIENT, limit)).fetchall()
+         generation, _limits.PRIORITY_ROWS_PER_PATIENT, limit)).fetchall()
 
 
 def _stub_reprocess_sql(db, limit, generation, *, exclude=()):
@@ -488,13 +471,13 @@ def _stub_reprocess_sql(db, limit, generation, *, exclude=()):
     index's own text, so only stub rows are read, never every summary.
     ``exclude`` names patients already at their daily cap."""
     return db.execute(
-        'SELECT DISTINCT ' + _PLAN_ROW_COLUMNS + ' FROM artifacts a '
+        'SELECT DISTINCT ' + _limits.PLAN_ROW_COLUMNS + ' FROM artifacts a '
         'JOIN messages m ON m.project_id=a.project_id AND m.message_id=a.message_id '
         'JOIN fetch_jobs j ON j.kind=? AND j.project_id=m.project_id '
         'AND j.message_id=COALESCE(m.parent_id,m.message_id) '
         'LEFT JOIN patients p ON p.project_id=m.project_id '
         f'WHERE {ledger_schema.summary_stub_where("a.")} '
-        "AND j.state IN ('pending','done','failed') " + _NOT_RETIRED_SQL +
+        "AND j.state IN ('pending','done','failed') " + _limits.NOT_RETIRED_SQL +
         "AND m.project_id NOT IN (SELECT value FROM json_each(?)) "
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN "
         "json_extract(j.payload,'$.execution_generation') ELSE NULL END,'')!=? "
@@ -539,31 +522,13 @@ def _mark_priority_reviewed(ledger, key, generation):
         "UPDATE fetch_jobs SET payload=? WHERE job_id=?", (raw, row['job_id'])).rowcount == 1
 
 
-# Share of a pass's remaining time kept for the bulk keyset walk. The priority
-# slices (stub and active-patient scans plus their planning) stop at the rest,
-# so a slow priority query can no longer leave the cursor where it was; the
-# walk is the completeness backstop and the only path for archived patients.
-_REPROCESS_BULK_RESERVE = 0.3
-# Evaluation window for the one row a live pass always plans when its own
-# deadline has already run out, so a loop-only check is not cut short.
-_REPROCESS_FLOOR_ROW_S = 1.0
-
-
-# Due reprocess-only jobs waiting in the drain at or above which a pass adopts
-# nothing more. On the production ledger (counted 2026-12-21) the drain finished
-# 4,002 of them in the last 7 days, about 570 a day, so the queue never holds
-# more than about one day of that work; the daily and per-patient caps alone
-# kept adding to it whatever the drain managed.
-_REPROCESS_BACKLOG_MAX = 500
-
-
 def _reprocess_backlog(db, now):
     """Due reprocess-only jobs waiting in the drain, counted up to the threshold."""
     from semantic_due_selection import _REPROCESS_LAST_SQL
     return db.execute(
         "SELECT COUNT(*) FROM (SELECT 1 FROM fetch_jobs WHERE kind=? AND state='pending' "
         f"AND next_try<=? AND ({_REPROCESS_LAST_SQL})=1 LIMIT ?)",
-        (JOB_KIND, now, _REPROCESS_BACKLOG_MAX)).fetchone()[0]
+        (JOB_KIND, now, _limits.REPROCESS_BACKLOG_MAX)).fetchone()[0]
 
 
 def _reprocess_next_day(now):
@@ -582,7 +547,7 @@ def _reprocess_cap_state(progress, now, backlog=None):
     """Mutable per-JST-day adoption counts stored in scheduler progress.
 
     ``backlog`` (due reprocess-only jobs, from _reprocess_backlog) at or above
-    _REPROCESS_BACKLOG_MAX is kept as cap_backlog and stops adoption until the
+    _limits.REPROCESS_BACKLOG_MAX is kept as cap_backlog and stops adoption until the
     drain brings it below; it is read again on every pass, never waited out.
     A new day resets only the counters. A patient over its daily cap is left
     out of the rest of the seed walk, and only its first deferred post is kept
@@ -616,19 +581,11 @@ def _reprocess_cap_state(progress, now, backlog=None):
         # once, for a list an earlier version left: resume from its first post
         restart = min(progress['cursor'], min(deferred) - 1)
         progress.update(cursor=restart, seed_cursor=min(progress['seed_cursor'], restart))
-    if type(backlog) is int and backlog >= _REPROCESS_BACKLOG_MAX:
+    if type(backlog) is int and backlog >= _limits.REPROCESS_BACKLOG_MAX:
         progress["cap_backlog"] = backlog
     else:
         progress.pop("cap_backlog", None)
     return progress
-
-
-# Scheduler key counting consecutive live passes that moved nothing although
-# work could remain; health reads it as semantic_jobs.reprocess_idle.
-IDLE_KEY = 'inference_reprocess_idle'
-# Statuses whose zero progress is expected: disabled, finished or waiting for
-# new input, or held back by the daily adoption cap.
-_IDLE_EXPECTED = frozenset({'off', 'waiting', 'complete', 'cap_waiting'})
 
 
 def _record_idle(ledger, report):
@@ -637,21 +594,21 @@ def _record_idle(ledger, report):
     The record lives beside the pass progress, never inside it, so the
     progress fences stay exact. A record that cannot be written is skipped:
     it is diagnostic and never changes the pass result."""
-    stalled = report.get('processed', 0) == 0 and report.get('status') not in _IDLE_EXPECTED
+    stalled = report.get('processed', 0) == 0 and report.get('status') not in _limits.IDLE_EXPECTED
     try:
-        if not stalled and IDLE_KEY not in _sched_state(ledger):
+        if not stalled and _limits.IDLE_KEY not in _sched_state(ledger):
             return
         with _sched_update(ledger) as sched:
             if not stalled:
-                sched.pop(IDLE_KEY, None)
+                sched.pop(_limits.IDLE_KEY, None)
                 return
             now = time.time()
-            prior = sched.get(IDLE_KEY)
+            prior = sched.get(_limits.IDLE_KEY)
             valid = (isinstance(prior, dict) and type(prior.get('passes')) is int
                      and 0 < prior['passes'] < 2**31
                      and type(prior.get('since')) in (int, float) and math.isfinite(prior['since']))
             status = report.get('status')
-            sched[IDLE_KEY] = {'passes': prior['passes'] + 1 if valid else 1,
+            sched[_limits.IDLE_KEY] = {'passes': prior['passes'] + 1 if valid else 1,
                                'since': prior['since'] if valid else now,
                                'status': status if isinstance(status, str) else 'unknown',
                                'observed_at': now}
@@ -943,7 +900,7 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     priority_deadline = deadline
     if deadline is not None:
         started = time.monotonic()
-        priority_deadline = started + max(0.0, deadline - started) * (1 - _REPROCESS_BULK_RESERVE)
+        priority_deadline = started + max(0.0, deadline - started) * (1 - _limits.REPROCESS_BULK_RESERVE)
     # A summary of an earlier meaning generation is redone only for an active
     # patient's post inside the semantic QC window, or when it is a stub.
     import semantic_qc
@@ -1006,7 +963,7 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
 
     resume_filter = cap_state.get('cap_resume_filter')
     rows = ledger.db.execute(
-        _PLAN_ROW_SQL + 'WHERE m.message_id>? AND m.message_id<=? '
+        _limits.PLAN_ROW_SQL + 'WHERE m.message_id>? AND m.message_id<=? '
         # a resume walk reads only the deferred patients, each from its own post
         + ('AND EXISTS (SELECT 1 FROM json_each(?) r WHERE r.key=CAST(m.project_id AS TEXT) '
            'AND m.message_id>=r.value) ' if resume_filter is not None else '')
@@ -1023,7 +980,7 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
         if deadline is not None and time.monotonic() >= deadline:
             if planned or not live:
                 break
-            row_deadline = time.monotonic() + _REPROCESS_FLOOR_ROW_S
+            row_deadline = time.monotonic() + _limits.REPROCESS_FLOOR_ROW_S
         if (progress['phase'] == 'seed' and patient_limit
                 and cap_state['cap_patients'].get(row['project_id'], 0) >= patient_limit):
             # over its cap for today: left out of this walk, resumed from here

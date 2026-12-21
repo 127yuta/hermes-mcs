@@ -463,7 +463,7 @@ def semantic_stall_detail(db, now: float, *, seconds=None) -> dict:
         turns = None
     try:
         idle = bounded_health_read(db, lambda _check: db.execute(
-            # semantic_reprocess.IDLE_KEY; CASE keeps json_extract off a malformed payload
+            # semantic_reprocess_limits.IDLE_KEY; CASE keeps json_extract off a malformed payload
             "SELECT " + ", ".join(
                 "CASE WHEN json_valid(payload) THEN "
                 f"json_extract(payload,'$.inference_reprocess_idle.{field}') END"
