@@ -6,6 +6,7 @@ import pytest
 
 import drug_catalog
 import homecare_api
+import homecare_links
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 from homecare_testkit import REGISTRY, connect, first_staff, patient, staff
@@ -28,6 +29,8 @@ def desk(tmp_path, monkeypatch):
     with closing(connect(tmp_path / "rx.db")) as db:
         actor = first_staff(db)["staff_id"]
         pid = patient(db, actor)["patient_id"]
+        # 制限つき起動の書込みは範囲内の患者にだけ届く（#1206）。再送の試験対象は project 2 に結ぶ。
+        homecare_links.link(db, pid, 2, actor=actor)
         body = {"actor": actor, "request_key": _key(time.time()), "confirm_periods": True,
                 "values": {"patient_id": pid, "issued_on": "2026-12-14",
                            "lines": [line(days=7, started_on="2026-12-15")]}}
