@@ -257,9 +257,11 @@ function visitDrawing(box, data, choose) {
   };
 }
 
-function visitPlaceEditor(detail, {close, preview, picking, save}) {
-  const head = el("div", null, "map-place-head", el("h4", detail.name), mapAction("閉じる", close));
+function visitPlaceEditor(detail, {date, close, preview, picking, save}) {
+  const dismiss = mapAction("閉じる", close), day = longDay(date);
+  const head = el("div", null, "map-place-head", el("h4", detail.name), dismiss);
   const pane = el("section", null, "map-place", {tabIndex: -1}, head,
+    el("p", "地図の基準日　" + day, "hc-quiet"),
     el("p", detail.address || "住所が未登録です。台帳で住所を登録してください。"));
   for (const patient of detail.members) {
     pane.append(el("p", [ledgerIdentity(patient.name, patient.patient_id), patient.absent ? "不在期間" : "",
@@ -323,12 +325,13 @@ function visitPlaceEditor(detail, {close, preview, picking, save}) {
     const position = [lon.valueAsNumber, lat.valueAsNumber];
     const purpose = withdraw ? "withdrawn" : kind.value, minutes = purpose === "parking" ? walk.valueAsNumber : 0;
     const operation = withdraw ? "登録を取り消す" : "位置を登録する";
-    const fields = [["訪問先", detail.name], ["住所", detail.address], ["現在の位置", coordinateText(detail.position)]];
+    const fields = [["地図の基準日", day], ["訪問先", detail.name], ["住所", detail.address],
+      ["現在の位置", coordinateText(detail.position)]];
     if (!withdraw) fields.push(["登録する位置（経度、緯度）", coordinateText(position)],
       ["到着地点", purpose === "parking" ? `駐車地点、片道徒歩${minutes}分` : "入口"],
       ["入力元", {manual: "手入力", region: "地域の住所辞書", legacy: "以前の検索結果"}[source]]);
     if (submit.disabled) return;
-    submit.disabled = remove.disabled = true;
+    dismiss.disabled = submit.disabled = remove.disabled = true;
     try {
       if (await reviewAction({title: "訪問先の位置を確認", fields,
           description: detail.facility ? "この施設の共通の到着地点を変更します。" : "この訪問先のルート計算に反映されます。",
@@ -336,7 +339,7 @@ function visitPlaceEditor(detail, {close, preview, picking, save}) {
         await save({target: detail.key, expected_version: detail.version, confirmed: true, purpose,
           ...(withdraw ? {} : {position, source, walk_minutes: minutes})});
       }
-    } finally {submit.disabled = remove.disabled = false;}
+    } finally {dismiss.disabled = submit.disabled = remove.disabled = false;}
   }
   form.onsubmit = event => {event.preventDefault(); return confirmPosition(false);};
   pane.append(form);

@@ -949,7 +949,7 @@ function dayBoard(date, data, roundsData) {
     if (who === key) return;
     return leaveEditors(entriesBox, () => {
       who = key; hc.dayStaff = {actor: hc.actor, key}; route.pick(key); draw();
-    });
+    }, {also: route.panel});
   };
   if (staff.size > 3) {
     const select = el("select", null, null, {"aria-label": "この日の担当"});

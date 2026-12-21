@@ -44,8 +44,9 @@ function revealEditorField(input) {
     parent.revealField?.();
   }
 }
-async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true} = {}) {
+async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true, also = null} = {}) {
   const controls = editingControls(root);
+  if (also) controls.push(...editingControls(also));
   const drafts = reloading ? [...pageDrafts] : [];
   if (!controls.length && !drafts.length) return current() && proceed();
   const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);

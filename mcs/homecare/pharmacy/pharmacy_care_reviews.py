@@ -39,24 +39,41 @@ def _decision(rows):
     return next((r for r in rows if r["state"] != "archive"), None)
 
 
-def _proof_problem(row, day):
+def _proof_problem(row, history, day):
+    # Backfilled applications can be out of date order. The proof must have been
+    # recorded after, and checked on or after, every hold applicable to this day.
+    for hold in history:
+        if hold["state"] not in PENDING or hold["reviewed_on"] > day:
+            continue
+        if hold["review_id"] > row["review_id"] or hold["reviewed_on"] > row["reviewed_on"]:
+            return hold["state"]
     if row["certificate_withdrawn"] is not None or row["share_withdrawn"] is not None:
         return "document_withdrawn"
     if (row["current_kind"] != "care" or row["current_start"] != row["started_on"]
             or row["current_level"] != row["care_level"] or row["current_limit"] != row["cert_valid_until"]):
         return "coverage_changed"
-    if any(row[key] and row[key] < day for key in ("ended_on", "current_end", "cert_valid_until")):
-        return "outside_period"
     return None
 
 
-def _proof_for_day(rows, day):
-    """The verified period applying to a service day, independent of confirmation order."""
-    proofs = [r for r in rows if r["state"] == "verified" and r["started_on"] <= day]
-    if not proofs:
-        return None
-    covering = [r for r in proofs if not any(r[key] and r[key] < day for key in ("ended_on", "cert_valid_until"))]
-    return max(covering or proofs, key=lambda r: (r["started_on"], r["review_id"]))
+def _day_problem(rows, day):
+    """Select by service day, keeping only the latest proof of each distinct coverage.
+
+    Closing an open period can shorten a proof. An edit to its certified facts or a
+    withdrawal requires rechecking that period, never falling back to a superseded card.
+    """
+    seen = set()
+    reason = "outside_period"
+    for row in rows:
+        if row["state"] != "verified" or row["coverage_id"] in seen:
+            continue
+        seen.add(row["coverage_id"])
+        if row["started_on"] > day or any(row[k] and row[k] < day for k in ("ended_on", "current_end", "cert_valid_until")):
+            continue
+        if not row["current_start"] or day < row["current_start"]:
+            reason = "coverage_changed"
+            continue
+        return _proof_problem(row, rows, day)
+    return reason
 
 
 def flags(rows, day):
@@ -69,8 +86,9 @@ def flags(rows, day):
     state = current["state"] if current else "unrecorded"
     reason = state if state in PENDING else None
     if state == "verified":
-        proof = _proof_for_day(rows, day)
-        reason = _proof_problem(proof, day) if proof else "outside_period"
+        reason = _day_problem(rows, day)
+        if reason in PENDING:
+            state = reason
     return {"state": state, "revision": rows[0]["review_id"] if rows else 0, "reason": reason,
             "no_claim": bool(reason), "collection_hold": bool(reason)}
 

@@ -74,16 +74,15 @@ def test_an_event_saved_over_planned_visits_warns_with_the_same_overlap_rule(db)
     other = _staff(db, actor, name="合成 二")
     patient = _patient(db, actor)
     at_start, at_end, untimed = _visit(db, actor, patient, "10:00"), _visit(db, actor, patient, "11:00"), _visit(db, actor, patient, None)
-    before_start = _visit(db, actor, patient, "09:59")
+    crossing = _visit(db, actor, patient, "09:59")
     _visit(db, actor, patient, "10:30", status="cancelled")
     _visit(db, actor, patient, "10:30", staff_id=other)
     answer = _event(db, actor)
-    # end is exclusive (11:00 is free), a visit starting before the event still overlaps it while its minutes continue,
-    # an untimed visit may fall anywhere, and cancelled and other staff's visits do not count.
-    assert [row["visit_id"] for row in answer["warnings"]] == [before_start["visit_id"], at_start["visit_id"], untimed["visit_id"]]
-    assert answer["warnings"][0] == {"code": "visit_overlap", "visit_id": before_start["visit_id"], "start_time": "09:59",
+    # end is exclusive (11:00 is free), an untimed visit may fall anywhere, cancelled and other staff's visits do not count.
+    # The default 60-minute visit at 09:59 extends into this event, up to 10:59.
+    assert [row["visit_id"] for row in answer["warnings"]] == [crossing["visit_id"], at_start["visit_id"], untimed["visit_id"]]
+    assert answer["warnings"][1] == {"code": "visit_overlap", "visit_id": at_start["visit_id"], "start_time": "10:00",
                                      "label": "定期の訪問", "title": "合成 花子"}
-    assert answer["warnings"][1]["visit_id"] == at_start["visit_id"]
     assert at_end["visit_id"] not in [row["visit_id"] for row in answer["warnings"]]
     # A kind that does not block the staff member never warns.
     assert _event(db, actor, kind="core.other")["warnings"] == []
