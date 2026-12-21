@@ -43,16 +43,16 @@ def check_conditions(db, registry, patient_id, day, staff_id, kind):
     """The reasons one patient cannot be placed on ``day`` with ``staff_id`` — empty when placeable.
 
     One function for both the proposal and the screen's re-check (#658 設計2): the same facts decide both."""
-    reasons, _ = _assess(db, registry, patient_id, day, staff_id, kind)
-    return reasons
+    point = locations.patient_point(db, patient_id, day=day)
+    return _assess(db, registry, patient_id, day, staff_id, kind, point)
 
 
-def _assess(db, registry, patient_id, day, staff_id, kind):
+def _assess(db, registry, patient_id, day, staff_id, kind, point):
     """Keep the point checked for eligibility so the proposal never re-reads unchecked coordinates."""
     out = []
     patient = db.execute("SELECT status FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
     if patient is None:
-        return ["patient_inactive"], None
+        return ["patient_inactive"]
     if patient["status"] != "active":
         out.append("patient_inactive")
     if db.execute("SELECT 1 FROM patient_absences WHERE patient_id=? AND started_on<=? "
@@ -61,7 +61,6 @@ def _assess(db, registry, patient_id, day, staff_id, kind):
     if db.execute("SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND status IN ('planned','done')",
                   (patient_id, day)).fetchone():
         out.append("already_planned")
-    point = locations.patient_point(db, patient_id, day=day)
     if point is None:
         out.append("no_location")
     pref = preferences.of_patient(db, patient_id)
@@ -81,7 +80,7 @@ def _assess(db, registry, patient_id, day, staff_id, kind):
         held = {row["code"] for row in db.execute("SELECT code FROM staff_qualifications WHERE staff_id=?", (staff_id,))}
         if not needed & held:
             out.append("staff_unqualified")
-    return out, point
+    return out
 
 
 def _windows(db, registry, day, staff_id, kind, minutes):
@@ -101,19 +100,22 @@ def _start_in_windows(windows, earliest, pref, minutes):
     return None
 
 
-def _review_versions(db, patient_ids, staff_id, day):
+def _review_inputs(db, patient_ids, staff_id, day):
     staff = db.execute("SELECT version FROM staff WHERE staff_id=? AND active=1", (staff_id,)).fetchone()
     if not staff:
         raise ValueError("not_found")
-    revisions = {str(pid): revision for patient_id in patient_ids for pid, _, revision in
-                 locations.patient_points(db, patient_id=patient_id, day=day, parking=True)}
-    return {"staff": staff["version"], "positions": revisions, "patients": {
+    points, revisions = {}, {}
+    for patient_id in patient_ids:
+        for pid, point, revision in locations.patient_points(db, patient_id=patient_id, day=day, parking=day is not None):
+            points[pid], revisions[str(pid)] = point, revision
+    return points, {"staff": staff["version"], "positions": revisions, "patients": {
         str(patient_id): version for patient_id, version in db.execute(
             f"SELECT patient_id,version FROM patients WHERE patient_id IN ({','.join('?' for _ in patient_ids)})",
             tuple(patient_ids))}}
 
 
-def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:00", origin=None, minutes=VISIT_MINUTES):
+def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:00", origin=None, minutes=VISIT_MINUTES,
+            legacy_addresses=False):
     """One staff member's order and times for one day. Writes nothing; the confirm does the writing."""
     if (not records.calendar_date(day) or not records.clock_time(depart_time) or kind not in registry.visit_kinds
             or type(minutes) is not int or not 15 <= minutes <= 240):
@@ -124,11 +126,14 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
     if (not patient_ids or any(type(pid) is not int or pid < 1 for pid in patient_ids)
             or len(patient_ids) != len(set(patient_ids))):
         raise ValueError("bad_request")
-    versions = _review_versions(db, patient_ids, staff_id, day)
+    # Only the original in-process reader used individual address caches, including for residents.
+    # A proposal sent back for registration must still pass the current visit-day residence check.
+    points, versions = _review_inputs(db, patient_ids, staff_id, None if legacy_addresses else day)
     unplaceable = []
     positions = {}
     for patient_id in patient_ids:
-        reasons, point = _assess(db, registry, patient_id, day, staff_id, kind)
+        point = points.get(patient_id)
+        reasons = _assess(db, registry, patient_id, day, staff_id, kind, point)
         if reasons:
             unplaceable.append({"patient_id": patient_id, "reasons": [
                 {"code": code, "label": REASONS[code]} for code in reasons]})
@@ -178,7 +183,7 @@ def _still_available(db, registry, proposal):
         return False
     minutes = proposal.get("visit_minutes", VISIT_MINUTES)
     if versions is not None:
-        current = _review_versions(db, patient_ids, staff_id, day)
+        current_points, current = _review_inputs(db, patient_ids, staff_id, day)
         if (not isinstance(versions, dict) or versions.get("staff") != current["staff"]
                 or not isinstance(versions.get("patients"), dict)
                 or any(versions["patients"].get(str(pid)) != current["patients"].get(str(pid)) for pid in patient_ids)):
@@ -190,7 +195,8 @@ def _still_available(db, registry, proposal):
     earliest = 0
     for item in proposal["items"]:
         pid, clock = item["patient_id"], item["start_time"]
-        if not records.clock_time(clock) or check_conditions(db, registry, pid, day, staff_id, kind):
+        point = current_points.get(pid) if versions is not None else locations.patient_point(db, pid, day=day)
+        if not records.clock_time(clock) or _assess(db, registry, pid, day, staff_id, kind, point):
             return False
         start = _minutes(clock)
         if (start < earliest or _start_in_windows(windows, start, preferences.of_patient(db, pid), minutes) != start

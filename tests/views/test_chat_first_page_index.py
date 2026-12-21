@@ -30,7 +30,7 @@ def test_first_chat_order_and_scope(tmp_path):
     reference = _ReferenceView(snapshot)
     view = mcs_view.View(snapshot)
     try:
-        for allowed in (None, {1}, {1, 2}, {1, 2, 3, 4}, {7, 8}, {99}):
+        for allowed in (None, {1}, {1, 2}, {1, 2, 3, 4}, {1, 2, 3, 4, 5}, {7, 8}, {99}):
             statements = []
             view.db.set_trace_callback(statements.append)
             page = local_chat_view.chats(view, allowed)
@@ -42,6 +42,8 @@ def test_first_chat_order_and_scope(tmp_path):
                 assert sum("FROM sqlite_master WHERE type='index'" in s for s in statements) == 1
                 assert len(queries) == 2
                 assert all("ORDER BY m.posted_at_ts DESC" in s for s in queries)
+            elif allowed == {1, 2, 3, 4, 5}:
+                assert len(queries) == 2 and all("ORDER BY m.posted_at_ts DESC" in s for s in queries)
             elif allowed in ({1, 2}, {1, 2, 3, 4}):
                 assert queries and all("ORDER BY COALESCE" in s for s in queries)
                 metadata = [s for s in statements if " FROM message_metadata " in s]

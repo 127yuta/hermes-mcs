@@ -241,12 +241,14 @@ def _check_proposal_scope(db, params, ids, allowed):
 
 
 def _read_visit_proposal(db, params, ctx):
+    """Legacy in-process address preview only. HTTP requires the audited, residence-aware POST."""
     origin = homecare_locations.optional_coordinates(params.get("origin_lat"), params.get("origin_lon"))
     ids = [int(p) for p in str(params.get("patients") or "").split(",") if p.strip()]
     _check_proposal_scope(db, params, ids, ctx.allowed)
     return {"proposal": proposals.propose(db, ctx.registry, params.get("day") or "", ids,
                                           _id(params.get("staff")), params.get("kind") or "",
-                                          depart_time=params.get("depart_time") or "09:00", origin=origin)}
+                                          depart_time=params.get("depart_time") or "09:00", origin=origin,
+                                          legacy_addresses=True)}
 
 
 def _read_external_visits(db, params, ctx):
@@ -407,7 +409,7 @@ def _read_visit_move_preview(db, params, ctx):
         minutes = params["planned_minutes"]
         hypothetical["planned_minutes"] = None if minutes == "none" else _id(minutes)
     minutes = hypothetical.get("planned_minutes")
-    if minutes is not None and (minutes > 600 or start_time and homecare_schedule._minutes_of(start_time) + minutes > 1440):
+    if minutes is not None and (minutes > 600 or start_time and records.clock_minutes(start_time) + minutes > 1440):
         raise records.InvalidFields(["planned_minutes"])
     if params.get("as_planned") == "1":
         hypothetical["status"] = "planned"

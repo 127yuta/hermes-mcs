@@ -66,7 +66,7 @@ def warnings_for_visit(db, visit, *, preview_separate=False):
     if day.weekday() not in days:
         out.append({"code": "outside_working_day", "label": "稼働の曜日ではありません"})
     start_time = visit.get("start_time")
-    if start_time and (start_time < availability["start_time"] or start_time >= availability["end_time"]):
+    if start_time and (start_time < availability["start_time"] or records.visit_ends_after(visit, availability["end_time"])):
         out.append({"code": "outside_working_hours", "label": "稼働の時間帯の外です"})
     # One planned visit outside a round, or one round with at least one planned visit.
     # A detached visit may have been its last member. Exclude it before counting the

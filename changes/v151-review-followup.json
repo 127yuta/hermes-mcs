@@ -5,7 +5,7 @@
   "upgrade": "追加の操作は不要です。",
   "details": [
     "一時停止中や対象外の患者のジョブだけで再解析が滞らないようにし、正本の事実が確認できない旧世代の要約は作り直します。",
-    "表示したまま日付をまたいだチャットの見出しを更新します。多くの部屋を指定した場合でも、新しい投稿の取得に時刻の索引を使います。"
+    "表示したまま日付をまたいだチャットの見出しを更新します。複数の部屋を指定したとき、全体の過半数を表示する場合は投稿時刻の索引を使います。"
   ],
   "refs": [
     "mcs/homecare/core/homecare_files.py",
@@ -14,6 +14,7 @@
     "mcs/semantic/semantic_reprocess.py",
     "mcs/semantic/semantic_job_summary.py",
     "mcs/views/local_chat/app.js",
-    "mcs/views/local_chat_view.py"
+    "mcs/views/local_chat_view.py",
+    "mcs/views/mcs_view.py"
   ]
 }

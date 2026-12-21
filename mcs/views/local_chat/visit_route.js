@@ -195,7 +195,10 @@ function routeCard(date) {
     const manual = mode.value === "manual", legacy = overview?.state === "legacy";
     const eligible = population.value === "visits" && !!Number(select.value) && requestedStaff !== "none";
     make.disabled = !eligible || legacy || !!calculating || (panel.open === true && !overview);
-    make.textContent = manual ? "訪問順と時間を入力" : "ルートを試算";
+    const hasOrder = !!order.querySelector("form");
+    make.textContent = manual ? (hasOrder ? "入力した時間で再計算" : "訪問順と時間を入力")
+      : hasOrder ? "訪問順を自動で再提案" : "ルートを試算";
+    order.inert = !!calculating;
     lunch.disabled = manual;
     if (manual) lunch.checked = false;
     population.disabled = !!Number(select.value) || requestedStaff === "none";
@@ -205,6 +208,12 @@ function routeCard(date) {
   }
   function clearRoute() {
     calculating = 0; lastPlan = null; dirty = false; result.replaceChildren(); order.replaceChildren(); draw(); sync();
+  }
+  function invalidatePlan() {
+    if (!lastPlan) {clearRoute(); return;}
+    calculating = 0; dirty = true;
+    result.replaceChildren(el("p", "変更した内容は再計算後に反映されます。", "state-note"));
+    draw(); sync();
   }
   function close() {
     inquiry++; selected = ""; proposed = null; detail.replaceChildren(); drawing?.edit(null); draw();
@@ -295,24 +304,28 @@ function routeCard(date) {
     for (const [i, input] of times.entries()) if (input.value) options[slots[i][0]] = input.value;
     if (lunch.checked) options.lunch_return = true;
     const previous = lastPlan;
-    lastPlan = null; draw(); sync(); order.replaceChildren();
+    dirty = true; draw(); sync();
     result.replaceChildren(el("p", "訪問時間と移動を確認しています…", "hc-quiet"));
     try {
       const plan = await hcPost("route.plan", {date, staff: Number(select.value), ...patientFilter(), options}, {quiet: true});
       if (!current()) return;
       lastPlan = plan; dirty = false; draw();
       routeTable(result, plan, choose, previous);
-      if (plan.choices?.length) order.append(routeOrderEditor(plan, options, calculate, () => {
-        result.replaceChildren(el("p", "変更した内容は再計算後に反映されます。", "state-note"));
-        dirty = true; draw();
-      }));
+      order.replaceChildren();
+      if (plan.choices?.length) order.append(routeOrderEditor(plan, options, calculate, invalidatePlan));
     } catch (error) {
       if (!current()) return;
-      if (["project_not_allowed", "not_qualified", "actor_required", "version_conflict"].includes(error.code)) clear();
+      if (!["bad_request", "route_failed", "route_unavailable"].includes(error.code)) clear();
       result.replaceChildren(el("p", fail(error), "state-note"));
     } finally {if (current()) {calculating = 0; sync();}}
   }
-  form.onsubmit = event => {event.preventDefault(); return calculate();};
+  form.onsubmit = event => {
+    event.preventDefault();
+    const manual = mode.value === "manual" && order.querySelector("form");
+    if (!manual) return calculate();
+    order.querySelector("details").open = true;
+    return manual.requestSubmit();
+  };
   select.addEventListener("change", () => {
     requestedStaff = Number(select.value) || null;
     if (requestedStaff) population.value = "visits";
@@ -320,7 +333,7 @@ function routeCard(date) {
   });
   population.onchange = () => load();
   mode.onchange = clearRoute;
-  for (const control of [...times, lunch]) control.oninput = clearRoute;
+  for (const control of [...times, lunch]) control.oninput = invalidatePlan;
   function conceal() {
     if (!panel.open) return;
     panel.open = false; clear();

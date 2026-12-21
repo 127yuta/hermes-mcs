@@ -10,6 +10,7 @@ import time
 
 import homecare_availability as availability
 import homecare_check_results
+import homecare_facilities as facilities
 import homecare_preferences as preferences
 import homecare_records as records
 import homecare_series as series
@@ -25,7 +26,8 @@ OVERLAP_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 def _load(db, start, end):
     rows = db.execute(
         "SELECT v.visit_id,v.patient_id,v.staff_id,v.kind,v.visit_date,v.start_time,v.status,v.version,v.round_id,v.planned_minutes,"
-        "p.name AS patient_name,s.name AS staff_name FROM visits v JOIN patients p USING(patient_id) "
+        "p.name AS patient_name,s.name AS staff_name,r.facility_id FROM visits v JOIN patients p USING(patient_id) "
+        "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT + " "
         "LEFT JOIN staff s USING(staff_id) WHERE visit_date>=? AND visit_date<=? AND v.status IN ('planned','done') "
         "ORDER BY visit_date,start_time,visit_id", (start, end))
     return [dict(row) for row in rows]
@@ -46,18 +48,15 @@ def _staff_overlaps(findings, timed):
         # of the same facility round count as one appointment, including in a scoped view.
         groups = []
         end = 0
-        for row in rows:
-            start = datetime.time.fromisoformat(row["start_time"])
-            minute = start.hour * 60 + start.minute
+        for minute, finish, stop in schedule.timed_stops(rows):
             if minute >= end:
                 groups.append([])
-            groups[-1].append(row)
-            end = max(end, minute + schedule.duration(row))
-        for group in groups:
-            appointments = {("round", row["round_id"]) if row["round_id"] else ("visit", row["visit_id"])
-                            for row in group}
-            if len(appointments) < 2:
+            groups[-1].append(stop)
+            end = max(end, finish)
+        for cluster in groups:
+            if len(cluster) < 2:
                 continue
+            group = sorted((row for stop in cluster for row in stop), key=lambda r: (r["start_time"], r["visit_id"]))
             key = f"staff:{staff_id}:{day}"
             _finding(findings, "staff_time_overlap", f"{key}:{group[0]['visit_id']}", group,
                      {"staff_id": staff_id, "date": day}, legacy_key=key)
