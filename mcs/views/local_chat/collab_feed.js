@@ -27,6 +27,8 @@ function feedControls(isTask, composer, change, canChange = () => true) {
   const search = feedSearch(isTask ? "タスク名・詳細・手順・患者名・担当者" : "件名・本文・患者名", query, change, canChange);
   const filters = el("div", null, "feed-filters", {role: "group", "aria-label": "絞り込み"});
   const actions = el("div", null, "feed-options");
+  const view = el("span", null, "feed-current-view");
+  const deadlines = el("span", null, "feed-deadlines", {hidden: true});
   const switches = [], counters = new Map();
   function addChoice(parent, key, label, value = null, count = null) {
     const button = el("button", null, "chip", {type: "button"});
@@ -41,6 +43,7 @@ function feedControls(isTask, composer, change, canChange = () => true) {
     switches.push(() => {
       button.className = active() ? "chip chip-info" : "chip chip-muted";
       button.setAttribute("aria-pressed", String(active()));
+      if (key === "taskView" && active()) view.textContent = label;
     });
     button.onclick = () => {
       if (value != null && active() || !canChange()) return;
@@ -131,6 +134,7 @@ function feedControls(isTask, composer, change, canChange = () => true) {
     change();
     search.input.focus({preventScroll: true});
   };
+  const activeScope = el("span", null, "chip chip-info feed-applied-scope", {hidden: true});
   const sync = () => {
     for (const update of switches) update();
     status.value = state.taskStatus;
@@ -139,14 +143,19 @@ function feedControls(isTask, composer, change, canChange = () => true) {
     dueBucket.value = state.taskDueBucket;
     sort.value = state.taskSort;
     if (scopeBtn) scopeBtn.hidden = !hc.scope || hc.scope === "all";
+    activeScope.hidden = !(isTask && state.taskScopeOnly && hc.scope && hc.scope !== "all");
+    activeScope.textContent = activeScope.hidden ? "" : $("board-scope").textContent || "現在の患者の範囲";
     reset.hidden = isTask ? state.taskView === "mine" && state.taskStatus === "active"
       && !state.taskAssignee && !state.taskPriority && !state.taskDueBucket
       && state.taskSort === "default" && !state.taskScopeOnly
       && !state.taskBookmarkedOnly && !state.taskQuery
       : !state.msgChannel && !state.msgMentionsOnly && !state.msgUnackedOnly
       && !state.msgUnresolvedOnly && !state.msgBookmarkedOnly && !state.msgQuery;
+    setBoardToolsActive(tools, !reset.hidden);
   };
-  function showCounts(counts) {
+  function showCounts(counts, params = {}) {
+    // Like the counts in the menu these precede text search and bookmarks.
+    const due = [];
     for (const [key, badge] of counters) {
       // These are totals of open work, independent of text search or the bookmark filter.
       const value = counts?.[key];
@@ -154,13 +163,23 @@ function feedControls(isTask, composer, change, canChange = () => true) {
       badge.textContent = value == null ? "" : String(value);
       badge.setAttribute("aria-label", "未完了 " + badge.textContent + "件");
       badge.classList.toggle("is-late", key === "overdue" && value > 0);
+      if (!badge.hidden && value > 0 && (key === "overdue" || key === "due_today")) {
+        due.push((key === "overdue" ? "期限超過 " : "本日締切 ") + value);
+      }
     }
+    deadlines.hidden = !due.length;
+    const population = params.patient ? "この患者" : params.scope && params.scope !== "all" ? "範囲内" : "全体";
+    deadlines.textContent = due.length ? population + "の未完了　" + due.join("・") : "";
   }
   const help = isTask
     ? actionHelp("タスクの絞り込み", "数字は検索やしおりで絞る前の未完了件数です。担当・優先度・期限・並び順を組み合わせて絞り込めます。")
     : actionHelp("メッセージの絞り込み", "連絡の種類と自分宛て、未確認、未解決、しおりを組み合わせて絞れます。開くだけでは確認済みになりません。");
+  const tools = boardTools("絞込み", filters, actions, help);
+  const groups = el("div", null, "feed-groups");
+  if (isTask) groups.append(view);
+  groups.append(tools, activeScope, reset);
+  if (isTask) groups.append(deadlines);
   sync();
-  const groups = el("div", null, "feed-groups", filters, actions, reset, help);
   return {bar: el("div", null, "feed-controls", composer, search.form, groups), sync, showCounts};
 }
 
@@ -621,8 +640,9 @@ function mountCollabFeed(container, section, patient = null) {
   async function refreshCounts() {
     const req = ++countRequest;
     try {
-      const data = await api("hc/tasks", taskFeedScope({actor, overview: "1", ...(patient && {patient: patient.patient_id})}));
-      if (active() && countRequest === req) controls.showCounts(data.counts);
+      const params = taskFeedScope({actor, overview: "1", ...(patient && {patient: patient.patient_id})});
+      const data = await api("hc/tasks", params);
+      if (active() && countRequest === req) controls.showCounts(data.counts, params);
     } catch {
       if (active() && countRequest === req) controls.showCounts(null);
     }
@@ -730,7 +750,7 @@ function mountCollabFeed(container, section, patient = null) {
       before = data.next_before || null;
       if (isTask) {
         countRequest++;
-        controls.showCounts(data.counts);
+        controls.showCounts(data.counts, params);
       }
       const start = rows.size;
       for (const item of page) appendRow(item);

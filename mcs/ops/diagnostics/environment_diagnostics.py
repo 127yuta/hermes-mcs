@@ -638,16 +638,39 @@ def _strata_model_matches(endpoint: str, model: str, models_raw: bytes) -> bool:
         return False
 
 
+_STRATA_COMPARISON_WARNING = (
+    "Strataの自動比較用に予約されているため、通常のAI処理は保留中です。"
+    "比較の終了を待ち、終了後も保留が続く場合は「元のモデルに復旧」を実行してください"
+)
+
+
 def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
     """Probe only configured model metadata and slot availability, not inference."""
     import llm_switch
     import local_llm
 
     errors, warnings = [], []
-    active = False
+    active = comparing = False
     try:
         endpoint, model = local_llm.resolve(cfg)
-        active = endpoint == llm_switch.ENDPOINT and (llm_switch.ROOT / "active").exists()
+        if endpoint == llm_switch.ENDPOINT and llm_switch.ROOT.is_dir():
+            active = (llm_switch.ROOT / "active").exists()
+            comparing = (llm_switch.ROOT / "restore.json").exists()
+            if (llm_switch.ROOT / "pending").exists():
+                if comparing:
+                    return [], [_STRATA_COMPARISON_WARNING]
+                return ["Strataの切替が完了していないため、通常のAI処理は保留中です。"
+                        "切替終了後も続く場合は切替設定と稼働状態を確認してください"], []
+            if not active and not comparing and (llm_switch.ROOT / "profile.json").exists():
+                try:
+                    matches = model == llm_switch.read_profile()["qwen"]
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+                    matches = False
+                if not matches:
+                    return ["MCSの設定モデルとStrataのqwenのモデルIDが一致しないか、確認できません。"
+                            "local_llm.modelとprofile.jsonを確認してください"], []
+            if comparing and not active:
+                return [], [_STRATA_COMPARISON_WARNING]
         models_url, slots_url = local_llm.probe_urls(endpoint)
         status, _, models_raw = local_llm.bounded_request(models_url, "GET", None, 3, **({} if deadline is None else {"deadline": deadline}))
     except (OSError, ValueError, RuntimeError):
@@ -658,9 +681,11 @@ def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
         available = status == 200 and len(models_raw) <= bounded_http.MAX_RESPONSE_BYTES
     if active and (not available or not _strata_model_matches(endpoint, model, models_raw)):
         recovery = ("自動比較の終了を確認し、「元のモデルに復旧」を実行してください"
-                    if (llm_switch.ROOT / "restore.json").exists()
+                    if comparing or (llm_switch.ROOT / "restore.json").exists()
                     else "切替設定と稼働状態を確認し、python3 mcs/llm/transport/llm_switch.py qwen で再同期してください")
         return ["Strataの選択記録とサーバーのモデルIDが一致しないか、確認できません。" + recovery], []
+    if comparing:
+        return [], [_STRATA_COMPARISON_WARNING]
     if not available:
         return [], ["ローカルAIのモデル情報を取得できません。AIサーバーの稼働と接続先を確認してください"]
     try:

@@ -426,7 +426,8 @@ function chatInlineReply(reply, root = null, cs = chatColumn("feed")) {
   const commands = content.querySelector(".post-commands");
   if (commands) commands.append(save);
   else content.append(el("div", null, "post-commands", save));
-  chatOriginalDensity(content, cs, `inline:${reply.project_id}:${reply.message_id}`, density);
+  const parent = root?.message_id ?? reply.parent_id;
+  chatOriginalDensity(content, cs, `inline:${reply.project_id}:${parent}:${reply.message_id}`, density);
   chatFoldTiers(content, density === "compact");
   // Reuse the loaded page and its continuation. Only the replies whose layout
   // changed need new cards, including pages read while the column was hidden.
@@ -683,13 +684,24 @@ function chatFilteredItems(cs) {
   return cs.items.filter(row => keep.has(row));
 }
 function chatRememberViewPlace(cs) {
-  cs.viewPlaces[cs.feedView] = {top: cs.postsEl?.scrollTop ?? cs.scrollTop,
-    anchor: cs.feedView === "time" ? chatCaptureAnchor(cs) || cs.anchor : null};
+  const anchor = cs.feedView === "time" ? chatCaptureAnchor(cs) || cs.anchor : null;
+  const reply = Boolean(anchor && cs.items.find(row => `${row.project_id}:${row.message_id}` === anchor.message)?.parent_id);
+  cs.viewPlaces[cs.feedView] = {top: cs.postsEl?.scrollTop ?? cs.scrollTop, anchor, reply};
 }
 function chatRestoreViewPlace(cs) {
   const back = cs.viewPlaces[cs.feedView] || {top: 0, anchor: null};
   cs.scrollTop = back.top;
   cs.anchor = back.anchor;
+  cs.restoreFailed = false;
+  // Refreshing a filtered list can discard older pages. Reuse the bounded search
+  // used on snapshot changes; a reply is never found by paging parent posts.
+  const missing = back.anchor && !cs.items.some(row => `${row.project_id}:${row.message_id}` === back.anchor.message);
+  cs.seek = missing ? {pages: 0, reply: back.reply} : null;
+  renderChatPosts(cs, {switched: true});
+  if (cs.seek && !cs.loading && !cs.queued) {
+    if (cs.stale || cs.windowMoved) chatSeekFailed(cs);
+    else chatContinueSeek(cs);
+  }
 }
 // Filtered arrangements keep their own positions until the last condition is cleared.
 function chatSetFilters(cs, keys) {
@@ -703,9 +715,8 @@ function chatSetFilters(cs, keys) {
   if (!keys.size) cs.showUndecided = false;
   if (before && !keys.size && cs.unfilteredPlace) {
     cs.viewPlaces = cs.unfilteredPlace;
-    chatRestoreViewPlace(cs);
     cs.unfilteredPlace = null;
-    renderChatPosts(cs, {switched: true});
+    chatRestoreViewPlace(cs);
   } else renderChatPosts(cs);
 }
 function chatFilterButton(cs, key, label, title) {
@@ -1278,7 +1289,7 @@ function syncChatColumnTail(cs) {
   more.hidden = !cs.cursor || limitReached;
   more.disabled = busy;
   more.textContent = busy && cs.readKind === "page" ? "読込中…" : "さらに過去の投稿を表示";
-  more.onclick = () => {if (cs.cursor) {cs.focusAdded = {kind: "page", from: document.activeElement}; chatReadColumn(cs, {page: true});}};
+  more.onclick = () => {if (cs.cursor) {cs.focusAdded = {kind: "page", from: document.activeElement, top: posts.scrollTop}; chatReadColumn(cs, {page: true});}};
   let limitNote = posts.querySelector(".chat-post-limit");
   if (limitReached) {
     if (!limitNote) {
@@ -1371,7 +1382,7 @@ function syncChatColumnTail(cs) {
   repliesMore.hidden = !cs.repliesCursor || limitReached;
   repliesMore.disabled = busy;
   repliesMore.textContent = busy && cs.readKind === "replies" ? "読込中…" : "以前の返信を表示";
-  repliesMore.onclick = () => {if (cs.repliesCursor) {cs.focusAdded = {kind: "replies", from: document.activeElement}; chatReadColumn(cs, {replies: true});}};
+  repliesMore.onclick = () => {if (cs.repliesCursor) {cs.focusAdded = {kind: "replies", from: document.activeElement, top: posts.scrollTop}; chatReadColumn(cs, {replies: true});}};
   let note = posts.querySelector(".chat-replies-note");
   const continued = Boolean(cs.repliesCursor && !limitReached);
   const truncated = !continued && cs.repliesTruncated && !cs.repliesContinuation;
@@ -1478,7 +1489,10 @@ function chatEnforcePostLimit(cs) {
   cs.items = cs.items.slice(0, CHAT_POST_LIMIT);
   const kept = new Set(cs.items.map(item => `${item.project_id}:${item.message_id}`));
   for (const set of [cs.expandedPosts, cs.expandedPostsTouched, cs.openReplies]) {
-    for (const key of [...set]) if (!kept.has(key)) set.delete(key);
+    for (const key of set) {
+      const owner = key.startsWith("inline:") ? key.slice("inline:".length, key.lastIndexOf(":")) : key;
+      if (!kept.has(owner)) set.delete(key);
+    }
   }
   for (const [key, entry] of [...cs.inlineThreads]) {
     if (kept.has(key)) continue;
@@ -1656,13 +1670,15 @@ async function chatPerformRead(cs, kind) {
     if (cs.newestKey == null && rows.length) cs.newestKey = `${rows[0].project_id}:${rows[0].message_id}`;
     if (known) cs.focusAdded = null;
     if (!cs.postsEl) return;
+    const moved = reader && !chatPostsHidden(cs) && cs.postsEl.scrollTop !== reader.top;
+    if (moved) cs.scrollTop = cs.postsEl.scrollTop;
     renderChatPosts(cs, {top: showTop, extend: !first});
     if (recovery && first && live() && chatColumnShown(cs)) {
       const folded = !mobileColumns() && chatWorkspace.activeKey === "feed" && chatWorkspace.feedCollapsed;
       const visibleFallback = folded && (!globalThis.IntersectionObserver || cs.inView);
       if (cs.key === chatWorkspace.activeKey || visibleFallback) screenReadSucceeded(recovery);
     }
-    if (known && !cs.el?.classList.contains("chat-col-hidden") && chatReaderStayed(reader.from)) chatFocusAdded(cs, known);
+    if (known && !moved && !chatPostsHidden(cs) && chatReaderStayed(reader.from)) chatFocusAdded(cs, known);
     chatContinueSeek(cs);
   } catch (error) {
     if (!live()) return;
@@ -1845,8 +1861,8 @@ function chatReadColumn(cs, {page = false, replies = false, restart = false} = {
 // its first page, and positions, expansions and the hash survive. What arrived shows in the
 // per-column pill by kind — a full reload would drop all of that context. Hidden columns
 // (mobile's unselected ones, those scrolled far away) only take a mark and read when shown.
-// Only the originating card may follow a confirmed operation into a new snapshot.
-// Recheck after waiting for a queue slot and the session. All other updates stay manual.
+// A confirmed operation can follow its own focused card. Ordinary arrivals
+// can refresh an idle deck without replacing anything the reader is editing.
 const stampRefreshTargets = new WeakMap();
 const hasPendingStamps = () => [...stampAttempts.values()].some(entry => entry.pending);
 function settleChatStamp(box, target) {
@@ -1875,6 +1891,7 @@ async function refreshPublishedChat() {
   const scope = chatScopeSig(), generation = pendingSnapshotGeneration?.generation_id;
   // Re-checked after the read queue and the session probe: anything the reader started
   // meanwhile (a draft, a disclosure, scrolling back, focus inside a post) keeps the old window.
+  // Focus on the column heading is normal on a phone after selecting a patient.
   const ready = () => pendingSnapshotGeneration?.generation_id === generation && generation &&
     chatScopeSig() === scope && !document.hidden && !connection.lost && !connection.newer &&
     !pageDrafts.size && !hasEditors(document.body) && !snapshotEditing() &&
@@ -2922,6 +2939,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   const titleName = el("span", cs.feed ? "すべての患者" : chatColumnName(cs) || `MCS ID ${cs.project}`, "chat-col-name");
   const titleSub = cs.feed ? null : el("span", chatSubIds(chatPatientRow(cs.project), cs.project, titleName.textContent), "chat-col-sub");
   const titleButton = el("button", null, "chat-col-title-button", {type: "button"}, titleName, titleSub);
+  titleButton.append(el("span", $("board-scope").textContent, "chat-col-sub chat-reading-scope"));
   titleButton.onclick = () => {if (mobileColumns()) openChatSwitcher();}
   title.append(titleButton);
   head.append(title);
@@ -2940,13 +2958,12 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
         // coming back returns there (by post in the time order).
         chatRememberViewPlace(cs);
         cs.feedView = mode;
-        chatRestoreViewPlace(cs);
         for (const peer of views.children) {
           const on = peer.dataset.feedView === mode;
           peer.classList.toggle("active", on);
           peer.setAttribute("aria-pressed", String(on));
         }
-        renderChatPosts(cs, {switched: true});
+        chatRestoreViewPlace(cs);
       };
       views.append(button);
     }
@@ -3331,6 +3348,10 @@ function chatLearnUnits(data, column) {
   const valid = id => Number.isSafeInteger(id) && id > 0;
   if (column) {
     const ids = data.project_ids.filter(valid);
+    // A column names the whole unit, including when a room has left it since the last read.
+    for (const [room, unit] of chatRoomUnits) {
+      if (unit === ids[0] && !ids.includes(room)) chatRoomUnits.delete(room);
+    }
     for (const id of ids) chatRoomUnits.set(id, ids[0]);
   }
   for (const row of rows) if (valid(row.unit_id) && valid(row.project_id)) chatRoomUnits.set(row.project_id, row.unit_id);
@@ -3524,6 +3545,7 @@ function openChatSwitcher() {
   const body = el("div", null, "chat-switcher-list");
   const choose = key => {
     closeChatSwitcher();
+    if (!chatWorkspace.columns.includes(key)) return;
     setActiveChatColumn(key);
     chatFocusHead(chatColumnState.get(key));
   };
@@ -3540,7 +3562,8 @@ function openChatSwitcher() {
     const name = chatColumnName(cs);
     const row = chatSwitcherRow(name, chatSubIds(chatPatientRow(cs.project), cs.project, name),
       {current: key === chatWorkspace.activeKey, note: cs.stale ? "表示すると更新" : null});
-    row.onclick = () => choose(key);
+    const project = cs.project;
+    row.onclick = () => choose(chatWorkspace.columns.includes(key) ? key : chatKey(project));
     open.append(row);
   }
   body.append(open);
@@ -4262,7 +4285,8 @@ function chatPatientInfoButton(cs) {
   button.onclick = async () => {
     if (button.disabled || !scopeAllowsProject(cs.project)) return;
     const turn = ++chatOpenTurn, scope = chatScopeSig(), project = cs.project, request = hc.linkRequest;
-    const current = () => turn === chatOpenTurn && button.isConnected && chatColumnShown(cs) &&
+    const detail = state.detailRequest;
+    const current = () => turn === chatOpenTurn && detail === state.detailRequest && button.isConnected && chatColumnShown(cs) &&
       request === hc.linkRequest && chatScopeSig() === scope && cs.project === project && scopeAllowsProject(project);
     button.disabled = true;
     try {
@@ -4436,8 +4460,13 @@ async function showChats(options = {}) {
 // Crossing the phone breakpoint changes which columns are shown, so it changes what reads.
 chatMobile?.addEventListener?.("change", () => {
   if (hc.mode !== "chats") return;
+  const phone = chatColumnState.get(chatWorkspace.activeKey)?.filterEls?.expand;
+  const mobile = mobileColumns(), board = $("board-expand");
+  const move = phone && document.activeElement === (mobile ? board : phone);
+  if (mobile) shell.setReading?.(false);
   updateChatHeading();
   syncChatMobileVisibility();
+  if (move) (mobile ? phone : board).focus({preventScroll: true});
   chatDropHiddenReads();
   for (const key of chatWorkspace.columns) chatEnsureRead(chatColumn(key));
 });

@@ -127,6 +127,7 @@ const scopeIcon = new Element("svg");
 scopeIcon.className = "scope-icon";
 document.getElementById("hc-scope-bar").append(scopeIcon);
 const accountMenu = new Element("div");
+document.getElementById("viewer-tools").hidden = true;
 accountMenu.className = "hc-account-menu";
 const actorRow = new Element("label");
 actorRow.className = "hc-actor";
@@ -380,6 +381,25 @@ async function checkPatientContext() {
   let finishOld;
   sandbox.api = (kind, params) => params.project === 101 ? new Promise(resolve => {finishOld = resolve;}) : Promise.resolve(context("合成疾患B"));
   const old = vm.runInContext("loadPatientContext(101)", sandbox);
+  const expand = document.getElementById("board-expand"), field = document.getElementById("message-search");
+  const previous = field.value, activeBefore = document.activeElement, pendingContext = finishOld;
+  const requests = () => vm.runInContext("JSON.stringify([state.mainRequest, state.contextRequest, state.patientRequest])", sandbox);
+  const before = requests();
+  field.value = "合成の入力途中";
+  for (const [wide, label, name] of [[true, "戻す", "元の表示に戻す"], [false, "広げる", "本文の表示領域を広げる"]]) {
+    field.focus();
+    expand.click();
+    assert.equal(document.body.classList.contains("board-reading"), wide);
+    assert.equal(expand.querySelector("span").textContent, label);
+    assert.equal(expand.getAttribute("aria-label"), name);
+    assert.equal(document.activeElement, expand);
+    assert.equal(vm.runInContext("state.project", sandbox), 101);
+    assert.equal(requests(), before);
+    assert.equal(finishOld, pendingContext, "keep the original context request in flight");
+    assert.equal(document.getElementById("message-search").value, "合成の入力途中");
+  }
+  field.value = previous;
+  document.activeElement = activeBefore;
   assert.doesNotMatch(content(document.getElementById("patient-context")), /合成疾患A/);
   vm.runInContext("state.project = 102", sandbox);
   await vm.runInContext("loadPatientContext(102)", sandbox);
@@ -2494,8 +2514,13 @@ async function checkChatScreen() {
   sandbox.location.hash = "#screen=chats&project=101";
   await run("restoreScreenFromHash()");
   assert.ok(timeline.querySelector('.chat-col[data-project="101"]'), "a single-project link opens the column");
+  const boardExpand = document.getElementById("board-expand");
+  boardExpand.click();
+  assert.ok(document.body.classList.contains("board-reading"));
   sandbox.location.hash = "";
   await run('setScreen("patients", {view: "mcs"})');
+  assert.equal(document.body.classList.contains("board-reading"), false);
+  assert.equal(boardExpand.getAttribute("aria-label"), "本文の表示領域を広げる");
 }
 
 async function checkChatChannelIdentity() {
@@ -2781,6 +2806,95 @@ async function checkChatPreviousWindow() {
     sandbox.__savedChatSnapshot = snapshot;
     a1Run("pendingSnapshot(null); Object.assign(state, __savedChatSnapshot); delete globalThis.__savedChatSnapshot; snapshotNote()");
     await a1Close(saved);
+  }
+}
+
+async function checkPublishedChat() {
+  const saved = a1Saved(), active = document.activeElement;
+  const previous = a1Run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
+  let generation = "initial", reads = 0;
+  try {
+    a1Run('pendingSnapshot(null); state.generation = "initial"');
+    await a1Open(async kind => {
+      if (kind === "generation") return {generation_id: generation, generated_at: a1Day};
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      reads++;
+      const items = [a1Post(1)];
+      if (generation !== "initial") items.unshift(a1Post(2, generation === "pending" ?
+        {body_complete: true, summary_state: "pending", summary_state_label: "要約 処理待ち"} :
+        {body_complete: true, summary_state: "done", summary_lines: ["合成の要約"]}));
+      return {items, replies: [], next_cursor: null};
+    });
+    const poll = async () => {await a1Run("pollSnapshotGeneration()"); await a1Flush();};
+    const feed = a1Run('chatColumnState.get("feed")');
+    document.activeElement = document.body;
+    await poll();
+    assert.equal(reads, 1, "an unchanged generation needs no post read");
+    generation = "pending";
+    feed.postsEl.scrollTop = 150;
+    await poll();
+    assert.equal(reads, 1, "reading history defers replacement");
+    feed.postsEl.scrollTop = 0;
+    a1Run('pageDrafts.set("arrival-demo", true)');
+    await poll();
+    assert.equal(reads, 1, "a draft stays intact");
+    a1Run('pageDrafts.delete("arrival-demo")');
+    await poll();
+    assert.equal(reads, 2, "an idle feed adopts the waiting generation");
+    assert.equal(feed.items[0].message_id, 2);
+    assert.match(content(feed.postsEl.querySelector(".post-preview")), /要約準備中[\s\S]*合成の本文 2/);
+    for (const view of ["patient", "change", "time"]) {
+      feed.feedView = view;
+      a1Run('renderChatPosts(chatColumnState.get("feed"), {switched: true})');
+      assert.match(content(feed.postsEl.querySelector(".post-preview")), /要約準備中[\s\S]*合成の本文 2/);
+    }
+    generation = "done";
+    await poll();
+    assert.equal(reads, 3);
+    assert.equal(feed.postsEl.querySelector(".post-preview"), null);
+    assert.match(content(feed.postsEl), /合成の要約/);
+  } finally {
+    a1Run('pageDrafts.delete("arrival-demo"); pendingSnapshot(null)');
+    await a1Close(saved);
+    Object.assign(a1Run("state"), previous);
+    document.activeElement = active;
+  }
+}
+
+async function checkFoldedChatReconnect() {
+  const saved = a1Saved(), active = document.activeElement, reading = sandbox.readingSnapshot;
+  const old = a1Run("connection.recovery");
+  let reads = 0;
+  try {
+    await a1Open(async kind => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      reads++;
+      return {items: [a1Post(reads)], replies: [], next_cursor: null};
+    });
+    const feed = a1Col("feed");
+    feed.querySelector(".chat-feed-fold").onclick();
+    assert.ok(feed.classList.contains("chat-col-collapsed"));
+    sandbox.readingSnapshot = () => false;
+    document.activeElement = document.body;
+    a1Run("connection.recovery = {}; waitingBand()");
+    await a1Run("afterReconnect(true)");
+    await a1Flush();
+    const band = document.getElementById("connection-band");
+    assert.doesNotMatch(content(band), /今すぐ再試行|接続を待っています/);
+    assert.equal(reads, 1, "a folded feed stays lazy after reconnect");
+    assert.ok(a1Run("connection.recovery"), "a session response has not refreshed any posts");
+    await band.querySelector("button").onclick();
+    await a1Flush();
+    assert.ok(!feed.classList.contains("chat-col-collapsed"));
+    assert.equal(reads, 2, "the recovery action opens and reads the folded feed once");
+    assert.equal(band.hidden, true);
+    assert.equal(a1Run("connection.recovery"), null);
+  } finally {
+    sandbox.readingSnapshot = reading;
+    a1Run("connection").recovery = old;
+    a1Run("hideConnectionBand()");
+    await a1Close(saved);
+    document.activeElement = active;
   }
 }
 
@@ -5172,6 +5286,11 @@ async function checkChatReviewFixes() {
       cs.cursor = "deep"; cs.loaded = true;
       cs.expandedPosts.add("300:501"); cs.expandedPosts.add("300:500");
       cs.expandedPostsTouched.add("300:501"); cs.expandedPostsTouched.add("300:500");
+      for (const set of [cs.expandedPosts, cs.expandedPostsTouched]) {
+        set.add("inline:300:501:42");
+        set.add("inline:300:500:43");
+      }
+      cs.expandedPostsTouched.add("inline:300:501:44");
       cs.openReplies.add("300:501"); cs.openReplies.add("300:500");
       cs.inlineThreads.set("300:500", {thread: {remove() {cs.threadRemoved = (cs.threadRemoved || 0) + 1;}}});
       chatDiffAdd(cs.pendingDiff, "300:500", "edits");
@@ -5180,6 +5299,9 @@ async function checkChatReviewFixes() {
       syncChatColumnTail(cs);
       return {length: cs.items.length, last: cs.items[cs.items.length - 1].message_id,
         keptExpansion: cs.expandedPosts.has("300:501"), droppedExpansion: cs.expandedPosts.has("300:500"),
+        keptInline: cs.expandedPosts.has("inline:300:501:42") && cs.expandedPostsTouched.has("inline:300:501:42"),
+        keptClosed: !cs.expandedPosts.has("inline:300:501:44") && cs.expandedPostsTouched.has("inline:300:501:44"),
+        droppedInline: !cs.expandedPosts.has("inline:300:500:43") && !cs.expandedPostsTouched.has("inline:300:500:43"),
         keptTouched: cs.expandedPostsTouched.has("300:501"), droppedTouched: cs.expandedPostsTouched.has("300:500"),
         keptReplies: cs.openReplies.has("300:501"), droppedReplies: cs.openReplies.has("300:500"),
         keptThread: cs.inlineThreads.has("300:501"), droppedThread: cs.inlineThreads.has("300:500"), threadRemoved: cs.threadRemoved || 0,
@@ -5192,6 +5314,7 @@ async function checkChatReviewFixes() {
     assert.equal(limited.keptTouched, true);
     assert.equal(limited.droppedTouched, false);
     assert.equal(limited.keptReplies, true);
+    assert.ok(limited.keptInline && limited.keptClosed && limited.droppedInline, "inline originals follow their parent");
     assert.equal(limited.droppedReplies, false);
     assert.equal(limited.droppedThread, false, "the cached thread outside the window is dropped");
     assert.equal(limited.threadRemoved, 1, "and its DOM is detached");
@@ -5792,6 +5915,14 @@ async function checkChatA2OneColumnPerPatient() {
     assert.equal(a2Mounted(), 2, "one patient column on the page");
     assert.equal(a2Hash(), "11", "the link names the unit once");
 
+    paired.on = false;
+    await a1Run("refreshChatDeck(() => true)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "a same-generation split forgets room 22 even when absent from the feed");
+    paired.on = true;
+
     await a2Close(saved);
     await a1Open(api);
     incomplete();
@@ -5822,8 +5953,10 @@ async function checkChatA2OneColumnPerPatient() {
     sandbox.location.hash = "#screen=chats&cols=22,11";
     await a1Run("restoreScreenFromHash()");
     await a1Flush();
-    await a1Run("focusChatColumn(22)");
+    a1Run("focusChatColumn(22); openChatSwitcher()");
+    const waitingRow = document.getElementById("chat-switcher").querySelectorAll(".chat-switcher-section")[1].querySelector(".chat-switcher-row");
     await a1Flush();
+    waitingRow.onclick();
     assert.equal(a2Columns(), "feed,p11", "the shown room's answer merges the pair");
     assert.equal(a2OpenRows(), 1, "「開いている患者」 lists the patient once");
     assert.equal(a1Run("chatWorkspace.activeKey"), "p11", "the selection follows to the merged column");
@@ -6545,6 +6678,14 @@ async function checkChatPatientInfo() {
     await pending;
     assert.deepEqual(picked, [31], "a shared room, missing link or superseded request cannot select a person");
     assert.equal(button.disabled, false);
+    header = new Promise(done => {resolve = done;});
+    const beforePost = button.onclick();
+    await a1Run("openDetail({project_id: 102, message_id: 10}, {fromEvidence: true})");
+    assert.equal(a1Run("state.detailProject"), 102);
+    resolve({kind: "patient_room", patient: {patient_id: 33}});
+    await beforePost;
+    assert.deepEqual(picked, [31], "a later post detail supersedes the patient link");
+    a1Run("closeDetail()");
     header = new Promise(done => {resolve = done;});
     const delayed = button.onclick();
     await a1Col("p101").querySelector(".chat-review-open").onclick();
@@ -7639,6 +7780,64 @@ async function checkChatC5FocusRule() {
     await a1Flush();
     assert.equal(document.activeElement?.dataset?.message, "101:5", "after older replies load, focus is on the first one added");
   } finally {await a1Close(saved);}
+  for (const [selector, id] of [[".chat-more", 1], [".chat-replies-more", 5]]) {
+    const previous = a1Saved();
+    try {
+      await a1Open(api, {cols: []});
+      const button = a1Col("feed").querySelector(selector);
+      const posts = a1Col("feed").querySelector(".chat-col-posts");
+      button.focus();
+      button.onclick();
+      posts.scrollTop = 173;
+      await a1Flush();
+      assert.ok(a1Run('chatColumnState.get("feed").items').some(row => row.message_id === id));
+      assert.notEqual(document.activeElement?.dataset?.message, "101:" + id);
+      assert.equal(posts.scrollTop, 173, "a scroll while waiting wins over the automatic jump");
+    } finally {await a1Close(previous);}
+  }
+  for (const hidden of ["chat-col-hidden", "chat-col-collapsed"]) {
+    const previous = a1Saved();
+    try {
+      await a1Open(api, {cols: []});
+      const cs = a1Run('chatColumnState.get("feed")');
+      const more = cs.el.querySelector(".chat-more");
+      cs.postsEl.scrollTop = cs.scrollTop = 173;
+      more.focus();
+      more.onclick();
+      cs.el.classList.add(hidden);
+      cs.postsEl.scrollTop = 0; // The hidden scroll box has no layout.
+      cs.postsEl.dispatchEvent({type: "scroll"});
+      await a1Flush();
+      assert.ok(cs.items.some(row => row.message_id === 1));
+      assert.equal(cs.scrollTop, 173, "paging in a hidden column keeps its place");
+      assert.notEqual(document.activeElement?.dataset?.message, "101:1");
+      cs.el.classList.remove(hidden);
+      a1Run('chatShowPlace(chatColumnState.get("feed"))');
+      assert.equal(cs.postsEl.scrollTop, 173);
+    } finally {await a1Close(previous);}
+  }
+  for (const reply of [false, true]) {
+    const previous = a1Saved();
+    try {
+      await a1Open(api, {cols: []});
+      const cs = a1Run('chatColumnState.get("feed")');
+      const seek = reply ? "101:5" : "101:1";
+      cs.items.push(a1Post(reply ? 5 : 1, reply ? {parent_id: 2} : {}));
+      cs.anchor = {message: seek, delta: -4};
+      cs.postsEl.scrollTop = 172;
+      a1Run('chatSetFilters(chatColumnState.get("feed"), new Set(["medication"]))');
+      // Refreshing the filtered view discarded the older pages.
+      cs.items.pop();
+      cs.anchor = null;
+      cs.postsEl.scrollTop = 0;
+      const calls = asked.length;
+      a1Run('chatSetFilters(chatColumnState.get("feed"), new Set())');
+      await a1Flush();
+      assert.equal(cs.restoreFailed, reply, "report the missing reply without searching parent pages");
+      assert.equal(asked.length - calls, reply ? 0 : 1);
+      if (!reply) assert.ok(cs.items.some(item => item.message_id === 1));
+    } finally {await a1Close(previous);}
+  }
 }
 
 // A3-2 (#1061): the switcher sheet chooses a patient at the column limit: the sheet closes, the feed says
@@ -7956,8 +8155,15 @@ async function checkChatC5EntriesEverywhere() {
     chatBreakpoint.change(false);
     assert.equal(document.body.classList.contains("chat-reading"), false);
     assert.equal(expand.hidden, true);
+    assert.equal(document.activeElement, document.getElementById("board-expand"));
     assert.ok(phone.querySelector(".chat-col-head").contains(entries("p101")));
     assert.equal(phone.querySelectorAll(".chat-density").length, 1);
+    chatBreakpoint.change(true);
+    assert.equal(document.activeElement, expand, "the active column restores its phone control");
+    a1Run('syncScopeName("mine")');
+    assert.ok(phone.querySelector(".chat-reading-scope").textContent);
+    a1Run('syncScopeName("all")');
+    assert.equal(phone.querySelector(".chat-reading-scope").textContent, "");
   } finally {
     chatBreakpoint.change(false);
     await a1Close(saved);
@@ -8398,6 +8604,16 @@ async function checkScreenRegistryAndHash() {
   assert.equal(byId("account-logout").children.at(-1).textContent, "職員切替", "shared terminals label the same lock action honestly");
   assert.equal(byId("account-login").hidden, true, "shared terminals keep one staff-switch action rather than duplicate login settings");
   run('hc.resident = false; hc.user = null; hc.device = null; updateAccountMenu()');
+  const disabledBefore = byId("hc-actor").disabled;
+  byId("hc-actor").disabled = false;
+  byId("board-expand").click();
+  byId("hc-account").open = false;
+  run("chooseOperator()");
+  assert.equal(byId("hc-account").open, true);
+  assert.equal(document.body.classList.contains("board-reading"), false);
+  assert.equal(document.activeElement, byId("hc-actor"));
+  byId("hc-actor").disabled = disabledBefore;
+  byId("hc-account").open = false;
   assert.ok(byId("hc-scope-bar").querySelector(".scope-icon"), "compact widths still identify the patient scope");
   assert.equal(byId("scope-outside").parentElement, byId("site-header"), "exceptional scope status does not squeeze the menu");
   assert.equal(byId("page-head").contains(byId("hc-scope-bar")), false, "the patient header keeps its width for patient identity");
@@ -9963,13 +10179,22 @@ async function checkDayScheduleAndOutput() {
   const missing = run("weekStrip")("2026-11-23", [{date: "2026-11-23", planned: null, done: 0}], () => {});
   assert.match(missing.querySelector(".week-day").getAttribute("aria-label"), /予定未取得 実施0件/);
   const axis = page().querySelector(".day-tools").querySelectorAll("button")[0];
+  const dayOptions = page().querySelector(".day-filters").querySelector(".board-options");
+  assert.equal(Boolean(dayOptions.open), false);
+  dayOptions.open = true;
   axis.onclick();
   assert.equal(axis.getAttribute("aria-expanded"), "true");
   assert.equal(page().querySelector(".day-grid").hidden, false);
   const formBefore = page().querySelector(".event-add").querySelector("form");
+  page().querySelector(".day-tools").querySelectorAll("button")[1].onclick();
   pick.focus(); pick.onclick();
   assert.equal(document.activeElement, pick);
   assert.equal(pick.getAttribute("aria-pressed"), "true");
+  assert.equal(dayOptions.querySelector(".board-tools-state").hidden, false);
+  dayOptions.open = false;
+  assert.equal(dayOptions.contains(formBefore), false, "a pending save and retry stay outside the disclosure");
+  assert.equal(page().querySelector(".event-add").hidden, false);
+  assert.match(content(page().querySelector(".day-filters").querySelector(".chips")), /合成 二/);
   assert.equal(page().querySelector(".event-add").querySelector("form"), formBefore);
   assert.equal(page().querySelector(".day-grid").hidden, false);
   assert.equal(page().querySelectorAll(".time-grid-visit").length, 0);
@@ -10752,7 +10977,10 @@ async function checkFacilityBoard() {
   const counted = new Promise(resolve => {counts = resolve;});
   sandbox.api = async (kind, values) => {
     if (kind === "hc/facilities") return {items: others};
-    if (kind === "hc/patients") return {items: []};
+    if (kind === "hc/patients") return {items: [
+      {patient_id: 41, name: "合成対象", in_launch_scope: true},
+      {patient_id: 42, name: "合成別範囲", in_launch_scope: false},
+      {patient_id: 43, name: "合成全体"}]};
     if (kind === "facility-board") return values?.facility ? sandbox.boardData : counted;
     throw new Error(`unexpected ${kind}`);
   };
@@ -10797,6 +11025,14 @@ async function checkFacilityBoard() {
   assert.equal(document.activeElement, null, "nor the focus on the resident");
   assert.deepEqual(page.querySelectorAll(".facility-card").filter(node => node.open).map(node => node.querySelector("strong").textContent), ["見本ホーム"]);
   assert.equal(run("hc.facilityView.back"), null);
+  await run('showFacilities(2, "people")');
+  await tick();
+  const placement = page.querySelector(".facility-residents");
+  const register = placement.querySelectorAll("button").find(button => button.textContent === "入居を登録");
+  assert.ok(register && !register.disabled);
+  register.onclick();
+  const options = placement.querySelector('[name="patient"]').querySelectorAll("option");
+  assert.deepEqual(options.map(item => item.value).filter(Boolean), ["41", "43"]);
   run("hc.facilitySort = 'name'; hc.facilityView = null");
   sandbox.api = realApi;
 }
@@ -14210,9 +14446,11 @@ async function checkDailyWorkUx() {
     run('hc.dayStaff = {actor: hc.actor, key: "none"}');
     const board = run("dayBoard")("2026-06-19", {items}, {items: []});
     const chooser = board.querySelector(".day-staff"), output = board.querySelector(".output-form");
+    assert.ok(board.querySelector(".day-output").hidden);
     assert.ok(output.hidden, "a remembered unassigned filter must not silently broaden output");
     assert.ok(chooser.querySelector("select") || button(chooser, "全員"));
     await button(board, "担当を全員に切り替える").onclick();
+    assert.equal(board.querySelector(".day-output").hidden, false);
     assert.equal(output.hidden, false);
     assert.equal(run("hc.dayStaff.key"), "all");
     assert.equal(board.querySelectorAll(".visit-card").length, items.length);
@@ -14253,6 +14491,9 @@ async function checkTodayScreen() {
   assert.equal(more.textContent, "読み込み中…");
   await more.onclick();
   const reading = byId("followup-filter");
+  const todayOptions = page.querySelector(".today-toolbar").querySelector(".board-options");
+  assert.equal(Boolean(todayOptions.open), false);
+  todayOptions.open = true;
   reading.focus();
   await extra;
   assert.equal(document.activeElement, reading, "do not take focus back from the filter while appending work items");
@@ -14264,6 +14505,9 @@ async function checkTodayScreen() {
   await tick();
   assert.equal(document.activeElement, byId("followup-filter"));
   assert.equal(byId("followup-filter").value, "urgent");
+  const selectedTools = byId("panel-view").querySelector(".today-toolbar").querySelector(".board-options");
+  assert.equal(selectedTools.open, true);
+  assert.equal(selectedTools.querySelector(".board-tools-state").hidden, false);
   run('hc.todayKind = ""');
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
   await run("showToday()");
@@ -14346,6 +14590,15 @@ async function checkTodayScreen() {
   await run("showToday()");
   const again = byId("panel-view").querySelectorAll("button").filter(node => /確認した|^確認済み$/.test(node.textContent));
   assert.deepEqual(again.map(node => [node.textContent, node.disabled]), [["確認した", false]]);
+  const closingMenu = byId("panel-view").querySelector(".today-toolbar").querySelector(".board-options");
+  const closingDetails = closingMenu.querySelector(".today-history");
+  closingMenu.open = true;
+  closingDetails.open = true;
+  closingMenu.ontoggle();
+  assert.equal(closingDetails.open, true, "a visible history still holds the current snapshot");
+  closingMenu.open = false;
+  closingMenu.ontoggle();
+  assert.equal(closingDetails.open, false, "closing the menu releases the hidden history's hold");
   assert.equal(byId("panel-view").querySelectorAll("button").some(node => node.textContent === "巡回をはじめる"), true);
   // The full-screen round is one item at a time, with progress at the top, actions at the bottom and one-step undo.
   const first = {...item}, second = {...item, item_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", message_id: 101};
@@ -17904,8 +18157,60 @@ async function checkRoundFailures() {
     sandbox.submitExternalDoneAction = prevSubmitExternal;
   }
 }
+async function checkSeriesReassignment() {
+  const workspace = vm.runInContext("hc", sandbox);
+  const previous = {staff: workspace.staff, actor: workspace.actor, review: sandbox.reviewAction, post: sandbox.csrfPost};
+  const root = document.createElement("div");
+  document.body.append(root);
+  const patient = {patient_id: 6, name: "合成対象"};
+  const row = {staff_id: 18, kind: "pharmacy.home_visit", series_id: 9, version: 3, rule: "weekly",
+    start_date: "2026-01-06", weekday: 1, exceptions: []};
+  const read = async () => ({items: [row]});
+  const render = () => sandbox.patientSeries(root, patient, render, () => true, read);
+  const button = label => root.querySelectorAll("button").find(node => node.textContent === label);
+  try {
+    workspace.actor = 17;
+    workspace.staff = [{staff_id: 17, name: "合成在籍", active: true}, {staff_id: 18, name: "合成退職", active: false}];
+    const saved = [], reviews = [];
+    sandbox.reviewAction = async review => {reviews.push(review); return reviews.length > 1;};
+    sandbox.csrfPost = async (url, body, token) => {
+      assert.equal(token, workspace.csrf);
+      saved.push([url, JSON.parse(JSON.stringify(body))]);
+      row.staff_id = body.values.staff_id;
+      row.staff_active = true;
+      return {ok: true, data: {record: {created: 0, moved: 0}}};
+    };
+    for (const selected of ["17", "none"]) {
+      row.staff_id = 18;
+      // A different terminal retired the assignee after this directory was loaded.
+      workspace.staff[1].active = selected === "none";
+      row.staff_active = selected === "none" ? false : undefined;
+      saved.length = reviews.length = 0;
+      await render();
+      const picker = root.querySelector("select"), change = button("担当を変更");
+      assert.ok(change.disabled && button("繰り返しを終了") && !button("次の予定を確認"));
+      assert.deepEqual(picker.querySelectorAll("option").map(item => item.value), ["", "none", "17"]);
+      picker.value = selected;
+      picker.onchange();
+      assert.equal(change.disabled, false);
+      await change.onclick();
+      assert.match(reviews[0].description, /登録済みの訪問は変わりません/);
+      assert.equal(saved.length, 0, "declining the change preserves the original assignment");
+      await change.onclick();
+      assert.deepEqual(saved, [["api/hc/series.update", {actor: 17, id: 9, expected_version: 3,
+        values: {staff_id: selected === "none" ? null : 17, new_visits_only: true}}]]);
+      assert.ok(button("次の予定を確認") && !button("担当を変更"));
+    }
+  } finally {
+    root.remove();
+    workspace.staff = previous.staff; workspace.actor = previous.actor;
+    sandbox.reviewAction = previous.review; sandbox.csrfPost = previous.post;
+  }
+}
+
 // The member's login list, the revoke-all result and the administrator's audit log, all on synthetic records.
 async function checkStaffVisitAssignments() {
+  await checkSeriesReassignment();
   const workspace = vm.runInContext("hc", sandbox);
   const saved = {actor: workspace.actor, api: sandbox.api, review: sandbox.reviewAction, csrfPost: sandbox.csrfPost};
   const member = {staff_id: 18, name: "合成職員", active: true, admin: false, version: 2, tailscale_login: ""};
@@ -19593,13 +19898,27 @@ async function checkCollabSearchConsistency(run) {
 
     Object.assign(model, {scope: "person:12", scopeResolved: {patients: [12], projects: []}});
     Object.assign(state, {tab: "tasks", focusId: null, taskScopeOnly: true, taskQuery: "合成"});
+    for (const [scoped, label] of [[false, "全体"], [true, "範囲内"]]) {
+      state.taskScopeOnly = scoped;
+      sandbox.api = async (path, params) => {
+        assert.equal(Boolean(params.scope), scoped);
+        return {items: [], counts: {overdue: 2}};
+      };
+      await run("mountCollabFeed")(host, "tasks");
+      assert.equal(host.querySelector(".feed-deadlines").textContent, label + "の未完了　期限超過 2");
+    }
     const calls = [];
     sandbox.api = async (path, params) => {
       calls.push(params);
-      return params.overview ? {counts: {total_open: params.scope ? 0 : 9}} : {items: [task], counts: {total_open: 1}};
+      return params.overview ? {counts: {total_open: params.scope ? 0 : 9}} : {items: [task], counts: {total_open: 1, due_today: 1}};
     };
     sandbox.hcPost = async () => ({record: {...task, version: 2, status: "done"}});
     await run("mountCollabFeed")(host, "tasks", {patient_id: 12, name: "合成患者"});
+    assert.equal(host.querySelector(".feed-deadlines").textContent, "この患者の未完了　本日締切 1");
+    const scope = host.querySelector(".feed-groups").querySelector(".feed-applied-scope");
+    assert.ok(scope && !scope.hidden && scope.textContent);
+    assert.equal(host.querySelector(".board-options").contains(host.querySelector(".feed-filters")), true);
+    assert.ok(host.querySelector(".feed-current-view").textContent);
     await host.querySelectorAll("button").find(b => content(b).trim() === "完了にする").onclick();
     assert.equal(calls.length, 2);
     assert.ok(calls[1].overview);
@@ -19718,6 +20037,7 @@ async function checkFeedWriteOrder(run) {
       if (reset) {
         const filters = host.querySelector(".feed-filters").querySelectorAll("button");
         filters.find(b => content(b).trim().startsWith("すべて")).onclick();
+        assert.equal(host.querySelector(".feed-current-view").textContent, "すべて");
       } else state.reloadList({background: true});
       assert.equal(typeof releaseRead, "function");
       releaseWrite();
@@ -20966,6 +21286,10 @@ async function checkTenantCollabAndNotifications() {
     for (const [section, text] of [["tasks", "合成のタスク"], ["messages", "合成の連絡"]]) {
       await run('setScreen("collab", {section: "' + section + '"})');
       await tick();
+      const tools = panelView.querySelector(".board-options"), badge = tools.querySelector(".board-tools-state");
+      assert.equal(Boolean(tools.open), false);
+      assert.equal(badge.hidden, true);
+      tools.open = true;
       if (section === "tasks") {
         const assigned = panelView.querySelectorAll("select").find(node => node["aria-label"] === "担当者で絞り込む");
         assigned.value = "1";
@@ -20975,6 +21299,17 @@ async function checkTenantCollabAndNotifications() {
       input.value = text;
       input.closest("form").onsubmit({preventDefault() {}});
       await tick();
+      assert.equal(badge.hidden, false);
+      assert.equal(badge.textContent, "適用中");
+      tools.listeners.keydown({key: "Escape", isComposing: true});
+      assert.equal(tools.open, true);
+      let prevented = false, stopped = false;
+      tools.listeners.keydown({key: "Escape", preventDefault() {prevented = true;}, stopPropagation() {stopped = true;}});
+      assert.ok(prevented && stopped);
+      assert.equal(tools.open, false);
+      assert.equal(document.activeElement, tools.querySelector("summary"));
+      assert.equal(tools.querySelector("summary").contains(badge), true);
+      assert.equal(feedSearchInput().value, text);
     }
     assert.equal(typeof release, "function");
     run('hc.readOnly = true; startNotificationCenter(); hc.readOnly = false; startNotificationCenter()');
@@ -21160,6 +21495,26 @@ async function checkPrescriptionDrugSearch() {
     assert.ok(row.amountCheck, "a different master identity for the same code requires a dose check");
     row.amountCheck.onclick();
     assert.ok(!row.amountCheck);
+    {
+      const replace = run("rxLineRow")({drug_name: items[0].name, drug_code: items[0].code,
+        code_system: items[0].code_system, dosage: {amount: "2", unit: "錠"}});
+      const field = replace.inputs.drug_name;
+      replace.dispatchEvent = field.dispatchEvent = () => {};
+      type(field, "");
+      const confirm = replace.amountCheck;
+      assert.ok(confirm && confirm.disabled, "a blank drug cannot be confirmed");
+      confirm.onclick();
+      type(field, "見本錠S"); fire();
+      reads.at(-1)[2]({status: "active", items: [items[1]]});
+      await settle();
+      key(field, "ArrowDown"); key(field, "Enter");
+      assert.equal(replace.inputs.drug_code.value, items[1].code);
+      assert.equal(replace.inputs.amount.value, "2");
+      assert.equal(replace.amountCheck, confirm, "the new drug still needs review, even with the same unit");
+      assert.equal(confirm.disabled, false);
+      confirm.onclick();
+      assert.equal(replace.amountCheck, null);
+    }
     dose.value = "";
     await chooseAgain(items[0]);
     assert.ok(!row.amountCheck, "there is no dose to reconfirm");
@@ -21228,6 +21583,15 @@ async function checkPrescriptionDrugSearch() {
     key(otherName, "Enter");
     assert.equal(other.dataset.code, "");
     assert.equal(otherName.value, "規格");
+
+    // Whitespace separates adjacent numbers in a product's strength.
+    type(otherName, "合成錠"); fire();
+    const distinct = [{...items[0], name: "合成錠１　５mg"}, {...items[0], code: "690000011", name: "合成錠15mg"}];
+    reads.at(-1)[2]({status: "active", items: distinct});
+    await settle();
+    assert.ok(other.querySelector(".rx-choices").children.every(option => !option.disabled));
+    key(otherName, "ArrowDown"); key(otherName, "ArrowDown"); key(otherName, "Enter");
+    assert.equal(other.inputs.drug_code.value, distinct[1].code);
 
     // Keep the code for matching, never put it in the candidate, the restored entry or the confirmation.
     type(otherName, "同名");
@@ -25833,6 +26197,65 @@ async function checkPrescriptionCarryInstructions() {
       assert.equal(form.grid.collect().lines[0].direction.supplements[0].text, "右眼");
     }
     const oral = rxElectronicLine("合成錠", {amount: "3"});
+    for (const action of ["move", "split"]) {
+      const edit = await open(record([oral])), source = edit.grid.rps()[0];
+      const drug = edit.grid.rows()[0];
+      const blank = edit.grid.insertRow(source, null, action === "split" ? drug : null);
+      if (action === "split") edit.grid.split(drug);
+      else edit.grid.moveRow(drug, null);
+      assert.notEqual(edit.grid.rpOf(drug), source);
+      h.type(edit, "合成別薬", blank.inputs.drug_name);
+      blocked(edit, source).onclick();
+      assert.equal(source.checkInstructions(), null);
+    }
+    for (const action of ["undo", "split", "move"]) {
+      const first = {...oral, started_on: "2026-12-20", ended_on: null};
+      const edit = await open(record([first, {...first, drug_name: "合成錠B", drug_code: "690000002"}]));
+      const second = edit.grid.rows()[1];
+      if (action === "undo") {edit.grid.removeRow(second); edit.grid.undo();}
+      else if (action === "split") edit.grid.split(second);
+      else edit.grid.moveRow(second, null);
+      await settle();
+      assert.equal(edit.grid.rps().length, action === "undo" ? 1 : 2);
+      const lines = edit.grid.collect().lines;
+      assert.equal(lines.length, 2);
+      assert.ok(lines.every(line => line.started_on === first.started_on && line.days === 7 && line.ended_on === null), action);
+      h.type(edit, "6", edit.grid.rps()[0].inputs.days);
+      await settle();
+      assert.equal(edit.grid.rps()[0].inputs.ended_on.value, "2026-12-25", "editing days resumes calculation");
+    }
+    for (const calculating of [0, 1]) {
+      const first = {...oral, started_on: "2026-12-20", ended_on: null};
+      const edit = await open({...record([first, {...first, drug_name: "合成錠B",
+        drug_code: "690000002"}]), rp_numbers: [1, 2]});
+      const [a, b] = edit.grid.rps();
+      const active = [a, b][calculating];
+      h.type(edit, "7", active.inputs.days);
+      assert.ok(active.carry().calculating);
+      const drug = edit.grid.rows()[1];
+      edit.grid.moveRow(drug, a);
+      assert.ok(edit.grid.rpOf(drug) === b, "do not mix a saved blank end with a calculation in progress");
+      assert.equal(edit.grid.joinPrevious(b), false);
+      assert.equal(edit.grid.rps().length, 2);
+      await settle();
+      assert.equal(active.inputs.ended_on.value, "2026-12-26");
+      assert.equal([b, a][calculating].inputs.ended_on.value, "");
+    }
+    for (const manual of [false, true]) {
+      const edit = await open(record([{...oral, started_on: "2026-12-20", ended_on: null}]));
+      const group = edit.grid.rps()[0], drug = edit.grid.rows()[0];
+      h.type(edit, "7", group.inputs.days);
+      assert.ok(group.carry().calculating);
+      edit.grid.removeRow(drug);
+      await settle();
+      assert.equal(group.inputs.ended_on.value, "2026-12-26");
+      if (manual) h.type(edit, "2026-12-28", group.inputs.ended_on);
+      edit.grid.undo();
+      await settle();
+      assert.equal(edit.grid.rps().length, manual ? 2 : 1);
+      assert.equal(edit.grid.rpOf(drug) === group, !manual);
+      assert.equal(group.inputs.ended_on.value, manual ? "2026-12-28" : "2026-12-26");
+    }
     const dosage = await open(record([oral])), row = dosage.grid.rows()[0], kind = rxRps(dosage)[0].inputs.form;
     h.type(dosage, "", kind);
     assert.ok(!row.amountCheck, "a blank form cannot approve a new amount basis");
@@ -26549,6 +26972,8 @@ async function collectCheck(name, check) {
 async function main() {await checkDeviceGuide(); await checkStaffVisitAssignments(); await checkStaffSecurityScreens(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement(); await checkChatVisitFlow(); await checkChatReviewFixes();
   await checkChatReviewedMarker();
   await checkChatRefreshPatientList();
+  await checkPublishedChat();
+  await checkFoldedChatReconnect();
   await checkChatPreviousWindow();
   await collectCheck("A4-1 checkChatChannelSeparation", checkChatChannelSeparation); await collectCheck("A4-2 checkChatAlternationWithListAndBand", checkChatAlternationWithListAndBand); await collectCheck("A4-3 checkChatMobileBreakpoint", checkChatMobileBreakpoint); await collectCheck("A4-4 checkChatActorSelect", checkChatActorSelect); await collectCheck("A4-5 checkChatDensityTruthTable", checkChatDensityTruthTable); await collectCheck("A4-6 checkChatFlowFromFacilityRounds", checkChatFlowFromFacilityRounds); await collectCheck("A4-7 checkChatMaximizeScopeAndEsc", checkChatMaximizeScopeAndEsc);
   await collectCheck("A1-1 checkChatA1ReviewFilter", checkChatA1ReviewFilter); await collectCheck("A1-2 checkChatA1PageAfterNewGeneration", checkChatA1PageAfterNewGeneration); await collectCheck("A1-3 checkChatA1CloseClosesDetail", checkChatA1CloseClosesDetail); await collectCheck("A1-4 checkChatA1ReadErrorSurvivesRedraw", checkChatA1ReadErrorSurvivesRedraw); await collectCheck("A1-5 checkChatA1PostLimitWithReplies", checkChatA1PostLimitWithReplies); await collectCheck("A1-6 checkChatA1OriginalDensityReturns", checkChatA1OriginalDensityReturns); await collectCheck("A1-7 checkChatA1TopReaderSeesNews", checkChatA1TopReaderSeesNews); await collectCheck("A1-8 checkChatA1ChangeRepeats", checkChatA1ChangeRepeats); await collectCheck("A1-9 checkChatA1FlowAtColumnLimit", checkChatA1FlowAtColumnLimit); await collectCheck("A1-10 checkChatA1FlowSharedRoom", checkChatA1FlowSharedRoom); await collectCheck("A1-11 checkChatA1SavedOpenerLabel", checkChatA1SavedOpenerLabel);

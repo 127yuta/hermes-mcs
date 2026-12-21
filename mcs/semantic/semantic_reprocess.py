@@ -770,21 +770,28 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
     # take this slice first, then active patients' newest jobs.
     adopt = primary_verdicts_consumed(scfg)
     priority_limit = limit // 2
+    # Both queries and candidate evaluation share half the remaining time.
+    # Reserve the rest for the bulk cursor even on repeated SQL timeouts.
+    priority_deadline = deadline
+    if adopt and priority_limit and deadline is not None:
+        start = time.monotonic()
+        if start < deadline:
+            priority_deadline = start + (deadline - start) / 2
     stub_rows, stub_scan_skip = (_priority_reprocess_rows(
-        ledger.db, min(priority_limit, 32), generation, deadline, query=_stub_reprocess_sql)
+        ledger.db, min(priority_limit, 32), generation, priority_deadline, query=_stub_reprocess_sql)
         if adopt and priority_limit else ([], None))
     # Active patients keep their whole read slice: a stub row this pass cannot
     # plan (patient cap, hold) must not take their place on every pass; the
     # planned replays of both together stay within the priority half.
     priority_rows, priority_scan_skip = (_priority_reprocess_rows(
-        ledger.db, min(priority_limit, 32), generation, deadline)
+        ledger.db, min(priority_limit, 32), generation, priority_deadline)
         if adopt and priority_limit else ([], None))
     priority_rows = [*stub_rows, *priority_rows]
     priority_planned, priority_sources, priority_seen = [], {}, set()
     priority_review_keys = []
     if priority_rows:
         for row in priority_rows:
-            if deadline is not None and time.monotonic() >= deadline:
+            if priority_deadline is not None and time.monotonic() >= priority_deadline:
                 break
             if len(priority_planned) >= priority_limit:
                 break
@@ -793,7 +800,12 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                 continue
             priority_seen.add(key)
             _state, replay, reasons = _reprocess_row_plan(
-                ledger, row, scfg, cfg, generation, priority_sources, adopt, deadline)
+                ledger, row, scfg, cfg, generation, priority_sources, adopt, priority_deadline)
+            # A deadline may itself yield 'held' with reasons from an older job.
+            # Leave that candidate untouched until it can be evaluated in full.
+            if priority_deadline is not None and time.monotonic() >= priority_deadline:
+                priority_scan_skip = 'deadline'
+                break
             if not reasons:
                 # repair_required/failed rows are unresolved evidence, not scan noise.
                 if _state in ('current', 'current_skipped', 'legacy_passed',

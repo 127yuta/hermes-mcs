@@ -124,7 +124,7 @@ function memoEditor(visit, onSaved, changed = () => {}) {
     const submitted = area.value;
     if (visit.patient_id && !hc.actor) {
       status.replaceChildren(el("p", HC_ERRORS.actor_required, "hc-caution"));
-      $("hc-actor").focus();
+      focusOperator();
       return;
     }
     const previous = visit.memo?.latest;

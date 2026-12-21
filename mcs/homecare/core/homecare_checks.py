@@ -114,15 +114,21 @@ def _without_plans(db, start, end, visits, findings, patient_ids):
         pid = patient["patient_id"]
         if pid in have_visit or patient_ids is not None and pid not in patient_ids:
             continue
+        blocked = []
         for row in series.of_patient(db, pid):
             if row.get("stopped_at") or row["start_date"] > end or row["end_date"] and row["end_date"] < start:
                 continue
             days = series.pending_dates(db, row, start, horizon_days=horizon, series_id=row["series_id"])
-            if any(day <= end for day in days):
+            pending = [day for day in days if day <= end]
+            if not pending:
+                continue
+            if row["staff_active"]:
                 break
+            blocked.append((row["series_id"], row["staff_id"], pending))
         else:
             _finding(findings, "no_visits_in_period", f"no-visit:{pid}:{start}:{end}", [],
-                     {"patient_id": pid, "patient_name": patient["name"]}, dependencies=[pid, patient["version"]])
+                     {"patient_id": pid, "patient_name": patient["name"]},
+                     dependencies=[pid, patient["version"], *sorted(blocked)])
 
 
 def run(db, registry, start, end, *, patient_ids=None):

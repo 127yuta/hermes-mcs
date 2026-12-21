@@ -30,6 +30,10 @@ SNAPSHOT_VERIFY_RATE_BPS = 4 * 1024 * 1024
 # 2 GB): quick_check was observed needing ~200 s under writer contention +
 # cold cache, so 150 s refused every publish.
 SNAPSHOT_VERIFY_EXTRA_MAX_S = 300.0
+# A fenced background copy previously shared 900 s with verification and
+# reserved 180 s for the writer and publication. Keep that copy bound even
+# when the independent publisher has a separate verification window.
+SNAPSHOT_COPY_LIMIT_S = 720.0
 # Fixed room every caller keeps after the size-based verify budget: the
 # copy, the marker write and the caller's own tail all draw from it.
 SNAPSHOT_WORK_TAIL_S = 30.0
@@ -452,9 +456,13 @@ def _publish_snapshot_locked(db_path: str, dest_dir: str, fd: int, *,
                 # A write during the copy only leaves the freshness marker
                 # conservative, so the long copy must not hold the run lock.
                 gate = stack.enter_context(gate_context)
-            # A stalled unlocked copy must leave the same reacquire and
-            # publication reserve as the validator that follows it.
-            copy_deadline = deadline - SNAPSHOT_GATE_RESERVE_S if gate is not None else deadline
+            # Copy and validation must leave the *same* writer wait plus
+            # publication tail, including after a slow ledger open or signature.
+            reserve = SNAPSHOT_WORK_TAIL_S
+            copy_deadline = deadline
+            if gate is not None:
+                reserve += gate.reacquire_s
+                copy_deadline = min(started + SNAPSHOT_COPY_LIMIT_S, deadline - reserve)
             if not _prepare_in_child(db_path, tmp, copy_deadline, fd, state):
                 _status.failure.setdefault("copy_s", round(monotonic() - started, 3))
                 return None
@@ -468,8 +476,6 @@ def _publish_snapshot_locked(db_path: str, dest_dir: str, fd: int, *,
                 # the deadline left the reacquire bounded wait nothing
                 # (run_lock_timeout), which forbade every terminal write
                 # incl. the health write.
-                reserve = (SNAPSHOT_GATE_RESERVE_S if verification_context is not None
-                           else SNAPSHOT_WORK_TAIL_S)
                 verify_by = min(verify_by, deadline - reserve)
             # Both stay fixed from here on; every failure below reports them.
             copy_s = round(copied - started, 3)

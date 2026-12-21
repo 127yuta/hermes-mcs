@@ -1529,9 +1529,12 @@ def test_directory_search_uses_free_width_and_link_filter_is_labelled():
 
 def test_patient_header_grid_has_a_real_patient_list_track():
     css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/patient_profile.css").read_text(encoding="utf-8")
-    assert '"list name meta refresh edit"' in css
-    assert '"list name refresh edit" "meta meta meta meta"' in css
-    assert "grid-template-columns: auto minmax(8rem, 20rem) minmax(0, 1fr) auto auto" in css
+    assert '"list name meta refresh edit expand"' in css
+    assert '"list name refresh edit expand" "meta meta meta meta meta"' in css
+    assert "grid-template-columns: auto minmax(8rem, 20rem) minmax(0, 1fr) auto auto auto;" in css
+    assert "grid-template-columns: auto minmax(0, 1fr) auto auto auto;" in css
+    assert "> #patients-toggle { grid-area: list; }" in css
+    assert "#board-expand { grid-area: expand; }" in css
 
 
 def test_stamp_actions_use_same_own_observation_as_admission(tmp_path):

@@ -14,10 +14,11 @@ function rxDrugDetail(item, includeUnit = true) {
   return [includeUnit && item.unit, item.generic_name, RX_FORM_NAMES[item.form_code], rxPublicDrugCode(item)].filter(Boolean).join("・");
 }
 // A recent or adopted mark is not a product identifier. Only compare the visible product details.
-const rxDrugDisplayKey = item => JSON.stringify([directoryKey(item.name), directoryKey(rxDrugDetail(item)), item.generic === true]);
+const rxDrugText = text => directoryKey(String(text || "").normalize("NFKC").replace(/([0-9])\s+(?=[0-9])/g, "$1\x00"));
+const rxDrugDisplayKey = item => JSON.stringify([rxDrugText(item.name), rxDrugText(rxDrugDetail(item)), item.generic === true]);
 const RX_DRUG_AMBIGUOUS = "同名の薬があります。コードで絞り込んでください。";
 // Keep complete decimal numbers together, as in drug_catalog._text_key. Codes remain searchable in part.
-const rxDrugKey = text => directoryKey(String(text || "").normalize("NFKC").replace(/([0-9])\s+(?=[0-9])/g, "$1\x00"))
+const rxDrugKey = text => rxDrugText(text)
   .replace(/[0-9]+(?:\.[0-9]+)?/g, number =>
     "\x1e" + (number.includes(".") ? number.replace(/\.?0+$/, "") : number) + "\x1e");
 function rxAdoptedFilter(filter) {

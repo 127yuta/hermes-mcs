@@ -1738,26 +1738,26 @@ def _write_availability_update(db, body, op, ctx):
 def _write_series_create(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_series.create(db, ctx.registry, body.get("values"), actor=actor,
-                                              expected_days=body.get("expected_days"))}
+                                              allowed=ctx.allowed, expected_days=body.get("expected_days"))}
 
 
 def _write_series_update(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_series.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
-                                             expected_version=body.get("expected_version"), actor=actor)}
+                                             expected_version=body.get("expected_version"), actor=actor, allowed=ctx.allowed)}
 
 
 def _write_series_stop(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_series.stop(db, ctx.registry, _id(body.get("id")),
                                            expected_version=body.get("expected_version"), actor=actor,
-                                           expected_digest=body.get("expected_digest"))}
+                                           allowed=ctx.allowed, expected_digest=body.get("expected_digest"))}
 
 
 def _write_series_generate(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_series.generate(db, ctx.registry, _id(body.get("id")), actor=actor,
-                                               expected_version=body.get("expected_version"),
+                                               allowed=ctx.allowed, expected_version=body.get("expected_version"),
                                                expected_days=body.get("expected_days"))}
 
 
@@ -1796,7 +1796,7 @@ def _write_facility_update(db, body, op, ctx):
 
 def _write_facility_import(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_facilities.import_candidates(db, body.get("values"), actor=actor)}
+    return {"record": homecare_facilities.import_candidates(db, body.get("values"), actor=actor, allowed=ctx.allowed)}
 
 
 def _write_facility_unit_create(db, body, op, ctx):
@@ -1824,21 +1824,23 @@ def _write_facility_contact_update(db, body, op, ctx):
 def _write_round_create(db, body, op, ctx):
     actor = body.get("actor")
     return _round_answer(db, ctx.registry, homecare_rounds.create(
-        db, ctx.registry, body.get("values"), actor=actor, expected_candidates=body.get("expected_candidates")))
+        db, ctx.registry, body.get("values"), actor=actor, allowed=ctx.allowed,
+        expected_candidates=body.get("expected_candidates")))
 
 
 def _write_round_update(db, body, op, ctx):
     actor = body.get("actor")
     return _round_answer(db, ctx.registry, homecare_rounds.update(
         db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
-        actor=actor, expected_digest=body.get("expected_digest")))
+        actor=actor, allowed=ctx.allowed, expected_digest=body.get("expected_digest")))
 
 
 def _write_round_add(db, body, op, ctx):
     actor = body.get("actor")
     return _round_answer(db, ctx.registry, homecare_rounds.add(
         db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
-        actor=actor, expected_digest=body.get("expected_digest"), expected_candidates=body.get("expected_candidates")))
+        actor=actor, allowed=ctx.allowed, expected_digest=body.get("expected_digest"),
+        expected_candidates=body.get("expected_candidates")))
 
 
 def _write_round_complete(db, body, op, ctx):
@@ -1846,7 +1848,7 @@ def _write_round_complete(db, body, op, ctx):
     return {"record": homecare_rounds.set_status(db, ctx.registry, _id(body.get("id")),
                                                  "done" if op == "round.complete" else "cancelled",
                                                  expected_version=body.get("expected_version"), actor=actor,
-                                                 expected_digest=body.get("expected_digest"))}
+                                                 allowed=ctx.allowed, expected_digest=body.get("expected_digest"))}
 
 
 def _write_absence_start(db, body, op, ctx):
@@ -1880,19 +1882,19 @@ def _write_visit_batch_revert(db, body, op, ctx):
 
 def _write_residency_start(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_facilities.start_residency(db, body.get("values"), actor=actor)}
+    return {"record": homecare_facilities.start_residency(db, body.get("values"), actor=actor, allowed=ctx.allowed)}
 
 
 def _write_residency_update(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_facilities.update_residency(db, _id(body.get("id")), body.get("values"),
-                                                           expected_version=body.get("expected_version"), actor=actor)}
+                                                           expected_version=body.get("expected_version"), actor=actor, allowed=ctx.allowed)}
 
 
 def _write_residency_end(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_facilities.end_residency(db, _id(body.get("id")), body.get("ended_on"),
-                                                        expected_version=body.get("expected_version"), actor=actor)}
+                                                        expected_version=body.get("expected_version"), actor=actor, allowed=ctx.allowed)}
 
 
 def _write_followup_mark(db, body, op, ctx):

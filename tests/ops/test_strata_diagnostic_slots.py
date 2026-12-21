@@ -17,10 +17,10 @@ import local_llm
 ])
 def test_strata_slot_requirement(monkeypatch, tmp_path, case):
     monkeypatch.setattr(llm_switch, "ROOT", tmp_path)
-    model = "base" if case == "ordinary" else "synthetic"
+    model = "base" if case in {"ordinary", "no_marker"} else "synthetic"
     if case not in {"no_marker", "unmanaged_three"}:
         (tmp_path / "active").write_text(model)
-    if case != "no_profile":
+    if case not in {"no_profile", "unmanaged_three"}:
         (tmp_path / "profile.json").write_text(json.dumps({
             "qwen": "base", "inkling": "other" if case == "wrong_profile" else "synthetic",
         }))
@@ -30,7 +30,9 @@ def test_strata_slot_requirement(monkeypatch, tmp_path, case):
     if case in {"other_port", "other_three"}:
         endpoint = endpoint.replace(":8080", ":9090")
     models, slots = local_llm.probe_urls(endpoint)
-    if case == "journal_three":
+    if case == "other_three":
+        (tmp_path / "pending").touch()
+    if case in {"journal_three", "other_three"}:
         (tmp_path / "restore.json").write_text("{}")
     metadata = {
         "journal_three": {"data": [{"id": "base"}]},
@@ -87,3 +89,40 @@ def test_strata_slot_requirement(monkeypatch, tmp_path, case):
         assert not errors
     else:
         assert len(errors) == 1 and "同時処理枠" in errors[0]
+
+
+@pytest.mark.parametrize("active", [False, True])
+@pytest.mark.parametrize("marker", ["pending", "restore.json", "both"])
+def test_strata_reserved(monkeypatch, tmp_path, active, marker):
+    monkeypatch.setattr(llm_switch, "ROOT", tmp_path)
+    (tmp_path / "profile.json").write_text(json.dumps({"qwen": "base", "inkling": "synthetic"}))
+    if active:
+        (tmp_path / "active").write_text("synthetic")
+    for name in ("pending", "restore.json"):
+        if marker in {name, "both"}:
+            (tmp_path / name).touch()
+    calls = []
+
+    def request(url, method, body, timeout):
+        calls.append((url, method))
+        return 200, {}, b'{"data":[{"id":"synthetic"}]}'
+
+    monkeypatch.setattr(local_llm, "bounded_request", request)
+    errors, warnings = environment_diagnostics.check_llm({"local_llm": {"model": "base"}})
+    if marker == "pending":
+        assert not warnings and len(errors) == 1 and "切替" in errors[0]
+        assert not calls
+    else:
+        assert not errors and len(warnings) == 1 and "保留" in warnings[0] and "再同期" not in warnings[0]
+        probe = active and marker == "restore.json"
+        assert calls == ([(local_llm.probe_urls(llm_switch.ENDPOINT)[0], "GET")] if probe else [])
+    assert not (tmp_path / "lock").exists()
+
+
+@pytest.mark.parametrize("profile", ['{"qwen":"base"}', '{}', '{'])
+def test_strata_inactive_config_mismatch(monkeypatch, tmp_path, profile):
+    monkeypatch.setattr(llm_switch, "ROOT", tmp_path)
+    (tmp_path / "profile.json").write_text(profile)
+    monkeypatch.setattr(local_llm, "bounded_request", lambda *args: pytest.fail("unexpected probe"))
+    errors, warnings = environment_diagnostics.check_llm({"local_llm": {"model": "synthetic"}})
+    assert not warnings and len(errors) == 1 and "local_llm.model" in errors[0] and "qwen" in errors[0]

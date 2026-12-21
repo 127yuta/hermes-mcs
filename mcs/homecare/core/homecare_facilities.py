@@ -238,12 +238,13 @@ def _overlaps_residency(db, patient_id, started_on, ended_on=None, *, own=None):
                       (patient_id, own, started_on, ended_on, ended_on)).fetchone() is not None
 
 
-def start_residency_tx(db, values, *, actor):
+def start_residency_tx(db, values, *, actor, allowed=None):
     """The checked residency start inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("residency write outside transaction")
     records.require_actor(db, actor)
     row = _clean_residency(values)
+    links.require_patient_scope(db, row["patient_id"], allowed)
     records.get(db, "patient", row["patient_id"])
     if not require_facility(db, row["facility_id"])["active"]:
         raise records.InvalidFields(["facility_id"])
@@ -264,10 +265,10 @@ def start_residency_tx(db, values, *, actor):
     return created
 
 
-def start_residency(db, values, *, actor):
+def start_residency(db, values, *, actor, allowed=None):
     """Place a patient in a facility (and optionally a unit) from a day on; one residency at a time."""
     with homecare_store.transaction(db):
-        return start_residency_tx(db, values, actor=actor)
+        return start_residency_tx(db, values, actor=actor, allowed=allowed)
 
 
 def _prefix(strings):
@@ -317,7 +318,7 @@ def candidates(db, *, patients=None):
     return sorted(answer, key=lambda group: (-len(group["patients"]), group["address"]))
 
 
-def import_candidates(db, values, *, actor):
+def import_candidates(db, values, *, actor, allowed=None):
     """Create one reviewed facility, optional unit and its residency rows in one transaction, audited as one import."""
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
@@ -363,6 +364,7 @@ def import_candidates(db, values, *, actor):
         records.require_actor(db, actor)
         keys = set()
         for item in cleaned:
+            links.require_patient_scope(db, item["patient_id"], allowed)
             patient = records.get(db, "patient", item["patient_id"])
             if patient["patient_id"] in versions and patient["version"] != versions[patient["patient_id"]]:
                 raise homecare_store.Conflict("version_conflict")
@@ -395,7 +397,7 @@ def _resident_conflict(patient_id):
     return conflict
 
 
-def update_residency(db, residency_id, values, *, expected_version, actor):
+def update_residency(db, residency_id, values, *, expected_version, actor, allowed=None):
     """Edit a resident's unit, room, round order, start day or note; facility moves stay end/start operations."""
     if not isinstance(values, dict) or type(expected_version) is not int:
         raise records.InvalidFields(["values"])
@@ -407,6 +409,7 @@ def update_residency(db, residency_id, values, *, expected_version, actor):
         if before is None:
             raise ValueError("not_found")
         before = dict(before)
+        links.require_patient_scope(db, before["patient_id"], allowed)
         if before["version"] != expected_version:
             raise homecare_store.Conflict("version_conflict")
         merged = {field: before[field] for field in fields} | values
@@ -441,7 +444,7 @@ def update_residency(db, residency_id, values, *, expected_version, actor):
     return after
 
 
-def end_residency(db, residency_id, ended_on, *, expected_version, actor):
+def end_residency(db, residency_id, ended_on, *, expected_version, actor, allowed=None):
     """Close an open residency on its last day of residence, never before it started, with a version check."""
     if not records.calendar_date(ended_on):
         raise records.InvalidFields(["ended_on"])
@@ -455,6 +458,7 @@ def end_residency(db, residency_id, ended_on, *, expected_version, actor):
         if before is None:
             raise ValueError("not_found")
         before = dict(before)
+        links.require_patient_scope(db, before["patient_id"], allowed)
         if before["version"] != expected_version:
             raise homecare_store.Conflict("version_conflict")
         if before["ended_on"] is not None:
@@ -577,9 +581,8 @@ def list_facilities(db, *, today=None, patients=None):
     """Every facility with units, contacts, the counts resident and absent on ``today``, residencies not yet ended
     and ``next_round``, the next planned round from ``today`` on (None when none is planned).
 
-    ``patients`` limits the residencies and both counts to those patients — None includes all patients,
-    an empty scope none — so a restricted launch never reads another patient here and the counts
-    stay consistent with the rows it can see (#1206)."""
+    ``patients`` limits the residencies, both counts and the next round to visible patients.
+    None includes the entire office, including rounds without members (#1206)."""
     today = today or visits.site_today()
     absent_on = ("EXISTS (SELECT 1 FROM patient_absences a WHERE a.patient_id=r.patient_id AND a.started_on<=? "
                  "AND (a.ended_on IS NULL OR a.ended_on>=?))")
@@ -608,12 +611,15 @@ def list_facilities(db, *, today=None, patients=None):
     for row in db.execute("SELECT * FROM facility_contacts WHERE active=1 ORDER BY role,time_band,name,contact_id"):
         contacts.setdefault(row["facility_id"], []).append(dict(row))
     # The next facility visit is the earliest planned round from today on; a past unfinished plan is not next.
+    visit_clause, visit_values = links.patients_clause(patients, "v.patient_id")
+    visible = (f" AND EXISTS (SELECT 1 FROM visits v WHERE v.round_id=r.round_id{visit_clause})"
+               if patients is not None else "")
     rounds = {row["facility_id"]: dict(row) for row in db.execute(
         "SELECT facility_id,round_id,round_date,start_time,unit_name FROM (SELECT r.facility_id,r.round_id,r.round_date,"
         "r.start_time,u.name AS unit_name,ROW_NUMBER() OVER (PARTITION BY r.facility_id ORDER BY r.round_date,"
         "r.start_time IS NULL,r.start_time,r.round_id) AS n FROM visit_rounds r "
-        "LEFT JOIN facility_units u ON u.unit_id=r.unit_id WHERE r.status='planned' AND r.round_date>=?) WHERE n=1",
-        (today,))}
+        "LEFT JOIN facility_units u ON u.unit_id=r.unit_id WHERE r.status='planned' AND r.round_date>=?"
+        f"{visible}) WHERE n=1", (today,) + visit_values)}
     return [{**row, "units": units.get(row["facility_id"], []),
              "residencies": stays.get(row["facility_id"], []),
              "contacts": contacts.get(row["facility_id"], []),

@@ -2,6 +2,10 @@
 // A directory is cheap to open. Only the selected facility and task get controls or start requests.
 const facilityRef = facility => ["施設", `${facility.name}（施設ID ${facility.facility_id}）`];
 
+function facilityResidentCount(count) {
+  return Number.isSafeInteger(count) && count >= 0 ? `${count}人` : "人数未取得";
+}
+
 function availableFacility(facility) {
   if (hc.scope === "all") return facility;
   const stays = scopedRows(facility.residencies, "patient");
@@ -47,7 +51,7 @@ async function showFacilities(selected = null, section = "") {
     let register;
     const patients = () => register ??= api("hc/patients").then(data => {
       if (!Array.isArray(data.items)) throw new Error("患者一覧の形式を確認できませんでした。");
-      return scopedRows(data.items, "patient");
+      return scopedRows(data.items, "patient").filter(row => row.in_launch_scope !== false);
     }).catch(error => { register = null; throw error; });
     const tools = el("div", null, "facility-tools");
     const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "施設名・住所・ユニット",
@@ -57,16 +61,18 @@ async function showFacilities(selected = null, section = "") {
     const sortPick = pickList(FACILITY_SORTS.map(([key, label]) => [key, label]));
     sortPick.setAttribute("aria-label", "施設の並び");
     sortPick.value = FACILITY_SORTS.some(([key]) => key === hc.facilitySort) ? hc.facilitySort : "name";
-    tools.append(search, sortPick);
+    tools.append(search);
     host.replaceChildren(tools);
     const add = adder("施設を登録", () => facilityForm(null, record => showFacilities(record.facility_id)));
-    if (hc.scope === "all") {
-      const group = adder("同じ住所の患者から登録", facilitySuggestions);
-      tools.append(add.button, group.button);
+    const group = hc.scope === "all" ? adder("同じ住所の患者から登録", facilitySuggestions) : null;
+    const options = group ? boardTools("並べ替え・登録", sortPick, group.button) : boardTools("並べ替え", sortPick);
+    if (group) {
+      tools.append(add.button);
       host.append(add.area, group.area);
     } else {
       host.append(el("p", "選択した範囲の患者と入居先を表示しています。施設の新規登録や施設全体の変更は、範囲の「全体」から行えます。", "hc-quiet"));
     }
+    tools.append(options);
     host.append(count, list);
     const rows = facilities.map((facility, index) => {
       const current = opening === facility.facility_id || (opening == null && facilities.length === 1);
@@ -78,6 +84,7 @@ async function showFacilities(selected = null, section = "") {
     });
     const arrange = () => {
       hc.facilitySort = sortPick.value;
+      setBoardToolsActive(options, sortPick.value !== "name");
       const ranked = sortFacilityRows(rows, sortPick.value);
       if (ranked.every((row, i) => list.children[i] === row.card)) return;
       // Moving a card must not drop the reader's place in it.
@@ -162,7 +169,7 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
   const away = facility.residencies.filter(stay => stay.absence_kind && stay.started_on <= siteToday());
   const head = el("summary", null, "facility-heading", label);
   if (facility.address) head.append(el("span", facility.address, "facility-address"));
-  const counts = el("div", null, "facility-counts", el("span", `入居中 ${facility.residents}人`));
+  const counts = el("div", null, "facility-counts", el("span", `入居中 ${facilityResidentCount(facility.residents)}`));
   if (facility.absent) counts.append(chip(`今日不在 ${facility.absent}人`, "warn"));
   const future = facility.residencies.filter(stay => stay.started_on > siteToday()).length;
   if (future) counts.append(chip(`入居予定 ${future}件`));
@@ -296,7 +303,7 @@ function facilityOpenKinds(open) {
   return nodes;
 }
 function facilityUnitSummary(unit, computed) {
-  const parts = [`入居 ${unit.residents}人`];
+  const parts = [`入居 ${facilityResidentCount(unit.residents)}`];
   if (computed === false) parts.push("確認項目 未集計");
   // Like the directory: no "なし" while someone in the unit could not be counted.
   else if (unit.waiting_people) parts.push(`確認項目あり ${unit.waiting_people}人（${unit.waiting}件）`);
@@ -392,7 +399,7 @@ function facilityBoardView(data, facility = null) {
   const computed = data.open_computed !== false;
   const place = facilityPlace(), id = data.facility?.facility_id;
   const kept = place.board?.facility_id === id ? place.board : null;
-  const unitPick = pickList([["", `すべてのユニット　${rows.length}人`], ...units.map(unit => [String(unit.unit_id ?? "none"), `${unit.name}　${unit.residents}人`])]);
+  const unitPick = pickList([["", `すべてのユニット　${rows.length}人`], ...units.map(unit => [String(unit.unit_id ?? "none"), `${unit.name}　${facilityResidentCount(unit.residents)}`])]);
   unitPick.setAttribute("aria-label", "表示するユニット");
   const waitingPick = pickList([["all", "全員"], ["waiting", "確認項目あり"], ["urgent", `${itemKindLabel("urgent")}あり`]]);
   waitingPick.setAttribute("aria-label", "確認項目で絞り込み");

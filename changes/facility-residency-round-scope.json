@@ -1,0 +1,17 @@
+{
+  "category": "security",
+  "title": "入退居と巡回で、表示できる患者だけを扱うよう修正",
+  "summary": "閲覧範囲を限定してケアボードを開いた場合、入居者の登録候補と次回の巡回には、その範囲の患者だけが反映されます。一部の患者しか表示できない巡回は、一括で変更、完了、取消できません。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "一括入居、入退居の編集、巡回の登録と追加、通信切断後の再送でも患者と部屋の対応を確認します。",
+    "事業所全体での操作と、巡回登録前に名簿全体の変更を検出する仕組みは維持します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_facilities.py",
+    "mcs/homecare/core/homecare_rounds.py",
+    "mcs/homecare/core/homecare_write_requests.py",
+    "mcs/views/local_chat/facilities.js"
+  ]
+}

@@ -15,6 +15,27 @@ function closeAccountMenu(restore = false) {
 function closeViewerMenu(restore = false) {
   return closeDetailsMenu($("viewer-tools"), restore);
 }
+// Only the frame changes. Keep the selected patient, drafts, filters and scroll containers mounted.
+shell.setReading = expanded => {
+  if (document.body.classList.contains("board-reading") === expanded) return;
+  const button = $("board-expand");
+  document.body.classList.toggle("board-reading", expanded);
+  button.title = expanded ? "元の表示に戻す" : "本文の表示領域を広げる";
+  button.setAttribute("aria-label", button.title);
+  button.replaceChildren(icon(expanded ? "restore" : "expand"), el("span", expanded ? "戻す" : "広げる"));
+};
+$("board-expand").onclick = () => {
+  const page = document.scrollingElement, panel = $("timeline-panel");
+  const scrolls = page && scroller() === page && page.scrollTop > 0;
+  const position = () => panel.getBoundingClientRect().top - patientHeadingHeight();
+  const before = scrolls ? position() : null;
+  const anchor = document.body.dataset.mode === "chats" ? null : readingAnchor();
+  shell.setReading(!document.body.classList.contains("board-reading"));
+  shell.fitReadingArea?.();
+  if (anchor) restoreReadingAnchor(anchor);
+  else if (scrolls && scroller() === page) page.scrollTop += position() - before;
+  $("board-expand").focus({preventScroll: true});
+};
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
   if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
@@ -22,7 +43,9 @@ document.addEventListener("keydown", event => {
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
   if (document.body.classList.contains("list-open")) shell.openList(false);
   else if ($("detail").classList.contains("open")) closeDetailByReader();
-  else if (typeof chatEscape === "function") chatEscape(event);
+  else if (typeof chatEscape === "function" && chatEscape(event)) return;
+  else if (document.body.classList.contains("board-reading") && !document.querySelector('dialog[open], [aria-modal="true"]')
+      && !event.target.closest("input, textarea, select, [contenteditable], [role=listbox]")) $("board-expand").click();
 });
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();
@@ -151,9 +174,10 @@ if (globalThis.ResizeObserver) {
     const navHeight = $("hc-modes").offsetHeight, heading = $("page-head").offsetHeight;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
     const tabs = sub.querySelector(".patient-tabs");
-    if (tabs && tabs.scrollWidth > tabs.clientWidth) {
-      const selected = tabs.querySelector(":focus") || tabs.querySelector("[aria-selected=true]");
-      if (selected) revealTab(tabs, selected, 8);
+    for (const strip of [tabs, $("timeline-panel").querySelector(".profile-tabs")]) {
+      if (!strip || strip.scrollWidth <= strip.clientWidth) continue;
+      const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");
+      if (selected) revealTab(strip, selected, 8);
     }
     // Keep just the patient tabs below the name. The demographics above them
     // can scroll away, and short windows need space to read more than a few lines.

@@ -2377,6 +2377,50 @@ def test_priority_review_marker_is_not_carried_into_a_reseed(store):
     assert 'priority_review' not in reseeded
 
 
+@pytest.mark.parametrize('slow_stage', ['stub', 'active', 'plan'])
+def test_priority_timeouts_leave_time_for_bulk_on_each_pass(store, monkeypatch, slow_stage):
+    for mid in range(1, 7):
+        _save(store, mid)
+    clock = SimpleNamespace(now=100)
+    monkeypatch.setattr(semantic_reprocess, 'time',
+                        SimpleNamespace(time=time.time, monotonic=lambda: clock.now))
+    searches, plans = [], []
+    original_plan = semantic_reprocess._reprocess_row_plan
+
+    def search(db, limit, generation, deadline, query=None):
+        searches.append(deadline)
+        stage = 'stub' if query is not None else 'active'
+        if stage == slow_stage or clock.now >= deadline:
+            clock.now = deadline
+            return [], 'deadline'
+        if slow_stage == 'plan' and stage == 'active':
+            return [dict(project_id=1, message_id=mid, parent_id=None) for mid in (6, 5)], None
+        return [], None
+
+    def plan(ledger, row, *args):
+        deadline = args[-1]
+        plans.append((row['message_id'], deadline))
+        if row['message_id'] > 4:
+            clock.now = deadline
+            return 'held', ('old', None, ['legacy_registry']), ['legacy_registry']
+        return original_plan(ledger, row, *args)
+
+    monkeypatch.setattr(semantic_reprocess, '_priority_reprocess_rows', search)
+    monkeypatch.setattr(semantic_reprocess, '_reprocess_row_plan', plan)
+    cfg = _cfg(loop_mode="off", reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    for cursor in (2, 4):
+        start = clock.now
+        report = _replay(store, cfg, limit=2, deadline=start + 10)
+        assert report['cursor'] == cursor
+        assert not report.get('priority_processed')
+        assert report['priority_scan']['status'] == 'deadline'
+        assert searches == [start + 5, start + 5]
+        expected = [(6, start + 5)] if slow_stage == 'plan' else []
+        assert plans == expected + [(cursor - 1, start + 10), (cursor, start + 10)]
+        searches.clear()
+        plans.clear()
+
+
 def test_priority_scan_skip_is_recorded(store, monkeypatch):
     _save(store, 1)
     uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)

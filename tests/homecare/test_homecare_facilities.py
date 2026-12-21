@@ -678,6 +678,8 @@ def test_the_facility_list_names_the_next_planned_round_from_today_on(db):
     assert {key: listed[facility]["next_round"][key] for key in ("round_date", "start_time", "unit_name")} == {
         "round_date": "2026-06-20", "start_time": "09:00", "unit_name": "北棟"}
     assert listed[other]["next_round"] is None
+    restricted = facilities.list_facilities(db, today=TODAY, patients={1})
+    assert all(row["next_round"] is None for row in restricted)
 
 
 def test_schedule_uses_visit_day_and_only_visible_patients(db):

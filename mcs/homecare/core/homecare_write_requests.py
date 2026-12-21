@@ -81,6 +81,16 @@ def once(db, op, body, run, *, staff_id=None, allowed=None):
                 raise ValueError("project_not_allowed")
             if op == "visit.create":
                 links.require_patient_scope(db, answer["record"]["patient_id"], allowed)
+            if op == "series.create":
+                links.require_params_in_scope(db, allowed, body.get("values"))
+            if op == "round.create" and allowed is not None:
+                # Check the original reply, including residents skipped at creation.
+                # The current round may no longer contain those visits or residents.
+                record = answer["record"]
+                patients = links.in_scope_patient_ids(db, allowed)
+                for rows in (record["visits"], record["skipped"], record["absent"], answer["warnings"]):
+                    if any(row["patient_id"] not in patients for row in rows if "patient_id" in row):
+                        raise ValueError("project_not_allowed")
             return answer
         if op in DATED_MODULE_OPS:
             # Once a receipt is pruned, even a browser clock ahead by the maximum skew must

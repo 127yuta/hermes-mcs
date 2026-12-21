@@ -12,22 +12,24 @@ import collection_diagnostics
 import command_drain
 import maintenance
 import run_snapshot_gate
+import snapshots
 import writer_lock
 from ledger import Ledger
 from mcs_util import CONF_PATH, DB, HOME, load_config
-from run_stage_budget import _run_stage
+from run_stage_budget import RUN_DEADLINE_S, _run_stage
 from writer_lock import RUN_LOCK, UPDATE_MARKER_NAME
 
 # canonical run-lock path lives in writer_lock; the command worker yields
 # and retakes the same lock the entry point acquired
 LOCKFILE = RUN_LOCK
 
-# A commands snapshot releases the writer lock for the copy and validation,
-# so that slow work need not fit the collection run's 8-minute budget. Keep a
-# separate finite bound: large ledgers can exceed the copy+verify+reacquire
-# time that fits inside the collection deadline, while a wedged child still
-# cannot run forever.
-SNAPSHOT_PUBLISH_WINDOW_S = 900.0
+# The independent publisher releases the writer for the copy and validation.
+# A long copy must not consume the validator's budget, and a collection that
+# started during verification can hold the writer for a full tick.
+SNAPSHOT_REACQUIRE_S = RUN_DEADLINE_S
+SNAPSHOT_PUBLISH_WINDOW_S = (snapshots.SNAPSHOT_COPY_LIMIT_S + snapshots.SNAPSHOT_VERIFY_TIMEOUT_S
+                             + snapshots.SNAPSHOT_VERIFY_EXTRA_MAX_S + SNAPSHOT_REACQUIRE_S
+                             + snapshots.SNAPSHOT_WORK_TAIL_S)
 
 
 def commands_idle() -> bool:
@@ -203,14 +205,14 @@ def _snapshot_result(ledger, result, state, dirty):
     result["snapshot"] = state is not None and state != "retry_deferred"
     result["snapshot_state"] = state
     if state == "retry_deferred":
-        import snapshots
         timing = snapshots.last_timing()
         result["snapshot_retry_reason"] = timing.get("retry_reason")
         result["snapshot_retry_after_s"] = timing.get("retry_after_s")
-    elif state == "published" and dirty:
-        notify_cards.clear_snapshot_dirty(ledger, dirty)
+    elif state == "published":
+        result["snapshot_timing"] = snapshots.last_timing()
+        if dirty:
+            notify_cards.clear_snapshot_dirty(ledger, dirty)
     elif state is None:
-        import snapshots
         result["snapshot_failure"] = snapshots.last_failure()
         result["ok"] = False
         result["errors"].append("snapshot_publish_failed")
@@ -231,11 +233,12 @@ def _publish_snapshot(ledger, lock, deadline):
         state = maintenance.refresh_snapshot(
             DB, dirty=bool(dirty), deadline=deadline, commands_retry=True,
             verification_context=run_snapshot_gate._verification_context_factory(
-                ledger, lock.fd, gate_state, db_baseline))
+                ledger, lock.fd, gate_state, db_baseline, reacquire_s=SNAPSHOT_REACQUIRE_S))
         _snapshot_result(ledger, result, state, dirty)
+        if state == "published" and "reacquire_s" in gate_state:
+            result["snapshot_timing"]["reacquire_s"] = gate_state["reacquire_s"]
     except run_snapshot_gate._SnapshotGateUnverified as error:
         run_snapshot_gate._record_gate_failure(result, gate_state)
-        import snapshots
         failure = snapshots.last_failure()
         if (gate_state.get("reason") == "run_lock_timeout"
                 and isinstance(error.__cause__, writer_lock.RunLockLost)

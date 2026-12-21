@@ -281,10 +281,15 @@ def search_page(cfg, query, *, limit=20, preferred=None, exclude=frozenset(),
     return page
 
 
+def preserve_number_gaps(name: str) -> str:
+    """Protect separate numbers before folding whitespace in a catalog name or label."""
+    name = unicodedata.normalize("NFKC", name)
+    return _NUMBER_BREAK.sub(lambda m: "\x00" if m[0].isspace() else m[0], name)
+
+
 def exact_name_key(name: str) -> str:
     """Keep numeric whitespace boundaries without relaxing punctuation for CSV adoption."""
-    name = unicodedata.normalize("NFKC", name)
-    return search_fold(_NUMBER_BREAK.sub(lambda m: "\x00" if m[0].isspace() else m[0], name))
+    return search_fold(preserve_number_gaps(name))
 
 
 def lookup_names(cfg, names) -> dict:

@@ -122,7 +122,6 @@ function drugPicker(row, name, line) {
     // Keep a recorded amount and its unit together when changing products.
     // Doses typed before picking a drug still get that drug's missing unit.
     if (row.masterUnitFilled && !row.hasAmount()) unit.value = "";
-    row.setMasterUnit(item.unit);
     code.value = next;
     system.value = RX_CODE_SYSTEMS[item.code_system] ? item.code_system : "";
     row.dataset.code = next;
@@ -130,6 +129,7 @@ function drugPicker(row, name, line) {
     row.dataset.name = item.name || "";
     row.dataset.form = item.form_code == null ? "" : String(item.form_code);
     row.dataset.adopted = item.adopted === true ? "1" : item.adopted === false ? "0" : "";
+    row.setMasterUnit(item.unit);
     showEntry();
     close();
     row.refreshMarks();
@@ -179,7 +179,10 @@ function drugPicker(row, name, line) {
     const query = name.value.trim();
     if (!event?.rxFilled && query && query === searchFor && (timer || pending || choices.children.length)) return;
     if (row.dataset.name && query !== row.dataset.name) select({});
-    else if (!row.dataset.name && row.dataset.code) row.dataset.name = name.value.trim();
+    else if (!row.dataset.name && row.dataset.code) {
+      row.dataset.name = query;
+      row.syncUnit();
+    }
     else close();
     if (!row.dataset.code && !system.value && !event?.rxFilled) showEntry();
     if (event?.rxFilled || !query || row.dataset.code) return;
@@ -431,12 +434,15 @@ function rxLineRow(line = {}) {
   // Keep the last accepted basis on the medicine through a blank form, move or undo.
   let acceptedForm = "", pendingChange = "";
   const currentUnit = () => unit.value.trim().normalize("NFKC");
+  // A dose cannot be confirmed between clearing the previous medicine and choosing its replacement.
+  const canConfirm = () => Boolean(name.value.trim() && system.value && code.value.trim() && currentUnit());
   let acceptedUnit = currentUnit();
   const amountWarning = () => {
     const changedUnit = acceptedUnit && row.hasAmount() && currentUnit() !== acceptedUnit;
     const changedForm = row.epForm && acceptedForm && row.epForm !== acceptedForm;
     changed.textContent = pendingChange || (changedUnit ? "単位を変更" : "") || (changedForm ? "剤形を変更" : "");
     check.hidden = !changed.textContent;
+    confirm.disabled = !canConfirm();
     row.amountCheck = check.hidden ? null : confirm;
   };
   row.checkAmount = reason => {
@@ -449,7 +455,7 @@ function rxLineRow(line = {}) {
     amountWarning();
   };
   confirm.onclick = () => {
-    if (!currentUnit()) return;
+    if (!canConfirm()) return;
     acceptedUnit = currentUnit();
     pendingChange = "";
     if (row.epForm) acceptedForm = row.epForm;

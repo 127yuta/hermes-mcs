@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "処方の薬品を入れ替えたときの用量と用法の確認漏れを修正",
+  "summary": "薬品名が空欄の間は用量の確認を確定できません。最後の薬品を別の剤へ移した後、残った用法で新しい薬品を登録する際にも確認を求めます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "剤を分ける、移す、元に戻す操作で、空欄にして保存した終了日を再計算しません。計算途中だった終了日は計算を引き継ぎます。",
+    "医薬品の候補は、規格の数字の間にある空白を保って同名かどうかを判定します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_drugs.js",
+    "mcs/homecare/pharmacy/pharmacy_drug_search.py",
+    "mcs/medications/drug_catalog.py"
+  ]
+}

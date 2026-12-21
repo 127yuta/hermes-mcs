@@ -306,7 +306,11 @@ function mountNotificationsTab(container) {
   const modeWrap = el("div", null, "chips");
   const modeBtns = new Map();
 
+  const hasFilter = () => collabState.notifFilter !== "all" || Boolean(collabState.notifCategory)
+    || Boolean(collabState.notifSeverity) || Boolean(collabState.notifQuery.trim())
+    || collabState.notifSort !== "newest";
   const syncToolbarState = () => {
+    setBoardToolsActive(tools, hasFilter());
     for (const [mode, btn] of modeBtns.entries()) {
       const active = collabState.notifFilter === mode;
       btn.className = active ? "chip chip-info" : "chip chip-muted";
@@ -390,11 +394,12 @@ function mountNotificationsTab(container) {
   prefsToggle.title = "通知設定";
   prefsToggle.setAttribute("aria-expanded", String(collabState.notifShowPrefs));
   if (notifState.onDuty) filterBar.append(chip("現在当番中", "info"));
-  filterBar.append(modeWrap,
+  const tools = boardTools("絞込み", modeWrap,
     el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect),
     el("label", null, "collab-inline-select", el("span", "重要度", "sr-only"), sevSelect),
-    el("label", null, "collab-inline-select", sortSelect),
-    readAllBtn, prefsToggle);
+    el("label", null, "collab-inline-select", sortSelect));
+  filterBar.append(tools, readAllBtn, prefsToggle);
+  syncToolbarState();
 
   const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
   filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」には隠した通知が並び、そこから一覧へ戻せます。"));
@@ -402,6 +407,7 @@ function mountNotificationsTab(container) {
   const urgent = urgentPin(() => {
     sortSelect.value = "severity";
     sortSelect.onchange();
+    tools.open = true;
     sortSelect.focus({preventScroll: true});
   });
   container.replaceChildren(filterBar, prefsSlot, search.form, filterMeta, urgent, listBox);
@@ -499,9 +505,7 @@ function mountNotificationsTab(container) {
       collabState.notifNextBefore = data.next_before || null;
 
       const filteredCount = () => `絞り込み表示中（${collabState.notifItems.length}${collabState.notifNextBefore ? "+" : ""}件）`;
-      const hasFilter = collabState.notifFilter !== "all" || Boolean(collabState.notifCategory)
-        || Boolean(collabState.notifSeverity) || Boolean(collabState.notifQuery.trim());
-      if (hasFilter) {
+      if (hasFilter()) {
         filterMeta.hidden = false;
         filterMeta.replaceChildren(
           el("span", filteredCount(), "hc-quiet"),
@@ -512,10 +516,12 @@ function mountNotificationsTab(container) {
               collabState.notifCategory = "";
               collabState.notifSeverity = "";
               collabState.notifQuery = "";
+              collabState.notifSort = sortSelect.value = "newest";
               catSelect.value = "";
               sevSelect.value = "";
               search.input.value = "";
               changeFilter();
+              search.input.focus({preventScroll: true});
             },
           }),
         );

@@ -998,7 +998,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   }
   const submit = async () => {
     if (busy || save.disabled) {if (held()) message.textContent = nextText.textContent; return;}
-    if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
+    if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     const actor = hc.actor;
     const active = rxConflictScope(form, patientId);
     menu.close(false);

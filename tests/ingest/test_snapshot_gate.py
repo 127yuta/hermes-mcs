@@ -1126,13 +1126,63 @@ def test_snapshot_worker_urgent_change_still_publishes_through_the_gate(tmp_path
         db.close()
 
 
+@pytest.mark.parametrize(("setup_s", "copy_s"), [(0, 500), (60, 715)])
+def test_background_publication_preserves_verify_time_after_slow_copy(
+        tmp_path, monkeypatch, capsys, setup_s, copy_s):
+    """A long but valid copy used to leave only 220 s for a 260 s check."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    original = snapshots._prepare_in_child
+    validate = snapshots._valid_snapshot_candidate
+    transport = writer_lock.unlocked_transport
+    elapsed = 0
+    waits = []
+    monkeypatch.setattr(snapshots, "monotonic", lambda: time.monotonic() + elapsed)
+
+    def delayed(source, tmp, deadline, fence, state):
+        nonlocal elapsed
+        assert 0 < deadline - snapshots.monotonic() <= 720
+        ok = original(source, tmp, deadline, fence, state)
+        elapsed += copy_s
+        return ok
+
+    def checking(path, **kwargs):
+        nonlocal elapsed
+        assert 260 < kwargs["deadline"] - snapshots.monotonic() <= 330
+        assert kwargs["deadline"] + run_stage_budget.RUN_DEADLINE_S + snapshots.SNAPSHOT_WORK_TAIL_S <= outer
+        ok = validate(path, **kwargs)
+        elapsed += 260
+        return ok
+
+    def record_wait(*args, **kwargs):
+        waits.append(kwargs.get("wait_s"))
+        return transport(*args, **kwargs)
+
+    monkeypatch.setattr(snapshots, "_prepare_in_child", delayed)
+    monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", checking)
+    monkeypatch.setattr(writer_lock, "unlocked_transport", record_wait)
+    try:
+        db.save_messages([_message(2, body="合成の新着")], project_id=1,
+                         notify={"source": "test"}, notify_all_new=True)
+        outer = time.monotonic() + run_command_modes.SNAPSHOT_PUBLISH_WINDOW_S - setup_s
+        code = run_command_modes._snapshot_only(fd, outer)
+        out = json.loads(capsys.readouterr().out)
+        assert code == 0 and out["snapshot_state"] == "published"
+        assert copies == [True] and waits == [run_stage_budget.RUN_DEADLINE_S]
+        timing = out["snapshot_timing"]
+        assert timing["copy_s"] >= copy_s and timing["verify_s"] >= 260 and timing["reacquire_s"] >= 0
+        with closing(sqlite3.connect(_dest())) as published:
+            assert published.execute("SELECT 1 FROM messages WHERE message_id=2").fetchone()
+    finally:
+        db.close()
+
+
 def test_snapshot_worker_urgent_publish_losing_the_lock_to_a_tick_is_a_deferral(
         tmp_path, monkeypatch, capsys):
     """A tick holding the released lock past the bounded reacquire: no write,
     the dirty mark stays, the result is a deferral and not a failure."""
     db, fd, copies = _commands_env(tmp_path, monkeypatch)
     probe = _probe(tmp_path)
-    monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 0.05)
+    monkeypatch.setattr(run_command_modes, "SNAPSHOT_REACQUIRE_S", 0.05)
     original = snapshots._valid_snapshot_candidate
 
     def validating(*args, **kwargs):
@@ -1197,7 +1247,7 @@ def test_snapshot_worker_copy_failure_that_also_loses_the_lock_stays_an_error(
     the run fails, reports the copy failure and writes nothing."""
     db, fd, copies = _commands_env(tmp_path, monkeypatch)
     probe = _probe(tmp_path)
-    monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 0.05)
+    monkeypatch.setattr(run_command_modes, "SNAPSHOT_REACQUIRE_S", 0.05)
 
     def failing_copy(*args, **kwargs):
         fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another run holds it
@@ -1230,7 +1280,7 @@ def _urgent_publish_losing_the_lock(tmp_path, monkeypatch, capsys, validating):
     while another run holds the released lock past the bounded reacquire."""
     db, fd, copies = _commands_env(tmp_path, monkeypatch)
     probe = _probe(tmp_path)
-    monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 0.05)
+    monkeypatch.setattr(run_command_modes, "SNAPSHOT_REACQUIRE_S", 0.05)
     original = snapshots._valid_snapshot_candidate
 
     def holding(*args, **kwargs):
@@ -1430,3 +1480,58 @@ def test_deferred_commands_publish_waits_the_retry_cooldown(tmp_path, monkeypatc
         assert spawned == [True, True]
     finally:
         db.close()
+
+
+def test_chat_arrival_publishes_before_interval_without_dirty(tmp_path, monkeypatch, capsys):
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(maintenance, "SNAPSHOT_MIN_INTERVAL_S", 900)
+    try:
+        db.save_messages([_message(2, body="合成の履歴")])
+        assert maintenance.refresh_snapshot(run_check.DB) == "deferred"
+        db.save_messages([_message(3, body="合成の新着")], project_id=1,
+                         notify={"source": "test"}, notify_all_new=True)
+        assert maintenance.commands_publish_due(run_check.DB, dirty=False)
+        code, out = _snapshot_run(fd, capsys)
+        assert code == 0 and out["snapshot_state"] == "published"
+        assert copies == [True]
+        with closing(sqlite3.connect(_dest())) as published:
+            assert published.execute("SELECT 1 FROM messages WHERE message_id=3").fetchone()
+        assert not maintenance.commands_publish_due(run_check.DB, dirty=False)
+    finally:
+        db.close()
+
+
+def test_chat_marker_legacy_rollback_and_retry(tmp_path):
+    path = str(tmp_path / "synthetic.db")
+    with closing(sqlite3.connect(path)) as con:
+        con.execute("CREATE TABLE notify_outbox(id INTEGER PRIMARY KEY)")
+        assert maintenance.CHAT_ARRIVAL_KEY not in maintenance._content_signature(path)
+        con.execute("ALTER TABLE notify_outbox ADD COLUMN kind TEXT")
+        con.execute("ALTER TABLE notify_outbox ADD COLUMN payload TEXT")
+        with con:
+            con.executemany("INSERT INTO notify_outbox(kind, payload) VALUES(?, ?)", [
+                ("new_messages", '{"source":"unread","message_ids":[1]}'), ("signal", "{}")])
+        sig = maintenance._content_signature(path)
+        legacy = dict(sig)
+        assert legacy.pop(maintenance.CHAT_ARRIVAL_KEY) == 1
+        assert maintenance._rows_appended_only(legacy, sig)
+        assert not maintenance._chat_arrived(legacy, sig)
+        retry = {"commands_retry": {"failed_sig": sig, "source_identity": maintenance._source_identity(path),
+                                    "failed_at": 100}}
+        assert maintenance._commands_retry_wait(retry, sig, path, 101) > 0
+        with con:
+            con.executemany("INSERT INTO notify_outbox(kind,payload) VALUES('new_messages',?)", [
+                ('{"source":"unread","rescue_of":1,"message_ids":[1]}',),
+                ('{"message_ids":[1]}',), ('{"message_ids":[1],"batch":true}',), ('invalid',)])
+        repeat = maintenance._content_signature(path)
+        assert not maintenance._chat_arrived(sig, repeat)
+        assert maintenance._commands_retry_wait(retry, repeat, path, 101) > 0
+        with con:
+            con.execute("INSERT INTO notify_outbox(kind,payload) VALUES('new_messages',?)",
+                        ('{"source":"reply_job","message_ids":[3]}',))
+        newer = maintenance._content_signature(path)
+        assert maintenance._chat_arrived(legacy, newer)
+        assert not maintenance._rows_appended_only(sig, newer)
+        assert maintenance._commands_retry_wait(retry, newer, path, 101) is None
+        assert not maintenance._chat_arrived(newer, sig)
+        assert not maintenance._rows_appended_only(newer, sig)

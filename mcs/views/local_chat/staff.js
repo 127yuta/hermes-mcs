@@ -172,7 +172,8 @@ function renderStaffDirectory(root, task, refresh, directory) {
   const status = pickList([["all", "全員"], ["active", "在籍中"], ["admin", "在籍中の管理者"], ["ended", "退職"]]);
   search.value = directory.query;
   status.value = directory.status; status.setAttribute("aria-label", "職員の絞り込み");
-  const tools = el("div", null, "staff-tools", search, status);
+  const filters = boardTools("絞込み", status);
+  const tools = el("div", null, "staff-tools", search);
   root.replaceChildren(tools);
   if (manage) {
     const add = adder("＋ 職員を追加", () => staffForm(null, saved => refresh(saved.staff_id)));
@@ -181,6 +182,7 @@ function renderStaffDirectory(root, task, refresh, directory) {
     root.append(el("p", hc.actor ? "職員・外部ID・当番の変更は管理者が行えます。" :
       "職員を登録・変更するには、画面上部で操作者を選んでください。管理者だけが操作できます。", "hc-quiet"));
   }
+  tools.append(filters);
   if (hc.resident && hc.user) {
     tools.append(deviceGuideButton(hc.user, manage),
       el("button", "ログアウト", "text-button", {type: "button", "aria-haspopup": "dialog", onclick: signOut}));
@@ -197,6 +199,7 @@ function renderStaffDirectory(root, task, refresh, directory) {
   const filter = () => {
     directory.query = search.value;
     directory.status = status.value;
+    setBoardToolsActive(filters, status.value !== "all");
     const key = directoryKey(search.value);
     let shown = 0, retained = 0;
     for (const row of rows) {

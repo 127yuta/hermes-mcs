@@ -108,7 +108,9 @@ REVIEWED = {
     'extract_evidence_checks': 'da961ca9c31719f1ab6df1ac2075e2e3ed75aca88758dbebda23440b511c465c',
     'extract_field_validator': '832449be27a9e8ca8da83c41ea65c28fde8e8cde75e792201440ca77d65c1511',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
-    'extract_llm_engine': '9cbf9d93bf1d24d0896895f5d9e1d96a2897c4357f1663511cdfb6bcbbd05716',
+    # Only the order of fully cached local OCR repairs changes. Original order still determines
+    # the merged result. Completed pages, paid responses and the held-post path stay current.
+    'extract_llm_engine': 'a0728497c09973b6ea9ed1cf460c22afee7a16fb7326c450d55d7250c482f314',
     'extract_llm_prompts': 'df5c90a47ee58bcfaa184b46d8862a05a1a8e75fd569f74f88833b8c66d8c6ca',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
     'extract_quality': '7b6ed7082ef74fbea9781a4b0f0e9c32602f56404a1c79875f32737a357739cb',

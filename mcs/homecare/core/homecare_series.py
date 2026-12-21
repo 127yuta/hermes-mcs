@@ -3,6 +3,7 @@ import datetime
 import time
 
 import homecare_absences
+import homecare_links as links
 import homecare_records as records
 import homecare_settings
 import homecare_visit_batches as batches
@@ -91,14 +92,22 @@ def _check_references(db, registry, patient_id, kind, staff_id):
         raise records.InvalidFields(["staff_id"])
     if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
         raise ValueError("not_found")
-    if staff_id is not None and db.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone() is None:
-        raise ValueError("not_found")
+    _require_available_staff(db, staff_id)
+
+
+def _require_available_staff(db, staff_id):
+    if not visits.staff_allowed(db, staff_id, None):
+        if db.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone() is None:
+            raise ValueError("not_found")
+        raise records.InvalidFields(["staff_id"])
 
 
 def of_patient(db, patient_id):
     rows = [dict(row) for row in db.execute(
-        "SELECT * FROM visit_series WHERE patient_id=? ORDER BY start_date DESC", (patient_id,))]
+        "SELECT r.*, s.active AS staff_active FROM visit_series r LEFT JOIN staff s USING(staff_id) "
+        "WHERE r.patient_id=? ORDER BY r.start_date DESC", (patient_id,))]
     for row in rows:
+        row["staff_active"] = row["staff_id"] is None or bool(row["staff_active"])
         row["exceptions"] = [r[0] for r in db.execute(
             "SELECT exception_date FROM visit_series_exceptions WHERE series_id=? ORDER BY exception_date", (row["series_id"],))]
     return rows
@@ -136,6 +145,11 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
     if row is None:
         raise ValueError("not_found")
     records.require_same_version(row, expected_version)
+    if "new_visits_only" in values:
+        if values["new_visits_only"] is not True or set(values) != {"staff_id", "new_visits_only"}:
+            raise records.InvalidFields(["values"])
+        if row["stopped_at"] is not None or visits.staff_allowed(db, row["staff_id"], None):
+            raise Conflict("batch_stale")
     before = {key: row[key] for key in ("rule", "weekday", "start_date", "end_date", "start_time", "note", "staff_id", "kind")}
     before["exceptions"] = [r[0] for r in db.execute(
         "SELECT exception_date FROM visit_series_exceptions WHERE series_id=? ORDER BY exception_date", (series_id,))]
@@ -152,6 +166,8 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
         for day in cleaned["exceptions"]:
             db.execute("INSERT INTO visit_series_exceptions(series_id,exception_date) VALUES(?,?)", (series_id, day))
     audit(db, actor, "series.update", series_id, before, {**cleaned, "staff_id": staff_id, "kind": kind})
+    if values.get("new_visits_only"):
+        return {"moved": 0}
     # move the untouched future planned visits onto the new rule's shape
     today = visits.site_today()
     operations = []
@@ -167,7 +183,10 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
         # Only a previous rule edit can release a date and then put it back. Never
         # revive manual/absence cancellations or duplicate a moved occurrence.
         if visit_row["visit_date"] in valid:
-            fields = {"start_time": cleaned["start_time"], "staff_id": staff_id, "kind": kind, "status": "planned"}
+            # A handover for new visits can leave earlier visits with their original assignee.
+            fields = {"start_time": cleaned["start_time"], "kind": kind, "status": "planned"}
+            if "staff_id" in values or visit_row["status"] == "cancelled":
+                fields["staff_id"] = staff_id
         elif visit_row["status"] == "planned":
             fields = {"status": "cancelled"}
         else:
@@ -205,6 +224,8 @@ def _future(db, rule, today, *, untouched=False):
 
 
 def _generation_dates(db, registry, rule, today, *, series_id=None, horizon_days=None):
+    if series_id is not None:
+        _require_available_staff(db, rule["staff_id"])
     if horizon_days is None:
         horizon_days = homecare_settings.value(db, registry, "core.schedule.generation_horizon_days")
         if horizon_days is None:
@@ -335,25 +356,31 @@ def generate_tx(db, registry, series_id, *, actor, horizon_days=None, expected_v
     return {"created": len(result["visits"]), "batch_id": result["batch"]["batch_id"]}
 
 
-def create(db, registry, values, *, actor, expected_days=None):
+def create(db, registry, values, *, actor, expected_days=None, allowed=None):
     with transaction(db):
+        links.require_params_in_scope(db, allowed, values)
         series_id = create_tx(db, registry, values, actor=actor)
         generation = generate_tx(db, registry, series_id, actor=actor, expected_days=expected_days)
     return {"series_id": series_id, **generation}
 
 
-def update(db, registry, series_id, values, *, expected_version, actor):
+def update(db, registry, series_id, values, *, expected_version, actor, allowed=None):
     with transaction(db):
+        links.require_row_patient_scope(db, "visit_series", "series_id", series_id, allowed)
         result = update_tx(db, registry, series_id, values, expected_version=expected_version, actor=actor)
+        if values.get("new_visits_only"):
+            return {**result, "created": 0, "batch_id": None}
         generation = generate_tx(db, registry, series_id, actor=actor)
     return {**result, **generation}
 
 
-def stop(db, registry, series_id, *, expected_version, actor, expected_digest=None):
+def stop(db, registry, series_id, *, expected_version, actor, expected_digest=None, allowed=None):
     with transaction(db):
+        links.require_row_patient_scope(db, "visit_series", "series_id", series_id, allowed)
         return stop_tx(db, registry, series_id, expected_version=expected_version, actor=actor, expected_digest=expected_digest)
 
 
-def generate(db, registry, series_id, *, actor, expected_version=None, expected_days=None):
+def generate(db, registry, series_id, *, actor, expected_version=None, expected_days=None, allowed=None):
     with transaction(db):
+        links.require_row_patient_scope(db, "visit_series", "series_id", series_id, allowed)
         return generate_tx(db, registry, series_id, actor=actor, expected_version=expected_version, expected_days=expected_days)
