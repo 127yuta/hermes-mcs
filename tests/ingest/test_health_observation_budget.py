@@ -821,6 +821,18 @@ def test_semantic_stall_detail_splits_pending_and_keeps_the_verdict(stored, monk
     assert health_report.backlog_stalls(stored, SEMANTIC_ON, NOW, marks={}) == stalls
 
 
+def test_semantic_stall_detail_reads_turns_inside_the_shared_window(stored, monkeypatch):
+    import llm_availability
+    calls = []
+    monkeypatch.setattr(llm_availability, "semantic_turns_24h",
+                        lambda db, now: calls.append(now) or {"attempts": 1, "lock_busy": 0})
+    # a spent window starts no turn read: unobserved, not zero
+    detail = health_report.semantic_stall_detail(stored, NOW, seconds=0)
+    assert detail["resident_turns_24h"] is None and calls == []
+    detail = health_report.semantic_stall_detail(stored, NOW, seconds=5)
+    assert detail["resident_turns_24h"] == {"attempts": 1, "lock_busy": 0} and calls == [NOW]
+
+
 def test_semantic_turns_ignore_a_malformed_file_and_stay_bounded(stored, monkeypatch):
     import llm_availability
     path = llm_availability.semantic_turns_path(stored)
@@ -850,6 +862,21 @@ def test_semantic_stall_alert_names_the_split_and_lock_busy_share(tmp_path):
     assert report["state_reasons"] == ["semantic_backlog_stalled"]
     assert line == ("・意味チェックが6時間以上止まっています（最古 2.0時間／通知対象173件・再処理13248件／"
                     "直近24時間の背景処理261回のうち実行ロック待ち178回（68%））")
+
+
+def test_semantic_stall_alert_names_repeated_idle_reprocess_passes(tmp_path):
+    since = NOW - 3600
+    report, line = _stall_alert(tmp_path, {
+        "pending": 3, "oldest_age_s": 7200.0,
+        "reprocess_idle": {"passes": 4, "since": since, "status": "seed"}})
+    assert report["state_reasons"] == ["semantic_backlog_stalled"]
+    assert line == ("・意味チェックが6時間以上止まっています（最古 2.0時間／再処理の走査が"
+                    f"{health_alert_text._jst(since)}から4回続けて進んでいません）")
+    # one pass is a normal walk boundary, and an unreadable record is left out
+    for idle in ({"passes": 2, "since": since, "status": "seed"},
+                 {"passes": 4, "since": since, "status": "Seed!"}, {"passes": 0}):
+        _, line = _stall_alert(tmp_path, {"pending": 3, "oldest_age_s": 7200.0, "reprocess_idle": idle})
+        assert line == "・意味チェックが6時間以上止まっています（最古 2.0時間）"
 
 
 @pytest.mark.parametrize("jobs", [

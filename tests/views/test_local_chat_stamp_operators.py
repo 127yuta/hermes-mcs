@@ -54,6 +54,7 @@ class StampOperators(unittest.TestCase):
         self.assertNotIn("private", str(self.view))
         self.assertNotIn("987654", str(self.view))
         self.assertFalse(self.view["enabled"])
+        self.assertFalse(self.view["registration_full"])
         self.assertTrue(self.view["account_configured"])
         for sid, allow, actors in [(2, True, ["discord:private", "homecare:3", "homecare:2"]),
                                    (3, False, ["discord:private"])]:
@@ -65,6 +66,19 @@ class StampOperators(unittest.TestCase):
             self.assertEqual(req["changes"], {"stamps.operators": actors})
             self.assertEqual(req["expected_config_hash"], "a" * 64)
             self.assertTrue(req["human_confirmed"])
+
+    def test_full_roster_includes_external_operators_without_exposing_their_identities(self):
+        limit = api.stamp_contract.OPERATORS_MAX
+        self.cfg["stamps"]["operators"] = [f"discord:synthetic-{i}" for i in range(limit - 1)] + ["homecare:3"]
+        api.read(self.h, "")
+        view = self.h._json.call_args.args[1]
+        self.assertTrue(view["registration_full"])
+        self.assertNotIn("discord:", str(view))
+        api.change(self.h, "", dict(self.body, version=view["version"]))
+        self.h._error.assert_called_with(400, "stamp_operator_limit")
+        self.apply.assert_not_called()
+        api.change(self.h, "", dict(self.body, version=view["version"], staff_id=3, allowed=False))
+        self.apply.assert_called_once()
 
     def test_scope_and_fields(self):
         for obj, field, value in [(self.h.server, "allowed", {1}), (self.h.server, "read_only", True),

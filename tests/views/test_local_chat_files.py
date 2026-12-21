@@ -9,6 +9,7 @@ import pytest
 
 import homecare_catalog
 import homecare_files
+import homecare_links
 import homecare_records
 import homecare_store
 import local_chat_files
@@ -39,10 +40,11 @@ def _jpeg():
     return bytes(out)
 
 
-def _handler(ledger_path, staff_id, *, tailnet=True, user=True, csrf="token", body=b"", ctype="application/octet-stream"):
+def _handler(ledger_path, staff_id, *, tailnet=True, user=True, csrf="token", body=b"", ctype="application/octet-stream",
+             allowed=None):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
     obj.server = SimpleNamespace(tailnet_host="unit.test.ts.net" if tailnet else None,
-                                 csrf=csrf, homecare=str(ledger_path), homecare_registry=REGISTRY)
+                                 csrf=csrf, homecare=str(ledger_path), homecare_registry=REGISTRY, allowed=allowed)
     obj.user = {"staff_id": staff_id} if user else None
     obj.rfile = io.BytesIO(body)
     obj.headers = Message()
@@ -91,8 +93,32 @@ def test_upload_keeps_fields_in_body_and_uses_authenticated_staff(ledger):
         assert sent[0][0] == status and obj.rfile.tell() == 0
 
 
+def test_upload_is_refused_for_a_patient_outside_the_launch_scope(ledger):
+    """#1206: a restricted launch adds files only to the patients of its own rooms."""
+    path, actor, patient = ledger
+    fields = {"patient_id": patient, "kind": "document", "title": "合成", "taken_on": ""}
+    wire = json.dumps(fields).encode() + b"\n" + _jpeg()
+    obj, sent, jsoned, errors = _handler(path, actor, body=wire, allowed={11})
+    local_chat_files.upload(obj, "")
+    assert jsoned and jsoned[0][0] == 400 and jsoned[0][1]["error"] == "project_not_allowed"
+    db = homecare_store.connect(path, REGISTRY.modules)
+    try:
+        assert not homecare_files.of_patient(db, patient)
+        homecare_links.link(db, patient, 11, actor=actor)
+    finally:
+        db.close()
+    obj, sent, jsoned, errors = _handler(path, actor, body=wire, allowed={11})
+    local_chat_files.upload(obj, "")
+    assert jsoned[0][0] == 200 and not sent and not errors
+
+
 def test_upload_rejects_incomplete_files_and_ambiguous_headers(ledger):
     path, actor, patient = ledger
+    for value, expected in (("²", 411), ("9" * 5000, 413)):
+        obj, sent, _, _ = _handler(path, actor, body=b"{}")
+        obj.headers.replace_header("Content-Length", value)
+        local_chat_files.upload(obj, "")
+        assert sent == [(expected,)] and obj.rfile.tell() == 0
     fields = {"patient_id": patient, "kind": "document", "title": "合成", "taken_on": ""}
     text = json.dumps(fields).encode()
     for header in [b"[]", b"\xff", json.dumps({**fields, "actor": actor}).encode(),
@@ -171,6 +197,26 @@ def test_verified_attachment_stream_stops_at_the_verified_length(tmp_path):
     body = local_chat_files._AttachmentBody(fd, 4)
     assert body.read(10) == b"1234" and body.read(10) == b""
     body.close()
+
+
+def test_hidden_and_missing_file_ids_have_the_same_http_response(ledger):
+    path, actor, patient = ledger
+    db = homecare_store.connect(path, REGISTRY.modules)
+    try:
+        file_id = homecare_files.add(db, {"patient_id": patient, "kind": "document", "title": "合成"},
+                                     _jpeg(), actor=actor)["file_id"]
+    finally:
+        db.close()
+    for method, route in (("GET", "file"), ("POST", "file.withdraw")):
+        answers = []
+        for target in (file_id, file_id + 1):
+            obj, _, jsoned, _ = _handler(path, actor, allowed={11})
+            obj.server.snapshot = path.parent / "unused"
+            obj.server.route_settings = None
+            hc.handle(obj, method, route, query=f"id={target}", body={"id": target, "actor": actor})
+            answers.append(jsoned[0])
+        assert answers[0] == answers[1]
+        assert answers[0][0] == 400 and answers[0][1]["error"] == "not_found"
 
 
 def test_a_short_stream_closes_the_connection_instead_of_desynchronizing_it():

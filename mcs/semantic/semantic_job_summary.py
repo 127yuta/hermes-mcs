@@ -46,12 +46,13 @@ def _bound_candidate(db, scfg, pid, mid, fp, policy, revision, facts):
     return candidate
 
 
-def _summary_built_over_current(db, scfg, pid, mid, fp, policy, revision, summary, facts, doc):
+def _summary_built_over_current(db, scfg, pid, mid, fp, policy, revision, summary, facts, doc, *,
+                                keep_pair=False):
     """Whether the current stored summary was built over the inputs current now.
 
     Judged on every attempt from durable state. Its claims must be bound to
     the current facts by the audit written with it (a later PENDING stub
-    cannot erase that record). A summary reused as is (PASS/NEEDS_REVIEW)
+    cannot erase that record). A summary reused as is (including a kept SKIPPED pair)
     was also rendered and published with a fact document, which must be the
     current one; any other summary is re-rendered from the current document
     when it is re-audited."""
@@ -61,7 +62,7 @@ def _summary_built_over_current(db, scfg, pid, mid, fp, policy, revision, summar
             _claim_input_binding(pid, mid, fp, policy, revision, summary["content"], facts),
             _fact_kind(scfg)):
         return False
-    if doc is None or summary["meta"].get("audit_status") not in ("PASS", "NEEDS_REVIEW"):
+    if doc is None or (not keep_pair and summary["meta"].get("audit_status") not in ("PASS", "NEEDS_REVIEW")):
         return True
     found, published = v4.published_doc_hash(db, mid, fp, policy)
     if found:
@@ -283,6 +284,57 @@ def _verified_size_stub(run, mid, revision, facts, old, audit):
             and _summary_built_over_current(db, run.scfg, pid, mid, fp, policy, revision, old, facts, doc))
 
 
+def _summary_redo_targets(pl):
+    """Targets a generation-only replay redoes (payload summary_redo_targets), or None for all.
+
+    Only a reprocess-only payload carries the list (the seed drops it for any
+    other input); an unreadable list redoes every target."""
+    redo = pl.get("summary_redo_targets") if isinstance(pl, dict) and pl.get("reprocess_only") is True else None
+    if not isinstance(redo, list) or any(type(mid) is not int or mid < 1 for mid in redo):
+        return None
+    return frozenset(redo)
+
+
+def _kept_earlier_pair(run, mid, existing, prev_audit, facts) -> bool:
+    """Whether an earlier-generation pair is kept as is by a generation-only replay.
+
+    The post is not one the replay redoes, the summary is no size stub, and
+    the pair was built over the current facts. PASS and SKIPPED must also
+    pass their own send-gate checks. Never audit an old summary again."""
+    redo = _summary_redo_targets(run.pl)
+    if (redo is None or mid in redo or prev_audit is None
+            or existing["meta"].get("input_oversize") or existing["meta"].get("output_overlong")):
+        return False
+    status = prev_audit["meta"].get("audit_status")
+    if status not in ("PASS", "NEEDS_REVIEW", "SKIPPED"):
+        return False
+    revision = run.members[mid]["revision"]
+    doc = v4.target_doc(run.ledger.db, mid, run.fp, run.v2_docs_by_target) if run.fact_source == "canonical" else None
+    if run.fact_source == "canonical" and doc is None:
+        return False
+    if not _summary_built_over_current(
+            run.ledger.db, run.scfg, run.pid, mid, run.fp, run.policy, revision, existing, facts,
+            doc, keep_pair=True):
+        return False
+    if status == "NEEDS_REVIEW":
+        return True
+    import semantic_send_gate
+    verify = (semantic_send_gate.verified_skipped_summary_current if status == "SKIPPED"
+              else semantic_send_gate.passed_summary_current)
+    return verify(
+        run.ledger.db, run.pid, mid, run.fp, run.policy, revision, run.scfg["summary_mode"],
+        bundle=run.bundle, fact_source=run.fact_source)
+
+
+def _reuse_pair(run, mid, summary, audit):
+    """Keep the stored status and findings for publication without writing another pair."""
+    run.results[mid] = {"summary": summary["content"],
+                        "status": audit["meta"]["audit_status"],
+                        "findings": list(audit["content"].get("findings") or []),
+                        "repaired": False, "fresh": False}
+    return NEXT, None
+
+
 def _prepare_target(run, mid, facts):
     """Reuse a terminal audit, or obtain the summary to audit and keep its pre-audit snapshot.
 
@@ -298,9 +350,13 @@ def _prepare_target(run, mid, facts):
     superseded = False
     superseded_summary_id = None
     if existing is not None and not semantic_summary_chunks.row_current(existing["meta"]):
+        if _kept_earlier_pair(run, mid, existing, prev_audit, facts):
+            return _reuse_pair(run, mid, existing, prev_audit)
         # A summary of an earlier meaning generation stays the current, shown
         # result until its replacement is written. It is regenerated, never
-        # re-audited or reused, and its audit and spent repairs belong to it.
+        # re-audited, and its audit and spent repairs belong to it. Only a
+        # generation-only replay reuses one as is, for a post it does not
+        # redo (_kept_earlier_pair); every other replay regenerates them all.
         superseded = True
         old_summary = existing
         superseded_summary_id = semantic_store.current_row_id(ledger.db, KIND_SUMMARY, mid, fp, policy)
@@ -331,16 +387,8 @@ def _prepare_target(run, mid, facts):
             # skipped re-audit cannot clear it (as for an unbound PENDING).
             prev_status = None
             pass_unverified = True
-    if existing is not None and prev_status in ("PASS",
-                                                "NEEDS_REVIEW"):
-        run.results[mid] = {"summary": existing["content"],
-                            "status": prev_status,
-                            # stored findings keep v4.diagnostic's
-                            # (status, doc_hash, findings) dedup intact
-                            "findings": list(prev_audit["content"].get(
-                                "findings") or []),
-                            "repaired": False, "fresh": False}
-        return NEXT, None
+    if existing is not None and prev_status in ("PASS", "NEEDS_REVIEW"):
+        return _reuse_pair(run, mid, existing, prev_audit)
     if time.monotonic() > run.deadline - 5:
         run.incomplete = True
         return STOP, None

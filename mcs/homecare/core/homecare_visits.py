@@ -5,7 +5,7 @@ import json
 import time
 from datetime import date, datetime, timedelta
 
-from homecare_records import (InvalidFields, calendar_date, clock_time, get, qualifications, require_actor,
+from homecare_records import (InvalidFields, calendar_date, clock_minutes, clock_time, get, qualifications, require_actor,
                               require_write_target, text_field, unknown_fields)
 from site_time import JST
 import homecare_absences
@@ -15,8 +15,11 @@ from mcs_util import positive
 # When a done visit actually started and ended, beside the planned start_time; NULL is "not recorded".
 ACTUAL_FIELDS = ("actual_start_time", "actual_end_time", "actual_end_next_day")
 FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id",
-          *ACTUAL_FIELDS)
+          "planned_minutes", "time_confirmed", *ACTUAL_FIELDS)
 STATUSES = ("planned", "done", "cancelled")
+# A <module>.task.* appointment uses the same scheduling, scope, history and undo as a visit.
+# Keep these errands out of care follow-up and clinical counts, including when a module is disabled.
+CARE_VISITS = "(SELECT * FROM visits WHERE kind NOT GLOB '*.task.*')"
 # Visit dates and times are wall-clock times at the site, which is in Japan.
 SITE_TIME = JST
 # Soonest first within a day: timed visits in time order, then untimed ones.
@@ -92,6 +95,8 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
     row["kind"] = values.get("kind")
     if not kind_allowed(registry, row["kind"], held_kind):
         bad.append("kind")
+    elif row["kind"] in registry.manual_destinations and (row["round_id"] or row["series_id"]):
+        bad.append("kind")
     row["visit_date"] = values.get("visit_date")
     if not calendar_date(row["visit_date"]):
         bad.append("visit_date")
@@ -100,6 +105,17 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
         row["start_time"] = None
     if row["start_time"] is not None and not clock_time(row["start_time"]):
         bad.append("start_time")
+    confirmed = values.get("time_confirmed", 0)
+    if type(confirmed) not in (bool, int) or confirmed not in (0, 1) or confirmed and not row["start_time"]:
+        bad.append("time_confirmed")
+    else:
+        row["time_confirmed"] = int(confirmed)
+    minutes = values.get("planned_minutes")
+    if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 600):
+        bad.append("planned_minutes")
+    elif minutes and row["start_time"] and "start_time" not in bad and clock_minutes(row["start_time"]) + minutes > 1440:
+        bad.append("planned_minutes")
+    row["planned_minutes"] = minutes
     row["status"] = values.get("status", "planned")
     if row["status"] not in STATUSES:
         bad.append("status")
@@ -145,6 +161,16 @@ def visit(db, visit_id):
     if row is None:
         raise ValueError("not_found")
     return dict(row)
+
+
+def touch_tx(db, visit_id, expected_version, now):
+    """An edit to a visit's attached tasks invalidates outstanding reviews, including batch reversals."""
+    if not db.in_transaction:
+        raise RuntimeError("visit write outside transaction")
+    changed = db.execute("UPDATE visits SET version=version+1,updated_at=? WHERE visit_id=? AND version=?",
+                         (now, visit_id, expected_version)).rowcount
+    if not changed:
+        raise Conflict("version_conflict")
 
 
 def create_tx(db, registry, values, *, actor):
@@ -199,9 +225,17 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     before = visit(db, visit_id)
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
-    row = _clean(db, registry, {field: before[field] for field in FIELDS} | values, before["kind"],
-                 before["staff_id"], requested=values)
+    merged = {field: before[field] for field in FIELDS} | values
+    # Contact was about the old date and time. A manual move cannot confirm a different appointment.
+    if "time_confirmed" not in values and any(before[k] != merged[k] for k in ("visit_date", "start_time")):
+        merged["time_confirmed"] = 0
+    row = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values)
     _require_clinical(db, registry, row, actor, before)
+    # A payment already on file remains bound to its visit even if the editor was disabled.
+    for module in registry.bundled:
+        tasks = getattr(module.api, "visit_tasks", None)
+        if tasks is not None:
+            tasks.before_change(db, before, row, enabled=module in registry.modules)
     detached = not in_round and leaves_round(db, before, row)
     if expected_leaves_round is not None:
         if type(expected_leaves_round) is not bool:
@@ -246,7 +280,9 @@ def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None, on=None):
         "LIMIT ? OFFSET ?", (*args, limit, offset))]
 
 
-_LISTED = "SELECT v.*, s.name AS staff_name FROM visits v LEFT JOIN staff s USING(staff_id) WHERE v.patient_id=? "
+_PATIENT_LIST = "SELECT v.*, s.name AS staff_name FROM {} v LEFT JOIN staff s USING(staff_id) WHERE v.patient_id=? "
+_LISTED = _PATIENT_LIST.format("visits")
+_CARE_LISTED = _PATIENT_LIST.format(CARE_VISITS)
 
 
 def for_dates(db, patient_id, days):
@@ -280,7 +316,7 @@ def site_today():
 def upcoming(db, patient_id, today, *, limit=3):
     """The next planned visits from ``today`` on, soonest first; an overdue plan is not a next visit."""
     return [dict(row) for row in db.execute(
-        _LISTED + f"AND v.status='planned' AND v.visit_date>=? ORDER BY v.visit_date, {_IN_DAY} LIMIT ?",
+        _CARE_LISTED + f"AND v.status='planned' AND v.visit_date>=? ORDER BY v.visit_date, {_IN_DAY} LIMIT ?",
         (patient_id, today, limit))]
 
 
@@ -289,7 +325,7 @@ def next_planned_dates(db, today, patient_ids):
     if not patient_ids:
         return {}
     rows = db.execute(
-        "SELECT ids.value, (SELECT MIN(v.visit_date) FROM visits v "
+        f"SELECT ids.value, (SELECT MIN(v.visit_date) FROM {CARE_VISITS} v "
         "WHERE v.patient_id=ids.value AND v.status='planned' AND v.visit_date>=?) "
         "FROM json_each(?) ids", (today, json.dumps(patient_ids)))
     return {pid: day for pid, day in rows if day is not None}
@@ -299,14 +335,14 @@ def next_planned(db, today):
     """Each patient's next planned visit from ``today`` on, as ``{patient_id: {"visit_date", "start_time"}}``."""
     return {row["patient_id"]: {"visit_date": row["visit_date"], "start_time": row["start_time"]} for row in db.execute(
         "SELECT patient_id, visit_date, start_time FROM (SELECT v.patient_id, v.visit_date, v.start_time, "
-        f"ROW_NUMBER() OVER (PARTITION BY v.patient_id ORDER BY v.visit_date, {_IN_DAY}) AS n FROM visits v "
+        f"ROW_NUMBER() OVER (PARTITION BY v.patient_id ORDER BY v.visit_date, {_IN_DAY}) AS n FROM {CARE_VISITS} v "
         "WHERE v.status='planned' AND v.visit_date>=?) WHERE n=1", (today,))}
 
 
 def done(db, patient_id, *, limit=3):
     """The latest visits that took place, newest first."""
     return [dict(row) for row in db.execute(
-        _LISTED + "AND v.status='done' ORDER BY v.visit_date DESC, "
+        _CARE_LISTED + "AND v.status='done' ORDER BY v.visit_date DESC, "
         "COALESCE(v.actual_start_time, v.start_time) DESC, v.visit_id DESC LIMIT ?", (patient_id, limit))]
 
 

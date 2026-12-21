@@ -1,0 +1,8 @@
+{
+  "category": "security",
+  "title": "訪問予定案の患者と出発地をURLに残さない",
+  "summary": "予定案に含める患者の一覧を認証済みのPOST本文で受け取り、事業所の位置を台帳から読みます。閲覧範囲を確かめ、対象人数だけを操作履歴に残します。",
+  "upgrade": "以前から開いている画面は読み直してください。旧画面の予定案の取得は受け付けません。",
+  "details": ["案を作るだけでは予定は登録されません。登録には従来どおり確認が必要です。"],
+  "refs": ["mcs/views/local_chat/urgent.js", "mcs/ops/local_chat/local_chat_homecare.py", "mcs/homecare/core/homecare_api.py"]
+}

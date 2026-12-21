@@ -14,6 +14,7 @@ import pharmacy_api
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import historical
 import pharmacy_usage
+import pharmacy_recent
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 
@@ -354,7 +355,7 @@ def test_the_list_counts_are_kept_for_five_minutes_without_reordering_search(db,
     actor = _people(db)["pharmacist"]
     patient = _patient(db, actor)
     clock = [1000.0]
-    monkeypatch.setattr(presets, "_clock", lambda: clock[0])
+    monkeypatch.setattr(pharmacy_recent, "_clock", lambda: clock[0])
 
     def counts():
         return {row["text"]: row["use_count"] for row in presets.listing(db, today=TODAY)["items"]}

@@ -5,6 +5,7 @@
 
 import datetime
 
+from homecare_visits import CARE_VISITS
 import pharmacy_expected as expected
 from pharmacy_prescriptions import EFFECTIVE
 
@@ -63,7 +64,7 @@ def due_during(db, start, end):
     if inside:
         marks = ",".join("?" * len(inside))
         for visit in db.execute(
-                f"SELECT visit_id,patient_id,visit_date,start_time,status FROM visits WHERE patient_id IN ({marks}) "
+                f"SELECT visit_id,patient_id,visit_date,start_time,status FROM {CARE_VISITS} WHERE patient_id IN ({marks}) "
                 "AND visit_date>=? AND visit_date<=? AND status='planned' ORDER BY visit_date, start_time",
                 (*visits_by_patient.keys(), start, end)):
             visits_by_patient[visit["patient_id"]].append(

@@ -21,6 +21,12 @@ MIMES = {"jpeg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}
 # Provisional ceilings until the owner decides (#649 preparation task): 10 MiB a file, 20 live files a patient.
 MAX_PER_PATIENT = 20
 
+
+def rules():
+    """The same upload rules apply to all forms that save patient documents."""
+    return {"kinds": KINDS, "types": MIMES, "max_bytes": MAX_SIZE, "limit": MAX_PER_PATIENT}
+
+
 def root_for(db):
     """The files directory beside the database this connection opened."""
     row = db.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()
@@ -197,9 +203,10 @@ def _validate_add_fields(values):
     return patient_id, kind, title, taken_on
 
 
-def _prepare_add(db, values, content, *, actor):
+def _prepare_add(db, values, content, *, actor, allowed=None):
     require_actor(db, actor)
     patient_id, kind, title, taken_on = _validate_add_fields(values)
+    homecare_links.require_patient_scope(db, patient_id, allowed)
     if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
         raise ValueError("not_found")
     cleaned, fmt, orientation = clean(content, kind)
@@ -269,10 +276,14 @@ def _store(root, digest, data):
         raise
 
 
-def add(db, values, content, *, actor):
-    """Register a patient photo or document; metadata is stripped outside the write lock, bytes inside it."""
-    prepared = _prepare_add(db, values, content, actor=actor)
+def add(db, values, content, *, actor, allowed=None):
+    """Register a patient photo or document; metadata is stripped outside the write lock, bytes inside it.
+
+    ``allowed`` is the launch scope: a restricted launch adds files only to its own patients (#1206)."""
+    prepared = _prepare_add(db, values, content, actor=actor, allowed=allowed)
     with transaction(db):
+        # The room may have been unlinked or put on hold while the content was cleaned.
+        homecare_links.require_patient_scope(db, prepared[0], allowed)
         return add_tx(db, values, content, actor=actor, _prepared=prepared)
 
 

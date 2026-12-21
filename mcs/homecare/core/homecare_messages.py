@@ -226,7 +226,7 @@ def _message_items(db, rows, actor, allowed_projects):
 
     # Tasks linked from these messages (filtered by project scope)
     linked_tasks_map = {}
-    t_scope_sql, t_scope_args = notifications.project_scope_sql("t.project_id", allowed_projects)
+    t_scope_sql, t_scope_args = notifications.project_scope_sql(db, "t.project_id", allowed_projects)
     for row in db.execute(
         f"SELECT t.task_id, t.source_message_id, t.title, t.status, a.name AS assignee_name "
         f"FROM tenant_tasks t LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
@@ -337,7 +337,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     parent_id = records.optional_positive_id(values, bad, "parent_id")
     parent = None
     if parent_id is not None:
-        visible, args = notifications.visible_threads_sql(actor, allowed_projects)
+        visible, args = notifications.visible_threads_sql(db, actor, allowed_projects)
         parent = db.execute(
             "SELECT m.parent_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, "
             f"m.title, ({visible}) AS visible FROM tenant_messages m WHERE m.message_id=? AND m.archived_at IS NULL",
@@ -442,7 +442,7 @@ def _message_for_write(db, message_id, actor, allowed_projects, *, content=False
     columns = "m.*" if content else (
         "m.message_id, m.project_id, m.patient_id, m.channel, m.parent_id, m.author_staff_id, m.version, "
         "m.pinned, m.needs_resolution, m.resolved_at, m.updated_at")
-    source, args = notifications.message_reference_sql(actor, allowed_projects, (message_id,))
+    source, args = notifications.message_reference_sql(db, actor, allowed_projects, (message_id,))
     row = db.execute(f"SELECT {columns} {source}", args).fetchone()
     if row is None:
         raise ValueError("not_found")
@@ -699,7 +699,7 @@ def archive(db, message_id, *, actor, version, allowed_projects=None):
 def detail(db, message_id, *, actor, allowed_projects=None):
     """Fetch a single top-level message and all its replies."""
     records.require_actor(db, actor)
-    source, args = notifications.message_reference_sql(actor, allowed_projects, (message_id,))
+    source, args = notifications.message_reference_sql(db, actor, allowed_projects, (message_id,))
     row = db.execute(
         f"{_MESSAGE_WITH_NAMES} WHERE m.message_id=(SELECT root.message_id {source})", args,
     ).fetchone()
@@ -746,7 +746,7 @@ def listing(
     """List visible top-level tenant messages with replies, reactions, linked tasks, and counts."""
     records.require_actor(db, actor)
     limit = max(1, min(int(limit or 40), 100))
-    visible, visible_args = notifications.visible_threads_sql(actor, allowed_projects)
+    visible, visible_args = notifications.visible_threads_sql(db, actor, allowed_projects)
     clauses = [visible]
     args = list(visible_args)
     if channel:

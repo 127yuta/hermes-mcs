@@ -374,6 +374,7 @@ def test_snapshot_deferred_reports_writer_lock_wait(job, monkeypatch):
         result = mcs_ocr.run(CFG)
         assert result['reason'] == 'snapshot_deferred'
         assert result['snapshot_failure'] == {'reason': 'writer_lock_wait'}
+        assert result['snapshot_publish'] == 'waiting'
         assert job.snapshots == 0
     finally:
         for fd in held:

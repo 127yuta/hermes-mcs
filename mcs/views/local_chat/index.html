@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="mcs.css">
   <link rel="stylesheet" href="homecare.css">
   <link rel="stylesheet" href="patient_profile.css">
+  <link rel="stylesheet" href="visit_map.css">
   <script src="ui_kit.js" defer></script>
   <script src="app.js" defer></script>
   <script src="panels.js" defer></script>
@@ -35,11 +36,14 @@
   <script src="suggestions.js" defer></script>
   <script src="schedule_checks.js" defer></script>
   <script src="office_status.js" defer></script>
+  <script src="map_settings.js" defer></script>
   <script src="settings.js" defer></script>
   <script src="monthly_outputs.js" defer></script>
   <script src="recipient_output.js" defer></script>
   <script src="statistics.js" defer></script>
   <script src="meetings.js" defer></script>
+  <script src="visit_map.js" defer></script>
+  <script src="visit_route.js" defer></script>
   <script src="schedule.js" defer></script>
   <script src="resident_session.js" defer></script>
   <script src="homecare.js" defer></script>
@@ -51,9 +55,12 @@
   <script src="pharmacy_rp_table.js" defer></script>
   <script src="pharmacy_editor.js" defer></script>
   <script src="pharmacy_history.js" defer></script>
+  <script src="pharmacy_care_reviews.js" defer></script>
+  <script src="pharmacy_visit_tasks.js" defer></script>
   <script src="pharmacy_insurance.js" defer></script>
   <script src="pharmacy_requirements.js" defer></script>
   <script src="pharmacy_previsit.js" defer></script>
+  <script src="pharmacy_routes.js" defer></script>
   <script src="pharmacy_records.js" defer></script>
   <script src="pharmacy_documents.js" defer></script>
   <script src="pharmacy_plans.js" defer></script>
@@ -211,6 +218,7 @@
       <div id="patient-chips" class="chips"></div>
     </div>
     <div id="error" class="error" role="alert" hidden></div>
+    <p id="reader-age" class="stale-band" role="status" hidden></p>
     <div id="pipeline-band" class="stale-band pipeline-band" hidden><p id="pipeline-band-text" role="status"></p><button type="button" id="pipeline-band-close" class="pipeline-band-close" aria-label="この警告を閉じる" title="閉じる"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <section id="patient-context" class="patient-context mcs-only" aria-label="患者の背景"></section>
     <div id="view-bar" class="view-bar mcs-only" hidden>

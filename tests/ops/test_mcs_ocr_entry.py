@@ -836,8 +836,13 @@ def test_a_refusal_after_the_drain_started_still_replaces_the_aggregate(tmp_path
     assert (report["state"], report["reason"]) == ("deferred", "attachment_ocr_processing_deferred")
 
 
-@pytest.mark.parametrize("timing,deferred", [({}, False), ({"defer_reason": "disk_low"}, True)])
-def test_saved_ocr_snapshot_waits_out_the_publish_interval(tmp_path, monkeypatch, timing, deferred):
+@pytest.mark.parametrize("timing,state,publish", [
+    ({}, "deferred", None),
+    ({"defer_reason": "disk_low"}, "deferred", "waiting"),
+    # refresh_snapshot returns None when the copy or its check failed
+    ({}, None, "failed"),
+])
+def test_saved_ocr_snapshot_waits_out_the_publish_interval(tmp_path, monkeypatch, timing, state, publish):
     """An interval wait (deferred with no recorded reason) is the normal outcome: the
     pages' dirty mark stays for the next tick or commands run. Any recorded reason
     is still reported as snapshot_deferred."""
@@ -859,13 +864,60 @@ def test_saved_ocr_snapshot_waits_out_the_publish_interval(tmp_path, monkeypatch
         calls.append(kwargs)
         snapshots._reset_status()
         snapshots._record_timing(**timing)
-        return "deferred"
+        return state
 
     monkeypatch.setattr(maintenance, "refresh_snapshot", refresh)
     result = mcs_ocr.run(cfg)
     assert [sorted(call) for call in calls] == [["deadline", "dirty"]] and calls[0]["dirty"] is True
-    assert (result.get("reason") == "snapshot_deferred") is deferred
+    assert (result.get("reason") == "snapshot_deferred") is (publish is not None)
+    assert result.get("snapshot_publish") == publish
     assert result["complete"] == 1
+
+
+@pytest.mark.parametrize("outcome", ["waiting", "failed"])
+def test_a_deferred_publish_never_hides_a_processing_failure_of_the_same_pass(outcome):
+    """A pass that saved a page but whose local stage raised keeps local_processing_failed:
+    recording the publish wait over it would let health treat a real failure as progress."""
+    failed = {"complete": 1, "reason": "local_processing_failed", "local_deferred": 1}
+    mcs_ocr._defer_publish(failed, outcome)
+    assert failed["reason"] == "local_processing_failed" and "snapshot_publish" not in failed
+    saved = {"complete": 1}
+    mcs_ocr._defer_publish(saved, outcome)
+    assert saved == {"complete": 1, "reason": "snapshot_deferred", "snapshot_publish": outcome}
+
+
+@pytest.mark.parametrize("reason", ["busy", "memory_deferred"])
+def test_an_ocr_wait_does_not_hide_a_local_failure_after_saved_progress(tmp_path, monkeypatch, reason):
+    import ocr_health
+    cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku", "timeout_seconds": 120}}
+    calls = iter([{"done": 1, "deferred": 0}])
+
+    def local(*args, **kwargs):
+        if (saved := next(calls, None)) is not None:
+            return saved
+        raise ValueError("synthetic")
+
+    monkeypatch.setattr(mcs_ocr.writer_lock, "updater_state", lambda: (False, 1))
+    monkeypatch.setattr(attachment_inference, "run_pending", local)
+    monkeypatch.setattr(mcs_ocr.attachment_ocr, "run_pending", lambda *args, **kwargs: {
+        "complete": 0, "failed": 0, "deferred": 1, "reason": reason})
+    result = mcs_ocr._drain(SimpleNamespace(), cfg, (False, 1), mcs_ocr.time.monotonic() + 600, live_config=False)
+    assert result["local_done"] == result["local_deferred"] == 1
+    assert result["reason"] == "local_processing_failed"
+    mcs_ocr._defer_publish(result, "waiting")
+    path = tmp_path / "attachment_ocr_status.json"
+    path.write_text(mcs_ocr._status_text(result, 1000))
+    path.chmod(0o600)
+    report = ocr_health._attachment_ocr_status(str(tmp_path), cfg, 1001)
+    assert report["reason"] == "attachment_ocr_processing_failed"
+    assert ocr_health.degrades_overall(report)
+
+
+@pytest.mark.parametrize("reason", ["writer_blocked", "runtime_unavailable", "config_invalid"])
+def test_a_snapshot_wait_preserves_an_earlier_ocr_failure(reason):
+    result = {"local_done": 1, "reason": reason}
+    mcs_ocr._defer_publish(result, "waiting")
+    assert result == {"local_done": 1, "reason": reason}
 
 
 def test_start_wait_fits_inside_the_minute_cadence():

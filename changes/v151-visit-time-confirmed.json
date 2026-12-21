@@ -1,0 +1,11 @@
+{
+  "category": "added",
+  "title": "患者に連絡した訪問時刻をルート計算で固定",
+  "summary": "訪問の開始時刻を「連絡済み」として記録できます。ルートを試算するときはその時刻を守り、間に合わない場合は予定を動かさずにお知らせします。",
+  "upgrade": "台帳の更新は次の起動時です。登録済みの時刻には自動で連絡済みの印を付けません。",
+  "details": [
+    "連絡済みの印には開始時刻が必要です。手作業で日付や時刻を変更した場合、新しい日時で連絡済みと明示しない限り印を外します。担当やメモだけの変更では印を保ちます。患者への連絡は送信しません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_visits.py", "mcs/homecare/core/homecare_local_route.py", "mcs/homecare/core/migrations/0054_visit_time_confirmed.sql"],
+  "meaning_contract": "unchanged"
+}

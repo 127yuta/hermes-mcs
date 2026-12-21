@@ -1,0 +1,8 @@
+{
+  "category": "security",
+  "title": "訪問の一括操作の一覧と履歴を閲覧できる患者に限定",
+  "summary": "部屋を指定して起動したケアボードでは、一括操作の件数、変更履歴、取り消しの確認画面に範囲内の訪問だけを表示します。一部しか見えない操作は引き続きまとめて取り消せません。",
+  "upgrade": "追加操作は不要です。保存済みの操作履歴は変更しません。",
+  "details": ["閲覧範囲外の患者を含む一括操作は、まとめて元に戻せません。"],
+  "refs": ["mcs/homecare/core/homecare_visit_batches.py", "mcs/homecare/core/homecare_history.py"]
+}

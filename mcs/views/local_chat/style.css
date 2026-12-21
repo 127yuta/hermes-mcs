@@ -154,6 +154,11 @@ select:where(:not([size], [multiple])) { height: max(var(--control), 2.625em); }
 /* Shown data older than normal running leaves it; sits first on the today screen and the patient list. */
 .stale-band { margin: 0; padding: 8px 12px; background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: var(--radius-sm); color: var(--warn-ink); font-size: var(--fs-sm); white-space: pre-line; }
 .hc-today > .stale-band, #directory-tools > .stale-band { grid-column: 1 / -1; }
+/* A reader may have no visible patient list. Keep the age visible even after a
+   pipeline warning is closed, with just one copy when the sidebar is docked. */
+#reader-age { margin: 6px var(--gutter) 0; }
+body:not([data-mode="chats"], [data-view="mcs"]) #reader-age,
+body:is([data-mode="chats"], [data-view="mcs"]):not(.list-open) .sidebar .stale-band { display: none; }
 /* Collection/analysis trouble is snapshot-wide. It stays visible above whichever workspace the reader is in,
    including a phone chat column whose sidebar is closed. */
 .pipeline-band { margin: 6px var(--gutter) 0; display: flex; align-items: flex-start; gap: 8px; padding-right: 4px; }
@@ -522,7 +527,7 @@ body[data-view="mcs"] .workspace > :not(.content) { flex-shrink: 0; }
 #show-context { display: none; }
 #show-context[aria-expanded] { display: inline-flex; }
 #show-context[aria-expanded="true"] { background: var(--accent-soft); }
-body[data-view="mcs"] #refresh.stale,
+body:is([data-view="mcs"], [data-mode="chats"]) #refresh.stale,
 #refresh:has(#snapshot-update:not([hidden])) { color: var(--warn-ink); border-color: currentColor; }
 body:not([data-view="mcs"]) .mcs-only { display: none !important; }
 

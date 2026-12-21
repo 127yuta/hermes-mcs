@@ -9,6 +9,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_links
 import homecare_modules
 import homecare_outputs as outputs
 import homecare_records as records
@@ -73,13 +74,14 @@ def test_an_event_saved_over_planned_visits_warns_with_the_same_overlap_rule(db)
     other = _staff(db, actor, name="合成 二")
     patient = _patient(db, actor)
     at_start, at_end, untimed = _visit(db, actor, patient, "10:00"), _visit(db, actor, patient, "11:00"), _visit(db, actor, patient, None)
-    _visit(db, actor, patient, "09:59")
+    crossing = _visit(db, actor, patient, "09:59")
     _visit(db, actor, patient, "10:30", status="cancelled")
     _visit(db, actor, patient, "10:30", staff_id=other)
     answer = _event(db, actor)
     # end is exclusive (11:00 is free), an untimed visit may fall anywhere, cancelled and other staff's visits do not count.
-    assert [row["visit_id"] for row in answer["warnings"]] == [at_start["visit_id"], untimed["visit_id"]]
-    assert answer["warnings"][0] == {"code": "visit_overlap", "visit_id": at_start["visit_id"], "start_time": "10:00",
+    # The default 60-minute visit at 09:59 extends into this event, up to 10:59.
+    assert [row["visit_id"] for row in answer["warnings"]] == [crossing["visit_id"], at_start["visit_id"], untimed["visit_id"]]
+    assert answer["warnings"][1] == {"code": "visit_overlap", "visit_id": at_start["visit_id"], "start_time": "10:00",
                                      "label": "定期の訪問", "title": "合成 花子"}
     assert at_end["visit_id"] not in [row["visit_id"] for row in answer["warnings"]]
     # A kind that does not block the staff member never warns.
@@ -346,7 +348,10 @@ def _post(server, body, op):
 def test_output_answers_carry_the_page_policy_headers(server, fmt):
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     actor = _staff(db)
-    _visit(db, actor, _patient(db, actor), "10:00")
+    patient = _patient(db, actor)
+    # The server is launched for room 1; its day list prints only that room's patients (#1206).
+    homecare_links.link(db, patient, 1, actor=actor)
+    _visit(db, actor, patient, "10:00")
     db.close()
     status, headers, data = _post(server, {"actor": actor, "report": "daily-visits", "format": fmt, "scope": {"date": DAY}}, "output")
     assert status == 200 and headers["Cache-Control"] == "no-store" and headers["X-Frame-Options"] == "DENY"

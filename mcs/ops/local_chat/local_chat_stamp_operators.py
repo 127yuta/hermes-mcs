@@ -54,6 +54,7 @@ def _state(db):
             if active or f"homecare:{sid}" in actors]
     return cfg, approval, {"operators": rows, "version": mcs_util.payload_hash([approval, rows]),
                            "enabled": options.get("enabled", True),
+                           "registration_full": len(actors) >= stamp_contract.OPERATORS_MAX,
                            "account_configured": mcs_account.account_user_id(cfg) is not None}
 
 
@@ -100,7 +101,9 @@ def _save(ledger, handler, body, db):
         return 409, "settings_changed"
     try:
         changes = stamp_operator_settings.changes_for(cfg, body["staff_id"], body["allowed"])
-    except ValueError:
+    except ValueError as error:
+        if str(error) == "stamp_operator_limit":
+            return 400, "stamp_operator_limit"
         return 400, "settings_invalid"
     req = {"version": 1, "cmd": settings_ops.CMD, "command_id": body["command_id"],
            "actor": staff_actor(handler), "human_confirmed": True, "reason": body["reason"].strip(),

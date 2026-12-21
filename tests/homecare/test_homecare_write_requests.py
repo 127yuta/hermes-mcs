@@ -6,6 +6,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_links as links
 import homecare_records as records
 import homecare_store
 import homecare_write_requests as write_requests
@@ -149,9 +150,16 @@ def _write_scoped(db, op, body, staff_id=None, allowed=None):
                               actor_context={"staff_id": staff_id})
 
 
+def _setup_scoped(db):
+    """The patient is linked to room 1, so the launch scopes below that hold room 1 reach them (#1206)."""
+    actor, patient = _setup(db)
+    links.link(db, patient, 1, actor=actor)
+    return actor, patient
+
+
 def test_a_replay_is_refused_when_the_viewers_scope_shrank(db):
     """Finding: the stored answer may only replay while the viewer's scope still covers the create's scope."""
-    actor, patient = _setup(db)
+    actor, patient = _setup_scoped(db)
     body = {"patient": patient, "values": {"name": "合成疾患", "source": "other"}, "actor": actor, "request_key": KEY}
     first = _write_scoped(db, "condition.create", body, staff_id=actor, allowed={1, 2})
     # Same scope and a wider scope both replay the first answer without a second record.
@@ -167,7 +175,7 @@ def test_a_replay_is_refused_when_the_viewers_scope_shrank(db):
 
 
 def test_an_unscoped_create_does_not_replay_into_a_scoped_launch(db):
-    actor, patient = _setup(db)
+    actor, patient = _setup_scoped(db)
     body = {"patient": patient, "values": {"name": "合成疾患", "source": "other"}, "actor": actor, "request_key": KEY}
     _write_scoped(db, "condition.create", body, staff_id=actor, allowed=None)
     with pytest.raises(ValueError, match="project_not_allowed"):
@@ -177,7 +185,7 @@ def test_an_unscoped_create_does_not_replay_into_a_scoped_launch(db):
 
 def test_answers_stored_before_the_scope_recording_still_replay(db):
     """Rows written by the previous version carry no scope envelope; they expire within a day."""
-    actor, patient = _setup(db)
+    actor, patient = _setup_scoped(db)
     body = {"patient": patient, "values": {"name": "合成疾患", "source": "other"}, "actor": actor, "request_key": KEY}
     first = _write_scoped(db, "condition.create", body, staff_id=actor, allowed={1, 2})
     # Strip the envelope so the row looks exactly like a pre-upgrade one: bare answer JSON.

@@ -80,6 +80,43 @@ def _change_inventory(receipt, tmp_path, mutate):
     return backup.file_sha256(path)
 
 
+def test_run_that_only_deferred_stages_is_not_the_last_successful_run(inventory_world):
+    source, _ = inventory_world
+    db = ledger.Ledger(str(source))
+    try:
+        with db.db:
+            db.db.execute("UPDATE runs SET finished_at=?", (NOW - 60,))
+        run = db.begin_run(None)
+        db.finish_run(run, "ok", "deadline_deferred:derive")
+    finally:
+        db.close()
+    assert backup_evidence.inventory_snapshot(source)["last_successful_run"] == NOW - 60
+
+
+def test_daily_retention_keeps_the_last_successful_run_behind_a_deferral_only_ok(inventory_world):
+    """The run history prune keeps the newest row per status; a newer 'ok' run that only
+    deferred stages must not leave the last clean 'ok' run to be pruned."""
+    import history_retention
+    source, _ = inventory_world
+    clean_at = NOW - 100 * 86400
+    db = ledger.Ledger(str(source))
+    try:
+        with db.db:
+            db.db.execute("UPDATE runs SET started_at=?, finished_at=?", (clean_at, clean_at))
+        run = db.begin_run(None)
+        db.finish_run(run, "ok", "deadline_deferred:derive")
+        with db.db:
+            db.db.execute("UPDATE runs SET started_at=?, finished_at=? WHERE run_id=?",
+                          (NOW - 95 * 86400, NOW - 95 * 86400, run))
+    finally:
+        db.close()
+    with closing(sqlite3.connect(source)) as con:
+        history_retention.prune_history(con, NOW)
+    with closing(sqlite3.connect(source)) as con:
+        assert con.execute("SELECT COUNT(*) FROM runs WHERE status='ok'").fetchone()[0] == 2
+    assert backup_evidence.inventory_snapshot(source)["last_successful_run"] == clean_at
+
+
 def test_new_inventory_counts_persisted_states_and_keeps_private_values_hidden(inventory_world):
     source, _ = inventory_world
     result = backup_evidence.inventory_snapshot(source)

@@ -146,7 +146,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 50), ("pharmacy", 27)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 55), ("pharmacy", 29)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -310,6 +310,21 @@ def test_only_the_first_staff_member_needs_no_actor_and_becomes_administrator(db
     events = db.execute("SELECT actor_staff_id, kind FROM audit_events ORDER BY event_id").fetchall()
     assert [tuple(row) for row in events] == [(me["staff_id"], "staff.create"), (me["staff_id"], "staff.create"),
                                              (clerk["staff_id"], "patient.create")]
+
+
+def test_staff_directory_only_discloses_logins_to_their_owner_and_admins(db):
+    admin = first_staff(db, tailscale_login="admin@example.invalid")["staff_id"]
+    member = staff(db, admin, tailscale_login="member@example.invalid")["staff_id"]
+
+    def directory(params):
+        rows = homecare_api.read(db, "staff", params, registry=REGISTRY)["items"]
+        return {row["staff_id"]: row for row in rows}
+
+    limited = directory({"actor": str(member)})
+    assert limited[member]["tailscale_login"] == "member@example.invalid"
+    assert "tailscale_login" not in limited[admin] and limited[admin]["name"]
+    for params in ({"actor": str(admin)}, {}):
+        assert directory(params)[member]["tailscale_login"] == "member@example.invalid"
 
 
 @pytest.mark.parametrize("codes", [["nursing.nurse"], ["core.clerk", "core.clerk"], "core.clerk", [1]])
@@ -725,7 +740,9 @@ def without(name, replacement=None, length=None):
     (without("Origin"), 403), (without("Origin", "null"), 403), (without("Origin", "http://evil.invalid"), 403),
     (without("Sec-Fetch-Site", "same-site"), 403), (without("Sec-Fetch-Site", "none"), 403),
     (without("X-MCS-CSRF"), 403), (without("X-MCS-CSRF", "guess"), 403),
-    (without("Content-Type", "text/plain"), 403), (without("Content-Length"), 411)])
+    (without("Content-Type", "text/plain"), 403), (without("Content-Length"), 411),
+    (without("Content-Length", "²"), 411), (without("Content-Length", "9" * 5000), 413),
+    (without("Content-Length", str(len(json.dumps(BODY).encode()) + 1)), 400)])
 def test_writes_need_same_origin_csrf_json_and_length(server, headers, status):
     assert post(server, BODY, headers)[0] == status
     assert homecare_store.connect(server.homecare, REGISTRY.modules).execute(
@@ -1365,6 +1382,13 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["meetings.js"][0] == "meetings.js"
     assert chat.FILES["record_forms.js"][0] == "record_forms.js"
     assert chat.FILES["schedule.js"][0] == "schedule.js"
+    for asset in ("visit_map.js", "visit_route.js", "pharmacy_routes.js", "map_settings.js", "visit_map.css"):
+        assert chat.FILES[asset][0] == asset
+        contents = (chat.ASSETS / asset).read_text()
+        assert not any(token in contents for token in ("innerHTML", "fetch(", "localStorage", "sessionStorage",
+                                                        "http://", "https://", "sendBeacon", "XMLHttpRequest")), asset
+    map_script = (chat.ASSETS / "visit_map.js").read_text()
+    assert "© OpenStreetMap contributors" in map_script and "Open Database License" in map_script
     js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
@@ -2240,13 +2264,36 @@ def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path
     assert resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=None)[0] == 403
 
 
-def test_visit_proposal_keeps_all_filters_without_expanding_other_queries():
+def test_visit_proposal_keeps_all_filters_without_expanding_other_queries(db):
     query = "day=2027-01-18&depart_time=10%3A30&staff=2&kind=pharmacy.home_visit&patients=1,3&scope=facility%3A1&actor=1"
-    parsed = chat.hc._read_params("visit-proposal", query)
-    assert (parsed["scope"], parsed["depart_time"], parsed["patients"]) == ("facility:1", "10:30", "1,3")
+    with pytest.raises(ValueError, match="^stale_client$"):
+        chat.hc._read_params("visit-proposal", query)
     for endpoint, extra in (("patients", ""), ("visit-proposal", "&staff=5"), ("visit-proposal", "&mystery=a")):
         with pytest.raises(ValueError):
             chat.hc._read_params(endpoint, query + extra)
+
+    actor = first_staff(db)["staff_id"]
+    assignee = staff(db, actor, name="合成 担当", codes=("pharmacy.pharmacist",))["staff_id"]
+    a, outside, b = [patient(db, actor, name=f"合成 {i}")["patient_id"] for i in range(3)]
+    fid = facilities.create_facility(db, {"name": "合成施設", "address": "合成住所"}, actor=actor)["facility_id"]
+    day = "2027-01-18"
+    for pid in (a, b):
+        facilities.start_residency(db, {"patient_id": pid, "facility_id": fid, "started_on": day}, actor=actor)
+
+    def post(op, **values):
+        return homecare_api.write(db, op, {"actor": actor, **values}, registry=REGISTRY, allowed=None)
+
+    target = {"date": day, "population": "patients", "target": f"f-{fid}"}
+    point = post("route.location", **target)
+    post("route.location.save", **target, expected_version=point["version"], purpose="entrance",
+         position=[135.01, 34.01], confirmed=True)
+    filters = {"day": day, "depart_time": "10:30", "staff": assignee, "kind": "pharmacy.home_visit", "scope": f"facility:{fid}"}
+    proposal = post("visit-proposal.preview", **filters, patient_ids=[a, b])["proposal"]
+    assert (proposal["staff_id"], proposal["day"], proposal["kind"]) == (assignee, day, filters["kind"])
+    assert [item["patient_id"] for item in proposal["items"]] == [a, b]
+    assert proposal["items"][0]["start_time"] == "10:30"
+    with pytest.raises(ValueError, match="^bad_scope$"):
+        post("visit-proposal.preview", **filters, patient_ids=[a, outside])
 
 
 def test_resident_startup_can_enroll_before_the_first_snapshot(tmp_path, monkeypatch):

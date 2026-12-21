@@ -142,7 +142,7 @@ function overviewCards(data) {
   if (notices.unavailable) count.push(["取得できなかったモジュール", observedCount(notices.unavailable)]);
   return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), noNext, noTeam, stale]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
-      el("h4", "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}, data.date),
+      el("h4", notices.unavailable ? "現在のお知らせ（取得分のみ）" : "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}, data.date),
     collabOverview(data.collaboration)];
 }
 

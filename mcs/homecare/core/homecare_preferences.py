@@ -61,6 +61,6 @@ def warnings_for_visit(db, visit):
     start_time = visit.get("start_time")
     if start_time and row["preferred_start"] and start_time < row["preferred_start"]:
         out.append({"code": "before_preferred_hours", "label": "患者の希望の時間より早いです"})
-    if start_time and row["preferred_end"] and start_time >= row["preferred_end"]:
+    if start_time and row["preferred_end"] and records.visit_ends_after(visit, row["preferred_end"]):
         out.append({"code": "after_preferred_hours", "label": "患者の希望の時間より遅いです"})
     return out

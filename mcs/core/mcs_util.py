@@ -16,10 +16,12 @@ import urllib.request
 import uuid
 from contextlib import suppress
 
-from error_codes import KNOWN_ERROR_CODES
+import error_codes
 from safe_io import read_private_bytes, read_regular_nofollow
 
 
+# Analysis consumers share this vocabulary. Only logging needs every domain's codes.
+KNOWN_ERROR_CODES = error_codes.SHARED_ERROR_CODES
 HOME = os.path.abspath(os.path.expanduser(os.environ.get("MCS_ROOT", "~/.mcs")))
 # checkout root; scripts/mcs_upgrade.py runs a target tag's code from a
 # temp dir and points it at the live checkout through MCS_UPDATE_REPO
@@ -583,7 +585,7 @@ def safe_error_code(exc) -> str:
     # user text/SQL/paths must never be interpolated into error logs —
     # only literals registered in error_codes.KNOWN_ERROR_CODES echo back
     return exc.args[0] if type(exc) is ValueError and len(exc.args) == 1 \
-        and type(exc.args[0]) is str and exc.args[0] in KNOWN_ERROR_CODES \
+        and type(exc.args[0]) is str and exc.args[0] in error_codes.KNOWN_ERROR_CODES \
         else type(exc).__name__
 
 

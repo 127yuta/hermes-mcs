@@ -573,6 +573,11 @@ def test_route_settings_must_be_private(tailnet, tmp_path):
     settings.chmod(0o600)
     assert tailnet.run(route_settings=str(settings)) == 1 and tailnet.saved == []  # the server would refuse it
     settings.write_text(json.dumps({"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1"}))
+    assert tailnet.run(route_settings=str(settings)) == 1 and tailnet.saved == []
+    settings.write_text(json.dumps({"mode": "local", "depart_time": "09:00"}))
+    link = tmp_path / "route-link.json"
+    link.symlink_to(settings)
+    assert tailnet.run(route_settings=str(link)) == 1 and tailnet.saved == []
     assert tailnet.run(route_settings=str(settings)) == 0
     assert tailnet.saved[-1]["remote_access.route_settings"] == str(settings.resolve())
 

@@ -46,6 +46,19 @@ def one_param(params, name, default=None):
     return values[0]
 
 
+def body_length(handler, limit):
+    """Accept only a bounded ASCII decimal length for a JSON write or file upload."""
+    raw = handler.headers.get("Content-Length", "")
+    if not raw.isascii() or not raw.isdigit():
+        handler._send(411)
+        return None
+    # No upload uses more than ten digits. Never pass an unbounded header to int().
+    if len(raw) > 10 or int(raw) > limit:
+        handler._send(413)
+        return None
+    return int(raw)
+
+
 # The publisher's success marker beside the published copy (maintenance.SNAPSHOT_SIG_NAME). Its
 # ``published_at`` is only written by a successful publish and kept by a failed retry.
 PUBLISH_MARKER = ".publish-sig.json"
@@ -1029,13 +1042,15 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "pharmacy/outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
+    "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
+                                     "planned_minutes"}),
     "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),
     "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
     "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
     "professional-candidates": frozenset({"patient"}),
-    "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
     "notifications": frozenset({
         "actor", "unread", "snoozed", "bookmarked", "dismissed",
@@ -1056,6 +1071,7 @@ _READ_FIELDS = {
     "staff-security": frozenset({"actor", "staff_id"}),
     "staff-offboarding": frozenset({"actor", "staff_id"}),
     "settings-history": frozenset({"actor", "module", "limit", "offset"}),
+    "map-status": frozenset({"actor", "before"}),
     # A usage field's candidates: the search word, the patient, the drug, the rp position, the prescription being corrected.
     "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),
 }
@@ -1063,6 +1079,9 @@ _READ_FIELDS = {
 
 def _read_params(route, query):
     """A scoped preview includes the patient filter and acting staff in addition to the selected record."""
+    if route == "visit-proposal":
+        # Patient sequences and coordinates must not appear in URLs, browser history or referrers.
+        raise ValueError("stale_client")
     fields = _READ_FIELDS.get(route)
     params = parse_qs(query, keep_blank_values=True, max_num_fields=len(fields) if fields else 5)
     if fields and not fields.issuperset(params):
@@ -1096,6 +1115,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                     except (OSError, sqlite3.Error, ValueError):
                         due_snoozes = None
             return homecare_api.read(db, route, params, registry=registry,
+                                     map_downloads=getattr(server, "map_downloads", None),
                                      sheet_reader=sheet_reader(server.snapshot, server.allowed),
                                      professional_posts=professional_reader(db, server.snapshot, server.allowed),
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
@@ -1111,6 +1131,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access),
             mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
             route_settings=server.route_settings, followup_items=items,
+            map_downloads=getattr(server, "map_downloads", None),
             actor_context={"staff_id": session_member, "resident": resident,
                            "auth_method": "session" if resident else "none"},
             room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
@@ -1326,6 +1347,9 @@ def handle(handler, method, route, query=None, body=None):
         handler._json(409, homecare_api.error_body(exc))
     except ValueError as exc:
         _failed(handler, method, route, subject, "rejected")
+        if route in ("file", "file.withdraw") and str(exc) == "project_not_allowed":
+            # The browser must not be able to distinguish hidden files from absent ones.
+            exc = ValueError("not_found")
         handler._json(400, homecare_api.error_body(exc))
     except OverflowError:
         # An id beyond SQLite's integer range names no record.

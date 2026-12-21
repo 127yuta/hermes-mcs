@@ -47,6 +47,7 @@ import local_chat_vocabulary
 import periodic_summary_view
 import homecare_api
 import homecare_catalog
+import homecare_map_downloads
 import homecare_route
 import homecare_store
 
@@ -436,12 +437,16 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
+    # The status band covers this launch, even when a display filter
+    # narrows the current list. The periodic probe must see the same scope.
+    pipeline_scope = allowed if launch_scope is _NO_LAUNCH_SCOPE else launch_scope
     if route == "generation":
         if project is not None or message is not None or cursor or text:
             raise ValueError("bad_arguments")
         meta = _generation_meta(snapshot)
         # Times, counts and state labels only: the probe stays free of patient data.
-        pipeline = local_chat_view.probe_pipeline_status(meta["generation_id"], lambda: View(snapshot), snapshot)
+        pipeline = local_chat_view.probe_pipeline_status(
+            meta["generation_id"], lambda: View(snapshot), snapshot, allowed=pipeline_scope)
         return meta if pipeline is None else {**meta, "pipeline": pipeline}
     if route in ("summaries", "followups", "board", "facility-board", "digest"):
         if project is not None or message is not None or text or (route == "digest" and cursor):
@@ -479,24 +484,34 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             deadline = time.monotonic() + LIST_DEADLINE_S
             key = ("patients", str(snapshot), view.meta["generation_id"], query,
                    None if allowed is None else frozenset(allowed),
+                   None if pipeline_scope is None else frozenset(pipeline_scope),
                    None if homecare_path is None else str(homecare_path))
 
             def read_patients():
                 with hc.directory_snapshot(homecare_path) as db:
                     return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
                                                     filters=filters, station=station, focus=focus, homecare_db=db,
-                                                    partial_id=partial_id == "1", deadline=deadline)
+                                                    partial_id=partial_id == "1", deadline=deadline,
+                                                    pipeline_scope=pipeline_scope)
 
             return single_flight(key, read_patients, deadline)
         if route in ("people", "board", "facility-board"):
             with hc.directory_snapshot(homecare_path) as db:
+                # "allowed" also carries the current display filter. Only the
+                # launch restriction limits access to the ledger itself.
+                inside = None
+                if db is not None and route != "board" and launch_scope is not _NO_LAUNCH_SCOPE:
+                    import homecare_links
+                    inside = homecare_links.in_scope_patient_ids(db, launch_scope)
                 if route == "facility-board":
                     if db is None:
                         raise ValueError("bad_request")
                     import facility_board
                     if facility is None:
-                        return facility_board.facility_summaries(view, db, allowed, patient_ids=patient_ids)
-                    return facility_board.facility_board(view, db, int(facility), allowed, patient_ids=patient_ids)
+                        return facility_board.facility_summaries(view, db, allowed, patient_ids=patient_ids,
+                                                                 launch_patients=inside)
+                    return facility_board.facility_board(view, db, int(facility), allowed, patient_ids=patient_ids,
+                                                         launch_patients=inside)
                 if route == "board":
                     import patient_board
                     return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
@@ -504,6 +519,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                     raise ValueError("bad_request")
                 import patient_directory
                 return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids,
+                                                schedule_patients=inside,
                                                 partial_id=partial_id == "1", sort=sort, filters=filters,
                                                 station=station)
         if route == "followups":
@@ -524,7 +540,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if route == "digest":
             return local_chat_view.digest(view, allowed, days=days)
         if route == "chats":
-            return local_chat_view.chats(view, allowed, project=project, cursor=cursor, replies_cursor=replies_cursor)
+            return local_chat_view.chats(view, allowed, project=project, cursor=cursor,
+                                         replies_cursor=replies_cursor, pipeline_scope=pipeline_scope)
         if route == "search-all":
             return local_chat_view.search_all(view, allowed, text, limit=search_limit)
         if route == "drug-search":
@@ -707,6 +724,8 @@ class ChatServer(ThreadingHTTPServer):
         # None is the catalog's default list; main() passes the configured list or the --homecare-module override.
         self.homecare_registry = homecare_catalog.registry(homecare_catalog.configured(None) if modules is None else modules)
         self.route_settings = route_settings
+        self.map_downloads = (homecare_map_downloads.MapDownloads(self.homecare, self.homecare_registry)
+                              if self.homecare is not None and not read_only else None)
         self.cmd_int = None if cmd_int is None else Path(cmd_int)
         self.command_inbox = None if command_inbox is None else Path(command_inbox)
         self.live_ledger = None if live_ledger is None else Path(live_ledger)
@@ -875,6 +894,8 @@ class ChatServer(ThreadingHTTPServer):
         super().finish_request(request, client_address)
 
     def server_close(self):
+        if getattr(self, "map_downloads", None):
+            self.map_downloads.close()
         self.stop_service_thread()
         super().server_close()
         if self.socket_path is not None and self._socket_identity is not None:
@@ -1290,7 +1311,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                                         and (not self.verified_peer or self.verified_peer.personal_owner
                                              and not self.device_policy.shared)),
                 "stamps": False if reader else local_chat_stamps.available(self),
-                "routes": self.server.route_settings is not None,
+                "routes": not reader and getattr(self.server.route_settings, "local", False),
+                "visit_map": self.server.homecare is not None and not reader,
+                "route_state": None if reader else getattr(self.server.route_settings, "state", "unconfigured"),
                 "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host),
                 "build": getattr(self.server, "build", None),
@@ -1490,15 +1513,14 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def _read_json(self, limit=MAX_BODY):
         """The JSON request body, or ``_NO_BODY`` once a refusal was sent."""
-        length = self.headers.get("Content-Length", "")
-        if not length.isdigit():
-            self._send(411)
-            return _NO_BODY
-        if int(length) > limit:
-            self._send(413)
+        length = hc.body_length(self, limit)
+        if length is None:
             return _NO_BODY
         try:
-            return strict_json(self.rfile.read(int(length)) or b"null")
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ValueError("bad_request")
+            return strict_json(raw or b"null")
         except (ValueError, RecursionError):
             self._error(400, "bad_request")
             return _NO_BODY
@@ -1671,7 +1693,7 @@ def main(argv=None):
     parser.add_argument("--homecare-module", action="append", choices=sorted(homecare_catalog.AVAILABLE),
                         help="--homecare-db で有効にする職種。複数指定できます。省略時は config.json の homecare.modules を使います")
     parser.add_argument("--route-settings", type=Path,
-                        help="訪問ルートを使うための非公開のJSONファイル（権限600）。操作時に住所だけを送信します")
+                        help="端末内での訪問ルート計算に使う非公開のJSONファイル（権限600）")
     parser.add_argument("--socket", type=Path,
                         help="--tailnet-host 用の非公開のUnixソケット。転送は管理者権限で動くTailscaleからだけ受け付けます")
     parser.add_argument("--tailnet-host", metavar="NAME.ts.net",
@@ -1726,9 +1748,12 @@ def main(argv=None):
     if args.route_settings and not args.homecare_db:
         parser.guidance_error("--route-settings には --homecare-db が必要です。")
     try:
-        routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings)
-    except (OSError, ValueError) as exc:
-        parser.exit(2, f"訪問ルートの設定を読めないため、サーバーは起動していません（{type(exc).__name__}）。\n")
+        routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings, server=True)
+    except (OSError, ValueError, SystemExit):
+        routes = None
+        print("訪問ルートの設定を確認できません。移動時間は手入力してください。", file=sys.stderr)
+    if routes is not None and not routes.local:
+        print("外部サービス用の設定は無効です。端末内計算用の設定を別に作成してください。", file=sys.stderr)
     # Without a home-care ledger no module is used, so an unusable config.json does not stop the chat viewer.
     modules = args.homecare_module or (configured_modules() if args.homecare_db else None)
     try:

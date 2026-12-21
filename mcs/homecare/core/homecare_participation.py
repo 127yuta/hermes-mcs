@@ -18,7 +18,9 @@ def participation(db, mcs_rows, *, today, allowed=None):
     so it is counted as unmeasurable rather than treated as that resident's participation."""
     mcs_rows = list(mcs_rows)
     activities = {row["project_id"]: row for row in mcs_rows if type(row.get("project_id")) is int}
-    upcoming = visits.next_planned(db, today)
+    # Every unlinked patient is outside a restricted launch. Keep the identity
+    # for the linking workflow, but never reveal the date or order by it.
+    upcoming = visits.next_planned(db, today) if allowed is None else {}
     patients = [dict(row) for row in db.execute(
         "SELECT patient_id,name,kana FROM patients WHERE status='active' ORDER BY kana,name,patient_id")]
     current = {}

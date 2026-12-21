@@ -1,0 +1,429 @@
+"""担当・服薬期間・希望・時間指定を守る訪問提案。一時台帳と完全合成の道路・処方を使う。"""
+from datetime import datetime
+from unittest.mock import patch
+
+import homecare_absences as absences
+import homecare_availability as availability
+import homecare_local_route
+import homecare_meetings as meetings
+import homecare_notices as notices
+import homecare_preferences as preferences
+import homecare_records as records
+import homecare_schedule as schedule
+import homecare_stats as stats
+import homecare_store as store
+import homecare_team as team
+import homecare_visit_batches as batches
+import homecare_visits as visits
+import pharmacy_counting as counting
+import pharmacy_module
+import pharmacy_prescriptions as prescriptions
+import pharmacy_records_reports as reports
+import pharmacy_supply as supply
+from rx_testkit import line
+from test_homecare_visit_map import DAY, EAST, NORTH, VisitMapCase
+
+
+class SuggestionTest(VisitMapCase):
+    def setUp(self):
+        super().setUp()
+        self.now = datetime.fromisoformat(DAY + "T07:30:00+09:00")
+        clock = patch.object(visits, "site_now", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def assign(self, pid):
+        return team.assign(self.db, self.registry, pid, self.actor, "pharmacy.primary_pharmacist",
+                           expected_assignments=[], actor=self.actor)
+
+    def rx(self, pid, days=4, **extra):
+        return prescriptions.create(self.db, {"patient_id": pid, "issued_on": DAY,
+                                              "lines": [line(days=days, started_on=DAY)], **extra}, actor=self.actor)
+
+    def prefer(self, pid, start="", end="", days="", version=0):
+        with store.transaction(self.db):
+            preferences.set_tx(self.db, pid, {"preferred_start": start, "preferred_end": end,
+                                              "preferred_weekdays": days}, expected_version=version, actor=self.actor)
+
+    def request(self, op="route.candidates", **params):
+        return self.call(op, **{"staff": self.actor, "module": "pharmacy", **params})
+
+    def preview(self, **params):
+        return self.request("route.suggest", **params)
+
+    def apply(self, result, **params):
+        return self.request("route.apply", review=result["review"], confirmed=True, **params)
+
+    def test_default_hour_and_explicit_minutes_match_in_both_event_conflict_directions(self):
+        event = schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
+                                "event_date": DAY, "start_time": "10:00", "end_time": "10:30", "title": "合成会議"},
+                                actor=self.actor)
+        for when, minutes, overlap in (("09:00", None, False), ("09:01", None, True), ("09:45", 15, False),
+                                       ("09:46", 15, True), ("10:30", None, False)):
+            vid = self.visit(self.a, when, minutes=minutes)
+            row = visits.visit(self.db, vid)
+            self.assertEqual(bool(schedule.event_warnings(self.db, self.registry, row)), overlap, (when, minutes))
+            conflicts = schedule.event_conflicts(self.db, self.registry, event)
+            self.assertEqual(vid in {item["visit_id"] for item in conflicts}, overlap, (when, minutes))
+
+    def test_three_conferences_block_only_attendees_and_never_create_visits(self):
+        self.save(self.a, EAST)
+        for hour, kind in enumerate(("core.discharge_conference", "core.care_team_meeting", "core.death_conference"), 9):
+            self.call("meeting.create", patient=self.b, values={"kind": kind, "meeting_date": DAY,
+                      "place": "合成会場", "staff_ids": [self.actor], "start_time": f"{hour:02}:00",
+                      "end_time": f"{hour + 1:02}:00"})
+        self.assertFalse(visits.for_day(self.db, DAY))
+        self.assertEqual(len(self.request()["commitments"]), 3)
+        self.assertEqual(self.request(allowed={11})["commitments"], [])
+        self.assertTrue(meetings.on_day(self.db, DAY)[0]["patient_name"])
+        self.assertFalse(schedule.blocked_minutes(self.db, self.registry, self.clerk, DAY))
+        plan = self.preview(allowed={11}, urgent_patient_id=self.a, urgent_minutes=15)
+        self.assertEqual(plan["stops"][0]["arrival"], "12:05")
+        self.assertNotIn("合成会場", str(plan))
+        self.assertEqual(plan["totals"]["blocked_seconds"], 3 * 3600)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.call("meeting.create", allowed={11}, patient=self.b, values={"kind": "core.death_conference",
+                      "meeting_date": DAY, "staff_ids": [self.actor]})
+
+    def test_business_stops_share_routing_without_suppressing_care_or_generating_clinical_counts(self):
+        self.save(self.a, EAST)
+        self.assign(self.a)
+        self.rx(self.a, days=2)
+        tasks = [{"kind": kind, "patient_id": self.a, "minutes": 10} for kind in pharmacy_module.TASKS]
+        tasks[0].update(start_time="10:00", time_confirmed=True)
+        plan = self.preview(activities=tasks)
+        self.assertEqual(len(plan["changes"]), 4)
+        self.assertEqual(plan["totals"]["buffer_seconds"], 1200)
+        self.apply(plan, activities=tasks)
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 4)
+        self.assertNotIn(self.a, visits.next_planned_dates(self.db, DAY, [self.a]))
+        self.assertNotIn(self.a, visits.next_planned(self.db, DAY))
+        self.assertFalse(visits.upcoming(self.db, self.a, DAY))
+        self.assertTrue(notices._no_next(self.db, self.registry, DAY, {self.a}))
+        self.assertEqual(self.request()["items"][0]["day"], DAY)
+        self.assertEqual(self.preview(patient_ids=[self.a])["placed"], 5)
+        with self.assertRaises(store.Conflict):
+            self.preview(activities=tasks)
+        for visit in visits.for_day(self.db, DAY):
+            if visit["kind"] == "pharmacy.task.collection":
+                self.assertTrue(visit["time_confirmed"])
+                self.assertEqual(visit["start_time"], "10:00")
+            with self.assertRaises(records.InvalidFields), store.transaction(self.db):
+                reports.create_tx(self.db, {"visit_id": visit["visit_id"], "patient_id": self.a}, actor=self.actor)
+            visits.update(self.db, self.registry, visit["visit_id"], {"status": "done"}, expected_version=1, actor=self.actor)
+        self.assertFalse(visits.done(self.db, self.a))
+        self.assertEqual(set(counting.month_counts(self.db, pharmacy_module.MODULE, self.a, DAY[:7])["groups"].values()), {0})
+        self.assertEqual(stats._visit_stats(self.db, self.now.date())["today"]["total"], 0)
+        self.assertEqual(stats._record_stats(self.db, self.now.date())["memo_missing"], 0)
+
+    def test_meeting_travel_blocks_slots_and_changes_invalidate_review(self):
+        self.save(self.a, EAST)
+        args = {"urgent_patient_id": self.a, "urgent_minutes": 20}
+        values = {"kind": "core.discharge_conference", "meeting_date": DAY, "start_time": "09:40", "end_time": "10:20",
+                  "staff_ids": [self.actor], "travel_before": 15, "travel_after": 10}
+        meeting = self.call("meeting.create", patient=self.a, values=values)["record"]
+        result = self.preview(**args)
+        self.assertEqual(schedule.blocked_minutes(self.db, self.registry, self.actor, DAY), [(565, 630)])
+        self.assertEqual(result["stops"][0]["arrival"], "10:35")
+        self.assertEqual(self.request()["commitments"][0]["travel_before"], 15)
+        self.call("meeting.update", id=meeting["meeting_id"], expected_version=1, values={"travel_after": 20})
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **args)
+        for bad in ({"travel_before": 600}, {"travel_before": True}, {"travel_after": -1},
+                    {"end_time": ""}, {"travel_after": 1000}):
+            with self.assertRaises(records.InvalidFields):
+                self.call("meeting.create", patient=self.a, values=values | bad)
+
+    def test_joint_appointment_and_fixed_business_errand_remain_fixed_during_emergency(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        joint = {"kind": "pharmacy.physician_joint", "patient_id": self.a, "minutes": 20, "start_time": "10:30"}
+        self.apply(self.preview(activities=[joint]), activities=[joint])
+        task = {"kind": "pharmacy.task.contract", "patient_id": self.b, "minutes": 10, "start_time": "11:50"}
+        args = {"activities": [task], "urgent_patient_id": self.b, "urgent_minutes": 15}
+        result = self.preview(**args)
+        self.assertEqual([s["arrival"] for s in result["stops"]], ["09:12", "10:30", "11:50"])
+        self.assertEqual([s["locked"] for s in result["stops"]], [False, True, True])
+        self.assertEqual([c["kind"] for c in result["changes"]], ["pharmacy.emergency_visit", "pharmacy.task.contract"])
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.preview(activities=[task], allowed={11})
+        for invalid in (dict(task, kind="core.death_conference"), dict(task, time_confirmed=True, start_time=None),
+                        dict(task, minutes=0), dict(task, start_time="25:00"), dict(task, actor=self.clerk)):
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                self.preview(activities=[invalid])
+        with self.assertRaises(store.Conflict):
+            self.preview(activities=[task, task])
+        changed = dict(task, kind="pharmacy.task.collection")
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **{**args, "activities": [changed]})
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 1)
+
+    def test_substitute_is_a_separate_option_after_all_primary_days_fail(self):
+        self.assign(self.a)
+        self.rx(self.a)
+        self.prefer(self.a, "10:00", "11:00", "0,1")
+        replacement = records.create(self.db, "staff", {"name": "合成 代行", "qualifications": ["pharmacy.pharmacist"]},
+                                     actor=self.actor, registry=self.registry)["staff_id"]
+        for day in (DAY, "2026-12-22"):
+            event = schedule.create(self.db, self.registry, {"event_date": day, "kind": "core.leave", "staff_id": self.actor,
+                                                             "all_day": True, "title": "合成"}, actor=self.actor)
+            item = self.request()["items"][0]
+            if day == DAY:
+                first_leave = event
+                self.assertNotIn("alternative", item)
+                self.assertEqual(item["day"], "2026-12-22")
+        self.assertIsNone(item["day"])
+        self.assertEqual(item["alternative"], {"staff_id": replacement, "day": "2026-12-22"})
+        self.save(self.a, NORTH)
+        args = {"staff": replacement, "date": "2026-12-22", "patient_ids": [self.a], "substitute_for": self.actor,
+                "suggested_from": DAY}
+        result = self.preview(**args)
+        self.assertEqual(result["stops"][0]["arrival"], "10:00")
+        schedule.delete(self.db, first_leave["event_id"], expected_version=1, actor=self.actor)
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **args)
+        self.assertFalse(visits.for_day(self.db, args["date"]))
+        self.assertEqual(self.request()["items"][0]["day"], DAY)
+        schedule.create(self.db, self.registry, {"event_date": DAY, "kind": "core.leave", "staff_id": self.actor,
+                                                  "all_day": True, "title": "合成"}, actor=self.actor)
+        result = self.preview(**args)
+        self.apply(result, **args)
+        self.assertEqual(team.current(self.db, self.a)[0]["staff_id"], self.actor)
+        self.assertEqual(visits.for_day(self.db, args["date"])[0]["staff_id"], replacement)
+
+    def test_completed_times_override_plans_and_overnight_work_occupies_the_next_morning(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        old = self.visit(self.a, "09:00", minutes=120)
+        visits.update(self.db, self.registry, old, {"status": "done", "actual_start_time": "09:01",
+                                                   "actual_end_time": "09:19"}, actor=self.actor, expected_version=1)
+        self.assertIsNone(self.request()["previous"])
+        self.now = self.now.replace(hour=9, minute=20)
+        self.assertEqual(self.request()["previous"]["visit_id"], old)
+        plan = self.preview(from_visit=old, urgent_patient_id=self.b, urgent_minutes=15)
+        self.assertEqual(plan["stops"][0]["arrival"], "09:27")
+        overnight = self.visit(self.a)
+        visits.update(self.db, self.registry, overnight, {"status": "done", "actual_start_time": "23:40",
+                      "actual_end_time": "09:40", "actual_end_next_day": True}, actor=self.actor, expected_version=1)
+        self.assertIsNone(self.request()["previous"])
+        self.assertEqual(schedule.booked_minutes(self.db, self.actor, "2026-12-22", include_done=True), [(0, 580)])
+        self.assertEqual(self.preview(date="2026-12-22", urgent_patient_id=self.b)["stops"][0]["arrival"], "09:52")
+
+    def test_prioritize_the_number_of_visits_over_one_long_optional_stop_and_allow_estimates(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        self.prefer(self.a, "09:00", "10:00")
+        tasks = [{"kind": "pharmacy.task.collection", "patient_id": self.a, "minutes": 50},
+                 {"kind": "pharmacy.task.collection", "patient_id": self.b, "minutes": 15},
+                 {"kind": "pharmacy.task.contract", "patient_id": self.b, "minutes": 20}]
+        result = self.preview(activities=tasks, options={"return_by": "10:17"})
+        self.assertEqual([row["patient_id"] for row in result["changes"]], [self.b, self.b])
+        self.assertEqual([row["patient_id"] for row in result["excluded"]], [self.a])
+        self.assertTrue(result["can_apply"])
+        estimate = self.preview(activities=tasks, options={"mode": "estimate"})
+        self.assertEqual(estimate["placed"], 3)
+        self.assertGreater(estimate["totals"]["distance_m"], 0)
+        self.assertTrue(all(leg["line"] is None for leg in estimate["legs"]))
+        self.assertEqual(estimate["legs"][0]["travel_seconds"], 300)
+
+    def test_staff_workload_includes_preceding_appointments_and_never_assigns_missed_visits(self):
+        self.assign(self.a)
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        with store.transaction(self.db):
+            availability.set_tx(self.db, self.actor, {**availability.DEFAULTS, "daily_target": 1},
+                                expected_version=0, actor=self.actor)
+        self.visit(self.a, "09:00", minutes=15)
+        earlier = self.visit(self.a, "09:30", minutes=15, staff=False)
+        visits.create(self.db, self.registry, {"patient_id": self.a, "kind": "pharmacy.task.collection",
+                      "visit_date": DAY, "start_time": "13:00", "planned_minutes": 10}, actor=self.actor)
+        self.now = self.now.replace(hour=10, minute=0)
+        self.assertEqual([r["can_prioritize"] for r in self.request()["unassigned"]], [True, False])
+        result = self.preview(urgent_patient_id=self.b)
+        self.assertTrue(result["over_target"])
+        self.assertTrue(result["can_apply"])
+        invalid = self.preview(urgent_patient_id=self.b, unassigned_ids=[earlier])
+        self.assertTrue(invalid["blocked"])
+        self.assertFalse(invalid["can_apply"])
+        self.assertIsNone(visits.visit(self.db, earlier)["staff_id"])
+
+    def test_confirmed_slot_wait_walk_reserve_and_one_atomic_reversible_batch(self):
+        self.assign(self.b)
+        self.rx(self.b, days=2)
+        self.prefer(self.b, "09:20", "09:50")
+        vid = self.visit(self.a, "10:30", minutes=30)
+        visits.update(self.db, self.registry, vid, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        self.save(self.a, EAST, purpose="parking", walk=3)
+        self.save(self.b, NORTH, purpose="parking", walk=2)
+        args = {"patient_ids": [self.b], "minutes": 30, "flexible": True}
+        result = self.preview(**args)
+        self.assertTrue(result["can_apply"])
+        self.assertEqual([s["arrival"] for s in result["stops"]], ["09:20", "10:30"])
+        self.assertEqual(result["totals"]["buffer_seconds"], 600)
+        self.assertEqual(result["totals"]["walk_seconds"], 600)
+        self.assertEqual(result["totals"]["wait_seconds"], 21 * 60)
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 1)
+        answer = self.apply(result, **args)
+        self.assertEqual(answer["count"], 1)
+        self.assertEqual(self.request()["history"][0]["batch_id"], answer["batch_id"])
+        self.assertFalse(self.request(allowed={11})["history"])
+        self.assertEqual(visits.visit(self.db, vid)["version"], 2)
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 2)
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **args)
+        plan = batches.revert_plan(self.db, self.registry, answer["batch_id"])
+        batches.revert(self.db, self.registry, answer["batch_id"], actor=self.actor, expected_digest=plan["digest"])
+        self.assertEqual(visits.for_patient(self.db, self.b)[0]["status"], "cancelled")
+        self.assertEqual(self.request()["history"][0]["status"], "reverted")
+
+    def test_emergency_refits_future_only_and_can_depart_from_last_completed_visit(self):
+        old = self.visit(self.a, "08:00", minutes=20)
+        visits.update(self.db, self.registry, old, {"status": "done", "actual_start_time": "08:05",
+                                                   "actual_end_time": "08:25"}, actor=self.actor, expected_version=1)
+        before = self.visit(self.a, "09:00", minutes=10)
+        later = self.visit(self.a, "10:50", minutes=20)
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        self.now = datetime.fromisoformat(DAY + "T10:01:20+09:00")
+        self.assertEqual(self.request()["previous"]["visit_id"], old)
+        args = {"urgent_patient_id": self.b, "urgent_minutes": 10, "from_visit": old}
+        result = self.preview(**args)
+        self.assertEqual(result["departure"], "10:05")
+        self.assertEqual(result["stops"][0]["arrival"], "10:12")
+        self.assertEqual(result["stops"][0]["travel_seconds"], 420)
+        self.assertEqual(result["excluded"][0]["reason"], "started")
+        self.assertTrue(result["stops"][0]["urgent"])
+        self.assertEqual(result["changes"][1]["before"], "10:50")
+        self.assertTrue(result["can_apply"])
+        applied = self.apply(result, **args)
+        self.assertEqual(applied["count"], 2)
+        self.assertEqual(visits.visit(self.db, before)["version"], 1)
+        self.assertEqual(visits.visit(self.db, old)["status"], "done")
+        self.assertEqual(visits.visit(self.db, later)["start_time"], result["changes"][1]["after"])
+        self.assertEqual(visits.for_patient(self.db, self.b)[0]["kind"], "pharmacy.emergency_visit")
+
+    def test_unassigned_manual_destinations_stay_off_the_automatic_route(self):
+        self.assign(self.a)
+        self.save(self.a, EAST)
+        allowed = self.visit(self.a, "10:00", minutes=15, staff=False)
+        manual = visits.create(self.db, self.registry, {"patient_id": self.a, "kind": "pharmacy.task.bereavement",
+                               "visit_date": DAY, "start_time": "13:00", "planned_minutes": 15}, actor=self.actor)
+        self.assertEqual([r["visit_id"] for r in self.request()["unassigned"]], [allowed])
+        self.assertTrue(self.preview(unassigned_ids=[allowed])["can_apply"])
+        with self.assertRaises(store.Conflict):
+            self.preview(unassigned_ids=[manual["visit_id"]])
+        self.assertIsNone(visits.visit(self.db, manual["visit_id"])["staff_id"])
+
+    def test_unassigned_requires_current_team_and_does_not_move_confirmed_time(self):
+        assignment = self.assign(self.a)
+        vid = self.visit(self.a, "10:00", staff=False, minutes=30)
+        self.save(self.a, EAST)
+        visits.update(self.db, self.registry, vid, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        args = {"unassigned_ids": [vid], "flexible": True}
+        result = self.preview(**args)
+        self.assertEqual(result["changes"][0]["after"], "10:00")
+        team.end(self.db, self.registry, assignment, actor=self.actor)
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **args)
+        self.assertIsNone(visits.visit(self.db, vid)["staff_id"])
+
+    def test_unauthorized_or_changed_patient_cannot_be_scheduled_even_on_confirmation(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        self.visit(self.a)
+        result = self.preview()
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.preview(urgent_patient_id=self.b, allowed={11})
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.preview(urgent_patient_id=self.b, patient_scope="person:1")
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            self.apply(result, changes=[])
+        with self.assertRaises(store.Conflict):
+            self.apply(result, buffer=6)
+        self.prefer(self.a, "11:00")
+        with self.assertRaises(store.Conflict):
+            self.apply(result)
+        real = homecare_local_route._calculate
+
+        def change(*args):
+            self.assertFalse(self.db.in_transaction)
+            answer = real(*args)
+            self.prefer(self.a, "14:00", version=1)
+            return answer
+
+        with patch.object(homecare_local_route, "_calculate", change), self.assertRaises(store.Conflict):
+            self.preview()
+        self.assertFalse(self.db.execute("SELECT 1 FROM visit_batches").fetchone())
+        self.assertIsNone(visits.for_patient(self.db, self.a)[0]["start_time"])
+
+    def test_no_double_book_on_forced_order_or_impossible_emergency(self):
+        first = self.visit(self.a, "09:15", minutes=20)
+        visits.update(self.db, self.registry, first, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        args = {"urgent_patient_id": self.b, "urgent_minutes": 45}
+        result = self.preview(**args)
+        self.assertEqual([s["id"] for s in result["stops"]], [first, -self.b])
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            self.preview(**args, options={"version": result["version"], "hold": [first]})
+        bad = self.preview(**args, options={"version": result["version"], "order": [-self.b, first]})
+        self.assertFalse(bad["can_apply"])
+        short = self.preview(**args, options={"return_by": "09:58"})
+        self.assertFalse(short["can_apply"])
+        self.assertIn(-self.b, short["unscheduled"])
+        with self.assertRaises(store.Conflict):
+            self.apply(short, **args, options={"return_by": "09:58"})
+
+    def test_primary_assignment_first_supply_gap_and_correction_without_private_detail(self):
+        self.assign(self.a)
+        self.assign(self.b)
+        rx = self.rx(self.a, lines=[line("合成長期", days=14, started_on=DAY),
+                                    line("合成短期", rp_no=2, days=4, started_on=DAY)])
+        self.rx(self.b)
+        result = self.request(allowed={11})
+        self.assertEqual(len(result["items"]), 1)
+        item = result["items"][0]
+        self.assertEqual((item["day"], item["runout"]), ("2026-12-23", "2026-12-25"))
+        self.assertNotIn("合成短期", str(result))
+        self.assertNotIn("合成 <患者> 2", str(result))
+        supply.adjust(self.db, {"patient_id": self.a, "kind": "runout", "adjusted_on": "2026-12-24",
+                                "reason": "合成補正", "basis_prescription_id": rx["prescription_id"]},
+                      actor=self.actor, registry=self.registry)
+        result = self.request(patient_scope=f"person:{self.a}")
+        self.assertNotIn("合成補正", str(result))
+        self.assertEqual(result["items"][0]["day"], "2026-12-22")
+        self.assertEqual(result["items"][0]["source"], "adjusted")
+        self.assertEqual(self.request(allowed=set())["items"], [])
+
+    def test_preferred_window_absence_and_conflicting_reservation_do_not_double_book(self):
+        for pid in (self.a, self.b):
+            self.assign(pid)
+            self.rx(pid)
+            self.prefer(pid, "10:00", "11:00", "0,1,2")
+        absences.create(self.db, {"kind": "hospital", "patient_id": self.a,
+                                   "started_on": "2026-12-23", "ended_on": "2026-12-23"}, actor=self.actor)
+        result = self.request()
+        self.assertEqual([r["day"] for r in result["items"]], ["2026-12-22", "2026-12-23"])
+        self.visit(self.b, staff=False)
+        result = self.request()
+        self.assertEqual(result["items"][1]["reason"], "scheduled")
+        self.assertEqual([r["patient_id"] for r in result["unassigned"]], [self.b])
+
+    def test_missing_temporary_cancelled_and_past_supply_never_create_any_visit(self):
+        self.assertFalse(self.request()["items"])
+        self.assign(self.a)
+        self.assign(self.b)
+        self.rx(self.a, prescription_kind="temporary")
+        rx = self.rx(self.b)
+        self.assertEqual(self.request()["unknown"], 1)
+        self.assertEqual(self.request(date="2026-12-26")["items"][0]["reason"], "due")
+        prescriptions.void(self.db, rx["prescription_id"], "entry_error", "", expected_version=rx["version"], actor=self.actor)
+        self.assertEqual(self.request()["unknown"], 2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM visits").fetchone()[0], 0)
+        with self.assertRaisesRegex(ValueError, "not_qualified"):
+            self.request(staff=self.clerk)
+        with self.assertRaisesRegex(ValueError, "not_qualified"):
+            self.request(actor=self.clerk)
+        for params in ({"minutes": False}, {"buffer": -1}, {"date": "2026-12-20"}, {"lead_days": 0}):
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                self.request(**params)

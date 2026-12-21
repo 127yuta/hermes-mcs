@@ -79,6 +79,36 @@ def test_write_checks_visibility_and_author_before_reporting_stale_versions(db):
     assert homecare_tasks.detail(db, task["task_id"], actor=author)["version"] == task["version"]
 
 
+def test_reassigned_room_no_longer_exposes_previous_patient_collaboration(db):
+    author, reader, _, pid = _setup_tenant(db)
+    replacement = patient(db, author, name="合成患者別")["patient_id"]
+    homecare_links.link(db, pid, 101, actor=author)
+    message = homecare_messages.create(
+        db, {"channel": "patient", "body": "合成連絡", "patient_id": pid, "mentions": [reader]}, actor=author)
+    task = homecare_tasks.create(db, {"title": "合成確認", "source_message_id": message["message_id"],
+                                      "assignee_staff_id": reader}, actor=author)
+    scope = {"actor": reader, "allowed_projects": {101}}
+    notices = homecare_notifications.listing(db, **scope)["items"]
+    assert len(notices) == 2
+    homecare_links.unlink(db, pid, 101, actor=author)
+    homecare_links.link(db, replacement, 101, actor=author)
+    for module, key in ((homecare_messages, message["message_id"]), (homecare_tasks, task["task_id"])):
+        assert module.listing(db, **scope)["items"] == []
+        assert module.detail(db, key, actor=reader)["patient_id"] == pid
+        with pytest.raises(ValueError, match="not_found"):
+            module.detail(db, key, **scope)
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_tasks.comment(db, task["task_id"], "合成コメント", **scope)
+    assert not homecare_notifications.listing(db, **scope)["items"]
+    ids = [row["notification_id"] for row in notices]
+    assert homecare_notifications.mark_read(db, ids, **scope)["updated"] == 0
+    assert homecare_notifications.listing(db, actor=reader)["unread_total"] == 2
+    with pytest.raises(homecare_records.InvalidFields) as exc:
+        homecare_tasks.create(db, {"patient_id": replacement, "project_id": 101, "title": "別の患者",
+                                   "source_message_id": message["message_id"]}, actor=author)
+    assert "source_message_id" in exc.value.fields
+
+
 def test_large_threads_and_notification_batches_do_not_expand_sql_parameters(db):
     author, reader, _, _ = _setup_tenant(db)
     scope = set(range(100, 180))
@@ -1091,6 +1121,8 @@ def test_board_overview_counts_visible_threads_without_sending_patient_or_post_d
 
 def test_homecare_api_routes_and_audit_subject(db):
     s1, s2, _s3, p1 = _setup_tenant(db)
+    # The restricted launch below holds room 101, so the task's patient is linked to it (#1206).
+    homecare_links.link(db, p1, 101, actor=s1)
 
     created = homecare_api.write(
         db, "task.create",
@@ -1405,9 +1437,9 @@ def test_direct_message_security_mentions_replies_editing_and_task_source_isolat
     assert for_outsider["source_message_label"] is None
 
 
-@pytest.mark.parametrize("mismatch", ["project", "channel", "cycle"])
+@pytest.mark.parametrize("mismatch", ["project", "patient", "channel", "cycle"])
 def test_inconsistent_reply_is_hidden_in_every_thread_reference(db, mismatch):
-    author, reader, other, _ = _setup_tenant(db)
+    author, reader, other, pid = _setup_tenant(db)
     root = homecare_messages.create(
         db, {"channel": "direct", "project_id": 101, "mentions": [reader], "body": "合成親"}, actor=author)
     parent = root["message_id"]
@@ -1416,6 +1448,8 @@ def test_inconsistent_reply_is_hidden_in_every_thread_reference(db, mismatch):
     task = homecare_tasks.create(db, {"title": "合成作業", "source_message_id": child}, actor=reader)
     if mismatch == "project":
         db.execute("UPDATE tenant_messages SET project_id=202 WHERE message_id=?", (child,))
+    elif mismatch == "patient":
+        db.execute("UPDATE tenant_messages SET patient_id=? WHERE message_id=?", (pid, child))
     elif mismatch == "channel":
         db.execute("UPDATE tenant_messages SET channel='general' WHERE message_id=?", (child,))
     else:
@@ -2068,7 +2102,9 @@ def test_urgent_repeat_late_sent_marker_catchup_and_dismiss_not_confirmed(db):
 
 
 def test_mark_unread_undismiss_and_listing_filters(db):
-    _s1, s2, _s3, p1 = _setup_tenant(db)
+    s1, s2, _s3, p1 = _setup_tenant(db)
+    # The restricted launch below holds room 101, so the notifications' patient is linked to it (#1206).
+    homecare_links.link(db, p1, 101, actor=s1)
     now = 1_800_000_000.0
     with homecare_store.transaction(db):
         id_a = homecare_notifications.emit_tx(

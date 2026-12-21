@@ -218,8 +218,12 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
     if not isinstance(bundle, dict):
         return None
     try:
-        # Newest-first window: production max is 49 audits for one message
-        # (2025-12), so 100 covers it with headroom while bounding the scan.
+        # Newest-first window bounding the scan. Production reached 367
+        # audits for one message (2026-12) when a refused repair wrote the
+        # same PENDING pair on every pass; that pair is now reused, and a
+        # member-bound cloud hold whose re-asked verdict keeps changing ends
+        # its job after semantic_unsent_defers.LIMIT (12) passes, revived at
+        # most REVIVE_PER_INPUT (5) times: about 72 new rows per input.
         # Rows beyond the window are the oldest; dropping them fails closed.
         rows = db.execute(
             "SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
@@ -1188,9 +1192,15 @@ def _loop_only_state(ledger, row, scfg, cfg, bundle, fp, policy, deadline=None):
 _REPROCESS_GATE_ORDER = ("permission", "scope", "paused")
 
 
-def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observe_paused=False):
+def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observe_paused=False,
+                           keep_earlier_summary=False):
     """Observe one stored source without mistaking job completion for coverage.
 
+    ``keep_earlier_summary`` (the reprocess pass, for a post it does not redo)
+    reads a passing or skipped summary of an earlier summary meaning generation
+    as 'legacy_kept': still in use and not queued again. Oversize and overlong
+    stubs never pass their audit, so they stay 'held' and are still redone.
+    Every other caller sees legacy_passed/legacy_skipped as before.
     Locally produced results are judged by the enclosing local model scope:
     the semantic reprocess loop uses the host configuration (as its writers
     and job generations do), a patient-context reader the config it holds."""
@@ -1267,6 +1277,8 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
         import semantic_summary_chunks
         if semantic_summary_chunks.row_current(summary['meta']):
             return state
+        if keep_earlier_summary:
+            return 'legacy_kept'
         return 'legacy_skipped' if state == 'current_skipped' else 'legacy_passed'
 
     if audit and summary and audit['content'].get('status') == 'SKIPPED':

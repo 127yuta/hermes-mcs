@@ -57,6 +57,67 @@ def test_retired_semantic_jobs_are_counted_apart_from_other_failures(tmp_path):
         assert slot['failed'] == 2 and slot['retired'] == 1
 
 
+def test_reprocess_jobs_are_counted_apart_from_unanalysed_posts(tmp_path):
+    """A notification-free reprocess keeps its months-old post: counted apart, out of the new-post age."""
+    with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
+        _patient(ledger)
+        ledger.save_messages([_message(1), _message(2), _message(3)], project_id=1)
+        _job(ledger, 1, state='pending')
+        flags = {'generation': 'synthetic-generation', 'reprocess_only': True, 'notification_free': True}
+        old = ledger.job_add('semantic', 1, 2, payload={**flags, 'targets': [2]})
+        # A first adoption of a never-analysed post carries the same flags but stays in the backlog.
+        first = ledger.job_add('semantic', 1, 3, payload={**flags, 'targets': [3]})
+        ledger.db.execute('UPDATE fetch_jobs SET created_at=?,updated_at=?,next_try=0 WHERE job_id=?',
+                          (NOW - 20, NOW - 10, first))
+        from semantic_policy import KIND_BUNDLE, KIND_SUMMARY
+        ledger.artifact_add(KIND_SUMMARY, '{}', project_id=1, message_id=2)
+        # A preparation record alone (the thread bundle on its parent) is no result the reader has.
+        ledger.artifact_add(KIND_BUNDLE, '{}', project_id=1, message_id=3)
+        ledger.db.execute('UPDATE fetch_jobs SET created_at=?,updated_at=?,next_try=0 WHERE job_id=?',
+                          (NOW - 20, NOW - 10, old))
+        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=1', (NOW - 40,))
+        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id IN (2,3)', (NOW - 90 * 86400,))
+        slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
+        assert slot['pending'] == 3 and slot['reprocess'] == 1
+        assert slot['oldest_acquired_age_s'] == 90 * 86400
+        # The never-analysed adoption keeps the backlog's age; only the analysed reprocess is set apart.
+        assert slot['oldest_new_acquired_age_s'] == 90 * 86400
+        ledger.db.execute('DELETE FROM fetch_jobs WHERE job_id=?', (first,))
+        slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
+        assert slot['reprocess'] == 1 and slot['oldest_new_acquired_age_s'] == 40
+        # A reprocess keyed by its analysed parent (2) that also carries a fresh unanalysed reply (3):
+        # the backlog's age is the reply's, not the parent's.
+        ledger.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?',
+                          (json.dumps({**flags, 'targets': [2, 3]}), old))
+        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=3', (NOW - 300,))
+        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=1', (NOW - 200,))
+        slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
+        assert slot['reprocess'] == 0 and slot['oldest_new_acquired_age_s'] == 300
+        # A size-failure stub is no summary the reader has: its replay stays in the backlog.
+        ledger.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?',
+                          (json.dumps({**flags, 'targets': [2]}), old))
+        assert pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']['reprocess'] == 1
+        ledger.db.execute("DELETE FROM artifacts WHERE kind=? AND message_id=2", (KIND_SUMMARY,))
+        ledger.artifact_add(KIND_SUMMARY, '{}', project_id=1, message_id=2, meta={'output_overlong': True})
+        assert pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']['reprocess'] == 0
+
+
+@pytest.mark.parametrize("flag", ["input_oversize", "output_overlong"])
+def test_latest_summary_failure_is_not_hidden_by_an_older_summary(tmp_path, flag):
+    from semantic_policy import KIND_SUMMARY
+    with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
+        _patient(ledger)
+        ledger.save_messages([_message(1)], project_id=1)
+        ledger.db.execute("UPDATE messages SET first_seen=?", (NOW - 9000,))
+        ledger.job_add("semantic", 1, 1, payload={"generation": "synthetic", "reprocess_only": True,
+                                                "notification_free": True, "targets": [1]})
+        for meta, expected in (({}, 1), ({flag: True}, 0), ({}, 1)):
+            ledger.artifact_add(KIND_SUMMARY, "{}", project_id=1, message_id=1, meta=meta)
+            slot = pipeline_progress(ledger.db, _cfg(), now=NOW)["queues"]["backfill"]
+            assert slot["reprocess"] == expected
+            assert slot["oldest_new_acquired_age_s"] == (None if expected else 9000)
+
+
 def test_a_snapshot_without_reason_codes_still_counts_its_queues(tmp_path):
     """A supported older snapshot has no reason_code column: retired counts 0 and the queue read stays."""
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:

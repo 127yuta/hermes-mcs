@@ -4,6 +4,7 @@ import json
 
 import homecare_links as links
 import homecare_records as records
+from mcs_util import positive
 
 _JST = datetime.timezone(datetime.timedelta(hours=9))
 
@@ -11,6 +12,7 @@ _JST = datetime.timezone(datetime.timedelta(hours=9))
 FIELD_LABELS = {
     "staff_id": "担当", "visit_date": "日付", "start_time": "時刻", "status": "状態",
     "kind": "種類", "note": "備考", "patient_id": "患者", "round_id": "巡回",
+    "planned_minutes": "所要時間（分）", "time_confirmed": "訪問時刻の連絡済み",
     "actual_start_time": "実際の開始", "actual_end_time": "実際の終了", "actual_end_next_day": "終了は翌日",
 }
 KIND_LABELS = {
@@ -29,11 +31,20 @@ KIND_LABELS = {
     "organization_contact.create": "機関担当者の登録", "organization_contact.update": "機関担当者の変更",
     "patient_organization.link": "関係機関の紐付け", "patient_organization.end": "関係機関の紐付け終了",
     "settings.update": "設定の変更",
+    "map.download": "訪問地図のダウンロード開始", "map.cancel": "訪問地図のダウンロード中止依頼",
+    "map.restore": "訪問地図の復元", "map.result": "訪問地図の更新結果",
+    "route.map": "訪問マップの閲覧", "route.location": "訪問先の位置の閲覧",
+    "route.location.save": "訪問先の位置の変更", "route.plan": "訪問ルートの試算",
+    "route.candidates": "訪問候補日の確認",
+    "route.suggest": "訪問ルートの提案", "route.apply": "訪問ルートの反映",
     "pharmacy.prescription.confirm-periods": "服用期間の確定",
+    "pharmacy.care-review.record": "介護保険の申請状況・証の確認",
+    "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",
     "core.proposal": "提案の確定", "core.reassign": "振り直し", "core.revert": "取り消し",
+    "core.route": "訪問ルートの反映",
 }
 # 個別の語がない種別は「対象の操作」と組み立て、内部の種別コードを画面に出さない。
 _KIND_NOUNS = {
@@ -79,12 +90,19 @@ def kind_label(kind):
 SYSTEM_ACTOR_LABEL = "仕組み"
 
 
-def _row(entry):
+def _row(entry, *, visible_visits=None):
     # Reversal stores a full batch snapshot for auditing, including earlier visit notes
     # and request metadata. Only the outcome belongs in the change history.
     before = (json.loads(entry["before_json"])
               if entry["kind"] != "visit_batch.revert" and entry["before_json"] else None)
     after = json.loads(entry["after_json"]) if entry["after_json"] else None
+    if visible_visits is not None and after:
+        if entry["kind"] == "visit_batch.apply":
+            ids = [vid for vid in after.get("visit_ids", ()) if vid in visible_visits]
+            after = {"kind": after.get("kind"), "visit_ids": ids, "count": len(ids)}
+        elif entry["kind"] == "visit_batch.revert":
+            after = {"reverted_items": [vid for vid in after.get("reverted_items", ()) if vid in visible_visits],
+                     "skipped": [item for item in after.get("skipped", ()) if item["visit_id"] in visible_visits]}
     changed = []
     if before is None and after is not None:
         changed = list(after)
@@ -172,18 +190,24 @@ def of_day(db, day, *, limit=50, offset=0, patients=None):
                     limit=limit, offset=offset)
 
 
-def of_batch(db, batch_id):
+def of_batch(db, batch_id, *, patients=None):
     """The batch's own row plus every visit it wrote, so one can move across the batch's other visits."""
+    clause, values = links.patients_clause(patients, "v.patient_id")
+    visits = [row[0] for row in db.execute(
+        "SELECT i.visit_id FROM visit_batch_items i JOIN visits v USING(visit_id) WHERE i.batch_id=?"
+        + clause + " ORDER BY i.item_order", (batch_id, *values))]
+    if not visits:
+        return {"entries": [], "kind": None, "kind_label": None, "visits": []}
+    visible = set(visits) if patients is not None else None
     rows = db.execute(
         "SELECT a.*, s.name AS actor_name FROM audit_events a LEFT JOIN staff s ON s.staff_id=a.actor_staff_id "
         "WHERE (a.kind IN ('visit_batch.apply','visit_batch.revert') AND a.entity_id=?) ORDER BY a.at DESC",
         (batch_id,)).fetchall()
     batch = db.execute("SELECT kind,actor_staff_id,at,reverted_at FROM visit_batches WHERE batch_id=?", (batch_id,)).fetchone()
-    visits = db.execute("SELECT visit_id FROM visit_batch_items WHERE batch_id=? ORDER BY item_order", (batch_id,)).fetchall()
-    return {"entries": [_row(row) for row in rows],
+    return {"entries": [_row(row, visible_visits=visible) for row in rows],
             "kind": batch["kind"] if batch else None,
             "kind_label": BATCH_KIND_LABELS.get(batch["kind"], batch["kind"]) if batch else None,
-            "visits": [row[0] for row in visits]}
+            "visits": visits}
 
 
 def _day_bounds(start_day, end_day):
@@ -244,7 +268,7 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
         raise ValueError("bad_request")
     if type(offset) is not int or not 0 <= offset <= 10**9:
         raise ValueError("bad_request")
-    if through is not None and (type(through) is not int or through <= 0):
+    if through is not None and not positive(through):
         raise ValueError("bad_request")
     start_ts, end_ts = _day_bounds(start_day, end_day)
 

@@ -7,8 +7,26 @@ import datetime
 from homecare_records import require_same_version
 import homecare_schedule as schedule
 import homecare_visits as visits
+import pharmacy_expected
 
 _UNREVIEWED = object()
+
+
+def route_needs(db, patients):
+    """Project only the first possible gap and its origin. No drug, dose or adjustment note leaves the module."""
+    needs = {}
+    ids = sorted(patients)
+    for offset in range(0, len(ids), 500):
+        for pid, width in pharmacy_expected.expected_with_width_many(db, ids[offset:offset + 500]).items():
+            first = (width or {}).get("first_runout")
+            if not first:
+                continue
+            correction = first.get("human_adjustment")
+            basis = width.get("basis") or {}
+            needs[pid] = {"runout": first["date"], "source": "adjusted" if correction else first["derivation"],
+                          "partial": not correction and bool(basis.get("interval_without_end") or basis.get("counted_without_days")),
+                          "basis": (correction["adjustment_id"] if correction else first["prescription_id"])}
+    return needs
 
 
 def candidates(db, registry, prescription_id, *, days=7, minutes=60, expected_version=_UNREVIEWED):

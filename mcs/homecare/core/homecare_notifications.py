@@ -104,20 +104,30 @@ def message_preview(heading, body, *, author_name, patient_name, channel, needs_
     return title, f"{author_name}: {body}"
 
 
-def project_scope_sql(column, allowed_projects):
-    """SQL clause and parameters restricting nullable ``column`` to ``allowed_projects`` when scoped."""
+def project_scope_sql(db, column, allowed_projects):
+    """SQL clause and parameters restricting nullable ``column`` to ``allowed_projects`` when scoped.
+
+    A row without a room is in scope when it names no patient (an office-wide message or a system notice)
+    or when its patient is inside the launch scope — a patient reached through a shared facility room keeps
+    rows without a room of their own. A restricted launch never sees a row about a patient outside its
+    scope (#1206). ``column`` is a fixed literal ending in ``project_id``, and the same table carries
+    ``patient_id`` beside it."""
     if allowed_projects is None:
         return "1=1", ()
-    allowed = sorted(pid for pid in allowed_projects if positive(pid))
-    if not allowed:
-        return f"{column} IS NULL", ()
-    marks, params = in_values(allowed)
-    return f"({column} IS NULL OR {column} IN ({marks}))", params
+    patient_column = column[: -len("project_id")] + "patient_id"
+    # A room can be reassigned. Its old rows still name the former patient.
+    patients, patient_args = in_values(sorted(homecare_links.in_scope_patient_ids(db, allowed_projects)))
+    rooms, room_args = in_values(sorted(pid for pid in allowed_projects if positive(pid)))
+    return (
+        f"(({column} IS NULL OR {column} IN ({rooms})) "
+        f"AND ({patient_column} IS NULL OR {patient_column} IN ({patients})))",
+        (*room_args, *patient_args),
+    )
 
 
-def visible_threads_sql(actor, allowed_projects, *, alias="m"):
+def visible_threads_sql(db, actor, allowed_projects, *, alias="m"):
     """Only active thread roots in scope, restricted to sender and current recipients for direct messages."""
-    scope, args = project_scope_sql(f"{alias}.project_id", allowed_projects)
+    scope, args = project_scope_sql(db, f"{alias}.project_id", allowed_projects)
     clause = (
         f"{alias}.archived_at IS NULL AND {alias}.parent_id IS NULL AND {scope} "
         f"AND ({alias}.channel != 'direct' OR {alias}.author_staff_id=? OR EXISTS("
@@ -127,13 +137,14 @@ def visible_threads_sql(actor, allowed_projects, *, alias="m"):
 
 
 def same_thread_scope_sql(message, root):
-    """Require the project and channel inherited at creation, including an unscoped project."""
-    return f"{message}.project_id IS {root}.project_id AND {message}.channel={root}.channel"
+    """Require the room, patient and channel inherited at creation, including null references."""
+    return (f"{message}.project_id IS {root}.project_id AND {message}.patient_id IS {root}.patient_id "
+            f"AND {message}.channel={root}.channel")
 
 
-def message_reference_sql(actor, allowed_projects, message_ids):
+def message_reference_sql(db, actor, allowed_projects, message_ids):
     """Resolve just the requested messages to their visible roots, rejecting broken reply links."""
-    visible, args = visible_threads_sql(actor, allowed_projects, alias="root")
+    visible, args = visible_threads_sql(db, actor, allowed_projects, alias="root")
     marks, id_args = in_values(message_ids)
     # SQLite can prefer a scan of every active feed entry for a set of IDs.
     # NOT INDEXED still allows direct INTEGER PRIMARY KEY lookups.
@@ -175,6 +186,7 @@ def resolve_patient_and_project(db, patient_id, project_id, allowed_projects=Non
         project_id = next((row["project_id"] for row in homecare_links.current_rows(db, patient_id=patient_id)
                            if row["kind"] == "patient_room"
                            and (allowed_projects is None or row["project_id"] in allowed_projects)), None)
+    homecare_links.require_patient_scope(db, patient_id, allowed_projects)
     return patient_id, project_id
 
 
@@ -523,17 +535,17 @@ def toggle_bookmark_tx(db, item_type, item_id, *, actor, note="", allowed_projec
         raise records.InvalidFields(bad)
     # Verify target exists, is within allowed_projects, and belongs to / is visible to actor
     if item_type == "notification":
-        scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+        scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
         exists = db.execute(
             f"SELECT 1 FROM staff_notifications "
             f"WHERE notification_id=? AND recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql}",
             (item_id, actor, *scope_args),
         ).fetchone()
     elif item_type == "message":
-        source, args = message_reference_sql(actor, allowed_projects, (item_id,))
+        source, args = message_reference_sql(db, actor, allowed_projects, (item_id,))
         exists = db.execute(f"SELECT 1 {source}", args).fetchone()
     else:
-        t_scope_sql, t_scope_args = project_scope_sql("project_id", allowed_projects)
+        t_scope_sql, t_scope_args = project_scope_sql(db, "project_id", allowed_projects)
         exists = db.execute(
             f"SELECT 1 FROM tenant_tasks WHERE task_id=? AND {t_scope_sql}",
             (item_id, *t_scope_args),
@@ -576,7 +588,7 @@ def snooze_tx(db, notification_id, *, actor, until_ts=None, minutes=None, allowe
     if not positive(notification_id):
         raise records.InvalidFields(["notification_id"])
     current_ts = time.time() if now is None else float(now)
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     row = db.execute(
         f"SELECT notification_id FROM staff_notifications "
         f"WHERE notification_id=? AND recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql}",
@@ -680,7 +692,7 @@ def _inbox_ack_sql(db, actor):
         db.execute("SELECT mcs_full_message_preview('', '', '', '', '', NULL, '', 0)").fetchone()
     except sqlite3.OperationalError:
         db.create_function("mcs_full_message_preview", 8, _full_message_preview, deterministic=True)
-    visible, args = visible_threads_sql(actor, None)
+    visible, args = visible_threads_sql(db, actor, None)
     return f"""
         n.entity_type='tenant_message' AND n.dismissed_at IS NULL AND n.summary<>''
         AND n.dedupe_key IN ('tmsg:'||n.entity_id||':mention', 'tmsg:'||n.entity_id||':broadcast')
@@ -725,7 +737,7 @@ def listing(
     sort_mode = sort or "newest"
     if sort_mode not in SORT_MODES:
         raise ValueError("bad_request")
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     dismiss_clause = "dismissed_at IS NOT NULL" if dismissed_only else "dismissed_at IS NULL"
     clauses = ["recipient_staff_id=?", dismiss_clause, scope_sql]
     args = [actor, *scope_args]
@@ -850,7 +862,7 @@ def unread_counts(db, *, actor, allowed_projects=None, now=None):
     """Compact unread counts (excluding active snoozes), snoozed count, bookmark count, and latest ID."""
     records.require_actor(db, actor)
     now = time.time() if now is None else float(now)
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     by_cat = {}
     total = 0
     urgent = 0
@@ -898,7 +910,7 @@ def release_due_snoozes(db, *, actor, allowed_projects=None, now=None):
     now = time.time() if now is None else float(now)
     reemit_before = now - SNOOZE_REEMIT_WINDOW_S
     min_due_ts = now - SNOOZE_MAX_REEMIT_SPAN_S
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     due_cond = "(snooze_alerted_at IS NULL OR (snooze_alerted_at<=? AND snoozed_until>=?))"
     probe = db.execute(
         f"SELECT 1 FROM staff_notifications "
@@ -911,6 +923,8 @@ def release_due_snoozes(db, *, actor, allowed_projects=None, now=None):
         return []
     claimed = []
     with transaction(db):
+        # The probe can avoid a write lock, but must not grant access to a later claim.
+        scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
         # Never-delivered generations come first: a full page of re-emitting rows must not starve them.
         rows = db.execute(
             f"SELECT * FROM staff_notifications "
@@ -930,7 +944,7 @@ def release_due_snoozes(db, *, actor, allowed_projects=None, now=None):
             )
             if cur.rowcount:
                 claimed.append(r)
-    return _hydrate_notifications(db, claimed, actor=actor, now=now)
+        return _hydrate_notifications(db, claimed, actor=actor, now=now)
 
 
 def _snooze_generations(generations, ids):
@@ -969,7 +983,7 @@ def ack_snoozes_tx(db, notification_ids, *, actor, allowed_projects=None, now=No
         ids.append(nid)
     generation_map = _snooze_generations(generations, ids)
     now = time.time() if now is None else float(now)
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     acknowledged = 0
     for nid in ids:
         generation_cond = ""
@@ -1002,7 +1016,7 @@ def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_sno
     after = max(0, int(after_id or 0))
     pref = prefs(db, actor, now=now)
     counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now)
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     new_rows = []
     cursor_id = counts["latest_id"]
     has_more_new = False
@@ -1075,7 +1089,7 @@ def mark_read_tx(db, notification_ids, *, actor, allowed_projects=None):
         raise records.InvalidFields(["notification_ids"])
     now = time.time()
     marks, params = in_values(notification_ids)
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     cursor = db.execute(
         f"UPDATE staff_notifications SET read_at=COALESCE(read_at, ?), snoozed_until=NULL "
         f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND notification_id IN ({marks}) AND {scope_sql}",
@@ -1103,7 +1117,7 @@ def mark_unread_tx(db, notification_ids, *, actor, allowed_projects=None):
             raise records.InvalidFields(["notification_ids"])
         ids.append(nid)
     marks = ",".join("?" for _ in ids)
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     cursor = db.execute(
         f"UPDATE staff_notifications SET read_at=NULL "
         f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND read_at IS NOT NULL "
@@ -1119,7 +1133,7 @@ def mark_all_read_tx(db, *, actor, category=None, up_to_id=None, allowed_project
         raise RuntimeError("notification write outside transaction")
     records.require_actor(db, actor)
     now = time.time() if now is None else float(now)
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     clauses = [
         "recipient_staff_id=?",
         "read_at IS NULL",
@@ -1162,7 +1176,7 @@ def dismiss_tx(db, notification_id, *, actor, allowed_projects=None):
     if not positive(notification_id):
         raise records.InvalidFields(["notification_id"])
     now = time.time()
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     cursor = db.execute(
         f"UPDATE staff_notifications "
         f"SET dismissed_at=?, "
@@ -1207,7 +1221,7 @@ def undismiss_tx(db, notification_id, *, actor, allowed_projects=None):
     records.require_actor(db, actor)
     if type(notification_id) is not int or notification_id <= 0:
         raise records.InvalidFields(["notification_id"])
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     row = db.execute(
         f"SELECT entity_type, entity_id, dedupe_key FROM staff_notifications "
         f"WHERE notification_id=? AND recipient_staff_id=? AND dismissed_at IS NOT NULL AND {scope_sql}",
@@ -1240,7 +1254,7 @@ def mcs_post_of(db, notification_id, *, actor, allowed_projects):
     never from the page; another staff member's or an out-of-scope notification is ``not_found``."""
     if type(notification_id) is not int or notification_id <= 0:
         raise ValueError("bad_notification_id")
-    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    scope_sql, scope_args = project_scope_sql(db, "project_id", allowed_projects)
     row = db.execute(
         "SELECT project_id, mcs_message_id FROM staff_notifications "
         f"WHERE notification_id=? AND recipient_staff_id=? AND entity_type='mcs_message' "
@@ -1995,7 +2009,7 @@ def _open_task_rows(db, *, today, now_hhmm, allowed_projects, limit, patient_id=
     """Use one deadline and priority order for the shift and patient summaries."""
     import homecare_tasks
     rank_sql, rank_args = homecare_tasks.default_rank_sql(today, now_hhmm)
-    scope, args = project_scope_sql("t.project_id", allowed_projects)
+    scope, args = project_scope_sql(db, "t.project_id", allowed_projects)
     fields, join = "t.detail, p.name AS patient_name, ", "LEFT JOIN patients p ON p.patient_id=t.patient_id "
     if patient_id is not None:
         scope += " AND t.patient_id=?"
@@ -2055,7 +2069,7 @@ def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
     import homecare_tasks
     records.require_actor(db, actor)
     today, now_hhmm = homecare_tasks.site_reference(today)
-    visible, args = visible_threads_sql(actor, allowed_projects)
+    visible, args = visible_threads_sql(db, actor, allowed_projects)
     message_limit, task_limit = 8, 10
     messages = _brief_messages(db, f"m.patient_id=? AND {visible}", (int(patient_id), *args),
                                actor=actor, limit=message_limit + 1)
@@ -2078,7 +2092,7 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
     now = time.time()
     since = now - max(1, min(int(hours or 24), 168)) * 3600
 
-    msg_where, msg_args = visible_threads_sql(actor, allowed_projects)
+    msg_where, msg_args = visible_threads_sql(db, actor, allowed_projects)
     # Today's counters link to the whole filtered feed. Only the shift view has a lookback window.
     if not overview:
         msg_where += (
@@ -2093,7 +2107,7 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
         (actor, actor, *msg_args),
     ).fetchone()
 
-    t_scope_sql, t_scope_args = project_scope_sql("t.project_id", allowed_projects)
+    t_scope_sql, t_scope_args = project_scope_sql(db, "t.project_id", allowed_projects)
     task_agg = homecare_tasks.open_counts(
         db, actor=actor, today=today, now_hhmm=now_hhmm, scope_sql=t_scope_sql, scope_args=t_scope_args)
     counts = {
@@ -2109,7 +2123,7 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
     messages = _brief_messages(db, msg_where, msg_args, actor=actor, limit=30, handover=True)
     tasks = _open_task_rows(db, today=today, now_hhmm=now_hhmm, allowed_projects=allowed_projects, limit=40)
 
-    n_scope_sql, n_scope_args = project_scope_sql("project_id", allowed_projects)
+    n_scope_sql, n_scope_args = project_scope_sql(db, "project_id", allowed_projects)
     mcs_agg = db.execute(
         f"SELECT COUNT(*) AS recent_n, "
         f"COALESCE(SUM(CASE WHEN read_at IS NULL AND (snoozed_until IS NULL OR snoozed_until<=?) THEN 1 ELSE 0 END), 0) AS unread_n "

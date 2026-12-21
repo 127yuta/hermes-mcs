@@ -138,7 +138,7 @@ def test_meeting_transfers_check_the_reviewed_stay_and_visits(world):
 
     def post(op, **body):
         return homecare_api.write(db, "meeting." + op, {"actor": actor, **body}, registry=REGISTRY,
-                                  allowed=set(), mcs_patients=list)
+                                  allowed=None, mcs_patients=list)
 
     def read():
         return homecare_api.read(db, "meetings", {"patient": pid}, registry=REGISTRY, mcs_patients=list)

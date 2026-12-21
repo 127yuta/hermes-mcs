@@ -7,7 +7,6 @@ import json
 import math
 import re
 import time as time
-from error_codes import KNOWN_ERROR_CODES
 import fetch_job_kinds
 import writer_lock
 from writer_lock import acquire_run_lock as acquire_run_lock
@@ -17,7 +16,7 @@ import inference_dependency_loss as dependency_loss
 import patient_context_artifacts as context_artifacts
 from clinical_chunking import PLAN_VERSION
 from mcs_queries import JST
-from mcs_util import loads_dict, valid_hash
+from mcs_util import KNOWN_ERROR_CODES, loads_dict, valid_hash
 from inference_version import CURRENT_VERSION, VERSION_KEY, current_meta_pred
 import patient_context_plan as context_plan
 import mcs_queries as context_queries
@@ -245,7 +244,7 @@ def record_quality_detail(code):
 
 
 def bounded_quality_detail(value):
-    """A fixed gate code, a registered error code or an exception type name; else ``unclassified``."""
+    """A fixed gate code, a shared error code or an exception type name; else ``unclassified``."""
     if type(value) is str and (value in QUALITY_DETAIL_CODES or value in KNOWN_ERROR_CODES
                                or _QUALITY_DETAIL_TYPE.fullmatch(value)):
         return value

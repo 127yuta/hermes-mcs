@@ -7,6 +7,7 @@ import time
 import semantic_jev as jev
 import semantic_policy
 import semantic_runtime as runtime
+import semantic_unsent_defers
 from llm_retry import CONGESTION_RETRY_S, congestion_exemption, exemption_count_select, record_exemption
 from semantic_policy import (JOB_KIND, KIND_DRAIN_RUN, KIND_LLM_CONGESTION, QC_JOB_KIND)
 
@@ -56,7 +57,11 @@ def _job_metric(job, token, cohort: str, status, job_age: float,
         "kind": job["kind"],
         "cohort": "qc" if job["kind"] == QC_JOB_KIND else cohort,
         "generation": token.generation,
-        "payload_digest": token.payload_digest, "attempts": token.attempts,
+        # without the drain's own defer bookkeeping: a transition that clears it
+        # must not unbind this run from the job it failed (job_diagnostics)
+        "payload_digest": semantic_unsent_defers.binding_digest(
+            runtime.parse_payload({"payload": token.payload_raw})),
+        "attempts": token.attempts,
         "status": status if status is not None else "error",
         # phase split — queue wait vs model call vs Jev evaluation
         # vs the residual validate/render phase (T14)
@@ -288,7 +293,8 @@ def _apply_job_status(ledger, token, limit: int, status: str,
                       free_hold: bool = False, worker_wait: bool = False, *,
                       parked: bool = False, arrival: bool = False,
                       runtime_off: bool = False, reason_code: str | None = None,
-                      congestion: bool = False) -> bool:
+                      congestion: bool = False, unsent_hold: bool = False,
+                      execution: str | None = None) -> bool:
     """Map one finished job's status onto its queue transition and the
     pass counters; True when the pass must stop (no further call fits).
 
@@ -308,7 +314,26 @@ def _apply_job_status(ledger, token, limit: int, status: str,
     permission or unverifiable Jev-skip refusal: the row is unchanged, so it
     waits like the drain's own checks for those causes.
     ``reason_code`` (a ``failure_reason_code`` label) is written by a
-    charged retry or a failure, so a job that ends failed names its cause."""
+    charged retry or a failure, so a job that ends failed names its cause.
+    ``unsent_hold`` marks a defer that consumed no attempt on a member-bound
+    cloud hold (semantic_unsent_defers): its run on the same input is counted
+    in the payload by the same fenced UPDATE, and at the limit the job fails
+    with its own reason instead of being selected without end. Any other defer
+    or retry ends the run. ``execution`` (the pass's effective execution
+    generation) keys the run too, so a model or policy change starts anew."""
+    counted_payload = None
+    if status in ("deferred", "deferred_short", "deferred_backoff", "retry"):
+        counted_payload, unsent_count = semantic_unsent_defers.next_payload(
+            token.payload_raw, unsent_hold and status in ("deferred", "deferred_backoff"),
+            execution)
+        if counted_payload is not None and unsent_count >= semantic_unsent_defers.LIMIT:
+            failed = runtime.transition(ledger, token, "failed", reason_code=semantic_unsent_defers.REASON,
+                                        payload=counted_payload)
+            # A newer owner or intake hold can fence out the transition.
+            # Report it as stale (deferred), never a failure of the new job.
+            out["failed" if failed else "deferred"] += 1
+            return False
+    payload_update = {"payload": counted_payload} if counted_payload is not None else {}
     if status == "done":
         out["done"] += 1
     elif status in ("deferred", "deferred_short"):
@@ -319,7 +344,7 @@ def _apply_job_status(ledger, token, limit: int, status: str,
                            retry_in=NOT_SENT_BACKOFF_S if free_hold else 60,
                            reason_code=(semantic_transport.WORKER_WAIT_REASON if worker_wait
                                         else semantic_transport.HANDOVER_REFUSED_REASON if parked
-                                        else None) if free_hold else None)
+                                        else None) if free_hold else None, **payload_update)
         if status == "deferred_short":
             # less than one call reserve is left: the next job's
             # first call is exempt from the reserve gate and would
@@ -328,7 +353,7 @@ def _apply_job_status(ledger, token, limit: int, status: str,
     elif status == "deferred_backoff":
         out["deferred"] += 1
         runtime.transition(ledger, token, "defer",
-                           retry_in=NOT_SENT_BACKOFF_S)
+                           retry_in=NOT_SENT_BACKOFF_S, **payload_update)
     elif status == "retry":
         exempt = False
         if congestion:
@@ -344,18 +369,19 @@ def _apply_job_status(ledger, token, limit: int, status: str,
                     # count (a retry spent free twice) nor write it without
                     # the defer it pays for
                     _record_congestion_exemption(ledger, token, count)
-                    runtime.transition_tx(ledger, token, "defer", retry_in=CONGESTION_RETRY_S)
+                    runtime.transition_tx(ledger, token, "defer", retry_in=CONGESTION_RETRY_S,
+                                          **payload_update)
                 exempt = True
         if not exempt:
             runtime.transition(ledger, token, "retry", retry_in=300,
-                               max_attempts=limit, reason_code=reason_code)
+                               max_attempts=limit, reason_code=reason_code, **payload_update)
         out["deferred"] += 1
         if budget_short:
             return True  # same reason as deferred_short: no call fits
     elif status == "failed":
-        runtime.transition(ledger, token, "retry", max_attempts=1,
-                           reason_code=reason_code)
-        out["failed"] += 1
+        failed = runtime.transition(ledger, token, "retry", max_attempts=1,
+                                    reason_code=reason_code)
+        out["failed" if failed else "deferred"] += 1
     elif status == "stale":
         # A changed row belongs to its replacement generation: never
         # defer/retry/done it by ID alone. An off refusal holds the same

@@ -9,6 +9,9 @@ import pharmacy_settings
 import pharmacy_statistics
 import pharmacy_tables
 
+TASKS = {"pharmacy.task.collection": "集金のみ", "pharmacy.task.contract": "契約",
+         "pharmacy.task.correction": "過誤対応", "pharmacy.task.shortage": "不足薬対応"}
+
 MODULE = Module(
     "pharmacy", "薬局",
     migrations=Path(__file__).resolve().parent / "migrations",
@@ -16,31 +19,35 @@ MODULE = Module(
     roles={"pharmacy.primary_pharmacist": Role("担当薬剤師", ("pharmacy.pharmacist",))},
     # The kinds of the fee schedule, insurance-neutral; points and units are read off the insurance tables, never coded.
     visit_kinds={"pharmacy.home_visit": "定期の訪問", "pharmacy.emergency_visit": "緊急の訪問",
-                 "pharmacy.physician_joint": "医師と同時の訪問", "pharmacy.emergency_joint": "緊急時等の共同指導",
+                 "pharmacy.physician_joint": "訪問診療同行（医師と同時の訪問）", "pharmacy.emergency_joint": "緊急時等の共同指導",
                  "pharmacy.multi_staff": "複数名での訪問", "pharmacy.transition_initial": "在宅移行の初期",
                  "pharmacy.online": "情報通信機器での指導", "pharmacy.leftover_check": "残薬の確認の訪問",
-                 "pharmacy.delivery": "配薬のみ"},
+                 "pharmacy.delivery": "配薬のみ", **TASKS,
+                 "pharmacy.task.bereavement": "集金のみ（ご逝去後）"},
+    manual_destinations=("pharmacy.task.bereavement",),
     # 緊急の訪問は月・週の回数に入らない: 点数表で回数の決まりは定期の訪問にだけ掛かる（#790 の完了条件）。
     visit_counting={"pharmacy.monthly": ("pharmacy.home_visit", "pharmacy.physician_joint",
                                          "pharmacy.multi_staff", "pharmacy.transition_initial", "pharmacy.online",
                                          "pharmacy.leftover_check"),
                     "pharmacy.weekly": ("pharmacy.home_visit",)},
-    event_kinds={"pharmacy.counter_shift": "店内の調剤当番"},
-    unavailable_events=("pharmacy.counter_shift",),
+    event_kinds={"pharmacy.counter_shift": "店内の調剤当番", **TASKS, "pharmacy.task.collection": "集金"},
+    unavailable_events=("pharmacy.counter_shift", *TASKS),
     importers={"pharmacy.cooperation_import": "在宅協力薬局のMCS取込"},
     system_actors={"pharmacy.cooperation_import": SystemActor(
         "在宅協力薬局のMCS取込", ("pharmacy.cooperation.",))},
     # 訪問薬剤管理 done is a pharmacist's clinical record; clerks plan it, enter prescriptions and deliver.
-    # Every clinical kind is a pharmacist's record once done; delivery alone is not.
+    # Staff may handle collection, contract and delivery. Clinical follow-up requires a pharmacist.
     done_requires={kind: ("pharmacy.pharmacist",) for kind in
                    ("pharmacy.home_visit", "pharmacy.emergency_visit", "pharmacy.emergency_joint", "pharmacy.physician_joint",
-                    "pharmacy.multi_staff", "pharmacy.transition_initial", "pharmacy.online", "pharmacy.leftover_check")},
+                    "pharmacy.multi_staff", "pharmacy.transition_initial", "pharmacy.online", "pharmacy.leftover_check",
+                    "pharmacy.task.correction", "pharmacy.task.shortage")},
     report_words=("薬剤師", "薬", "配薬", "服薬"),
     tables=pharmacy_tables.TABLES,
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
     errors=frozenset({"prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
-                      "coverage_overlap", "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned"}),
+                      "coverage_overlap", "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
+                      "billing_on_hold", "visit_settled"}),
     # The finding kinds pharmacy_checks writes; stored by these strings, so they keep the ``pharmacy_`` spelling (#1025).
     check_rules={"pharmacy_weekly_limit": "週の訪問回数が目安を超過", "pharmacy_no_coverage": "保険の別が未登録",
                  "pharmacy_spacing_medical_weekly": "訪問の間隔を確認（医療）",

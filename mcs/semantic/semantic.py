@@ -135,23 +135,33 @@ def _canonical_readiness(ledger, cfg: dict | None) -> dict:
 
 
 def _reprocess_cap_report(progress) -> dict:
-    """Whether past-post reprocessing is waiting for the next JST day's cap window."""
+    """Whether past-post reprocessing is waiting for the next JST day's cap
+    window or for the drain to work down its reprocess backlog. A backlog
+    wait holds only the bulk walk: active patients' recent posts are still
+    adopted by the priority slice, within the same caps."""
     from inference_version import is_current
-    unknown = {'status': 'unverified', 'wait_until': None, 'deferred': None, 'day': None, 'adopted': None}
+    unknown = {'status': 'unverified', 'wait_until': None, 'deferred': None, 'day': None, 'adopted': None,
+               'backlog': None}
     if not isinstance(progress, dict) or not is_current(progress):
         return unknown
     if 'cap_day' not in progress:
         return dict(unknown, status='none_observed')
     day, wait = progress['cap_day'], progress.get('cap_wait_until')
-    total, deferred = progress.get('cap_total'), progress.get('cap_deferred_ids')
+    total, backlog = progress.get('cap_total'), progress.get('cap_backlog')
+    # patients with posts deferred by their daily cap: collected by the walk
+    # (cap_resume) or being walked again (cap_resume_filter)
+    resume, resume_filter = progress.get('cap_resume', {}), progress.get('cap_resume_filter') or {}
     if (not isinstance(day, str) or type(total) is not int or total < 0
-            or not isinstance(deferred, list)
+            or not isinstance(resume, dict) or not isinstance(resume_filter, dict)
+            or backlog is not None and (type(backlog) is not int or backlog < 0)
             or wait is not None and (type(wait) not in (int, float) or not math.isfinite(wait))):
         return unknown
     waiting = wait is not None and time.time() < wait
-    return {'status': 'cap_waiting' if waiting else 'cap_deferred' if deferred else 'none_observed',
+    deferred = set(resume) | set(resume_filter)
+    return {'status': 'cap_waiting' if waiting or backlog is not None
+            else 'cap_deferred' if deferred else 'none_observed',
             'wait_until': wait if waiting else None,
-            'deferred': len(deferred), 'day': day, 'adopted': total}
+            'deferred': len(deferred), 'day': day, 'adopted': total, 'backlog': backlog}
 
 
 def status_report(ledger, cfg: dict | None = None) -> dict:

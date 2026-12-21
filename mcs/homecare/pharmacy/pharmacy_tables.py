@@ -23,6 +23,8 @@ TABLES = {
     "pharmacy_patient_coverages": Table(MUTABLE_ROOT, audit="audited as coverage.*",
                                         allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                         note=_PREDATES_TIMESTAMPS),
+    "pharmacy_care_reviews": Table(APPEND_ONLY),
+    "pharmacy_visit_tasks": Table(APPEND_ONLY),
     "pharmacy_count_exceptions": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND,
                                        allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                        note=_PREDATES_TIMESTAMPS),

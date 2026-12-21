@@ -10,6 +10,7 @@ import time
 
 import homecare_availability as availability
 import homecare_check_results
+import homecare_facilities as facilities
 import homecare_preferences as preferences
 import homecare_records as records
 import homecare_series as series
@@ -24,8 +25,9 @@ OVERLAP_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 
 def _load(db, start, end):
     rows = db.execute(
-        "SELECT v.visit_id,v.patient_id,v.staff_id,v.kind,v.visit_date,v.start_time,v.status,v.version,v.round_id,"
-        "p.name AS patient_name,s.name AS staff_name FROM visits v JOIN patients p USING(patient_id) "
+        "SELECT v.visit_id,v.patient_id,v.staff_id,v.kind,v.visit_date,v.start_time,v.status,v.version,v.round_id,v.planned_minutes,"
+        "p.name AS patient_name,s.name AS staff_name,r.facility_id FROM visits v JOIN patients p USING(patient_id) "
+        "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT + " "
         "LEFT JOIN staff s USING(staff_id) WHERE visit_date>=? AND visit_date<=? AND v.status IN ('planned','done') "
         "ORDER BY visit_date,start_time,visit_id", (start, end))
     return [dict(row) for row in rows]
@@ -37,30 +39,53 @@ def _finding(out, rule, target_key, rows, detail, *, dependencies=None, legacy_k
 
 
 def _staff_overlaps(findings, timed):
+    """Find overlaps and return the same grouped stops for event and conference checks."""
     by_day = {}
     for row in timed:
         if row["staff_id"] is not None:
             by_day.setdefault((row["staff_id"], row["visit_date"]), []).append(row)
+    stops = []
     for (staff_id, day), rows in sorted(by_day.items()):
         # Consecutive appointments less than a slot apart form one conflict. All members
         # of the same facility round count as one appointment, including in a scoped view.
         groups = []
-        previous = None
-        for row in rows:
-            start = datetime.time.fromisoformat(row["start_time"])
-            minute = start.hour * 60 + start.minute
-            if previous is None or minute - previous >= OVERLAP_MINUTES:
+        end = 0
+        for minute, finish, stop in schedule.timed_stops(rows):
+            stops.append((minute, finish, stop))
+            if minute >= end:
                 groups.append([])
-            groups[-1].append(row)
-            previous = minute
-        for group in groups:
-            appointments = {("round", row["round_id"]) if row["round_id"] else ("visit", row["visit_id"])
-                            for row in group}
-            if len(appointments) < 2:
+            groups[-1].append(stop)
+            end = max(end, finish)
+        for cluster in groups:
+            if len(cluster) < 2:
                 continue
+            group = sorted((row for stop in cluster for row in stop), key=lambda r: (r["start_time"], r["visit_id"]))
             key = f"staff:{staff_id}:{day}"
             _finding(findings, "staff_time_overlap", f"{key}:{group[0]['visit_id']}", group,
                      {"staff_id": staff_id, "date": day}, legacy_key=key)
+    return stops
+
+
+def _stop_findings(db, registry, begin, finish, stop, findings, patient_ids):
+    """One conflict per stop, with the versions of every member bound to the acknowledgement."""
+    row = next((v for v in stop if patient_ids is None or v["patient_id"] in patient_ids), None)
+    if not row:
+        return
+    visit_id, staff, day, start = row["visit_id"], row["staff_id"], row["visit_date"], row["start_time"]
+    slot = {"visit_id": visit_id, "stop_window": [begin, finish]}
+    minutes = finish - begin
+    conflicts = schedule.visit_conflicts(db, registry, staff, day, start, minutes)
+    if conflicts:
+        _finding(findings, "staff_event_overlap", f"event:{visit_id}", stop,
+                 {**slot, "events": [c["event_id"] for c in conflicts],
+                  "times": [[c["start_time"], c["end_time"]] for c in conflicts]},
+                 dependencies=[(c["event_id"], c["version"]) for c in conflicts])
+    meetings = schedule.meeting_conflicts(db, staff, day, start, minutes)
+    if meetings:
+        _finding(findings, "staff_meeting_overlap", f"meeting:{visit_id}", stop,
+                 {**slot, "times": [[m["start_time"], m["end_time"]] for m in meetings],
+                  "travel": [[m["travel_before"], m["travel_after"]] for m in meetings]},
+                 dependencies=[(m["meeting_id"], m["version"]) for m in meetings])
 
 
 def _patient_duplicates(findings, visits):
@@ -75,7 +100,7 @@ def _patient_duplicates(findings, visits):
                      {"patient_id": patient_id, "date": day})
 
 
-def _visit_findings(db, registry, row, findings):
+def _visit_findings(db, row, findings):
     pid, day, visit_id = row["patient_id"], row["visit_date"], row["visit_id"]
     absence = db.execute(
         "SELECT absence_id,kind,version FROM patient_absences WHERE patient_id=? AND started_on<=? "
@@ -86,17 +111,6 @@ def _visit_findings(db, registry, row, findings):
 
     if row["staff_id"] is None:
         _finding(findings, "unassigned", f"unassigned:{visit_id}", [row], {"visit_id": visit_id, "date": day})
-    elif row["start_time"]:
-        conflicts = schedule.visit_conflicts(db, registry, row["staff_id"], day, row["start_time"])
-        if conflicts:
-            _finding(findings, "staff_event_overlap", f"event:{visit_id}", [row],
-                     {"visit_id": visit_id, "events": [c["event_id"] for c in conflicts]},
-                     dependencies=[(c["event_id"], c["version"]) for c in conflicts])
-        meetings = schedule.meeting_conflicts(db, row["staff_id"], day, row["start_time"])
-        if meetings:
-            _finding(findings, "staff_meeting_overlap", f"meeting:{visit_id}", [row],
-                     {"visit_id": visit_id, "times": [[m["start_time"], m["end_time"]] for m in meetings]},
-                     dependencies=[(m["meeting_id"], m["version"]) for m in meetings])
 
     for warning in availability.warnings_for_visit(db, row) + preferences.warnings_for_visit(db, row):
         code = warning["code"]
@@ -136,11 +150,12 @@ def run(db, registry, start, end, *, patient_ids=None):
     rows = _load(db, start, end)
     visits = [row for row in rows if row["status"] == "planned"]
     findings = []
-    _staff_overlaps(findings, [row for row in visits if row["start_time"]])
+    for begin, finish, stop in _staff_overlaps(findings, [row for row in visits if row["start_time"]]):
+        _stop_findings(db, registry, begin, finish, stop, findings, patient_ids)
     _patient_duplicates(findings, visits)
     for row in visits:
         if patient_ids is None or row["patient_id"] in patient_ids:
-            _visit_findings(db, registry, row, findings)
+            _visit_findings(db, row, findings)
     _without_plans(db, start, end, visits, findings, patient_ids)
     for module in registry.modules:
         module_checks = getattr(getattr(module, "api", None), "schedule_checks", None)

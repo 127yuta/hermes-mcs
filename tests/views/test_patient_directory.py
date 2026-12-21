@@ -70,6 +70,7 @@ def test_people_hides_which_room_a_link_names_when_it_is_outside_the_scope(tmp_p
     import homecare_catalog
     import homecare_records
     import homecare_store
+    import mcs_local_chat
     store = ledger.Ledger(str(tmp_path / "ledger.db"))
     registry = homecare_catalog.registry(["pharmacy"])
     hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
@@ -88,10 +89,16 @@ def test_people_hides_which_room_a_link_names_when_it_is_outside_the_scope(tmp_p
                 hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,kind,actor_staff_id,at) "
                            "VALUES(?,?,?,?,?,?)",
                            (patient["patient_id"], pid, "link", "patient_room", admin["staff_id"], 1000.0))
+                hc.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
+                           "VALUES(?, 'core.visit', '2099-01-02', 'planned', '', 1, 1)", (patient["patient_id"],))
         snap = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
         view = mcs_view.View(snap)
         try:
             found = patient_directory.people(view, {1}, hc)
+            restricted = mcs_local_chat.response(snap, {1}, "people", "", homecare_path=tmp_path / "homecare.db",
+                                                  launch_scope={1})
+            assert [row["patient_id"] for row in restricted["items"] if row.get("next_visit")] == [inside["patient_id"]]
+            assert all(row.get("next_visit") for row in found["items"])
             assert patient_directory.people(view, {1}, hc, query="222")["items"] == []
             assert patient_directory.people(view, None, hc, query="222")["items"][0]["name"] == "合成 範囲外"
             assert patient_directory.people(view, None, hc, query="22")["items"] == []
@@ -116,15 +123,21 @@ def test_directory_dates_match_next_planned_for_visible_patients():
     with closing(sqlite3.connect(":memory:")) as db:
         db.row_factory = sqlite3.Row
         db.execute("CREATE TABLE visits(visit_id INTEGER PRIMARY KEY, patient_id INTEGER, "
-                   "visit_date TEXT, start_time TEXT, status TEXT)")
+                   "visit_date TEXT, start_time TEXT, status TEXT, kind TEXT NOT NULL DEFAULT 'pharmacy.home_visit')")
         db.executemany("INSERT INTO visits(patient_id,visit_date,start_time,status) VALUES(?,?,?,?)", [
             (1, "2026-01-01", None, "planned"), (1, "2026-01-02", None, "planned"),
             (1, "2026-01-02", "09:00", "planned"), (2, "2026-01-02", None, "cancelled"),
             (2, "2026-01-03", None, "done"), (3, "2026-01-04", None, "planned"),
             (2001, "2026-01-05", None, "planned")])
+        db.executemany("INSERT INTO visits(patient_id,visit_date,start_time,status,kind) VALUES(?,?,?,'planned',?)", [
+            (1, "2026-01-02", "08:00", "pharmacy.task.collection"),
+            (2, "2026-01-03", None, "pharmacy.task.bereavement"),
+            (2001, "2026-01-03", "10:00", "pharmacy.task.contract")])
         today = "2026-01-02"
         planned = homecare_visits.next_planned(db, today)
         assert planned[1]["start_time"] == "09:00"
+        assert 2 not in planned
+        assert planned[2001]["visit_date"] == "2026-01-05"
         assert homecare_visits.next_planned_dates(db, today, []) == {}
         visible = [1, 2, *range(4, 2002)]
         assert homecare_visits.next_planned_dates(db, today, visible) == {

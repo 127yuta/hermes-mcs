@@ -133,6 +133,17 @@ def test_delayed_failed_and_unscheduled_jobs_have_no_finish_estimate(led):
     assert slot["estimate"]["reason"] == "queue_requires_attention"
 
 
+def test_retirement_keeps_failure_history_without_blocking_remaining_estimates(led):
+    record(led, [job(led, mid) for mid in range(1, 4)])
+    job(led, 4, state="pending")
+    retired = job(led, 5, state="failed")
+    assert snapshot(led)["queues"]["backfill"]["estimate"]["reason"] == "queue_requires_attention"
+    led.db.execute("UPDATE fetch_jobs SET reason_code='semantic_retired' WHERE job_id=?", (retired["job_id"],))
+    slot = snapshot(led)["queues"]["backfill"]
+    assert slot["failed"] == slot["retired"] == 1
+    assert slot["estimate"]["status"] == "conditional"
+
+
 def test_new_arrivals_and_too_few_samples_do_not_have_eta(led):
     record(led, [job(led, 1), job(led, 2, eligible=True)])
     queues = snapshot(led)["queues"]

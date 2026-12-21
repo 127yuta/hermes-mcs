@@ -2,6 +2,7 @@
 import semantic_drain_accounting
 import semantic_due_selection
 import semantic_reprocess
+import semantic_reprocess_limits
 import cloud_inference
 import json
 import time
@@ -1580,14 +1581,13 @@ def test_reprocess_job_source_changed_when_job_mutates_under_fence(store, monkey
     assert json.loads(_job(store, 1)['payload'])['execution_generation'] == 'f' * 64
 
 
-def test_drain_repairs_at_most_one_root_per_pass(store, monkeypatch):
+def test_drain_repairs_every_selected_root_before_the_pass_deadline(store, monkeypatch):
     from semantic_testkit import _FakeJev
     _save(store, 1)
     _save(store, 2)
     _wait_bulk(store)
     _stale_contract(store, 1)
     _stale_contract(store, 2)
-    held_before = tuple(_job(store, 2))
     processed = []
 
     def fake_process(ledger, scfg, job, *args, **kwargs):
@@ -1606,16 +1606,32 @@ def test_drain_repairs_at_most_one_root_per_pass(store, monkeypatch):
                   jev_client=_FakeJev(), llm_fn=lambda *a, **kw: None, max_jobs=4)
     gens = {m: json.loads(_job(store, m)['payload'])['execution_generation']
             for m in (1, 2)}
-    assert sorted(gens.values()).count('f' * 64) == 1
-    assert _current_execution() in gens.values()
-    assert len(processed) == 1
-    assert 'semantic_repair_deferred' in result['errors']
-    assert tuple(_job(store, 2)) == held_before
-    # the designed one-repair-per-pass wait is deferred work, not a fault:
-    # the run stays partial (errors non-empty) but health is not degraded
+    # before the change one root per pass was re-bound and the other held
+    assert set(gens.values()) == {_current_execution()}
+    assert len(processed) == 2
+    assert 'semantic_repair_deferred' not in result['errors']
+
+
+def test_stale_root_selected_after_the_pass_deadline_waits(store, monkeypatch):
+    """Past the pass deadline a stale root is held on the cursor without a
+    reprocess call; the wait is deferred work, not a fault."""
+    _save(store, 1)
+    _wait_bulk(store)
+    _stale_contract(store, 1)
+    held_before = tuple(_job(store, 1))
+    calls = []
+    monkeypatch.setattr(drain, 'reprocess_job', lambda *a, **kw: calls.append(True))
+    scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off'))
+    assert not errors
+    result = {'errors': []}
+    repair = drain._ExecutionRepair(store, _cfg(loop_mode='off'), None,
+                                    time.monotonic() - 1, result)
+    job, reason = repair.resolve(_job(store, 1), scfg)
+    assert reason == 'semantic_repair_deferred' and calls == []
+    assert tuple(job) == held_before == tuple(_job(store, 1))
     from collection_diagnostics import classify
-    assert {classify(e) for e in result['errors']} == {'deferred'}
-    assert 'stage_errors' not in _stage_error_reasons(store, result['errors'])
+    assert classify(reason) == 'deferred'
+    assert 'stage_errors' not in _stage_error_reasons(store, [reason])
 
 
 def test_replaced_stale_row_leaves_the_repair_slot_for_another_job(store, monkeypatch):
@@ -1680,9 +1696,9 @@ def test_drain_holds_unverified_repair_candidate(store, monkeypatch):
     assert 'stage_errors' in _stage_error_reasons(store, result['errors'])
 
 
-def test_drain_repairs_one_root_and_defers_nine_stale(store, monkeypatch):
-    """Ten stale-execution heads must not starve later current-generation
-    jobs: one repair per pass, the rest take the bounded held cursor."""
+def test_drain_repairs_ten_stale_roots_and_serves_current_jobs(store, monkeypatch):
+    """Ten stale-execution heads are each re-bound and served in the same
+    pass, and later current-generation jobs are still served."""
     from semantic_testkit import _FakeJev
     for mid in range(1, 13):
         _save(store, mid)
@@ -1706,12 +1722,12 @@ def test_drain_repairs_one_root_and_defers_nine_stale(store, monkeypatch):
     output = drain.run_due(store, _cfg(loop_mode='off'), result,
                            time.monotonic() + 300, jev_client=_FakeJev(),
                            llm_fn=lambda *a, **kw: None, max_jobs=12)
-    assert len(processed) == 3
-    assert output.get('payload_hold_count') == 9
+    # before the change: 3 processed, 9 held
+    assert len(processed) == 12
+    assert output.get('payload_hold_count') is None
     gens = {m: json.loads(_job(store, m)['payload'])['execution_generation']
             for m in range(1, 11)}
-    assert sorted(gens.values()).count('f' * 64) == 9
-    assert sorted(gens.values()).count(_current_execution()) == 1
+    assert set(gens.values()) == {_current_execution()}
 
 
 def test_drain_repairs_one_stale_root_per_pass_with_max_jobs_one(store, monkeypatch):
@@ -2019,10 +2035,9 @@ def test_drain_processes_legacy_and_current_execution_markers(
     assert sorted(processed) == [1, 2]
 
 
-def test_drain_caps_repair_evaluations_at_one_per_pass(store, monkeypatch):
-    """A read-only repair outcome still spends the single per-pass
-    evaluation: the first stale root's paused verdict holds it, later
-    stale roots defer without another reprocess call, and a
+def test_drain_evaluates_every_paused_stale_root_in_one_pass(store, monkeypatch):
+    """A read-only repair outcome holds only its own root: every selected
+    stale root of a paused patient is evaluated and held, and a
     current-generation job still processes."""
     from semantic_testkit import _FakeJev
     _patient(store, 2)
@@ -2054,14 +2069,13 @@ def test_drain_caps_repair_evaluations_at_one_per_pass(store, monkeypatch):
     drain.run_due(store, _cfg(loop_mode='off'), result,
                   time.monotonic() + 300, jev_client=_FakeJev(),
                   llm_fn=lambda *a, **kw: None, max_jobs=8)
-    assert len(repair_calls) == 1
+    # before the change: one reprocess call, the other two deferred
+    assert len(repair_calls) == 3
     assert processed == [current_id]
     assert 'semantic: execution_repair_paused' in result['errors']
-    assert 'semantic_repair_deferred' in result['errors']
-    # the deferred wait alongside a real repair outcome still degrades
+    assert 'semantic_repair_deferred' not in result['errors']
+    # a real repair outcome still degrades
     assert 'stage_errors' in _stage_error_reasons(store, result['errors'])
-    assert 'stage_errors' not in _stage_error_reasons(
-        store, [e for e in result['errors'] if e == 'semantic_repair_deferred'])
     for mid in (1, 2, 3):
         row = _job(store, mid, 2)
         assert row['state'] == 'pending'
@@ -2069,9 +2083,8 @@ def test_drain_caps_repair_evaluations_at_one_per_pass(store, monkeypatch):
 
 
 def test_paused_repair_defers_row_so_remaining_stale_jobs_are_evaluated(store, monkeypatch):
-    """A paused/excluded repair still leaves its row with a timed defer;
-    later passes can then spend the one repair evaluation on the next
-    stale root instead of selecting the same paused root forever."""
+    """A paused/excluded repair still leaves its row with a timed defer, so
+    the same paused roots are not selected again on the next pass."""
     from semantic_testkit import _FakeJev
     _patient(store, 2)
     for mid in (1, 2, 3):
@@ -2104,22 +2117,13 @@ def test_paused_repair_defers_row_so_remaining_stale_jobs_are_evaluated(store, m
         return result
 
     first = pass_once()
-    assert len(repair_calls) == 1
+    # before the change one root per pass: 1, then 2, then 3 calls
+    assert len(repair_calls) == 3
     assert 'semantic: execution_repair_paused' in first['errors']
     deferred_until = time.time() + 250
-    evaluated = [store.db.execute(
-        'SELECT next_try FROM fetch_jobs WHERE job_id=?',
-        (job_id,)).fetchone()[0] for job_id in stale_ids]
-    assert evaluated[0] > deferred_until
-    assert evaluated[1] < time.time()
-    assert evaluated[2] < time.time()
-
     second = pass_once()
-    assert len(repair_calls) == 2
-    assert 'semantic: execution_repair_paused' in second['errors']
-    third = pass_once()
     assert len(repair_calls) == 3
-    assert 'semantic: execution_repair_paused' in third['errors']
+    assert 'semantic: execution_repair_paused' not in second['errors']
     rows = [store.db.execute(
         'SELECT state,next_try FROM fetch_jobs WHERE job_id=?',
         (job_id,)).fetchone() for job_id in stale_ids]
@@ -2329,27 +2333,35 @@ def _legacy_done_without_repair_reason(store, mid, pid=1):
 
 
 def test_priority_reprocess_marks_no_replay_rows_and_reaches_work_behind_them(store):
+    # A priority read takes at most PRIORITY_ROWS_PER_PATIENT rows of one
+    # patient, so the 32 no-replay rows fill it across patients 2-9 (equal
+    # activity, lower IDs first) and the stale job of patient 10 sits behind them.
+    per_patient = semantic_reprocess_limits.PRIORITY_ROWS_PER_PATIENT
+    owner = {mid: 2 + (mid - 69) // per_patient for mid in range(69, 101)}
+    owner[68] = max(owner.values()) + 1
+    for pid in sorted(set(owner.values())):
+        _patient(store, pid)
     for mid in range(1, 101):
-        _save(store, mid)
+        _save(store, mid, owner.get(mid, 1))
     uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
     assert _replay(store, uncapped, limit=128)['phase'] == 'verify'
     with store.db:
         store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='semantic'")
     for mid in range(69, 101):
-        _legacy_done_without_repair_reason(store, mid)
-    _stale_done_repair(store, 68)
+        _legacy_done_without_repair_reason(store, mid, owner[mid])
+    _stale_done_repair(store, 68, owner[68])
 
     first = _replay(store, uncapped, limit=64)
     assert first['priority_scan']['candidates'] == 32
     assert first['priority_scan']['reviewed'] == 32
     assert 'priority_processed' not in first
     for mid in range(69, 101):
-        payload = json.loads(_job(store, mid)['payload'])
+        payload = json.loads(_job(store, mid, owner[mid])['payload'])
         assert payload['priority_review']['execution_generation'] == first['execution_generation']
 
     second = _replay(store, uncapped, limit=64)
     assert second['priority_processed'] == 1
-    payload = json.loads(_job(store, 68)['payload'])
+    payload = json.loads(_job(store, 68, owner[68])['payload'])
     assert payload['reprocess_reasons'] == ['stale_execution_generation']
     assert 'priority_review' not in payload
 
@@ -2389,7 +2401,8 @@ def test_priority_timeouts_leave_time_for_bulk_on_each_pass(store, monkeypatch, 
 
     def search(db, limit, generation, deadline, query=None):
         searches.append(deadline)
-        stage = 'stub' if query is not None else 'active'
+        # each pass reads the stub query first, then the active patients' one
+        stage = 'stub' if len(searches) % 2 else 'active'
         if stage == slow_stage or clock.now >= deadline:
             clock.now = deadline
             return [], 'deadline'
@@ -2398,7 +2411,7 @@ def test_priority_timeouts_leave_time_for_bulk_on_each_pass(store, monkeypatch, 
         return [], None
 
     def plan(ledger, row, *args):
-        deadline = args[-1]
+        deadline = args[-2]   # the last argument is recent_since
         plans.append((row['message_id'], deadline))
         if row['message_id'] > 4:
             clock.now = deadline
@@ -2414,8 +2427,10 @@ def test_priority_timeouts_leave_time_for_bulk_on_each_pass(store, monkeypatch, 
         assert report['cursor'] == cursor
         assert not report.get('priority_processed')
         assert report['priority_scan']['status'] == 'deadline'
-        assert searches == [start + 5, start + 5]
-        expected = [(6, start + 5)] if slow_stage == 'plan' else []
+        # the priority half keeps 70 % of the time; the bulk walk keeps the rest
+        priority = start + 10 * (1 - semantic_reprocess_limits.REPROCESS_BULK_RESERVE)
+        assert searches == [pytest.approx(priority)] * 2
+        expected = [(6, pytest.approx(priority))] if slow_stage == 'plan' else []
         assert plans == expected + [(cursor - 1, start + 10), (cursor, start + 10)]
         searches.clear()
         plans.clear()
@@ -2465,14 +2480,15 @@ def test_reprocess_patient_deferrals_survive_a_daily_cap_stop_over_the_day_chang
     monkeypatch.setattr(time, 'time', lambda: clock[0])
     cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2, reprocess_patient_daily_limit=1)
     first = _replay(store, cfg, limit=10)
-    # Post 2 waits for patient 1's window; the daily cap stops before post 4.
-    assert first['cap_deferred_ids'] == [2] and first['cursor'] == 3
+    # Posts 2 and 4 wait for their patients' windows; the walk goes back to post 1.
+    assert first['cap_resume_filter'] == {'1': 2, '2': 4} and first['cursor'] == 1
     assert _job(store, 2) is None and _job(store, 4, 2) is None
     clock[0] = _jst(2, 9)
     second = _replay(store, cfg, limit=10)
     assert _job(store, 2) is not None and _job(store, 4, 2) is not None
     assert second['cap_day'] == '2026-12-02' and second['cap_total'] == 2
-    assert second['cap_deferred_ids'] == [] and second['phase'] == 'verify'
+    assert 'cap_resume_filter' not in second and second['cap_resume'] == {}
+    assert second['phase'] == 'verify'
 
 
 def test_reprocess_cap_day_follows_jst_midnight_not_the_host_zone(monkeypatch):

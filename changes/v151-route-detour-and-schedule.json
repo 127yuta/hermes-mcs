@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "交差点を回り込む経路と、訪問・会議の重なりを正しく判定",
+  "summary": "右左折の制限がある交差点を迂回し、別の方向から入り直せる場合に「経路なし」となる問題を直しました。所要時間が未入力の訪問は、空き時間の検索と同じく60分として会議などとの重なりを確認します。",
+  "upgrade": "追加操作や地図の再取得は不要です。登録済みの予定や所要時間は変更しません。",
+  "details": [
+    "訪問ルートの計算中に操作者を切り替えた場合は、前の操作者の結果を表示せず、新しい操作者で計算し直せます。",
+    "「急な訪問」では、予定案を作る前に操作者の選択が必要なことを案内します。ご逝去後の集金は「集金のみ」から登録してください。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_map_graph.py", "mcs/homecare/core/homecare_schedule.py", "mcs/views/local_chat/visit_route.js", "mcs/views/local_chat/urgent.js"]
+}

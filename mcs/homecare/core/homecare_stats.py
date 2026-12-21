@@ -38,7 +38,7 @@ def _visit_stats(db, today):
     month_start, month_end = _month_bounds(today)
     # 週は月をまたぎ得るので、月と週の和の範囲で読んでからそれぞれに分ける
     rows = db.execute(
-        "SELECT status,kind,visit_date,start_time,staff_id FROM visits WHERE visit_date>=? AND visit_date<=?",
+        f"SELECT status,kind,visit_date,start_time,staff_id FROM {visits.CARE_VISITS} WHERE visit_date>=? AND visit_date<=?",
         (min(month_start, week_start), max(month_end, week_end))).fetchall()
     month_rows = [row for row in rows if month_start <= row["visit_date"] <= month_end]
     today_rows = [row for row in rows if row["visit_date"] == day]
@@ -96,7 +96,7 @@ def _staff_load(db, registry, today):
     for row in db.execute(
             "SELECT staff_id, COUNT(DISTINCT CASE WHEN round_id IS NOT NULL "
             "THEN 'r:' || round_id ELSE 'v:' || visit_id END) AS c "
-            "FROM visits WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
+            f"FROM {visits.CARE_VISITS} WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
             "GROUP BY staff_id",
             (week_start, week_end)):
         counts[row["staff_id"]] = row["c"]
@@ -108,7 +108,7 @@ def _staff_load(db, registry, today):
         for row in db.execute(
                 "SELECT staff_id, COUNT(DISTINCT CASE WHEN round_id IS NOT NULL "
                 "THEN 'r:' || round_id ELSE 'v:' || visit_id END) AS c "
-                f"FROM visits WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
+                f"FROM {visits.CARE_VISITS} WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
                 f"AND kind IN ({marks}) GROUP BY staff_id",
                 (week_start, week_end, *sorted(weekly_kinds))):
             guide_counts[row["staff_id"]] = row["c"]
@@ -152,11 +152,9 @@ def _patient_stats(db, today, extra=None):
             "JOIN patients p ON p.patient_id=a.patient_id "
             "WHERE p.status='active' AND a.started_on<=? "
             "AND (a.ended_on IS NULL OR a.ended_on>=?) AND a.kind='hospital'", (day, day))
-    no_location = sum(not locations.matches_address(address, digest) for address, digest in db.execute(
-        "SELECT p.address,l.address_sha256 FROM patients p LEFT JOIN patient_locations l USING(patient_id) "
-        "WHERE p.status='active'"))
+    no_location = sum(point is None for _, point, _ in locations.patient_points(db, active_only=True))
     no_next_where = ("FROM patients p WHERE p.status='active' "
-                     "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
+                     f"AND NOT EXISTS (SELECT 1 FROM {visits.CARE_VISITS} v WHERE v.patient_id=p.patient_id "
                      "AND v.status='planned' AND v.visit_date>=?)")
     no_team_where = ("FROM patients p WHERE p.status='active' "
                      "AND NOT EXISTS (SELECT 1 FROM care_team ct JOIN staff s USING(staff_id) "
@@ -172,10 +170,10 @@ def _patient_stats(db, today, extra=None):
     stale = []
     for row in db.execute(
             "SELECT p.patient_id,p.name,MAX(v.visit_date) AS last_done, "
-            "EXISTS(SELECT 1 FROM visits fv WHERE fv.patient_id=p.patient_id "
+            f"EXISTS(SELECT 1 FROM {visits.CARE_VISITS} fv WHERE fv.patient_id=p.patient_id "
             "AND fv.visit_date>=? AND fv.status='planned') AS has_planned "
             "FROM patients p "
-            "JOIN visits v ON v.patient_id=p.patient_id AND v.status='done' "
+            f"JOIN {visits.CARE_VISITS} v ON v.patient_id=p.patient_id AND v.status='done' "
             "WHERE p.status='active' GROUP BY p.patient_id "
             "HAVING MAX(v.visit_date)<=? "
             "ORDER BY last_done ASC, p.patient_id ASC LIMIT 20",
@@ -195,12 +193,12 @@ def _patient_stats(db, today, extra=None):
 def _record_stats(db, today, extra=None):
     """記録と文書の進み具合。未確定・未記入は月末の負担の元。"""
     month_start, month_end = _month_bounds(today)
-    done_count = _scalar(db, "SELECT COUNT(*) FROM visits WHERE visit_date>=? AND visit_date<=? AND status='done'",
+    done_count = _scalar(db, f"SELECT COUNT(*) FROM {visits.CARE_VISITS} WHERE visit_date>=? AND visit_date<=? AND status='done'",
                          (month_start, month_end))
     out = {"month_done": done_count, "memo_written": None, "memo_missing": None}
     if _table_exists(db, "visit_memos"):
         memo_count = _scalar(
-            db, "SELECT COUNT(DISTINCT v.visit_id) FROM visits v JOIN visit_memos m USING(visit_id) "
+            db, f"SELECT COUNT(DISTINCT v.visit_id) FROM {visits.CARE_VISITS} v JOIN visit_memos m USING(visit_id) "
                 "WHERE v.status='done' AND v.visit_date>=? AND v.visit_date<=?", (month_start, month_end))
         out.update(memo_written=memo_count, memo_missing=done_count - memo_count)
     return homecare_statistics.merge(out, extra or {}, "records")

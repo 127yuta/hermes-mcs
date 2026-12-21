@@ -155,7 +155,7 @@ def recovery_worklist(db, cfg=None, *, limit=20, offset=0) -> dict:
     (1..20) and ``offset`` a stable page start; SQLite ``LIMIT -1`` is
     never reachable."""
     if type(limit) is not int or not 1 <= limit <= 20 \
-            or type(offset) is not int or offset < 0:
+            or type(offset) is not int or not 0 <= offset < 2**63:
         raise ValueError("bad_page")
     now = time.time()
     where, params = _worklist_where(cfg)

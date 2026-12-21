@@ -7,6 +7,7 @@ import math
 import re
 import time
 
+import homecare_links
 import homecare_notifications as notifications
 import homecare_records as records
 from homecare_store import Conflict, audit, escape_like, in_values, transaction
@@ -232,7 +233,7 @@ def _source_titles(db, rows, actor, allowed_projects):
     ids = {row["source_message_id"] for row in rows if row["source_message_id"] is not None}
     if not ids:
         return {}
-    source, args = notifications.message_reference_sql(actor, allowed_projects, ids)
+    source, args = notifications.message_reference_sql(db, actor, allowed_projects, ids)
     titles = {}
     for row in db.execute(f"SELECT m.message_id, m.title, m.body {source}", args):
         label = (row["title"] or row["body"] or "").strip()
@@ -300,16 +301,21 @@ def _fetch_row(db, task_id):
     ).fetchone()
 
 
-def _require_visible_task(row, allowed_projects):
-    if row is None or (row["project_id"] is not None and allowed_projects is not None
-                       and row["project_id"] not in allowed_projects):
+def _require_visible_task(db, row, allowed_projects):
+    """Require both non-null references to be visible, as in ``project_scope_sql`` (#1206)."""
+    if row is None:
         raise ValueError("not_found")
+    if allowed_projects is not None:
+        if row["project_id"] is not None and row["project_id"] not in allowed_projects:
+            raise ValueError("not_found")
+        if row["patient_id"] is not None and not homecare_links.patient_in_scope(db, row["patient_id"], allowed_projects):
+            raise ValueError("not_found")
     return row
 
 
 def _task_for_update(db, task_id, allowed_projects, version):
     row = db.execute("SELECT * FROM tenant_tasks WHERE task_id=?", (task_id,)).fetchone()
-    _require_visible_task(row, allowed_projects)
+    _require_visible_task(db, row, allowed_projects)
     records.require_version(row, version)
     return row
 
@@ -366,12 +372,15 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         if visit_row is None:
             bad.append("visit_id")
     if source_message_id is not None:
-        source, args = notifications.message_reference_sql(actor, allowed_projects, (source_message_id,))
+        source, args = notifications.message_reference_sql(db, actor, allowed_projects, (source_message_id,))
         src = db.execute(f"SELECT m.patient_id, m.project_id, m.mcs_message_id {source}", args).fetchone()
         if src is None:
             bad.append("source_message_id")
         else:
-            if visit_row is not None and src["patient_id"] not in (None, visit_row["patient_id"]):
+            if ((visit_row is not None and src["patient_id"] not in (None, visit_row["patient_id"]))
+                    or (patient_id is not None and src["patient_id"] not in (None, patient_id))
+                    or (project_id is not None and src["project_id"] not in (None, project_id))
+                    or (mcs_message_id is not None and src["mcs_message_id"] not in (None, mcs_message_id))):
                 bad.append("source_message_id")
             if patient_id is None:
                 patient_id = src["patient_id"]
@@ -804,7 +813,7 @@ def comment_tx(db, task_id, body, *, actor, allowed_projects=None):
     clean_body = records.text_field({"body": body}, bad, "body", 1000, required=True)
     if bad:
         raise records.InvalidFields(bad)
-    row = _require_visible_task(_fetch_row(db, task_id), allowed_projects)
+    row = _require_visible_task(db, _fetch_row(db, task_id), allowed_projects)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO tenant_task_comments(task_id, author_staff_id, body, created_at) VALUES(?,?,?,?)",
@@ -843,7 +852,7 @@ def comment(db, task_id, body, *, actor, allowed_projects=None):
 def detail(db, task_id, *, actor, allowed_projects=None):
     """Fetch one task with all comments."""
     records.require_actor(db, actor)
-    row = _require_visible_task(_fetch_row(db, task_id), allowed_projects)
+    row = _require_visible_task(db, _fetch_row(db, task_id), allowed_projects)
     return _hydrate(
         db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
 
@@ -947,7 +956,7 @@ def listing(
             if type(assignee_staff_id) is bool or assignee_filter <= 0:
                 raise ValueError("bad_request")
 
-    scope_sql, scope_args = notifications.project_scope_sql("t.project_id", allowed_projects)
+    scope_sql, scope_args = notifications.project_scope_sql(db, "t.project_id", allowed_projects)
     if patient_id is not None:
         scope_sql += " AND t.patient_id=?"
         scope_args += (int(patient_id),)

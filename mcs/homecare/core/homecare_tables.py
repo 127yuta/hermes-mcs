@@ -64,6 +64,8 @@ TABLES = {
     "patient_mcs_link_sources": Table(APPEND_ONLY),
     "schedule_handovers": Table(APPEND_ONLY),
     "visit_batch_items": Table(APPEND_ONLY),
+    "visit_points": Table(APPEND_ONLY, note="only outdated can transition from 0 to 1 after an address change"),
+    "visit_map_updates": Table(APPEND_ONLY, note="only pending requests can be cancelled or receive a final result"),
     "visit_batches": Table(APPEND_ONLY,
                            allow=("append_only.delete_guard",),
                            note="updates are constrained to the revert transition by trigger; deletes are "

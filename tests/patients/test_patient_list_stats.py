@@ -525,6 +525,39 @@ def test_waiting_sort_puts_patients_without_both_counts_after_the_confirmed_ones
         local_chat_view._CACHE.clear()
 
 
+def test_waiting_reuses_counts_beyond_the_cache_limit_and_rechecks_expiry(monkeypatch):
+    from types import SimpleNamespace
+
+    import generation_store
+    import local_chat_view as chat
+
+    monkeypatch.setattr(generation_store, "_CACHE", {})
+    monkeypatch.setattr(chat, "_MAX_REPLIES_ENTRIES", 4)
+    now = 1000
+    monkeypatch.setattr(chat.time, "time", lambda: now)
+    reads = []
+
+    def count(view, pid, cfg):
+        reads.append(pid)
+        return {"not_found": pid, "unknown": 2, "state": "partial"}, True, now + (10 if pid == 4 else 60)
+
+    monkeypatch.setattr(chat, "_count_replies", count)
+    with closing(sqlite3.connect(":memory:")) as db:
+        view = SimpleNamespace(db=db, meta={"generation_id": "synthetic-large-list"})
+
+        def waiting(signature="same"):
+            reads.clear()
+            assert chat._live_waiting_reply_table(view, range(1, 6), ({}, signature), now)
+            assert dict(db.execute("SELECT * FROM temp.live_reply_waiting")) == {i: i + 2 for i in range(1, 6)}
+            return set(reads)
+
+        assert waiting() == {1, 2, 3, 4, 5}
+        assert waiting() == {1}
+        now += 10
+        assert waiting() == {2, 4}
+        assert waiting("changed") == {1, 2, 3, 4, 5}
+
+
 def test_missing_rows_are_rebuilt_latest_activity_first(tmp_path):
     store = _seeded(tmp_path)
     try:

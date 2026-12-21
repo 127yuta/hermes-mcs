@@ -194,6 +194,40 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
     return detail
 
 
+# Deferrals that progress does not clear: an original waiting for OCR past the warning
+# age, refetches failing past their warning count, and a held cloud accounting recovery
+# a person has to check (attachment_ocr_health / _attachment_ocr_status).
+_STOPPED_DEFERRALS = frozenset({"attachment_ocr_original_retained",
+                                "attachment_ocr_original_refetch_failing",
+                                "attachment_ocr_accounting_deferred"})
+
+
+def degrades_overall(detail: dict) -> bool:
+    """Whether this OCR observation degrades the collection's overall verdict.
+
+    Two kinds do not (owner decision 2026-12-21); their state and reason are still
+    reported, and whether they alert is decided elsewhere, unchanged:
+    - failures only of acknowledged causes: 'failed' with alert_required False, which
+      is set only after _ocr_ack_current proved the acknowledgements still current;
+    - a deferral with progress: 'deferred' whose last pass saved OCR or local-analysis
+      results (complete or local_done, the progress mcs_ocr.main accepts beside a
+      deferral), from a status fresh within the freshness deadline (a stale one is
+      'unknown'), except _STOPPED_DEFERRALS and a snapshot publish after the saved
+      results that failed or whose outcome was not recorded (snapshot_publish other than
+      'waiting').
+    Unacknowledged failures, unverifiable states and deferrals without progress still do."""
+    state = detail.get("state")
+    if state in ("ok", "disabled"):
+        return False
+    if state == "failed":
+        return detail.get("alert_required") is not False
+    if state == "deferred":
+        return (detail.get("reason") in _STOPPED_DEFERRALS
+                or detail.get("snapshot_publish", "waiting") != "waiting"
+                or not (detail.get("complete") or detail.get("local_done")))
+    return True
+
+
 def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) -> dict:
     """Read bounded private OCR evidence without exposing source IDs, paths or text."""
     import attachment_inference_deferral
@@ -216,6 +250,7 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
     policy_fields = ('policy_binding', 'policy_rejected_failed',
                      'policy_rejected_exhausted', 'policy_rejected_unacknowledged')
     snapshot_fields = ("snapshot_failure", "snapshot_timing")
+    publish_field = "snapshot_publish"
     defer_field = "local_deferred_reasons"
     observed_field = "local_llm_defer_reasons"
     try:
@@ -223,7 +258,7 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
         if (not isinstance(value, dict) or set(value) - {
                 "at", "reason", "queue_status", "paid_recovery_pending", *counts, *writer_fields,
                 *failure_fields, *ack_fields, *ack_optional, *policy_fields, 'failure_cohort', *snapshot_fields,
-                defer_field, observed_field}
+                publish_field, defer_field, observed_field}
                 or not finite_number(value.get("at")) or not 0 <= value["at"] <= now):
             raise ValueError("ocr_status_invalid")
         # mcs_ocr records why its publish after new pages was deferred; the
@@ -235,6 +270,10 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
                  "database_unavailable", "runtime_unavailable", "local_processing_failed",
                  "snapshot_deferred", "status_unavailable", "memory_deferred", "restart_yield"}
         if not isinstance(reason, (str, type(None))) or reason not in known:
+            raise ValueError("ocr_status_invalid")
+        # how the publish after saved pages ended: a wait the next pass publishes, or a failure
+        if publish_field in value and (reason != "snapshot_deferred"
+                                       or value[publish_field] not in ("waiting", "failed")):
             raise ValueError("ocr_status_invalid")
         if any(key in value and (type(value[key]) is not int or value[key] < 0) for key in counts):
             raise ValueError("ocr_status_invalid")
@@ -310,14 +349,17 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
     observed_detail = ({observed_field: observed_reasons}
                        if attachment_inference_deferral.observed_valid(
                            observed_reasons, value.get("local_deferred")) else {})
+    # a status from a producer that did not record the publish outcome cannot show it was a wait
+    publish_detail = ({publish_field: value.get(publish_field, "unverified")}
+                      if reason == "snapshot_deferred" else {})
     detail = {"at": value["at"], "age_s": round(now - value["at"], 1),
               **{key: value[key] for key in (*counts, "paid_recovery_pending", "queue_status", 'failure_cohort') if key in value},
               **writer_detail, **failure_detail, **ack_detail, **policy_detail, **defer_detail,
-              **observed_detail}
+              **observed_detail, **publish_detail}
     if now - value["at"] > freshness_deadline(cfg):
         return {**detail, "state": "unknown", "reason": "attachment_ocr_status_stale"}
     # restart_yield: the drain stopped between items for a gateway restart.
-    waiting_reasons = (None, "busy", "writer_busy", "snapshot_deferred", "memory_deferred", "restart_yield")
+    waiting_reasons = attachment_inference_deferral.WAITING_REASONS
     active_unacknowledged = value.get('unacknowledged_pending_failed', value.get('pending_failed', 0)) - value.get('policy_rejected_unacknowledged', 0)
     acknowledged_failures = ((value.get('acknowledged_exhausted', 0) > 0
                               or value.get('policy_rejected_failed', 0) > 0)
@@ -336,12 +378,9 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
             return {**detail, 'state': 'failed', 'reason': ('attachment_ocr_policy_excluded' if policy_detail
                     else 'attachment_ocr_acknowledged_gap'),
                     'alert_required': False}
-    writer_fence_wait = (reason == "writer_blocked" and writer_detail
-                         and writer_detail["writer_reason"] == "source_generation_changed"
-                         and writer_detail["writer_stage"] == "generation_fence")
     if (value.get("failed", 0)
             or value.get("pending_failed", 0) and not acknowledged_failures
-            or reason not in waiting_reasons and not writer_fence_wait):
+            or reason not in waiting_reasons and not attachment_inference_deferral.writer_fence_wait(value)):
         return {**detail, "state": "failed", "reason": "attachment_ocr_processing_failed"}
     if value.get("paid_recovery_pending") is True:
         return {**detail, "state": "deferred", "reason": "attachment_ocr_accounting_deferred"}

@@ -441,37 +441,49 @@ def _same_periods(before, current):
     matches."""
     if len(before) != len(current):
         return False
-    before_counts = Counter(_period_product(line) for line in before)
-    current_counts = Counter(_period_product(line) for line in current)
-    before_detailed = {_period_product(line) for line in before if before_counts[_period_product(line)] > 1}
-    current_detailed = {_period_product(line) for line in current if current_counts[_period_product(line)] > 1}
+    # Count a newly coded course under the same name as its uncoded predecessor.
+    # Otherwise every old dose appears removed and every new one appears added.
+    # Pairing still checks every known code independently in _product_compatible.
+    known_before = Counter(_period_product(line) for line in before if line.get("drug_code"))
+    known_after = Counter(_period_product(line) for line in current if line.get("drug_code"))
+    legacy_names = {_period_name(line) for line in before if not line.get("drug_code")}
 
-    def dosed(line):
-        return _period_product(line), _period_course(line), _period_dose(line)
+    def group(line):
+        product = _period_product(line)
+        # A known product with the same number of rows cannot have gained a
+        # legacy row. A namesake gaining a different code does not duplicate it.
+        if _period_name(line) in legacy_names and known_after[product] > known_before[product]:
+            return "name", _period_name(line)
+        return product
 
-    before_doses = Counter(dosed(line) for line in before)
-    current_doses = Counter(dosed(line) for line in current)
+    def dose_keys(lines):
+        return [(group(line), _period_course(line), _period_dose(line)) for line in lines]
 
-    def compatible(pair_before, pair_current):
+    old, new = dose_keys(before), dose_keys(current)
+    before_counts = Counter(key[0] for key in old)
+    current_counts = Counter(key[0] for key in new)
+    before_doses, current_doses = Counter(old), Counter(new)
+
+    def compatible(i, j):
+        pair_before, pair_current = before[i], current[j]
         if not _product_compatible(pair_before, pair_current) or _period(pair_before) != _period(pair_current):
             return False
-        detailed = (_period_product(pair_before) in before_detailed or
-                    _period_product(pair_current) in current_detailed)
-        if not detailed:
+        previous, proposed = old[i], new[j]
+        if before_counts[previous[0]] == current_counts[proposed[0]] == 1:
             return True
-        if _period_course(pair_before) != _period_course(pair_current):
+        if previous[1] != proposed[1]:
             return False
-        if _period_dose(pair_before) == _period_dose(pair_current):
+        if previous[2] == proposed[2]:
             return True
         # A different dose pairs only when neither dose is still matched one-to-one on the other side.
-        return (before_doses[dosed(pair_before)] > current_doses[dosed(pair_before)] and
-                current_doses[dosed(pair_current)] > before_doses[dosed(pair_current)])
+        return (before_doses[previous] > current_doses[previous] and
+                current_doses[proposed] > before_doses[proposed])
 
     matches = [-1] * len(current)
 
     def attach(before_index, seen):
-        for current_index, pair_current in enumerate(current):
-            if current_index in seen or not compatible(before[before_index], pair_current):
+        for current_index in range(len(current)):
+            if current_index in seen or not compatible(before_index, current_index):
                 continue
             seen.add(current_index)
             if matches[current_index] == -1 or attach(matches[current_index], seen):

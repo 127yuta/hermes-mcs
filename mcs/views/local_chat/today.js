@@ -709,17 +709,18 @@ async function loadNotices(card, {showAcked = false, message = ""} = {}) {
     const total = items.length;
     const high = items.filter(row => row.priority === "high");
     const rows = [...high, ...items.filter(row => row.priority !== "high")];
-    card.highCount?.(high.length);
+    const partial = Boolean(Array.isArray(data.unavailable) && data.unavailable.length);
+    card.highCount?.(high.length, partial);
     card.replaceChildren();
-    const heading = el("h3", `台帳のお知らせ ${total}件`);
-    if (Array.isArray(data.unavailable) && data.unavailable.length) {
-      // A module's notices never arrived: the count above is partial, and zero was never observed.
-      const labels = [...new Set(data.unavailable.map(row => row.label))].join("・");
-      card.append(el("p", `${labels}のお知らせを取得できませんでした。件数は取得できた分だけです。`, "hc-caution", {role: "alert"}));
-    }
+    const heading = el("h3", partial ? `台帳のお知らせ（取得分 ${total}件）` : `台帳のお知らせ ${total}件`);
     const tools = el("div", null, "notice-toolbar", heading);
     if (message) card.append(el("p", message, "notice-result", {role: "status"}));
     card.append(tools);
+    if (partial) {
+      const labels = [...new Set(data.unavailable.map(row => row.label))].join("・");
+      card.append(readProblem(`${labels}のお知らせをすべて取得できませんでした。件数は取得できた分だけです。`,
+        null, () => !card.saving && loadNotices(card, {showAcked, message})));
+    }
     if (acked.length) {
       const toggle = el("button", null, "text-button");
       toggle.type = "button";
@@ -736,7 +737,7 @@ async function loadNotices(card, {showAcked = false, message = ""} = {}) {
       card.append(saved);
     }
     if (total) card.append(noticeList(card, rows, false));
-    else card.append(el("p", "未確認のお知らせはありません。", "hc-quiet"));
+    else if (!partial) card.append(el("p", "未確認のお知らせはありません。", "hc-quiet"));
     if (message) {heading.tabIndex = -1; heading.focus();}
     return total;
   } catch {
@@ -888,10 +889,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   if (hc.enabled) {
     // Notices that need action are not left under the long list: a band above it names how many and leads there.
     const band = el("p", null, "state-note today-notice-band", {hidden: true});
-    notices = noticesCard(count => {
-      band.hidden = !count;
-      band.replaceChildren(...(count ? [chip("要対応", "warn"), " ",
-        el("button", `要対応のお知らせ ${count}件`, "text-button", {type: "button", onclick: () => jump.onclick()})] : []));
+    notices = noticesCard((count, partial) => {
+      band.hidden = !count && !partial;
+      const label = count ? `要対応のお知らせ ${count}件` : "お知らせを確認";
+      band.replaceChildren(...(band.hidden ? [] : [chip(partial ? "一部未取得" : "要対応", "warn"), " ",
+        el("button", label, "text-button", {type: "button", onclick: () => jump.onclick()})]));
     });
     jump = el("button", "お知らせへ", "text-button today-jump");
     jump.type = "button";

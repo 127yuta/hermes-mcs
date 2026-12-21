@@ -5,14 +5,16 @@ import hashlib
 import json
 import time
 
+import homecare_links as links
 import homecare_records as records
 import homecare_store
 import homecare_visits as visits
 
 MAX_OPERATIONS = 200
-CORE_KINDS = {"core.series", "core.facility_visit", "core.absence", "core.proposal", "core.reassign", "core.revert"}
-VISIT_FIELDS = ("staff_id", "kind", "visit_date", "start_time", "status", "note",
-                "actual_start_time", "actual_end_time", "actual_end_next_day")
+CORE_KINDS = {"core.series", "core.facility_visit", "core.absence", "core.proposal", "core.reassign", "core.revert",
+              "core.route"}
+VISIT_FIELDS = ("staff_id", "kind", "visit_date", "start_time", "planned_minutes", "status", "note",
+                "actual_start_time", "actual_end_time", "actual_end_next_day", "time_confirmed")
 
 
 def review_digest(visits, *, scope=None):
@@ -48,9 +50,19 @@ def absence_history(db, patient_id, *, limit=50):
         "FROM ranked WHERE position<=? ORDER BY absence_id,position", (patient_id, limit))]
 
 
-def list_batches(db, *, visit_id=None, day=None, kind=None, absence_id=None, limit=50):
+def list_batches(db, *, visit_id=None, day=None, kind=None, absence_id=None, limit=50, patients=None, route_staff=None):
     """Recent batches with their item count, optionally narrowed to one visit, visit day, kind or source absence."""
     where, params, item = [], [], []
+    # Both the date/visit match and the total must see the same set of visits.
+    # Filter before LIMIT so recent hidden batches cannot crowd out visible ones.
+    prefix = ""
+    items = "visit_batch_items"
+    if patients is not None:
+        clause, values = links.patients_clause(patients, "v.patient_id")
+        prefix = ("WITH visible_items AS (SELECT i.batch_id,i.visit_id FROM visit_batch_items i "
+                  "JOIN visits v USING(visit_id) WHERE 1" + clause + ") ")
+        params.extend(values)
+        items = "visible_items"
     if visit_id is not None:
         item.append("i.visit_id=?")
         params.append(visit_id)
@@ -58,20 +70,58 @@ def list_batches(db, *, visit_id=None, day=None, kind=None, absence_id=None, lim
         item.append("v.visit_date=?")
         params.append(day)
     if item:
-        where.append("EXISTS (SELECT 1 FROM visit_batch_items i JOIN visits v USING(visit_id) WHERE i.batch_id=b.batch_id AND "
+        where.append(f"EXISTS (SELECT 1 FROM {items} i JOIN visits v USING(visit_id) WHERE i.batch_id=b.batch_id AND "
                      + " AND ".join(item) + ")")
+    elif patients is not None:
+        where.append("EXISTS (SELECT 1 FROM visible_items i WHERE i.batch_id=b.batch_id)")
     if kind:
         where.append("b.kind=?")
         params.append(kind)
+    if route_staff is not None:
+        where.append("b.kind='core.route' AND json_extract(b.source_json,'$.staff')=?")
+        params.append(route_staff)
+        if patients is not None:
+            # A reversal affects the entire batch. Do not offer one spanning a different display scope.
+            where.append("NOT EXISTS (SELECT visit_id FROM visit_batch_items WHERE batch_id=b.batch_id "
+                         "EXCEPT SELECT visit_id FROM visible_items WHERE batch_id=b.batch_id)")
     if absence_id is not None:
         where.append("json_extract(b.source_json,'$.absence_id')=?")
         params.append(absence_id)
-    sql = ("SELECT b.*, s.name AS actor_name, (SELECT count(*) FROM visit_batch_items c WHERE c.batch_id=b.batch_id) "
+    sql = (prefix + f"SELECT b.*, s.name AS actor_name, (SELECT count(*) FROM {items} c WHERE c.batch_id=b.batch_id) "
            "AS item_count FROM visit_batches b JOIN staff s ON s.staff_id=b.actor_staff_id")
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY b.at DESC,b.batch_id DESC LIMIT ?"
-    return [dict(row) for row in db.execute(sql, (*params, limit))]
+    rows = [dict(row) for row in db.execute(sql, (*params, limit))]
+    if patients is not None:
+        for row in rows:
+            _hide_source(row)
+    return rows
+
+
+def _hide_source(record):
+    # These identify the original request, which may cover other patients.
+    record["source_json"] = record["request_key"] = None
+
+
+def restrict_batch(record, patients, *, plan=None):
+    """Apply the read scope to a batch and its matching reversal preview together."""
+    if patients is None:
+        return
+    _hide_source(record)
+    for container in (record, plan):
+        if container is None:
+            continue
+        original = container["items"]
+        visible = [item for item in original if item["patient_id"] in patients]
+        if not visible:
+            raise ValueError("not_found")
+        if plan is not None and len(visible) != len(original):
+            # Undo applies to the whole batch. Never offer confirmation of a partial preview.
+            plan["digest"] = None
+        for index, item in enumerate(visible, 1):
+            item["item_order"] = index
+        container["items"] = visible
 
 
 def _check_kind(registry, kind):
@@ -109,7 +159,7 @@ def _replay(db, found, kind, operations, actor, source):
         elif operation.get("visit_id") != row["visit_id"]:
             raise records.InvalidFields(["request_key"])
         if kind == "core.proposal" and any(row[key] != operation["values"].get(key)
-                                           for key in ("staff_id", "kind", "visit_date", "start_time")):
+                                           for key in ("staff_id", "kind", "visit_date", "start_time", "planned_minutes")):
             raise records.InvalidFields(["request_key"])
     return {"batch": found, "reused": True, "visits": rows}
 
@@ -217,7 +267,7 @@ def revert_plan(db, registry, batch_id):
 
 
 def _values_before(row):
-    return {field: row.get(field) for field in VISIT_FIELDS}
+    return {field: row.get(field, 0 if field == "time_confirmed" else None) for field in VISIT_FIELDS}
 
 
 def revert(db, registry, batch_id, *, actor, expected_digest=None):

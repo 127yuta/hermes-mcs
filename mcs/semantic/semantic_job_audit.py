@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from functools import wraps
 import mcs_util
 from mcs_util import strict_json
-from inference_version import CURRENT_VERSION, VERSION_KEY, current_meta_pred, valid_meta_pred
+from inference_version import CURRENT_VERSION, VERSION_KEY, current_meta_pred, is_current, valid_meta_pred
 import provider_registry
 import semantic_audit
 import semantic_jev as jev
@@ -19,6 +19,7 @@ from semantic_policy import (KIND_ASSESS, KIND_AUDIT, KIND_FACTS, KIND_FACTS_V2,
                              KIND_REPAIR, KIND_SUMMARY)
 from semantic_summary_stages import (
     _claim_input_binding,
+    _current_pair_newest,
     _empty_repair_prior,
     _jev_fail_flag,
     _prior_pending_findings,
@@ -194,6 +195,7 @@ def _claim_audit(run, t, attempt):
     # outvoting them. The record is not rewritten until it grows.
     recorded = (t.recovered.get('recorded_audit') if t.recovered is not None and attempt == 0
                 else None)
+    reused = _reused_claim_answers(run, t, code_f) if recorded is None and attempt == 0 else None
     if t.empty_repair and run.jev_client is not None and recorded is None:
         _store_empty_repair(ledger, pid, mid, fp, policy, t.revision,
             scfg['summary_mode'], facts, summary, t.producer, t.empty_repair_id, t.empty_prior,
@@ -219,10 +221,12 @@ def _claim_audit(run, t, attempt):
             run.owner_guard, partial_answers=partial, audit_state='held' if partial else 'ready')
 
     try:
-        if recorded is not None:
+        if recorded is not None or reused is not None:
+            # Every claim of a reused verdict is answered: nothing is asked.
             jev_f, evaluated = semantic_audit.resume_claim_audit(
-                run.jev_client, run.bundle, summary, recorded, run.deadline,
-                scfg["match_threshold"], scfg["max_questions_per_request"])
+                run.jev_client, run.bundle, summary,
+                recorded if recorded is not None else {"answers": reused, "findings": []},
+                run.deadline, scfg["match_threshold"], scfg["max_questions_per_request"])
         else:
             jev_f, evaluated = semantic_audit.audit_claims(
                 run.jev_client, run.bundle, summary, run.deadline,
@@ -270,7 +274,7 @@ def _claim_audit(run, t, attempt):
     claim_ids = [claim.get("claim_id") for claim in summary["claims"] if isinstance(claim, dict)]
     valid_ids = (len(claim_ids) == len(summary["claims"])
                  and all(isinstance(claim_id, str) for claim_id in claim_ids))
-    if ((sent or recorded is not None) and evaluated and valid_ids and claim_ids
+    if ((sent or recorded is not None or reused is not None) and evaluated and valid_ids and claim_ids
             and isinstance(observed, dict)
             and set(observed) == set(claim_ids)):
         t.jev_outcome = "done"
@@ -323,6 +327,50 @@ def _claim_audit(run, t, attempt):
         t.status = "PENDING"
         run.resource_wait = True
     return False
+
+
+def _reused_claim_answers(run, t, code_f):
+    """The stored Jev answers of this exact audit input whose repair was refused, or None.
+
+    A repair refused before dispatch leaves the current pair PENDING with the
+    repair refunded (repair_count 0), the findings of a complete audit and its
+    raw answers (claim_audit). While the member stays held, asking Jev again
+    about the same claims and evidence on every pass only re-derives that
+    verdict, so the answers are reused while the pair is the newest one, bound
+    to this claim input, and its verdict still asks for the repair. The Jev
+    model and thresholds are part of the policy fingerprint the pair is read
+    under. Any other state (a changed input, a spent repair, a partial or
+    unbound audit, a skipped Jev) asks Jev as before."""
+    prev = t.prev_audit
+    if (prev is None or t.repaired or t.empty_repair or t.recovered is not None
+            or run.jev_skip is not None or not t.claim_input_binding):
+        return None
+    meta, content = prev["meta"], prev["content"]
+    answers = meta.get("claim_audit")
+    try:
+        ids = [claim["claim_id"] for claim in t.summary["claims"]]
+        if (not ids or len(set(ids)) != len(ids) or not all(isinstance(i, str) for i in ids)
+                or not isinstance(answers, dict) or set(answers) != set(ids)
+                or not is_current(meta) or meta.get("audit_status") != "PENDING"
+                or content.get("status") != "PENDING" or content.get("target_message_id") != t.mid
+                or meta.get("stale") or meta.get("invalidated")
+                or type(meta.get("repair_count")) is not int or meta["repair_count"] != 0
+                or meta.get("registry") != jev.REGISTRY_VERSION
+                or meta.get("publication_mode") != run.scfg["summary_mode"]
+                or meta.get("target_revision") != t.revision
+                or meta.get("claim_input_binding") != t.claim_input_binding
+                or meta.get("audit_content_hash") != mcs_util.payload_hash(content)
+                or not _current_pair_newest(run.ledger.db, run.pid, t.mid, run.fp, run.policy, prev)):
+            return None
+        ordered = {claim_id: answers[claim_id] for claim_id in ids}
+        jev_f = semantic_audit.claim_answers_findings(ordered, run.scfg["match_threshold"])
+        if (any(f.get("code") == "claim_answer_invalid" for f in jev_f)
+                or content.get("findings") != code_f + jev_f
+                or audit_status_for(code_f, jev_f, True, False) != "REPAIR_REQUIRED"):
+            return None
+    except (TypeError, KeyError, AttributeError, ValueError, RecursionError):
+        return None
+    return ordered
 
 
 def _repair(run, t):

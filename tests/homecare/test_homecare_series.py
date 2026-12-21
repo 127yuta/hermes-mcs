@@ -176,6 +176,26 @@ def test_series_update_keeps_kind_and_staff_consistent_through_generation_and_au
     assert after == {key: rule[key] for key in before}
 
 
+@pytest.mark.parametrize("start_time", ["", "10:00"])
+def test_series_updates_only_touch_changed_occurrences(db, world, start_time):
+    actor, pid = world
+    today = datetime.date.fromisoformat(homecare_visits.site_today())
+    skip = (today + datetime.timedelta(days=7)).isoformat()
+    rule = {**_weekly(today.isoformat()), "patient_id": pid, "kind": "pharmacy.home_visit",
+            "start_time": start_time, "exceptions": [skip]}
+    sid = series.create(db, REGISTRY, rule, actor=actor)["series_id"]
+    visits = homecare_visits.for_patient(db, pid)
+    for invalid in ({"patient_id": pid}, {"unknown": 1}, {"exceptions": False}, {"start_time": []}, {"end_date": 0}):
+        with pytest.raises(homecare_records.InvalidFields):
+            series.update(db, REGISTRY, sid, invalid, expected_version=1, actor=actor)
+    changed = series.update(db, REGISTRY, sid, {"note": "合成メモ"}, expected_version=1, actor=actor)
+    assert changed["moved"] == 0
+    assert visits == homecare_visits.for_patient(db, pid)
+    assert series.of_patient(db, pid)[0]["exceptions"] == [skip]
+    changed = series.update(db, REGISTRY, sid, {"exceptions": []}, expected_version=2, actor=actor)
+    assert changed["moved"] == 0 and changed["created"] == 1
+
+
 def test_repeated_rule_edits_follow_only_the_last_automatic_version(db, world, monkeypatch):
     actor, pid = world
     monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-06-01")

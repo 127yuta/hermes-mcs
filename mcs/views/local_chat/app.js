@@ -25,11 +25,12 @@ const shell = {
     shell.placeBoardControls?.();
   },
   setMode(mode, view = "") {
+    clearPageError();
     shell.placePatients();
     if (mode !== document.body.dataset.mode) shell.setReading?.(false);
     if (mode !== "chats") document.body.classList.remove("chat-reading");
     document.body.dataset.mode = mode; document.body.dataset.view = view;
-    if (view !== "mcs") $("refresh").removeAttribute("aria-description");
+    snapshotNote();
     shell.placeBoardControls?.();
     $("view-bar").hidden = true;
     $("view-content").removeAttribute("role");
@@ -261,10 +262,17 @@ function pipelineWarnings() {
   const out = [];
   const at = time => Number.isFinite(time) ?
     fmt(time, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
+  const review = Number.isInteger(p.review_rooms) && p.review_rooms > 0;
   if (p.collection_state === "failed") {
     out.push(`MCSの取得に失敗しています${p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : ""}。新着は届き次第反映されます。`);
+  } else if (p.collection_state === "rechecking") {
+    const n = Number.isInteger(p.missing_rooms) && p.missing_rooms > 0 ? `${p.missing_rooms}件` : "";
+    out.push(`MCSの一覧から外れた部屋が${n}あり、再確認しています。${review ? "" : "ほかの部屋は取得できています。"}`);
   } else if (p.collection_state === "partial") {
     out.push(`MCSの一部の部屋を取得できていません${p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : ""}。`);
+  }
+  if (review) {
+    out.push(`再確認後も未取得の部屋が${p.review_rooms}件あります。MCSで参加状況を確認してください。`);
   }
   if (p.analysis_state === "attention") {
     out.push("要約などの処理で失敗または状態不明のものがあります。本文は投稿から開けます。");
@@ -280,7 +288,8 @@ function syncStaleBands(ageSeconds) {
   if (list && !list.querySelector(".stale-band")) list.prepend(staleBand());
   const text = Number.isFinite(ageSeconds) && ageSeconds > STALE_BAND_S
     ? `表示は${ageText(ageSeconds)}のものです。新着なしとは限りません。` : "";
-  for (const band of [...(list?.querySelectorAll(".stale-band") || []), ...($("panel-view")?.querySelectorAll(".stale-band") || [])]) {
+  for (const band of [$("reader-age"), ...(list?.querySelectorAll(".stale-band") || []), ...($("panel-view")?.querySelectorAll(".stale-band") || [])]) {
+    if (!band) continue;
     if (band.textContent !== text) band.textContent = text;
     band.hidden = !text;
   }
@@ -292,7 +301,7 @@ function syncStaleBands(ageSeconds) {
 const PIPELINE_DISMISS_MS = 24 * 3600 * 1000;
 let pipelineDismissed = null;
 function pipelineTroubleKey(lines) {
-  return lines.map(line => line.replace(/（[^）]*）/g, "")).join("|");
+  return lines.map(line => line.replace(/（[^）]*）|[0-9]+件/g, "")).join("|");
 }
 function dismissPipelineBand() {
   const lines = pipelineWarnings();
@@ -315,7 +324,10 @@ function syncPipelineBand() {
   if (!band) return;
   const text$ = $("pipeline-band-text") || band;
   const lines = pipelineWarnings();
-  const text = lines.length && !pipelineBandClosed(lines) ? lines.join("\n") : "";
+  // A confirmed recovery ends the dismissal. An in-flight generation change
+  // briefly has no status at all and must not be mistaken for recovery.
+  const closed = state.pipeline && pipelineBandClosed(lines);
+  const text = !closed ? lines.join("\n") : "";
   if (text$.textContent !== text) text$.textContent = text;
   const close = $("pipeline-band-close");
   if (close && !close.onclick) close.onclick = dismissPipelineBand;
@@ -327,15 +339,16 @@ function syncPipelineBand() {
 // Keep freshness warnings on the refresh control. Format the full timestamp and
 // coverage notes only for a reader who has opened the patient background.
 function snapshotNote() {
-  if (state.snapshotAt == null) return;
-  const ageSeconds = Date.now() / 1000 - state.snapshotAt;
+  refreshDayHeadings();
+  const ageSeconds = state.snapshotAt == null ? null : Date.now() / 1000 - state.snapshotAt;
   syncStaleBands(ageSeconds);
   syncPipelineBand();
   const refresh = $("refresh"), stale = ageSeconds > 30 * 60;
   if (!refresh) return;
   refresh.classList.toggle("stale", stale);
-  if (stale && document.body.dataset.view === "mcs") refresh.setAttribute("aria-description", `表示データは${ageText(ageSeconds)}のものです。`);
+  if (stale && (document.body.dataset.view === "mcs" || document.body.dataset.mode === "chats")) refresh.setAttribute("aria-description", `表示データは${ageText(ageSeconds)}のものです。`);
   else refresh.removeAttribute("aria-description");
+  if (ageSeconds == null) return;
   const details = $("patient-context").querySelector(".context-records");
   if (!details?.open) return;
   const note = details.querySelector(".context-data-time");
@@ -379,12 +392,12 @@ async function generationProbe() {
     }
   } else if (asked && data.generation_id !== asked && state.generation === asked && state.pipeline
              && data.pipeline && typeof data.pipeline === "object"
-             && (data.pipeline.collection_state === "failed" || state.pipeline.collection_state === "failed")) {
-    // A newer generation is held back (the reader is in older posts) and the collector failed or recovered
-    // since: the collector's state is current whatever generation is shown, so the band follows it. The
+             && ["ok", "partial", "rechecking", "failed"].includes(data.pipeline.collection_state)) {
+    // A newer generation is held back (the reader is in older posts). Rechecks and
+    // rooms awaiting review can change without a collection failure. The
     // shown data's own facts (times, rooms, analysis) stay those of the shown generation until adopted.
-    const {collection_state, run_state, run_at} = data.pipeline;
-    state.pipeline = {...state.pipeline, collection_state, run_state, run_at};
+    const {collection_state, run_state, run_at, missing_rooms, review_rooms} = data.pipeline;
+    state.pipeline = {...state.pipeline, collection_state, run_state, run_at, missing_rooms, review_rooms};
     syncPipelineBand();
   }
   return data;
@@ -486,6 +499,7 @@ async function checkSnapshotGeneration() {
 }
 const pollSnapshotGeneration = async () => {
   const screen = hc.view;
+  if (!document.hidden) refreshDayHeadings();
   await checkSnapshotGeneration();
   if (screen !== hc.view || hc.mode !== "chats") return;
   if (pendingSnapshotGeneration && typeof refreshPublishedChat === "function") {
@@ -495,7 +509,9 @@ const pollSnapshotGeneration = async () => {
   if (typeof chatRetryFailedVisible === "function") chatRetryFailedVisible();
 };
 globalThis.setInterval?.(pollSnapshotGeneration, 60000);
-document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
+document.addEventListener?.("visibilitychange", () => {
+  if (!document.hidden) {snapshotNote(); pollSnapshotGeneration();}
+});
 globalThis.addEventListener?.("online", () => {if (!document.hidden) pollSnapshotGeneration();});
 // A window focus without a visibility change (a second monitor, the app switcher) is the
 // same return: the cheap probe decides whether anything reads again.
@@ -1674,7 +1690,9 @@ function postSummary(row, body, original) {
   for (const zone of zones) {
     if (zone.key === "unverified" && box.children.length) box.append(el("hr", null, "summary-rule"));
     const tone = ZONE_TONE[zone.key] || "change", line = el("div", null, `zone zone-${tone}`), items = el("span", null, "zone-items");
-    if (zone.label) {
+    // What the reader must check in the post itself is folded: its heading and count stay in view.
+    const fold = zone.key === "unverified";
+    if (zone.label && !fold) {
       line.append(el("span", ZONE_NAME[zone.key] ? `${zone.label} ${ZONE_NAME[zone.key]}` : zone.label, "zone-label"));
     }
     for (const item of zone.items) {
@@ -1697,7 +1715,11 @@ function postSummary(row, body, original) {
     }
     if (zone.more) items.append(el("span", `ほか${zone.more}件`, "zone-item zone-more"));
     line.append(items);
-    box.append(line);
+    if (fold) {
+      const count = zone.total ?? zone.items.length + (zone.more || 0);
+      box.append(el("details", null, `zone-fold zone-${tone}`,
+        el("summary", `${zone.label || "原文で確かめる"}（${count}件）`, "zone-label"), line));
+    } else box.append(line);
   }
   return box;
 }
@@ -1872,7 +1894,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
 
   async function read() {
     const more = Boolean(cursor), recovery = connection.recovery, view = hc.view;
-    $("error").hidden = true;
+    clearPageError();
     older.setAttribute("aria-disabled", "true");
     timeline.setAttribute("aria-busy", "true");
     status.hidden = more;
@@ -1896,7 +1918,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
       const fragment = document.createDocumentFragment();
       let lastDay = null, lastAdded;
       for (const row of chronological(data.items)) {
-        const day = fmt(row.posted_at_ts, {year:"numeric", month:"long", day:"numeric", weekday:"short"});
+        const day = postDay(row.posted_at_ts);
         if (day !== lastDay) {fragment.append(el("h2", day, "date-divider")); lastDay = day;}
         lastAdded = post(row, false, room, {sheet});
         fragment.append(lastAdded);
@@ -2095,7 +2117,11 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
   const linked = () => sheet ? sheet.current() && channelIds(sheet.room).includes(project)
     : hc.mode === "chats" ? project != null && scopeAllowsProject(project) : inCurrentChannel(project);
   if (!linked()) return;
-  $("detail-title").textContent = sheet?.chatPatient?.name || $("patient-name").textContent || "投稿の詳細";
+  // A mixed feed has no selected patient. Its page title and the last open column
+  // cannot identify this post. The position line below always carries its exact MCS ID.
+  const title = source => sheet?.chatPatient?.name || (hc.mode === "chats" && !sheet
+    ? source.patient_name || chatPatientName(project, "投稿の詳細") : $("patient-name").textContent || "投稿の詳細");
+  $("detail-title").textContent = title(row);
   detailPosition(row);
   const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty", {role: "status"}), opener);
   state.detailReturn = onReaderClose;
@@ -2117,6 +2143,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
       ? pendingPage(read("thread", {project, message: root, cursor: null})) : null;
     const source = evidence ? namedPost(await evidence, row) : row;
     if (!current()) return;
+    $("detail-title").textContent = title(source);
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
     const info = el("div"); info.id = "message-info"; info.initialRow = row;

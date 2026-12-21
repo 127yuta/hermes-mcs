@@ -70,18 +70,14 @@ def upload(handler, query):
     if handler.user is None or not handler._csrf_ok("application/octet-stream"):
         handler._send(403)
         return
-    length = handler.headers.get("Content-Length", "")
-    if not length.isascii() or not length.isdigit() or len(length) > 10:
-        handler._send(411)
+    length = local_chat_homecare.body_length(handler, MAX_UPLOAD + (0 if query else MAX_FILE_HEADER))
+    if length is None:
         return
-    if int(length) == 0:
+    if length == 0:
         handler._error(400, "bad_request")
         return
-    if int(length) > MAX_UPLOAD + (0 if query else MAX_FILE_HEADER):
-        handler._send(413)
-        return
     try:
-        values, content = _file_body(handler.rfile, int(length), query)
+        values, content = _file_body(handler.rfile, length, query)
     except (ValueError, RecursionError) as exc:
         if str(exc) == "file_too_large":
             handler._send(413)
@@ -92,7 +88,7 @@ def upload(handler, query):
     try:
         db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
         try:
-            written = homecare_files.add(db, values, content, actor=handler.user["staff_id"])
+            written = homecare_files.add(db, values, content, actor=handler.user["staff_id"], allowed=server.allowed)
         except homecare_store.Conflict as exc:
             handler._json(409, homecare_api.error_body(exc))
             return

@@ -716,15 +716,16 @@ class PatientChannelsTest(unittest.TestCase):
                     (44, "合成 しお", "medical", 73, "complete", "permission_denied"),
                     (55, "合成 せい", "medical", 74, "complete", "access_revoked"),
                 ])
-                for mid, pid in ((1, 11), (2, 22), (3, 33), (4, 22), (5, 44), (6, 55)):
+                for mid, pid in ((1, 11), (2, 22), (3, 33), (4, 22), (5, 44), (6, 55), (7, 999), (8, 999)):
                     db.execute("""INSERT INTO messages(message_id,project_id,parent_id,sender_name,profession,
                                   posted_at_ts,body_text,body_state,content_hash,reply_count)
                                   VALUES(?,?,?,'合成 職員','合成職種',?,?,'full',?,0)""",
-                               (mid, pid, 1 if mid == 4 else None, DAY + mid, f"合成記録 {mid}", f"{mid:064x}"))
+                               (mid, pid, {4: 1, 8: 7}.get(mid), DAY + mid, f"合成記録 {mid}", f"{mid:064x}"))
                 db.execute("UPDATE messages SET first_seen=posted_at_ts,updated_seen=posted_at_ts")
         snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
-        # The scoped feed takes the caller's set at face value: forbidden rooms must still stay out.
-        feed = server.response(snapshot, {11, 22, 33}, "chats", "")
+        # The launch set can outlive the room or the collector's access to it.
+        feed = server.response(snapshot, {11, 22, 33, 999}, "chats", "")
+        self.assertNotIn(999, {row["project_id"] for row in feed["items"] + feed["replies"]})
         self.assertNotIn(22, {row["project_id"] for row in feed["items"]}, "posts of a forbidden room never feed")
         self.assertNotIn(22, {row["project_id"] for row in feed["replies"]}, "replies of a forbidden room never feed")
         self.assertEqual({row["project_id"] for row in feed["items"]}, {11, 33})

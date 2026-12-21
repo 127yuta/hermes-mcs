@@ -181,6 +181,14 @@ def test_later_incomplete_run_invalidates_intermediate_recovery(led, last_status
     assert alert_recovery.suppression_reason(led.db, _ev(led, event_id)) is None
 
 
+def test_ok_run_that_deferred_stages_does_not_prove_recovery(led):
+    _run(led, "failed", ago=100)
+    event_id = _outbox(led, "run_failed", {"run_id": 1}, created_ago=60)
+    _run(led, "ok")
+    led.db.execute("UPDATE runs SET error='deadline_deferred:derive' WHERE run_id=2")
+    assert alert_recovery.suppression_reason(led.db, _ev(led, event_id)) is None
+
+
 def test_unknown_original_kind_cannot_be_recovered(led):
     _run(led, "failed", ago=100, kind="unknown")
     event_id = _outbox(led, "run_failed", {"run_id": 1}, created_ago=60)

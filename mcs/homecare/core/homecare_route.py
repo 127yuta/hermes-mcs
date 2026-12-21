@@ -1,9 +1,4 @@
-"""Order a day's planned visits with two external services, sending addresses only and only when asked.
-
-Addresses go to the GSI address search (国土地理院) to become coordinates; coordinates go to
-openrouteservice to order the visits by road. Names, IDs, notes and phone numbers are never sent. The feature
-is off unless a private settings file names the openrouteservice key and the starting address.
-"""
+"""訪問の順序と移動時間を端末内で計算する。旧方式は明示的に渡されたスタブでの互換検証専用。"""
 from __future__ import annotations
 
 import json
@@ -14,12 +9,14 @@ import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 
-from mcs_util import NoRedirect, no_proxy_opener, positive
+from mcs_util import NoRedirect, no_proxy_opener, positive, strict_json
 from safe_io import read_regular_nofollow
 from homecare_records import clock_time, require_actor
-from homecare_store import audit, transaction
+from homecare_store import audit, in_values, transaction
 from homecare_facilities import RESIDENT_ON
+import homecare_links
 import homecare_locations as locations
+import homecare_roads as roads
 import homecare_rounds
 import homecare_scope
 import homecare_visits as visits
@@ -38,9 +35,9 @@ _HOSTS = ("msearch.gsi.go.jp", "api.openrouteservice.org")
 
 
 class RouteSettings:
-    """``{"openrouteservice_key", "origin_address", "depart_time"?}`` from a file only its owner can read."""
+    """An explicitly local private file. A legacy key can never enable routing on the server."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, server=False):
         # A symlink fails to open (OSError); the checks run on the opened descriptor, not on the path.
         raw, info = read_regular_nofollow(path, _SETTINGS_LIMIT, lambda: SystemExit(_PRIVATE),
                                          check_size=False, with_stat=True)
@@ -49,11 +46,36 @@ class RouteSettings:
         if len(raw) > _SETTINGS_LIMIT:
             raise SystemExit("route settings file is too large")
         try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+            data = strict_json(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
             raise SystemExit("route settings must be a JSON object") from None
         if not isinstance(data, dict):
             raise SystemExit("route settings must be a JSON object")
+        self.region = self.office = None
+        self.local = False
+        self.state = "legacy"
+        if "mode" in data:
+            if data.get("mode") != "local" or set(data) - {"mode", "depart_time", "origin", "region_sha256"}:
+                raise SystemExit("訪問ルートの設定には端末内計算の項目だけを指定してください。")
+            depart = data.get("depart_time", "09:00")
+            if not clock_time(depart):
+                raise SystemExit("route settings depart_time must be HH:MM")
+            self.local = True
+            self.depart = _seconds(depart)
+            self.state = "manual"
+            if "origin" in data:
+                try:
+                    self.office = roads.point(data["origin"])
+                except ValueError:
+                    raise SystemExit("出発地の経度・緯度を確認してください。") from None
+            if "region_sha256" in data:
+                try:
+                    self.region = roads.load(path, data["region_sha256"])
+                except (OSError, ValueError, RecursionError, OverflowError):
+                    self.state = "invalid_region"
+                else:
+                    self.state = "ready" if self.region.segments else "addresses"
+            return
         key, origin = data.get("openrouteservice_key"), data.get("origin_address")
         if not isinstance(key, str) or not 10 <= len(key) <= 200 or not isinstance(origin, str) \
                 or not 1 <= len(origin.strip()) <= 200:
@@ -61,7 +83,8 @@ class RouteSettings:
         depart = data.get("depart_time", "09:00")
         if not clock_time(depart):
             raise SystemExit("route settings depart_time must be HH:MM")
-        self.key, self.origin, self.depart = key, origin.strip(), _seconds(depart)
+        if not server:
+            self.key, self.origin, self.depart = key, origin.strip(), _seconds(depart)
 
 
 def _seconds(clock):
@@ -86,7 +109,7 @@ def _fetch(request):
         return json.loads(response.read(2_000_000))
 
 
-def geocode(address, *, fetch=_fetch):
+def geocode(address, *, fetch):
     """(lon, lat) when the search names one place inside Japan; None when it finds none or several apart.
 
     A search that cannot be reached or answers in an unexpected shape is a failure, not an unlocated address.
@@ -113,7 +136,8 @@ def geocode(address, *, fetch=_fetch):
 class _PlanLocations:
     """Keep patient-specific positions separate from this plan's searches, including misses."""
 
-    def __init__(self, db, grouped):
+    def __init__(self, db, grouped, allowed=None):
+        self.allowed = allowed
         self.searches = {}
         self.addresses = {}
         self.stop_counts = Counter()
@@ -200,6 +224,10 @@ class _PlanLocations:
         address = self.addresses.get(pid)
         if not address:
             return None
+        # The visits were chosen before the lookups; a patient unlinked since then is not sent out (#1206).
+        if not homecare_links.patient_in_scope(db, pid, self.allowed):
+            self.patients[pid] = None
+            return None
         if address not in self.searches:
             self.searches[address] = (geocode(address, fetch=fetch), time.time())
         point, located_at = self.searches[address]
@@ -209,10 +237,14 @@ class _PlanLocations:
         return point
 
     def _save(self, db, pid, point, located_at):
-        db.execute("INSERT INTO patient_locations VALUES(?,?,?,?,?) ON CONFLICT(patient_id) DO UPDATE SET "
-                   "address_sha256=excluded.address_sha256, lon=excluded.lon, lat=excluded.lat, "
-                   "located_at=excluded.located_at",
-                   (pid, locations.address_digest(self.addresses[pid]), *point, located_at))
+        # A lookup or a preceding stop can outlive the link authorizing this write.
+        with transaction(db):
+            if not homecare_links.patient_in_scope(db, pid, self.allowed):
+                return
+            db.execute("INSERT INTO patient_locations VALUES(?,?,?,?,?) ON CONFLICT(patient_id) DO UPDATE SET "
+                       "address_sha256=excluded.address_sha256, lon=excluded.lon, lat=excluded.lat, "
+                       "located_at=excluded.located_at",
+                       (pid, locations.address_digest(self.addresses[pid]), *point, located_at))
 
 
 def _located_facility(db, facility_id, address, *, fetch):
@@ -240,16 +272,17 @@ def _homes(db, day, patient_ids):
     ids = list(dict.fromkeys(patient_ids))
     if not ids:
         return {}
+    marks, args = in_values(ids)
     rows = db.execute("SELECT r.patient_id,r.facility_id,f.address,f.name AS facility_name "
                       "FROM patient_residencies r "
-                      f"JOIN facilities f USING(facility_id) WHERE {RESIDENT_ON} AND r.patient_id IN "
-                      f"({','.join('?' * len(ids))})", (day, day, *ids))
+                      f"JOIN facilities f USING(facility_id) WHERE {RESIDENT_ON} AND r.patient_id IN ({marks})",
+                      (day, day, *args))
     return {row["patient_id"]: dict(row) for row in rows}
 
 
-def _locate_stops(db, grouped, homes, *, fetch):
+def _locate_stops(db, grouped, homes, *, fetch, allowed=None):
     """Resolve individual stops after any other visit that may locate the same patient."""
-    cache = _PlanLocations(db, grouped)
+    cache = _PlanLocations(db, grouped, allowed)
     facilities = {}
     stops = []
     for rows in grouped.values():
@@ -263,6 +296,12 @@ def _locate_stops(db, grouped, homes, *, fetch):
         if address:
             fid = facility["facility_id"]
             if fid not in facilities:
+                # Both rounds and ordinary visits can use a facility address.
+                # Recheck after the origin and any previous external lookups.
+                if allowed is not None:
+                    inside = homecare_links.in_scope_patient_ids(db, allowed)
+                    if any(row["patient_id"] not in inside for row in rows):
+                        continue
                 facilities[fid] = _located_facility(db, fid, address, fetch=fetch)
             item["point"] = facilities[fid]
         elif round_row:
@@ -276,23 +315,40 @@ def _locate_stops(db, grouped, homes, *, fetch):
     return stops
 
 
-def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all", fetch=_fetch):
+def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all", fetch=None, allowed=None,
+         registry=None, options=None):
+    """The application always uses the local planner. No network default or fallback."""
+    if fetch is None:
+        if registry is None or settings is not None and not getattr(settings, "local", False):
+            raise ValueError("route_unavailable")
+        import homecare_local_route
+        return homecare_local_route.plan(db, registry, settings, visit_date, actor=actor, staff_id=staff_id,
+                                         patient_scope=patient_scope, allowed=allowed, options=options)
+    if fetch is _fetch or getattr(settings, "local", False):
+        raise ValueError("route_unavailable")
+    return _compatibility_plan(db, settings, visit_date, actor=actor, staff_id=staff_id,
+                               patient_scope=patient_scope, fetch=fetch, allowed=allowed)
+
+
+def _compatibility_plan(db, settings, visit_date, *, actor, staff_id, patient_scope, fetch, allowed):
     """The day's planned visits in driving order from the starting address and back, with arrival estimates.
 
     A booked time is a window the route must meet. Visits without a usable address, and visits the route cannot
     reach in their window, are listed apart, never guessed into the route. Jobs carry positions, not ledger IDs.
+    A restricted launch (``allowed``) plans only the visits of its own patients, so no other address is sent.
     """
     if settings is None:
         raise ValueError("route_unavailable")
     require_actor(db, actor)
     if staff_id is not None and not positive(staff_id):
         raise ValueError("bad_request")
-    patients = homecare_scope.visit_filter(db, patient_scope, actor=actor)
+    patients = homecare_links.compose_scope(homecare_links.in_scope_patient_ids(db, allowed),
+                                            homecare_scope.visit_filter(db, patient_scope, actor=actor))
     day = [row for row in visits.for_day(db, visit_date)
            if row["status"] == "planned" and (staff_id is None or row["staff_id"] == staff_id)
            and (patients is None or row["patient_id"] in patients)]
-    members = [row["visit_id"] for row in day if row.get("round_id")]
-    eligible = homecare_rounds.routable_visits(db, members)
+    members = {row["visit_id"]: row["patient_id"] for row in day if row.get("round_id")}
+    eligible = homecare_rounds.routable_visits(db, list(members))
     skipped = [visit_id for visit_id in members if visit_id not in eligible]
     exclusions = {}
     if skipped:
@@ -326,7 +382,13 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
     if origin is None:
         raise ValueError("route_failed")
     jobs, unlocated, placed = [], [], []
-    for item in _locate_stops(db, grouped, homes, fetch=fetch):
+    located = _locate_stops(db, grouped, homes, fetch=fetch, allowed=allowed)
+    if allowed is not None:
+        # Check again just before the positions leave this Mac, with a short read and no write lock: a stop with
+        # a patient unlinked during the lookups is dropped from the plan, not sent and not listed (#1206).
+        inside = homecare_links.in_scope_patient_ids(db, allowed)
+        located = [item for item in located if all(row["patient_id"] in inside for row in item["rows"])]
+    for item in located:
         point = item["point"]
         if point is None:
             unlocated.extend(row["visit_id"] for row in item["rows"])
@@ -392,4 +454,11 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
                           "travel_seconds": step.get("duration")})
         routed = {visit for stop in stops for visit in stop["visit_ids"]}
         unscheduled = [row["visit_id"] for item in placed for row in item["rows"] if row["visit_id"] not in routed]
+    if allowed is not None and (jobs or skipped):
+        # If permissions changed during optimization, removing a stop would
+        # leave invalid timings for the rest. Never return that plan or its IDs.
+        inside = homecare_links.in_scope_patient_ids(db, allowed)
+        if (any(row["patient_id"] not in inside for item in located for row in item["rows"])
+                or any(members[visit_id] not in inside for visit_id in skipped)):
+            raise ValueError("project_not_allowed")
     return {"date": visit_date, "stops": stops, "unlocated": unlocated, "unscheduled": unscheduled, **exclusions}

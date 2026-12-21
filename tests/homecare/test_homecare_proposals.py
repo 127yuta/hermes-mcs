@@ -91,6 +91,26 @@ def test_visit_proposal_honors_scope_on_read_and_confirm(world):
     assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
 
 
+def test_preview_uses_the_post_body_and_records_no_coordinates_or_sequence(world):
+    import homecare_api
+    import local_chat_homecare
+
+    db, actor, _ = world
+    target = _patient(db, actor, "合成 対象", 34.01, 135.01)
+    for query in ("patients=1,2", "origin_lat=34.01&origin_lon=135.01"):
+        with pytest.raises(ValueError, match="^stale_client$"):
+            local_chat_homecare._read_params("visit-proposal", query)
+    body = {"actor": actor, "day": "2026-01-12", "staff": actor, "kind": "pharmacy.home_visit",
+            "patient_ids": [target], "origin_lat": 34.00001, "origin_lon": 135.00002}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.write(db, "visit-proposal.preview", body, registry=REGISTRY, allowed=set())
+    answer = homecare_api.write(db, "visit-proposal.preview", body, registry=REGISTRY, allowed=None)
+    assert answer["proposal"]["items"][0]["patient_id"] == target
+    rows = db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='visit-proposal.preview'").fetchall()
+    assert [tuple(row) for row in rows] == [(None, '{"patients": 1}')]
+    assert not db.execute("SELECT 1 FROM visits").fetchone()
+
+
 def test_proposal_orders_by_distance_and_writes_nothing(world):
     db, actor, pid = world
     near = _patient(db, actor, "合成 近い", 34.01, 135.01)

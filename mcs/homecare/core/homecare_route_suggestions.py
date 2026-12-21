@@ -1,0 +1,264 @@
+"""訪問の仮案を組み、確認された案だけを同じ入力で再計算して一括登録する。"""
+from datetime import date
+import time
+
+import homecare_local_route as planner
+import homecare_records as records
+import homecare_route_candidates as candidates
+import homecare_store as store
+import homecare_visit_batches as batches
+import homecare_visit_map as visit_map
+import homecare_visits as visits
+from homecare_route import MAX_STOPS
+from mcs_util import positive
+
+_FIELDS = candidates.FIELDS | {"patient_ids", "unassigned_ids", "urgent_patient_id", "urgent_minutes",
+                                "substitute_for", "suggested_from", "from_visit", "flexible", "options", "activities"}
+
+
+def _ids(body, field):
+    ids = body.get(field, [])
+    if (not isinstance(ids, list) or len(ids) > MAX_STOPS or not all(positive(n) for n in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("bad_request")
+    return ids
+
+
+def _provisional(db, pid, kind, minutes, day):
+    # Draft-only negative visit ids cannot alias a saved row. They are bound to this patient's scope.
+    patient = records.get(db, "patient", pid)
+    return {"patient_id": pid, "patient_name": patient["name"], "visit_id": -pid, "start_time": None,
+            "visit_date": day, "round_id": None, "series_id": None, "staff_id": None, "kind": kind,
+            "time_confirmed": 0, "planned_minutes": minutes, "version": 0, "status": "planned"}
+
+
+def _urgent(db, body, rules, visible, additions):
+    """Prioritize a booked visit without duplicating it. Never take another staff member's appointment."""
+    pid = body.get("urgent_patient_id")
+    if pid is None:
+        return None
+    if not positive(pid):
+        raise ValueError("bad_request")
+    if visible is not None and pid not in visible:
+        raise ValueError("project_not_allowed")
+    minutes = candidates.check_minutes(body.get("urgent_minutes", 60))
+    scheduled = db.execute(
+        "SELECT visit_id,staff_id,round_id FROM visits WHERE patient_id=? AND visit_date=? AND status='planned' "
+        "AND kind IN (?,?)", (pid, body["date"], rules["regular"], rules["urgent"])).fetchall()
+    if scheduled:
+        if (len(scheduled) != 1 or scheduled[0]["round_id"] or
+                scheduled[0]["staff_id"] != body["staff"] and scheduled[0]["visit_id"] not in body.get("unassigned_ids", [])):
+            raise store.Conflict("version_conflict")
+        return scheduled[0]["visit_id"]
+    additions.append(_provisional(db, pid, rules["urgent"], minutes, body["date"]))
+    return -pid
+
+
+def _activities(db, body, rules, visible, additions):
+    """Appointments explicitly added to the draft may share a patient, but not a kind on the same day."""
+    rows = body.get("activities", [])
+    if not isinstance(rows, list) or len(rows) + len(additions) > MAX_STOPS:
+        raise ValueError("bad_request")
+    day = body["date"]
+    booked = {(row["patient_id"], row["kind"]) for row in additions}
+    used = {row["visit_id"] for row in additions}
+    key = -1
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - {"kind", "patient_id", "minutes", "start_time", "time_confirmed"}:
+            raise ValueError("bad_request")
+        pid, kind = row.get("patient_id"), row.get("kind")
+        start, confirmed = row.get("start_time"), row.get("time_confirmed", False)
+        if (not positive(pid) or kind not in rules["activities"] or type(confirmed) is not bool
+                or start is not None and not records.clock_time(start) or confirmed and not start):
+            raise ValueError("bad_request")
+        if visible is not None and pid not in visible:
+            raise ValueError("project_not_allowed")
+        minutes = candidates.check_minutes(row.get("minutes"))
+        if (pid, kind) in booked or db.execute(
+                "SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND kind=? AND status!='cancelled'",
+                (pid, day, kind)).fetchone():
+            raise store.Conflict("version_conflict")
+        booked.add((pid, kind))
+        while key in used:
+            key -= 1
+        used.add(key)
+        visit = _provisional(db, pid, kind, minutes, day)
+        visit.update(visit_id=key, start_time=start, time_confirmed=int(confirmed))
+        additions.append(visit)
+
+
+def _prepare(db, body, ctx, now):
+    """Reconstruct every proposed visit from current patient, team, prescription and appointment records."""
+    rules, visible, minutes = candidates.context(db, body, ctx, now)
+    staff, day = body["staff"], body["date"]
+    gap, buffer = candidates.margin(body)
+    ids, assign = _ids(body, "patient_ids"), _ids(body, "unassigned_ids")
+    other = body.get("substitute_for")
+    if other is not None and (not positive(other) or other == staff or not ids):
+        raise ValueError("bad_request")
+    if "suggested_from" in body and (not other or not records.calendar_date(body["suggested_from"])):
+        raise ValueError("bad_request")
+    if visible is not None and not set(ids) <= visible:
+        raise ValueError("project_not_allowed")
+    if body.get("urgent_patient_id") in ids:
+        raise ValueError("bad_request")
+    roster = candidates.team(db, rules["role"], staff, visible) if assign else {}
+    unassigned = {r["visit_id"]: r for r in candidates.unassigned(db, roster, day, ctx.registry)} if assign else {}
+    if not set(assign) <= unassigned.keys():
+        raise store.Conflict("version_conflict")
+    additions = [unassigned[key] for key in assign]
+    selected = candidates.team(db, rules["role"], other or staff, ids) if ids else {}
+    if not set(ids) <= selected.keys():
+        raise store.Conflict("version_conflict")
+    if other:
+        # Re-evaluate the original week, including the primary's other days. An old substitute
+        # choice must not survive a change of roster, leave or availability during confirmation.
+        primary = {key: val for key, val in body.items() if key in candidates.FIELDS}
+        primary.update(staff=other, date=body.get("suggested_from", day))
+        if day not in candidates._dates(primary["date"]):
+            raise ValueError("bad_request")
+        if primary["date"] < now.date().isoformat():
+            raise store.Conflict("version_conflict")
+        offered = {row["patient_id"] for row in candidates._candidates(db, primary, ctx, now)["items"]
+                   if row.get("alternative") == {"staff_id": staff, "day": day}}
+        if not set(ids) <= offered:
+            raise store.Conflict("version_conflict")
+    needs = rules["needs"](db, ids)
+    existing = candidates.upcoming(db, ids, now.date().isoformat(), "9999-12-31") if ids else {}
+    for pid in ids:
+        need = needs.get(pid)
+        if (not need or need["partial"] or need["runout"] <= day or
+                (date.fromisoformat(need["runout"]) - date.fromisoformat(day)).days > candidates.HORIZON - 1 + gap
+                or pid in existing and existing[pid] <= need["runout"]):
+            raise store.Conflict("version_conflict")
+        additions.append(_provisional(db, pid, rules["regular"], minutes, day))
+    urgent = _urgent(db, body, rules, visible, additions)
+    _activities(db, body, rules, visible, additions)
+    flexible = body.get("flexible", urgent is not None)
+    if type(flexible) is not bool:
+        raise ValueError("bad_request")
+    previous = None
+    if "from_visit" in body:
+        if not positive(body["from_visit"]):
+            raise ValueError("bad_request")
+        previous = candidates.last_stop(db, visible, staff, day, now, ctx.registry)
+        if not previous or body["from_visit"] != previous["visit_id"]:
+            raise store.Conflict("version_conflict")
+    cutoff = 0
+    if day == now.date().isoformat():
+        cutoff = (now.hour * 60 + now.minute + int(bool(now.second or now.microsecond))) * 60
+    return {"additions": additions, "cutoff": cutoff, "previous": previous, "urgent": urgent, "buffer": buffer,
+            "flexible": flexible, "needs": needs, "joint": rules["joint"],
+            "team": [p["assignment_id"] for p in selected.values()] +
+            [roster[entry["patient_id"]]["assignment_id"] for entry in additions if entry["visit_id"] > 0]}
+
+
+def _inputs(db, body, ctx, settings, now):
+    draft = _prepare(db, body, ctx, now)
+    data = planner._snapshot(db, ctx.registry, settings, body["date"], body["actor"], body["staff"],
+                             body.get("patient_scope", "all"), ctx.allowed, draft=draft)
+    previous = draft["previous"]
+    if previous:
+        data["start_point"] = previous["position"]
+    # Scope and staff, historic visit versions, care-team assignments and computed needs all matter.
+    data["version"] = visit_map.version((data["version"], data["planned_count"], draft["team"], draft["needs"], previous,
+                                         draft["urgent"], draft["flexible"], draft["buffer"], body.get("substitute_for")))
+    return data
+
+
+def _changes(data, result):
+    """Derive the write list from the computed order. Never accept edited times or ids from a client."""
+    changes, operations = [], []
+    for stop in result["stops"]:
+        for vid in stop["visit_ids"]:
+            row = data["sources"][vid]
+            start = stop["arrival"]
+            if row["round_id"] or row["time_confirmed"]:
+                if start != row["start_time"]:
+                    raise ValueError("route_failed")
+            if vid > 0 and row["staff_id"] == data["staff"] and row["start_time"] == start:
+                continue
+            if row["round_id"] or row["staff_id"] not in (None, data["staff"]):
+                raise ValueError("route_failed")
+            values = {"staff_id": data["staff"], "start_time": start}
+            if vid < 0:
+                values.update(patient_id=row["patient_id"], kind=row["kind"], visit_date=data["day"],
+                              planned_minutes=row["planned_minutes"], time_confirmed=row["time_confirmed"])
+                operations.append({"op": "create", "values": values})
+            else:
+                operations.append({"op": "update", "visit_id": vid, "expected_version": row["version"], "values": values})
+            changes.append({"visit_id": vid if vid > 0 else None, "name": row["patient_name"],
+                            "patient_id": row["patient_id"], "kind": row["kind"], "before": row["start_time"],
+                            "assigned": row["staff_id"] is not None, "after": start, "urgent": stop["urgent"],
+                            "minutes": row["planned_minutes"], "time_confirmed": bool(row["time_confirmed"]),
+                            "series": bool(row["series_id"])})
+    return changes, operations
+
+
+def _review(data, controls, result, body):
+    changes, operations = _changes(data, result)
+    for row in result["excluded"]:
+        patient = data["sources"][row["visit_id"]]
+        row.update(patient_name=patient["patient_name"], patient_id=patient["patient_id"], kind=patient["kind"],
+                   start_time=patient["start_time"], time_confirmed=patient["time_confirmed"])
+    requested = set(body.get("unassigned_ids", ())) | {data["draft"]["urgent"]}
+    blocked = any(row["visit_id"] in requested
+                  or row["visit_id"] > 0 and row["reason"] != "started"
+                  or row["visit_id"] < 0 and row["start_time"] for row in result["excluded"])
+    added = sum(not row["assigned"] for row in changes)
+    result.update(changes=changes, can_apply=bool(operations) and not blocked, blocked=blocked,
+                  over_target=data["planned_count"] + added > data["work"]["daily_target"])
+    # The digest binds the exact operation, including unchanged appointments and ordered travel.
+    result["review"] = visit_map.version((data["version"], controls["mode"], controls["start"], controls["end"],
+                                         controls["rest"], controls["lunch"], body.get("substitute_for"), changes,
+                                         [(s["id"], s["arrival"], s["leave"], s["travel_seconds"]) for s in result["stops"]],
+                                         result["excluded"], result["totals"]))
+    return operations
+
+
+def handle(db, body, op, ctx):
+    """Preview or confirm. Solve without a write lock, then re-authorize inside the same transaction as the batch."""
+    saving = op == "route.apply"
+    if set(body) - (_FIELDS | ({"review", "confirmed"} if saving else set())):
+        raise ValueError("bad_request")
+    if saving and (body.get("confirmed") is not True or not isinstance(body.get("review"), str)):
+        raise ValueError("bad_request")
+    if not planner._CALCULATIONS.acquire(blocking=False):
+        raise ValueError("route_failed")
+    try:
+        with visit_map.routing(db, ctx, body.get("actor")) as (settings, background):
+            if settings is not None and not getattr(settings, "local", False):
+                raise ValueError("route_unavailable")
+            return _run(db, body, op, ctx, settings, background, saving)
+    finally:
+        planner._CALCULATIONS.release()
+
+
+def _run(db, body, op, ctx, settings, background, saving):
+    now = visits.site_now()
+    deadline = time.monotonic() + 5
+    with store.read_snapshot(db):
+        data = _inputs(db, body, ctx, settings, now)
+        if not saving:
+            overview = visit_map._overview(db, ctx.registry, settings, data["items"])
+            if data.get("start_point"):
+                overview["start_point"] = data["start_point"]
+            if background:
+                overview["background"] = background
+    controls = planner._controls(data, settings, body.get("options", {}))
+    result = planner._calculate(data, settings, controls, deadline)
+    operations = _review(data, controls, result, body)
+    if saving and (body["review"] != result["review"] or not result["can_apply"]):
+        raise store.Conflict("version_conflict")
+    with store.transaction(db):
+        current = _inputs(db, body, ctx, settings, visits.site_now())
+        if current["version"] != data["version"] or current["draft"]["cutoff"] > controls["start"]:
+            raise store.Conflict("version_conflict")
+        actor = body["actor"]
+        store.audit(db, actor, op, body["staff"], None, {"date": body["date"], "count": len(operations),
+                                                       "placed": result["placed"], "mode": controls["mode"]})
+        if saving:
+            saved = batches.apply_tx(db, ctx.registry, "core.route", operations, actor=actor,
+                                     source={"date": body["date"], "staff": body["staff"], "review": result["review"]})
+            return {"ok": True, "batch_id": saved["batch"]["batch_id"], "count": len(operations)}
+        return {**result, "map": overview, "from_previous": bool(data.get("start_point"))}
