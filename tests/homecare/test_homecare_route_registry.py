@@ -139,7 +139,7 @@ def test_suggestion_reject_roundtrip_through_the_api(db, actor):
         made = suggestions.propose_tx(db, "visit.move", pid, {"op": "visit.update", "body": {}}, [], "合成 dedupe", mechanism="manual", actor=actor)
     sid, version = made["record"]["suggestion_id"], made["record"]["version"]
     result = homecare_api.write(db, "suggestion.reject", {"actor": actor, "id": sid, "expected_version": version, "reason": "not_needed"},
-                                registry=REGISTRY, allowed=set(), mcs_patients=list)
+                                registry=REGISTRY, allowed=None, mcs_patients=list)
     assert result["record"]["status"] == "rejected"
 
 

@@ -1381,21 +1381,27 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
                                         actor_context=actor_context, room_posts=room_posts,
                                         professional_posts=professional_posts)
 
+        scoped = allowed is not None and op not in _LINK_WRITES
+
+        def handle(clean):
+            # Inside a request key's ``once`` this runs only for a new request, so a refusal here leaves the key
+            # unused; a replay is checked against the scope the create was validated under instead.
+            if scoped:
+                _require_write_scope(db, op, clean, allowed)
+            return spec["handler"](db, clean, op, ctx)
+
         def run():
             if body.get("request_key") is not None and op in homecare_write_requests.OPS:
-                return homecare_write_requests.once(db, op, body, lambda clean: spec["handler"](db, clean, op, ctx),
+                return homecare_write_requests.once(db, op, body, handle,
                                                     staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
-            return spec["handler"](db, body, op, ctx)
+            return handle(body)
 
-        if allowed is None or op in _LINK_WRITES:
-            return run()
-        if not spec["transactional"]:
-            _require_write_scope(db, op, body, allowed)
+        if not scoped or not spec["transactional"]:
             return run()
         # A restricted launch checks the scope in the write's own transaction; the handler's transaction joins
         # it, so an unlink committed between the check and the write cannot let the write reach that patient.
+        # The saved record's own patients are checked last, in the same transaction.
         with transaction(db):
-            _require_write_scope(db, op, body, allowed)
             answer = run()
             if op not in _NEW_PATIENT_WRITES:
                 _require_answer_scope(db, answer, allowed)
@@ -1429,8 +1435,6 @@ _ROUND = (("id", "visits", "round_id", False),)
 _ABSENCE = (("id", "patient_absences", "absence_id", False),)
 _RESIDENCY = (("id", "patient_residencies", "residency_id", False),)
 _SERIES = (("id", "visit_series", "series_id", False),)
-_MESSAGE = (("message_id", "tenant_messages", "message_id", False),)
-_TASK = (("task_id", "tenant_tasks", "task_id", False),)
 _WRITE_ROW_REFS = {
     "meeting.update": _MEETING, "meeting.transfer-discharge": _MEETING,
     "meeting.transfer-first-visit": _MEETING, "meeting.answer-document": _MEETING,
@@ -1452,14 +1456,12 @@ _WRITE_ROW_REFS = {
     "visit.update": (("id", "visits", "visit_id", False),),
     "patient.update": (("id", "patients", "patient_id", False),),
     "team.end": (("assignment", "care_team", "assignment_id", False),),
-    "message.update": _MESSAGE, "message.react": _MESSAGE, "message.resolve": _MESSAGE,
-    "message.ack": _MESSAGE, "message.pin": _MESSAGE, "message.archive": _MESSAGE,
-    "task.update": _TASK, "task.toggle-check": _TASK, "task.comment": _TASK,
 }
 
 # Every other op names its patient directly (``patient``/``patient_id``/``patient_ids`` in the body or its
-# ``values``), answers its own scope (documents, notifications, check decisions) or touches no patient at all
-# (staff, sessions, settings, facilities and organizations). The list is exhaustive so that a new op has to
+# ``values``), answers its own scope (documents, notifications, check decisions, and messages and tasks named
+# by id, which resolve through the same room-and-patient scope as their lists and answer ``not_found``) or
+# touches no patient at all (staff, sessions, settings, facilities and organizations). The list is exhaustive so that a new op has to
 # be placed in one of the three groups.
 _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "meeting.create", "visit-suggestions.generate", "suggestion.propose", "visit-proposal.confirm",
@@ -1476,13 +1478,20 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "session.revoke_staff", "session.revoke", "passkey.revoke", "team.assign", "notification.read",
     "notification.mark-unread", "notification.read-all", "notification.dismiss", "notification.undismiss",
     "notification.snooze", "notification.snooze-ack", "bookmark.toggle", "notification-prefs.update",
-    "message.create", "task.create", "task.bulk-update",
+    "message.create", "message.update", "message.react", "message.resolve", "message.ack", "message.pin",
+    "message.archive", "task.create", "task.update", "task.toggle-check", "task.comment", "task.bulk-update",
 })
 
 
 def _require_write_scope(db, op, body, allowed):
     """Refuse a core write whose target patient is outside the launch scope with ``project_not_allowed``."""
     links.require_write_scope(db, allowed, body, _WRITE_ROW_REFS.get(op, ()))
+    values = body.get("values") if isinstance(body, dict) else None
+    residents = values.get("residents") if op == "facility.import" and isinstance(values, dict) else None
+    if isinstance(residents, list):
+        # A facility import places each listed resident; every one of them must be inside the scope.
+        links.require_write_scope(db, allowed, {"patient_ids": [item.get("patient_id") for item in residents
+                                                                if isinstance(item, dict)]})
 
 
 def _require_answer_scope(db, answer, allowed):
@@ -1493,7 +1502,8 @@ def _require_answer_scope(db, answer, allowed):
     if not isinstance(record, dict):
         return
     links.require_patient_scope(db, record.get("patient_id"), allowed)
-    for visit in record.get("visits") or ():
+    children = record.get("visits")
+    for visit in children if isinstance(children, list) else ():
         if isinstance(visit, dict):
             links.require_patient_scope(db, visit.get("patient_id"), allowed)
 

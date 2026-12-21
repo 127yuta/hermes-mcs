@@ -10,6 +10,7 @@ import pytest
 import homecare_api
 import homecare_catalog
 import homecare_conditions as conditions
+import homecare_facilities as facilities
 import homecare_files
 import homecare_keypersons as keypersons
 import homecare_links as links
@@ -77,7 +78,20 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
                 ("keyperson.create", {"patient": target, "values": {"name": "合成 家族"}}),
                 ("visit.create", {"values": {"patient_id": target, "kind": "pharmacy.home_visit", "visit_date": DAY}}),
                 ("message.create", {"values": {"channel": "patient", "patient_id": target, "body": "合成"}}),
-                ("task.create", {"values": {"title": "合成", "patient_id": target}})):
+                ("task.create", {"values": {"title": "合成", "patient_id": target}}),
+                ("meeting.create", {"patient": target, "values": {}}),
+                ("external-visit.create", {"values": {"patient_id": target}}),
+                ("patient-preferences.update", {"patient": target, "values": {}}),
+                ("patient-organization.link", {"values": {"patient_id": target}}),
+                ("series.create", {"values": {"patient_id": target}}),
+                ("residency.start", {"values": {"patient_id": target}}),
+                ("absence.start", {"values": {"patient_id": target}}),
+                ("team.assign", {"patient": target, "staff": actor, "role": "pharmacy.primary_pharmacist",
+                                 "assignments": []}),
+                ("keyperson.reorder", {"patient": target, "keypersons": []}),
+                ("round.create", {"values": {"patient_ids": [p["inside"], target]}}),
+                ("suggestion.propose", {"patient_id": target}),
+                ("facility.import", {"values": {"residents": [{"patient_id": p["inside"]}, {"patient_id": target}]}})):
             with pytest.raises(ValueError, match="project_not_allowed"):
                 _write(db, op, {"actor": actor, **body}, {11})
     assert not db.execute("SELECT 1 FROM patient_conditions").fetchone()
@@ -128,6 +142,27 @@ def test_writes_through_a_record_id_are_refused_outside_the_scope(world):
                                   "values": {"phone": "111"}}, None)
     _write(db, "file.withdraw", {"actor": actor, "id": file["file_id"]}, None)
     assert records.get(db, "patient", out)["phone"] == "111"
+
+
+def test_a_round_that_picks_an_out_of_scope_resident_is_refused(world):
+    """Without ``patient_ids`` a round picks every active resident; a restricted launch may not reach past
+    its scope through that choice, and nothing of the round is kept."""
+    db, actor, p = world
+    facility = facilities.create_facility(db, {"name": "合成施設"}, actor=actor)["facility_id"]
+    for pid in (p["inside"], p["outside"]):
+        facilities.start_residency(db, {"patient_id": pid, "facility_id": facility, "started_on": "2026-06-01"},
+                                   actor=actor)
+    values = {"facility_id": facility, "round_date": DAY, "kind": "pharmacy.home_visit"}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write(db, "round.create", {"actor": actor, "values": dict(values)}, {11})
+    assert not db.execute("SELECT 1 FROM visit_rounds").fetchone() and not db.execute("SELECT 1 FROM visits").fetchone()
+    created = _write(db, "round.create", {"actor": actor, "values": {**values, "patient_ids": [p["inside"]]}}, {11})
+    assert [visit["patient_id"] for visit in created["record"]["visits"]] == [p["inside"]]
+    # 範囲外の入居者を含む巡回は、id経由の操作も拒否する
+    other = _write(db, "round.create", {"actor": actor, "values": {**values, "start_time": "15:00"}}, None)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write(db, "round.cancel", {"actor": actor, "id": other["record"]["round_id"],
+                                    "expected_version": other["record"]["version"]}, {11})
 
 
 def test_file_upload_is_refused_outside_the_scope(world):
