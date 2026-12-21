@@ -200,6 +200,20 @@ def test_ocr_degrades_overall_only_for_unacknowledged_or_stopped_processing(deta
     assert ocr_health.degrades_overall(detail) is degrades
 
 
+def test_ocr_progressing_deferral_promotes_a_stopped_original_warning(tmp_path, monkeypatch):
+    monkeypatch.setattr(ocr_health, "_attachment_ocr_status", lambda *args: {
+        "state": "deferred", "reason": "attachment_ocr_local_inference_deferred", "local_done": 1,
+        "snapshot_publish": "waiting"})
+    monkeypatch.setattr(ocr_health, "_ocr_originals", lambda *args: {
+        "retained_originals": {"count": 1, "lower_bound": False, "oldest_days": 9, "warn_days": 7}})
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    assert report["state"] == "deferred"
+    assert report["reason"] == "attachment_ocr_original_retained"
+    assert report["local_done"] == 1
+    assert report["retained_originals"]["count"] == 1
+    assert ocr_health.degrades_overall(report)
+
+
 @pytest.mark.parametrize("extra,overall", [
     # the publish after the saved page waited for its window: the next pass publishes it
     ({"snapshot_publish": "waiting", "snapshot_failure": {"reason": "snapshot_lock_busy"}}, "ok"),
