@@ -1174,6 +1174,37 @@ async function checkDisplayGaps() {
     assert.equal(run("state.generation"), "g");
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
+  // #1243: a patients-list answer generated before the collection failed can arrive after the probe
+  // that brought the failure. It must not set the collection state back: run_at orders the observations.
+  {
+    let releaseList;
+    const gate = new Promise(resolve => {releaseList = resolve;});
+    sandbox.fetch = url => {
+      if (url.startsWith("api/generation")) return Promise.resolve({ok: true, status: 200, headers: {get: () => null},
+        json: async () => ({generation_id: "g", generated_at: 1797000000,
+          pipeline: {collection_state: "failed", collected_at: 1797000600, run_state: "failed", run_at: 1797000600, analysis_state: "ok"}})});
+      return gate.then(() => ({ok: true, status: 200, headers: {get: () => null},
+        json: async () => ({snapshot: {generation_id: "g", generated_at: 1797000000}, items: [],
+          pipeline: {collection_state: "ok", collected_at: 1797000000, run_state: "complete", run_at: 1797000000, analysis_state: "ok"}})}));
+    };
+    run('state.pipeline = {collection_state: "ok", run_state: "complete", run_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
+    const listRead = run('api("patients")').catch(() => {});
+    await run("checkSnapshotGeneration()");
+    assert.equal(byId("pipeline-band").hidden, false, "the probe shows the failure");
+    releaseList();
+    await listRead;
+    assert.equal(run("state.pipeline.collection_state"), "failed", "a stale list answer does not erase the failure");
+    assert.equal(byId("pipeline-band").hidden, false, "the band stays after the stale answer");
+    assert.match(byId("pipeline-band-text").textContent, /MCSの取得に失敗しています/);
+    // A newer answer (the collection recovered before it was generated) is still adopted.
+    sandbox.fetch = () => Promise.resolve({ok: true, status: 200, headers: {get: () => null},
+      json: async () => ({snapshot: {generation_id: "g", generated_at: 1797000000}, items: [],
+        pipeline: {collection_state: "ok", collected_at: 1797000900, run_state: "complete", run_at: 1797000900, analysis_state: "ok"}})});
+    await run('api("patients")').catch(() => {});
+    assert.equal(run("state.pipeline.collection_state"), "ok", "a newer answer is adopted");
+    assert.equal(byId("pipeline-band").hidden, true, "recovery clears the band");
+    run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
+  }
   sandbox.fetch = () => new Promise(() => {});
   // F4: a context item opens the full record at its group, by keyboard or touch.
   run("state.project = 101");

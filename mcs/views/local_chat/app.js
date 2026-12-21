@@ -221,7 +221,21 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   if (typeof hc !== "undefined") hc.snapshotReady = true;
   if (Array.isArray(data.warnings)) state.snapshotWarnings = data.warnings;
   // The collection/analysis freshness the answer carries belongs to its snapshot generation.
-  if (data.pipeline && typeof data.pipeline === "object") state.pipeline = data.pipeline;
+  // The answer itself can be older than what the generation probe has since brought (a failed
+  // collection publishes no new generation, and the probe then answers 304 until the state moves):
+  // never let it set the collection state back. ``run_at`` is the server's own ordering of collection
+  // observations, so an answer without a finite one carries no newer collection observation either.
+  if (data.pipeline && typeof data.pipeline === "object") {
+    const current = state.pipeline;
+    const currentAt = current && Number.isFinite(current.run_at) ? current.run_at : null;
+    const incomingAt = Number.isFinite(data.pipeline.run_at) ? data.pipeline.run_at : null;
+    if (current && currentAt !== null && (incomingAt === null || incomingAt < currentAt)) {
+      const {collection_state, run_state, run_at, missing_rooms, review_rooms} = current;
+      state.pipeline = {...data.pipeline, collection_state, run_state, run_at, missing_rooms, review_rooms};
+    } else {
+      state.pipeline = data.pipeline;
+    }
+  }
   snapshotNote();
   return data;
 }
