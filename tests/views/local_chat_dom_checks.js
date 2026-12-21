@@ -14913,11 +14913,11 @@ async function checkDailyWorkUx() {
     const board = run("dayBoard")("2026-06-19", {items}, {items: []});
     const chooser = board.querySelector(".day-staff"), output = board.querySelector(".output-form");
     assert.ok(board.querySelector(".day-output").hidden);
-    assert.ok(output.hidden, "a remembered unassigned filter must not silently broaden output");
+    assert.ok(output.closest(".day-output").hidden, "a remembered unassigned filter must not silently broaden output");
     assert.ok(chooser.querySelector("select") || button(chooser, "全員"));
     await button(board, "担当を全員に切り替える").onclick();
     assert.equal(board.querySelector(".day-output").hidden, false);
-    assert.equal(output.hidden, false);
+    assert.equal(output.closest(".day-output").hidden, false);
     assert.equal(run("hc.dayStaff.key"), "all");
     assert.equal(board.querySelectorAll(".visit-card").length, items.length);
     if (chooser.querySelector("select")) assert.equal(chooser.querySelector("select").value, "all");
@@ -28360,6 +28360,134 @@ function checkSystemStatusWording() {
   } finally {for (const key of Object.keys(home)) if (!Object.hasOwn(before, key)) delete home[key]; Object.assign(home, before);}
 }
 
+async function checkPatientPickerFailure() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home}, api = sandbox.api;
+  const focused = document.activeElement;
+  try {
+    Object.assign(home, {enabled: true, scope: "all", actor: 1});
+    let answer = async () => {throw new Error("合成の取得失敗");};
+    sandbox.api = () => answer();
+    const picker = run("scheduledPatientPicker")("合成の患者", {activeOnly: false, exclude: row => row.patient_id === 33});
+    const type = text => {picker.search.value = text; picker.search.oninput();};
+    // Typing before the answer keeps the loading note, and after a failure keeps the failure and its retry.
+    let release;
+    answer = () => new Promise((_, reject) => {release = () => reject(new Error("合成の取得失敗"));});
+    const first = picker.load();
+    type("合成");
+    assert.match(content(picker.note), /読み込んでいます/);
+    release(); await first;
+    type("合成 い"); picker.reset();
+    assert.match(content(picker.note), /患者を読み込めませんでした/);
+    assert.doesNotMatch(content(picker.note), /該当する患者がいません/);
+    assert.equal(picker.pick.disabled, true);
+    answer = async () => ({items: [{patient_id: 31, name: "合成 いち", status: "active"}, {patient_id: 32, name: "合成 に", status: "ended"},
+      {patient_id: 33, name: "合成 除外", status: "active"}]});
+    await picker.note.querySelector("button").onclick();
+    assert.equal(document.activeElement, picker.search, "the keyboard position survives the retry button");
+    assert.equal(content(picker.note), "");
+    assert.equal(picker.pick.disabled, false);
+    assert.deepEqual(picker.pick.options.map(option => option.value), ["", "31", "32"]);
+    assert.match(picker.pick.options[2].textContent, /・終了$/);
+    type("いない");
+    assert.match(content(picker.note), /該当する患者がいません/);
+  } finally {
+    sandbox.api = api; Object.assign(home, before); document.activeElement = focused;
+  }
+}
+
+async function checkUrgentSelectionKept() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home}, api = sandbox.api;
+  const focused = document.activeElement;
+  const open = () => {
+    const form = new Element("form"), fields = {day: {value: "2026-11-27"}, time: {value: "09:00"}, kind: {value: ""},
+      minutes: {value: "60", validity: {valid: true}}};
+    const planner = run("visitPlanner")({...fields, save: {}, form, current: () => true, reload() {}});
+    return {form, fields, planner, chosen: () => content(planner.box.querySelector(".urgent-chosen"))};
+  };
+  try {
+    Object.assign(home, {enabled: true, scope: "all", actor: null, staff: [{staff_id: 1, name: "合成 一", active: true}],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.api = async () => ({items: [{patient_id: 31, name: "合成 いち", status: "active"}, {patient_id: 32, name: "合成 に", status: "active"}]});
+    const drafts = run("pageDrafts"), others = drafts.size, first = open();
+    first.planner.box.open = true;
+    await first.planner.box.ontoggle();
+    const pick = first.planner.box.querySelectorAll("select")[1];
+    for (const id of ["32", "31"]) {pick.value = id; pick.onchange();}
+    first.fields.day.value = "2026-11-28"; first.planner.reset();
+    assert.equal(run("hasEditors")(first.form), false, "choosing the operator is not held up by a discard question");
+    assert.equal(drafts.size, others + 1, "leaving the page still warns");
+    home.scope = "facility:5";
+    const elsewhere = open();
+    elsewhere.planner.restore();
+    assert.equal(elsewhere.chosen(), "", "patients chosen in one scope do not appear in another");
+    home.scope = "all"; home.actor = 1;
+    const second = open();
+    second.planner.restore();
+    assert.match(second.chosen(), /1\. 合成 に[\s\S]*2\. 合成 いち/);
+    assert.equal(second.fields.day.value, "2026-11-28");
+    assert.equal(run("hasEditors")(second.form), true, "with an operator it is an ordinary unsaved form");
+    assert.equal(drafts.size, others);
+    run("trackEditor")(second.form, false);
+    const third = open();
+    third.planner.restore();
+    assert.equal(third.chosen(), "", "a discarded selection does not come back");
+  } finally {
+    run("holdUrgentDraft(null)");
+    sandbox.api = api; Object.assign(home, before); document.activeElement = focused;
+  }
+}
+
+function checkDayMeetings() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const visit = (id, staff, time) => ({visit_id: id, patient_id: id, patient_name: "合成患者" + id, staff_id: staff,
+    staff_name: "合成 " + staff, status: "planned", kind: "visit", start_time: time});
+  const meeting = {meeting_id: 5, patient_id: 9, patient_name: "合成患者9", kind: "core.care_team_meeting", start_time: "14:00",
+    end_time: "14:45", staff_ids: [1, 2], place: "合成会議室", travel_before: 20, travel_after: 10};
+  try {
+    Object.assign(home, {enabled: true, scope: "all", actor: 7, dayStaff: undefined,
+      staff: [1, 2].map(id => ({staff_id: id, name: "合成 " + id, active: true})),
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}, event_kinds: {}, meeting_kinds: {"core.care_team_meeting": "サービス担当者会議"}}});
+    const board = run("dayBoard")("2026-06-16", {items: [visit(1, 1, "10:00"), visit(2, 2, "15:00"), visit(3, 1, null)], events: []}, {items: []});
+    const entries = board.querySelector(".day-entries"), kept = entries.querySelectorAll(".visit-card");
+    board.showMeetings([meeting, {...meeting, meeting_id: 6, patient_name: "合成患者8", patient_id: 8, start_time: "", end_time: ""}]);
+    assert.ok(kept.every(card => entries.contains(card)), "cards already on screen are not rebuilt when the meetings arrive");
+    assert.match(content(entries), /合成患者1[\s\S]*合成患者9[\s\S]*合成患者2[\s\S]*合成患者3[\s\S]*時刻未定[\s\S]*合成患者8/);
+    assert.match(content(entries.querySelector(".meeting-card")), /サービス担当者会議[\s\S]*14:00〜14:45[\s\S]*移動 30分/);
+    const row = () => board.querySelector(".day-grid").querySelector("tbody").querySelectorAll("tr").find(tr => /^14:00/.test(content(tr).trim()));
+    assert.equal(row().querySelectorAll(".time-grid-visit").length, 2, "each attendee's column holds the meeting");
+    assert.match(content(row()), /移動 30分/);
+    assert.match(content(board.querySelector(".day-filters").querySelector(".chips")), /予定 3[\s\S]*会議 2/);
+    board.querySelector(".day-staff").querySelectorAll("button").find(node => node.textContent === "合成 2").onclick();
+    assert.match(content(entries), /合成患者9[\s\S]*合成患者2/);
+    assert.equal(row().querySelectorAll(".time-grid-visit").length, 1, "only the chosen person's column is drawn");
+    // The visits could not be read: the meetings that were read are still listed.
+    const failed = run("dayBoard")("2026-06-16", null, null);
+    failed.showMeetings([meeting]);
+    assert.match(content(failed), /読み込めませんでした[\s\S]*合成患者9/);
+    assert.match(content(run("timeGrid")("2026-06-16", [], [], [], null)), /訪問と職員の予定はありません/);
+  } finally {Object.assign(home, before);}
+}
+
+function checkDayEntryForms() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  try {
+    Object.assign(home, {enabled: true, scope: "all", actor: 1, staff: [{staff_id: 1, name: "合成 一", active: true}],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}, meeting_kinds: {"core.care_team_meeting": "サービス担当者会議"},
+        event_kinds: {"core.leave": "休み", "synthetic.errand": "合成の用事"}, unavailable_events: ["core.leave"]}});
+    const box = new Element("div");
+    box.append(...run("dayEntryForms")("2026-06-16", () => {}));
+    const conference = box.querySelector(".day-conference"), own = box.querySelector(".day-staff-event");
+    assert.match(content(box), /出席する職員の訪問可能な時間から除きます[\s\S]*この職員の訪問可能な時間から除きます（種類が「合成の用事」のときは除きません）/);
+    conference.open = true; conference.listeners.toggle({});
+    own.open = true; own.listeners.toggle({});
+    assert.equal(conference.open, false, "one form is open at a time");
+    assert.equal(own.open, true);
+    home.meta.meeting_kinds = {};
+    assert.equal(run("dayEntryForms")("2026-06-16", () => {}).find(node => node.tagName === "details").open, true,
+      "the only form needs no extra press");
+  } finally {Object.assign(home, before);}
+}
+
 // The chat wave-0 checks (A4-1〜A4-7) run through collectCheck: a failure prints its name at once
 // and is collected, the later checks still run, and main() fails the whole run at its end when
 // any was collected. The earlier checks keep their plain awaits.
@@ -28498,6 +28626,10 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   await collectCheck("unassigned task follow-up", checkUnassignedTaskFollowUp);
   await collectCheck("notification groups", checkNotificationGroups);
   await collectCheck("system status wording", checkSystemStatusWording);
+  await collectCheck("patient picker read failure", checkPatientPickerFailure);
+  await collectCheck("urgent selection without operator", checkUrgentSelectionKept);
+  await collectCheck("meetings in day order", checkDayMeetings);
+  await collectCheck("day entry forms", checkDayEntryForms);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");

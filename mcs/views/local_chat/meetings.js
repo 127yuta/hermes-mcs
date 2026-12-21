@@ -1,42 +1,62 @@
 "use strict";
 // The schedule can be open before a patient is selected. Load the directory only on demand.
-function scheduledPatientPicker(label, {activeOnly = true, changed = () => {}} = {}) {
+// exclude hides rows the caller already holds; refresh applies it again.
+function scheduledPatientPicker(label, {activeOnly = true, exclude = () => false, changed = () => {}} = {}) {
   const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "氏名・フリガナ・患者ID"});
-  const pick = pickList([["", "患者を選択"]]), note = el("span", null, "hc-quiet", {role: "status"});
+  const pick = pickList([["", "患者を選択"]]), note = el("div", null, "hc-quiet", {role: "status"});
   const fields = [el("label", "患者を探す", "hc-field", search), el("label", label, "hc-field", pick)];
   let people = null, loading = false;
   pick.disabled = true;
   function filter() {
+    // An unread directory has nothing to narrow. Its loading or failure note must not become "no such patient".
+    if (!people) return;
     const key = directoryKey(search.value);
-    const available = (people || []).filter(p => p.in_launch_scope !== false && scopeAllowsPatient(p.patient_id) &&
+    const available = people.filter(p => p.in_launch_scope !== false && scopeAllowsPatient(p.patient_id) && !exclude(p) &&
       (!activeOnly || p.status === "active") && directoryKey([p.name, p.kana, p.patient_id].join(" ")).includes(key));
-    const placeholder = !activeOnly ? "患者を選択" : available.length ? "選択なし" : "該当する患者がいません";
+    const none = key ? "該当する患者がいません" : "選べる患者がいません";
+    const placeholder = !available.length ? none : activeOnly ? "選択なし" : `患者を選択（${available.length}人）`;
     pick.replaceChildren(el("option", placeholder, "", {value: ""}),
       ...available.map(row => el("option", patientRef(row)[1] + (row.status === "ended" ? "・終了" : ""), "", {value: String(row.patient_id)})));
     pick.disabled = !available.length;
-    note.textContent = !available.length ? "該当する患者がいません。" : "";
+    note.textContent = available.length ? "" : none + "。";
   }
   async function load() {
     if (loading || people || !pick.isConnected) return;
-    loading = true; note.textContent = "患者を読み込んでいます…";
+    loading = true;
+    // A retry shows its progress on its own button, which keeps the keyboard position until the answer lands.
+    const retrying = () => note.contains(document.activeElement);
+    if (!retrying()) note.textContent = "患者を読み込んでいます…";
     const actor = hc.actor, scope = hc.scope, view = hc.view;
     try {
       const rows = await readPatientRows();
-      if (pick.isConnected && actor === hc.actor && scope === hc.scope && view === hc.view && !closingSession) {
-        people = rows; filter();
-      }
-    } catch {if (pick.isConnected) note.textContent = "患者を読み込めませんでした。開き直してください。";}
-    finally {loading = false;}
+      if (!pick.isConnected || closingSession) return;
+      if (actor !== hc.actor || scope !== hc.scope || view !== hc.view) throw new Error("表示の条件が変わりました。");
+      const focus = retrying();
+      people = rows; filter();
+      if (focus) search.focus();
+    } catch (error) {
+      if (!pick.isConnected || closingSession) return;
+      const focus = retrying();
+      note.replaceChildren(readProblem("患者を読み込めませんでした。", error, load));
+      if (focus) note.querySelector("button").focus();
+    } finally {loading = false;}
   }
   search.oninput = () => {const selected = pick.value; filter(); if (selected) changed(0);};
+  // Enter moves on to the matches instead of submitting the form around the picker.
+  search.onkeydown = event => {if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); pick.focus();}};
   pick.onchange = () => changed(Number(pick.value));
-  return {pick, fields, note, load, selected: () => people?.find(row => row.patient_id === Number(pick.value)),
+  return {search, pick, fields, note, load, refresh: filter,
+    selected: () => people?.find(row => row.patient_id === Number(pick.value)),
     reset() {search.value = ""; filter();}};
 }
 
 const MEETING_TRAVEL = [["travel_before", "会場へ移動（分）", "number"], ["travel_after", "会場から移動（分）", "number"]];
 function meetingTravelText(row) {
   return row.travel_before || row.travel_after ? "会議前 " + (row.travel_before || 0) + "分・会議後 " + (row.travel_after || 0) + "分" : "";
+}
+function meetingTravelTotal(row) {
+  const minutes = (row.travel_before || 0) + (row.travel_after || 0);
+  return minutes ? `移動 ${minutes}分` : "";
 }
 function meetingTravelValues(values) {
   for (const [name] of MEETING_TRAVEL) values[name] = Number(values[name] || 0);
