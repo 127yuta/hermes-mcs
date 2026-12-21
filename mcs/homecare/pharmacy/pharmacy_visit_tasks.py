@@ -1,7 +1,9 @@
 """訪問の用件と自己負担金の回収。訪問の実施、保険請求、入金の記録を独立に扱う。"""
 import time
 
+import homecare_links as links
 import homecare_records as records
+import homecare_scope as scope
 import homecare_store as store
 import homecare_visits as visits
 import pharmacy_care_reviews as insurance
@@ -48,6 +50,62 @@ def history(db, visit_id):
     return [dict(row) for row in db.execute(
         "SELECT t.*,s.name AS actor_name FROM pharmacy_visit_tasks t JOIN staff s ON s.staff_id=t.actor_staff_id "
         "WHERE t.visit_id=? ORDER BY t.task_revision DESC", (visit_id,))]
+
+
+def outstanding(db, params, *, allowed):
+    """Open work through a date, including past visits. Apply both visibility filters before paging."""
+    day = params.get("through")
+    group = params.get("task", "all")
+    actor = records.record_id(params["actor"]) if params.get("actor") is not None else None
+    staff = params.get("staff", "all")
+    method = params.get("method") or ""
+    if (not records.calendar_date(day) or method not in METHODS
+            or group not in ("all", "collection", "prescription", "paperwork", "claim")):
+        raise ValueError("bad_request")
+    patients = links.compose_scope(links.in_scope_patient_ids(db, allowed),
+                                   scope.visit_filter(db, params.get("scope", "all"), actor=actor))
+    where, args = links.patients_clause(patients, "v.patient_id")
+    if staff == "none":
+        where += " AND v.staff_id IS NULL"
+    elif staff != "all":
+        where += " AND v.staff_id=?"
+        args += (records.record_id(staff),)
+    if method and group not in ("all", "collection"):
+        raise ValueError("bad_request")
+
+    def fetch(limit, offset):
+        # A collection-only appointment starts as pending even if no amount was entered.
+        collection = "(t.collection IN ('pending','waiting') OR (t.task_revision IS NULL AND v.kind IN (?,?)))"
+        query_args = (day, *args)
+        if group in ("all", "collection"):
+            condition = collection
+            query_args += COLLECTION_ONLY
+            if group == "all" and not method:
+                condition += " OR t.prescription='pending' OR t.paperwork='pending' OR t.claim='pending'"
+            if method:
+                condition += " AND t.method=?"
+                query_args += (method,)
+        else:
+            condition = {"prescription": "t.prescription='pending'", "paperwork": "t.paperwork='pending'",
+                         "claim": "t.claim='pending'"}[group]
+        rows = db.execute(
+            "SELECT v.visit_id,v.patient_id,v.kind,v.status,v.visit_date,v.start_time,v.staff_id,v.version,"
+            "p.name AS patient_name,s.name AS staff_name FROM visits v JOIN patients p USING(patient_id) "
+            "LEFT JOIN staff s ON s.staff_id=v.staff_id LEFT JOIN pharmacy_visit_tasks t ON t.task_revision=("
+            "SELECT MAX(task_revision) FROM pharmacy_visit_tasks WHERE visit_id=v.visit_id) "
+            f"WHERE v.visit_date<=? AND v.status!='cancelled' {where} AND ({condition}) "
+            "ORDER BY v.visit_date,v.start_time IS NULL,v.start_time,v.visit_id LIMIT ? OFFSET ?",
+            (*query_args, limit, offset))
+        return [dict(row) for row in rows]
+
+    page = records.page(fetch, params, size=40)
+    attach(db, page["items"])
+    # A receipt, move or cancellation also increments the visit version. Do not silently skip
+    # rows when somebody else settles an item while the operator pages through the list.
+    version = db.execute("SELECT COUNT(*),COALESCE(SUM(v.version),0),COALESCE(SUM(v.visit_id),0) FROM visits v "
+                         f"WHERE v.visit_date<=? {where}", (day, *args)).fetchone()
+    page["history_revision"] = "-".join(map(str, version))
+    return page
 
 
 def _checked(visit, old, values):

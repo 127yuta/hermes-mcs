@@ -488,6 +488,10 @@ def _read_history_batch(db, params, ctx):
 
 def _visit_tasks(db, items, registry):
     """Only enabled modules may attach a checklist to already scoped appointments."""
+    for row in items:
+        if row["kind"] in registry.manual_destinations:
+            row.update(address="", residence="", current_residency=None, manual_destination=True,
+                       primary_condition=None, allergies=None, absence_kind=None, caution_note="")
     for module in registry.modules:
         tasks = getattr(module.api, "visit_tasks", None)
         if tasks is not None:
@@ -518,9 +522,6 @@ def _day_cards(db, items, day, ctx, *, schedule):
         pid = row["patient_id"]
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
                    allergies=allergies.get(pid))
-        if row["kind"] in ctx.registry.manual_destinations:
-            row.update(address="", residence="", current_residency=None, manual_destination=True,
-                       primary_condition=None, allergies=None, absence_kind=None, caution_note="")
     return _visit_tasks(db, items, ctx.registry)
 
 

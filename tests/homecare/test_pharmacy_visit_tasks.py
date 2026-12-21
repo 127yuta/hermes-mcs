@@ -192,6 +192,49 @@ class VisitTasksTest(VisitMapCase):
         self.assertFalse(upgraded.execute("PRAGMA foreign_key_check").fetchall())
         self.assertEqual(upgraded.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
+    def test_open_work_uses_latest_status_through_date_and_filters_scope_before_paging(self):
+        def read(**options):
+            return self.read("pharmacy/outstanding-visits", through=DAY, **options)
+
+        self.appointment(patient=self.b)
+        old = self.appointment(visit_date="2026-11-30", tasks={"method": "debit", "amount_yen": 1200})
+        self.appointment(visit_date="2026-12-22")
+        self.appointment(status="cancelled")
+        vid = self.appointment("pharmacy.home_visit", staff_id=self.actor,
+                               tasks={"claim": "pending", "prescription": "pending"})["visit_id"]
+        self.task(old["visit_id"], collection="waiting")
+        self.review("changing")
+        data = read(allowed={11})
+        self.assertEqual([r["visit_id"] for r in data["items"]], [old["visit_id"], vid])
+        self.assertTrue(all(r["visit_tasks"]["billing"]["collection_hold"] for r in data["items"]))
+        self.assertNotIn("address", data["items"][0])
+        self.assertEqual(len(read(scope=f"person:{self.b}")["items"]), 1)
+        self.assertFalse(read(allowed={11}, scope=f"person:{self.b}")["items"])
+        self.assertFalse(read(allowed=set())["items"])
+        self.assertFalse(read(staff="none")["items"])
+        self.assertFalse(read(task="collection", method="cash")["items"])
+        self.assertEqual(read(task="collection", method="debit")["items"][0]["visit_id"], old["visit_id"])
+        self.assertEqual(len(read(staff=self.actor)["items"]), 1)
+        self.assertEqual(len(read(task="claim")["items"]), 1)
+        self.assertEqual(len(read(task="prescription")["items"]), 1)
+        self.task(vid, prescription="done")
+        self.assertFalse(read(task="prescription")["items"])
+        self.assertNotEqual(read(allowed={11})["history_revision"], data["history_revision"])
+        self.review("verified", coverage_id=self.proof()["coverage_id"], coverage_version=1, confirmed=True)
+        self.task(old["visit_id"], collection="collected")
+        self.assertFalse(read(allowed={11}, task="collection")["items"])
+        for params in ({"task": "bad"}, {"method": "bad"}, {"staff": "bad"}, {"offset": -1},
+                       {"task": "claim", "method": "cash"}):
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                read(**params)
+        for _ in range(41):
+            self.appointment(staff_id=None)
+        page = read(allowed={11}, task="collection")
+        more = read(allowed={11}, task="collection", offset=40)
+        self.assertEqual((len(page["items"]), page["more"], len(more["items"]), more["more"]), (40, True, 1, False))
+        self.assertEqual(page["history_revision"], more["history_revision"])
+        self.assertEqual(len({r["visit_id"] for r in [*page["items"], *more["items"]]}), 41)
+
     def test_pending_blocks_both_actions_until_the_card_is_explicitly_checked_for_the_service_period(self):
         vid = self.visit(self.a, "09:00")
         self.write("visit.update", actor=self.actor, id=vid, values={"status": "done"}, expected_version=1)
