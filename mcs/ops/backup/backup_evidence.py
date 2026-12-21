@@ -26,7 +26,8 @@ from ledger import SCHEMA_VERSION, valid_mcs_db
 import local_backup
 from ledger_static_contract import static_contract_ok
 from maintenance_errors import MaintenanceError
-from mcs_queries import CLEAN_OK_RUN, REPLY_GAP
+from history_retention import CLEAN_OK_RUN
+from mcs_queries import REPLY_GAP
 from stats_math import finite_number
 from safe_io import atomic_write, fdopen_owned, fsync_dir
 from mcs_util import has_sqlite_sidecars, strict_json, text_sha256, valid_hash

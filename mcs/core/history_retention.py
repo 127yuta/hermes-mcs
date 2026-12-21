@@ -12,6 +12,13 @@ import time
 from inference_version import current_meta_pred
 from maintenance_errors import MaintenanceError
 
+# A run that completed every stage: 'ok' with nothing recorded in error. A run that only
+# deferred stages to the next pass is also 'ok' but keeps the deferrals in error and did
+# not run them. Shared by the backup inventory's last_successful_run and the retention
+# below that must keep the row it reads. Kept here, outside the semantic pipeline modules,
+# so it never moves the candidate fingerprint.
+CLEAN_OK_RUN = "status='ok' AND COALESCE(error,'')=''"
+
 PRUNE_BATCH = 100
 RETENTION_S = 90 * 86400     # runs / read_marks / finished system alerts
 DRAIN_RUN_KEEP_S = 16 * 86400   # semantic_observe aggregates 14 days; keep a 2-day repair margin
@@ -632,7 +639,7 @@ def prune_history(con, now: float | None = None) -> dict:
 
     - runs older than RETENTION_S, keeping the newest row of every status
       (backup/signal freshness read MAX(finished_at) per status), the newest
-      clean 'ok' run (mcs_queries.CLEAN_OK_RUN, the backup's last successful
+      clean 'ok' run (CLEAN_OK_RUN, the backup's last successful
       run) and any 'running' row;
     - read_marks older than RETENTION_S (was_marked only asks about the
       current snapshot timestamp);
@@ -660,7 +667,6 @@ def prune_history(con, now: float | None = None) -> dict:
     tables = _tables(con)
     out = {}
     if "runs" in tables:
-        from mcs_queries import CLEAN_OK_RUN
         # the backup inventory's last_successful_run is the newest clean 'ok' run, which
         # a newer 'ok' run with only deferrals would otherwise leave unprotected
         out["runs"] = _delete_batched(
