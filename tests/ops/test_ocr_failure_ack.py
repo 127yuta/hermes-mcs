@@ -707,6 +707,28 @@ def test_acknowledged_failure_is_not_realerted_as_a_failure_during_new_work(case
     assert expected in watched["state_reasons"]
 
 
+def test_acknowledged_original_does_not_undo_a_progressing_deferral_but_an_unprocessed_one_does(case):
+    now = 40 * 86400
+    with case.db:
+        case.db.execute("UPDATE attachments SET local_path='synthetic-original' WHERE attachment_id=1")
+    operator.apply(case.root, request(case))
+    progress = {"at": now, "local_done": 1, "local_deferred": 1}
+    _status(case.data, **{**observed(case), **progress})
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, now)
+    assert (report["state"], report["reason"]) == ("deferred", "attachment_ocr_local_inference_deferred")
+    assert (report["retained_originals"]["count"], report["retained_originals"]["accepted"]) == (1, 1)
+    assert not ocr_health.degrades_overall(report)
+
+    with case.db:
+        case.db.execute("INSERT INTO attachments(attachment_id,message_id,state,sha256,bytes,downloaded_at,local_path) "
+                        "VALUES(2,1,'downloaded',?,32,1,'synthetic-unprocessed')", ('b' * 64,))
+    _status(case.data, **{**observed(case), **progress})
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, now)
+    assert (report["state"], report["reason"]) == ("deferred", "attachment_ocr_original_retained")
+    assert (report["retained_originals"]["count"], report["retained_originals"]["accepted"]) == (2, 1)
+    assert ocr_health.degrades_overall(report)
+
+
 def test_new_failure_during_deferred_work_is_not_hidden_by_old_ack(case):
     operator.apply(case.root, request(case))
     case.ledger.artifact_add(ocr.KIND, json.dumps(case.doc), project_id=1, message_id=1,

@@ -214,6 +214,33 @@ def test_ocr_progressing_deferral_promotes_a_stopped_original_warning(tmp_path, 
     assert ocr_health.degrades_overall(report)
 
 
+RETAINED = {"count": 1, "lower_bound": False, "oldest_days": 40, "warn_days": 30}
+REFETCH_FAILING = {"count": 1, "persistent": 1, "failed_in_row": 0, "warn_retries": 3}
+
+
+@pytest.mark.parametrize("deferral,observed,reason,degrades", [
+    # an unconfirmed walk saw no stopped original: the progress still stands
+    ({"local_done": 1}, ocr_health.OCR_RETAINED_UNVERIFIED, "attachment_ocr_local_inference_deferred", False),
+    ({"local_done": 1}, {"retained_originals": {**RETAINED, "accepted": 1}},
+     "attachment_ocr_local_inference_deferred", False),
+    # an accepted original hides neither a failing refetch nor originals past the count limit
+    ({"local_done": 1}, {"retained_originals": {**RETAINED, "accepted": 1}, "refetch_failing": REFETCH_FAILING},
+     "attachment_ocr_original_refetch_failing", True),
+    ({"local_done": 1}, {"retained_originals": {**RETAINED, "accepted": 1, "lower_bound": True}},
+     "attachment_ocr_original_retained", True),
+    # a deferral without progress already degrades and keeps the reason a person can act on
+    ({}, {"retained_originals": RETAINED}, "attachment_ocr_local_inference_deferred", True),
+])
+def test_only_a_stopped_original_hidden_by_progress_replaces_the_deferral_reason(
+        tmp_path, monkeypatch, deferral, observed, reason, degrades):
+    monkeypatch.setattr(ocr_health, "_attachment_ocr_status", lambda *args: {
+        "state": "deferred", "reason": "attachment_ocr_local_inference_deferred", **deferral})
+    monkeypatch.setattr(ocr_health, "_ocr_originals", lambda *args: observed)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    assert (report["state"], report["reason"]) == ("deferred", reason)
+    assert ocr_health.degrades_overall(report) is degrades
+
+
 @pytest.mark.parametrize("extra,overall", [
     # the publish after the saved page waited for its window: the next pass publishes it
     ({"snapshot_publish": "waiting", "snapshot_failure": {"reason": "snapshot_lock_busy"}}, "ok"),
