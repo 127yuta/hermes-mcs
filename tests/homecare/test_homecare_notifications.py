@@ -2070,7 +2070,9 @@ def test_urgent_repeat_late_sent_marker_catchup_and_dismiss_not_confirmed(db):
 
 
 def test_mark_unread_undismiss_and_listing_filters(db):
-    _s1, s2, _s3, p1 = _setup_tenant(db)
+    s1, s2, _s3, p1 = _setup_tenant(db)
+    # The restricted launch below holds room 101, so the notifications' patient is linked to it (#1206).
+    homecare_links.link(db, p1, 101, actor=s1)
     now = 1_800_000_000.0
     with homecare_store.transaction(db):
         id_a = homecare_notifications.emit_tx(
