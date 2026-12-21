@@ -393,7 +393,8 @@ def update_allergy_tx(db, allergy_id, values, *, expected_version, actor):
     row = _clean_allergy(merged)
     if row["kind"] != before["kind"]:
         raise records.InvalidFields(["kind"])  # the kind of a registered row is corrected by ending and re-registering
-    if before["active"]:
+    # Only a changed cause is checked: two rows that already repeat one stay editable.
+    if before["active"] and _cause_key(row["cause"]) != _cause_key(before["cause"]):
         _refuse_repeated_cause(db, before["patient_id"], row, allergy_id)
     db.execute("UPDATE patient_allergies SET cause=?,symptom=?,timing=?,source=?,confirmed_on=?,note=?,"
                "version=version+1,updated_at=? WHERE allergy_id=? AND version=?",

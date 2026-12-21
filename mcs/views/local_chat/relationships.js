@@ -139,6 +139,7 @@ function mcsLink(box, data, reload) {
     if (project) {problems.clear(); return propose(project);}
     problems.show([{input, text: "MCS の部屋IDを数字で入力してください。"}]);
   };
+  input.oninput = () => {actions.message.textContent = "";};
   actions.controls.append(manual); box.append(actions.box);
 }
 

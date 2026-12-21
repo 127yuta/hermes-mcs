@@ -16754,15 +16754,23 @@ async function checkRecordProblems() {
     const issue = (key, value, id = "") => run("recordIssueText")({code: "invalid_fields", fields: [key]}, key,
       {value, id, maxLength: -1, type: key === "birth_date" ? "date" : "text", tagName: "INPUT"}, "項目");
     assert.match(issue("birth_date", "2999-01-01"), /1900年1月1日から今日まで/);
-    assert.match(issue("cause", "合成の原因"), /同じ原因の記録がすでにあります/);
-    assert.match(issue("cause", "あ".repeat(101)), /長さと内容/);
+    assert.match(issue("cause", "合成の原因", "hc-allergy-cause-1"), /同じ原因の記録がすでにあります/);
+    assert.match(issue("cause", "あ".repeat(101), "hc-allergy-cause-1"), /長さと内容/);
+    assert.doesNotMatch(issue("cause", "合成の原因", "hc-incident-cause-1"), /同じ原因/);
     assert.match(issue("name", "合成病名", "hc-condition-name-1"), /既往歴の病名は「現在の病名に戻す」/);
     assert.doesNotMatch(issue("name", "合成 患者", "hc-patient-name-1"), /既往歴/);
     // A review dialog's refused date is worded like the forms' problems, never left to the browser's bubble.
     const ended = run("reviewDate")("終了日", "", {min: "2026-03-01"});
     const said = validity => run("reviewIssueText")(Object.assign(ended.input, {validity}));
     assert.equal(said({valueMissing: true}), "終了日を選んでください。");
-    assert.equal(said({rangeUnderflow: true}), "終了日は2026/03/01以降の日付にしてください。");
+    assert.equal(said({rangeUnderflow: true}), "終了日は2026/03/01以降にしてください。");
+    // A choice group is named by its legend, and a select or radio is chosen, never "入力".
+    const group = run('el("fieldset", null, "patient-difference", el("legend", "生年月日（選択必須）"))');
+    const radio = run('el("input", null, "", {type: "radio", name: "compare-birth_date"})');
+    group.append(run('el("label")'));
+    group.lastChild.append(radio);
+    radio.validity = {valueMissing: true};
+    assert.equal(run("reviewIssueText")(radio), "生年月日を選んでください。");
     const imported = run('recordForm("patient", PATIENT_FORM, {patient_id: 88, name: "合成 新規", preferred_contact: "patient", awaiting_phone: true}, () => {})');
     assert.equal(imported.querySelector('[name="phone"]').getAttribute("aria-required"), "false");
     const contact = imported.querySelector('[name="preferred_contact"]');

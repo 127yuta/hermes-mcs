@@ -340,6 +340,13 @@ def test_the_same_cause_is_registered_once_per_kind_while_active(db):
     with pytest.raises(records.InvalidFields) as error:
         conditions.update_allergy(db, other["allergy_id"], {"cause": "合成abc錠"}, expected_version=1, actor=actor)
     assert error.value.fields == ["cause"]
+    # A pair that already repeats one cause (saved before this check) stays editable as long as the cause is kept.
+    db.execute("INSERT INTO patient_allergies(patient_id,kind,cause,source,active,created_at,updated_at) "
+               "VALUES(?,'allergy','合成abc錠','other',1,0,0)", (patient,))
+    old = db.execute("SELECT allergy_id,version FROM patient_allergies WHERE cause='合成abc錠'").fetchone()
+    edited = conditions.update_allergy(db, old["allergy_id"], {"symptom": "発疹"}, expected_version=old["version"], actor=actor)
+    assert edited["symptom"] == "発疹"
+    conditions.end_allergy(db, edited["allergy_id"], expected_version=edited["version"], actor=actor)
     conditions.end_allergy(db, first["allergy_id"], expected_version=1, actor=actor)
     assert conditions.create_allergy(db, patient, values, actor=actor)["cause"] == "合成ＡＢＣ 錠"
 

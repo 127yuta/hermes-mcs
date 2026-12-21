@@ -331,7 +331,7 @@ function recordIssueText(error, key, input, label) {
   if (key === "birth_date" && input.value) return `${label}は1900年1月1日から今日までの日付を入力してください。`;
   // Over the length limit is the other refusal; a name or cause within it is already registered.
   const registered = input.value?.trim() && input.value.trim().length <= (input.maxLength > 0 ? input.maxLength : 100);
-  if (key === "cause" && registered) return "同じ原因の記録がすでにあります。登録済みの記録を編集してください。";
+  if (key === "cause" && input.id?.startsWith("hc-allergy-") && registered) return "同じ原因の記録がすでにあります。登録済みの記録を編集してください。";
   if (key === "name" && input.id?.startsWith("hc-condition-") && registered) {
     return "同じ病名が登録済みか、既往歴にあります。既往歴の病名は「現在の病名に戻す」で戻せます。";
   }

@@ -1419,7 +1419,8 @@ function sheetStamp(patientId, current) {
 document.addEventListener?.("visibilitychange", () => {
   if (document.hidden) return;
   const stamp = hc.page?.querySelector(".sheet-stamp");
-  if (!stamp?.stale() || hasEditors(hc.page) || document.querySelector('[aria-modal="true"]')) return;
+  // The same guard as a reconnect re-read, plus an open review: redrawing under it would drop its decision.
+  if (!stamp?.stale() || hasEditors(document.body) || pageDrafts.size || document.querySelector('dialog[open], [aria-modal="true"]')) return;
   stamp.reread();
 });
 function sheetOverview(data, current) {

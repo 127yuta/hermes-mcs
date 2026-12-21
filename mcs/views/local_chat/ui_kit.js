@@ -145,14 +145,25 @@ function reviewField(label, control, hint = "") {
   return row;
 }
 
+// The name a review control is shown under: a choice group's legend, else its own field label.
+function reviewControlName(control) {
+  const group = ["radio", "checkbox"].includes(control.type) && control.closest?.("fieldset")?.querySelector("legend");
+  const host = !group && control.closest?.(".review-reason, .hc-field, label");
+  const head = group || (host?.firstChild && host.firstChild !== control ? host.firstChild : host);
+  return (head?.textContent || control.getAttribute?.("aria-label") || "").replace(/（[^）]*）$/, "").trim();
+}
 // A review control the browser would refuse, said the way formProblems says it on every other form.
 function reviewIssueText(control) {
-  const label = (control.closest?.(".review-reason")?.firstChild?.textContent || "入力").replace(/（必須）$/, "");
-  const validity = control.validity || {}, day = value => value.replaceAll("-", "/");
+  const named = reviewControlName(control), label = named || "この項目", validity = control.validity || {};
+  const dated = ["date", "month"].includes(control.type), day = value => value.replaceAll("-", "/");
   if (validity.customError) return control.validationMessage;
-  if (validity.valueMissing) return control.type === "date" ? `${label}を選んでください。` : `${label}を入力してください。`;
-  if (validity.rangeUnderflow) return `${label}は${day(control.min)}以降の日付にしてください。`;
-  if (validity.rangeOverflow) return `${label}は${day(control.max)}以前の日付にしてください。`;
+  if (validity.valueMissing) {
+    if (control.type === "checkbox") return named ? `「${named}」に印を付けてください。` : "確認の印を付けてください。";
+    const choose = dated || control.type === "radio" || control.tagName?.toLowerCase() === "select";
+    return `${label}を${choose ? "選んで" : "入力して"}ください。`;
+  }
+  if (validity.rangeUnderflow) return dated ? `${label}は${day(control.min)}以降にしてください。` : `${label}は${control.min}以上にしてください。`;
+  if (validity.rangeOverflow) return dated ? `${label}は${day(control.max)}以前にしてください。` : `${label}は${control.max}以下にしてください。`;
   return `${label}を確かめてください。`;
 }
 function reviewDate(label, day, {min = "", max = ""} = {}) {
@@ -297,8 +308,10 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     form.onsubmit = event => {
       event.preventDefault();
       if (input) input.oninput();
+      // One problem per radio group: every radio of an unanswered group reports itself.
       const refused = [...form.querySelectorAll("input, textarea, select")]
-        .filter(control => !control.disabled && control.checkValidity?.() === false);
+        .filter(control => !control.disabled && control.checkValidity?.() === false)
+        .filter((control, index, all) => control.type !== "radio" || all.findIndex(other => other.name === control.name) === index);
       if (input && !input.value.trim() && !refused.includes(input)) refused.push(input);
       if (problems.show(refused.map(control => ({input: control,
         text: control === input && !input.value.trim() ? "理由を入力してください。" : reviewIssueText(control)})))) return;
