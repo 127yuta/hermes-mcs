@@ -42,6 +42,7 @@
 | 薬局の文書機能の現状と正本を確認する | [文書機能の棚卸し（A01）](development/PHARMACY_DOCUMENTS_INVENTORY_A01.md) |
 | 職種モジュールの設計案と契約の不足を確認する | [4職種の Module 宣言の設計案と、契約に足りないもの](roadmap/occupation-module-designs.md)（設計案・未実装） |
 | 職種横断の文書の種別・項目・版の契約を確認する | [在宅文書の種別・項目の共通契約](specs/homecare-document-contract.md) |
+| 文書生成の用途の検証と根拠の固定・生成セッションの束縛を確認する | [在宅文書の用途別コンテキストと根拠参照の契約](specs/homecare-document-context.md) |
 | リリースやREADMEを更新する | [変更記録の書き方](../changes/README.md) · [リリースノート規則](development/RELEASE_NOTES.md) · [README運用](development/README_MAINTENANCE.md) |
 | 受入記録を報告する | [受入記録の報告様式](development/ACCEPTANCE_REPORT.md) |
 | 実機へ配置する資産を調べる | [配備資産](../deployment/README.md) · [接続アダプター](../adapters/README.md) |
