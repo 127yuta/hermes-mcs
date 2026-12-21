@@ -458,7 +458,9 @@ def semantic_stall_detail(db, now: float, *, seconds=None) -> dict:
     except Exception:
         user_facing = reprocess = None
     try:
-        turns = llm_availability.semantic_turns_24h(db, now=now)
+        turns = bounded_health_read(
+            db, lambda _check: llm_availability.semantic_turns_24h(db, now=now),
+            seconds=end - time.monotonic())
     except Exception:
         turns = None
     try:

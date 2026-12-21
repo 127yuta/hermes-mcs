@@ -821,6 +821,18 @@ def test_semantic_stall_detail_splits_pending_and_keeps_the_verdict(stored, monk
     assert health_report.backlog_stalls(stored, SEMANTIC_ON, NOW, marks={}) == stalls
 
 
+def test_semantic_stall_detail_reads_turns_inside_the_shared_window(stored, monkeypatch):
+    import llm_availability
+    calls = []
+    monkeypatch.setattr(llm_availability, "semantic_turns_24h",
+                        lambda db, now: calls.append(now) or {"attempts": 1, "lock_busy": 0})
+    # a spent window starts no turn read: unobserved, not zero
+    detail = health_report.semantic_stall_detail(stored, NOW, seconds=0)
+    assert detail["resident_turns_24h"] is None and calls == []
+    detail = health_report.semantic_stall_detail(stored, NOW, seconds=5)
+    assert detail["resident_turns_24h"] == {"attempts": 1, "lock_busy": 0} and calls == [NOW]
+
+
 def test_semantic_turns_ignore_a_malformed_file_and_stay_bounded(stored, monkeypatch):
     import llm_availability
     path = llm_availability.semantic_turns_path(stored)
