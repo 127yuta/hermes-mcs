@@ -530,16 +530,62 @@ def _reprocess_cap_state(progress, now):
     return progress
 
 
+# Scheduler key counting consecutive live passes that moved nothing although
+# work could remain; health reads it as semantic_jobs.reprocess_idle.
+IDLE_KEY = 'inference_reprocess_idle'
+# Statuses whose zero progress is expected: disabled, finished or waiting for
+# new input, or held back by the daily adoption cap.
+_IDLE_EXPECTED = frozenset({'off', 'waiting', 'complete', 'cap_waiting'})
+
+
+def _record_idle(ledger, report):
+    """Count a stalled pass, or clear the count once a pass moves again.
+
+    The record lives beside the pass progress, never inside it, so the
+    progress fences stay exact. A record that cannot be written is skipped:
+    it is diagnostic and never changes the pass result."""
+    stalled = report.get('processed', 0) == 0 and report.get('status') not in _IDLE_EXPECTED
+    try:
+        if not stalled and IDLE_KEY not in _sched_state(ledger):
+            return
+        with _sched_update(ledger) as sched:
+            if not stalled:
+                sched.pop(IDLE_KEY, None)
+                return
+            now = time.time()
+            prior = sched.get(IDLE_KEY)
+            valid = (isinstance(prior, dict) and type(prior.get('passes')) is int
+                     and 0 < prior['passes'] < 2**31
+                     and type(prior.get('since')) in (int, float) and math.isfinite(prior['since']))
+            status = report.get('status')
+            sched[IDLE_KEY] = {'passes': prior['passes'] + 1 if valid else 1,
+                               'since': prior['since'] if valid else now,
+                               'status': status if isinstance(status, str) else 'unknown',
+                               'observed_at': now}
+    except (sqlite3.Error, ValueError):
+        return
+
+
 @semantic_transport.with_local_model_scope
 def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
-    """Advance a finite keyset pass; input races never erase its accepted cursor."""
+    """Advance a finite keyset pass; input races never erase its accepted cursor.
+
+    A pass entered with time left that moves nothing while work may remain is
+    counted for health; one entered after its deadline is not."""
+    live = deadline is None or time.monotonic() < deadline
+    report = _reprocess_pass(ledger, cfg, limit=limit, deadline=deadline, live=live)
+    if live:
+        _record_idle(ledger, report)
+    return report
+
+
+def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     if type(limit) is not int or not 1 <= limit <= 128:
         raise ValueError('inference_reprocess_limit')
     if ledger.db.in_transaction:
         raise ValueError('inference_reprocess_transaction_active')
-    # A pass entered with time left always moves the bulk cursor by at least
-    # one row; one entered after its deadline changes nothing, as before.
-    live = deadline is None or time.monotonic() < deadline
+    # A pass entered with time left (live) always moves the bulk cursor by at
+    # least one row; one entered after its deadline changes nothing, as before.
     cfg = copy.deepcopy(cfg)
     scfg, errors = runtime_config(cfg)
     if errors or scfg['mode'] == 'off':

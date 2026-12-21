@@ -852,6 +852,21 @@ def test_semantic_stall_alert_names_the_split_and_lock_busy_share(tmp_path):
                     "直近24時間の背景処理261回のうち実行ロック待ち178回（68%））")
 
 
+def test_semantic_stall_alert_names_repeated_idle_reprocess_passes(tmp_path):
+    since = NOW - 3600
+    report, line = _stall_alert(tmp_path, {
+        "pending": 3, "oldest_age_s": 7200.0,
+        "reprocess_idle": {"passes": 4, "since": since, "status": "seed"}})
+    assert report["state_reasons"] == ["semantic_backlog_stalled"]
+    assert line == ("・意味チェックが6時間以上止まっています（最古 2.0時間／再処理の走査が"
+                    f"{health_alert_text._jst(since)}から4回続けて進んでいません）")
+    # one pass is a normal walk boundary, and an unreadable record is left out
+    for idle in ({"passes": 2, "since": since, "status": "seed"},
+                 {"passes": 4, "since": since, "status": "Seed!"}, {"passes": 0}):
+        _, line = _stall_alert(tmp_path, {"pending": 3, "oldest_age_s": 7200.0, "reprocess_idle": idle})
+        assert line == "・意味チェックが6時間以上止まっています（最古 2.0時間）"
+
+
 @pytest.mark.parametrize("jobs", [
     {"user_facing_pending": None, "reprocess_pending": 3, "resident_turns_24h": None},
     {"user_facing_pending": 1.5, "reprocess_pending": -1,

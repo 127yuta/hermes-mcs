@@ -127,3 +127,36 @@ def test_a_retired_job_is_never_revived_by_the_reprocess_pass(store):
                                         'inference_generation': generation},
                                _reprocess_reasons=['stale_execution_generation'])
     assert tuple(_job(store, 1)) == retired
+
+
+def _idle(store):
+    return drain._sched_state(store).get(semantic_reprocess.IDLE_KEY)
+
+
+def test_consecutive_zero_progress_passes_are_counted_for_health(store, monkeypatch):
+    import health_report
+    reports = iter([{'status': 'seed', 'processed': 0}, {'status': 'source_changed', 'processed': 0},
+                    {'status': 'waiting', 'processed': 0}, {'status': 'seed', 'processed': 0},
+                    {'status': 'seed', 'processed': 0}, {'status': 'seed', 'processed': 5}])
+    monkeypatch.setattr(semantic_reprocess, '_reprocess_pass', lambda *args, **kwargs: next(reports))
+    assert health_report.semantic_stall_detail(store.db, time.time())['reprocess_idle'] == {'passes': 0}
+
+    drain.reprocess_step(store, UNCAPPED)
+    first = _idle(store)
+    assert first['passes'] == 1 and first['status'] == 'seed'
+    drain.reprocess_step(store, UNCAPPED)
+    second = _idle(store)
+    assert (second['passes'], second['since'], second['status']) == (2, first['since'], 'source_changed')
+    detail = health_report.semantic_stall_detail(store.db, time.time())['reprocess_idle']
+    assert detail == {'passes': 2, 'since': first['since'], 'status': 'source_changed'}
+    # a finished or waiting walk legitimately moves nothing and clears the count
+    drain.reprocess_step(store, UNCAPPED)
+    assert _idle(store) is None
+    drain.reprocess_step(store, UNCAPPED)
+    assert _idle(store)['passes'] == 1
+    # a pass entered after its deadline was given no time and is not counted
+    drain.reprocess_step(store, UNCAPPED, deadline=time.monotonic() - 1)
+    assert _idle(store)['passes'] == 1
+    # the next pass that moves clears it
+    assert drain.reprocess_step(store, UNCAPPED)['processed'] == 5
+    assert _idle(store) is None
