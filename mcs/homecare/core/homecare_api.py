@@ -20,6 +20,7 @@ import homecare_store
 import homecare_visit_batches
 import homecare_write_requests
 import homecare_route as route
+import homecare_route_candidates
 import homecare_visit_map
 import homecare_team as team
 import homecare_followups
@@ -1482,7 +1483,7 @@ _WRITE_ROW_REFS = {
 # be placed in one of the three groups.
 _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "meeting.create", "visit-suggestions.generate", "suggestion.propose", "visit-proposal.confirm",
-    "route.map", "route.location", "route.location.save",
+    "route.map", "route.location", "route.location.save", "route.candidates",
     "map.download", "map.cancel", "map.restore", "route.background",
     "visit-proposal.preview",
     "external-visit.create", "patient-preferences.update", "organization.create", "organization.update",
@@ -2593,6 +2594,7 @@ WRITES = {
     "route.background": homecare_registry.write(homecare_visit_map.background, transactional=False),
     # Sends addresses out after recording the request, so the network work stays outside any transaction.
     "route.plan": homecare_registry.write(_write_route_plan, transactional=False),
+    "route.candidates": homecare_registry.write(homecare_route_candidates.handle),
     "route.map": homecare_registry.write(homecare_visit_map.handle),
     "route.location": homecare_registry.write(homecare_visit_map.handle),
     "route.location.save": homecare_registry.write(homecare_visit_map.handle),

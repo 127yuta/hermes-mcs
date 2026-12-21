@@ -38,7 +38,7 @@ def synthetic_region():
             "addresses": [["合成住所1", EAST], ["合成住所2", NORTH], ["合成住所2", BRANCH]]}
 
 
-class VisitMapTest(unittest.TestCase):
+class VisitMapCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -85,6 +85,14 @@ class VisitMapTest(unittest.TestCase):
     def plan(self, **options):
         return self.call("route.plan", staff=self.actor, options=options)
 
+    def save(self, pid, point, *, purpose="entrance", walk=0):
+        target = f"p-{pid}"
+        before = self.call("route.location", target=target, population="patients")
+        return self.call("route.location.save", target=target, population="patients", position=point,
+                         purpose=purpose, walk_minutes=walk, confirmed=True, expected_version=before["version"])
+
+
+class VisitMapTest(VisitMapCase):
     def test_directed_legs_service_walk_wait_return_and_audit(self):
         a = self.visit(self.a, "09:40", minutes=25)
         b = self.visit(self.b)
@@ -421,12 +429,6 @@ class VisitMapTest(unittest.TestCase):
         visits.update(self.db, self.registry, vid, {"planned_minutes": None}, actor=self.actor, expected_version=2)
         self.assertIsNone(visits.visit(self.db, vid)["planned_minutes"])
         self.assertEqual(overlaps(), 1)
-
-    def save(self, pid, point, *, purpose="entrance", walk=0):
-        target = f"p-{pid}"
-        before = self.call("route.location", target=target, population="patients")
-        return self.call("route.location.save", target=target, population="patients", position=point,
-                         purpose=purpose, walk_minutes=walk, confirmed=True, expected_version=before["version"])
 
     def test_actor_scope_and_minimal_audit(self):
         self.assertEqual(self.call()["items"], [])

@@ -74,21 +74,30 @@ def _position(target, saved):
                                  [(p["patient_id"], p["version"], p["stay"]) for p in target["members"]]))
 
 
-def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=None, population="visits"):
+def patient_ids(db, actor, day, patient_scope, allowed):
+    """The same launch boundary and visit-day residency filter for the map, candidates and final plan."""
+    selected = None if patient_scope == "all" else homecare_scope.scope_patients(
+        db, patient_scope, actor=actor, today=day)
+    return links.compose_scope(links.in_scope_patient_ids(db, allowed), selected)
+
+
+def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=None, population="visits", additions=()):
     """Read within the caller's snapshot. Only a visible resident can introduce a facility."""
     require_access(db, registry, actor)
     if (not records.calendar_date(day) or population not in ("visits", "patients")
             or staff_id is not None and staff_id != "none" and not positive(staff_id)):
         raise ValueError("bad_request")
-    selected = None if patient_scope == "all" else homecare_scope.scope_patients(
-        db, patient_scope, actor=actor, today=day)
-    patients = links.compose_scope(links.in_scope_patient_ids(db, allowed), selected)
+    patients = patient_ids(db, actor, day, patient_scope, allowed)
     by_patient = defaultdict(list)
     for row in visits.for_day(db, day):
         if row["status"] != "planned" or patients is not None and row["patient_id"] not in patients:
             continue
         if staff_id is not None and row["staff_id"] != (None if staff_id == "none" else staff_id):
             continue
+        by_patient[row["patient_id"]].append(row)
+    for row in additions:
+        if patients is not None and row["patient_id"] not in patients:
+            raise ValueError("project_not_allowed")
         by_patient[row["patient_id"]].append(row)
     planned_only = population == "visits" or staff_id is not None
     clause, values = links.patients_clause(set(by_patient) if planned_only else patients, "p.patient_id")

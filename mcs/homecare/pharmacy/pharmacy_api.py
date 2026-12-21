@@ -71,6 +71,12 @@ def schedule_checks(db, registry, start, end):
     return pharmacy_checks.run(db, registry, start, end)
 
 
+def route_rules():
+    """Keep the occupation's team role, visit codes and prescription evidence in this module."""
+    return {"role": "pharmacy.primary_pharmacist", "regular": "pharmacy.home_visit",
+            "urgent": "pharmacy.emergency_visit", "needs": pharmacy_visit_candidates.route_needs}
+
+
 def run_importer(code, ledger_db, homecare_db, registry, *, limit):
     """Run one of the module's declared importers (#1019): the cooperative-pharmacy template posts from the MCS ledger."""
     if code != "pharmacy.cooperation_import":
