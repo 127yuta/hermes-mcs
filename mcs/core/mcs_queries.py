@@ -310,6 +310,13 @@ REPLY_GAP = """m.parent_id IS NULL AND m.reply_count >
      AND r.parent_id=m.message_id AND r.body_state IN ('full','deleted'))"""
 
 
+# A run that completed every stage: 'ok' with nothing recorded in error. A run that only
+# deferred stages to the next pass is also 'ok' but keeps the deferrals in error and did
+# not run them. Shared by the backup inventory's last_successful_run and the history
+# retention that must keep the row it reads.
+CLEAN_OK_RUN = "status='ok' AND COALESCE(error,'')=''"
+
+
 def incomplete_reply_roots(db, project_id) -> int:
     """Thread roots whose reported reply_count exceeds the stored full or
     tombstoned replies — the thread job's criterion, not a completeness claim."""

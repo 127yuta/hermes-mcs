@@ -26,7 +26,7 @@ from ledger import SCHEMA_VERSION, valid_mcs_db
 import local_backup
 from ledger_static_contract import static_contract_ok
 from maintenance_errors import MaintenanceError
-from mcs_queries import REPLY_GAP
+from mcs_queries import CLEAN_OK_RUN, REPLY_GAP
 from stats_math import finite_number
 from safe_io import atomic_write, fdopen_owned, fsync_dir
 from mcs_util import has_sqlite_sidecars, strict_json, text_sha256, valid_hash
@@ -1148,11 +1148,9 @@ def inventory_snapshot(path: Path, *, version: int = 2, max_steps: int | None = 
                   if t in tables else None for t in (
                       "patients", "messages", "attachments", "fetch_jobs",
                       "notify_outbox", "requests", "command_receipts")}
-        # A run that only deferred stages to the next pass is 'ok' with its deferrals in
-        # error; it did not run them, so only an 'ok' run with no error counts here.
+        # A run that only deferred stages to the next pass did not run them (CLEAN_OK_RUN).
         latest = db.execute(
-            "SELECT MAX(finished_at) FROM runs WHERE status='ok' "
-            "AND COALESCE(error,'')=''").fetchone()[0]
+            f"SELECT MAX(finished_at) FROM runs WHERE {CLEAN_OK_RUN}").fetchone()[0]
         # Never copy state values verbatim: a corrupted/malicious row could
         # contain PHI in a nominal enum column. Unknown states are counted.
         states: dict[str, dict[str, int] | None] = {}
