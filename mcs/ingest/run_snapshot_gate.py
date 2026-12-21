@@ -46,10 +46,11 @@ class _VerificationGate:
     re-verifies writer identity. ``state["allowed"]`` stays False until
     a finite deadline, the reacquire, and every identity check pass."""
 
-    def __init__(self, ledger, lock_fd, state, deadline, db_baseline):
+    def __init__(self, ledger, lock_fd, state, deadline, db_baseline, *, reacquire_s=None):
         self._ledger, self._lock_fd = ledger, lock_fd
         self._state, self._deadline = state, deadline
         self._db_baseline = db_baseline
+        self.reacquire_s = writer_lock.RUN_LOCK_REACQUIRE_S if reacquire_s is None else reacquire_s
         self.engaged = deadline is not None
         self._transport = None
         self._released = None
@@ -108,7 +109,7 @@ class _VerificationGate:
         self.precheck()
         try:
             self._transport = writer_lock.unlocked_transport(
-                self._ledger.db, self._lock_fd, deadline=self._deadline)
+                self._ledger.db, self._lock_fd, wait_s=self.reacquire_s, deadline=self._deadline)
             self._transport.__enter__()
         except (KeyboardInterrupt, SystemExit):
             raise
@@ -170,11 +171,12 @@ class _VerificationGate:
         return ok
 
 
-def _verification_context_factory(ledger, lock_fd, state, db_baseline):
+def _verification_context_factory(ledger, lock_fd, state, db_baseline, *, reacquire_s=None):
     """The optional ``verification_context(*, deadline)`` factory passed
     through maintenance to the snapshot publisher."""
     def verification_context(*, deadline):
-        return _VerificationGate(ledger, lock_fd, state, deadline, db_baseline)
+        return _VerificationGate(ledger, lock_fd, state, deadline, db_baseline,
+                                 reacquire_s=reacquire_s)
     return verification_context
 
 

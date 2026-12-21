@@ -48,8 +48,8 @@ SNAPSHOT_MAX_AGE_S = 3600
 # the wait.
 SNAPSHOT_MIN_INTERVAL_S = 900
 CHAT_ARRIVAL_KEY = "notify_outbox@new_messages"
-# marker keys a human acts on right away (schema, patient display fields,
-# requests, command receipts and local stamp confirmations): any move publishes without the wait
+# Schema, patients, requests, command receipts, confirmed stamps and newly
+# collected chat posts are visible without waiting for the regular interval.
 SNAPSHOT_URGENT_KEYS = frozenset({"", "patients@content", "requests@updated_at",
                                   "command_receipts", "artifacts@local_confirmation", CHAT_ARRIVAL_KEY})
 SNAPSHOT_SIG_NAME = ".publish-sig.json"
@@ -418,11 +418,16 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
                     continue
                 sig[name] = execute(
                     f"SELECT MAX(rowid) FROM {_quote(name)}").fetchone()[0]
-            # Walk backwards from the tail, independent of delivery state and clock skew.
-            if "notify_outbox" in sig and any(
-                    col[1] == "kind" for col in execute("PRAGMA table_info(notify_outbox)")):
-                row = execute("SELECT rowid FROM notify_outbox NOT INDEXED "
-                              "WHERE kind='new_messages' ORDER BY rowid DESC LIMIT 1").fetchone()
+            # Only the collector's original intent signals an arrival. A rescue
+            # copies its source but carries rescue_of, and batches (including
+            # their release) have no source. Neither warrants a new DB copy.
+            if "notify_outbox" in sig and {"kind", "payload"} <= {
+                    col[1] for col in execute("PRAGMA table_info(notify_outbox)")}:
+                row = execute("""SELECT rowid FROM notify_outbox NOT INDEXED
+                    WHERE kind='new_messages' AND CASE WHEN json_valid(payload) THEN
+                        json_type(payload, '$.source') IS NOT NULL AND
+                        json_type(payload, '$.rescue_of') IS NULL END
+                    ORDER BY rowid DESC LIMIT 1""").fetchone()
                 sig[CHAT_ARRIVAL_KEY] = row[0] if row else None
             # small tables edited in place: a request status change or a
             # renamed patient must republish without waiting an hour
