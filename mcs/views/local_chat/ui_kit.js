@@ -580,6 +580,11 @@ function readProblem(label, error, retry) {
   return notice;
 }
 function fail(error) {$("error").textContent = error.message || "表示できませんでした。「更新」を押して読み直してください。"; $("error").hidden = false;}
+function clearPageError() {
+  const banner = $("error");
+  banner.hidden = true;
+  banner.textContent = "";
+}
 // A same-origin POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when
 // the reply is not JSON. A refusal the server answered (a code, or a bare 4xx from its gate) is definite. No connection, a bare
 // 5xx (a proxy in front) or an unreadable success is `unknown`: the write may have happened, so the caller must not offer a new one.
@@ -797,7 +802,7 @@ function afterReconnect(missed) {
   if (automatic) return Promise.resolve(pollSnapshotGeneration()).catch(fail);
 }
 function rereadScreen() {
-  $("error").hidden = true;
+  clearPageError();
   if (typeof restoreScreenFromHash === "function" && document.body.dataset.mode) return restoreScreenFromHash();
   // The first screen never opened, so nothing on it can be lost.
   location.reload();

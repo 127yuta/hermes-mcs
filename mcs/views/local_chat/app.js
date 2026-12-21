@@ -25,11 +25,12 @@ const shell = {
     shell.placeBoardControls?.();
   },
   setMode(mode, view = "") {
+    clearPageError();
     shell.placePatients();
     if (mode !== document.body.dataset.mode) shell.setReading?.(false);
     if (mode !== "chats") document.body.classList.remove("chat-reading");
     document.body.dataset.mode = mode; document.body.dataset.view = view;
-    if (view !== "mcs") $("refresh").removeAttribute("aria-description");
+    snapshotNote();
     shell.placeBoardControls?.();
     $("view-bar").hidden = true;
     $("view-content").removeAttribute("role");
@@ -283,7 +284,8 @@ function syncStaleBands(ageSeconds) {
   if (list && !list.querySelector(".stale-band")) list.prepend(staleBand());
   const text = Number.isFinite(ageSeconds) && ageSeconds > STALE_BAND_S
     ? `表示は${ageText(ageSeconds)}のものです。新着なしとは限りません。` : "";
-  for (const band of [...(list?.querySelectorAll(".stale-band") || []), ...($("panel-view")?.querySelectorAll(".stale-band") || [])]) {
+  for (const band of [$("reader-age"), ...(list?.querySelectorAll(".stale-band") || []), ...($("panel-view")?.querySelectorAll(".stale-band") || [])]) {
+    if (!band) continue;
     if (band.textContent !== text) band.textContent = text;
     band.hidden = !text;
   }
@@ -295,7 +297,7 @@ function syncStaleBands(ageSeconds) {
 const PIPELINE_DISMISS_MS = 24 * 3600 * 1000;
 let pipelineDismissed = null;
 function pipelineTroubleKey(lines) {
-  return lines.map(line => line.replace(/（[^）]*）/g, "")).join("|");
+  return lines.map(line => line.replace(/（[^）]*）|[0-9]+件/g, "")).join("|");
 }
 function dismissPipelineBand() {
   const lines = pipelineWarnings();
@@ -318,7 +320,10 @@ function syncPipelineBand() {
   if (!band) return;
   const text$ = $("pipeline-band-text") || band;
   const lines = pipelineWarnings();
-  const text = lines.length && !pipelineBandClosed(lines) ? lines.join("\n") : "";
+  // A confirmed recovery ends the dismissal. An in-flight generation change
+  // briefly has no status at all and must not be mistaken for recovery.
+  const closed = state.pipeline && pipelineBandClosed(lines);
+  const text = !closed ? lines.join("\n") : "";
   if (text$.textContent !== text) text$.textContent = text;
   const close = $("pipeline-band-close");
   if (close && !close.onclick) close.onclick = dismissPipelineBand;
@@ -331,15 +336,15 @@ function syncPipelineBand() {
 // coverage notes only for a reader who has opened the patient background.
 function snapshotNote() {
   refreshDayHeadings();
-  if (state.snapshotAt == null) return;
-  const ageSeconds = Date.now() / 1000 - state.snapshotAt;
+  const ageSeconds = state.snapshotAt == null ? null : Date.now() / 1000 - state.snapshotAt;
   syncStaleBands(ageSeconds);
   syncPipelineBand();
   const refresh = $("refresh"), stale = ageSeconds > 30 * 60;
   if (!refresh) return;
   refresh.classList.toggle("stale", stale);
-  if (stale && document.body.dataset.view === "mcs") refresh.setAttribute("aria-description", `表示データは${ageText(ageSeconds)}のものです。`);
+  if (stale && (document.body.dataset.view === "mcs" || document.body.dataset.mode === "chats")) refresh.setAttribute("aria-description", `表示データは${ageText(ageSeconds)}のものです。`);
   else refresh.removeAttribute("aria-description");
+  if (ageSeconds == null) return;
   const details = $("patient-context").querySelector(".context-records");
   if (!details?.open) return;
   const note = details.querySelector(".context-data-time");
@@ -387,8 +392,8 @@ async function generationProbe() {
     // A newer generation is held back (the reader is in older posts) and the collector failed or recovered
     // since: the collector's state is current whatever generation is shown, so the band follows it. The
     // shown data's own facts (times, rooms, analysis) stay those of the shown generation until adopted.
-    const {collection_state, run_state, run_at} = data.pipeline;
-    state.pipeline = {...state.pipeline, collection_state, run_state, run_at};
+    const {collection_state, run_state, run_at, missing_rooms} = data.pipeline;
+    state.pipeline = {...state.pipeline, collection_state, run_state, run_at, missing_rooms};
     syncPipelineBand();
   }
   return data;
@@ -499,7 +504,9 @@ const pollSnapshotGeneration = async () => {
   if (typeof chatRetryFailedVisible === "function") chatRetryFailedVisible();
 };
 globalThis.setInterval?.(pollSnapshotGeneration, 60000);
-document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
+document.addEventListener?.("visibilitychange", () => {
+  if (!document.hidden) {snapshotNote(); pollSnapshotGeneration();}
+});
 globalThis.addEventListener?.("online", () => {if (!document.hidden) pollSnapshotGeneration();});
 // A window focus without a visibility change (a second monitor, the app switcher) is the
 // same return: the cheap probe decides whether anything reads again.
@@ -1882,7 +1889,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
 
   async function read() {
     const more = Boolean(cursor), recovery = connection.recovery, view = hc.view;
-    $("error").hidden = true;
+    clearPageError();
     older.setAttribute("aria-disabled", "true");
     timeline.setAttribute("aria-busy", "true");
     status.hidden = more;

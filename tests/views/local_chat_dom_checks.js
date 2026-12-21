@@ -1076,6 +1076,13 @@ async function checkDisplayGaps() {
   assert.equal(recheckLines.length, 1);
   assert.match(recheckLines[0], /MCSの一覧から外れた部屋が1件あり、再確認しています。ほかの部屋は取得できています。/);
   assert.doesNotMatch(recheckLines[0], /取得できていません/);
+  run('snapshotNote(); dismissPipelineBand(); state.pipeline.missing_rooms = 12; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, true, "a changed count alone is not another kind of warning");
+  run('state.pipeline = null; snapshotNote(); state.pipeline = {collection_state: "rechecking", missing_rooms: 2}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, true, "an outstanding status read is not a recovery");
+  run('state.pipeline = {collection_state: "ok", analysis_state: "ok"}; snapshotNote()');
+  run('state.pipeline = {collection_state: "rechecking", missing_rooms: 2}; snapshotNote()');
+  assert.equal(byId("pipeline-band").hidden, false, "trouble after a confirmed recovery is announced again");
   // The snapshot-wide line lives in the workspace itself, so it remains visible when a phone
   // chat column hides the sidebar. The age-only bands of the list and today screen stay separate.
   run('state.pipeline = {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
@@ -1143,6 +1150,12 @@ async function checkDisplayGaps() {
     assert.equal(byId("pipeline-band").hidden, false, "the failure reaches the band over a held-back generation");
     assert.match(byId("pipeline-band-text").textContent, /MCSの取得に失敗しています/);
     assert.equal(run("state.pipeline.collected_at"), 1797000000, "the shown data's times stay those of the shown generation");
+    sandbox.fetch = async () => ({ok: true, status: 200, headers: {get: () => null},
+      json: async () => ({generation_id: "g4", generated_at: 1797000800,
+        pipeline: {collection_state: "rechecking", missing_rooms: 3, collected_at: 1797000750}})});
+    await run("generationProbe()");
+    assert.match(byId("pipeline-band-text").textContent, /部屋が3件あり、再確認/);
+    assert.equal(run("state.pipeline.collected_at"), 1797000000);
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
   sandbox.fetch = () => new Promise(() => {});
@@ -2416,8 +2429,11 @@ async function checkChatScreen() {
   };
   sandbox.location.hash = "";
   run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
+  run('fail(new Error("前の画面の合成エラー"))');
   await run('setScreen("chats")');
   assert.equal(run("hc.mode"), "chats");
+  assert.equal(byId("error").hidden, true);
+  assert.equal(byId("error").textContent, "", "navigation removes the old screen's error");
   assert.equal(document.body.dataset.listKind, "mcs", "the deck keeps the MCS patient list");
   assert.equal(byId("patient-name").textContent, "チャット");
   assert.ok(calls.some(([kind]) => kind === "chats"), "the feed reads the chats route");
@@ -14807,7 +14823,7 @@ async function checkStaleSnapshotBand() {
     assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "no band at the threshold itself");
     assert.equal(listBands()[0].textContent + todayBands()[0].textContent, "", "a hidden band carries no text");
     run(`state.snapshotAt = ${now} - (3600 + 1201); snapshotNote()`);
-    for (const band of [listBands()[0], todayBands()[0]]) {
+    for (const band of [listBands()[0], todayBands()[0], byId("reader-age")]) {
       assert.equal(band.hidden, false, "past the threshold both screens show the band");
       assert.equal(band.getAttribute("role"), "status");
       assert.equal(band.textContent, "表示は1時間前のものです。新着なしとは限りません。");
@@ -14819,6 +14835,11 @@ async function checkStaleSnapshotBand() {
     assert.equal(todayBands()[0].hidden, false, "a redrawn today screen shows the band at once");
     run(`state.snapshotAt = ${now} - 600; snapshotNote()`);
     assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "a fresh snapshot clears both bands");
+    assert.equal(byId("reader-age").hidden, true);
+    assert.equal(byId("reader-age").textContent, "");
+    run(`state.snapshotAt = ${now} - 7200; snapshotNote(); state.snapshotAt = null; snapshotNote()`);
+    assert.equal(byId("reader-age").hidden, true, "a reader with no snapshot cannot inherit an old age");
+    assert.equal(byId("refresh").classList.contains("stale"), false);
   } finally {
     sandbox.api = saved.api;
     sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow");

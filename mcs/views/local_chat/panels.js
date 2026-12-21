@@ -327,7 +327,7 @@ async function loadPanel(follow = false) {
   const request = ++state.mainRequest, project = state.project, section = state.panel, signal = replaceRead("main");
   const registered = section === "registered";
   const current = () => request === state.mainRequest && project === state.project;
-  $("error").hidden = true;
+  clearPageError();
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
     const data = registered ? await patientApi("registered", {project}, signal)
@@ -412,7 +412,7 @@ function addSourceResults(search, data) {
 async function loadSearch(live = false) {
   if (!state.project) return;
   const request = ++state.mainRequest, project = state.project, query = state.query, signal = replaceRead("main");
-  $("error").hidden = true;
+  clearPageError();
   clearSearchError();
   const search = state.search = searchResults(query);
   search.namesPending = true;

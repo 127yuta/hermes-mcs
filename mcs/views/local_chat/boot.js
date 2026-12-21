@@ -163,7 +163,7 @@ function recordHeading(title, identity) {
 // away and an on-screen keyboard covers less of a post. Wide desktop windows keep columns.
 const touchTablet = globalThis.matchMedia?.("(min-width: 700px) and (max-width: 1199px) and (min-height: 601px) and (any-pointer: coarse)");
 if (globalThis.ResizeObserver) {
-  const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "view-bar"].map($);
+  const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "reader-age", "pipeline-band", "view-bar"].map($);
   const directoryTools = $("directory-tools"), patientForm = $("patient-form");
   const fitPage = recordHeading($("patient-name"), $("patient-id"));
   const fitDetail = recordHeading($("detail-title"), $("detail-position"));
