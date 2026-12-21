@@ -536,7 +536,11 @@ def _collector_health():
             # rooms gone from MCS's list that the collector is still re-checking (frontier_retry).
             "incomplete_rooms": length(health.get("incomplete_projects")),
             "stalled_rooms": length(health.get("coverage_stalled")),
-            "missing_rechecking": count(health.get("frontier_waiting")),
+            # Every unread room is one being re-checked when the collector says so; its waiting
+            # count (frontier_waiting) misses a room whose re-check is due but not read this run.
+            "missing_rechecking": (length(health.get("incomplete_projects"))
+                                   if health.get("collection_detail") == "missing_rooms_rechecking"
+                                   else count(health.get("frontier_waiting"))),
             # Set by the collector only when this very run read the rooms and its sole gap was
             # rooms gone from MCS's list; a carried-over count or a stopped run never sets it.
             "rechecking_only": health.get("collection_detail") == "missing_rooms_rechecking"}
