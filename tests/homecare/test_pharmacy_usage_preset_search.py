@@ -90,3 +90,11 @@ def test_query_limit_and_id_checks_are_identical_for_default_and_explicit_master
             _read(db, **{**mode, **params})
     with pytest.raises(ValueError, match="^not_found$"):
         _read(db, **mode, patient_id="123", rp_index="1")
+
+def test_hour_interval_goto_finds_the_official_master_entry():
+    # The preset text "12時間ごと" must surface the official １２時間毎 entry as a candidate;
+    # the user still picks it explicitly (no code is ever assigned by the search).
+    hits = master.search("12時間ごと")
+    assert "1022000000000000" in [hit["code"] for hit in hits]
+    assert master.match_name("１日２回　１２時間毎　服用")["code"] == "1022000000000000"
+    assert master.is_listed("１日２回　１２時間ごと　服用")

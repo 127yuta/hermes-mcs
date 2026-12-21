@@ -16,7 +16,10 @@ _KATAKANA = str.maketrans({i: i + 0x60 for i in range(0x3041, 0x3097)})
 
 
 def _normalize(text):
-    return unicodedata.normalize("NFKC", text).translate(_KATAKANA).upper()
+    # 時間毎 is read じかんごと and often written that way; fold it into one spelling on both
+    # the master and the query side, the way NFKC folds width. 毎食・毎日 keep their own reading.
+    folded = unicodedata.normalize("NFKC", text).translate(_KATAKANA).upper()
+    return folded.replace("時間毎", "時間ゴト")
 
 
 # The 2025-11 sheet's layout (2, 4, 6) defines the first three characters of a *known* code.
@@ -51,9 +54,14 @@ def _constraints(row):
     # instillation sites. Keep the precise route on 111, with no extra route or "other"
     # for an explicit site outside that subset. A local lesion alone doesn't specify one.
     routes = _ROUTES.get(code[:2], ("other",) if code[0] in "34" and code[1] != "Z" else ())
-    if code[0] == "3" and "ワンショット" in row["name"]:
+    one_shot = code[0] == "3" and "ワンショット" in row["name"]
+    if one_shot:
         routes = tuple(route for route in routes if route not in _NOT_ONE_SHOT)
-    return {"as_needed": as_needed, "forms": forms + ("6", "9"), "routes": routes, "timings": slots}
+    # A one-shot injection is never a drip or a continuous infusion, even where the site alone
+    # leaves the route unrestricted (an empty allowed list cannot exclude anything by itself).
+    forbidden = tuple(sorted(_NOT_ONE_SHOT)) if one_shot else ()
+    return {"as_needed": as_needed, "forms": forms + ("6", "9"), "routes": routes,
+            "forbidden_routes": forbidden, "timings": slots}
 
 
 @cache
