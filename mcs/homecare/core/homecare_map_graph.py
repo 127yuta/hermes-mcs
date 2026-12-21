@@ -60,6 +60,9 @@ def background(db, bounds):
 class Graph:
     """Request-local graph compatible with the same Matrix used by the private JSON region."""
 
+    # Shared by all requests: the digest identifies the immutable file behind each one.
+    solutions = roads.Solutions()
+
     def __init__(self, db, row):
         self.db = db
         self.edition = row["edition"]
@@ -106,17 +109,29 @@ class Graph:
 
     def snap(self, location):
         key = cell([round(n * SCALE) for n in location])
-        nearby = []
+        nearby, spans = [], {}
         for x in (-10000, 0, 10000):
             for y in (-1, 0, 1):
-                for node, a, b in self.db.execute("SELECT id,x,y FROM nodes WHERE cell=?", (key + x + y,)):
+                for node, a, b, *span in self.db.execute(
+                        "SELECT id,x,y,source,target,way FROM nodes WHERE cell=?", (key + x + y,)):
                     distance = roads._metres(_point(a, b), location)
                     if distance <= roads.MAX_SNAP_METRES:
                         nearby.append((distance, node))
-        nearby.sort()
-        if not nearby or len(nearby) > 1 and nearby[1][0] - nearby[0][0] < 2:
-            return None
-        return nearby[0][1]
+                        spans[node] = tuple(span)
+
+        def links(near):
+            for node in near:
+                if node < 0:
+                    # Connectors of one straight segment meet in the segment itself and at its ends.
+                    span = spans[node]
+                    yield node, span
+                    yield from ((span, end) for end in span[:2] if end in near)
+                else:
+                    for other, in self.db.execute("SELECT b FROM arcs WHERE a=?", (node,)):
+                        if other in near:
+                            yield node, other
+
+        return roads.nearest(nearby, links)
 
     def _allowed(self, state, next_node, way):
         node, source, prior = state
@@ -152,7 +167,9 @@ class Graph:
             seconds, metres, node, state = heappop(heap)
             if costs[state] != (seconds, metres):
                 continue
-            if time.monotonic() > deadline or len(costs) > 750000:
+            if time.monotonic() > deadline:
+                raise ValueError("route_timeout")
+            if len(costs) > 750000:
                 raise ValueError("route_failed")
             if node in targets and node not in result:
                 result[node] = costs[state]

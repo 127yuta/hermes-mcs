@@ -45,13 +45,20 @@ def _private(info, check):
     return check(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
 
 
+def _require_map(info):
+    if (not _private(info, stat.S_ISREG) or info.st_nlink != 1
+            or not 0 < info.st_size <= builder.MAX_BYTES):
+        raise MapError("invalid")
+
+
+def _connect(path):
+    return sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)
+
+
 def file_digest(path, report=None):
     digest = hashlib.sha256()
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (not _private(info, stat.S_ISREG) or info.st_nlink != 1
-                or not 0 < info.st_size <= builder.MAX_BYTES):
-            raise MapError("invalid")
+        _require_map(os.fstat(stream.fileno()))
         while data := stream.read(1024 * 1024):
             if report:
                 report("verifying")
@@ -65,7 +72,7 @@ class Files:
     def __init__(self, ledger, registry):
         self.folder = ledger.with_name(ledger.name + ".visit-maps")
         self.registry = registry
-        self._verified = ()
+        self._verified = {}  # file signature: conversion version
 
     def directory(self, *, create=False):
         if create:
@@ -80,24 +87,31 @@ class Files:
         return self.directory() / ("map-" + token + ".sqlite")
 
     def verify(self, row):
+        """The path of an intact file and the version of the conversion that wrote it."""
         path = self.path(row["file_id"])
         info = path.lstat()
-        if (not _private(info, stat.S_ISREG) or info.st_size != row["bytes"] or info.st_nlink != 1
-                or not 0 < info.st_size <= builder.MAX_BYTES):
+        _require_map(info)
+        if info.st_size != row["bytes"]:
             raise MapError("invalid")
         signature = row["digest"], info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-        if signature not in self._verified:
+        verified = self._verified
+        if signature not in verified:
             if file_digest(path) != row["digest"]:
                 raise MapError("invalid")
-            self._verified = (signature, *self._verified[:1])
-        return path
+            with closing(_connect(path)) as connection:
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+            verified = self._verified = {signature: version, **dict(list(verified.items())[:1])}
+        return path, verified[signature]
+
+    def version(self, row):
+        """The conversion version, or None when the file cannot be used."""
+        try:
+            return self.verify(row)[1]
+        except (OSError, MapError, sqlite3.Error):
+            return None
 
     def available(self, row):
-        try:
-            self.verify(row)
-            return True
-        except (OSError, MapError):
-            return False
+        return self.version(row) is not None
 
     def selected(self, db):
         row = published(db)
@@ -106,8 +120,7 @@ class Files:
         return None
 
     def _open(self, row):
-        path = self.verify(row)
-        connection = sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)
+        connection = _connect(self.verify(row)[0])
         try:
             connection.execute("PRAGMA query_only=ON")
             connection.execute("PRAGMA trusted_schema=OFF")

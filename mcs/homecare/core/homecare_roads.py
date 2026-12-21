@@ -1,10 +1,11 @@
 """検証した手元の地域データだけで住所候補、道路図、方向別の最短時間を求める。"""
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import hashlib
 from heapq import heappop, heappush
 from math import isqrt
 import os
 from pathlib import Path
+import threading
 import time
 import unicodedata
 
@@ -50,6 +51,63 @@ def _metres(a, b):
     return distance_km((a[1], a[0]), (b[1], b[0])) * 1000
 
 
+def nearest(candidates, links):
+    """The closest of [(metres, node)], unless one about as close belongs to a separate road.
+
+    ``links(nodes)`` yields undirected pairs. It is only consulted when the distances cannot decide.
+    """
+    if not candidates:
+        return None
+    candidates.sort()
+    metres, node = candidates[0]
+    rivals = {other for distance, other in candidates[1:] if distance - metres < 2}
+    if rivals:
+        joined = defaultdict(list)
+        for a, b in links({other for _, other in candidates}):
+            joined[a].append(b)
+            joined[b].append(a)
+        reached, pending = {node}, [node]
+        while pending:
+            for other in joined[pending.pop()]:
+                if other not in reached:
+                    reached.add(other)
+                    pending.append(other)
+        if not rivals <= reached:
+            return None
+    return node
+
+
+class Solutions:
+    """Finished searches of recent stop sets, so an expired calculation continues where it stopped.
+
+    Holds road node numbers and costs only. Each set belongs to one map digest.
+    """
+
+    def __init__(self, sets=8, steps=200_000):
+        self._sets, self._steps = sets, steps
+        self._lock = threading.Lock()
+        self._recent = OrderedDict()  # (digest, nodes): {origin: (costs, previous)}
+
+    def of(self, digest, nodes):
+        key = digest, frozenset(nodes)
+        with self._lock:
+            solved = self._recent.setdefault(key, {})
+            self._recent.move_to_end(key)
+            self._trim()
+            return solved
+
+    def add(self, solved, origin, result):
+        with self._lock:
+            solved[origin] = result
+            self._trim()
+
+    def _trim(self):
+        # Long rural routes hold far more steps than a town. Bound the memory, not just the count.
+        while len(self._recent) > 1 and (len(self._recent) > self._sets or self._steps < sum(
+                len(previous) for known in self._recent.values() for _, previous in known.values())):
+            self._recent.popitem(last=False)
+
+
 class Region:
     """A bounded road graph. Each ordered edge is a real segment, never an inferred reverse leg."""
 
@@ -60,6 +118,7 @@ class Region:
         self.edition = _label(payload.get("edition"))
         self.attribution = _label(payload.get("attribution"))
         self.digest = digest
+        self.solutions = Solutions()
         nodes, edges = payload.get("nodes"), payload.get("edges")
         addresses = payload.get("addresses", [])
         if (not isinstance(nodes, list) or not 1 <= len(nodes) <= MAX_NODES
@@ -146,10 +205,8 @@ class Region:
                     metres = _metres(self.nodes[node], location)
                     if metres <= MAX_SNAP_METRES:
                         closest.append((metres, node))
-        closest.sort()
-        if not closest or len(closest) > 1 and closest[1][0] - closest[0][0] < 2:
-            return None
-        return closest[0][1]
+        return nearest(closest, lambda near: (
+            (node, edge[0]) for node in near for edge in self.outgoing[node] if edge[0] in near))
 
     def paths(self, origin, targets, deadline):
         """One directed Dijkstra traversal. Unreachable stops do not get a guessed speed."""
@@ -162,7 +219,7 @@ class Region:
             if costs[node] != (seconds, metres):
                 continue
             if time.monotonic() > deadline:
-                raise ValueError("route_failed")
+                raise ValueError("route_timeout")
             remaining.discard(node)
             for neighbour, duration, distance in self.outgoing[node]:
                 cost = seconds + duration, metres + distance
@@ -184,16 +241,18 @@ class Matrix:
         nodes = {node for node in self.snaps.values() if node is not None}
         if len(nodes) > 42:  # 40 stops, office, and a separate starting point after a completed visit.
             raise ValueError("too_many_stops")
+        solved = region.solutions.of(region.digest, nodes)
         for node in nodes:
-            costs, previous = region.paths(node, nodes, deadline)
-            self.costs[node] = costs
-            # Keep only predecessors on paths to requested destinations.
-            used = {}
-            for target in costs:
-                while target != node and target not in used:
-                    used[target] = previous[target]
-                    target = previous[target]
-            self.previous[node] = used
+            if node not in solved:
+                costs, previous = region.paths(node, nodes, deadline)
+                # Keep only predecessors on paths to requested destinations.
+                used = {}
+                for target in costs:
+                    while target != node and target not in used:
+                        used[target] = previous[target]
+                        target = previous[target]
+                region.solutions.add(solved, node, (costs, used))
+            self.costs[node], self.previous[node] = solved[node]
 
     def cost(self, start, end):
         return self.costs.get(self.snaps[start], {}).get(self.snaps[end])
