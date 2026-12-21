@@ -21,7 +21,7 @@ from mcs_util import valid_text
 from mcs_util import canonical, payload_hash
 from update_policy import RELEASE_TAG_RE
 from operation_contract import (bounded_integer, bounded_retry_update, parse_retry_object, read_retry_payload,
-                                retire_fresh_target_sql, retire_progress_sql, retry_error, retry_job_row,
+                                retire_fresh_input_sql, retire_progress_sql, retry_error, retry_job_row,
                                 valid_semantic_targets)
 from mcs_queries import SEMANTIC_CONTROL_KIND as _CONTROL_ARTIFACT
 from safe_io import fsync_dir, fdopen_owned
@@ -206,29 +206,30 @@ def _apply_semantic_retire_tx(db, req: dict, now: float) -> tuple[str | None, di
         return "retire_not_pending", {"job_id": row["job_id"]}
     if row["attempts"] != 0:
         return "retire_attempted", {"job_id": row["job_id"]}
-    # "Never run" is attempts=0 plus no semantic output for any target (checked
-    # below). updated_at is not used: defers and replay adoption touch it
+    # "Never run" is attempts=0 plus no semantic output for the root or any target
+    # (checked below). updated_at is not used: defers and replay adoption touch it
     # without running the job. A reseed keeps the earlier targets, so output an
-    # earlier run left still blocks the retirement, and the posts it merged in
-    # must be as old as the job (retire_fresh_target_sql).
+    # earlier run left still blocks the retirement, and the thread input it
+    # merged in must be as old as the job (retire_fresh_input_sql).
     if not finite_number(row["created_at"]) or now - row["created_at"] < req["min_age_days"] * 86400:
         return "retire_age_unverified", {"job_id": row["job_id"]}
     targets = payload.get("targets")
-    if not valid_semantic_targets(targets):
+    if not valid_semantic_targets(targets) or not valid_semantic_targets([row["message_id"]]):
         return "invalid_payload", {"job_id": row["job_id"]}
     progress, kinds = retire_progress_sql()
     # Use the already verified targets. A legacy JSON object may contain
     # repeated keys, and SQLite and Python need not pick the same occurrence.
     checked = canonical({"targets": targets}).decode("utf-8")
     if db.execute(
-            "WITH job(project_id,payload) AS (VALUES(?,?)) "
+            "WITH job(project_id,message_id,payload) AS (VALUES(?,?,?)) "
             f"SELECT 1 FROM job WHERE EXISTS ({progress})",
-            (req["project_id"], checked, *kinds)).fetchone() is not None:
+            (req["project_id"], row["message_id"], checked, *kinds)).fetchone() is not None:
         return "retire_progress_unverified", {"job_id": row["job_id"]}
+    fresh, fresh_params = retire_fresh_input_sql(now - req["min_age_days"] * 86400)
     if db.execute(
-            "WITH job(project_id,payload) AS (VALUES(?,?)) "
-            f"SELECT 1 FROM job WHERE EXISTS ({retire_fresh_target_sql()})",
-            (req["project_id"], checked, now - req["min_age_days"] * 86400)).fetchone() is not None:
+            "WITH job(project_id,message_id,payload) AS (VALUES(?,?,?)) "
+            f"SELECT 1 FROM job WHERE EXISTS ({fresh})",
+            (req["project_id"], row["message_id"], checked, *fresh_params)).fetchone() is not None:
         return "retire_age_unverified", {"job_id": row["job_id"]}
     rowid_alias = row['retry_rowid_alias']
     changes_before = db.total_changes

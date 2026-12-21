@@ -415,6 +415,48 @@ def test_old_job_with_a_newly_merged_post_is_neither_listed_nor_retired(world, c
     assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
 
 
+def test_refetched_body_of_an_old_post_is_neither_listed_nor_retired(world, capsys):
+    import mcs_contract
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # Capture adopts a new body for the old post: first_seen stays, the
+    # capture path records the revision and reseeds the same job.
+    ledger.save_messages([mcs_contract.Message(
+        message_id=42, project_id=1, parent_id=None, sender_id=7, sender_name='synthetic', sender_type='user',
+        profession='', organization='', posted_at='2026-01-01T00:00:00+09:00',
+        body_html='<p>synthetic refetched body</p>', body_state='full', is_unread=False, reply_count=0)],
+        project_id=1, semantic=True)
+    assert ledger.db.execute('SELECT first_seen FROM messages WHERE message_id=42').fetchone()[0] == 1
+    assert ledger.db.execute('SELECT count(*) FROM message_revisions WHERE message_id=42').fetchone()[0] > 0
+    row = ledger.db.execute('SELECT state,attempts,created_at,payload FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    assert (row['state'], row['attempts'], row['created_at']) == ('pending', 0, 1)
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    req = retire_request(world, expected_payload_hash=payload_hash(json.loads(row['payload'])))
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_age_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_reply_only_job_with_root_bundle_is_neither_listed_nor_retired(world, capsys):
+    from semantic_policy import KIND_BUNDLE
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # The worker records the thread bundle on the root before assessing a reply.
+    reply_payload = {**payload, 'targets': [43]}
+    ledger.db.execute("INSERT INTO messages(message_id,project_id,parent_id,body_text,body_state,first_seen) "
+                      "VALUES(43,1,42,'synthetic-private','full',1)")
+    ledger.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?', (json.dumps(reply_payload), job))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert [item['job_id'] for item in json.loads(capsys.readouterr().out)['jobs']] == [job]
+    ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) VALUES(?,1,42,'{}','{}',1)",
+                      (KIND_BUNDLE,))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    req = retire_request(world, expected_payload_hash=payload_hash(reply_payload))
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_progress_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
 def test_touched_job_with_attempts_is_neither_listed_nor_retired(world, capsys):
     ledger, job, payload, cfg = prepare_retirable(world)
     ledger.db.execute('UPDATE fetch_jobs SET attempts=1,updated_at=? WHERE job_id=?', (time.time(), job))

@@ -138,22 +138,23 @@ def _parser():
 
 def _retirable_jobs(db, min_age_days, limit):
     """List old, unstarted jobs with usable targets, stopping at the first extra match."""
-    from operation_contract import (RETRY_PAYLOAD_MAX_BYTES, retire_fresh_target_sql, retire_progress_sql,
+    from operation_contract import (RETRY_PAYLOAD_MAX_BYTES, retire_fresh_input_sql, retire_progress_sql,
                                     valid_semantic_targets)
     cutoff = time.time() - min_age_days * 86400
     progress, kinds = retire_progress_sql()
+    fresh, fresh_params = retire_fresh_input_sql(cutoff)
     query = f"""
         SELECT job_id,payload,created_at FROM main.fetch_jobs job
         WHERE kind='semantic' AND state='pending' AND attempts=0
           AND created_at<=?
           AND typeof(payload)='text' AND octet_length(payload)<=? AND json_valid(payload)
-          AND NOT EXISTS ({progress}) AND NOT EXISTS ({retire_fresh_target_sql()})
+          AND NOT EXISTS ({progress}) AND NOT EXISTS ({fresh})
         ORDER BY created_at,job_id LIMIT ? OFFSET ?
     """
     # Keep each sort bounded. Consuming a whole page before checking the
     # display limit can exhaust the reader's byte budget on unused rows.
     page_size = max(100, limit + 1)
-    params = (cutoff, RETRY_PAYLOAD_MAX_BYTES, *kinds, cutoff, page_size)
+    params = (cutoff, RETRY_PAYLOAD_MAX_BYTES, *kinds, *fresh_params, page_size)
     jobs = []
     offset = 0
     while True:
