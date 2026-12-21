@@ -44,7 +44,10 @@ def unused_candidates():
 def _test_files():
     out = subprocess.run(["git", "ls-files", "-z", *TEST_ROOTS], cwd=ROOT, check=True,
                          capture_output=True).stdout
-    return [ROOT / p for p in out.decode().split("\0") if p.endswith(".py")]
+    # ls-files reports the index, so a file deleted in the working tree but not yet
+    # staged still shows up; the after-cleanup measurement must not crash on it.
+    return [ROOT / p for p in out.decode().split("\0")
+            if p.endswith(".py") and (ROOT / p).is_file()]
 
 
 def test_inventory(files=None):
