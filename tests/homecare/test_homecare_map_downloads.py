@@ -13,6 +13,8 @@ import zlib
 
 import homecare_api as api
 import homecare_catalog
+import homecare_history
+import homecare_map_builder as builder
 import homecare_map_downloads as downloads
 import homecare_map_files as files
 import homecare_map_source as source
@@ -81,7 +83,8 @@ def synthetic_pbf(points=POINTS, ways=WAYS, *, barrier=0, restrict=False):
     data += field(2, b"".join(field(3, field(1, wid) + tags(values) + field(8, deltas(refs)))
                               for wid, refs, values in ways))
     if restrict:
-        relation = field(1, 501) + tags({"type": "restriction", "restriction": "no_right_turn"})
+        relation = field(1, 501) + tags({"type": "restriction",
+                                         **(restrict if isinstance(restrict, dict) else {"restriction": "no_right_turn"})})
         roles = [strings.setdefault(k, len(strings)) for k in ("from", "via", "to")]
         relation += field(8, packed(roles)) + field(9, deltas((10, 2, 11))) + field(10, packed([1, 0, 1]))
         data += field(2, field(4, relation))
@@ -96,7 +99,8 @@ class PublicSource:
         self.data = synthetic_pbf()
         self.stamp = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%y%m%d")
         self.wait = None
-        self.bad = False
+        self.corrupt_region = None
+        self.border = False
 
     def open(self, request, *, timeout):
         url = request.full_url
@@ -108,8 +112,13 @@ class PublicSource:
         filename = f"{area}-{self.stamp}.osm.pbf"
         if name == "index.html":
             data = f'<a href="{filename}">file</a>'.encode()
+            if self.border and area == "chugoku":
+                newer = datetime.now(timezone.utc).date().strftime("%y%m%d")
+                data += f'<a href="{area}-{newer}.osm.pbf">newer</a>'.encode()
         elif name.endswith(".geojson"):
             x = 134 if area == "kansai" else 137
+            if self.border and area == "chugoku":
+                x = 132.99
             ring = [[x, 33], [x + 2, 33], [x + 2, 35], [x, 35], [x, 33]]
             data = json.dumps({"type": "MultiPolygon", "coordinates": [[ring]]}).encode()
         elif name == filename + ".md5":
@@ -120,7 +129,7 @@ class PublicSource:
             if self.wait:
                 self.wait[0].set()
                 assert self.wait[1].wait(timeout=8)
-            data = self.data + b"x" if self.bad else self.data
+            data = self.data + b"x" if self.corrupt_region == area else self.data
         response = io.BytesIO(data)
         response.status = 200
         response.geturl = lambda: url
@@ -246,6 +255,9 @@ class DownloadsTest(unittest.TestCase):
         self.assertEqual(len(audit), 2)
         self.assertNotIn("135.0", str([row[0] for row in audit]))
         self.assertNotIn("合成", str([row[0] for row in audit]))
+        kinds = self.db.execute("SELECT DISTINCT kind FROM audit_events WHERE kind LIKE 'map.%' OR kind LIKE 'route.%'")
+        for kind, in kinds:
+            self.assertIn("訪問", homecare_history.kind_label(kind))
 
     def test_unchanged_failure_and_restore_keep_the_correct_generation(self):
         self.position()
@@ -254,11 +266,11 @@ class DownloadsTest(unittest.TestCase):
         status = self.run_job()
         self.assertEqual(status["history"][0]["status"], "current")
         self.assertFalse(any(call.endswith(".osm.pbf") for call in self.source.calls))
-        self.source.bad = True
+        self.source.corrupt_region = "kansai"
         status = self.run_job(19.7)
         self.assertEqual(status["history"][0]["problem"], "checksum")
         self.assertEqual(status["current"], original)
-        self.source.bad = False
+        self.source.corrupt_region = None
         second = self.run_job(18.75)
         self.assertEqual(second["previous"]["update_id"], original["update_id"])
         self.assertEqual(second["current"]["radius"], 18.75)
@@ -275,6 +287,56 @@ class DownloadsTest(unittest.TestCase):
         self.assertEqual([r["status"] for r in history], ["failed", "current", "ready"])
         self.run_job(12)
         self.assertEqual(len(list(self.manager.files.folder.glob("*.sqlite"))), 2)
+
+    def test_staging_never_reopens_an_existing_file(self):
+        for path in (self.path, self.path.parent / "existing"):
+            if path != self.path:
+                path.write_bytes(b"reserved")
+            original = path.read_bytes()
+            with self.assertRaises(FileExistsError):
+                builder.build(path, BASE, 25, lambda: (), lambda stage: None)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_two_regions_use_one_common_date_and_publish_together(self):
+        self.position()
+        original = self.run_job()["current"]
+        self.source.calls.clear()
+        self.source.border = True
+        # First region valid, second region corrupt. Keep the previously verified generation.
+        self.source.corrupt_region = "kansai"
+        failure = self.run_job(15)
+        self.assertEqual(failure["history"][0]["problem"], "checksum")
+        self.assertEqual(failure["current"], original)
+        self.assertEqual(len(list(self.manager.files.folder.glob("*.sqlite"))), 1)
+        self.source.corrupt_region = None
+        self.source.calls.clear()
+        latest = self.run_job(15)["current"]
+        self.assertEqual(latest["radius"], 15)
+        self.assertEqual(latest["edition"], original["edition"])
+        self.assertEqual(latest["arcs"], original["arcs"])
+        self.assertEqual(latest["lines"], original["lines"], "duplicate border ways must not be drawn twice")
+        self.assertEqual([url.split("/")[-1] for url in self.source.calls if url.endswith(".osm.pbf")],
+                         [f"{name}-{self.source.stamp}.osm.pbf" for name in ("chugoku", "kansai")])
+
+    def test_narrow_view_at_a_busy_junction_filters_before_limiting(self):
+        self.position()
+        # These primary roads share a grid cell with the local street but are not in view.
+        ways = [(i, (1, 2), {"highway": "primary"}) for i in range(1, 4002)]
+        ways.append((5000, (3, 4), {"highway": "residential"}))
+        self.source.data = synthetic_pbf((BASE, EAST, (135.006, 34.006), (135.007, 34.006)), ways)
+        generation = self.run_job()["current"]["update_id"]
+        result = self.write("route.background", generation=generation, bounds=[135.005, 34.005, 135.008, 34.007])
+        self.assertEqual(result["lines"], [(5, (135.006, 34.006), (135.007, 34.006))])
+        self.assertFalse(result["partial"])
+
+    def test_crossing_roads_without_a_shared_node_are_not_connected(self):
+        self.position()
+        self.source.data = synthetic_pbf((BASE, NORTH, EAST, (135., 34.0005)), [
+            (1, (1, 2), {"highway": "primary"}), (2, (3, 4), {"highway": "primary"})])
+        self.run_job()
+        with self.manager.files.routing(self.db, None) as (config, _):
+            costs, _ = config.region.paths(1, {2, 3, 4}, float("inf"))
+            self.assertEqual(set(costs), {2})
 
     def test_cancellation_competing_workspaces_and_office_changes(self):
         self.position()
@@ -358,6 +420,8 @@ class DownloadsTest(unittest.TestCase):
         self.source.data = b"invalid"
         self.assertEqual(self.run_job()["history"][0]["problem"], "format")
         self.source.data = synthetic_pbf()
+        with patch.object(builder.osm, "MAX_FIELDS", 5):
+            self.assertEqual(self.run_job()["history"][0]["problem"], "size")
         with patch.object(self.source, "open", side_effect=OSError("never include raw details")):
             status = self.run_job()
         self.assertEqual(status["history"][0]["problem"], "network")
@@ -374,6 +438,10 @@ class DownloadsTest(unittest.TestCase):
             costs, _ = config.region.paths(1, {2, 3}, float("inf"))
             self.assertIn(2, costs)
             self.assertNotIn(3, costs)
+        self.source.data = synthetic_pbf(restrict={"restriction:motorcar:conditional": "no_right_turn @ (Mo-Fr)"})
+        self.run_job(20)
+        with self.manager.files.routing(self.db, None) as (config, _):
+            self.assertNotIn(3, config.region.paths(1, {3}, float("inf"))[0])
         self.source.data = synthetic_pbf(barrier=2)
         self.run_job(15)
         with self.manager.files.routing(self.db, None) as (config, _):
@@ -427,7 +495,10 @@ class DownloadsTest(unittest.TestCase):
                 self.db.execute(query)
         self.db.execute("INSERT INTO visit_map_updates(requested_by,started,radius,office_hash,status) "
                         "SELECT requested_by,started,radius,office_hash,'running' FROM visit_map_updates LIMIT 1")
+        lock = self.manager.files.folder / "download.lock"
+        lock.unlink()
         self.assertIsNone(self.status()["job"])
+        self.assertFalse(lock.exists(), "reading history should not create a missing lock file")
         result = self.run_job()
         self.assertEqual(result["history"][1]["problem"], "interrupted")
         self.assertEqual(result["current"]["status"], "ready")

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -61,10 +62,12 @@ class MapDownloads:
         self.stopping = threading.Event()
 
     def _lock(self, *, create):
-        folder = self.files.directory(create=create)
-        fd = open_lock_file(folder / "download.lock")
+        path = self.files.directory(create=create) / "download.lock"
+        fd = open_lock_file(path) if create else os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise MapError("storage")
+            fcntl.flock(fd, (fcntl.LOCK_EX if create else fcntl.LOCK_SH) | fcntl.LOCK_NB)
             return fd
         except BaseException:
             os.close(fd)
@@ -258,7 +261,6 @@ class MapDownloads:
 
         token = secrets.token_hex(16)
         path = self.files.path(token)
-        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         lines, arcs = builder.build(path, center, radius, load, report)
         digest = files.file_digest(path, report)
         path.chmod(0o400)

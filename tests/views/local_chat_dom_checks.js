@@ -10804,6 +10804,33 @@ async function checkSettingsHistory() {
   } finally {sandbox.api = api;}
   await checkOfficeReloads();
   await checkMapDownloadSettings();
+  await checkMapViewport();
+}
+
+async function checkMapViewport() {
+  const saved = {hcPost: sandbox.hcPost, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
+  let timer = null, requests = 0;
+  const original = [134.9, 33.9, 135.1, 34.1], other = [134.99, 33.99, 135.01, 34.01];
+  const canvas = {isConnected: true};
+  const backdrop = vm.runInContext("visitBackdrop", sandbox)(canvas, {generation: 6}, () => {});
+  try {
+    sandbox.setTimeout = fn => {timer = fn; return 1;};
+    sandbox.clearTimeout = () => {timer = null;};
+    sandbox.hcPost = async (op, body) => {
+      assert.equal(op, "route.background");
+      assert.equal(body.generation, 6);
+      requests++;
+      return {lines: [[1, [135, 34], [135.01, 34]]], partial: true};
+    };
+    assert.match(backdrop.frame(original).hint, /読み込/);
+    await timer();
+    const ready = backdrop.frame(original);
+    assert.match(ready.hint, /一部省略/);
+    backdrop.frame(other);
+    assert.equal(backdrop.frame(original).hint, ready.hint, "returning to a cached view clears pending status");
+    if (timer) await timer();
+    assert.equal(requests, 1);
+  } finally {backdrop.clear(); Object.assign(sandbox, saved);}
 }
 
 async function checkMapDownloadSettings() {

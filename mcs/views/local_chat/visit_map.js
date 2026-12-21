@@ -11,12 +11,17 @@ const coordinateText = p => p ? p.map(n => n.toFixed(6)).join(", ") : "未確認
 // dragging, changing accounts or publishing a new generation cannot mix two drawings.
 function visitBackdrop(canvas, background, repaint) {
   const actor = hc.actor, user = hc.user, view = hc.view;
-  let lines = [], hint = "", desired = "", sent = "", bounds, running = false, timer = null, closed = false;
+  let lines = [], hint = "", desired = "", rendered = "", bounds, running = false, timer = null, closed = false;
   const valid = () => !closed && canvas.isConnected && actor === hc.actor && user === hc.user &&
-    view === hc.view && !closingSession && !document.hidden;
+    view === hc.view && !closingSession;
   async function refresh() {
-    if (!valid() || running || desired === sent) return;
-    running = true; sent = desired;
+    if (!valid() || running || desired === rendered) return;
+    if (document.hidden) {
+      document.addEventListener?.("visibilitychange", refresh, {once: true});
+      return;
+    }
+    const sent = desired;
+    running = true;
     try {
       const reply = await hcPost("route.background", {generation: background.generation, bounds}, {quiet: true});
       if (!valid() || sent !== desired) return;
@@ -30,8 +35,8 @@ function visitBackdrop(canvas, background, repaint) {
     } finally {
       running = false;
       if (valid()) {
-        if (sent !== desired) schedule();
-        else repaint();
+        if (sent === desired) {rendered = sent; repaint();}
+        else if (desired !== rendered) schedule();
       }
     }
   }
@@ -42,12 +47,14 @@ function visitBackdrop(canvas, background, repaint) {
   return {
     frame(area) {
       const key = area.join(",");
-      if (desired !== key) {
-        bounds = area; desired = key; hint = "地図を読み込んでいます…"; schedule();
-      }
-      return {lines, hint};
+      if (desired !== key) {bounds = area; desired = key; schedule();}
+      return {lines, hint: rendered === desired ? hint : "地図を読み込んでいます…"};
     },
-    clear() {closed = true; lines = []; if (timer) clearTimeout(timer);}
+    clear() {
+      closed = true; lines = [];
+      if (timer) clearTimeout(timer);
+      document.removeEventListener?.("visibilitychange", refresh);
+    }
   };
 }
 

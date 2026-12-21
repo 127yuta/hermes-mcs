@@ -34,18 +34,19 @@ def background(db, bounds):
     limit = max(2, min(MAX_LINES, 3 * MAX_LINES * stride ** 2 // count))
     groups = []
     partial = stride > 1
+    # At street scale the visible portion can be much smaller than one grid cell.
+    # Do not let off-screen arterial roads consume the cell's entire drawing budget.
+    window = (east * SCALE, west * SCALE, north * SCALE, south * SCALE)
     for x in range(x0 - 1, x1 + 2, stride):
         for y in range(y0 - 1, y1 + 2, stride):
-            rows = db.execute("SELECT kind, ax, ay, bx, by FROM lines WHERE cell=? ORDER BY kind LIMIT ?",
-                              (x * 10000 + y, limit + 1)).fetchall()
+            rows = db.execute("SELECT kind, ax, ay, bx, by FROM lines WHERE cell=? "
+                              "AND min(ax,bx)<=? AND max(ax,bx)>=? AND min(ay,by)<=? AND max(ay,by)>=? "
+                              "ORDER BY kind LIMIT ?", (x * 10000 + y, *window, limit + 1)).fetchall()
             if len(rows) > limit:
                 partial = True
                 rows.pop()
-            visible = [(kind, _point(a, b), _point(c, d)) for kind, a, b, c, d in rows
-                       if min(a, c) <= east * SCALE and max(a, c) >= west * SCALE
-                       and min(b, d) <= north * SCALE and max(b, d) >= south * SCALE]
-            if visible:
-                groups.append(visible[::-1])
+            if rows:
+                groups.append([(kind, _point(a, b), _point(c, d)) for kind, a, b, c, d in reversed(rows)])
     lines = []
     while groups:
         for group in groups:

@@ -1,10 +1,12 @@
 """公開地図の線と自動車用の有向道路を、患者情報を含まない新しい地域ファイルにまとめる。"""
 from contextlib import closing
 import math
-import sqlite3
+import os
 
 import homecare_osm as osm
 from homecare_map_source import MapError, check_space
+import homecare_store as store
+from safe_io import create_exclusive
 
 SCALE = osm.SCALE
 CELL = SCALE // 100  # one hundredth of a degree
@@ -175,12 +177,16 @@ class Builder:
     def restriction(self, tags, members):
         if set(tags.get(b"except", b"").split(b";")).intersection((b"motorcar", b"motor_vehicle", b"vehicle")):
             return
-        rule = next((tags[k] for k in (b"restriction:motorcar", b"restriction:motor_vehicle", b"restriction")
-                     if k in tags), b"")
-        if not rule and b"restriction:conditional" not in tags:
+        keys = (b"restriction:motorcar", b"restriction:motor_vehicle", b"restriction:vehicle", b"restriction")
+        rule = next((tags[k] for k in keys if k in tags), b"")
+        if any(key + b":conditional" in tags for key in keys):
+            rule = b""  # time-dependent restrictions cannot be certified from a static snapshot
+        elif not rule:
             return
         sources = [mid for role, mid, kind in members if role == b"from" and kind == 1]
         destinations = [mid for role, mid, kind in members if role == b"to" and kind == 1]
+        if len(sources) * len(destinations) * len(members) > 100_000:
+            raise MapError("size")
         for role, mid, kind in members:
             if role != b"via":
                 continue
@@ -197,12 +203,15 @@ class Builder:
 
 def build(path, center, radius, load, report):
     """Construct and validate a fresh private SQLite file. Never open a downloaded database."""
-    with closing(sqlite3.connect(path)) as db:
+    # Reserve the name exclusively. The shared opener verifies the empty file
+    # before any writes and refuses a ledger or snapshot from another source.
+    os.close(create_exclusive(path))
+    with closing(store.connect(path, (), migrate=False)) as db:
         db.execute("PRAGMA journal_mode=OFF")  # the uncommitted staging file is always disposable
-        db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA cache_size=-32000")
         db.execute(f"PRAGMA max_page_count={MAX_BYTES // db.execute('PRAGMA page_size').fetchone()[0]}")
         db.executescript(_SCHEMA)
+        db.execute("BEGIN")
         builder = Builder(db, center, radius)
         for stream in load():
             osm.read(stream, builder, report)
@@ -217,6 +226,6 @@ def build(path, center, radius, load, report):
         if not lines:
             raise MapError("empty")
         db.commit()
-        if db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+        if db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
             raise MapError("format")
         return lines, arcs

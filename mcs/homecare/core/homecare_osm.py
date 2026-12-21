@@ -11,6 +11,7 @@ from homecare_map_source import MIB, MapError
 SCALE = 10_000_000
 MAX_BLOCK = 32 * MIB
 MAX_NODES = 24_000_000
+MAX_FIELDS = 262_144
 _FEATURES = {b"OsmSchema-V0.6", b"DenseNodes", b"Sort.Type_then_ID"}
 _DRAW = (b"highway", b"railway", b"waterway")
 _ACCESS = (b"motorcar", b"motor_vehicle", b"vehicle", b"access")
@@ -28,8 +29,12 @@ def _varint(data, start):
 
 def _fields(data):
     """OSM-binary fileformat.proto and osmformat.proto use varint and length-delimited fields."""
-    i = 0
+    i = count = 0
     while i < len(data):
+        # Tiny repeated fields can take substantially more space as Python objects than on disk.
+        count += 1
+        if count > MAX_FIELDS:
+            raise MapError("size")
         field, i = _varint(data, i)
         if field < 8 or field & 7 not in (0, 2):
             raise MapError("format")
@@ -169,6 +174,8 @@ def _relation(row, strings, nodes, builder):
     tags = _tags(row, strings)
     if not tags.get(b"type", b"").startswith(b"restriction"):
         return
+    if len(row[10]) > 65536:
+        raise MapError("size")
     members = [(strings[role], mid, kind) for role, mid, kind in
                zip(_packed(row[8]), _deltas(row[9]), _packed(row[10]), strict=True)]
     if any(role == b"via" and (kind == 1 or nodes.point(mid)) for role, mid, kind in members):
