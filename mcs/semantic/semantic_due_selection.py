@@ -1074,12 +1074,16 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                     'SELECT j.* FROM fetch_jobs j WHERE j.job_id=? '
                     f"AND j.kind IN ({marks}) AND j.state='pending' "
                     'AND (j.next_try<=? OR j.reason_code IS ?) '
+                    # A parked hand-over names work only a local lane can restart;
+                    # selecting it here again would keep moving that lane's wait an hour ahead.
+                    'AND j.reason_code IS NOT ? '
                     'AND json_valid(j.payload) AND ' + current_meta_pred('j.payload') + ' '
                     'AND (? IS NULL OR j.project_id IN (SELECT value FROM json_each(?))) '
                     'AND ' + cloud_policy.history_scope_target_sql('j.message_id') + ' '
                     'AND j.project_id NOT IN (SELECT value FROM json_each(?)) '
                     'AND (? IS NULL OR j.project_id IN (SELECT value FROM json_each(?)))',
                     (job_id, *kinds, time.time(), semantic_transport.WORKER_WAIT_REASON,
+                     semantic_transport.HANDOVER_REFUSED_REASON,
                      json.dumps(settings['project_ids']) if settings['project_ids'] is not None else None,
                      json.dumps(settings['project_ids']), json.dumps(settings['exclude_project_ids']),
                      json.dumps(semantic_scope) if semantic_scope is not None else None,

@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "クラウドで終えられない意味解析をローカルで最初からやり直す",
+  "summary": "クラウドで作った途中結果があるためローカルへ引き継げず待ち続けていた意味解析は、同じ入力の支払い済み要求を会計記録に残したまま終了させ、出所を確認できるローカルの途中結果だけを使って最初から処理し直します。結果が届いていない可能性のある要求が残る場合は、従来どおり待って置き換えません。",
+  "upgrade": "追加操作は不要です。クラウドの利用設定や費用上限は変わりません。すでに `cloud_handover_refused` で待っている意味解析も、待機時刻後の再評価で条件を満たせばローカル処理へ進みます。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "クラウドで作った途中結果や、出所を確認できない途中結果にローカルの結果を継ぎ足さない条件は変わりません。",
+    "入力全体を終えた会計記録には `supersede_reason=cloud_input_restart` を残し、予約額・確定額の集計は変えません。",
+    "ローカルでしかやり直せない保留をクラウド専用の周回で選び直さないため、同じ保留がクラウド側で繰り返し先送りされません。",
+    "品質修復の要求が失敗しただけでは、済んでいる入力の支払い済み要求を入力再起動の対象にしません。"
+  ],
+  "refs": [
+    "mcs/llm/cloud_request_guard.py",
+    "mcs/llm/cloud_inference.py",
+    "mcs/semantic/semantic_transport.py",
+    "mcs/semantic/semantic_due_selection.py",
+    "docs/guides/CLOUD_LLM.md"
+  ]
+}

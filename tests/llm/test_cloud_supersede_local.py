@@ -115,6 +115,11 @@ def test_supersede_rejects_other_routes(ledger, monkeypatch):
     with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):
         cloud_request_guard.guard_local_fallback(ledger, route="synthetic_route", project_id=1, message_id=1,
             unit_key="synthetic-unit", request_factory=_factory(route="reextract"), allow_supersede=True)
+    ledger.db.execute("BEGIN IMMEDIATE")
+    with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):
+        cloud_request_guard.supersede_local_tx(ledger, route="reextract", project_id=1, message_id=None,
+            unit_key="synthetic-unit", request_factory=_factory(route="reextract"), restart_input=True)
+    ledger.db.rollback()
     # LP4: a reextract unit without a message (an attachment page) uses the
     # same replacement guard; semantic member units still require theirs.
     ledger.db.execute("BEGIN IMMEDIATE")

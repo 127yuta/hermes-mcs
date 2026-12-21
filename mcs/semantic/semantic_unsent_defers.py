@@ -125,7 +125,8 @@ _HEALTH_SQL = (
 # （reason_code=cloud_handover_refused）。メンバーにクラウドで作った途中のチャンク
 # （または出所を確かめられないローカルモデルのチャンク）が残る、または別の要求が
 # まだそのメンバーを持つ場合で、ローカルの結果をクラウドの途中結果に継ぎ足さない
-# ための拒否（semantic_job_processor.local_fallback_allowed）。自動では解けない。
+# ための拒否（semantic_job_processor.local_fallback_allowed）。同じ入力のクラウド要求が
+# 終了済みと確認できたものは、次のローカル処理で最初からやり直す。
 _HANDOVER_SQL = ("SELECT COUNT(*) FROM fetch_jobs WHERE kind='semantic' AND state='pending' "
                  "AND reason_code=?")
 

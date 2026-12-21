@@ -5,6 +5,7 @@ and an idle cloud selection is not rebuilt on every pass.
 
 Synthetic fixtures and temp DB only; the provider's HTTP boundary or the
 transport is stubbed and never reached for the held members."""
+import json
 import time
 
 import pytest
@@ -16,7 +17,7 @@ import semantic_job_processor
 import semantic_runtime as runtime
 import semantic_transport as transport
 from semantic_cloud_testkit import cloud as cloud, direct as direct, snapshot as snapshot
-from semantic_testkit import _cfg, _ledger, _llm, _message, _patient
+from semantic_testkit import _cfg, _ledger, _llm, _llm_v2, _message, _patient
 from test_cloud_response_recovery import legacy_cloud_routes
 from test_free_defer_backoff import (_HELD, _TAIL, _cloud_drain, _cloud_lane, _job, _job_id,
                                      _processor, _row, _run, jobs_db as jobs_db)
@@ -65,6 +66,84 @@ def test_local_refusal_after_an_ended_request_parks_instead_of_waiting_for_the_w
     assert refused.value.unsent is True and refused.value.parked is True
     assert refused.value.worker_wait is False
     assert not local and not calls
+
+
+def test_a_member_superseded_during_one_pass_restarts_locally_on_the_next(cloud):
+    """The pass that ends a cloud request has already read the cloud chunk cache,
+    so it still refuses the fallback; the next pass chooses local before that read."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    _member_reservation(led, cfg, job, 'synthetic member prompt', age=STALE_AGE)
+    local = []
+
+    def answer(prompt, timeout=None):
+        local.append(prompt)
+        return '{"facts": []}'
+
+    with pytest.raises(runtime.LLMNotSent, match='cloud_fallback_unavailable'):
+        _chat(led, cfg, job, 'synthetic member prompt', answer, True)
+    assert not local
+    with transport.inference_targets('synthetic-gen'), legacy_cloud_routes():
+        with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, direct,
+                                         local_fallback=answer,
+                                         fallback_current=lambda mid: False) as chat:
+            transport.set_inference_target(2)
+            assert transport.inference_provider() == 'local'
+            assert chat('synthetic member prompt') == '{"facts": []}'
+    assert local == ['synthetic member prompt'] and not calls
+
+
+def test_a_local_restart_redoes_an_unproven_cached_chunk(cloud):
+    """The restart may resume positively proven local chunks, but never a legacy
+    or unproven local-model row: that row is exactly what the provenance gate
+    could not distinguish from a cloud-produced prefix."""
+    import semantic_extraction
+    import semantic_store
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    bundle = semantic_store.thread_bundle(led.db, 1, 1, [1, 2])
+    member = next(item for item in bundle['members'] if item['message_id'] == 2)
+
+    def baseline(prompt):
+        transport._record_inference('local')
+        return _llm_v2(prompt)
+
+    semantic_extraction.extract_facts_v2(
+        baseline, member, ledger=led, project_id=1,
+        source_fingerprint=bundle['source_fingerprint'])
+    chunks = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND message_id=2",
+                            (semantic_extraction.KIND_CHUNK_V2,)).fetchall()
+    assert len(chunks) == 1
+    meta = json.loads(chunks[0]['meta'])
+    meta.pop('provider_provenance', None)
+    with led.db:
+        led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                       (json.dumps(meta), chunks[0]['artifact_id']))
+
+    _member_reservation(led, cfg, job, 'synthetic member prompt', age=STALE_AGE)
+    with pytest.raises(runtime.LLMNotSent, match='cloud_fallback_unavailable'):
+        _chat(led, cfg, job, 'synthetic member prompt', lambda p, timeout=None: '{"facts": []}', True)
+
+    restarted = []
+
+    def answer(prompt, timeout=None):
+        restarted.append(prompt)
+        transport._record_inference('local')
+        return _llm_v2(prompt)
+
+    with transport.inference_targets('synthetic-gen'), legacy_cloud_routes():
+        with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, direct,
+                                         local_fallback=answer,
+                                         fallback_current=lambda mid: False) as chat:
+            transport.set_inference_target(2)
+            result = semantic_extraction.extract_facts_v2(
+                chat, member, ledger=led, project_id=1,
+                source_fingerprint=bundle['source_fingerprint'])
+    assert restarted
+    assert result['producer_evidence'] == {'providers': ['local'], 'complete': True}
+    assert led.db.execute("SELECT count(*) FROM artifacts WHERE kind=? AND message_id=2",
+                          (semantic_extraction.KIND_CHUNK_V2,)).fetchone()[0] == 2
+    assert not calls
 
 
 @pytest.mark.parametrize('cloud_only', [False, True])
@@ -336,6 +415,20 @@ def test_worker_wait_hand_over_is_selected_while_ranked_rows_remain(cloud, monke
     assert job['job_id'] in [row['job_id'] for row in _select(led, 10.0)]
     assert semantic_due_selection._cloud_selection_progress is progress
     assert not calls
+
+
+def test_cloud_selection_leaves_a_parked_handover_to_the_local_lane(cloud, monkeypatch):
+    """A hand-over the cloud worker cannot answer is not selected again from
+    its reason-code wait; the local lane owns the restart after that wait."""
+    led, _, job, calls = cloud
+    snapshot(led)
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET reason_code=?, next_try=0 WHERE job_id=?",
+                       (transport.HANDOVER_REFUSED_REASON, job['job_id']))
+    _clock(monkeypatch)
+    assert _select(led, 10.0) == []
+    assert not calls
+
 
 @pytest.mark.parametrize('arrival', [True, False])
 def test_a_new_arrival_is_never_parked(jobs_db, monkeypatch, arrival):

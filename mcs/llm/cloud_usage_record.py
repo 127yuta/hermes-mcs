@@ -43,6 +43,8 @@ SUPERSEDE_REASONS = frozenset({
     "account_stopped",        # the provider's account stop latched the circuit until a person
                               # resumes it (owner decision 2026-12-03)
     "cloud_lost",             # the key is permanently absent or the cloud period expired (LP4)
+    "cloud_input_restart",    # a settled sibling of an unfinishable semantic input: the member
+                              # starts over locally while the paid receipt stays recorded
 })
 # Routes whose unit local work replaces whole (owner decision 2026-12-03): a paid answer local
 # validation rejected is never sent again under the same prompt, whatever the output bound, model

@@ -10,6 +10,7 @@ import pytest
 import anthropic_client
 import anthropic_errors
 import cloud_usage_accounting
+import cloud_usage_record
 import cloud_circuit
 import semantic_runtime as runtime
 import semantic_transport as transport
@@ -194,12 +195,13 @@ def _answer_200(text):
         'usage': {'input_tokens': 10, 'output_tokens': 10}}).encode()
 
 
-def _chunks(led, cfg, job, local_fallback, prompts):
+def _chunks(led, cfg, job, local_fallback, prompts, *, fallback_current=None):
     outcomes = []
     with transport.inference_targets('synthetic-gen'):
         with legacy_cloud_routes():
             with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, direct,
-                                             local_fallback=local_fallback) as chat:
+                                             local_fallback=local_fallback,
+                                             fallback_current=fallback_current) as chat:
                 transport.set_inference_target(2)
                 for prompt in prompts:
                     try:
@@ -226,6 +228,10 @@ def _paid_first_chunk_then_credit_stop(led, cfg, job, monkeypatch):
     return calls, credit
 
 
+def _prefix_blocked(mid):
+    return False
+
+
 def _recording_fallback():
     local = []
 
@@ -243,6 +249,177 @@ def test_a_member_with_a_paid_first_chunk_stays_held_during_the_stop(cloud, monk
     fallback, local = _recording_fallback()
     held = _chunks(led, cfg, job, fallback, [CHUNK_TWO])
     assert held[0][0] == 'not_sent' and local == [] and len(calls) == 2, held
+    assert not rows(led, 'cloud_usage_disposition')
+
+
+def test_a_member_with_a_paid_first_chunk_restarts_locally_after_the_stop(cloud, monkeypatch):
+    """When the chunk-prefix gate proves ordinary fallback unsafe, the stop ends
+    every settled request of that member input; the next pass starts locally
+    instead of either stitching onto the paid prefix or waiting forever."""
+    led, cfg, job, _ = cloud
+    calls, _ = _paid_first_chunk_then_credit_stop(led, cfg, job, monkeypatch)
+    fallback, local = _recording_fallback()
+    prefix_blocked = _prefix_blocked
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 2, held
+    dispositions = rows(led, 'cloud_usage_disposition')
+    assert len(dispositions) == 2
+    restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=prefix_blocked)
+    assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO]
+    assert len(calls) == 2 and len(rows(led, 'cloud_usage_disposition')) == 2
+
+
+def _lose_chunk_result(led, index, *, aged=False):
+    """Leave one chunk exactly as a crash did: its reservation kept, its result never written."""
+    reservations = led.db.execute(
+        "SELECT artifact_id,meta FROM artifacts WHERE kind='cloud_usage_reserve' ORDER BY artifact_id").fetchall()
+    results = led.db.execute(
+        "SELECT artifact_id,meta FROM artifacts WHERE kind='cloud_usage_result' ORDER BY artifact_id").fetchall()
+    reservation = json.loads(reservations[index]['meta'])
+    victim, = [row for row in results
+               if json.loads(row['meta'])['reservation_id'] == reservation['reservation_id']]
+    with led.db:
+        led.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (victim['artifact_id'],))
+        if aged:
+            led.db.execute("UPDATE artifacts SET created_at=? WHERE artifact_id=?",
+                           (time.time() - 3000, reservations[index]['artifact_id']))
+
+
+def _lose_the_second_chunk_result(led):
+    _lose_chunk_result(led, 1, aged=True)
+
+
+def test_a_stale_missing_chunk_restarts_the_whole_input_without_an_account_stop(cloud):
+    """A crash after chunk one's paid answer and during chunk two is not an account stop.
+    Once the missing send is too old to land, the same input is abandoned as one unit:
+    the paid prefix is never stitched to local output, while its receipts stay in the ledger."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO])
+    assert first == [('returned', '{"facts": []}'), ('returned', '{"facts": []}')]
+    _lose_the_second_chunk_result(led)
+    fallback, local = _recording_fallback()
+    prefix_blocked = _prefix_blocked
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 2, held
+    dispositions = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    assert len(dispositions) == 2
+    assert {row['disposition'] for row in dispositions} == {'superseded_local'}
+    assert {row['supersede_reason'] for row in dispositions} == {
+        'result_missing_stale', 'cloud_input_restart'}
+    restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=prefix_blocked)
+    assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO]
+    assert len(calls) == 2
+
+
+def _repair_chunks(led, cfg, job, local_fallback, prompts, *, fallback_current=None):
+    outcomes = []
+    with transport.inference_targets('synthetic-gen'):
+        with legacy_cloud_routes():
+            with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, direct,
+                                             local_fallback=local_fallback,
+                                             fallback_current=fallback_current) as chat:
+                transport.set_inference_target(2)
+                with transport.quality_repair():
+                    for prompt in prompts:
+                        try:
+                            outcomes.append(('returned', chat(prompt)))
+                        except runtime.LLMNotSent as error:
+                            outcomes.append(('not_sent', str(error)))
+    return outcomes
+
+
+def test_a_billed_unresendable_failure_restarts_the_whole_input(cloud, monkeypatch):
+    """The trigger is the failed chunk's ordinary terminal verdict, not the
+    input-wide sibling sweep itself: a billed 4xx ends its own prompt, and only
+    then the settled prefix receives cloud_input_restart."""
+    led, cfg, job, _ = cloud
+    _member_targets(led, job)
+    calls = []
+    refusal_200 = (200, {}, json.dumps({
+        'model': anthropic_client.MODEL, 'stop_reason': 'refusal', 'content': [],
+        'usage': {'input_tokens': 10, 'output_tokens': 0}}).encode())
+
+    def request(self, method, body, timeout, **kw):
+        calls.append(body)
+        return refusal_200 if CHUNK_TWO in json.dumps(body) else _answer_200(CLOUD_ANSWER)
+
+    monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', request)
+    first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO])
+    assert len(calls) == 2 and len(rows(led, 'cloud_usage_result')) == 2, first
+    result_rows = led.db.execute("SELECT meta FROM artifacts WHERE kind='cloud_usage_result' "
+                                 "ORDER BY artifact_id").fetchall()
+    assert json.loads(result_rows[1]['meta'])['contract_error_detail'] == 'refusal'
+    fallback, local = _recording_fallback()
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 2, held
+    dispositions = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    assert len(dispositions) == 2
+    assert {row['supersede_reason'] for row in dispositions} == {'resend_refused', 'cloud_input_restart'}
+    restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO]
+    assert len(calls) == 2
+
+
+def test_a_quality_repair_failure_does_not_retire_the_paid_base_input(cloud):
+    """A repair is optional refinement work. Even when its own stale request is
+    replaced, the completed base chunk receipt is not swept into an input restart."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    assert _chunks(led, cfg, job, None, [CHUNK_ONE]) == [('returned', '{"facts": []}')]
+    assert _repair_chunks(led, cfg, job, None, [CHUNK_TWO])[0][0] == 'returned'
+    _lose_chunk_result(led, 1, aged=True)
+    fallback, local = _recording_fallback()
+    held = _repair_chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 2, held
+    assert [json.loads(row['meta'])['supersede_reason']
+            for row in rows(led, 'cloud_usage_disposition')] == ['result_missing_stale']
+    held = _repair_chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 2, held
+    assert len(rows(led, 'cloud_usage_disposition')) == 1
+
+
+def test_an_already_partly_superseded_input_finishes_the_restart(cloud):
+    """The parked members that predate the input-wide rule keep their old receipt.
+    When the member is retried, that ended chunk is enough proof that the cloud input
+    can never complete, so its settled siblings are ended instead of owning it forever."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO])
+    assert len(first) == 2 and all(item[0] == 'returned' for item in first)
+    reservations = led.db.execute(
+        "SELECT artifact_id,meta FROM artifacts WHERE kind='cloud_usage_reserve' ORDER BY artifact_id").fetchall()
+    _lose_chunk_result(led, 1, aged=True)
+    ended = json.loads(reservations[1]['meta'])
+    with led.db:
+        led.db.execute('BEGIN IMMEDIATE')
+        cloud_usage_record.record_disposition_tx(
+            led, ended, 'superseded_local', reason='result_missing_stale')
+    fallback, local = _recording_fallback()
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 2, held
+    dispositions = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    assert len(dispositions) == 2
+    assert {row['supersede_reason'] for row in dispositions} == {
+        'result_missing_stale', 'cloud_input_restart'}
+    restarted = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=_prefix_blocked)
+    assert restarted == [('returned', LOCAL_ANSWER)] and local == [CHUNK_TWO]
+    assert len(calls) == 2
+
+
+def test_a_young_missing_sibling_blocks_the_input_restart(cloud):
+    """The input-wide abandonment never discards a send that may still land:
+    one young missing sibling keeps every receipt untouched."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    three = 'synthetic member chunk three'
+    first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO, three])
+    assert len(first) == 3 and all(item[0] == 'returned' for item in first)
+    _lose_chunk_result(led, 1, aged=True)
+    _lose_chunk_result(led, 2)
+    fallback, local = _recording_fallback()
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO], fallback_current=lambda mid: False)
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 3, held
     assert not rows(led, 'cloud_usage_disposition')
 
 

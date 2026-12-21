@@ -442,6 +442,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         provider = None
 
     switched = set()
+    restart_selected = set()
     possibly_sent_targets = set()
     send_capabilities = cloud_send_capabilities(cfg_dict)
 
@@ -501,6 +502,22 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             off_reason=cloud_loss if reserved else None, progress=True, history=True)
         return reserved and decision.keeps_cloud
 
+    def restart_ready(mid):
+        # A superseded request ends the cloud input for good. Only a member
+        # selected in this state may ignore the partial-cloud provenance gate:
+        # the choice then precedes the chunk-cache read, so the local pass starts
+        # from the chunks it can actually use instead of joining the cloud prefix.
+        return cloud_request_guard.member_restart_ready(
+            ledger.db, route="semantic_backlog", project_id=job["project_id"], target_id=mid,
+            identity=current_unit_identity(mid))
+
+    def prefix_refused(mid):
+        # Input-wide abandonment is for the base backlog chunks. A quality
+        # repair is an optional refinement of a completed input, so its refusal
+        # must not retire the otherwise usable paid base receipts.
+        return (_inference_purpose.get() == 'backlog'
+                and fallback_current is not None and not fallback_current(mid))
+
     def member_unbound(mid):
         # The closed-route member may take the existing local() only when its
         # non-ownership is proven in one snapshot: a valid tally, the unit's
@@ -515,8 +532,15 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     def stays_local(mid):
         return switch_key(mid) in switched and not target_owned(mid)
 
+    def restart_active(mid):
+        return switch_key(mid) in restart_selected and restart_ready(mid)
+
     def member_dispatch():
         mid = target_id()
+        if local_fallback is not None and restart_ready(mid):
+            restart_selected.add(switch_key(mid))
+            _job_model.set(None)
+            return
         if stays_local(mid) or (not send_capable() and member_unbound(mid)):
             _job_model.set(None)
             return
@@ -553,15 +577,20 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             raise error
         return result
 
-    def local_open(mid, *, sent=None):
+    def local_open(mid, *, sent=None, for_restart=False):
         # local()'s gate apart from whether this lane runs the local model: nothing this
         # pass may have sent (``sent`` overrides the set), no request still owning the
         # member, its non-ownership proven on a closed route, no persisted cloud prefix.
+        # A restart is the one deliberate exception to the prefix check: once the paid
+        # input is ended, member_dispatch fixes the local producer before the cache read
+        # and provider-scoped cache reuse never joins that prefix. ``for_restart`` is the
+        # same prospective judgement inside the transaction that writes those receipts.
         # Read-only on ledger.db, so it can also judge inside the replacement transaction.
         sent = mid in possibly_sent_targets if sent is None else sent
+        restart = restart_active(mid) or for_restart
         return not (sent or target_owned(mid)
                     or (not send_capable() and not member_unbound(mid))
-                    or fallback_current is not None and not fallback_current(mid))
+                    or (fallback_current is not None and not fallback_current(mid) and not restart))
 
     def local(prompt, timeout, *, ended=False, max_tokens=None):
         nonlocal switched
@@ -576,6 +605,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
 
     def chat(prompt, timeout=None, max_tokens=None):
         mid = target_id()
+        if restart_active(mid):
+            return local(prompt, timeout, max_tokens=max_tokens)
         if stays_local(mid):
             if not local_open(mid):
                 raise local_refused(mid)
@@ -628,7 +659,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             # An account stop or terminal cloud loss ends a request only for a member a
             # local lane can take over; judged as it stands once the request ended.
             ended = reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(
-                provider, local_admits=lambda: local_open(provider.message_id, sent=held_before))
+                provider, local_admits=lambda: local_open(provider.message_id, sent=held_before, for_restart=True),
+                restart_input=prefix_refused(provider.message_id))
             if ended:
                 # The member's own paid history ended this request for good (missing past
                 # the stale threshold, or a failure never sent again): its rows now carry
@@ -690,7 +722,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # the job: stage it so one member's hold cannot stop siblings.
                 owned = target_owned(provider.message_id)
                 if (owned and local_fallback is not None and cloud_inference.supersede_refused(
-                        provider, local_admits=lambda: local_open(provider.message_id))):
+                        provider, local_admits=lambda: local_open(provider.message_id, for_restart=True),
+                        restart_input=prefix_refused(provider.message_id))):
                     # An account stop or terminal cloud loss ends the member's own requests
                     # with superseded_local receipts and local work answers.
                     # A member local work cannot take over (a kept cloud chunk, another live
