@@ -150,7 +150,8 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
             "busy": busy, "day": day, "staff": staff_id, "total": len(rows),
             "map_version": visit_map.map_version(items, office, region)}
     if draft:
-        data.update(items=items, sources={r["visit_id"]: r for r in rows}, draft=draft)
+        data.update(items=items, sources={r["visit_id"]: r for r in rows}, draft=draft,
+                    planned_count=homecare_availability.planned_count(db, staff_id, day))
     return data
 
 

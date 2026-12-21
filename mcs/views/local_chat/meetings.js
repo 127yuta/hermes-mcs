@@ -47,7 +47,7 @@ function initMeetingTravel(box) {
     {min: "0", max: "1439", step: "1", placeholder: "0", inputMode: "numeric"});
 }
 // A meeting reserves time independently of a visit proposal. It never creates a visit or contacts the patient.
-function scheduleConference(date, staffId, reload) {
+function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   const patient = scheduledPatientPicker("対象の患者", {activeOnly: false});
   const kind = pickList(Object.entries(hc.meta.meeting_kinds));
   const start = el("input", null, "", {type: "time"}), end = el("input", null, "", {type: "time"});
@@ -80,7 +80,8 @@ function scheduleConference(date, staffId, reload) {
       review: {title: "会議の予定を登録しますか", fields: [patientRef(row), ["会議", hc.meta.meeting_kinds[values.kind]],
         ["日時", longDay(date) + " " + start.value + "〜" + end.value], ["場所", values.place || "未入力"],
         ["移動時間", meetingTravelText(values) || "追加なし"], ["出席する職員", staff.map(staffLabel).join("、")]],
-        description: "出席する職員の訪問可能な時間から、この枠を除きます。", accept: "会議を登録"},
+        description: "出席する職員の訪問可能な時間から、この枠を除きます。" +
+          (inRoute ? "登録後は予定を読み直します。まだ反映していないルート案と用件は保存されません。" : ""), accept: "会議を登録"},
       saved: "会議の予定を登録しました。", verify: data => Number.isSafeInteger(data.record?.meeting_id)});
   };
   return box;

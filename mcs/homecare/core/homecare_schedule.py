@@ -217,12 +217,28 @@ def timed_stops(rows):
 def booked_minutes(db, staff_id, day, *, excluding=(), include_done=False):
     """Return occupied times only, even for staff bookings outside the current patient's scope."""
     rows = db.execute(
-        "SELECT v.visit_id,v.start_time,v.planned_minutes,v.round_id,r.facility_id FROM visits v "
+        "SELECT v.visit_id,v.start_time,v.planned_minutes,v.round_id,r.facility_id,"
+        "v.actual_start_time,v.actual_end_time,v.actual_end_next_day FROM visits v "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT +
         " WHERE v.staff_id=? AND v.visit_date=? AND (v.status='planned' OR (? AND v.status='done'))"
-        " AND v.start_time IS NOT NULL ORDER BY v.start_time,v.visit_id", (staff_id, day, include_done))
-    booked = (dict(row) for row in rows if row["visit_id"] not in excluding)
-    return [(start, end) for start, end, _ in timed_stops(booked)]
+        " AND (v.start_time IS NOT NULL OR v.actual_start_time IS NOT NULL) ORDER BY v.start_time,v.visit_id",
+        (staff_id, day, include_done))
+    booked, actual = [], []
+    for row in rows:
+        if row["visit_id"] in excluding:
+            continue
+        if row["actual_start_time"]:
+            start = _minutes_of(row["actual_start_time"])
+            end = _minutes_of(row["actual_end_time"]) if row["actual_end_time"] else start + duration(dict(row))
+            actual.append((start, 1440 if row["actual_end_next_day"] else end))
+        else:
+            booked.append(dict(row))
+    if include_done:
+        for row in db.execute(
+                "SELECT actual_end_time FROM visits WHERE staff_id=? AND visit_date=date(?,'-1 day') "
+                "AND status='done' AND actual_end_next_day=1", (staff_id, day)):
+            actual.append((0, _minutes_of(row["actual_end_time"])))
+    return actual + [(start, end) for start, end, _ in timed_stops(booked)]
 
 
 def _meeting_windows(db, staff_id, day):

@@ -9449,6 +9449,21 @@ async function checkRouteStaffRace() {
   if (run("typeof routeNeedText") === "function") {
     assert.doesNotMatch(run('routeNeedText({runout: "2026-11-27", preferred_weekdays: ""})'), /曜/);
     assert.match(run('routeNeedText({runout: "2026-11-27", preferred_weekdays: "0,3"})'), /月木曜/);
+    const checks = [
+      {patient_id: 12}, {patient_id: 12, visit_id: 9, can_prioritize: true},
+      {patient_id: 12, visit_id: 10, can_prioritize: false}, {patient_id: 13, visit_id: 11, can_prioritize: true}
+    ].map(row => ({row, input: {checked: !row.visit_id}}));
+    const choose = run("prioritizeRouteVisit");
+    choose(checks, 12, 0);
+    assert.deepEqual(checks.map(item => item.input.checked), [false, true, false, false],
+      "an urgent visit must not also assign errands for the same patient");
+    assert.equal(checks[0].input.disabled, true);
+    choose(checks, 13, 12);
+    assert.deepEqual(checks.map(item => item.input.checked), [false, false, false, true]);
+    assert.equal(checks[0].input.disabled, false);
+    choose(checks, 0, 13);
+    assert.ok(checks.every(item => !item.input.checked));
+    assert.equal(run('meetingTravelText({travel_before:15, travel_after:10})'), "会議前 15分・会議後 10分");
   }
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
   const route = run('routeCard("2026-11-27")', sandbox), form = route.card.querySelector("form"), select = route.card.querySelector("select"), result = route.card.querySelector(".route-result");

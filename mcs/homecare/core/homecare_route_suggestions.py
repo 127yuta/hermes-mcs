@@ -13,7 +13,7 @@ from homecare_route import MAX_STOPS
 from mcs_util import positive
 
 _FIELDS = candidates.FIELDS | {"patient_ids", "unassigned_ids", "urgent_patient_id", "urgent_minutes",
-                                "substitute_for", "from_visit", "flexible", "options", "activities"}
+                                "substitute_for", "suggested_from", "from_visit", "flexible", "options", "activities"}
 
 
 def _ids(body, field):
@@ -96,6 +96,8 @@ def _prepare(db, body, ctx, now):
     other = body.get("substitute_for")
     if other is not None and (not positive(other) or other == staff or not ids):
         raise ValueError("bad_request")
+    if "suggested_from" in body and (not other or not records.calendar_date(body["suggested_from"])):
+        raise ValueError("bad_request")
     if visible is not None and not set(ids) <= visible:
         raise ValueError("project_not_allowed")
     if body.get("urgent_patient_id") in ids:
@@ -108,6 +110,19 @@ def _prepare(db, body, ctx, now):
     selected = candidates.team(db, rules["role"], other or staff, ids) if ids else {}
     if not set(ids) <= selected.keys():
         raise store.Conflict("version_conflict")
+    if other:
+        # Re-evaluate the original week, including the primary's other days. An old substitute
+        # choice must not survive a change of roster, leave or availability during confirmation.
+        primary = {key: val for key, val in body.items() if key in candidates.FIELDS}
+        primary.update(staff=other, date=body.get("suggested_from", day))
+        if day not in candidates._dates(primary["date"]):
+            raise ValueError("bad_request")
+        if primary["date"] < now.date().isoformat():
+            raise store.Conflict("version_conflict")
+        offered = {row["patient_id"] for row in candidates._candidates(db, primary, ctx, now)["items"]
+                   if row.get("alternative") == {"staff_id": staff, "day": day}}
+        if not set(ids) <= offered:
+            raise store.Conflict("version_conflict")
     needs = rules["needs"](db, ids)
     existing = candidates.upcoming(db, ids, now.date().isoformat(), "9999-12-31") if ids else {}
     for pid in ids:
@@ -146,7 +161,7 @@ def _inputs(db, body, ctx, settings, now):
     if previous:
         data["start_point"] = previous["position"]
     # Scope and staff, historic visit versions, care-team assignments and computed needs all matter.
-    data["version"] = visit_map.version((data["version"], draft["team"], draft["needs"], previous,
+    data["version"] = visit_map.version((data["version"], data["planned_count"], draft["team"], draft["needs"], previous,
                                          draft["urgent"], draft["flexible"], draft["buffer"], body.get("substitute_for")))
     return data
 
@@ -186,11 +201,13 @@ def _review(data, controls, result, body):
         patient = data["sources"][row["visit_id"]]
         row.update(patient_name=patient["patient_name"], patient_id=patient["patient_id"], kind=patient["kind"],
                    start_time=patient["start_time"], time_confirmed=patient["time_confirmed"])
-    blocked = any(row["visit_id"] == data["draft"]["urgent"]
+    requested = set(body.get("unassigned_ids", ())) | {data["draft"]["urgent"]}
+    blocked = any(row["visit_id"] in requested
                   or row["visit_id"] > 0 and row["reason"] != "started"
                   or row["visit_id"] < 0 and row["start_time"] for row in result["excluded"])
+    added = sum(not row["assigned"] for row in changes)
     result.update(changes=changes, can_apply=bool(operations) and not blocked, blocked=blocked,
-                  over_target=result["placed"] > data["work"]["daily_target"])
+                  over_target=data["planned_count"] + added > data["work"]["daily_target"])
     # The digest binds the exact operation, including unchanged appointments and ordered travel.
     result["review"] = visit_map.version((data["version"], controls["mode"], controls["start"], controls["end"],
                                          controls["rest"], controls["lunch"], body.get("substitute_for"), changes,

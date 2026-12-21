@@ -50,6 +50,15 @@ function routeCandidatesList(data, selectDay, substitute) {
   return {box, checks};
 }
 
+function prioritizeRouteVisit(checks, patient, previous) {
+  for (const {input, row} of checks) {
+    if (patient && !previous) input.checked = false;
+    const same = patient === row.patient_id;
+    input.disabled = same && !row.visit_id;
+    if (row.can_prioritize && (same || previous === row.patient_id)) input.checked = same;
+  }
+}
+
 function routeUrgentPicker(changed) {
   const minutes = el("input", null, "", {type: "number", value: 60, min: 1, max: 600, disabled: true, inputMode: "numeric"});
   const summary = el("summary", "緊急訪問を追加");
@@ -149,6 +158,7 @@ async function reverseRoute(row, data) {
     return el("li", [visitIdentity(item), visitWhen(item), label].join("　"));
   });
   return {op: "visit-batch.revert", body: {id: row.batch_id, expected_digest: plan.digest},
+    verify: data => data.record?.batch?.batch_id === row.batch_id && data.record.reverted?.length === count,
     review: {title: "訪問予定を" + count + "件元に戻しますか", fields: [["反映日時", postTime(row.at)], ["担当", staffLabel(data.staff_id)]],
       controls: [el("ul", null, "visit-review-list", lines)], accept: count + "件を元に戻す"},
     saved: "訪問予定を" + count + "件元に戻しました。"};
@@ -273,14 +283,7 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
     const invalidate = () => {make.disabled = false; clearResult();};
     const activities = routeActivityPicker(data, invalidate);
     const picker = !substitute && routeUrgentPicker(patient => {
-      if (patient && !urgent) {
-        for (const {input} of list.checks) input.checked = false;
-      }
-      for (const {input, row} of list.checks) {
-        const same = patient === row.patient_id;
-        input.disabled = same && !row.visit_id;
-        if (same) input.checked = Boolean(row.visit_id);
-      }
+      prioritizeRouteVisit(list.checks, patient, urgent);
       flexible.checked = Boolean(patient);
       urgent = patient;
       make.textContent = patient ? "緊急訪問を含めて再計算" : "ルートを提案";
@@ -301,8 +304,8 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
       }));
       inputs.append(el("h4", "先に確保する時間"), fixed);
     }
-    inputs.append(scheduleConference(data.date, data.staff_id, reload), controls);
-    controls.oninput = invalidate;
+    inputs.append(scheduleConference(data.date, data.staff_id, reload, {inRoute: true}), controls);
+    controls.oninput = controls.onchange = invalidate;
     controls.onsubmit = event => {event.preventDefault(); return calculate();};
     async function calculate(extra = {}) {
       if (!active() || make.disabled || !activities.ready() || !controls.reportValidity()) return;
@@ -311,6 +314,7 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
       if (substitute) {
         request.patient_ids.push(substitute.row.patient_id);
         request.substitute_for = substitute.primary;
+        request.suggested_from = substitute.day;
       }
       for (const {input, row} of list.checks) {
         if (!input.checked || input.disabled) continue;

@@ -3,6 +3,7 @@ from datetime import datetime
 from unittest.mock import patch
 
 import homecare_absences as absences
+import homecare_availability as availability
 import homecare_local_route
 import homecare_meetings as meetings
 import homecare_notices as notices
@@ -152,21 +153,87 @@ class SuggestionTest(VisitMapCase):
         replacement = records.create(self.db, "staff", {"name": "合成 代行", "qualifications": ["pharmacy.pharmacist"]},
                                      actor=self.actor, registry=self.registry)["staff_id"]
         for day in (DAY, "2026-12-22"):
-            schedule.create(self.db, self.registry, {"event_date": day, "kind": "core.leave", "staff_id": self.actor,
-                                                      "all_day": True, "title": "合成"}, actor=self.actor)
+            event = schedule.create(self.db, self.registry, {"event_date": day, "kind": "core.leave", "staff_id": self.actor,
+                                                             "all_day": True, "title": "合成"}, actor=self.actor)
             item = self.request()["items"][0]
             if day == DAY:
+                first_leave = event
                 self.assertNotIn("alternative", item)
                 self.assertEqual(item["day"], "2026-12-22")
         self.assertIsNone(item["day"])
         self.assertEqual(item["alternative"], {"staff_id": replacement, "day": "2026-12-22"})
         self.save(self.a, NORTH)
-        args = {"staff": replacement, "date": "2026-12-22", "patient_ids": [self.a], "substitute_for": self.actor}
+        args = {"staff": replacement, "date": "2026-12-22", "patient_ids": [self.a], "substitute_for": self.actor,
+                "suggested_from": DAY}
         result = self.preview(**args)
         self.assertEqual(result["stops"][0]["arrival"], "10:00")
+        schedule.delete(self.db, first_leave["event_id"], expected_version=1, actor=self.actor)
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **args)
+        self.assertFalse(visits.for_day(self.db, args["date"]))
+        self.assertEqual(self.request()["items"][0]["day"], DAY)
+        schedule.create(self.db, self.registry, {"event_date": DAY, "kind": "core.leave", "staff_id": self.actor,
+                                                  "all_day": True, "title": "合成"}, actor=self.actor)
+        result = self.preview(**args)
         self.apply(result, **args)
         self.assertEqual(team.current(self.db, self.a)[0]["staff_id"], self.actor)
         self.assertEqual(visits.for_day(self.db, args["date"])[0]["staff_id"], replacement)
+
+    def test_completed_times_override_plans_and_overnight_work_occupies_the_next_morning(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        old = self.visit(self.a, "09:00", minutes=120)
+        visits.update(self.db, self.registry, old, {"status": "done", "actual_start_time": "09:01",
+                                                   "actual_end_time": "09:19"}, actor=self.actor, expected_version=1)
+        self.assertIsNone(self.request()["previous"])
+        self.now = self.now.replace(hour=9, minute=20)
+        self.assertEqual(self.request()["previous"]["visit_id"], old)
+        plan = self.preview(from_visit=old, urgent_patient_id=self.b, urgent_minutes=15)
+        self.assertEqual(plan["stops"][0]["arrival"], "09:27")
+        overnight = self.visit(self.a)
+        visits.update(self.db, self.registry, overnight, {"status": "done", "actual_start_time": "23:40",
+                      "actual_end_time": "09:40", "actual_end_next_day": True}, actor=self.actor, expected_version=1)
+        self.assertIsNone(self.request()["previous"])
+        self.assertEqual(schedule.booked_minutes(self.db, self.actor, "2026-12-22", include_done=True), [(0, 580)])
+        self.assertEqual(self.preview(date="2026-12-22", urgent_patient_id=self.b)["stops"][0]["arrival"], "09:52")
+
+    def test_prioritize_the_number_of_visits_over_one_long_optional_stop_and_allow_estimates(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        self.prefer(self.a, "09:00", "10:00")
+        tasks = [{"kind": "pharmacy.task.collection", "patient_id": self.a, "minutes": 50},
+                 {"kind": "pharmacy.task.collection", "patient_id": self.b, "minutes": 15},
+                 {"kind": "pharmacy.task.contract", "patient_id": self.b, "minutes": 20}]
+        result = self.preview(activities=tasks, options={"return_by": "10:17"})
+        self.assertEqual([row["patient_id"] for row in result["changes"]], [self.b, self.b])
+        self.assertEqual([row["patient_id"] for row in result["excluded"]], [self.a])
+        self.assertTrue(result["can_apply"])
+        estimate = self.preview(activities=tasks, options={"mode": "estimate"})
+        self.assertEqual(estimate["placed"], 3)
+        self.assertGreater(estimate["totals"]["distance_m"], 0)
+        self.assertTrue(all(leg["line"] is None for leg in estimate["legs"]))
+        self.assertEqual(estimate["legs"][0]["travel_seconds"], 300)
+
+    def test_staff_workload_includes_preceding_appointments_and_never_assigns_missed_visits(self):
+        self.assign(self.a)
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        with store.transaction(self.db):
+            availability.set_tx(self.db, self.actor, {**availability.DEFAULTS, "daily_target": 1},
+                                expected_version=0, actor=self.actor)
+        self.visit(self.a, "09:00", minutes=15)
+        earlier = self.visit(self.a, "09:30", minutes=15, staff=False)
+        visits.create(self.db, self.registry, {"patient_id": self.a, "kind": "pharmacy.task.collection",
+                      "visit_date": DAY, "start_time": "13:00", "planned_minutes": 10}, actor=self.actor)
+        self.now = self.now.replace(hour=10, minute=0)
+        self.assertEqual([r["can_prioritize"] for r in self.request()["unassigned"]], [True, False])
+        result = self.preview(urgent_patient_id=self.b)
+        self.assertTrue(result["over_target"])
+        self.assertTrue(result["can_apply"])
+        invalid = self.preview(urgent_patient_id=self.b, unassigned_ids=[earlier])
+        self.assertTrue(invalid["blocked"])
+        self.assertFalse(invalid["can_apply"])
+        self.assertIsNone(visits.visit(self.db, earlier)["staff_id"])
 
     def test_confirmed_slot_wait_walk_reserve_and_one_atomic_reversible_batch(self):
         self.assign(self.b)
