@@ -123,15 +123,21 @@ def test_directory_dates_match_next_planned_for_visible_patients():
     with closing(sqlite3.connect(":memory:")) as db:
         db.row_factory = sqlite3.Row
         db.execute("CREATE TABLE visits(visit_id INTEGER PRIMARY KEY, patient_id INTEGER, "
-                   "visit_date TEXT, start_time TEXT, status TEXT)")
+                   "visit_date TEXT, start_time TEXT, status TEXT, kind TEXT NOT NULL DEFAULT 'pharmacy.home_visit')")
         db.executemany("INSERT INTO visits(patient_id,visit_date,start_time,status) VALUES(?,?,?,?)", [
             (1, "2026-01-01", None, "planned"), (1, "2026-01-02", None, "planned"),
             (1, "2026-01-02", "09:00", "planned"), (2, "2026-01-02", None, "cancelled"),
             (2, "2026-01-03", None, "done"), (3, "2026-01-04", None, "planned"),
             (2001, "2026-01-05", None, "planned")])
+        db.executemany("INSERT INTO visits(patient_id,visit_date,start_time,status,kind) VALUES(?,?,?,'planned',?)", [
+            (1, "2026-01-02", "08:00", "pharmacy.task.collection"),
+            (2, "2026-01-03", None, "pharmacy.task.bereavement"),
+            (2001, "2026-01-03", "10:00", "pharmacy.task.contract")])
         today = "2026-01-02"
         planned = homecare_visits.next_planned(db, today)
         assert planned[1]["start_time"] == "09:00"
+        assert 2 not in planned
+        assert planned[2001]["visit_date"] == "2026-01-05"
         assert homecare_visits.next_planned_dates(db, today, []) == {}
         visible = [1, 2, *range(4, 2002)]
         assert homecare_visits.next_planned_dates(db, today, visible) == {
