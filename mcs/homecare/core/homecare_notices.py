@@ -80,10 +80,11 @@ def _module_rules(registry):
 
 
 def _module_notices(db, registry, today):
-    """Safely collect notices from enabled occupation modules' notices hooks."""
+    """Collect notices from occupation modules' hooks; a failed hook is named in the returned
+    ``unavailable`` instead of vanishing — zero notices and an unreadable module must never look alike."""
     if registry is None:
-        return []
-    out = []
+        return [], []
+    out, unavailable = [], []
     for module in getattr(registry, "modules", ()):
         if getattr(module, "name", None) == "core":
             continue
@@ -97,6 +98,7 @@ def _module_notices(db, registry, today):
         try:
             items = hook(db, today)
         except (sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError):
+            unavailable.append({"module": module.name, "label": getattr(module, "label", None) or module.name})
             continue
         if not isinstance(items, (list, tuple)):
             continue
@@ -136,11 +138,14 @@ def _module_notices(db, registry, today):
                 "label": label,
                 "notice_id": f"{module.name}:{rule}:{key}",
             })
-    return out
+    return out, unavailable
 
 
-def compute(db, registry=None, today=None):
-    """Every live notice of the ledger, computed in a fixed number of queries regardless of patient count."""
+def compute(db, registry=None, today=None, *, unavailable=None):
+    """Every live notice of the ledger, computed in a fixed number of queries regardless of patient count.
+
+    ``unavailable`` — a list, when given — collects the module hooks whose read failed, so every
+    surface can tell a partial answer apart from a whole one."""
     today = today or site_today()
     actives = {row["patient_id"]: row for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE status='active'").fetchall()}
@@ -150,7 +155,10 @@ def compute(db, registry=None, today=None):
         row["priority"] = rule["priority"]
         row["label"] = rule["label"]
         row["notice_id"] = f"{row['module']}:{row['rule']}:{row['key']}"
-    rows.extend(_module_notices(db, registry, today))
+    module_rows, failed = _module_notices(db, registry, today)
+    rows.extend(module_rows)
+    if unavailable is not None:
+        unavailable.extend(failed)
     return rows
 
 
@@ -168,8 +176,10 @@ def live_acks(db, today):
 def listing(db, registry, today, *, include_acked=False, patients=None):
     """Notices for the screen: live ones minus suppressed, with counts by weight.
 
-    ``patients`` limits the rows to those patients (None includes all, empty none) (#1206)."""
-    rows = compute(db, registry, today)
+    ``patients`` limits the rows to those patients (None includes all, empty none) (#1206).
+    A module whose read failed is named in ``unavailable`` — never folded into zero."""
+    failed = []
+    rows = compute(db, registry, today, unavailable=failed)
     if patients is not None:
         rows = [row for row in rows if row["patient_id"] in patients]
     acks = live_acks(db, today)
@@ -193,6 +203,8 @@ def listing(db, registry, today, *, include_acked=False, patients=None):
               "rules": rules}
     if include_acked:
         result["acked_items"] = acked
+    if failed:
+        result["unavailable"] = failed
     return result
 
 
@@ -262,12 +274,13 @@ def unack(db, ack_id, *, actor):
         return unack_tx(db, ack_id, actor=actor)
 
 
-def counts(db, registry, today, *, staff_id=None):
+def counts(db, registry, today, *, staff_id=None, unavailable=None):
     """Per-rule counts of the live notices: code, label, weight and number only — never a patient id or name.
 
     ``staff_id`` narrows the count to the patients of that staff member's open care-team rows (#686).
+    ``unavailable`` — a list, when given — collects the module hooks whose read failed.
     """
-    rows = compute(db, registry, today)
+    rows = compute(db, registry, today, unavailable=unavailable)
     acks = live_acks(db, today)
     if staff_id is not None:
         mine = {row["patient_id"] for row in db.execute(

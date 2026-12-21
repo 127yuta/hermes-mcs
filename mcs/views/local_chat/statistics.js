@@ -139,6 +139,7 @@ function overviewCards(data) {
     ["渡した記録がない発行先", observedCount(output.issued_without_handover)]];
   const count = [["未確認", countLink(notices.open, "件", "今日の画面でお知らせを確認する", () => setScreen("today", {focusNotices: true}))],
     ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
+  if (notices.unavailable) count.push(["取得できなかったモジュール", observedCount(notices.unavailable)]);
   return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), noNext, noTeam, stale]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
       el("h4", "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}, data.date),

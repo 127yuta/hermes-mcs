@@ -712,6 +712,11 @@ async function loadNotices(card, {showAcked = false, message = ""} = {}) {
     card.highCount?.(high.length);
     card.replaceChildren();
     const heading = el("h3", `台帳のお知らせ ${total}件`);
+    if (Array.isArray(data.unavailable) && data.unavailable.length) {
+      // A module's notices never arrived: the count above is partial, and zero was never observed.
+      const labels = [...new Set(data.unavailable.map(row => row.label))].join("・");
+      card.append(el("p", `${labels}のお知らせを取得できませんでした。件数は取得できた分だけです。`, "hc-caution", {role: "alert"}));
+    }
     const tools = el("div", null, "notice-toolbar", heading);
     if (message) card.append(el("p", message, "notice-result", {role: "status"}));
     card.append(tools);

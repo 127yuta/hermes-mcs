@@ -229,8 +229,12 @@ def _notice_stats(db, registry, today):
     """お知らせの未確認。見落としは確認の負担。お知らせは読取りのたびに計算される。"""
     import homecare_notices
     listing = homecare_notices.listing(db, registry, today.isoformat())
-    return {"open": len(listing["items"]), "high": listing["counts"]["high"],
-            "acked": listing["counts"]["acked"]}
+    out = {"open": len(listing["items"]), "high": listing["counts"]["high"],
+           "acked": listing["counts"]["acked"]}
+    if listing.get("unavailable"):
+        # The counts are partial: the screen must not read them as complete zeros.
+        out["unavailable"] = len(listing["unavailable"])
+    return out
 
 
 def _collab_stats(db, today, now_hhmm):

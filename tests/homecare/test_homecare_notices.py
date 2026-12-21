@@ -143,3 +143,43 @@ def test_counts_are_rule_aggregates_without_patients_and_follow_the_staff_scope(
     key = f"core:core.no_next_visit:patient:{patient}"
     notices.ack(db, {"notice_id": key, "until": "2099-12-31", "_registry": REGISTRY, "today": TODAY}, actor=actor)
     assert notices.counts(db, REGISTRY, TODAY, staff_id=actor) == []
+
+
+def test_a_failing_module_hook_is_named_instead_of_vanishing(db):
+    """#1208: a module hook that raises must surface as unavailable — never fold into zero notices."""
+    import sqlite3 as sqlite
+    from types import SimpleNamespace
+
+    def broken(conn, today):
+        raise sqlite.OperationalError("synthetic corruption")
+
+    module = SimpleNamespace(name="nursing", label="訪問看護", visit_kinds={}, notices={},
+                             api=SimpleNamespace(notices=broken), importers={})
+    registry = SimpleNamespace(modules=[module], visit_kinds={})
+    listed = notices.listing(db, registry, TODAY)
+    assert listed["items"] == [], "core のお知らせが無い合成台帳"
+    assert listed["unavailable"] == [{"module": "nursing", "label": "訪問看護"}], \
+        "失敗は0件と区別して名前つきで返る"
+
+    failed = []
+    notices.counts(db, registry, TODAY, unavailable=failed)
+    assert failed == listed["unavailable"], "counts でも同じ失敗が拾える"
+
+    # 0件と失敗は別物: フックが直れば unavailable は消える
+    module.api = SimpleNamespace(notices=lambda conn, today: [])
+    assert "unavailable" not in notices.listing(db, registry, TODAY)
+
+
+def test_a_working_module_hook_still_contributes_notices(db):
+    """#1208: the failure surfacing must not disturb modules whose hook answers normally."""
+    from types import SimpleNamespace
+    module = SimpleNamespace(
+        name="nursing", label="訪問看護", visit_kinds={},
+        notices={"nursing.no_visit_plan": {"label": "訪問計画がありません", "priority": "normal"}},
+        api=SimpleNamespace(notices=lambda conn, today: [
+            {"rule": "nursing.no_visit_plan", "patient_id": 1, "key": "patient:1"}]),
+        importers={})
+    registry = SimpleNamespace(modules=[module], visit_kinds={})
+    listed = notices.listing(db, registry, TODAY)
+    assert [row["rule"] for row in listed["items"]] == ["nursing.no_visit_plan"]
+    assert "unavailable" not in listed, "正常なモジュールで失敗の印は出ない"
