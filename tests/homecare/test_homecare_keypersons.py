@@ -205,7 +205,7 @@ def test_reordering_and_ending_check_the_reviewed_contacts(db):
     def post(action, expected, **body):
         return homecare_api.write(db, "keyperson." + action,
                                   {"actor": actor, "patient": patient, "expected_contacts": expected, **body},
-                                  registry=REGISTRY, allowed=set(), mcs_patients=list)
+                                  registry=REGISTRY, allowed=None, mcs_patients=list)
 
     initial = shown()
     one, two, three = [pair[0] for pair in initial["order"]]

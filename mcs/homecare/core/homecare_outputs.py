@@ -10,6 +10,7 @@ import time
 
 import homecare_facilities
 import homecare_keypersons
+import homecare_links
 import homecare_records as records
 import homecare_scope
 import homecare_store
@@ -101,8 +102,11 @@ def _clean(body):
     return report, fmt, fieldset, selected, encoding, _expected_visits(body)
 
 
-def _daily_rows(db, registry, scope, *, actor, expected_visits=None):
-    patients = homecare_scope.visit_filter(db, scope.get("patient_scope", "all"), actor=actor)
+def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=None):
+    # A restricted launch prints only the patients inside its scope, as its day list shows them (#1206).
+    patients = homecare_links.compose_scope(homecare_links.in_scope_patient_ids(db, allowed),
+                                            homecare_scope.visit_filter(db, scope.get("patient_scope", "all"),
+                                                                        actor=actor))
     params = [scope["date"]]
     staff = ""
     if scope["staff_id"] is not None:
@@ -165,14 +169,16 @@ def record_output(db, actor, report, scope, fmt, fieldset, row_count):
                        fmt, fieldset, row_count)).lastrowid
 
 
-def output(db, registry, body, *, actor):
-    """One registered report after writing its output record: CSV bytes, or the rows the screen prints."""
+def output(db, registry, body, *, actor, allowed=None):
+    """One registered report after writing its output record: CSV bytes, or the rows the screen prints.
+
+    ``allowed`` is the launch scope; a restricted launch outputs only its own patients' rows."""
     report, fmt, fieldset, scope, encoding, expected_visits = _clean(body)
     columns = FIELDSETS[fieldset]
     title = REPORTS[report]["label"]
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
-        rows = _daily_rows(db, registry, scope, actor=actor, expected_visits=expected_visits)
+        rows = _daily_rows(db, registry, scope, actor=actor, expected_visits=expected_visits, allowed=allowed)
         if fmt == "csv":
             data = _csv(rows, columns, fieldset, encoding)
             mime = "text/csv; charset=" + ("utf-8" if encoding == "utf-8-sig" else "shift_jis")

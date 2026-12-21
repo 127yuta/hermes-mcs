@@ -50,7 +50,7 @@ def test_visit_memo_compare_and_read_back(db):
 
     def post(previous):
         return homecare_api.write(db, "visit_memo.add", {**base, "expected_memo_id": previous},
-                                  registry=REGISTRY, allowed=set(), mcs_patients=list)["record"]
+                                  registry=REGISTRY, allowed=None, mcs_patients=list)["record"]
 
     def read(owner):
         return homecare_api.read(db, "visits", {"patient": str(owner), "visit": str(visit_id)},

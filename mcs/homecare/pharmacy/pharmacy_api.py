@@ -697,42 +697,20 @@ _WRITE_ROW_REFS = {
 _OFFICE_WIDE_WRITES = frozenset({"source.merge", "source.unmerge", "source.backfill"})
 
 
-def _lenient_id(value):
-    """The id if it parses as a record id, else None; malformed ids are the domain's own validation answer."""
-    try:
-        return _id(value)
-    except (ValueError, TypeError):
-        return None
-
-
 def _require_write_scope(db, op, body, allowed):
     """Refuse a write that targets a patient outside the launch scope with ``project_not_allowed`` (#1206).
 
-    The write mirror of the reads' central guard: direct keys (``patient``/``patient_id`` in the body or
-    its ``values``, plus the building pair's ``patient_a``/``patient_b``) are checked in one scan, and
-    record-id references resolve their row's patient through ``require_row_patient_scope`` before the
-    handler runs — however the rest of the request is shaped. Ids that are missing or malformed are
-    skipped here; the endpoint's own validation answers those. The whole office (``allowed`` None) is
-    never refused, and reference-data ops (drug adoption, usage presets) carry no patient key at all."""
+    The shared write guard ``homecare_links.require_write_scope`` checks the direct keys and this op's
+    record-id references; the building pair's ``patient_a``/``patient_b`` are checked beside it. The whole
+    office (``allowed`` None) is never refused, and reference-data ops (drug adoption, usage presets)
+    carry no patient key at all."""
     if allowed is None or not isinstance(body, dict):
         return
     if op in _OFFICE_WIDE_WRITES:
         raise ValueError("project_not_allowed")
-    homecare_links.require_params_in_scope(db, allowed, body)
-    values = body.get("values")
-    if isinstance(values, dict):
-        homecare_links.require_params_in_scope(db, allowed, values)
+    homecare_links.require_write_scope(db, allowed, body, _WRITE_ROW_REFS.get(op, ()))
     for key in ("patient_a", "patient_b"):
-        patient_id = _lenient_id(body.get(key))
-        if patient_id is not None:
-            homecare_links.require_patient_scope(db, patient_id, allowed)
-    for key, table, column, nested in _WRITE_ROW_REFS.get(op, ()):
-        source = values if nested else body
-        if not isinstance(source, dict):
-            continue
-        row_id = _lenient_id(source.get(key))
-        if row_id is not None:
-            homecare_links.require_row_patient_scope(db, table, column, row_id, allowed)
+        homecare_links.require_params_in_scope(db, allowed, {"patient": body.get(key)})
 
 
 def _check_episode_body(body, *fields):

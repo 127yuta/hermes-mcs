@@ -19,6 +19,7 @@ from safe_io import read_regular_nofollow
 from homecare_records import clock_time, require_actor
 from homecare_store import audit, transaction
 from homecare_facilities import RESIDENT_ON
+import homecare_links
 import homecare_locations as locations
 import homecare_rounds
 import homecare_scope
@@ -276,18 +277,20 @@ def _locate_stops(db, grouped, homes, *, fetch):
     return stops
 
 
-def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all", fetch=_fetch):
+def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all", fetch=_fetch, allowed=None):
     """The day's planned visits in driving order from the starting address and back, with arrival estimates.
 
     A booked time is a window the route must meet. Visits without a usable address, and visits the route cannot
     reach in their window, are listed apart, never guessed into the route. Jobs carry positions, not ledger IDs.
+    A restricted launch (``allowed``) plans only the visits of its own patients, so no other address is sent.
     """
     if settings is None:
         raise ValueError("route_unavailable")
     require_actor(db, actor)
     if staff_id is not None and not positive(staff_id):
         raise ValueError("bad_request")
-    patients = homecare_scope.visit_filter(db, patient_scope, actor=actor)
+    patients = homecare_links.compose_scope(homecare_links.in_scope_patient_ids(db, allowed),
+                                            homecare_scope.visit_filter(db, patient_scope, actor=actor))
     day = [row for row in visits.for_day(db, visit_date)
            if row["status"] == "planned" and (staff_id is None or row["staff_id"] == staff_id)
            and (patients is None or row["patient_id"] in patients)]

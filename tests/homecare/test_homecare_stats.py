@@ -118,7 +118,7 @@ def test_memos_reduce_the_missing_count(world):
     before = homecare_api.read(db, "stats", {"day": day}, registry=REGISTRY, mcs_patients=list)
     assert before["records"]["memo_missing"] == 1
     homecare_api.write(db, "visit_memo.add", {"actor": actor, "visit": visit["visit_id"], "body": "合成のメモ"},
-                       registry=REGISTRY, allowed=set(), mcs_patients=list)
+                       registry=REGISTRY, allowed=None, mcs_patients=list)
     after = homecare_api.read(db, "stats", {"day": day}, registry=REGISTRY, mcs_patients=list)
     assert after["records"]["memo_missing"] == 0
     assert after["records"]["memo_written"] == 1

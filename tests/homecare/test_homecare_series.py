@@ -154,7 +154,7 @@ def test_series_update_keeps_kind_and_staff_consistent_through_generation_and_au
 
     def write(op, **fields):
         return homecare_api.write(db, "series." + op, {"actor": actor, **fields}, registry=REGISTRY,
-                                  allowed=set(), mcs_patients=list)["record"]
+                                  allowed=None, mcs_patients=list)["record"]
 
     made = write("create", values={"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                    **_weekly(first), "end_date": first})
@@ -257,7 +257,7 @@ def test_review_matches_same_day_absence_exception_and_stop(db, world):
 
     def post(action, **fields):
         return homecare_api.write(db, "series." + action, {"actor": actor, **fields},
-                                  registry=REGISTRY, allowed=set(), mcs_patients=list)["record"]
+                                  registry=REGISTRY, allowed=None, mcs_patients=list)["record"]
 
     values = {"patient_id": pid, "kind": "pharmacy.home_visit", **_weekly(day(0)), "end_date": day(15)}
     first = dates()

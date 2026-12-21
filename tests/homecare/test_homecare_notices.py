@@ -119,11 +119,11 @@ def test_api_routes_round_trip(db):
     read = homecare_api.read(db, "notices", {}, registry=REGISTRY, mcs_patients=[])
     assert any(row["notice_id"] == key for row in read["items"])
     written = homecare_api.write(db, "notice.ack",
-                                 {"actor": actor, "values": {"notice_id": key, "until": "2099-12-31"}}, registry=REGISTRY, allowed=set(), mcs_patients=[])
+                                 {"actor": actor, "values": {"notice_id": key, "until": "2099-12-31"}}, registry=REGISTRY, allowed=None, mcs_patients=[])
     assert written["record"]["notice_key"] == key
     read = homecare_api.read(db, "notices", {"acked": "1"}, registry=REGISTRY, mcs_patients=[])
     assert read["items"] == [] and read["counts"]["acked"] == 1
-    homecare_api.write(db, "notice.unack", {"actor": actor, "id": written["record"]["ack_id"]}, registry=REGISTRY, allowed=set(), mcs_patients=[])
+    homecare_api.write(db, "notice.unack", {"actor": actor, "id": written["record"]["ack_id"]}, registry=REGISTRY, allowed=None, mcs_patients=[])
     assert any(row["notice_id"] == key for row in homecare_api.read(db, "notices", {}, registry=REGISTRY,
                                                                     mcs_patients=[])["items"])
 

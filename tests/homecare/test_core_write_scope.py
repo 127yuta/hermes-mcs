@@ -1,0 +1,201 @@
+"""#1206: a core write, a printed day list or a route plan never reaches a patient outside the launch
+scope, while the whole office (allowed=None) keeps every existing behavior — fully synthetic."""
+from contextlib import closing
+import json
+import sqlite3
+import urllib.parse
+
+import pytest
+
+import homecare_api
+import homecare_catalog
+import homecare_conditions as conditions
+import homecare_files
+import homecare_keypersons as keypersons
+import homecare_links as links
+import homecare_records as records
+import homecare_route as route
+import homecare_store
+import homecare_visits as visits
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+DAY = "2026-06-10"
+
+
+def _jpeg():
+    """A minimal synthetic JPEG accepted by the file store."""
+    out = bytearray(b"\xff\xd8")
+    out += b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    sos = b"\x01\x01\x00\x00\x3f\x00"
+    out += b"\xff\xda" + (len(sos) + 2).to_bytes(2, "big") + sos
+    out += b"\x11\x22\x33\xff\x00\x44\xff\xd9"
+    return bytes(out)
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                           actor=None, registry=REGISTRY)["staff_id"]
+    patients = {}
+    for key, name, address in (("inside", "合成 中", "合成市中1-1"), ("outside", "合成 外", "合成市外2-2"),
+                               ("unlinked", "合成 無", "合成市無3-3")):
+        patients[key] = records.create(db, "patient", {"name": name, "phone": "000", "address": address},
+                                       actor=actor, registry=REGISTRY)["patient_id"]
+    links.link(db, patients["inside"], 11, actor=actor)
+    links.link(db, patients["outside"], 12, actor=actor)
+    yield db, actor, patients
+    db.close()
+
+
+def _write(db, op, body, allowed):
+    return homecare_api.write(db, op, body, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: [])
+
+
+def _visit(db, actor, pid, start_time="10:00"):
+    return visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                        "visit_date": DAY, "start_time": start_time}, actor=actor)
+
+
+def test_every_core_write_op_is_placed_in_exactly_one_scope_group():
+    """A new op has to decide how its patient is found before it can be registered."""
+    groups = [set(homecare_api._LINK_WRITES), set(homecare_api._WRITE_ROW_REFS),
+              set(homecare_api._DIRECT_OR_NO_PATIENT_WRITES)]
+    assert set().union(*groups) == set(homecare_api.WRITES)
+    assert sum(len(group) for group in groups) == len(homecare_api.WRITES)
+
+
+def test_direct_patient_writes_are_refused_outside_the_scope(world):
+    db, actor, p = world
+    for target in (p["outside"], p["unlinked"]):
+        for op, body in (
+                ("condition.create", {"patient": target, "values": {"name": "合成疾患", "source": "other"}}),
+                ("allergy.create", {"patient": target, "values": {"kind": "allergy", "cause": "合成薬"}}),
+                ("allergy.none", {"patient": target, "kind": "allergy", "confirmed_on": DAY}),
+                ("keyperson.create", {"patient": target, "values": {"name": "合成 家族"}}),
+                ("visit.create", {"values": {"patient_id": target, "kind": "pharmacy.home_visit", "visit_date": DAY}}),
+                ("message.create", {"values": {"channel": "patient", "patient_id": target, "body": "合成"}}),
+                ("task.create", {"values": {"title": "合成", "patient_id": target}})):
+            with pytest.raises(ValueError, match="project_not_allowed"):
+                _write(db, op, {"actor": actor, **body}, {11})
+    assert not db.execute("SELECT 1 FROM patient_conditions").fetchone()
+    assert not db.execute("SELECT 1 FROM patient_allergies").fetchone()
+    assert not db.execute("SELECT 1 FROM patient_keypersons").fetchone()
+    assert not db.execute("SELECT 1 FROM visits").fetchone()
+    # 範囲内の患者と、事業所全体の起動では従来どおり書ける
+    _write(db, "condition.create", {"actor": actor, "patient": p["inside"],
+                                    "values": {"name": "合成疾患", "source": "other"}}, {11})
+    _write(db, "condition.create", {"actor": actor, "patient": p["outside"],
+                                    "values": {"name": "合成疾患", "source": "other"}}, None)
+    assert db.execute("SELECT count(*) FROM patient_conditions").fetchone()[0] == 2
+
+
+def test_writes_through_a_record_id_are_refused_outside_the_scope(world):
+    db, actor, p = world
+    out = p["outside"]
+    condition = conditions.create_condition(db, out, {"name": "合成疾患", "source": "other"}, actor=actor)
+    allergy = conditions.create_allergy(db, out, {"kind": "allergy", "cause": "合成薬", "source": "other"},
+                                        actor=actor)
+    keyperson = keypersons.create(db, out, {"name": "合成 家族"}, actor=actor)
+    file = homecare_files.add(db, {"patient_id": out, "kind": "document", "title": "合成書類"}, _jpeg(), actor=actor)
+    visit = _visit(db, actor, out)
+    patient = records.get(db, "patient", out)
+    refused = (
+        ("patient.update", {"id": out, "expected_version": patient["version"], "values": {"phone": "111"}}),
+        ("condition.update", {"id": condition["condition_id"], "expected_version": condition["version"],
+                              "values": {"name": "合成変更"}}),
+        ("condition.end", {"id": condition["condition_id"], "expected_version": condition["version"],
+                           "ended_on": DAY}),
+        ("allergy.update", {"id": allergy["allergy_id"], "expected_version": allergy["version"],
+                            "values": {"cause": "合成変更"}}),
+        ("allergy.end", {"id": allergy["allergy_id"], "expected_version": allergy["version"]}),
+        ("keyperson.update", {"id": keyperson["keyperson_id"], "expected_version": keyperson["version"],
+                              "values": {"name": "合成 変更"}}),
+        ("keyperson.deactivate", {"id": keyperson["keyperson_id"], "expected_version": keyperson["version"]}),
+        ("file.withdraw", {"id": file["file_id"]}),
+        ("visit_memo.add", {"visit": visit["visit_id"], "body": "合成メモ"}),
+    )
+    before = db.execute("SELECT max(event_id) FROM audit_events").fetchone()[0]
+    for op, body in refused:
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _write(db, op, {"actor": actor, **body}, {11})
+    assert db.execute("SELECT max(event_id) FROM audit_events").fetchone()[0] == before, "何も書かれない"
+    assert records.get(db, "patient", out)["phone"] == "000"
+    # 事業所全体の起動では従来どおり変えられる
+    _write(db, "patient.update", {"actor": actor, "id": out, "expected_version": patient["version"],
+                                  "values": {"phone": "111"}}, None)
+    _write(db, "file.withdraw", {"actor": actor, "id": file["file_id"]}, None)
+    assert records.get(db, "patient", out)["phone"] == "111"
+
+
+def test_scope_check_holds_the_write_lock_until_the_write(world, tmp_path, monkeypatch):
+    """範囲の確認と書込みを1つのトランザクションで行い、その間に連携解除などの別の書込みを挟ませない。"""
+    db, actor, p = world
+    raced = []
+    checked = links.require_params_in_scope
+
+    def check_then_race(db_, allowed, params):
+        checked(db_, allowed, params)
+        with closing(sqlite3.connect(tmp_path / "homecare.db", timeout=0)) as other:
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("ROLLBACK")
+                raced.append("interleaved")
+            except sqlite3.OperationalError:
+                raced.append("blocked")
+
+    monkeypatch.setattr(links, "require_params_in_scope", check_then_race)
+    _write(db, "condition.create", {"actor": actor, "patient": p["inside"],
+                                    "values": {"name": "合成疾患", "source": "other"}}, {11})
+    assert raced and set(raced) == {"blocked"}
+    assert not db.in_transaction
+
+
+def test_daily_output_prints_only_the_launch_scope(world):
+    db, actor, p = world
+    for pid in (p["inside"], p["outside"]):
+        _visit(db, actor, pid)
+    body = {"actor": actor, "report": "daily-visits", "format": "print", "scope": {"date": DAY}}
+    restricted = _write(db, "output", dict(body), {11})
+    assert restricted["count"] == 1 and restricted["rows"][0][1] == "合成 中"
+    csv_answer = _write(db, "output", {**body, "format": "csv"}, {11})
+    assert "合成 外" not in csv_answer.data.decode("utf-8-sig")
+    assert _write(db, "output", dict(body), None)["count"] == 2
+
+
+def test_route_plan_sends_no_address_of_a_patient_outside_the_scope(world):
+    db, actor, p = world
+    for pid in (p["inside"], p["outside"]):
+        _visit(db, actor, pid)
+    asked = []
+
+    def fetch(request):
+        if "msearch.gsi.go.jp" in request.full_url:
+            asked.append(urllib.parse.unquote(request.full_url))
+            return [{"geometry": {"coordinates": [139.0, 35.0]}}]
+        body = json.loads(request.data.decode())
+        steps = [{"type": "job", "id": job["id"], "arrival": 10 * 3600, "waiting_time": 0, "duration": 0}
+                 for job in body["jobs"]]
+        return {"routes": [{"steps": steps}]}
+
+    class Settings:
+        key, origin, depart = "synthetic-key-0000", "合成市起点1-1", 9 * 3600
+
+    planned = route.plan(db, Settings(), DAY, actor=actor, fetch=fetch, allowed={11})
+    assert sum(stop["visits"] for stop in planned["stops"]) == 1
+    assert any("合成市中" in url for url in asked)
+    assert not any("合成市外" in url for url in asked)
+
+
+def test_route_plan_op_passes_the_launch_scope_and_stays_outside_a_transaction(world, monkeypatch):
+    db, actor, _ = world
+    seen = {}
+
+    def plan(db_, settings, visit_date, **kwargs):
+        seen.update(kwargs, in_transaction=db_.in_transaction)
+        return {"stops": []}
+
+    monkeypatch.setattr(route, "plan", plan)
+    _write(db, "route.plan", {"actor": actor, "date": DAY}, {11})
+    assert seen["allowed"] == {11} and seen["in_transaction"] is False
+    assert homecare_api.WRITES["route.plan"]["transactional"] is False

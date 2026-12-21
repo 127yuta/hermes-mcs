@@ -1380,16 +1380,122 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
                                         route_settings=route_settings, followup_items=followup_items,
                                         actor_context=actor_context, room_posts=room_posts,
                                         professional_posts=professional_posts)
-        if body.get("request_key") is not None and op in homecare_write_requests.OPS:
-            return homecare_write_requests.once(db, op, body, lambda clean: spec["handler"](db, clean, op, ctx),
-                                                staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
-        return spec["handler"](db, body, op, ctx)
+
+        def run():
+            if body.get("request_key") is not None and op in homecare_write_requests.OPS:
+                return homecare_write_requests.once(db, op, body, lambda clean: spec["handler"](db, clean, op, ctx),
+                                                    staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
+            return spec["handler"](db, body, op, ctx)
+
+        if allowed is None or op in _LINK_WRITES:
+            return run()
+        if not spec["transactional"]:
+            _require_write_scope(db, op, body, allowed)
+            return run()
+        # A restricted launch checks the scope in the write's own transaction; the handler's transaction joins
+        # it, so an unlink committed between the check and the write cannot let the write reach that patient.
+        with transaction(db):
+            _require_write_scope(db, op, body, allowed)
+            answer = run()
+            if op not in _NEW_PATIENT_WRITES:
+                _require_answer_scope(db, answer, allowed)
+            return answer
     module, _, sub_op = op.partition("/")
     if sub_op:
         api = registry.module(module).api
         return api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
                          staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
     raise ValueError("bad_request")
+
+
+# ---- write-side launch scope (#1206): no core write reaches a patient outside the launch scope ----
+
+# The linking workflow names a patient that is not yet inside any room of the scope; its handlers answer
+# the scope themselves (the room must be inside it), like the reads' ``subject="self"`` routes.
+_LINK_WRITES = frozenset({"link", "unlink", "link.bulk"})
+
+# A create of a new ledger patient: the patient is linked to a room only afterwards, so its answer is not
+# checked against the scope.
+_NEW_PATIENT_WRITES = frozenset({"patient.create"})
+
+# Writes that name their patient indirectly, through a record id: ``op -> ((key, table, column, nested), ...)``,
+# resolved with ``links.require_row_patient_scope``. Tables and columns are fixed literals, never request input.
+_MEETING = (("id", "patient_meetings", "meeting_id", False),)
+_SUGGESTION = (("id", "suggestions", "suggestion_id", False),)
+_CONDITION = (("id", "patient_conditions", "condition_id", False),)
+_ALLERGY = (("id", "patient_allergies", "allergy_id", False),)
+_KEYPERSON = (("id", "patient_keypersons", "keyperson_id", False),)
+_ROUND = (("id", "visits", "round_id", False),)
+_ABSENCE = (("id", "patient_absences", "absence_id", False),)
+_RESIDENCY = (("id", "patient_residencies", "residency_id", False),)
+_SERIES = (("id", "visit_series", "series_id", False),)
+_MESSAGE = (("message_id", "tenant_messages", "message_id", False),)
+_TASK = (("task_id", "tenant_tasks", "task_id", False),)
+_WRITE_ROW_REFS = {
+    "meeting.update": _MEETING, "meeting.transfer-discharge": _MEETING,
+    "meeting.transfer-first-visit": _MEETING, "meeting.answer-document": _MEETING,
+    "suggestion.accept": _SUGGESTION, "suggestion.reject": _SUGGESTION,
+    "external-visit.update": (("id", "external_visits", "external_id", False),),
+    "patient-organization.end": (("id", "patient_organizations", "link_id", False),),
+    "series.update": _SERIES, "series.stop": _SERIES, "series.generate": _SERIES,
+    "round.update": _ROUND, "round.add": _ROUND, "round.complete": _ROUND, "round.cancel": _ROUND,
+    "absence.update": _ABSENCE, "absence.end": _ABSENCE, "absence.cancel-visits": _ABSENCE,
+    "visit-batch.revert": (("id", "visit_batch_items JOIN visits USING(visit_id)", "visit_batch_items.batch_id",
+                            False),),
+    "residency.update": _RESIDENCY, "residency.end": _RESIDENCY,
+    "condition.update": _CONDITION, "condition.end": _CONDITION, "condition.set-primary": _CONDITION,
+    "allergy.update": _ALLERGY, "allergy.end": _ALLERGY,
+    "keyperson.update": _KEYPERSON, "keyperson.deactivate": _KEYPERSON,
+    "visit_memo.add": (("visit", "visits", "visit_id", False),),
+    "file.withdraw": (("id", "patient_files", "file_id", False),),
+    "notice.unack": (("id", "notice_acks", "ack_id", False),),
+    "visit.update": (("id", "visits", "visit_id", False),),
+    "patient.update": (("id", "patients", "patient_id", False),),
+    "team.end": (("assignment", "care_team", "assignment_id", False),),
+    "message.update": _MESSAGE, "message.react": _MESSAGE, "message.resolve": _MESSAGE,
+    "message.ack": _MESSAGE, "message.pin": _MESSAGE, "message.archive": _MESSAGE,
+    "task.update": _TASK, "task.toggle-check": _TASK, "task.comment": _TASK,
+}
+
+# Every other op names its patient directly (``patient``/``patient_id``/``patient_ids`` in the body or its
+# ``values``), answers its own scope (documents, notifications, check decisions) or touches no patient at all
+# (staff, sessions, settings, facilities and organizations). The list is exhaustive so that a new op has to
+# be placed in one of the three groups.
+_DIRECT_OR_NO_PATIENT_WRITES = frozenset({
+    "meeting.create", "visit-suggestions.generate", "suggestion.propose", "visit-proposal.confirm",
+    "external-visit.create", "patient-preferences.update", "organization.create", "organization.update",
+    "organization-contact.create", "organization-contact.update", "patient-organization.link",
+    "patient-professional.link", "patient-professional.end", "monthly-review.mark", "handover.record",
+    "handover.reverse", "recipient-schedule.issue", "check.dismiss", "check.restore", "statistics.favorite",
+    "availability.update", "series.create", "settings.update", "route.plan", "facility.create", "facility.update",
+    "facility.import", "facility-unit.create", "unit.update", "facility-contact.create", "facility-contact.update",
+    "round.create", "absence.start", "residency.start", "followup.mark", "condition.create", "allergy.create",
+    "allergy.none", "keyperson.create", "keyperson.reorder", "notice.ack", "visit.create", "output",
+    "staff-event.create", "staff-event.update", "staff-event.delete", "staff.create", "patient.create",
+    "staff.update", "identity.create", "identity.end", "duty.create", "duty.end", "session.signout",
+    "session.revoke_staff", "session.revoke", "passkey.revoke", "team.assign", "notification.read",
+    "notification.mark-unread", "notification.read-all", "notification.dismiss", "notification.undismiss",
+    "notification.snooze", "notification.snooze-ack", "bookmark.toggle", "notification-prefs.update",
+    "message.create", "task.create", "task.bulk-update",
+})
+
+
+def _require_write_scope(db, op, body, allowed):
+    """Refuse a core write whose target patient is outside the launch scope with ``project_not_allowed``."""
+    links.require_write_scope(db, allowed, body, _WRITE_ROW_REFS.get(op, ()))
+
+
+def _require_answer_scope(db, answer, allowed):
+    """The saved record's own patients must be in scope too: a create whose patient the domain derives (the
+    residents a round picks) cannot reach past the scope. Runs in the write's transaction, so a refusal
+    rolls the write back."""
+    record = answer.get("record") if isinstance(answer, dict) else None
+    if not isinstance(record, dict):
+        return
+    links.require_patient_scope(db, record.get("patient_id"), allowed)
+    for visit in record.get("visits") or ():
+        if isinstance(visit, dict):
+            links.require_patient_scope(db, visit.get("patient_id"), allowed)
 
 
 # ---- write op handlers: one function per op, gathered in WRITES below (#933) ----
@@ -1446,7 +1552,8 @@ def _write_visit_suggestions_generate(db, body, op, ctx):
     if not records.calendar_date(upto):
         raise records.InvalidFields(["upto_day"])
     with transaction(db):
-        patients = homecare_scope.visit_filter(db, body.get("scope", "all"), actor=actor)
+        patients = links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
+                                       homecare_scope.visit_filter(db, body.get("scope", "all"), actor=actor))
         return post_suggestions.generate(db, ctx.registry, upto_day=upto, room_posts=ctx.room_posts,
                                          actor=actor, patient_ids=patients)
 
@@ -1459,8 +1566,8 @@ def _check_suggestion_patient(db, body, actor, row, allowed):
         if project is not None and (type(project) is not int or project not in allowed):
             raise homecare_store.Conflict("version_conflict")
     patient = row["patient_id"]
-    # 書込み側の起動範囲は #1206 項目4（所有者の設計判断待ち）— ここでは従来どおり表示フィルタの検査だけを行う
-    _check_proposal_scope(db, body, [patient], None)
+    # 候補の患者も起動範囲の中だけ（#1206）。表示フィルタ（all/mine/施設）の検査も続けて行う
+    _check_proposal_scope(db, body, [patient], allowed)
     if body.get("patient_version") is not None:
         current = db.execute("SELECT version FROM patients WHERE patient_id=?", (patient,)).fetchone()
         if not current or current["version"] != body["patient_version"]:
@@ -1549,12 +1656,12 @@ def _write_visit_proposal_confirm(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         proposal = body.get("proposal")
-        if body.get("scope", "all") != "all":
+        if body.get("scope", "all") != "all" or ctx.allowed is not None:
             if not isinstance(proposal, dict) or not isinstance(proposal.get("items"), list):
                 raise records.InvalidFields(["items"])
-            # 書込み側の起動範囲は #1206 項目4（所有者の設計判断待ち）— 表示フィルタの検査だけを行う
+            # 提案のどの患者も起動範囲の中だけ（#1206）。表示フィルタの検査も続けて行う
             _check_proposal_scope(db, body, [_id(item.get("patient_id")) for item in proposal["items"]
-                                             if isinstance(item, dict)], None)
+                                             if isinstance(item, dict)], ctx.allowed)
         written = proposals.confirm_tx(db, ctx.registry, proposal, actor=actor,
                                        request_key=body.get("request_key"))
     return {"batch": written["batch"], "visits": written["visits"]}
@@ -1650,8 +1757,8 @@ def _require_full_recipient_view(db, ctx, recipient_type, recipient_id, month):
     """Refuse schedule-document operations a restricted launch cannot fully see (#1206).
 
     Issuing or recording a handover confirms every row and the printed document carries them all,
-    so a partial view must not produce it — this is a read leak through a write-shaped path, not
-    the write-side scope policy of item 4. Patient recipients follow the same rule as the read."""
+    so a partial view must not produce it — a read leak through a write-shaped path, checked beside the
+    central write guard (which sees only a direct patient key). Patient recipients follow the same rule as the read."""
     if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month or ""):
         return  # malformed values are the write validator's own error, not the guard's
     recipient_id = _id(recipient_id)
@@ -1780,7 +1887,8 @@ def _write_route_plan(db, body, op, ctx):
     # Sends addresses out, so it is a deliberate POST with an actor, never a page load.
     staff = body.get("staff")
     return route.plan(db, ctx.route_settings, body.get("date"), actor=actor,
-                      staff_id=None if staff in (None, "") else _id(staff), patient_scope=body.get("patient_scope", "all"))
+                      staff_id=None if staff in (None, "") else _id(staff), patient_scope=body.get("patient_scope", "all"),
+                      allowed=ctx.allowed)
 
 
 def _write_facility_create(db, body, op, ctx):
@@ -1998,7 +2106,11 @@ def _write_notice_ack(db, body, op, ctx):
     actor = body.get("actor")
     body["values"] = {**(body.get("values") or {}), "_registry": ctx.registry,
                       "today": body.get("today") or visits.site_today()}
-    return {"record": homecare_notices.ack(db, body["values"], actor=actor)}
+    with transaction(db):
+        record = homecare_notices.ack(db, body["values"], actor=actor)
+        # The notice names its patient only inside its key; check the acknowledged row's patient (#1206).
+        links.require_row_patient_scope(db, "notice_acks", "ack_id", record["ack_id"], ctx.allowed)
+    return {"record": record}
 
 
 def _write_notice_unack(db, body, op, ctx):
@@ -2032,7 +2144,7 @@ def _write_visit_update(db, body, op, ctx):
 
 def _write_output(db, body, op, ctx):
     actor = body.get("actor")
-    return homecare_outputs.output(db, ctx.registry, body, actor=actor)
+    return homecare_outputs.output(db, ctx.registry, body, actor=actor, allowed=ctx.allowed)
 
 
 def _write_staff_event_create(db, body, op, ctx):
@@ -2412,7 +2524,8 @@ WRITES = {
     "series.stop": homecare_registry.write(_write_series_stop),
     "series.generate": homecare_registry.write(_write_series_generate),
     "settings.update": homecare_registry.write(_write_settings_update),
-    "route.plan": homecare_registry.write(_write_route_plan),
+    # Sends addresses out after recording the request, so the network work stays outside any transaction.
+    "route.plan": homecare_registry.write(_write_route_plan, transactional=False),
     "facility.create": homecare_registry.write(_write_facility_create),
     "facility.update": homecare_registry.write(_write_facility_update),
     "facility.import": homecare_registry.write(_write_facility_import),

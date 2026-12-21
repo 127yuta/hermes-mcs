@@ -9,6 +9,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_links
 import homecare_modules
 import homecare_outputs as outputs
 import homecare_records as records
@@ -346,7 +347,10 @@ def _post(server, body, op):
 def test_output_answers_carry_the_page_policy_headers(server, fmt):
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     actor = _staff(db)
-    _visit(db, actor, _patient(db, actor), "10:00")
+    patient = _patient(db, actor)
+    # The server is launched for room 1; its day list prints only that room's patients (#1206).
+    homecare_links.link(db, patient, 1, actor=actor)
+    _visit(db, actor, patient, "10:00")
     db.close()
     status, headers, data = _post(server, {"actor": actor, "report": "daily-visits", "format": fmt, "scope": {"date": DAY}}, "output")
     assert status == 200 and headers["Cache-Control"] == "no-store" and headers["X-Frame-Options"] == "DENY"
