@@ -14110,6 +14110,11 @@ async function checkSummaryScreen() {
     await tick(); await tick();
     assert.match(content(searchBox), /一致する投稿・OCR記録は見つかりませんでした/);
     assert.match(content(searchBox), /検索できていない部分があります（取得が完了していない部屋2件、本文を取得できていない投稿3件、OCRで検索できない添付4件）。/);
+    sandbox.searchAnswer = {items: [], truncated: true, scan_interrupted: true,
+      coverage: {range_complete: false, scan_interrupted: true}};
+    await searchBox.querySelector("form").onsubmit({preventDefault() {}});
+    assert.match(content(searchBox), /時間内に検索を完了できませんでした[\s\S]*範囲を絞る/);
+    assert.doesNotMatch(content(searchBox), /一致する投稿・OCR記録は見つかりません|上限に達した/);
     for (const [why, note] of [["disabled", "添付OCRは設定で無効"], ["settings", "添付OCRの設定を確認できません"], ["unavailable", "添付OCRの記録を参照できません"]]) {
       sandbox.searchAnswer = {items: [], coverage: {range_complete: false, ocr_pending: null, ocr_skipped: why}};
       searchBox.querySelector("form").onsubmit({preventDefault() {}});

@@ -16,6 +16,7 @@ import time
 from mcs_contract import project_url
 import generation_store
 from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_search_fold
+from mcs_util import search_fold
 from message_metadata import flags, mentions_own_station
 from notify_preview import extraction_failures
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
@@ -1676,13 +1677,28 @@ def _excerpt(text, terms, *, width=160):
             "source_span": [start, end], "match_text": quote.replace("<", "＜").replace(">", "＞")}
 
 
+# NFKC's full-string composition path is costly even for a single full-width
+# space in an otherwise normalized Japanese post. Apply just these one-to-one
+# compatibility mappings first. The usual fold still handles kana, combining
+# marks, expansions and whitespace; the displayed text and offsets stay original.
+_WIDE_ASCII = re.compile("[\u3000\uff01-\uff5e]")
+_ASCII_MAP = {0x3000: 0x20, **{cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)}}
+
+
+def _contains_search_terms(text, terms):
+    if not isinstance(text, str):
+        return False
+    if _WIDE_ASCII.search(text):
+        text = text.translate(_ASCII_MAP)
+    folded = search_fold(text)
+    return all(term in folded for term in terms)
+
+
 def _ocr_match_page(pages, terms):
     """Return (page_number, text) of the first validated OCR page holding every term."""
-    from mcs_util import search_fold
 
     for entry in pages:
-        folded = search_fold(entry["text"])
-        if all(term in folded for term in terms):
+        if _contains_search_terms(entry["text"], terms):
             return entry["page"], entry["text"]
     return None, ""
 
@@ -1730,21 +1746,18 @@ def _search_all_coverage(view, patient_sql, scope_sql, ocr_pending):
 
 def _search_all(view, allowed, query, *, limit=50, deadline=None):
     """Uncapped cross-patient search body; ``search_all`` owns its statement deadline."""
-    from mcs_util import search_fold
-
     if not isinstance(query, str) or len(query) > QUERY_LIMIT:
         raise ValueError("bad_query")
     if type(limit) is not int or not 1 <= limit <= SEARCH_ALL_LIMIT:
         raise ValueError("bad_arguments")
     trimmed = query.strip()
-    terms = [search_fold(word) for word in trimmed.split() if search_fold(word)]
+    terms = list(dict.fromkeys(filter(None, map(search_fold, trimmed.split()))))
     if not terms:
         raise ValueError("search_query_empty")
     empty_coverage = {"range_complete": True, "rooms_incomplete": 0, "body_unavailable": 0, "ocr_pending": 0}
     if allowed is not None and not allowed:
         return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": False, "items": [],
                 "coverage": empty_coverage}
-    register_search_fold(view.db)
     from patient_read_scope import patient_available_sql
     patient_sql = patient_available_sql("p")
     import attachment_ocr
@@ -1756,22 +1769,35 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
         ocr_skipped = "disabled"
     elif not table_exists(view.db, "artifacts") or not table_exists(view.db, "attachments"):
         ocr_skipped = "unavailable"
-    scope_sql = ""
+    scope_sql = chat_scope = ""
     if allowed is not None:
         import scope_temp
-        scope_sql = " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(
-            view.db, sorted(allowed)) + ")"
-    chat_conds = " AND ".join("instr(mcs_fold(m.body_text), ?) > 0" for _ in terms)
-    chat_rows = view.db.execute(
+        scope = "p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+        scope_sql = " AND " + scope
+        # Do not turn a multi-room scope into a per-room scan followed by a
+        # temporary sort of every body. Both sides of this test are integer IDs.
+        chat_scope = " AND +" + scope
+    # SQLite orders NULL timestamps last on a descending scan. Keep the native
+    # (timestamp, rowid) order so the existing time index can stop at limit + 1.
+    # Only authorized rows reach Python, and each body is folded once for all terms.
+    cursor = view.db.execute(
         "SELECT m.project_id, m.message_id, m.sender_name, m.posted_at, m.posted_at_ts, "
         "m.body_text, p.patient_name "
         "FROM messages m JOIN patients p ON p.project_id = m.project_id "
         "WHERE m.body_state = 'full' AND m.body_text IS NOT NULL AND m.body_text != '' "
-        f"AND {patient_sql} "
-        f"{scope_sql} AND {chat_conds} "
-        f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, m.message_id DESC LIMIT ?",
-        [*terms, limit + 1],
-    ).fetchall()
+        f"AND {patient_sql}{chat_scope} "
+        "ORDER BY m.posted_at_ts DESC, m.message_id DESC")
+    chat_rows = []
+    try:
+        for row in cursor:
+            if _contains_search_terms(row["body_text"], terms):
+                chat_rows.append(row)
+                if len(chat_rows) > limit:
+                    break
+    finally:
+        cursor.close()
+    if deadline is not None and time.monotonic() >= deadline:
+        raise sqlite3.OperationalError("interrupted")
     chat_truncated = len(chat_rows) > limit
     hits = []
     for row in chat_rows[:limit]:
