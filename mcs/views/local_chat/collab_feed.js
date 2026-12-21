@@ -153,7 +153,7 @@ function feedControls(isTask, composer, change, canChange = () => true) {
       && !state.msgUnresolvedOnly && !state.msgBookmarkedOnly && !state.msgQuery;
     setBoardToolsActive(tools, !reset.hidden);
   };
-  function showCounts(counts) {
+  function showCounts(counts, params = {}) {
     // Like the counts in the menu these precede text search and bookmarks.
     const due = [];
     for (const [key, badge] of counters) {
@@ -168,7 +168,8 @@ function feedControls(isTask, composer, change, canChange = () => true) {
       }
     }
     deadlines.hidden = !due.length;
-    deadlines.textContent = due.length ? "範囲内の未完了　" + due.join("・") : "";
+    const population = params.patient ? "この患者" : params.scope && params.scope !== "all" ? "範囲内" : "全体";
+    deadlines.textContent = due.length ? population + "の未完了　" + due.join("・") : "";
   }
   const help = isTask
     ? actionHelp("タスクの絞り込み", "数字は検索やしおりで絞る前の未完了件数です。担当・優先度・期限・並び順を組み合わせて絞り込めます。")
@@ -639,8 +640,9 @@ function mountCollabFeed(container, section, patient = null) {
   async function refreshCounts() {
     const req = ++countRequest;
     try {
-      const data = await api("hc/tasks", taskFeedScope({actor, overview: "1", ...(patient && {patient: patient.patient_id})}));
-      if (active() && countRequest === req) controls.showCounts(data.counts);
+      const params = taskFeedScope({actor, overview: "1", ...(patient && {patient: patient.patient_id})});
+      const data = await api("hc/tasks", params);
+      if (active() && countRequest === req) controls.showCounts(data.counts, params);
     } catch {
       if (active() && countRequest === req) controls.showCounts(null);
     }
@@ -748,7 +750,7 @@ function mountCollabFeed(container, section, patient = null) {
       before = data.next_before || null;
       if (isTask) {
         countRequest++;
-        controls.showCounts(data.counts);
+        controls.showCounts(data.counts, params);
       }
       const start = rows.size;
       for (const item of page) appendRow(item);

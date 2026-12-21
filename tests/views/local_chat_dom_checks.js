@@ -7607,6 +7607,27 @@ async function checkChatC5FocusRule() {
       assert.equal(posts.scrollTop, 173, "a scroll while waiting wins over the automatic jump");
     } finally {await a1Close(previous);}
   }
+  for (const hidden of ["chat-col-hidden", "chat-col-collapsed"]) {
+    const previous = a1Saved();
+    try {
+      await a1Open(api, {cols: []});
+      const cs = a1Run('chatColumnState.get("feed")');
+      const more = cs.el.querySelector(".chat-more");
+      cs.postsEl.scrollTop = cs.scrollTop = 173;
+      more.focus();
+      more.onclick();
+      cs.el.classList.add(hidden);
+      cs.postsEl.scrollTop = 0; // The hidden scroll box has no layout.
+      cs.postsEl.dispatchEvent({type: "scroll"});
+      await a1Flush();
+      assert.ok(cs.items.some(row => row.message_id === 1));
+      assert.equal(cs.scrollTop, 173, "paging in a hidden column keeps its place");
+      assert.notEqual(document.activeElement?.dataset?.message, "101:1");
+      cs.el.classList.remove(hidden);
+      a1Run('chatShowPlace(chatColumnState.get("feed"))');
+      assert.equal(cs.postsEl.scrollTop, 173);
+    } finally {await a1Close(previous);}
+  }
   for (const reply of [false, true]) {
     const previous = a1Saved();
     try {
@@ -19684,13 +19705,23 @@ async function checkCollabSearchConsistency(run) {
 
     Object.assign(model, {scope: "person:12", scopeResolved: {patients: [12], projects: []}});
     Object.assign(state, {tab: "tasks", focusId: null, taskScopeOnly: true, taskQuery: "合成"});
+    for (const [scoped, label] of [[false, "全体"], [true, "範囲内"]]) {
+      state.taskScopeOnly = scoped;
+      sandbox.api = async (path, params) => {
+        assert.equal(Boolean(params.scope), scoped);
+        return {items: [], counts: {overdue: 2}};
+      };
+      await run("mountCollabFeed")(host, "tasks");
+      assert.equal(host.querySelector(".feed-deadlines").textContent, label + "の未完了　期限超過 2");
+    }
     const calls = [];
     sandbox.api = async (path, params) => {
       calls.push(params);
-      return params.overview ? {counts: {total_open: params.scope ? 0 : 9}} : {items: [task], counts: {total_open: 1}};
+      return params.overview ? {counts: {total_open: params.scope ? 0 : 9}} : {items: [task], counts: {total_open: 1, due_today: 1}};
     };
     sandbox.hcPost = async () => ({record: {...task, version: 2, status: "done"}});
     await run("mountCollabFeed")(host, "tasks", {patient_id: 12, name: "合成患者"});
+    assert.equal(host.querySelector(".feed-deadlines").textContent, "この患者の未完了　本日締切 1");
     const scope = host.querySelector(".feed-groups").querySelector(".feed-applied-scope");
     assert.ok(scope && !scope.hidden && scope.textContent);
     assert.equal(host.querySelector(".board-options").contains(host.querySelector(".feed-filters")), true);

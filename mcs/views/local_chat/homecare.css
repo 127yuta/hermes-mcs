@@ -2200,18 +2200,10 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   .day-nav { display: flex; flex-wrap: wrap; }
   .day-nav .button { display: inline-flex; min-width: 3.25rem; }
   .day-nav input { width: 10.5rem; }
-  .day-board { container: visit-board / inline-size; }
 }
 @media (max-height: 540px) and (min-width: 540px) and (max-width: 699px) {
   body[data-mode="visits"] #site-header:has(.hc-scope-bar:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   body[data-mode="visits"] .brand span { display: none; }
-}
-@container visit-board (min-width: 605px) and (max-width: 900px) {
-  .day-visits:not(:has(.read-problem)) { grid-template-columns: minmax(0, 1fr) auto auto; }
-  .day-tools { display: contents; }
-  .day-entries { grid-column: 1 / -1; }
-  .day-tools > .button { padding-inline: 7px; }
-  .day-filters { justify-content: start; grid-area: 1 / 1; }
 }
 .time-grid-scroll { max-height: min(32rem, 58dvh); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
 .time-grid { width: 100%; border-spacing: 0; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }

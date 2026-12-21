@@ -1119,6 +1119,10 @@ function extendChatTimeline(posts, nodes) {
     else posts.append(node);
   }
 }
+// A folded feed, like a hidden patient column, has no scroll box to measure.
+function chatPostsHidden(cs) {
+  return Boolean(cs.el?.classList.contains("chat-col-hidden") || cs.el?.classList.contains("chat-col-collapsed"));
+}
 function renderChatPosts(cs, {switched = false, top = false, extend = false} = {}) {
   const posts = cs.postsEl;
   if (!posts) return;
@@ -1127,7 +1131,7 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
   // switching arrangements restores the place that arrangement had.
   // A hidden column (a phone's other columns, the others of a maximized one) has no layout: its scroll box
   // reads 0 and takes no position, so its place is kept as it was and put back when it shows (chatShowPlace).
-  const hidden = Boolean(cs.el?.classList.contains("chat-col-hidden"));
+  const hidden = chatPostsHidden(cs);
   const live = cs.seek || switched || hidden ? null : chatCaptureAnchor(cs);
   const anchor = live || cs.anchor;
   // A toggle inside the posts re-renders them: focus returns to the same control afterwards.
@@ -1191,7 +1195,7 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
       cs.seek = null;
     }
   }
-  if (!focusKey) return;
+  if (hidden || !focusKey) return;
   const selector = `[data-focus-key="${focusKey}"]`;
   if (inline && (!next || !posts.contains(next))) return;
   if (!next || next === inline) {
@@ -1407,7 +1411,7 @@ function chatRestoreAnchor(cs, anchor) {
 // hidden: the kept place is put back, once.
 function chatShowPlace(cs) {
   const posts = cs.postsEl;
-  if (!posts || !cs.loaded) return;
+  if (!posts || !cs.loaded || chatPostsHidden(cs)) return;
   posts.scrollTop = cs.scrollTop;
   cs.lastSetTop = posts.scrollTop;
   if (chatRestoreAnchor(cs, cs.anchor)) cs.seek = null;
@@ -1643,7 +1647,7 @@ async function chatPerformRead(cs, kind) {
     if (cs.newestKey == null && rows.length) cs.newestKey = `${rows[0].project_id}:${rows[0].message_id}`;
     if (known) cs.focusAdded = null;
     if (!cs.postsEl) return;
-    const moved = reader && cs.postsEl.scrollTop !== reader.top;
+    const moved = reader && !chatPostsHidden(cs) && cs.postsEl.scrollTop !== reader.top;
     if (moved) cs.scrollTop = cs.postsEl.scrollTop;
     renderChatPosts(cs, {top: showTop, extend: !first});
     if (recovery && first && live() && chatColumnShown(cs)) {
@@ -1651,7 +1655,7 @@ async function chatPerformRead(cs, kind) {
       const visibleFallback = folded && (!globalThis.IntersectionObserver || cs.inView);
       if (cs.key === chatWorkspace.activeKey || visibleFallback) screenReadSucceeded(recovery);
     }
-    if (known && !moved && !cs.el?.classList.contains("chat-col-hidden") && chatReaderStayed(reader.from)) chatFocusAdded(cs, known);
+    if (known && !moved && !chatPostsHidden(cs) && chatReaderStayed(reader.from)) chatFocusAdded(cs, known);
     chatContinueSeek(cs);
   } catch (error) {
     if (!live()) return;
@@ -2676,7 +2680,9 @@ function syncChatArrangement() {
     if (!cs?.el) continue;
     if (cs.feed) {
       const collapsed = chatWorkspace.feedCollapsed && !mobileColumns();
+      const wasCollapsed = cs.el.classList.contains("chat-col-collapsed");
       cs.el.classList.toggle("chat-col-collapsed", collapsed);
+      if (wasCollapsed && !collapsed) chatShowPlace(cs);
       const fold = cs.el.querySelector(".chat-feed-fold");
       if (fold) {
         fold.setAttribute("aria-expanded", String(!collapsed));
@@ -2989,7 +2995,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   // Scroll position is column state: capture it continuously so any rebuild restores it.
   posts.addEventListener("scroll", () => {
     // A hiding column's box drops to 0 without the reader: its kept place stays.
-    if (section.classList.contains("chat-col-hidden")) return;
+    if (chatPostsHidden(cs)) return;
     // A scroll to a position the page did not set (a scrollbar drag included) is the reader's own.
     if (cs.seek && posts.scrollTop !== cs.lastSetTop) chatUserMoved(cs);
     cs.scrollTop = posts.scrollTop;
