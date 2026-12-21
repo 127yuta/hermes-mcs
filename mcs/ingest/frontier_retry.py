@@ -10,7 +10,11 @@ clears it. A tick that does not observe the room (the walk's deadline, an outage
 catch-up, an empty listing, --no-backfill, a long pause) leaves the count as it was,
 and so does a different failure (403, 429, 5xx, a partial walk). From STRIKES on,
 the job drains leave the room's history_head and reconcile jobs alone until a listing
-or a successful read clears it, instead of re-reading the 404 (held_rooms)."""
+or a successful read clears it, instead of re-reading the 404 (held_rooms).
+
+The recheck does not depend on self_posts: without the self-post probe, backfill
+probes the latest post itself, only for rooms already recorded, so it never starts
+a count but keeps advancing or clearing the ones that exist."""
 import json
 
 from mcs_contract import UnreadSnapshot, valid_id

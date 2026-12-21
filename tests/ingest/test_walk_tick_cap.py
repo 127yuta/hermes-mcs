@@ -127,7 +127,8 @@ def missing_walk(db, monkeypatch):
     args = SimpleNamespace(mark_read=False, jobs_only=False, no_backfill=False, no_notify=True)
     offset = 0
 
-    def tick(*, probe=404, history=404, partial=False, listed=False, empty=False, advance=480):
+    def tick(*, probe=404, history=404, partial=False, listed=False, empty=False, advance=480,
+             self_posts=True):
         nonlocal offset
         offset += advance
         calls = []
@@ -152,10 +153,15 @@ def missing_walk(db, monkeypatch):
 
         result = {"errors": [], "new_messages": 0, "backfilled": 0, "incomplete": []}
         run_check._stage_fetch(SimpleNamespace(fetch_latest=latest, fetch_history=fetch),
-                               db, args, {"self_posts": True}, result,
+                               db, args, {"self_posts": self_posts}, result,
                                time.monotonic() + 300, 1, False, None)
-        assert [p for op, p in calls if op == "probe"] == [p for op, p in calls if op == "backfill"]
-        assert sum(p != 1 for _, p in calls) == 12
+        probes = [p for op, p in calls if op == "probe"]
+        if self_posts:
+            assert probes == [p for op, p in calls if op == "backfill"]
+            assert sum(p != 1 for _, p in calls) == 12
+        else:
+            # only a recorded missing room is probed; the live rooms are only backfilled
+            assert set(probes) <= {1} and sum(p != 1 for _, p in calls) == 6
         return [op for op, pid in calls if pid == 1], result
     return tick
 
@@ -264,6 +270,35 @@ def test_no_backfill_run_keeps_missing_streak(db, missing_walk, monkeypatch):
                            time.monotonic() + 300, 1, False, None)
     assert missing_walk(advance=5000)[0] == ["probe", "backfill"]
     assert not missing_walk()[0]
+
+
+def test_self_posts_off_still_rechecks_a_held_room_until_review(db, missing_walk):
+    """Holding a room's jobs must not depend on self_posts: backfill rechecks it."""
+    for _ in range(frontier_retry.STRIKES):
+        missing_walk()
+    assert frontier_retry.held_rooms(db) == {1}
+    seen, result = missing_walk(self_posts=False)
+    assert not seen and result["frontier_waiting"] == 1 and result["incomplete"] == [1]
+    for strike in range(frontier_retry.STRIKES + 1, frontier_retry.REVIEW_STRIKES + 1):
+        seen, result = missing_walk(advance=frontier_retry.WAIT_S, self_posts=False)
+        assert seen == ["probe", "backfill"]
+        assert result.get("frontier_review") == ([1] if strike == frontier_retry.REVIEW_STRIKES else None)
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S, self_posts=False)
+    assert not seen and result["frontier_review"] == [1] and result["incomplete"] == []
+
+
+def test_self_posts_off_recheck_releases_a_room_that_answers(db, missing_walk):
+    for _ in range(frontier_retry.STRIKES):
+        missing_walk()
+    seen, _ = missing_walk(advance=frontier_retry.WAIT_S, probe=None, history=None, self_posts=False)
+    assert seen == ["probe", "backfill"] and frontier_retry.held_rooms(db) == set()
+
+
+def test_self_posts_off_never_starts_a_missing_count(db, missing_walk):
+    for _ in range(frontier_retry.STRIKES + 1):
+        seen, result = missing_walk(self_posts=False)
+        assert seen == ["backfill"] and "frontier_waiting" not in result
+    assert frontier_retry.held_rooms(db) == set()
 
 
 class _JobAdapter:

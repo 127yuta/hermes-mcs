@@ -371,8 +371,10 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
     # own / other-read post on its first pages would be stored silently
     # and the probe would then see the latest id as already stored
     window = None
+    # Missing rooms are rechecked by the self-post probe, or without it by backfill,
+    # so a held room's jobs never wait on self_posts.
     retry = frontier_retry.for_snapshot(
-        ledger, snapshot, result=result, enabled=self_posts and not args.no_backfill and outage_since is None)
+        ledger, snapshot, result=result, enabled=not args.no_backfill and outage_since is None)
     if self_posts:
         window = session_recovery.with_relogin(adapter, ledger, result, "self_probe",
                       collection_stages.stage_self_probe, adapter, ledger, result,
