@@ -138,6 +138,27 @@ def test_a_symlinked_queue_is_never_followed(ledger, tmp_path):
     assert intake["state"] == "unknown"
 
 
+def test_an_unreadable_queue_is_warned_about_without_changing_the_verdict(ledger, tmp_path):
+    stored, root = ledger
+    baseline = _build(stored)
+    assert "cmd_int_backlog_unknown" not in baseline["warnings"]
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (root / "cmd_int").symlink_to(outside, target_is_directory=True)   # never followed
+    report = _build(stored)
+    assert report["command_intake"]["state"] == "unknown"
+    assert report["warnings"].count("cmd_int_backlog_unknown") == 1
+    assert (report["overall"], report["state_reasons"]) == (baseline["overall"], baseline["state_reasons"])
+
+
+def test_a_proven_stall_is_not_also_reported_as_unknown(ledger):
+    stored, root = ledger
+    _queue(root, "a.json", CMD_INT_STALL_S + 60)
+    report = _build(stored)
+    assert report["command_intake"]["state"] == "stalled"
+    assert "cmd_int_backlog_unknown" not in report["warnings"]
+
+
 def test_the_watcher_pages_at_once_with_the_oldest_age_and_count(ledger):
     stored, root = ledger
     _queue(root, "a.json", CMD_INT_STALL_S + 600)

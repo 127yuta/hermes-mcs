@@ -999,8 +999,10 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
                 break
             if not reasons:
                 # repair_required/failed rows are unresolved evidence, not scan noise.
+                # legacy_kept: a superseded stub row still selects a post whose
+                # later summary stays in use, so unmarked it returns on every pass.
                 if _state in ('current', 'current_skipped', 'legacy_passed',
-                              'legacy_skipped'):
+                              'legacy_skipped', 'legacy_kept'):
                     priority_review_keys.append(
                         (row['project_id'], row['parent_id'] or row['message_id']))
                 continue
