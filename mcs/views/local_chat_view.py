@@ -683,8 +683,12 @@ def _snapshot_pipeline(view, cfg):
                 reprocess = sum(queues[stage].get("reprocess", 0) for stage in ("arrival", "backfill"))
                 backlog = sum(queues[stage]["pending"] for stage in ("arrival", "backfill")) - reprocess
                 # Jobs retired by a person's approval stay failed rows but need no action: not a fault.
-                failed = sum(queues[stage]["failed"] - queues[stage].get("retired", 0) + queues[stage]["unknown"]
+                failed = sum(operational_progress.attention_count(queues[stage])
                              for stage in ("arrival", "backfill"))
+                # A malformed semantic job has no known cohort, but the
+                # reader still needs to know if it cannot be processed.
+                if unclassified := queues.get("unclassified"):
+                    failed += operational_progress.attention_count(unclassified) + unclassified["pending"]
                 ages = [queues[stage].get("oldest_new_acquired_age_s")
                         for stage in ("arrival", "backfill")
                         if type(queues[stage].get("oldest_new_acquired_age_s")) in (int, float)]

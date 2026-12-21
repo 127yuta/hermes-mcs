@@ -324,6 +324,27 @@ def test_pipeline_status_follows_a_changed_setting_within_one_generation(tmp_pat
         view.close()
 
 
+@pytest.mark.parametrize("status, expected", [("pending", "attention"), ("failed", "attention"), ("done", "ok")])
+def test_pipeline_status_reports_unfinished_jobs_with_unreadable_payloads(tmp_path, monkeypatch, status, expected):
+    from semantic_testkit import _cfg
+
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+        db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,payload) VALUES('semantic',1,1,?,?)",
+                   (status, "malformed"))
+
+    snapshot = _publish(tmp_path, build)
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: (_cfg(), "test"))
+    view = mcs_view.View(snapshot)
+    try:
+        state = local_chat_view._pipeline_status(view)
+        assert state["analysis_state"] == expected
+        assert "malformed" not in json.dumps(state)
+    finally:
+        view.close()
+
+
 def test_pipeline_status_does_not_warn_for_retired_jobs_alone(tmp_path, monkeypatch):
     """Jobs retired by a person's approval remain failed rows but need no action: no analysis warning."""
     import operational_progress
