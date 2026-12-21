@@ -363,6 +363,9 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations):
     service = sum(s["service_seconds"] for s in stops)
     elapsed = cursor - start
     pause = max(0, min(cursor, rest[1]) - rest[0]) if rest else 0
+    # Held and unreachable bookings join the calendar after the initial controls check.
+    if pause and any(rest[0] < b and a < rest[0] + pause for a, b in reservations):
+        raise ValueError("bad_request")
     other = sum(max(0, min(cursor, b) - max(start, a)) for a, b in busy) - pause
     wait = elapsed - driving - walking - service - pause - other
     if wait < 0:

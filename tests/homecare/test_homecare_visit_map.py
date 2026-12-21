@@ -263,6 +263,8 @@ class VisitMapTest(unittest.TestCase):
         check(self.plan(), "unreachable")
         self.save(self.a, EAST)
         check(self.plan(hold=[a], version=self.plan()["version"]), "held")
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            self.plan(hold=[a], version=self.plan()["version"], break_start="09:25", break_end="09:40")
         self.db.execute("INSERT INTO patient_preferences(patient_id,preferred_start) VALUES(?,?)", (self.a, "14:00"))
         check(self.plan(), "window")
 
