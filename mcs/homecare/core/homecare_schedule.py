@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+import homecare_absences
 import homecare_availability
 import homecare_facilities as facilities
 import homecare_links as links
@@ -137,8 +138,9 @@ def events_for_day(db, day):
 
 
 def for_day(db, day):
-    """Visits and staff events of one day; the screen merges them with the day's rounds by time."""
-    return {"visits": homecare_visits.for_day(db, day), "events": events_for_day(db, day)}
+    """Visits with their patients' absences, and staff events of one day; the screen merges them with rounds by time."""
+    visits = homecare_absences.mark_visits(db, day, homecare_visits.for_day(db, day))
+    return {"visits": visits, "events": events_for_day(db, day)}
 
 
 def _blocks(registry, event_row, start_time, minutes=None):

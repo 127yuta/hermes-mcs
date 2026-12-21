@@ -9,6 +9,7 @@ from datetime import datetime
 
 import attachment_ocr_ack
 import followup_queue
+import homecare_absences
 import homecare_links
 import homecare_rounds
 import homecare_visits
@@ -119,7 +120,9 @@ def _visit_rows(day, *, mcs_db=None):
                 continue
             for visit in round_.get("visits") or []:
                 add(visit)
-        for visit in homecare_visits.for_day(hc, day):
+        # A round's visits already carry their absence; only the visits outside those rounds still need it.
+        others = [visit for visit in homecare_visits.for_day(hc, day) if visit["visit_id"] not in seen]
+        for visit in homecare_absences.mark_visits(hc, day, others):
             add(visit)
         rows.sort(key=lambda row: (row["visit_time"] == "時刻未定", row["visit_time"]))
         return rows
