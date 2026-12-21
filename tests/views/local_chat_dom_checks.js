@@ -27994,6 +27994,110 @@ async function checkCollectionReceiptNextSteps() {
   }
 }
 
+async function checkCareCertification() {
+  const run = code => vm.runInContext(code, sandbox), today = run("siteToday()"), day = n => run("shiftDay")(today, n);
+  const note = (until, kind = "care") => run("certificationNote")({kind, cert_valid_until: until}, today);
+  assert.equal(note(day(-1)).expired, true);
+  assert.match(note(day(-1)).text, new RegExp(`認定期限切れ（${day(-1)}）`));
+  assert.match(note(today).text, /今日まで/);
+  assert.ok(!note(today).expired, "the last certified day is still valid");
+  assert.match(note(day(30)).text, /期限まで 30日/);
+  assert.equal(note(day(31)), null);
+  assert.equal(note("").text, "認定期限 未入力");
+  assert.equal(note("", "medical"), null);
+  const row = {coverage_id: 5, version: 1, kind: "care", care_level: "要介護1", started_on: day(-300), ended_on: "",
+    cert_valid_until: day(-1), confirmed_on: today, confirmed_method: "card", note: ""};
+  const draw = async items => {
+    const read = async kind => ({items: kind === "hc/pharmacy/coverages" ? items : [],
+      kinds: {medical: "医療保険", care: "介護保険"}, methods: {card: "被保険者証"}, care_levels: ["", "要介護1"]});
+    const node = run("coveragePeriods")(1, () => true, () => {}, read);
+    await settle();
+    return node;
+  };
+  const lapsed = await draw([row]);
+  for (const place of [".period-current", ".period-range"]) {
+    const box = lapsed.querySelector(place);
+    assert.match(content(box.querySelector(".visit-caution")), /認定期限切れ/);
+    assert.equal(box.querySelector(".period-active"), null);
+    assert.doesNotMatch(content(box), /適用中/);
+  }
+  assert.equal(lapsed.querySelector(".period-current").querySelector("strong"), null, "a lapsed card is not shown in the accent colour");
+  const valid = await draw([{...row, cert_valid_until: day(200)}]);
+  assert.match(content(valid.querySelector(".period-range").querySelector(".period-active")), /適用中/);
+  assert.match(content(valid), new RegExp(`認定は ${day(200)} まで`));
+  assert.equal(valid.querySelector(".visit-caution"), null);
+  const closed = await draw([{...row, ended_on: day(-2)}]);
+  assert.match(content(closed.querySelector(".period-range")), /終了/);
+  assert.doesNotMatch(content(closed), /認定期限切れ/, "a closed period is history, not a warning");
+  const sheet = run("hc.modules.pharmacy.sheet")({label: "合成", coverage: row, coverage_on: today, prescriptions: []}, () => el("span"));
+  assert.match(content(sheet), /介護保険（要介護1）[\s\S]*認定期限切れ/);
+  function el(tag) {return document.createElement(tag);}
+}
+async function checkCareProofChoices() {
+  const run = code => vm.runInContext(code, sandbox), today = run("siteToday()");
+  const period = (id, start, end) => ({coverage_id: id, version: 1, kind: "care", care_level: "要介護1", started_on: start,
+    ended_on: end, cert_valid_until: ""});
+  const make = items => run("careReviewForm")({patient_id: 1, name: "合成 花子"}, {items, billing: {revision: 0},
+    documents: [{file_id: 8, title: "合成証", taken_on: ""}, {file_id: 3, title: "合成割合証", taken_on: ""}]}, () => {}, true);
+  const control = (form, name) => form.querySelector('[name="' + name + '"]');
+  const many = make([period(12, "2026-07-01", ""), period(4, "2026-01-01", "2026-06-30")]);
+  for (const [name, blank] of [["coverage_id", "選択してください"], ["certificate_id", "添付なし"], ["share_card_id", "添付なし"]]) {
+    const select = control(many, name);
+    assert.equal(select.options[0].value, "", name + " starts with the blank choice");
+    assert.equal(select.options[0].textContent, blank);
+    assert.equal(select.options.length, 3, "no choice is lost or repeated");
+    assert.equal(select.value, "");
+  }
+  const one = make([period(12, "2026-07-01", "")]);
+  assert.equal(control(one, "coverage_id").value, "12");
+  assert.match(content(one), /2026-07-01 〜 終了日なし ・ 要介護1/);
+  assert.equal(control(one, "confirmed").checked, false, "the check stays with the person");
+  assert.equal(one.dataset.unsaved, undefined, "a preselected period is not an unsaved edit");
+  assert.equal(control(one, "reviewed_on").value, today);
+}
+async function checkCareHoldsCard() {
+  const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
+  const prior = {api: sandbox.api, setScreen: sandbox.setScreen, ledgerPatient: sandbox.ledgerPatient};
+  const kept = run("({scope: hc.scope, resolved: hc.scopeResolved, mode: hc.mode, enabled: hc.enabled, actor: hc.actor, modules: hc.meta?.modules})");
+  const title = "介護保険の確認待ちで保留中の患者", asked = [], moves = [];
+  const card = () => find(main, node => node.tagName === "section" && node.children[0]?.children[0]?.textContent === title);
+  let answer;
+  try {
+    run('hc.enabled = true; hc.actor = 1; hc.meta.modules = [{name: "pharmacy"}]; hc.mode = "pharmacy.office"; hc.scope = "all"; hc.scopeResolved = null');
+    sandbox.ledgerPatient = () => null;
+    sandbox.setScreen = async (key, options) => {moves.push([key, options]);};
+    sandbox.api = async (kind, params) => {
+      if (kind !== "hc/pharmacy/care-holds") throw new Error("合成の読込失敗");
+      asked.push({...params});
+      return answer;
+    };
+    answer = {today: "2026-12-21", items: [
+      {patient_id: 2, name: "合成 花子", status: "active", reason: "changing", applied_on: "2026-12-01"},
+      {patient_id: 3, name: "合成 太郎", status: "ended", reason: "outside_period", applied_on: null}]};
+    run("showPharmacyOfficeScreen")({}); await settle();
+    assert.match(content(card()), /合成 花子[\s\S]*区分変更中[\s\S]*申請日 2026年12月1日[\s\S]*合成 太郎[\s\S]*終了[\s\S]*対象日の証を要確認[\s\S]*対象日 2026年12月21日/);
+    assert.deepEqual(asked[0], {}, "the whole office needs no range");
+    await button(card(), "合成 花子").onclick();
+    assert.equal(JSON.stringify(moves), JSON.stringify([["patients", {patient: 2, tab: "edit", section: "coverage"}]]));
+    // The chosen range goes to the server, and an empty list speaks only for that range.
+    run('hc.scope = "mine"; hc.scopeResolved = {patients: [2], projects: []}');
+    answer = {today: "2026-12-21", items: []};
+    run("showPharmacyOfficeScreen")({}); await settle();
+    assert.deepEqual(asked[1], {scope: "mine", actor: 1});
+    assert.match(content(card()), /の患者のうち、介護保険の確認待ちで保留している患者はいません/);
+    // A failed or unreadable answer is never an empty list.
+    answer = {items: []};
+    run("showPharmacyOfficeScreen")({}); await settle();
+    assert.match(content(card()), /読み込めませんでした/);
+    assert.doesNotMatch(content(card()), /患者はいません/);
+  } finally {
+    Object.assign(sandbox, prior);
+    sandbox.keptOffice = kept;
+    run("hc.scope = keptOffice.scope; hc.scopeResolved = keptOffice.resolved; hc.mode = keptOffice.mode; hc.enabled = keptOffice.enabled; hc.actor = keptOffice.actor; hc.meta.modules = keptOffice.modules");
+    delete sandbox.keptOffice;
+  }
+}
+
 // The chat wave-0 checks (A4-1〜A4-7) run through collectCheck: a failure prints its name at once
 // and is collected, the later checks still run, and main() fails the whole run at its end when
 // any was collected. The earlier checks keep their plain awaits.
@@ -28122,6 +28226,9 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("visit task summary and cancellation", checkVisitTaskSummaryAndCancellation);
   if (pharmacyLoaded) await collectCheck("outstanding visit list", checkOutstandingVisitList);
   if (pharmacyLoaded) await collectCheck("next steps after a collection receipt", checkCollectionReceiptNextSteps);
+  if (pharmacyLoaded) await collectCheck("care certification dates", checkCareCertification);
+  if (pharmacyLoaded) await collectCheck("care proof choices", checkCareProofChoices);
+  if (pharmacyLoaded) await collectCheck("care holds card", checkCareHoldsCard);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");
