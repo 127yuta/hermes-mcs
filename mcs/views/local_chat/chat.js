@@ -108,16 +108,6 @@ function chatColumn(key) {
   return cs;
 }
 
-function chatDayLabel(ts) {
-  const day = fmt(ts, {year: "numeric", month: "long", day: "numeric", weekday: "short"});
-  if (ts == null) return day;
-  const jstDay = ms => new Date(ms + 9 * 3600e3).toDateString();
-  const today = jstDay(Date.now()), own = jstDay(ts * 1000);
-  if (own === today) return `今日　${day}`;
-  const yesterday = jstDay(Date.now() - 86400e3);
-  return own === yesterday ? `昨日　${day}` : day;
-}
-
 function writeChatCols(cols) {
   state.chatCols = cols;
   writeScreenHash({cols: cols.length ? cols.join(",") : null});
@@ -1174,10 +1164,13 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
       for (const card of posts.children) if (card.chatRow) previousCards.set(card.chatRow, card);
     }
     const append = node => incremental ? fragment.push(node) : fragment.append(node);
-    let lastDay = null, previous = null;
+    let lastDay, previous = null;
     for (const row of items) {
-      const day = chatDayLabel(row.posted_at_ts);
-      if (day !== lastDay) {append(el("h3", day, "date-divider")); lastDay = day; previous = null;}
+      const day = Number.isFinite(row.posted_at_ts) ? jstDayStart(row.posted_at_ts) : null;
+      if (day !== lastDay) {
+        append(relativeDayHeading(row.posted_at_ts, postDay, "date-divider"));
+        lastDay = day; previous = null;
+      }
       // Consecutive posts by the same sender in the same room and thread read as one train
       // of thought: tighter spacing, never merged identity; each keeps its own time.
       // Patients, threads and days always break the run.
@@ -2388,7 +2381,7 @@ function chatVisitTitle(period) {
 // The start of a period, in epoch seconds; null for 「指定日時以降」 before a start is accepted.
 function chatVisitSince(period, cs) {
   const now = Math.floor(Date.now() / 1000);
-  if (period === "today") return Math.floor((now + 9 * 3600) / 86400) * 86400 - 9 * 3600;  // 0:00 JST
+  if (period === "today") return jstDayStart(now);
   if (period === "day") return now - 86400;
   if (period === "week") return now - 7 * 86400;
   if (period === "since") return cs?.visitSince ?? null;

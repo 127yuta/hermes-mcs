@@ -330,6 +330,7 @@ function syncPipelineBand() {
 // Keep freshness warnings on the refresh control. Format the full timestamp and
 // coverage notes only for a reader who has opened the patient background.
 function snapshotNote() {
+  refreshDayHeadings();
   if (state.snapshotAt == null) return;
   const ageSeconds = Date.now() / 1000 - state.snapshotAt;
   syncStaleBands(ageSeconds);
@@ -1905,7 +1906,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
       const fragment = document.createDocumentFragment();
       let lastDay = null, lastAdded;
       for (const row of chronological(data.items)) {
-        const day = fmt(row.posted_at_ts, {year:"numeric", month:"long", day:"numeric", weekday:"short"});
+        const day = postDay(row.posted_at_ts);
         if (day !== lastDay) {fragment.append(el("h2", day, "date-divider")); lastDay = day;}
         lastAdded = post(row, false, room, {sheet});
         fragment.append(lastAdded);
@@ -2104,7 +2105,11 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
   const linked = () => sheet ? sheet.current() && channelIds(sheet.room).includes(project)
     : hc.mode === "chats" ? project != null && scopeAllowsProject(project) : inCurrentChannel(project);
   if (!linked()) return;
-  $("detail-title").textContent = sheet?.chatPatient?.name || $("patient-name").textContent || "投稿の詳細";
+  // A mixed feed has no selected patient. Its page title and the last open column
+  // cannot identify this post. The position line below always carries its exact MCS ID.
+  const title = source => sheet?.chatPatient?.name || (hc.mode === "chats" && !sheet
+    ? source.patient_name || chatPatientName(project, "投稿の詳細") : $("patient-name").textContent || "投稿の詳細");
+  $("detail-title").textContent = title(row);
   detailPosition(row);
   const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty", {role: "status"}), opener);
   state.detailReturn = onReaderClose;
@@ -2126,6 +2131,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
       ? pendingPage(read("thread", {project, message: root, cursor: null})) : null;
     const source = evidence ? namedPost(await evidence, row) : row;
     if (!current()) return;
+    $("detail-title").textContent = title(source);
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
     const info = el("div"); info.id = "message-info"; info.initialRow = row;

@@ -7,11 +7,7 @@ const summaryClock = ts => fmt(ts, {hour: "2-digit", minute: "2-digit"});
 // A time on the same JST day as `base` is shown without its date.
 const summaryWhen = (ts, base) => ts != null && summaryDay(ts) === summaryDay(base) ? summaryClock(ts) : postTime(ts);
 const summarySlot = record => Date.parse(record.slot) / 1000;
-function summaryDayLabel(ts) {
-  const now = Date.now() / 1000, label = `${shortDate(ts)}（${fmt(ts, {weekday: "short"})}）`;
-  const near = summaryDay(ts) === summaryDay(now) ? "今日" : summaryDay(ts) === summaryDay(now - 86400) ? "昨日" : "";
-  return near ? `${near}　${label}` : label;
-}
+const summaryDayLabel = ts => `${shortDate(ts)}（${fmt(ts, {weekday: "short"})}）`;
 function summaryOpen(entry, hit = null) {
   const id = mcsIds(entry), name = entry.name || "名前未登録";
   const post = entry.message_id != null;
@@ -142,7 +138,7 @@ function appendSummarySlots(rail, records, buttons, previous, onPick) {
   let day = previous ? summaryDay(summarySlot(previous)) : null;
   for (const record of records) {
     const slot = summarySlot(record);
-    if (summaryDay(slot) !== day) {day = summaryDay(slot); rail.append(el("h3", summaryDayLabel(slot), "summary-day"));}
+    if (summaryDay(slot) !== day) {day = summaryDay(slot); rail.append(relativeDayHeading(slot, summaryDayLabel, "summary-day"));}
     const morning = Boolean(record.morning_brief);
     const button = el("button", null, record.total || morning ? "summary-slot" : "summary-slot summary-slot-empty"); button.type = "button";
     const count = record.total ? `${record.total}件` : "新着の記録なし";

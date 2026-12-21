@@ -2428,6 +2428,27 @@ async function checkChatScreen() {
   assert.match(content(feedCol), /合成 3[\s\S]*合成 2[\s\S]*合成 1/, "posts stay in the newest-first order the server sent");
   assert.equal(feedCol.querySelectorAll(".chat-patient").length, 3, "every feed card names its patient");
   assert.equal(feedCol.querySelectorAll(".date-divider").length, 1, "one day, one divider");
+  // The Japan day starts at 15:00 UTC even if this test runner's local clock is already in Japan.
+  const clock = run("Date.now"), query = document.querySelectorAll;
+  const midnight = Date.parse("2026-11-01T00:00:00+09:00") / 1000;
+  const headings = [midnight - 1, midnight, midnight + 16 * 3600, null].map(ts =>
+    run("relativeDayHeading")(ts, run("postDay"), "date-divider"));
+  try {
+    document.querySelectorAll = selector => selector.includes(".date-divider") ? headings : [];
+    run(`Date.now = () => ${midnight - 1} * 1000; refreshDayHeadings()`);
+    run(`Date.now = () => ${midnight + 86399} * 1000; refreshDayHeadings()`);
+    assert.equal(run('chatVisitSince("today")'), midnight);
+    assert.match(headings[0].textContent, /^昨日　/);
+    assert.match(headings[1].textContent, /^今日　/);
+    assert.match(headings[2].textContent, /^今日　/);
+    assert.equal(headings[3].textContent, "時刻未取得");
+    run(`Date.now = () => ${midnight + 86400} * 1000; refreshDayHeadings()`);
+    assert.doesNotMatch(headings[0].textContent, /昨日|今日/);
+    assert.match(headings[1].textContent, /^昨日　/);
+  } finally {
+    document.querySelectorAll = query;
+    sandbox.__clock = clock; run("Date.now = __clock; delete globalThis.__clock; refreshDayHeadings()");
+  }
   assert.equal(content(feedCol.querySelector(".chat-col-head").firstElementChild).trim(), "すべての患者", "the feed column never takes a patient name");
   assert.equal(params().get("screen"), "chats");
   assert.ok(timeline.querySelector(".chat-invite"), "the empty width invites opening patient columns");
@@ -2483,6 +2504,11 @@ async function checkChatScreen() {
     sender_name: "合成 職員", posted_at_ts: day + 10, stored_replies: 0, reply_count: 0});
   assert.match(content(byId("detail-content")), /合成 1/, "detail content renders in the chat deck");
   assert.match(content(byId("detail-position")), /投稿 1/);
+  assert.equal(byId("detail-title").textContent, "合成 花子", "a deck detail uses the matching patient's name");
+  await run("openDetail")(row(2, 102, "合成 次郎", day + 20));
+  assert.equal(byId("detail-title").textContent, "合成 次郎", "a partial list and a nameless evidence read keep the card's own name");
+  assert.match(content(byId("detail-position")), /MCS ID 102/);
+  assert.match(content(byId("detail-position")), /投稿 2/);
   run("closeDetail()");
 
   // 「前回の訪問からの変化」: the column reuses the visit sheet's read, and the evidence
