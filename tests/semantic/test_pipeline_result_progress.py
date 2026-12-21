@@ -69,8 +69,10 @@ def test_reprocess_jobs_are_counted_apart_from_unanalysed_posts(tmp_path):
         first = ledger.job_add('semantic', 1, 3, payload={**flags, 'targets': [3]})
         ledger.db.execute('UPDATE fetch_jobs SET created_at=?,updated_at=?,next_try=0 WHERE job_id=?',
                           (NOW - 20, NOW - 10, first))
-        from semantic_policy import RETIRE_PROGRESS_KINDS
-        ledger.artifact_add(RETIRE_PROGRESS_KINDS[0], '{}', project_id=1, message_id=2)
+        from semantic_policy import KIND_BUNDLE, KIND_SUMMARY
+        ledger.artifact_add(KIND_SUMMARY, '{}', project_id=1, message_id=2)
+        # A preparation record alone (the thread bundle on its parent) is no result the reader has.
+        ledger.artifact_add(KIND_BUNDLE, '{}', project_id=1, message_id=3)
         ledger.db.execute('UPDATE fetch_jobs SET created_at=?,updated_at=?,next_try=0 WHERE job_id=?',
                           (NOW - 20, NOW - 10, old))
         ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=1', (NOW - 40,))

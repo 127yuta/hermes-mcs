@@ -48,9 +48,10 @@ def _queue():
 
 
 def _progress_kinds_sql():
-    from semantic_policy import RETIRE_PROGRESS_KINDS
-    return ",".join("'" + kind + "'" for kind in RETIRE_PROGRESS_KINDS
-                    if kind.replace("_", "").replace(".", "").isalnum())
+    """The reader-facing result of a post: its summary. A thread's preparation record or other partial
+    output (the retire gate's RETIRE_PROGRESS_KINDS) is no result a reader has, so it never counts."""
+    from semantic_policy import KIND_SUMMARY
+    return "'" + KIND_SUMMARY + "'" if KIND_SUMMARY.replace("_", "").replace(".", "").isalnum() else "NULL"
 
 
 # A notification-free reprocess (semantic_due_selection's _REPROCESS_LAST_SQL) carrying its targets.
@@ -60,13 +61,13 @@ _FLAGGED_SQL = ("json_valid(payload) AND json_type(payload,'$.reprocess_only') I
 
 
 def _unanalysed_target_sql(kinds):
-    """A target of the enclosing job with no analysis output yet."""
+    """A target of the enclosing job with no summary yet."""
     return (f"NOT EXISTS (SELECT 1 FROM artifacts artifact WHERE artifact.kind IN ({kinds}) "
             "AND artifact.project_id=fetch_jobs.project_id AND artifact.message_id=+target.value)")
 
 
 def _analysed_reprocess_sql():
-    """1 for a notification-free reprocess whose every target already has analysis output, else 0 —
+    """1 for a notification-free reprocess whose every target already has a summary, else 0 —
     never NULL, so it can be negated. Such a job refines a result the reader already has, so its wait
     is no stall. The same flags also mark a first adoption of posts never analysed (initial_adoption);
     those, and a job with any target still unanalysed, stay in the backlog."""
