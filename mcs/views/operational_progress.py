@@ -62,8 +62,12 @@ _FLAGGED_SQL = ("json_valid(payload) AND json_type(payload,'$.reprocess_only') I
 
 def _unanalysed_target_sql(kinds):
     """A target of the enclosing job with no summary yet."""
+    # A size-failure stub (semantic_reprocess's no-claims stub: input_oversize/output_overlong) is a
+    # failed output, not a summary the reader has: its replay stays in the backlog.
     return (f"NOT EXISTS (SELECT 1 FROM artifacts artifact WHERE artifact.kind IN ({kinds}) "
-            "AND artifact.project_id=fetch_jobs.project_id AND artifact.message_id=+target.value)")
+            "AND artifact.project_id=fetch_jobs.project_id AND artifact.message_id=+target.value "
+            "AND NOT (json_valid(artifact.meta) AND (json_extract(artifact.meta,'$.output_overlong')=1 "
+            "OR json_extract(artifact.meta,'$.input_oversize')=1)))")
 
 
 def _analysed_reprocess_sql():

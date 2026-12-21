@@ -93,6 +93,13 @@ def test_reprocess_jobs_are_counted_apart_from_unanalysed_posts(tmp_path):
         ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=1', (NOW - 200,))
         slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
         assert slot['reprocess'] == 0 and slot['oldest_new_acquired_age_s'] == 300
+        # A size-failure stub is no summary the reader has: its replay stays in the backlog.
+        ledger.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?',
+                          (json.dumps({**flags, 'targets': [2]}), old))
+        assert pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']['reprocess'] == 1
+        ledger.db.execute("DELETE FROM artifacts WHERE kind=? AND message_id=2", (KIND_SUMMARY,))
+        ledger.artifact_add(KIND_SUMMARY, '{}', project_id=1, message_id=2, meta={'output_overlong': True})
+        assert pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']['reprocess'] == 0
 
 
 def test_a_snapshot_without_reason_codes_still_counts_its_queues(tmp_path):
