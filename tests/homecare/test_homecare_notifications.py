@@ -38,6 +38,12 @@ def db(tmp_path):
     connection.close()
 
 
+def _saved(operation, db, *args, **kwargs):
+    """Run one write in its own transaction, as the API does."""
+    with homecare_store.transaction(db):
+        return operation(db, *args, **kwargs)
+
+
 def _setup_tenant(db):
     s1 = first_staff(db, name="合成管理者A")["staff_id"]
     s2 = staff(db, s1, name="合成職員B")["staff_id"]
@@ -73,7 +79,7 @@ def test_write_checks_visibility_and_author_before_reporting_stale_versions(db):
         homecare_messages.pin(db, mid, True, actor=recipient, version=stale)
     task = homecare_tasks.create(db, {"title": "合成作業", "project_id": 101, "checklist": ["確認"]}, actor=author)
     with pytest.raises(ValueError, match="not_found"):
-        homecare_tasks.toggle_check(db, task["task_id"], 1, True, actor=author,
+        _saved(homecare_tasks.toggle_check_tx, db, task["task_id"], 1, True, actor=author,
                                     version=task["version"] + 1, allowed_projects=set())
     assert homecare_messages.detail(db, mid, actor=author)["version"] == message["version"]
     assert homecare_tasks.detail(db, task["task_id"], actor=author)["version"] == task["version"]
@@ -244,11 +250,11 @@ def test_notification_emit_dedupes_snoozes_bookmarks_and_preserves_non_phi_os_ti
     assert [i["notification_id"] for i in poll["new_items"]] == [nid]
 
     # Bookmark toggle and filter
-    bm = homecare_notifications.toggle_bookmark(db, "notification", nid, actor=s2)
+    bm = _saved(homecare_notifications.toggle_bookmark_tx, db, "notification", nid, actor=s2)
     assert bm["bookmarked"] is True
     bm_list = homecare_notifications.listing(db, actor=s2, bookmarked_only=True, now=after_due)
     assert [i["notification_id"] for i in bm_list["items"]] == [nid]
-    assert homecare_notifications.toggle_bookmark(db, "notification", nid, actor=s2)["bookmarked"] is False
+    assert _saved(homecare_notifications.toggle_bookmark_tx, db, "notification", nid, actor=s2)["bookmarked"] is False
 
     homecare_notifications.mark_read(db, [nid], actor=s2)
     assert homecare_notifications.listing(db, actor=s2, unread_only=True, now=after_due)["unread_total"] == 0
@@ -541,7 +547,7 @@ def test_notification_prefs_quiet_hours_and_duty_override(db):
     homecare_duties.create(db, s3, 20 * 60, 8 * 60, actor=s1)
 
     for sid in (s2, s3):
-        homecare_notifications.update_prefs(
+        _saved(homecare_notifications.update_prefs_tx,
             db, {"mcs_mine_only": True, "duty_override": True, "quiet_start": "22:00", "quiet_end": "08:00"},
             actor=sid,
         )
@@ -575,7 +581,7 @@ def test_overdue_poll_without_new_recipients_does_not_wait_for_writer(db, tmp_pa
     task = homecare_tasks.create(db, {
         "title": "合成の期限超過", "assignee_staff_id": assignee, "due_date": "2026-12-16",
     }, actor=creator)
-    homecare_notifications.update_prefs(db, {"task_overdue": False}, actor=assignee)
+    _saved(homecare_notifications.update_prefs_tx, db, {"task_overdue": False}, actor=assignee)
     assert homecare_notifications.sync_overdue_tasks(db, today=today) == 1
     nid = db.execute("SELECT notification_id FROM staff_notifications WHERE category='task_overdue'").fetchone()[0]
     homecare_notifications.dismiss(db, nid, actor=creator)
@@ -588,7 +594,7 @@ def test_overdue_poll_without_new_recipients_does_not_wait_for_writer(db, tmp_pa
     finally:
         writer.close()
 
-    homecare_notifications.update_prefs(db, {"task_overdue": True}, actor=assignee)
+    _saved(homecare_notifications.update_prefs_tx, db, {"task_overdue": True}, actor=assignee)
     assert homecare_notifications.sync_overdue_tasks(db, today=today) == 1
     homecare_tasks.update(db, task["task_id"], {
         "assignee_staff_id": replacement, "version": task["version"],
@@ -651,7 +657,7 @@ def test_urgent_followup_can_arrive_before_its_post_page_only_once(db, tmp_path,
 
     sender, recipient, muted, _ = _setup_tenant(db)
     homecare_identities.create(db, sender, "mcs_sender", "77", actor=sender)
-    homecare_notifications.update_prefs(db, {"mcs_urgent": False}, actor=muted)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_urgent": False}, actor=muted)
     base = 1_800_000_000.0
     homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=0, now=base)
     path = tmp_path / "synthetic.db"
@@ -682,7 +688,7 @@ def test_urgent_followup_can_arrive_before_its_post_page_only_once(db, tmp_path,
     assert first["unread_urgent"] == 1
     assert [item["mcs_message_id"] for item in first["items"]] == [count]
     # The muted member has no alert yet. If enabled before that page, only they should get one.
-    homecare_notifications.update_prefs(db, {"mcs_urgent": True}, actor=muted)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_urgent": True}, actor=muted)
     for _ in range((count + 99) // 100):
         current = alerts(recipient)
         assert current["unread_urgent"] == 1
@@ -953,7 +959,7 @@ def test_reactions_keep_the_requested_state_with_exact_receipts_and_no_duplicate
 @pytest.mark.parametrize("assignments, category", [(True, "task_assigned"), (False, "mention")])
 def test_reassignment_only_suppresses_a_mention_when_delivered(db, assignments, category):
     creator, assignee, replacement, pid = _setup_tenant(db)
-    homecare_notifications.update_prefs(db, {"tasks": assignments, "mentions": True}, actor=replacement)
+    _saved(homecare_notifications.update_prefs_tx, db, {"tasks": assignments, "mentions": True}, actor=replacement)
     task = homecare_tasks.create(db, {"title": "合成", "assignee_staff_id": assignee, "patient_id": pid}, actor=creator)
     updated = homecare_tasks.update(
         db, task["task_id"], {"version": task["version"], "assignee_staff_id": replacement,
@@ -1013,7 +1019,7 @@ def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient
     assert [t["task_id"] for t in msg_detail["linked_tasks"]] == [task["task_id"]]
 
     # Toggle checklist item 1 done
-    toggled = homecare_tasks.toggle_check(
+    toggled = _saved(homecare_tasks.toggle_check_tx,
         db, task["task_id"], task["checklist"][0]["id"], True, actor=s2, version=task["version"])
     assert toggled["checklist_done"] == 1
 
@@ -1394,7 +1400,7 @@ def test_poll_first_notification_from_zero_and_scoped_mark_all_read(db):
     assert [n["notification_id"] for n in after_first["new_items"]] == [ids_202[0], ids_101[0]]
 
     # Bulk read-all inside allowed={101} must NOT clear unread state for hidden project 202
-    homecare_notifications.mark_all_read(
+    _saved(homecare_notifications.mark_all_read_tx,
         db, actor=s2, up_to_id=ids_101[0], allowed_projects=frozenset({101}))
     assert homecare_notifications.listing(db, actor=s2, unread_only=True, allowed_projects=frozenset({101}))["unread_total"] == 0
     assert homecare_notifications.listing(db, actor=s2, unread_only=True, allowed_projects=frozenset({202}))["unread_total"] == 1
@@ -1461,7 +1467,7 @@ def test_inconsistent_reply_is_hidden_in_every_thread_reference(db, mismatch):
         with pytest.raises(ValueError, match="not_found"):
             homecare_messages.ack(db, child, actor=actor)
         with pytest.raises(ValueError, match="not_found"):
-            homecare_notifications.toggle_bookmark(db, "message", child, actor=actor)
+            _saved(homecare_notifications.toggle_bookmark_tx, db, "message", child, actor=actor)
         hidden = homecare_tasks.detail(db, task["task_id"], actor=actor)
         assert hidden["source_message_id"] is None and hidden["source_message_label"] is None
     assert not homecare_messages.listing(db, actor=author, only_mentions=True)["items"]
@@ -1479,11 +1485,11 @@ def test_reply_bookmarks_and_task_sources_follow_the_root_recipients_and_scope(d
     values = {"title": "合成タスク", "source_message_id": mid}
     task = homecare_tasks.create(db, values, actor=author, allowed_projects={101})
     assert task["project_id"] == 101 and task["source_message_label"] == "合成返信"
-    assert homecare_notifications.toggle_bookmark(db, "message", mid, actor=reader, allowed_projects={101})["bookmarked"]
+    assert _saved(homecare_notifications.toggle_bookmark_tx, db, "message", mid, actor=reader, allowed_projects={101})["bookmarked"]
 
     def denied(actor, scope):
         with pytest.raises(ValueError, match="not_found"):
-            homecare_notifications.toggle_bookmark(db, "message", mid, actor=actor, allowed_projects=scope)
+            _saved(homecare_notifications.toggle_bookmark_tx, db, "message", mid, actor=actor, allowed_projects=scope)
         with pytest.raises(homecare_records.InvalidFields) as exc:
             homecare_tasks.create(db, values, actor=actor, allowed_projects=scope)
         assert exc.value.fields == ["source_message_id"]
@@ -1638,7 +1644,7 @@ def test_revoked_direct_participant_excluded_from_reply_alerts_and_duty_rotation
 
     # 5. Validation edge cases: invalid quiet_start raises InvalidFields (not KeyError); empty string snooze minutes rejected
     with pytest.raises(records.InvalidFields) as exc_prefs:
-        homecare_notifications.update_prefs(db, {"quiet_start": "25:00"}, actor=s2)
+        _saved(homecare_notifications.update_prefs_tx, db, {"quiet_start": "25:00"}, actor=s2)
     assert "quiet_start" in exc_prefs.value.fields
 
     s2_notif = homecare_notifications.listing(db, actor=s2)["items"][0]["notification_id"]
@@ -1820,7 +1826,7 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
 
     # When task alerts are disabled (`tasks=False`) but `mentions=True`, mentioning the assignee or a colleague
     # in a high-priority unassigned task still delivers 1 mention alert; when both are enabled, assignee gets 1 alert (no duplicate).
-    homecare_notifications.update_prefs(db, {"tasks": False, "mentions": True}, actor=s2)
+    _saved(homecare_notifications.update_prefs_tx, db, {"tasks": False, "mentions": True}, actor=s2)
     s2_before_off = {n["notification_id"] for n in homecare_notifications.listing(db, actor=s2)["items"]}
     t_assigned_mention = homecare_tasks.create(
         db,
@@ -1839,7 +1845,7 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
     assert sorted(n["entity_id"] for n in s2_after_off) == sorted(
         [t_assigned_mention["task_id"], t_unassigned_high["task_id"]])
     assert all(n["category"] == "mention" for n in s2_after_off)
-    homecare_notifications.update_prefs(db, {"tasks": True, "mentions": True}, actor=s2)
+    _saved(homecare_notifications.update_prefs_tx, db, {"tasks": True, "mentions": True}, actor=s2)
     s2_before_on = {n["notification_id"] for n in homecare_notifications.listing(db, actor=s2)["items"]}
     homecare_tasks.create(
         db,
@@ -2225,7 +2231,7 @@ def test_snooze_reemit_window_and_ack(db):
         db, actor=s2, now=due_at + homecare_notifications.SNOOZE_REEMIT_WINDOW_S + 5.0)
     assert [i["notification_id"] for i in reemit] == [nid]
     # After client ack, never re-emits
-    ack = homecare_notifications.ack_snoozes(
+    ack = _saved(homecare_notifications.ack_snoozes_tx,
         db, [nid], actor=s2, now=due_at + homecare_notifications.SNOOZE_REEMIT_WINDOW_S + 6.0)
     assert ack["acknowledged"] == 1
     assert homecare_notifications.release_due_snoozes(
@@ -2255,7 +2261,7 @@ def test_prune_notifications_keeps_bookmarked_and_cleans_urgent_sent(db):
             (f"mcs_urgent_sent:101:1:{s2}", "1", now - 10 * 86400,
              f"mcs_urgent_sent:101:2:{s2}", "1", now - 2 * 86400),
         )
-    homecare_notifications.toggle_bookmark(db, "notification", old_bookmarked, actor=s2)
+    _saved(homecare_notifications.toggle_bookmark_tx, db, "notification", old_bookmarked, actor=s2)
     res = homecare_notifications.prune_notifications(db, now=now)
     assert res["deleted_notifications"] == 1
     assert res["deleted_urgent_sent"] == 1
@@ -2419,14 +2425,14 @@ def test_stale_snooze_ack_does_not_clear_a_resnoozed_generation(db):
     homecare_notifications.snooze(db, nid, actor=s2, minutes=10, now=first_due + 1.0)
     # The new generation's deadline passes without any delivery of it; then the stale ack arrives.
     stale_at = first_due + 1.0 + 610.0
-    ack = homecare_notifications.ack_snoozes(db, [nid], actor=s2, now=stale_at)
+    ack = _saved(homecare_notifications.ack_snoozes_tx, db, [nid], actor=s2, now=stale_at)
     assert ack["acknowledged"] == 0
     row = db.execute("SELECT snoozed_until FROM staff_notifications WHERE notification_id=?", (nid,)).fetchone()
     assert row["snoozed_until"] is not None
     # The new generation is delivered and acknowledged: the snooze is consumed exactly once.
     delivered = homecare_notifications.release_due_snoozes(db, actor=s2, now=stale_at + 5.0)
     assert [i["notification_id"] for i in delivered] == [nid]
-    ack = homecare_notifications.ack_snoozes(db, [nid], actor=s2, now=stale_at + 6.0)
+    ack = _saved(homecare_notifications.ack_snoozes_tx, db, [nid], actor=s2, now=stale_at + 6.0)
     assert ack["acknowledged"] == 1
     row = db.execute("SELECT snoozed_until FROM staff_notifications WHERE notification_id=?", (nid,)).fetchone()
     assert row["snoozed_until"] is None
@@ -2446,19 +2452,19 @@ def test_snooze_ack_generation_token_binds_exactly(db):
     generation = delivered[0]["snoozed_until"]
     assert generation is not None
     # A mismatched generation (e.g. of a superseded snooze) never clears the current one.
-    ack = homecare_notifications.ack_snoozes(
+    ack = _saved(homecare_notifications.ack_snoozes_tx,
         db, [nid], actor=s2, now=due_at + 1.0, generations={str(nid): generation + 5.0})
     assert ack["acknowledged"] == 0
     row = db.execute("SELECT snoozed_until FROM staff_notifications WHERE notification_id=?", (nid,)).fetchone()
     assert row["snoozed_until"] == generation
     # The matching generation clears it.
-    ack = homecare_notifications.ack_snoozes(
+    ack = _saved(homecare_notifications.ack_snoozes_tx,
         db, [nid], actor=s2, now=due_at + 2.0, generations={str(nid): generation})
     assert ack["acknowledged"] == 1
     # Malformed generation maps are rejected as invalid fields.
     for bad in ({str(nid): "x"}, {"not-a-number": generation}, {str(nid): -3.0}, [generation], {str(nid + 99): generation}):
         with pytest.raises(homecare_records.InvalidFields):
-            homecare_notifications.ack_snoozes(db, [nid], actor=s2, now=due_at + 3.0, generations=bad)
+            _saved(homecare_notifications.ack_snoozes_tx, db, [nid], actor=s2, now=due_at + 3.0, generations=bad)
 
 
 def test_undismiss_rejects_notifications_of_archived_messages(db):

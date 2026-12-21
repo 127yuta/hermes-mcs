@@ -799,13 +799,6 @@ def toggle_check_tx(db, task_id, item_id, done, *, actor, version, allowed_proje
         db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
 
 
-def toggle_check(db, task_id, item_id, done, *, actor, version, allowed_projects=None):
-    """Toggle one checklist item on a task."""
-    with transaction(db):
-        return toggle_check_tx(db, task_id, item_id, done, actor=actor, version=version,
-                               allowed_projects=allowed_projects)
-
-
 def comment_tx(db, task_id, body, *, actor, allowed_projects=None):
     """Add a progress comment to a task, resolve @mentions, and notify stakeholders."""
     records.require_write_target(db, actor, "task", task_id)
