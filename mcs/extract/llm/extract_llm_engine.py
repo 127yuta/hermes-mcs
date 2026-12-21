@@ -170,6 +170,40 @@ def _piece_plan(parts, saved, splits, *, parent=None, start=0, remaining=0):
         start += len(part)
 
 
+def _repair_plan(chunks, saved, splits, first):
+    """Rotate only a fully checkpointed layout, preserving first-call reserves otherwise."""
+    roots = list(_piece_plan(chunks, saved, splits))
+    if type(first) not in (int, str):
+        return roots
+    target = saved.get(first)
+    if not isinstance(target, dict) or target.get("_quality_status") != "pending":
+        return roots
+
+    leaves = []
+
+    def collect(plan):
+        for span in plan:
+            key, piece, start, remaining = span
+            if key in splits:
+                parts = plan_chunks(piece, splits[key])
+                if key in saved or len(parts) < 2 or "".join(parts) != piece:
+                    return False
+                if not collect(_piece_plan(parts, saved, splits, parent=key,
+                                           start=start, remaining=remaining)):
+                    return False
+            elif isinstance(saved.get(key), dict):
+                leaves.append(span)
+            else:
+                return False
+        return True
+
+    if collect(roots):
+        for index, span in enumerate(leaves):
+            if span[0] == first:
+                return leaves[index:] + leaves[:index]
+    return roots
+
+
 def _leaf_parts(value):
     evidence = _leaf_evidence(value)
     if evidence is None:
@@ -303,7 +337,7 @@ def llm_extract(body: str, *, context: str | None = None,
                 references: dict | None = None, provider=None, quality_qc_src=None,
                 medication_hints=None, medication_guard=None, request_guard=None,
                 protected_prior=None, protected_prior_ref=None, resume_refused=None,
-                example_ids=None) -> dict | None | object:
+                example_ids=None, local_repair_first=None) -> dict | None | object:
     """One message -> validated structured dict, None on failure, or
     _DEFERRED when `deadline` (time.monotonic()) ran out mid-chunk.
     Other safe deferrals, including source/currentness, provider and checkpoint
@@ -717,9 +751,12 @@ def llm_extract(body: str, *, context: str | None = None,
         return hold_quality()
 
     with pin_target(_resolved_llm()):
-        outs = []
+        groups = []
         chunks = plan_chunks(body, chunk_size)
-        for i, piece, offset, remaining in _piece_plan(chunks, saved, splits):
+        plan = (_repair_plan(chunks, saved, splits, local_repair_first)
+                if provider is None and local_repair_first is not None
+                else _piece_plan(chunks, saved, splits))
+        for i, piece, offset, remaining in plan:
             result = infer_piece(i, piece, offset, remaining)
             if result is None or result is _DEFERRED:
                 if meta_out is not None:
@@ -728,7 +765,9 @@ def llm_extract(body: str, *, context: str | None = None,
                     meta_out.setdefault("failed_chunk", str(i))
                     meta_out.setdefault("failure_reason", "deferred" if result is _DEFERRED else "inference")
                 return result
-            outs.extend(result)
+            groups.append((offset, result))
+        groups.sort(key=lambda group: group[0])
+        outs = [item for _, group in groups for item in group]
         if not outs:
             if meta_out is not None:
                 meta_out.setdefault("_failed_reservations", [])

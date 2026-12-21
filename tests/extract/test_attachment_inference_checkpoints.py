@@ -217,3 +217,104 @@ def test_a_reason_left_before_the_page_call_does_not_explain_its_deferral(page_s
     monkeypatch.setattr(worker.extract_llm, 'llm_extract', lambda *a, **kw: worker.extract_llm._DEFERRED)
     result = worker.run_pending(ledger, cfg, stage='local')
     assert result['deferred'] == 1 and result['defer_reasons'] == {'unclassified': 1}
+
+
+def test_local_repair_reaches_second_chunk_after_unresolved_first(page_store, monkeypatch):
+    ledger, cfg, key, calls, cloud_calls, answers = page_store
+    pieces = [f'本人の血圧{bp}です。' + '合成記録。' * 350 + '\n' for bp in ('120/80', '131/81')]
+    body = ''.join(pieces)
+    assert worker.extract_llm._CHUNK_SIZE == 3000
+    assert worker.extract_llm.plan_chunks(body, 3000) == pieces
+    _long_page(ledger, key, body)
+    answers['local'] = {'symptoms': []}  # Both vital hints remain unresolved even after repair.
+    clock = [1000.0]
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: clock[0])
+    original = worker.extract_llm.local_llm.chat
+
+    attempts = []
+    resolve = False
+
+    def slow(prompt, **kwargs):
+        history = kwargs.get('history')
+        request = history[0]['content'] if history else prompt
+        target = request.rsplit('<<<', 1)[1].split('>>>')[0].strip()
+        attempts.append((bool(history), pieces.index(target + '\n')))
+        if resolve:
+            sbp, dbp = [(120, 80), (131, 81)][attempts[-1][1]]
+            answers['local'] = {'symptoms': [], 'vitals': {'sbp': sbp, 'dbp': dbp}}
+        response = original(prompt, **kwargs)
+        clock[0] += 90
+        return response
+
+    monkeypatch.setattr(worker.extract_llm.local_llm, 'chat', slow)
+    monkeypatch.setattr(worker.extract_llm.local_llm, 'admitted_chat', lambda client, prompt, **kw: slow(prompt, **kw))
+    # Cursor scans can return idle between bounded passes.
+    for _ in range(12):
+        index = len(calls)
+        result = worker.run_pending(ledger, cfg, stage='local')
+        if not result['done'] and not result['deferred']:
+            assert len(calls) == index
+            continue
+        assert len(calls) == index + 1
+        assert result['deferred'] == 1
+        assert worker.current(ledger.db, 1, key, cfg=cfg) is None
+        if index == 4:
+            break
+
+    assert not cloud_calls
+    assert attempts == [(False, 0), (False, 1), (True, 0), (True, 1), (True, 0)]
+    assert not ledger.db.execute("SELECT 1 FROM artifacts WHERE kind=?",
+                                 (worker.attachment_inference_checkpoints.REPAIR_KIND,)).fetchone()
+
+    # A larger slot now admits both repairs in reverse order. Keep the last reading in source order.
+    resolve = True
+    for _ in range(4):
+        result = worker.run_pending(ledger, cfg, stage='local', deadline=clock[0] + 300)
+        if result['done'] or result['deferred']:
+            break
+    assert result['done'] == 1 and not cloud_calls
+    assert attempts[5:] == [(True, 1), (True, 0)]
+    current = worker.current(ledger.db, 1, key, cfg=cfg)
+    assert current['ready'] and current['document']['vitals'] == {'sbp': 131, 'dbp': 81}
+
+
+_TWO_PIECES = '合成の経過記録です。\n' * 2
+
+
+@pytest.mark.parametrize('page_store', [(_TWO_PIECES,) * 10], indirect=True)
+def test_repair_position_is_independent_for_each_page(page_store, monkeypatch):
+    ledger, cfg, key, _, cloud_calls, _ = page_store
+    assert _run(ledger, cfg)['done'] == 1
+    document = worker.current(ledger.db, 1, key, cfg=cfg)['document']
+    leaf = worker.extract_llm._EvidenceLeaf(document, {'providers': ['local'], 'complete': True})
+    leaf['_quality_status'] = 'pending'
+    monkeypatch.setattr(worker.extract_llm, '_CHUNK_SIZE', len(_TWO_PIECES) // 2)
+    generation = worker.writer_lock.updater_state()
+
+    def load(page):
+        source = original_source_keys.source(ledger.db, 1, key.rsplit(':', 1)[0] + f':{page}')
+        return worker._local_checkpoints(ledger, source, cfg, generation)
+
+    for page in range(1, 11):
+        cp = load(page)
+        assert cp['on_chunk'](0, leaf) and cp['on_chunk'](1, leaf)
+    before = len(ledger.artifacts(worker._CHECKPOINT_KIND))
+    leaf['_quality_status'] = 'started'
+    for page in range(1, 11):
+        cp = load(page)
+        assert cp['local_repair_first'] == 0
+        assert cp['on_chunk'](0, leaf)
+        # The next start is saved, then the remaining budget falls below admission.
+        # Releasing that unsent start must not send the next pass back to the first piece.
+        assert cp['on_chunk'](1, leaf)
+        leaf['_quality_status'] = 'pending'
+        assert cp['on_chunk'](1, leaf)
+        leaf['_quality_status'] = 'started'
+    for page in range(1, 11):
+        cp = load(page)
+        assert cp['local_repair_first'] == 1
+        assert all(chunk['_quality_status'] == 'pending' for chunk in cp['chunks_in'].values())
+        assert cp['on_chunk'](1, leaf)
+    assert load(1)['local_repair_first'] == 0
+    assert len(ledger.artifacts(worker._CHECKPOINT_KIND)) == before
+    assert not cloud_calls

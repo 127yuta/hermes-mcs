@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "添付の解析で後半の補正が進まない問題を修正",
+  "summary": "時間内に補正しきれなかった添付は、次の回に別の箇所から補正を再開します。最初の読み取りが全体で終わったページが対象です。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "各ページの補正位置を端末内に記録します。どこから補正を始めても、結果は原文の順にまとめます。",
+    "未解決の内容は保留し、補正を始めただけでは完了や失敗として数えません。解析済みの結果、使用モデル、取得範囲、クラウドへの送信条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/extract/attachment_inference_checkpoints.py",
+    "mcs/extract/llm/extract_llm_engine.py",
+    "tests/extract/test_attachment_inference_checkpoints.py"
+  ]
+}

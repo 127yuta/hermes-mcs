@@ -112,8 +112,10 @@ def local_checkpoints(ledger, source, cfg, *, write):
     size = extract_llm._CHUNK_SIZE
     identity = _identity(source, cfg)
     records = {}
+    anchor = None
     for row in ledger.db.execute("SELECT CASE WHEN typeof(content)='text' AND length(content)<=4194304 "
-            "THEN content END FROM artifacts WHERE kind=? AND project_id=? AND artifact_id>? "
+            "THEN content END, artifact_id, CASE WHEN json_valid(meta) THEN json_extract(meta,'$.repair_cursor') END "
+            "FROM artifacts WHERE kind=? AND project_id=? AND artifact_id>? "
             "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END=? "
             "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.binding') END=? "
             "ORDER BY artifact_id", (KIND, source['project_id'],
@@ -124,11 +126,15 @@ def local_checkpoints(ledger, source, cfg, *, write):
         raw = extract_llm._provider_strict_dict(row[0])
         if not isinstance(raw, dict) or any(raw.get(k) != v for k, v in identity.items()):
             records.clear()
+            anchor = None
             continue  # corrupt history cannot resurrect an earlier leaf
         key = raw.get('key')
         if not extract_llm._checkpoint_keys(key):
             records.clear()
+            anchor = None
             continue
+        if anchor is None:
+            anchor = (row[1], loads_dict(row[2]) or {})
         records[key] = raw
     splits, chunks = {}, {}
     for key in sorted(records, key=lambda k: (str(k).count(':'), str(k))):
@@ -148,6 +154,28 @@ def local_checkpoints(ledger, source, cfg, *, write):
             leaf = validated_leaf(extract_llm._EvidenceLeaf(raw['value'], raw.get('evidence')), source, piece)
             if leaf is not None:
                 chunks[key] = leaf
+
+    # The first checkpoint after feedback owns a scheduling hint for this page only.
+    # No failed-attempt count or quality proof is carried across passes.
+    pending = sorted((key for key, leaf in chunks.items() if leaf.get('_quality_status') == 'pending'),
+                     key=lambda key: tuple(map(int, str(key).split(':'))))
+    preferred = {}
+    if len(pending) > 1:
+        anchor_id, hint = anchor
+        layout = sorted((str(key), size) for key, size in splits.items())
+        basis = payload_hash([identity, layout, pending])
+        pos = hint.get('next') if hint.get('basis') == basis else None
+        preferred['local_repair_first'] = pending[pos if type(pos) is int and 0 <= pos < len(pending) else 0]
+
+    def advance(key):
+        hint = json.dumps({'basis': basis, 'next': (pending.index(key) + 1) % len(pending)})
+        with ledger.db:
+            return ledger.db.execute(
+                "UPDATE artifacts SET meta=json_set(meta,'$.repair_cursor',json(?)) "
+                "WHERE artifact_id=? AND kind=? AND project_id=? AND json_valid(meta) "
+                "AND json_extract(meta,'$.source_key')=? AND json_extract(meta,'$.binding')=?",
+                (hint, anchor_id, KIND, source['project_id'], source['source_key'], payload_hash(identity))
+            ).rowcount == 1
 
     def store(key, value=None, smaller=None):
         piece = extract_llm._chunk_piece(source['body_text'], size, key, splits)
@@ -180,8 +208,12 @@ def local_checkpoints(ledger, source, cfg, *, write):
             chunks.pop(key, None)
         else:
             chunks[key] = leaf
+            # Rotate once per pass. A later start can be released before dispatch
+            # when the remaining time falls below the repair reserve.
+            if key == preferred.get('local_repair_first') and value.get('_quality_status') == 'started':
+                return write(lambda: advance(key))
         return True
-    return {'chunk_size': size, 'chunks_in': chunks, 'splits_in': splits,
+    return {**preferred, 'chunk_size': size, 'chunks_in': chunks, 'splits_in': splits,
             'on_chunk': lambda key, value: store(key, value),
             'on_split': lambda key, smaller: store(key, smaller=int(smaller)),
             'on_chunk_replay': lambda *args: True}
