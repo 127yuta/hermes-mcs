@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "訪問ルートの候補・別日の地点登録・重複警告を修正",
+  "summary": "逝去後集金など手動で場を決める訪問を自動提案の未割当候補に出さないようにしました。別日のルート案から訪問先の地点登録へ移るときはその日の地図を開き、開始時刻前に始まった訪問が行事と重なる場合も重複警告へ含めます。",
+  "upgrade": "追加操作は不要です。訪問の担当・時刻の変更条件は変わりません。",
+  "details": [
+    "手動で場を決める種別は未割当一覧にも提案計算の対象にも出さず、直接指定された場合は競合として拒否します。",
+    "別日の地点登録から元の訪問日へ戻る操作を表示します。",
+    "重複警告は従来どおり終了時刻を含まず、予定時間が行事に残っている訪問だけを対象にします。",
+    "請求保留と訪問完了を表す内部誤り符号を登録し、画面へ原因を区別して返せるようにします。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_route_candidates.py",
+    "mcs/homecare/core/homecare_route_suggestions.py",
+    "mcs/views/local_chat/visit_route.js",
+    "mcs/views/local_chat/pharmacy_routes.js",
+    "mcs/core/error_codes.py",
+    "tests/homecare/test_homecare_route_suggestions.py",
+    "tests/homecare/test_homecare_schedule_output.py"
+  ]
+}

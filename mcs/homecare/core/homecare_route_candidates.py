@@ -226,7 +226,8 @@ def _candidates(db, body, ctx, now):
                 unplaced.append((row, order))
     _alternatives(db, ctx, rules, roster, unplaced, allowed, staff, now, days, minutes, buffer)
     pending = [{k: row[k] for k in ("patient_id", "patient_name", "visit_id", "start_time", "time_confirmed",
-                                    "kind", "planned_minutes")} for row in unassigned(db, roster, first)]
+                                    "kind", "planned_minutes")} for row in unassigned(db, roster, first)
+               if row["kind"] not in ctx.registry.manual_destinations]
     for row in pending:
         row["can_prioritize"] = row["kind"] in (rules["regular"], rules["urgent"])
     previous = last_stop(db, visible, staff, first, now, ctx.registry)

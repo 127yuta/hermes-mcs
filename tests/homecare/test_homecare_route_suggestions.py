@@ -302,6 +302,14 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(visits.visit(self.db, later)["start_time"], result["changes"][1]["after"])
         self.assertEqual(visits.for_patient(self.db, self.b)[0]["kind"], "pharmacy.emergency_visit")
 
+    def test_a_manual_destination_never_enters_the_unassigned_route_draft(self):
+        self.assign(self.a)
+        vid = visits.create(self.db, self.registry, {"patient_id": self.a, "kind": "pharmacy.task.bereavement",
+                            "visit_date": DAY, "planned_minutes": 15}, actor=self.actor)["visit_id"]
+        self.assertNotIn(vid, [row["visit_id"] for row in self.request()["unassigned"]])
+        with self.assertRaises(store.Conflict):
+            self.preview(unassigned_ids=[vid])
+
     def test_unassigned_requires_current_team_and_does_not_move_confirmed_time(self):
         assignment = self.assign(self.a)
         vid = self.visit(self.a, "10:00", staff=False, minutes=30)

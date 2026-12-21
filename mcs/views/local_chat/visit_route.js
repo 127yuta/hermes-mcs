@@ -212,6 +212,7 @@ function routeCard(date) {
   if (!hc.visitMap && !hc.routes) return {card, pick() {}};
   const panel = el("details", null, "visit-map-panel"), summary = el("summary", "訪問マップ・ルート");
   const form = el("form", null, "route-form"), staffPick = field(["staff", "担当職員", "staff"], null, "route");
+  let mapDate = date;
   const select = staffPick.querySelector("select"), make = el("button", "ルートを試算", "button button-primary", {type: "submit"});
   select.options[0].textContent = "全員（地図のみ）";
   const population = el("select", null, "", {name: "population"},
@@ -231,20 +232,28 @@ function routeCard(date) {
   filter.value = "all";
   const reload = mapAction("更新", () => load());
   const tools = el("div", null, "map-tools", staffPick, mapField("表示対象", population), reload);
-  form.append(el("p", `${longDay(date)}　${scopeLabel()}の予定を職員ごとに試算します。住所や位置は外部に送りません。`, "route-scope"),
-    mapField("移動時間", mode), make, timing, hint);
+  const scopeNote = el("p", null, "route-scope");
+  const backToRouteDay = mapAction("元の訪問日に戻す", () => {mapDate = date; load();}, "text-button");
+  const updateScopeNote = () => {
+    scopeNote.replaceChildren(`${longDay(mapDate)}　${scopeLabel()}の予定を職員ごとに試算します。住所や位置は外部に送りません。`);
+    if (mapDate !== date) scopeNote.append(" ", backToRouteDay);
+  };
+  updateScopeNote();
+  form.append(scopeNote, mapField("移動時間", mode), make, timing, hint);
   const normal = el("div", null, "route-standard", tools, status, body, form, order, result);
   const suggestions = el("div", null, "route-auto");
-  const browse = mapAction("地図・訪問順の試算", () => {if (normal.hidden) load();});
+  const browse = mapAction("地図・訪問順の試算", () => {mapDate = date; if (normal.hidden) load();});
   const propose = mapAction("自動提案・緊急訪問", () => {
     if (!hc.actor) {status.textContent = HC_ERRORS.actor_required; return;}
     if (normal.hidden) return;
+    mapDate = date;
     clear();
     switchView(true);
     const current = snapshot();
     dispose = pharmacyRouteSuggestions(suggestions, {date, staff: Number(select.value), current,
-      locate: async key => {
+      locate: async (key, targetDate) => {
         if (!current()) return;
+        mapDate = targetDate || date;
         select.value = ""; requestedStaff = null; population.value = "patients"; filter.value = "all";
         await load();
         if (overview?.items.some(item => item.key === key)) await choose(key);
@@ -271,7 +280,7 @@ function routeCard(date) {
     return () => !detached && panel.isConnected && generation === revision && actor === hc.actor && scope === hc.scope &&
       view === hc.view && resolved === hc.scopeResolved && !closingSession && !document.hidden;
   };
-  const params = () => ({date, staff: requestedStaff === "none" ? "none" : Number(select.value) || null,
+  const params = () => ({date: mapDate, staff: requestedStaff === "none" ? "none" : Number(select.value) || null,
     population: population.value, ...patientFilter()});
   const draw = () => drawing?.draw(selected, proposed, dirty ? null : lastPlan);
   const fail = error => ({
@@ -372,6 +381,7 @@ function routeCard(date) {
     const current = snapshot();
     status.textContent = "訪問先を読み込んでいます…";
     try {
+      updateScopeNote();
       const data = await hcPost("route.map", params(), {quiet: true});
       if (!current()) return;
       overview = data;

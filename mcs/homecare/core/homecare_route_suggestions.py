@@ -103,7 +103,8 @@ def _prepare(db, body, ctx, now):
     if body.get("urgent_patient_id") in ids:
         raise ValueError("bad_request")
     roster = candidates.team(db, rules["role"], staff, visible) if assign else {}
-    unassigned = {r["visit_id"]: r for r in candidates.unassigned(db, roster, day)} if assign else {}
+    unassigned = {r["visit_id"]: r for r in candidates.unassigned(db, roster, day)
+                  if r["kind"] not in ctx.registry.manual_destinations} if assign else {}
     if not set(assign) <= unassigned.keys():
         raise store.Conflict("version_conflict")
     additions = [unassigned[key] for key in assign]

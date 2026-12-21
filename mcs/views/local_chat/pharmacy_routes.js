@@ -335,7 +335,7 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
         const highlight = key => {
           if (!live()) return;
           const item = plan.map.items.find(item => item.key === key);
-          if (item && !item.position) return locate(key);
+          if (item && !item.position) return locate(key, plan.date);
           drawing?.draw(key, null, plan);
           map.scrollIntoView?.({block: "nearest"});
         };

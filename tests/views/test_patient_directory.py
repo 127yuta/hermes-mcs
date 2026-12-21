@@ -123,12 +123,16 @@ def test_directory_dates_match_next_planned_for_visible_patients():
     with closing(sqlite3.connect(":memory:")) as db:
         db.row_factory = sqlite3.Row
         db.execute("CREATE TABLE visits(visit_id INTEGER PRIMARY KEY, patient_id INTEGER, "
-                   "visit_date TEXT, start_time TEXT, status TEXT)")
-        db.executemany("INSERT INTO visits(patient_id,visit_date,start_time,status) VALUES(?,?,?,?)", [
-            (1, "2026-01-01", None, "planned"), (1, "2026-01-02", None, "planned"),
-            (1, "2026-01-02", "09:00", "planned"), (2, "2026-01-02", None, "cancelled"),
-            (2, "2026-01-03", None, "done"), (3, "2026-01-04", None, "planned"),
-            (2001, "2026-01-05", None, "planned")])
+                   "visit_date TEXT, start_time TEXT, status TEXT, kind TEXT)")
+        db.executemany("INSERT INTO visits(patient_id,visit_date,start_time,status,kind) VALUES(?,?,?,?,?)", [
+            (1, "2026-01-01", None, "planned", "pharmacy.home_visit"),
+            (1, "2026-01-02", None, "planned", "pharmacy.home_visit"),
+            (1, "2026-01-02", "08:00", "planned", "pharmacy.task.collection"),
+            (1, "2026-01-02", "09:00", "planned", "pharmacy.home_visit"),
+            (2, "2026-01-02", None, "cancelled", "pharmacy.home_visit"),
+            (2, "2026-01-03", None, "done", "pharmacy.home_visit"),
+            (3, "2026-01-04", None, "planned", "pharmacy.home_visit"),
+            (2001, "2026-01-05", None, "planned", "pharmacy.home_visit")])
         today = "2026-01-02"
         planned = homecare_visits.next_planned(db, today)
         assert planned[1]["start_time"] == "09:00"
