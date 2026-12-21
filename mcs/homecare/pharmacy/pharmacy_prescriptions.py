@@ -399,8 +399,15 @@ def _period_course(line):
 
 
 def _period_dose(line):
-    """The normalized dose of one course. Two courses of one product and usage may differ only by it."""
-    return _frozen(line.get("dosage")), (line.get("dose") or "").strip()
+    """The normalized dose of one course. Two courses of one product and usage may differ only by it.
+
+    The 201 amount is the daily amount of an oral drug (form 1) and the single amount of an as-needed one
+    (form 2); for every other form it is the total supplied, a quantity rather than a dose, so a total-only
+    correction keeps the confirmation like any other total."""
+    dosage = line.get("dosage")
+    if isinstance(dosage, dict) and (line.get("direction") or {}).get("form") not in ("1", "2"):
+        dosage = {key: value for key, value in dosage.items() if key != "amount"}
+    return _frozen(dosage), (line.get("dose") or "").strip()
 
 
 def _product_compatible(before, current):

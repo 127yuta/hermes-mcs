@@ -464,6 +464,23 @@ def test_period_confirmation_tells_apart_one_code_under_two_names():
     assert not rx._same_periods([first, second], exchanged)
 
 
+def test_period_confirmation_ignores_a_total_only_correction_of_a_topical_drug():
+    """外用薬の分量は総量なので、同じ外用薬・用法の2剤で総量だけを直しても期間確認を残す。内服の1日量は区別する。"""
+    def course(form, amount, started, ended):
+        return {"drug_name": "合成外用剤", "code_system": "mhlw_medicine", "drug_code": "690000010",
+                "started_on": started, "ended_on": ended, "days": 14, "usage": "合成患部塗布",
+                "line_kind": "topical" if form == "3" else "regular", "timings": [], "per_day": None,
+                "direction": {"form": form, "form_name": "", "code": "0X0XXXXXXXXX0000", "edition": "20251101",
+                              "supplements": []},
+                "dosage": {"amount": amount, "unit": "g", "potency": "1", "standard_unit": "", "conversion": "",
+                           "portions": [], "single": ""}}
+
+    for form, kept in (("3", True), ("1", False)):
+        before = [course(form, "10", "2026-12-01", "2026-12-14"), course(form, "20", "2026-12-15", "2026-12-28")]
+        corrected = [course(form, "20", "2026-12-01", "2026-12-14"), course(form, "10", "2026-12-15", "2026-12-28")]
+        assert rx._same_periods(before, corrected) is kept, form
+
+
 # ---- 2.8: update の引継ぎ4通りと stale_client ----
 
 def test_update_carries_groups_requires_both_keys_and_refuses_a_stale_screen(ledger):
