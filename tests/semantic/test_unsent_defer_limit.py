@@ -229,10 +229,31 @@ def test_health_detail_counts_pending_jobs_with_a_run(tmp_path):
             _apply(db, "deferred", True)
         detail = semantic_unsent_defers.health_detail(db.db, lambda read: read(None))
         assert detail == {"unsent_defer_pending": 1, "unsent_defer_max": 4,
-                          "unsent_defer_limit": semantic_unsent_defers.LIMIT}
+                          "unsent_defer_limit": semantic_unsent_defers.LIMIT,
+                          "handover_refused_pending": 0}
 
         def failing(_read):
             raise RuntimeError("observation_limit")
         assert semantic_unsent_defers.health_detail(db.db, failing)["unsent_defer_pending"] is None
+    finally:
+        db.close()
+
+
+def test_a_retry_that_clears_the_run_keeps_its_run_metric_bound(tmp_path):
+    db = _seeded_job(tmp_path)
+    try:
+        _apply(db, "deferred", True)
+        row = _row_of(db)
+        token = runtime.JobToken.from_row(row)
+        metric = semantic_drain_accounting._job_metric(
+            dict(row), token, "backlog", "retry", 0.0, 0.0, 0.0, 0.0, 0, {}, None,
+            diagnostics={"code": "llm_unreachable", "summary_validation_error": None,
+                         "loops_rejected": 0})
+        _apply(db, "retry", False)
+        after = runtime.parse_payload(_row_of(db))
+        assert semantic_unsent_defers.PAYLOAD_KEY not in after
+        # before the change the metric kept the digest of the payload with the
+        # run, so the failure it records no longer matched the stored job
+        assert metric["payload_digest"] == semantic_unsent_defers.binding_digest(after)
     finally:
         db.close()

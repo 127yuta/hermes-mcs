@@ -84,6 +84,16 @@ def current_count(payload: dict, execution: str | None = None) -> int:
     return value if type(value) is int and value >= 0 else 0
 
 
+def binding_digest(payload: dict) -> str:
+    """実行記録と失敗ジョブの診断を結び付ける payload の digest（回数の記録を除く）。
+
+    回数の記録は同じ入力についての drain 自身の帳簿で、入力ではない。回数を消す
+    遷移（保留の後の retry など）で payload が変わっても、その回の実行記録が
+    失敗の根拠として結び付いたままになる。記録を持たない payload では
+    payload_hash と同じ値になる。"""
+    return payload_hash({key: value for key, value in payload.items() if key != PAYLOAD_KEY})
+
+
 def next_payload(payload_raw: str, hold: bool,
                  execution: str | None = None) -> tuple[str | None, int]:
     """この結果で保存する payload と新しい回数。

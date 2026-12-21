@@ -90,7 +90,8 @@ def _metrics(db, job_ids, *, stop_when_bound=False):
                     payload = strict_json(read_retry_payload(db, source))
                     if not isinstance(payload, dict):
                         continue
-                    bindings[job_id] = (row, payload_hash(payload), payload_generation(payload))
+                    bindings[job_id] = (row, semantic_unsent_defers.binding_digest(payload),
+                                        payload_generation(payload))
                 except (TypeError, ValueError, RecursionError, OverflowError):
                     continue
             if not bindings or time.monotonic() >= deadline:
@@ -344,7 +345,9 @@ def _diagnose(db, cfg, job_id, now, metrics):
             source_witness = [source_binding(db, row["project_id"], source[0]) for source in sources]
     else:
         blockers.append("source_unavailable")
-    code, evidence_id = (_evidence(metrics, row, digest, payload_generation(payload))
+    # Run metrics bind the payload without the drain's defer bookkeeping.
+    code, evidence_id = (_evidence(metrics, row, semantic_unsent_defers.binding_digest(payload),
+                                   payload_generation(payload))
                          if payload is not None else (None, None))
     warnings = []
     if retired:

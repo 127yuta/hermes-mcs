@@ -10,7 +10,8 @@
     "旧世代の実行に結び付いた解析待ちの付け替えは、1回の処理で1件までの制限をやめ、処理の締切までに選ばれたものをすべて付け替えて、そのまま同じ枠で解析します。付け替えは従来どおり柵つきの短いトランザクションで行います。",
     "修復の送信を断られて保留になったジョブは、次の回で同じ要約・同じ監査入力（主張・根拠・閾値・Jev モデル）について保存済みの Jev の回答をそのまま使い、Jev へ問い合わせません。保存済みの判定が修復を求めるものと一致する場合に限ります。要約や入力が変わった場合、修復を使い切った場合、回答が欠けている場合は従来どおり Jev に問い合わせます。",
     "クラウドで作った途中のチャンクが残るメンバーは、ローカルの結果をクラウドの途中結果に継ぎ足さないため、引き続きローカルLLMへ自動では切り替えません（cloud_handover_refused の保留）。その件数を health.json の semantic_jobs.handover_refused_pending に表示します。判定には使いません。",
-    "上限 semantic_unsent_defer_limit で止まったジョブは試行回数を消費しないため、これまで mcs jobs で理由が unknown と表示されていました。ジョブ行の理由コードから semantic_unsent_defer_limit と確認事項（investigate）を表示します。"
+    "上限 semantic_unsent_defer_limit で止まったジョブは試行回数を消費しないため、これまで mcs jobs で理由が unknown と表示されていました。ジョブ行の理由コードから semantic_unsent_defer_limit と確認事項（investigate）を表示します。",
+    "実行記録と失敗ジョブの診断（mcs jobs）を結び付ける payload の digest から保留の回数の記録を除きます。回数を消す再試行で試行の上限に達して失敗したジョブも、その回の失敗理由を mcs jobs に表示します。"
   ],
   "meaning_contract": "unchanged",
   "refs": [
