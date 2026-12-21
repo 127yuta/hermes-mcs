@@ -19,6 +19,11 @@ VISIT_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 SPEED_KMH = 30.0            # 直線の距離からの移動の目安。道の時間ではない
 MIN_TRAVEL_MINUTES = 5
 
+
+def estimated_minutes(distance_km):
+    """The straight-line fallback always stays visibly distinct from road travel."""
+    return max(MIN_TRAVEL_MINUTES, round(distance_km / SPEED_KMH * 60))
+
 REASONS = {
     "patient_absent": "入院などで不在です",
     "patient_inactive": "患者が利用中ではありません",
@@ -151,7 +156,7 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
         point = positions.pop(patient_id)
         tentative = cursor
         if previous is not None:
-            tentative += max(MIN_TRAVEL_MINUTES, round(locations.distance_km(previous, point) / SPEED_KMH * 60))
+            tentative += estimated_minutes(locations.distance_km(previous, point))
         pref = preferences.of_patient(db, patient_id)
         start_min = _start_in_windows(windows, tentative, pref, minutes)
         if start_min is None:

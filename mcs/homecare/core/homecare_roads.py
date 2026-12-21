@@ -182,7 +182,7 @@ class Matrix:
         self.costs = {}
         self.previous = {}
         nodes = {node for node in self.snaps.values() if node is not None}
-        if len(nodes) > 41:
+        if len(nodes) > 42:  # 40 stops, office, and a separate starting point after a completed visit.
             raise ValueError("too_many_stops")
         for node in nodes:
             costs, previous = region.paths(node, nodes, deadline)

@@ -5,6 +5,7 @@ from datetime import date, timedelta
 import homecare_absences as absences
 import homecare_availability as availability
 import homecare_links as links
+import homecare_locations as locations
 import homecare_records as records
 import homecare_schedule as schedule
 import homecare_store as store
@@ -84,17 +85,23 @@ def _dates(first):
     return [(start + timedelta(days=i)).isoformat() for i in range(min(HORIZON, (date.max - start).days + 1))]
 
 
-def _calendar(db, body, ctx, now, days, patients, minutes):
-    """Existing dates and working hours are in site time. Avoid a per-patient query for each day."""
-    staff = body["staff"]
+def _windows(db, ctx, now, days, minutes, *, staff=None, kind=None):
     not_before = None
     if days[0] == now.date().isoformat():
         not_before = schedule._clock(min(1439, now.hour * 60 + now.minute + int(bool(now.second or now.microsecond))))
-    windows = schedule.free_slots(db, ctx.registry, days[0], minutes, staff_ids={staff}, horizon_days=len(days),
-                                  not_before=not_before, include_done=True)["staff"].get(staff, [])
+    return schedule.free_slots(db, ctx.registry, days[0], minutes, staff_ids={staff} if staff else None, kind=kind,
+                               horizon_days=len(days), not_before=not_before, include_done=True)["staff"]
+
+
+def _by_day(windows):
     free = defaultdict(list)
     for slot in windows:
         free[slot["date"]].append((records.clock_minutes(slot["start"]), records.clock_minutes(slot["end"])))
+    return free
+
+
+def _calendar(db, body, ctx, days, patients):
+    """Resolve the display scope again on each date, e.g. when a residency ends during the week."""
     scope = body.get("patient_scope", "all")
     allowed = {}
     for day in days:
@@ -102,7 +109,7 @@ def _calendar(db, body, ctx, now, days, patients, minutes):
         if scope != "all" and day != days[0]:
             available &= visit_map.patient_ids(db, body["actor"], day, scope, ctx.allowed)
         allowed[day] = available
-    return free, allowed
+    return allowed
 
 
 def _inside(person, day, windows, minutes, buffer):
@@ -130,6 +137,44 @@ def _candidate(person, need):
             "partial": need["partial"], "day": None, "reason": None}
 
 
+def last_stop(db, visible, staff, day, now):
+    """Only the last completed visit, with a current confirmed point. No browser geolocation or old caches."""
+    if day != now.date().isoformat():
+        return None
+    row = db.execute(
+        "SELECT v.visit_id,v.patient_id,v.version,p.name FROM visits v JOIN patients p USING(patient_id) "
+        "WHERE v.staff_id=? AND v.visit_date=? AND v.status='done' "
+        "ORDER BY COALESCE(v.actual_end_time,v.actual_start_time,v.start_time,'') DESC,v.updated_at DESC,v.visit_id DESC LIMIT 1",
+        (staff, day)).fetchone()
+    if not row or visible is not None and row["patient_id"] not in visible:
+        return None
+    found = next(locations.patient_points(db, patient_id=row["patient_id"], day=day, parking=True), None)
+    if not found or not found[1] or found[2][1] is None:
+        return None
+    return {**dict(row), "position": found[1], "revision": found[2]}
+
+
+def _alternatives(db, ctx, rules, people, requests, allowed, staff, now, days, minutes, buffer):
+    """Only propose a substitute after testing all dates of the primary. Do not change the care team."""
+    if not requests:
+        return
+    windows = _windows(db, ctx, now, days, minutes + buffer, kind=rules["regular"])
+    by_staff = {sid: _by_day(slots) for sid, slots in windows.items() if sid != staff}
+    for row, order in requests:
+        pid = row["patient_id"]
+        for day in order:
+            if pid not in allowed[day]:
+                continue
+            for sid, free in by_staff.items():
+                fit = _inside(people[pid], day, free[day], minutes, buffer)
+                if fit is not None:
+                    _reserve(free[day], *fit, minutes + buffer)
+                    row["alternative"] = {"staff_id": sid, "day": day}
+                    break
+            if "alternative" in row:
+                break
+
+
 def _candidates(db, body, ctx, now):
     rules, visible, minutes = context(db, body, ctx, now)
     staff, first = body["staff"], body["date"]
@@ -141,12 +186,14 @@ def _candidates(db, body, ctx, now):
     latest = min(date.max.toordinal(), date.fromisoformat(days[-1]).toordinal() + gap)
     until = date.fromordinal(latest).isoformat()
     existing = upcoming(db, roster, now.date().isoformat(), until)
-    free, allowed = _calendar(db, body, ctx, now, days, roster, minutes + buffer)
+    free = _by_day(_windows(db, ctx, now, days, minutes + buffer, staff=staff).get(staff, []))
+    allowed = _calendar(db, body, ctx, days, roster)
     rows = [_candidate(person, needs[pid]) for pid, person in roster.items()
             if pid in needs and needs[pid]["runout"] <= until]
     # Allocate the tightest deadlines first. A time used for capacity is not a promised appointment.
     rows.sort(key=lambda row: (row["runout"], not row["preferred_end"], row["preferred_end"] or "",
                                row["patient_id"]))
+    unplaced = []
     for row in rows:
         pid, due = row["patient_id"], row["runout"]
         if pid in existing and existing[pid] <= due:
@@ -170,9 +217,14 @@ def _candidates(db, body, ctx, now):
                 _reserve(free[day], index, begin, minutes + buffer)
                 row.update(day=day, reason=None, short_notice=day > goal)
                 break
+            if not row["day"]:
+                unplaced.append((row, order))
+    _alternatives(db, ctx, rules, roster, unplaced, allowed, staff, now, days, minutes, buffer)
     pending = [{k: row[k] for k in ("patient_id", "patient_name", "visit_id", "start_time", "time_confirmed",
                                     "kind", "planned_minutes")} for row in unassigned(db, roster, first)]
+    previous = last_stop(db, visible, staff, first, now)
     return {"date": first, "staff_id": staff, "days": days, "items": rows, "unassigned": pending,
+            "previous": {k: previous[k] for k in ("visit_id", "patient_id", "name")} if previous else None,
             "unknown": len(roster) - len(needs), "target": work["daily_target"],
             "work_start": work["start_time"], "work_end": work["end_time"], "until": until}
 

@@ -36,11 +36,13 @@ KIND_LABELS = {
     "route.map": "訪問マップの閲覧", "route.location": "訪問先の位置の閲覧",
     "route.location.save": "訪問先の位置の変更", "route.plan": "訪問ルートの試算",
     "route.candidates": "訪問候補日の確認",
+    "route.suggest": "訪問ルートの提案", "route.apply": "訪問ルートの反映",
     "pharmacy.prescription.confirm-periods": "服用期間の確定",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",
     "core.proposal": "提案の確定", "core.reassign": "振り直し", "core.revert": "取り消し",
+    "core.route": "訪問ルートの反映",
 }
 # 個別の語がない種別は「対象の操作」と組み立て、内部の種別コードを画面に出さない。
 _KIND_NOUNS = {
