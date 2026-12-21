@@ -28,6 +28,7 @@ from semantic_store import _REPROCESS_JOB_MAX_BYTES as _REPROCESS_JOB_MAX_BYTES
 # scope, then permission (both read as 'excluded'), then paused — the
 # patient-state observer's order
 _REPROCESS_PATIENT_GATE_ORDER = ("scope", "permission", "paused")
+_DENIED_REASONS = ('forbidden', 'permission_denied', 'access_revoked')
 
 
 def _reprocess_patient_state(ledger, row, cfg, scfg, witness=None):
@@ -41,8 +42,7 @@ def _reprocess_patient_state(ledger, row, cfg, scfg, witness=None):
     if semantic_patient_gate.patient_gate(
             _REPROCESS_PATIENT_GATE_ORDER,
             in_scope=scfg['project_ids'] is None or pid in scfg['project_ids'],
-            permission_denied=row['fetch_reason'] in (
-                'forbidden', 'permission_denied', 'access_revoked')) is not None:
+            permission_denied=row['fetch_reason'] in _DENIED_REASONS) is not None:
         return 'excluded'
     import semantic_intake_unstored
     if semantic_intake_unstored.has_unstored(ledger.db, pid):
@@ -557,13 +557,17 @@ def _reprocess_backlog(db, now, project_ids=None):
     from semantic_due_selection import _REPROCESS_LAST_SQL, selectable_version_sql
     scope = "" if project_ids is None else "AND project_id IN (SELECT value FROM json_each(?)) "
     args = [] if project_ids is None else [json.dumps(sorted(project_ids))]
+    # Apply the same permission boundary as patient verification, before the cap.
+    denied = ','.join('?' for _ in _DENIED_REASONS)
     # The most recent control wins, including an unreadable value (paused by default).
     return db.execute(
         "SELECT COUNT(*) FROM (SELECT 1 FROM fetch_jobs WHERE kind=? AND state='pending' "
         f"AND next_try<=? AND ({_REPROCESS_LAST_SQL})=1 AND {selectable_version_sql()} {scope}"
+        "AND NOT EXISTS (SELECT 1 FROM patients p WHERE p.project_id=fetch_jobs.project_id "
+        f"AND p.fetch_reason IN ({denied})) "
         "AND COALESCE((SELECT a.content IS 'running' FROM artifacts a WHERE a.kind=? "
         "AND a.project_id=fetch_jobs.project_id ORDER BY a.artifact_id DESC LIMIT 1),1) LIMIT ?)",
-        (JOB_KIND, now, *args, SEMANTIC_CONTROL_KIND, _limits.REPROCESS_BACKLOG_MAX)).fetchone()[0]
+        (JOB_KIND, now, *args, *_DENIED_REASONS, SEMANTIC_CONTROL_KIND, _limits.REPROCESS_BACKLOG_MAX)).fetchone()[0]
 
 
 def _reprocess_next_day(now):
@@ -1224,8 +1228,7 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
                     'generation': live_generation}
         patient = ledger.db.execute(
             'SELECT fetch_reason FROM patients WHERE project_id=?', (pid,)).fetchone()
-        if patient is not None and patient['fetch_reason'] in (
-                'forbidden', 'permission_denied', 'access_revoked'):
+        if patient is not None and patient['fetch_reason'] in _DENIED_REASONS:
             return {'status': 'excluded', 'complete': False,
                     'generation': live_generation}
         if paused(ledger.db, pid):
