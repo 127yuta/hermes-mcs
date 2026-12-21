@@ -1677,7 +1677,9 @@ function postSummary(row, body, original) {
   for (const zone of zones) {
     if (zone.key === "unverified" && box.children.length) box.append(el("hr", null, "summary-rule"));
     const tone = ZONE_TONE[zone.key] || "change", line = el("div", null, `zone zone-${tone}`), items = el("span", null, "zone-items");
-    if (zone.label) {
+    // What the reader must check in the post itself is folded: its heading and count stay in view.
+    const fold = zone.key === "unverified";
+    if (zone.label && !fold) {
       line.append(el("span", ZONE_NAME[zone.key] ? `${zone.label} ${ZONE_NAME[zone.key]}` : zone.label, "zone-label"));
     }
     for (const item of zone.items) {
@@ -1700,7 +1702,11 @@ function postSummary(row, body, original) {
     }
     if (zone.more) items.append(el("span", `ほか${zone.more}件`, "zone-item zone-more"));
     line.append(items);
-    box.append(line);
+    if (fold) {
+      const count = zone.total ?? zone.items.length + (zone.more || 0);
+      box.append(el("details", null, `zone-fold zone-${tone}`,
+        el("summary", `${zone.label || "原文で確かめる"}（${count}件）`, "zone-label"), line));
+    } else box.append(line);
   }
   return box;
 }
