@@ -183,6 +183,20 @@ class VisitMapTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "version_conflict"):
             self.plan(map_version=shown)
 
+    def test_regional_overview_shows_both_edges_without_changing_the_route(self):
+        # A west-to-east source must not hide all the roads at the other end of the map.
+        nodes = [[135 + i / 1000, 34] for i in range(101)]
+        region = roads.Region(dict(synthetic_region(), nodes=nodes,
+                                   edges=[[i, i + 1, 10, 100] for i in range(100)]), "synthetic")
+        with patch.object(roads, "MAX_DRAW", 9):
+            lines, partial = region.drawing([nodes[0], nodes[-1]])
+            self.assertTrue(partial)
+            self.assertEqual(len(lines), 9)
+            self.assertTrue(any(p[0] < 135.035 for p, _ in lines))
+            self.assertTrue(any(p[0] > 135.065 for p, _ in lines))
+        costs, _ = region.paths(0, {100}, float("inf"))
+        self.assertEqual(costs[100], (1000, 10000))
+
     def test_break_office_return_work_limits_and_held_visits(self):
         a, b = self.visit(self.a), self.visit(self.b)
         self.save(self.a, EAST)

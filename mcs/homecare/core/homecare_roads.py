@@ -2,6 +2,7 @@
 from collections import defaultdict
 import hashlib
 from heapq import heappop, heappush
+from math import isqrt
 import os
 from pathlib import Path
 import time
@@ -114,10 +115,26 @@ class Region:
             p, q = self.nodes[a], self.nodes[b]
             if (min(p[0], q[0]) <= right and max(p[0], q[0]) >= left
                     and min(p[1], q[1]) <= top and max(p[1], q[1]) >= bottom):
-                if len(visible) == MAX_DRAW:
-                    return visible, True
                 visible.append((p, q))
-        return visible, False
+        if len(visible) <= MAX_DRAW:
+            return visible, False
+        # A regional file is often ordered by locality. Truncating the first N would leave
+        # entire neighbourhoods blank. Give each occupied cell a turn before taking more.
+        side = isqrt(MAX_DRAW)
+        cells = defaultdict(list)
+        for p, q in visible:
+            x = int(((p[0] + q[0]) / 2 - left) * side / (right - left))
+            y = int(((p[1] + q[1]) / 2 - bottom) * side / (top - bottom))
+            cells[max(0, min(side - 1, x)), max(0, min(side - 1, y))].append((p, q))
+        lines = []
+        remaining = list(cells.values())
+        while remaining:
+            for cell in remaining:
+                lines.append(cell.pop())
+                if len(lines) == MAX_DRAW:
+                    return lines, True
+            remaining = [cell for cell in remaining if cell]
+        return lines, True
 
     def snap(self, location):
         """Reject distant and ambiguous connections, including coincident but disconnected carriageways."""
