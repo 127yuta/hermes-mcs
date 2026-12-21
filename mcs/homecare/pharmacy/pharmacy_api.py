@@ -353,6 +353,7 @@ def _read_drug_search(db, params, ctx):
     if params.get("prescription") not in (None, "1"):
         raise ValueError("bad_request")
     return drug_search.search(db, drug_search.config(), params.get("q"),
+                              patients=homecare_links.in_scope_patient_ids(db, ctx.allowed),
                               prescription=params.get("prescription") == "1")
 
 
@@ -361,7 +362,7 @@ def _read_adopted_drugs(db, params, ctx):
 
 
 def _read_usage_presets(db, params, ctx):
-    return usage_presets.listing(db)
+    return usage_presets.listing(db, patients=homecare_links.in_scope_patient_ids(db, ctx.allowed))
 
 
 def _read_usage_candidates(db, params, ctx):
@@ -1112,7 +1113,9 @@ def _write_usage_preset_restore(db, body, op, ctx):
 
 
 def _write_usage_preset_reorder(db, body, op, ctx):
-    return {"record": usage_presets.reorder(db, body.get("ids"), body.get("digest"), actor=ctx.actor)}
+    patients = homecare_links.in_scope_patient_ids(db, ctx.allowed)
+    return {"record": usage_presets.reorder(db, body.get("ids"), body.get("digest"), actor=ctx.actor,
+                                             patients=patients)}
 
 
 def _usage_preset_preview(db, body, op, ctx):

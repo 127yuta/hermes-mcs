@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "薬の「最近」と用法の使用件数を閲覧できる患者に限定",
+  "summary": "部屋を指定してケアボードを開いたときは、指定した部屋の患者の処方だけを使って、薬の「最近」の表示と並び順、用法一覧の「同じ記載」の件数を決めます。",
+  "upgrade": "追加操作は不要です。事業所の採用薬、用法の登録内容、直近90日の集計期間は変わりません。",
+  "details": ["用法の並べ替え後にも同じ範囲を適用します。連携を外すなどして対象患者が変わると、5分以内でも前の集計を使わずに数え直します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_api.py", "mcs/homecare/pharmacy/pharmacy_recent.py", "mcs/views/local_chat/pharmacy_usage_presets.js"]
+}
