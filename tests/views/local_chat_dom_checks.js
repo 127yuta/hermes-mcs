@@ -16817,7 +16817,8 @@ async function checkPharmacyExpectationAndCandidates() {
     const change = content(review.node.querySelector(".previsit-change"));
     assert.match(change, /比較した項目に違いはありません/);
     assert.match(change, /薬剤コード.*頓用回数.*包外/);
-    assert.match(change, /調剤グループ.*混合.*比較していません/);
+    assert.match(change, /調剤グループ（種類・組み合わせ・服用時点・指示・名前）/);
+    assert.match(change, /旧形式の一包化や混合の印・服用開始日と終了日・コメントは比較していません/);
     const h = rxWorkspaceHarness();
     try {
       h.answers["hc/pharmacy/prescription-copy"] = {...current, patient: h.patient, previous, digest: "synthetic"};
@@ -16826,7 +16827,8 @@ async function checkPharmacyExpectationAndCandidates() {
       await button(copy, "前回との違いを写す").onclick();
       const fields = Object.fromEntries(h.reviews.at(-1).fields);
       assert.match(fields["比較項目"], /薬剤コード.*頓用回数.*包外/);
-      assert.match(fields["比較対象外"], /調剤グループ.*混合/);
+      assert.match(fields["比較項目"], /調剤グループ（種類・組み合わせ・服用時点・指示・名前）/);
+      assert.match(fields["比較対象外"], /旧形式の一包化や混合の印・服用開始日と終了日・コメント/);
       const prepared = rxHistoricalRecord();
       Object.assign(prepared.lines[0], {drug_name: "合成錠", usage: "", daily_quantity: 1, quantity_unit: "錠", interval_days: 2,
         comment: "合成コメント"});

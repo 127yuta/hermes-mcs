@@ -430,7 +430,71 @@ def _mix_changes(prior, present):
             yield "今回の" + "　".join([head] + [f"{label} {new[k]}" for k, label in fields if new[k]])
 
 
-def compare_lines(previous, current, generics=None, *, previous_mixes=(), current_mixes=()):
+def _prep_diff_groups(rows, groups, identities, uncertain):
+    """Preparation groups keyed by kind and member identities, like mixes: numbers are local to one prescription.
+    Same-kind groups can share their members (a morning pack and an evening pack over the same lines), so the
+    key is not unique — entries stay a list and the pairing decides."""
+    entries = []
+    for group in groups:
+        members = [position - 1 for position in group["positions"]]
+        key = (group["kind"], tuple(sorted(identities[i] for i in members)))
+        exact = key + (tuple(group["timings"]), group["note"], group["label"])
+        names = "・".join(f"{i + 1}行目 {rows[i]['drug_name']}" for i in members)
+        if uncertain.intersection(members):
+            names += "（対応未確定）"
+        kind = rp.PREP_KINDS.get(group["kind"], group["kind"])
+        head = f"{kind}{group['group_no']}" + (f"［{group['label']}］" if group["label"] else "")
+        entries.append({"key": key, "exact": exact, "head": f"{head}　{names}", "group": group})
+    return entries
+
+
+def _prep_changes(prior, present):
+    """Pair identical groups first (no output), then the remaining by kind+members when the key is unique on
+    both sides (attribute changes). Anything still unpaired is a removal or an addition — never a guess."""
+    fields = (("timings", "服用時点"), ("note", "指示"), ("label", "名前"))
+
+    def shown(group, field):
+        return _shown(_timings(group[field]) if field == "timings" else group[field])
+
+    def attrs(group):
+        # The head already carries the label as ［名前］; repeating it as 名前 … would say it twice.
+        return [f"{label} {shown(group, k)}" for k, label in fields if group[k] and k != "label"]
+
+    pool = {}
+    for j, entry in enumerate(present):
+        pool.setdefault(entry["exact"], []).append(j)
+    partner = {}
+    used = set()
+    for i, entry in enumerate(prior):
+        if pool.get(entry["exact"]):
+            partner[i] = pool[entry["exact"]].pop(0)
+            used.add(partner[i])
+    left = Counter(entry["key"] for i, entry in enumerate(prior) if i not in partner)
+    right = Counter(entry["key"] for j, entry in enumerate(present) if j not in used)
+    for i, entry in enumerate(prior):
+        if i in partner or left[entry["key"]] != 1 or right[entry["key"]] != 1:
+            continue
+        match = next(j for j, other in enumerate(present) if j not in used and other["key"] == entry["key"])
+        partner[i] = match
+        used.add(match)
+    for i, entry in enumerate(prior):
+        if i not in partner:
+            yield "前回の" + "　".join([entry["head"]] + attrs(entry["group"]))
+            continue
+        if entry["exact"] == present[partner[i]]["exact"]:
+            continue
+        title, new = present[partner[i]]["head"], present[partner[i]]["group"]
+        changes = [f"{label} {shown(entry['group'], k)} → {shown(new, k)}" for k, label in fields
+                   if entry["group"][k] != new[k]]
+        if changes:
+            yield f"{title}（{'、'.join(changes)}）"
+    for j, entry in enumerate(present):
+        if j not in used:
+            yield "今回の" + "　".join([entry["head"]] + attrs(entry["group"]))
+
+
+def compare_lines(previous, current, generics=None, *, previous_mixes=(), current_mixes=(),
+                  previous_groups=(), current_groups=()):
     """Line-level difference: added / not written this time / changed (before → after).
 
     Match identical rows first, then reserve the same official code before matching unchanged
@@ -642,10 +706,28 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
             label = f"対応未確定　前回{i + 1}行目" if i in uncertain_before else "今回の処方に記載なし"
             removed = identified(old, "" if i in uncertain_before else f"前回{i + 1}行目")
             out.append(f"{label} {_line_text(removed)}")
+    # Unmatched members have no previous index. Never infer a pairing from a shared mix or group number.
+    identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
+    # A line with an exact twin on its own side pairs interchangeably: which twin was chosen is arbitrary,
+    # so membership built on such a pairing is never certain. The line-level diff is unaffected because
+    # identical lines read the same either way; the uncertainty belongs to groups only. A pair shares the
+    # uncertainty of either side, one step — the matching never chains further.
+    twin_before = {i for i, line in enumerate(before)
+                   if any(k != i and exact(line, before[k]) for k in range(len(before)))}
+    twin_after = {j for j, line in enumerate(after)
+                  if any(k != j and exact(line, after[k]) for k in range(len(after)))}
+    member_uncertain_before = uncertain_before | twin_before
+    member_uncertain_after = uncertain_after | twin_after
+    for j, i in enumerate(partner):
+        if i is not None and (i in twin_before or j in twin_after):
+            member_uncertain_before.add(i)
+            member_uncertain_after.add(j)
+    if previous_groups or current_groups:
+        prior_groups = _prep_diff_groups(before, previous_groups, range(len(before)), member_uncertain_before)
+        present_groups = _prep_diff_groups(after, current_groups, identities, member_uncertain_after)
+        out.extend(_prep_changes(prior_groups, present_groups))
     if previous_mixes or current_mixes:
         prior = _mix_groups(before, previous_mixes, range(len(before)), uncertain_before)
-        # Unmatched members have no previous index. Never infer a pairing from a shared mix number.
-        identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
         present = _mix_groups(after, current_mixes, identities, uncertain_after)
         out.extend(_mix_changes(prior, present))
     return out
@@ -656,7 +738,8 @@ def compare_course(previous, current):
     写す difference text (``_diff_text``), 訪問前の1枚 (pharmacy_previsit) and the outlook of a prescription being
     entered (``prescription.preview`` in pharmacy_api). A brand change then pairs the same way in each."""
     return compare_lines(previous["lines"], current["lines"], generics=generic_resolver(),
-                         previous_mixes=previous.get("mixes", ()), current_mixes=current.get("mixes", ()))
+                         previous_mixes=previous.get("mixes", ()), current_mixes=current.get("mixes", ()),
+                         previous_groups=previous.get("prep_groups", ()), current_groups=current.get("prep_groups", ()))
 
 
 def _previous(db, rx, key):

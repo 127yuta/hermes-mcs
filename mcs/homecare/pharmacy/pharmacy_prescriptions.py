@@ -220,8 +220,9 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     subject = {**row, "prescription_id": prescription_id or 2 ** 62, "source_id": source_id}
     selection = pharmacy_copy.select_comparison(db, subject)
     previous = selection["previous"]
-    selection["differences"] = (pharmacy_copy.compare_course(previous, {"lines": lines, "mixes": prep["mixes"]})
-                                if previous else [])
+    selection["differences"] = (pharmacy_copy.compare_course(
+        previous, {"lines": lines, "mixes": prep["mixes"], "prep_groups": prep["prep_groups"]})
+        if previous else [])
     return source_id, selection
 
 
