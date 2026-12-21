@@ -425,6 +425,23 @@ def test_period_confirmation_distinguishes_repeated_courses_of_one_product(ledge
     assert dropped["period_confirmed_at"] is None and dropped["period_confirmed_by"] is None
 
 
+def test_period_confirmation_tracks_repeated_doses_as_legacy_lines_gain_codes():
+    """コード追加と同時に用量別の期間を入れ替えると再確認を求める。"""
+    def line(day, amount, code=""):
+        return {"drug_name": "合成錠", "drug_code": code, "code_system": "mhlw_medicine" if code else "",
+                "started_on": day, "ended_on": day, "days": 1, "usage": "合成朝食後",
+                "direction": {"form": "1"}, "dosage": {"amount": amount, "unit": "錠"}}
+
+    first, second = "2026-12-01", "2026-12-02"
+    before = [line(first, "1"), line(second, "2")]
+    coded = [line(first, "1", "690000009"), line(second, "2", "690000009")]
+    assert rx._same_periods(before, coded[::-1])
+    assert rx._same_periods(before, [coded[0], line(second, "3", "690000009")])
+    assert not rx._same_periods(before, [line(first, "2", "690000009"), line(second, "1", "690000009")])
+    assert not rx._same_periods([before[0], coded[1]], [line(second, "1", "690000009"),
+                                                        line(first, "2", "690000009")])
+
+
 def test_period_confirmation_distinguishes_doses_of_one_product_and_usage(ledger):
     """同じ薬・同じ用法で用量だけが違う剤の期間を入れ替えたら確定を外し、期間を変えない量の訂正では保つ。"""
     db, actor, pid = ledger
