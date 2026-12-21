@@ -100,14 +100,18 @@ def test_a_valid_request_opens_a_bound_session(world):
     assert session.link_generation == 0
 
 
-def test_the_link_generation_is_the_latest_link_row(world):
+def test_the_link_generation_is_the_history_head(world):
     db, actor, pid = world
     links.link(db, pid, 11, actor=actor, reason="合成")
     first = open_plan(db, actor, pid)
     assert first.link_generation > 0
-    links.link(db, pid, 12, actor=actor, reason="合成")
+    # 結びつきの履歴は追記だけなので、解除でも先頭は進む（患者は同時に1つの結びつきしか持てない）
+    links.unlink(db, pid, 11, actor=actor, reason="合成の取り違え")
     second = open_plan(db, actor, pid)
     assert second.link_generation > first.link_generation
+    links.link(db, pid, 12, actor=actor, reason="合成")
+    third = open_plan(db, actor, pid)
+    assert third.link_generation > second.link_generation
 
 
 def test_unknown_document_kind_and_version_are_refused_by_the_contract(world):
@@ -373,9 +377,13 @@ def test_link_changes_are_detected(world):
     links.link(db, pid, 11, actor=actor, reason="合成")
     visit, session, pin = pinned_visit(db, actor, pid)
     assert context.inspect_session(db, session, [context.CORE_VISIT], now=NOW) == ()
-    # 結びつきの追加・解除はどちらも世代を進める
-    links.link(db, pid, 12, actor=actor, reason="合成")
+    # 結びつきの追加・解除はどちらも世代を進める。解除で確かめる
+    links.unlink(db, pid, 11, actor=actor, reason="合成の取り違え")
     assert "link_changed" in context.inspect_session(db, session, [context.CORE_VISIT], now=NOW)
+    # 張り直してもやはり世代は進む
+    links.link(db, pid, 12, actor=actor, reason="合成")
+    newer = context.inspect_session(db, session, [context.CORE_VISIT], now=NOW)
+    assert "link_changed" in newer
 
 
 def test_corrected_or_missing_evidence_fails_verification(world):

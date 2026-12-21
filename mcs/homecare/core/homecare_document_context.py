@@ -110,8 +110,8 @@ class GenerationSession:
     出力 digest は確定のときに閉じる。pins は生成が実際に読んだ根拠だけを持つ（必要最小限は、
     読んだものを明示しなければ束縛できない形にすることで強制する）。
 
-    link_generation は開始時点の患者の結びつきの世代（結びつき履歴の最大 link_id）。結びつきは
-    追記だけなので、確定のときに世代が進んでいればリンク変更と分かる。"""
+    link_generation は開始時点の患者の結びつき履歴の先頭（links.history_heads、初期の自動登録を
+    含む最大 link_id）。履歴は追記だけなので、確定のときに先頭が変わっていればリンク変更と分かる。"""
     session_id: str
     actor_staff_id: int
     patient_id: int
@@ -252,9 +252,9 @@ def digest_output(output):
 
 
 def _link_generation(db, patient_id):
-    row = db.execute("SELECT COALESCE(max(link_id),0) FROM patient_mcs_links WHERE patient_id=?",
-                     (patient_id,)).fetchone()
-    return row[0]
+    # 結びつきの世代は履歴の先頭（history_heads）。初期の自動登録を含めた行動履歴の最大 link_id で、
+    # 結びつきの確認が古さの検出に使うものと同じ正本に乗せる。
+    return links.history_heads(db, patient_id=patient_id).get(patient_id, 0)
 
 
 def open_session(db, contract, request, *, actor, allowed=None, now=None, ttl=SESSION_TTL, session_id=None,
