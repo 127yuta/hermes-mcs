@@ -406,7 +406,10 @@ def _period_dose(line):
 def _product_compatible(before, current):
     before_code, current_code = before.get("drug_code") or "", current.get("drug_code") or ""
     if before_code and current_code:
-        return before_code == current_code and (before.get("code_system") or "") == (current.get("code_system") or "")
+        # The name belongs to the identity too, as in _period_product: two courses sharing one code under
+        # different names are told apart, so exchanging their periods drops the confirmation.
+        return (before_code == current_code and (before.get("code_system") or "") == (current.get("code_system") or "")
+                and _period_name(before) == _period_name(current))
     if before_code:
         # Losing the code makes the product less certain, even under an unchanged display name.
         return False

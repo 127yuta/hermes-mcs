@@ -449,6 +449,21 @@ def test_period_confirmation_distinguishes_doses_of_one_product_and_usage(ledger
     assert dropped["period_confirmed_at"] is None and dropped["period_confirmed_by"] is None
 
 
+def test_period_confirmation_tells_apart_one_code_under_two_names():
+    """同じ薬品コードで薬品名が違う2経過の期間を入れ替えたら、期間確認を残さない。"""
+    def course(name, started, ended):
+        return {"drug_name": name, "code_system": "mhlw_medicine", "drug_code": "690000009",
+                "started_on": started, "ended_on": ended, "days": 14, "usage": "合成朝食後",
+                "line_kind": "regular", "timings": ["morning"], "per_day": 1, "direction": {}}
+
+    first = course("合成名錠N1", "2026-12-01", "2026-12-14")
+    second = course("合成名錠N2", "2026-12-15", "2026-12-28")
+    assert rx._same_periods([first, second], [second, first])
+    exchanged = [dict(first, started_on=second["started_on"], ended_on=second["ended_on"]),
+                 dict(second, started_on=first["started_on"], ended_on=first["ended_on"])]
+    assert not rx._same_periods([first, second], exchanged)
+
+
 # ---- 2.8: update の引継ぎ4通りと stale_client ----
 
 def test_update_carries_groups_requires_both_keys_and_refuses_a_stale_screen(ledger):
