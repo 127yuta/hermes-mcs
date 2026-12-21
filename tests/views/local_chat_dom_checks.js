@@ -14238,6 +14238,18 @@ async function checkDailyWorkUx() {
   assert.equal(run("roomName")({patient_name: null}), "名称を確認できない部屋");
   assert.equal(run("groupLabel")(null), "施設グループ");
   assert.equal(run("groupLabel")(3), "施設グループ（入居者3名）");
+  // The sheet says when it was read and goes stale after five minutes, so a return to it reads it again.
+  const realNow = Date.now;
+  try {
+    sandbox.__readAt = Date.UTC(2026, 5, 16, 0, 30);
+    run("Date.now = () => __readAt");
+    const stamp = run("sheetStamp")(7, () => true);
+    assert.match(content(stamp), /09:30 時点の内容/);
+    assert.ok(stamp.querySelectorAll("button").some(node => node.textContent === "読み直す"));
+    assert.equal(stamp.stale(), false);
+    run("Date.now = () => __readAt + SHEET_STALE_MS");
+    assert.equal(stamp.stale(), true);
+  } finally {sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow; delete globalThis.__readAt");}
 }
 async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);

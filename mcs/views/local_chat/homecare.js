@@ -1400,6 +1400,28 @@ async function drawSheet(data, current, pending, full) {
   return read();
 }
 
+// When the shown sheet was read. Coming back to a sheet left open past SHEET_STALE_MS reads it again in place,
+// so a sheet open since the morning never passes for current; an open editor or dialog keeps what is on screen.
+const SHEET_STALE_MS = 5 * 60 * 1000;
+function sheetStamp(patientId, current) {
+  const readAt = Date.now();
+  const stamp = el("p", null, "hc-quiet sheet-stamp");
+  stamp.reread = () => {
+    if (!current() || !stamp.isConnected || hc.patient !== patientId) return;
+    const top = scroller().scrollTop;
+    showHcPatient(patientId, "sheet", "", () => {scroller().scrollTop = top;});
+  };
+  stamp.stale = () => Date.now() - readAt >= SHEET_STALE_MS;
+  stamp.append(el("span", `${fmt(readAt / 1000, {hour: "2-digit", minute: "2-digit"})} 時点の内容`),
+    el("button", "読み直す", "text-button", {type: "button", onclick: stamp.reread}));
+  return stamp;
+}
+document.addEventListener?.("visibilitychange", () => {
+  if (document.hidden) return;
+  const stamp = hc.page?.querySelector(".sheet-stamp");
+  if (!stamp?.stale() || hasEditors(hc.page) || document.querySelector('[aria-modal="true"]')) return;
+  stamp.reread();
+});
 function sheetOverview(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
   const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
@@ -1418,7 +1440,7 @@ function sheetOverview(data, current) {
     };
     jumps.append(button);
   };
-  grid.append(jumps);
+  grid.append(jumps, sheetStamp(patient.patient_id, current));
   grid.append(...patientProfileSections(patient, sections, reported));
   const overview = el("div", null, "sheet-overview");
   const go = (section, label) => el("button", label, "text-button",

@@ -551,6 +551,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .sheet-jumps { display: flex; flex-wrap: wrap; gap: 6px; }
 .sheet-jumps button { min-height: 36px; padding-inline: 11px; }
 @media (pointer: coarse) { .sheet-jumps button { min-height: 44px; } }
+.sheet-stamp { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; margin: 0; font-variant-numeric: tabular-nums; }
 .sheet-overview {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 288px), 1fr));
   gap: 1px; align-items: stretch; container: sheet-overview / inline-size;
