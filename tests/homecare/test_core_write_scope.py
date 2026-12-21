@@ -353,3 +353,30 @@ def test_route_plan_rechecks_the_scope_before_sending(world, unlink_on):
     assert not optimized, "外れた患者の位置は最適化の照会へ送らない"
     if unlink_on == "origin":
         assert not any("合成市中" in url for url in asked), "照会の前に外れた患者の住所は送らない"
+
+
+def test_every_non_transactional_write_checks_the_scope_before_its_handler(world, monkeypatch):
+    """transactional=False の操作は書込みのトランザクションを開かずに run() へ入る。今後この形の操作が
+    増えても、範囲外の患者を指定すれば処理の前に project_not_allowed で拒否されることを固定する。"""
+    import pharmacy_api
+    db, actor, p = world
+    ops = [(table, op) for table in (homecare_api.WRITES, pharmacy_api.WRITES)
+           for op, spec in table.items()
+           if not spec["transactional"] and not (table is homecare_api.WRITES and op in homecare_api._LINK_WRITES)]
+    assert ("route.plan" in {op for table, op in ops if table is homecare_api.WRITES}), "列挙が空になっていない"
+    called = []
+    for table, op in ops:
+        monkeypatch.setitem(table[op], "handler", lambda *args, _op=op, **kwargs: called.append(_op))
+    for table, op in ops:
+        name = op if table is homecare_api.WRITES else f"pharmacy/{op}"
+        for target in (p["outside"], p["unlinked"]):
+            for body in ({"patient_id": target}, {"patient": target}, {"values": {"patient_id": target}}):
+                with pytest.raises(ValueError, match="project_not_allowed"):
+                    _write(db, name, {"actor": actor, "date": DAY, **body}, {11})
+    assert called == [], "範囲外の患者では処理本体を呼ばない"
+    # 範囲内の患者と事業所全体の起動では処理本体まで届く
+    for table, op in ops:
+        name = op if table is homecare_api.WRITES else f"pharmacy/{op}"
+        _write(db, name, {"actor": actor, "date": DAY, "patient_id": p["inside"]}, {11})
+        _write(db, name, {"actor": actor, "date": DAY, "patient_id": p["outside"]}, None)
+    assert called == [op for _table, op in ops for _ in range(2)]
