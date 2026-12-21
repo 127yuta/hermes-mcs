@@ -1382,11 +1382,13 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["meetings.js"][0] == "meetings.js"
     assert chat.FILES["record_forms.js"][0] == "record_forms.js"
     assert chat.FILES["schedule.js"][0] == "schedule.js"
-    for asset in ("visit_map.js", "visit_route.js", "visit_map.css"):
+    for asset in ("visit_map.js", "visit_route.js", "map_settings.js", "visit_map.css"):
         assert chat.FILES[asset][0] == asset
         contents = (chat.ASSETS / asset).read_text()
         assert not any(token in contents for token in ("innerHTML", "fetch(", "localStorage", "sessionStorage",
-                                                        "http://", "https://", "sendBeacon", "XMLHttpRequest"))
+                                                        "http://", "https://", "sendBeacon", "XMLHttpRequest")), asset
+    map_script = (chat.ASSETS / "visit_map.js").read_text()
+    assert "© OpenStreetMap contributors" in map_script and "Open Database License" in map_script
     js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
