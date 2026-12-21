@@ -97,6 +97,8 @@ def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=
             continue
         by_patient[row["patient_id"]].append(row)
     for row in additions:
+        if row["kind"] in registry.manual_destinations:
+            raise ValueError("bad_request")
         if patients is not None and row["patient_id"] not in patients:
             raise ValueError("project_not_allowed")
         by_patient[row["patient_id"]].append(row)

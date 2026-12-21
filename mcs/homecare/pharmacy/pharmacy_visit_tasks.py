@@ -124,9 +124,12 @@ def save(db, visit_id, values, *, actor, expected_version, expected_review):
         return {"visit_id": visit_id, "visit_tasks": tasks, "version": visits.visit(db, visit_id)["version"]}
 
 
-def before_change(db, before, after):
+def before_change(db, before, after, *, enabled=True):
     """Do not silently change the subject of a recorded receipt or claim when moving/cancelling a visit."""
     if all(before[k] == after[k] for k in ("kind", "status", "visit_date")):
+        return
+    if not enabled and not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pharmacy_visit_tasks'").fetchone():
         return
     saved = _latest(db, [before["visit_id"]]).get(before["visit_id"])
     if not saved:

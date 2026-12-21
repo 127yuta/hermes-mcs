@@ -217,6 +217,8 @@ def transfer_first_visit_tx(db, registry, meeting_id, values, *, expected_versio
         raise records.InvalidFields(["first_visit_pref_date"])
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
+    if not isinstance(values.get("kind"), str) or values["kind"] in registry.manual_destinations:
+        raise records.InvalidFields(["kind"])
     if expected_visits is not None and expected_visits != visits.for_dates(db, meeting["patient_id"], [day])[day]:
         raise Conflict("version_conflict")
     origin = registry.meeting_kinds.get(meeting["kind"], "会議")

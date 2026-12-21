@@ -86,7 +86,8 @@ def _clean(values):
 
 def _check_references(db, registry, patient_id, kind, staff_id):
     """The patient, visit kind and (optional) staff member a series names must exist."""
-    if not positive(patient_id) or not isinstance(kind, str) or kind not in registry.visit_kinds:
+    if (not positive(patient_id) or not isinstance(kind, str) or kind not in registry.visit_kinds
+            or kind in registry.manual_destinations):
         raise records.InvalidFields(["patient_id", "kind"])
     if staff_id is not None and not positive(staff_id):
         raise records.InvalidFields(["staff_id"])

@@ -95,6 +95,8 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
     row["kind"] = values.get("kind")
     if not kind_allowed(registry, row["kind"], held_kind):
         bad.append("kind")
+    elif row["kind"] in registry.manual_destinations and (row["round_id"] or row["series_id"]):
+        bad.append("kind")
     row["visit_date"] = values.get("visit_date")
     if not calendar_date(row["visit_date"]):
         bad.append("visit_date")
@@ -229,10 +231,11 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
         merged["time_confirmed"] = 0
     row = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values)
     _require_clinical(db, registry, row, actor, before)
-    for module in registry.modules:
+    # A payment already on file remains bound to its visit even if the editor was disabled.
+    for module in registry.bundled:
         tasks = getattr(module.api, "visit_tasks", None)
         if tasks is not None:
-            tasks.before_change(db, before, row)
+            tasks.before_change(db, before, row, enabled=module in registry.modules)
     detached = not in_round and leaves_round(db, before, row)
     if expected_leaves_round is not None:
         if type(expected_leaves_round) is not bool:

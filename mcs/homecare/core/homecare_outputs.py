@@ -122,13 +122,18 @@ def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=Non
     # Compare the filtered rows we will actually print, including completed and cancelled visits.
     if expected_visits is not None and expected_visits != {row["visit_id"]: row["version"] for row in found}:
         raise homecare_store.Conflict("version_conflict")
-    residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in found], scope["date"])
-    keypersons = homecare_keypersons.first_of(db, [row["patient_id"] for row in found])
+    known = [row["patient_id"] for row in found if row["kind"] not in registry.manual_destinations]
+    residencies = homecare_facilities.residencies_on(db, known, scope["date"])
+    keypersons = homecare_keypersons.first_of(db, known)
     rows = []
     for row in found:
-        place = (residencies.get(row["patient_id"]) or {}).get("label") or row["residence"]
+        manual = row["kind"] in registry.manual_destinations
+        place = "訪問先を個別確認" if manual else (residencies.get(row["patient_id"]) or {}).get("label") or row["residence"]
         base = [row["start_time"] or "時刻未定", row["patient_name"], registry.visit_kinds.get(row["kind"], row["kind"]),
                 STATUSES[row["status"]], row["staff_name"] or "未定", place]
+        if manual:
+            rows.append({"standard": base, "address": [*base, ""], "contact": [*base, "", "", "", ""]})
+            continue
         keyperson = keypersons.get(row["patient_id"], {})
         rows.append({"standard": base, "address": [*base, row["address"]],
                      "contact": [*base, row["phone"], CONTACTS.get(row["preferred_contact"], row["preferred_contact"]),

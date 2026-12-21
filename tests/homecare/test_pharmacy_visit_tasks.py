@@ -1,14 +1,18 @@
 """訪問の用件、事務の集金、介護保険の保留と証の履歴を完全合成の一時台帳で検査する。"""
+from dataclasses import replace
 import sqlite3
 from unittest.mock import patch
 
 import homecare_api as api
 import homecare_files as files
+import homecare_modules
+import homecare_outputs as outputs
 import homecare_proposals as proposals
 import homecare_records as records
 import homecare_schema_contract as contract
 import homecare_store as store
 import homecare_visits as visits
+import pharmacy_counting as counting
 import pharmacy_coverages as periods
 from test_homecare_visit_map import DAY, EAST, VisitMapCase
 
@@ -117,6 +121,76 @@ class VisitTasksTest(VisitMapCase):
         self.write("visit.update", id=first["visit_id"], values={"status": "done"},
                    expected_version=self.check(first["visit_id"])["version"])
         self.assertEqual(self.check(first["visit_id"])["visit_tasks"]["collection"], "pending")
+        self.assertEqual(counting.month_counts(self.db, self.registry.module("pharmacy"), self.a, DAY[:7])["per_kind"], {})
+
+    def test_manual_destination_is_not_guessed_by_print_csv_round_or_route_even_if_pharmacy_is_disabled(self):
+        self.save(self.a, EAST)
+        kind = "pharmacy.task.bereavement"
+        self.assertEqual(proposals.check_conditions(self.db, self.registry, self.a, DAY, self.actor, kind),
+                         ["manual_destination"])
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            proposals.propose(self.db, self.registry, DAY, [self.a], self.actor, kind)
+        with self.assertRaises(records.InvalidFields):
+            self.appointment(kind, round_id=1)
+        visit = self.appointment(kind, tasks={"method": "cash"})
+        paid = self.task(visit["visit_id"], collection="collected")
+        self.appointment(patient=self.a, start_time="12:00")
+        disabled = homecare_modules.Registry([], bundled=self.registry.bundled)
+        for registry in (self.registry, disabled):
+            rows = api.read(self.db, "schedule", {"date": DAY}, registry=registry, allowed={11})["visits"]
+            self.assertTrue(rows[0]["manual_destination"])
+            self.assertFalse(rows[0]["address"] or rows[0]["allergies"])
+            self.assertEqual(rows[1]["address"], "合成住所1")
+            body = {"report": "daily-visits", "scope": {"date": DAY}}
+            for fieldset in ("standard", "address", "contact"):
+                report = outputs.output(self.db, registry, body | {"format": "print", "fieldset": fieldset},
+                                        actor=self.clerk, allowed={11})
+                first, second = report["rows"]
+                self.assertEqual(first[5], "訪問先を個別確認")
+                self.assertFalse(any(first[6:]))
+                self.assertEqual(len(first), len(report["columns"]))
+                if fieldset != "standard":
+                    self.assertTrue(second[6])
+            csv = outputs.output(self.db, registry, body | {"format": "csv", "fieldset": "address"},
+                                 actor=self.clerk, allowed={11}).data.decode("utf-8-sig")
+            self.assertEqual(csv.count("合成住所1"), 1)
+            with self.assertRaisesRegex(ValueError, "visit_settled"):
+                visits.update(self.db, registry, visit["visit_id"], {"status": "cancelled"},
+                              expected_version=paid["version"], actor=self.clerk)
+
+    def test_existing_coverage_files_and_appointments_survive_pharmacy_migrations(self):
+        folder = self.root / "old-pharmacy"
+        folder.mkdir()
+        module = self.registry.module("pharmacy")
+        for number, name, sql, _ in store._compiled_migrations(module.migrations):
+            if number <= 27:
+                (folder / name).write_text(sql, encoding="utf-8")
+        path = self.root / "upgrade.db"
+        old = store.connect(path, (self.registry.modules[0], replace(module, migrations=folder)))
+        try:
+            actor = records.create(old, "staff", {"name": "合成 職員"}, actor=None, registry=self.registry)["staff_id"]
+            pid = records.create(old, "patient", {"name": "合成 患者", "phone": "000"},
+                                 actor=actor, registry=self.registry)["patient_id"]
+            coverage = periods.create(old, {"patient_id": pid, "kind": "care", "started_on": "2026-10-01",
+                                            "confirmed_on": DAY, "confirmed_method": "card"}, actor=actor)
+            files.add(old, {"patient_id": pid, "kind": "document", "title": "合成の旧証"},
+                      b"%PDF-1.4\n% synthetic", actor=actor)
+            documents = files.of_patient(old, pid)
+            row = visits.create(old, self.registry, {"patient_id": pid, "visit_date": DAY, "kind": "pharmacy.home_visit"},
+                                actor=actor)
+        finally:
+            old.close()
+        upgraded = store.connect(path, self.registry.modules)
+        self.addCleanup(upgraded.close)
+        self.assertEqual(contract.schema_dump(self.db), contract.schema_dump(upgraded))
+        self.assertEqual(periods.coverage(upgraded, coverage["coverage_id"]), coverage)
+        self.assertEqual(files.of_patient(upgraded, pid), documents)
+        self.assertEqual(visits.visit(upgraded, row["visit_id"]), row)
+        self.assertEqual(api.read(upgraded, "pharmacy/coverages", {"patient": pid}, registry=self.registry)["reviews"], [])
+        tasks = api.read(upgraded, "schedule", {"date": DAY}, registry=self.registry)["visits"][0]["visit_tasks"]
+        self.assertEqual((tasks["collection"], tasks["billing"]["state"]), ("none", "unrecorded"))
+        self.assertFalse(upgraded.execute("PRAGMA foreign_key_check").fetchall())
+        self.assertEqual(upgraded.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
     def test_pending_blocks_both_actions_until_the_card_is_explicitly_checked_for_the_service_period(self):
         vid = self.visit(self.a, "09:00")

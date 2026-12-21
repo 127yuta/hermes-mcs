@@ -519,7 +519,8 @@ def _day_cards(db, items, day, ctx, *, schedule):
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
                    allergies=allergies.get(pid))
         if row["kind"] in ctx.registry.manual_destinations:
-            row.update(address="", residence="", current_residency=None, manual_destination=True)
+            row.update(address="", residence="", current_residency=None, manual_destination=True,
+                       primary_condition=None, allergies=None, absence_kind=None, caution_note="")
     return _visit_tasks(db, items, ctx.registry)
 
 

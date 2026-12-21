@@ -29,6 +29,7 @@ REASONS = {
     "patient_inactive": "患者が利用中ではありません",
     "preference_day": "患者の希望の曜日ではありません",
     "no_location": "位置がまだありません",
+    "manual_destination": "訪問先を個別に確認して予定を登録してください",
     "time_insufficient": "時間が足りません",
     "already_planned": "その日に予定がもうあります",
     "staff_unavailable": "職員の稼働の日ではありません",
@@ -48,6 +49,8 @@ def check_conditions(db, registry, patient_id, day, staff_id, kind):
     """The reasons one patient cannot be placed on ``day`` with ``staff_id`` — empty when placeable.
 
     One function for both the proposal and the screen's re-check (#658 設計2): the same facts decide both."""
+    if kind in registry.manual_destinations:
+        return ["manual_destination"]
     point = locations.patient_point(db, patient_id, day=day)
     return _assess(db, registry, patient_id, day, staff_id, kind, point)
 
@@ -123,7 +126,8 @@ def _review_inputs(db, patient_ids, staff_id, day):
 def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:00", origin=None, minutes=VISIT_MINUTES,
             legacy_addresses=False):
     """One staff member's order and times for one day. Writes nothing; the confirm does the writing."""
-    if (not records.calendar_date(day) or not records.clock_time(depart_time) or kind not in registry.visit_kinds
+    if (not records.calendar_date(day) or not records.clock_time(depart_time) or not isinstance(kind, str)
+            or kind not in registry.visit_kinds or kind in registry.manual_destinations
             or type(minutes) is not int or not 15 <= minutes <= 240):
         raise ValueError("bad_request")
     if origin is not None and not locations.valid_coordinates(*origin):
@@ -181,7 +185,8 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
 def _still_available(db, registry, proposal):
     """Re-read the roster, selected positions and complete time windows within the batch write."""
     day, staff_id, kind = proposal["day"], proposal["staff_id"], proposal["kind"]
-    if not records.calendar_date(day) or kind not in registry.visit_kinds:
+    if (not records.calendar_date(day) or not isinstance(kind, str) or kind not in registry.visit_kinds
+            or kind in registry.manual_destinations):
         return False
     versions = proposal.get("versions")
     patient_ids = [item["patient_id"] for item in proposal["items"]]
