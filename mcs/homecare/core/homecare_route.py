@@ -114,7 +114,8 @@ def geocode(address, *, fetch=_fetch):
 class _PlanLocations:
     """Keep patient-specific positions separate from this plan's searches, including misses."""
 
-    def __init__(self, db, grouped):
+    def __init__(self, db, grouped, allowed=None):
+        self.allowed = allowed
         self.searches = {}
         self.addresses = {}
         self.stop_counts = Counter()
@@ -201,6 +202,10 @@ class _PlanLocations:
         address = self.addresses.get(pid)
         if not address:
             return None
+        # The visits were chosen before the lookups; a patient unlinked since then is not sent out (#1206).
+        if not homecare_links.patient_in_scope(db, pid, self.allowed):
+            self.patients[pid] = None
+            return None
         if address not in self.searches:
             self.searches[address] = (geocode(address, fetch=fetch), time.time())
         point, located_at = self.searches[address]
@@ -248,9 +253,9 @@ def _homes(db, day, patient_ids):
     return {row["patient_id"]: dict(row) for row in rows}
 
 
-def _locate_stops(db, grouped, homes, *, fetch):
+def _locate_stops(db, grouped, homes, *, fetch, allowed=None):
     """Resolve individual stops after any other visit that may locate the same patient."""
-    cache = _PlanLocations(db, grouped)
+    cache = _PlanLocations(db, grouped, allowed)
     facilities = {}
     stops = []
     for rows in grouped.values():
@@ -329,7 +334,13 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
     if origin is None:
         raise ValueError("route_failed")
     jobs, unlocated, placed = [], [], []
-    for item in _locate_stops(db, grouped, homes, fetch=fetch):
+    located = _locate_stops(db, grouped, homes, fetch=fetch, allowed=allowed)
+    if allowed is not None:
+        # Check again just before the positions leave this Mac, with a short read and no write lock: a stop with
+        # a patient unlinked during the lookups is dropped from the plan, not sent and not listed (#1206).
+        inside = homecare_links.in_scope_patient_ids(db, allowed)
+        located = [item for item in located if all(row["patient_id"] in inside for row in item["rows"])]
+    for item in located:
         point = item["point"]
         if point is None:
             unlocated.extend(row["visit_id"] for row in item["rows"])

@@ -326,3 +326,30 @@ def test_task_ids_without_a_room_follow_the_patient_scope(world):
     links.link(db, p["unlinked"], 13, actor=actor)
     assert homecare_tasks.detail(db, tid, actor=actor, allowed_projects={13})["task_id"] == tid
     assert homecare_tasks.detail(db, tid, actor=actor)["task_id"] == tid
+
+
+@pytest.mark.parametrize("unlink_on", ["origin", "patient"])
+def test_route_plan_rechecks_the_scope_before_sending(world, unlink_on):
+    """訪問を選んだ後の外部照会の間に連携が解除されたら、その患者の住所も位置も送らない。"""
+    db, actor, p = world
+    _visit(db, actor, p["inside"])
+    asked, optimized = [], []
+
+    def fetch(request):
+        if "msearch.gsi.go.jp" in request.full_url:
+            url = urllib.parse.unquote(request.full_url)
+            asked.append(url)
+            if (unlink_on == "origin" and "合成市起点" in url) or (unlink_on == "patient" and "合成市中" in url):
+                links.unlink(db, p["inside"], 11, actor=actor)
+            return [{"geometry": {"coordinates": [139.0, 35.0]}}]
+        optimized.append(json.loads(request.data.decode()))
+        return {"routes": []}
+
+    class Settings:
+        key, origin, depart = "synthetic-key-0000", "合成市起点1-1", 9 * 3600
+
+    planned = route.plan(db, Settings(), DAY, actor=actor, fetch=fetch, allowed={11})
+    assert planned["stops"] == [] and planned["unlocated"] == [] and planned["unscheduled"] == []
+    assert not optimized, "外れた患者の位置は最適化の照会へ送らない"
+    if unlink_on == "origin":
+        assert not any("合成市中" in url for url in asked), "照会の前に外れた患者の住所は送らない"
