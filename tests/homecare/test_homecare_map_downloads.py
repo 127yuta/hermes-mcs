@@ -20,6 +20,7 @@ import homecare_map_files as files
 import homecare_map_source as source
 import homecare_records as records
 import homecare_roads as roads
+import homecare_route as route
 import homecare_store as store
 import homecare_visits as visits
 
@@ -157,9 +158,9 @@ class DownloadsTest(unittest.TestCase):
         self.manager = downloads.MapDownloads(self.path, self.registry)
         self.addCleanup(self.manager.close)
 
-    def write(self, op, *, actor=None, allowed=None, context=None, **values):
+    def write(self, op, *, actor=None, allowed=None, context=None, settings=None, **values):
         return api.write(self.db, op, {"actor": actor or self.admin, **values}, registry=self.registry,
-                         allowed=allowed, actor_context=context, map_downloads=self.manager)
+                         allowed=allowed, actor_context=context, map_downloads=self.manager, route_settings=settings)
 
     def status(self, *, actor=None, allowed=None, before=None):
         return api.read(self.db, "map-status", {"actor": str(actor or self.admin), "before": before},
@@ -169,6 +170,17 @@ class DownloadsTest(unittest.TestCase):
         self.write("settings.update", changes=[{"key": "core.office." + name, "value": value,
                                                "expected_version": version}
                                               for name, value in zip(("lon", "lat"), center)], reason="合成データ")
+
+    def book_entrance(self, point, **timing):
+        patient = records.create(self.db, "patient", {"name": "合成のみ", "address": "合成テスト", "phone": "000"},
+                                 actor=self.admin, registry=self.registry)["patient_id"]
+        visit = visits.create(self.db, self.registry, {"staff_id": self.admin, "patient_id": patient,
+                              "visit_date": DAY, "kind": "pharmacy.home_visit", **timing}, actor=self.admin)
+        target = {"date": DAY, "target": f"p-{patient}"}
+        place = self.write("route.location", **target)
+        self.write("route.location.save", **target, confirmed=True, position=point, purpose="entrance",
+                   expected_version=place["version"])
+        return visit["visit_id"]
 
     def start(self, radius=25):
         return self.write("map.download", confirmed=True, radius=radius, revision=self.status()["revision"])
@@ -225,14 +237,7 @@ class DownloadsTest(unittest.TestCase):
         self.manager = downloads.MapDownloads(self.path, self.registry)
         self.addCleanup(self.manager.close)
         self.source.calls.clear()
-        patient = records.create(self.db, "patient", {"name": "合成のみ", "address": "合成テスト", "phone": "000"},
-                                 actor=self.admin, registry=self.registry)["patient_id"]
-        visits.create(self.db, self.registry, {"staff_id": self.admin, "patient_id": patient,
-                      "visit_date": DAY, "kind": "pharmacy.home_visit"}, actor=self.admin)
-        target = {"date": DAY, "target": f"p-{patient}"}
-        place = self.write("route.location", **target)
-        self.write("route.location.save", **target, confirmed=True, position=EAST, purpose="entrance",
-                   expected_version=place["version"])
+        self.book_entrance(EAST)
         overview = self.write("route.map", date=DAY, staff=self.admin)
         self.assertEqual(overview["state"], "ready")
         self.assertTrue(overview["background"]["routing"])
@@ -258,6 +263,61 @@ class DownloadsTest(unittest.TestCase):
         kinds = self.db.execute("SELECT DISTINCT kind FROM audit_events WHERE kind LIKE 'map.%' OR kind LIKE 'route.%'")
         for kind, in kinds:
             self.assertIn("訪問", homecare_history.kind_label(kind))
+
+    def test_map_preserves_early_shift_and_explicit_departure(self):
+        self.position()
+        self.db.execute("INSERT INTO staff_availability(staff_id,weekdays,start_time,end_time,daily_target) "
+                        "VALUES(?,'0','08:00','16:00',5)", (self.admin,))
+        visit = self.book_entrance(EAST, start_time="08:30")
+
+        def manual():
+            options = {"mode": "manual"}
+            preview = self.write("route.plan", date=DAY, staff=self.admin, options=options)
+            options.update(version=preview["version"], order=[visit], travel_minutes=[10, 10])
+            return self.write("route.plan", date=DAY, staff=self.admin, options=options)
+
+        before = manual()
+        self.assertTrue(before["ready"])
+        self.assertEqual(before["departure"], "08:00")
+        self.assertTrue(self.run_job()["current"]["arcs"])
+        after = manual()
+        for field in ("departure", "stops", "ready", "return_at"):
+            self.assertEqual(after[field], before[field])
+        plan = self.write("route.plan", date=DAY, staff=self.admin, options={"mode": "roads"})
+        self.assertTrue(plan["ready"])
+        self.assertEqual(plan["departure"], "08:00")
+        config = self.path.with_name("route.json")
+        config.write_text('{"mode":"local","depart_time":"08:15"}', encoding="utf-8")
+        config.chmod(0o600)
+        settings = route.RouteSettings(config, server=True)
+        plan = self.write("route.plan", date=DAY, staff=self.admin, settings=settings, options={"mode": "roads"})
+        self.assertEqual(plan["departure"], "08:15")
+
+    def test_excluded_road_does_not_capture_nearby_stops(self):
+        office = (135., 34.000045)
+        entrance = (135.0006667, 34.000045)
+        self.position(office)
+        self.book_entrance(entrance)
+        # The office is near a real junction, the entrance near an interpolated point.
+        # Endpoint 2 is also the receiving end of one-way 11, so it must survive.
+        points = (BASE, (135.002, 34.), (135., 34.000135), (135.0006667, 34.000135), (135.002, 34.000135))
+        self.source.data = synthetic_pbf(points, [(10, (1, 2), {"highway": "primary"}),
+                                                  (11, (5, 2), {"highway": "primary", "oneway": "yes"}),
+                                                  (12, (5, 4, 3), {"highway": "residential"})],
+                                         restrict={"restriction:conditional": "no_left_turn @ (Mo-Fr)"})
+        self.assertTrue(self.run_job()["current"]["arcs"])
+        with self.manager.files.routing(self.db, None) as (config, _):
+            graph = config.region
+            self.assertEqual(graph.snap(office), 3)
+            self.assertEqual(graph.snap(entrance), 4)
+            self.assertEqual(graph.snap(points[1]), 2)
+            self.assertIn(2, graph.paths(5, {2}, float("inf"))[0])
+            self.assertNotIn(5, graph.paths(2, {5}, float("inf"))[0])
+            self.assertFalse(graph.db.execute("SELECT 1 FROM arcs WHERE way=10").fetchone())
+        plan = self.write("route.plan", date=DAY, staff=self.admin, options={"mode": "roads"})
+        self.assertTrue(plan["ready"])
+        self.assertEqual(plan["legs"][0]["line"], [points[2], points[3]])
+        self.assertEqual(plan["legs"][1]["line"], [points[3], points[2]])
 
     def test_unchanged_failure_and_restore_keep_the_correct_generation(self):
         self.position()
