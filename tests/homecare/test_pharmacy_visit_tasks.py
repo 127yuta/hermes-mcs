@@ -288,6 +288,46 @@ class VisitTasksTest(VisitMapCase):
         with self.assertRaisesRegex(ValueError, "billing_on_hold"):
             self.task(vid, collection="collected")
 
+    def test_a_late_review_of_a_closed_card_cannot_replace_another_period_or_bypass_a_withdrawal(self):
+        old = self.proof("2026-01-01")
+        self.review("verified", coverage_id=old["coverage_id"], coverage_version=1, confirmed=True)
+        periods.update(self.db, old["coverage_id"], {"ended_on": "2026-06-30"}, expected_version=1, actor=self.clerk)
+        current = self.proof("2026-07-01")
+        self.review("verified", coverage_id=current["coverage_id"], coverage_version=1, confirmed=True)
+        self.review("verified", coverage_id=old["coverage_id"], coverage_version=2, confirmed=True)
+        self.assertFalse(self.panel()["billing"]["no_claim"])
+        for day in ("2026-06-30", "2026-07-01"):
+            vid = self.appointment(tasks={"service_on": day, "method": "cash"})["visit_id"]
+            self.task(vid, collection="collected")
+        # A later review for the same coverage supersedes older proof even if the new card is withdrawn.
+        card = self.document("合成新証")
+        self.review("verified", coverage_id=current["coverage_id"], coverage_version=1, certificate_id=card, confirmed=True)
+        files.withdraw(self.db, card, actor=self.clerk)
+        self.review("verified", coverage_id=old["coverage_id"], coverage_version=2, confirmed=True)
+        self.assertEqual(self.panel()["billing"]["reason"], "document_withdrawn")
+        self.assertFalse(self.read("pharmacy/coverage-on", patient=self.a, date="2026-06-30")["billing"]["no_claim"])
+        self.review("changing")
+        self.assertTrue(self.read("pharmacy/coverage-on", patient=self.a, date="2026-06-30")["billing"]["collection_hold"])
+
+    def test_reviewing_an_old_period_does_not_release_a_new_application_on_an_earlier_proof(self):
+        old = self.proof("2026-01-01", "2026-06-30")
+        current = self.proof("2026-07-01")
+        proof = {"coverage_id": current["coverage_id"], "coverage_version": 1, "confirmed": True}
+        self.review("verified", **proof)
+        self.review("changing", reviewed_on="2026-12-01")
+        self.review("verified", coverage_id=old["coverage_id"], coverage_version=1, confirmed=True)
+        self.assertEqual(self.panel()["billing"]["state"], "changing")
+        self.assertTrue(self.panel()["billing"]["no_claim"])
+        self.assertTrue(self.read("pharmacy/coverage-on", patient=self.a, date="2026-12-01")["billing"]["collection_hold"])
+        self.assertFalse(self.read("pharmacy/coverage-on", patient=self.a, date="2026-06-30")["billing"]["no_claim"])
+        # The entry date alone is insufficient when transcribing an earlier certificate check.
+        self.review("verified", reviewed_on="2026-11-30", **proof)
+        self.assertEqual(self.panel()["billing"]["reason"], "changing")
+        self.assertTrue(self.panel()["billing"]["collection_hold"])
+        self.assertFalse(self.read("pharmacy/coverage-on", patient=self.a, date="2026-11-30")["billing"]["no_claim"])
+        self.review("verified", **proof)
+        self.assertFalse(self.panel()["billing"]["collection_hold"])
+
     def test_history_preserves_previous_periods_and_rechecks_changes_and_expiration(self):
         old = self.proof("2026-01-01", "2026-05-31")
         self.review("verified", coverage_id=old["coverage_id"], coverage_version=1, confirmed=True)
@@ -307,6 +347,9 @@ class VisitTasksTest(VisitMapCase):
         with self.assertRaises(store.Conflict):
             self.write("pharmacy/care-review.record", patient=self.a, expected_revision=0,
                        values={"state": "changing", "reviewed_on": DAY})
+        self.review("verified", coverage_id=later["coverage_id"], coverage_version=2, confirmed=True)
+        self.assertFalse(status(DAY)["no_claim"])
+        self.assertFalse(status("2026-05-31")["no_claim"])
 
     def test_appointment_and_marks_are_atomic_and_do_not_bypass_scope_or_clinical_status(self):
         with self.assertRaises(records.InvalidFields):
