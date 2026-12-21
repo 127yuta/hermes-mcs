@@ -304,6 +304,10 @@ def test_a_pass_leaves_patients_at_their_cap_out_of_the_priority_read(store, mon
     assert drain.reprocess_step(store, UNCAPPED, limit=8)['phase'] == 'verify'
     for mid, pid in posts:
         _make_stale(store, mid, pid)
+    # the uncapped pass above already counted today's adoptions; start the capped passes on fresh daily counters
+    sched = drain._sched_state(store)
+    sched['inference_reprocess'].update(cap_day=None, cap_total=0, cap_patients={})
+    drain._sched_write(store, sched)
     cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
     excluded = []
     sql = semantic_reprocess._priority_reprocess_sql
