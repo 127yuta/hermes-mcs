@@ -366,6 +366,82 @@ class VisitMapTest(VisitMapCase):
         self.assertEqual(len(findings), 1)
         self.assertEqual(len(findings[0]["visits"]), 3)
 
+    def test_round_blocks_late_proposals_events_and_meeting_travel_even_in_a_limited_view(self):
+        fid = facilities.create_facility(self.db, {"name": "合成巡回", "address": "合成施設住所"},
+                                         actor=self.actor)["facility_id"]
+        for pid in (self.a, self.b):
+            facilities.start_residency(self.db, {"patient_id": pid, "facility_id": fid, "started_on": DAY},
+                                       actor=self.actor)
+        patient = records.create(self.db, "patient", {"name": "合成臨時", "address": "合成住所3", "phone": "000"},
+                                 actor=self.actor, registry=self.registry)["patient_id"]
+        self.save(patient, NORTH)
+        kind = "pharmacy.home_visit"
+
+        def propose():
+            return proposals.propose(self.db, self.registry, DAY, [patient], self.actor, kind,
+                                     depart_time="10:00", minutes=30)
+
+        stale = propose()
+        self.assertLess(stale["items"][0]["start_time"], "11:00")
+        event = {"staff_id": self.actor, "event_date": DAY, "kind": "core.meeting", "title": "合成会議",
+                 "start_time": "10:15", "end_time": "10:45"}
+        self.call("staff-event.create", values=event)
+        self.call("meeting.create", patient=self.a, values={"kind": "core.care_team_meeting", "meeting_date": DAY,
+                  "staff_ids": [self.actor], "start_time": "11:00", "end_time": "11:15", "travel_before": 10})
+        made = self.call("round.create", values={"facility_id": fid, "staff_id": self.actor, "round_date": DAY,
+                         "start_time": "09:00", "kind": kind, "patient_ids": [self.a, self.b]})
+        self.assertEqual({w["code"] for w in made["warnings"]}, {"staff_unavailable", "staff_meeting_overlap"})
+        group = made["record"]["visits"]
+        vids = [v["visit_id"] for v in group]
+        self.assertEqual(schedule.booked_minutes(self.db, self.actor, DAY), [(540, 660)])
+        self.assertEqual(propose()["items"][0]["start_time"], "11:15")
+        with self.assertRaises(homecare_store.Conflict):
+            proposals.confirm(self.db, self.registry, stale, actor=self.actor)
+        answer = self.call("staff-event.create", values=event, allowed={12})
+        self.assertEqual([w["visit_id"] for w in answer["warnings"]], [vids[1]])
+        self.assertNotIn("合成 <患者> 1", str(answer))
+        answer = self.call("staff-event.create", values=event | {"start_time": "11:00", "end_time": "12:00"})
+        self.assertFalse(answer["warnings"])
+        for scope in (None, {self.b}):
+            report = homecare_checks.run(self.db, self.registry, DAY, DAY, patient_ids=scope)
+            for rule in ("staff_event_overlap", "staff_meeting_overlap"):
+                finding, = [f for f in report["findings"] if f["rule"] == rule]
+                self.assertEqual(finding["visits"], vids if scope is None else [vids[1]])
+                self.assertEqual(finding["detail"]["visit_id"], finding["visits"][0])
+                self.assertEqual(finding["hidden"], int(scope is not None))
+                self.assertEqual(finding["detail"]["stop_window"], [540, 660])
+                if rule == "staff_meeting_overlap":
+                    self.assertEqual(finding["detail"]["travel"], [[10, 0]])
+                    self.assertEqual(finding["detail"]["times"], [["11:00", "11:15"]])
+                else:
+                    self.assertEqual(finding["detail"]["times"], [["10:15", "10:45"]] * 2)
+        self.assertTrue(schedule.event_warnings(self.db, self.registry, group[0]))
+        shorter = dict(group[0], planned_minutes=15)
+        self.assertFalse(schedule.event_warnings(self.db, self.registry, shorter))
+        visits.update(self.db, self.registry, vids[1], {"status": "cancelled"}, actor=self.actor, expected_version=1)
+        self.assertEqual(schedule.booked_minutes(self.db, self.actor, DAY), [(540, 600)])
+        self.assertFalse(schedule.event_warnings(self.db, self.registry, group[0]))
+        self.assertFalse(self.call("staff-event.create", values=event)["warnings"])
+
+    def test_staff_event_warning_replay_rechecks_every_patient_after_unlink(self):
+        for patient in (self.a, self.b):
+            self.visit(patient, "09:45", minutes=20)
+        event = {"staff_id": self.actor, "event_date": DAY, "kind": "core.meeting", "title": "合成会議",
+                 "start_time": "10:00", "end_time": "10:30"}
+
+        def save():
+            return self.call("staff-event.create", values=event, allowed={11}, request_key="synthetic-staff-event-01")
+
+        saved = save()
+        self.assertEqual(len(saved["warnings"]), 1)
+        self.assertEqual(save(), saved)
+        links.unlink(self.db, self.a, 11, actor=self.actor)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            save()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM staff_events").fetchone()[0], 1)
+        self.assertFalse(self.call("staff-event.update", id=saved["record"]["event_id"], expected_version=1,
+                                   values={"title": "合成変更"}, allowed={11})["warnings"])
+
     def test_facility_visit_minutes_are_counted_per_visit_and_drive_only_once(self):
         fid = facilities.create_facility(self.db, {"name": "合成施設", "address": "合成施設住所"},
                                          actor=self.actor)["facility_id"]

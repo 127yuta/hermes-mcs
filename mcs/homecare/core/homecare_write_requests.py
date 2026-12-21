@@ -83,6 +83,16 @@ def once(db, op, body, run, *, staff_id=None, allowed=None):
                 links.require_patient_scope(db, answer["record"]["patient_id"], allowed)
             if op == "series.create":
                 links.require_params_in_scope(db, allowed, body.get("values"))
+            if op == "staff-event.create" and allowed is not None and answer.get("warnings"):
+                # The original overlap warnings contain patient names. A room may still be in
+                # scope after a patient has left it, even if the event or visit has since moved.
+                ids = sorted({warning["visit_id"] for warning in answer["warnings"]})
+                clause, args = links.scope_clause(db, allowed, "patient_id")
+                visible = db.execute(
+                    "SELECT count(*) FROM visits WHERE visit_id IN (SELECT value FROM json_each(?))" + clause,
+                    (json.dumps(ids), *args)).fetchone()[0]
+                if visible != len(ids):
+                    raise ValueError("project_not_allowed")
             if op == "round.create" and allowed is not None:
                 # Check the original reply, including residents skipped at creation.
                 # The current round may no longer contain those visits or residents.

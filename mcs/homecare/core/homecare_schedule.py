@@ -5,6 +5,7 @@ import time
 
 import homecare_availability
 import homecare_facilities as facilities
+import homecare_links as links
 import homecare_preferences
 import homecare_records as records
 from homecare_records import clock_minutes as _minutes_of
@@ -158,33 +159,42 @@ def visit_conflicts(db, registry, staff_id, day, start_time, minutes=None):
 
 
 def event_warnings(db, registry, visit):
-    """Blocking staff events that a saved planned visit overlaps, as warnings that never refuse the write."""
-    if visit["status"] != "planned":
+    """Staff events and meetings that overlap a visit or a round. These never refuse a write."""
+    if visit["status"] != "planned" or visit["staff_id"] is None:
         return []
-    return [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
-             "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
-            for row in visit_conflicts(db, registry, visit["staff_id"], visit["visit_date"], visit["start_time"],
-                                      visit.get("planned_minutes"))]
+    staff, day, start = visit["staff_id"], visit["visit_date"], visit["start_time"]
+    minutes = _stop_duration(db, visit) if start else None
+    if minutes == 0:  # A round without any remaining planned visits.
+        return []
+    warnings = [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
+                 "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
+                for row in visit_conflicts(db, registry, staff, day, start, minutes)]
+    if start and meeting_conflicts(db, staff, day, start, minutes):
+        warnings.append({"code": "staff_meeting_overlap", "label": "担当職員の会議と重なります"})
+    return warnings
 
 
 def planned_visit_warnings(db, registry, visit, *, preview_separate=False):
     """Give every planner the same non-blocking notices about staff, workload and patient preferences."""
-    warnings = event_warnings(db, registry, visit)
-    if (visit["status"] == "planned" and visit["staff_id"] is not None and visit["start_time"]
-            and meeting_conflicts(db, visit["staff_id"], visit["visit_date"], visit["start_time"], duration(visit))):
-        warnings.append({"code": "staff_meeting_overlap", "label": "担当職員の会議と重なります"})
-    return (warnings
+    return (event_warnings(db, registry, visit)
             + homecare_availability.warnings_for_visit(db, visit, preview_separate=preview_separate)
             + homecare_preferences.warnings_for_visit(db, visit))
 
 
-def event_conflicts(db, registry, event_row):
+def event_conflicts(db, registry, event_row, *, patients=None):
     """The staff member's planned visits that a blocking event overlaps: the same rule as visit_conflicts, reversed."""
+    if event_row["kind"] not in registry.unavailable_events:
+        return []
+    staff, day = event_row["staff_id"], event_row["event_date"]
+    # The whole stop occupies the staff member, even if the caller sees only some residents.
+    timed = _timed_bookings(db, staff, day)
+    durations = {row["visit_id"]: end - start for start, end, group in timed_stops(timed) for row in group}
+    scope, args = links.patients_clause(patients, "v.patient_id")
     rows = db.execute("SELECT v.visit_id,v.kind,v.start_time,v.planned_minutes,p.name AS patient_name "
                       "FROM visits v JOIN patients p USING(patient_id) "
-                      "WHERE v.staff_id=? AND v.visit_date=? AND v.status='planned' "
-                      "ORDER BY v.start_time IS NULL,v.start_time,v.visit_id", (event_row["staff_id"], event_row["event_date"]))
-    return [dict(row) for row in rows if _blocks(registry, event_row, row["start_time"], row["planned_minutes"])]
+                      "WHERE v.staff_id=? AND v.visit_date=? AND v.status='planned' " + scope +
+                      " ORDER BY v.start_time IS NULL,v.start_time,v.visit_id", (staff, day, *args))
+    return [dict(row) for row in rows if _blocks(registry, event_row, row["start_time"], durations.get(row["visit_id"]))]
 
 
 DEFAULT_VISIT_MINUTES = 60
@@ -214,25 +224,48 @@ def timed_stops(rows):
         yield start, start + sum(duration(row) for row in group), group
 
 
-def booked_minutes(db, staff_id, day, *, excluding=(), include_done=False):
-    """Return occupied times only, even for staff bookings outside the current patient's scope."""
+def _timed_bookings(db, staff_id, day, *, include_done=False, at=None):
+    """Read staff bookings without patient names for the calendar, routing and conflict checks."""
     rows = db.execute(
         "SELECT v.visit_id,v.start_time,v.planned_minutes,v.round_id,r.facility_id,"
         "v.actual_start_time,v.actual_end_time,v.actual_end_next_day FROM visits v "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT +
-        " WHERE v.staff_id=? AND v.visit_date=? AND (v.status='planned' OR (? AND v.status='done'))"
-        " AND (v.start_time IS NOT NULL OR v.actual_start_time IS NOT NULL) ORDER BY v.start_time,v.visit_id",
-        (staff_id, day, include_done))
+        " WHERE v.staff_id=? AND v.visit_date=? AND ((v.status='planned' AND v.start_time IS NOT NULL)"
+        " OR (? AND v.status='done' AND (v.start_time IS NOT NULL OR v.actual_start_time IS NOT NULL)))"
+        " AND (? IS NULL OR v.start_time=?) ORDER BY v.start_time,v.visit_id",
+        (staff_id, day, include_done, at, at))
+    return (dict(row) for row in rows)
+
+
+def _stop_duration(db, visit):
+    """Replace a saved visit with its preview exactly once. A round header adds no minutes of its own."""
+    day = visit["visit_date"]
+    facility_id = None
+    if not visit["round_id"]:
+        pid = visit["patient_id"]
+        stay = facilities.residencies_on(db, [pid], day).get(pid)
+        if not stay:
+            return duration(visit)
+        facility_id = stay["facility_id"]
+    key = stop_key(visit, facility_id)
+    peers = _timed_bookings(db, visit["staff_id"], day, at=visit["start_time"])
+    minutes = duration(visit) if "visit_id" in visit else 0
+    return minutes + sum(duration(row) for row in peers if row["visit_id"] != visit.get("visit_id")
+                         and stop_key(row, row["facility_id"]) == key)
+
+
+def booked_minutes(db, staff_id, day, *, excluding=(), include_done=False):
+    """Return occupied times only, even for staff bookings outside the current patient's scope."""
     booked, actual = [], []
-    for row in rows:
+    for row in _timed_bookings(db, staff_id, day, include_done=include_done):
         if row["visit_id"] in excluding:
             continue
         if row["actual_start_time"]:
             start = _minutes_of(row["actual_start_time"])
-            end = _minutes_of(row["actual_end_time"]) if row["actual_end_time"] else start + duration(dict(row))
+            end = _minutes_of(row["actual_end_time"]) if row["actual_end_time"] else start + duration(row)
             actual.append((start, 1440 if row["actual_end_next_day"] else end))
         else:
-            booked.append(dict(row))
+            booked.append(row)
     if include_done:
         for row in db.execute(
                 "SELECT actual_end_time FROM visits WHERE staff_id=? AND visit_date=date(?,'-1 day') "
