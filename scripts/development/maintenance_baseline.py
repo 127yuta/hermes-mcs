@@ -42,14 +42,10 @@ def unused_candidates():
 
 
 def _test_files():
-    out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z",
-                         *TEST_ROOTS], cwd=ROOT, check=True, capture_output=True).stdout
-    # --cached reports the index, so a file deleted in the working tree but not yet
-    # staged still shows up; the after-cleanup measurement must not crash on it.
-    # --others adds new files not yet staged, which the before/after comparison
-    # must count (the module documents working-tree measurement).
-    return [ROOT / p for p in out.decode().split("\0")
-            if p.endswith(".py") and (ROOT / p).is_file()]
+    # The index still lists a file deleted in the working tree but not yet staged;
+    # the after-cleanup measurement must not crash on it.
+    return [p for p in find_unused_code.working_tree_files(*TEST_ROOTS)
+            if p.suffix == ".py" and p.is_file()]
 
 
 def test_inventory(files=None):
@@ -154,9 +150,8 @@ def durations(top, test_files=None):
 
 def largest_files(top, rel_paths=None):
     if rel_paths is None:
-        out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z",
-                                 *PRODUCTION], cwd=ROOT, check=True, capture_output=True).stdout
-        rel_paths = out.decode().split("\0")
+        rel_paths = [p.relative_to(ROOT).as_posix()
+                     for p in find_unused_code.working_tree_files(*PRODUCTION)]
     sizes = []
     for rel in rel_paths:
         if not rel.endswith(".py"):
