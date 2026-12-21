@@ -1,5 +1,6 @@
 """患者の病名・既往歴とアレルギー・副作用歴の台帳操作を監査つきで提供する。"""
 import time
+import unicodedata
 import uuid
 
 import homecare_store
@@ -315,6 +316,20 @@ def _clean_allergy(values):
     return row
 
 
+def _cause_key(cause):
+    # ＡＢＣ錠 and abc 錠 name the same cause; a second active row of it would only repeat the warning.
+    return "".join(unicodedata.normalize("NFKC", cause).casefold().split())
+
+
+def _refuse_repeated_cause(db, patient_id, row, allergy_id=None):
+    """An active row of the same kind already names this cause: edit that row instead of adding another."""
+    key = _cause_key(row["cause"])
+    for other in db.execute("SELECT allergy_id,cause FROM patient_allergies WHERE patient_id=? AND kind=? AND active=1",
+                            (patient_id, row["kind"])):
+        if other["allergy_id"] != allergy_id and _cause_key(other["cause"]) == key:
+            raise records.InvalidFields(["cause"])
+
+
 def _require_allergy(db, allergy_id):
     row = db.execute("SELECT * FROM patient_allergies WHERE allergy_id=?", (allergy_id,)).fetchone()
     if row is None:
@@ -341,6 +356,7 @@ def create_allergy_tx(db, patient_id, values, *, actor, expected_none=None):
         raise RuntimeError("allergy write outside transaction")
     records.require_actor(db, actor)
     row = _clean_allergy(values if isinstance(values, dict) else {})
+    _refuse_repeated_cause(db, patient_id, row)
     _checked_none(db, patient_id, row["kind"], expected_none)
     now = time.time()
     cursor = db.execute(
@@ -377,6 +393,9 @@ def update_allergy_tx(db, allergy_id, values, *, expected_version, actor):
     row = _clean_allergy(merged)
     if row["kind"] != before["kind"]:
         raise records.InvalidFields(["kind"])  # the kind of a registered row is corrected by ending and re-registering
+    # Only a changed cause is checked: two rows that already repeat one stay editable.
+    if before["active"] and _cause_key(row["cause"]) != _cause_key(before["cause"]):
+        _refuse_repeated_cause(db, before["patient_id"], row, allergy_id)
     db.execute("UPDATE patient_allergies SET cause=?,symptom=?,timing=?,source=?,confirmed_on=?,note=?,"
                "version=version+1,updated_at=? WHERE allergy_id=? AND version=?",
                (row["cause"], row["symptom"], row["timing"], row["source"], row["confirmed_on"], row["note"],

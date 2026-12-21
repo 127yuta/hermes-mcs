@@ -336,6 +336,8 @@ def test_qualifications_of_a_disabled_module_survive_an_update(tmp_path):
     ({"postal_code": "1234"}, ["postal_code"]),
     ({"birth_date": "2026/01/01"}, ["birth_date"]),
     ({"birth_date": "2026-02-31"}, ["birth_date"]),
+    ({"birth_date": "2999-01-01"}, ["birth_date"]),  # a day after the site's today
+    ({"birth_date": "1899-12-31"}, ["birth_date"]),
     ({"preferred_contact": "keyperson"}, ["preferred_contact"]),
     ({"preferred_contact": "facility"}, ["contact_phone"]),
     ({"phone": "", "preferred_contact": "patient"}, ["phone"]),
@@ -354,6 +356,38 @@ def test_patient_fields_are_validated_by_name(db, values, fields):
 def test_dates_must_name_a_real_day():
     assert records.calendar_date("2028-02-29") and not records.calendar_date("2026-02-29")
     assert not any(map(records.calendar_date, ("2026-04-31", "20260101", "2026-1-01", None, 20260101)))
+
+
+def test_full_width_numbers_are_saved_in_half_width(db):
+    me = first_staff(db)
+    row = patient(db, me["staff_id"], phone="０９０ー１２３４－５６７８", postal_code="１２３−４５６７",
+                  contact_phone="（０３）　１２３４", birth_date=records.EARLIEST_BIRTH)
+    assert (row["phone"], row["postal_code"], row["contact_phone"]) == ("090-1234-5678", "123-4567", "(03) 1234")
+    with pytest.raises(records.InvalidFields) as error:
+        patient(db, me["staff_id"], phone="０９０あ", postal_code="１２３４")
+    assert error.value.fields == ["phone", "postal_code"]
+
+
+def test_a_number_saved_with_other_decimal_digits_does_not_block_other_edits(db):
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    db.execute("UPDATE patients SET phone='٠٩٠١٢٣٤', postal_code='١٢٣٤٥٦٧' WHERE patient_id=?", (row["patient_id"],))
+    after = records.update(db, "patient", row["patient_id"], {"caution_note": "合成の注意"},
+                           expected_version=1, actor=me["staff_id"], registry=REGISTRY)
+    assert (after["phone"], after["postal_code"], after["caution_note"]) == ("0901234", "1234567", "合成の注意")
+
+
+def test_a_stored_birth_date_out_of_range_does_not_block_other_edits(db):
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    db.execute("UPDATE patients SET birth_date='1890-01-01' WHERE patient_id=?", (row["patient_id"],))
+    after = records.update(db, "patient", row["patient_id"], {"caution_note": "合成の注意"},
+                           expected_version=1, actor=me["staff_id"], registry=REGISTRY)
+    assert after["birth_date"] == "1890-01-01"
+    with pytest.raises(records.InvalidFields) as error:
+        records.update(db, "patient", row["patient_id"], {"birth_date": "1891-01-01"},
+                       expected_version=2, actor=me["staff_id"], registry=REGISTRY)
+    assert error.value.fields == ["birth_date"]
 
 
 def test_update_checks_version_merges_fields_and_audits(db):

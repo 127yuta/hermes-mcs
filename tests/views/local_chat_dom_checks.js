@@ -13821,6 +13821,9 @@ async function checkGroupLinkScreens() {
     form.querySelector("input").value = id;
     await form.onsubmit({preventDefault() {}});
     assert.match(content(linkBox), /部屋IDを数字で入力/);
+    // The same summary and field mark as every other patient form, not a line of its own.
+    assert.equal(form.querySelector("input").getAttribute("aria-invalid"), "true");
+    assert.equal(form.querySelector(".form-problems").hidden, false);
   }
   form.querySelector("input").value = "１３";
   sandbox.reviewAction = async review => {dialog = review; return false;};
@@ -14480,6 +14483,40 @@ async function checkDailyWorkUx() {
   assert.match(line({items: [], next_visit: {visit_date: "2026-06-20", start_time: null}}), /時刻未定/);
   assert.match(line({items: [], next_visit: null}), /予定なし/);
   assert.match(line({items: []}), /確認できませんでした/);
+  // A patient whose care ended keeps the plan visible, with a note to cancel it; no plan, no note.
+  const ended = data => content(run("nextVisitLine")(data, "ended"));
+  assert.match(ended({items: [], next_visit: {visit_date: "2026-06-20", start_time: "09:30"}}), /09:30[\s\S]*利用終了の患者に予定が残っています/);
+  assert.doesNotMatch(ended({items: [], next_visit: null}), /利用終了/);
+  assert.doesNotMatch(line({items: [], next_visit: {visit_date: "2026-06-20", start_time: "09:30"}}), /利用終了/);
+  // Two patients of one name are told apart by their patient IDs; a missing room name is never "null".
+  const named = run("sameNameLabels")([{patient_id: 4, name: "合成 花子"}, {patient_id: 5, name: "合成 花子"},
+    {patient_id: 6, name: "合成 一郎"}]);
+  assert.equal(named({patient_id: 5, name: "合成 花子"}), "合成 花子（患者ID 5）");
+  assert.equal(named({patient_id: 6, name: "合成 一郎"}), "合成 一郎");
+  assert.equal(run("roomName")({patient_name: null}), "名称を確認できない部屋");
+  assert.equal(run("groupLabel")(null), "施設グループ");
+  assert.equal(run("groupLabel")(3), "施設グループ（入居者3名）");
+  // The sheet says when it was read and goes stale after five minutes, so a return to it reads it again.
+  const realNow = Date.now;
+  try {
+    sandbox.__readAt = Date.UTC(2026, 5, 16, 0, 30);
+    run("Date.now = () => __readAt");
+    const stamp = run("sheetStamp")(7, () => true);
+    assert.match(content(stamp), /09:30 時点の内容/);
+    assert.ok(stamp.querySelectorAll("button").some(node => node.textContent === "読み直す"));
+    assert.equal(stamp.stale(), false);
+    run("Date.now = () => __readAt + SHEET_STALE_MS");
+    assert.equal(stamp.stale(), true);
+    // A section the reader opened (a visit's change history) is open again after the re-read; one left closed stays closed.
+    const sheet = () => run(`el("div", null, "hc-sheet",
+      el("details", null, "visit-history", el("summary", "変更の履歴")), el("details", null, "clinical-history", el("summary", "既往歴　1件")))`);
+    const before = sheet();
+    before.children[0].open = true;
+    const state = run("sheetDetailsState")(before), after = sheet();
+    run("restoreSheetDetails")(after, state);
+    assert.equal(after.children[0].open, true, "an opened history survives the automatic re-read");
+    assert.ok(!after.children[1].open);
+  } finally {sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow; delete globalThis.__readAt");}
 }
 async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
@@ -16987,6 +17024,32 @@ async function checkRecordProblems() {
     const field = key => form.querySelector(`[name="${key}"]`);
     field("preferred_contact").value = "patient"; field("preferred_contact").listeners.change();
     assert.equal(field("phone").getAttribute("aria-required"), "true");
+    // A number typed in full width is shown as it will be saved before the review.
+    field("phone").value = "０９０ー１２３４－５６７８"; field("phone").listeners.change();
+    field("postal_code").value = "１２３−４５６７"; field("postal_code").listeners.change();
+    assert.equal(field("phone").value, "090-1234-5678");
+    assert.equal(field("postal_code").value, "123-4567");
+    field("phone").value = ""; field("postal_code").value = "";
+    const issue = (key, value, id = "") => run("recordIssueText")({code: "invalid_fields", fields: [key]}, key,
+      {value, id, maxLength: -1, type: key === "birth_date" ? "date" : "text", tagName: "INPUT"}, "項目");
+    assert.match(issue("birth_date", "2999-01-01"), /1900年1月1日から今日まで/);
+    assert.match(issue("cause", "合成の原因", "hc-allergy-cause-1"), /同じ原因の記録がすでにあります/);
+    assert.match(issue("cause", "あ".repeat(101), "hc-allergy-cause-1"), /長さと内容/);
+    assert.doesNotMatch(issue("cause", "合成の原因", "hc-incident-cause-1"), /同じ原因/);
+    assert.match(issue("name", "合成病名", "hc-condition-name-1"), /既往歴の病名は「現在の病名に戻す」/);
+    assert.doesNotMatch(issue("name", "合成 患者", "hc-patient-name-1"), /既往歴/);
+    // A review dialog's refused date is worded like the forms' problems, never left to the browser's bubble.
+    const ended = run("reviewDate")("終了日", "", {min: "2026-03-01"});
+    const said = validity => run("reviewIssueText")(Object.assign(ended.input, {validity}));
+    assert.equal(said({valueMissing: true}), "終了日を選んでください。");
+    assert.equal(said({rangeUnderflow: true}), "終了日は2026/03/01以降にしてください。");
+    // A choice group is named by its legend, and a select or radio is chosen, never "入力".
+    const group = run('el("fieldset", null, "patient-difference", el("legend", "生年月日（選択必須）"))');
+    const radio = run('el("input", null, "", {type: "radio", name: "compare-birth_date"})');
+    group.append(run('el("label")'));
+    group.lastChild.append(radio);
+    radio.validity = {valueMissing: true};
+    assert.equal(run("reviewIssueText")(radio), "生年月日を選んでください。");
     const imported = run('recordForm("patient", PATIENT_FORM, {patient_id: 88, name: "合成 新規", preferred_contact: "patient", awaiting_phone: true}, () => {})');
     assert.equal(imported.querySelector('[name="phone"]').getAttribute("aria-required"), "false");
     const contact = imported.querySelector('[name="preferred_contact"]');
@@ -17072,7 +17135,8 @@ async function checkMeetingForms() {
 }
 async function checkConditionAllergyDisplay() {
   const run = code => vm.runInContext(code, sandbox);
-  // Active rows show their causes; a checked-and-none kind says so with its day; unregistered kinds say nothing.
+  // Active rows show their causes; a checked-and-none kind says so with its day; an unchecked kind says it was never
+  // checked (never "なし"), and only an unread state says nothing.
   const allergies = {items: [{kind: "allergy", cause: "合成ペニシリン", symptom: "発疹"}],
                      none: {side_effect: {confirmed_on: "2026-01-15"}}};
   sandbox.__a = allergies;
@@ -17080,8 +17144,22 @@ async function checkConditionAllergyDisplay() {
   assert.match(lines.join(" "), /合成ペニシリン/);
   assert.match(lines.join(" "), /副作用：確認してなし/);
   const empty = run("allergyLines({items: [], none: {}})");
-  assert.equal(empty.length, 0, "unregistered never claims なし");
+  assert.deepEqual([...empty], ["アレルギー：確認の記録なし", "副作用：確認の記録なし"], "unregistered never claims なし");
+  assert.equal(run("allergyLines(undefined)").length, 0, "an unread state is not shown as unchecked");
+  assert.equal(run("allergyNotice(undefined)"), null);
+  const unchecked = run('allergyNotice({items: [], none: {}}, "visit-caution", "visit-line")');
+  assert.equal(unchecked.className, "visit-line", "an unchecked state is stated quietly, not as a warning");
+  assert.equal(unchecked.textContent, "アレルギー・副作用：確認の記録なし", "both kinds unchecked take one line");
+  const half = run('allergyNotice({items: [], none: {allergy: {confirmed_on: "2026-01-15"}}}, "visit-caution", "visit-line")');
+  assert.match(half.textContent, /アレルギー：確認してなし.*／　副作用：確認の記録なし/);
+  assert.equal(run('allergyNotice(__a, "visit-caution", "visit-line")').className, "visit-caution");
   const patient = {name: "合成 恵", patient_id: 12};
+  // An ended condition can come back: the history row offers to reopen it, the editor's read-only list does not.
+  const ended = {condition_id: 3, version: 2, name: "合成既往", source: "other", ended_on: "2026-03-01"};
+  const history = run("renderConditions")(patient, [ended], () => {});
+  const reopen = history.at(-1).querySelectorAll("button").find(node => node.textContent === "現在の病名に戻す");
+  assert.ok(reopen, "a history row has a way back to the current list");
+  assert.equal(run("conditionEntry")(patient, ended).querySelectorAll("button").length, 0);
   const groups = run("renderAllergies")(patient, allergies, () => {});
   assert.match(content(groups[0]), /合成ペニシリン/);
   assert.doesNotMatch(content(groups[0]), /確認してなし/);

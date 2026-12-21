@@ -325,9 +325,16 @@ function recordIssueText(error, key, input, label) {
   if (key === "preferred_contact") return HC_ERRORS.keyperson_required;
   if (key === "phone" || key === "contact_phone") {
     if (!input.value?.trim()) return `${label}を入力してください。`;
-    return `${label}は半角数字を含む20文字以内で入力してください。記号は + - ( ) と空白が使えます。`;
+    return `${label}は数字を含む20文字以内で入力してください。記号は + - ( ) と空白が使えます。`;
   }
   if (key === "postal_code") return "郵便番号は7桁の数字で入力してください。ハイフンも使えます。";
+  if (key === "birth_date" && input.value) return `${label}は1900年1月1日から今日までの日付を入力してください。`;
+  // Over the length limit is the other refusal; a name or cause within it is already registered.
+  const registered = input.value?.trim() && input.value.trim().length <= (input.maxLength > 0 ? input.maxLength : 100);
+  if (key === "cause" && input.id?.startsWith("hc-allergy-") && registered) return "同じ原因の記録がすでにあります。登録済みの記録を編集してください。";
+  if (key === "name" && input.id?.startsWith("hc-condition-") && registered) {
+    return "同じ病名が登録済みか、既往歴にあります。既往歴の病名は「現在の病名に戻す」で戻せます。";
+  }
   if (key === "tailscale_login") return "空白を入れずに3〜254文字で入力してください。";
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
@@ -447,6 +454,10 @@ function staffOptionLabel(person) {
   return person.name + (sameName ? `（職員ID ${person.staff_id}）` : "") + (person.active ? "" : "（非稼働）");
 }
 
+// The server's half_width_number: a number typed in full width, with a Japanese dash, as ASCII.
+function halfWidthNumber(value) {
+  return value.normalize("NFKC").replace(/[\u2010-\u2015\u2212\u30fc]/g, "-");
+}
 function field([key, label, type, option], value, form) {
   if (Object.hasOwn(RECORD_CHECKS, type)) {
     const set = el("fieldset", null, "hc-field hc-checks");
@@ -478,6 +489,8 @@ function field([key, label, type, option], value, form) {
   } else if (type === "textarea") {input = el("textarea"); input.value = value ?? "";}
   else if (type === "checkbox") {input = el("input"); input.type = "checkbox"; input.checked = value == null ? option : Boolean(value); wrap.classList.add("hc-check");}
   else {input = el("input"); input.type = type || "text"; input.value = value ?? ""; input.autocomplete = "off";}
+  // Show the number as it will be saved before the review, so the reviewed and stored values agree.
+  if (type === "tel" || key === "postal_code") input.addEventListener("change", () => {input.value = halfWidthNumber(input.value);});
   input.id = id; input.name = key; input.setAttribute("aria-labelledby", `${id}-label`);
   if (label.endsWith("（必須）")) input.setAttribute("aria-required", "true");
   wrap.append(input);

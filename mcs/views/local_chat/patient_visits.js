@@ -130,11 +130,13 @@ function visitHistoryFilter(date, apply) {
 
 // One line on top names the next planned visit, whatever day the history is narrowed to. A reply without the
 // field (an older server) shows nothing rather than "none".
-function nextVisitLine(data) {
+function nextVisitLine(data, status) {
   if (!Object.hasOwn(data, "next_visit")) return el("p", "次の訪問を確認できませんでした。「訪問を読み直す」で読み直してください。", "hc-quiet visit-next");
   const next = data.next_visit;
   const when = next ? `${dayLabel(next.visit_date)} ${next.start_time || "時刻未定"}` : "予定なし";
-  return el("p", null, "visit-next", el("strong", "次の訪問"), `　${when}`);
+  const line = el("p", null, "visit-next", el("strong", "次の訪問"), `　${when}`);
+  const ended = endedPatientVisits(status, next ? 1 : 0);
+  return ended ? el("div", null, "visit-next-group", line, ended) : line;
 }
 
 async function patientVisits(box, patient, reload, current, first, date, filter, readPart = api, target = null) {
@@ -180,7 +182,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   update.onclick = () => {if (!update.disabled) {update.disabled = true; refreshAfterWrite(reload, false).finally(() => {update.disabled = false;});}};
   const heading = el("p", date ? longDay(date) : "すべての訪問（新しい順）", "hc-quiet", {tabIndex: -1, role: "status"});
   const tools = el("div", null, "visit-list-tools", heading, update);
-  box.replaceChildren(nextVisitLine(data), visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
+  box.replaceChildren(nextVisitLine(data, patient.status), visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
     historyPages(body, data, visitRow, offset => api("hc/visits", {...params, offset}), "以前の訪問を表示", current, reload));
   if (target) {
     if (landing?.toggle) {

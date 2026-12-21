@@ -1,21 +1,27 @@
 """Staff and patient register commands with field validation, version checks and an audit trail."""
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import math
 import re
 import time
+import unicodedata
 
 from patient_name_search import matches_patient, patient_name_key
 from homecare_store import Conflict, audit, transaction
 from mcs_util import canonical, positive
+from site_time import JST
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 _CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 _WEEKDAYS = re.compile(r"[0-6](,[0-6])*")
 _PHONE = re.compile(r"^[0-9+\-() ]*$")
-_POSTAL = re.compile(r"^(\d{3}-?\d{4})?$")
+_POSTAL = re.compile(r"^([0-9]{3}-?[0-9]{4})?$")
+# Dashes a Japanese keyboard produces in a number; NFKC alone leaves them as they are.
+_DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u30fc"), "-")
+# A birth date before this or after the site's today is a typing mistake, not a patient.
+EARLIEST_BIRTH = "1900-01-01"
 
 STAFF_FIELDS = ("name", "kana", "tailscale_login", "admin", "active", "qualifications")
 # The legacy keyperson_* columns stay in the table unread; key persons live in patient_keypersons now.
@@ -55,6 +61,17 @@ def month_bounds(year_month):
 def clock_time(value):
     """True for an ``HH:MM`` wall-clock time from 00:00 to 23:59."""
     return isinstance(value, str) and bool(_CLOCK.fullmatch(value))
+
+
+def half_width_number(value):
+    """A phone or postal number typed in full width (０９０ー１２３４, １２３－４５６７) as ASCII.
+
+    Every decimal digit (Unicode Nd, such as ٠٩٠ saved when isdigit() was the check) becomes 0-9, so a number
+    stored that way can still be saved again. Anything that is not text is returned unchanged for the caller to refuse."""
+    if not isinstance(value, str):
+        return value
+    text = unicodedata.normalize("NFKC", value).translate(_DASHES)
+    return "".join(str(unicodedata.decimal(char)) if not char.isascii() and char.isdecimal() else char for char in text)
 
 
 def reachable_phone(value):
@@ -127,8 +144,11 @@ def _clean_staff(values, registry, held):
     return {**row, "admin": int(row["admin"]), "active": int(row["active"])}, sorted(codes)
 
 
-def _clean_patient(values, *, awaiting_phone=False):
+def _clean_patient(values, *, awaiting_phone=False, held_birth=None):
+    """``held_birth`` is the stored birth date: kept as it is, it is not checked against today again."""
     bad = unknown_fields(values, PATIENT_FIELDS)
+    values = values | {field: half_width_number(values[field])
+                       for field in ("phone", "contact_phone", "postal_code") if field in values}
     row = {field: text_field(values, bad, field, limit, required=field == "name")
            for field, limit in PATIENT_FIELDS.items() if limit}
     for field in ("phone", "contact_phone"):
@@ -137,7 +157,8 @@ def _clean_patient(values, *, awaiting_phone=False):
     if not _POSTAL.match(row["postal_code"]):
         bad.append("postal_code")
     birth = values.get("birth_date") or None
-    if birth is not None and not calendar_date(birth):
+    if birth is not None and (not calendar_date(birth) or birth != held_birth and not (
+            EARLIEST_BIRTH <= birth <= datetime.now(JST).date().isoformat())):
         bad.append("birth_date")
     row["birth_date"] = birth
     row["preferred_contact"] = values.get("preferred_contact", "patient")
@@ -444,7 +465,7 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
             raise InvalidFields(["profile"])
         # Only an imported patient still awaiting their first contact number may remain without one.
         row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values,
-                             awaiting_phone=before.get("awaiting_phone") is True)
+                             awaiting_phone=before.get("awaiting_phone") is True, held_birth=before["birth_date"])
         table, key = "patients", "patient_id"
         if row["preferred_contact"] == "keyperson":
             import homecare_keypersons

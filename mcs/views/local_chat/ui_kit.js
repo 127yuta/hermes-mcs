@@ -163,6 +163,27 @@ function reviewField(label, control, hint = "") {
   return row;
 }
 
+// The name a review control is shown under: a choice group's legend, else its own field label.
+function reviewControlName(control) {
+  const group = ["radio", "checkbox"].includes(control.type) && control.closest?.("fieldset")?.querySelector("legend");
+  const host = !group && control.closest?.(".review-reason, .hc-field, label");
+  const head = group || (host?.firstChild && host.firstChild !== control ? host.firstChild : host);
+  return (head?.textContent || control.getAttribute?.("aria-label") || "").replace(/（[^）]*）$/, "").trim();
+}
+// A review control the browser would refuse, said the way formProblems says it on every other form.
+function reviewIssueText(control) {
+  const named = reviewControlName(control), label = named || "この項目", validity = control.validity || {};
+  const dated = ["date", "month"].includes(control.type), day = value => value.replaceAll("-", "/");
+  if (validity.customError) return control.validationMessage;
+  if (validity.valueMissing) {
+    if (control.type === "checkbox") return named ? `「${named}」に印を付けてください。` : "確認の印を付けてください。";
+    const choose = dated || control.type === "radio" || control.tagName?.toLowerCase() === "select";
+    return `${label}を${choose ? "選んで" : "入力して"}ください。`;
+  }
+  if (validity.rangeUnderflow) return dated ? `${label}は${day(control.min)}以降にしてください。` : `${label}は${control.min}以上にしてください。`;
+  if (validity.rangeOverflow) return dated ? `${label}は${day(control.max)}以前にしてください。` : `${label}は${control.max}以下にしてください。`;
+  return `${label}を確かめてください。`;
+}
 function reviewDate(label, day, {min = "", max = ""} = {}) {
   const input = el("input", null, "", {type: "date", value: day, required: true});
   if (min) input.min = min;
@@ -253,6 +274,9 @@ let reviewSequence = 0;
 function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null}) {
   const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
+  // The dialog names refused fields in its own summary, never in the browser's bubble.
+  form.noValidate = true;
+  const problems = formProblems(form);
   const heading = el("h2", title), cancel = el("button", "戻る", "button"), send = el("button", accept, "button button-primary");
   heading.id = `action-review-title-${seq}`;
   dialog.setAttribute("aria-labelledby", heading.id);
@@ -273,7 +297,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   if (estimate) evidence.append(estimate);
   if (fields.length) evidence.append(kv(fields));
   if (description) evidence.append(el("p", description));
-  evidence.append(...controls);
+  evidence.append(problems.summary, ...controls);
   // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
   details.addEventListener("focusin", event => {
     const target = event.target;
@@ -286,7 +310,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     input.required = true; input.rows = 3; input.maxLength = reason.limit;
     input.value = reason.value || "";
     input.autocomplete = "off";
-    input.oninput = () => input.setCustomValidity(input.value.trim() ? "" : "理由を入力してください。");
+    input.oninput = () => input.setCustomValidity?.(input.value.trim() ? "" : "理由を入力してください。");
     evidence.append(reviewField(reason.label, input));
   }
   cancel.type = "button"; send.type = "submit";
@@ -301,7 +325,14 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
     form.onsubmit = event => {
       event.preventDefault();
-      if (input && !input.value.trim()) {input.oninput(); input.reportValidity(); return;}
+      if (input) input.oninput();
+      // One problem per radio group: every radio of an unanswered group reports itself.
+      const refused = [...form.querySelectorAll("input, textarea, select")]
+        .filter(control => !control.disabled && control.checkValidity?.() === false)
+        .filter((control, index, all) => control.type !== "radio" || all.findIndex(other => other.name === control.name) === index);
+      if (input && !input.value.trim() && !refused.includes(input)) refused.push(input);
+      if (problems.show(refused.map(control => ({input: control,
+        text: control === input && !input.value.trim() ? "理由を入力してください。" : reviewIssueText(control)})))) return;
       choice = collect ? collect() : input ? input.value.trim() : true;
       if (choice == null) return;
       dialog.close();

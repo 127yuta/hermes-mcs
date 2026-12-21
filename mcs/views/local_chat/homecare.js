@@ -168,6 +168,16 @@ function ledgerIdentity(name, id) {
   const label = name || "氏名未取得";
   return id == null ? label : `${label}（患者ID ${id}）`;
 }
+// In one list, two patients of one name carry their patient IDs; everyone else is named alone.
+function sameNameLabels(rows, nameOf = row => row.name) {
+  const count = new Map();
+  for (const row of rows) count.set(nameOf(row), (count.get(nameOf(row)) || 0) + 1);
+  return row => count.get(nameOf(row)) > 1 ? ledgerIdentity(nameOf(row), row.patient_id) : nameOf(row) || "氏名未取得";
+}
+// A patient whose care ended may still hold planned visits; they are shown, never silently dropped.
+function endedPatientVisits(status, count) {
+  return status === "ended" && count ? el("p", "利用終了の患者に予定が残っています。予定を中止するか確かめてください。", "state-note") : null;
+}
 function patientRef(patient) {return ["患者", ledgerIdentity(patient.name, patient.patient_id)];}
 const personText = (name, relation) => name ? `${name}${relation ? `（${relation}）` : ""}` : "";
 
@@ -521,7 +531,10 @@ function patientChoice(person, unified) {
   const kind = button.dataset.link;
   notes.append(chip(DIRECTORY_STATES[kind], kind === "both" ? "info" : "muted"));
   if (person.link_kind === "facility_group") notes.append(chip("施設グループ", "info"));
-  if (person.next_visit) notes.append(chip(`次回 ${dayLabel(person.next_visit.visit_date)}`, "planned"));
+  if (person.next_visit) {
+    const ended = person.status === "ended";
+    notes.append(chip(`${ended ? "終了後の予定" : "次回"} ${dayLabel(person.next_visit.visit_date)}`, ended ? "warn" : "planned"));
+  }
   if (person.status && person.status !== "active" && PATIENT_STATUS[person.status]) notes.append(chip(PATIENT_STATUS[person.status], "muted"));
   if (person.activity) {
     const {latest_at, message_count, waiting} = person.activity;
@@ -1407,6 +1420,44 @@ async function drawSheet(data, current, pending, full) {
   return read();
 }
 
+// When the shown sheet was read. Coming back to a sheet left open past SHEET_STALE_MS reads it again in place,
+// so a sheet open since the morning never passes for current; an open editor or dialog keeps what is on screen.
+const SHEET_STALE_MS = 5 * 60 * 1000;
+// A section the reader opened or closed is named by its class and summary, so the re-read sheet shows it the same way.
+const sheetDetailsKey = node => `${node.className}|${node.querySelector("summary")?.textContent.trim() || ""}`;
+function sheetDetailsState(root) {
+  return new Map([...root.querySelectorAll("details")].map(node => [sheetDetailsKey(node), node.open]));
+}
+function restoreSheetDetails(root, state) {
+  for (const node of root.querySelectorAll("details")) {
+    const key = sheetDetailsKey(node);
+    if (state.has(key) && node.open !== state.get(key)) node.open = state.get(key);
+  }
+}
+function sheetStamp(patientId, current) {
+  const readAt = Date.now();
+  const stamp = el("p", null, "hc-quiet sheet-stamp");
+  stamp.reread = () => {
+    if (!current() || !stamp.isConnected || hc.patient !== patientId) return;
+    const top = scroller().scrollTop, sections = sheetDetailsState(stamp.closest(".hc-sheet") || stamp);
+    showHcPatient(patientId, "sheet", "", () => {
+      const sheet = hc.page?.querySelector(".hc-sheet");
+      if (sheet) restoreSheetDetails(sheet, sections);
+      scroller().scrollTop = top;
+    });
+  };
+  stamp.stale = () => Date.now() - readAt >= SHEET_STALE_MS;
+  stamp.append(el("span", `${fmt(readAt / 1000, {hour: "2-digit", minute: "2-digit"})} 時点の内容`),
+    el("button", "読み直す", "text-button", {type: "button", onclick: stamp.reread}));
+  return stamp;
+}
+document.addEventListener?.("visibilitychange", () => {
+  if (document.hidden) return;
+  const stamp = hc.page?.querySelector(".sheet-stamp");
+  // The same guard as a reconnect re-read, plus an open review: redrawing under it would drop its decision.
+  if (!stamp?.stale() || hasEditors(document.body) || pageDrafts.size || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+  stamp.reread();
+});
 function sheetOverview(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
   const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
@@ -1425,7 +1476,7 @@ function sheetOverview(data, current) {
     };
     jumps.append(button);
   };
-  grid.append(jumps);
+  grid.append(jumps, sheetStamp(patient.patient_id, current));
   grid.append(...patientProfileSections(patient, sections, reported));
   const overview = el("div", null, "sheet-overview");
   const go = (section, label) => el("button", label, "text-button",
@@ -1446,6 +1497,8 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   const visits = [];
   if (data.next_visits.length) {
     visits.push(el("h4", "次の予定"));
+    const ended = endedPatientVisits(patient.status, data.next_visits.length);
+    if (ended) visits.push(ended);
     data.next_visits.forEach((visit, index) => visits.push(visitItem(visit, index === 0)));
   }
   if (data.recent_visits.length) {
@@ -1487,7 +1540,9 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   grid.append(related);
 }
 // A facility group room is shared by its residents: it is never drawn as one person's own room.
-const groupLabel = residents => `施設グループ（入居者${residents}名）`;
+const groupLabel = residents => Number.isSafeInteger(residents) ? `施設グループ（入居者${residents}名）` : "施設グループ";
+// A room whose MCS name has not been read yet is still named, never shown as "null".
+const roomName = room => room?.patient_name || "名称を確認できない部屋";
 function mcsCard(link, current, patientId, pending) {
   const ids = channelIds(link);
   if (!ids.length || !ids.every(scopeAllowsProject)) return card("MCS のやりとり", [el("p", link.on_hold
@@ -1500,7 +1555,7 @@ function mcsCard(link, current, patientId, pending) {
   const group = link.kind === "facility_group";
   const notice = group ? [el("p", `この MCS の部屋は${groupLabel(link.residents)}で共有しています。ほかの入居者についての投稿も含まれます。`, "state-note")] : [];
   if (link.on_hold) notice.push(el("p", "もう一方の部屋は患者を確認できないため、確認できた部屋の記録だけを表示します。", "state-note"));
-  return card(`MCS のやりとり · ${link.patient_name}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...notice, brief], {wide: true, actions: [open]});
+  return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...notice, brief], {wide: true, actions: [open]});
 }
 function readSheetBrief(patient, project, section, page) {
   return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(() => null);
@@ -2360,7 +2415,7 @@ function linkChoice(row, onChange) {
   const multiple = row.candidates.length > 1;
   const item = {patient: id, room: multiple ? null : row.candidates[0], action: "later", note,
     expected_history: row.expected_history, expected_patient_version: row.expected_patient_version};
-  const roomLabel = candidate => `${mcsIds(candidate)}　${candidate.patient_name}`;
+  const roomLabel = candidate => `${mcsIds(candidate)}　${roomName(candidate)}`;
   const choose = action => {
     if (action === "link" && !item.room) return;
     item.action = action;
@@ -3074,8 +3129,9 @@ async function showLinkedPharmacyPatient(projectId) {
       $("patient-chips").append(chip);
       return;
     }
+    const named = sameNameLabels(patients);
     for (const patient of patients) {
-      const link = el("button", `患者情報　${patient.name}`, "chip chip-info hc-linked"); link.type = "button";
+      const link = el("button", `患者情報　${named(patient)}`, "chip chip-info hc-linked"); link.type = "button";
       link.title = "患者情報で開く"; link.onclick = () => openPatient(patient.patient_id);
       $("patient-chips").append(link);
     }

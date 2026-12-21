@@ -252,3 +252,25 @@ def test_patient_save_checks_displayed_contact_order_and_versions(db):
     updated = records.update(db, "patient", patient, {"contact_note": "合成"}, expected_version=saved["version"],
                              actor=actor, registry=REGISTRY)
     assert updated["contact_note"] == "合成"
+
+
+def test_a_full_width_key_person_phone_is_saved_in_half_width(db):
+    actor = _actor(db)
+    patient = _patient(db, actor)
+    row = keypersons.create(db, patient, {"name": "合成 一夫", "phone": "０９０ー１１１１－２２２２"}, actor=actor)
+    assert row["phone"] == "090-1111-2222"
+    with pytest.raises(records.InvalidFields) as error:
+        keypersons.create(db, patient, {"name": "合成 二郎", "phone": "０９０あ"}, actor=actor)
+    assert error.value.fields == ["phone"]
+
+
+def test_a_key_person_saved_with_other_decimal_digits_stays_editable(db):
+    # Before half-width checks, isdigit() let any decimal digit in (٠٩٠ is Arabic-Indic 090).
+    actor = _actor(db)
+    patient = _patient(db, actor)
+    row = keypersons.create(db, patient, {"name": "合成 一夫", "phone": "111"}, actor=actor)
+    db.execute("UPDATE patient_keypersons SET phone='٠٩٠-١٢٣٤' WHERE keyperson_id=?", (row["keyperson_id"],))
+    edited = keypersons.update(db, row["keyperson_id"], {"note": "合成のメモ"}, expected_version=1, actor=actor)
+    assert (edited["note"], edited["phone"]) == ("合成のメモ", "090-1234")
+    assert keypersons.create(db, patient, {"name": "合成 二郎", "phone": "०९०"}, actor=actor)["phone"] == "090"
+
