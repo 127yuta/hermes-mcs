@@ -66,6 +66,7 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   box.ontoggle = () => {if (box.open) return patient.load();};
   const add = el("button", "会議の予定を確認", "button", {type: "button"});
   actions.controls.append(add);
+  const draft = guardForm(box, "会議の予定");
   add.onclick = () => {
     const row = patient.selected(), staff = [...attendance.querySelectorAll("input:checked")].map(node => Number(node.value));
     if (!row || !staff.length || !start.value || !end.value || end.value <= start.value) {
@@ -82,7 +83,8 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
         ["移動時間", meetingTravelText(values) || "追加なし"], ["出席する職員", staff.map(staffLabel).join("、")]],
         description: "出席する職員の訪問可能な時間から、この枠を除きます。" +
           (inRoute ? "登録後は予定を読み直します。まだ反映していないルート案と用件は保存されません。" : ""), accept: "会議を登録"},
-      saved: "会議の予定を登録しました。", verify: data => Number.isSafeInteger(data.record?.meeting_id)});
+      saved: "会議の予定を登録しました。", clearDraft: draft.captureSubmitted(),
+      verify: data => Number.isSafeInteger(data.record?.meeting_id)});
   };
   return box;
 }

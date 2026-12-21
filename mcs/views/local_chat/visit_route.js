@@ -207,7 +207,7 @@ function routeTiming() {
   return {timing, times, lunch, values};
 }
 
-function routeCard(date) {
+function routeCard(date, locateTarget = "") {
   const card = el("section", null, "card");
   if (!hc.visitMap && !hc.routes) return {card, pick() {}};
   const panel = el("details", null, "visit-map-panel"), summary = el("summary", "訪問マップ・ルート");
@@ -235,7 +235,9 @@ function routeCard(date) {
     mapField("移動時間", mode), make, timing, hint);
   const normal = el("div", null, "route-standard", tools, status, body, form, order, result);
   const suggestions = el("div", null, "route-auto");
-  const browse = mapAction("地図・訪問順の試算", () => {if (normal.hidden) load();});
+  const browse = mapAction("地図・訪問順の試算", () => {
+    if (normal.hidden) return leaveEditors(suggestions, () => load(), {current: snapshot()});
+  });
   const propose = mapAction("自動提案・緊急訪問", () => {
     if (!hc.actor) {status.textContent = HC_ERRORS.actor_required; return;}
     if (normal.hidden) return;
@@ -243,13 +245,16 @@ function routeCard(date) {
     switchView(true);
     const current = snapshot();
     dispose = pharmacyRouteSuggestions(suggestions, {date, staff: Number(select.value), current,
-      locate: async key => {
+      locate: (key, proposedDay) => {
         if (!current()) return;
-        select.value = ""; requestedStaff = null; population.value = "patients"; filter.value = "all";
-        await load();
-        if (overview?.items.some(item => item.key === key)) await choose(key);
+        if (proposedDay !== date) return changeScheduleDay(proposedDay, {locateTarget: key});
+        return leaveEditors(suggestions, () => openLocation(key), {current});
       }});
   });
+  function openLocation(key) {
+    select.value = ""; requestedStaff = null; population.value = "patients"; filter.value = "all";
+    return load("", key);
+  }
   function switchView(auto) {
     normal.hidden = auto;
     suggestions.hidden = !auto;
@@ -365,7 +370,7 @@ function routeCard(date) {
       detail.replaceChildren(pane); pane.focus({preventScroll: true}); pane.scrollIntoView?.({block: "nearest"});
     } catch (error) {if (current()) {close(); showError(error);}}
   }
-  async function load(message = "") {
+  async function load(message = "", target = "") {
     clear();
     if (!panel.open) return;
     if (!hc.actor) {status.textContent = HC_ERRORS.actor_required; return;}
@@ -386,6 +391,13 @@ function routeCard(date) {
       status.textContent = message + `${data.items.length}地点　位置確認済み ${available}　要確認 ${data.items.length - available}　` + state;
       drawing = visitDrawing(map, data, choose);
       renderList(); sync();
+      if (target) {
+        if (data.items.some(item => item.key === target)) await choose(target);
+        else {
+          status.textContent = "この日の訪問先を確認できません。対象日と患者の範囲を確認してください。";
+          panel.scrollIntoView?.({block: "nearest"});
+        }
+      }
     } catch (error) {if (current()) showError(error);}
   }
   let serial = 0;
@@ -442,6 +454,11 @@ function routeCard(date) {
     document.removeEventListener?.("visibilitychange", hidden);
     globalThis.removeEventListener?.("pagehide", conceal);
   }
+  summary.onclick = event => {
+    if (!panel.open || !editingControls(suggestions).length) return;
+    event.preventDefault();
+    return leaveEditors(suggestions, () => {panel.open = false;}, {closing: true, current: snapshot()});
+  };
   panel.ontoggle = () => {
     if (!panel.open) {clear(); unsubscribe(); return;}
     if (typeof MutationObserver === "function" && !listener) {
@@ -451,6 +468,11 @@ function routeCard(date) {
         if (!panel.isConnected) {detached = true; unsubscribe(); clear();}
       });
       listener.observe(document.body, {childList: true, subtree: true});
+    }
+    if (locateTarget) {
+      const key = locateTarget;
+      locateTarget = "";
+      return openLocation(key);
     }
     return load();
   };

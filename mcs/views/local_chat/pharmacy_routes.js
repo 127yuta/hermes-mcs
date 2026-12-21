@@ -227,6 +227,8 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
   const output = el("div", null, "suggest-output", {tabIndex: -1}), editor = el("div");
   box.append(top, status, inputs, progress, output, editor, history);
   let generation = 0, calculation = 0, drawing = null, lastPlan = null, substitute = null;
+  const fields = [person, day, lead, minutes, buffer];
+  let applied;
   const reload = () => changeScheduleDay(day.value);
   const failure = error => ({
     project_not_allowed: "表示できる患者の範囲が変わりました。画面を読み直してください。",
@@ -247,11 +249,22 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
     generation++; clearResult(); inputs.replaceChildren(); history.replaceChildren(); status.textContent = "";
   }
   function selectDay(value, id, alternate = null) {
-    day.value = value; person.value = String(id); substitute = alternate;
-    load();
-    top.scrollIntoView?.({block: "nearest"});
+    return leaveEditors(inputs, () => {
+      day.value = value; person.value = String(id); substitute = alternate;
+      top.scrollIntoView?.({block: "nearest"});
+      return load();
+    }, {current});
+  }
+  async function refreshCriteria() {
+    const before = applied;
+    const moved = await leaveEditors(inputs, () => {
+      if (fields.some((field, i) => field.value !== before[i])) substitute = null;
+      return load();
+    }, {current});
+    if (moved === false && current() && before === applied) fields.forEach((field, i) => {field.value = before[i];});
   }
   async function load() {
+    applied = fields.map(field => field.value);
     reset();
     if (!current() || !top.reportValidity()) return;
     const token = generation, active = () => current() && token === generation;
@@ -335,7 +348,7 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
         const highlight = key => {
           if (!live()) return;
           const item = plan.map.items.find(item => item.key === key);
-          if (item && !item.position) return locate(key);
+          if (item && !item.position) return locate(key, plan.date);
           drawing?.draw(key, null, plan);
           map.scrollIntoView?.({block: "nearest"});
         };
@@ -362,9 +375,9 @@ function pharmacyRouteSuggestions(box, {date, staff, current, locate}) {
       }
     }
   }
-  top.onsubmit = event => {event.preventDefault(); return load();};
-  top.oninput = () => {substitute = null; reset();};
-  top.onchange = () => load();
+  top.onsubmit = event => {event.preventDefault(); return refreshCriteria();};
+  top.oninput = () => {if (!editingControls(inputs).length) reset();};
+  top.onchange = refreshCriteria;
   load();
   return reset;
 }
