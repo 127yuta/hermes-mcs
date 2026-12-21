@@ -47,10 +47,11 @@ SNAPSHOT_MAX_AGE_S = 3600
 # ledger each tick; 0 restores publish-on-every-change. Urgent changes skip
 # the wait.
 SNAPSHOT_MIN_INTERVAL_S = 900
+CHAT_ARRIVAL_KEY = "notify_outbox@new_messages"
 # marker keys a human acts on right away (schema, patient display fields,
 # requests, command receipts and local stamp confirmations): any move publishes without the wait
 SNAPSHOT_URGENT_KEYS = frozenset({"", "patients@content", "requests@updated_at",
-                                  "command_receipts", "artifacts@local_confirmation"})
+                                  "command_receipts", "artifacts@local_confirmation", CHAT_ARRIVAL_KEY})
 SNAPSHOT_SIG_NAME = ".publish-sig.json"
 # bookkeeping every tick writes, and the patient-list count cache the rollup
 # rewrites from tables the marker already watches; alone they never warrant a
@@ -376,7 +377,7 @@ class _SnapshotSignatureDeadline(Exception):
 
 def _content_signature(db_path: str, *, deadline: float | None = None) -> dict | None:
     """Cheap change marker of the ledger: schema_version plus MAX(rowid)
-    of every rowid table (an index seek each, never a scan). Tick
+    of every rowid table and the latest chat arrival in the outbox. Tick
     bookkeeping (runs) and the patient-list count cache are left out so an
     idle tick reads as unchanged.
     In-place edits of requests (MAX(updated_at)), patient display fields (a digest
@@ -417,6 +418,12 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
                     continue
                 sig[name] = execute(
                     f"SELECT MAX(rowid) FROM {_quote(name)}").fetchone()[0]
+            # Walk backwards from the tail, independent of delivery state and clock skew.
+            if "notify_outbox" in sig and any(
+                    col[1] == "kind" for col in execute("PRAGMA table_info(notify_outbox)")):
+                row = execute("SELECT rowid FROM notify_outbox NOT INDEXED "
+                              "WHERE kind='new_messages' ORDER BY rowid DESC LIMIT 1").fetchone()
+                sig[CHAT_ARRIVAL_KEY] = row[0] if row else None
             # small tables edited in place: a request status change or a
             # renamed patient must republish without waiting an hour
             if "requests" in sig:
@@ -454,10 +461,22 @@ def _recent(at, now: float, interval: float) -> bool:
             and 0 <= now - at < interval)
 
 
+def _chat_arrived(old, new) -> bool:
+    """Legacy markers cover all events through the published outbox high-water mark."""
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return False
+    latest = new.get(CHAT_ARRIVAL_KEY)
+    before = old.get(CHAT_ARRIVAL_KEY, old.get("notify_outbox"))
+    return type(latest) is int and (before is None or type(before) is int and latest > before)
+
+
 def _rows_appended_only(old, new: dict) -> bool:
     """True when every marker move since ``old`` is a table's MAX(rowid)
     growing and no urgent key moved. A table added or dropped, a lower or
     vanished MAX(rowid) (restore, rollback) or any other change is False."""
+    if (isinstance(old, dict) and CHAT_ARRIVAL_KEY not in old and CHAT_ARRIVAL_KEY in new
+            and not _chat_arrived(old, new)):
+        old = {**old, CHAT_ARRIVAL_KEY: new[CHAT_ARRIVAL_KEY]}
     if not isinstance(old, dict) or old.keys() != new.keys():
         return False
     for key, value in new.items():
@@ -496,11 +515,12 @@ def _publish_skip(prev: dict, sig, dest: str, *, dirty: bool, now: float) -> str
 
 
 def _commands_urgent(prev: dict, sig, dest: str, *, dirty: bool, now: float) -> bool:
-    """Whether the commands snapshot publisher copies now: a dirty mark with no
+    """Copy on a chat arrival even after dirty was cleared, a dirty mark with no
     fresh copy, with more than appended rows, or once the last publish is
     SNAPSHOT_MIN_INTERVAL_S old; or any content change after that interval."""
     return bool(
-        dirty and (not _published_copy_fresh(prev, dest, now)
+        _chat_arrived(prev.get("sig"), sig)
+        or dirty and (not _published_copy_fresh(prev, dest, now)
                    or sig is not None and not _rows_appended_only(prev.get("sig"), sig)
                    or not _recent(prev.get("published_at"), now, SNAPSHOT_MIN_INTERVAL_S))
         or sig is not None and prev.get("sig") != sig

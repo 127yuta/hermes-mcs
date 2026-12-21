@@ -1430,3 +1430,48 @@ def test_deferred_commands_publish_waits_the_retry_cooldown(tmp_path, monkeypatc
         assert spawned == [True, True]
     finally:
         db.close()
+
+
+def test_chat_arrival_publishes_before_interval_without_dirty(tmp_path, monkeypatch, capsys):
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(maintenance, "SNAPSHOT_MIN_INTERVAL_S", 900)
+    try:
+        db.save_messages([_message(2, body="合成の履歴")])
+        assert maintenance.refresh_snapshot(run_check.DB) == "deferred"
+        db.save_messages([_message(3, body="合成の新着")], project_id=1,
+                         notify={"source": "test"}, notify_all_new=True)
+        assert maintenance.commands_publish_due(run_check.DB, dirty=False)
+        code, out = _snapshot_run(fd, capsys)
+        assert code == 0 and out["snapshot_state"] == "published"
+        assert copies == [True]
+        with closing(sqlite3.connect(_dest())) as published:
+            assert published.execute("SELECT 1 FROM messages WHERE message_id=3").fetchone()
+        assert not maintenance.commands_publish_due(run_check.DB, dirty=False)
+    finally:
+        db.close()
+
+
+def test_chat_marker_legacy_rollback_and_retry(tmp_path):
+    path = str(tmp_path / "synthetic.db")
+    with closing(sqlite3.connect(path)) as con:
+        con.execute("CREATE TABLE notify_outbox(id INTEGER PRIMARY KEY)")
+        assert maintenance.CHAT_ARRIVAL_KEY not in maintenance._content_signature(path)
+        con.execute("ALTER TABLE notify_outbox ADD COLUMN kind TEXT")
+        with con:
+            con.executemany("INSERT INTO notify_outbox(kind) VALUES(?)", [("new_messages",), ("signal",)])
+        sig = maintenance._content_signature(path)
+        legacy = dict(sig)
+        assert legacy.pop(maintenance.CHAT_ARRIVAL_KEY) == 1
+        assert maintenance._rows_appended_only(legacy, sig)
+        assert not maintenance._chat_arrived(legacy, sig)
+        retry = {"commands_retry": {"failed_sig": sig, "source_identity": maintenance._source_identity(path),
+                                    "failed_at": 100}}
+        assert maintenance._commands_retry_wait(retry, sig, path, 101) > 0
+        with con:
+            con.execute("INSERT INTO notify_outbox(kind) VALUES('new_messages')")
+        newer = maintenance._content_signature(path)
+        assert maintenance._chat_arrived(legacy, newer)
+        assert not maintenance._rows_appended_only(sig, newer)
+        assert maintenance._commands_retry_wait(retry, newer, path, 101) is None
+        assert not maintenance._chat_arrived(newer, sig)
+        assert not maintenance._rows_appended_only(newer, sig)
