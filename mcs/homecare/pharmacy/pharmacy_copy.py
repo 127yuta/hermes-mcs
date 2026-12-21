@@ -430,7 +430,41 @@ def _mix_changes(prior, present):
             yield "今回の" + "　".join([head] + [f"{label} {new[k]}" for k, label in fields if new[k]])
 
 
-def compare_lines(previous, current, generics=None, *, previous_mixes=(), current_mixes=()):
+def _prep_diff_groups(rows, groups, identities, uncertain):
+    """Preparation groups keyed by kind and member identities, like mixes: numbers are local to one prescription."""
+    result = {}
+    for group in groups:
+        members = [position - 1 for position in group["positions"]]
+        key = (group["kind"], tuple(sorted(identities[i] for i in members)))
+        names = "・".join(f"{i + 1}行目 {rows[i]['drug_name']}" for i in members)
+        if uncertain.intersection(members):
+            names += "（対応未確定）"
+        head = group["label"] or f"{rp.PREP_KINDS[group['kind']]}{group['group_no']}"
+        result[key] = (f"{head}　{names}", group)
+    return result
+
+
+def _prep_changes(prior, present):
+    fields = (("timings", "服用時点"), ("note", "指示"), ("label", "名前"))
+
+    def shown(group, field):
+        return _shown(_timings(group[field]) if field == "timings" else group[field])
+
+    for key, (head, old) in prior.items():
+        if key not in present:
+            yield "前回の" + "　".join([head] + [f"{label} {shown(old, k)}" for k, label in fields if old[k]])
+            continue
+        title, new = present[key]
+        changes = [f"{label} {shown(old, k)} → {shown(new, k)}" for k, label in fields if old[k] != new[k]]
+        if changes:
+            yield f"{title}（{'、'.join(changes)}）"
+    for key, (head, new) in present.items():
+        if key not in prior:
+            yield "今回の" + "　".join([head] + [f"{label} {shown(new, k)}" for k, label in fields if new[k]])
+
+
+def compare_lines(previous, current, generics=None, *, previous_mixes=(), current_mixes=(),
+                  previous_groups=(), current_groups=()):
     """Line-level difference: added / not written this time / changed (before → after).
 
     Match identical rows first, then reserve the same official code before matching unchanged
@@ -642,10 +676,14 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
             label = f"対応未確定　前回{i + 1}行目" if i in uncertain_before else "今回の処方に記載なし"
             removed = identified(old, "" if i in uncertain_before else f"前回{i + 1}行目")
             out.append(f"{label} {_line_text(removed)}")
+    # Unmatched members have no previous index. Never infer a pairing from a shared mix or group number.
+    identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
+    if previous_groups or current_groups:
+        prior_groups = _prep_diff_groups(before, previous_groups, range(len(before)), uncertain_before)
+        present_groups = _prep_diff_groups(after, current_groups, identities, uncertain_after)
+        out.extend(_prep_changes(prior_groups, present_groups))
     if previous_mixes or current_mixes:
         prior = _mix_groups(before, previous_mixes, range(len(before)), uncertain_before)
-        # Unmatched members have no previous index. Never infer a pairing from a shared mix number.
-        identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
         present = _mix_groups(after, current_mixes, identities, uncertain_after)
         out.extend(_mix_changes(prior, present))
     return out
@@ -656,7 +694,8 @@ def compare_course(previous, current):
     写す difference text (``_diff_text``), 訪問前の1枚 (pharmacy_previsit) and the outlook of a prescription being
     entered (``prescription.preview`` in pharmacy_api). A brand change then pairs the same way in each."""
     return compare_lines(previous["lines"], current["lines"], generics=generic_resolver(),
-                         previous_mixes=previous.get("mixes", ()), current_mixes=current.get("mixes", ()))
+                         previous_mixes=previous.get("mixes", ()), current_mixes=current.get("mixes", ()),
+                         previous_groups=previous.get("prep_groups", ()), current_groups=current.get("prep_groups", ()))
 
 
 def _previous(db, rx, key):

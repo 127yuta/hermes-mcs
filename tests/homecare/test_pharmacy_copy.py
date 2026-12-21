@@ -627,3 +627,81 @@ def test_timeline_events_are_source_comparable_date_events(db):
     assert oldest["comparison_state"] == "first" and oldest["lines"][0].startswith("Rp1 合成錠A ")
     with pytest.raises(ValueError, match="bad_request"):
         copying.timeline_events(db, patient, limit=0)
+
+
+def _pack(members, **fields):
+    """A synthetic one-pack group over 1-based line positions."""
+    return {"group_no": 1, "kind": "one_pack", "label": "", "timings": [], "note": "",
+            "positions": list(members), **fields}
+
+
+def test_course_prep_groups_pair_by_members_never_by_numbers(monkeypatch):
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    lines = [_line("合成薬A"), _line("合成薬B")]
+    one_pack = _pack([1, 2])
+    crush = {"group_no": 2, "kind": "crush", "label": "", "timings": [], "note": "", "positions": [1]}
+    old = {"lines": lines, "prep_groups": [one_pack, crush], "mixes": []}
+    # Group numbers are local to one prescription: reordered numbering of the same groups is no difference.
+    reordered = [dict(one_pack, group_no=2), dict(crush, group_no=1)]
+    assert copying.compare_course(old, dict(old, prep_groups=reordered)) == []
+    # A kind never pairs with another kind over the same members.
+    rows = copying.compare_course(old, dict(old, prep_groups=[dict(one_pack, kind="crush"), crush]))
+    assert len(rows) == 2 and any(row.startswith("前回の一包化") for row in rows)
+    assert any(row.startswith("今回の粉砕") for row in rows)
+
+
+def test_course_prep_group_attribute_changes_are_differences(monkeypatch):
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    lines = [_line("合成薬A"), _line("合成薬B")]
+    old = {"lines": lines, "prep_groups": [_pack([1, 2], timings=["morning"], note="合成メモ")], "mixes": []}
+    for field, value, text in (("timings", ["evening"], "服用時点 朝 → 夕"),
+                               ("note", "差し替え", "指示 合成メモ → 差し替え"),
+                               ("label", "合成包", "名前 （空） → 合成包")):
+        updated = dict(old, prep_groups=[dict(old["prep_groups"][0], **{field: value})])
+        change, = copying.compare_course(old, updated)
+        assert text in change and "1行目 合成薬A" in change
+
+
+def test_course_prep_group_membership_change_is_not_silent(monkeypatch):
+    # The reviewer scenario of #1131: only the one-pack grouping changed — never 「変わりなし」.
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    lines = [_line("合成薬A"), _line("合成薬B"), _line("合成薬C")]
+    old = {"lines": lines, "prep_groups": [_pack([1, 2])], "mixes": []}
+    rows = copying.compare_course(old, dict(old, prep_groups=[_pack([1, 2, 3])]))
+    assert len(rows) == 2
+    assert rows[0].startswith("前回の一包化1　1行目 合成薬A・2行目 合成薬B")
+    assert rows[1].startswith("今回の一包化1　1行目 合成薬A・2行目 合成薬B・3行目 合成薬C")
+    unchanged = dict(old, prep_groups=[_pack([1, 2])])
+    assert copying.compare_course(old, unchanged) == []
+
+
+def test_course_prep_group_added_and_removed(monkeypatch):
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    lines = [_line("合成薬A"), _line("合成薬B")]
+    old = {"lines": lines, "prep_groups": [], "mixes": []}
+    added, = copying.compare_course(old, dict(old, prep_groups=[_pack([1, 2], timings=["morning"], note="合成メモ")]))
+    assert added == "今回の一包化1　1行目 合成薬A・2行目 合成薬B　服用時点 朝　指示 合成メモ"
+    removed, = copying.compare_course(dict(old, prep_groups=[_pack([1], note="合成メモ")]), old)
+    assert removed == "前回の一包化1　1行目 合成薬A　指示 合成メモ"
+
+
+def test_copy_diff_text_reports_a_pack_only_change(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    lines = [dict(rx_line("合成錠A", days=14), rp_no=1), dict(rx_line("合成錠B", days=14), rp_no=1)]
+
+    def create(issued_on, positions):
+        return prescriptions.create(db, {"patient_id": patient, "issued_on": issued_on, "institution": "合成病院",
+                                         "lines": [dict(line) for line in lines],
+                                         "prep_groups": [{"group_no": 1, "kind": "one_pack", "label": "",
+                                                          "timings": [], "note": "", "positions": positions}],
+                                         "mixes": []}, actor=actor)
+
+    create("2026-11-06", [1])
+    second = create("2026-11-20", [1, 2])
+    text = copying.copy_text(db, second["prescription_id"], "diff", actor=actor)["text"]
+    assert "前回から変わりはありません" not in text
+    assert "前回の一包化1　1行目 合成錠A" in text
+    assert "今回の一包化1　1行目 合成錠A・2行目 合成錠B" in text
+    same = create("2026-11-25", [1, 2])
+    assert "前回から変わりはありません" in copying.copy_text(db, same["prescription_id"], "diff", actor=actor)["text"]
