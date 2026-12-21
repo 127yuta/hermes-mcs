@@ -1188,9 +1188,15 @@ def _loop_only_state(ledger, row, scfg, cfg, bundle, fp, policy, deadline=None):
 _REPROCESS_GATE_ORDER = ("permission", "scope", "paused")
 
 
-def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observe_paused=False):
+def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observe_paused=False,
+                           keep_earlier_summary=False):
     """Observe one stored source without mistaking job completion for coverage.
 
+    ``keep_earlier_summary`` (the reprocess pass, for a post it does not redo)
+    reads a passing or skipped summary of an earlier summary meaning generation
+    as 'legacy_kept': still in use and not queued again. Oversize and overlong
+    stubs never pass their audit, so they stay 'held' and are still redone.
+    Every other caller sees legacy_passed/legacy_skipped as before.
     Locally produced results are judged by the enclosing local model scope:
     the semantic reprocess loop uses the host configuration (as its writers
     and job generations do), a patient-context reader the config it holds."""
@@ -1267,6 +1273,8 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
         import semantic_summary_chunks
         if semantic_summary_chunks.row_current(summary['meta']):
             return state
+        if keep_earlier_summary:
+            return 'legacy_kept'
         return 'legacy_skipped' if state == 'current_skipped' else 'legacy_passed'
 
     if audit and summary and audit['content'].get('status') == 'SKIPPED':

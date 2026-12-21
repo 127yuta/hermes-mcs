@@ -275,3 +275,141 @@ def test_repair_keeps_findings_and_legacy_pass_until_resume(store, monkeypatch, 
     assert resumed == ([] if spent else [2048])
     assert _shown(store, cfg)["meta"]["audit_status"] == "NEEDS_REVIEW"
     assert _state(store, cfg) != "legacy_passed"
+
+
+@pytest.mark.parametrize("outside", ["archived_patient", "older_post"])
+def test_an_earlier_generation_summary_outside_active_recent_posts_stays_in_use(store, monkeypatch, outside):
+    """Generation 2 redoes stubs and active patients' recent posts only; any
+    other earlier-generation summary stays current until new input changes it."""
+    import semantic_qc
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _evaluated(store, cfg, "history_import")
+    old_id = _shown(store, cfg)["artifact_id"]
+    before = json.loads(_job(store)["payload"])
+    if outside == "archived_patient":
+        with store.db:
+            store.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    else:
+        # the post (one hour old) is older than a zero-length semantic QC window
+        monkeypatch.setattr(semantic_qc, "QC_REALTIME_MAX_AGE_S", 0)
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    # readers keep seeing an earlier-generation summary as before
+    assert _state(store, cfg) == "legacy_passed"
+    report = _settle(store, cfg)
+    assert _job(store)["state"] == "done" and json.loads(_job(store)["payload"]) == before
+    assert report["coverage"]["counts"].get("legacy_kept") == 1
+    assert "legacy_passed" not in report["waiting_reasons"]["messages"]
+    assert _shown(store, cfg)["artifact_id"] == old_id
+
+
+def _pair_rows(store, mid):
+    return store.db.execute("SELECT artifact_id,kind,meta FROM artifacts WHERE message_id=? "
+                            "AND kind IN ('semantic_summary','semantic_audit') ORDER BY artifact_id",
+                            (mid,)).fetchall()
+
+
+def _thread_with_an_older_parent(store, cfg):
+    """A finished generation-1 thread: a parent three hours old and two newer replies.
+
+    Every body is the testkit's BODY, which carries the fixed evidence the
+    stub extractor and summarizer return, so each post's pair PASSes (a
+    NEEDS_REVIEW pair would be an unrelated hold the replay leaves alone)."""
+    from datetime import datetime, timedelta
+    from semantic_testkit import _message
+    from site_time import JST
+    parent_at = (datetime.now(JST) - timedelta(hours=3)).isoformat()
+    store.save_messages([_message(1, posted_at=parent_at), _message(2, parent=1), _message(3, parent=1)],
+                        project_id=1, semantic=True)
+    _drain(store, cfg)
+    assert _job(store)["state"] == "done"
+    for mid in (1, 2, 3):
+        audit = [row for row in _pair_rows(store, mid) if row["kind"] == "semantic_audit"][-1]
+        assert json.loads(audit["meta"])["audit_status"] == "PASS", mid
+
+
+def _bump_with_a_two_hour_window(monkeypatch):
+    """Generation 2, with the parent outside a two-hour QC window and both replies inside."""
+    import semantic_qc
+    monkeypatch.setattr(semantic_qc, "QC_REALTIME_MAX_AGE_S", 2 * 3600)
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+
+
+def test_a_generation_only_replay_redoes_the_recent_replies_and_keeps_the_older_parent(store, monkeypatch):
+    """#1241: the job covers the whole thread, but a generation-only replay
+    redoes only the posts it names; the older parent's audited pair stays as is."""
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _thread_with_an_older_parent(store, cfg)
+    parent_pair = _pair_rows(store, 1)
+    assert parent_pair and all(semantic_summary_chunks.META_KEY not in json.loads(row["meta"])
+                               for row in parent_pair)
+    _bump_with_a_two_hour_window(monkeypatch)
+    _settle(store, cfg)
+    payload = json.loads(_job(store)["payload"])
+    assert _job(store)["state"] == "pending" and sorted(payload["targets"]) == [1, 2, 3]
+    # listed once for the whole thread, though only one reply was adopted
+    assert payload["summary_redo_targets"] == [2, 3]
+
+    _drain(store, cfg)
+    assert _job(store)["state"] == "done"
+    assert _pair_rows(store, 1) == parent_pair      # nothing written over the parent
+    for mid in (2, 3):
+        newest = [row for row in _pair_rows(store, mid) if row["kind"] == "semantic_summary"][-1]
+        assert json.loads(newest["meta"])[semantic_summary_chunks.META_KEY] == 2
+    # the kept parent is not queued again
+    _settle(store, cfg)
+    assert _job(store)["state"] == "done"
+
+
+def test_a_generation_only_replay_keeps_the_kept_posts_projections(store, monkeypatch):
+    """The send gate needs a valid canonical projection to reuse a PASS pair:
+    re-binding the job must not invalidate the projection of a post it keeps."""
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _thread_with_an_older_parent(store, cfg)
+    for mid in (1, 2, 3):
+        store.artifact_add("canonical_projection", "{}", project_id=1, message_id=mid,
+                           meta={VERSION_KEY: CURRENT_VERSION, "fingerprint": "synthetic"})
+    _bump_with_a_two_hour_window(monkeypatch)
+    _settle(store, cfg)
+    assert json.loads(_job(store)["payload"])["summary_redo_targets"] == [2, 3]
+    invalidated = dict(store.db.execute(
+        "SELECT message_id,json_extract(meta,'$.invalidated') IS 1 FROM artifacts "
+        "WHERE kind='canonical_projection' AND project_id=1").fetchall())
+    assert invalidated == {1: 0, 2: 1, 3: 1}
+
+
+def test_an_arrival_onto_a_narrowed_replay_redoes_every_target(store, monkeypatch):
+    from semantic_testkit import _message
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _evaluated(store, cfg, "history_import")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    _settle(store, cfg)
+    assert json.loads(_job(store)["payload"])["summary_redo_targets"] == [1]
+    store.save_messages([_message(2, parent=1, body="合成の新着返信です。")], project_id=1,
+                        semantic=True, notify={"source": "unread"})
+    payload = json.loads(_job(store)["payload"])
+    assert "summary_redo_targets" not in payload and sorted(payload["targets"]) == [1, 2]
+
+
+def test_a_later_slice_without_its_own_posts_keeps_the_narrowed_list():
+    """A same-input slice whose post the thread's list already names must not
+    widen the replay to every target by dropping that list."""
+    from ledger_semantic_sources import _SeedIntent
+    intent = _SeedIntent.from_origin(1, {"source": "inference_reprocess", "inference_generation": "g2"},
+                                     ["legacy_summary_generation"])
+    assert intent.summary_redo is None
+    previous = {"targets": [1, 2, 3], "summary_redo_targets": [2, 3]}
+    payload = dict(previous)
+    intent.apply_replay(payload, previous=previous, restrict=True)
+    assert payload["summary_redo_targets"] == [2, 3]
+    # without restrict (an arrival or a changed input) every target is redone
+    payload = dict(previous)
+    intent.apply_replay(payload, previous=previous, restrict=False)
+    assert "summary_redo_targets" not in payload
+    # a new input (previous=None) with no list of its own redoes every target
+    payload = dict(previous)
+    intent.apply_replay(payload, previous=None, restrict=True)
+    assert "summary_redo_targets" not in payload

@@ -228,6 +228,7 @@ def _optional_blocks(h: dict) -> dict:
     stop = valid_stop(run.get("stop")) if h.get("run_status") in ("failed", "session_expired") else None
     jobs = h.get("semantic_jobs") if isinstance(h.get("semantic_jobs"), dict) else {}
     turns = jobs.get("resident_turns_24h")
+    idle = jobs.get("reprocess_idle")
     semantic_detail = {
         "user_facing_pending": jobs.get("user_facing_pending")
         if _count(jobs.get("user_facing_pending")) else None,
@@ -235,7 +236,10 @@ def _optional_blocks(h: dict) -> dict:
         if _count(jobs.get("reprocess_pending")) else None,
         "resident_turns_24h": turns
         if isinstance(turns, dict) and _count(turns.get("attempts")) and turns["attempts"]
-        and _count(turns.get("lock_busy")) and turns["lock_busy"] <= turns["attempts"] else None}
+        and _count(turns.get("lock_busy")) and turns["lock_busy"] <= turns["attempts"] else None,
+        "reprocess_idle": idle
+        if isinstance(idle, dict) and _count(idle.get("passes")) and idle["passes"]
+        and finite_number(idle.get("since")) and _is_code(idle.get("status")) else None}
     return {"notify_wait": wait, "backup_local": backup_local,
             "last_interrupt": interrupt, "run_stop": stop, "semantic_detail": semantic_detail,
             "llm_calls": _llm_calls_block(h.get("llm_calls_24h"))}

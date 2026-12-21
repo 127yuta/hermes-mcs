@@ -53,6 +53,27 @@ ARTIFACTS_LOOKUP_INDEX_SQL = ("CREATE INDEX IF NOT EXISTS idx_artifacts_lookup\n
                               "            ON artifacts(kind, project_id, message_id);")
 
 
+def summary_stub_where(prefix: str = "") -> str:
+    """Earlier-generation no-claims summary stubs (output or input too large).
+
+    semantic_reprocess._stub_reprocess_sql repeats this exact text so SQLite
+    answers it from idx_semantic_summary_stub alone: reading meta for every
+    summary walks each row's content overflow pages (6-7 s on a production
+    ledger). CASE keeps json_extract away from malformed meta, so an insert
+    can never fail on the partial index's own condition. The index leads with
+    kind so the planner takes it over (kind, created_at) even before ANALYZE
+    has statistics for it."""
+    meta = f"CASE WHEN json_valid({prefix}meta) THEN {prefix}meta END"
+    return (f"{prefix}kind='semantic_summary' AND json_valid({prefix}meta) "
+            f"AND (json_extract({meta},'$.output_overlong')=1 "
+            f"OR json_extract({meta},'$.input_oversize')=1) "
+            f"AND json_type({meta},'$.summary_meaning_generation') IS NULL")
+
+
+SUMMARY_STUB_INDEX_SQL = ("CREATE INDEX IF NOT EXISTS idx_semantic_summary_stub "
+                          f"ON artifacts(kind, message_id, project_id) WHERE {summary_stub_where()};")
+
+
 def preflight(db, tables: set[str], *, version: int, schema_version: int):
     """Reject ambiguous existing rows before any persistent change."""
     if version > schema_version:
@@ -202,6 +223,7 @@ def _initialize(db, *, schema_version: int) -> bool:
             WHERE kind='extract_llm';
           CREATE INDEX IF NOT EXISTS idx_artifacts_project
             ON artifacts(project_id);
+          {SUMMARY_STUB_INDEX_SQL}
           CREATE INDEX IF NOT EXISTS idx_fetch_jobs_pending_due
             ON fetch_jobs(kind, next_try) WHERE state='pending';
           CREATE UNIQUE INDEX IF NOT EXISTS uq_semantic_intake_hold

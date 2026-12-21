@@ -294,6 +294,11 @@ def _jst(ts, *, with_year: bool = False) -> str:
         return "不明"
 
 
+# Consecutive zero-progress reprocess passes worth naming in the stall alert:
+# one such pass is a normal boundary (end of a walk), several in a row are not.
+REPROCESS_IDLE_ALERT_PASSES = 3
+
+
 def _semantic_stall_text(age: str, detail, recorded: bool) -> str:
     """Oldest age plus the recorded split and lock-busy share; unread parts are left out."""
     parts = [f"最古 {age}"] if age else []
@@ -305,6 +310,9 @@ def _semantic_stall_text(age: str, detail, recorded: bool) -> str:
     if turns:
         parts.append(f"直近24時間の背景処理{turns['attempts']}回のうち実行ロック待ち"
                      f"{turns['lock_busy']}回（{turns['lock_busy'] * 100 // turns['attempts']}%）")
+    idle = detail.get("reprocess_idle")
+    if idle and idle["passes"] >= REPROCESS_IDLE_ALERT_PASSES:
+        parts.append(f"再処理の走査が{_jst(idle['since'])}から{idle['passes']}回続けて進んでいません")
     return f"（{'／'.join(parts)}）" if parts else ""
 
 

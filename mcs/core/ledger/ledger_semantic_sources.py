@@ -59,18 +59,30 @@ class _SeedIntent:
     eligible: bool
     notification_free: bool
     execution: str | None
+    # Posts whose summary a generation-only replay redoes (None: every target)
+    summary_redo: tuple | None = None
 
     @classmethod
-    def from_origin(cls, project_id, origin, reasons):
+    def from_origin(cls, project_id, origin, reasons, summary_redo=None):
         fields = origin if isinstance(origin, dict) else {}
+        execution = (fields.get("inference_generation")
+                     if fields.get("source") == "inference_reprocess" else None)
         return cls(project_id, origin, reasons, time.time(),
                    eligible=fields.get("event_id") is not None,
                    notification_free=fields.get("notification_free") is True,
-                   execution=(fields.get("inference_generation")
-                              if fields.get("source") == "inference_reprocess" else None))
+                   execution=execution,
+                   summary_redo=(tuple(sorted(set(summary_redo)))
+                                 if execution is not None and summary_redo is not None else None))
 
-    def apply_replay(self, payload, *, previous=None, preserve_live=False):
-        """Keep reasons across slices of one input, never across a reset."""
+    def apply_replay(self, payload, *, previous=None, preserve_live=False, restrict=False):
+        """Keep reasons across slices of one input, never across a reset.
+
+        ``restrict``: the caller verified this replay re-binds a finished job
+        for a newer generation only (or extends one that already does); the
+        summaries it redoes are listed in summary_redo_targets, and the
+        executor reuses the other targets' audited earlier-generation pairs.
+        Without it the field is dropped, so every target is redone."""
+        payload.pop("summary_redo_targets", None)
         if self.execution is None:
             if previous is None:
                 payload.pop("reprocess_reasons", None)
@@ -81,6 +93,13 @@ class _SeedIntent:
             prior = previous.get("reprocess_reasons") if previous is not None else None
             reasons = [r for r in prior if type(r) is str] if isinstance(prior, list) else []
             payload["reprocess_reasons"] = list(dict.fromkeys([*reasons, *self.reasons]))
+        if restrict:
+            # A later slice that names no posts of its own (a sibling of a
+            # thread already listed) keeps the narrowed list it extends.
+            prior = previous.get("summary_redo_targets") if previous is not None else None
+            prior = prior if isinstance(prior, list) else None
+            if self.summary_redo is not None or prior is not None:
+                payload["summary_redo_targets"] = sorted({*(prior or ()), *(self.summary_redo or ())})
         if not preserve_live:
             payload["reprocess_only"] = True
 
@@ -193,7 +212,10 @@ class LedgerSemanticSourcesMixin:
         bump_inference_analysis_epoch_tx(self.db, project_id)
 
     def _invalidate_thread_projections(self, project_id: int, root: int,
-                                       *, invalidated_roots: set | None = None, source_changed=True):
+                                       *, invalidated_roots: set | None = None, source_changed=True,
+                                       keep=()):
+        """Invalidate the thread's published projections; ``keep`` names posts left valid
+        (a generation-only replay's kept posts, _kept_projection_posts)."""
         from inference_version import current_meta_pred
         key = (project_id, root)
         source_key = ('source', project_id, root)
@@ -208,7 +230,8 @@ class LedgerSemanticSourcesMixin:
                 AND json_extract(meta,'$.invalidated') IS NOT 1
                 AND message_id IN (SELECT message_id FROM messages
                   WHERE project_id=? AND (message_id=? OR parent_id=?))
-            """, (project_id, project_id, root, root)).rowcount
+                AND message_id NOT IN (SELECT value FROM json_each(?))
+            """, (project_id, project_id, root, root, json.dumps(sorted(keep)))).rowcount
         if source_dirty:
             self.bump_inference_source_epoch_tx()
             if invalidated_roots is not None:
@@ -354,7 +377,8 @@ class LedgerSemanticSourcesMixin:
                           origin: dict, *, invalidated_roots: set | None = None,
                           _source_generation: str | None = None,
                           _eligible_ids: set | None = None,
-                          _reprocess_reasons: list[str] | None = None):
+                          _reprocess_reasons: list[str] | None = None,
+                          _summary_redo_targets: list[int] | None = None):
         """Durably seed semantic work after the caller checks for a result reader.
 
         Caller holds `with self.db` so job creation commits (or rolls back)
@@ -377,7 +401,7 @@ class LedgerSemanticSourcesMixin:
         roots: dict[int, list] = {}
         for r in self.db.execute(q, (json.dumps(list(dict.fromkeys(message_ids))), project_id)):
             roots.setdefault(r["r"], []).append(r["message_id"])
-        intent = _SeedIntent.from_origin(project_id, origin, _reprocess_reasons)
+        intent = _SeedIntent.from_origin(project_id, origin, _reprocess_reasons, _summary_redo_targets)
         # Standalone seeds can reach this point before the first write
         # opens a transaction. Never share schema checks across snapshots.
         reader = semantic_intake_hold.SeedReader(self.db) if self.db.in_transaction else None
@@ -484,7 +508,11 @@ class LedgerSemanticSourcesMixin:
         # A held job can have unreadable timing data. Consult it only
         # after validation so the new arrival can still be preserved.
         existing = self.db.execute(
-            "SELECT job_id,state,attempts,next_try FROM fetch_jobs WHERE job_id=?", (job_id,)).fetchone()
+            "SELECT job_id,state,attempts,next_try,reason_code FROM fetch_jobs WHERE job_id=?",
+            (job_id,)).fetchone()
+        if (intent.execution is not None and existing["state"] == "failed"
+                and existing["reason_code"] == "semantic_retired"):
+            return  # A human-approved retirement is never revived by a replay; arrivals still are.
         stored = old.get("targets")
         targets = {mid for mid in stored if type(mid) is int} if isinstance(stored, list) else set()
         preserve_live = self._preserve_live_arrival(intent, existing["state"], old, targets)
@@ -499,7 +527,17 @@ class LedgerSemanticSourcesMixin:
         if intent.execution is not None and existing["state"] == "done" and not change.input_changed:
             return  # Enumeration alone cannot restart a completed replay.
         payload[VERSION_KEY] = CURRENT_VERSION
-        intent.apply_replay(payload, previous=None if change.input_changed else old, preserve_live=preserve_live)
+        # A redo list narrows a replay only when nothing but the generation
+        # moved: a finished job re-bound on the same input, or a later slice
+        # of a replay that is already narrowed. Any other seed (an arrival, a
+        # source or target change, a widened replay) redoes every target.
+        prior_redo = old.get("summary_redo_targets")
+        restrict = (existing["state"] == "done" and not preserve_live and not change.reset_auto_retry
+                    and not change.target_growth and len(payload["targets"]) == len(targets)
+                    if change.input_changed else
+                    isinstance(prior_redo, list) and all(type(mid) is int for mid in prior_redo))
+        intent.apply_replay(payload, previous=None if change.input_changed else old,
+                            preserve_live=preserve_live, restrict=restrict)
 
         # Fence a worker holding the old target set or origin even when
         # the new job retains its attempts and backoff.
@@ -513,8 +551,32 @@ class LedgerSemanticSourcesMixin:
         if change.input_changed:
             self._invalidate_thread_projections(
                 intent.project_id, root, invalidated_roots=invalidated_roots,
-                source_changed=change.source_changed and intent.execution is None)
+                source_changed=change.source_changed and intent.execution is None,
+                keep=self._kept_projection_posts(intent.project_id, root, payload.get("summary_redo_targets")))
         self._write_reseed_tx(intent.now, existing, payload, change)
+
+    def _kept_projection_posts(self, project_id, root, redo):
+        """Thread posts whose projections a generation-only replay leaves valid.
+
+        Only a narrowed replay (``redo`` is its summary_redo_targets) keeps any:
+        the posts it does not redo whose newest summary is of an earlier summary
+        meaning generation, the pairs the executor may reuse as is. Their input
+        did not move, and the send gate still verifies each projection against
+        its audited document and source binding before a pair is reused; any
+        other post is invalidated as before."""
+        if not isinstance(redo, list):
+            return ()
+        import semantic_summary_chunks
+        kept = []
+        for row in self.db.execute(
+                "SELECT m.message_id,(SELECT a.meta FROM artifacts a WHERE a.kind='semantic_summary' "
+                "AND a.project_id=m.project_id AND a.message_id=m.message_id "
+                "ORDER BY a.artifact_id DESC LIMIT 1) AS meta FROM messages m "
+                "WHERE m.project_id=? AND (m.message_id=? OR m.parent_id=?)", (project_id, root, root)):
+            meta = loads_dict(row["meta"]) if row["meta"] is not None else None
+            if row["message_id"] not in redo and meta is not None and not semantic_summary_chunks.row_current(meta):
+                kept.append(row["message_id"])
+        return kept
 
     def _write_reseed_tx(self, now, existing, payload, change):
         """Reset attempts for new inputs and retain a capped retry on identical inputs."""

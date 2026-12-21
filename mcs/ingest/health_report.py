@@ -454,6 +454,8 @@ def semantic_stall_detail(db, now: float, *, seconds=None) -> dict:
     pending user-facing vs reprocess-only jobs, and the resident lanes'
     last-24 h semantic turns that found the run lock busy. None = unread."""
     from semantic_due_selection import _ARRIVAL_FIRST_SQL
+    # one window for every read here: a later read gets only what the earlier ones left
+    end = time.monotonic() + (HEALTH_OBSERVATION_S if seconds is None else seconds)
     try:
         user_facing, reprocess = bounded_health_read(db, lambda _check: db.execute(
             f"SELECT COALESCE(SUM({_ARRIVAL_FIRST_SQL}=0),0), "
@@ -461,15 +463,41 @@ def semantic_stall_detail(db, now: float, *, seconds=None) -> dict:
             "COALESCE(SUM(CASE WHEN NOT json_valid(payload) THEN 0 "
             "WHEN COALESCE(json_extract(payload,'$.reprocess_only'),0)=1 THEN 1 ELSE 0 END),0) "
             "FROM fetch_jobs WHERE kind='semantic' AND state='pending'").fetchone(),
-            seconds=seconds)
+            seconds=end - time.monotonic())
     except Exception:
         user_facing = reprocess = None
     try:
-        turns = llm_availability.semantic_turns_24h(db, now=now)
+        turns = bounded_health_read(
+            db, lambda _check: llm_availability.semantic_turns_24h(db, now=now),
+            seconds=end - time.monotonic())
     except Exception:
         turns = None
+    try:
+        idle = bounded_health_read(db, lambda _check: db.execute(
+            # semantic_reprocess_limits.IDLE_KEY; CASE keeps json_extract off a malformed payload
+            "SELECT " + ", ".join(
+                "CASE WHEN json_valid(payload) THEN "
+                f"json_extract(payload,'$.inference_reprocess_idle.{field}') END"
+                for field in ("passes", "since", "status")) +
+            " FROM fetch_jobs WHERE kind='semantic_sched' AND project_id=0 AND message_id=0").fetchone(),
+            seconds=end - time.monotonic())
+    except Exception:
+        idle = False
     return {"user_facing_pending": user_facing, "reprocess_pending": reprocess,
-            "resident_turns_24h": turns}
+            "resident_turns_24h": turns, "reprocess_idle": _reprocess_idle(idle)}
+
+
+def _reprocess_idle(row) -> dict | None:
+    """Consecutive live reprocess passes that moved nothing; passes 0 = none recorded, None = unread."""
+    if row is False:
+        return None
+    if row is None or row[0] is None:
+        return {"passes": 0}
+    passes, since, status = row[0], row[1], row[2]
+    if (type(passes) is not int or not 0 < passes < 2**31 or not finite_number(since)
+            or not isinstance(status, str) or re.fullmatch(r"[a-z0-9_]{1,64}", status) is None):
+        return None
+    return {"passes": passes, "since": since, "status": status}
 
 
 HEALTH_OBSERVATION_S = 0.25

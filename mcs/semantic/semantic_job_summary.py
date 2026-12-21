@@ -283,6 +283,45 @@ def _verified_size_stub(run, mid, revision, facts, old, audit):
             and _summary_built_over_current(db, run.scfg, pid, mid, fp, policy, revision, old, facts, doc))
 
 
+def _summary_redo_targets(pl):
+    """Targets a generation-only replay redoes (payload summary_redo_targets), or None for all.
+
+    Only a reprocess-only payload carries the list (the seed drops it for any
+    other input); an unreadable list redoes every target."""
+    redo = pl.get("summary_redo_targets") if isinstance(pl, dict) and pl.get("reprocess_only") is True else None
+    if not isinstance(redo, list) or any(type(mid) is not int or mid < 1 for mid in redo):
+        return None
+    return frozenset(redo)
+
+
+def _kept_earlier_pair(run, mid, existing, prev_audit, facts) -> bool:
+    """Whether an earlier-generation pair is kept as is by a generation-only replay.
+
+    The post is not one the replay redoes, the summary is no size stub, and
+    the pair passes the same checks a current-generation pair is reused
+    under (built over the facts current now; a PASS also verified by the
+    send gate). Anything else is regenerated like every superseded summary."""
+    redo = _summary_redo_targets(run.pl)
+    if (redo is None or mid in redo or prev_audit is None
+            or existing["meta"].get("input_oversize") or existing["meta"].get("output_overlong")):
+        return False
+    status = prev_audit["meta"].get("audit_status")
+    if status not in ("PASS", "NEEDS_REVIEW"):
+        return False
+    revision = run.members[mid]["revision"]
+    if not _summary_built_over_current(
+            run.ledger.db, run.scfg, run.pid, mid, run.fp, run.policy, revision, existing, facts,
+            v4.target_doc(run.ledger.db, mid, run.fp, run.v2_docs_by_target)
+            if run.fact_source == "canonical" else None):
+        return False
+    if status == "NEEDS_REVIEW":
+        return True
+    import semantic_send_gate
+    return semantic_send_gate.passed_summary_current(
+        run.ledger.db, run.pid, mid, run.fp, run.policy, revision, run.scfg["summary_mode"],
+        bundle=run.bundle, fact_source=run.fact_source)
+
+
 def _prepare_target(run, mid, facts):
     """Reuse a terminal audit, or obtain the summary to audit and keep its pre-audit snapshot.
 
@@ -297,10 +336,13 @@ def _prepare_target(run, mid, facts):
         prev_audit = None
     superseded = False
     superseded_summary_id = None
-    if existing is not None and not semantic_summary_chunks.row_current(existing["meta"]):
+    if (existing is not None and not semantic_summary_chunks.row_current(existing["meta"])
+            and not _kept_earlier_pair(run, mid, existing, prev_audit, facts)):
         # A summary of an earlier meaning generation stays the current, shown
         # result until its replacement is written. It is regenerated, never
-        # re-audited or reused, and its audit and spent repairs belong to it.
+        # re-audited, and its audit and spent repairs belong to it. Only a
+        # generation-only replay reuses one as is, for a post it does not
+        # redo (_kept_earlier_pair); every other replay regenerates them all.
         superseded = True
         old_summary = existing
         superseded_summary_id = semantic_store.current_row_id(ledger.db, KIND_SUMMARY, mid, fp, policy)

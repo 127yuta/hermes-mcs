@@ -1,0 +1,389 @@
+"""The inference reprocess pass keeps moving on large ledgers (synthetic only)."""
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import semantic_drain as drain
+import semantic_policy
+import semantic_reprocess
+import semantic_reprocess_limits
+import semantic_runtime
+from semantic_testkit import _cfg, _ledger, _message, _patient
+
+UNCAPPED = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+
+
+@pytest.fixture
+def store(tmp_path):
+    ledger = _ledger(tmp_path)
+    _patient(ledger)
+    try:
+        yield ledger
+    finally:
+        ledger.close()
+
+
+def _save(store, mid, pid=1):
+    store.save_messages([_message(mid, pid=pid, body=f'完全合成の記録{mid}です。')], project_id=pid)
+
+
+def _stub_plan(store):
+    plans = []
+
+    class Explain:
+        def execute(self, sql, params=()):
+            plans.extend(row[3] for row in store.db.execute('EXPLAIN QUERY PLAN ' + sql, params))
+            return store.db.execute(sql, params)
+
+    semantic_reprocess._stub_reprocess_sql(Explain(), 32, '0' * 64)
+    return plans
+
+
+@pytest.mark.parametrize('analyzed', [False, True])
+def test_stub_scan_reads_only_its_partial_index(store, analyzed):
+    """Reading meta for every summary walks its content pages; the stub scan
+    must find its rows from the partial index, with or without statistics."""
+    _save(store, 1)
+    if analyzed:
+        store.db.execute('ANALYZE')
+        store.db.commit()
+    plans = _stub_plan(store)
+    # COVERING on current SQLite; older planners may still read the few stub rows
+    assert any(plan.startswith(('SEARCH a ', 'SCAN a ')) and 'INDEX idx_semantic_summary_stub' in plan
+               for plan in plans), plans
+    assert not any('idx_artifacts_kind_created' in plan or 'idx_artifacts_kind_msg' in plan
+                   for plan in plans), plans
+
+
+class _Clock:
+    def __init__(self):
+        self.now = time.monotonic()
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.mark.parametrize('overrun', [0.0, 10.0])
+def test_a_slow_priority_slice_still_moves_the_bulk_cursor(store, monkeypatch, overrun):
+    """Each priority query spends all the time it is given (or more). The bulk
+    walk keeps its reserved share, and a live pass moves at least one row."""
+    # 300 posts keep both passes inside the seed phase (128 + 128 < 300), so the cursor never rolls over
+    for mid in range(1, 301):
+        _save(store, mid)
+    clock = _Clock()
+    monkeypatch.setattr(semantic_reprocess, 'time', SimpleNamespace(monotonic=clock, time=time.time))
+    given = []
+
+    def slow_priority(db, limit, generation, deadline=None, query=None):
+        given.append(deadline)
+        clock.now = deadline + overrun
+        return [], 'deadline'
+
+    monkeypatch.setattr(semantic_reprocess, '_priority_reprocess_rows', slow_priority)
+    deadline = clock.now + 5.0
+    report = drain.reprocess_step(store, UNCAPPED, limit=128, deadline=deadline)
+    assert given and all(value < deadline for value in given)
+    assert report['phase'] == 'seed' and report['priority_scan']['status'] == 'deadline'
+    progress = drain._sched_state(store)['inference_reprocess']
+    if overrun:
+        assert report['processed'] == 1 and progress['cursor'] == 1
+    else:
+        assert report['processed'] == 128 and progress['cursor'] == 128
+    # the next pass resumes from the recorded cursor
+    clock.now = time.monotonic()
+    nxt = drain.reprocess_step(store, UNCAPPED, limit=128, deadline=clock.now + 5.0)
+    assert nxt['cursor'] > progress['cursor']
+
+
+def _job(store, mid=1, pid=1):
+    return store.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic' "
+                            'AND project_id=? AND message_id=?', (pid, mid)).fetchone()
+
+
+def _retire_stale_job(store, mid=1):
+    """A replay-only job bound to an older generation, then retired by a human."""
+    row = _job(store, mid)
+    payload = json.loads(row['payload'])
+    payload.update(execution_contract=1, execution_generation='f' * 64)
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET payload=?,state='failed',attempts=0,next_try=0,"
+                         "reason_code='semantic_retired' WHERE job_id=?",
+                         (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
+
+
+def test_a_retired_job_is_never_revived_by_the_reprocess_pass(store):
+    for mid in (1, 2):
+        _save(store, mid)
+    assert drain.reprocess_step(store, UNCAPPED, limit=8)['phase'] == 'verify'
+    generation = semantic_runtime.execution_generation(semantic_policy.runtime_config(UNCAPPED)[0])
+    _retire_stale_job(store, 1)
+    retired = tuple(_job(store, 1))
+    # neither priority query offers it, so it holds no slot on any pass
+    assert semantic_reprocess._priority_reprocess_sql(store.db, 8, generation) == []
+    for _ in range(4):
+        drain.reprocess_step(store, UNCAPPED, limit=8)
+    assert tuple(_job(store, 1)) == retired
+    # the shared re-seed path refuses a replay of it as well
+    with store.db:
+        store.semantic_seed_tx(1, [1], {'source': 'inference_reprocess', 'notification_free': True,
+                                        'inference_generation': generation},
+                               _reprocess_reasons=['stale_execution_generation'])
+    assert tuple(_job(store, 1)) == retired
+
+
+def _idle(store):
+    return drain._sched_state(store).get(semantic_reprocess_limits.IDLE_KEY)
+
+
+def test_consecutive_zero_progress_passes_are_counted_for_health(store, monkeypatch):
+    import health_report
+    reports = iter([{'status': 'seed', 'processed': 0}, {'status': 'source_changed', 'processed': 0},
+                    {'status': 'waiting', 'processed': 0}, {'status': 'seed', 'processed': 0},
+                    {'status': 'seed', 'processed': 0}, {'status': 'seed', 'processed': 5}])
+    monkeypatch.setattr(semantic_reprocess, '_reprocess_pass', lambda *args, **kwargs: next(reports))
+    assert health_report.semantic_stall_detail(store.db, time.time())['reprocess_idle'] == {'passes': 0}
+
+    drain.reprocess_step(store, UNCAPPED)
+    first = _idle(store)
+    assert first['passes'] == 1 and first['status'] == 'seed'
+    drain.reprocess_step(store, UNCAPPED)
+    second = _idle(store)
+    assert (second['passes'], second['since'], second['status']) == (2, first['since'], 'source_changed')
+    detail = health_report.semantic_stall_detail(store.db, time.time())['reprocess_idle']
+    assert detail == {'passes': 2, 'since': first['since'], 'status': 'source_changed'}
+    # a finished or waiting walk legitimately moves nothing and clears the count
+    drain.reprocess_step(store, UNCAPPED)
+    assert _idle(store) is None
+    drain.reprocess_step(store, UNCAPPED)
+    assert _idle(store)['passes'] == 1
+    # a pass entered after its deadline was given no time and is not counted
+    drain.reprocess_step(store, UNCAPPED, deadline=time.monotonic() - 1)
+    assert _idle(store)['passes'] == 1
+    # the next pass that moves clears it
+    assert drain.reprocess_step(store, UNCAPPED)['processed'] == 5
+    assert _idle(store) is None
+
+
+def _finish_round(store, cfg=UNCAPPED, limit=8, passes=16):
+    report = {}
+    for _ in range(passes):
+        report = drain.reprocess_step(store, cfg, limit=limit)
+        if report.get('phase') in ('waiting', 'complete'):
+            break
+    return report
+
+
+def test_a_retired_job_is_counted_apart_and_never_blocks_the_round(store):
+    """A retired job's post is neither failed nor waiting: it is closed by a human."""
+    for mid in (1, 2):
+        _save(store, mid)
+    assert drain.reprocess_step(store, UNCAPPED, limit=8)['phase'] == 'verify'
+    _retire_stale_job(store, 1)
+    report = _finish_round(store)
+    assert report['phase'] in ('waiting', 'complete')
+    counts = report['coverage']['counts']
+    assert counts.get('retired') == 1 and 'failed' not in counts
+    assert 'failed' not in report['waiting_reasons']['messages']
+
+
+def test_adoption_waits_while_the_drain_holds_a_full_reprocess_backlog(store, monkeypatch):
+    """The daily caps alone kept adding replays whatever the drain finished."""
+    import semantic
+    monkeypatch.setattr(semantic_reprocess_limits, 'REPROCESS_BACKLOG_MAX', 2)
+    for mid in range(1, 7):
+        _save(store, mid)
+    first = drain.reprocess_step(store, UNCAPPED, limit=2)
+    assert first['phase'] == 'seed' and first['cursor'] == 2
+    assert _job(store, 1)['state'] == _job(store, 2)['state'] == 'pending'
+    waiting = drain.reprocess_step(store, UNCAPPED, limit=2)
+    assert waiting['status'] == 'cap_waiting' and waiting['processed'] == 0
+    assert waiting['remaining_stages'] == ['reprocess_backlog'] and waiting['cap_backlog'] == 2
+    assert waiting['cap_wait_until'] is None and _job(store, 3) is None
+    cap = semantic.status_report(store, UNCAPPED)['reprocess_cap']
+    assert cap['status'] == 'cap_waiting' and cap['backlog'] == 2
+    # an expected wait, not a stall for health
+    assert drain._sched_state(store).get(semantic_reprocess_limits.IDLE_KEY) is None
+    # once the drain works the queue down, adoption resumes on the next pass
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='semantic'")
+    resumed = drain.reprocess_step(store, UNCAPPED, limit=2)
+    assert resumed['processed'] > 0 and 'cap_backlog' not in resumed
+    assert _job(store, 3) is not None
+
+
+def _stale_done(store, mid):
+    """A finished job bound to a foreign execution generation (synthetic)."""
+    row = _job(store, mid)
+    payload = json.loads(row['payload'])
+    payload.update(execution_contract=1, execution_generation='f' * 64)
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET payload=?,state='done' WHERE job_id=?",
+                         (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
+
+
+def test_a_full_backlog_holds_only_the_bulk_walk(store, monkeypatch):
+    """Archived patients' replays filling the drain must not hold back the
+    active patients' recent posts; the caps still apply to them."""
+    for mid in range(1, 7):
+        _save(store, mid)
+    assert drain.reprocess_step(store, UNCAPPED, limit=128)['phase'] == 'verify'
+    monkeypatch.setattr(semantic_reprocess_limits, 'REPROCESS_BACKLOG_MAX', 2)
+    _stale_done(store, 6)   # jobs 1-5 stay pending: a full backlog
+    report = drain.reprocess_step(store, UNCAPPED, limit=4)
+    assert report['status'] == 'cap_waiting' and report['cap_backlog'] == 2
+    assert report['remaining_stages'] == ['reprocess_backlog']
+    assert report['priority_processed'] == 1 and report['processed'] == 1
+    assert _job(store, 6)['state'] == 'pending'
+    # the bulk walk waits at its cursor and its phase
+    assert report['phase'] == 'verify' and report['cursor'] == 0
+    assert _idle(store) is None
+    # a patient already at its daily cap is not adopted while the backlog is full
+    _stale_done(store, 5)
+    capped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
+    report = drain.reprocess_step(store, capped, limit=4)
+    assert report['status'] == 'cap_waiting' and report['processed'] == 0
+    assert _job(store, 5)['state'] == 'done'
+
+
+def test_patient_cap_resumes_only_deferred_patients_from_their_own_posts(store, monkeypatch):
+    """No list of deferred post IDs: one position per patient, and the walk back
+    reads only those patients, so nobody else is evaluated twice."""
+    from datetime import datetime
+    from site_time import JST
+    _patient(store, 2)
+    for mid, pid in ((1, 1), (2, 1), (3, 2), (4, 1), (5, 2)):
+        _save(store, mid, pid)
+    clock = [datetime(2026, 12, 1, 12, tzinfo=JST).timestamp()]
+    monkeypatch.setattr(time, 'time', lambda: clock[0])
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
+    first = drain.reprocess_step(store, cfg, limit=10)
+    assert 'cap_deferred_ids' not in first and first['counts']['cap_deferred'] == 3
+    assert first['cap_resume_filter'] == {'1': 2, '2': 5} and first['cap_resume'] == {}
+    assert first['cursor'] == first['seed_cursor'] == 1 and first['cap_wait_until'] is not None
+    assert drain.reprocess_step(store, cfg, limit=10)['status'] == 'cap_waiting'
+
+    evaluated = []
+    plan = semantic_reprocess._reprocess_row_plan
+
+    def spy(ledger, row, *args, **kwargs):
+        evaluated.append(row['message_id'])
+        return plan(ledger, row, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_reprocess, '_reprocess_row_plan', spy)
+    clock[0] = datetime(2026, 12, 2, 9, tzinfo=JST).timestamp()
+    second = drain.reprocess_step(store, cfg, limit=10)
+    # post 3 was walked yesterday and is not read again; post 4 waits for patient 1 once more
+    assert evaluated == [2, 5]
+    assert _job(store, 2) is not None and _job(store, 5, 2) is not None and _job(store, 4) is None
+    assert second['cap_resume_filter'] == {'1': 4}
+    clock[0] = datetime(2026, 12, 3, 9, tzinfo=JST).timestamp()
+    third = drain.reprocess_step(store, cfg, limit=10)
+    assert _job(store, 4) is not None and third['phase'] == 'verify'
+    assert 'cap_resume_filter' not in third and third['cap_resume'] == {}
+
+
+def test_a_deferred_id_list_from_an_earlier_version_is_resumed_once(store):
+    for mid in (1, 2, 3):
+        _save(store, mid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    assert drain.reprocess_step(store, cfg, limit=1)['cursor'] == 1
+    with drain._sched_update(store) as sched:
+        sched['inference_reprocess'].update(cursor=3, seed_cursor=3, cap_deferred_ids=[2, 3])
+    report = drain.reprocess_step(store, cfg, limit=10)
+    assert 'cap_deferred_ids' not in report and report['phase'] == 'verify'
+    assert report['counts'] == {} and _job(store, 2) is not None and _job(store, 3) is not None
+
+
+def _make_stale(store, mid, pid=1):
+    """The job of a post, bound to an older interpretation (replay candidate)."""
+    row = _job(store, mid, pid)
+    payload = json.loads(row['payload'])
+    payload.update(execution_contract=1, execution_generation='f' * 64)
+    with store.db:
+        store.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?',
+                         (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
+
+
+def _generation():
+    return semantic_runtime.execution_generation(semantic_policy.runtime_config(UNCAPPED)[0])
+
+
+def test_priority_read_bounds_each_patient_and_skips_capped_ones(store):
+    _patient(store, 2)
+    posts = [(mid, 1) for mid in range(1, 9)] + [(9, 2), (10, 2)]
+    for mid, pid in posts:
+        _save(store, mid, pid)
+    _finish_round(store)
+    for mid, pid in posts:
+        _make_stale(store, mid, pid)
+    rows = semantic_reprocess._priority_reprocess_sql(store.db, 16, _generation())
+    by_patient = {}
+    for row in rows:
+        by_patient.setdefault(row['project_id'], []).append(row['message_id'])
+    assert by_patient == {1: [8, 7, 6, 5], 2: [10, 9]}
+    # IDs only: bodies are read for the rows a pass plans
+    assert 'body_text' not in rows[0].keys()
+    rows = semantic_reprocess._priority_reprocess_sql(store.db, 16, _generation(), exclude=[2])
+    assert {row['project_id'] for row in rows} == {1}
+
+
+def test_a_pass_leaves_patients_at_their_cap_out_of_the_priority_read(store, monkeypatch):
+    """Patient 1 (lower ID, same activity) comes first; once it reaches its cap
+    the next pass reads patient 2 instead of the same rows again."""
+    _patient(store, 2)
+    posts = ((1, 1), (2, 1), (3, 2))
+    for mid, pid in posts:
+        _save(store, mid, pid)
+    assert drain.reprocess_step(store, UNCAPPED, limit=8)['phase'] == 'verify'
+    for mid, pid in posts:
+        _make_stale(store, mid, pid)
+    # the uncapped pass above already counted today's adoptions; start the capped passes on fresh daily counters
+    sched = drain._sched_state(store)
+    sched['inference_reprocess'].update(cap_day=None, cap_total=0, cap_patients={})
+    drain._sched_write(store, sched)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
+    excluded = []
+    sql = semantic_reprocess._priority_reprocess_sql
+
+    def spy(db, limit, generation, *, exclude=(), now=None):
+        excluded.append(list(exclude))
+        return sql(db, limit, generation, exclude=exclude, now=now)
+
+    monkeypatch.setattr(semantic_reprocess, '_priority_reprocess_sql', spy)
+    first = drain.reprocess_step(store, cfg, limit=4)
+    assert excluded[-1] == [] and first['priority_processed'] == 1
+    assert first['cap_patients'] == {1: 1}
+    second = drain.reprocess_step(store, cfg, limit=4)
+    assert excluded[-1] == [1] and second['priority_processed'] == 1
+    assert json.loads(_job(store, 3, 2)['payload'])['execution_generation'] == _generation()
+
+
+def test_priority_read_finds_thread_jobs_through_the_thread_index(store):
+    """Matching each job's thread against every post of the patient took about
+    3 s on a production ledger; the join must use the thread expression."""
+    _save(store, 1)
+    captured = {}
+
+    class Capture:
+        def execute(self, sql, params=()):
+            captured.update(sql=sql, params=params)
+            return store.db.execute(sql, params)
+
+    semantic_reprocess._priority_reprocess_sql(Capture(), 8, '0' * 64)
+    plans = [row[3] for row in store.db.execute('EXPLAIN QUERY PLAN ' + captured['sql'], captured['params'])]
+    # never one lookup of all the patient's posts per job (on either index)
+    assert not any(plan.startswith('SEARCH m ') and plan.endswith('(project_id=?)') for plan in plans), plans
+
+
+def test_priority_read_takes_only_posts_inside_the_semantic_qc_window(store):
+    import semantic_qc
+    _save(store, 1)
+    _finish_round(store)
+    _make_stale(store, 1)
+    now = time.time()
+    assert [row['message_id'] for row in
+            semantic_reprocess._priority_reprocess_sql(store.db, 8, _generation(), now=now)] == [1]
+    later = now + semantic_qc.QC_REALTIME_MAX_AGE_S + 86400
+    assert semantic_reprocess._priority_reprocess_sql(store.db, 8, _generation(), now=later) == []
