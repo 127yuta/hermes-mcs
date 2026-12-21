@@ -249,7 +249,12 @@ def test_no_backfill_run_keeps_missing_streak(db, missing_walk, monkeypatch):
         missing_walk()
     snap = mcs_contract.UnreadSnapshot(1800005000, [], [SimpleNamespace(project_id=2)])
     monkeypatch.setattr(collection_stages, "stage_unread", lambda *a, **kw: snap)
-    adapter = SimpleNamespace(fetch_latest=lambda pid: {"message_id": pid * 10, "is_self_only": False})
+    def latest(pid):
+        if pid == 1:
+            raise mcs_contract.MCSError("http_error", status=404)
+        return {"message_id": pid * 10, "is_self_only": False}
+
+    adapter = SimpleNamespace(fetch_latest=latest)
     args = SimpleNamespace(mark_read=False, jobs_only=False, no_backfill=True, no_notify=True)
     result = {"errors": [], "new_messages": 0, "backfilled": 0, "incomplete": []}
     run_check._stage_fetch(adapter, db, args, {"self_posts": True}, result,
