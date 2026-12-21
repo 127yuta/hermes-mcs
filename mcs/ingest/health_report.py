@@ -246,7 +246,11 @@ def collection(result: dict, status: str = "ok") -> dict:
     unread but no longer makes the verdict incomplete.
     Runs without an unread check retain the last observations. Only a
     jobs-only or deferred run may carry a previous successful verdict;
-    a failure or an account mismatch needs a new successful check."""
+    a failure or an account mismatch needs a new successful check.
+    collection_detail is 'missing_rooms_rechecking' only when this tick
+    collected unread itself (no carry-over, no outage catch-up), recorded no
+    error and no stall, and every incomplete room is a missing room whose
+    recheck is pending (frontier_rechecking); otherwise None."""
     collected = unread_collected(result, status)
     prev = {} if collected else prev_health()
     may_carry_ok = (not _unread_failed(result, status)
@@ -254,8 +258,13 @@ def collection(result: dict, status: str = "ok") -> dict:
     gaps = result.get("coverage_gaps") or []
     stalled = [g.get("pid") for g in result.get("coverage_stalled") or []]
     complete = (collected or may_carry_ok) and not result.get("incomplete") and not stalled
+    incomplete = set(result.get("incomplete") or ())
+    rechecking = (collected and result.get("outage_since") is None and incomplete
+                  and incomplete <= set(result.get("frontier_rechecking") or ())
+                  and not result.get("coverage_stalled") and not result.get("errors"))
     return {
         "collection": "ok" if complete else "incomplete",
+        "collection_detail": "missing_rooms_rechecking" if rechecking else None,
         "incomplete_projects": result.get("incomplete") or prev.get("incomplete_projects") or [],
         "coverage_lagging": (not gaps and prev.get("coverage_lagging")) or {
             "count": len(gaps),
@@ -1031,6 +1040,8 @@ def _intake_section(db, result: dict, coll: dict, source: str, remaining) -> tup
         unstored_state = 'unverified'
     if unstored_state != 'none_observed':
         coll['collection'] = 'incomplete'
+        # an unstored or unverified intake is a gap of its own, not a missing room's recheck
+        coll['collection_detail'] = None
     return unstored_state, diagnostic_unpersisted
 
 

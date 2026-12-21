@@ -424,3 +424,53 @@ def test_no_paired_walk_drops_archived_review_room(db, missing_walk):
                                        enabled=False, result=result) is None
     assert health_report.collection(result)["frontier_review"] == []
     assert db.artifacts(frontier_retry.KIND)[0]["content"] == "{}"
+
+
+def _rechecking_tick(missing_walk):
+    for _ in range(frontier_retry.STRIKES):
+        missing_walk()
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S - 1)
+    assert not seen and result["incomplete"] == [1] and not result["errors"]
+    return result
+
+
+def test_only_a_pending_recheck_marks_collection_detail(missing_walk, monkeypatch):
+    monkeypatch.setattr(health_report, "prev_health", lambda: {
+        "collection": "incomplete", "incomplete_projects": [1], "unread_at": 1000})
+    result = _rechecking_tick(missing_walk)
+    assert result["frontier_rechecking"] == [1]
+    verdict = health_report.collection(result)
+    assert verdict["collection"] == "incomplete"
+    assert verdict["collection_detail"] == "missing_rooms_rechecking"
+    # read again after the wait: nothing is incomplete, so there is nothing to explain
+    seen, later = missing_walk(advance=1, probe=None, history=None)
+    assert seen == ["probe", "backfill"] and health_report.collection(later)["collection_detail"] is None
+
+
+@pytest.mark.parametrize("status, update", [
+    ("partial", {"collection_skipped": "account_mismatch", "errors": ["account_mismatch"]}),
+    ("failed", {}),
+    ("session_expired", {}),
+    ("ok", {"jobs_only": True}),
+    ("ok", {"deferred_stages": ["fetch"]}),
+    ("ok", {"outage_since": 1799990000}),
+    ("ok", {"errors": ["backfill 3: http_500"]}),
+    ("ok", {"errors": ["import 4: http_500"]}),
+    ("ok", {"coverage_stalled": [{"pid": 3, "lag_s": 90000, "reason": "failed"}]}),
+    ("ok", {"incomplete": [1, 3]}),
+])
+def test_carried_or_other_gaps_never_mark_collection_detail(missing_walk, monkeypatch, status, update):
+    monkeypatch.setattr(health_report, "prev_health", lambda: {
+        "collection": "incomplete", "incomplete_projects": [1], "unread_at": 1000})
+    result = {**_rechecking_tick(missing_walk), **update}
+    assert health_report.collection(result, status)["collection_detail"] is None
+
+
+def test_unstored_intake_clears_collection_detail(db, missing_walk, monkeypatch):
+    monkeypatch.setattr(health_report, "prev_health", lambda: {})
+    result = _rechecking_tick(missing_walk)
+    coll = health_report.collection(result)
+    assert coll["collection_detail"] == "missing_rooms_rechecking"
+    monkeypatch.setattr(health_report.semantic_intake_unstored, "unstored_epoch", lambda _db: 1)
+    health_report._intake_section(db.db, result, coll, "synthetic", lambda: 5.0)
+    assert coll["collection"] == "incomplete" and coll["collection_detail"] is None

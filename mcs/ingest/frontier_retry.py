@@ -185,6 +185,8 @@ class FrontierRetry:
                    if STRIKES <= count < REVIEW_STRIKES and pid not in struck}
         if pending:
             result["incomplete"].extend(sorted(pending.difference(result["incomplete"])))
+            # the rooms this tick counts as incomplete only while their recheck is pending
+            result["frontier_rechecking"] = sorted(pending)
         # unread rooms a person has to check; never part of the incomplete verdict
         review = _review(counts)
         if review:
