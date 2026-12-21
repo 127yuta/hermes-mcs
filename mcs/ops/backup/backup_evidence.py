@@ -1148,8 +1148,11 @@ def inventory_snapshot(path: Path, *, version: int = 2, max_steps: int | None = 
                   if t in tables else None for t in (
                       "patients", "messages", "attachments", "fetch_jobs",
                       "notify_outbox", "requests", "command_receipts")}
+        # A run that only deferred stages to the next pass is 'ok' with its deferrals in
+        # error; it did not run them, so only an 'ok' run with no error counts here.
         latest = db.execute(
-            "SELECT MAX(finished_at) FROM runs WHERE status='ok'").fetchone()[0]
+            "SELECT MAX(finished_at) FROM runs WHERE status='ok' "
+            "AND COALESCE(error,'')=''").fetchone()[0]
         # Never copy state values verbatim: a corrupted/malicious row could
         # contain PHI in a nominal enum column. Unknown states are counted.
         states: dict[str, dict[str, int] | None] = {}

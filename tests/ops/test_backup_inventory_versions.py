@@ -80,6 +80,19 @@ def _change_inventory(receipt, tmp_path, mutate):
     return backup.file_sha256(path)
 
 
+def test_run_that_only_deferred_stages_is_not_the_last_successful_run(inventory_world):
+    source, _ = inventory_world
+    db = ledger.Ledger(str(source))
+    try:
+        with db.db:
+            db.db.execute("UPDATE runs SET finished_at=?", (NOW - 60,))
+        run = db.begin_run(None)
+        db.finish_run(run, "ok", "deadline_deferred:derive")
+    finally:
+        db.close()
+    assert backup_evidence.inventory_snapshot(source)["last_successful_run"] == NOW - 60
+
+
 def test_new_inventory_counts_persisted_states_and_keeps_private_values_hidden(inventory_world):
     source, _ = inventory_world
     result = backup_evidence.inventory_snapshot(source)

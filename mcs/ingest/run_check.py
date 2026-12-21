@@ -907,9 +907,9 @@ def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
     # before its read-only snapshot is published. Work only deferred to the
     # next pass (the 'deferred' category) keeps the run 'ok'; its entries
     # stay in the recorded error text and the collection diagnostics.
-    status = "ok" if not result["incomplete"] and all(
-        collection_diagnostics.classify(error) == "deferred" for error in result["errors"]) \
-        else "partial"
+    deferral_only = all(collection_diagnostics.classify(error) == "deferred"
+                        for error in result["errors"])
+    status = "ok" if deferral_only and not result["incomplete"] else "partial"
     ledger.finish_run(run_id, status,
                       "; ".join(result["errors"][:8]))
     # 'attempted' distinguishes "gate never invoked" (an unchanged
