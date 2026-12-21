@@ -368,6 +368,15 @@ def test_full_width_numbers_are_saved_in_half_width(db):
     assert error.value.fields == ["phone", "postal_code"]
 
 
+def test_a_number_saved_with_other_decimal_digits_does_not_block_other_edits(db):
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    db.execute("UPDATE patients SET phone='٠٩٠١٢٣٤', postal_code='١٢٣٤٥٦٧' WHERE patient_id=?", (row["patient_id"],))
+    after = records.update(db, "patient", row["patient_id"], {"caution_note": "合成の注意"},
+                           expected_version=1, actor=me["staff_id"], registry=REGISTRY)
+    assert (after["phone"], after["postal_code"], after["caution_note"]) == ("0901234", "1234567", "合成の注意")
+
+
 def test_a_stored_birth_date_out_of_range_does_not_block_other_edits(db):
     me = first_staff(db)
     row = patient(db, me["staff_id"])

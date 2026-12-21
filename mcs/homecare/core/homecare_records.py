@@ -66,10 +66,12 @@ def clock_time(value):
 def half_width_number(value):
     """A phone or postal number typed in full width (０９０ー１２３４, １２３－４５６７) as ASCII.
 
-    Anything that is not text is returned unchanged for the caller's own check to refuse."""
+    Every decimal digit (Unicode Nd, such as ٠٩٠ saved when isdigit() was the check) becomes 0-9, so a number
+    stored that way can still be saved again. Anything that is not text is returned unchanged for the caller to refuse."""
     if not isinstance(value, str):
         return value
-    return unicodedata.normalize("NFKC", value).translate(_DASHES)
+    text = unicodedata.normalize("NFKC", value).translate(_DASHES)
+    return "".join(str(unicodedata.decimal(char)) if not char.isascii() and char.isdecimal() else char for char in text)
 
 
 def reachable_phone(value):
