@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "クラウド解析の送信条件と送信先の契約を読み込む順序を整理",
+  "summary": "クラウド解析の動作は変わりません。送信先の自動切替、費用の上限、停止と再開の条件、送信先の固定、送信を止めた理由の分類は従来と同じです。常駐サービスは送信条件と送信先の契約を起動時にまとめて読み込みます。",
+  "upgrade": "設定変更や再承認は不要です。常駐サービスには更新後の再起動から適用されます。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "送信条件の処理と送信先の契約の処理が互いを読み込む循環をなくしました。",
+    "ケアボード、standalone、LINE WORKS、Hermesのgatewayは、起動時に両方の処理を読み込みます。稼働中にファイルが更新されても、起動時に読み込んだ組み合わせを使い続けます。"
+  ],
+  "refs": [
+    "mcs/llm/cloud_policy.py", "mcs/llm/cloud_profile_contract.py", "mcs/ops/mcs_local_chat.py",
+    "mcs_standalone/__main__.py", "adapters/lineworks/__main__.py", "hermes_plugin/__init__.py"
+  ]
+}

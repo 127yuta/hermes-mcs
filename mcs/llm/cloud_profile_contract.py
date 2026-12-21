@@ -102,6 +102,9 @@ def failover_available(cfg, stopped, *, route, purpose, root, ledger) -> bool:
     return _failover_selection(cfg, stopped, route=route, purpose=purpose, root=root, ledger=ledger) is not None
 
 
+cloud_policy.set_failover_judge(failover_available)
+
+
 def _usable_selection(cfg, provider, *, route, purpose, root, ledger):
     """Distribution and failover must both pass the provider's own send checks."""
     pin = route_contract(cfg, {"provider": provider}, route=route, purpose=purpose, root=root)

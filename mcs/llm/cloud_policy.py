@@ -534,6 +534,18 @@ FAILOVER_STOPS = ACCOUNT_STOPS | PROVIDER_CAP_STOPS | PROVIDER_CIRCUIT_STOPS
 # The send-block codes refusal_code names more precisely; every other code is already final.
 REFINED_CODES = frozenset({"pricing_unverified", "window_history_unverified", "scope"}) | FAILOVER_STOPS
 
+# Whether another provider takes new work over is judged on the provider contracts, which read this
+# module. cloud_profile_contract therefore sets its judge here when it loads, and this module never
+# imports it. Every long-running service loads it at its own start, so an update on disk cannot pair
+# a running process's policy with a newer contract.
+_failover_judge = None
+
+
+def set_failover_judge(judge):
+    """Set the judge :func:`refusal_code` asks: ``cloud_profile_contract.failover_available``."""
+    global _failover_judge
+    _failover_judge = judge
+
 
 def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, project_id=None, ledger=None):
     """Name a send-block code the way the stop-reason classifier tells definitive from transient.
@@ -551,11 +563,11 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
     Every other code is returned as it is."""
     try:
         if code in FAILOVER_STOPS:
-            if ledger is None or route is None:
+            # A process that never loaded the contracts keeps the stop under its own code.
+            if ledger is None or route is None or _failover_judge is None:
                 return code
-            import cloud_profile_contract
             purpose = "patient_context" if route == "patient_context" else "backlog"
-            moved = cloud_profile_contract.failover_available(
+            moved = _failover_judge(
                 cfg, model_provider(model), route=route, purpose=purpose, root=root, ledger=ledger)
             return PROVIDER_FAILOVER if moved else code
         if code == "pricing_unverified":
@@ -1007,7 +1019,3 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
             _circuit_on_pricing_error(ledger, error, model, now)
             raise
     return reserve
-
-
-# Loaded with this module so a long-running process holds the contract code it started with.
-import cloud_profile_contract  # noqa: E402,F401
