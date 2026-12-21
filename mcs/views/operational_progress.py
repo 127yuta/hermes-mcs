@@ -88,8 +88,13 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
 
     queues = {stage: _queue() for stage in _STAGES}
     db.create_function("_mcs_progress_cohort", 2, classify, deterministic=True)
+    # A retired job carries reason_code; a supported older snapshot (v8) has no such column and
+    # no retired jobs, so its count is 0 there instead of losing the whole queue read.
+    retired = ("SUM(CASE WHEN state='failed' AND kind='semantic'"
+               " AND reason_code IS 'semantic_retired' THEN 1 ELSE 0 END)")
     try:
-        for row in db.execute(f"""
+        try:
+            cursor = db.execute(query := f"""
             SELECT _mcs_progress_cohort(kind,payload) AS cohort,
               CASE WHEN state IN ('pending','failed','done') THEN state
                    ELSE 'unknown' END AS status, COUNT(*) AS count,
@@ -103,12 +108,16 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
                        AND m.first_seen<=:now THEN m.first_seen END) AS acquired,
               SUM(CASE WHEN state='pending' AND {numeric('m.first_seen')}
                        AND m.first_seen<=:now THEN 1 ELSE 0 END) AS acquired_known,
-              SUM(CASE WHEN state='failed' AND kind='semantic'
-                       AND reason_code IS 'semantic_retired' THEN 1 ELSE 0 END) AS retired
+              {retired} AS retired
             FROM fetch_jobs LEFT JOIN messages m ON fetch_jobs.state='pending'
               AND m.message_id=fetch_jobs.message_id AND m.project_id=fetch_jobs.project_id
             WHERE {scope} GROUP BY cohort,status
-        """, params):
+        """, params)
+        except sqlite3.OperationalError as error:
+            if "reason_code" not in str(error):
+                raise
+            cursor = db.execute(query.replace(retired, "0"), params)
+        for row in cursor:
             checkpoint()
             slot = queues[row["cohort"]]
             slot[row["status"]] = row["count"]
