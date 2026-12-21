@@ -288,7 +288,8 @@ function routeCard(date) {
       const available = data.items.filter(item => item.position).length;
       const state = data.state === "invalid_region" ? "地域データを検証できませんでした。"
         : data.state === "legacy" ? "外部送信を伴う旧設定は無効です。"
-        : !usable ? (data.state === "ready" ? "出発地が未設定です。" : "道路データなし。") + "移動時間を手入力できます。" : "";
+        : !usable ? (data.state === "ready" ? "出発地が未設定です。" : "試算用の道路がありません。") + "移動時間を手入力できます。"
+        : data.background?.routing ? "移動時間は道路の種類からの目安です。渋滞や一時的な通行止めは反映されません。" : "";
       status.textContent = message + `${data.items.length}地点　位置確認済み ${available}　要確認 ${data.items.length - available}　` + state;
       drawing = visitDrawing(map, data, choose);
       renderList(); sync();

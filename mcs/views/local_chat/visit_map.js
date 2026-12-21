@@ -7,6 +7,71 @@ const mapAction = (label, fn, css = "button") => el("button", label, css, {type:
 const mapField = (label, input) => el("label", null, "hc-field", el("span", label), input);
 const coordinateText = p => p ? p.map(n => n.toFixed(6)).join(", ") : "未確認";
 
+// Request only the current viewport from the authenticated server. One request at a time;
+// dragging, changing accounts or publishing a new generation cannot mix two drawings.
+function visitBackdrop(canvas, background, repaint) {
+  const actor = hc.actor, user = hc.user, view = hc.view;
+  let lines = [], hint = "", desired = "", sent = "", bounds, running = false, timer = null, closed = false;
+  const valid = () => !closed && canvas.isConnected && actor === hc.actor && user === hc.user &&
+    view === hc.view && !closingSession && !document.hidden;
+  async function refresh() {
+    if (!valid() || running || desired === sent) return;
+    running = true; sent = desired;
+    try {
+      const reply = await hcPost("route.background", {generation: background.generation, bounds}, {quiet: true});
+      if (!valid() || sent !== desired) return;
+      if (!Array.isArray(reply?.lines)) throw new Error();
+      lines = reply.lines;
+      hint = reply.partial ? "一部省略。拡大すると詳しく表示します" : lines.length ? "" : "この表示範囲に背景の線はありません";
+    } catch (error) {
+      if (!valid() || sent !== desired) return;
+      lines = [];
+      hint = error.code === "version_conflict" ? "地図が更新されました。開き直してください" : "背景を取得できません。地図を開き直してください";
+    } finally {
+      running = false;
+      if (valid()) {
+        if (sent !== desired) schedule();
+        else repaint();
+      }
+    }
+  }
+  function schedule() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(refresh, 120);
+  }
+  return {
+    frame(area) {
+      const key = area.join(",");
+      if (desired !== key) {
+        bounds = area; desired = key; hint = "地図を読み込んでいます…"; schedule();
+      }
+      return {lines, hint};
+    },
+    clear() {closed = true; lines = []; if (timer) clearTimeout(timer);}
+  };
+}
+
+function paintVisitBackground(context, xy, lines, pixels) {
+  const layers = new Map();
+  for (const [kind, p, q] of lines) {
+    if (!layers.has(kind)) layers.set(kind, []);
+    layers.get(kind).push([xy(p), xy(q)]);
+  }
+  const width = Math.max(.75, Math.min(1.6, pixels * 2));
+  const stroke = (kind, color, weight) => {
+    if (!layers.has(kind)) return;
+    context.beginPath(); context.strokeStyle = color; context.lineWidth = weight * width;
+    for (const [a, b] of layers.get(kind)) {context.moveTo(...a); context.lineTo(...b);}
+    context.stroke();
+  };
+  stroke(2, "#79b7d7", 3.5);
+  stroke(6, "#c6d2c8", 1);
+  stroke(5, "#b5c5bd", 2.1); stroke(5, "#fff", 1.2);
+  stroke(4, "#a1b2aa", 3.2); stroke(4, "#fff", 2);
+  stroke(1, "#b89963", 4); stroke(1, "#ffe6ad", 2.8);
+  stroke(3, "#77808a", 1.5); context.setLineDash([4, 5]); stroke(3, "#f8fafb", .8); context.setLineDash([]);
+}
+
 function visitDrawing(box, data, choose) {
   const canvas = el("canvas", null, "visit-map-canvas", {role: "img", "aria-label": "訪問先の位置図。各地点は一覧から選べます。"});
   const note = el("p", null, "hc-quiet"), context = canvas.getContext?.("2d");
@@ -16,15 +81,23 @@ function visitDrawing(box, data, choose) {
   }
   const positions = data.items.map((item, i) => ({item, index: i, point: item.position})).filter(v => v.point);
   let selected = "", candidate = null, route = null, pickPoint = null, hits = [], view = null;
-  let zoom = 1, center = null, drag = null;
+  let zoom = 1, center = null, drag = null, whole = false;
+  const area = data.background?.generation ? data.background : null;
+  const backdrop = area ? visitBackdrop(canvas, area, paint) : null;
+  if (data.preview) canvas.setAttribute("aria-label", "薬局とダウンロードした周辺地図");
   const nearer = mapAction("拡大", () => scale(1.6)), further = mapAction("縮小", () => scale(1 / 1.6));
-  const reset = mapAction("全体", () => {zoom = 1; center = null; paint();});
+  const reset = mapAction(data.preview ? "薬局周辺" : "全体", () => {zoom = 1; center = null; whole = false; paint();});
+  const extent = area ? mapAction("取得範囲", () => {zoom = 1; center = area.center; whole = true; paint();}) : null;
   const editHint = el("span", null, "map-edit-hint");
-  box.append(el("div", null, "map-buttons", nearer, further, reset, editHint), canvas, note);
+  box.append(el("div", null, "map-buttons", nearer, further, reset, extent, editHint), canvas, note);
+  if (area) box.append(el("div", null, "map-credit",
+    el("a", "© OpenStreetMap contributors", "", {href: "https://www.openstreetmap.org/copyright",
+      target: "_blank", rel: "noopener noreferrer", referrerPolicy: "no-referrer"}),
+    el("span", "ODbL · Geofabrik · " + area.edition + " 版")));
   function scale(factor) {
     if (!center) center = candidate || data.items.find(v => v.key === selected)?.position || null;
-    zoom = Math.max(1, Math.min(128, zoom * factor));
-    if (zoom === 1) center = null;
+    zoom = Math.max(area ? 1 / 256 : 1, Math.min(128, zoom * factor));
+    if (zoom === 1 && !whole) center = null;
     paint();
   }
   function paint() {
@@ -52,8 +125,9 @@ function visitDrawing(box, data, choose) {
     }
     const [lon, lat] = center || [(east + west) / 2, (south + north) / 2];
     const mx = 111320 * Math.cos(lat * Math.PI / 180), my = 111320;
-    const pixels = zoom * Math.min((w - 80) / Math.max(360, (east - west) * mx),
-      (h - 90) / Math.max(320, (north - south) * my));
+    const diameter = whole ? Math.max(100, Math.min(20100, area.radius) * 2000) : 0;
+    const pixels = zoom * Math.min(Math.max(40, w - 80) / (diameter || Math.max(360, (east - west) * mx)),
+      Math.max(40, h - 90) / (diameter || Math.max(320, (north - south) * my)));
     const xy = p => [w / 2 + (p[0] - lon) * mx * pixels, h / 2 - (p[1] - lat) * my * pixels];
     view = (x, y) => [lon + (x - w / 2) / (pixels * mx), lat - (y - h / 2) / (pixels * my)];
     context.lineWidth = 1; context.strokeStyle = "#d5e3df"; context.beginPath();
@@ -80,7 +154,16 @@ function visitDrawing(box, data, choose) {
       }
       context.stroke();
     };
-    for (const road of data.roads) line(road, "#a9bcb8", 3);
+    const frame = backdrop?.frame([...view(0, h), ...view(w, 0)]);
+    if (frame) {
+      paintVisitBackground(context, xy, frame.lines, pixels);
+      const r = Math.min(20100, area.radius) * 1000 * pixels;
+      if (r < 100000) {
+        context.beginPath(); context.arc(...xy(area.center), r, 0, Math.PI * 2);
+        context.strokeStyle = "#397e70"; context.lineWidth = 1.5;
+        context.setLineDash([6, 5]); context.stroke(); context.setLineDash([]);
+      }
+    } else for (const road of data.roads) line(road, "#a9bcb8", 3);
     for (const leg of lines) line(leg.line, "#ffffff", 7);
     for (const leg of lines) line(leg.line, typeof leg.to === "number" ? "#135eb6" : "#75508a", 3.5, true);
     function marker(p, label, bg, active = false) {
@@ -92,7 +175,7 @@ function visitDrawing(box, data, choose) {
       context.fillText(label, x, y + 4.5);
       return [x, y];
     }
-    if (data.origin) marker(data.origin, "発", "#142e3b");
+    if (data.origin) marker(data.origin, data.preview ? "薬局" : "発", "#142e3b");
     // Coincident homes remain independently selectable in the list.
     for (const {item, point, index} of [...positions].sort((a, b) => Number(a.item.key === selected) - Number(b.item.key === selected))) {
       const stop = route?.stops.findIndex(s => s.key === item.key) ?? -1;
@@ -106,11 +189,13 @@ function visitDrawing(box, data, choose) {
     const metres = 10 ** Math.floor(Math.log10(90 / pixels));
     context.fillRect(12, h - 13, metres * pixels, 2);
     context.fillText(metres >= 1000 ? metres / 1000 + " km" : metres + " m", 12, h - 18);
-    note.textContent = [data.roads.length ? "端末内の道路" : "地点の位置図（背景道路なし）",
-      route?.stops.length ? "青い番号は訪問順" : "番号は一覧と共通", data.origin ? "発は事業所" : "",
+    note.textContent = [area ? "保存範囲は薬局から半径 " + area.radius + " km" : data.background?.unavailable ?
+      "保存した地図を検証できません。設定を確認してください" : data.roads.length ? "端末内の道路" : "地点の位置図（背景道路なし）",
+      frame?.hint, data.preview ? "" : route?.stops.length ? "青い番号は訪問順" : "番号は一覧と共通",
+      data.origin && !data.preview ? "発は出発地" : "",
       lines.length ? "紫の線は帰路" : "", data.roads_partial ? "一部の背景道路を省略" : "",
-      data.attribution ? data.attribution + " · " + data.edition : ""].filter(Boolean).join("　");
-    nearer.disabled = zoom >= 128; further.disabled = zoom <= 1;
+      data.attribution && !area?.routing ? data.attribution + " · " + data.edition : ""].filter(Boolean).join("　");
+    nearer.disabled = zoom >= 128; further.disabled = zoom <= (area ? 1 / 256 : 1);
   }
   canvas.onpointerdown = e => {
     if (!view || !e.isPrimary || e.button !== 0) return;
@@ -141,7 +226,7 @@ function visitDrawing(box, data, choose) {
   paint();
   return {
     draw(key, point, plan) {
-      if (key !== selected || point !== candidate || plan !== route) {center = null; zoom = 1;}
+      if (key !== selected || point !== candidate || plan !== route) {center = null; zoom = 1; whole = false;}
       selected = key; candidate = point; route = plan; paint();
     },
     edit(fn) {
@@ -149,7 +234,7 @@ function visitDrawing(box, data, choose) {
       editHint.textContent = fn ? "地図で仮の位置を選択中" : "";
       canvas.classList.toggle("picking", !!fn);
     },
-    clear() {observer?.disconnect(); canvas.width = 0; hits = []; route = candidate = pickPoint = view = drag = null;}
+    clear() {observer?.disconnect(); backdrop?.clear(); canvas.width = 0; hits = []; route = candidate = pickPoint = view = drag = null;}
   };
 }
 

@@ -10803,6 +10803,65 @@ async function checkSettingsHistory() {
     assert.equal(document.activeElement, paged.querySelector("tbody").children[1]);
   } finally {sandbox.api = api;}
   await checkOfficeReloads();
+  await checkMapDownloadSettings();
+}
+
+async function checkMapDownloadSettings() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home};
+  const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const posts = [], controls = new Map();
+  const page = {revision: "v1", center: [135, 34], history: [], default_radius: 25};
+  let accept = false, live = true;
+  try {
+    Object.assign(home, {actor: 31, view: 1, resident: false});
+    for (const [key, value] of [["lat", "34"], ["lon", "135"]]) {
+      const control = document.createElement("input");
+      control.value = value;
+      controls.set("core.office." + key, {control});
+    }
+    sandbox.api = async (route, params) => {
+      assert.equal(route, "hc/map-status");
+      assert.equal(params.actor, 31);
+      return {...page};
+    };
+    sandbox.reviewAction = async spec => {
+      assert.match(spec.description, /患者情報は送りません/);
+      return accept;
+    };
+    sandbox.hcPost = async (op, body) => {
+      posts.push([op, body]);
+      const row = {update_id: 1, finished: 1766000000, status: "ready", radius: body.radius,
+        available: true, edition: "2026-12-18", bytes: 1234, arcs: 5};
+      Object.assign(page, {revision: "v2", history: [row], current: row});
+      return {ok: true, update_id: 1};
+    };
+    const {box} = run("mapDownloadSettings")(() => live, controls);
+    await new Promise(setImmediate);
+    const radius = box.querySelector(".map-radius"), submit = () => box.querySelector("form").onsubmit({preventDefault() {}});
+    const button = box.querySelector(".button-primary");
+    assert.equal(button.textContent, "地図をダウンロード");
+    assert.equal(radius.value, "25");
+    const lat = controls.get("core.office.lat").control;
+    lat.value = "33"; lat.listeners.input();
+    assert.equal(button.disabled, true);
+    lat.value = "34"; lat.listeners.input();
+    assert.equal(button.disabled, false);
+    let issue = "";
+    radius.setCustomValidity = msg => {issue = msg;};
+    radius.reportValidity = () => false;
+    radius.valueAsNumber = 0; await submit();
+    assert.match(issue, /0より大きい/);
+    radius.value = "8.75"; radius.valueAsNumber = 8.75; radius.oninput();
+    await submit();
+    assert.equal(posts.length, 0, "dismissing confirmation must not start an acquisition");
+    accept = true;
+    await submit();
+    assert.equal(JSON.stringify(posts), JSON.stringify([["map.download", {confirmed: true, revision: "v1", radius: 8.75}]]));
+    assert.match(content(box.querySelector(".map-history")), /更新完了.*8.75 km.*2026-12-18/s);
+    sandbox.reviewAction = async () => {live = false; return true;};
+    await submit();
+    assert.equal(posts.length, 1, "approval after changing screens must not submit the previous request");
+  } finally {Object.assign(sandbox, saved); Object.assign(home, savedHome);}
 }
 
 async function checkOfficeReloads() {
