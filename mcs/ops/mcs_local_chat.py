@@ -490,13 +490,21 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             return single_flight(key, read_patients, deadline)
         if route in ("people", "board", "facility-board"):
             with hc.directory_snapshot(homecare_path) as db:
+                # "allowed" also carries the current display filter. Only the
+                # launch restriction limits access to the ledger itself.
+                inside = None
+                if db is not None and route != "board" and launch_scope is not _NO_LAUNCH_SCOPE:
+                    import homecare_links
+                    inside = homecare_links.in_scope_patient_ids(db, launch_scope)
                 if route == "facility-board":
                     if db is None:
                         raise ValueError("bad_request")
                     import facility_board
                     if facility is None:
-                        return facility_board.facility_summaries(view, db, allowed, patient_ids=patient_ids)
-                    return facility_board.facility_board(view, db, int(facility), allowed, patient_ids=patient_ids)
+                        return facility_board.facility_summaries(view, db, allowed, patient_ids=patient_ids,
+                                                                 launch_patients=inside)
+                    return facility_board.facility_board(view, db, int(facility), allowed, patient_ids=patient_ids,
+                                                         launch_patients=inside)
                 if route == "board":
                     import patient_board
                     return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
@@ -504,6 +512,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                     raise ValueError("bad_request")
                 import patient_directory
                 return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids,
+                                                schedule_patients=inside,
                                                 partial_id=partial_id == "1", sort=sort, filters=filters,
                                                 station=station)
         if route == "followups":

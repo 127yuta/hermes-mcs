@@ -885,17 +885,20 @@ def _read_patients(db, params, ctx):
     summary = choices or params.get("directory") == "1"
     rows = records.patient_rows(db, query=params.get("q", ""), choices=summary, patient_id=patient_id,
                                 partial_id=partial_id == "1")
-    # in_launch_scope tells pickers which patients the launch can act on; the register itself stays
-    # fully listed, and an office-wide launch annotates nothing (#1206).
+    # The register keeps the same identity columns as a picker for linking. An
+    # out-of-scope patient never gains a full record just by omitting "directory".
     inside = links.in_scope_patient_ids(db, ctx.allowed)
     if inside is not None:
-        rows = ({**row, "in_launch_scope": row["patient_id"] in inside} for row in rows)
+        rows = ({**row, "in_launch_scope": True} if row["patient_id"] in inside else
+                {**{key: row[key] for key in records.DIRECTORY_FIELDS}, "in_launch_scope": False}
+                for row in rows)
     eligible = (row for row in rows if (visible is None or row["patient_id"] in visible)
                 and (not unlinked or row["patient_id"] not in linked))
     if choices:
         return records.page(lambda limit, offset: list(islice(eligible, offset, offset + limit)), params, size=30)
     upcoming = visits.next_planned(db, visits.site_today())
-    result = {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"]),
+    result = {"items": [{**row, "project_id": linked.get(row["patient_id"]),
+                         "next_visit": upcoming.get(row["patient_id"]) if row.get("in_launch_scope", True) else None,
                          **({"mcs_state": "on_hold" if row["patient_id"] in paused else "out_of_scope"}
                             if row["patient_id"] in linked and linked[row["patient_id"]] is None else {})}
                         for row in eligible]}
@@ -1020,7 +1023,8 @@ def _read_link_candidates(db, params, ctx):
     for row in records.patient_list(db):
         if row["patient_id"] in linked:
             continue
-        patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"), "birth_date": row.get("birth_date"),
+        patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"),
+                         "birth_date": row.get("birth_date") if ctx.allowed is None else None,
                          "expected_patient_version": row["version"], "expected_history": history.get(row["patient_id"], 0),
                          "candidates": links.matching_rooms(row, index)})
     patients.sort(key=lambda row: (not row["candidates"], row["kana"] or "", row["name"], row["patient_id"]))

@@ -538,12 +538,29 @@ def test_in_scope_patient_recipient_documents_still_work(world):
 
 def test_patient_rows_annotate_launch_scope_only_in_restricted_launches(world):
     db, actor, inside, outside = world
+    unlinked = records.create(db, "patient", {"name": "合成 未連携", "phone": "000", "birth_date": "2000-01-01"},
+                              actor=actor, registry=REGISTRY)["patient_id"]
+    for pid in (inside, outside, unlinked):
+        _visit(db, actor, pid, "2099-01-02")
     rows = _read(db, "patients", {}, {11})["items"]
     by_id = {row["patient_id"]: row for row in rows}
     assert by_id[inside]["in_launch_scope"] is True
     assert by_id[outside]["in_launch_scope"] is False
+    assert by_id[inside]["phone"] and by_id[inside]["next_visit"]
+    for params in ({}, {"directory": "1"}, {"choices": "1"}):
+        limited = {row["patient_id"]: row for row in _read(db, "patients", params, {11})["items"]}
+        for pid in (outside, unlinked):
+            row = limited[pid]
+            assert row["in_launch_scope"] is False and not row.get("next_visit")
+            assert set(row) <= {"patient_id", "name", "kana", "status", "in_launch_scope",
+                                "project_id", "next_visit", "mcs_state"}
+    assert _read(db, "link-candidates", {}, {11})["patients"][0]["birth_date"] is None
+    assert _read(db, "participation", {}, {11})["unlinked"][0]["next_visit"] is None
     office = _read(db, "patients", {}, None)["items"]
     assert all("in_launch_scope" not in row for row in office), "事業所全体の応答は変わらない"
+    assert all(row["phone"] and row["next_visit"] for row in office)
+    assert _read(db, "link-candidates", {}, None)["patients"][0]["birth_date"] == "2000-01-01"
+    assert _read(db, "participation", {}, None)["unlinked"][0]["next_visit"]
 
 
 def test_patients_clause_stays_under_sqlite_bind_limit():
