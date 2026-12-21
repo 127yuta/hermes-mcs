@@ -685,6 +685,66 @@ def test_course_prep_group_added_and_removed(monkeypatch):
     assert removed == "前回の一包化1　1行目 合成薬A　指示 合成メモ"
 
 
+def test_course_prep_groups_follow_lines_when_positions_shift(monkeypatch):
+    # A line inserted before the members shifts every position — the unchanged grouping must stay silent,
+    # so the pairing has to follow the matched lines, never the positions.
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    old = {"lines": [_line("合成薬A"), _line("合成薬B")], "prep_groups": [_pack([1, 2])], "mixes": []}
+    new = {"lines": [_line("合成薬X"), _line("合成薬A"), _line("合成薬B")],
+           "prep_groups": [_pack([2, 3])], "mixes": []}
+    rows = copying.compare_course(old, new)
+    assert not any("一包化" in row for row in rows)
+    assert any("合成薬X" in row for row in rows)
+
+
+def test_course_prep_group_member_replacement_never_invents_a_change(monkeypatch):
+    # A member replaced by another drug: the keys differ, so removal + addition — never an attribute arrow.
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    old = {"lines": [_line("合成薬A"), _line("合成薬B")], "prep_groups": [_pack([1, 2], timings=["morning"])],
+           "mixes": []}
+    new = {"lines": [_line("合成薬A"), _line("合成薬C")], "prep_groups": [_pack([1, 2], timings=["morning"])],
+           "mixes": []}
+    rows = copying.compare_course(old, new)
+    assert any(row.startswith("前回の一包化") and "合成薬B" in row for row in rows)
+    assert any(row.startswith("今回の一包化") and "合成薬C" in row for row in rows)
+    assert not any("一包化" in row and "→" in row for row in rows)
+
+
+def test_course_prep_groups_sharing_members_pair_conservatively(monkeypatch):
+    # Two groups can share kind and members (a morning pack and an evening pack over the same lines).
+    # They must not collapse into one another: removing or adding one surfaces exactly once.
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    lines = [_line("合成薬A"), _line("合成薬B")]
+    morning = _pack([1, 2], group_no=1, timings=["morning"])
+    evening = _pack([1, 2], group_no=2, timings=["evening"])
+    old = {"lines": lines, "prep_groups": [morning, evening], "mixes": []}
+    assert copying.compare_course(old, dict(old, prep_groups=[dict(morning), dict(evening)])) == []
+    rows = [row for row in copying.compare_course(old, dict(old, prep_groups=[dict(evening)])) if "一包化" in row]
+    assert len(rows) == 1 and rows[0].startswith("前回の一包化1") and "服用時点 朝" in rows[0]
+    rows = [row for row in copying.compare_course(dict(old, prep_groups=[dict(morning)]), old) if "一包化" in row]
+    assert len(rows) == 1 and rows[0].startswith("今回の一包化2") and "服用時点 夕" in rows[0]
+
+
+def test_course_prep_group_heads_always_show_the_kind(monkeypatch):
+    # A labeled group still reads as its kind: 一包化 → 粉砕 never collapses into two lookalike label lines.
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    lines = [_line("合成薬A"), _line("合成薬B")]
+    old = {"lines": lines, "prep_groups": [_pack([1, 2], label="合成包")], "mixes": []}
+    rows = copying.compare_course(old, dict(old, prep_groups=[_pack([1, 2], kind="crush", group_no=2, label="合成包")]))
+    removal, addition = [row for row in rows if "合成包" in row]
+    assert removal.startswith("前回の一包化1［合成包］")
+    assert addition.startswith("今回の粉砕2［合成包］")
+
+
+def test_prep_diff_groups_marks_uncertain_members():
+    # A group whose member pairing is unresolved says so instead of reading as settled.
+    rows = [_line("合成薬A"), _line("合成薬B")]
+    entries = copying._prep_diff_groups(rows, [_pack([1, 2])], [0, 1], {1})
+    assert entries[0]["head"].endswith("（対応未確定）")
+    entries = copying._prep_diff_groups(rows, [_pack([1, 2])], [0, 1], set())
+    assert "（対応未確定）" not in entries[0]["head"]
+
+
 def test_copy_diff_text_reports_a_pack_only_change(db):
     actor = _staff(db)
     patient = _patient(db, actor)

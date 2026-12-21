@@ -431,36 +431,65 @@ def _mix_changes(prior, present):
 
 
 def _prep_diff_groups(rows, groups, identities, uncertain):
-    """Preparation groups keyed by kind and member identities, like mixes: numbers are local to one prescription."""
-    result = {}
+    """Preparation groups keyed by kind and member identities, like mixes: numbers are local to one prescription.
+    Same-kind groups can share their members (a morning pack and an evening pack over the same lines), so the
+    key is not unique — entries stay a list and the pairing decides."""
+    entries = []
     for group in groups:
         members = [position - 1 for position in group["positions"]]
         key = (group["kind"], tuple(sorted(identities[i] for i in members)))
+        exact = key + (tuple(group["timings"]), group["note"], group["label"])
         names = "・".join(f"{i + 1}行目 {rows[i]['drug_name']}" for i in members)
         if uncertain.intersection(members):
             names += "（対応未確定）"
-        head = group["label"] or f"{rp.PREP_KINDS[group['kind']]}{group['group_no']}"
-        result[key] = (f"{head}　{names}", group)
-    return result
+        kind = rp.PREP_KINDS.get(group["kind"], group["kind"])
+        head = f"{kind}{group['group_no']}" + (f"［{group['label']}］" if group["label"] else "")
+        entries.append({"key": key, "exact": exact, "head": f"{head}　{names}", "group": group})
+    return entries
 
 
 def _prep_changes(prior, present):
+    """Pair identical groups first (no output), then the remaining by kind+members when the key is unique on
+    both sides (attribute changes). Anything still unpaired is a removal or an addition — never a guess."""
     fields = (("timings", "服用時点"), ("note", "指示"), ("label", "名前"))
 
     def shown(group, field):
         return _shown(_timings(group[field]) if field == "timings" else group[field])
 
-    for key, (head, old) in prior.items():
-        if key not in present:
-            yield "前回の" + "　".join([head] + [f"{label} {shown(old, k)}" for k, label in fields if old[k]])
+    def attrs(group):
+        return [f"{label} {shown(group, k)}" for k, label in fields if group[k]]
+
+    pool = {}
+    for j, entry in enumerate(present):
+        pool.setdefault(entry["exact"], []).append(j)
+    partner = {}
+    used = set()
+    for i, entry in enumerate(prior):
+        if pool.get(entry["exact"]):
+            partner[i] = pool[entry["exact"]].pop(0)
+            used.add(partner[i])
+    left = Counter(entry["key"] for i, entry in enumerate(prior) if i not in partner)
+    right = Counter(entry["key"] for j, entry in enumerate(present) if j not in used)
+    for i, entry in enumerate(prior):
+        if i in partner or left[entry["key"]] != 1 or right[entry["key"]] != 1:
             continue
-        title, new = present[key]
-        changes = [f"{label} {shown(old, k)} → {shown(new, k)}" for k, label in fields if old[k] != new[k]]
+        match = next(j for j, other in enumerate(present) if j not in used and other["key"] == entry["key"])
+        partner[i] = match
+        used.add(match)
+    for i, entry in enumerate(prior):
+        if i not in partner:
+            yield "前回の" + "　".join([entry["head"]] + attrs(entry["group"]))
+            continue
+        if entry["exact"] == present[partner[i]]["exact"]:
+            continue
+        title, new = present[partner[i]]["head"], present[partner[i]]["group"]
+        changes = [f"{label} {shown(entry['group'], k)} → {shown(new, k)}" for k, label in fields
+                   if entry["group"][k] != new[k]]
         if changes:
             yield f"{title}（{'、'.join(changes)}）"
-    for key, (head, new) in present.items():
-        if key not in prior:
-            yield "今回の" + "　".join([head] + [f"{label} {shown(new, k)}" for k, label in fields if new[k]])
+    for j, entry in enumerate(present):
+        if j not in used:
+            yield "今回の" + "　".join([entry["head"]] + attrs(entry["group"]))
 
 
 def compare_lines(previous, current, generics=None, *, previous_mixes=(), current_mixes=(),
