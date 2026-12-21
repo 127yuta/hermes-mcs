@@ -3231,11 +3231,12 @@ async function initHomecare() {
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
         if (reloadPatient) return reloadPatient();
+        if (hc.mode === "visits") return showDay(hc.day || siteToday());
         if (hc.mode === "office") showOffice();
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});
         else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
-      if (reloadPatient || hc.mode === "office" && hasEditors(hc.page)) {
+      if (reloadPatient || (hc.mode === "office" || hc.mode === "visits") && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
         return leaveEditors(hc.page, change);
       }

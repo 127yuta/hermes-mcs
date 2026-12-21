@@ -9516,6 +9516,20 @@ async function checkRouteStaffRace() {
     ["合成二の患者（患者ID 12）", "合成二の患者（患者ID 13）（2件）", "合成施設（3件）", "合成巡回先（2件）"]);
   assert.match(content(result), /予定 11:00/);
   assert.doesNotMatch(content(result), /合成一の患者/);
+  answer2 = null;
+  const switched = form.onsubmit({preventDefault() {}});
+  for (let i = 0; i < 20 && !answer2; i++) await Promise.resolve();
+  run("hc.actor = 2");
+  answer2({stops: [{patient_name:"合成変更前の患者"}], unscheduled:[], unlocated:[]});
+  await switched;
+  assert.doesNotMatch(content(result), /合成変更前の患者|確認しています/);
+  assert.equal(form.querySelector("button").disabled, false, "the old actor's request cannot leave planning locked");
+  run("hc.actor = null");
+  const noActor = run(`visitPlanner({day:{value:"2026-11-27"}, time:{value:"09:00"}, kind:{value:""},
+    minutes:{value:"30",validity:{valid:true}}, current:()=>true, form:el("form"), save:{}, reload:()=>{}}).box`);
+  assert.equal(noActor.querySelector(".button-primary").disabled, true);
+  assert.match(content(noActor), /予定案を作成するには画面上部で操作者を選んでください/);
+  run("hc.actor = 1");
   route.pick("none");
   assert.equal(select.selectedIndex, -1, "the previous staff member can be picked again without an intermediate selection");
   assert.equal(form.querySelector("button").disabled, true);

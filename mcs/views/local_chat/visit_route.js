@@ -409,7 +409,13 @@ function routeCard(date) {
       if (!current()) return;
       if (!["bad_request", "route_failed", "route_unavailable"].includes(error.code)) clear();
       result.replaceChildren(el("p", fail(error), "state-note"));
-    } finally {if (current()) {calculating = 0; sync();}}
+    } finally {
+      // Only the owner of this pending request can unlock it. Never leave a stale map on an actor change.
+      if (calculating === id) {
+        if (!live()) clear();
+        else {calculating = 0; sync();}
+      }
+    }
   }
   form.onsubmit = event => {
     event.preventDefault();

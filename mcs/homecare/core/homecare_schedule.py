@@ -145,7 +145,7 @@ def _blocks(registry, event_row, start_time, minutes=None):
     return event_row["kind"] in registry.unavailable_events and (
         event_row["all_day"] or start_time is None
         or (start_time < event_row["end_time"]
-            and _minutes_of(event_row["start_time"]) < _minutes_of(start_time) + (minutes or 1)))
+            and _minutes_of(event_row["start_time"]) < _minutes_of(start_time) + (minutes or DEFAULT_VISIT_MINUTES)))
 
 
 def visit_conflicts(db, registry, staff_id, day, start_time, minutes=None):

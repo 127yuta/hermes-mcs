@@ -54,6 +54,18 @@ class SuggestionTest(VisitMapCase):
     def apply(self, result, **params):
         return self.request("route.apply", review=result["review"], confirmed=True, **params)
 
+    def test_default_hour_and_explicit_minutes_match_in_both_event_conflict_directions(self):
+        event = schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
+                                "event_date": DAY, "start_time": "10:00", "end_time": "10:30", "title": "合成会議"},
+                                actor=self.actor)
+        for when, minutes, overlap in (("09:00", None, False), ("09:01", None, True), ("09:45", 15, False),
+                                       ("09:46", 15, True), ("10:30", None, False)):
+            vid = self.visit(self.a, when, minutes=minutes)
+            row = visits.visit(self.db, vid)
+            self.assertEqual(bool(schedule.event_warnings(self.db, self.registry, row)), overlap, (when, minutes))
+            conflicts = schedule.event_conflicts(self.db, self.registry, event)
+            self.assertEqual(vid in {item["visit_id"] for item in conflicts}, overlap, (when, minutes))
+
     def test_three_conferences_block_only_attendees_and_never_create_visits(self):
         self.save(self.a, EAST)
         for hour, kind in enumerate(("core.discharge_conference", "core.care_team_meeting", "core.death_conference"), 9):

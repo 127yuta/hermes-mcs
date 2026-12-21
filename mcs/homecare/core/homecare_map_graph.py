@@ -142,8 +142,9 @@ class Graph:
             self.turns = defaultdict(list)
             for via, src, dest, rule in self.db.execute("SELECT via,source,dest,rule FROM turns"):
                 self.turns[via].append((src, dest, rule))
-        # Preserve the approach at restricted intersections. A cheaper arrival from a
-        # prohibited direction must not displace a second, legal approach.
+        # On a graph with turns, even an unrestricted node can be the way back from a
+        # detour. A cheaper arrival there may forbid the needed exit as an immediate U-turn.
+        # Keep the incoming neighbour; only a restricted node also needs the road identifier.
         costs = {origin: (0, 0)}
         previous, result = {}, {}
         heap = [(0, 0, origin, origin)]
@@ -163,9 +164,9 @@ class Graph:
                 # Do not manufacture a U-turn one sample beyond a prohibited turn.
                 if neighbour == prior:
                     continue
-                if state != node and not self._allowed(state, neighbour, way):
+                if state != node and node in self.turns and not self._allowed(state, neighbour, way):
                     continue
-                nxt = (neighbour, way, node) if neighbour in self.turns else neighbour
+                nxt = (neighbour, way if neighbour in self.turns else None, node) if self.turns else neighbour
                 cost = seconds + duration, metres + distance
                 if nxt not in costs or cost < costs[nxt]:
                     costs[nxt] = cost
