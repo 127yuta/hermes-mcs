@@ -19,5 +19,6 @@
     "mcs/ingest/health_report.py",
     "mcs/ops/mcs_ocr.py",
     "mcs/core/history_retention.py"
-  ]
+  ],
+  "meaning_contract": "unchanged"
 }
