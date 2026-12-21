@@ -207,7 +207,26 @@ function routeTiming() {
   return {timing, times, lunch, values};
 }
 
-function routeCard(date, locateTarget = "") {
+// Bind the read and the confirmed write to one target, service date and patient scope.
+async function openVisitLocation(detail, query, {current, close, preview, picking, saved, failed}) {
+  detail.replaceChildren(el("p", "訪問先を確認しています…", "hc-quiet", {role: "status"}));
+  const place = await hcPost("route.location", query, {quiet: true});
+  if (!current()) return;
+  if (place?.key !== query.target) throw Object.assign(new Error(), {code: "version_conflict"});
+  const active = () => current() && detail.firstElementChild === pane;
+  const pane = visitPlaceEditor(place, {date: query.date, close, preview, picking, save: async values => {
+    if (!active()) return;
+    try {
+      await hcPost("route.location.save", {...values, ...query}, {quiet: true, verify: data => data.ok === true});
+      if (active()) await saved(values.purpose === "withdrawn" ? "位置の登録を取り消しました。" : "位置を登録しました。");
+    } catch (error) {if (active()) failed(error);}
+  }});
+  detail.replaceChildren(pane);
+  pane.focus({preventScroll: true});
+  pane.scrollIntoView?.({block: "nearest"});
+}
+
+function routeCard(date) {
   const card = el("section", null, "card");
   if (!hc.visitMap && !hc.routes) return {card, pick() {}};
   const panel = el("details", null, "visit-map-panel"), summary = el("summary", "訪問マップ・ルート");
@@ -243,18 +262,8 @@ function routeCard(date, locateTarget = "") {
     if (normal.hidden) return;
     clear();
     switchView(true);
-    const current = snapshot();
-    dispose = pharmacyRouteSuggestions(suggestions, {date, staff: Number(select.value), current,
-      locate: (key, proposedDay) => {
-        if (!current()) return;
-        if (proposedDay !== date) return changeScheduleDay(proposedDay, {locateTarget: key});
-        return leaveEditors(suggestions, () => openLocation(key), {current});
-      }});
+    dispose = pharmacyRouteSuggestions(suggestions, {date, staff: Number(select.value), current: snapshot()});
   });
-  function openLocation(key) {
-    select.value = ""; requestedStaff = null; population.value = "patients"; filter.value = "all";
-    return load("", key);
-  }
   function switchView(auto) {
     normal.hidden = auto;
     suggestions.hidden = !auto;
@@ -348,29 +357,20 @@ function routeCard(date, locateTarget = "") {
     close(); selected = key; draw();
     const live = snapshot(), id = ++inquiry, current = () => live() && inquiry === id;
     for (const button of list.querySelectorAll(".map-target")) button.setAttribute("aria-pressed", String(button.dataset.key === key));
-    detail.replaceChildren(el("p", "訪問先を確認しています…", "hc-quiet", {role: "status"}));
     try {
-      const place = await hcPost("route.location", {...params(), target: key}, {quiet: true});
-      if (!current()) return;
-      const pane = visitPlaceEditor(place, {
+      await openVisitLocation(detail, {...params(), target: key}, {
+        current,
         close: () => {
           close();
           [...list.querySelectorAll(".map-target")].find(b => b.dataset.key === key)?.focus();
         },
         preview: point => {proposed = point; draw();},
         picking: fn => {drawing?.edit(fn); if (fn) map.scrollIntoView?.({block: "nearest"});},
-        save: async values => {
-          if (!current()) return;
-          try {
-            await hcPost("route.location.save", {...params(), ...values}, {quiet: true, verify: data => data.ok === true});
-            if (current()) await load(values.purpose === "withdrawn" ? "位置の登録を取り消しました。" : "位置を登録しました。");
-          } catch (error) {if (current()) showError(error);}
-        }
+        saved: load, failed: showError
       });
-      detail.replaceChildren(pane); pane.focus({preventScroll: true}); pane.scrollIntoView?.({block: "nearest"});
     } catch (error) {if (current()) {close(); showError(error);}}
   }
-  async function load(message = "", target = "") {
+  async function load(message = "") {
     clear();
     if (!panel.open) return;
     if (!hc.actor) {status.textContent = HC_ERRORS.actor_required; return;}
@@ -391,13 +391,6 @@ function routeCard(date, locateTarget = "") {
       status.textContent = message + `${data.items.length}地点　位置確認済み ${available}　要確認 ${data.items.length - available}　` + state;
       drawing = visitDrawing(map, data, choose);
       renderList(); sync();
-      if (target) {
-        if (data.items.some(item => item.key === target)) await choose(target);
-        else {
-          status.textContent = "この日の訪問先を確認できません。対象日と患者の範囲を確認してください。";
-          panel.scrollIntoView?.({block: "nearest"});
-        }
-      }
     } catch (error) {if (current()) showError(error);}
   }
   let serial = 0;
@@ -468,11 +461,6 @@ function routeCard(date, locateTarget = "") {
         if (!panel.isConnected) {detached = true; unsubscribe(); clear();}
       });
       listener.observe(document.body, {childList: true, subtree: true});
-    }
-    if (locateTarget) {
-      const key = locateTarget;
-      locateTarget = "";
-      return openLocation(key);
     }
     return load();
   };
