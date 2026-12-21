@@ -208,7 +208,10 @@ class LedgerSemanticSourcesMixin:
         bump_inference_analysis_epoch_tx(self.db, project_id)
 
     def _invalidate_thread_projections(self, project_id: int, root: int,
-                                       *, invalidated_roots: set | None = None, source_changed=True):
+                                       *, invalidated_roots: set | None = None, source_changed=True,
+                                       keep=()):
+        """Invalidate the thread's published projections; ``keep`` names posts left valid
+        (a generation-only replay's kept posts, _kept_projection_posts)."""
         from inference_version import current_meta_pred
         key = (project_id, root)
         source_key = ('source', project_id, root)
@@ -223,7 +226,8 @@ class LedgerSemanticSourcesMixin:
                 AND json_extract(meta,'$.invalidated') IS NOT 1
                 AND message_id IN (SELECT message_id FROM messages
                   WHERE project_id=? AND (message_id=? OR parent_id=?))
-            """, (project_id, project_id, root, root)).rowcount
+                AND message_id NOT IN (SELECT value FROM json_each(?))
+            """, (project_id, project_id, root, root, json.dumps(sorted(keep)))).rowcount
         if source_dirty:
             self.bump_inference_source_epoch_tx()
             if invalidated_roots is not None:
@@ -543,8 +547,32 @@ class LedgerSemanticSourcesMixin:
         if change.input_changed:
             self._invalidate_thread_projections(
                 intent.project_id, root, invalidated_roots=invalidated_roots,
-                source_changed=change.source_changed and intent.execution is None)
+                source_changed=change.source_changed and intent.execution is None,
+                keep=self._kept_projection_posts(intent.project_id, root, payload.get("summary_redo_targets")))
         self._write_reseed_tx(intent.now, existing, payload, change)
+
+    def _kept_projection_posts(self, project_id, root, redo):
+        """Thread posts whose projections a generation-only replay leaves valid.
+
+        Only a narrowed replay (``redo`` is its summary_redo_targets) keeps any:
+        the posts it does not redo whose newest summary is of an earlier summary
+        meaning generation, the pairs the executor may reuse as is. Their input
+        did not move, and the send gate still verifies each projection against
+        its audited document and source binding before a pair is reused; any
+        other post is invalidated as before."""
+        if not isinstance(redo, list):
+            return ()
+        import semantic_summary_chunks
+        kept = []
+        for row in self.db.execute(
+                "SELECT m.message_id,(SELECT a.meta FROM artifacts a WHERE a.kind='semantic_summary' "
+                "AND a.project_id=m.project_id AND a.message_id=m.message_id "
+                "ORDER BY a.artifact_id DESC LIMIT 1) AS meta FROM messages m "
+                "WHERE m.project_id=? AND (m.message_id=? OR m.parent_id=?)", (project_id, root, root)):
+            meta = loads_dict(row["meta"]) if row["meta"] is not None else None
+            if row["message_id"] not in redo and meta is not None and not semantic_summary_chunks.row_current(meta):
+                kept.append(row["message_id"])
+        return kept
 
     def _write_reseed_tx(self, now, existing, payload, change):
         """Reset attempts for new inputs and retain a capped retry on identical inputs."""

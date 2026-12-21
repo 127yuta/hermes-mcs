@@ -309,27 +309,36 @@ def _pair_rows(store, mid):
                             (mid,)).fetchall()
 
 
-def test_a_generation_only_replay_redoes_the_recent_replies_and_keeps_the_older_parent(store, monkeypatch):
-    """#1241: the job covers the whole thread, but a generation-only replay
-    redoes only the posts it names; the older parent's audited pair stays as is."""
+def _thread_with_an_older_parent(store, cfg):
+    """A finished generation-1 thread: a parent three hours old and two newer replies."""
     from datetime import datetime, timedelta
-    import semantic_qc
     from semantic_testkit import _message
     from site_time import JST
-    cfg = _cfg(loop_mode="off")
-    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
     parent_at = (datetime.now(JST) - timedelta(hours=3)).isoformat()
     store.save_messages([_message(1, body="合成の親投稿です。", posted_at=parent_at),
                          _message(2, parent=1, body="合成の返信その一です。"),
                          _message(3, parent=1, body="合成の返信その二です。")], project_id=1, semantic=True)
     _drain(store, cfg)
     assert _job(store)["state"] == "done"
+
+
+def _bump_with_a_two_hour_window(monkeypatch):
+    """Generation 2, with the parent outside a two-hour QC window and both replies inside."""
+    import semantic_qc
+    monkeypatch.setattr(semantic_qc, "QC_REALTIME_MAX_AGE_S", 2 * 3600)
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+
+
+def test_a_generation_only_replay_redoes_the_recent_replies_and_keeps_the_older_parent(store, monkeypatch):
+    """#1241: the job covers the whole thread, but a generation-only replay
+    redoes only the posts it names; the older parent's audited pair stays as is."""
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _thread_with_an_older_parent(store, cfg)
     parent_pair = _pair_rows(store, 1)
     assert parent_pair and all(semantic_summary_chunks.META_KEY not in json.loads(row["meta"])
                                for row in parent_pair)
-    # the parent (three hours old) falls outside a two-hour QC window; both replies are inside
-    monkeypatch.setattr(semantic_qc, "QC_REALTIME_MAX_AGE_S", 2 * 3600)
-    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    _bump_with_a_two_hour_window(monkeypatch)
     _settle(store, cfg)
     payload = json.loads(_job(store)["payload"])
     assert _job(store)["state"] == "pending" and sorted(payload["targets"]) == [1, 2, 3]
@@ -345,6 +354,24 @@ def test_a_generation_only_replay_redoes_the_recent_replies_and_keeps_the_older_
     # the kept parent is not queued again
     _settle(store, cfg)
     assert _job(store)["state"] == "done"
+
+
+def test_a_generation_only_replay_keeps_the_kept_posts_projections(store, monkeypatch):
+    """The send gate needs a valid canonical projection to reuse a PASS pair:
+    re-binding the job must not invalidate the projection of a post it keeps."""
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _thread_with_an_older_parent(store, cfg)
+    for mid in (1, 2, 3):
+        store.artifact_add("canonical_projection", "{}", project_id=1, message_id=mid,
+                           meta={VERSION_KEY: CURRENT_VERSION, "fingerprint": "synthetic"})
+    _bump_with_a_two_hour_window(monkeypatch)
+    _settle(store, cfg)
+    assert json.loads(_job(store)["payload"])["summary_redo_targets"] == [2, 3]
+    invalidated = dict(store.db.execute(
+        "SELECT message_id,json_extract(meta,'$.invalidated') IS 1 FROM artifacts "
+        "WHERE kind='canonical_projection' AND project_id=1").fetchall())
+    assert invalidated == {1: 0, 2: 1, 3: 1}
 
 
 def test_an_arrival_onto_a_narrowed_replay_redoes_every_target(store, monkeypatch):
