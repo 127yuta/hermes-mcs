@@ -507,11 +507,14 @@ def _prepare_due_work(ledger, scfg, policy, lane, jev_client, result, out):
 
 
 class _ExecutionRepair:
-    """Evaluate at most one outdated execution per pass, under its job lock.
+    """Re-bind each selected outdated execution under its job lock until the pass deadline.
 
-    Even an error, rollback or read-only classification uses the allowance.
-    A row replaced before classification does not. Other stale roots wait on
-    the bounded hold cursor so current work keeps its slots.
+    Each re-bind is reprocess_job's own short fenced transaction, and the
+    re-bound row is then served like any current job in the same slot. A
+    stale root selected after the pass deadline waits on the bounded hold
+    cursor. A row replaced before classification is held too, never
+    re-bound under another input. (Until 2026-12 one re-bind per pass left
+    a large archived backlog waiting a pass per row.)
     """
 
     def __init__(self, ledger, cfg, cfg_path, deadline, result):
@@ -520,7 +523,6 @@ class _ExecutionRepair:
         self.cfg_path = cfg_path
         self.deadline = deadline
         self.result = result
-        self.attempted = False
 
     @staticmethod
     def _stale(job, scfg):
@@ -532,7 +534,7 @@ class _ExecutionRepair:
         """Return the row to use and its hold reason, if any. A vanished row is skipped."""
         if not self._stale(job, scfg):
             return job, None
-        if self.attempted:
+        if time.monotonic() >= self.deadline:
             return job, 'semantic_repair_deferred'
         fresh = _reload_job(self.ledger, job['job_id'])
         if fresh is None:
@@ -543,7 +545,6 @@ class _ExecutionRepair:
                 return fresh, 'semantic_repair_deferred'
             return fresh, None
 
-        self.attempted = True
         try:
             repair = reprocess_job(self.ledger, self.cfg, dict(fresh),
                                    deadline=self.deadline, cfg_path=self.cfg_path)
