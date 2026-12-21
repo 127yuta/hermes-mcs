@@ -302,16 +302,13 @@ def _fetch_row(db, task_id):
 
 
 def _require_visible_task(db, row, allowed_projects):
-    """The task as the lists show it, else ``not_found``: a restricted launch reaches a task in one of its rooms,
-    or a task without a room whose patient is in scope or that names no patient (``project_scope_sql``, #1206)."""
+    """Require both non-null references to be visible, as in ``project_scope_sql`` (#1206)."""
     if row is None:
         raise ValueError("not_found")
     if allowed_projects is not None:
-        if row["project_id"] is not None:
-            visible = row["project_id"] in allowed_projects
-        else:
-            visible = row["patient_id"] is None or homecare_links.patient_in_scope(db, row["patient_id"], allowed_projects)
-        if not visible:
+        if row["project_id"] is not None and row["project_id"] not in allowed_projects:
+            raise ValueError("not_found")
+        if row["patient_id"] is not None and not homecare_links.patient_in_scope(db, row["patient_id"], allowed_projects):
             raise ValueError("not_found")
     return row
 
@@ -380,7 +377,10 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         if src is None:
             bad.append("source_message_id")
         else:
-            if visit_row is not None and src["patient_id"] not in (None, visit_row["patient_id"]):
+            if ((visit_row is not None and src["patient_id"] not in (None, visit_row["patient_id"]))
+                    or (patient_id is not None and src["patient_id"] not in (None, patient_id))
+                    or (project_id is not None and src["project_id"] not in (None, project_id))
+                    or (mcs_message_id is not None and src["mcs_message_id"] not in (None, mcs_message_id))):
                 bad.append("source_message_id")
             if patient_id is None:
                 patient_id = src["patient_id"]

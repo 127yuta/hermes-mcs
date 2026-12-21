@@ -1,0 +1,7 @@
+{
+  "category": "security",
+  "title": "部屋を別の患者に対応付けた後の連絡・通知・タスクの表示を修正",
+  "summary": "部屋を指定したケアボードでは、以前の患者が起動範囲から外れると、その患者の連絡・タスク・通知は表示も操作もできなくなります。元の連絡と患者や部屋が異なるタスクの登録を防ぎ、患者が一致しない返信も表示対象から除きます。",
+  "upgrade": "追加操作は不要です。既存の記録は削除しません。",
+  "refs": ["mcs/homecare/core/homecare_notifications.py", "mcs/homecare/core/homecare_tasks.py"]
+}

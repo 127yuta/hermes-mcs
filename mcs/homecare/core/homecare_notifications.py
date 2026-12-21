@@ -115,14 +115,14 @@ def project_scope_sql(db, column, allowed_projects):
     if allowed_projects is None:
         return "1=1", ()
     patient_column = column[: -len("project_id")] + "patient_id"
-    inside, patient_args = homecare_links.patients_clause(
-        homecare_links.in_scope_patient_ids(db, allowed_projects), patient_column)
-    unscoped = f"({column} IS NULL AND ({patient_column} IS NULL OR {inside.strip().removeprefix('AND ')}))"
-    allowed = sorted(pid for pid in allowed_projects if positive(pid))
-    if not allowed:
-        return unscoped, patient_args
-    marks, params = in_values(allowed)
-    return f"({unscoped} OR {column} IN ({marks}))", (*patient_args, *params)
+    # A room can be reassigned. Its old rows still name the former patient.
+    patients, patient_args = in_values(sorted(homecare_links.in_scope_patient_ids(db, allowed_projects)))
+    rooms, room_args = in_values(sorted(pid for pid in allowed_projects if positive(pid)))
+    return (
+        f"(({column} IS NULL OR {column} IN ({rooms})) "
+        f"AND ({patient_column} IS NULL OR {patient_column} IN ({patients})))",
+        (*room_args, *patient_args),
+    )
 
 
 def visible_threads_sql(db, actor, allowed_projects, *, alias="m"):
@@ -137,8 +137,9 @@ def visible_threads_sql(db, actor, allowed_projects, *, alias="m"):
 
 
 def same_thread_scope_sql(message, root):
-    """Require the project and channel inherited at creation, including an unscoped project."""
-    return f"{message}.project_id IS {root}.project_id AND {message}.channel={root}.channel"
+    """Require the room, patient and channel inherited at creation, including null references."""
+    return (f"{message}.project_id IS {root}.project_id AND {message}.patient_id IS {root}.patient_id "
+            f"AND {message}.channel={root}.channel")
 
 
 def message_reference_sql(db, actor, allowed_projects, message_ids):
@@ -185,6 +186,7 @@ def resolve_patient_and_project(db, patient_id, project_id, allowed_projects=Non
         project_id = next((row["project_id"] for row in homecare_links.current_rows(db, patient_id=patient_id)
                            if row["kind"] == "patient_room"
                            and (allowed_projects is None or row["project_id"] in allowed_projects)), None)
+    homecare_links.require_patient_scope(db, patient_id, allowed_projects)
     return patient_id, project_id
 
 
