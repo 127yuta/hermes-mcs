@@ -165,3 +165,30 @@ def test_monthly_preserves_schedule_and_overnight_actual_times(world, planned):
     visit, = monthly.review(db, REGISTRY, day[:7])["patients"][0]["visits"]
     assert visit["start_time"] == planned
     assert {key: visit[key] for key in actual} == actual
+
+
+def test_errands_are_counted_apart_from_visits_but_stay_in_the_list_and_the_confirmation(world):
+    db, actor, pid = world
+    day = homecare_visits.site_today()
+
+    def book(kind, status, start_time):
+        return homecare_visits.create(db, REGISTRY, {
+            "patient_id": pid, "staff_id": actor, "kind": kind, "visit_date": day, "start_time": start_time,
+            "status": status}, actor=actor)
+
+    book("pharmacy.home_visit", "done", "09:00")
+    before = monthly.review(db, REGISTRY, day[:7])
+    assert before["tallies"]["tasks"] == {"planned": 0, "done": 0, "cancelled": 0}
+    monthly.mark_reviewed(db, day[:7], before["hash"], actor=actor)
+    book("pharmacy.task.collection", "done", "11:00")
+    book("pharmacy.task.collection", "planned", "12:00")
+    book("pharmacy.task.contract", "cancelled", "13:00")
+
+    after = monthly.review(db, REGISTRY, day[:7])
+    entry, = after["patients"]
+    assert (entry["done"], entry["planned"], entry["cancelled"]) == (1, 0, 0)
+    assert after["ledger_split"] == before["ledger_split"]
+    assert after["tallies"] == {**before["tallies"], "tasks": {"planned": 1, "done": 1, "cancelled": 1}}
+    assert len(entry["visits"]) == 4
+    assert [a["code"] for a in after["anomalies"]] == ["same_day_overlap", "same_day_overlap"]
+    assert after["changed_since_review"], "用件の変更でも確認済みの月は確認し直しになる"

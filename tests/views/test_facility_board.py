@@ -403,6 +403,8 @@ def test_facility_next_visit_needs_no_individual_mcs_room(tmp_path):
             for day, status in (("2026-11-02", "planned"), (TODAY, "cancelled"), ("2026-12-01", "planned")):
                 db.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
                            "VALUES(?, 'core.visit', ?, ?, '', 1, 1)", (person, day, status))
+            db.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
+                       "VALUES(?, 'pharmacy.task.collection', ?, 'planned', '', 1, 1)", (person, TODAY))
         found = facility_board.facility_board(view, db, facility, None, now=NOW)
         [row] = found["items"]
         assert row["next_visit"] == "2026-12-01" and row["waiting"] is None and row["state"] == "unlinked"

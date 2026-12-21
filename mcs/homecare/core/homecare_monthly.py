@@ -18,7 +18,8 @@ _FINGERPRINT = re.compile(r"[0-9a-f]{24}")
 def review(db, registry, year_month):
     """One month's visits: per-patient rows, anomalies first, the tallies, and home/facility split.
 
-    All fact, no billing judgment."""
+    The rows, anomalies and confirmation hash cover errands too; every visit count leaves them out and
+    ``tallies.tasks`` counts them by status. All fact, no billing judgment."""
     start, end = records.month_bounds(year_month)
     rows = [dict(row) for row in db.execute(
         "SELECT v.*,p.name AS patient_name,s.name AS staff_name FROM visits v "
@@ -53,10 +54,17 @@ def review(db, registry, year_month):
             seen[key] = row
 
     patients = {}
+    tasks = dict.fromkeys(visits.STATUSES, 0)
+    done = []
     for row in rows:
         entry = patients.setdefault(row["patient_id"], {"patient_id": row["patient_id"], "name": row["patient_name"],
                                                         "planned": 0, "done": 0, "cancelled": 0, "visits": []})
-        entry[row["status"]] += 1
+        if visits.is_task(row["kind"]):
+            tasks[row["status"]] += 1
+        else:
+            entry[row["status"]] += 1
+            if row["status"] == "done":
+                done.append(row)
         entry["visits"].append({"visit_id": row["visit_id"], "date": row["visit_date"], "status": row["status"],
                                 "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
                                 "staff": row["staff_name"] or "未定", "staff_id": row["staff_id"],
@@ -65,9 +73,7 @@ def review(db, registry, year_month):
 
     staff_counts, staff_names = {}, {}
     by_week, by_kind = {}, {}
-    for row in rows:
-        if row["status"] != "done":
-            continue
+    for row in done:
         staff_key = row["staff_id"]
         staff_counts[staff_key] = staff_counts.get(staff_key, 0) + 1
         staff_names[staff_key] = row["staff_name"] or "未定"
@@ -104,9 +110,7 @@ def review(db, registry, year_month):
                            (end, start)):
         stays.setdefault(stay["patient_id"], []).append((stay["started_on"], stay["ended_on"]))
     home, facility = 0, 0
-    for row in rows:
-        if row["status"] != "done":
-            continue
+    for row in done:
         if any(first <= row["visit_date"] <= last for first, last in stays.get(row["patient_id"], ())):
             facility += 1
         else:
@@ -117,7 +121,8 @@ def review(db, registry, year_month):
     mark = db.execute("SELECT hash,created_at FROM monthly_review_marks WHERE month=?", (year_month,)).fetchone()
     report = {"month": year_month, "patients": sorted(patients.values(), key=lambda entry: (entry["name"], entry["patient_id"])),
             "anomalies": anomalies,
-            "tallies": {"by_staff": by_staff, "by_staff_detail": by_staff_detail, "by_week": by_week, "by_kind": by_kind},
+            "tallies": {"by_staff": by_staff, "by_staff_detail": by_staff_detail, "by_week": by_week, "by_kind": by_kind,
+                        "tasks": tasks},
             "ledger_split": {"home": home, "facility": facility, "note": "台帳の区分"},
             "hash": fingerprint,
             "reviewed": bool(mark and mark["hash"] == fingerprint),

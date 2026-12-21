@@ -112,10 +112,12 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
             add_mark(day_marks, row["kind"], row["count"], refs)
     next_visits, upcoming = {}, {}
     if homecare_db is not None:
+        import homecare_visits
         # An unlinked resident can have a scheduled visit even when there are no MCS rooms.
+        # An errand is not the next care visit; the day marks below still show every planned stop.
         for patient_id, visit_date in homecare_db.execute(
-                """SELECT patient_id,MIN(visit_date) FROM visits
-                   WHERE visit_date>=? AND status='planned' GROUP BY patient_id""", (days[-1],)):
+                f"""SELECT patient_id,MIN(visit_date) FROM {homecare_visits.CARE_VISITS}
+                    WHERE visit_date>=? AND status='planned' GROUP BY patient_id""", (days[-1],)):
             if patient_ids is None or patient_id in patient_ids:
                 upcoming[patient_id] = visit_date
     if homecare_db is not None and patients:

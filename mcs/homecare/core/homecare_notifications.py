@@ -97,7 +97,7 @@ def _clip(text, limit):
 
 def message_preview(heading, body, *, author_name, patient_name, channel, needs_resolution):
     """Build the full text before the notification limits are applied."""
-    prefix = f"【{patient_name}】" if patient_name else ("【個別】" if channel == "direct" else "【テナント内連絡】")
+    prefix = f"【{patient_name}】" if patient_name else ("【個別】" if channel == "direct" else "【事業所内の連絡】")
     if needs_resolution:
         prefix = f"【要返答】{prefix}"
     title = f"{prefix}{heading}" if heading else f"{prefix}{author_name}からの連絡"

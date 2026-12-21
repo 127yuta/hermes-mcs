@@ -27545,6 +27545,28 @@ async function checkPrescriptionNoCrossPatientCopy() {
   } finally {h.restore();}
 }
 
+async function checkMonthlyErrandCount() {
+  const run = code => vm.runInContext(code, sandbox), savedApi = sandbox.api;
+  const review = tasks => ({month: "2026-11", revision: "r", hash: "h", reviewed: false, changed_since_review: false,
+    anomalies: [], ledger_split: {home: 1, facility: 0}, tallies: {by_kind: {"定期の訪問": 1}, by_week: {}, tasks},
+    patients: [{patient_id: 1, name: "合成 花子", planned: 0, done: 1, cancelled: 0, visits: []}]});
+  const show = async tasks => {
+    sandbox.api = async kind => {assert.equal(kind, "hc/monthly-review"); return {review: review(tasks)};};
+    const box = run('monthReview("2026-11", () => {})');
+    document.getElementById("panel-view").replaceChildren(box);
+    await new Promise(resolve => setImmediate(resolve));
+    return content(box);
+  };
+  try {
+    const mixed = await show({planned: 2, done: 3, cancelled: 1});
+    assert.match(mixed, /実施 1件・予定 0件・中止 0件/);
+    assert.match(mixed, /集金・契約などの用件　実施 3件・予定 2件・中止 1件（訪問の件数には含みません）/);
+    assert.doesNotMatch(await show({planned: 0, done: 0, cancelled: 0}), /用件/, "no line without errands");
+  } finally {
+    sandbox.api = savedApi;
+  }
+}
+
 // The chat wave-0 checks (A4-1〜A4-7) run through collectCheck: a failure prints its name at once
 // and is collected, the later checks still run, and main() fails the whole run at its end when
 // any was collected. The earlier checks keep their plain awaits.
@@ -27660,6 +27682,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsAddKeepsNext", checkUsagePresetsAddKeepsNext);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsOldImportQuiet", checkUsagePresetsOldImportQuiet);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsReviewConcurrentEdit", checkUsagePresetsReviewConcurrentEdit);
+  await collectCheck("errands beside the month counts", checkMonthlyErrandCount);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");

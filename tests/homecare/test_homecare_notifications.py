@@ -2627,3 +2627,81 @@ def test_request_repeat_emit_rechecks_recipients(db):
     reached = db.execute(
         "SELECT recipient_staff_id FROM staff_notifications WHERE notification_id=?", (created[0],)).fetchone()
     assert reached["recipient_staff_id"] == s3
+
+
+def test_a_notice_without_a_patient_uses_the_name_shown_on_the_screen(db):
+    author, me, _other, pid = _setup_tenant(db)
+    for values in ({}, {"channel": "patient", "patient_id": pid}, {"channel": "direct", "mentions": [me]}):
+        homecare_messages.create(db, {"title": "合成の件名", "body": "合成の本文", **values}, actor=author)
+    titles = [n["title"] for n in homecare_notifications.listing(db, actor=me, sort="oldest")["items"]]
+    assert titles == ["【事業所内の連絡】合成の件名", "【合成患者1】合成の件名", "【個別】合成の件名"]
+
+
+def _emitted(monkeypatch, write):
+    """The rows a task write hands to the notification store, as (recipient, category, severity, title, summary, key)."""
+    calls = []
+    emit = homecare_notifications.emit_tx
+
+    def record(db, **values):
+        ids = emit(db, **values)
+        if ids:
+            assert values["entity_type"] == "tenant_task" and values["created_at"] is not None
+            calls.append((sorted(homecare_notifications.delivered_recipients(db, ids)), values["category"],
+                          values["severity"], values["title"], values["summary"], values["dedupe_key"]))
+        return ids
+
+    with monkeypatch.context() as patch:
+        patch.setattr(homecare_notifications, "emit_tx", record)
+        result = write()
+    return result, calls
+
+
+def test_task_notices_keep_their_recipients_wording_and_keys(db, monkeypatch):
+    monkeypatch.setattr(homecare_tasks, "_site_observation", lambda: ("2027-01-13", "12:00"))
+    s1, s2, s3, pid = _setup_tenant(db)
+    values = {"title": "合成の確認", "detail": "@合成職員C 確認", "patient_id": pid, "priority": "high",
+              "assignee_staff_id": s2, "due_date": "2027-01-14", "due_time": "09:30"}
+    task, sent = _emitted(monkeypatch, lambda: homecare_tasks.create(db, values, actor=s1))
+    tid, heading = task["task_id"], "【合成患者1】合成の確認"
+    assert sent == [
+        ([s2], "task_assigned", "important", f"タスク割当: {heading}",
+         "期限: 2027-01-14 09:30 / 依頼者: 合成管理者A（優先度: 高）", f"task_assign:{tid}:v1:{s2}"),
+        ([s3], "mention", "important", f"タスクでメンション: {heading}",
+         "合成管理者A: @合成職員C 確認", f"task_detail:{tid}:v1:mention")]
+
+    def update(actor, **changes):
+        nonlocal task
+        task, rows = _emitted(monkeypatch, lambda: homecare_tasks.update(
+            db, tid, {"version": task["version"], **changes}, actor=actor))
+        return rows
+
+    assert update(s1, assignee_staff_id=s3) == [
+        ([s3], "task_assigned", "important", f"タスク担当割当: {heading}",
+         "合成管理者Aが担当に設定しました（状態: 未着手）", f"task_assign:{tid}:v2:{s3}"),
+        ([s2], "task_updated", "normal", f"タスク担当変更: {heading}",
+         "合成管理者Aが担当を合成職員Cへ変更しました（状態: 未着手）", f"task_unassign:{tid}:v2:{s2}")]
+    assert update(s1, priority="urgent") == [
+        ([s3], "task_updated", "urgent", f"タスク更新: {heading}",
+         "合成管理者Aが更新（状態: 未着手 / 優先度: 緊急）", f"task_update:{tid}:v3")]
+    assert update(s1, detail="@合成職員B 追加") == [
+        ([s2], "mention", "urgent", f"タスクでメンション: {heading}",
+         "合成管理者A: @合成職員B 追加", f"task_detail:{tid}:v4:mention")]
+    assert update(s3, status="done", completion_note="済み") == [
+        ([s1], "task_completed", "info", f"タスク完了: {heading}",
+         "合成職員Cが完了にしました / メモ: 済み", f"task_done:{tid}:v5")]
+
+
+def test_unassigned_task_notices_come_from_one_form_on_write_and_on_the_timer(db, monkeypatch):
+    monkeypatch.setattr(homecare_tasks, "_site_observation", lambda: ("2027-01-13", "12:00"))
+    s1, s2, s3, _pid = _setup_tenant(db)
+    task, sent = _emitted(monkeypatch, lambda: homecare_tasks.create(
+        db, {"title": "合成の確認", "priority": "urgent", "due_date": "2027-01-12"}, actor=s1))
+    tid = task["task_id"]
+    # Nobody is on duty, and the only administrator wrote the task.
+    assert sent == [([s2, s3], "task_assigned", "urgent", "未割当タスク（緊急）: 合成の確認",
+                     "期限: 2027-01-12 / 依頼者: 合成管理者A。担当できる職員が引き受けてください。",
+                     f"task_unassigned:{tid}:v1")]
+    count, sent = _emitted(monkeypatch, lambda: homecare_tasks.sync_overdue_unassigned(db))
+    assert count == 1 and sent == [
+        ([s1], "task_overdue", "urgent", "期限超過（未割当）: 合成の確認",
+         "期限 2027-01-12 を過ぎています。担当できる職員へ割り当ててください。", f"task_overdue:{tid}:2027-01-13")]
