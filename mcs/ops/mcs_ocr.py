@@ -52,6 +52,10 @@ def _drain(ledger, cfg, generation, deadline, *, live_config, retry_failed_befor
     reasons, observed = {}, {}
     result = _drain_stages(ledger, cfg, generation, deadline, reasons, observed,
                            live_config=live_config, retry_failed_before=retry_failed_before)
+    # The stages advance independently. A later OCR wait or restart must
+    # not erase a local exception when stage_error_types is stripped.
+    if result.get('stage_error_types') and result.get('reason') not in ('config_invalid', 'disabled'):
+        result['reason'] = 'local_processing_failed'
     if result.get('local_deferred', 0) > 0:
         result['local_deferred_reasons'] = attachment_inference_deferral.normalize(
             reasons, result['local_deferred'])
@@ -205,7 +209,8 @@ def _awaiting_initial_collection():
 def _defer_publish(result, outcome):
     """Record a deferred snapshot publish after saved pages. A processing failure of the
     same pass stays the reason: the publish wait must not hide it from the health verdict."""
-    if result.get('reason') == 'local_processing_failed':
+    if (result.get('reason') not in attachment_inference_deferral.WAITING_REASONS
+            and not attachment_inference_deferral.writer_fence_wait(result)):
         return
     result['reason'] = 'snapshot_deferred'
     result['snapshot_publish'] = outcome
@@ -289,7 +294,8 @@ def run(cfg=None, *, retry_errors=False):
             else:
                 try:
                     if writer_lock.updater_state() != generation:
-                        result['reason'] = 'writer_blocked'
+                        if result.get('reason') in attachment_inference_deferral.WAITING_REASONS:
+                            result['reason'] = 'writer_blocked'
                     else:
                         import maintenance
                         # 保存した頁は ledger に公開待ちの印（snapshot_dirty）を残しているので、

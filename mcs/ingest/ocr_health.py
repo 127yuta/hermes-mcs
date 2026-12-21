@@ -359,7 +359,7 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
     if now - value["at"] > freshness_deadline(cfg):
         return {**detail, "state": "unknown", "reason": "attachment_ocr_status_stale"}
     # restart_yield: the drain stopped between items for a gateway restart.
-    waiting_reasons = (None, "busy", "writer_busy", "snapshot_deferred", "memory_deferred", "restart_yield")
+    waiting_reasons = attachment_inference_deferral.WAITING_REASONS
     active_unacknowledged = value.get('unacknowledged_pending_failed', value.get('pending_failed', 0)) - value.get('policy_rejected_unacknowledged', 0)
     acknowledged_failures = ((value.get('acknowledged_exhausted', 0) > 0
                               or value.get('policy_rejected_failed', 0) > 0)
@@ -378,12 +378,9 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
             return {**detail, 'state': 'failed', 'reason': ('attachment_ocr_policy_excluded' if policy_detail
                     else 'attachment_ocr_acknowledged_gap'),
                     'alert_required': False}
-    writer_fence_wait = (reason == "writer_blocked" and writer_detail
-                         and writer_detail["writer_reason"] == "source_generation_changed"
-                         and writer_detail["writer_stage"] == "generation_fence")
     if (value.get("failed", 0)
             or value.get("pending_failed", 0) and not acknowledged_failures
-            or reason not in waiting_reasons and not writer_fence_wait):
+            or reason not in waiting_reasons and not attachment_inference_deferral.writer_fence_wait(value)):
         return {**detail, "state": "failed", "reason": "attachment_ocr_processing_failed"}
     if value.get("paid_recovery_pending") is True:
         return {**detail, "state": "deferred", "reason": "attachment_ocr_accounting_deferred"}
