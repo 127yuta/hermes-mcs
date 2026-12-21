@@ -1088,6 +1088,21 @@ async function checkDisplayGaps() {
     assert.equal(probed[1][1], '"g.synthetic"', "the next probe sends the shown generation's validator");
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
+  // A newer generation held back while the reader is in older posts: a later failed collection still
+  // reaches the band, and the shown generation and its data times stay as they are.
+  {
+    sandbox.fetch = async () => ({ok: true, status: 200, headers: {get: () => null},
+      json: async () => ({generation_id: "g3", generated_at: 1797000600,
+        pipeline: {collection_state: "failed", run_state: "failed", run_at: 1797000700,
+                   collected_at: 1797000500, analysis_state: "ok"}})});
+    run('state.pipeline = {collection_state: "ok", collected_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
+    await run("generationProbe()");
+    assert.equal(run("state.generation"), "g", "the held-back generation is not adopted");
+    assert.equal(byId("pipeline-band").hidden, false, "the failure reaches the band over a held-back generation");
+    assert.match(byId("pipeline-band").textContent, /MCSの取得に失敗しています/);
+    assert.equal(run("state.pipeline.collected_at"), 1797000000, "the shown data's times stay those of the shown generation");
+    run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
+  }
   sandbox.fetch = () => new Promise(() => {});
   // F4: a context item opens the full record at its group, by keyboard or touch.
   run("state.project = 101");

@@ -346,6 +346,15 @@ async function generationProbe() {
       state.pipeline = data.pipeline;
       syncPipelineBand();
     }
+  } else if (asked && data.generation_id !== asked && state.generation === asked && state.pipeline
+             && data.pipeline && typeof data.pipeline === "object"
+             && (data.pipeline.collection_state === "failed" || state.pipeline.collection_state === "failed")) {
+    // A newer generation is held back (the reader is in older posts) and the collector failed or recovered
+    // since: the collector's state is current whatever generation is shown, so the band follows it. The
+    // shown data's own facts (times, rooms, analysis) stay those of the shown generation until adopted.
+    const {collection_state, run_state, run_at} = data.pipeline;
+    state.pipeline = {...state.pipeline, collection_state, run_state, run_at};
+    syncPipelineBand();
   }
   return data;
 }
