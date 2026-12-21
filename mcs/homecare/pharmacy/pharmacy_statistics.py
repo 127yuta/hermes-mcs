@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from datetime import date
 import json
 
+from homecare_visits import CARE_VISITS
 from snapshot_access import table_exists
 
 _COOP_TABLES = ("pharmacy_cooperation_enrollments", "pharmacy_cooperation_cases")
@@ -115,7 +116,7 @@ def confirmed_records_by_staff(db, r, cohort, cohort_args):
         return None
     return Counter(dict(db.execute(
         "SELECT v.staff_id, COUNT(*) FROM pharmacy_visit_records pr "
-        "JOIN visits v ON v.visit_id=pr.visit_id "
+        f"JOIN {CARE_VISITS} v ON v.visit_id=pr.visit_id "
         "WHERE pr.status='confirmed' AND v.status='done' "
         "AND v.visit_date BETWEEN ? AND ?" + cohort + " GROUP BY v.staff_id",
         [r.start.isoformat(), r.end.isoformat(), *cohort_args]).fetchall()))
@@ -132,7 +133,7 @@ def documents(r, db, done, cohort, cohort_args):
     leftover = 0
     for rid, vid, state, at, lo_text, lo_none in db.execute(
             "SELECT pr.record_id,pr.visit_id,pr.status,pr.confirmed_at,pr.leftover,pr.leftover_none "
-            "FROM pharmacy_visit_records pr JOIN visits v ON v.visit_id=pr.visit_id" + base_where,
+            f"FROM pharmacy_visit_records pr JOIN {CARE_VISITS} v ON v.visit_id=pr.visit_id" + base_where,
             base_args):
         if vid in done:
             records[rid] = (done[vid], state, at)
@@ -145,7 +146,7 @@ def documents(r, db, done, cohort, cohort_args):
         rid for rid, in db.execute(
             "SELECT rev.record_id FROM pharmacy_visit_record_revisions rev "
             "JOIN pharmacy_visit_records pr ON pr.record_id=rev.record_id "
-            "JOIN visits v ON v.visit_id=pr.visit_id" + base_where,
+            f"JOIN {CARE_VISITS} v ON v.visit_id=pr.visit_id" + base_where,
             base_args)
         if rid in records
     ]
@@ -164,7 +165,7 @@ def documents(r, db, done, cohort, cohort_args):
             "SELECT rep.record_id,rep.recipient_kind,rep.status,rep.provided_on "
             "FROM pharmacy_reports rep "
             "JOIN pharmacy_visit_records pr ON pr.record_id=rep.record_id "
-            "JOIN visits v ON v.visit_id=pr.visit_id" + base_where,
+            f"JOIN {CARE_VISITS} v ON v.visit_id=pr.visit_id" + base_where,
             base_args):
         if rid not in records:
             continue
@@ -187,17 +188,17 @@ def documents(r, db, done, cohort, cohort_args):
 def current_documents(r, db, cohort, args):
     """The backlog visible now, independent of the selected report period."""
     rows = db.execute(
-        """SELECT v.visit_id,v.visit_date,v.status,
+        f"""SELECT v.visit_id,v.visit_date,v.status,
                   (SELECT r.status FROM pharmacy_visit_records r WHERE r.visit_id=v.visit_id) AS record_state
-           FROM visits v WHERE v.status='done' AND v.kind LIKE 'pharmacy.%'
+           FROM {CARE_VISITS} v WHERE v.status='done' AND v.kind LIKE 'pharmacy.%'
            AND v.kind!='pharmacy.delivery' AND v.visit_date<=?""" + cohort,
         [str(r.start), *args]).fetchall()
     no_record = sum(row["record_state"] is None for row in rows)
     drafts = sum(row["record_state"] == "draft" for row in rows)
     report_rows = db.execute(
-        """SELECT r.status,r.provided_on FROM pharmacy_reports r
+        f"""SELECT r.status,r.provided_on FROM pharmacy_reports r
            JOIN pharmacy_visit_records vr USING(record_id)
-           JOIN visits v ON v.visit_id=vr.visit_id
+           JOIN {CARE_VISITS} v ON v.visit_id=vr.visit_id
            WHERE v.status='done' AND v.kind LIKE 'pharmacy.%' AND v.kind!='pharmacy.delivery'
            AND v.visit_date<=?""" + cohort, [str(r.start), *args]).fetchall()
     r.add("記録・報告書の残り・現在", ("実施済み・記録なし", no_record), ("記録下書き", drafts),

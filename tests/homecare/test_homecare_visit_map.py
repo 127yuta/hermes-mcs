@@ -38,7 +38,7 @@ def synthetic_region():
             "addresses": [["合成住所1", EAST], ["合成住所2", NORTH], ["合成住所2", BRANCH]]}
 
 
-class VisitMapTest(unittest.TestCase):
+class VisitMapCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -85,6 +85,14 @@ class VisitMapTest(unittest.TestCase):
     def plan(self, **options):
         return self.call("route.plan", staff=self.actor, options=options)
 
+    def save(self, pid, point, *, purpose="entrance", walk=0):
+        target = f"p-{pid}"
+        before = self.call("route.location", target=target, population="patients")
+        return self.call("route.location.save", target=target, population="patients", position=point,
+                         purpose=purpose, walk_minutes=walk, confirmed=True, expected_version=before["version"])
+
+
+class VisitMapTest(VisitMapCase):
     def test_directed_legs_service_walk_wait_return_and_audit(self):
         a = self.visit(self.a, "09:40", minutes=25)
         b = self.visit(self.b)
@@ -109,6 +117,26 @@ class VisitMapTest(unittest.TestCase):
         audit = str([tuple(r) for r in self.db.execute("SELECT * FROM audit_events WHERE kind='route.plan'")])
         self.assertNotIn("合成", audit)
         self.assertNotIn("135.01", audit)
+
+    def test_communicated_time_is_exact_until_the_appointment_moves(self):
+        vid = self.visit(self.a, "09:40")
+        self.save(self.a, EAST)
+
+        def change(version, **values):
+            return visits.update(self.db, self.registry, vid, values, actor=self.actor, expected_version=version)
+
+        self.assertEqual(self.plan()["stops"][0]["arrival"], "09:25")
+        change(1, time_confirmed=True)
+        self.assertEqual(change(2, note="合成")["time_confirmed"], 1)
+        plan = self.plan()
+        self.assertTrue(plan["stops"][0]["time_confirmed"])
+        self.assertEqual(plan["stops"][0]["arrival"], "09:40")
+        self.assertEqual(self.plan(depart_time="09:36")["excluded"][0]["reason"], "window")
+        self.assertEqual(change(3, start_time="09:45")["time_confirmed"], 0)
+        with self.assertRaises(records.InvalidFields):
+            change(4, start_time=None, time_confirmed=True)
+        with self.assertRaises(records.InvalidFields):
+            change(4, time_confirmed="false")
 
     def test_scoped_staff_membership_and_recalculation(self):
         a = self.visit(self.a)
@@ -401,12 +429,6 @@ class VisitMapTest(unittest.TestCase):
         visits.update(self.db, self.registry, vid, {"planned_minutes": None}, actor=self.actor, expected_version=2)
         self.assertIsNone(visits.visit(self.db, vid)["planned_minutes"])
         self.assertEqual(overlaps(), 1)
-
-    def save(self, pid, point, *, purpose="entrance", walk=0):
-        target = f"p-{pid}"
-        before = self.call("route.location", target=target, population="patients")
-        return self.call("route.location.save", target=target, population="patients", position=point,
-                         purpose=purpose, walk_minutes=walk, confirmed=True, expected_version=before["version"])
 
     def test_actor_scope_and_minimal_audit(self):
         self.assertEqual(self.call()["items"], [])

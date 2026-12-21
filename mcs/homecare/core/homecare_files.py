@@ -21,6 +21,12 @@ MIMES = {"jpeg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}
 # Provisional ceilings until the owner decides (#649 preparation task): 10 MiB a file, 20 live files a patient.
 MAX_PER_PATIENT = 20
 
+
+def rules():
+    """The same upload rules apply to all forms that save patient documents."""
+    return {"kinds": KINDS, "types": MIMES, "max_bytes": MAX_SIZE, "limit": MAX_PER_PATIENT}
+
+
 def root_for(db):
     """The files directory beside the database this connection opened."""
     row = db.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()

@@ -7,10 +7,12 @@ const ROUTE_REASON = {
   unqualified: "担当の資格を確認", outside_work: "稼働曜日外", window: "予約の時間帯外",
   availability: "希望時間・予定と両立できません", return_limit: "帰着期限を超過",
   travel_required: "移動時間の入力待ち", previous_stop: "前の訪問から再計算が必要です",
-  missing_return: "帰りの移動時間を確認してください"
+  missing_return: "帰りの移動時間を確認してください", started: "開始時刻を過ぎた予定（変更なし）",
+  round_time: "巡回の開始時刻を先に設定してください"
 };
 const travelLabel = seconds => Math.floor(seconds / 60) + "分" + (seconds % 60 ? seconds % 60 + "秒" : "");
-const routeLabel = stop => visitIdentity(stop) + (stop.visits > 1 ? `（${stop.visits}件）` : "");
+const routeLabel = stop => visitIdentity(stop) + (stop.visits > 1 ? `（${stop.visits}件）` : "") +
+  (stop.kinds?.length ? " ・ " + stop.kinds.map(kindLabel).join("、") : "");
 
 function routeTable(result, plan, choose, previous) {
   result.replaceChildren();
@@ -21,9 +23,9 @@ function routeTable(result, plan, choose, previous) {
         el("p", `${plan.targets}件中${plan.placed}件・${plan.stops.length}か所　${plan.ready ? "全件を試算" : "一部を除外して試算"}`),
         el("dl", null, "route-totals", [
           ["経過", t.elapsed_seconds], ["車移動", t.travel_seconds], ["徒歩", t.walk_seconds],
-          ["訪問", t.service_seconds], ["待機", t.wait_seconds], ["休憩", t.break_seconds], ["他の予定", t.blocked_seconds]
+          ["訪問", t.service_seconds], ["予備", t.buffer_seconds], ["待機", t.wait_seconds], ["休憩", t.break_seconds], ["他の予定", t.blocked_seconds]
         ].filter(([, n]) => n).map(([name, n]) => el("div", null, "", el("dt", name), el("dd", travelLabel(n)))),
-        t.distance_m == null ? null : el("div", null, "", el("dt", "道路距離"), el("dd", (t.distance_m / 1000).toFixed(1) + " km"))));
+        t.distance_m == null ? null : el("div", null, "", el("dt", plan.mode === "estimate" ? "直線距離" : "道路距離"), el("dd", (t.distance_m / 1000).toFixed(1) + " km"))));
       if (previous?.return_at && plan.version === previous.version) {
         const moved = plan.stops.filter((s, i) => previous.stops[i]?.id !== s.id).length;
         result.append(el("p", `前の案から順番が変わった地点 ${moved}か所　帰着 ${previous.return_at} → ${plan.return_at}　対象 ${previous.placed}件 → ${plan.placed}件`, "state-note"));
@@ -34,13 +36,18 @@ function routeTable(result, plan, choose, previous) {
       const who = el("span", null, "route-stop"), label = el("b", routeLabel(stop));
       if (stop.key) who.append(el("button", null, "map-link", {type: "button", onclick: () => choose(stop.key)}, label));
       else who.append(label);
-      if (stop.start_time) who.append(el("small", "予定 " + stop.start_time));
+      if (stop.urgent) who.append(chip("緊急", "warn"));
+      if (stop.new) who.append(chip("新規", "muted"));
+      if (stop.start_time) who.append(el("small", (stop.time_confirmed ? "連絡済み・固定 " : stop.locked ? "固定 " : "予定 ") + stop.start_time));
+      if (stop.preferred) who.append(el("small", stop.preferred_start || stop.preferred_end ?
+        "希望 " + (stop.preferred_start || "") + "〜" + (stop.preferred_end || "") : "希望条件あり"));
       if (stop.car_arrival) {
         const parts = ["移動 " + travelLabel(stop.travel_seconds), "車着 " + stop.car_arrival];
         if (stop.walk_seconds) parts.push("片道徒歩 " + travelLabel(stop.walk_seconds));
         if (stop.wait_seconds) parts.push("待機 " + travelLabel(stop.wait_seconds));
-        parts.push(`訪問 ${travelLabel(stop.service_seconds)}${stop.estimated ? "（目安を含む）" : ""}`,
-          "終了 " + stop.finish, "出発 " + stop.leave);
+        parts.push(`訪問 ${travelLabel(stop.service_seconds)}${stop.estimated ? "（目安を含む）" : ""}`, "終了 " + stop.finish);
+        if (stop.buffer_seconds) parts.push("予備 " + travelLabel(stop.buffer_seconds));
+        parts.push("出発 " + stop.leave);
         who.append(el("span", parts.join("　"), "route-leg"));
       }
       list.append(el("li", null, "", el("span", String(index + 1), "route-num"), el("time", stop.arrival, "route-time"), who));
@@ -53,16 +60,57 @@ function routeTable(result, plan, choose, previous) {
     if (plan.mode === "roads" && plan.legs.some(leg => !leg.line)) result.append(el("p", "長い区間の線を一部省略しています。", "state-note"));
   } else if (!plan.choices?.length) result.append(el("p", "ルートに入れられる予定の訪問がありません。"));
   if (plan.invalid_round_visits?.length) result.append(el("p", `巡回と入居先の不一致・重複がある訪問が${plan.invalid_round_visits.length}件あり、ルートから外しました。`, "state-note"));
-  if (plan.unscheduled.length && (!plan.excluded || plan.excluded.some(r => !["held", "travel_required"].includes(r.reason)))) {
-    result.append(el("p", `ルートに組み込めなかった訪問が${plan.unscheduled.length}件あります。時刻指定がある場合は、予定の前後15分以内に訪問を始める条件で計算します。`, "state-note"));
+  if (plan.unscheduled.length && (!plan.excluded || plan.excluded.some(r => !["held", "travel_required", "started"].includes(r.reason)))) {
+    const count = plan.excluded ? plan.excluded.filter(r => plan.unscheduled.includes(r.visit_id) &&
+      !["held", "travel_required", "started"].includes(r.reason)).length : plan.unscheduled.length;
+    const rule = plan.review ? "連絡済みの時刻や希望時間、移動時間を確認してください。" :
+      "連絡済みの時刻は固定です。ほかに時刻指定がある場合は、予定の前後15分以内で試算します。";
+    if (count) result.append(el("p", `ルートに組み込めなかった訪問が${count}件あります。` + rule, "state-note"));
   }
   if (plan.unlocated.length) result.append(el("p", `位置や道路の確認が必要な訪問が${plan.unlocated.length}件あり、ルートに入れていません。施設や患者の住所と到着地点を確認してください。`, "state-note"));
   if (plan.excluded?.length && plan.excluded.some(row => row.reason !== "travel_required")) {
     const list = el("ul", null, "map-unplaced");
-    for (const row of plan.excluded) list.append(el("li", null, "", mapAction(
-      `訪問 ${row.visit_id}　${ROUTE_REASON[row.reason] || "要確認"}`, () => choose(row.key), "map-link")));
+    for (const row of plan.excluded) {
+      const label = [row.patient_name ? visitIdentity(row) : "訪問 " + row.visit_id, row.kind && kindLabel(row.kind), row.start_time,
+        ROUTE_REASON[row.reason] || "要確認"].filter(Boolean).join("　");
+      list.append(el("li", null, "", row.key ? mapAction(label, () => choose(row.key), "map-link") : label));
+    }
     result.append(el("h4", "試算に含めていない訪問"), list);
   }
+}
+
+// Pointer capture supports touch and mouse without putting names or coordinates on a drag clipboard.
+function routeDrag(rows, index, change) {
+  const grip = el("span", "⠿", "route-grip", {"aria-hidden": "true", title: "ドラッグして順番を変更"});
+  let target = null, pointer = null;
+  const clear = () => {
+    target?.classList.remove("route-drop");
+    grip.classList.remove("moving");
+    pointer = target = null;
+  };
+  function aim(event) {
+    const row = document.elementFromPoint(event.clientX, event.clientY)?.closest(".map-order-row");
+    target?.classList.remove("route-drop");
+    target = row?.parentElement === rows && row !== grip.parentElement ? row : null;
+    target?.classList.add("route-drop");
+  }
+  grip.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0 || pointer !== null) return;
+    event.preventDefault();
+    grip.setPointerCapture(event.pointerId);
+    pointer = event.pointerId;
+    grip.classList.add("moving");
+  };
+  grip.onpointermove = event => {if (event.pointerId === pointer) aim(event);};
+  grip.onpointerup = event => {
+    if (event.pointerId !== pointer) return;
+    aim(event);
+    const to = [...rows.children].indexOf(target);
+    clear();
+    if (to >= 0 && to !== index) change(index, to - index);
+  };
+  grip.onpointercancel = grip.onlostpointercapture = clear;
+  return grip;
 }
 
 // A manual time belongs to an ordered pair of stops. Reordering or holding a stop invalidates affected legs.
@@ -78,8 +126,9 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
     if (!history.length) return;
     ({order, hold} = history.pop()); changed();
   });
-  box.open = manual && !plan.stops.length || Boolean(applied.order);
-  box.append(el("summary", manual ? "順番と区間の移動時間" : "順番を変更・一部を保留"),
+  box.open = manual && !plan.stops.length || Boolean(applied.order) || Boolean(plan.review && jobs.size > 1);
+  box.append(el("summary", manual ? "順番と区間の移動時間" : "訪問順を変更"),
+    el("p", "左のつまみをドラッグするか、「上へ」「下へ」で入れ替えられます。", "hc-quiet"),
     el("p", manual ? "事業所から最初の訪問先、各訪問先の間、最後の訪問先から事業所までの移動分数を入力してください。"
       : "この順で再計算すると、指定した順番を固定します。元の訪問予定は変わりません。", "hc-quiet"), action);
   action.append(rows, state, el("div", null, "map-buttons", submit, undo));
@@ -94,7 +143,7 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
     if (history.length > 40) history.shift();
     const id = order[index];
     if (!shift) {if (hold.has(id)) hold.delete(id); else hold.add(id);}
-    else [order[index + shift], order[index]] = [order[index], order[index + shift]];
+    else {order.splice(index, 1); order.splice(index + shift, 0, id);}
     changed(index + shift);
   }
   let fields, prefill = applied.travel_minutes;
@@ -118,10 +167,13 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
       up.disabled = i === 0; down.disabled = i === order.length - 1;
       const toggle = mapAction(skip ? "対象に戻す" : "保留", () => change(i, 0));
       for (const button of [up, down, toggle]) button.setAttribute("aria-label", routeLabel(job) + "を" + button.textContent);
-      rows.append(el("div", null, "map-order-row", {tabIndex: -1},
-        el("span", null, "", el("b", routeLabel(job)), el("small", [job.start_time || "時刻未定", travelLabel(job.service_seconds),
+      rows.append(el("div", null, "map-order-row", {tabIndex: -1}, routeDrag(rows, i, change),
+        el("span", null, "", el("b", (i + 1) + ". " + routeLabel(job)), el("small", [
+          job.urgent ? "緊急" : "", job.time_confirmed ? "連絡済み・固定" : job.locked ? "固定" : "",
+          job.start_time || "時刻未定", travelLabel(job.service_seconds),
           skip ? "保留中" : ""].filter(Boolean).join(" ・ "))),
-        manual && !skip ? leg(id) : null, el("div", null, "map-buttons", up, down, toggle)));
+        manual && !skip ? leg(id) : null, el("div", null, "map-buttons", up, down,
+          plan.review && (!job.new || job.urgent || job.locked) ? null : toggle)));
     }
     if (manual && hold.size < jobs.size) rows.append(leg("office"));
     undo.disabled = !history.length; submit.disabled = hold.size === jobs.size;
@@ -138,6 +190,23 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
   return box;
 }
 
+function routeTiming() {
+  const slots = [["depart_time", "出発"], ["return_by", "帰着期限"], ["break_start", "休憩開始"], ["break_end", "休憩終了"]];
+  const times = slots.map(([name]) => el("input", null, "", {name, type: "time"}));
+  const lunch = el("input", null, "", {type: "checkbox", name: "lunch_return"});
+  const timing = el("details", null, "map-times", el("summary", "出発・帰着・休憩の条件"),
+    el("p", "時刻を省略すると、出発は設定と稼働開始の遅い方、帰着期限は稼働終了です。休憩は開始と終了を両方指定してください。", "hc-quiet"),
+    el("div", null, "map-pair", slots.map(([, label], i) => mapField(label, times[i]))),
+    el("label", null, "hc-field hc-check", lunch, el("span", "休憩時に事業所へ戻る")));
+  const values = () => {
+    const options = {};
+    for (const [i, input] of times.entries()) if (input.value) options[slots[i][0]] = input.value;
+    if (lunch.checked) options.lunch_return = true;
+    return options;
+  };
+  return {timing, times, lunch, values};
+}
+
 function routeCard(date) {
   const card = el("section", null, "card");
   if (!hc.visitMap && !hc.routes) return {card, pick() {}};
@@ -151,13 +220,7 @@ function routeCard(date) {
   const mode = el("select", null, "", {name: "mode"}, el("option", "地域の道路で計算", "", {value: "roads"}),
     el("option", "移動時間を手入力", "", {value: "manual"}));
   mode.value = "roads";
-  const slots = [["depart_time", "出発"], ["return_by", "帰着期限"], ["break_start", "休憩開始"], ["break_end", "休憩終了"]];
-  const times = slots.map(([name]) => el("input", null, "", {name, type: "time"}));
-  const lunch = el("input", null, "", {type: "checkbox", name: "lunch_return"});
-  const timing = el("details", null, "map-times", el("summary", "出発・帰着・休憩の条件"),
-    el("p", "時刻を省略すると、出発は設定と稼働開始の遅い方、帰着期限は稼働終了です。休憩は開始と終了を両方指定してください。", "hc-quiet"),
-    el("div", null, "map-pair", slots.map(([, label], i) => mapField(label, times[i]))),
-    el("label", null, "hc-field hc-check", lunch, el("span", "休憩時に事業所へ戻る")));
+  const {timing, times, lunch, values} = routeTiming();
   const result = el("div", null, "route-result", {role: "status"}), order = el("div"), hint = el("p", null, "hc-quiet");
   const status = el("p", null, "map-status", {role: "status"}), map = el("div", null, "map-drawing");
   const list = el("div", null, "map-targets"), detail = el("div", null, "map-place-wrap");
@@ -170,7 +233,36 @@ function routeCard(date) {
   const tools = el("div", null, "map-tools", staffPick, mapField("表示対象", population), reload);
   form.append(el("p", `${longDay(date)}　${scopeLabel()}の予定を職員ごとに試算します。住所や位置は外部に送りません。`, "route-scope"),
     mapField("移動時間", mode), make, timing, hint);
-  panel.append(summary, tools, status, body, form, order, result);
+  const normal = el("div", null, "route-standard", tools, status, body, form, order, result);
+  const suggestions = el("div", null, "route-auto");
+  const browse = mapAction("地図・訪問順の試算", () => {if (normal.hidden) load();});
+  const propose = mapAction("自動提案・緊急訪問", () => {
+    if (!hc.actor) {status.textContent = HC_ERRORS.actor_required; return;}
+    if (normal.hidden) return;
+    clear();
+    switchView(true);
+    const current = snapshot();
+    dispose = pharmacyRouteSuggestions(suggestions, {date, staff: Number(select.value), current,
+      locate: async key => {
+        if (!current()) return;
+        select.value = ""; requestedStaff = null; population.value = "patients"; filter.value = "all";
+        await load();
+        if (overview?.items.some(item => item.key === key)) await choose(key);
+      }});
+  });
+  function switchView(auto) {
+    normal.hidden = auto;
+    suggestions.hidden = !auto;
+    browse.setAttribute("aria-pressed", String(!auto));
+    propose.setAttribute("aria-pressed", String(auto));
+  }
+  let dispose = null;
+  switchView(false);
+  panel.append(summary);
+  if (typeof pharmacyRouteSuggestions === "function" && hc.meta.visit_kinds?.["pharmacy.home_visit"]) {
+    panel.append(el("div", null, "map-buttons route-tabs", {role: "group", "aria-label": "ルートの操作"}, browse, propose));
+  }
+  panel.append(normal, suggestions);
   card.append(panel);
   let revision = 0, inquiry = 0, calculating = 0, overview = null, drawing = null, selected = "", proposed = null;
   let requestedStaff = null, lastPlan = null, dirty = false, detached = false, listener = null;
@@ -204,7 +296,7 @@ function routeCard(date) {
     population.disabled = !!Number(select.value) || requestedStaff === "none";
     hint.textContent = legacy ? "旧形式の設定は停止しています。端末内用の設定に変更してください。"
       : !eligible ? "当日の訪問予定で職員を1人選ぶと、訪問順と帰着時刻を試算できます。"
-      : "予約の前後15分を目安に計算します。試算で訪問予定は変わりません。";
+      : "連絡済みの時刻は固定し、ほかの時刻は前後15分以内で計算します。試算で訪問予定は変わりません。";
   }
   function clearRoute() {
     calculating = 0; lastPlan = null; dirty = false; result.replaceChildren(); order.replaceChildren(); draw(); sync();
@@ -221,6 +313,7 @@ function routeCard(date) {
   }
   function clear() {
     revision++; close(); drawing?.clear(); drawing = null; overview = null;
+    dispose?.(); dispose = null; suggestions.replaceChildren(); switchView(false);
     map.replaceChildren(); list.replaceChildren(); status.textContent = ""; clearRoute();
   }
   function showError(error) {
@@ -300,10 +393,8 @@ function routeCard(date) {
     if (make.disabled || !Number(select.value)) return;
     const live = snapshot(), id = calculating = ++serial;
     const current = () => live() && calculating === id;
-    const options = {mode: mode.value, ...extra};
+    const options = {mode: mode.value, ...extra, ...values()};
     if (overview) options.map_version = overview.map_version;
-    for (const [i, input] of times.entries()) if (input.value) options[slots[i][0]] = input.value;
-    if (lunch.checked) options.lunch_return = true;
     const previous = lastPlan;
     dirty = true; draw(); sync();
     result.replaceChildren(el("p", "訪問時間と移動を確認しています…", "hc-quiet"));
@@ -318,7 +409,13 @@ function routeCard(date) {
       if (!current()) return;
       if (!["bad_request", "route_failed", "route_unavailable"].includes(error.code)) clear();
       result.replaceChildren(el("p", fail(error), "state-note"));
-    } finally {if (current()) {calculating = 0; sync();}}
+    } finally {
+      // Only the owner of this pending request can unlock it. Never leave a stale map on an actor change.
+      if (calculating === id) {
+        if (!live()) clear();
+        else {calculating = 0; sync();}
+      }
+    }
   }
   form.onsubmit = event => {
     event.preventDefault();

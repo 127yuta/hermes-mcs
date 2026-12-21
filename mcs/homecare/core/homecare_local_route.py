@@ -8,6 +8,7 @@ import homecare_availability
 import homecare_preferences
 import homecare_records as records
 import homecare_roads as roads
+import homecare_route_order
 import homecare_rounds
 import homecare_schedule as schedule
 import homecare_store as store
@@ -40,13 +41,13 @@ def _intervals(busy):
     return merged
 
 
-def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowed):
+def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowed, *, draft=None):
     if getattr(settings, "recheck", None):
         settings.recheck()
     if not positive(staff_id):
         raise ValueError("bad_request")
     items = visit_map.targets(db, registry, actor, day, allowed=allowed, staff_id=staff_id,
-                              patient_scope=patient_scope)
+                              patient_scope=patient_scope, additions=draft["additions"] if draft else ())
     staff = db.execute("SELECT active,version FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
     if staff is None or not staff["active"]:
         raise ValueError("not_found")
@@ -65,7 +66,11 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
             patient = members[pid]
             needed = registry.done_requires.get(row["kind"], ())
             reason = None
-            if row["round_id"] and vid not in eligible:
+            if draft and row["start_time"] and _seconds(row["start_time"]) < draft["cutoff"]:
+                reason = "started"
+            elif draft and row["round_id"] and not row["start_time"]:
+                reason = "round_time"
+            elif row["round_id"] and vid not in eligible:
                 reason = "invalid_round"
             elif patient["absent"]:
                 reason = "absent"
@@ -81,7 +86,11 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
             if reason:
                 excluded.append({"visit_id": vid, "key": item["key"], "reason": reason})
                 continue
-            groups[schedule.stop_key(row, item["facility_id"])].append((row, item))
+            key = schedule.stop_key(row, item["facility_id"])
+            if draft and not row["round_id"] and not row["start_time"]:
+                # An unscheduled resident needs an individual start time, even at a shared entrance.
+                key = ("visit", vid)
+            groups[key].append((row, item))
     if len(groups) > MAX_STOPS:
         raise ValueError("too_many_stops")
     # Exclusion from a route does not cancel a booking, including a visit with no confirmed point.
@@ -95,12 +104,20 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
         if any(i["key"] != item["key"] or r["start_time"] != first["start_time"] for r, i in group):
             raise ValueError("route_failed")
         lower, upper = 0, 86400
-        if first["start_time"]:
+        confirmed = any(r["time_confirmed"] for r, _ in group)
+        locked = bool(first["start_time"] and (confirmed or draft and (
+            not draft["flexible"] or first["round_id"] or len(group) > 1 or ids[0] < 0 or first["kind"] == draft["joint"])))
+        if first["start_time"] and (not draft or locked):
             booked = _seconds(first["start_time"])
-            lower, upper = max(0, booked - WINDOW_SECONDS), min(86400, booked + WINDOW_SECONDS)
+            tolerance = 0 if locked else WINDOW_SECONDS
+            lower, upper = max(0, booked - tolerance), min(86400, booked + tolerance)
         service = 0
+        wishes = []
         for row, _ in group:
             pref = homecare_preferences.of_patient(db, row["patient_id"])
+            if draft:
+                wishes.append((pref["preferred_weekdays"], pref["preferred_start"], pref["preferred_end"],
+                               pref["version"]))
             if pref["preferred_weekdays"] and weekday not in pref["preferred_weekdays"].split(","):
                 upper = -1
             if pref["preferred_start"]:
@@ -113,25 +130,37 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
                      "visits": len(ids), "round_id": first["round_id"], "facility_id": item["facility_id"],
                      "patient_id": None if shared else first["patient_id"],
                      "patient_name": item["name"] if shared else first["patient_name"],
-                     "start_time": first["start_time"], "lower": lower, "upper": upper,
+                     "start_time": first["start_time"], "time_confirmed": confirmed, "lower": lower, "upper": upper,
+                     "kinds": list(dict.fromkeys(r["kind"] for r, _ in group)),
                      "service_seconds": service, "estimated": any(r["planned_minutes"] is None for r, _ in group),
                      "walk_seconds": item["walk_minutes"] * 60, "position": item["position"]})
+        if draft:
+            jobs[-1].update(locked=locked, urgent=draft["urgent"] in ids, new=ids[0] < 0,
+                            preferred=any(any(p[:3]) for p in wishes), preferences=wishes,
+                            buffer_seconds=draft["buffer"] * 60 * len(ids))
+            if len(wishes) == 1:
+                jobs[-1].update(preferred_start=wishes[0][1], preferred_end=wishes[0][2])
     jobs.sort(key=lambda job: (job["upper"], job["id"]))
     office = visit_map.origin(db, registry, settings)
     region = getattr(settings, "region", None)
     revision = visit_map.version((day, actor, staff_id, patient_scope, staff["version"], sorted(qualified),
                                   work, sorted(busy), sorted(revisions), jobs, office,
                                   getattr(settings, "depart", None), region.digest if region else None))
-    return {"version": revision, "jobs": jobs, "excluded": excluded, "office": office, "work": work,
+    data = {"version": revision, "jobs": jobs, "excluded": excluded, "office": office, "work": work,
             "busy": busy, "day": day, "staff": staff_id, "total": len(rows),
             "map_version": visit_map.map_version(items, office, region)}
+    if draft:
+        data.update(items=items, sources={r["visit_id"]: r for r in rows}, draft=draft,
+                    planned_count=homecare_availability.planned_count(db, staff_id, day))
+    return data
 
 
 def _controls(data, settings, options):
     if not isinstance(options, dict) or set(options) - _FIELDS:
         raise ValueError("bad_request")
     mode = options.get("mode", "roads")
-    if mode not in ("roads", "manual"):
+    draft = data.get("draft")
+    if mode not in (("roads", "estimate") if draft else ("roads", "manual")):
         raise ValueError("bad_request")
     if "version" in options and options["version"] != data["version"]:
         raise store.Conflict("version_conflict")
@@ -142,6 +171,10 @@ def _controls(data, settings, options):
     work = data["work"]
     begin, end = _seconds(work["start_time"]), _seconds(work["end_time"])
     start = _timing(options.get("depart_time"), max(getattr(settings, "depart", begin), begin))
+    if draft:
+        start = max(start, draft["cutoff"])
+        if "depart_time" not in options and start == draft["cutoff"]:
+            start = min((start + 299) // 300 * 300, end - 60) if start < end else start
     close = _timing(options.get("return_by"), end)
     if not begin <= start < close <= end:
         raise ValueError("bad_request")
@@ -157,9 +190,11 @@ def _controls(data, settings, options):
     jobs = {j["id"]: j for j in data["jobs"]}
     order, hold = options.get("order", list(jobs)), options.get("hold", [])
     for ids in (order, hold):
-        if (not isinstance(ids, list) or len(ids) > MAX_STOPS or not all(positive(i) for i in ids)
+        if (not isinstance(ids, list) or len(ids) > MAX_STOPS or not all(type(i) is int for i in ids)
                 or len(set(ids)) != len(ids) or set(ids) - jobs.keys()):
             raise ValueError("bad_request")
+    if draft and any(not jobs[i]["new"] or jobs[i]["urgent"] or jobs[i]["locked"] for i in hold):
+        raise ValueError("bad_request")
     if set(order) != jobs.keys():
         raise ValueError("bad_request")
     active = [jobs[i] for i in order if i not in hold]
@@ -188,17 +223,21 @@ def _fit(cursor, job, travel, busy):
             continue
         arrived = depart + travel
         begin = max(arrived + walk, job["lower"])
+        if "buffer_seconds" in job:
+            # A stored appointment has minute precision. Never round a late arrival down into its window.
+            begin = (begin + 59) // 60 * 60
         finish = begin + job["service_seconds"]
+        depart_site = finish + walk + job.get("buffer_seconds", 0)
         if begin > job["upper"]:
             return None
-        if finish + walk <= start:
-            return depart, arrived, begin, finish, finish + walk
+        if depart_site <= start:
+            return depart, arrived, begin, finish, depart_site
         depart = max(depart, end)
     return None
 
 
 def _public(job):
-    return {key: value for key, value in job.items() if key not in ("position", "lower", "upper")}
+    return {key: value for key, value in job.items() if key not in ("position", "lower", "upper", "preferences")}
 
 
 def _calculate(data, settings, controls, deadline):
@@ -214,17 +253,23 @@ def _calculate(data, settings, controls, deadline):
 
     for job in controls["held"]:
         exclude(job, "held")
+    start_point = data.get("start_point") or base
+    points = [base, start_point] + [j["position"] for j in jobs]
+    if mode == "estimate" and jobs:
+        if not base:
+            raise ValueError("route_unavailable")
+        matrix = homecare_route_order.Estimates(points)
     if mode == "roads" and jobs:
         if not region or not region.segments or not base:
             raise ValueError("route_unavailable")
-        matrix = roads.Matrix(region, [base] + [j["position"] for j in jobs], deadline=deadline)
-        if matrix.snaps[base] is None:
+        matrix = roads.Matrix(region, points, deadline=deadline)
+        if matrix.snaps[base] is None or matrix.snaps[start_point] is None or not matrix.cost(start_point, base):
             raise ValueError("route_unavailable")
         for job in jobs[:]:
             point = job["position"]
             if matrix.snaps[point] is None:
                 exclude(job, "unconnected")
-            elif matrix.cost(base, point) is None or matrix.cost(point, base) is None:
+            elif matrix.cost(start_point, point) is None or matrix.cost(point, base) is None:
                 exclude(job, "unreachable")
             else:
                 continue
@@ -244,7 +289,19 @@ def _calculate(data, settings, controls, deadline):
             if job["id"] not in active and job["start_time"]:
                 booked = _seconds(job["start_time"])
                 busy.append((booked, booked + job["service_seconds"]))
-        result = _itinerary(data, controls, deadline, matrix, jobs.copy(), excluded.copy(), busy)
+        if data.get("draft") and not controls["fixed"]:
+            fixed = dict(controls, fixed=True)
+
+            def evaluate(trial):
+                return _itinerary(data, fixed, deadline, matrix, trial.copy(), [], busy, probe=True)
+
+            ordered = homecare_route_order.arrange(jobs, evaluate)
+            chosen = {j["id"] for j in ordered}
+            missed = [{"visit_id": vid, "key": j["key"], "reason": "window" if j["locked"] else "availability"}
+                      for j in jobs if j["id"] not in chosen for vid in j["visit_ids"]]
+            result = _itinerary(data, fixed, deadline, matrix, ordered, excluded + missed, busy)
+        else:
+            result = _itinerary(data, controls, deadline, matrix, jobs.copy(), excluded.copy(), busy)
         placed = {s["id"] for s in result["stops"]}
         omitted = {job["id"] for job in jobs if job["start_time"] and job["id"] not in placed}
         if not placed or not omitted:
@@ -261,7 +318,7 @@ def _calculate(data, settings, controls, deadline):
         jobs = [job for job in jobs if job["id"] not in omitted]
 
 
-def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations):
+def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations, *, probe=False):
     base = data["office"]
     mode, manual = controls["mode"], controls["minutes"]
     start, close, rest = controls["start"], controls["end"], controls["rest"]
@@ -271,14 +328,18 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations):
     def exclude(job, reason):
         excluded.extend({"visit_id": vid, "key": job["key"], "reason": reason} for vid in job["visit_ids"])
 
-    cursor, previous = start, base
+    cursor, previous = start, data.get("start_point") or base
     shape_left = roads.MAX_GEOMETRY
+    travel = urgent_at = 0
     lunch_arrival = None
     returned_for_break = False
 
     def leg(target, duration, metres, depart, endpoint):
-        nonlocal shape_left
-        line = matrix.geometry(previous, target, shape_left) if matrix else None
+        nonlocal shape_left, travel
+        travel += duration
+        if probe:
+            return
+        line = matrix.geometry(previous, target, shape_left) if mode == "roads" else None
         shape_left -= len(line or ())
         legs.append({"index": len(legs) + 1, "to": endpoint, "travel_seconds": duration, "distance_m": metres,
                      "departure": _clock(depart), "arrival": _clock(depart + duration), "line": line})
@@ -327,13 +388,19 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations):
                         risk += 1
             choices.append(((risk, begin, job["upper"], drive, job["id"]), job, drive, distance, fitted))
         if not choices and morning:
-            if stops:
+            if stops or previous != base:
                 back("lunch")
+                if cursor > rest[0]:
+                    if probe:
+                        return None
+                    raise ValueError("route_failed")
                 lunch_arrival = cursor
             returned_for_break = True
             cursor = rest[1]
             continue
         if not choices:
+            if probe:
+                return None
             for job in jobs:
                 exclude(job, reasons.get(job["id"], "previous_stop"))
             if manual:
@@ -348,19 +415,27 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations):
         _, job, drive, distance, fitted = min(choices, key=lambda c: c[0])
         depart, arrived, begin, finish, leave = fitted
         leg(job["position"], drive, distance, depart, job["id"])
-        stops.append({**_public(job), "car_arrival": _clock(arrived), "arrival": _clock(begin),
+        if job.get("urgent"):
+            urgent_at = begin
+        stops.append(job if probe else {**_public(job), "car_arrival": _clock(arrived), "arrival": _clock(begin),
                       "finish": _clock(finish), "leave": _clock(leave), "travel_seconds": drive,
                       "distance_m": distance, "wait_seconds": begin - arrived - job["walk_seconds"]})
         previous, cursor = job["position"], leave
         jobs.remove(job)
     if not stops:
         cursor = start
-    elif legs[-1]["to"] == "lunch":
+        legs.clear()
+    elif not probe and legs[-1]["to"] == "lunch":
         # No afternoon visit fitted. The morning return was the final one.
         legs[-1]["to"] = "office"
         cursor = lunch_arrival
     else:
         back("office")
+    if probe:
+        if cursor > close:
+            return None
+        occupied = sum(max(0, min(cursor, b) - max(start, a)) for a, b in busy)
+        return urgent_at, cursor - start - occupied, travel, cursor
     if cursor > close:
         raise ValueError("route_failed")
     placed = [vid for stop in stops for vid in stop["visit_ids"]]
@@ -373,7 +448,8 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations):
     elapsed = cursor - start
     pause = max(0, min(cursor, rest[1]) - rest[0]) if rest else 0
     other = sum(max(0, min(cursor, b) - max(start, a)) for a, b in busy) - pause
-    wait = elapsed - driving - walking - service - pause - other
+    reserve = sum(s.get("buffer_seconds", 0) for s in stops)
+    wait = elapsed - driving - walking - service - pause - other - reserve
     if wait < 0:
         raise ValueError("route_failed")
     return {"date": data["day"], "staff_id": data["staff"], "version": data["version"], "mode": mode,
@@ -385,6 +461,7 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations):
             "invalid_round_visits": [r["visit_id"] for r in excluded if r["reason"] == "invalid_round"],
             "excluded": excluded, "totals": {"elapsed_seconds": elapsed, "travel_seconds": driving,
                 "walk_seconds": walking, "service_seconds": service, "wait_seconds": wait,
+                **({"buffer_seconds": reserve} if data.get("draft") else {}),
                 "break_seconds": pause, "blocked_seconds": other,
                 "distance_m": sum(leg["distance_m"] for leg in legs) if matrix and legs else None}}
 

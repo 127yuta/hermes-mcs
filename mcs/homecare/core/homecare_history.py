@@ -12,6 +12,7 @@ _JST = datetime.timezone(datetime.timedelta(hours=9))
 FIELD_LABELS = {
     "staff_id": "担当", "visit_date": "日付", "start_time": "時刻", "status": "状態",
     "kind": "種類", "note": "備考", "patient_id": "患者", "round_id": "巡回",
+    "planned_minutes": "所要時間（分）", "time_confirmed": "訪問時刻の連絡済み",
     "actual_start_time": "実際の開始", "actual_end_time": "実際の終了", "actual_end_next_day": "終了は翌日",
 }
 KIND_LABELS = {
@@ -34,11 +35,16 @@ KIND_LABELS = {
     "map.restore": "訪問地図の復元", "map.result": "訪問地図の更新結果",
     "route.map": "訪問マップの閲覧", "route.location": "訪問先の位置の閲覧",
     "route.location.save": "訪問先の位置の変更", "route.plan": "訪問ルートの試算",
+    "route.candidates": "訪問候補日の確認",
+    "route.suggest": "訪問ルートの提案", "route.apply": "訪問ルートの反映",
     "pharmacy.prescription.confirm-periods": "服用期間の確定",
+    "pharmacy.care-review.record": "介護保険の申請状況・証の確認",
+    "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",
     "core.proposal": "提案の確定", "core.reassign": "振り直し", "core.revert": "取り消し",
+    "core.route": "訪問ルートの反映",
 }
 # 個別の語がない種別は「対象の操作」と組み立て、内部の種別コードを画面に出さない。
 _KIND_NOUNS = {

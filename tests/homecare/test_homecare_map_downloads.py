@@ -513,6 +513,28 @@ class DownloadsTest(unittest.TestCase):
             self.assertEqual(config.region.paths(1, {2}, float("inf"))[0], {})
             self.assertEqual(set(config.region.paths(2, {1, 3}, float("inf"))[0]), {1})
 
+    def test_legal_detour_can_return_to_a_restricted_junction_via_a_bidirectional_branch(self):
+        self.position()
+        points = (BASE, EAST, NORTH, (135.001, 34.), (135.0015, 34.0005), (135.0015, 34.))
+        ways = [(number, nodes, {"highway": "residential"}) for number, nodes in (
+            (10, (1, 2)), (11, (2, 3)), (12, (2, 4)), (13, (4, 5, 6, 4)))]
+        self.source.data = synthetic_pbf(points, ways, restrict=True)
+        self.run_job()
+        with self.manager.files.routing(self.db, None) as (config, _):
+            graph = config.region
+            matrix = roads.Matrix(graph, [BASE, EAST, NORTH, points[3]], deadline=float("inf"))
+            path = matrix.geometry(BASE, NORTH, 12)
+            self.assertIn(path, [[points[n-1] for n in ids] for ids in
+                                 ((1, 2, 4, 5, 6, 4, 2, 3), (1, 2, 4, 6, 5, 4, 2, 3))])
+            self.assertEqual(matrix.geometry(BASE, points[3], 10), [BASE, EAST, points[3]])
+            self.assertEqual(matrix.geometry(NORTH, BASE, 10), [NORTH, EAST, BASE])
+            self.assertGreater(matrix.cost(BASE, NORTH)[0], matrix.cost(NORTH, BASE)[0])
+        # A dead end by itself must never allow a quick out-and-back to bypass the turn rule.
+        self.source.data = synthetic_pbf(points, ways[:-1], restrict=True)
+        self.run_job(20)
+        with self.manager.files.routing(self.db, None) as (config, _):
+            self.assertNotIn(3, config.region.paths(1, {3}, float("inf"))[0])
+
     def test_multiple_stops_on_a_long_one_way_do_not_create_shortcuts(self):
         self.position()
         self.source.data = synthetic_pbf(ways=[(10, (1, 4), {"highway": "primary", "oneway": "yes"}),

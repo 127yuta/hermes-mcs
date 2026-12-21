@@ -9446,6 +9446,42 @@ async function checkFacilityCandidateCard() {
 
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof pharmacyVisitWork") !== "undefined") {
+    const tasks = {collection:"pending", method:"transfer", prescription:"pending", paperwork:"done",
+      amount_yen:1234, claim:"pending", billing:{state:"changing", reason:"changing", no_claim:true, collection_hold:true}};
+    const marks = run("visitTaskMarks"), task = run("taskText");
+    const row = {visit_id:12, patient_id:3, patient_name:"合成 患者", status:"planned", visit_tasks:tasks};
+    assert.match(task(tasks), /集金保留 ・ 振込 ・ 1,234円/);
+    assert.match(content(marks(row)), /区分変更中.*処方せん回収.*書類回収済み/s);
+    assert.doesNotMatch(content(marks(row)), /未集金|未請求|1,234/);
+    assert.equal(marks({...row, status:"cancelled"}), null);
+    const summary = run("dayWorkSummary")([row, {...row,status:"cancelled",visit_id:13}]);
+    assert.match(content(summary.querySelector("summary")), /用件・集金 1件.*保留 1.*処方せん未回収 1/);
+    assert.doesNotMatch(content(summary), /未集金|未請求/);
+    assert.match(task({...tasks,billing:{}}), /未集金.*未請求/);
+    assert.match(task({...tasks,method:"cashless",collection:"collected",billing:{}}), /回収済み ・ キャッシュレス決済/);
+    assert.match(run('careHoldReason({reason:"document_withdrawn"})'), /取り下げ/);
+    assert.match(run('careHoldReason({reason:"outside_period"})'), /対象日/);
+  }
+  if (run("typeof routeNeedText") === "function") {
+    assert.doesNotMatch(run('routeNeedText({runout: "2026-11-27", preferred_weekdays: ""})'), /曜/);
+    assert.match(run('routeNeedText({runout: "2026-11-27", preferred_weekdays: "0,3"})'), /月木曜/);
+    const checks = [
+      {patient_id: 12}, {patient_id: 12, visit_id: 9, can_prioritize: true},
+      {patient_id: 12, visit_id: 10, can_prioritize: false}, {patient_id: 13, visit_id: 11, can_prioritize: true}
+    ].map(row => ({row, input: {checked: !row.visit_id}}));
+    const choose = run("prioritizeRouteVisit");
+    choose(checks, 12, 0);
+    assert.deepEqual(checks.map(item => item.input.checked), [false, true, false, false],
+      "an urgent visit must not also assign errands for the same patient");
+    assert.equal(checks[0].input.disabled, true);
+    choose(checks, 13, 12);
+    assert.deepEqual(checks.map(item => item.input.checked), [false, false, false, true]);
+    assert.equal(checks[0].input.disabled, false);
+    choose(checks, 0, 13);
+    assert.ok(checks.every(item => !item.input.checked));
+    assert.equal(run('meetingTravelText({travel_before:15, travel_after:10})'), "会議前 15分・会議後 10分");
+  }
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
   const route = run('routeCard("2026-11-27")', sandbox), form = route.card.querySelector("form"), select = route.card.querySelector("select"), result = route.card.querySelector(".route-result");
   assert.ok(form && select && result);
@@ -9480,6 +9516,20 @@ async function checkRouteStaffRace() {
     ["合成二の患者（患者ID 12）", "合成二の患者（患者ID 13）（2件）", "合成施設（3件）", "合成巡回先（2件）"]);
   assert.match(content(result), /予定 11:00/);
   assert.doesNotMatch(content(result), /合成一の患者/);
+  answer2 = null;
+  const switched = form.onsubmit({preventDefault() {}});
+  for (let i = 0; i < 20 && !answer2; i++) await Promise.resolve();
+  run("hc.actor = 2");
+  answer2({stops: [{patient_name:"合成変更前の患者"}], unscheduled:[], unlocated:[]});
+  await switched;
+  assert.doesNotMatch(content(result), /合成変更前の患者|確認しています/);
+  assert.equal(form.querySelector("button").disabled, false, "the old actor's request cannot leave planning locked");
+  run("hc.actor = null");
+  const noActor = run(`visitPlanner({day:{value:"2026-11-27"}, time:{value:"09:00"}, kind:{value:""},
+    minutes:{value:"30",validity:{valid:true}}, current:()=>true, form:el("form"), save:{}, reload:()=>{}}).box`);
+  assert.equal(noActor.querySelector(".button-primary").disabled, true);
+  assert.match(content(noActor), /予定案を作成するには画面上部で操作者を選んでください/);
+  run("hc.actor = 1");
   route.pick("none");
   assert.equal(select.selectedIndex, -1, "the previous staff member can be picked again without an intermediate selection");
   assert.equal(form.querySelector("button").disabled, true);

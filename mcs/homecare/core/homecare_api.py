@@ -20,6 +20,8 @@ import homecare_store
 import homecare_visit_batches
 import homecare_write_requests
 import homecare_route as route
+import homecare_route_candidates
+import homecare_route_suggestions
 import homecare_visit_map
 import homecare_team as team
 import homecare_followups
@@ -484,9 +486,22 @@ def _read_history_batch(db, params, ctx):
     return homecare_history.of_batch(db, _id(params.get("id")), patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
-def _day_cards(db, items, day, allowed, *, schedule):
+def _visit_tasks(db, items, registry):
+    """Only enabled modules may attach a checklist to already scoped appointments."""
+    for row in items:
+        if row["kind"] in registry.manual_destinations:
+            row.update(address="", residence="", current_residency=None, manual_destination=True,
+                       primary_condition=None, allergies=None, absence_kind=None, caution_note="")
+    for module in registry.modules:
+        tasks = getattr(module.api, "visit_tasks", None)
+        if tasks is not None:
+            tasks.attach(db, items)
+    return items
+
+
+def _day_cards(db, items, day, ctx, *, schedule):
     """Enrich only visible visits. The schedule needs display fields, not editable records."""
-    scope = links.in_scope_patient_ids(db, allowed)
+    scope = links.in_scope_patient_ids(db, ctx.allowed)
     if scope is not None:
         items = [row for row in items if row["patient_id"] in scope]
     ids = [row["patient_id"] for row in items]
@@ -507,7 +522,7 @@ def _day_cards(db, items, day, allowed, *, schedule):
         pid = row["patient_id"]
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
                    allergies=allergies.get(pid))
-    return items
+    return _visit_tasks(db, items, ctx.registry)
 
 
 def _read_visits(db, params, ctx):
@@ -516,7 +531,7 @@ def _read_visits(db, params, ctx):
         if visit_id is not None or "on" in params:
             raise ValueError("bad_request")
         items = visits.for_day(db, params["date"])
-        return {"items": _day_cards(db, items, params["date"], ctx.allowed, schedule=False)}
+        return {"items": _day_cards(db, items, params["date"], ctx, schedule=False)}
     patient_id = _id(params.get("patient"))
     conditions = homecare_conditions.primary_of(db, [patient_id])
     allergies = homecare_conditions.allergies_of(db, [patient_id])
@@ -531,6 +546,7 @@ def _read_visits(db, params, ctx):
                  "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id),
                  "memo": memos.get(row["visit_id"])} for row in rows]
     result = records.page(_visit_page, params, size=50)
+    _visit_tasks(db, result["items"], ctx.registry)
     if visit_id is None:
         result["history_revision"] = visits.history_revision(db, patient_id)
     if visit_id is None and str(params.get("offset", 0)) == "0":
@@ -773,7 +789,7 @@ def _read_facility_candidates(db, params, ctx):
 def _read_schedule(db, params, ctx):
     day = params.get("date") or visits.site_today()
     result = homecare_schedule.for_day(db, day)
-    result["visits"] = _day_cards(db, result["visits"], day, ctx.allowed, schedule=True)
+    result["visits"] = _day_cards(db, result["visits"], day, ctx, schedule=True)
     return result
 
 
@@ -1482,7 +1498,7 @@ _WRITE_ROW_REFS = {
 # be placed in one of the three groups.
 _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "meeting.create", "visit-suggestions.generate", "suggestion.propose", "visit-proposal.confirm",
-    "route.map", "route.location", "route.location.save",
+    "route.map", "route.location", "route.location.save", "route.candidates", "route.suggest", "route.apply",
     "map.download", "map.cancel", "map.restore", "route.background",
     "visit-proposal.preview",
     "external-visit.create", "patient-preferences.update", "organization.create", "organization.update",
@@ -2188,6 +2204,14 @@ def _write_visit_create(db, body, op, ctx):
             links.require_patient_scope(db, values.get("patient_id"), ctx.allowed)
         created = visits.create(db, ctx.registry, values, actor=actor)
         _check_saved_visit(db, body, created, ctx.allowed)
+        if "visit_tasks" in body:
+            request = body["visit_tasks"]
+            if not isinstance(request, dict) or not isinstance(request.get("module"), str):
+                raise records.InvalidFields(["visit_tasks"])
+            tasks = getattr(ctx.registry.module(request["module"]).api, "visit_tasks", None)
+            if tasks is None:
+                raise ValueError("module_disabled")
+            created["visit_tasks"] = tasks.at_creation(db, created, request.get("values"), actor=actor)
     return {"record": created, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, created)}
 
 
@@ -2593,6 +2617,9 @@ WRITES = {
     "route.background": homecare_registry.write(homecare_visit_map.background, transactional=False),
     # Sends addresses out after recording the request, so the network work stays outside any transaction.
     "route.plan": homecare_registry.write(_write_route_plan, transactional=False),
+    "route.candidates": homecare_registry.write(homecare_route_candidates.handle),
+    "route.suggest": homecare_registry.write(homecare_route_suggestions.handle, transactional=False),
+    "route.apply": homecare_registry.write(homecare_route_suggestions.handle, transactional=False),
     "route.map": homecare_registry.write(homecare_visit_map.handle),
     "route.location": homecare_registry.write(homecare_visit_map.handle),
     "route.location.save": homecare_registry.write(homecare_visit_map.handle),
@@ -2728,8 +2755,7 @@ def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, all
     return {**result, "team": team.current(db, patient_id),
             "professionals": homecare_professionals.active(db, patient_id, allowed=allowed),
             "files": homecare_files.of_patient(db, patient_id),
-            "file_rules": {"kinds": homecare_files.KINDS, "types": homecare_files.MIMES,
-                           "max_bytes": homecare_files.MAX_SIZE, "limit": homecare_files.MAX_PER_PATIENT},
+            "file_rules": homecare_files.rules(),
             "next_visits": visits.upcoming(db, patient_id, today),
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)

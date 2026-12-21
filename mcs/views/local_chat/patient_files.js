@@ -79,7 +79,7 @@ function fileProblems(file, form, rules) {
   return issues;
 }
 
-function fileForm(patient, rules, reload) {
+function fileForm(patient, rules, reload, documentTitle = "") {
   const form = el("form", null, "hc-form file-form", {noValidate: true});
   const actions = recordActions("写真・書類を登録", reload), problems = formProblems(form);
   const source = field(["content", "ファイル（必須）", "file"], "", "attachment"), picker = source.querySelector("input");
@@ -88,6 +88,10 @@ function fileForm(patient, rules, reload) {
   const title = field(["title", "題名（必須）"], "", "attachment"), day = field(["taken_on", "撮影日・作成日", "date"], "", "attachment");
   const kind = kinds.querySelector("select"), titleInput = title.querySelector("input"), taken = day.querySelector("input");
   titleInput.maxLength = 100;
+  if (documentTitle) {
+    kind.value = "document"; kind.disabled = true;
+    titleInput.value = documentTitle;
+  }
   const info = el("p", "", "hc-quiet", {role: "status"});
   picker.onchange = () => {
     const file = picker.files[0];

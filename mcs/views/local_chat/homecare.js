@@ -29,6 +29,8 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
+  billing_on_hold: "保険請求と自己負担金の回収を保留しています。患者の保険情報と対象日を確認してください。",
+  visit_settled: "請求や入金の記録があります。日付や種類の変更・中止の前に「用件・集金」で記録を確認してください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
   mention_target: "メンション先を特定できません。@ に続けて氏名を入力し、職員IDを確認して候補を選び直してください。",
   actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
@@ -122,6 +124,11 @@ function showNotice(text, tone = "warn") {
 // ---------- Labels and dates ----------
 const qualificationLabel = code => hc.meta.qualifications[code] || code;
 const kindLabel = kind => hc.meta.visit_kinds[kind] || kind;
+// These appointments share a destination or start from a previously agreed care plan.
+function plannedVisitKinds() {
+  const manual = new Set(hc.meta.manual_destinations || []);
+  return Object.fromEntries(Object.entries(hc.meta.visit_kinds || {}).filter(([kind]) => !manual.has(kind)));
+}
 const roleLabel = role => hc.meta.roles[role]?.label || role;
 const visitChip = visit => chip(VISIT_STATUS[visit.status] || visit.status, visit.status in VISIT_STATUS ? visit.status : "");
 const WEEKDAYS = "日月火水木金土";
@@ -1298,6 +1305,7 @@ function visitItem(visit, big = false) {
   const actual = visitActualText(visit);
   if (visit.start_time) head.append(el("span", actual ? `予定 ${visit.start_time}` : visit.start_time, "sheet-visit-time"));
   head.append(visitChip(visit));
+  if (visit.time_confirmed && visit.status === "planned") head.append(chip("時刻連絡済み", "info"));
   item.append(head);
   if (actual) item.append(el("p", actual, "visit-actual-time"));
   item.append(el("p", [kindLabel(visit.kind), visit.staff_name ? `訪問担当 ${visit.staff_name}` : "訪問担当 未定"].join(" · "), "hc-quiet"));
@@ -1313,6 +1321,7 @@ function visitChangeValue(label, value) {
   if (label === "担当") return `職員ID ${value}`;
   if (label === "患者") return `患者ID ${value}`;
   if (label === "巡回") return `巡回番号 ${value}`;
+  if (label === "訪問時刻の連絡済み") return value ? "連絡済み" : "印なし";
   return String(value);
 }
 function visitHistoryEntry(item) {
@@ -3222,11 +3231,12 @@ async function initHomecare() {
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
         if (reloadPatient) return reloadPatient();
+        if (hc.mode === "visits") return showDay(hc.day || siteToday());
         if (hc.mode === "office") showOffice();
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});
         else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
-      if (reloadPatient || hc.mode === "office" && hasEditors(hc.page)) {
+      if (reloadPatient || (hc.mode === "office" || hc.mode === "visits") && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
         return leaveEditors(hc.page, change);
       }

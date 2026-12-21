@@ -93,6 +93,8 @@ class Module:
     documents: tuple = ()
     api: object = None
     statistics: object = None
+    # These errands need an explicitly arranged destination. Do not assume the patient's usual address.
+    manual_destinations: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -108,6 +110,8 @@ class Module:
         for code in self.unavailable_events:
             if not code.startswith(self.name + "."):
                 raise ValueError(f"{self.name} declares a code outside its namespace: {code}")
+        if not set(self.manual_destinations) <= set(self.visit_kinds):
+            raise ValueError("unknown manual destination kind")
         if not set(self.unavailable_events) <= set(self.event_kinds):
             raise ValueError(f"{self.name} marks an event kind it does not declare as unavailable")
         if any(not actor.kinds for actor in self.system_actors.values()):
@@ -131,13 +135,16 @@ class Module:
                 raise ValueError(f"{self.name} declares a document kind outside its namespace: {schema.kind}")
 
 
+CONFERENCES = {"core.discharge_conference": "退院前カンファレンス", "core.care_team_meeting": "サービス担当者会議",
+               "core.death_conference": "デスカンファレンス"}
+
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               qualifications={"core.clerk": "事務", "core.other": "その他"},
               visit_kinds={"core.other": "その他の訪問"},
-              event_kinds={"core.leave": "休み", "core.meeting": "会議", "core.training": "研修", "core.other": "その他"},
-              meeting_kinds={"core.discharge_conference": "退院前カンファレンス",
-                             "core.care_team_meeting": "サービス担当者会議"},
-              unavailable_events=("core.leave", "core.meeting", "core.training"),
+              event_kinds={"core.leave": "休み", "core.meeting": "会議", **CONFERENCES,
+                           "core.training": "研修", "core.other": "その他"},
+              meeting_kinds=CONFERENCES,
+              unavailable_events=("core.leave", "core.meeting", "core.training", *CONFERENCES),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
                              "core.suggestions": SystemActor("候補の作成", ("suggestion.",))},
               tables=CORE_TABLES, settings=CORE_SCHEMA)
@@ -165,6 +172,8 @@ class Registry:
         self.roles = {code: role for module in self.modules for code, role in module.roles.items()}
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
+        # Even when a module is disabled, its old visits must never fall back to an unconfirmed address.
+        self.manual_destinations = {kind for module in self.bundled for kind in module.manual_destinations}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules"):
@@ -200,6 +209,7 @@ class Registry:
                 "roles": {code: {"label": role.label, "requires": list(role.requires), "single": role.single}
                           for code, role in self.roles.items()},
                 "visit_kinds": self.visit_kinds,
+                "manual_destinations": sorted(self.manual_destinations.intersection(self.visit_kinds)),
                 "done_requires": {kind: list(codes) for kind, codes in self.done_requires.items()},
                 "outlook_kinds": self.outlook_kinds,
                 "notices": self.notices,

@@ -226,6 +226,11 @@ def test_backlog_counts_only_runnable_projects(store):
             store.db.execute("INSERT INTO artifacts(project_id,kind,content,created_at) VALUES(1,'semantic_control',?,?)",
                              (control, now))
         assert semantic_reprocess._reprocess_backlog(store.db, now, [1]) == expected
+    for reason, expected in (('forbidden', 0), ('permission_denied', 0), ('access_revoked', 0), ('', 2)):
+        with store.db:
+            store.db.execute('UPDATE patients SET fetch_reason=? WHERE project_id=1', (reason,))
+        assert semantic_reprocess._reprocess_backlog(store.db, now, [1]) == expected
+        assert semantic_reprocess._reprocess_backlog(store.db, now) == expected
 
 
 @pytest.mark.parametrize('was_arrival', [False, True])

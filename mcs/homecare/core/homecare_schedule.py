@@ -145,7 +145,7 @@ def _blocks(registry, event_row, start_time, minutes=None):
     return event_row["kind"] in registry.unavailable_events and (
         event_row["all_day"] or start_time is None
         or (start_time < event_row["end_time"]
-            and _minutes_of(event_row["start_time"]) < _minutes_of(start_time) + (minutes or 1)))
+            and _minutes_of(event_row["start_time"]) < _minutes_of(start_time) + (minutes or DEFAULT_VISIT_MINUTES)))
 
 
 def visit_conflicts(db, registry, staff_id, day, start_time, minutes=None):
@@ -217,19 +217,36 @@ def timed_stops(rows):
 def booked_minutes(db, staff_id, day, *, excluding=(), include_done=False):
     """Return occupied times only, even for staff bookings outside the current patient's scope."""
     rows = db.execute(
-        "SELECT v.visit_id,v.start_time,v.planned_minutes,v.round_id,r.facility_id FROM visits v "
+        "SELECT v.visit_id,v.start_time,v.planned_minutes,v.round_id,r.facility_id,"
+        "v.actual_start_time,v.actual_end_time,v.actual_end_next_day FROM visits v "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT +
         " WHERE v.staff_id=? AND v.visit_date=? AND (v.status='planned' OR (? AND v.status='done'))"
-        " AND v.start_time IS NOT NULL ORDER BY v.start_time,v.visit_id", (staff_id, day, include_done))
-    booked = (dict(row) for row in rows if row["visit_id"] not in excluding)
-    return [(start, end) for start, end, _ in timed_stops(booked)]
+        " AND (v.start_time IS NOT NULL OR v.actual_start_time IS NOT NULL) ORDER BY v.start_time,v.visit_id",
+        (staff_id, day, include_done))
+    booked, actual = [], []
+    for row in rows:
+        if row["visit_id"] in excluding:
+            continue
+        if row["actual_start_time"]:
+            start = _minutes_of(row["actual_start_time"])
+            end = _minutes_of(row["actual_end_time"]) if row["actual_end_time"] else start + duration(dict(row))
+            actual.append((start, 1440 if row["actual_end_next_day"] else end))
+        else:
+            booked.append(dict(row))
+    if include_done:
+        for row in db.execute(
+                "SELECT actual_end_time FROM visits WHERE staff_id=? AND visit_date=date(?,'-1 day') "
+                "AND status='done' AND actual_end_next_day=1", (staff_id, day)):
+            actual.append((0, _minutes_of(row["actual_end_time"])))
+    return actual + [(start, end) for start, end, _ in timed_stops(booked)]
 
 
 def _meeting_windows(db, staff_id, day):
     import homecare_meetings as meetings
     for meeting in meetings.staff_busy_rows(db, staff_id, day):
         if meeting["start_time"] and meeting["end_time"]:
-            yield meeting, (_minutes_of(meeting["start_time"]), _minutes_of(meeting["end_time"]))
+            yield meeting, (_minutes_of(meeting["start_time"]) - meeting["travel_before"],
+                            _minutes_of(meeting["end_time"]) + meeting["travel_after"])
         else:
             yield meeting, (0, 24 * 60)
 
@@ -254,7 +271,8 @@ def blocked_minutes(db, registry, staff_id, day):
     return busy
 
 
-def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None):
+def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None,
+               include_done=False):
     """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
 
     Working hours come from the member's availability. Visits occupy their planned duration
@@ -292,7 +310,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                 continue
             day_text = current.isoformat()
             busy = blocked_minutes(db, registry, staff_id, day_text)
-            busy.extend(booked_minutes(db, staff_id, day_text))
+            busy.extend(booked_minutes(db, staff_id, day_text, include_done=include_done))
             busy.sort()
             cursor = _minutes_of(availability_row["start_time"])
             if not_before is not None and offset == 0:

@@ -19,11 +19,17 @@ VISIT_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 SPEED_KMH = 30.0            # 直線の距離からの移動の目安。道の時間ではない
 MIN_TRAVEL_MINUTES = 5
 
+
+def estimated_minutes(distance_km):
+    """The straight-line fallback always stays visibly distinct from road travel."""
+    return max(MIN_TRAVEL_MINUTES, round(distance_km / SPEED_KMH * 60))
+
 REASONS = {
     "patient_absent": "入院などで不在です",
     "patient_inactive": "患者が利用中ではありません",
     "preference_day": "患者の希望の曜日ではありません",
     "no_location": "位置がまだありません",
+    "manual_destination": "訪問先を個別に確認して予定を登録してください",
     "time_insufficient": "時間が足りません",
     "already_planned": "その日に予定がもうあります",
     "staff_unavailable": "職員の稼働の日ではありません",
@@ -43,6 +49,8 @@ def check_conditions(db, registry, patient_id, day, staff_id, kind):
     """The reasons one patient cannot be placed on ``day`` with ``staff_id`` — empty when placeable.
 
     One function for both the proposal and the screen's re-check (#658 設計2): the same facts decide both."""
+    if kind in registry.manual_destinations:
+        return ["manual_destination"]
     point = locations.patient_point(db, patient_id, day=day)
     return _assess(db, registry, patient_id, day, staff_id, kind, point)
 
@@ -58,8 +66,9 @@ def _assess(db, registry, patient_id, day, staff_id, kind, point):
     if db.execute("SELECT 1 FROM patient_absences WHERE patient_id=? AND started_on<=? "
                   "AND (ended_on IS NULL OR ended_on>=?)", (patient_id, day, day)).fetchone():
         out.append("patient_absent")
-    if db.execute("SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND status IN ('planned','done')",
-                  (patient_id, day)).fetchone():
+    if db.execute("SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND status IN ('planned','done') "
+                  "AND (kind=? OR (kind NOT GLOB '*.task.*' AND ? NOT GLOB '*.task.*'))",
+                  (patient_id, day, kind, kind)).fetchone():
         out.append("already_planned")
     if point is None:
         out.append("no_location")
@@ -117,7 +126,8 @@ def _review_inputs(db, patient_ids, staff_id, day):
 def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:00", origin=None, minutes=VISIT_MINUTES,
             legacy_addresses=False):
     """One staff member's order and times for one day. Writes nothing; the confirm does the writing."""
-    if (not records.calendar_date(day) or not records.clock_time(depart_time) or kind not in registry.visit_kinds
+    if (not records.calendar_date(day) or not records.clock_time(depart_time) or not isinstance(kind, str)
+            or kind not in registry.visit_kinds or kind in registry.manual_destinations
             or type(minutes) is not int or not 15 <= minutes <= 240):
         raise ValueError("bad_request")
     if origin is not None and not locations.valid_coordinates(*origin):
@@ -151,7 +161,7 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
         point = positions.pop(patient_id)
         tentative = cursor
         if previous is not None:
-            tentative += max(MIN_TRAVEL_MINUTES, round(locations.distance_km(previous, point) / SPEED_KMH * 60))
+            tentative += estimated_minutes(locations.distance_km(previous, point))
         pref = preferences.of_patient(db, patient_id)
         start_min = _start_in_windows(windows, tentative, pref, minutes)
         if start_min is None:
@@ -175,7 +185,8 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
 def _still_available(db, registry, proposal):
     """Re-read the roster, selected positions and complete time windows within the batch write."""
     day, staff_id, kind = proposal["day"], proposal["staff_id"], proposal["kind"]
-    if not records.calendar_date(day) or kind not in registry.visit_kinds:
+    if (not records.calendar_date(day) or not isinstance(kind, str) or kind not in registry.visit_kinds
+            or kind in registry.manual_destinations):
         return False
     versions = proposal.get("versions")
     patient_ids = [item["patient_id"] for item in proposal["items"]]

@@ -16,7 +16,7 @@ function showUrgentStaffing() {
   const day = el("input", null, "", {type: "date", required: true, value: siteToday()});
   const time = el("input", null, "", {type: "time", required: true, value: urgentStart(day.value)});
   const minutes = el("input", null, "", {type: "number", min: 15, max: 240, step: 1, inputMode: "numeric", value: 60, required: true});
-  const kind = pickList([["", "指定しない"], ...Object.entries(hc.meta.visit_kinds || {})]);
+  const kind = pickList([["", "指定しない"], ...Object.entries(plannedVisitKinds())]);
   const fields = el("div", null, "urgent-fields",
     el("label", "訪問日", "hc-field", day), el("label", "この時刻から", "hc-field", time),
     el("label", "必要な時間（分）", "hc-field", minutes), el("label", "訪問の種類", "hc-field", kind));
@@ -105,8 +105,9 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   const sequence = [];
   let patients = null, busy = false, turn = 0;
   const reset = () => {
-    turn++; plan.disabled = false;
-    if (result.firstChild || progress.textContent) progress.textContent = "条件を変更しました。最新の予定案を表示してください。";
+    turn++; plan.disabled = !hc.actor;
+    if (!hc.actor) progress.textContent = "予定案を作成するには画面上部で操作者を選んでください。";
+    else if (result.firstChild || progress.textContent) progress.textContent = "条件を変更しました。最新の予定案を表示してください。";
     result.replaceChildren();
     info.textContent = `${day.value ? dayLabel(day.value) : "日付未選択"} ${time.value || "時刻未選択"}以降・${kind.value ? kindLabel(kind.value) : "訪問の種類を選択してください"}`;
     info.textContent += minutes.validity.valid ? `。予定案は1件${minutes.value}分で計算します。` : "。所要時間を確認してください。";
@@ -169,6 +170,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     box.scrollIntoView({block: "start"});
   };
   const propose = async () => {
+    if (!hc.actor) {reset(); focusOperator(); return;}
     const serial = ++turn;
     result.replaceChildren();
     const who = hc.staff.find(row => row.staff_id === Number(staff.value) && row.active);
@@ -219,10 +221,6 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
                 save.message.focus();
               }});
           };
-          if (!actor) {
-            confirm.disabled = true;
-            result.append(el("p", "登録には操作者が必要です。画面上部で操作者を選び、もう一度予定案を作成してください。", "state-note"));
-          }
           result.append(confirm);
         }
       }

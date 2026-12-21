@@ -11,7 +11,7 @@ def month_counts(db, module_decl, patient_id, year_month):
     totals come next to the per-kind counts. Counts are facts about the ledger, not a billing decision."""
     if not positive(patient_id) or not isinstance(year_month, str) or len(year_month) != 7:
         raise ValueError("invalid_fields")
-    kinds = tuple(module_decl.visit_kinds)
+    kinds = tuple(kind for kind in module_decl.visit_kinds if ".task." not in kind)
     counts = {kind: 0 for kind in kinds}
     start, end = f"{year_month}-01", f"{year_month}-32"
     for row in db.execute(

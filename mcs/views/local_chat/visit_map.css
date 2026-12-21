@@ -105,6 +105,21 @@
 .route-order { display: grid; gap: 6px; margin-block: 8px; }
 .map-order-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line); padding-block: 8px; }
 .map-order-row > span { flex: 1 1 10rem; }
+.map-order-row > .route-grip {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  min-height: 44px;
+  font-size: 1.45rem;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  color: var(--accent-ink);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+}
+.route-grip.moving { cursor: grabbing; color: var(--bg); background: var(--accent-ink); }
+.map-order-row.route-drop { background: var(--accent-soft); outline: 2px solid var(--accent-ink); }
 .map-order-row .hc-field, .route-order > .hc-field { max-width: 11rem; }
 .route-order-box[open], .visit-map-panel .route-result:not(:empty) { display: grid; gap: 10px; margin-bottom: 14px; }
 .route-totals { display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 10px 12px; background: var(--bg-soft); }
@@ -114,8 +129,36 @@
 .visit-map-panel .map-link { color: var(--accent-ink); background: transparent; padding: 3px 0; border: 0; text-decoration: underline; text-underline-offset: .18em; text-align: left; }
 .route-return { font-weight: 600; }
 .map-unplaced { margin: 0; padding-inline-start: 1.25em; }
+.route-tabs { margin-bottom: 14px; }
+.route-tabs .button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent-ink); }
+.route-auto { overflow-wrap: anywhere; }
+.suggest-form, .suggest-output:not(:empty), .suggest-confirm, .suggest-candidates {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.suggest-criteria, .suggest-form { margin-block: 8px; }
+.suggest-output { scroll-margin-top: calc(var(--head-h) + 12px); }
+.suggest-output .map-split { grid-template-columns: minmax(0, 1fr) minmax(20rem, 1fr); }
+.suggest-output .state-note, .suggest-output .visit-review-list { margin: 0; }
+.suggest-urgent, .suggest-confirm, .route-history { border-block: 1px solid var(--line); }
+.suggest-urgent .map-tools, .suggest-confirm, .suggest-candidates h4 { padding-block: 8px; }
+.suggest-activity .map-tools, .day-conference .map-tools, .day-conference .hc-checks { margin-block: 8px; }
+.day-conference .hc-field { min-width: 0; }
+.day-conference select, .day-conference input:not([type=checkbox]) { min-height: 40px; max-width: 100%; }
+.suggest-activity .map-buttons { margin-top: 8px; }
+.suggest-activities:empty { display: none; }
+.suggest-item { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding-block: 8px; border-top: 1px solid var(--line); }
+.suggest-item > span:first-of-type { flex: 1 1 14rem; min-width: 0; }
+.suggest-item small { display: block; font-size: var(--fs-sm); color: var(--ink-2); line-height: 1.6; }
+label.suggest-item { cursor: pointer; min-height: 44px; }
+.suggest-item input[type="checkbox"] { margin: 0; width: 20px; height: 20px; }
+.suggest-item:has(input:checked) { box-shadow: inset 3px 0 var(--accent); padding-inline-start: 10px; background: var(--accent-soft); }
+.suggest-form .map-times > summary, .suggest-candidates .map-times > summary { min-height: 44px; }
+.suggest-output .route-stop small { display: block; }
+.suggest-output:empty, .suggest-confirm:empty { display: none; }
 @container visit-map (max-width: 44rem) {
-  .map-split { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .map-split, .suggest-output .map-split { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .map-drawing { position: static; }
   .visit-map-canvas { height: clamp(13rem, 36dvh, 22rem); }
   .map-targets { max-height: 18rem; }
@@ -123,5 +166,10 @@
   .map-tools > label { flex-basis: 10rem; }
   .visit-map-panel .route-form > label { max-width: none; }
   .visit-map-panel button { min-height: 44px; }
+  .route-tabs .button { flex: 1 1 9rem; }
+  .map-order-row > .map-buttons { width: 100%; }
+  .map-order-row .button { flex: 1 0 auto; }
+  .suggest-item > span:first-of-type { flex-basis: 10rem; }
+  .suggest-form .map-buttons > .button, .suggest-confirm .button { width: 100%; }
 }
 @media print { .visit-map-panel { display: none; } }

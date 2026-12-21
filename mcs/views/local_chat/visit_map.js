@@ -116,6 +116,7 @@ function visitDrawing(box, data, choose) {
     hits = [];
     const points = positions.map(p => p.point), lines = route?.legs?.filter(l => l.line?.length) || [];
     if (data.origin) points.push(data.origin);
+    if (data.start_point) points.push(data.start_point);
     if (candidate) points.push(candidate);
     for (const leg of lines) points.push(...leg.line);
     if (!points.length) {
@@ -181,12 +182,23 @@ function visitDrawing(box, data, choose) {
       context.fillText(label, x, y + 4.5);
       return [x, y];
     }
-    if (data.origin) marker(data.origin, data.preview ? "薬局" : "発", "#142e3b");
+    if (data.origin) marker(data.origin, data.preview || data.start_point ? "薬局" : "発", "#142e3b");
+    if (data.start_point) marker(data.start_point, "発", "#142e3b");
+    // A shared entrance may appear more than once in the itinerary, even for the same facility.
+    const byKey = new Map(positions.map(p => [p.item.key, p.point.join(",")]));
+    const numbers = new Map();
+    for (const [i, stop] of (route?.stops || []).entries()) {
+      const key = byKey.get(stop.key);
+      if (!key) continue;
+      if (!numbers.has(key)) numbers.set(key, []);
+      numbers.get(key).push(i + 1);
+    }
     // Coincident homes remain independently selectable in the list.
     for (const {item, point, index} of [...positions].sort((a, b) => Number(a.item.key === selected) - Number(b.item.key === selected))) {
-      const stop = route?.stops.findIndex(s => s.key === item.key) ?? -1;
-      const [x, y] = marker(point, stop >= 0 ? String(stop + 1) : route?.stops.length ? "・" : String(index + 1),
-        stop >= 0 ? "#135eb6" : item.facility ? "#75508a" : "#006d63", item.key === selected);
+      const stops = numbers.get(byKey.get(item.key));
+      const label = stops ? (stops.length <= 3 ? stops.join("·") : stops[0] + "+" + (stops.length - 1)) :
+        route?.stops.length ? "・" : String(index + 1);
+      const [x, y] = marker(point, label, stops ? "#135eb6" : item.facility ? "#75508a" : "#006d63", item.key === selected);
       hits.push({x, y, item});
     }
     if (candidate) marker(candidate, "仮", "#984500", true);
@@ -198,7 +210,8 @@ function visitDrawing(box, data, choose) {
     note.textContent = [area ? "保存範囲は薬局から半径 " + area.radius + " km" : data.background?.unavailable ?
       "保存した地図を検証できません。設定を確認してください" : data.roads.length ? "端末内の道路" : "地点の位置図（背景道路なし）",
       frame?.hint, data.preview ? "" : route?.stops.length ? "青い番号は訪問順" : "番号は一覧と共通",
-      data.origin && !data.preview ? "発は出発地" : "",
+      [...numbers.values()].some(ids => ids.length > 1) ? "同一地点は番号を併記（＋はほかの訪問件数）" : "",
+      data.start_point ? "直前の訪問先から出発し、薬局へ戻ります" : data.origin && !data.preview ? "発は出発地" : "",
       lines.length ? "紫の線は帰路" : "", data.roads_partial ? "一部の背景道路を省略" : "",
       data.attribution && !area?.routing ? data.attribution + " · " + data.edition : ""].filter(Boolean).join("　");
     nearer.disabled = zoom >= 128; further.disabled = zoom <= (area ? 1 / 256 : 1);

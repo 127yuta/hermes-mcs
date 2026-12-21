@@ -53,6 +53,14 @@ def set_tx(db, staff_id, values, *, expected_version, actor):
           {"weekdays": weekdays, "start_time": start, "end_time": end, "daily_target": target})
 
 
+def planned_count(db, staff_id, day, *, excluding=None):
+    """One planned visit outside a round, or one round with at least one planned visit."""
+    return db.execute(
+        "SELECT COUNT(*) - COUNT(round_id) + COUNT(DISTINCT round_id) AS n FROM visits "
+        "WHERE staff_id=? AND visit_date=? AND status='planned' AND visit_id IS NOT ?",
+        (staff_id, day, excluding)).fetchone()["n"]
+
+
 def warnings_for_visit(db, visit, *, preview_separate=False):
     """Availability warnings for one planned visit: outside the member's working days or hours, or the day
     already carries more than the member's target. Never refuses a write; unassigned visits have none."""
@@ -68,13 +76,9 @@ def warnings_for_visit(db, visit, *, preview_separate=False):
     start_time = visit.get("start_time")
     if start_time and (start_time < availability["start_time"] or records.visit_ends_after(visit, availability["end_time"])):
         out.append({"code": "outside_working_hours", "label": "稼働の時間帯の外です"})
-    # One planned visit outside a round, or one round with at least one planned visit.
     # A detached visit may have been its last member. Exclude it before counting the
     # remaining rounds and add it back exactly once at its proposed destination.
-    count = db.execute(
-        "SELECT COUNT(*) - COUNT(round_id) + COUNT(DISTINCT round_id) AS n FROM visits "
-        "WHERE staff_id=? AND visit_date=? AND status='planned' AND visit_id IS NOT ?",
-        (staff_id, visit["visit_date"], visit["visit_id"] if preview_separate else None)).fetchone()["n"]
+    count = planned_count(db, staff_id, visit["visit_date"], excluding=visit["visit_id"] if preview_separate else None)
     if preview_separate:
         count += 1
     if count > availability["daily_target"]:

@@ -137,7 +137,7 @@ function seriesForm(patient, onSaved) {
   const spec = [
     ["start_date", "開始日（必須）", "date"], ["end_date", "終了日（この日も含む）", "date"],
     ["start_time", "開始時刻", "time"], ["rule", "間隔", "select", SERIES_RULES],
-    ["weekday", "曜日", "select", weekdayChoices()], ["kind", "訪問の種類（必須）", "select", {"": "選択してください", ...hc.meta.visit_kinds}],
+    ["weekday", "曜日", "select", weekdayChoices()], ["kind", "訪問の種類（必須）", "select", {"": "選択してください", ...plannedVisitKinds()}],
     ["staff_id", "担当職員", "staff"], ["exceptions", "除外する日", "date"],
   ];
   const prepare = async values => {
