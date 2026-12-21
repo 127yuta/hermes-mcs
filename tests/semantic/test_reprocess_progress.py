@@ -213,7 +213,8 @@ def test_adoption_waits_while_the_drain_holds_a_full_reprocess_backlog(store, mo
     assert _job(store, 3) is not None
 
 
-def test_legacy_quiet_jobs_the_drain_never_selects_do_not_fill_the_backlog(store, monkeypatch):
+@pytest.mark.parametrize('was_arrival', [False, True])
+def test_legacy_quiet_jobs_the_drain_never_selects_do_not_fill_the_backlog(store, monkeypatch, was_arrival):
     """Only the bulk walk re-seeds a legacy notification-free job; counting it
     as backlog would stop that walk for good."""
     from inference_version import LEGACY_VERSION, VERSION_KEY
@@ -225,13 +226,37 @@ def test_legacy_quiet_jobs_the_drain_never_selects_do_not_fill_the_backlog(store
         row = _job(store, mid)
         payload = json.loads(row['payload'])
         payload[VERSION_KEY] = LEGACY_VERSION
-        payload.pop('eligible', None)
+        if was_arrival:
+            payload['eligible'] = True  # a quiet re-seed keeps the old priority flag
+        else:
+            payload.pop('eligible', None)
         with store.db:
             store.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
                              (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
     assert semantic_reprocess._reprocess_backlog(store.db, time.time() + 1) == 0
     resumed = drain.reprocess_step(store, UNCAPPED, limit=2)
     assert 'cap_backlog' not in resumed and resumed['processed'] > 0
+
+
+def test_only_a_real_legacy_arrival_remains_selectable_before_its_upgrade(store):
+    from inference_version import LEGACY_VERSION, VERSION_KEY
+    from semantic_due_selection import selectable_version_sql
+    for mid in (1, 2):
+        _save(store, mid)
+    drain.reprocess_step(store, UNCAPPED, limit=2)
+    for mid in (1, 2):
+        row = _job(store, mid)
+        payload = json.loads(row['payload'])
+        payload.update({VERSION_KEY: LEGACY_VERSION, 'eligible': True})
+        if mid == 2:
+            payload.pop('notification_free')
+            payload.pop('reprocess_only')
+        with store.db:
+            store.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                             (json.dumps(payload), row['job_id']))
+    rows = store.db.execute("SELECT message_id FROM fetch_jobs WHERE kind='semantic' AND "
+                            + selectable_version_sql()).fetchall()
+    assert [r[0] for r in rows] == [2]
 
 
 def _stale_done(store, mid):

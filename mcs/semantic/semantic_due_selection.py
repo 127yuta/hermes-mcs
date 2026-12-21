@@ -401,11 +401,12 @@ def _held_cursor_for(job, lane):
 
 def selectable_version_sql() -> str:
     """Payload versions the drain selects: current jobs, legacy notifiable
-    (``eligible``) arrivals, and unreadable payloads it fails. A legacy
+    arrivals and unreadable payloads it fails. A quiet re-seed may retain
+    ``eligible`` but _adopt_pending_arrival cannot upgrade it. A legacy
     notification-free job is never selected; only a reprocess re-seed moves it."""
     return ('(' + current_meta_pred('fetch_jobs.payload')
             + ' OR (' + current_meta_pred('fetch_jobs.payload', target=LEGACY_VERSION)
-            + " AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.eligible')=1 END)"
+            + f" AND ({_ARRIVAL_FIRST_SQL})=0)"
             + ' OR ' + _MALFORMED_JOB_SQL + ')')
 
 
