@@ -143,6 +143,28 @@ def test_offset_pages_cover_the_tail_without_overlap(stored):
     assert len(second['items']) == 1 and second['offset'] == 20
     seen = {i['delivery_id'] for i in first['items']} | {i['delivery_id'] for i in second['items']}
     assert len(seen) == 21
+    past_end = notify_recovery.recovery_worklist(stored, SLACK, offset=21)
+    assert past_end == {"total": 21, "offset": 21, "limit": 20, "truncated": False, "items": []}
+
+
+def test_first_page_reads_the_recovery_population_once(stored):
+    _render(stored, [('body_part', 'unknown', 'timeouterror')], render_state='cancelled')
+    for expected in (0, 1):
+        if expected:
+            _card, delivery = _render(stored, [('body_part', 'unknown', 'timeouterror')])
+            _attempts(stored, delivery)
+        statements = []
+        stored.set_trace_callback(statements.append)
+        try:
+            report = notify_recovery.recovery_worklist(stored, SLACK)
+        finally:
+            stored.set_trace_callback(None)
+        assert report['total'] == len(report['items']) == expected
+        assert not report['truncated']
+        if expected:
+            assert report['items'][0]['delivery_id'] == delivery
+        scans = [sql for sql in statements if 'JOIN notification_renders r USING(delivery_id)' in sql]
+        assert len(scans) == 1
 
 
 def _live_data_dir(tmp_path):

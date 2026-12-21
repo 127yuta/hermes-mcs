@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "通知の復旧候補を一度の検索で集計",
+  "summary": "稼働状況の確認で、通知の復旧候補の件数と一覧をまとめて取得し、履歴が多いときの読み込みを軽くします。"
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "先頭のページに復旧候補がない場合も、件数と一覧を一度の検索で確認します。",
+    "対象外の通知、確認の順序、送信の条件、復旧に必要な人の承認は変わりません。"
+  ],
+  "refs": [
+    "mcs/notify/notify_recovery.py",
+    "tests/notify/test_delivery_recovery_worklist.py"
+  ]
+}

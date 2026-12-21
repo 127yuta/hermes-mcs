@@ -159,18 +159,20 @@ def recovery_worklist(db, cfg=None, *, limit=20, offset=0) -> dict:
         raise ValueError("bad_page")
     now = time.time()
     where, params = _worklist_where(cfg)
-    total = db.execute(
-        "SELECT COUNT(*) FROM notification_render_parts p "
-        "JOIN notification_renders r USING(delivery_id) WHERE " + where,
-        params).fetchone()[0]
+    # The health check always requests the first page. Count and page the
+    # same candidates in one read, including when every render was cancelled.
+    source = "FROM notification_render_parts p JOIN notification_renders r USING(delivery_id) WHERE " + where
+    rows = db.execute(
+        "SELECT p.delivery_id,p.part_id,p.kind,p.state,p.error_code,p.attempt_id,"
+        "r.transport,COALESCE(p.updated_at,r.updated_at) observed_at,COUNT(*) OVER () AS total "
+        + source + " ORDER BY p.updated_at,p.delivery_id,p.part_id LIMIT ? OFFSET ?",
+        (*params, limit, offset)).fetchall()
+    total = rows[0]["total"] if rows else 0
+    if not rows and offset:
+        # An out-of-range page has no row carrying the window count.
+        total = db.execute("SELECT COUNT(*) " + source, params).fetchone()[0]
     items = []
-    for row in db.execute(
-            "SELECT p.delivery_id,p.part_id,p.kind,p.state,p.error_code,p.attempt_id,"
-            "r.transport,COALESCE(p.updated_at,r.updated_at) observed_at "
-            "FROM notification_render_parts p JOIN notification_renders r USING(delivery_id) "
-            "WHERE " + where +
-            " ORDER BY p.updated_at,p.delivery_id,p.part_id LIMIT ? OFFSET ?",
-            (*params, limit, offset)):
+    for row in rows:
         delivery_id, part_id = row["delivery_id"], row["part_id"]
         if row["state"] == "held":
             flow = "attachment_identity_confirm"
