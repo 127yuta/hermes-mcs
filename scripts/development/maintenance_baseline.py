@@ -42,10 +42,12 @@ def unused_candidates():
 
 
 def _test_files():
-    out = subprocess.run(["git", "ls-files", "-z", *TEST_ROOTS], cwd=ROOT, check=True,
-                         capture_output=True).stdout
-    # ls-files reports the index, so a file deleted in the working tree but not yet
+    out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z",
+                         *TEST_ROOTS], cwd=ROOT, check=True, capture_output=True).stdout
+    # --cached reports the index, so a file deleted in the working tree but not yet
     # staged still shows up; the after-cleanup measurement must not crash on it.
+    # --others adds new files not yet staged, which the before/after comparison
+    # must count (the module documents working-tree measurement).
     return [ROOT / p for p in out.decode().split("\0")
             if p.endswith(".py") and (ROOT / p).is_file()]
 
@@ -152,8 +154,8 @@ def durations(top, test_files=None):
 
 def largest_files(top, rel_paths=None):
     if rel_paths is None:
-        out = subprocess.run(["git", "ls-files", "-z", *PRODUCTION], cwd=ROOT, check=True,
-                             capture_output=True).stdout
+        out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z",
+                                 *PRODUCTION], cwd=ROOT, check=True, capture_output=True).stdout
         rel_paths = out.decode().split("\0")
     sizes = []
     for rel in rel_paths:

@@ -23,7 +23,7 @@ python3 scripts/development/maintenance_baseline.py --json             # issue �
 - ruff・`ci/gates.py`・`ci/mine_gates.py --check` の結果
 
 このコマンドは原本DB・実データ・ネットワークに触れません。pytest は実行せず、テストの数は構文木からの静的な数え上げ、所要時間は記録済みの値です。
-ruff は PATH になければ uv の offline モードを試し、使えなければネットワークに出ずに not-run と報告します。
+ruff はまず固定版を uv の offline モードで試し、使えなければ PATH の ruff を試します。どちらも使えなければネットワークに出ずに not-run と報告します。
 
 ## 標準の手順
 
@@ -77,7 +77,7 @@ ruff は PATH になければ uv の offline モードを試し、使えなけ�
 
 ### 5. 派生する整備
 
-- 合成の fixture・評価の資料・画面例（SVG・PNG）のうち、どこからも読まれないものを消す。
+- 合成の fixture・評価の資料・画面例（SVG・PNG）のうち、どこからも読まれないものを消す。ただし `evaluation/` の入力・基準・manifest と過去版の fixture・履歴記録は、参照の有無にかかわらず消さない（`docs/development/REPOSITORY_STRUCTURE.md` が内容とハッシュの不変・当時のパスの保持を定めている）。
 - 文書を現状に合わせる（`docs/development/REPOSITORY_STRUCTURE.md`、手引き）。生成部分（`README.md` の `GENERATED:release`、`DEVELOPMENT.md` の生成表）は手で直さない。
 - 固定している外部の版と同梱物を確かめる（`scripts/development/check_pinned_sdks.sh`、`check_drug_master_bundle.py`、クラウド料金表の再確認期限）。
 - 開いたままの issue を main と照合して閉じる（#1167 と同じ手順）。前の版のラベルで残った issue を、次へ回すか閉じる。
