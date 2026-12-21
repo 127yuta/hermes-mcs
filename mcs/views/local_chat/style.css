@@ -154,7 +154,13 @@ select:where(:not([size], [multiple])) { height: max(var(--control), 2.625em); }
 .hc-today > .stale-band, #directory-tools > .stale-band { grid-column: 1 / -1; }
 /* Collection/analysis trouble is snapshot-wide. It stays visible above whichever workspace the reader is in,
    including a phone chat column whose sidebar is closed. */
-.pipeline-band { margin: 6px var(--gutter) 0; }
+.pipeline-band { margin: 6px var(--gutter) 0; display: flex; align-items: flex-start; gap: 8px; padding-right: 4px; }
+.pipeline-band[hidden] { display: none; }
+.pipeline-band > p { margin: 0; flex: 1 1 auto; min-width: 0; padding-top: 2px; }
+/* The close control keeps the band's warning ink and reaches the touch size of the other controls. */
+.pipeline-band-close { flex: none; display: inline-grid; place-items: center; width: var(--control); height: var(--control); margin: -6px -2px -6px 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--warn-ink); cursor: pointer; }
+.pipeline-band-close:hover { background: color-mix(in srgb, var(--warn-line) 22%, transparent); }
+.pipeline-band-close:focus-visible { outline: 2px solid var(--warn-ink); outline-offset: 1px; }
 /* Shared PC: the lock warning floats above the grid; the countdown is visual only (resident_session.js). */
 .shared-idle-warning { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 80; width: min(34rem, calc(100% - 16px)); display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; padding: 12px 16px; border: 1px solid var(--warn-line); border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-ink); box-shadow: 0 8px 24px #00000029; }
 .shared-idle-warning p { margin: 0; flex: 1 1 16rem; font-weight: 600; }
