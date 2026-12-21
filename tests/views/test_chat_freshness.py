@@ -15,13 +15,17 @@ def _own_health_home(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path / "home"))
 
 
-def _publish(tmp_path, build):
+def _publish(tmp_path, build, *, live=False):
+    """Publish a synthetic copy: into this test's own root (``live``, the copy its collector describes)
+    or into a separate folder, like a copy named with --snapshot from elsewhere."""
     path = tmp_path / "ledger.db"
     store = ledger.Ledger(str(path))
+    dest = tmp_path / "home" / "data" / "snapshots" if live else tmp_path / "snapshots"
+    dest.mkdir(parents=True, exist_ok=True)
     try:
         with store.db:
             build(store.db)
-        return ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+        return ledger.publish_snapshot(str(path), str(dest))
     finally:
         store.close()
 
@@ -119,7 +123,7 @@ def test_pipeline_status_follows_a_failed_run_that_published_no_snapshot(tmp_pat
     def build(db):
         _base(db)
         _run_row(db, "ok")
-    snapshot = _publish(tmp_path, build)
+    snapshot = _publish(tmp_path, build, live=True)
     view = mcs_view.View(snapshot)
     try:
         _health(tmp_path, {"run_status": "ok", "collection": "ok", "at": 1700000100.0},
@@ -142,7 +146,7 @@ def test_pipeline_status_uses_the_collectors_own_verdict_for_a_partial_run(tmp_p
     def build(db):
         _base(db)
         _run_row(db, "ok")
-    snapshot = _publish(tmp_path, build)
+    snapshot = _publish(tmp_path, build, live=True)
     view = mcs_view.View(snapshot)
     try:
         _health(tmp_path, {"run_status": "partial", "collection": "ok", "at": 1700000700.0,
@@ -165,7 +169,7 @@ def test_generation_probe_reports_a_failed_run_without_a_new_generation(tmp_path
     def build(db):
         _base(db)
         _run_row(db, "ok")
-    snapshot = _publish(tmp_path, build)
+    snapshot = _publish(tmp_path, build, live=True)
     _health(tmp_path, {"run_status": "ok", "collection": "ok", "at": 1700000100.0},
             stamp=1_700_000_100_000_000_000)
     before = mcs_local_chat.response(str(snapshot), {1}, "generation", "")
@@ -179,6 +183,28 @@ def test_generation_probe_reports_a_failed_run_without_a_new_generation(tmp_path
     assert mcs_local_chat._generation_tag(after) != mcs_local_chat._generation_tag(before)
     assert mcs_local_chat._generation_tag(after).startswith(after["generation_id"] + ".")
     assert "合成" not in json.dumps(after, ensure_ascii=False)
+
+
+def test_a_copy_opened_from_elsewhere_ignores_this_roots_collector(tmp_path):
+    """A demo or another root's copy named with --snapshot keeps its own observations: a later failure
+    of this root's collector shows neither in its status line nor in its generation probe."""
+    import mcs_local_chat
+
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build)
+    _health(tmp_path, {"run_status": "session_expired", "collection": "incomplete", "at": 1800000000.0},
+            stamp=1_800_000_000_000_000_000)
+    view = mcs_view.View(snapshot)
+    try:
+        status = local_chat_view._pipeline_status(view)
+        assert status["collection_state"] == "ok"
+        assert status["run_state"] == "ok"
+    finally:
+        view.close()
+    probe = mcs_local_chat.response(str(snapshot), {1}, "generation", "")
+    assert probe["pipeline"]["collection_state"] == "ok"
 
 
 def test_pipeline_status_incomplete_room_marks_partial_despite_ok_run(tmp_path):

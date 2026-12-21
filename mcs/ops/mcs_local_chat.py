@@ -441,7 +441,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             raise ValueError("bad_arguments")
         meta = _generation_meta(snapshot)
         # Times, counts and state labels only: the probe stays free of patient data.
-        pipeline = local_chat_view.probe_pipeline_status(meta["generation_id"], lambda: View(snapshot))
+        pipeline = local_chat_view.probe_pipeline_status(meta["generation_id"], lambda: View(snapshot), snapshot)
         return meta if pipeline is None else {**meta, "pipeline": pipeline}
     if route in ("summaries", "followups", "board", "facility-board", "digest"):
         if project is not None or message is not None or text or (route == "digest" and cursor):

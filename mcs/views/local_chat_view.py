@@ -481,8 +481,25 @@ def _health_path():
     return os.path.join(HOME, HEALTH_REL)
 
 
-def _health_signature():
-    """Changes whenever the collector rewrites data/health.json; None when it is absent."""
+def _live_snapshot(path):
+    """Whether ``path`` is this root's own published copy (data/snapshots/ledger-snapshot.db under
+    MCS_ROOT, the copy the resident workspace opens). The collector's health record describes that copy
+    only; a copy named from elsewhere (another root, a synthetic demo) keeps its own observations."""
+    from mcs_util import HOME
+    if not path:
+        return False
+    try:
+        return os.path.realpath(path) == os.path.realpath(
+            os.path.join(HOME, "data", "snapshots", "ledger-snapshot.db"))
+    except (OSError, ValueError):
+        return False
+
+
+def _health_signature(live=True):
+    """Changes whenever the collector rewrites data/health.json; None when it is absent or does not
+    belong to the shown copy."""
+    if not live:
+        return None
     try:
         st = os.stat(_health_path(), follow_symlinks=False)
     except OSError:
@@ -517,12 +534,14 @@ def _pipeline_status(view):
     Times, counts and state labels only — never a post's or a patient's content. The data times and
     the analysis queues come from this immutable snapshot and are cached per generation. The
     collection state comes from the collector's health record, which a failed run still updates
-    without publishing a snapshot, so it is cached per generation and health record. Anything
+    without publishing a snapshot, so it is cached per generation and health record. That record is
+    overlaid only on this root's own published copy; a copy opened from elsewhere keeps its own
+    observations. Anything
     unreadable degrades to "unknown", which the screen treats as no information rather than as a fault;
     a failed or deadline-interrupted read is never kept, so a later request reads again.
     """
     gen = _generation_id(view)
-    key = ("pipeline-status", _health_signature())
+    key = ("pipeline-status", _health_signature(_live_snapshot(getattr(view, "path", None))))
     cached = generation_store.get(gen, key, _MISSING)
     if cached is not _MISSING:
         return cached
@@ -539,14 +558,15 @@ def _pipeline_status(view):
     return generation_store.set_bounded(gen, key, result, group="pipeline-status", limit=4)
 
 
-def probe_pipeline_status(generation_id, open_view):
+def probe_pipeline_status(generation_id, open_view, snapshot_path):
     """The status line for the periodic generation probe, which carries no patient data.
 
     A failed run changes only the collector's health record, not the published generation, so a screen
     left open learns of it here. The cached answer of this generation and health record is returned
     without opening the snapshot; ``open_view()`` runs only when it is missing. None when the snapshot
     opened is no longer ``generation_id``."""
-    cached = generation_store.get(generation_id, ("pipeline-status", _health_signature()), _MISSING)
+    cached = generation_store.get(generation_id, ("pipeline-status", _health_signature(_live_snapshot(snapshot_path))),
+                                  _MISSING)
     if cached is not _MISSING:
         return cached
     view = open_view()
