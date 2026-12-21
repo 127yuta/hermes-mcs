@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "権限変更後の通知と添付の扱い、処方の期間確認、再解析の待ち条件を修正",
+  "summary": "閲覧できない患者の添付は画像を調べる前に拒否し、再通知の対象は取り出す時点でも確認します。同じ名前の別の薬にコードを追加したとき、期間が変わっていない薬の用法を直しても確認を維持します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "一時停止中や対象外の患者のジョブだけで再解析が滞らないようにし、正本の事実が確認できない旧世代の要約は作り直します。",
+    "表示したまま日付をまたいだチャットの見出しを更新します。多くの部屋を指定した場合でも、新しい投稿の取得に時刻の索引を使います。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_files.py",
+    "mcs/homecare/core/homecare_notifications.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/semantic/semantic_reprocess.py",
+    "mcs/semantic/semantic_job_summary.py",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat_view.py"
+  ]
+}

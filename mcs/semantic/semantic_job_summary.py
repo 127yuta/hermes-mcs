@@ -309,10 +309,12 @@ def _kept_earlier_pair(run, mid, existing, prev_audit, facts) -> bool:
     if status not in ("PASS", "NEEDS_REVIEW", "SKIPPED"):
         return False
     revision = run.members[mid]["revision"]
+    doc = v4.target_doc(run.ledger.db, mid, run.fp, run.v2_docs_by_target) if run.fact_source == "canonical" else None
+    if run.fact_source == "canonical" and doc is None:
+        return False
     if not _summary_built_over_current(
             run.ledger.db, run.scfg, run.pid, mid, run.fp, run.policy, revision, existing, facts,
-            v4.target_doc(run.ledger.db, mid, run.fp, run.v2_docs_by_target)
-            if run.fact_source == "canonical" else None, keep_pair=True):
+            doc, keep_pair=True):
         return False
     if status == "NEEDS_REVIEW":
         return True

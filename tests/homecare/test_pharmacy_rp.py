@@ -440,6 +440,11 @@ def test_period_confirmation_tracks_repeated_doses_as_legacy_lines_gain_codes():
     assert not rx._same_periods(before, [line(first, "2", "690000009"), line(second, "1", "690000009")])
     assert not rx._same_periods([before[0], coded[1]], [line(second, "1", "690000009"),
                                                         line(first, "2", "690000009")])
+    other = dict(before[1], usage="合成夕食後")
+    corrected = [dict(coded[0], usage="合成昼食後"), dict(other, drug_code="690000008", code_system="mhlw_medicine")]
+    assert rx._same_periods([coded[0], other], corrected[::-1])
+    assert not rx._same_periods([coded[0], other], [dict(corrected[0], started_on=second, ended_on=second),
+                                                   dict(corrected[1], started_on=first, ended_on=first)])
 
 
 def test_period_confirmation_distinguishes_doses_of_one_product_and_usage(ledger):

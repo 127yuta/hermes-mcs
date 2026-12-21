@@ -548,16 +548,22 @@ def _mark_priority_reviewed(ledger, key, generation):
         "UPDATE fetch_jobs SET payload=? WHERE job_id=?", (raw, row['job_id'])).rowcount == 1
 
 
-def _reprocess_backlog(db, now):
+def _reprocess_backlog(db, now, project_ids=None):
     """Due reprocess-only jobs the drain can select, counted up to the threshold.
 
     A legacy notification-free job is never selected, so it is not counted:
     only the bulk scan re-seeds it, and counting it would stop that scan."""
+    from mcs_queries import SEMANTIC_CONTROL_KIND
     from semantic_due_selection import _REPROCESS_LAST_SQL, selectable_version_sql
+    scope = "" if project_ids is None else "AND project_id IN (SELECT value FROM json_each(?)) "
+    args = [] if project_ids is None else [json.dumps(sorted(project_ids))]
+    # The most recent control wins, including an unreadable value (paused by default).
     return db.execute(
         "SELECT COUNT(*) FROM (SELECT 1 FROM fetch_jobs WHERE kind=? AND state='pending' "
-        f"AND next_try<=? AND ({_REPROCESS_LAST_SQL})=1 AND {selectable_version_sql()} LIMIT ?)",
-        (JOB_KIND, now, _limits.REPROCESS_BACKLOG_MAX)).fetchone()[0]
+        f"AND next_try<=? AND ({_REPROCESS_LAST_SQL})=1 AND {selectable_version_sql()} {scope}"
+        "AND COALESCE((SELECT a.content IS 'running' FROM artifacts a WHERE a.kind=? "
+        "AND a.project_id=fetch_jobs.project_id ORDER BY a.artifact_id DESC LIMIT 1),1) LIMIT ?)",
+        (JOB_KIND, now, *args, SEMANTIC_CONTROL_KIND, _limits.REPROCESS_BACKLOG_MAX)).fetchone()[0]
 
 
 def _reprocess_next_day(now):
@@ -911,7 +917,7 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
         return {'status': progress['phase'], 'processed': processed, **progress}
     adopt = primary_verdicts_consumed(scfg)
     cap_state = _reprocess_cap_state(
-        progress, now, _reprocess_backlog(ledger.db, now) if adopt else None)
+        progress, now, _reprocess_backlog(ledger.db, now, scfg['project_ids']) if adopt else None)
     backlog_full = 'cap_backlog' in cap_state
     wait_until = cap_state.get('cap_wait_until')
     window_wait = type(wait_until) in (int, float) and now < wait_until

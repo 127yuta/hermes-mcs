@@ -499,6 +499,7 @@ async function checkSnapshotGeneration() {
 }
 const pollSnapshotGeneration = async () => {
   const screen = hc.view;
+  if (!document.hidden) refreshDayHeadings();
   await checkSnapshotGeneration();
   if (screen !== hc.view || hc.mode !== "chats") return;
   if (pendingSnapshotGeneration && typeof refreshPublishedChat === "function") {
