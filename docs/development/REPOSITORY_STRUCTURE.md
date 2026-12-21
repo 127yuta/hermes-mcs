@@ -35,7 +35,7 @@
 | `mcs/llm/` | `cloud_inference`の共通実行、`cloud_policy`のscope/予算、`cloud_usage_accounting`の費用計算、`cloud_history_scope`の承認済み原文範囲、`cloud_backlog`の背景worker（`cloud_backlog_codes`・`cloud_backlog_locks`・`cloud_backlog_pool`が理由コード・ロック・子processを所有）、`cloud_profile_contract`の用途別profile、`cloud_request_guard`の要求の所有と再送判定、`cloud_usage_record`・`cloud_usage_tally`の結果記録と集計 | 通信状態の読書きは明示された保存先/借用接続上で行う。抽出結果・claim・carryのDB保存と解放は担当workerが所有 |
 | `mcs/llm/providers/` | `anthropic_client`・`openai_client`のprovider固有の通信 | provider別のendpoint・要求/応答・usage契約を維持し、設定やモデルを混ぜない |
 | `mcs/llm/transport/` | `cloud_client`の共通試行処理、`llm_retry`の再試行分類、`local_llm`のローカル通信・turn lock | 既存の期限と送信状態を扱い、呼出元の保存・公開条件を引き受けない |
-| `mcs/llm/admission/` | `llm_admission`の共有枠、`llm_availability`の接続・回路状態 | permit・接続状態の保存を所有し、未知の送信結果を成功や未送信に置き換えない |
+| `mcs/llm/admission/` | `llm_admission`の共有枠、`llm_admission_opener`の受付を開ける判断（ヘルス監視だけが呼ぶ）、`llm_availability`の接続・回路状態 | permit・接続状態の保存を所有し、未知の送信結果を成功や未送信に置き換えない |
 | `mcs/extract/rules/` | 投稿のルール抽出と実行統括 | 純粋な投稿判定と、run lockを伴う保存入口を区別 |
 | `mcs/extract/clinical/` | `clinical_scope`の本人/家族/時点、`clinical_values`の値・原文根拠・バイタル適格性、`clinical_labs`の検査値候補・`clinical_dates`の測定日・`clinical_allergies`のアレルギー・`clinical_care_detail`のケア詳細・`clinical_medication_text`の薬剤名と属性・`clinical_events`の出来事の軸、分割・薬局の共通判断 | scopeのbounded cacheは同moduleが所有。rule統括へ呼び戻さない |
 | `mcs/extract/clinical/clinical_urgency.py` | 本人の根拠に基づく緊急度・QCの共通判断 | `mcs_queries`の現行原文/artifact読取を使い、通知・統計・rulesが表示moduleを経由せず利用。借用connectionを開閉・commitしない |

@@ -151,7 +151,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | 収集・保存・全履歴・検索 | 定期収集は10分間隔。Chrome/CDPとMCSセッションが必要。既読化は取得完了とsnapshot timestampの条件を維持 |
 | 通知・カード・タスク・シグナル | Slackは設定にかかわらず元投稿のスレッドに返信カードを配送。Discordは`card_thread=true`かつ`reply_cards`省略または`true`で有効（`card_thread`はinit既定ON、`reply_cards`は省略時ON、LINE WORKS対象外）。Discordの旧カードは形式を保持。シグナル通知は`signals.notify`既定OFF |
 | MCSスタンプ | MCS本人ID（`mcs_account_user_id`）・明示設定した操作者（`stamps.operators`、移行期は `stamps.operator` 1人も可）・対話通知（または書き込み可能なケアボード）が揃うと省略時ON。`stamps.enabled=false`で無効。押下者取得は既定OFF |
-| ローカルAIの抽出・要約 | ローカルLLMを使う。`--no-llm`では別途準備が必要。未解析・処理待ち・失敗を表示。共有brokerは別の明示設定（`config.json` の `local_llm.admission`、`MCS_LLM_ADMISSION` も可）で既定OFF。受付を再開する処理がないため、有効にすると`mcs_setup.py check`がエラーになる。有効にしない |
+| ローカルAIの抽出・要約 | ローカルLLMを使う。`--no-llm`では別途準備が必要。未解析・処理待ち・失敗を表示。共有brokerは別の明示設定（`config.json` の `local_llm.admission`、`MCS_LLM_ADMISSION` も可）で既定OFF。有効にした直後は受付が閉じており、AIサーバーが30分以上たってから再起動されるまでローカルAIの処理は待機する。その間は`mcs_setup.py check`がエラーになる（[受付の開閉](../development/LLM_RUNTIME.md#admissionの一生)） |
 | 患者コンテキスト・原記録の閲覧 | `patient_context`の生成・限定閲覧は省略時ON。不正設定は停止。新着抽出への`patient_state_context`は別設定で既定OFF。登録薬剤・検査GETの`clinical_metadata`も既定OFF |
 | Jev形式の追加解析・canonical | mode未指定ならローカルでassist。外部Jevキーは品質確認を追加する任意設定で、外部Jevは1日10000要求、明示modeで予算省略時は0。`summary_mode`・`loop_mode`は既定assist・`extract_qc`は既定OFF。本文の外部送信には対象・予算等の条件が必要 |
 | 医薬品照合・公開薬情報 | 辞書は出所・SHA・承認へ束縛。公開マスターの薬品名・一般疾患だけをTinyFish経由で照会。トークンなしの場合は停止 |

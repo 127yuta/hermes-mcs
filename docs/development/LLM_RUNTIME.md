@@ -37,11 +37,52 @@
 [3レーン構成](../../deployment/launchagents/README.md#3レーン構成)を参照してください。
 
 共有brokerは `config.json` の `local_llm.admission: true`（または従来の環境変数 `MCS_LLM_ADMISSION`）によるopt-inです。
-受付を再開する`open_epoch`の呼出元が本番コードにまだないため、有効にすると全推論が待機したままになります。
-それまでは`mcs_setup check`が有効化をエラーとして報告します。
+既定は無効です。有効にした後の受付の開閉は[admissionの一生](#admissionの一生)のとおりです。
 [llm_admission.DEFAULT_ROUTES](../../mcs/llm/admission/llm_admission.py)では、MCSのextract・semantic・患者コンテキスト・QC・benchは
 `BACKLOG`、Hermes対話等は`RT`へ束縛されます。レーン1という名前からbrokerの`RT`や有効状態を推測しません。
 送信後のtimeoutや`unknown`はbackendの終了証拠と区別し、permitを無条件に再利用しません。
+
+### admissionの一生
+
+受付の状態は、専用のSQLite（既定は`data/llm_admission.db`）に世代番号（epoch）と`open`・`closed`・`dirty`で保存します。`open`以外の間、admissionを使う呼出しはローカルLLMへ送らず、`epoch_closed`で待機します。
+
+| 段階 | 起きること | 担当 |
+|---|---|---|
+| 作る | 最初にbrokerを開いたプロセスが、epoch 1を`closed`で作る | `llm_admission.Broker` |
+| 開ける | 下の条件をすべて確かめてから`open`にする | [llm_admission_opener](../../mcs/llm/admission/llm_admission_opener.py)だけ |
+| 引き継ぐ | ほかのプロセスがbrokerを開いている間に起動したプロセスは、同じepochに加わる。誰も開いておらず、未完了のpermitもなければ、`open`のまま次の起動へ引き継ぐ | `llm_admission.Broker` |
+| 無効の間 | ヘルス監視が既存の記録を`dirty`にする。有効に戻すと、epochを1つ進めて`closed`から始める | `llm_admission_opener` |
+| 閉じる | 誰も開いていない状態からの起動で未完了のpermitが見つかったとき、または送信していない証拠のない`owner_dead`の記録が見つかったときに、epochを1つ進めて`closed`にする。古いepochのpermitは無効になる | `llm_admission.Broker` |
+
+開ける主体はヘルス監視（`health_watch.py --send`、5分ごと）の1つだけです。Hermesのcronとlaunchdの両方から起動されますが、`data/health_watch.lock`を取れた1つだけが実行します。受付がすでに開いていれば何もしません。
+
+`open_epoch`に渡す`verify_empty`は、次をすべて確かめます。1つでも確かめられなければ開けず、次の回に最初から確かめ直します。
+
+1. 受付を閉じた時刻が記録されている。
+2. 接続先がこの端末の中（loopback）にある。
+3. 接続先のポートで待ち受けているプロセスを`lsof`で特定でき、そのすべての起動時刻が、受付を閉じた時刻より後である。閉じる前に受け付けられた要求は、以前のサーバーのプロセスと一緒に終わっている。
+4. `/slots`で全枠が空いている。空きの観測だけでは、待ち行列に要求が残っていないことの証拠にならないため、3の代わりにはしない。
+
+`lsof`がない環境では3を確かめられないため、受付は開きません（理由は`server_not_observed`）。
+
+閉じた後も、以前の送信元が遅れて送る可能性がある場合は、3の比較に使う時刻を`LEASE_S`（1800秒）遅らせます。対象は無効にしたpermitの持ち主が動いている可能性がある場合と、admissionを有効にした直後（無効から戻した場合を含む）です。有効にする前にpermitを取らずに行った送信が残っていることがあります。以前のバージョンが作った記録も、有効にした直後と同じに扱います。
+
+| 起きたこと | 扱い |
+|---|---|
+| 開け損ねた | `closed`のまま残り、理由のコードを`data/health_watch_status.json`の`llm_admission`へ記録する |
+| 二重に開けようとした | 開いていれば確認もせず終わる。`open_epoch`を重ねて呼んでもpermitは消えないため、枠は増えない |
+| 確認中にepochが変わった | 確認の結果を使わず、開けない |
+| 開ける主体が途中で落ちた | 開ける更新は1つのtransactionなので、`open`か`closed`のどちらかになる。`closed`なら次の回に確かめ直す |
+
+有効にした直後と、受付が閉じた後は、AIサーバーが起動し直されるまでローカルの推論が待機します。毎日4時の再起動（`llamacpp_restart_if_idle.sh`）が済めば、次のヘルス監視で開きます。openerはAIサーバーを再起動しません。`mcs_setup.py check`は、有効なのに受付が開いていないときだけエラーにします。この状態は稼働中に変わるため、更新後の確認では新しいエラーに数えません。
+
+次の点は確かめられません。
+
+- brokerを通さない呼出し（ほかのアプリなど）の要求。4で処理中のものは分かりますが、待ち行列は分かりません。
+- 無効にしてからヘルス監視が一度も動かないうち（通常は5分以内）に有効へ戻した場合の、無効だった間の送信。
+- 端末の時計を戻した場合の前後関係。サーバーの起動時刻が現在より未来なら開けませんが、それ以外の戻りは検出できません。
+
+環境変数`MCS_LLM_ADMISSION`だけで有効にする場合は、ヘルス監視のプロセスにも同じ値が必要です。`config.json`での設定なら全プロセスに効きます。
 
 ## 生成と再試行の上限
 

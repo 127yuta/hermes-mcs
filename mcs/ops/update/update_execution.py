@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+import environment_diagnostics  # noqa: E402
 import mcs_runtime  # noqa: E402
 import service_management  # noqa: E402
 import service_contract  # noqa: E402
@@ -257,7 +258,10 @@ def _postcheck_core(state: dict, expect_sha: str, open_ledger) -> list[str]:
         errs, _ = _check_environment(cfg)
         baseline = {update_policy.environment_error_identity(e)
                     for e in (state.get("baseline_check") or [])}
-        new = [e for e in errs if update_policy.environment_error_identity(e) not in baseline]
+        # Stopping workers mid-request closes the admission epoch; the health watch
+        # reopens it later, so a held epoch never rolls an update back.
+        new = [e for e in errs if update_policy.environment_error_identity(e) not in baseline
+               and e not in environment_diagnostics.ADMISSION_HELD_ERRORS]
         errors.extend("new_env_error: " + e for e in new)
     except Exception:
         errors.append("postcheck_unverifiable")
