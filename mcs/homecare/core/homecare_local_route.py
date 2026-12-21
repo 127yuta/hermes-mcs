@@ -53,13 +53,6 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
     qualified = set(records.qualifications(db, staff_id))
     busy = [(a * 60, b * 60) for a, b in schedule.blocked_minutes(db, registry, staff_id, day)]
     rows = [row for item in items.values() for row in item["visits"]]
-    selected = {r["visit_id"] for r in rows}
-    # A display filter must not turn a booked slot elsewhere into free time.
-    for other in db.execute("SELECT visit_id,start_time,planned_minutes FROM visits WHERE staff_id=? AND visit_date=?"
-                            " AND status IN ('planned','done') AND start_time IS NOT NULL", (staff_id, day)):
-        if other["visit_id"] not in selected:
-            start = _seconds(other["start_time"])
-            busy.append((start, start + schedule.duration(dict(other)) * 60))
     eligible = homecare_rounds.routable_visits(db, [r["visit_id"] for r in rows if r["round_id"]])
     groups, excluded = defaultdict(list), []
     revisions = []
@@ -86,15 +79,13 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
             if reason:
                 excluded.append({"visit_id": vid, "key": item["key"], "reason": reason})
                 continue
-            if row["round_id"]:
-                key = ("round", row["round_id"])
-            elif item["facility_id"]:
-                key = ("site", item["key"], row["start_time"])
-            else:
-                key = ("visit", vid)
-            groups[key].append((row, item))
+            groups[schedule.stop_key(row, item["facility_id"])].append((row, item))
     if len(groups) > MAX_STOPS:
         raise ValueError("too_many_stops")
+    # Exclusion from a route does not cancel a booking, including a visit with no confirmed point.
+    selected = {r["visit_id"] for group in groups.values() for r, _ in group}
+    busy.extend((a * 60, b * 60) for a, b in schedule.booked_minutes(
+        db, staff_id, day, excluding=selected, include_done=True))
     jobs = []
     for group in groups.values():
         first, item = group[0]
@@ -214,9 +205,6 @@ def _calculate(data, settings, controls, deadline):
     jobs = list(controls["jobs"])
     excluded = list(data["excluded"])
     mode, manual = controls["mode"], controls["minutes"]
-    start, close, rest = controls["start"], controls["end"], controls["rest"]
-    busy = _intervals(data["busy"] + ([rest] if rest else []))
-    stops, legs = [], []
     matrix = None
 
     def exclude(job, reason):
@@ -244,8 +232,39 @@ def _calculate(data, settings, controls, deadline):
             exclude(job, "travel_required")
         jobs.clear()
 
+    # A timed appointment can drop out after checking the road or the arrival window.
+    # Reserve its original slot and refit the remaining route, reusing the same road matrix.
+    # Each repeat removes at least one stop. Manual plans are all-or-nothing.
+    while True:
+        active = {job["id"] for job in jobs}
+        busy = list(data["busy"])
+        for job in data["jobs"]:
+            if job["id"] not in active and job["start_time"]:
+                booked = _seconds(job["start_time"])
+                busy.append((booked, booked + job["service_seconds"]))
+        result = _itinerary(data, controls, deadline, matrix, jobs.copy(), excluded.copy(), busy)
+        placed = {s["id"] for s in result["stops"]}
+        omitted = {job["id"] for job in jobs if job["start_time"] and job["id"] not in placed}
+        if not placed or not omitted:
+            return result
+        lost = {vid for job in jobs if job["id"] in omitted for vid in job["visit_ids"]}
+        excluded.extend(row for row in result["excluded"] if row["visit_id"] in lost)
+        jobs = [job for job in jobs if job["id"] not in omitted]
+
+
+def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations):
+    base = data["office"]
+    mode, manual = controls["mode"], controls["minutes"]
+    start, close, rest = controls["start"], controls["end"], controls["rest"]
+    busy = _intervals(reservations + ([rest] if rest else []))
+    stops, legs = [], []
+
+    def exclude(job, reason):
+        excluded.extend({"visit_id": vid, "key": job["key"], "reason": reason} for vid in job["visit_ids"])
+
     cursor, previous = start, base
     shape_left = roads.MAX_GEOMETRY
+    lunch_arrival = None
     returned_for_break = False
 
     def leg(target, duration, metres, depart, endpoint):
@@ -301,6 +320,7 @@ def _calculate(data, settings, controls, deadline):
         if not choices and morning:
             if stops:
                 back("lunch")
+                lunch_arrival = cursor
             returned_for_break = True
             cursor = rest[1]
             continue
@@ -324,10 +344,14 @@ def _calculate(data, settings, controls, deadline):
                       "distance_m": distance, "wait_seconds": begin - arrived - job["walk_seconds"]})
         previous, cursor = job["position"], leave
         jobs.remove(job)
-    if stops and (not legs or legs[-1]["to"] != "lunch"):
-        back("office")
     if not stops:
         cursor = start
+    elif legs[-1]["to"] == "lunch":
+        # No afternoon visit fitted. The morning return was the final one.
+        legs[-1]["to"] = "office"
+        cursor = lunch_arrival
+    else:
+        back("office")
     if cursor > close:
         raise ValueError("route_failed")
     placed = [vid for stop in stops for vid in stop["visit_ids"]]
@@ -339,7 +363,7 @@ def _calculate(data, settings, controls, deadline):
     service = sum(s["service_seconds"] for s in stops)
     elapsed = cursor - start
     pause = max(0, min(cursor, rest[1]) - rest[0]) if rest else 0
-    other = sum(max(0, min(cursor, b) - max(start, a)) for a, b in _intervals(data["busy"]))
+    other = sum(max(0, min(cursor, b) - max(start, a)) for a, b in busy) - pause
     wait = elapsed - driving - walking - service - pause - other
     if wait < 0:
         raise ValueError("route_failed")

@@ -63,6 +63,17 @@ def clock_time(value):
     return isinstance(value, str) and bool(_CLOCK.fullmatch(value))
 
 
+def clock_minutes(text):
+    """Minutes since midnight for a validated site clock."""
+    hour, minute = text.split(":")
+    return int(hour) * 60 + int(minute)
+
+
+def visit_ends_after(visit, end):
+    """A specified visit must finish by the limit. An unspecified end only warrants a start-time warning."""
+    return clock_minutes(visit["start_time"]) + (visit.get("planned_minutes") or 1) > clock_minutes(end)
+
+
 def half_width_number(value):
     """A phone or postal number typed in full width (０９０ー１２３４, １２３－４５６７) as ASCII.
 

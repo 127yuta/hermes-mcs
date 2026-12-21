@@ -9501,8 +9501,37 @@ async function checkRouteStaffRace() {
   assert.match(content(result), /組み込めなかった訪問が1件/);
   assert.match(content(result), /時刻指定がある場合は、予定の前後15分以内/);
   assert.doesNotMatch(content(result), /着けない/);
-  sandbox.fetch = async () => ({ok: false, status: 403, json: async () => ({error: "project_not_allowed"})});
+  // Editing the departure keeps travel estimates for the same legs. A new pair needs new input.
+  const mode = form.querySelector("select"), depart = form.querySelector("input");
+  mode.value = "manual";
+  mode.onchange();
+  const choices = [21, 22, 23].map(id => ({id, patient_id: id, patient_name: "合成候補" + id, service_seconds: 1200}));
+  sandbox.fetch = async () => ({ok: true, json: async () => ({
+    stops: [], mode: "manual", choices, version: "synthetic", unscheduled: [], unlocated: []
+  })});
   await form.onsubmit({preventDefault() {}});
+  const fields = () => route.card.querySelector(".route-order").querySelectorAll("input");
+  fields().forEach((input, i) => {input.value = String(10 + i); input.oninput();});
+  depart.value = "09:20";
+  depart.oninput();
+  assert.deepEqual(fields().map(f => f.value), ["10", "11", "12", "13"]);
+  const editor = route.card.querySelector(".route-order-box");
+  editor.querySelector(".map-order-row").querySelectorAll("button")[1].onclick();
+  assert.deepEqual(fields().map(f => f.value), ["", "", "", "13"]);
+  editor.querySelectorAll("button").find(b => content(b) === "1つ戻す").onclick();
+  assert.deepEqual(fields().map(f => f.value), ["10", "11", "12", "13"]);
+  fields().forEach(input => {input.valueAsNumber = Number(input.value);});
+  sandbox.fetch = async (url, options) => {
+    sent = JSON.parse(options.body);
+    return {ok: false, status: 400, json: async () => ({error: "bad_request"})};
+  };
+  await editor.querySelector("form").onsubmit({preventDefault() {}});
+  assert.deepEqual(sent.options.travel_minutes, [10, 11, 12, 13]);
+  assert.equal(sent.options.depart_time, "09:20");
+  assert.deepEqual(fields().map(f => f.value), ["10", "11", "12", "13"]);
+  sandbox.fetch = async () => ({ok: false, status: 403, json: async () => ({error: "project_not_allowed"})});
+  await editor.querySelector("form").onsubmit({preventDefault() {}});
+  assert.equal(route.card.querySelector(".route-order-box"), null);
   assert.match(content(result), /閲覧範囲が変わりました。訪問一覧を読み直して/);
   assert.doesNotMatch(content(result), /合成二の患者|組み込めなかった/);
   assert.equal(form.querySelector("button").disabled, false);

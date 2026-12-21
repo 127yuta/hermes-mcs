@@ -146,7 +146,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 50), ("pharmacy", 27)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 52), ("pharmacy", 27)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -2262,13 +2262,36 @@ def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path
     assert resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=None)[0] == 403
 
 
-def test_visit_proposal_keeps_all_filters_without_expanding_other_queries():
+def test_visit_proposal_keeps_all_filters_without_expanding_other_queries(db):
     query = "day=2027-01-18&depart_time=10%3A30&staff=2&kind=pharmacy.home_visit&patients=1,3&scope=facility%3A1&actor=1"
-    parsed = chat.hc._read_params("visit-proposal", query)
-    assert (parsed["scope"], parsed["depart_time"], parsed["patients"]) == ("facility:1", "10:30", "1,3")
+    with pytest.raises(ValueError, match="^stale_client$"):
+        chat.hc._read_params("visit-proposal", query)
     for endpoint, extra in (("patients", ""), ("visit-proposal", "&staff=5"), ("visit-proposal", "&mystery=a")):
         with pytest.raises(ValueError):
             chat.hc._read_params(endpoint, query + extra)
+
+    actor = first_staff(db)["staff_id"]
+    assignee = staff(db, actor, name="合成 担当", codes=("pharmacy.pharmacist",))["staff_id"]
+    a, outside, b = [patient(db, actor, name=f"合成 {i}")["patient_id"] for i in range(3)]
+    fid = facilities.create_facility(db, {"name": "合成施設", "address": "合成住所"}, actor=actor)["facility_id"]
+    day = "2027-01-18"
+    for pid in (a, b):
+        facilities.start_residency(db, {"patient_id": pid, "facility_id": fid, "started_on": day}, actor=actor)
+
+    def post(op, **values):
+        return homecare_api.write(db, op, {"actor": actor, **values}, registry=REGISTRY, allowed=None)
+
+    target = {"date": day, "population": "patients", "target": f"f-{fid}"}
+    point = post("route.location", **target)
+    post("route.location.save", **target, expected_version=point["version"], purpose="entrance",
+         position=[135.01, 34.01], confirmed=True)
+    filters = {"day": day, "depart_time": "10:30", "staff": assignee, "kind": "pharmacy.home_visit", "scope": f"facility:{fid}"}
+    proposal = post("visit-proposal.preview", **filters, patient_ids=[a, b])["proposal"]
+    assert (proposal["staff_id"], proposal["day"], proposal["kind"]) == (assignee, day, filters["kind"])
+    assert [item["patient_id"] for item in proposal["items"]] == [a, b]
+    assert proposal["items"][0]["start_time"] == "10:30"
+    with pytest.raises(ValueError, match="^bad_scope$"):
+        post("visit-proposal.preview", **filters, patient_ids=[a, outside])
 
 
 def test_resident_startup_can_enroll_before_the_first_snapshot(tmp_path, monkeypatch):

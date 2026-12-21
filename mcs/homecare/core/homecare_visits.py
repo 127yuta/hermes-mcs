@@ -5,7 +5,7 @@ import json
 import time
 from datetime import date, datetime, timedelta
 
-from homecare_records import (InvalidFields, calendar_date, clock_time, get, qualifications, require_actor,
+from homecare_records import (InvalidFields, calendar_date, clock_minutes, clock_time, get, qualifications, require_actor,
                               require_write_target, text_field, unknown_fields)
 from site_time import JST
 import homecare_absences
@@ -103,10 +103,8 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
     minutes = values.get("planned_minutes")
     if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 600):
         bad.append("planned_minutes")
-    elif minutes and row["start_time"] and "start_time" not in bad:
-        hour, minute = map(int, row["start_time"].split(":"))
-        if hour * 60 + minute + minutes > 1440:
-            bad.append("planned_minutes")
+    elif minutes and row["start_time"] and "start_time" not in bad and clock_minutes(row["start_time"]) + minutes > 1440:
+        bad.append("planned_minutes")
     row["planned_minutes"] = minutes
     row["status"] = values.get("status", "planned")
     if row["status"] not in STATUSES:

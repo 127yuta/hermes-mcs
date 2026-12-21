@@ -4,8 +4,10 @@ from __future__ import annotations
 import time
 
 import homecare_availability
+import homecare_facilities as facilities
 import homecare_preferences
 import homecare_records as records
+from homecare_records import clock_minutes as _minutes_of
 import homecare_store
 import homecare_visits
 
@@ -193,6 +195,36 @@ def duration(visit):
     return visit.get("planned_minutes") or DEFAULT_VISIT_MINUTES
 
 
+def stop_key(visit, facility_id):
+    """One staff member on one day. A round or simultaneous visits to one facility share a stop."""
+    if visit["round_id"]:
+        return "round", visit["round_id"], visit["start_time"]
+    if facility_id:
+        return "site", facility_id, visit["start_time"]
+    return "visit", visit["visit_id"]
+
+
+def timed_stops(rows):
+    """Ordered stop intervals for a day's timed visits. Driving is shared, service is per visit."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(stop_key(row, row["facility_id"]), []).append(row)
+    for group in groups.values():
+        start = _minutes_of(group[0]["start_time"])
+        yield start, start + sum(duration(row) for row in group), group
+
+
+def booked_minutes(db, staff_id, day, *, excluding=(), include_done=False):
+    """Return occupied times only, even for staff bookings outside the current patient's scope."""
+    rows = db.execute(
+        "SELECT v.visit_id,v.start_time,v.planned_minutes,v.round_id,r.facility_id FROM visits v "
+        "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT +
+        " WHERE v.staff_id=? AND v.visit_date=? AND (v.status='planned' OR (? AND v.status='done'))"
+        " AND v.start_time IS NOT NULL ORDER BY v.start_time,v.visit_id", (staff_id, day, include_done))
+    booked = (dict(row) for row in rows if row["visit_id"] not in excluding)
+    return [(start, end) for start, end, _ in timed_stops(booked)]
+
+
 def _meeting_windows(db, staff_id, day):
     import homecare_meetings as meetings
     for meeting in meetings.staff_busy_rows(db, staff_id, day):
@@ -260,12 +292,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                 continue
             day_text = current.isoformat()
             busy = blocked_minutes(db, registry, staff_id, day_text)
-            for visit in db.execute(
-                    "SELECT start_time,planned_minutes FROM visits WHERE staff_id=? AND visit_date=?"
-                    " AND status='planned' AND start_time IS NOT NULL",
-                    (staff_id, day_text)):
-                start_min = _minutes_of(visit["start_time"])
-                busy.append((start_min, start_min + duration(dict(visit))))
+            busy.extend(booked_minutes(db, staff_id, day_text))
             busy.sort()
             cursor = _minutes_of(availability_row["start_time"])
             if not_before is not None and offset == 0:
@@ -282,11 +309,6 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
         if windows:
             out[staff_id] = windows
     return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間が未入力の訪問は60分を目安に計算します。"}
-
-
-def _minutes_of(text):
-    hour, minute = text.split(":")
-    return int(hour) * 60 + int(minute)
 
 
 def _clock(minutes):
