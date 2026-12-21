@@ -15344,6 +15344,11 @@ function checkResidencyDisplay() {
   assert.match(content(homeCard), /合成市1-2-3　旧入力 101/);
 }
 async function checkOfficeSystem() {
+  const previousWide = run("hc.officeWide");
+  run('hc.officeWide = false');
+  assert.equal(run('officeSection("stats")'), "outputs");
+  assert.doesNotMatch(content(run('officePage("outputs")')), /統計/);
+  run('hc.officeWide = true');
   // The ledger, MCS and period report remain independently accessible from the office statistics screen.
   sandbox.api = async kind => {
     if (kind === "hc/stats") return {
@@ -15362,6 +15367,7 @@ async function checkOfficeSystem() {
     throw new Error(`unexpected ${kind}`);
   };
   await vm.runInContext('showOffice({section: "stats"})', sandbox);
+  run("hc").officeWide = previousWide;
   const stats = content(document.getElementById("panel-view"));
   for (const label of ["訪問の数", "今日", "今週", "今月", "今日の時刻未定　1件", "職員の負荷", "患者と登録状況",
                        "利用中の患者", "41", "次の訪問予定がない患者", "担当職員がいない患者", "記録と文書（今月）",

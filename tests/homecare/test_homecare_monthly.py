@@ -26,6 +26,22 @@ def _month():
     return homecare_visits.site_today()[:7]
 
 
+@pytest.mark.parametrize("allowed", [set(), {101}])
+def test_restricted_launch_cannot_confirm_an_office_month_even_with_a_current_preview(world, allowed):
+    import homecare_api
+
+    db, actor, _ = world
+    month = _month()
+    view = monthly.review(db, REGISTRY, month)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.read(db, "monthly-review", {"month": month}, registry=REGISTRY, allowed=allowed)
+    body = {"month": month, "hash": view["hash"], "expected_preview": view["revision"], "actor": actor}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.write(db, "monthly-review.mark", body, registry=REGISTRY, allowed=allowed)
+    assert not monthly.review(db, REGISTRY, month)["reviewed"]
+    assert not db.execute("SELECT 1 FROM audit_events WHERE kind='monthly.review'").fetchone()
+
+
 def test_monthly_confirmation_detects_changes_and_excludes_cancellations_from_overlap(world):
     import homecare_api
 

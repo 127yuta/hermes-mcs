@@ -144,9 +144,14 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
         raise ValueError("bad_request")
 
 
-def _read_stats(db, params, ctx):
+def _require_office_wide(ctx):
+    """Only a launch that can read the whole office may confirm an office-wide result."""
     if ctx.allowed is not None:
         raise ValueError("project_not_allowed")
+
+
+def _read_stats(db, params, ctx):
+    _require_office_wide(ctx)
     day = params.get("day") or None
     return homecare_stats.overview(db, ctx.registry, today=day)
 
@@ -306,8 +311,7 @@ def _read_professional_candidates(db, params, ctx):
 
 
 def _read_monthly_review(db, params, ctx):
-    if ctx.allowed is not None:
-        raise ValueError("project_not_allowed")
+    _require_office_wide(ctx)
     month = params.get("month") or ""
     if not records.calendar_month(month):
         raise ValueError("bad_request")
@@ -1746,6 +1750,7 @@ def _write_patient_organization_end(db, body, op, ctx):
 
 
 def _write_monthly_review_mark(db, body, op, ctx):
+    _require_office_wide(ctx)
     actor = body.get("actor")
     with transaction(db):
         month = body.get("month") or ""

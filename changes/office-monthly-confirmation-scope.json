@@ -1,0 +1,8 @@
+{
+  "category": "security",
+  "title": "部屋を指定して起動した場合は、事業所全体の月次実績の確認を制限",
+  "summary": "事業所全体の実績を閲覧できない画面から、月全体を確認済みにできる問題を修正しました。部屋を指定して起動したときは「月の実績」と「統計」を非表示にし、閲覧できる予定表を開きます。",
+  "upgrade": "追加操作は不要です。月次実績の確認や統計の閲覧には、全患者を対象に起動したケアボードを使います。",
+  "details": ["以前に全患者の実績を開いたことがあっても、現在の対象範囲で確認の可否を判定します。"],
+  "refs": ["mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/monthly_outputs.js"]
+}
