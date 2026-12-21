@@ -2401,7 +2401,8 @@ def test_priority_timeouts_leave_time_for_bulk_on_each_pass(store, monkeypatch, 
 
     def search(db, limit, generation, deadline, query=None):
         searches.append(deadline)
-        stage = 'stub' if query is not None else 'active'
+        # each pass reads the stub query first, then the active patients' one
+        stage = 'stub' if len(searches) % 2 else 'active'
         if stage == slow_stage or clock.now >= deadline:
             clock.now = deadline
             return [], 'deadline'
@@ -2410,7 +2411,7 @@ def test_priority_timeouts_leave_time_for_bulk_on_each_pass(store, monkeypatch, 
         return [], None
 
     def plan(ledger, row, *args):
-        deadline = args[-1]
+        deadline = args[-2]   # the last argument is recent_since
         plans.append((row['message_id'], deadline))
         if row['message_id'] > 4:
             clock.now = deadline
@@ -2426,8 +2427,10 @@ def test_priority_timeouts_leave_time_for_bulk_on_each_pass(store, monkeypatch, 
         assert report['cursor'] == cursor
         assert not report.get('priority_processed')
         assert report['priority_scan']['status'] == 'deadline'
-        assert searches == [start + 5, start + 5]
-        expected = [(6, start + 5)] if slow_stage == 'plan' else []
+        # the priority half keeps 70 % of the time; the bulk walk keeps the rest
+        priority = start + 10 * (1 - semantic_reprocess_limits.REPROCESS_BULK_RESERVE)
+        assert searches == [pytest.approx(priority)] * 2
+        expected = [(6, pytest.approx(priority))] if slow_stage == 'plan' else []
         assert plans == expected + [(cursor - 1, start + 10), (cursor, start + 10)]
         searches.clear()
         plans.clear()

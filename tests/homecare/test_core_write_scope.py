@@ -144,20 +144,18 @@ def test_writes_through_a_record_id_are_refused_outside_the_scope(world):
     assert records.get(db, "patient", out)["phone"] == "111"
 
 
-def test_a_round_that_picks_an_out_of_scope_resident_is_refused(world):
-    """Without ``patient_ids`` a round picks every active resident; a restricted launch may not reach past
-    its scope through that choice, and nothing of the round is kept."""
+def test_a_round_picks_only_residents_inside_the_scope(world):
+    """Without ``patient_ids`` a round picks every active resident; a restricted launch picks only
+    those inside its scope, so it never reaches past it through that choice."""
     db, actor, p = world
     facility = facilities.create_facility(db, {"name": "合成施設"}, actor=actor)["facility_id"]
     for pid in (p["inside"], p["outside"]):
         facilities.start_residency(db, {"patient_id": pid, "facility_id": facility, "started_on": "2026-06-01"},
                                    actor=actor)
     values = {"facility_id": facility, "round_date": DAY, "kind": "pharmacy.home_visit"}
-    with pytest.raises(ValueError, match="project_not_allowed"):
-        _write(db, "round.create", {"actor": actor, "values": dict(values)}, {11})
-    assert not db.execute("SELECT 1 FROM visit_rounds").fetchone() and not db.execute("SELECT 1 FROM visits").fetchone()
-    created = _write(db, "round.create", {"actor": actor, "values": {**values, "patient_ids": [p["inside"]]}}, {11})
+    created = _write(db, "round.create", {"actor": actor, "values": dict(values)}, {11})
     assert [visit["patient_id"] for visit in created["record"]["visits"]] == [p["inside"]]
+    assert not db.execute("SELECT 1 FROM visits WHERE patient_id=?", (p["outside"],)).fetchone()
     # 範囲外の入居者を含む巡回は、id経由の操作も拒否する
     other = _write(db, "round.create", {"actor": actor, "values": {**values, "start_time": "15:00"}}, None)
     with pytest.raises(ValueError, match="project_not_allowed"):
