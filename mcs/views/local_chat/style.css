@@ -5,6 +5,8 @@
   --fs-xs: .75rem;
   --fs-sm: .8125rem;
   --fs: .9375rem;
+  /* Entry text. iOS Safari zooms the page into any field under 16px, so touch and narrow screens raise it. */
+  --fs-field: var(--fs);
   --fs-lg: 1rem;
   --fs-xl: 1.125rem;
   --lh: 1.55;
@@ -535,7 +537,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   }
   .sidebar .side-head { position: sticky; top: 0; z-index: 2; flex-shrink: 0; background: inherit; }
   .scope-choice { min-width: 8rem; }
-  #patient-search, input, textarea, select, .hc-scope select, .hc-actor select { font-size: 1rem; }
+  .hc-scope select, .hc-actor select { font-size: 1rem; }
   .page-head { gap: 4px 9px; }
   .page-title { flex: 1; }
   .page-head .page-meta { order: 3; flex-basis: 100%; }
@@ -563,6 +565,11 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .sidebar #directory-tools > * { flex-shrink: 0; }
   .sidebar #patients { grid-column: 2; min-width: 0; margin: 0 -8px 0 0; }
   .sidebar .sidebar-more { grid-column: 2; }
+}
+/* A field under 16px makes iOS zoom the page on focus. Component rules size their fields with --fs-field. */
+@media (max-width: 899px), (any-pointer: coarse) {
+  :root { --fs-field: max(1rem, 16px); }
+  input, textarea, select { font-size: var(--fs-field); }
 }
 /* Keep the search field at the same height throughout a keyboard animation. */
 @media (max-width: 899px), (any-pointer: coarse) {

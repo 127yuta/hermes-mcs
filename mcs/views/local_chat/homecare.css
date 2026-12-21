@@ -168,7 +168,7 @@
 .output-period { justify-content: start; gap: 6px; }
 .output-period input, .output-filters :is(select, input, textarea), .handover-editor textarea {
   min-width: 0; max-width: 100%; width: 100%; padding: 8px 10px; min-height: 44px; border: 1px solid var(--line-strong);
-  background: var(--bg); border-radius: var(--radius-sm); color: var(--ink); font: inherit; font-size: var(--fs);
+  background: var(--bg); border-radius: var(--radius-sm); color: var(--ink); font: inherit; font-size: var(--fs-field);
 }
 .output-period input { max-width: 185px; width: auto; }
 .monthly-office .record-subnav { margin-block: 14px; }
@@ -307,7 +307,7 @@
 @media (max-width: 760px) {
   .office-page > .tabs { display: none; }
   .office-switch { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; font-size: var(--fs-sm); color: var(--ink-2); font-weight: 600; }
-  .office-switch select { flex: 1; padding-inline: 12px; min-height: 44px; min-width: 0; font-size: var(--fs); }
+  .office-switch select { flex: 1; padding-inline: 12px; min-height: 44px; min-width: 0; font-size: var(--fs-field); }
 }
 .hc-quiet { margin: 4px 0; font-size: var(--fs-sm); color: var(--muted); }
 .hc-note { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--ink-2); }
@@ -918,7 +918,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .relationship .record-actions > .button { white-space: normal; }
 .relationship-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 16px; flex: 1 1 100%; min-width: 0; }
 .relationship-form .hc-field { flex: 1 1 16rem; min-width: 0; }
-.relationship-form .hc-field :is(input,select) { min-width: 0; font-size: var(--fs); }
+.relationship-form .hc-field :is(input,select) { min-width: 0; font-size: var(--fs-field); }
 .relationship-form .hc-field:has([name="role"]) { flex-basis: 12rem; }
 @media (max-width: 540px) {
   .relationship-form .hc-field { flex-basis: 100%; }
@@ -967,7 +967,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .memo-key .memo-mark { color: var(--accent-ink); }
 .memo-key .memo-dirty, [data-unsaved="true"] .memo-state { color: var(--warn-ink); font-weight: 600; }
 .memo-heading h4, .memo-heading .hc-quiet { margin: 0; }
-.hc-memo .hc-memo-text { width: 100%; min-width: 0; height: auto; min-height: 6em; padding: 8px 10px; resize: vertical; font-size: var(--fs); line-height: var(--lh); }
+.hc-memo .hc-memo-text { width: 100%; min-width: 0; height: auto; min-height: 6em; padding: 8px 10px; resize: vertical; font-size: var(--fs-field); line-height: var(--lh); }
 .memo-state { font-size: var(--fs-sm); color: var(--muted); }
 .memo-compare, .memo-history { padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
 .memo-history > summary { display: list-item; padding-block: 8px; color: var(--accent-ink); }
@@ -993,14 +993,14 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .visit-history-filter .button { min-height: 44px; }
 .visit-history-filter [aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
 .visit-history-date { flex: 1 1 18rem; }
-.visit-history-date input { min-height: 44px; flex: 1 1 8.5rem; max-width: 11rem; min-width: 0; font-size: var(--fs); }
+.visit-history-date input { min-height: 44px; flex: 1 1 8.5rem; max-width: 11rem; min-width: 0; font-size: var(--fs-field); }
 .visit-history-date .button { padding-inline: 8px; }
 .visit-form-title, .visit-list-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .visit-list-tools { justify-content: space-between; padding-block: 4px; }
 .visit-form-title { border-bottom: 1px solid var(--line); padding-bottom: 6px; grid-column: 1 / -1; }
 .visit-list-tools p, .visit-form-title h4 { margin: 0; }
 .patient-visit-form :is(.hc-field, input, select, textarea) { min-width: 0; }
-.patient-visit-form :is(input, select, textarea) { font-size: var(--fs); }
+.patient-visit-form :is(input, select, textarea) { font-size: var(--fs-field); }
 .patient-visit-form button[type="submit"] { min-height: 44px; }
 /* A done visit's actual times: one full-width group under the status, the next-day mark level with the times. */
 .visit-actual { grid-column: 1 / -1; }
@@ -1053,7 +1053,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .file-form .record-actions > :is(p, .form-problems, .hc-field:has(input[type=file])) { grid-column: 1 / -1; }
 .file-form .record-actions p:empty { display: none; }
 .file-form .hc-field, .file-form :is(input,select) { min-width: 0; }
-.file-form .hc-field :is(input,select) { font-size: var(--fs); }
+.file-form .hc-field :is(input,select) { font-size: var(--fs-field); }
 .file-form input::file-selector-button { margin-right: 10px; min-height: 42px; background: var(--bg-soft); border: 1px solid var(--line); border-radius: 6px; color: var(--accent-ink); font: inherit; }
 .file-form .sheet-subject { font-weight: 600; }
 .patient-photo { width: min(66rem, calc(100% - 24px)); height: calc(100dvh - 32px); max-width: none; max-height: none; overflow: auto; overscroll-behavior: contain; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); background: var(--bg); }
@@ -1227,7 +1227,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .facility-directory :is(button, input:not([type=checkbox]), select, summary) { min-height: 44px; }
 .facility-directory input[type=search] { flex: 1 1 17rem; min-width: 0; width: 100%; padding-inline: 12px; }
 .facility-directory .hc-field { min-width: 0; font-size: var(--fs-sm); }
-.facility-directory .hc-field :is(input, select, textarea) { min-width: 0; font-size: var(--fs); }
+.facility-directory .hc-field :is(input, select, textarea) { min-width: 0; font-size: var(--fs-field); }
 .facility-directory .hc-form { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px 16px; }
 .facility-directory .hc-adder { border: 1px solid var(--line); padding: clamp(10px, 1.5vw, 18px); margin: 8px 0; }
 .facility-directory .record-actions > .button, .facility-directory .record-actions > .hc-form + .facility-rows { margin-top: 12px; }
@@ -1332,7 +1332,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 /* Prescription lines in the form */
 .rx-form { min-width: 0; max-width: 100%; width: 100%; overflow-wrap: anywhere; text-align: left; color: var(--ink); }
 .rx-form .hc-field, .rx-form .review-reason { display: grid; gap: 5px; grid-template-columns: minmax(0, 1fr); min-width: 0; align-content: start; align-items: start; color: var(--ink-2); font-size: var(--fs-sm); }
-.rx-form :is(input:not([type=checkbox]), textarea, select) { font-size: var(--fs); min-height: 44px; min-width: 0; margin: 0; width: 100%; }
+.rx-form :is(input:not([type=checkbox]), textarea, select) { font-size: var(--fs-field); min-height: 44px; min-width: 0; margin: 0; width: 100%; }
 .rx-source-picker:not([hidden]) { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: end; }
 .rx-source-picker .review-reason { flex: 1 1 14em; }
 .rx-person { font-weight: 650; margin: 0 0 6px; color: var(--accent-ink); }
@@ -1391,7 +1391,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-recv { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); position: relative; }
 .rx-field { display: grid; gap: 2px; min-width: 0; font-size: var(--fs-sm); color: var(--ink-2); }
 .rx-field > span { white-space: nowrap; }
-.rx-workspace .rx-field :is(input:not([type=checkbox]), select, textarea) { min-height: var(--control); width: 100%; font-size: var(--fs); padding: 2px 7px; }
+.rx-workspace .rx-field :is(input:not([type=checkbox]), select, textarea) { min-height: var(--control); width: 100%; font-size: var(--fs-field); padding: 2px 7px; }
 .rx-origin-note:empty { display: none; }
 .rx-origin-note { align-self: center; font-size: var(--fs-sm); font-weight: 600; color: var(--info-ink); background: var(--info-bg); border-radius: var(--radius-sm); padding: 3px 8px; }
 .rx-do { display: grid; justify-items: start; text-align: start; gap: 0; min-height: var(--control); padding: 3px 12px; line-height: 1.25; }
@@ -1427,7 +1427,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   text-align: start; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
 .rx-grid :is(td, th) { padding: 4px 6px; vertical-align: top; min-width: 0; }
 .rx-grid tbody th { padding-top: 10px; }
-.rx-grid input:not([type=checkbox]), .rx-form .rx-grid select { width: 100%; min-width: 0; min-height: var(--control); padding: 2px 7px; font-size: var(--fs); }
+.rx-grid input:not([type=checkbox]), .rx-form .rx-grid select { width: 100%; min-width: 0; min-height: var(--control); padding: 2px 7px; font-size: var(--fs-field); }
 .rx-grid :is(input, select):focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
 .rx-grid tbody tr:focus-within > :is(td, th) { background: var(--accent-soft); }
 .rx-sheet { padding: 6px 8px; background: var(--tone-bg, var(--bg-soft)); border-bottom: 1px solid var(--line-strong); }
@@ -1497,7 +1497,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-supplements summary { font-size: var(--fs-sm); padding: 3px 0; line-height: 1.5; }
 .rx-supplement-line { display: grid; gap: 4px 6px; grid-template-columns: 9em minmax(0, 1fr) auto; margin: 4px 0; align-items: center; }
 .rx-direction-code { font-variant-numeric: tabular-nums; font-size: var(--fs-xs); flex-basis: 100%; color: var(--muted); }
-.rx-op { display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: 30px; border-radius: var(--radius-sm); color: var(--ink-2); }
+.rx-op { display: inline-grid; place-items: center; width: var(--control); min-width: var(--control); min-height: var(--control); border-radius: var(--radius-sm); color: var(--ink-2); }
 .rx-op:hover, .rx-op[aria-expanded="true"] { background: var(--bg-hover); color: var(--ink); }
 .rx-dots { width: 18px; height: 18px; fill: currentColor; }
 .rx-c-op { position: relative; }
@@ -1574,7 +1574,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rx-grid-scroll { --control: 40px; }
   .rx-grid, .rx-grid > tbody { display: block; min-width: 0; }
   .rx-grid > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .rx-grid > tbody > tr { display: grid; grid-template-columns: 2.2em minmax(0, 1fr) 7em 34px; gap: 5px 6px; padding: 6px 8px; align-items: start; }
+  .rx-grid > tbody > tr { display: grid; grid-template-columns: 2.2em minmax(0, 1fr) 7em var(--control); gap: 5px 6px; padding: 6px 8px; align-items: start; }
   .rx-grid > tbody > tr > :is(td, th) { padding: 0; border: 0; width: auto; }
   .rx-grid > tbody > .rx-drug { border-top: 1px solid var(--line); }
   .rx-grid > tbody > .rx-usage { background: var(--bg-soft); border-block: 1px solid var(--line); }
@@ -2256,12 +2256,12 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .stats-notes { display: flex; gap: 8px 14px; flex-wrap: wrap; margin-block: 6px; }
 .stats-notes p { font-size: var(--fs-sm); margin: 0; }
 .stats-lookup { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin: 12px 0; font-size: var(--fs-sm); font-weight: 600; }
-.stats-lookup select { min-width: 0; width: min(100%, 360px); min-height: 44px; font-size: var(--fs); }
+.stats-lookup select { min-width: 0; width: min(100%, 360px); min-height: 44px; font-size: var(--fs-field); }
 .stats-office .hc-statistics .rows :is(th, td):last-child { width: 35%; }
 .hc-period { margin-block: 12px; }
 .hc-period h2 { font-size: var(--fs-lg); }
 .period-inputs { display: grid; align-items: end; min-width: 0; gap: 8px 12px; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); }
-.period-inputs :is(select, input), .hc-period-controls select { width: 100%; max-width: 100%; min-width: 0; font-size: var(--fs); min-height: 44px; }
+.period-inputs :is(select, input), .hc-period-controls select { width: 100%; max-width: 100%; min-width: 0; font-size: var(--fs-field); min-height: 44px; }
 .period-inputs .button { min-height: 44px; justify-self: start; }
 .period-inputs .review-reason, .hc-period-controls .review-reason { grid-template-columns: minmax(0, 1fr); margin: 0; }
 .period-guide, .stats-trends { border-block-end: 1px solid var(--line); }
