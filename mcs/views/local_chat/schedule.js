@@ -172,7 +172,7 @@ function visitCard(visit) {
   const place = visit.current_residency?.label || [visit.address, visit.residence].filter(Boolean).join("　");
   if (place) body.append(el("span", place, "visit-line visit-place"));
   if (visit.primary_condition) body.append(el("span", `主な病名 ${visit.primary_condition}`, "visit-line"));
-  const allergy = allergyNotice(visit.allergies, "visit-caution");
+  const allergy = allergyNotice(visit.allergies, "visit-caution", "visit-line");
   if (allergy) body.append(allergy);
   if (visit.absence_kind) body.append(el("span", {hospital: "入院中", overnight: "外泊中", short_stay: "短期入所中", pause: "休止中"}[visit.absence_kind] || "不在期間", "visit-caution"));
   if (visit.caution_note) body.append(el("span", `⚠ ${visit.caution_note}`, "visit-caution"));

@@ -16717,6 +16717,19 @@ async function checkRecordProblems() {
     const field = key => form.querySelector(`[name="${key}"]`);
     field("preferred_contact").value = "patient"; field("preferred_contact").listeners.change();
     assert.equal(field("phone").getAttribute("aria-required"), "true");
+    // A number typed in full width is shown as it will be saved before the review.
+    field("phone").value = "０９０ー１２３４－５６７８"; field("phone").listeners.change();
+    field("postal_code").value = "１２３−４５６７"; field("postal_code").listeners.change();
+    assert.equal(field("phone").value, "090-1234-5678");
+    assert.equal(field("postal_code").value, "123-4567");
+    field("phone").value = ""; field("postal_code").value = "";
+    const issue = (key, value, id = "") => run("recordIssueText")({code: "invalid_fields", fields: [key]}, key,
+      {value, id, maxLength: -1, type: key === "birth_date" ? "date" : "text", tagName: "INPUT"}, "項目");
+    assert.match(issue("birth_date", "2999-01-01"), /1900年1月1日から今日まで/);
+    assert.match(issue("cause", "合成の原因"), /同じ原因の記録がすでにあります/);
+    assert.match(issue("cause", "あ".repeat(101)), /長さと内容/);
+    assert.match(issue("name", "合成病名", "hc-condition-name-1"), /既往歴の病名は「現在の病名に戻す」/);
+    assert.doesNotMatch(issue("name", "合成 患者", "hc-patient-name-1"), /既往歴/);
     const imported = run('recordForm("patient", PATIENT_FORM, {patient_id: 88, name: "合成 新規", preferred_contact: "patient", awaiting_phone: true}, () => {})');
     assert.equal(imported.querySelector('[name="phone"]').getAttribute("aria-required"), "false");
     const contact = imported.querySelector('[name="preferred_contact"]');
@@ -16802,7 +16815,8 @@ async function checkMeetingForms() {
 }
 async function checkConditionAllergyDisplay() {
   const run = code => vm.runInContext(code, sandbox);
-  // Active rows show their causes; a checked-and-none kind says so with its day; unregistered kinds say nothing.
+  // Active rows show their causes; a checked-and-none kind says so with its day; an unchecked kind says it was never
+  // checked (never "なし"), and only an unread state says nothing.
   const allergies = {items: [{kind: "allergy", cause: "合成ペニシリン", symptom: "発疹"}],
                      none: {side_effect: {confirmed_on: "2026-01-15"}}};
   sandbox.__a = allergies;
@@ -16810,8 +16824,20 @@ async function checkConditionAllergyDisplay() {
   assert.match(lines.join(" "), /合成ペニシリン/);
   assert.match(lines.join(" "), /副作用：確認してなし/);
   const empty = run("allergyLines({items: [], none: {}})");
-  assert.equal(empty.length, 0, "unregistered never claims なし");
+  assert.deepEqual([...empty], ["アレルギー：確認の記録なし", "副作用：確認の記録なし"], "unregistered never claims なし");
+  assert.equal(run("allergyLines(undefined)").length, 0, "an unread state is not shown as unchecked");
+  assert.equal(run("allergyNotice(undefined)"), null);
+  const unchecked = run('allergyNotice({items: [], none: {}}, "visit-caution", "visit-line")');
+  assert.equal(unchecked.className, "visit-line", "an unchecked state is stated quietly, not as a warning");
+  assert.match(unchecked.textContent, /アレルギー：確認の記録なし　／　副作用：確認の記録なし/);
+  assert.equal(run('allergyNotice(__a, "visit-caution", "visit-line")').className, "visit-caution");
   const patient = {name: "合成 恵", patient_id: 12};
+  // An ended condition can come back: the history row offers to reopen it, the editor's read-only list does not.
+  const ended = {condition_id: 3, version: 2, name: "合成既往", source: "other", ended_on: "2026-03-01"};
+  const history = run("renderConditions")(patient, [ended], () => {});
+  const reopen = history.at(-1).querySelectorAll("button").find(node => node.textContent === "現在の病名に戻す");
+  assert.ok(reopen, "a history row has a way back to the current list");
+  assert.equal(run("conditionEntry")(patient, ended).querySelectorAll("button").length, 0);
   const groups = run("renderAllergies")(patient, allergies, () => {});
   assert.match(content(groups[0]), /合成ペニシリン/);
   assert.doesNotMatch(content(groups[0]), /確認してなし/);

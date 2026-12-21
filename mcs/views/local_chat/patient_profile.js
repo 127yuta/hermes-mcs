@@ -53,9 +53,7 @@ function profileField(spec, value) {
     if (["text", "textarea", "tel", "age"].includes(kind)) input.maxLength = spec.limit;
     if (kind === "textarea") input.rows = 2;
     if (kind === "age") input.inputMode = "numeric";
-    if (kind === "age" || kind === "tel") {
-      input.addEventListener("change", () => {input.value = input.value.normalize("NFKC").replace(/[‐‑−ー]/g, "-");});
-    }
+    if (kind === "age") input.addEventListener("change", () => {input.value = halfWidthNumber(input.value);});
   }
   box.dataset.kind = kind;
   const read = () => kind === "multi" ? controls.filter(node => node.checked).map(node => node.value) : controls[0].value.trim();
@@ -113,7 +111,7 @@ function profileEditor(schema, previous = {}) {
     const issues = [];
     for (const [key, {input, spec}] of entries) {
       if (!error.fields?.includes("profile_" + key)) continue;
-      const text = PROFILE_ERROR_TEXT[key] || (spec.kind === "tel" ? "半角数字と + - ( ) 空白で入力してください。" : "入力を確認してください。");
+      const text = PROFILE_ERROR_TEXT[key] || (spec.kind === "tel" ? "数字と + - ( ) 空白で入力してください。" : "入力を確認してください。");
       issues.push({input, prefix: spec.label + "　", text});
     }
     return issues;

@@ -2,6 +2,7 @@
 // These are registrations with an explicit source. An empty category is different from a recorded check.
 const CONDITION_SOURCES = {prescription: "処方箋", doctor_document: "医師の指示・情報提供の文書", patient_family: "本人や家族", mcs_post: "MCS の投稿", other: "その他"};
 const ALLERGY_KINDS = {allergy: "アレルギー", side_effect: "副作用"};
+const CONDITION_IN_HISTORY = "この病名は既往歴にあります。既往歴の「現在の病名に戻す」で戻せます。";
 const CLINICAL_SOURCE = ["source", "情報源（必須）", "select", {"": "情報源を選択", ...CONDITION_SOURCES}];
 const CONDITION_FORM = [["name", "病名（必須）"], CLINICAL_SOURCE, ["confirmed_on", "確認日", "date"],
   ["started_on", "開始日", "date"], ["note", "メモ", "textarea"]];
@@ -97,6 +98,7 @@ function patientConditionsEditor(patient = null) {
       if (!original && !Object.values(entry).some(value => typeof value === "string" ? value.trim() : value)) continue;
       const name = entry.name.trim();
       if (!name) issues.push(problem(line, "name", "病名を入力してください。"));
+      else if (past.some(row => row.name === name)) issues.push(problem(line, "name", CONDITION_IN_HISTORY));
       else if (names.has(name)) issues.push(problem(line, "name", "同じ病名が複数あります。"));
       if (!entry.source) issues.push(problem(line, "source", "情報源を選んでください。"));
       if (entry.started_on && entry.ended_on && entry.started_on > entry.ended_on) {
@@ -192,17 +194,20 @@ function patientConditionsEditor(patient = null) {
 function allergyText(row) {
   return [ALLERGY_KINDS[row.kind] || row.kind, row.cause, row.symptom].filter(Boolean).join("：");
 }
-function allergyLines(allergies) {
-  const rows = allergies?.items || [], lines = rows.map(allergyText);
-  for (const [kind, label] of Object.entries(ALLERGY_KINDS)) {
-    const marker = allergies?.none?.[kind];
-    if (marker && !rows.some(row => row.kind === kind)) lines.push(`${label}：確認してなし（${dayLabel(marker.confirmed_on)}確認）`);
-  }
-  return lines;
+// A kind with neither a row nor a checked-and-none marker was never checked: say so, never "なし".
+function allergyKindLines(allergies, kind) {
+  const rows = allergies.items.filter(row => row.kind === kind), marker = allergies.none?.[kind];
+  if (rows.length) return rows.map(allergyText);
+  return [`${ALLERGY_KINDS[kind]}：${marker ? `確認してなし（${dayLabel(marker.confirmed_on)}確認）` : "確認の記録なし"}`];
 }
-function allergyNotice(allergies, cls = "hc-caution") {
+// Allergies that were not read (no items) say nothing here; the caller tells a failed read apart.
+function allergyLines(allergies) {
+  if (!Array.isArray(allergies?.items)) return [];
+  return Object.keys(ALLERGY_KINDS).flatMap(kind => allergyKindLines(allergies, kind));
+}
+function allergyNotice(allergies, cls = "hc-caution", quiet = "hc-quiet") {
   const lines = allergyLines(allergies);
-  return lines.length ? el("p", lines.join("　／　"), cls) : null;
+  return lines.length ? el("p", lines.join("　／　"), allergies.items.length ? cls : quiet) : null;
 }
 
 // Keep the safety band on this patient and discard older reads after a copy or a clinical update.
@@ -245,10 +250,9 @@ function prescriptionAllergies(patientId, initial, onPatient) {
     }
     notice.ready = true;
     notice.replaceChildren();
-    for (const [kind, label] of Object.entries(ALLERGY_KINDS)) {
-      const items = allergies.items.filter(row => row.kind === kind);
-      const lines = allergyLines({items, none: {[kind]: allergies.none?.[kind]}});
-      notice.append(el("p", lines.join("\n") || `${label}：確認の記録なし`, items.length ? "hc-caution" : "hc-quiet"));
+    for (const kind of Object.keys(ALLERGY_KINDS)) {
+      const registered = allergies.items.some(row => row.kind === kind);
+      notice.append(el("p", allergyKindLines(allergies, kind).join("\n"), registered ? "hc-caution" : "hc-quiet"));
     }
   };
   if (Array.isArray(initial?.items)) notice.updateFor(patientId, initial);
@@ -265,7 +269,22 @@ function conditionEntry(patient, row, primary, reload) {
   if (row.primary_flag) title.prepend(chip("主な病名", "info"));
   const facts = clinicalFacts(row, [["開始日", row.started_on && longDay(row.started_on)], ["終了日", row.ended_on && longDay(row.ended_on)]]);
   entry.append(title, facts);
-  if (row.ended_on) return entry;
+  if (row.ended_on) {
+    // One row per name: a condition that came back is this row reopened, its history kept in the audit.
+    if (!reload) return entry;
+    const actions = recordActions(`${row.name}の操作`, reload);
+    const reopen = el("button", "現在の病名に戻す", "text-button", {type: "button"});
+    reopen.onclick = () => actions.submit({
+      op: "condition.update", body: {id: row.condition_id, expected_version: row.version, values: {ended_on: ""}},
+      review: {title: "現在の病名に戻しますか", fields: [patientRef(patient), ["病名", row.name],
+        ["終了日", longDay(row.ended_on)], ["情報源", CONDITION_SOURCES[row.source]]],
+        description: "終了日を消して現在の病名に戻します。終了日を記録したことは変更の履歴に残ります。", accept: "現在の病名に戻す"},
+      saved: "現在の病名に戻しました。",
+    });
+    actions.controls.append(reopen);
+    entry.append(actions.box);
+    return entry;
+  }
   const actions = recordActions(`${row.name}の操作`, reload);
   const edit = adder("編集", () => recordForm("condition", CONDITION_FORM, row, reload));
   const mark = el("button", row.primary_flag ? "主な病名から外す" : "主な病名にする", "button", {type: "button"});
