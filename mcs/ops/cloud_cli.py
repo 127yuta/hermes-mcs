@@ -224,7 +224,7 @@ def diagnostics(cfg, *, root=None, probe=False):
                 "daily_cost_limit_usd": cloud["daily_cost_limit_usd"],
                 "monthly_cost_limit_usd": cloud["monthly_cost_limit_usd"],
                 "scope": "all" if cloud["project_ids"] is None else "none" if not cloud["project_ids"] else "selected",
-                **cloud_profile_contract.earliest_price_info(cfg, cloud), "model": cloud["model"],
+                **cloud_profile_contract.earliest_price_info(cfg, cloud, root), "model": cloud["model"],
                 "provider_budgets": cloud["provider_budgets"],
                 "accounting": None, "dry_run": None,
                 "block_reason": "cost_limit_required" if errors and not policy.blocking_errors(errors) else None}}

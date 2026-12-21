@@ -203,22 +203,6 @@ def _contract_config(cfg, provider, root=None, *, wait=True):
     return mcs_util.load_config_checked(path, provider=provider, wait=wait)
 
 
-def _provider_contract_cfg(cfg, provider, route, *, checked=None):
-    """Drop a valid default-model preference owned by another provider on patient_context."""
-    if (route != "patient_context" or not isinstance(cfg, dict)
-            or not isinstance(cfg.get("cloud_llm"), dict) or "model" not in cfg["cloud_llm"]):
-        return cfg
-    configured, errors = checked if checked is not None else cloud_policy.cloud_config(cfg)
-    if errors:
-        return cfg
-    try:
-        if _price_definition(configured["model"])["provider"] == provider:
-            return cfg
-    except (AnthropicError, KeyError, TypeError):
-        return cfg
-    return {**cfg, "cloud_llm": {key: value for key, value in cfg["cloud_llm"].items() if key != "model"}}
-
-
 def route_contract(cfg, selection, *, route, purpose, root=None):
     """The contract a unit pins when it starts on ``selection``'s provider -> {purpose: contract}, or None.
 
@@ -233,13 +217,12 @@ def route_contract(cfg, selection, *, route, purpose, root=None):
     cfg = _contract_config(cfg, provider, root)
     if cfg is None:
         return None
-    contract_cfg = _provider_contract_cfg(cfg, provider, route)
-    settings, errors, _held = cloud_policy.resolve_selection(contract_cfg, root, pinned=provider)
+    settings, errors, _held = cloud_policy.resolve_selection(cfg, root, pinned=provider)
     if errors:
         return None
     pin = {}
     for name in purposes:
-        chosen = profile_for_settings(contract_cfg, settings, route=route, purpose=name, provider=provider)[0]
+        chosen = profile_for_settings(cfg, settings, route=route, purpose=name, provider=provider)[0]
         if chosen is None:
             return None
         pin[name] = selection_contract(chosen)
@@ -390,10 +373,9 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
     view = _contract_config(cfg, provider, root, wait=wait)
     cfg = cfg if view is None else view
     # The configuration's own errors, without choosing an unpinned provider: which
-    # provider ``auto`` would prefer now (and whether its model fits) is not this contract's.
+    # provider ``auto`` would prefer now is not this contract's.
     configured, errors = cloud_policy.cloud_config(cfg)
-    contract_cfg = _provider_contract_cfg(cfg, provider, route, checked=(configured, errors))
-    settings, pinned_errors, _held = cloud_policy.resolve_selection(contract_cfg, root, pinned=provider)
+    settings, pinned_errors, _held = cloud_policy.resolve_selection(cfg, root, pinned=provider)
     key = cloud_policy.provider_key(provider, root)
 
     def judged(state, reason, selection=None):
@@ -422,7 +404,7 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
         withdrawn = review.get("state") == "acknowledged"
         return judged("gone" if withdrawn else "waiting",
                       "provider_not_approved" if withdrawn else "provider_review_unverified")
-    selection = _pinned_selection(contract_cfg, settings, pin, route=route,
+    selection = _pinned_selection(cfg, settings, pin, route=route,
                                   purpose=purpose, provider=provider)
     if selection is None:
         return judged("gone", "contract_changed")
@@ -497,8 +479,23 @@ def serving_provider(cfg, ledger, root=None):
     return selection["provider"]
 
 
+def offered_profiles(cfg, root=None):
+    """{provider: {purpose: contract}} for every provider new work may go to now
+    (:func:`cloud_policy.offered_providers`), each read from its own settings."""
+    import external_transfer
+    offered = cloud_policy.offered_providers(cfg, lambda name: bool(cloud_policy.provider_key(name, root)),
+                                             lambda: external_transfer.status(root))
+    out = {}
+    for name in offered:
+        pins = [route_contract(cfg, {"provider": name}, route=route, purpose=purposes[0], root=root)
+                for route, purposes in _ROUTE_PURPOSES]
+        if None not in pins:
+            out[name] = {purpose: contract for pin in pins for purpose, contract in pin.items()}
+    return out
+
+
 def configured_models(cfg, settings):
-    """Every model this configuration can send to: the default and each route purpose's profile."""
+    """Every model the selected provider can be sent: its default and each route purpose's profile."""
     models = {settings["model"]}
     for route, purposes in _ROUTE_PURPOSES:
         for purpose in purposes:
@@ -508,7 +505,11 @@ def configured_models(cfg, settings):
     return sorted(models)
 
 
-def earliest_price_info(cfg, settings, now=None):
-    """price_info of the configured model whose table runs out first (an expired one first)."""
-    infos = [{**price_info(model, now), "price_model": model} for model in configured_models(cfg, settings)]
+def earliest_price_info(cfg, settings, root=None, now=None):
+    """price_info of the model whose table runs out first (an expired one first), over the
+    selected provider and every other one new work may go to."""
+    models = {*configured_models(cfg, settings),
+              *(contract["model"] for profiles in offered_profiles(cfg, root).values()
+                for contract in profiles.values())}
+    infos = [{**price_info(model, now), "price_model": model} for model in models]
     return min(infos, key=lambda info: (info["price_valid"], info["price_valid_until"], info["price_model"]))

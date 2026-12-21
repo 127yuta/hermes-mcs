@@ -1388,7 +1388,7 @@ def _open_notes(ledger, r):
     return extract_llm_qc._open_attempt_values(ledger.db, r, "$.notes")
 
 
-def test_an_explicit_model_of_the_pinned_provider_stays_usable_when_auto_would_prefer_another(qc_window, monkeypatch):
+def test_an_explicit_model_of_one_provider_leaves_the_others_on_their_own_default(qc_window, monkeypatch):
     import openai_client
     ledger, cfg, *_rest = qc_window
     monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic-key")
@@ -1401,7 +1401,11 @@ def test_an_explicit_model_of_the_pinned_provider_stays_usable_when_auto_would_p
     assert pin is not None and pin["backlog"]["provider"] == "openai"
     assert cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog").state == "usable"
     review["value"] = _review("acknowledged", ["anthropic", "openai"])   # an approved Anthropic key appears
-    assert "config: cloud_llm_model_invalid" in cloud_policy.resolve_settings(cfg)[1], "auto now picks Anthropic"
+    settings, errors = cloud_policy.resolve_settings(cfg)
+    assert (settings["provider"], settings["model"], errors) == ("anthropic", cloud_policy.PROVIDERS["anthropic"], [])
+    other = cloud_profile_contract.route_contract(cfg, {"provider": "anthropic"}, route="reextract", purpose="backlog")
+    assert other["backlog"]["model"] == cloud_policy.PROVIDERS["anthropic"]
+    assert cloud_profile_contract.resolve_contract(cfg, other, route="reextract", purpose="backlog").state == "usable"
     state = cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog")
     assert (state.state, state.selection["provider"]) == ("usable", "openai")
 

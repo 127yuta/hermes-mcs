@@ -91,6 +91,10 @@ def providers_command(args, *, origin="cloud_llm_providers"):
         profiles[purpose] = {"model": selection["model"], "effort": selection["effort"]}
     print(json.dumps({"saved": bool(changes), "provider": settings["provider"], "model": settings["model"],
         "profiles": profiles, "profile_changes": profile_changes,
+        # Under auto every provider with a key takes work, each with its own models.
+        "provider_profiles": {name: {purpose: {"model": contract["model"], "effort": contract["effort"]}
+                                     for purpose, contract in contracts.items()}
+                              for name, contracts in cloud_profile_contract.offered_profiles(cfg).items()},
         "provider_order": settings["provider_order"], "provider_budgets": settings["provider_budgets"],
         "daily_cost_limit_usd": settings["daily_cost_limit_usd"], "monthly_cost_limit_usd": settings["monthly_cost_limit_usd"],
         "keys": {name: bool(policy.provider_key(name)) for name in policy.PROVIDERS},

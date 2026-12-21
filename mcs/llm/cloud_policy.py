@@ -448,15 +448,32 @@ def select_settings(cfg, key_present, transfer_status, *, pinned=None):
         for key in BACKLOG_KEYS:
             c.setdefault(key, None)
     c["provider"] = provider
-    if isinstance(block, dict) and "model" in block:
+    # The default model is each provider's own: a configured model applies to the provider
+    # that owns it, and the others keep theirs. cloud_config has already refused a model that
+    # contradicts an explicitly named provider or belongs to none in provider_order.
+    if not isinstance(block, dict) or "model" not in block:
+        c["model"] = PROVIDERS[provider]
+    else:
         try:
             if _price_definition(c["model"])["provider"] != provider:
-                errors.append("config: cloud_llm_model_invalid")
+                c["model"] = PROVIDERS[provider]
         except AnthropicError:
             errors.append("config: cloud_llm_model_invalid")
-    else:
-        c["model"] = PROVIDERS[provider]
     return c, errors, held
+
+
+def offered_providers(cfg, key_present, transfer_status):
+    """Every provider new work may go to now, in order: the named one, or under ``auto`` each
+    in ``provider_order``, that has a key, the facility's approval and, once per-provider
+    caps are set, a cap of its own. Stops, circuits and spent caps are judged when sending."""
+    c, errors = cloud_config(cfg)
+    if errors:
+        return ()
+    import external_transfer
+    names = c["provider_order"] if c["provider"] == "auto" else [c["provider"]]
+    review, budgets = transfer_status(), c["provider_budgets"]
+    return tuple(name for name in names if key_present(name) and external_transfer.service_allowed(review, name)
+                 and (not budgets or name in budgets))
 
 
 def _profile_map_valid(module, mapping):

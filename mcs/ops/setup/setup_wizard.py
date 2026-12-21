@@ -1272,8 +1272,11 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
                 _tell(f"  {label}: {shown(selection['model'])} / 推論 {shown(selection['effort'])}")
     cloud_scope = "全対象" if cloud["project_ids"] is None else shown(cloud["project_ids"])
     if cloud["mode"] in ("on", "shadow") and cloud_key:
+        # Under auto the work is spread over every provider with a key, so name each destination.
+        offered = cloud_policy.offered_providers(cfg, lambda name: key_presence.get(name) is True, transfer_status)
+        destinations = "・".join(provider_registry.display_name(name) for name in offered or (provider,))
         _tell(f"  外部AI追加処理: {cloud['mode']} / 対象 {cloud_scope}。患者コンテキストの作成・更新と同じコンテキストの品質修復で、"
-              f"患者名を含む投稿本文・参考文脈を匿名化せず選択した{provider_registry.display_name(provider)}のAPIへ送信します。通常のAPI保持条件が適用されます。"
+              f"患者名を含む投稿本文・参考文脈を匿名化せず選択した{destinations}のAPIへ送信します。通常のAPI保持条件が適用されます。"
               "キー登録だけではZDRやHIPAAに関する契約は確認できません。保持条件と契約を利用者側で確認してください。"
               "詳細: docs/guides/CLOUD_LLM.md")
     elif cloud_held:

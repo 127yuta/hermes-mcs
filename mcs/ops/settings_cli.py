@@ -90,6 +90,8 @@ def _cloud_state(cfg, root):
     fields = {key: _sourced(("all" if value is None else len(value)) if key in _PATIENT_SCOPES else value,
                             _config_source(block, key))
               for key, value in settings.items()}
+    if settings["model"] != block.get("model"):   # another provider's configured model does not apply
+        fields["model"] = _sourced(settings["model"], "default")
     # An omitted backlog end is absent from normalized settings; show its default, which
     # sends only under spending caps.
     # The caps are judged on the configured provider choice, as the sending path does.
