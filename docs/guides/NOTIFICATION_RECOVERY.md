@@ -401,6 +401,8 @@ Discordのまとまりで、保存済みの計画がrender・カード・payload
 `output_schema_table_overlap`、または現在の入力上限契約の`input_limits`で
 自動再試行が3回に達した最新の失敗は、対象を明示して運用警報を受付できます。受付はOCRの成功、本文回収、
 臨床職による原本確認を意味しません。元の失敗と欠落の表示は残します。
+`output_schema_table_overlap` は新しく記録されないため、受付できるのは次のOCR実行で読み直される前に残っている過去の記録だけです。
+新しく受付の対象になるのは、`input_limits` で3回失敗した資料です。
 バックアップの復元を採用した環境では `data/restore_pending.json` が残り、
 配送の保留を片付けても、OCR警報の受付は `lifecycle_operation_pending` で拒否され続けます。
 
