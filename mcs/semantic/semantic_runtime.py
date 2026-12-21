@@ -349,7 +349,7 @@ def transition_tx(ledger, token: JobToken, action: str,
         raise ValueError("invalid_job_reason")
     if payload is not None and (action not in ("defer", "retry", "failed")
                                 or loads_dict(payload) is None):
-        raise ValueError("invalid_job_payload_update")
+        raise ValueError("payload_invalid")
     set_payload = ",payload=?" if payload is not None else ""
     payload_arg = (payload,) if payload is not None else ()
     from inference_version import is_current
