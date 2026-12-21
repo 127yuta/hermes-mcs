@@ -203,18 +203,19 @@ def _contract_config(cfg, provider, root=None, *, wait=True):
     return mcs_util.load_config_checked(path, provider=provider, wait=wait)
 
 
-def route_contract(cfg, selection, *, route, purpose, root=None):
+def route_contract(cfg, selection, *, route, purpose, root=None, wait=True):
     """The contract a unit pins when it starts on ``selection``'s provider -> {purpose: contract}, or None.
 
     Every purpose of the route (the selection's and its quality repair) takes
     that provider's own current profile (:func:`_contract_config`), so the
     unit and its repairs resume sending exactly what their paid answers
-    belong to; the caller sends under :func:`resolve_contract`'s selection."""
+    belong to; the caller sends under :func:`resolve_contract`'s selection.
+    Without ``wait`` a provider-settings update in progress returns None at once."""
     purposes = route_purposes(route)
     provider = selection.get("provider") if isinstance(selection, Mapping) else None
     if purpose not in purposes or not isinstance(provider, str) or provider not in PROVIDERS:
         return None
-    cfg = _contract_config(cfg, provider, root)
+    cfg = _contract_config(cfg, provider, root, wait=wait)
     if cfg is None:
         return None
     settings, errors, _held = cloud_policy.resolve_selection(cfg, root, pinned=provider)
@@ -481,13 +482,14 @@ def serving_provider(cfg, ledger, root=None):
 
 def offered_profiles(cfg, root=None):
     """{provider: {purpose: contract}} for every provider new work may go to now
-    (:func:`cloud_policy.offered_providers`), each read from its own settings."""
+    (:func:`cloud_policy.offered_providers`), each read from its own settings. For display:
+    a provider whose settings are unverified or being updated is left out, never waited for."""
     import external_transfer
     offered = cloud_policy.offered_providers(cfg, lambda name: bool(cloud_policy.provider_key(name, root)),
                                              lambda: external_transfer.status(root))
     out = {}
     for name in offered:
-        pins = [route_contract(cfg, {"provider": name}, route=route, purpose=purposes[0], root=root)
+        pins = [route_contract(cfg, {"provider": name}, route=route, purpose=purposes[0], root=root, wait=False)
                 for route, purposes in _ROUTE_PURPOSES]
         if None not in pins:
             out[name] = {purpose: contract for pin in pins for purpose, contract in pin.items()}

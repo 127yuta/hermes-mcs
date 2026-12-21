@@ -811,7 +811,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
         "estimate_excludes": ["unmeasured_repair_retry", "prompt_overhead_and_added_context"],
         "cost_basis": "reference_range_not_budget_reservation_or_invoice",
         "reservation_input_upper_bound_tokens": policy.INPUT_RESERVATION_BOUND,
-        **cloud_profile_contract.earliest_price_info(cfg, settings),
+        **cloud_profile_contract.earliest_price_info(cfg, settings, root),
         "provider": settings["provider"], "model": settings["model"],
         "provider_budgets": settings["provider_budgets"],
         "usd_jpy": settings["usd_jpy"], "log": log}

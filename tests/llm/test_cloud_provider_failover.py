@@ -85,6 +85,18 @@ def test_auto_offers_every_keyed_provider_under_its_own_models(world, model):
         assert list(cloud_profile_contract.offered_profiles(cfg, str(root))) == [provider]
 
 
+@pytest.mark.parametrize("block", [{"model": "gpt-6-luna"}, {"profiles": {}}, {"profiles": {"backlog": "luna-medium"}},
+                                   {"provider_profiles": {"openai": {"backlog": "luna-medium"}}}])
+def test_a_setting_of_one_provider_never_stops_the_other(world, block):
+    """The settings resolved for the selected provider stay valid when a send reads them again."""
+    root, _db = world
+    settings, errors = cloud_policy.resolve_settings(_cfg(root, **block), str(root))
+    assert (settings["provider"], errors) == ("anthropic", [])
+    assert cloud_policy.cloud_config({"cloud_llm": settings})[1] == []
+    assert cloud_policy.in_scope(settings, "reextract", 1)
+    assert cloud_policy.send_stops(_cfg(root, **block), str(root))[2:] == ("on", [])
+
+
 def test_only_providers_that_may_take_new_work_are_offered(world):
     root, _db = world
     caps = {"daily_cost_limit_usd": 1, "monthly_cost_limit_usd": 10}

@@ -1,11 +1,12 @@
 {
   "category": "fixed",
   "title": "AI利用先が auto のとき、片方の会社のモデル指定でもう片方の送信が止まる問題を修正",
-  "summary": "APIキーを登録した提供元が、それぞれ自分の既定モデルで動くようにします。これまでは、cloud_llm.model に片方の提供元のモデルを書いた旧形式の設定で auto を使うと、もう片方の提供元が選ばれたときに設定の誤りとして外部送信がすべて止まるか、再抽出・意味解析が片方の提供元だけに偏っていました。今後はモデル指定をその提供元だけに適用し、もう片方は自分の既定モデルを使います。料金表の期限の予告、`cloud-llm providers` の表示、導入時の保存前の確認も、併用中のすべての提供元を対象にします。",
-  "upgrade": "追加操作は不要です。提供元別の設定（provider_settings）を使う環境では、送信先とモデルは変わりません。旧形式の設定で cloud_llm.model により送信が止まっていた環境では、キー・施設の確認・費用上限の条件を満たす提供元への送信が始まります。片方の提供元だけを使う場合は cloud_llm.provider にその提供元を指定してください。provider に指定した提供元と違う会社のモデル、provider_order にない提供元のモデルは、これまでどおり設定の誤りとして送信を止めます。",
+  "summary": "APIキーを登録した提供元が、それぞれ自分の既定モデルで動くようにします。これまでは、旧形式の設定で cloud_llm.model や cloud_llm.profiles（OpenAIの用途別設定）に片方の提供元の指定を書いて auto を使うと、もう片方が選ばれたときに外部送信がすべて止まるか、再抽出・意味解析が片方の提供元だけに偏っていました。今後は指定をその提供元だけに適用し、もう片方は既定モデルを使います。料金表の期限の予告、`cloud-llm providers` の表示、導入時の保存前の確認も、併用中のすべての提供元を対象にします。",
+  "upgrade": "追加操作は不要です。提供元別の設定（provider_settings）を使う環境では、送信先とモデルは変わりません。旧形式の設定で cloud_llm.model・cloud_llm.profiles により送信が止まっていた環境では、キー・施設の確認・費用上限の条件を満たす提供元への送信が始まります。片方の提供元だけを使う場合は cloud_llm.provider にその提供元を指定してください。provider に指定した提供元と違う会社のモデル、provider_order にない提供元のモデルは、これまでどおり設定の誤りとして送信を止めます。",
   "meaning_contract": "unchanged",
   "details": [
     "モデル指定がどの提供元に適用されるかの判断を cloud_policy.select_settings に集約し、患者コンテキストだけにあった例外処理を削除した。",
+    "doctor の料金表の期限の案内に、対象のモデル名を表示する。",
     "`cloud-llm providers` の出力に provider_profiles（送信できる提供元ごとの用途別モデルと推論強度）を追加した。既存の項目は変えていない。",
     "導入時の保存前の確認は、auto で送信先になる提供元の名前をすべて示す。",
     "`mcs settings list` は、別の提供元のモデル指定が適用されないとき、実際に使うモデルを既定として示す。"
@@ -16,6 +17,7 @@
     "mcs/ops/cloud_cli.py",
     "mcs/ops/diagnostics/cloud_provider_cli.py",
     "mcs/ops/setup/setup_wizard.py",
-    "mcs/ops/settings_cli.py"
+    "mcs/ops/settings_cli.py",
+    "mcs/ops/setup/setup_doctor.py"
   ]
 }

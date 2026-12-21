@@ -459,6 +459,11 @@ def select_settings(cfg, key_present, transfer_status, *, pinned=None):
                 c["model"] = PROVIDERS[provider]
         except AnthropicError:
             errors.append("config: cloud_llm_model_invalid")
+    legacy = provider_registry.LEGACY_PROFILES_PROVIDER
+    if provider != legacy and "profiles" in c:
+        # The older "profiles" belongs to one provider too; beside another selected provider it
+        # is spelled by owner, so that the resolved settings stay valid when normalized again.
+        c["provider_profiles"] = {**c.get("provider_profiles", {}), legacy: c.pop("profiles")}
     return c, errors, held
 
 
