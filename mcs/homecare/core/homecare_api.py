@@ -465,7 +465,7 @@ def _read_history_day(db, params, ctx):
 
 
 def _read_history_batch(db, params, ctx):
-    return homecare_history.of_batch(db, _id(params.get("id")))
+    return homecare_history.of_batch(db, _id(params.get("id")), patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
 def _day_cards(db, items, day, allowed, *, schedule):
@@ -781,6 +781,7 @@ def _read_visit_batches(db, params, ctx):
         links.require_row_patient_scope(db, "patient_absences", "absence_id", _id(absence), ctx.allowed)
     return {"items": homecare_visit_batches.list_batches(db, visit_id=None if visit in (None, "") else _id(visit),
                                                          day=params.get("date"), kind=params.get("kind"),
+                                                         patients=links.in_scope_patient_ids(db, ctx.allowed),
                                                          absence_id=None if absence in (None, "") else _id(absence))}
 
 
@@ -793,25 +794,12 @@ def _read_visit_batch(db, params, ctx):
     batch_id = _id(params.get("id"))
     inside = links.in_scope_patient_ids(db, ctx.allowed)
 
-    def scoped(rows):
-        # The batch's items name their patients; a restricted launch never reads out-of-scope rows (#1206).
-        if inside is None:
-            return rows, False
-        kept = [row for row in rows if row["patient_id"] in inside]
-        return kept, len(kept) != len(rows)
-
     if params.get("plan"):
         plan = homecare_visit_batches.revert_plan(db, ctx.registry, batch_id)
-        items, dropped = scoped(plan["items"])
-        plan["batch"]["items"], batch_dropped = scoped(plan["batch"]["items"])
-        plan["items"] = items
-        if dropped or batch_dropped:
-            # Reverting undoes every revertible item of the batch at once, so a partially visible batch
-            # must not present a confirmation: without the digest the write's binding cannot be satisfied.
-            plan["digest"] = None
+        homecare_visit_batches.restrict_batch(plan["batch"], inside, plan=plan)
         return plan
     record = homecare_visit_batches.batch(db, batch_id)
-    record["items"], _ = scoped(record["items"])
+    homecare_visit_batches.restrict_batch(record, inside)
     return {"record": record}
 
 

@@ -516,6 +516,43 @@ def test_visit_batch_items_drop_out_of_scope_rows(world):
     assert office_plan["digest"] is not None
 
 
+def test_batch_history_and_counts_share_the_visit_scope(world):
+    import homecare_visit_batches as batches
+    db, actor, inside, outside = world
+
+    def create(patients):
+        ops = [{"op": "create", "values": {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                           "visit_date": day, "status": "planned"}} for pid, day in patients]
+        return batches.apply(db, REGISTRY, "core.series", ops, actor=actor, source={"patients": patients},
+                             request_key=f"synthetic-{len(ops)}")["batch"]
+
+    mixed = create([(outside, "2026-01-02"), (inside, "2026-01-03")])
+    hidden = create([(outside, "2026-01-02")])
+    params = {"id": str(mixed["batch_id"])}
+    visible_id = mixed["items"][1]["visit_id"]
+    assert _read(db, "visit-batches", {"date": "2026-01-02"}, {11})["items"] == []
+    row, = batches.list_batches(db, patients={inside}, limit=1)
+    assert row["batch_id"] == mixed["batch_id"] and row["item_count"] == 1
+    assert row["source_json"] is None and row["request_key"] is None
+    assert len(_read(db, "visit-batches", {}, None)["items"]) == 2
+    assert _read(db, "visit-batches", {}, set())["items"] == []
+    assert not _read(db, "history/batch", {"id": str(hidden["batch_id"])}, {11})["entries"]
+    with pytest.raises(ValueError, match="not_found"):
+        _read(db, "visit-batch", {"id": str(hidden["batch_id"])}, {11})
+    plan = _read(db, "visit-batch", {**params, "plan": "1"}, {11})
+    assert plan["digest"] is None and plan["batch"]["source_json"] is None
+    assert plan["items"][0]["item_order"] == plan["batch"]["items"][0]["item_order"] == 1
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.write(db, "visit-batch.revert", {"id": mixed["batch_id"], "actor": actor},
+                           registry=REGISTRY, allowed={11}, mcs_patients=lambda: ROOMS)
+    batches.revert(db, REGISTRY, mixed["batch_id"], actor=actor)
+    history = _read(db, "history/batch", params, {11})
+    assert history["visits"] == [visible_id]
+    fields = {f["field"]: f["after"] for entry in history["entries"] for f in entry["fields"]}
+    assert fields["count"] == 1 and fields["visit_ids"] == fields["reverted_items"] == [visible_id]
+    assert len(_read(db, "history/batch", params, None)["visits"]) == 2
+
+
 def test_in_scope_patient_recipient_documents_still_work(world):
     db, actor, inside, outside = world
     month = TODAY[:7]
