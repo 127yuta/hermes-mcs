@@ -475,30 +475,40 @@ def _finite_time(value):
 _RUN_FAILED = ("crashed", "error", "failed", "session_expired")
 
 
+def _health_path():
+    from health_policy import HEALTH_REL
+    from mcs_util import HOME
+    return os.path.join(HOME, HEALTH_REL)
+
+
+def _health_signature():
+    """Changes whenever the collector rewrites data/health.json; None when it is absent."""
+    try:
+        st = os.stat(_health_path(), follow_symlinks=False)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
 def _collector_health():
-    """``(signature, verdict)`` of the collector's own last run from data/health.json.
+    """The collector's own verdict of its last run from data/health.json, or None when absent or unreadable.
 
     Every tick writes it, a failed one too (a lapsed MCS login, a collection error), while a failed tick
     publishes no snapshot. ``collection`` is the collector's own verdict ("ok"/"incomplete"), apart from
-    the run status, which also turns "partial" on notification or command trouble. The verdict is None
-    when the file is absent or unreadable; the signature changes whenever the file is rewritten."""
+    the run status, which also turns "partial" on notification or command trouble."""
     import safe_io
-    from health_policy import HEALTH_REL, STATUS_MAX_BYTES
-    from mcs_util import HOME
-    path = os.path.join(HOME, HEALTH_REL)
+    from health_policy import STATUS_MAX_BYTES
     try:
-        st = os.stat(path, follow_symlinks=False)
-        signature = (st.st_mtime_ns, st.st_size)
-        health = safe_io.read_json_nofollow(path, STATUS_MAX_BYTES)
+        health = safe_io.read_json_nofollow(_health_path(), STATUS_MAX_BYTES)
     except (OSError, ValueError, RecursionError):
-        return None, None
+        return None
     if not isinstance(health, dict):
-        return signature, None
+        return None
     status = health.get("run_status")
     collection = health.get("collection")
-    return signature, {"run_state": status if type(status) is str and len(status) <= 32 else "unknown",
-                       "run_at": _finite_time(health.get("at")),
-                       "collection": collection if collection in ("ok", "incomplete") else None}
+    return {"run_state": status if type(status) is str and len(status) <= 32 else "unknown",
+            "run_at": _finite_time(health.get("at")),
+            "collection": collection if collection in ("ok", "incomplete") else None}
 
 
 def _pipeline_status(view):
@@ -511,11 +521,11 @@ def _pipeline_status(view):
     unreadable degrades to "unknown", which the screen treats as no information rather than as a fault.
     """
     gen = _generation_id(view)
-    signature, health = _collector_health()
-    key = ("pipeline-status", signature)
+    key = ("pipeline-status", _health_signature())
     cached = generation_store.get(gen, key, _MISSING)
     if cached is not _MISSING:
         return cached
+    health = _collector_health() if key[1] is not None else None
     result = dict(generation_store.get_or_set(gen, "pipeline-snapshot-v2", lambda: _snapshot_pipeline(view)))
     snapshot_run_at = result["run_at"]
     if health is not None and (snapshot_run_at is None or (health["run_at"] or 0) >= snapshot_run_at):

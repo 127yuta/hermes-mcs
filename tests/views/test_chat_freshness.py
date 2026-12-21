@@ -8,6 +8,13 @@ import local_chat_view
 import mcs_view
 
 
+@pytest.fixture(autouse=True)
+def _own_health_home(tmp_path, monkeypatch):
+    """Each test reads the collector's health record from its own empty home, never a shared one."""
+    import mcs_util
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path / "home"))
+
+
 def _publish(tmp_path, build):
     path = tmp_path / "ledger.db"
     store = ledger.Ledger(str(path))
@@ -98,18 +105,16 @@ def test_pipeline_status_partial_run_alone_is_not_a_partial_collection(tmp_path)
         view.close()
 
 
-def _health(tmp_path, monkeypatch, record, *, stamp):
+def _health(tmp_path, record, *, stamp):
     """Write the collector's synthetic health record where the view reads it."""
     import os
-    import mcs_util
-    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path / "home"))
     path = tmp_path / "home" / "data" / "health.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record), encoding="utf-8")
     os.utime(path, ns=(stamp, stamp))
 
 
-def test_pipeline_status_follows_a_failed_run_that_published_no_snapshot(tmp_path, monkeypatch):
+def test_pipeline_status_follows_a_failed_run_that_published_no_snapshot(tmp_path):
     """A lapsed login publishes no new copy; the health record still turns the same generation to failed."""
     def build(db):
         _base(db)
@@ -117,11 +122,11 @@ def test_pipeline_status_follows_a_failed_run_that_published_no_snapshot(tmp_pat
     snapshot = _publish(tmp_path, build)
     view = mcs_view.View(snapshot)
     try:
-        _health(tmp_path, monkeypatch, {"run_status": "ok", "collection": "ok", "at": 1700000100.0},
+        _health(tmp_path, {"run_status": "ok", "collection": "ok", "at": 1700000100.0},
                 stamp=1_700_000_100_000_000_000)
         assert local_chat_view._pipeline_status(view)["collection_state"] == "ok"
-        _health(tmp_path, monkeypatch, {"run_status": "session_expired", "collection": "incomplete",
-                                        "at": 1700000700.0}, stamp=1_700_000_700_000_000_000)
+        _health(tmp_path, {"run_status": "session_expired", "collection": "incomplete",
+                 "at": 1700000700.0}, stamp=1_700_000_700_000_000_000)
         status = local_chat_view._pipeline_status(view)
         assert status["collection_state"] == "failed"
         assert status["run_state"] == "session_expired"
@@ -132,7 +137,7 @@ def test_pipeline_status_follows_a_failed_run_that_published_no_snapshot(tmp_pat
         view.close()
 
 
-def test_pipeline_status_uses_the_collectors_own_verdict_for_a_partial_run(tmp_path, monkeypatch):
+def test_pipeline_status_uses_the_collectors_own_verdict_for_a_partial_run(tmp_path):
     """A run left partial by notification trouble is no acquisition gap; the collector's incomplete verdict is."""
     def build(db):
         _base(db)
@@ -140,13 +145,13 @@ def test_pipeline_status_uses_the_collectors_own_verdict_for_a_partial_run(tmp_p
     snapshot = _publish(tmp_path, build)
     view = mcs_view.View(snapshot)
     try:
-        _health(tmp_path, monkeypatch, {"run_status": "partial", "collection": "ok", "at": 1700000700.0,
-                                        "errors": ["notify_incomplete"]}, stamp=1_700_000_700_000_000_000)
+        _health(tmp_path, {"run_status": "partial", "collection": "ok", "at": 1700000700.0,
+                 "errors": ["notify_incomplete"]}, stamp=1_700_000_700_000_000_000)
         status = local_chat_view._pipeline_status(view)
         assert status["run_state"] == "partial"
         assert status["collection_state"] == "ok"
-        _health(tmp_path, monkeypatch, {"run_status": "partial", "collection": "incomplete",
-                                        "at": 1700001300.0}, stamp=1_700_001_300_000_000_000)
+        _health(tmp_path, {"run_status": "partial", "collection": "incomplete",
+                 "at": 1700001300.0}, stamp=1_700_001_300_000_000_000)
         assert local_chat_view._pipeline_status(view)["collection_state"] == "partial"
     finally:
         view.close()
