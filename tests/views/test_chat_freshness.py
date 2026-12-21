@@ -324,6 +324,27 @@ def test_pipeline_status_follows_a_changed_setting_within_one_generation(tmp_pat
         view.close()
 
 
+def test_pipeline_status_does_not_warn_for_retired_jobs_alone(tmp_path, monkeypatch):
+    """Jobs retired by a person's approval remain failed rows but need no action: no analysis warning."""
+    import operational_progress
+
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build)
+    retired = {"pending": 0, "failed": 3, "retired": 3, "unknown": 0, "oldest_acquired_age_s": None}
+    monkeypatch.setattr(operational_progress, "pipeline_progress",
+                        lambda *a, **k: {"status": "recorded", "enabled": True, "semantic_results_consumed": True,
+                                         "queues": {"arrival": dict(retired), "backfill": dict(retired)}})
+    view = mcs_view.View(snapshot)
+    try:
+        status = local_chat_view._pipeline_status(view)
+        assert status["analysis_state"] == "ok"
+        assert status["analysis_failed"] == 0
+    finally:
+        view.close()
+
+
 def test_pipeline_status_survives_unreadable_analysis(tmp_path, monkeypatch):
     """A queue read that fails degrades to unknown, never to a fabricated fault."""
     def build(db):

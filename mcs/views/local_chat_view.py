@@ -638,7 +638,8 @@ def _snapshot_pipeline(view, cfg):
             if progress.get("status") == "recorded":
                 queues = progress["queues"]
                 backlog = sum(queues[stage]["pending"] for stage in ("arrival", "backfill"))
-                failed = sum(queues[stage]["failed"] + queues[stage]["unknown"]
+                # Jobs retired by a person's approval stay failed rows but need no action: not a fault.
+                failed = sum(queues[stage]["failed"] - queues[stage].get("retired", 0) + queues[stage]["unknown"]
                              for stage in ("arrival", "backfill"))
                 ages = [queues[stage]["oldest_acquired_age_s"]
                         for stage in ("arrival", "backfill")
