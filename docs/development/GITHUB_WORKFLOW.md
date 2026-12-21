@@ -10,7 +10,7 @@
 | 全体の計画 | ラベル [`roadmap`](https://github.com/yusuketakuma/hermes-mcs/issues?q=is%3Aopen+label%3Aroadmap) の issue |
 | 自分（Yusukeさん）がやること | [`要オーナー対応`](https://github.com/yusuketakuma/hermes-mcs/issues?q=is%3Aopen+label%3A%E8%A6%81%E3%82%AA%E3%83%BC%E3%83%8A%E3%83%BC%E5%AF%BE%E5%BF%9C) |
 | 今すぐ出すもの | [`即時適用`](https://github.com/yusuketakuma/hermes-mcs/issues?q=is%3Aopen+label%3A%E5%8D%B3%E6%99%82%E9%81%A9%E7%94%A8) |
-| 次の版に入るもの | 次の版の版ラベルで検索（今どの版かは [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926) を確認） |
+| 次の版に入るもの | [版ラベルの一覧](https://github.com/yusuketakuma/hermes-mcs/labels)から次の版のラベルで検索（今どの版かは [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926) を確認） |
 | Mac での作業が要るもの | [`要実機作業`](https://github.com/yusuketakuma/hermes-mcs/issues?q=is%3Aopen+label%3A%E8%A6%81%E5%AE%9F%E6%A9%9F%E4%BD%9C%E6%A5%AD) |
 | まだ振り分けていない issue | [`要トリアージ`](https://github.com/yusuketakuma/hermes-mcs/issues?q=is%3Aopen+label%3A%E8%A6%81%E3%83%88%E3%83%AA%E3%82%A2%E3%83%BC%E3%82%B8) |
 
@@ -32,7 +32,7 @@
 
 - `即時適用`: 期限切れや停止を避けるため、通常の版を待たずに出すもの。例: クラウド料金表の再確認。
 - `v1.2.0`: その版に入れると決めたもの。版のラベルと同名のマイルストーンもあり、完了率を見られます。ただしラベルとマイルストーンの関連付けは自動ではありません。版が決まった issue・PR には両方を個別に設定し、版の変更時も両方を見直します。マイルストーンは計画中の版と、所有者が決めた版にだけ作るため、版ラベルの数とは一致しません。
-- `v1.3.4`〜`v1.13.0`: 版の割当の正本は各 issue のラベルで、実装順は [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926)（リポジトリ全体の実装計画）を見ます。この範囲の版は、今はラベルだけで管理していて、同名のマイルストーンは作っていません。
+- `v1.3.4`〜`v1.13.0`: 版の割当の正本は各 issue のラベルで、実装順は [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926)（全体の実装順と受入判定）を見ます。この範囲の版はラベルだけで管理し、マイルストーンは残っていますが issue は紐づけていません。
 - `版未定`: 計画には入っているが、版はまだ決めていないもの。
 
 ラベルを付けても merge・リリース・配備の承認にはなりません。それらは今までどおり Yusukeさんが明示した範囲だけ行います。

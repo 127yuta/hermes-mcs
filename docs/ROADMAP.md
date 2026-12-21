@@ -1,10 +1,10 @@
 # hermes-mcs ロードマップ
 
-現在の計画の入口は [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926)（リポジトリ全体の実装計画）と、ラベル [`roadmap`](https://github.com/yusuketakuma/hermes-mcs/issues?q=is%3Aopen+label%3Aroadmap) の issue です。版の割当の正本は各 issue の版ラベルです。この文書は 2026-10-19 時点の調査を元にした記録で、現在の公開・配備状況や版の割当を示しません。
+現在の計画の入口は [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926)（全体の実装順と受入判定）と、ラベル [`roadmap`](https://github.com/yusuketakuma/hermes-mcs/issues?q=is%3Aopen+label%3Aroadmap) の issue です。版の割当の正本は各 issue の版ラベルです。この文書は 2026-10-19 時点の調査を元にした記録で、現在の公開・配備状況や版の割当を示しません。
 
 ## 2026-10-19 時点の確認先と残る受入（当時の記録）
 
-確認日: **2026-10-19**。この冒頭は開発候補のコードとリポジトリ内の受入記録を照合した案内です。
+確認日: **2026-10-19**。この節は開発候補のコードとリポジトリ内の受入記録を照合した案内です。
 実装・合成検証・公開・本番適用を区別します。リモートのRelease、実機のreceiptや稼働状態は
 この文書整理では再確認していないため、現在の公開・配備状況は未確認です。
 収録された[1.0.27受入票](releases/v1.0.27/ACCEPTANCE_1.0.27.md)も、実機適用の完了証拠とは別です。
