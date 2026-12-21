@@ -1,12 +1,13 @@
 {
   "category": "fixed",
   "title": "別日のルート案から提案日の訪問先を開き、入力中の会議を保護",
-  "summary": "ルート案で位置が未確認の訪問を選ぶと、提案日に合わせて地図と施設を開けます。会議の入力中に日付や担当を切り替えるときは、入力を破棄する前に確認します。",
+  "summary": "別日のルート案でも、提案日の地図で訪問先の位置を登録できます。選んだ訪問や時間の条件、入力中の会議はそのまま残ります。日付や担当を切り替えるときは、入力中の会議を破棄する前に確認します。",
   "upgrade": "追加操作は不要です。ご逝去後の集金は、訪問先を個別に確認し「訪問予定」で担当者を指定してください。",
   "details": [
-    "位置の確認と保存には同じ提案日を使います。入居先が日によって異なる場合も、その日の施設を開きます。",
+    "地点の編集欄と登録前の確認画面に、地図の基準日を表示します。入居先が日によって異なる場合も、提案日の施設を開きます。",
+    "位置を登録しても訪問予定は変わりません。登録後にもう一度ルートを計算し、訪問順と保留する訪問を確認してください。",
     "訪問先を個別に確認するご逝去後の集金は、担当未定のまま登録しても自動提案の候補には入りません。既存の予定は残ります。",
     "会議の入力中に日付の変更を取り消すと、元の日付と入力内容が残ります。会議の保存に成功したときは保存した内容について破棄の確認を出しません。"
   ],
-  "refs": ["mcs/homecare/core/homecare_route_candidates.py", "mcs/views/local_chat/visit_route.js", "mcs/views/local_chat/pharmacy_routes.js", "mcs/views/local_chat/meetings.js", "tests/views/local_chat_dom_checks.js"]
+  "refs": ["mcs/homecare/core/homecare_route_candidates.py", "mcs/views/local_chat/visit_route.js", "mcs/views/local_chat/visit_map.js", "mcs/views/local_chat/pharmacy_routes.js", "mcs/views/local_chat/meetings.js", "tests/views/local_chat_dom_checks.js"]
 }

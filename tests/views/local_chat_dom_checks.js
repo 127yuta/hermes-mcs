@@ -9590,35 +9590,105 @@ async function checkRouteStaffRace() {
   assert.doesNotMatch(content(result), /合成二の患者|組み込めなかった/);
   assert.equal(form.querySelector("button").disabled, false);
   run('hc.scope = "all"');
-  if (pharmacyLoaded) {
-    const original = {pharmacyRouteSuggestions: sandbox.pharmacyRouteSuggestions, changeScheduleDay: sandbox.changeScheduleDay,
-      hcPost: sandbox.hcPost, visitDrawing: sandbox.visitDrawing, visitPlaceEditor: sandbox.visitPlaceEditor};
-    const meta = run("hc.meta"), before = meta.visit_kinds;
-    try {
-      meta.visit_kinds = {"pharmacy.home_visit": "訪問"};
-      let open, switched;
-      sandbox.pharmacyRouteSuggestions = (box, options) => {open = options.locate;};
-      sandbox.changeScheduleDay = (day, options) => {switched = {day, target: options.locateTarget};};
-      const old = run("routeCard")("2026-11-27");
-      old.panel.open = true;
-      old.panel.querySelector(".route-tabs").querySelectorAll("button")[1].onclick();
-      await open("f-12", "2026-11-28");
-      assert.deepEqual(switched, {day:"2026-11-28", target:"f-12"});
-      const calls = [];
-      sandbox.hcPost = async (op, params) => {
-        calls.push([op, params.date, params.population, params.target, params.staff]);
-        return {state:"manual", items:[{key:"f-12", facility:true, name:"合成施設", visits:1, people:1, status:"missing"}]};
-      };
-      sandbox.visitDrawing = () => ({draw() {}, edit() {}, clear() {}});
-      sandbox.visitPlaceEditor = () => new Element("section");
-      const next = run("routeCard")(switched.day, switched.target);
-      next.pick(1);
-      next.panel.open = true;
-      await next.panel.ontoggle();
-      assert.deepEqual(calls, [["route.map", "2026-11-28", "patients", undefined, null],
-        ["route.location", "2026-11-28", "patients", "f-12", null]]);
-      assert.equal(next.panel.querySelector(".map-target").getAttribute("aria-pressed"), "true");
-    } finally {meta.visit_kinds = before; Object.assign(sandbox, original);}
+  if (pharmacyLoaded) await checkSuggestedLocation();
+}
+
+async function checkSuggestedLocation() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {hcPost: sandbox.hcPost, visitDrawing: sandbox.visitDrawing, visitPlaceEditor: sandbox.visitPlaceEditor,
+    changeScheduleDay: sandbox.changeScheduleDay};
+  const requests = [], target = {key: "f-12", facility: true, name: "合成施設", status: "missing", position: null};
+  const date = "2099-04-02";
+  let editor, switched = false, placeKey = target.key;
+  try {
+    Element.prototype.reportValidity = () => true;
+    home.meta = {...home.meta, visit_kinds: {"pharmacy.home_visit": "訪問"}, meeting_kinds: {"core.care_team": "会議"}};
+    home.staff = [{staff_id: 2, name: "合成 担当", qualifications: ["pharmacy.pharmacist"], active: true}];
+    sandbox.changeScheduleDay = () => {switched = true;};
+    sandbox.visitDrawing = () => ({draw() {}, edit() {}, clear() {}});
+    sandbox.visitPlaceEditor = (place, actions) => {
+      assert.equal(place.key, target.key);
+      editor = actions;
+      return new Element("section");
+    };
+    sandbox.hcPost = async (op, params) => {
+      requests.push([op, JSON.parse(JSON.stringify(params))]);
+      if (op === "route.map") return {state: "manual", items: [{...target, visits: 1, people: 1}]};
+      if (op === "route.candidates") return {date: params.date, staff_id: 2, activities: ["pharmacy.task.collection"],
+        history: [], commitments: [], items: [], missing: [],
+        unassigned: [{patient_id: 5, patient_name: "合成患者", visit_id: 12, kind: "pharmacy.home_visit"}]};
+      if (op === "route.suggest") return {date: params.date, staff_id: 2, mode: "estimate", placed: 0, stops: [], choices: [],
+        changes: [], unscheduled: [12], unlocated: [12], excluded: [{visit_id: 12, key: target.key, reason: "missing"}],
+        map: {items: [target]}};
+      if (op === "route.location") return {...target, key: placeKey, version: "seen"};
+      if (op === "route.location.save") return {ok: true};
+      throw new Error(op);
+    };
+    const {panel} = run("routeCard")("2099-04-01");
+    panel.open = true;
+    await panel.ontoggle();
+    await panel.querySelector(".map-target").onclick();
+    assert.equal(editor.date, "2099-04-01");
+    assert.deepEqual(requests.map(([op, p]) => [op, p.date, p.population]), [
+      ["route.map", "2099-04-01", "visits"], ["route.location", "2099-04-01", "visits"]]);
+    editor.close();
+    requests.length = 0;
+    panel.querySelector(".route-tabs").querySelectorAll("button")[1].onclick();
+    const criteria = panel.querySelector(".suggest-criteria");
+    criteria.querySelectorAll("input").find(i => i.type === "date").value = date;
+    for (const i of criteria.querySelectorAll("input").filter(i => i.type === "number")) i.valueAsNumber = Number(i.value);
+    await criteria.onchange();
+    const form = panel.querySelector(".suggest-form");
+    form.querySelector(".suggest-candidates").querySelector("input").checked = true;
+    form.querySelectorAll("input").find(i => i.name === "depart_time").value = "08:10";
+    const propose = () => form.onsubmit({preventDefault() {}});
+    const locate = () => panel.querySelector(".map-unplaced").querySelector("button").onclick();
+    await propose();
+    await locate();
+    assert.equal(switched, false, "the selected proposal and other drafts must stay on the same page");
+    assert.equal(typeof editor?.save, "function");
+    assert.equal(editor.date, date);
+    const closed = editor;
+    editor.close();
+    assert.ok(panel.querySelector(".map-unplaced"));
+    await locate();
+    const point = {target: target.key, expected_version: "seen", confirmed: true, purpose: "entrance", position: [135, 34]};
+    await closed.save(point);
+    assert.ok(!requests.some(([op]) => op === "route.location.save"), "a closed editor cannot write to a reopened point");
+    await editor.save(point);
+    const places = requests.filter(([op]) => op.startsWith("route.location"));
+    assert.deepEqual(places.map(([op, p]) => [op, p.date, p.population, p.target, p.staff]), [
+      ["route.location", date, "patients", target.key, null], ["route.location", date, "patients", target.key, null],
+      ["route.location.save", date, "patients", target.key, null]]);
+    assert.equal(places[2][1].expected_version, "seen");
+    assert.equal(panel.querySelector(".map-unplaced"), null, "the old plan cannot be applied after saving a point");
+    assert.equal(panel.querySelector(".suggest-form"), form);
+    await propose();
+    const drafts = requests.filter(([op]) => op === "route.suggest").map(([, p]) => p);
+    assert.equal(drafts.length, 2);
+    assert.deepEqual(drafts[1], drafts[0]);
+    assert.deepEqual(drafts[1].unassigned_ids, [12]);
+    assert.equal(drafts[1].options.depart_time, "08:10");
+    placeKey = "f-13";
+    await locate();
+    assert.equal(panel.querySelector(".map-unplaced"), null);
+    assert.match(content(panel), /訪問先の情報が変わりました/);
+    const recalculate = form.querySelectorAll("button").find(b => content(b) === "ルートを提案");
+    assert.equal(recalculate.disabled, false);
+    assert.equal(document.activeElement, recalculate);
+    placeKey = target.key;
+    await propose();
+    await locate();
+    home.scope = "person:7";
+    await editor.save(point);
+    home.scope = before.scope;
+    home.actor = 99;
+    await editor.save(point);
+    assert.equal(requests.filter(([op]) => op === "route.location.save").length, 1);
+  } finally {
+    delete Element.prototype.reportValidity;
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
   }
 }
 
