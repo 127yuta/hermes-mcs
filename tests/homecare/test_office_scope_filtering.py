@@ -478,6 +478,30 @@ def test_schedule_checks_hide_out_of_scope_findings(world):
     assert {inside, outside} <= office_patients, "事業所全体では両患者の指摘が出る"
 
 
+def test_handover_counts_match_visible_patients_and_visits(world):
+    import homecare_handovers as handovers
+    import homecare_recipient_schedules as schedules
+
+    db, actor, inside, outside = world
+    day = visits.site_today()
+    month = day[:7]
+    facility = facilities.create_facility(db, {"name": "合成ホーム"}, actor=actor)["facility_id"]
+    for pid in (inside, outside):
+        _visit(db, actor, pid, day)
+        facilities.start_residency(db, {"patient_id": pid, "facility_id": facility, "started_on": day}, actor=actor)
+        schedules.issue(db, REGISTRY, "patient", pid, month, actor=actor)
+
+    def changed(allowed):
+        return _read(db, "handover-changed", {"month": month}, allowed)["handovers"]
+
+    assert [changed(scope)["unrecorded_count"] for scope in ({11}, {12}, set(), None)] == [1, 1, 0, 2]
+    handovers.record(db, REGISTRY, {"recipient_type": "facility", "recipient_id": facility,
+                                    "month": month, "method": "hand", "handed_on": day}, actor=actor)
+    _visit(db, actor, outside, day)
+    assert changed({11})["changed"][0]["differences"]["count"] == 1
+    assert changed(None)["changed"][0]["differences"]["count"] == 3
+
+
 def test_handover_changed_drops_out_of_scope_patient_rows(world):
     """#1206: handover-changed compares office-wide but displays patient rows only in scope,
     like recipient-schedule-stale."""

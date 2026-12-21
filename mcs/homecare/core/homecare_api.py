@@ -318,13 +318,8 @@ def _read_handover_changed(db, params, ctx):
     month = params.get("month") or ""
     if not records.calendar_month(month):
         raise ValueError("bad_request")
-    found = homecare_handovers.changed_after_handover(db, ctx.registry, month)
-    # The comparison itself stays office-wide; only the display of patient-type rows is scoped (#1206).
     inside = links.in_scope_patient_ids(db, ctx.allowed)
-    if inside is not None:
-        found["changed"] = [row for row in found["changed"]
-                            if row["recipient_type"] != "patient" or row["recipient_id"] in inside]
-    return {"handovers": found}
+    return {"handovers": homecare_handovers.changed_after_handover(db, ctx.registry, month, patients=inside)}
 
 
 def _read_recipient_schedule_stale(db, params, ctx):
