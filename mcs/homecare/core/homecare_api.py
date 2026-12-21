@@ -41,6 +41,7 @@ import homecare_participation
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot, transaction
+from mcs_util import positive
 
 # Route handlers' dependencies, hoisted to module level; none of these modules imports this api.
 import datetime
@@ -1460,6 +1461,7 @@ _WRITE_ROW_REFS = {
 # be placed in one of the three groups.
 _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "meeting.create", "visit-suggestions.generate", "suggestion.propose", "visit-proposal.confirm",
+    "visit-proposal.preview",
     "external-visit.create", "patient-preferences.update", "organization.create", "organization.update",
     "organization-contact.create", "organization-contact.update", "patient-organization.link",
     "patient-professional.link", "patient-professional.end", "monthly-review.mark", "handover.record",
@@ -1655,6 +1657,24 @@ def _write_suggestion_propose(db, body, op, ctx):
                                       body.get("payload"), body.get("evidence"),
                                       body.get("dedupe_key") or "", mechanism="manual", actor=actor)
     return {"record": made["record"], "reused": made["reused"]}
+
+
+def _preview_visit_proposal(db, body, op, ctx):
+    actor = body.get("actor")
+    ids = body.get("patient_ids")
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 100 or not all(positive(pid) for pid in ids)
+            or not isinstance(body.get("kind"), str)):
+        raise ValueError("bad_request")
+    with transaction(db):
+        records.require_actor(db, actor)
+        _check_proposal_scope(db, body, ids, ctx.allowed)
+        origin = homecare_locations.optional_coordinates(body.get("origin_lat"), body.get("origin_lon"))
+        if origin is None:
+            origin = homecare_settings.office_coordinates(db, ctx.registry)
+        result = proposals.propose(db, ctx.registry, body.get("day"), ids, _id(body.get("staff")), body["kind"],
+                                   depart_time=body.get("depart_time", "09:00"), origin=origin)
+        homecare_store.audit(db, actor, op, actor, None, {"patients": len(ids)})
+    return {"proposal": result}
 
 
 def _write_visit_proposal_confirm(db, body, op, ctx):
@@ -2508,6 +2528,7 @@ WRITES = {
     "suggestion.reject": homecare_registry.write(_write_suggestion_reject),
     "suggestion.propose": homecare_registry.write(_write_suggestion_propose, idempotent=True),
     "visit-proposal.confirm": homecare_registry.write(_write_visit_proposal_confirm),
+    "visit-proposal.preview": homecare_registry.write(_preview_visit_proposal),
     "external-visit.create": homecare_registry.write(_write_external_visit_create),
     "external-visit.update": homecare_registry.write(_write_external_visit_update),
     "patient-preferences.update": homecare_registry.write(_write_patient_preferences_update),
