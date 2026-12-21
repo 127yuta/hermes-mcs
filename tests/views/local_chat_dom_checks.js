@@ -14376,6 +14376,15 @@ async function checkTodayScreen() {
   await run("showToday()");
   const again = byId("panel-view").querySelectorAll("button").filter(node => /確認した|^確認済み$/.test(node.textContent));
   assert.deepEqual(again.map(node => [node.textContent, node.disabled]), [["確認した", false]]);
+  const closingMenu = byId("panel-view").querySelector(".today-toolbar").querySelector(".board-options");
+  const closingDetails = closingMenu.querySelector(".today-history");
+  closingMenu.open = true;
+  closingDetails.open = true;
+  closingMenu.ontoggle();
+  assert.equal(closingDetails.open, true, "a visible history still holds the current snapshot");
+  closingMenu.open = false;
+  closingMenu.ontoggle();
+  assert.equal(closingDetails.open, false, "closing the menu releases the hidden history's hold");
   assert.equal(byId("panel-view").querySelectorAll("button").some(node => node.textContent === "巡回をはじめる"), true);
   // The full-screen round is one item at a time, with progress at the top, actions at the bottom and one-step undo.
   const first = {...item}, second = {...item, item_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", message_id: 101};

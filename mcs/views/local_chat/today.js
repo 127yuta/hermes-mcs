@@ -870,6 +870,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const tools = opsAvailable()
     ? boardTools("絞込み・締め", kindFilter, closeButton, history.panel)
     : boardTools("絞込み", kindFilter);
+  // Hidden history must release the snapshot hold and invalidate any pending history read.
+  tools.ontoggle = () => {if (!tools.open) history.panel.open = false;};
   setBoardToolsActive(tools, Boolean(hc.todayKind));
   toolbar.append(tools);
   if (opsAvailable()) controls.append(roundStart, remaining, closeStatus);
