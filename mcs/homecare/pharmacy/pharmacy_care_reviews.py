@@ -39,7 +39,14 @@ def _decision(rows):
     return next((r for r in rows if r["state"] != "archive"), None)
 
 
-def _proof_problem(row):
+def _proof_problem(row, history, day):
+    # Backfilled applications can be out of date order. The proof must have been
+    # recorded after, and checked on or after, every hold applicable to this day.
+    for hold in history:
+        if hold["state"] not in PENDING or hold["reviewed_on"] > day:
+            continue
+        if hold["review_id"] > row["review_id"] or hold["reviewed_on"] > row["reviewed_on"]:
+            return hold["state"]
     if row["certificate_withdrawn"] is not None or row["share_withdrawn"] is not None:
         return "document_withdrawn"
     if (row["current_kind"] != "care" or row["current_start"] != row["started_on"]
@@ -54,8 +61,6 @@ def _day_problem(rows, day):
     Closing an open period can shorten a proof. An edit to its certified facts or a
     withdrawal requires rechecking that period, never falling back to a superseded card.
     """
-    # A late transcription of a check made before the application cannot release later care.
-    pending = next((r for r in rows if r["state"] in PENDING and r["reviewed_on"] <= day), None)
     seen = set()
     reason = "outside_period"
     for row in rows:
@@ -67,9 +72,7 @@ def _day_problem(rows, day):
         if not row["current_start"] or day < row["current_start"]:
             reason = "coverage_changed"
             continue
-        if pending and (row["review_id"] < pending["review_id"] or row["reviewed_on"] < pending["reviewed_on"]):
-            return pending["state"]
-        return _proof_problem(row)
+        return _proof_problem(row, rows, day)
     return reason
 
 

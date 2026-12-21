@@ -328,6 +328,37 @@ class VisitTasksTest(VisitMapCase):
         self.review("verified", **proof)
         self.assertFalse(self.panel()["billing"]["collection_hold"])
 
+    def test_backdated_application_cannot_hide_a_later_change_from_claims_or_collection(self):
+        old = self.proof("2026-01-01", "2026-06-30")
+        current = self.proof("2026-07-01")
+        proof = {"coverage_id": current["coverage_id"], "coverage_version": 1, "confirmed": True}
+        self.review("changing", reviewed_on="2026-12-10")
+        self.review("applying", reviewed_on="2026-12-01")
+        self.review("verified", reviewed_on="2026-12-05", **proof)
+        self.review("verified", coverage_id=old["coverage_id"], coverage_version=1, confirmed=True)
+        day = "2026-12-12"
+        visit = self.appointment("pharmacy.home_visit", visit_date=day, staff_id=self.actor, tasks={"claim": "pending"})
+        vid = visit["visit_id"]
+        self.write("visit.update", actor=self.actor, id=vid, values={"status": "done"}, expected_version=1)
+        later = self.appointment(tasks={"service_on": day, "method": "cash"})["visit_id"]
+        for item, change in ((vid, {"claim": "submitted"}), (later, {"collection": "collected"})):
+            before = self.check(item)
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(ValueError, "billing_on_hold"):
+                    self.task(item, **change)
+                self.assertEqual(self.check(item), before)
+                billing = before["visit_tasks"]["billing"]
+                self.assertEqual(billing["state"], "changing")
+                self.assertTrue(billing["no_claim"] and billing["collection_hold"])
+        for date, held in (("2026-06-30", False), ("2026-12-09", False), ("2026-12-10", True)):
+            billing = self.read("pharmacy/coverage-on", patient=self.a, date=date)["billing"]
+            self.assertEqual((billing["no_claim"], billing["collection_hold"]), (held, held))
+        self.review("verified", reviewed_on="2026-12-10", **proof)
+        self.task(vid, claim="submitted")
+        self.task(later, collection="collected")
+        self.assertEqual(self.check(vid)["visit_tasks"]["claim"], "submitted")
+        self.assertEqual(self.check(later)["visit_tasks"]["collection"], "collected")
+
     def test_history_preserves_previous_periods_and_rechecks_changes_and_expiration(self):
         old = self.proof("2026-01-01", "2026-05-31")
         self.review("verified", coverage_id=old["coverage_id"], coverage_version=1, confirmed=True)
