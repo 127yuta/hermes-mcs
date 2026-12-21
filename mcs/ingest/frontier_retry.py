@@ -8,10 +8,9 @@ patient is archived. Nothing here archives a room or deletes its posts.
 Only a paired GONE answer advances a room's count, and only a listing or a successful
 read clears it. A tick that does not observe the room (the walk's deadline, an outage
 catch-up, an empty listing, --no-backfill, a long pause) leaves the count as it was,
-and so does a different failure (429, 5xx, a 403 the session check did not confirm,
-a partial walk). From STRIKES on, the job drains leave the room's history_head and
-reconcile jobs alone until a listing or a successful read clears it, instead of
-re-reading the failure (held_rooms).
+and so does a different failure (429, 5xx, a partial walk). From STRIKES on, the job
+drains leave the room's history_head and reconcile jobs alone until a listing or a
+successful read clears it, instead of re-reading the failure (held_rooms).
 
 The recheck does not depend on self_posts: without the self-post probe, backfill
 probes the latest post itself, only for rooms already recorded, so it never starts
@@ -32,8 +31,8 @@ REVIEW_STRIKES = STRIKES + 12
 # its first history page to advance the count. 404: the room is gone. "forbidden" 403:
 # the adapter re-checked the session and it is valid, so access to this room was
 # withdrawn. Neither resolves by retrying, so both reach review after REVIEW_STRIKES.
-# 429 and 5xx are transient, and a 403 without the session check may be an expired
-# session, so those keep the count.
+# 429 and 5xx are transient and keep the count. A 403 whose session check fails is
+# raised as SessionExpired and replays the stage after a re-login, so it is never seen here.
 GONE = frozenset({("http_error", 404), ("forbidden", 403)})
 
 
