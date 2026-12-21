@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import sqlite3
@@ -471,18 +472,69 @@ def _finite_time(value):
     return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
 
 
-def _pipeline_status(view):
-    """Collection and analysis freshness of this snapshot, for the compact status line.
+_RUN_FAILED = ("crashed", "error", "failed", "session_expired")
 
-    Times, counts and state labels only — never a post's or a patient's content. The snapshot
-    is immutable, so the answer is cached per generation. Anything unreadable degrades to
-    "unknown", which the screen treats as no information rather than as a fault.
+
+def _collector_health():
+    """``(signature, verdict)`` of the collector's own last run from data/health.json.
+
+    Every tick writes it, a failed one too (a lapsed MCS login, a collection error), while a failed tick
+    publishes no snapshot. ``collection`` is the collector's own verdict ("ok"/"incomplete"), apart from
+    the run status, which also turns "partial" on notification or command trouble. The verdict is None
+    when the file is absent or unreadable; the signature changes whenever the file is rewritten."""
+    import safe_io
+    from health_policy import HEALTH_REL, STATUS_MAX_BYTES
+    from mcs_util import HOME
+    path = os.path.join(HOME, HEALTH_REL)
+    try:
+        st = os.stat(path, follow_symlinks=False)
+        signature = (st.st_mtime_ns, st.st_size)
+        health = safe_io.read_json_nofollow(path, STATUS_MAX_BYTES)
+    except (OSError, ValueError, RecursionError):
+        return None, None
+    if not isinstance(health, dict):
+        return signature, None
+    status = health.get("run_status")
+    collection = health.get("collection")
+    return signature, {"run_state": status if type(status) is str and len(status) <= 32 else "unknown",
+                       "run_at": _finite_time(health.get("at")),
+                       "collection": collection if collection in ("ok", "incomplete") else None}
+
+
+def _pipeline_status(view):
+    """Collection and analysis freshness for the compact status line.
+
+    Times, counts and state labels only — never a post's or a patient's content. The data times and
+    the analysis queues come from this immutable snapshot and are cached per generation. The
+    collection state comes from the collector's health record, which a failed run still updates
+    without publishing a snapshot, so it is cached per generation and health record. Anything
+    unreadable degrades to "unknown", which the screen treats as no information rather than as a fault.
     """
     gen = _generation_id(view)
-    key = "pipeline-status-v1"
+    signature, health = _collector_health()
+    key = ("pipeline-status", signature)
     cached = generation_store.get(gen, key, _MISSING)
     if cached is not _MISSING:
         return cached
+    result = dict(generation_store.get_or_set(gen, "pipeline-snapshot-v2", lambda: _snapshot_pipeline(view)))
+    snapshot_run_at = result["run_at"]
+    if health is not None and (snapshot_run_at is None or (health["run_at"] or 0) >= snapshot_run_at):
+        # The newer record of the same collector decides; the data times stay those of the snapshot.
+        result["run_state"], result["run_at"] = health["run_state"], health["run_at"]
+        collection = health["collection"]
+    else:
+        collection = None
+    if result["run_state"] in _RUN_FAILED:
+        result["collection_state"] = "failed"
+    elif collection == "incomplete" or result["incomplete_rooms"]:
+        result["collection_state"] = "partial"
+    elif collection == "ok" or result["collected_at"] is not None:
+        result["collection_state"] = "ok"
+    return generation_store.set_bounded(gen, key, result, group="pipeline-status", limit=4)
+
+
+def _snapshot_pipeline(view):
+    """The snapshot's own part of the status: data times, room fetch states, last recorded run, analysis queues."""
     now = view.meta["generated_at"]
     result = {"observed_at": now, "collected_at": None, "collection_state": "unknown",
               "incomplete_rooms": 0, "run_at": None, "run_state": "unknown",
@@ -497,19 +549,15 @@ def _pipeline_status(view):
             result["collected_at"] = _finite_time(row[0])
             result["incomplete_rooms"] = int(row[1] or 0)
         # Collection runs are the tick/init/deep rows. A row still open in the static copy
-        # died with the writer, which the next open already records as crashed.
+        # died with the writer, which the next open already records as crashed. A "partial"
+        # run may be notification trouble alone, so only the rooms' fetch states mark a partial
+        # collection here.
         run = view.db.execute(
             "SELECT status, finished_at FROM runs WHERE status IS NOT NULL AND status != 'running'"
             " ORDER BY run_id DESC LIMIT 1").fetchone()
         if run is not None:
             result["run_state"] = run[0] if type(run[0]) is str and len(run[0]) <= 32 else "unknown"
             result["run_at"] = _finite_time(run[1])
-        if result["run_state"] in ("crashed", "error", "failed", "session_expired"):
-            result["collection_state"] = "failed"
-        elif result["run_state"] == "partial" or result["incomplete_rooms"]:
-            result["collection_state"] = "partial"
-        elif result["run_state"] in ("ok", "done", "complete") or result["collected_at"] is not None:
-            result["collection_state"] = "ok"
     except (sqlite3.Error, ValueError, TypeError, KeyError):
         pass
     try:
@@ -538,7 +586,7 @@ def _pipeline_status(view):
                     result["analysis_state"] = "ok"
     except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError):
         pass
-    return generation_store.set(gen, key, result)
+    return result
 
 
 def _signal_counts(view):
