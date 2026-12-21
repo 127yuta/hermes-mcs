@@ -368,7 +368,8 @@ function stampOperatorSettings(current) {
     el("summary", "スタンプ送信者の設定"),
     el("p", "職員ごとにスタンプの送信を許可します。MCSの共有アカウント自体は変更しません。", "hc-quiet"),
     status, list);
-  let busy = false, loaded = false;
+  let busy = false;
+  const limit = "送信者の登録数が上限に達しました。追加するには、外部チャットを含む登録済みの送信者を確認し、不要な登録を解除してください。";
   async function load(note = "") {
     if (!valid() || busy) return;
     busy = true;
@@ -387,7 +388,9 @@ function stampOperatorSettings(current) {
       const configured = data.account_configured === true;
       const stopped = data.enabled === false ? "送信は停止中です。送信者を登録しても再開しません。" : "";
       const setup = configured ? "" : "送信者を変更するには、導入先のMacで初期設定を開き、薬局共有のMCSアカウントを確認・登録してください。";
-      status.textContent = note + setup + stopped + (staff.length ? "" : "対象の職員はいません。");
+      const full = data.registration_full === true;
+      status.textContent = note + setup + stopped + (configured && full && note !== limit ? limit : "") +
+        (staff.length ? "" : "対象の職員はいません。");
       for (const person of staff) {
         const identifier = "（職員ID " + person.staff_id + "）";
         const title = person.name + identifier + (person.active ? "" : " 無効");
@@ -399,9 +402,10 @@ function stampOperatorSettings(current) {
         if (!configured) continue;
         const action = person.allowed ? "解除" : "登録";
         const button = el("button", action, "button", {type: "button"});
+        button.disabled = full && !person.allowed;
         button.setAttribute("aria-label", title + "のスタンプ送信を" + action);
         button.onclick = async () => {
-          if (!valid() || busy || !list.contains(button)) return;
+          if (!valid() || busy || button.disabled || !list.contains(button)) return;
           busy = true;
           let message = "";
           try {
@@ -425,8 +429,14 @@ function stampOperatorSettings(current) {
               if (result.outcome !== "applied" || result.command_id !== command_id) throw new Error();
               message = title + "を" + action + "しました。";
             } catch (error) {
-              message = error?.message === "settings_changed" ? "別の変更がありました。最新の一覧を確認してください。" :
-                "保存結果を確認できません。最新の一覧を確認してください。";
+              const reasons = new Map([
+                ["settings_changed", "別の変更がありました。最新の一覧を確認してください。"],
+                ["stamp_operator_limit", limit],
+                ["settings_invalid", "設定に不備があるため保存できません。導入先のMacで設定を確認してください。"],
+                ["busy", "ほかの処理が実行中です。少し待ってからもう一度操作してください。"],
+                ["forbidden", "変更できません。管理者としてログインしているか確認してください。"],
+              ]);
+              message = reasons.get(error?.message) || "保存結果を確認できません。最新の一覧を確認してください。";
             } finally {pendingStampSave = null;}
             if (user !== hc.user || !canManageStampOperators()) return;
             if (person.staff_id === user.staff_id) {
@@ -439,13 +449,12 @@ function stampOperatorSettings(current) {
         };
         row.append(button);
       }
-      loaded = true;
     } catch {
       if (!valid()) return;
       status.textContent = note + "職員一覧を取得できません。";
       list.replaceChildren(el("button", "再読み込み", "button", {type: "button", onclick: () => load(note)}));
     } finally {busy = false;}
   }
-  panel.ontoggle = () => {if (panel.open && !loaded) load();};
+  panel.ontoggle = () => {if (panel.open) load();};
   return panel;
 }

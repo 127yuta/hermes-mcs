@@ -11969,7 +11969,17 @@ async function checkStampOperatorSettings() {
     assert.equal(posts[1][1].version, "revision-2");
     assert.match(content(again), /別の変更/);
     assert.equal(posts.length, 2, "a conflict only re-reads, never re-submits");
-    const stale = again.querySelector("button");
+    people[0].allowed = false;
+    view.registration_full = true;
+    again.open = false; again.ontoggle();
+    await open(again);
+    assert.match(content(again), /上限/);
+    assert.equal(again.querySelector("button").disabled, true);
+    assert.equal(again.querySelectorAll("button")[1].disabled, false);
+    await again.querySelector("button").onclick();
+    assert.equal(posts.length, 2, "a full roster still allows removal, never an extra registration");
+    const stale = again.querySelectorAll("button")[1];
+    assert.equal(stale.disabled, false);
     hc.user = {...hc.user, staff_id: 4};
     await stale.onclick();
     assert.equal(posts.length, 2, "a different login cannot act on the old list");
