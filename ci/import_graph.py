@@ -87,9 +87,17 @@ def imported_modules(node: ast.Import | ast.ImportFrom, modules: dict[str, Path]
         found = {_resolve(alias.name, modules, packages) for alias in node.names}
     else:
         base = ".".join(filter(None, ("mcs" if node.level else "", node.module)))
-        found = {_resolve(base, modules, packages)}
-        if found == {None}:   # from mcs.core import ledger
+        if "." in base:
+            # A dotted base is a package path, so the imported names are its modules:
+            # "from mcs.extract import attachment_ocr" means attachment_ocr, never an
+            # unrelated flat module that happens to be named extract.
             found = {_resolve(f"{base}.{alias.name}", modules, packages) for alias in node.names}
+            if found == {None}:
+                found = {_resolve(base, modules, packages)}
+        else:
+            found = {_resolve(base, modules, packages)}
+            if found == {None}:   # from mcs.core import ledger
+                found = {_resolve(f"{base}.{alias.name}", modules, packages) for alias in node.names}
     return {name for name in found if name}
 
 

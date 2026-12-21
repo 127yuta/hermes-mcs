@@ -62,6 +62,19 @@ def test_report_separates_deferred_coupling_from_top_level_cycles(tmp_path):
         {"from": "views", "to": "core", "top_level": 3, "deferred": 0, "type_checking": 0}]
 
 
+def test_a_dotted_from_import_names_the_package_member_not_a_same_named_module(tmp_path):
+    # extract.py the flat module shares its name with the extract/ package directory:
+    # "from mcs.extract import attachment_ocr" depends on attachment_ocr, not on extract.
+    package = _write(tmp_path, {
+        "rules/extract.py": "",
+        "extract/attachment_ocr.py": "",
+        "core/user.py": "from mcs.extract import attachment_ocr\n",
+    })
+    edges = graph.build_edges(package, graph.find_modules(package))
+    assert ("user", "attachment_ocr") in edges["top_level"]
+    assert ("user", "extract") not in edges["top_level"]
+
+
 def test_cycles_are_separate_components_largest_first():
     edges = {("a", "b"), ("b", "a"), ("b", "c"), ("c", "d"), ("d", "e"), ("e", "c"), ("e", "f")}
     assert graph.find_cycles(edges) == [["c", "d", "e"], ["a", "b"]]
