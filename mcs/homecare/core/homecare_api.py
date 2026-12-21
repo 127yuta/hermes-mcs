@@ -114,7 +114,7 @@ def _empty_list(*_args, **_kwargs):
 @_module_errors
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
-         professional_posts=None, sheet_reader=None):
+         professional_posts=None, sheet_reader=None, map_downloads=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
     ``followup_items(ids)`` the follow-up item ids inside it."""
@@ -135,6 +135,7 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
             if spec["subject"] != "self":
                 links.require_params_in_scope(db, allowed, params)
             ctx = homecare_registry.context(registry=registry, mcs_patients=visible_rooms,
+                                            map_downloads=map_downloads,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
                                             mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
                                             professional_posts=professional_posts, sheet_reader=sheet_reader)
@@ -162,6 +163,12 @@ def _read_stats(db, params, ctx):
 
 def _read_settings(db, params, ctx):
     return homecare_settings.read(db, ctx.registry, module=params.get("module") or None)
+
+
+def _read_map_status(db, params, ctx):
+    if ctx.map_downloads is None:
+        raise ValueError("route_unavailable")
+    return ctx.map_downloads.status(db, _id(params.get("actor")), ctx.allowed, before=_opt_int(params, "before"))
 
 
 def _read_settings_history(db, params, ctx):
@@ -1207,6 +1214,7 @@ READS = {
     "stats": homecare_registry.read(_read_stats, subject="office"),
     "settings": homecare_registry.read(_read_settings, subject="reference"),
     "settings-history": homecare_registry.read(_read_settings_history, subject="reference"),
+    "map-status": homecare_registry.read(_read_map_status, subject="office", actor="required"),
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule, subject="office"),
     "meetings": homecare_registry.read(_read_meetings, subject="patient"),
     "meetings-on": homecare_registry.read(_read_meetings_on, subject="office"),
@@ -1374,7 +1382,7 @@ def _round_answer(db, registry, record):
 
 @_module_errors
 def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_settings=None, followup_items=_no_items,
-          actor_context=None, room_posts=None, professional_posts=None):
+          actor_context=None, room_posts=None, professional_posts=None, map_downloads=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -1385,6 +1393,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     spec = WRITES.get(op)
     if spec is not None:
         ctx = homecare_registry.context(registry=registry, allowed=allowed, mcs_patients=mcs_patients,
+                                        map_downloads=map_downloads,
                                         route_settings=route_settings, followup_items=followup_items,
                                         actor_context=actor_context, room_posts=room_posts,
                                         professional_posts=professional_posts)
@@ -1474,6 +1483,7 @@ _WRITE_ROW_REFS = {
 _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "meeting.create", "visit-suggestions.generate", "suggestion.propose", "visit-proposal.confirm",
     "route.map", "route.location", "route.location.save",
+    "map.download", "map.cancel", "map.restore", "route.background",
     "visit-proposal.preview",
     "external-visit.create", "patient-preferences.update", "organization.create", "organization.update",
     "organization-contact.create", "organization-contact.update", "patient-organization.link",
@@ -1924,13 +1934,21 @@ def _write_settings_update(db, body, op, ctx):
                                            resident=context.get("resident") is True)
 
 
+def _write_map_update(db, body, op, ctx):
+    if ctx.map_downloads is None:
+        raise ValueError("route_unavailable")
+    return ctx.map_downloads.change(db, body, op, ctx)
+
+
 def _write_route_plan(db, body, op, ctx):
     actor = body.get("actor")
     # Local only. Points and any manual order stay in the authenticated request body.
     staff = body.get("staff")
-    return route.plan(db, ctx.route_settings, body.get("date"), actor=actor,
-                      staff_id=None if staff in (None, "") else _id(staff), patient_scope=body.get("patient_scope", "all"),
-                      allowed=ctx.allowed, registry=ctx.registry, options=body.get("options"))
+    with homecare_visit_map.routing(db, ctx, actor) as (settings, _):
+        return route.plan(db, settings, body.get("date"), actor=actor,
+                          staff_id=None if staff in (None, "") else _id(staff),
+                          patient_scope=body.get("patient_scope", "all"),
+                          allowed=ctx.allowed, registry=ctx.registry, options=body.get("options"))
 
 
 def _write_facility_create(db, body, op, ctx):
@@ -2569,6 +2587,10 @@ WRITES = {
     "series.stop": homecare_registry.write(_write_series_stop),
     "series.generate": homecare_registry.write(_write_series_generate),
     "settings.update": homecare_registry.write(_write_settings_update),
+    "map.download": homecare_registry.write(_write_map_update, transactional=False),
+    "map.cancel": homecare_registry.write(_write_map_update),
+    "map.restore": homecare_registry.write(_write_map_update, transactional=False),
+    "route.background": homecare_registry.write(homecare_visit_map.background, transactional=False),
     # Sends addresses out after recording the request, so the network work stays outside any transaction.
     "route.plan": homecare_registry.write(_write_route_plan, transactional=False),
     "route.map": homecare_registry.write(homecare_visit_map.handle),

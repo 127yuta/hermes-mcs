@@ -41,6 +41,8 @@ def _intervals(busy):
 
 
 def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowed):
+    if getattr(settings, "recheck", None):
+        settings.recheck()
     if not positive(staff_id):
         raise ValueError("bad_request")
     items = visit_map.targets(db, registry, actor, day, allowed=allowed, staff_id=staff_id,
