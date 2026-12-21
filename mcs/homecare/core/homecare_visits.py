@@ -25,6 +25,11 @@ SITE_TIME = JST
 _IN_DAY = "v.start_time IS NULL, v.start_time, v.visit_id"
 
 
+def is_task(kind):
+    """Whether the appointment is an errand rather than a care visit, by the same rule as ``CARE_VISITS``."""
+    return ".task." in kind
+
+
 def kind_allowed(registry, kind, held_kind):
     """An existing visit may retain a kind that is no longer enabled."""
     return isinstance(kind, str) and (kind == held_kind or kind in registry.visit_kinds)
