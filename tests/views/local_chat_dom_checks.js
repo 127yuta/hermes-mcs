@@ -14487,6 +14487,18 @@ async function checkDailyWorkUx() {
     assert.equal(run('todayPatient({project_id: 22, patient_id: 5, patient_name: "合成 二部屋"})'), "合成 二部屋");
     assert.equal(run('todayPatient({project_id: 5, patient_name: "合成 番号"})'), "合成 番号（MCS ID 5）");
     assert.equal(run('todayPatient({project_id: 25, patient_name: "合成 部屋"})'), "合成 部屋（MCS ID 25）");
+    // Partial results must never present an unknown count as a confirmed absence.
+    notices = {items: [], acked_items: [], unavailable: [{module: "nursing", label: "訪問看護"}]};
+    await run("showToday()"); await tick(); await tick();
+    const partialCard = byId("panel-view").querySelector(".hc-notices");
+    const partialBand = byId("panel-view").querySelector(".today-notice-band");
+    assert.match(content(partialBand), /一部未取得/);
+    assert.match(content(partialCard), /取得分 0件.*訪問看護/s);
+    assert.doesNotMatch(content(partialCard), /未確認のお知らせはありません/);
+    notices = {items: [], acked_items: []};
+    await button(partialCard, "もう一度読み込む").onclick(); await tick();
+    assert.equal(partialBand.hidden, true);
+    assert.match(content(partialCard), /未確認のお知らせはありません/);
     // A failed carry-over read offers a retry, like the other sections; a failed notice read hides the band.
     carry = Object.assign(new Error("合成の失敗"), {});
     notices = new Error("合成の失敗");
