@@ -1,0 +1,197 @@
+"""Release one patient's stored patient-context holds and failures under one receipted human approval (#901).
+
+The worker keeps a held or failed scan, overview or source audit held until its inputs, code or
+model change (``patient_context_refresh_readiness._ready``). This operation clears exactly the
+retry state the worker itself clears when a retry signal changes (``_reopened``), plus the source
+audit's hold key, on the one patient's current stored rows, so its normal turn checks the patient
+again. It erases no result: scanned facts (chunks), overviews, quality receipts and the refusal
+markers of a judgement (``quality_state``, ``quality_refused_sig``) stay, so a refused judgement
+still stands until a new audit verifies it. It promises no time; the patient waits for its turn.
+
+The preview names counts by kind only, never identifiers or text; its hash binds the patient and
+each target row's id and content, so any change of a target in between is refused. Every refusal
+changes nothing, and no other patient's row is ever written.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+
+import patient_context_quota
+import patient_context_refresh_state as state
+import patient_context_status
+from inference_version import CURRENT_VERSION, current_meta_pred
+from mcs_util import load_config_checked, loads_dict, payload_hash, valid_hash, valid_text
+
+COMMAND = "ops.patient_context_recheck"
+# The retry state ``patient_context_refresh_readiness._reopened`` clears for a changed retry signal.
+RETRY_KEYS = ("failure", "held", "attempts", "failure_at", "next_try", "same_reason", "same_reason_streak")
+# The key that keeps an unsettled quality verdict waiting while its input is unchanged.
+HOLD_KEY = "quality_hold_key"
+CATEGORIES = ("held", "failed", "quality_held")
+REFUSALS = frozenset({
+    "config_unreadable", "patient_context_disabled", "patient_not_active", "generation_active",
+    "quality_claim_active", "nothing_to_release", "preview_changed", "patient_busy"})
+
+
+def _category(doc):
+    """Which hold a stored row's retry state is, or None when it holds nothing to release."""
+    if doc.get("held"):
+        return "held"
+    if doc.get("failure"):
+        return "failed"
+    if doc.get(HOLD_KEY) is not None and state.quality_unsettled(doc.get("quality_state")):
+        return "quality_held"
+    return None
+
+
+def _released(doc):
+    return {key: value for key, value in doc.items() if key not in RETRY_KEYS and key != HOLD_KEY}
+
+
+def _targets(db, pid):
+    """The patient's current progress row and current source scan rows that hold something, read once.
+
+    A scan row of a source that changed, was deleted or emptied is no longer read by anyone
+    (``patient_context_status._source_current``), so it is not a target; an unreadable one is counted."""
+    found, unreadable = [], 0
+    current = current_meta_pred("meta", target=CURRENT_VERSION)
+    row = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
+                     "AND message_id IS NULL AND " + current + " ORDER BY artifact_id DESC LIMIT 1",
+                     (state.PROGRESS, pid)).fetchone()
+    if row is not None:
+        doc = loads_dict(row[1])
+        if doc is None:
+            unreadable += 1
+        elif _category(doc):
+            found.append(("progress", row[0], row[1], doc, loads_dict(row[2]) or {}))
+    for artifact_id, mid, content, raw_meta in db.execute(
+            "SELECT artifact_id,message_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
+            + current + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
+            "ORDER BY artifact_id", (state.SCAN, pid)):
+        doc, meta = loads_dict(content), loads_dict(raw_meta)
+        if doc is None or meta is None:
+            unreadable += 1
+            continue
+        if not _category(doc):
+            continue
+        key = meta.get("source_key", mid)
+        try:
+            live = type(key) in (int, str) and patient_context_status._source_current(
+                db, pid, key, meta.get("source_binding"))
+        except (ValueError, TypeError, KeyError):
+            unreadable += 1
+            continue
+        if live:
+            found.append(("scan", artifact_id, content, doc, meta))
+    return found, unreadable
+
+
+def _refusal(db, pid, cfg, now, targets):
+    if cfg is None:
+        return "config_unreadable"
+    if not state.options(cfg)["enabled"]:
+        return "patient_context_disabled"
+    if db.execute("SELECT 1 FROM patients WHERE project_id=? AND COALESCE(is_archived,0)=0", (pid,)).fetchone() is None:
+        return "patient_not_active"
+    if patient_context_quota.next_generation(db, pid, now=now)["state"] == "active":
+        return "generation_active"
+    if db.execute("SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=? AND next_try>? LIMIT 1",
+                  (state.QUALITY_CLAIM, pid, now)).fetchone():
+        return "quality_claim_active"
+    if not targets:
+        return "nothing_to_release"
+    return None
+
+
+def preview(db, pid, *, cfg, now):
+    """What a recheck of this patient would release, as counts by kind and code; no identifiers or text.
+
+    ``cfg`` None reads as an unreadable configuration. ``other_patients`` is always 0: only the
+    named patient's rows are ever read as targets, and the counts say so."""
+    targets, unreadable = _targets(db, pid)
+    released = {kind: dict.fromkeys(CATEGORIES, 0) for kind in ("progress", "scan")}
+    codes = {}
+    for kind, _, _, doc, _ in targets:
+        released[kind][_category(doc)] += 1
+        if doc.get("failure"):
+            code = patient_context_status.reason_code(doc["failure"])
+            codes[code] = codes.get(code, 0) + 1
+    kept = {name: db.execute("SELECT COUNT(*) FROM artifacts WHERE project_id=? AND kind IN (" + ",".join("?" * len(kinds))
+                             + ")", (pid, *kinds)).fetchone()[0]
+            for name, kinds in (("chunks", (state.CHUNK,)), ("overviews", (state.KIND, state.LEGACY_KIND)))}
+    binding = [pid, [[kind, artifact_id, hashlib.sha256(content.encode()).hexdigest()]
+                     for kind, artifact_id, content, _, _ in targets]]
+    return {"project_id": pid, "refusal": _refusal(db, pid, cfg, now, targets), "released": released,
+            "rows": len(targets), "codes": {code: codes[code] for code in sorted(codes)},
+            "unreadable_rows": unreadable, "kept": kept, "other_patients": 0,
+            "preview_hash": payload_hash(binding)}
+
+
+def validate_operation(req, base):
+    """Operation rules for the shared human-confirmed envelope; the positive project_id is checked there."""
+    if req.keys() - (base | {"reason", "preview_hash"}):
+        return "unknown_field"
+    if not valid_text(req.get("reason"), 2000):
+        return "bad_reason"
+    if not valid_hash(req.get("preview_hash")):
+        return "bad_preview_hash"
+    return None
+
+
+def _patient_lock(db, pid):
+    """The worker's own non-blocking lock for this patient (fd), or None when busy or unavailable."""
+    import patient_context_refresh_selection
+    return patient_context_refresh_selection._patient_lock(db, pid)
+
+
+def apply_tx(ledger, req, now, *, cfg=None, filesystem_changes=None):
+    """Release the patient's holds inside the caller's receipt transaction; return (error, extra).
+
+    The patient's lock is taken without waiting and held until the receipt commits, so a worker
+    cannot select the patient in the meantime. A unit already suspended keeps running regardless: it
+    gives the lock up while it waits and takes it back on resume without waiting
+    (``patient_context_refresh.py`` around ``_release_patient_lock``). What keeps such a unit from
+    saving its older retry state over the release is the save's own checks: this runs under the
+    receipt's BEGIN IMMEDIATE; the progress row is written as a new row (``_replace``), which moves
+    the patient's ``_published_version`` fence; and the scan rows are rewritten in place, which
+    changes ``_scan_sig``, so the save reads as moved and is refused. Rewriting the scan rows in
+    place keeps the row the readers choose."""
+    db = ledger.db
+    pid = req["project_id"]
+    if cfg is None:
+        try:  # an unreadable configuration is None, never the defaults (which read as enabled)
+            cfg = load_config_checked(wait=False)  # never wait out a settings update inside the receipt transaction
+        except (OSError, ValueError):
+            cfg = None
+    fd = _patient_lock(db, pid)
+    if fd is None:
+        return "patient_busy", {}
+    if filesystem_changes is not None:
+        filesystem_changes.callback(os.close, fd)
+    try:
+        found = preview(db, pid, cfg=cfg, now=now)
+        if found["refusal"] is not None:
+            return found["refusal"], {}
+        if found["preview_hash"] != req["preview_hash"]:
+            return "preview_changed", {}
+        targets, _ = _targets(db, pid)
+        db.execute("SAVEPOINT patient_context_recheck")
+        for kind, artifact_id, content, doc, meta in targets:
+            if kind == "progress":
+                state._replace(ledger, state.PROGRESS, pid, _released(doc), meta)
+                continue
+            changed = db.execute("UPDATE artifacts SET content=? WHERE artifact_id=? AND kind=? AND project_id=? "
+                                 "AND content=?", (json.dumps(_released(doc), ensure_ascii=False), artifact_id,
+                                                   state.SCAN, pid, content)).rowcount
+            if changed != 1:
+                db.execute("ROLLBACK TO patient_context_recheck")
+                db.execute("RELEASE patient_context_recheck")
+                return "preview_changed", {}
+        db.execute("RELEASE patient_context_recheck")
+    finally:
+        if filesystem_changes is None:
+            os.close(fd)
+    return None, {"reason": req["reason"], "released": found["released"], "rows": found["rows"],
+                  "codes": found["codes"]}

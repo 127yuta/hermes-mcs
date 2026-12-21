@@ -52,7 +52,9 @@ def test_the_next_run_line_is_off_by_default_so_the_notification_lines_stay_the_
     assert not any(line.startswith("次の作成予定") for line in plain)
     assert lines(db, next_run=False) == plain
     with_line = lines(db, next_run=True)
-    assert [line for line in with_line if not line.startswith("次の作成予定")] == plain
+    # The care board adds the next-run line and the stored record times (test_context_record_lines.py).
+    assert [line for line in with_line
+            if not line.startswith(("次の作成予定", "最終取込", "直近の", "順番待ち"))] == plain
 
 
 def interval_line(stamp):
