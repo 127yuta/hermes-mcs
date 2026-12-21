@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "コメントの誤りを修正（公開の窓と候補指紋の説明。動作は変わりません）",
+  "summary": "スナップショット公開の内部コメントと過去の計画文書の注記を、実際のコードと一致するよう修正しました。実行時の動作は一切変わりません。",
+  "upgrade": "追加操作は不要です。動作の変更はありません。",
+  "details": [
+    "mcs/core/maintenance.py のコメントと docstring のみの修正で、公開の窓が無い状況の説明を条件式どおりの記述に直しました。",
+    "docs/development/BLK_X_PLAN_V3_20261117.md の注記を、候補指紋の狭め方が #899 で candidate_fingerprint に組み込まれた経緯に合わせて直しました。"
+  ],
+  "refs": [
+    "#848",
+    "mcs/core/maintenance.py"
+  ],
+  "meaning_contract": "unchanged"
+}
