@@ -75,13 +75,21 @@ def test_an_explicit_route_without_a_key_is_still_reported(db, home, monkeypatch
 
 
 @pytest.mark.parametrize("cfg", [
-    # the held pick is anthropic, but the model names another provider: a config error
-    {"cloud_llm": {"mode": "on", "project_ids": None, "model": cloud_policy.PROVIDERS["openai"]}},
-    {"cloud_llm": {"daily_cost_limit_usd": 2, "model": cloud_policy.PROVIDERS["openai"]}},
+    # the named provider is anthropic, but the model belongs to another one: a config error
+    {"cloud_llm": {"mode": "on", "project_ids": None, "provider": "anthropic",
+                   "model": cloud_policy.PROVIDERS["openai"]}},
+    {"cloud_llm": {"daily_cost_limit_usd": 2, "provider": "anthropic", "model": cloud_policy.PROVIDERS["openai"]}},
     {}])   # an unreadable config keeps every route off
 def test_a_config_that_keeps_routes_off_raises_no_hold(db, home, cfg):
     external_transfer.require(home)
     assert backlog_health.transfer_review_holds(cfg) == []
+
+
+def test_auto_with_one_providers_model_still_reports_the_hold(db, home):
+    # under auto the model applies to its own provider only, so the configuration would send
+    external_transfer.require(home)
+    block = {"mode": "on", "project_ids": None, "model": cloud_policy.PROVIDERS["openai"]}
+    assert _reasons(db, {"cloud_llm": block}) == ["cloud_llm_provider_not_approved"]
 
 
 @pytest.mark.parametrize("block", [

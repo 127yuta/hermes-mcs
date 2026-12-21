@@ -203,6 +203,21 @@ def _contract_config(cfg, provider, root=None, *, wait=True):
     return mcs_util.load_config_checked(path, provider=provider, wait=wait)
 
 
+def _pinned_view(cfg, view, provider):
+    """The split settings ``view`` with ``provider`` named in place of another explicit one.
+
+    A split view carries the pinned provider's own model and profiles beside the provider the
+    common settings name, and the two contradict each other once that is another one. The
+    contract is read under its own provider; whether the configuration still offers it is
+    judged on ``view`` itself. A single config.json (``view is cfg``) keeps the contradiction
+    as the error it is."""
+    block = view.get("cloud_llm")
+    if (view is cfg or not isinstance(block, dict) or block.get("provider", "auto") in ("auto", provider)
+            or not block.keys() & {"model", "profiles"}):
+        return view
+    return {**view, "cloud_llm": {**block, "provider": provider}}
+
+
 def route_contract(cfg, selection, *, route, purpose, root=None, wait=True):
     """The contract a unit pins when it starts on ``selection``'s provider -> {purpose: contract}, or None.
 
@@ -215,9 +230,10 @@ def route_contract(cfg, selection, *, route, purpose, root=None, wait=True):
     provider = selection.get("provider") if isinstance(selection, Mapping) else None
     if purpose not in purposes or not isinstance(provider, str) or provider not in PROVIDERS:
         return None
-    cfg = _contract_config(cfg, provider, root, wait=wait)
-    if cfg is None:
+    view = _contract_config(cfg, provider, root, wait=wait)
+    if view is None:
         return None
+    cfg = _pinned_view(cfg, view, provider)
     settings, errors, _held = cloud_policy.resolve_selection(cfg, root, pinned=provider)
     if errors:
         return None
@@ -372,7 +388,8 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
     if provider is None:
         return ContractState("gone", "contract_invalid", None, None, None)
     view = _contract_config(cfg, provider, root, wait=wait)
-    cfg = cfg if view is None else view
+    offered = cfg if view is None else view
+    cfg = offered if view is None else _pinned_view(cfg, view, provider)
     # The configuration's own errors, without choosing an unpinned provider: which
     # provider ``auto`` would prefer now is not this contract's.
     configured, errors = cloud_policy.cloud_config(cfg)
@@ -386,7 +403,8 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
     if errors:
         return judged("waiting", "config_unverified")
     if (route != "patient_context"
-            and (configured["provider"] not in ("auto", provider)
+            and (cfg is not offered   # the common settings name another provider
+                 or configured["provider"] not in ("auto", provider)
                  or configured["provider"] == "auto" and provider not in configured["provider_order"])):
         return judged("gone", "provider_not_offered")
     # A missing cap only holds sending; every withdrawal below still ends the contract first.
@@ -459,6 +477,7 @@ def answer_current(cfg, contract, *, route, purpose, root=None):
     view = _contract_config(cfg, provider, root, wait=False)
     if view is None:
         return None
+    view = _pinned_view(cfg, view, provider)
     configured, errors = cloud_policy.cloud_config(view)
     if errors:
         return None

@@ -663,7 +663,7 @@ def split_alias(corpus, monkeypatch):
         assert all((directory / (name + ".json")).read_bytes() == raw for name, raw in files.items())
         effective = provider_settings.compose(read["common"], read["providers"], selected_provider="openai",
                                               model_owners=owners, jev_model=semantic_jev.default_model())
-        assert cloud_policy.budget_block_reason(store, effective) == "provider_daily_cap"
+        assert cloud_policy.budget_block_reason(store, effective) == "provider_daily_cap_unreachable"
         assert effective["semantic"]["daily_request_budget"] == 0
         assert not (root / "data" / ".provider-settings-pending.json").exists()
 

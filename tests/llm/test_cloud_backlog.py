@@ -869,7 +869,7 @@ def test_blocked_primary_ordered_resolution_stops_worker_before_run_pending(carr
     assert waits == [10, 10] and state.events == []
     records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     holds = [item for item in records if item["event"] == "cloud_backlog_deferred"]
-    assert len(holds) == 1 and holds[0]["reason"] == "provider_daily_cap"
+    assert len(holds) == 1 and holds[0]["reason"] == "provider_daily_cap_unreachable"
 
 
 def test_worker_limits_pinned_resume_to_admitted_rows(carry_worker, monkeypatch):

@@ -183,3 +183,31 @@ def test_restore_pause_refuses_an_unusable_restore_time(db, restored_at):
     with pytest.raises(ValueError, match="restore_time_invalid"):
         cloud_policy.pause_for_restore(db.db, restored_at, CFG)
     assert db.db.total_changes == before
+
+
+@pytest.mark.parametrize("stopped,keys,state", [
+    (["anthropic"], ("anthropic", "openai"), None),                        # the other provider takes over
+    (["openai"], ("anthropic", "openai"), None),
+    (["anthropic"], ("anthropic",), "payment_required"),                   # nothing else can send
+    (["anthropic", "openai"], ("anthropic", "openai"), "payment_required"),
+])
+def test_one_stopped_provider_is_degraded_not_stalled_while_another_can_send(
+        db, monkeypatch, tmp_path, stopped, keys, state):
+    import mcs_util
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic" if name in keys else None)
+    monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, **kw: True)
+    db.db.execute("BEGIN IMMEDIATE")
+    with db.db:
+        for name in stopped:
+            cloud_circuit._write_provider_stop_tx(db, name, "payment_required")
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "auto",
+                         "daily_cost_limit_usd": 50, "monthly_cost_limit_usd": 500}}
+    assert backlog_health.cloud_route_state(db.db, cfg) == backlog_health.cloud_stop_reason(db.db, cfg) == state
+    assert backlog_health.cloud_provider_stops(db.db, cfg) == dict.fromkeys(stopped, "payment_required")
+    # a named provider never moves its work, so its stop stays a stop
+    named = {"cloud_llm": {**cfg["cloud_llm"], "provider": stopped[0]}}
+    assert backlog_health.cloud_route_state(db.db, named) == "payment_required"
+    # a shared stop holds every provider
+    cloud_circuit.record_circuit_result(db, AnthropicError("pricing_unverified"), kind="cloud_circuit")
+    assert backlog_health.cloud_route_state(db.db, cfg) == "pricing_unverified"
