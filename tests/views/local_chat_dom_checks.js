@@ -1090,6 +1090,7 @@ async function checkDisplayGaps() {
   assert.match(byId("pipeline-band-text").textContent, /MCSの取得に失敗しています/);
   const markup = fs.readFileSync(require("node:path").join(require("node:path").dirname(process.argv[2]), "index.html"), "utf8");
   assert.match(markup, /<div id="pipeline-band"[^>]*hidden><p id="pipeline-band-text" role="status">/);
+  assert.match(markup, /<p id="reader-age" class="stale-band" role="status" hidden><\/p>/);
   assert.match(markup, /<button type="button" id="pipeline-band-close"[^>]*aria-label="この警告を閉じる"/);
   // The reader may close the band: it stays closed while the same kinds of trouble only change their
   // times, and returns for a new kind of trouble or after a day.
@@ -7700,7 +7701,12 @@ async function checkChatC5DetailSave() {
     const button = key => detail.querySelectorAll(".chat-save").find(node => node.dataset.key === key);
     assert.ok(button("101:1"), "the detail offers 「あとで確認」 for the post");
     assert.ok(button("101:51"), "and for the reply in its thread");
+    const untouched = button("101:51").firstElementChild, mark = button("101:1").firstElementChild;
+    assert.match(content(button("101:1")), /一時保存/);
     button("101:1").onclick();
+    assert.equal(button("101:1").firstElementChild, mark, "toggling does not rebuild its controls");
+    assert.equal(button("101:51").firstElementChild, untouched, "other replies are left alone");
+    assert.equal(button("101:1").getAttribute("aria-label"), "あとで確認に一時保存");
     assert.equal(button("101:1").getAttribute("aria-pressed"), "true", "the post is saved from the detail");
     assert.deepEqual(JSON.parse(a1Run('JSON.stringify(Object.keys(chatSavedPosts.get("101:1")).sort())')),
       ["changedAt", "generation", "message", "parent", "project", "savedAt", "unit", "unitKind"], "as a reference only, no text and no name");
@@ -14823,11 +14829,13 @@ async function checkStaleSnapshotBand() {
     assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "no band at the threshold itself");
     assert.equal(listBands()[0].textContent + todayBands()[0].textContent, "", "a hidden band carries no text");
     run(`state.snapshotAt = ${now} - (3600 + 1201); snapshotNote()`);
-    for (const band of [listBands()[0], todayBands()[0], byId("reader-age")]) {
+    for (const band of [listBands()[0], todayBands()[0]]) {
       assert.equal(band.hidden, false, "past the threshold both screens show the band");
       assert.equal(band.getAttribute("role"), "status");
       assert.equal(band.textContent, "表示は1時間前のものです。新着なしとは限りません。");
     }
+    assert.equal(byId("reader-age").hidden, false);
+    assert.equal(byId("reader-age").textContent, listBands()[0].textContent);
     await run("showToday()");
     run("snapshotNote(); snapshotNote()");
     assert.equal(listBands().length, 1, "repeated notes keep one band on the list");
