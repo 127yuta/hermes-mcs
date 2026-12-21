@@ -1,4 +1,6 @@
 """Synthetic contracts for the shared structured local-LLM invocation."""
+import json
+
 import pytest
 
 import cloud_profile_contract
@@ -187,3 +189,61 @@ def test_resolve_runtime_profile_falls_back_from_a_blocked_selection(monkeypatch
         {}, route="reextract", purpose="quality_repair", fallback_on_ordered_block=True)
     assert selection is fallback_selection and errors == []
     assert calls == [True, False]
+
+
+_SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+
+
+def _rejecting_wire(sent, message):
+    def send(endpoint, method, body, timeout, deadline=None):
+        sent.append((body.get("response_format") or {}).get("type", "plain"))
+        return 400, {}, json.dumps({"error": {"code": 400, "message": message}}).encode()
+    return send
+
+
+@pytest.mark.parametrize("message,sent_formats,rejection", [
+    ("request (20000 tokens) exceeds the available context size (16384 tokens), try increasing it",
+     ["json_schema"], "context_overflow"),
+    ("number of repetitions exceeds sane defaults, please reduce the number of repetitions",
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+])
+def test_formatted_chat_steps_down_only_for_a_refused_format(monkeypatch, message, sent_formats, rejection):
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    sent, downgraded = [], []
+    result = local_llm.formatted_chat(
+        "synthetic", endpoint=local_llm.ENDPOINT, model="synthetic", fmt="schema",
+        client_route="mcs.extract", schema=_SCHEMA, request_fn=_rejecting_wire(sent, message),
+        on_downgrade=lambda fmt, *_: downgraded.append(fmt))
+    assert sent == sent_formats
+    assert (result.sends, result.downgrades, len(downgraded)) == (len(sent), len(sent) - 1, len(sent) - 1)
+    assert result.outcome == "http_status" and result.response["rejection"] == rejection
+
+
+@pytest.mark.parametrize("schema,statuses,probes_again", [
+    (None, [500], True), (_SCHEMA, [500, 502], True), (_SCHEMA, [400, 500], True),
+    (None, [400], False), (_SCHEMA, [400, 422], False),
+])
+def test_plain_verdict_reached_past_a_server_error_is_not_remembered(
+        monkeypatch, schema, statuses, probes_again):
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    replies = list(statuses)
+    posts = []
+
+    def send(endpoint, method, body, timeout, deadline=None):
+        if method == "GET":
+            return 200, {}, b"[]"
+        posts.append(body["response_format"]["type"])
+        if replies:
+            return replies.pop(0), {}, b""
+        content = '{"probe": "schema"}' if posts[-1] == "json_schema" else '{"ok": true}'
+        return 200, {}, json.dumps({"choices": [{
+            "message": {"content": content}, "finish_reason": "stop"}]}).encode()
+
+    memory = {}
+    probe = lambda: local_llm.probe_format_cached(  # noqa: E731
+        local_llm.ENDPOINT, "synthetic", schema, memory=memory,
+        client_route="mcs.extract", request_fn=send)
+    assert probe() == "plain" and len(posts) == len(statuses)
+    recovered = "object" if schema is None else "schema"
+    assert probe() == (recovered if probes_again else "plain")
+    assert len(posts) == len(statuses) + probes_again

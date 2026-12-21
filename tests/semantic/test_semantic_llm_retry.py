@@ -1313,3 +1313,27 @@ def test_long_retry_is_not_sent_when_the_slot_cannot_add_output(monkeypatch, tmp
     assert len(calls) == 1
     assert semantic_transport.llm_chat("合成の長文", timeout=900) is None
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("message,formats,remembered", [
+    ("request (20000 tokens) exceeds the available context size (16384 tokens), try increasing it",
+     ["json_object"], False),
+    ("failed to parse grammar", ["json_object", "plain"], True),
+])
+def test_only_a_refused_format_leaves_a_plain_mark(monkeypatch, message, formats, remembered):
+    """An over-long input is rejected once and never strips the JSON constraint from later calls."""
+    import local_llm
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(semantic_transport, '_FMT_MODE', "object")
+    monkeypatch.setattr(semantic_transport, '_FMT_TS', time.monotonic())
+    sent = []
+
+    def send(endpoint, method, body, timeout, deadline=None):
+        sent.append((body.get("response_format") or {}).get("type", "plain"))
+        return 400, {}, json.dumps({"error": {"code": 400, "message": message}}).encode()
+
+    monkeypatch.setattr(local_llm, "bounded_request", send)
+    with pytest.raises(semantic_runtime.LLMRejected, match="prompt_rejected"):
+        semantic_transport.llm_chat("synthetic", timeout=600)
+    assert sent == formats
+    assert bool(semantic_transport._format_marks()) is remembered

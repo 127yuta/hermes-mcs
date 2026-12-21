@@ -1221,6 +1221,18 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
             "status": status}
 
 
+# The codes llama.cpp and OpenAI-compatible servers give an over-long prompt.
+_OVERFLOW_CODE = re.compile(r"exceed_context_size|context_length_exceeded", re.I)
+# A refused response format also speaks of limits ("number of repetitions exceeds
+# sane defaults"): these words keep it a format rejection, so the ladder still steps down.
+_FORMAT_REFUSAL = re.compile(
+    r"grammar|gbnf|schema|response.?format|json_object|structured.?output|guided|"
+    r"repetition|nest(?:ed|ing)|complexity|pattern|regex|sampler", re.I)
+_OVERFLOW_TEXT = re.compile(
+    r"context.{0,20}(?:size|length|window|limit|overflow)|too long|too many tokens|"
+    r"exceed|n_ctx|prompt.*length|input.*length", re.I)
+
+
 def _rejection_kind(status, raw) -> str | None:
     """Classify a bounded local-server rejection without retaining response text."""
     if status not in (400, 404, 422):
@@ -1238,8 +1250,8 @@ def _rejection_kind(status, raw) -> str | None:
                 detail = str(body["message"])
     except (UnicodeDecodeError, ValueError, RecursionError):
         detail = ""
-    import re
-    if re.search(r"context|too long|too many tokens|exceed|n_ctx|prompt.*length|input.*length", detail, re.I):
+    if _OVERFLOW_CODE.search(detail) or (
+            _OVERFLOW_TEXT.search(detail) and not _FORMAT_REFUSAL.search(detail)):
         return "context_overflow"
     return "http_rejection"
 
@@ -1479,6 +1491,8 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
     ``memory`` is keyed by ``(endpoint, model)`` and holds ``(mode, monotonic_ts)``.
     The probe returns ``None`` when it is unobserved or its plain answer is
     unconfirmed by transport, so a stale verdict cannot wave a body through.
+    A plain answer reached past a server error is returned for this call but
+    stored already expired: a 5xx refuses no format, so the next call probes again.
     A durable plain rejection short-circuits probing until its cooldown ends."""
     if durable_path is not None and format_key(endpoint, model) in format_rejection_marks(durable_path, retry_s):
         return "plain"
@@ -1517,7 +1531,9 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
         return None
     if mode is None or (mode == "plain" and err_out.get("kind") == "transport"):
         return None
-    memory[(endpoint, model)] = (mode, (clock or time.monotonic)())
+    unproven = mode == "plain" and any(
+        type(status) is int and status >= 500 for status in err_out.get("statuses", ()))
+    memory[(endpoint, model)] = (mode, -math.inf if unproven else (clock or time.monotonic)())
     return mode
 
 
@@ -1640,6 +1656,8 @@ def formatted_chat(prompt: str, *, endpoint: str, model: str, fmt: str | None = 
                                        downgrades, sends, str(interruption), probe_err)
             if (response_format is not None and response is not None
                     and response.get("status") in FORMAT_REJECT_STATUSES
+                    # an over-long prompt is refused in every format
+                    and response.get("rejection") != "context_overflow"
                     and fmt in NEXT_FORMAT):
                 fmt = NEXT_FORMAT[fmt]
                 downgrades += 1

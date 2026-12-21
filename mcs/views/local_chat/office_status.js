@@ -274,7 +274,6 @@ async function loadModelPanel(panel, current) {
   const request = Symbol();
   modelPanelRequests.set(panel, request);
   const latest = () => current() && modelPanelRequests.get(panel) === request;
-  const names = {qwen: "Qwen3.5 9B", inkling: "Inkling 2 Mini SQ-10", profile: "プロファイル"};
   const fmt = (v, unit = "") => Number.isFinite(v) ? v.toFixed(2) + unit : "未計測";
   const gib = value => fmt(value / 1073741824, " GiB");
   const reload = () => loadModelPanel(panel, current);
@@ -286,7 +285,11 @@ async function loadModelPanel(panel, current) {
   }
   if (!latest()) return;
   const {active, job, metrics: m, results} = data;
-  if (data.preset && data.preset !== "inkling") names.inkling = data.preset;
+  const modelName = id => typeof id === "string" ? id.replaceAll("-", " ").trim() : "";
+  const otherPreset = data.preset && data.preset !== "inkling" ? data.preset : "";
+  // While another profile is selected, the configured id is that profile's model.
+  const inklingName = !otherPreset && modelName(data.models?.inkling) || "Inkling";
+  const names = {qwen: modelName(data.models?.qwen) || "Qwen", inkling: otherPreset || inklingName, profile: "プロファイル"};
   const running = job.state === "running";
   const stages = {...names, compare: "集計中", restore: "開始時のモデルに復帰中"};
   const cohort = job.corpus === "extract_cases_safety_history.json" ? "安全履歴" : "通常";
@@ -399,7 +402,7 @@ async function loadModelPanel(panel, current) {
     const picker = el("select");
     picker.setAttribute("aria-label", "比較・切替先のプロファイル");
     for (const id of data.profiles) {
-      const option = el("option", id === "inkling" ? "Inkling 2 Mini SQ-10" : id);
+      const option = el("option", id === "inkling" ? inklingName : id);
       option.value = id;
       picker.append(option);
     }
@@ -443,7 +446,7 @@ async function loadModelPanel(panel, current) {
     const labels = {...names, auto: "自動比較", recover: "復旧", check: "事前確認"};
     const states = {ready: "完了", failed: "失敗", cancelled: "中止", busy: "見送り", stale: "切替先変更で見送り", recovery: "要復旧"};
     for (const entry of data.recent) {
-      const comparison = entry.preset === "inkling" ? "Inkling 2 Mini SQ-10" : entry.preset;
+      const comparison = entry.preset === "inkling" ? inklingName : entry.preset;
       const label = entry.target === "inkling" ? comparison || "比較先モデル"
         : [labels[entry.target], comparison].filter(Boolean).join("・");
       history.append(el("p", postTime(entry.finished) + "　" + label + "　" + states[entry.state]));

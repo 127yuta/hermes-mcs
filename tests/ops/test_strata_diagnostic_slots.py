@@ -126,3 +126,34 @@ def test_strata_inactive_config_mismatch(monkeypatch, tmp_path, profile):
     monkeypatch.setattr(local_llm, "bounded_request", lambda *args: pytest.fail("unexpected probe"))
     errors, warnings = environment_diagnostics.check_llm({"local_llm": {"model": "synthetic"}})
     assert not warnings and len(errors) == 1 and "local_llm.model" in errors[0] and "qwen" in errors[0]
+
+
+@pytest.mark.parametrize("ids,warned", [
+    (["Qwen3.5-9B"], False),
+    (["/Users/synthetic/models/Qwen3.5-9B-Q4_K_M.gguf"], False),
+    (["embedding", "Qwen3.5-9B"], False),
+    ([], False),
+    (["/Users/synthetic/models/Qwen3.8-27B-UD-Q4_K_M.gguf"], True),
+])
+@pytest.mark.parametrize("slots_raw", [b"[{}, {}, {}]", b"{"])
+def test_ordinary_server_with_another_model_warns_without_its_path(monkeypatch, tmp_path, ids, warned, slots_raw):
+    monkeypatch.setattr(llm_switch, "ROOT", tmp_path / "absent")
+    models = json.dumps({"data": [{"id": name} for name in ids]}).encode()
+    monkeypatch.setattr(local_llm, "bounded_request",
+                        lambda url, *args: (200, {}, slots_raw if url.endswith("/slots") else models))
+    errors, warnings = environment_diagnostics.check_llm({"local_llm": {"model": "Qwen3.5-9B"}})
+    mismatch = [text for text in warnings if "モデル名" in text]
+    assert not errors and len(mismatch) == warned
+    assert len(warnings) - len(mismatch) == (slots_raw == b"{")
+    if warned:
+        assert "Qwen3.8-27B-UD-Q4_K_M" in mismatch[0] and "Qwen3.5-9B" in mismatch[0]
+        assert "--alias" in mismatch[0] and "AIモデル名" in mismatch[0] and "/Users" not in mismatch[0]
+
+
+def test_localhost_spelling_reports_an_unfinished_switch(monkeypatch, tmp_path):
+    monkeypatch.setattr(llm_switch, "ROOT", tmp_path)
+    (tmp_path / "pending").touch()
+    monkeypatch.setattr(local_llm, "bounded_request", lambda *args: pytest.fail("unexpected probe"))
+    errors, _ = environment_diagnostics.check_llm(
+        {"local_llm": {"url": llm_switch.ENDPOINT.replace("127.0.0.1", "localhost")}})
+    assert len(errors) == 1 and "切替" in errors[0]

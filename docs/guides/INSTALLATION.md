@@ -258,8 +258,9 @@ cd hermes-mcs
 llama-server の導入・モデル DL をスキップし、導入済みの
 `plugins.enabled`・launchd agent・hermes cron・`~/.hermes/hermes-agent`
 checkout はそのまま残る。`:8080` を占有する自前サーバがある場合、
-そのサーバが MCS の LLM として使われる（`/slots` が `SLOT_COUNT` と
-一致するか `check` が検証する）。`hermes` が既に PATH にあっても
+そのサーバが MCS の LLM として使われる（`check` は、`/slots` の枠数が
+`SLOT_COUNT` より少なければエラー、`/v1/models` のモデル名が設定と
+異なれば警告を出す）。`hermes` が既に PATH にあっても
 ステージ 2 の venv（`~/.hermes/hermes-agent/venv`）は作る — services が
 全ジョブをこのインタプリタで起動するため。
 
