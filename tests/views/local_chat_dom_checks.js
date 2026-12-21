@@ -26394,6 +26394,26 @@ async function checkPrescriptionCarryInstructions() {
       await settle();
       assert.equal(edit.grid.rps()[0].inputs.ended_on.value, "2026-12-25", "editing days resumes calculation");
     }
+    for (const move of [false, true]) {
+      const first = {...oral, started_on: null, ended_on: null};
+      const second = {...oral, drug_name: "合成錠B", drug_code: "690000002",
+        started_on: "2026-12-20", ended_on: "2026-12-26"};
+      const edit = await open({...record([first, second]), rp_numbers: [1, 2]});
+      const [target, source] = edit.grid.rps();
+      const band = edit.querySelector('[name="start_all"]');
+      h.type(edit, "2026-12-20", band);
+      await target.periodRead;
+      assert.ok(target.carry().startFromBand && target.carry().endDerived);
+      if (move) edit.grid.moveRow(edit.grid.rows()[1], target);
+      else assert.equal(edit.grid.joinPrevious(source), true);
+      assert.equal(edit.grid.rps().length, 1);
+      h.type(edit, "2026-12-21", band);
+      h.type(edit, "9", target.inputs.days);
+      await settle();
+      assert.equal(target.inputs.started_on.value, "2026-12-20");
+      assert.equal(target.inputs.ended_on.value, "2026-12-26");
+      assert.match(target.periodWarning.textContent, /終了日は入力済み/);
+    }
     for (const calculating of [0, 1]) {
       const first = {...oral, started_on: "2026-12-20", ended_on: null};
       const edit = await open({...record([first, {...first, drug_name: "合成錠B",

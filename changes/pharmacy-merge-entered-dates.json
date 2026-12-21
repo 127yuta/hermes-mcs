@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "処方の剤をまとめた後も、個別に入力した服用期間を保持",
+  "summary": "開始日や終了日が同じ剤をまとめたり、薬を別の剤へ移したりするときは、個別に入力した日付を優先します。まとめた後で一括の開始日や日数を変えても、個別の日付は上書きされません。移動先に入力途中の日付や数値がある場合は、その入力を先に終えるよう案内します。",
+  "upgrade": "追加操作は不要です。",
+  "refs": ["mcs/views/local_chat/pharmacy_rp_table.js", "tests/views/local_chat_dom_checks.js"]
+}
