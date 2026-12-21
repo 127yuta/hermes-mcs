@@ -382,7 +382,7 @@ def test_the_cli_previews_counts_only_then_queues_the_approved_command(runtime, 
                        "--confirm-human"])
 
 
-def test_the_care_board_shows_no_queue_line_while_held_and_one_after_the_release(runtime, monkeypatch):
+def test_the_care_board_shows_a_waiting_place_but_none_while_a_failure_stays_on_the_row_even_once_released(runtime, monkeypatch):
     """The waiting line is judged on the coverage the real reader builds, not on a hand-written one."""
     led, clock, _ = runtime
     seed(led)
@@ -437,3 +437,40 @@ def test_a_published_overview_stays_shown_until_the_released_scan_is_redone(runt
     assert scan["complete"] and not scan.get("failure") and not scan.get("held")
     redone = readiness.context_view_input(led.db, 1, cfg=CFG)
     assert any(fact["quote"] == "生活環境: 合成の新着報告。" for fact in redone["facts"])
+
+
+@pytest.mark.parametrize("switch_after", [1, 0])
+def test_a_model_switch_never_splits_what_is_approved_written_and_counted(runtime, monkeypatch, switch_after):
+    """The active model is read again on every resolve and can be switched apart from the lock and the
+    transaction. One recheck resolves it once, so the approved, written and counted rows are one set.
+    ``switch_after`` 1: switched inside the apply; 0: switched between the preview and the apply."""
+    led, _, _ = runtime
+    seed(led)
+    _hold_scan(runtime, monkeypatch)
+    req = _request(led)
+    real = readiness.local_llm.resolve
+    calls = []
+
+    def switching(cfg, *args, **kwargs):
+        calls.append(True)
+        found = real(cfg, *args, **kwargs)
+        return found if len(calls) <= switch_after else (found[0], "synthetic-switched-model", *found[2:])
+    monkeypatch.setattr(readiness.local_llm, "resolve", switching)
+    before = led.db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id",
+                            (state.SCAN,)).fetchall()
+    others = _rows(led, exclude_pid=1)
+    receipt = mcs_requests.apply_command(led, req, cfg=CFG)
+    assert len(calls) == 1   # one recheck resolves the model once
+    after = led.db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id",
+                           (state.SCAN,)).fetchall()
+    written = [row for row, old in zip(after, before) if row[1] != old[1]]
+    if switch_after:
+        # approved under the first model: exactly that row is written, and the receipt counts it
+        assert receipt["outcome"] == "applied", receipt
+        assert receipt["rows"] == len(written) == 1 and receipt["released"]["scan"]["held"] == 1
+        assert recheck.RETRY_SIGNAL not in json.loads(written[0][1])
+    else:
+        # under the switched model the hold is already due for the worker's own retry: nothing to release
+        assert (receipt["outcome"], receipt["error"]) == ("rejected", "nothing_to_release"), receipt
+        assert written == []
+    assert _rows(led, exclude_pid=1) == others

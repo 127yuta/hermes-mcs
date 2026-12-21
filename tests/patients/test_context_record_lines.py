@@ -209,3 +209,24 @@ def test_a_paused_patient_is_not_shown_as_waiting_until_it_is_resumed(db):
     assert "順番待ち: 巡回順で前に最大 2人（ほかの順番で早まることがあります）" in lines(db, 5)
     control("running", NOW - HOUR / 2)
     assert place in lines(db, 4)
+
+
+def test_a_pause_state_read_without_named_rows_fails_closed_without_losing_the_status(tmp_path):
+    """A reader without ``sqlite3.Row`` rows cannot read the pause state by name: no place is shown
+    on a guess, and the rest of the status still renders."""
+    import mcs_queries
+    ledger = Ledger(str(tmp_path / "plain.db"))
+    with ledger.db:
+        ledger.db.execute("INSERT INTO patients(project_id,is_archived) VALUES(1,0)")
+        ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+                          "VALUES(?,1,NULL,'running','cco','{}',?)", (mcs_queries.SEMANTIC_CONTROL_KIND, NOW))
+    assert notify_views._paused(ledger.db, 1) is False
+    plain = sqlite3.connect(str(tmp_path / "plain.db"))
+    try:
+        assert plain.row_factory is None
+        with pytest.raises(TypeError):
+            mcs_queries.paused(plain, 1)
+        assert notify_views._paused(plain, 1) is True
+    finally:
+        plain.close()
+        ledger.close()

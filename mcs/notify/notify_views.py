@@ -157,10 +157,14 @@ def _held_or_failed(ev) -> bool:
 
 
 def _paused(db, project_id) -> bool:
-    """Whether the patient is paused; an unreadable control state reads as paused (no place on a guess)."""
+    """Whether the patient is paused; an unreadable control state reads as paused (no place on a guess).
+
+    ``mcs_queries.paused`` reads its row by column name: a connection without ``sqlite3.Row`` rows
+    raises TypeError, and a Row without the column IndexError. The care board's snapshot reader
+    (``LedgerReader``) sets Row; any other reader fails closed here instead of losing the status."""
     try:
         return mcs_queries.paused(db, project_id)
-    except sqlite3.Error:
+    except (sqlite3.Error, TypeError, IndexError):
         return True
 
 

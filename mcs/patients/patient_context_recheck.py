@@ -45,13 +45,28 @@ REFUSALS = frozenset({
     "quality_claim_active", "nothing_to_release", "preview_changed", "patient_busy"})
 
 
-def _category(doc, cfg):
+def _model(cfg):
+    """The local model the retry signal names, resolved once per recheck (None: not compared).
+
+    ``local_llm.resolve`` reads the active-model marker on every call, and a model switch replaces
+    it apart from the patient lock and the ledger transaction; one value keeps what is approved,
+    written and counted the same set of rows."""
+    return None if cfg is None else readiness.local_llm.resolve(cfg)[1]
+
+
+def _signal_changed(doc, model):
+    """``readiness._retry_signal_changed`` with the model already resolved (``_model``)."""
+    return readiness._retry_signal_changed(doc) or bool(model is not None and doc.get("retry_model") != model)
+
+
+def _category(doc, model):
     """Which hold a stored row's retry state is, or None when it holds nothing to release.
 
-    A failure whose retry signal already reads as older code is due for the worker's own retry
-    (``_ready``), so it holds nothing more to release."""
+    A failure whose retry signal already reads as older code or another model is due for the
+    worker's own retry (``_ready``), so it holds nothing more to release, though its failure stays
+    shown until that retry runs."""
     if doc.get("failure"):
-        if readiness._retry_signal_changed(doc, cfg):
+        if _signal_changed(doc, model):
             return None
         return "held" if doc.get("held") else "failed"
     if doc.get(HOLD_KEY) is not None and state.quality_unsettled(doc.get("quality_state")):
@@ -65,7 +80,7 @@ def _released(doc):
     return {key: value for key, value in doc.items() if key not in RETRY_KEYS and key != HOLD_KEY}
 
 
-def _targets(db, pid, cfg):
+def _targets(db, pid, model):
     """The patient's current progress row and current source scan rows that hold something, read once.
 
     A scan row of a source that changed, was deleted or emptied is no longer read by anyone
@@ -79,7 +94,7 @@ def _targets(db, pid, cfg):
         doc = loads_dict(row[1])
         if doc is None:
             unreadable += 1
-        elif _category(doc, cfg):
+        elif _category(doc, model):
             found.append(("progress", row[0], row[1], doc, loads_dict(row[2]) or {}))
     for artifact_id, mid, content, raw_meta in db.execute(
             "SELECT artifact_id,message_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
@@ -89,7 +104,7 @@ def _targets(db, pid, cfg):
         if doc is None or meta is None:
             unreadable += 1
             continue
-        if not _category(doc, cfg):
+        if not _category(doc, model):
             continue
         key = meta.get("source_key", mid)
         try:
@@ -128,11 +143,17 @@ def preview(db, pid, *, cfg, now):
 
     ``cfg`` None reads as an unreadable configuration. ``other_patients`` is always 0: only the
     named patient's rows are ever read as targets, and the counts say so."""
-    targets, unreadable = _targets(db, pid, cfg)
+    return _plan(db, pid, cfg, now)[0]
+
+
+def _plan(db, pid, cfg, now):
+    """The preview and the target rows it was computed from, with one resolved model for both."""
+    model = _model(cfg)
+    targets, unreadable = _targets(db, pid, model)
     released = {kind: dict.fromkeys(CATEGORIES, 0) for kind in ("progress", "scan")}
     codes = {}
     for kind, _, _, doc, _ in targets:
-        released[kind][_category(doc, cfg)] += 1
+        released[kind][_category(doc, model)] += 1
         if doc.get("failure"):
             code = patient_context_status.reason_code(doc["failure"])
             codes[code] = codes.get(code, 0) + 1
@@ -144,7 +165,7 @@ def preview(db, pid, *, cfg, now):
     return {"project_id": pid, "refusal": _refusal(db, pid, cfg, now, targets), "released": released,
             "rows": len(targets), "codes": {code: codes[code] for code in sorted(codes)},
             "unreadable_rows": unreadable, "kept": kept, "other_patients": 0,
-            "preview_hash": payload_hash(binding)}
+            "preview_hash": payload_hash(binding)}, targets
 
 
 def validate_operation(req, base):
@@ -189,12 +210,12 @@ def apply_tx(ledger, req, now, *, cfg=None, filesystem_changes=None):
     if filesystem_changes is not None:
         filesystem_changes.callback(os.close, fd)
     try:
-        found = preview(db, pid, cfg=cfg, now=now)
+        # one plan: the rows the hash approves are the rows written and the counts the receipt keeps
+        found, targets = _plan(db, pid, cfg, now)
         if found["refusal"] is not None:
             return found["refusal"], {}
         if found["preview_hash"] != req["preview_hash"]:
             return "preview_changed", {}
-        targets, _ = _targets(db, pid, cfg)
         db.execute("SAVEPOINT patient_context_recheck")
         for kind, artifact_id, content, doc, meta in targets:
             if kind == "progress":
