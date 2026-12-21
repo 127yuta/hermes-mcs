@@ -533,9 +533,13 @@ def run_history_jobs(adapter, ledger, result, deadline, trickle: bool = False,
     limit = max_jobs or (TRICKLE_PATIENTS if trickle else HISTORY_JOB_LIMIT)
     done_n = 0
     failed_saves = 0
+    # a missing room's head sync would only repeat the 404 until the paired walk clears it
+    held = frontier_retry.held_rooms(ledger)
     # one fair (least-recently-touched) snapshot list; processing bumps
     # updated_at, rotating the job back for the NEXT drain (Oracle F8)
     for job in ledger.history_jobs_due():
+        if job["kind"] == "history_head" and job["project_id"] in held:
+            continue
         try:
             pl = loads_dict(job["payload"] or "{}")
             if not _valid_history_payload(pl):
@@ -687,11 +691,14 @@ def run_reconcile_jobs(adapter, ledger, result, deadline,
     with ledger.db:
         initial_import_state.reconcile_completed_fetches_tx(ledger.db)
     done_n = 0
+    # held before the LIMIT: an untouched held row would otherwise keep the oldest slot
+    held = json.dumps(sorted(frontier_retry.held_rooms(ledger)))
     jobs = ledger.db.execute(
         "SELECT * FROM fetch_jobs WHERE kind='reconcile' "
         "AND state='pending' AND next_try <= ? "
+        "AND project_id NOT IN (SELECT value FROM json_each(?)) "
         "ORDER BY updated_at,job_id LIMIT ?",
-        (time.time(), RECONCILE_JOB_LIMIT)).fetchall()
+        (time.time(), held, RECONCILE_JOB_LIMIT)).fetchall()
     for job in jobs:
         if time.monotonic() > deadline - 30:
             break

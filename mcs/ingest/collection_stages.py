@@ -557,6 +557,8 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
         if (retry and batch.error and not batch.messages and not batch.pages
                 and not batch.reached and not batch.page_observations):
             retry.history_failed(pid, batch.error)
+        elif retry and not batch.error:
+            retry.history_read(pid)
         hist = batch.messages
         try:
             merged = job_ops.merge_full_replies(
@@ -692,6 +694,8 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
                 retry.probe_failed(pid, e)
             result["errors"].append(f"probe {pid}: {acquisition_code(e)}")
             continue
+        if retry:
+            retry.probe_read(pid)
         probed += 1
         mid = probe["message_id"]
         if mid is None or ledger.has_message(mid):
