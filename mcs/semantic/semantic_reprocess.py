@@ -496,14 +496,34 @@ _REPROCESS_BULK_RESERVE = 0.3
 _REPROCESS_FLOOR_ROW_S = 1.0
 
 
+# Due reprocess-only jobs waiting in the drain at or above which a pass adopts
+# nothing more. On the production ledger (counted 2026-12-21) the drain finished
+# 4,002 of them in the last 7 days, about 570 a day, so the queue never holds
+# more than about one day of that work; the daily and per-patient caps alone
+# kept adding to it whatever the drain managed.
+_REPROCESS_BACKLOG_MAX = 500
+
+
+def _reprocess_backlog(db, now):
+    """Due reprocess-only jobs waiting in the drain, counted up to the threshold."""
+    from semantic_due_selection import _REPROCESS_LAST_SQL
+    return db.execute(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM fetch_jobs WHERE kind=? AND state='pending' "
+        f"AND next_try<=? AND ({_REPROCESS_LAST_SQL})=1 LIMIT ?)",
+        (JOB_KIND, now, _REPROCESS_BACKLOG_MAX)).fetchone()[0]
+
+
 def _reprocess_next_day(now):
     """JST midnight after ``now``, the deterministic cap reset boundary."""
     return semantic_store._jst_day_start(now) + 86400
 
 
-def _reprocess_cap_state(progress, now):
+def _reprocess_cap_state(progress, now, backlog=None):
     """Mutable per-JST-day adoption counts stored in scheduler progress.
 
+    ``backlog`` (due reprocess-only jobs, from _reprocess_backlog) at or above
+    _REPROCESS_BACKLOG_MAX is kept as cap_backlog and stops adoption until the
+    drain brings it below; it is read again on every pass, never waited out.
     A new day resets only the counters. Posts deferred by the per-patient
     cap stay recorded, and a seed pass resumes from the first of them, so a
     daily-cap stop on a later post never skips them in this round."""
@@ -528,6 +548,10 @@ def _reprocess_cap_state(progress, now):
                             cap_deferred_ids=[])
     else:
         progress["cap_patients"] = {int(key): value for key, value in patients.items()}
+    if type(backlog) is int and backlog >= _REPROCESS_BACKLOG_MAX:
+        progress["cap_backlog"] = backlog
+    else:
+        progress.pop("cap_backlog", None)
     return progress
 
 
@@ -821,10 +845,16 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
                     progress['phase'] = 'complete' if progress['complete'] else 'waiting'
             sched['inference_reprocess'] = progress
         return {'status': progress['phase'], 'processed': processed, **progress}
-    cap_state = _reprocess_cap_state(progress, now)
+    adopt = primary_verdicts_consumed(scfg)
+    cap_state = _reprocess_cap_state(
+        progress, now, _reprocess_backlog(ledger.db, now) if adopt else None)
+    backlog_full = 'cap_backlog' in cap_state
     wait_until = cap_state.get('cap_wait_until')
-    if progress['phase'] == 'seed' and type(wait_until) in (int, float) and now < wait_until:
-        progress['remaining_stages'] = ['reprocess_cap_window']
+    window_wait = type(wait_until) in (int, float) and now < wait_until
+    # A full drain backlog stops the verify walk as well: every outdated post
+    # it met would only wait, and the walk resumes at the same cursor.
+    if (progress['phase'] == 'seed' and window_wait) or backlog_full:
+        progress['remaining_stages'] = ['reprocess_cap_window' if window_wait else 'reprocess_backlog']
         with _sched_update(ledger) as sched:
             if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
                                               epochs=epochs, version=version, changes=changes):
@@ -841,7 +871,6 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     # backstop for archived patients and anything this bounded slice did not reach.
     # Summaries a newer summary meaning generation can fix (no-claims stubs)
     # take this slice first, then active patients' newest jobs.
-    adopt = primary_verdicts_consumed(scfg)
     priority_limit = limit // 2
     priority_deadline = deadline
     if deadline is not None:

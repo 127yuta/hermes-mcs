@@ -185,3 +185,28 @@ def test_a_retired_job_is_counted_apart_and_never_blocks_the_round(store):
     counts = report['coverage']['counts']
     assert counts.get('retired') == 1 and 'failed' not in counts
     assert 'failed' not in report['waiting_reasons']['messages']
+
+
+def test_adoption_waits_while_the_drain_holds_a_full_reprocess_backlog(store, monkeypatch):
+    """The daily caps alone kept adding replays whatever the drain finished."""
+    import semantic
+    monkeypatch.setattr(semantic_reprocess, '_REPROCESS_BACKLOG_MAX', 2)
+    for mid in range(1, 7):
+        _save(store, mid)
+    first = drain.reprocess_step(store, UNCAPPED, limit=2)
+    assert first['phase'] == 'seed' and first['cursor'] == 2
+    assert _job(store, 1)['state'] == _job(store, 2)['state'] == 'pending'
+    waiting = drain.reprocess_step(store, UNCAPPED, limit=2)
+    assert waiting['status'] == 'cap_waiting' and waiting['processed'] == 0
+    assert waiting['remaining_stages'] == ['reprocess_backlog'] and waiting['cap_backlog'] == 2
+    assert waiting['cap_wait_until'] is None and _job(store, 3) is None
+    cap = semantic.status_report(store, UNCAPPED)['reprocess_cap']
+    assert cap['status'] == 'cap_waiting' and cap['backlog'] == 2
+    # an expected wait, not a stall for health
+    assert drain._sched_state(store).get(semantic_reprocess.IDLE_KEY) is None
+    # once the drain works the queue down, adoption resumes on the next pass
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='semantic'")
+    resumed = drain.reprocess_step(store, UNCAPPED, limit=2)
+    assert resumed['processed'] > 0 and 'cap_backlog' not in resumed
+    assert _job(store, 3) is not None
