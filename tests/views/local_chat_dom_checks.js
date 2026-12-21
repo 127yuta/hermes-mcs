@@ -2958,9 +2958,14 @@ async function checkChatReadWindow() {
   // window the reader is in stays; only a column that never loaded would retry by itself.
   const windowBefore = run('chatColumnState.get("feed").items.map(r => r.message_id).join(",")');
   read().postsEl.scrollTop = 200;
+  // Only the column's own scroll holds the reader: the screen-wide check sees nothing, so the
+  // previous automatic deck refresh would have adopted the new generation here.
+  assert.equal(run("readingSnapshot()"), false, "the screen-wide check cannot see the column's scroll");
+  assert.equal(run("chatReadingHistory()"), true, "the deck's own check sees it");
   serverGeneration = "g-synthetic-3";
   run("connectionFailed(true); connectionRestored(); afterReconnect(true)");
   for (let i = 0; i < 20; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(run("pendingSnapshotGeneration?.generation_id"), "g-synthetic-3", "the reconnect probed and found the newer generation");
   assert.equal(read().generation, "g-synthetic-2", "a reconnect does not adopt a generation under a reader in history");
   assert.equal(run('chatColumnState.get("feed").items.map(r => r.message_id).join(",")'), windowBefore,
     "the window the reader is in stays after a reconnect");
