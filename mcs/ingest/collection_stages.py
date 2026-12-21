@@ -557,7 +557,8 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
         if (retry and batch.error and not batch.messages and not batch.pages
                 and not batch.reached and not batch.page_observations):
             retry.history_failed(pid, batch.error)
-        elif retry and not batch.error:
+        elif retry and not batch.error and (batch.reached or batch.pages or batch.messages):
+            # A page read proves the room is there; a capped walk that read nothing proves nothing.
             retry.history_read(pid)
         hist = batch.messages
         try:

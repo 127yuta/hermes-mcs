@@ -143,6 +143,8 @@ def missing_walk(db, monkeypatch):
 
         def fetch(pid, since, **kwargs):
             calls.append(("backfill", pid))
+            if pid == 1 and history == "nothing":
+                return mcs_contract.MessageBatch([], pages=0)
             if pid == 1 and history:
                 error = mcs_contract.MCSError("http_error", status=history)
                 return mcs_contract.MessageBatch([], pages=int(partial), error=error)
@@ -185,6 +187,7 @@ def test_listing_or_successful_read_clears_missing_streak(missing_walk, returned
 
 @pytest.mark.parametrize("different", [
     {"empty": True}, {"probe": 403}, {"history": 429}, {"history": 500}, {"partial": True},
+    {"history": "nothing"},
 ])
 def test_unpaired_or_partial_observation_keeps_missing_streak(missing_walk, different):
     # Neither a paired 404 nor a successful read: the count neither advances nor resets.
