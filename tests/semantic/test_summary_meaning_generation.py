@@ -310,16 +310,22 @@ def _pair_rows(store, mid):
 
 
 def _thread_with_an_older_parent(store, cfg):
-    """A finished generation-1 thread: a parent three hours old and two newer replies."""
+    """A finished generation-1 thread: a parent three hours old and two newer replies.
+
+    Every body is the testkit's BODY, which carries the fixed evidence the
+    stub extractor and summarizer return, so each post's pair PASSes (a
+    NEEDS_REVIEW pair would be an unrelated hold the replay leaves alone)."""
     from datetime import datetime, timedelta
     from semantic_testkit import _message
     from site_time import JST
     parent_at = (datetime.now(JST) - timedelta(hours=3)).isoformat()
-    store.save_messages([_message(1, body="合成の親投稿です。", posted_at=parent_at),
-                         _message(2, parent=1, body="合成の返信その一です。"),
-                         _message(3, parent=1, body="合成の返信その二です。")], project_id=1, semantic=True)
+    store.save_messages([_message(1, posted_at=parent_at), _message(2, parent=1), _message(3, parent=1)],
+                        project_id=1, semantic=True)
     _drain(store, cfg)
     assert _job(store)["state"] == "done"
+    for mid in (1, 2, 3):
+        audit = [row for row in _pair_rows(store, mid) if row["kind"] == "semantic_audit"][-1]
+        assert json.loads(audit["meta"])["audit_status"] == "PASS", mid
 
 
 def _bump_with_a_two_hour_window(monkeypatch):
