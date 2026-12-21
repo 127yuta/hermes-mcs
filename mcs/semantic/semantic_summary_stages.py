@@ -1016,10 +1016,14 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
         if not reserve_repair and _receipt_matches(stored, audit_meta):
             return None
         # A pre-dispatch refusal leaves the original audit intact. Reuse
-        # its ID only for the exact same verdict and bound input.
+        # its ID only for the exact same verdict and bound input. The verdict
+        # is the audit content compared above (findings with their
+        # confidences); the raw Jev answers (claim_audit) are an attempt field
+        # that varies on every re-ask, so requiring them equal wrote a new
+        # identical pair on every refused repair, without end. The stored row
+        # keeps its own answers, which produced the same findings.
         if (reserve_repair and final_status == "PENDING" and r["repaired"]
                 and audit_meta["claim_input_binding"] and not stored.get("stale")
-                and stored.get("claim_audit") == audit_meta["claim_audit"]
                 and type(stored.get("repair_count")) is int
                 and _receipt_matches(stored, {**audit_meta, "repair_count": 0})):
             audit_id = semantic_store.current_row_id(ledger.db, KIND_AUDIT, mid, fp, policy)

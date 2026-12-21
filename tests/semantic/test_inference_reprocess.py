@@ -1581,14 +1581,13 @@ def test_reprocess_job_source_changed_when_job_mutates_under_fence(store, monkey
     assert json.loads(_job(store, 1)['payload'])['execution_generation'] == 'f' * 64
 
 
-def test_drain_repairs_at_most_one_root_per_pass(store, monkeypatch):
+def test_drain_repairs_every_selected_root_before_the_pass_deadline(store, monkeypatch):
     from semantic_testkit import _FakeJev
     _save(store, 1)
     _save(store, 2)
     _wait_bulk(store)
     _stale_contract(store, 1)
     _stale_contract(store, 2)
-    held_before = tuple(_job(store, 2))
     processed = []
 
     def fake_process(ledger, scfg, job, *args, **kwargs):
@@ -1607,16 +1606,32 @@ def test_drain_repairs_at_most_one_root_per_pass(store, monkeypatch):
                   jev_client=_FakeJev(), llm_fn=lambda *a, **kw: None, max_jobs=4)
     gens = {m: json.loads(_job(store, m)['payload'])['execution_generation']
             for m in (1, 2)}
-    assert sorted(gens.values()).count('f' * 64) == 1
-    assert _current_execution() in gens.values()
-    assert len(processed) == 1
-    assert 'semantic_repair_deferred' in result['errors']
-    assert tuple(_job(store, 2)) == held_before
-    # the designed one-repair-per-pass wait is deferred work, not a fault:
-    # the run stays partial (errors non-empty) but health is not degraded
+    # before the change one root per pass was re-bound and the other held
+    assert set(gens.values()) == {_current_execution()}
+    assert len(processed) == 2
+    assert 'semantic_repair_deferred' not in result['errors']
+
+
+def test_stale_root_selected_after_the_pass_deadline_waits(store, monkeypatch):
+    """Past the pass deadline a stale root is held on the cursor without a
+    reprocess call; the wait is deferred work, not a fault."""
+    _save(store, 1)
+    _wait_bulk(store)
+    _stale_contract(store, 1)
+    held_before = tuple(_job(store, 1))
+    calls = []
+    monkeypatch.setattr(drain, 'reprocess_job', lambda *a, **kw: calls.append(True))
+    scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off'))
+    assert not errors
+    result = {'errors': []}
+    repair = drain._ExecutionRepair(store, _cfg(loop_mode='off'), None,
+                                    time.monotonic() - 1, result)
+    job, reason = repair.resolve(_job(store, 1), scfg)
+    assert reason == 'semantic_repair_deferred' and calls == []
+    assert tuple(job) == held_before == tuple(_job(store, 1))
     from collection_diagnostics import classify
-    assert {classify(e) for e in result['errors']} == {'deferred'}
-    assert 'stage_errors' not in _stage_error_reasons(store, result['errors'])
+    assert classify(reason) == 'deferred'
+    assert 'stage_errors' not in _stage_error_reasons(store, [reason])
 
 
 def test_replaced_stale_row_leaves_the_repair_slot_for_another_job(store, monkeypatch):
@@ -1681,9 +1696,9 @@ def test_drain_holds_unverified_repair_candidate(store, monkeypatch):
     assert 'stage_errors' in _stage_error_reasons(store, result['errors'])
 
 
-def test_drain_repairs_one_root_and_defers_nine_stale(store, monkeypatch):
-    """Ten stale-execution heads must not starve later current-generation
-    jobs: one repair per pass, the rest take the bounded held cursor."""
+def test_drain_repairs_ten_stale_roots_and_serves_current_jobs(store, monkeypatch):
+    """Ten stale-execution heads are each re-bound and served in the same
+    pass, and later current-generation jobs are still served."""
     from semantic_testkit import _FakeJev
     for mid in range(1, 13):
         _save(store, mid)
@@ -1707,12 +1722,12 @@ def test_drain_repairs_one_root_and_defers_nine_stale(store, monkeypatch):
     output = drain.run_due(store, _cfg(loop_mode='off'), result,
                            time.monotonic() + 300, jev_client=_FakeJev(),
                            llm_fn=lambda *a, **kw: None, max_jobs=12)
-    assert len(processed) == 3
-    assert output.get('payload_hold_count') == 9
+    # before the change: 3 processed, 9 held
+    assert len(processed) == 12
+    assert output.get('payload_hold_count') is None
     gens = {m: json.loads(_job(store, m)['payload'])['execution_generation']
             for m in range(1, 11)}
-    assert sorted(gens.values()).count('f' * 64) == 9
-    assert sorted(gens.values()).count(_current_execution()) == 1
+    assert set(gens.values()) == {_current_execution()}
 
 
 def test_drain_repairs_one_stale_root_per_pass_with_max_jobs_one(store, monkeypatch):
@@ -2020,10 +2035,9 @@ def test_drain_processes_legacy_and_current_execution_markers(
     assert sorted(processed) == [1, 2]
 
 
-def test_drain_caps_repair_evaluations_at_one_per_pass(store, monkeypatch):
-    """A read-only repair outcome still spends the single per-pass
-    evaluation: the first stale root's paused verdict holds it, later
-    stale roots defer without another reprocess call, and a
+def test_drain_evaluates_every_paused_stale_root_in_one_pass(store, monkeypatch):
+    """A read-only repair outcome holds only its own root: every selected
+    stale root of a paused patient is evaluated and held, and a
     current-generation job still processes."""
     from semantic_testkit import _FakeJev
     _patient(store, 2)
@@ -2055,14 +2069,13 @@ def test_drain_caps_repair_evaluations_at_one_per_pass(store, monkeypatch):
     drain.run_due(store, _cfg(loop_mode='off'), result,
                   time.monotonic() + 300, jev_client=_FakeJev(),
                   llm_fn=lambda *a, **kw: None, max_jobs=8)
-    assert len(repair_calls) == 1
+    # before the change: one reprocess call, the other two deferred
+    assert len(repair_calls) == 3
     assert processed == [current_id]
     assert 'semantic: execution_repair_paused' in result['errors']
-    assert 'semantic_repair_deferred' in result['errors']
-    # the deferred wait alongside a real repair outcome still degrades
+    assert 'semantic_repair_deferred' not in result['errors']
+    # a real repair outcome still degrades
     assert 'stage_errors' in _stage_error_reasons(store, result['errors'])
-    assert 'stage_errors' not in _stage_error_reasons(
-        store, [e for e in result['errors'] if e == 'semantic_repair_deferred'])
     for mid in (1, 2, 3):
         row = _job(store, mid, 2)
         assert row['state'] == 'pending'
@@ -2070,9 +2083,8 @@ def test_drain_caps_repair_evaluations_at_one_per_pass(store, monkeypatch):
 
 
 def test_paused_repair_defers_row_so_remaining_stale_jobs_are_evaluated(store, monkeypatch):
-    """A paused/excluded repair still leaves its row with a timed defer;
-    later passes can then spend the one repair evaluation on the next
-    stale root instead of selecting the same paused root forever."""
+    """A paused/excluded repair still leaves its row with a timed defer, so
+    the same paused roots are not selected again on the next pass."""
     from semantic_testkit import _FakeJev
     _patient(store, 2)
     for mid in (1, 2, 3):
@@ -2105,22 +2117,13 @@ def test_paused_repair_defers_row_so_remaining_stale_jobs_are_evaluated(store, m
         return result
 
     first = pass_once()
-    assert len(repair_calls) == 1
+    # before the change one root per pass: 1, then 2, then 3 calls
+    assert len(repair_calls) == 3
     assert 'semantic: execution_repair_paused' in first['errors']
     deferred_until = time.time() + 250
-    evaluated = [store.db.execute(
-        'SELECT next_try FROM fetch_jobs WHERE job_id=?',
-        (job_id,)).fetchone()[0] for job_id in stale_ids]
-    assert evaluated[0] > deferred_until
-    assert evaluated[1] < time.time()
-    assert evaluated[2] < time.time()
-
     second = pass_once()
-    assert len(repair_calls) == 2
-    assert 'semantic: execution_repair_paused' in second['errors']
-    third = pass_once()
     assert len(repair_calls) == 3
-    assert 'semantic: execution_repair_paused' in third['errors']
+    assert 'semantic: execution_repair_paused' not in second['errors']
     rows = [store.db.execute(
         'SELECT state,next_try FROM fetch_jobs WHERE job_id=?',
         (job_id,)).fetchone() for job_id in stale_ids]

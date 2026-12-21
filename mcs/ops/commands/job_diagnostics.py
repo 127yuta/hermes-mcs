@@ -11,6 +11,7 @@ from semantic_runtime import payload_generation
 import semantic_intake_hold
 import cloud_policy
 import semantic_policy
+import semantic_unsent_defers
 from mcs_queries import paused
 from inference_dependency_loss import source_binding
 from inference_version import is_current
@@ -42,6 +43,13 @@ _REASONS = {
     "llm_cloud_failed": ("investigate", "クラウド要求の送信結果と会計記録を確認してください。"),
     "internal_error": ("investigate", "処理中のエラーについて診断情報を確認してください。"),
     "semantic_retired": ("retired", "人の承認で退役させたjobです。再実行や調査は不要です。"),
+    # Written on the job row (semantic_unsent_defers), not in a run metric:
+    # the limit consumes no attempt, so no metric binds it.
+    semantic_unsent_defers.REASON: (
+        "investigate",
+        "クラウドの保留が同じ入力のまま続いたため止めました。クラウドで作った途中結果が残るメンバーは"
+        "ローカルLLMへ引き継げません。クラウドの費用上限・認証・送信状態を確認してください。"
+        "自動再試行の上限に達していなければ、失敗から6時間後以降に自動で再試行されます。"),
 }
 for _phase in ("assess", "audit", "loops"):
     for _kind in ("resource", "retryable", "hard"):
@@ -82,7 +90,8 @@ def _metrics(db, job_ids, *, stop_when_bound=False):
                     payload = strict_json(read_retry_payload(db, source))
                     if not isinstance(payload, dict):
                         continue
-                    bindings[job_id] = (row, payload_hash(payload), payload_generation(payload))
+                    bindings[job_id] = (row, semantic_unsent_defers.binding_digest(payload),
+                                        payload_generation(payload))
                 except (TypeError, ValueError, RecursionError, OverflowError):
                     continue
             if not bindings or time.monotonic() >= deadline:
@@ -336,11 +345,16 @@ def _diagnose(db, cfg, job_id, now, metrics):
             source_witness = [source_binding(db, row["project_id"], source[0]) for source in sources]
     else:
         blockers.append("source_unavailable")
-    code, evidence_id = (_evidence(metrics, row, digest, payload_generation(payload))
+    # Run metrics bind the payload without the drain's defer bookkeeping.
+    code, evidence_id = (_evidence(metrics, row, semantic_unsent_defers.binding_digest(payload),
+                                   payload_generation(payload))
                          if payload is not None else (None, None))
     warnings = []
     if retired:
         code, basis = "semantic_retired", "retire_receipt"
+        remedy = {"code": _REASONS[code][0], "description": _REASONS[code][1]}
+    elif row["kind"] == "semantic" and row["reason_code"] == semantic_unsent_defers.REASON:
+        code, basis = semantic_unsent_defers.REASON, "job_reason_code"
         remedy = {"code": _REASONS[code][0], "description": _REASONS[code][1]}
     elif code is None:
         code, basis = "unknown", "unbound_or_missing"
