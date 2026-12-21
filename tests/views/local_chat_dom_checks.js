@@ -9444,9 +9444,13 @@ async function checkFacilityCandidateCard() {
   errors.textContent = "";
 }
 
+// Both runs use the script list as the source of truth. A missing feature must fail the full configuration.
+const pharmacyLoaded = process.argv.slice(2).some(file => /(^|\/)pharmacy[^/]*\.js$/.test(file));
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
-  if (run("typeof pharmacyVisitWork") !== "undefined") {
+  assert.equal(run("typeof pharmacyVisitWork"), pharmacyLoaded ? "object" : "undefined");
+  assert.equal(run("typeof routeNeedText"), pharmacyLoaded ? "function" : "undefined");
+  if (pharmacyLoaded) {
     const tasks = {collection:"pending", method:"transfer", prescription:"pending", paperwork:"done",
       amount_yen:1234, claim:"pending", billing:{state:"changing", reason:"changing", no_claim:true, collection_hold:true}};
     const marks = run("visitTaskMarks"), task = run("taskText");
@@ -9463,7 +9467,7 @@ async function checkRouteStaffRace() {
     assert.match(run('careHoldReason({reason:"document_withdrawn"})'), /取り下げ/);
     assert.match(run('careHoldReason({reason:"outside_period"})'), /対象日/);
   }
-  if (run("typeof routeNeedText") === "function") {
+  if (pharmacyLoaded) {
     assert.doesNotMatch(run('routeNeedText({runout: "2026-11-27", preferred_weekdays: ""})'), /曜/);
     assert.match(run('routeNeedText({runout: "2026-11-27", preferred_weekdays: "0,3"})'), /月木曜/);
     const checks = [
@@ -9586,6 +9590,36 @@ async function checkRouteStaffRace() {
   assert.doesNotMatch(content(result), /合成二の患者|組み込めなかった/);
   assert.equal(form.querySelector("button").disabled, false);
   run('hc.scope = "all"');
+  if (pharmacyLoaded) {
+    const original = {pharmacyRouteSuggestions: sandbox.pharmacyRouteSuggestions, changeScheduleDay: sandbox.changeScheduleDay,
+      hcPost: sandbox.hcPost, visitDrawing: sandbox.visitDrawing, visitPlaceEditor: sandbox.visitPlaceEditor};
+    const meta = run("hc.meta"), before = meta.visit_kinds;
+    try {
+      meta.visit_kinds = {"pharmacy.home_visit": "訪問"};
+      let open, switched;
+      sandbox.pharmacyRouteSuggestions = (box, options) => {open = options.locate;};
+      sandbox.changeScheduleDay = (day, options) => {switched = {day, target: options.locateTarget};};
+      const old = run("routeCard")("2026-11-27");
+      old.panel.open = true;
+      old.panel.querySelector(".route-tabs").querySelectorAll("button")[1].onclick();
+      await open("f-12", "2026-11-28");
+      assert.deepEqual(switched, {day:"2026-11-28", target:"f-12"});
+      const calls = [];
+      sandbox.hcPost = async (op, params) => {
+        calls.push([op, params.date, params.population, params.target, params.staff]);
+        return {state:"manual", items:[{key:"f-12", facility:true, name:"合成施設", visits:1, people:1, status:"missing"}]};
+      };
+      sandbox.visitDrawing = () => ({draw() {}, edit() {}, clear() {}});
+      sandbox.visitPlaceEditor = () => new Element("section");
+      const next = run("routeCard")(switched.day, switched.target);
+      next.pick(1);
+      next.panel.open = true;
+      await next.panel.ontoggle();
+      assert.deepEqual(calls, [["route.map", "2026-11-28", "patients", undefined, null],
+        ["route.location", "2026-11-28", "patients", "f-12", null]]);
+      assert.equal(next.panel.querySelector(".map-target").getAttribute("aria-pressed"), "true");
+    } finally {meta.visit_kinds = before; Object.assign(sandbox, original);}
+  }
 }
 
 // ---------- Day screen: staff events, failed rounds, saved warnings and the print list (schedule.js and homecare.js) ----------
@@ -9754,9 +9788,6 @@ async function checkVisitMove() {
   }
 }
 // ---------- Visit actual times (V-3・V-4): the done-visit form, the pharmacy visit record and the shown times ----------
-// The pharmacy scripts load only in the full configuration. Its checks key on the script list, so they cannot
-// be skipped silently where the scripts are present.
-const pharmacyLoaded = process.argv.slice(2).some(path => /(^|\/)pharmacy_records\.js$/.test(path));
 const actualField = (root, name) => root.querySelector(`[name="${name}"]`);
 const actualSent = values => [values.actual_start_time, values.actual_end_time, values.actual_end_next_day];
 function visitTimesSetup(run) {
@@ -10193,6 +10224,7 @@ async function checkDayScheduleAndOutput() {
   // Switching in the seven-day strip must guard the same unsaved forms as 前日 and 翌日.
   const realNow = run("Date.now"), review = sandbox.reviewAction, scope = run("hc.scope");
   try {
+    run('hc.meta.meeting_kinds = {"core.discharge_conference":"退院前カンファレンス"}');
     run('hc.scope = "all"; Date.now = () => Date.UTC(2026, 5, 16, 14, 59)');
     // A second operator can complete, cancel or detach a visit between the two reads.
     const day = "2026-06-16";
@@ -10257,7 +10289,21 @@ async function checkDayScheduleAndOutput() {
     await page().querySelectorAll(".week-day")[2].onclick();
     assert.equal(run("hc.day"), "2026-06-18");
     assert.notEqual(page().querySelector(".event-add").querySelector("form"), draft);
+    const conference = page().querySelector(".day-conference");
+    const travel = conference.querySelector('[name="travel_before"]');
+    travel.value = "15"; conference.listeners.input({target: travel});
+    let warning;
+    sandbox.reviewAction = async options => {warning = options; return false;};
+    await page().querySelector(".day-next").onclick();
+    assert.match(JSON.stringify(warning.fields), /会議の予定/);
+    assert.equal(run("hc.day"), "2026-06-18");
+    assert.equal(page().querySelector(".day-conference"), conference);
+    assert.equal(travel.value, "15");
+    sandbox.reviewAction = async () => true;
+    await page().querySelector(".day-next").onclick();
+    assert.equal(run("hc.day"), "2026-06-19");
   } finally {
+    run("delete hc.meta.meeting_kinds");
     sandbox.__realNow = realNow;
     run("Date.now = __realNow; delete globalThis.__realNow");
     run("hc").scope = scope;
@@ -14161,6 +14207,10 @@ async function checkModuleCheckRules() {
     assert.deepEqual(choices, [["pharmacy_weekly_limit", "週の訪問回数が目安を超過（2）"], ["pharmacy_no_coverage", "保険の別が未登録（1）"], ["synthetic_unknown_kind", "その他（1）"]], "the filter names a module's finding kinds by their declared labels");
     const explain = rule => run(`checkExplanation({rule: ${JSON.stringify(rule)}, detail: {week: "2026-01-12", count: 3, limit: 2}}, {})`);
     assert.equal(explain("no_start_time"), "訪問時間の重なりを判定できません。", "the core's own kinds keep their wording");
+    assert.equal(run('checkExplanation({rule:"staff_event_overlap", detail:{times:[["10:15","10:45"],[null,null]]}}, {})'),
+      "職員の予定 10:15〜10:45、終日");
+    assert.equal(run('checkExplanation({rule:"staff_meeting_overlap", detail:{times:[["11:00","11:15"]],travel:[[10,5]]}}, {})'),
+      "会議 11:00〜11:15（移動 前10分・後5分）");
     assert.equal(explain("nursing_visit_frequency"), "", "an undescribed module kind has no explanation");
     // The suite also runs without the pharmacy scripts: then no pharmacy wording is left in the shared script.
     if (!run("Boolean(hc.modules.pharmacy)")) {
@@ -27422,9 +27472,6 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionDraftGuard(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkAdminUx(); await checkRoundFailures(); await checkTodayApprovalAndReceipt(); await checkDailyWorkUx();
   await checkNotificationOperationsScreen();
   await collectCheck("1084 checkPrescriptionDrugSearch", checkPrescriptionDrugSearch);
-  // The workspace checks need the pharmacy scripts; the first pass runs without them.
-  // The pharmacy scripts are in the second run only; when they were given, a missing function fails its checks.
-  const pharmacyLoaded = process.argv.slice(2).some(file => /(^|\/)pharmacy[^/]*\.js$/.test(file));
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPendingRegistration", checkPrescriptionPendingRegistration);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKeyboardEntry", checkPrescriptionKeyboardEntry);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules);

@@ -39,15 +39,38 @@ def _decision(rows):
     return next((r for r in rows if r["state"] != "archive"), None)
 
 
-def _proof_problem(row, day):
+def _proof_problem(row):
     if row["certificate_withdrawn"] is not None or row["share_withdrawn"] is not None:
         return "document_withdrawn"
     if (row["current_kind"] != "care" or row["current_start"] != row["started_on"]
             or row["current_level"] != row["care_level"] or row["current_limit"] != row["cert_valid_until"]):
         return "coverage_changed"
-    if any(row[key] and row[key] < day for key in ("ended_on", "current_end", "cert_valid_until")):
-        return "outside_period"
     return None
+
+
+def _day_problem(rows, day):
+    """Select by service day, keeping only the latest proof of each distinct coverage.
+
+    Closing an open period can shorten a proof. An edit to its certified facts or a
+    withdrawal requires rechecking that period, never falling back to a superseded card.
+    """
+    # A late transcription of a check made before the application cannot release later care.
+    pending = next((r for r in rows if r["state"] in PENDING and r["reviewed_on"] <= day), None)
+    seen = set()
+    reason = "outside_period"
+    for row in rows:
+        if row["state"] != "verified" or row["coverage_id"] in seen:
+            continue
+        seen.add(row["coverage_id"])
+        if row["started_on"] > day or any(row[k] and row[k] < day for k in ("ended_on", "current_end", "cert_valid_until")):
+            continue
+        if not row["current_start"] or day < row["current_start"]:
+            reason = "coverage_changed"
+            continue
+        if pending and (row["review_id"] < pending["review_id"] or row["reviewed_on"] < pending["reviewed_on"]):
+            return pending["state"]
+        return _proof_problem(row)
+    return reason
 
 
 def flags(rows, day):
@@ -60,8 +83,9 @@ def flags(rows, day):
     state = current["state"] if current else "unrecorded"
     reason = state if state in PENDING else None
     if state == "verified":
-        proof = next((r for r in rows if r["state"] == "verified" and r["started_on"] <= day), None)
-        reason = _proof_problem(proof, day) if proof else "outside_period"
+        reason = _day_problem(rows, day)
+        if reason in PENDING:
+            state = reason
     return {"state": state, "revision": rows[0]["review_id"] if rows else 0, "reason": reason,
             "no_claim": bool(reason), "collection_hold": bool(reason)}
 

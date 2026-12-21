@@ -423,6 +423,8 @@ def _read_visit_move_preview(db, params, ctx):
     if params.get("as_planned") == "1":
         hypothetical["status"] = "planned"
     detached = visits.leaves_round(db, row, hypothetical)
+    if detached:
+        hypothetical["round_id"] = None
     separate = creating or (row["visit_date"], row["staff_id"]) != (day, staff) or detached
     if not separate and row["status"] != "planned" and hypothetical["status"] == "planned":
         # Restoring the last cancelled or completed member adds one stop, rejoining a live round adds none.
@@ -1380,17 +1382,18 @@ def _link_shape(db, link, *, count_residents=True):
     return shape
 
 
-def _visit_warnings(db, registry, event):
+def _visit_warnings(db, ctx, event):
     """Planned visits of the same staff member that a saved blocking event overlaps, as warnings."""
+    patients = links.in_scope_patient_ids(db, ctx.allowed)
     return [{"code": "visit_overlap", "visit_id": row["visit_id"], "start_time": row["start_time"],
-             "label": registry.visit_kinds.get(row["kind"], row["kind"]), "title": row["patient_name"]}
-            for row in homecare_schedule.event_conflicts(db, registry, event)]
+             "label": ctx.registry.visit_kinds.get(row["kind"], row["kind"]), "title": row["patient_name"]}
+            for row in homecare_schedule.event_conflicts(db, ctx.registry, event, patients=patients)]
 
 
 def _round_answer(db, registry, record):
     """A round write's answer: the record and, like visit writes, warnings about the staff and the residents' day."""
     as_visit = {"status": record["status"], "staff_id": record["staff_id"], "visit_date": record["round_date"],
-                "start_time": record["start_time"]}
+                "start_time": record["start_time"], "round_id": record["round_id"]}
     return {"record": record,
             "warnings": homecare_schedule.event_warnings(db, registry, as_visit) + homecare_rounds.other_visits(db, record)}
 
@@ -2236,14 +2239,14 @@ def _write_output(db, body, op, ctx):
 def _write_staff_event_create(db, body, op, ctx):
     actor = body.get("actor")
     created = homecare_schedule.create(db, ctx.registry, body.get("values"), actor=actor)
-    return {"record": created, "warnings": _visit_warnings(db, ctx.registry, created)}
+    return {"record": created, "warnings": _visit_warnings(db, ctx, created)}
 
 
 def _write_staff_event_update(db, body, op, ctx):
     actor = body.get("actor")
     updated = homecare_schedule.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
                                        expected_version=body.get("expected_version"), actor=actor)
-    return {"record": updated, "warnings": _visit_warnings(db, ctx.registry, updated)}
+    return {"record": updated, "warnings": _visit_warnings(db, ctx, updated)}
 
 
 def _write_staff_event_delete(db, body, op, ctx):

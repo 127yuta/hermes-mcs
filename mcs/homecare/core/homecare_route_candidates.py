@@ -74,12 +74,14 @@ def upcoming(db, patients, first, last):
         + clause + " GROUP BY patient_id", (first, last, *args)))
 
 
-def unassigned(db, patients, day):
+def unassigned(db, patients, day, registry):
+    """Offer only stops the planner can route, both for display and for a submitted selection."""
     clause, args = links.patients_clause(patients, "v.patient_id")
     return [dict(r) for r in db.execute(
         "SELECT v.*,p.name AS patient_name FROM visits v JOIN patients p USING(patient_id) "
         "WHERE v.visit_date=? AND v.staff_id IS NULL AND v.status='planned' AND v.round_id IS NULL" + clause +
-        " ORDER BY v.start_time IS NULL,v.start_time,v.visit_id", (day, *args))]
+        " ORDER BY v.start_time IS NULL,v.start_time,v.visit_id", (day, *args))
+        if r["kind"] in registry.visit_kinds and r["kind"] not in registry.manual_destinations]
 
 
 def _dates(first):
@@ -226,7 +228,7 @@ def _candidates(db, body, ctx, now):
                 unplaced.append((row, order))
     _alternatives(db, ctx, rules, roster, unplaced, allowed, staff, now, days, minutes, buffer)
     pending = [{k: row[k] for k in ("patient_id", "patient_name", "visit_id", "start_time", "time_confirmed",
-                                    "kind", "planned_minutes")} for row in unassigned(db, roster, first)]
+                                    "kind", "planned_minutes")} for row in unassigned(db, roster, first, ctx.registry)]
     for row in pending:
         row["can_prioritize"] = row["kind"] in (rules["regular"], rules["urgent"])
     previous = last_stop(db, visible, staff, first, now, ctx.registry)

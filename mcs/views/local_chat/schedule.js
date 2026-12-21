@@ -8,7 +8,7 @@
 function changeScheduleDay(date, options) {
   return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, options));
 }
-async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
+async function showDay(date, {from = date, focus = "", weekOpen = false, locateTarget = ""} = {}) {
   const current = hcScreen();
   closeDetail(); markPatient(null);
   // Calendar days only. Invalid deep links must not silently show another day's patients.
@@ -62,7 +62,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
     ]);
     if (!current()) return;
     const data = schedule?.visits ? {items: schedule.visits, events: schedule.events} : null;
-    const board = dayBoard(date, data, rounds);
+    const board = dayBoard(date, data, rounds, locateTarget);
     board.querySelector(".day-visits").append(meetings);
     body.replaceChildren(board);
   };
@@ -913,7 +913,7 @@ function dayRoundsMatch(date, visits, rounds) {
   return remaining.size === 0;
 }
 
-function dayBoard(date, data, roundsData) {
+function dayBoard(date, data, roundsData, locateTarget = "") {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -928,7 +928,7 @@ function dayBoard(date, data, roundsData) {
     board.append(list);
     return board;
   }
-  const route = routeCard(date), output = dayOutputForm(date, () => selectStaff("all"));
+  const route = routeCard(date, locateTarget), output = dayOutputForm(date, () => selectStaff("all"));
   route.card.append(output.box);
   const outstanding = visitWork()?.outstanding(date);
   if (outstanding) route.card.append(outstanding.box);
@@ -949,7 +949,7 @@ function dayBoard(date, data, roundsData) {
     if (who === key) return;
     return leaveEditors(entriesBox, () => {
       who = key; hc.dayStaff = {actor: hc.actor, key}; route.pick(key); draw();
-    });
+    }, {also: route.panel});
   };
   if (staff.size > 3) {
     const select = el("select", null, null, {"aria-label": "この日の担当"});
@@ -1011,6 +1011,7 @@ function dayBoard(date, data, roundsData) {
     entriesBox.replaceChildren(...split, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問と予定は登録されていません。" : "この日の訪問と職員の予定は登録されていません。", "empty")]));
   };
   if (who !== "all") route.pick(who);
+  if (locateTarget && route.panel) route.panel.open = true;
   draw();
   return board;
 }

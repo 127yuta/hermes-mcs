@@ -302,6 +302,18 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(visits.visit(self.db, later)["start_time"], result["changes"][1]["after"])
         self.assertEqual(visits.for_patient(self.db, self.b)[0]["kind"], "pharmacy.emergency_visit")
 
+    def test_unassigned_manual_destinations_stay_off_the_automatic_route(self):
+        self.assign(self.a)
+        self.save(self.a, EAST)
+        allowed = self.visit(self.a, "10:00", minutes=15, staff=False)
+        manual = visits.create(self.db, self.registry, {"patient_id": self.a, "kind": "pharmacy.task.bereavement",
+                               "visit_date": DAY, "start_time": "13:00", "planned_minutes": 15}, actor=self.actor)
+        self.assertEqual([r["visit_id"] for r in self.request()["unassigned"]], [allowed])
+        self.assertTrue(self.preview(unassigned_ids=[allowed])["can_apply"])
+        with self.assertRaises(store.Conflict):
+            self.preview(unassigned_ids=[manual["visit_id"]])
+        self.assertIsNone(visits.visit(self.db, manual["visit_id"])["staff_id"])
+
     def test_unassigned_requires_current_team_and_does_not_move_confirmed_time(self):
         assignment = self.assign(self.a)
         vid = self.visit(self.a, "10:00", staff=False, minutes=30)

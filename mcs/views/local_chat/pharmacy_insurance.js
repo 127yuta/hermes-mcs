@@ -51,6 +51,8 @@ function periodEditor(patientId, reload, data, {insurance, row = null, endOnly =
   controls.append(fields, el("div", null, "hc-inline", check, back));
   form.append(el("h5", title), rxPatientHeading(patientId));
   if (row) form.append(el("p", `変更前　${insurance ? coverageLabel(row, data) + "　" : ""}${coverageDates(row)}`, "hc-quiet"));
+  if (insurance && row?.kind === "care" && !endOnly) form.append(el("p",
+    "新しい証に切り替えるときは、前の期間に終了日を入れ、「＋ 保険の期間を登録する」で新しい期間を追加してください。", "hc-quiet"));
   form.append(issues.summary, box);
   const reset = guardForm(form, title);
   form.onsubmit = event => {
@@ -80,6 +82,9 @@ function periodEditor(patientId, reload, data, {insurance, row = null, endOnly =
     if (row) overview.push(["変更前", [insurance && coverageLabel(row, data), coverageDates(row)].filter(Boolean).join("　")]);
     if (insurance) overview.push(["保険", coverageLabel(combined, data)]);
     overview.push([row ? "変更後の期間" : "期間", coverageDates(combined)]);
+    if (insurance && row?.kind === "care" && ["kind", "care_level", "started_on", "cert_valid_until"].some(key => combined[key] !== row[key])) {
+      overview.push(["請求・集金", "確認済みの証と内容が変わると、この期間の請求と回収を保留します。訂正後に証を再確認してください。"]);
+    }
     if (insurance && !endOnly) overview.push(["認定の有効期限", values.cert_valid_until || "未登録"],
       ["確認", `${values.confirmed_on}　${data.methods[values.confirmed_method]}`]);
     if (!endOnly && (values.note || row?.note)) overview.push(["メモ", values.note || "削除します"]);

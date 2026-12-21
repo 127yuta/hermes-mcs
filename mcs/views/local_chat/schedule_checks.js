@@ -2,7 +2,7 @@
 // Period, evidence and review state always travel together.
 const CHECK_RULES = {
   staff_time_overlap: "職員の訪問時間が重なる", patient_same_day: "同じ日の同じ種類の訪問が複数",
-  during_absence: "患者の不在期間と重なる", staff_event_overlap: "開始時刻が職員の別の予定と重なる",
+  during_absence: "患者の不在期間と重なる", staff_event_overlap: "訪問・巡回が職員の別の予定と重なる",
   staff_meeting_overlap: "職員の会議と重なる",
   availability_outside_working_day: "勤務曜日以外の訪問", availability_outside_working_hours: "勤務時間外の開始",
   availability_over_daily_target: "1日の目安を超える予定", unassigned: "担当が未定",
@@ -27,12 +27,23 @@ function moduleCheckExplanation(item, data) {
   }
   return "";
 }
+function commitmentTimes(item) {
+  const d = item.detail, meeting = item.rule === "staff_meeting_overlap";
+  if (!d.times) return `職員の不在・業務予定が${d.events.length}件あります。`;
+  const times = d.times.map(([start, end], index) => {
+    if (!start || !end) return meeting ? "時刻未定" : "終日";
+    const [before, after] = d.travel?.[index] || [0, 0];
+    const travel = [before && `前${before}分`, after && `後${after}分`].filter(Boolean);
+    return `${start}〜${end}${travel.length ? "（移動 " + travel.join("・") + "）" : ""}`;
+  });
+  return `${meeting ? "会議" : "職員の予定"} ${times.join("、")}`;
+}
 function checkExplanation(item, data) {
   const d = item.detail;
   switch (item.rule) {
     case "staff_time_overlap": return "同じ担当者の訪問時間が重なっています。";
-    case "staff_meeting_overlap": return "会議の時間　" + d.times.map(([start, end]) => start && end ? `${start}〜${end}` : "時刻未定").join("、");
-    case "staff_event_overlap": return `職員の不在・業務予定が${d.events.length}件あります。`;
+    case "staff_meeting_overlap":
+    case "staff_event_overlap": return commitmentTimes(item);
     case "during_absence": return `不在の理由　${absentLabel(d.kind)}`;
     case "availability_over_daily_target": return `この日の予定 ${d.count}件 ・ 目安 ${d.target}件（巡回はまとめて1件）`;
     case "no_start_time": return "訪問時間の重なりを判定できません。";
@@ -62,7 +73,11 @@ function checkFinding(item, data, reload, saved) {
   fields.push(["確認する項目", title], ["期間", `${dayLabel(data.start)} 〜 ${dayLabel(data.end)}`]);
   box.append(el("h3", title));
   if (subject) box.append(el("strong", subject[1], "check-subject"));
-  if (description) box.append(el("p", description, "hc-quiet"));
+  if (description && item.detail.stop_window) {
+    const [begin, finish] = item.detail.stop_window;
+    const end = finish <= 1440 ? "〜" + dutyTime(finish) : `から計${finish - begin}分`;
+    box.append(el("p", null, "hc-quiet check-time", el("span", `訪問 ${dutyTime(begin)}${end}`), el("span", description)));
+  } else if (description) box.append(el("p", description, "hc-quiet"));
   if (visits.length) box.append(checkVisits(visits, true));
   if (item.hidden) box.append(el("p", `選択範囲外の訪問がほかに${item.hidden}件あります。患者の範囲を「全体」にすると、一緒に確認できます。`, "state-note"));
   const decision = item.decision;
@@ -170,7 +185,7 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
   }
   more.onclick = () => {const from = filters.limit; filters.limit += 30; present(from, true);};
   const foot = el("details", null, "check-help", el("summary", "判定の範囲と目安"),
-    el("p", `訪問の重なりは予定の所要時間で見ます。未入力なら1件${data.overlap_minutes}分が目安です。同じ巡回はまとめて1件と数えます。時刻未定の予定も担当や曜日を確認できます。`),
+    el("p", `訪問の重なりは予定の所要時間で見ます。未入力なら1件${data.overlap_minutes}分が目安です。同じ巡回では全員分の時間を合計します。時刻未定の予定も担当や曜日を確認できます。`),
     el("p", "「期間内に訪問予定なし」は、利用中で予定状態の訪問も、期間に重なる繰り返し予定もない患者です。実施と中止だけの患者も含みます。"));
   for (const module of hc.meta.modules || []) {
     const help = hc.modules[module.name]?.checkHelp?.(module);

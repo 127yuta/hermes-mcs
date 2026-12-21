@@ -104,7 +104,7 @@ function careReviewForm(patient, data, reload, proof) {
       }
     }
     const release = values.state === "verified", archive = values.state === "archive";
-    const description = release ? "確認した対象期間について、保険請求と自己負担金の回収を記録できるようにします。自動で請求・決済は行いません。" :
+    const description = release ? "確認した期間の請求・回収を記録できます。申請日以降の費用には、申請後に確認した証が必要です。自動で請求・決済は行いません。" :
       archive ? "過去の証を履歴に追加します。現在の保留状況は変えません。" : "保険請求と自己負担金の回収を保留します。";
     return actions.submit({op: "pharmacy/care-review.record", clearDraft: reset,
       body: {patient: patient.patient_id, expected_revision: data.billing.revision, values},
