@@ -97,11 +97,11 @@ def choose_profile(key):
 
 
 def manages(endpoint):
-    """Whether an endpoint names the switched server, in any loopback spelling the
-    configuration accepts (bounded_http.loopback_endpoint_allowed)."""
+    """Whether an endpoint names the switched server. It listens on 127.0.0.1 only
+    (``owns_port``), so ``::1`` is another server even on the same port."""
     try:
         parts = urllib.parse.urlsplit(endpoint)
-        return (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1")
+        return (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")
                 and parts.port == 8080 and parts.path == urllib.parse.urlsplit(ENDPOINT).path)
     except ValueError:
         return False

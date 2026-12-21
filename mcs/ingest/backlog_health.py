@@ -218,6 +218,10 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
     cloud_reason = cloud_stop_reason(db, cfg)
     if cloud_reason:
         reasons.append(f"cloud_llm_{cloud_reason}")
+    elif cloud_route_state(db, cfg) is None:
+        # Another provider carries the work, but only a person ends these stops.
+        reasons.extend(f"cloud_llm_provider_{code}" for code in sorted(
+            {"auth_error", "payment_required"} & set(cloud_provider_stops(db, cfg).values())))
     _phase("transfer_review")
     reasons.extend(transfer_review_holds(cfg))
     if notify_scope.interactive_enabled(cfg):

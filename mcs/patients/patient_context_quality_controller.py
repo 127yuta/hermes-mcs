@@ -491,6 +491,8 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         pin = cloud_profile_contract.route_contract(
             cfg, {'provider': producer.get('backend')}, route='patient_context',
             purpose='quality_repair', root=extract_llm.HOME)
+        if 'repair_provider' in header['meta']:
+            pin = cloud_profile_contract.repair_pin(pin, producer)
         state = cloud_profile_contract.resolve_contract(
             cfg, pin, route='patient_context', purpose='quality_repair', root=extract_llm.HOME)
         if state.state != 'usable':

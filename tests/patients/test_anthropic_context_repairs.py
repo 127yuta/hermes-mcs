@@ -398,6 +398,26 @@ def test_source_repair_sealing_checkpoint_resumes_without_repeating_a_completed_
     assert len(source_repair['sent']) == before == 2
 
 
+def test_source_repair_finishes_under_the_model_that_began_it(runtime, source_repair, monkeypatch):
+    """A changed repair default (an update, or the owner's setting) reaches only new repairs."""
+    led, _, _ = runtime
+    for _ in range(25):
+        step(runtime)
+        rows = led.artifacts(patient_context_refresh_state.SOURCE_REPAIR, project_id=1)
+        if rows and json.loads(rows[0]['content'])['cursor'] == 1:
+            break
+    else:
+        pytest.fail('the first repaired span was not saved')
+    assert len(source_repair['sent']) == 1
+    began = json.loads(rows[0]['meta'])['repair_provider']
+    monkeypatch.setitem(CFG, 'cloud_llm', {**CFG['cloud_llm'], 'provider_profiles': {
+        'anthropic': {'quality_repair': 'sonnet-medium'}}})
+    drain(runtime)
+    slots = led.artifacts(patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE, project_id=1)
+    assert len(source_repair['sent']) == 2
+    assert [json.loads(row['meta'])['repair_provider'] for row in slots] == [began] * len(slots)
+
+
 def test_paid_source_repair_resumes_after_candidate_save_failure_without_a_second_post(runtime, source_repair, monkeypatch):
     led, clock, _ = runtime
     update = patient_context_refresh_sources._source_repair_update_tx

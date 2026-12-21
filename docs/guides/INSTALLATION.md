@@ -802,7 +802,7 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | Keychain の登録内容を読み取れません | login keychain がロック中 — `security unlock-keychain` か GUI ログイン。再起動後も収集が必要な場合は `init` の `.env` フォールバック設定を確認 |
 | Google Chrome が見つかりません | Chrome が `/Applications` に無い — `brew install --cask google-chrome` |
 | ローカル AI に接続できません | llama-server 未起動 — Path A-1 または [スタンドアローン導入](STANDALONE.md)。収集自体は動く（警告） |
-| AI の同時処理枠が不足しています | `-np` が選択スロット数（3）未満 — plist の `-np 3` を確認 |
+| AIサーバーの同時処理枠は{N}ですが、設定では3です | `-np` が選択スロット数（3）未満 — plist の `-np 3` を確認 |
 | ローカル AI の起動設定はありますが、起動していません | LLM サーバが止まっている — 表示の `launchctl bootstrap gui/<uid> <plist>` |
 | ローカル AI の起動設定がありません（注意） | 自前サーバを `local_llm.url` で使うなら問題なし。そうでなければ `./install.sh`（stage 4） |
 | 更新の復旧監視が未導入です（注意） | `./install.sh`（stage 6。`--no-recovery` で導入しなかった場合は想定内） |

@@ -205,6 +205,9 @@ def test_one_stopped_provider_is_degraded_not_stalled_while_another_can_send(
                          "daily_cost_limit_usd": 50, "monthly_cost_limit_usd": 500}}
     assert backlog_health.cloud_route_state(db.db, cfg) == backlog_health.cloud_stop_reason(db.db, cfg) == state
     assert backlog_health.cloud_provider_stops(db.db, cfg) == dict.fromkeys(stopped, "payment_required")
+    # the stop only a person ends is still alerted while the other provider carries the work
+    assert backlog_health.backlog_stalls(db.db, cfg, time.time(), carried_since=lambda *_: None, marks={}) == [
+        "cloud_llm_provider_payment_required" if state is None else "cloud_llm_payment_required"]
     # a named provider never moves its work, so its stop stays a stop
     named = {"cloud_llm": {**cfg["cloud_llm"], "provider": stopped[0]}}
     assert backlog_health.cloud_route_state(db.db, named) == "payment_required"

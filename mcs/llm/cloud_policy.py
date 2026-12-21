@@ -569,11 +569,13 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
     scope was a key or review read that has since recovered: ``env_file_unreadable``.
     With ``route`` and ``ledger``, an account stop or provider spending cap of ``model``'s provider
     that another provider takes over now (``provider: auto``) is a wait for that provider:
-    ``provider_failover``.
+    ``provider_failover``. A provider's daily cap that refuses this very request even with nothing
+    spent is not one: the choice of provider does not see the request's size, so the next pass
+    would come back to the same provider and refusal.
     Every other code is returned as it is."""
     try:
         if code in FAILOVER_STOPS:
-            if ledger is None or route is None:
+            if ledger is None or route is None or code == "provider_daily_cap_unreachable":
                 return code
             import cloud_profile_contract
             purpose = "patient_context" if route == "patient_context" else "backlog"

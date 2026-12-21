@@ -289,6 +289,21 @@ def _purpose_contracts(provider, purpose):
             if (selected := contract_selection(candidate, provider, purpose)) is not None]
 
 
+def repair_pin(pin, producer):
+    """``pin`` with the ``quality_repair`` contract that made ``producer`` (:func:`request_contract`).
+
+    A repair saved part way continues under the model and effort that answered its first parts,
+    also once the provider's current repair profile is another one. A shape no longer offered
+    leaves ``pin`` as it is, and the caller's own comparison then holds the repair."""
+    if not isinstance(pin, Mapping) or "quality_repair" not in pin:
+        return pin
+    current = pin["quality_repair"]
+    for contract in (current, *_purpose_contracts(current["provider"], "quality_repair")):
+        if request_contract(contract["provider"], contract["model"], contract["effort"]) == producer:
+            return {**pin, "quality_repair": contract}
+    return pin
+
+
 def legacy_route_contracts(provider, *, route, purpose, model, effort, profile, max_tokens):
     """Candidate route pins for a pre-pin reservation whose own contract is known.
 

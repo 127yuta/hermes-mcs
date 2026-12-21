@@ -213,6 +213,18 @@ def test_a_provider_cap_another_provider_takes_over_waits_instead_of_going_local
     assert verdict(_cfg(root, provider="anthropic"))[0] == code
 
 
+def test_a_cap_too_small_for_this_request_goes_local_though_another_provider_can_send(world):
+    """The choice of provider prices no request text, so it would pick the capped one every pass."""
+    import cloud_send_admission
+    root, db = world
+    code = "provider_daily_cap_unreachable"
+    model = _choose(root, db, _cfg(root))[0]["model"]
+    assert cloud_policy.refusal_code(_cfg(root), code, model=model, root=str(root), route="patient_context",
+                                     project_id=1, ledger=db) == code
+    assert {cloud_send_admission.classify_refusal("pre_send", code, progress=progress)
+            for progress in (True, False)} == {"local"}
+
+
 @pytest.mark.parametrize("code", ["daily_cost_cap", "monthly_cap", "window_cap"])
 def test_shared_caps_hold_every_provider_alike(world, monkeypatch, code):
     root, db = world

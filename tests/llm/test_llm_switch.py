@@ -177,13 +177,13 @@ class SwitchTests(unittest.TestCase):
         path = "/v1/chat/completions"
         self.change("inkling")
         (sw.ROOT / "pending").touch()
-        for host in ("127.0.0.1", "localhost", "LOCALHOST", "[::1]"):
+        for host in ("127.0.0.1", "localhost", "LOCALHOST"):
             endpoint = f"http://{host}:8080{path}"
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(sw.selected_model(endpoint, "Qwen"), "Inkling")
                 with self.assertRaises(sw.SwitchBusy), sw.wire(endpoint, {"model": "Inkling"}):
                     self.fail()
-        for endpoint in (f"http://localhost:9090{path}", f"http://localhost{path}", "http://localhost:8080/other",
+        for endpoint in (f"http://[::1]:8080{path}", f"http://localhost:9090{path}", f"http://localhost{path}", "http://localhost:8080/other",
                          f"http://example.invalid:8080{path}", f"https://localhost:8080{path}",
                          f"http://localhost:bad{path}", "synthetic", None):
             with self.subTest(endpoint=endpoint):
