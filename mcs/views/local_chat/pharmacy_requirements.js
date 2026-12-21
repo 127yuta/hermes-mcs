@@ -44,7 +44,7 @@ function requirementFacts(req) {
   const totals = el("details", null, "requirement-counts",
     el("summary", `月の集計対象　${req.monthly_count}回 ・ 種類別の内訳`));
   const seen = new Set(req.monthly_kinds);
-  const all = Object.keys(hc.meta.visit_kinds).filter(kind => kind.startsWith("pharmacy."))
+  const all = Object.keys(hc.meta.visit_kinds).filter(kind => kind.startsWith("pharmacy.") && !kind.includes(".task."))
     .map(kind => [kind, req.per_kind[kind] || 0]);
   totals.append(el("p", "実施済みの訪問を数えます。", "hc-quiet"),
     kv(all.filter(([kind]) => seen.has(kind)).map(([kind, count]) => [kindLabel(kind), `${count}回`])));

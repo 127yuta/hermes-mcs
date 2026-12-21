@@ -339,6 +339,7 @@ function pharmacyPart(title, current, read, render) {
 }
 
 hc.modules.pharmacy = {
+  visitWork: pharmacyVisitWork,
   reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
@@ -375,6 +376,7 @@ hc.modules.pharmacy = {
       const coverage = part.coverage;
       const level = coverage && coverage.care_level ? `（${coverage.care_level}）` : "";
       nodes.push(el("p", coverage ? `保険: ${kindNames[coverage.kind] || coverage.kind}${level}` : "保険: 未登録", "hc-quiet"));
+      if (part.billing?.no_claim) nodes.push(el("p", careHoldReason(part.billing) + " ・ 保険請求と自己負担金の回収は保留", "visit-caution"));
       if (part.count_exception) nodes.push(el("p", "回数の例外: あり", "hc-caution"));
     }
     nodes.push(...coopSheetNodes(part));

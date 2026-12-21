@@ -723,6 +723,50 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .period-list h5 { font-size: 1rem; }
 .period-entry { display: grid; gap: 5px; padding-top: 12px; border-top: 1px solid var(--line); }
 .period-active, .period-current strong { color: var(--accent); font-weight: 700; }
+.care-reviews, .visit-task-create, .visit-task-control[open], .day-work, .collection-entry {
+  min-width: 0; grid-column: 1 / -1; overflow-wrap: anywhere;
+}
+.care-reviews, .visit-task-create, .day-work {
+  border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 12px; margin: 0;
+}
+.care-reviews h5, .care-reviews p, .work-history p, .visit-task-form p, .visit-task-create p { margin: 4px 0; }
+.care-reviews .period-ops, .care-history { margin-top: 8px; }
+.care-reviews :is(button, .button), .visit-task-control button, .day-work button { white-space: normal; min-height: 44px; }
+.care-reviews .period-ops { gap: 6px 10px; }
+.care-editor:not(:empty) { border-top: 1px solid var(--line); margin-top: 12px; padding: 8px 0; }
+.care-records { display: grid; list-style: none; padding: 0; margin: 0; }
+.care-records li, .work-link { border-top: 1px solid var(--line); padding-block: 8px; }
+.care-records small { display: block; }
+.outstanding-visits { min-width: 0; margin-top: 10px; overflow-wrap: anywhere; }
+.outstanding-visits summary.button { white-space: normal; min-height: 44px; }
+.outstanding-visit button { min-height: 44px; text-align: left; }
+.outstanding-visit small { color: var(--ink-2); }
+.care-records .outstanding-visit .visit-marks { margin-block: 2px; }
+.work-fields {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-items: start; gap: 8px 12px; min-width: 0; margin-block: 8px;
+}
+.work-fields :is(.hc-field, input, select) { min-width: 0; max-width: 100%; }
+.work-fields :is(input, select) { font-size: var(--fs-field); min-height: 44px; }
+.work-fields .hc-check { grid-column: 1 / -1; }
+.work-fields input[type=checkbox] { min-height: 24px; }
+.work-checks, .visit-marks, .work-link { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.visit-marks { gap: 4px 6px; }
+.visit-marks .chip { white-space: normal; line-height: 1.5; }
+.visit-task-create legend { font-weight: 650; padding-inline: 4px; }
+.care-history summary, .day-work summary, .visit-task-control summary, .work-history summary {
+  color: var(--accent-ink); padding-block: 11px; min-height: 44px; font-size: var(--fs-sm);
+  font-weight: 600; cursor: pointer; overflow-wrap: anywhere;
+}
+.day-work { padding-block: 0; background: var(--bg-soft); }
+.day-work .visit-review-list { list-style: none; padding-left: 0; }
+.day-work .chips { padding-bottom: 6px; }
+.visit-task-control { grid-column: 1 / -1; padding-inline: 12px; min-width: 0; }
+.visit-task-control[open] { flex-basis: 100%; background: var(--bg-soft); padding-bottom: 10px; }
+.visit-task-control .record-actions, .care-reviews .record-actions { min-width: 0; display: block; }
+.visit-task-control .record-actions > button, .care-review-form .record-actions > button { margin-top: 6px; }
+.care-upload .file-form .record-actions { display: grid; }
+.visit-task-control .work-history summary { color: var(--ink-2); }
 .period-editor:empty { display: none; }
 .period-form { padding: 12px; border: 1px solid var(--accent); border-radius: var(--radius-sm); }
 .period-fields { gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); }
@@ -1782,6 +1826,10 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .day-visits, .day-entries { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
 .day-tools { display: grid; grid-template-columns: minmax(5.5rem, 1fr) minmax(0, 2fr); gap: 6px; }
 .day-tools > .button { grid-row: 1; min-height: 44px; padding-inline: 8px; white-space: normal; }
+.day-tools:has([aria-controls="day-collection"]) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) minmax(0, 1.15fr); }
+.day-tools:has([aria-controls="day-collection"]) > .button { min-width: 0; padding-inline: 4px; gap: 4px; }
+.collection-add, .collection-entry .hc-form { min-width: 0; }
+.collection-entry .hc-form { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
 .day-tools > .button[aria-expanded="true"] { color: var(--accent-ink); border-color: var(--accent); background: var(--accent-soft); }
 .day-tools > .button::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
 .day-tools > .button[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }

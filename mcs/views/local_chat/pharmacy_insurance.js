@@ -109,6 +109,7 @@ function coveragePeriods(patientId, current, refreshRequirements, readPart = api
       const lead = el("div", null, "period-current",
         el("h4", title), el("strong", status), el("span", `${today} 現在`, "hc-quiet"));
       const entries = el("div", null, "period-list", lead);
+      if (insurance && data.billing) entries.append(careReviewPanel(patientId, data, reload));
       const editor = el("div", null, "period-editor");
       const close = () => editor.replaceChildren();
       const button = (label, row, endOnly = false) => {

@@ -173,7 +173,7 @@ function meetingFacts(meeting) {
 }
 
 function firstVisitReview(fields, day, visits) {
-  const spec = [["kind", "訪問の種類（必須）", "select", {"": "選択してください", ...hc.meta.visit_kinds}],
+  const spec = [["kind", "訪問の種類（必須）", "select", {"": "選択してください", ...plannedVisitKinds()}],
     ["staff_id", "担当職員", "staff"], ["start_time", "開始時刻", "time"]];
   const inputs = el("div", null, "meeting-visit", spec.map(item => field(item, null, "meeting-visit")));
   inputs.querySelector('[name="kind"]').required = true;

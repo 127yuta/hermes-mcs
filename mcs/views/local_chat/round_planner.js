@@ -8,7 +8,7 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
   unit.value = String(units[0].unit_id); unit.required = true; unit.setAttribute("aria-label", "巡回するユニット");
   const dateField = field(["round_date", "巡回日（必須）", "date"], siteToday(), "plan");
   const date = dateField.querySelector("input"); date.required = true;
-  const kindChoices = hc.meta.visit_kinds || {};
+  const kindChoices = plannedVisitKinds();
   const spec = [["start_time", "開始時刻", "time"], ["staff_id", "担当", "staff"], ["kind", "訪問種別", "select", kindChoices],
     ["note", "巡回メモ", "textarea"]];
   const grid = el("div", null, "hc-form", el("label", null, "hc-field", el("span", "ユニット（必須）"), unit), dateField);

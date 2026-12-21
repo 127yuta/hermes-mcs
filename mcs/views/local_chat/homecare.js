@@ -124,6 +124,11 @@ function showNotice(text, tone = "warn") {
 // ---------- Labels and dates ----------
 const qualificationLabel = code => hc.meta.qualifications[code] || code;
 const kindLabel = kind => hc.meta.visit_kinds[kind] || kind;
+// These appointments share a destination or start from a previously agreed care plan.
+function plannedVisitKinds() {
+  const manual = new Set(hc.meta.manual_destinations || []);
+  return Object.fromEntries(Object.entries(hc.meta.visit_kinds || {}).filter(([kind]) => !manual.has(kind)));
+}
 const roleLabel = role => hc.meta.roles[role]?.label || role;
 const visitChip = visit => chip(VISIT_STATUS[visit.status] || visit.status, visit.status in VISIT_STATUS ? visit.status : "");
 const WEEKDAYS = "日月火水木金土";

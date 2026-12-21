@@ -9446,6 +9446,23 @@ async function checkFacilityCandidateCard() {
 
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof pharmacyVisitWork") !== "undefined") {
+    const tasks = {collection:"pending", method:"transfer", prescription:"pending", paperwork:"done",
+      amount_yen:1234, claim:"pending", billing:{state:"changing", reason:"changing", no_claim:true, collection_hold:true}};
+    const marks = run("visitTaskMarks"), task = run("taskText");
+    const row = {visit_id:12, patient_id:3, patient_name:"合成 患者", status:"planned", visit_tasks:tasks};
+    assert.match(task(tasks), /集金保留 ・ 振込 ・ 1,234円/);
+    assert.match(content(marks(row)), /区分変更中.*処方せん回収.*書類回収済み/s);
+    assert.doesNotMatch(content(marks(row)), /未集金|未請求|1,234/);
+    assert.equal(marks({...row, status:"cancelled"}), null);
+    const summary = run("dayWorkSummary")([row, {...row,status:"cancelled",visit_id:13}]);
+    assert.match(content(summary.querySelector("summary")), /用件・集金 1件.*保留 1.*処方せん未回収 1/);
+    assert.doesNotMatch(content(summary), /未集金|未請求/);
+    assert.match(task({...tasks,billing:{}}), /未集金.*未請求/);
+    assert.match(task({...tasks,method:"cashless",collection:"collected",billing:{}}), /回収済み ・ キャッシュレス決済/);
+    assert.match(run('careHoldReason({reason:"document_withdrawn"})'), /取り下げ/);
+    assert.match(run('careHoldReason({reason:"outside_period"})'), /対象日/);
+  }
   if (run("typeof routeNeedText") === "function") {
     assert.doesNotMatch(run('routeNeedText({runout: "2026-11-27", preferred_weekdays: ""})'), /曜/);
     assert.match(run('routeNeedText({runout: "2026-11-27", preferred_weekdays: "0,3"})'), /月木曜/);
