@@ -94,8 +94,22 @@ def test_revival_starts_a_new_series(tmp_path):
         assert revived["revived"] == 1
         row = _row_of(db)
         assert row["state"] == "pending" and _count(row) == 0
+        assert semantic_unsent_defers.health_detail(db.db, lambda read: read(None))["unsent_defer_max"] == 0
         _apply(db, "deferred", True)
         assert _count(_row_of(db)) == 1 and _row_of(db)["state"] == "pending"
+    finally:
+        db.close()
+
+
+def test_a_new_reply_resets_the_displayed_count_before_the_next_run(tmp_path):
+    db = _seeded_job(tmp_path)
+    try:
+        _apply(db, "deferred", True)
+        db.save_messages([_message(2, parent=1)], project_id=1)
+        db.semantic_seed(1, [1, 2], {"source": "history_import"})
+        detail = semantic_unsent_defers.health_detail(db.db, lambda read: read(None))
+        assert detail["unsent_defer_pending"] == detail["unsent_defer_max"] == 0
+        assert _count(_row_of(db)) == 0
     finally:
         db.close()
 

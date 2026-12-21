@@ -238,6 +238,22 @@ def test_matching_diagnosis_cannot_override_blockers(world, block):
     assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'failed'
 
 
+def test_retry_clears_only_the_old_hold_count_and_keeps_attempts(world):
+    import semantic_unsent_defers
+    ledger, job, payload, cfg = world
+    updated, count = semantic_unsent_defers.next_payload(json.dumps(payload), True)
+    assert count == 1
+    with ledger.db:
+        ledger.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?", (updated, job))
+    req = request((ledger, job, json.loads(updated), cfg))
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['outcome'] == 'applied'
+    row = ledger.db.execute("SELECT attempts,payload FROM fetch_jobs WHERE job_id=?", (job,)).fetchone()
+    saved = json.loads(row['payload'])
+    assert semantic_unsent_defers.PAYLOAD_KEY not in saved
+    assert saved['generation'] == payload['generation'] and row['attempts'] == 6
+    assert saved['retry_command_id'] == req['command_id']
+
+
 def test_retry_below_limit_does_not_extend_attempts(world):
     ledger, job, payload, cfg = world
     ledger.db.execute('UPDATE fetch_jobs SET attempts=2 WHERE job_id=?', (job,))

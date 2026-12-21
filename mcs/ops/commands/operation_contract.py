@@ -139,7 +139,9 @@ def retry_updated_payload(payload, command_id: str, additional_attempts, attempt
     exact bytes it would persist.  Raises ValueError/TypeError on values
     the canonical encoder rejects (e.g. non-finite numbers).
     """
+    import semantic_unsent_defers
     updated = dict(payload)
+    semantic_unsent_defers.reset(updated)
     updated["retry_command_id"] = command_id
     if additional_attempts is not None:
         updated["manual_attempt_limit"] = attempts + additional_attempts
