@@ -77,9 +77,12 @@ def test_a_failed_system_alert_sync_is_logged_and_retried(db, tmp_path, capsys):
         raise sqlite3.Error("synthetic failure")
 
     import local_chat_notifications
+    # time.monotonic is the machine's uptime: on a fresh runner (< 60 seconds) the system-alert
+    # gate never opens once the memo exists, so the clock must be pinned above the interval.
     with patch.object(homecare_notifications, "sync_overdue_tasks", lambda connection: 0), \
             patch.object(local_chat_homecare, "_maybe_prune_notifications", lambda *a, **k: None), \
-            patch.object(local_chat_notifications, "sync_system_alerts", failing):
+            patch.object(local_chat_notifications, "sync_system_alerts", failing), \
+            patch("time.monotonic", return_value=100_000.0):
         local_chat_homecare.sync_notifications(db, None, None, homecare_path=path, server=server)
         local_chat_homecare.sync_notifications(db, None, None, homecare_path=path, server=server)
 
