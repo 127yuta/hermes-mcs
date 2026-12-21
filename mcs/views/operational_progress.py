@@ -47,24 +47,45 @@ def _queue():
             "reprocess": 0, "oldest_new_acquired_at": None, "oldest_new_acquired_age_s": None}
 
 
-def _analysed_reprocess_sql():
-    """1 for a notification-free reprocess (semantic_due_selection's _REPROCESS_LAST_SQL) whose every
-    target already has analysis output, else 0 — never NULL, so it can be negated. Such a job refines a
-    result the reader already has, so its wait is no stall. The same flags also mark a first adoption of
-    posts never analysed (initial_adoption); those, and a job with any target still unanalysed, stay
-    in the backlog."""
+def _progress_kinds_sql():
     from semantic_policy import RETIRE_PROGRESS_KINDS
-    kinds = ",".join("'" + kind + "'" for kind in RETIRE_PROGRESS_KINDS
-                     if kind.replace("_", "").replace(".", "").isalnum())
-    return ("(CASE WHEN NOT json_valid(payload) THEN 0 "
-            "WHEN json_type(payload,'$.reprocess_only') IS NOT 'true' "
-            "OR json_type(payload,'$.notification_free') IS NOT 'true' "
-            "OR json_type(payload,'$.targets') IS NOT 'array' "
-            "OR json_array_length(payload,'$.targets')=0 THEN 0 "
+    return ",".join("'" + kind + "'" for kind in RETIRE_PROGRESS_KINDS
+                    if kind.replace("_", "").replace(".", "").isalnum())
+
+
+# A notification-free reprocess (semantic_due_selection's _REPROCESS_LAST_SQL) carrying its targets.
+_FLAGGED_SQL = ("json_valid(payload) AND json_type(payload,'$.reprocess_only') IS 'true' "
+                "AND json_type(payload,'$.notification_free') IS 'true' "
+                "AND json_type(payload,'$.targets') IS 'array' AND json_array_length(payload,'$.targets')>0")
+
+
+def _unanalysed_target_sql(kinds):
+    """A target of the enclosing job with no analysis output yet."""
+    return (f"NOT EXISTS (SELECT 1 FROM artifacts artifact WHERE artifact.kind IN ({kinds}) "
+            "AND artifact.project_id=fetch_jobs.project_id AND artifact.message_id=+target.value)")
+
+
+def _analysed_reprocess_sql():
+    """1 for a notification-free reprocess whose every target already has analysis output, else 0 —
+    never NULL, so it can be negated. Such a job refines a result the reader already has, so its wait
+    is no stall. The same flags also mark a first adoption of posts never analysed (initial_adoption);
+    those, and a job with any target still unanalysed, stay in the backlog."""
+    unanalysed = _unanalysed_target_sql(_progress_kinds_sql())
+    return (f"(CASE WHEN NOT ({_FLAGGED_SQL}) THEN 0 "
             "WHEN EXISTS (SELECT 1 FROM json_each(fetch_jobs.payload,'$.targets') target "
-            "WHERE NOT EXISTS (SELECT 1 FROM artifacts artifact "
-            f"WHERE artifact.kind IN ({kinds}) AND artifact.project_id=fetch_jobs.project_id "
-            "AND artifact.message_id=+target.value)) THEN 0 ELSE 1 END)")
+            f"WHERE {unanalysed}) THEN 0 ELSE 1 END)")
+
+
+def _new_acquired_sql(numeric):
+    """When the post a job still has to analyse for the first time was acquired. A reprocess job is
+    keyed by its thread's parent, so its own row points at the parent: the time is taken from its
+    unanalysed targets instead (a fresh reply under a months-old analysed parent is fresh)."""
+    unanalysed = _unanalysed_target_sql(_progress_kinds_sql())
+    return (f"(CASE WHEN {_FLAGGED_SQL} THEN (SELECT MIN(source.first_seen) "
+            "FROM json_each(fetch_jobs.payload,'$.targets') target JOIN messages source "
+            "ON source.project_id=fetch_jobs.project_id AND source.message_id=+target.value "
+            f"WHERE {unanalysed} AND {numeric('source.first_seen')} AND source.first_seen<=:now) "
+            f"WHEN {numeric('m.first_seen')} AND m.first_seen<=:now THEN m.first_seen END)")
 
 
 def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
@@ -132,8 +153,8 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
                        AND m.first_seen<=:now THEN 1 ELSE 0 END) AS acquired_known,
               {retired} AS retired,
               SUM(CASE WHEN state='pending' AND {analysed}=1 THEN 1 ELSE 0 END) AS reprocess,
-              MIN(CASE WHEN state='pending' AND {analysed}=0 AND {numeric('m.first_seen')}
-                       AND m.first_seen<=:now THEN m.first_seen END) AS new_acquired
+              MIN(CASE WHEN state='pending' AND {analysed}=0 THEN {_new_acquired_sql(numeric)} END)
+                AS new_acquired
             FROM fetch_jobs LEFT JOIN messages m ON fetch_jobs.state='pending'
               AND m.message_id=fetch_jobs.message_id AND m.project_id=fetch_jobs.project_id
             WHERE {scope} GROUP BY cohort,status

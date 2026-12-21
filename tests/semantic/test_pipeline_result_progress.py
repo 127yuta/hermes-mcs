@@ -83,6 +83,14 @@ def test_reprocess_jobs_are_counted_apart_from_unanalysed_posts(tmp_path):
         ledger.db.execute('DELETE FROM fetch_jobs WHERE job_id=?', (first,))
         slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
         assert slot['reprocess'] == 1 and slot['oldest_new_acquired_age_s'] == 40
+        # A reprocess keyed by its analysed parent (2) that also carries a fresh unanalysed reply (3):
+        # the backlog's age is the reply's, not the parent's.
+        ledger.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?',
+                          (json.dumps({**flags, 'targets': [2, 3]}), old))
+        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=3', (NOW - 300,))
+        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=1', (NOW - 200,))
+        slot = pipeline_progress(ledger.db, _cfg(), now=NOW)['queues']['backfill']
+        assert slot['reprocess'] == 0 and slot['oldest_new_acquired_age_s'] == 300
 
 
 def test_a_snapshot_without_reason_codes_still_counts_its_queues(tmp_path):
