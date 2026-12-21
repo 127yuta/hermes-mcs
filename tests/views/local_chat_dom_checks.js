@@ -1257,7 +1257,11 @@ async function checkMcsData() {
   // Summary states: attention and unknown are warnings next to pending/failed, on the row and in the detail.
   const summary = (value, label, detailed) => {const node = find(run("post")({message_id: 20, body_state: "full", body_complete: true, body_text: "合成", summary_state: value, summary_state_label: label}, detailed), node => node.textContent === label); return node && node.className;};
   assert.equal(summary("attention", "要約 要確認"), "chip chip-warn"); assert.equal(summary("unknown", "要約 状況不明", true), "chip chip-warn");
-  assert.equal(summary("pending", "要約 処理待ち"), "chip chip-muted"); assert.equal(summary("failed", "要約 作成失敗", true), "chip chip-warn");
+  assert.equal(summary("pending", "要約準備中"), "chip chip-info"); assert.equal(summary("failed", "要約 作成失敗", true), "chip chip-warn");
+  const partialPending = run("post")({message_id: 21, body_state: "preview", body_complete: false, body_text: "一部",
+    summary_state: "pending", summary_state_label: "要約 処理待ち"});
+  assert.equal(partialPending.querySelector(".post-preview"), null);
+  assert.match(content(partialPending), /本文は一部未取得/);
   // Attachment chip: OCR failed / unprocessed turn it amber; unreadable OCR settings stay off the row.
   const files = (groups, ocr) => {const node = run("attachmentChip")(groups, ocr); return node && `${node.className}|${node.textContent}`;};
   assert.equal(files([{state: "downloaded", count: 2}], [{state: "failed", count: 1}, {state: "unprocessed", count: 1}]), "chip chip-warn|添付 2件（OCR失敗 1・OCR未作成 1）");
@@ -2726,6 +2730,58 @@ async function checkChatPreviousWindow() {
     sandbox.__savedChatSnapshot = snapshot;
     a1Run("pendingSnapshot(null); Object.assign(state, __savedChatSnapshot); delete globalThis.__savedChatSnapshot; snapshotNote()");
     await a1Close(saved);
+  }
+}
+
+async function checkPublishedChat() {
+  const saved = a1Saved(), active = document.activeElement;
+  const previous = a1Run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
+  let generation = "initial", reads = 0;
+  try {
+    a1Run('pendingSnapshot(null); state.generation = "initial"');
+    await a1Open(async kind => {
+      if (kind === "generation") return {generation_id: generation, generated_at: a1Day};
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      reads++;
+      const items = [a1Post(1)];
+      if (generation !== "initial") items.unshift(a1Post(2, generation === "pending" ?
+        {body_complete: true, summary_state: "pending", summary_state_label: "要約 処理待ち"} :
+        {body_complete: true, summary_state: "done", summary_lines: ["合成の要約"]}));
+      return {items, replies: [], next_cursor: null};
+    });
+    const poll = async () => {await a1Run("pollSnapshotGeneration()"); await a1Flush();};
+    const feed = a1Run('chatColumnState.get("feed")');
+    document.activeElement = document.body;
+    await poll();
+    assert.equal(reads, 1, "an unchanged generation needs no post read");
+    generation = "pending";
+    feed.postsEl.scrollTop = 150;
+    await poll();
+    assert.equal(reads, 1, "reading history defers replacement");
+    feed.postsEl.scrollTop = 0;
+    a1Run('pageDrafts.set("arrival-demo", true)');
+    await poll();
+    assert.equal(reads, 1, "a draft stays intact");
+    a1Run('pageDrafts.delete("arrival-demo")');
+    await poll();
+    assert.equal(reads, 2, "an idle feed adopts the waiting generation");
+    assert.equal(feed.items[0].message_id, 2);
+    assert.match(content(feed.postsEl.querySelector(".post-preview")), /要約準備中[\s\S]*合成の本文 2/);
+    for (const view of ["patient", "change", "time"]) {
+      feed.feedView = view;
+      a1Run('renderChatPosts(chatColumnState.get("feed"), {switched: true})');
+      assert.match(content(feed.postsEl.querySelector(".post-preview")), /要約準備中[\s\S]*合成の本文 2/);
+    }
+    generation = "done";
+    await poll();
+    assert.equal(reads, 3);
+    assert.equal(feed.postsEl.querySelector(".post-preview"), null);
+    assert.match(content(feed.postsEl), /合成の要約/);
+  } finally {
+    a1Run('pageDrafts.delete("arrival-demo"); pendingSnapshot(null)');
+    await a1Close(saved);
+    Object.assign(a1Run("state"), previous);
+    document.activeElement = active;
   }
 }
 
@@ -8171,7 +8227,12 @@ async function checkChatCardDensity() {
     for (const [status, label] of [["pending", "要約 処理待ち"], ["completeness", "要約 抽出漏れの可能性"]]) {
       const waiting = card(row(97, "確認用", {summary_state: status, summary_state_label: label, summary_lines: []}));
       assert.equal(isOpen(waiting), false);
-      assert.ok(content(waiting.querySelector(".chat-footer-keep")).includes(label));
+      if (status === "pending") {
+        assert.match(content(waiting.querySelector(".post-preview")), /要約準備中[\s\S]*確認用/);
+      } else {
+        assert.equal(waiting.querySelector(".post-preview"), null);
+        assert.ok(content(waiting.querySelector(".chat-footer-keep")).includes(label));
+      }
       assert.ok(!waiting.querySelector(".post-summary"));
     }
     // Three densities on a long post with an observed edit and a missing reply.
@@ -26779,6 +26840,7 @@ async function collectCheck(name, check) {
 async function main() {await checkDeviceGuide(); await checkStaffVisitAssignments(); await checkStaffSecurityScreens(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement(); await checkChatVisitFlow(); await checkChatReviewFixes();
   await checkChatReviewedMarker();
   await checkChatRefreshPatientList();
+  await checkPublishedChat();
   await checkChatPreviousWindow();
   await collectCheck("A4-1 checkChatChannelSeparation", checkChatChannelSeparation); await collectCheck("A4-2 checkChatAlternationWithListAndBand", checkChatAlternationWithListAndBand); await collectCheck("A4-3 checkChatMobileBreakpoint", checkChatMobileBreakpoint); await collectCheck("A4-4 checkChatActorSelect", checkChatActorSelect); await collectCheck("A4-5 checkChatDensityTruthTable", checkChatDensityTruthTable); await collectCheck("A4-6 checkChatFlowFromFacilityRounds", checkChatFlowFromFacilityRounds); await collectCheck("A4-7 checkChatMaximizeScopeAndEsc", checkChatMaximizeScopeAndEsc);
   await collectCheck("A1-1 checkChatA1ReviewFilter", checkChatA1ReviewFilter); await collectCheck("A1-2 checkChatA1PageAfterNewGeneration", checkChatA1PageAfterNewGeneration); await collectCheck("A1-3 checkChatA1CloseClosesDetail", checkChatA1CloseClosesDetail); await collectCheck("A1-4 checkChatA1ReadErrorSurvivesRedraw", checkChatA1ReadErrorSurvivesRedraw); await collectCheck("A1-5 checkChatA1PostLimitWithReplies", checkChatA1PostLimitWithReplies); await collectCheck("A1-6 checkChatA1OriginalDensityReturns", checkChatA1OriginalDensityReturns); await collectCheck("A1-7 checkChatA1TopReaderSeesNews", checkChatA1TopReaderSeesNews); await collectCheck("A1-8 checkChatA1ChangeRepeats", checkChatA1ChangeRepeats); await collectCheck("A1-9 checkChatA1FlowAtColumnLimit", checkChatA1FlowAtColumnLimit); await collectCheck("A1-10 checkChatA1FlowSharedRoom", checkChatA1FlowSharedRoom); await collectCheck("A1-11 checkChatA1SavedOpenerLabel", checkChatA1SavedOpenerLabel);

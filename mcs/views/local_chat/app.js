@@ -387,9 +387,10 @@ async function checkSnapshotGeneration() {
   finally {generationCheckBusy = false; generationCheckRunning = null;}
 }
 const pollSnapshotGeneration = async () => {
+  const screen = hc.view;
   await checkSnapshotGeneration();
-  if (hc.mode === "chats" && pendingSnapshotGeneration && typeof refreshConfirmedStamp === "function") {
-    await refreshConfirmedStamp();
+  if (screen === hc.view && hc.mode === "chats" && pendingSnapshotGeneration && typeof refreshPublishedChat === "function") {
+    await refreshPublishedChat();
   }
 };
 globalThis.setInterval?.(pollSnapshotGeneration, 60000);
@@ -1307,6 +1308,17 @@ function postHasSummary(row) {
   return row.body_state !== "deleted" && (!row.summary_state || row.summary_state === "done") &&
     (row.summary_lines?.some(line => line.trim()) || row.summary_zones?.some(zone => zone.items?.some(item => item.text?.trim())));
 }
+function postAwaitingSummary(row) {
+  return row.summary_state === "pending" && row.body_state === "full" &&
+    Boolean(row.body_complete && row.body_text?.trim());
+}
+function postPreview(row) {
+  // Pending can include queued work. Show the source, never an unfinished extraction.
+  const progress = chip("要約準備中", "info");
+  progress.title = "要約ができるまで原文の冒頭を表示します";
+  return el("span", null, "post-preview", progress, el("span", "原文の冒頭", "sr-only"),
+    el("span", row.body_text.trim(), "post-preview-text"));
+}
 function postOriginal(row, body, summarized, expandOriginal = false) {
   // Missing and deleted bodies have no text to disclose. Keep their explanation visible.
   const original = row.body_state !== "deleted" && row.body_text ?
@@ -1344,7 +1356,9 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   const body = postBody(row);
   const summarized = postHasSummary(row);
   const original = postOriginal(row, body, summarized, expandOriginal);
+  const waiting = postAwaitingSummary(row);
   if (summarized) content.append(postSummary(row, body, original));
+  else if (waiting) content.append(postPreview(row));
   // The closed original and reply actions can share a line. In a detail,
   // keep the original above the urgency reasons and status chips.
   const footer = el("div", null, "post-footer");
@@ -1366,7 +1380,7 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
     const latest = lastReplyChip(row.last_reply, row.reply_count, row.stored_replies);
     if (latest) footer.append(latest);
   }
-  const summary = summaryStateChip(row);
+  const summary = waiting ? null : summaryStateChip(row);
   if (summary) footer.append(summary);
   footer.append(...flagChips(row.flags), ...observedChanges(row));
   for (const item of confirmationChips(row)) footer.append(item);

@@ -860,7 +860,8 @@ function chatGroupBrief(group) {
       }
     }
   }
-  const unsummarized = group.rows.filter(row => row.body_state !== "deleted" && !postHasSummary(row)).length;
+  const unsummarized = group.rows.filter(row => row.body_state !== "deleted" &&
+    !postHasSummary(row) && !postAwaitingSummary(row)).length;
   const warnings = group.rows.filter(row => row.urgency?.label || row.urgency?.review).length;
   return {bullets: [...lines.values()], unsummarized, warnings};
 }
@@ -920,6 +921,14 @@ function chatPlainSummaries(rows) {
   }
   return box;
 }
+function chatPendingSource(row) {
+  const jump = el("button", null, "chat-group-jump chat-pending-source", {type: "button", title: "原文を開く"});
+  jump.dataset.room = String(row.project_id);
+  jump.append(el("span", row.patient_name || `MCS ID ${row.project_id}`, "chat-group-zone"),
+    el("time", postTime(row.posted_at_ts), "timestamp"), postPreview(row));
+  jump.onclick = () => openDetail(row, {opener: jump, expandOriginal: true});
+  return jump;
+}
 function renderChatPatientView(cs, fragment, items) {
   // While news waits in the pill, the patients keep the order the reader last accepted: a
   // refresh never moves a card under the reader's eyes. Accepting (the pill, or the top) re-sorts.
@@ -951,6 +960,9 @@ function renderChatPatientView(cs, fragment, items) {
     if (warnings) meta.append(el("span", `緊急・要確認 ${warnings}件`, "chat-group-warn"));
     head.append(meta);
     card.append(head);
+    if (!cs.expandedGroups.has("g" + group.project)) {
+      for (const row of group.rows) if (postAwaitingSummary(row)) card.append(chatPendingSource(row));
+    }
     if (bullets.length) {
       const briefKey = "b" + group.project;
       const all = cs.expandedGroups.has(briefKey);
@@ -1024,6 +1036,7 @@ function renderChatPatientView(cs, fragment, items) {
 function renderChatChangeView(cs, fragment, items) {
   const byZone = new Map(), unclassified = [];
   for (const row of items) {
+    if (postAwaitingSummary(row)) {fragment.append(chatPendingSource(row)); continue;}
     const items = chatZoneItems(row);
     if (!items.length) {unclassified.push(row); continue;}
     for (const item of items) {
@@ -1329,7 +1342,9 @@ function syncChatColumnTail(cs) {
       const label = target === previous ? "更新に失敗しました。前回取得した投稿です。" :
         kind === "replies" ? "以前の返信を取得できませんでした。" : kind === "page" ? "過去の投稿を取得できませんでした。" : "投稿を取得できませんでした。";
       target.replaceChildren(readProblem(label, cs.error, () => {
-        if (target.isConnected) chatReadColumn(cs, {page: kind === "page", replies: kind === "replies"});
+        if (!target.isConnected) return;
+        if (cs.error?.code === "cursor_scope_or_generation_changed") return refreshChatDeck();
+        chatReadColumn(cs, {page: kind === "page", replies: kind === "replies"});
       }));
     }
     if (target === previous) target.querySelector("button").disabled = busy;
@@ -1679,9 +1694,13 @@ async function chatPerformRead(cs, kind) {
       return;
     }
     if (cs.seek) {cs.seek = null; cs.restoreFailed = true;}
+    // A newly selected column can race publication. Probe once after this
+    // first failed read, without holding a queue slot for the replacement.
+    const movedOnOpen = first && !cs.loaded && error?.code === "cursor_scope_or_generation_changed";
     cs.error = error;
     cs.errorKind = kind;
     cs.loaded = true;
+    if (movedOnOpen && chatColumnShown(cs)) pollSnapshotGeneration();
     if (!cs.postsEl) return;
     renderChatPosts(cs);  // syncChatColumnTail draws the failure and its retry
   } finally {
@@ -1833,8 +1852,8 @@ function chatReadColumn(cs, {page = false, replies = false, restart = false} = {
 // its first page, and positions, expansions and the hash survive. What arrived shows in the
 // per-column pill by kind — a full reload would drop all of that context. Hidden columns
 // (mobile's unselected ones, those scrolled far away) only take a mark and read when shown.
-// Only the originating card may follow a confirmed operation into a new snapshot.
-// Recheck after waiting for a queue slot and the session. All other updates stay manual.
+// A confirmed operation can follow its own focused card. Ordinary arrivals
+// can refresh an idle deck without replacing anything the reader is editing.
 const stampRefreshTargets = new WeakMap();
 const hasPendingStamps = () => [...stampAttempts.values()].some(entry => entry.pending);
 function settleChatStamp(box, target) {
@@ -1844,23 +1863,37 @@ function settleChatStamp(box, target) {
   if (active === box && target.attempt.state === "confirmed") stampRefreshTargets.set(box, target);
   if (stampRefreshTargets.has(active) && !hasPendingStamps()) pollSnapshotGeneration();
 }
-async function refreshConfirmedStamp() {
+function chatReadingHistory() {
+  return chatWorkspace.columns.some(key => {
+    const cs = chatColumnState.get(key);
+    return cs && chatColumnShown(cs) && (cs.postsEl?.scrollTop > 80 || cs.seek || cs.loading || cs.queued ||
+      cs.postsEl?.querySelector(".post-original[open]:not([data-density-open]), .chat-tiers[open], .chat-inline-thread"));
+  });
+}
+let publishedChatRefreshing = false;
+async function refreshPublishedChat() {
   const box = document.activeElement, target = stampRefreshTargets.get(box);
-  if (!target || target.refreshing) return;
-  const ready = () => box.isConnected && document.activeElement === box && hc.user === target.user &&
-    hc.stamps === true && stampAttempts.get(box.dataset.stampKey) === target.attempt &&
-    pendingSnapshotGeneration && !document.hidden && box.closest(".chat-col-posts")?.scrollTop === target.top &&
+  if (publishedChatRefreshing) return;
+  const scope = chatScopeSig(), generation = pendingSnapshotGeneration?.generation_id;
+  // Check again after the read queue and session probe. Focus on the
+  // column heading is normal on a phone after selecting a patient.
+  const ready = () => pendingSnapshotGeneration?.generation_id === generation && generation &&
+    chatScopeSig() === scope && !document.hidden && !connection.lost && !connection.newer &&
     !pageDrafts.size && !hasEditors(document.body) && !snapshotEditing() &&
     !$("detail").classList.contains("open") && !document.body.classList.contains("list-open") &&
-    // The density setting opens every original again on redraw. Only a reader's own
-    // disclosure needs to defer the focused, confirmed stamp update.
-    !document.querySelector?.("dialog[open], .post-original[open]:not([data-density-open]), [data-keep-snapshot]") &&
-    globalThis.getSelection?.()?.isCollapsed !== false && !hasPendingStamps();
+    !document.querySelector?.("dialog[open], [aria-modal=true], [data-keep-snapshot]") &&
+    globalThis.getSelection?.()?.isCollapsed !== false && !hasPendingStamps() &&
+    (target ? box.isConnected && document.activeElement === box && hc.user === target.user &&
+      hc.stamps === true && stampAttempts.get(box.dataset.stampKey) === target.attempt &&
+      box.closest(".chat-col-posts")?.scrollTop === target.top &&
+      !document.querySelector?.(".post-original[open]:not([data-density-open])") :
+      !document.activeElement?.closest?.(".chat-col-posts, #patients, input, textarea, select, [contenteditable]") &&
+      !chatReadingHistory());
   if (!ready()) return;
-  target.refreshing = true;
+  publishedChatRefreshing = true;
   try {await refreshChatDeck(ready);}
   catch { /* A dropped read can be retried with the regular refresh button. */ }
-  finally {target.refreshing = false;}
+  finally {publishedChatRefreshing = false;}
 }
 function refreshChatDeck(ready = null) {
   // Adopting a snapshot can immediately reopen threads. Keep a slot for the sidebar until its read settles.

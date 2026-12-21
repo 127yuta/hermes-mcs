@@ -717,6 +717,7 @@ function afterReconnect(missed) {
   // Re-read what failed while the server was away, unless that would move the reader or drop an entry.
   const editing = hasEditors(document.body) || pageDrafts.size;
   if (!editing && !readingSnapshot()) {
+    if (hc.mode === "chats") return refreshChatDeck().catch(fail);
     hideConnectionBand();
     return Promise.resolve(rereadScreen()).catch(fail);
   }
