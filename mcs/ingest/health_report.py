@@ -1318,6 +1318,9 @@ def build_health(db, result: dict, status: str,
     incomplete_parts = notify["incomplete_parts"]
     queue_rows = _queue_rows(db, remaining)
     semantic_detail = semantic_stall_detail(db, now, seconds=remaining())
+    import semantic_unsent_defers
+    semantic_detail.update(semantic_unsent_defers.health_detail(
+        db, lambda read: bounded_health_read(db, read, seconds=remaining())))
     source = ledger_key(db)
     coll = collection(result, status)
     unstored_state, diagnostic_unpersisted = _intake_section(db, result, coll, source, remaining)

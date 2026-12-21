@@ -63,6 +63,7 @@ import llm_availability  # noqa: E402
 import semantic_store
 from llm_retry import CLOUD_MAX_RETRIES
 import semantic_transport
+import semantic_unsent_defers
 from semantic_summary_stages import (
     _shadow_v2_generation as _shadow_v2_generation,
     _shadow_v2_tried as _shadow_v2_tried,
@@ -1122,7 +1123,9 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                                  arrival=bool(payload.get("eligible")),
                                  runtime_off=diagnostics.get("runtime_off") is True,
                                  reason_code=runtime.failure_reason_code(diagnostics["code"]),
-                                 congestion=congested):
+                                 congestion=congested,
+                                 unsent_hold=(job["kind"] == JOB_KIND
+                                              and semantic_unsent_defers.counted(status, diagnostics))):
                 break
             if diagnostics.get("jev_wait"):
                 # the quota ran out inside this job: no later job can call Jev,

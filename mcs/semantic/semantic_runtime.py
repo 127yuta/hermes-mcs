@@ -334,17 +334,24 @@ def failure_reason_code(code) -> str:
 def transition_tx(ledger, token: JobToken, action: str,
                   retry_in: float = 300,
                   max_attempts: int = DEFAULT_ATTEMPT_LIMIT, *,
-                  reason_code: str | None = None) -> bool:
+                  reason_code: str | None = None, payload: str | None = None) -> bool:
     """Conditionally transition a semantic row, without committing.
 
     Callers may use this inside the same transaction as result artifacts.
     ``False`` means another generation owns the row; no write is made.
     Every transition writes ``reason_code`` in the same UPDATE, so an
     ordinary one (``None``) clears the cause of an earlier outcome. A value
-    must already be a ``failure_reason_code`` label.
+    must already be a ``failure_reason_code`` label. ``payload`` (defer,
+    retry and failed only) replaces the stored payload in the same fenced
+    UPDATE, for the drain's own bookkeeping of the same input.
     """
     if reason_code is not None and failure_reason_code(reason_code) != reason_code:
         raise ValueError("invalid_job_reason")
+    if payload is not None and (action not in ("defer", "retry", "failed")
+                                or loads_dict(payload) is None):
+        raise ValueError("invalid_job_payload_update")
+    set_payload = ",payload=?" if payload is not None else ""
+    payload_arg = (payload,) if payload is not None else ()
     from inference_version import is_current
     if not is_current(parse_payload({'payload': token.payload_raw})):
         return False
@@ -363,26 +370,26 @@ def transition_tx(ledger, token: JobToken, action: str,
             (reason_code, now, *args))
     elif action == "defer":
         cur = ledger.db.execute(
-            "UPDATE fetch_jobs SET next_try=?,reason_code=?,updated_at=? "
+            "UPDATE fetch_jobs SET next_try=?,reason_code=?,updated_at=?" + set_payload + " "
             "WHERE job_id=? AND kind=? AND project_id=? AND message_id=? "
             "AND state=? AND attempts=? AND " + _PAYLOAD_MATCH + _NO_INTAKE_HOLD,
-            (now + max(0.0, retry_in), reason_code, now, *args))
+            (now + max(0.0, retry_in), reason_code, now, *payload_arg, *args))
     elif action == "retry":
         cur = ledger.db.execute(
             "UPDATE fetch_jobs SET attempts=attempts+1,next_try=?,"
             "state=CASE WHEN attempts+1>=? THEN 'failed' ELSE state END,"
-            "reason_code=?,updated_at=? WHERE job_id=? AND kind=? AND project_id=? "
+            "reason_code=?,updated_at=?" + set_payload + " WHERE job_id=? AND kind=? AND project_id=? "
             "AND message_id=? AND state=? AND attempts=? AND "
             + _PAYLOAD_MATCH + _NO_INTAKE_HOLD,
             (now + max(0.0, retry_in), max(1, int(max_attempts)), reason_code, now,
-             *args))
+             *payload_arg, *args))
     elif action == "failed":
         cur = ledger.db.execute(
-            "UPDATE fetch_jobs SET state='failed',reason_code=?,updated_at=? "
+            "UPDATE fetch_jobs SET state='failed',reason_code=?,updated_at=?" + set_payload + " "
             "WHERE job_id=? AND kind=? AND project_id=? "
             "AND message_id=? AND state=? AND attempts=? AND "
             + _PAYLOAD_MATCH + _NO_INTAKE_HOLD,
-            (reason_code, now, *args))
+            (reason_code, now, *payload_arg, *args))
     else:
         raise ValueError(f"unknown semantic transition: {action}")
     if cur.rowcount == 1:
@@ -397,10 +404,10 @@ def transition_tx(ledger, token: JobToken, action: str,
 def transition(ledger, token: JobToken, action: str,
                retry_in: float = 300,
                max_attempts: int = DEFAULT_ATTEMPT_LIMIT, *,
-               reason_code: str | None = None) -> bool:
+               reason_code: str | None = None, payload: str | None = None) -> bool:
     with ledger.db:
         return transition_tx(ledger, token, action, retry_in, max_attempts,
-                             reason_code=reason_code)
+                             reason_code=reason_code, payload=payload)
 
 
 def job_deadline(scfg: dict, tick_deadline: float) -> float:
