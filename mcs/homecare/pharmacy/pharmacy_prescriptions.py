@@ -398,6 +398,11 @@ def _period_course(line):
     return tuple(_frozen(line.get(field)) for field in ("usage", "line_kind", "timings", "per_day", "direction"))
 
 
+def _period_dose(line):
+    """The normalized dose of one course. Two courses of one product and usage may differ only by it."""
+    return _frozen(line.get("dosage")), (line.get("dose") or "").strip()
+
+
 def _product_compatible(before, current):
     before_code, current_code = before.get("drug_code") or "", current.get("drug_code") or ""
     if before_code and current_code:
@@ -418,8 +423,11 @@ def _same_periods(before, current):
     A positional comparison both drops a confirmation after a harmless move and, worse, can keep it after two drugs
     exchange periods while changing places. Product identity is enough for unique drugs. When one visible product
     occurs in several courses, add the usage identity only for those duplicates; timing or frequency edits of a
-    unique line do not by themselves invalidate a period confirmation. A legacy row gains a product code through
-    its unchanged name, while a change from one known code to another never matches."""
+    unique line do not by themselves invalidate a period confirmation. Among those duplicates a course whose dose
+    still occurs after the edit must keep a line of that dose, so two doses exchanging periods drop the confirmation;
+    only a dose without a counterpart on the other side (a corrected dose) may pair with a different one. A legacy
+    row gains a product code through its unchanged name, while a change from one known code to another never
+    matches."""
     if len(before) != len(current):
         return False
     before_counts = Counter(_period_product(line) for line in before)
@@ -427,12 +435,26 @@ def _same_periods(before, current):
     before_detailed = {_period_product(line) for line in before if before_counts[_period_product(line)] > 1}
     current_detailed = {_period_product(line) for line in current if current_counts[_period_product(line)] > 1}
 
+    def dosed(line):
+        return _period_product(line), _period_course(line), _period_dose(line)
+
+    before_doses = Counter(dosed(line) for line in before)
+    current_doses = Counter(dosed(line) for line in current)
+
     def compatible(pair_before, pair_current):
         if not _product_compatible(pair_before, pair_current) or _period(pair_before) != _period(pair_current):
             return False
         detailed = (_period_product(pair_before) in before_detailed or
                     _period_product(pair_current) in current_detailed)
-        return not detailed or _period_course(pair_before) == _period_course(pair_current)
+        if not detailed:
+            return True
+        if _period_course(pair_before) != _period_course(pair_current):
+            return False
+        if _period_dose(pair_before) == _period_dose(pair_current):
+            return True
+        # A different dose pairs only when neither dose is still matched one-to-one on the other side.
+        return (before_doses[dosed(pair_before)] > current_doses[dosed(pair_before)] and
+                current_doses[dosed(pair_current)] > before_doses[dosed(pair_current)])
 
     matches = [-1] * len(current)
 

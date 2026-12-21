@@ -425,6 +425,30 @@ def test_period_confirmation_distinguishes_repeated_courses_of_one_product(ledge
     assert dropped["period_confirmed_at"] is None and dropped["period_confirmed_by"] is None
 
 
+def test_period_confirmation_distinguishes_doses_of_one_product_and_usage(ledger):
+    """同じ薬・同じ用法で用量だけが違う剤の期間を入れ替えたら確定を外し、期間を変えない量の訂正では保つ。"""
+    db, actor, pid = ledger
+
+    def course(amount, rp_no, started, ended):
+        return _rp_line("合成同一錠", rp_no, amount=amount, drug_code="690000009",
+                        started_on=started, ended_on=ended)
+
+    one = course("1", 1, "2026-12-01", "2026-12-14")
+    two = course("2", 2, "2026-12-15", "2026-12-28")
+    made = rx.create(db, _new(pid, [one, two]), actor=actor)
+    rid = made["prescription_id"]
+    confirmed = rx.confirm_periods(db, rid, expected_version=1, actor=actor, registry=REGISTRY)
+    three = course("3", 2, two["started_on"], two["ended_on"])
+    corrected = rx.update(db, rid, {"lines": [one, three], "prep_groups": [], "mixes": []},
+                          expected_version=confirmed["version"], actor=actor)
+    assert corrected["period_confirmed_at"] == confirmed["period_confirmed_at"]
+    exchanged = [dict(one, started_on=three["started_on"], ended_on=three["ended_on"]),
+                 dict(three, started_on=one["started_on"], ended_on=one["ended_on"])]
+    dropped = rx.update(db, rid, {"lines": exchanged, "prep_groups": [], "mixes": []},
+                        expected_version=corrected["version"], actor=actor)
+    assert dropped["period_confirmed_at"] is None and dropped["period_confirmed_by"] is None
+
+
 # ---- 2.8: update の引継ぎ4通りと stale_client ----
 
 def test_update_carries_groups_requires_both_keys_and_refuses_a_stale_screen(ledger):
