@@ -43,7 +43,55 @@ def _queue():
             "due_by_schedule": 0, "retry_wait": 0, "schedule_unknown": 0,
             "oldest_age_s": None, "oldest_enqueued_at": None,
             "oldest_acquired_at": None, "oldest_acquired_age_s": None,
-            "acquisition_time_unknown": 0, "retired": 0}
+            "acquisition_time_unknown": 0, "retired": 0,
+            "reprocess": 0, "oldest_new_acquired_at": None, "oldest_new_acquired_age_s": None}
+
+
+def _progress_kinds_sql():
+    """The reader-facing result of a post: its summary. A thread's preparation record or other partial
+    output (the retire gate's RETIRE_PROGRESS_KINDS) is no result a reader has, so it never counts."""
+    from semantic_policy import KIND_SUMMARY
+    return "'" + KIND_SUMMARY + "'" if KIND_SUMMARY.replace("_", "").replace(".", "").isalnum() else "NULL"
+
+
+# A notification-free reprocess (semantic_due_selection's _REPROCESS_LAST_SQL) carrying its targets.
+_FLAGGED_SQL = ("json_valid(payload) AND json_type(payload,'$.reprocess_only') IS 'true' "
+                "AND json_type(payload,'$.notification_free') IS 'true' "
+                "AND json_type(payload,'$.targets') IS 'array' AND json_array_length(payload,'$.targets')>0")
+
+
+def _unanalysed_target_sql(kinds):
+    """A target of the enclosing job with no summary yet."""
+    # A size-failure stub (semantic_reprocess's no-claims stub: input_oversize/output_overlong) is a
+    # failed output, not a summary the reader has: its replay stays in the backlog.
+    return (f"NOT EXISTS (SELECT 1 FROM artifacts artifact WHERE artifact.kind IN ({kinds}) "
+            "AND artifact.project_id=fetch_jobs.project_id AND artifact.message_id=+target.value "
+            "AND (CASE WHEN json_valid(artifact.meta) THEN "
+            "COALESCE(json_extract(artifact.meta,'$.output_overlong'),0)=1 "
+            "OR COALESCE(json_extract(artifact.meta,'$.input_oversize'),0)=1 ELSE 0 END)=0)")
+
+
+def _analysed_reprocess_sql():
+    """1 for a notification-free reprocess whose every target already has a summary, else 0 —
+    never NULL, so it can be negated. Such a job refines a result the reader already has, so its wait
+    is no stall. The same flags also mark a first adoption of posts never analysed (initial_adoption);
+    those, and a job with any target still unanalysed, stay in the backlog."""
+    unanalysed = _unanalysed_target_sql(_progress_kinds_sql())
+    return (f"(CASE WHEN NOT ({_FLAGGED_SQL}) THEN 0 "
+            "WHEN EXISTS (SELECT 1 FROM json_each(fetch_jobs.payload,'$.targets') target "
+            f"WHERE {unanalysed}) THEN 0 ELSE 1 END)")
+
+
+def _new_acquired_sql(numeric):
+    """When the post a job still has to analyse for the first time was acquired. A reprocess job is
+    keyed by its thread's parent, so its own row points at the parent: the time is taken from its
+    unanalysed targets instead (a fresh reply under a months-old analysed parent is fresh)."""
+    unanalysed = _unanalysed_target_sql(_progress_kinds_sql())
+    return (f"(CASE WHEN {_FLAGGED_SQL} THEN (SELECT MIN(source.first_seen) "
+            "FROM json_each(fetch_jobs.payload,'$.targets') target JOIN messages source "
+            "ON source.project_id=fetch_jobs.project_id AND source.message_id=+target.value "
+            f"WHERE {unanalysed} AND {numeric('source.first_seen')} AND source.first_seen<=:now) "
+            f"WHEN {numeric('m.first_seen')} AND m.first_seen<=:now THEN m.first_seen END)")
 
 
 def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
@@ -90,6 +138,7 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
     db.create_function("_mcs_progress_cohort", 2, classify, deterministic=True)
     # A retired job carries reason_code; a supported older snapshot (v8) has no such column and
     # no retired jobs, so its count is 0 there instead of losing the whole queue read.
+    analysed = _analysed_reprocess_sql()
     retired = ("SUM(CASE WHEN state='failed' AND kind='semantic'"
                " AND reason_code IS 'semantic_retired' THEN 1 ELSE 0 END)")
     try:
@@ -108,7 +157,10 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
                        AND m.first_seen<=:now THEN m.first_seen END) AS acquired,
               SUM(CASE WHEN state='pending' AND {numeric('m.first_seen')}
                        AND m.first_seen<=:now THEN 1 ELSE 0 END) AS acquired_known,
-              {retired} AS retired
+              {retired} AS retired,
+              SUM(CASE WHEN state='pending' AND {analysed}=1 THEN 1 ELSE 0 END) AS reprocess,
+              MIN(CASE WHEN state='pending' AND {analysed}=0 THEN {_new_acquired_sql(numeric)} END)
+                AS new_acquired
             FROM fetch_jobs LEFT JOIN messages m ON fetch_jobs.state='pending'
               AND m.message_id=fetch_jobs.message_id AND m.project_id=fetch_jobs.project_id
             WHERE {scope} GROUP BY cohort,status
@@ -133,6 +185,10 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
                 slot["oldest_acquired_at"] = row["acquired"]
                 slot["oldest_acquired_age_s"] = None if row["acquired"] is None else now - row["acquired"]
                 slot["acquisition_time_unknown"] = row["count"] - row["acquired_known"]
+                slot["reprocess"] = row["reprocess"] or 0
+                slot["oldest_new_acquired_at"] = row["new_acquired"]
+                slot["oldest_new_acquired_age_s"] = (None if row["new_acquired"] is None
+                                                     else now - row["new_acquired"])
     except sqlite3.Error:
         if callback_error is not None:
             raise callback_error from None

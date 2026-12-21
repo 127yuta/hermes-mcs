@@ -263,6 +263,9 @@ function pipelineWarnings() {
     fmt(time, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
   if (p.collection_state === "failed") {
     out.push(`MCSの取得に失敗しています${p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : ""}。新着は届き次第反映されます。`);
+  } else if (p.collection_state === "rechecking") {
+    const n = Number.isInteger(p.missing_rooms) && p.missing_rooms > 0 ? `${p.missing_rooms}件` : "";
+    out.push(`MCSの一覧から外れた部屋が${n || ""}あり、再確認しています。ほかの部屋は取得できています。`);
   } else if (p.collection_state === "partial") {
     out.push(`MCSの一部の部屋を取得できていません${p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : ""}。`);
   }

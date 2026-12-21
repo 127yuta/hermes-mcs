@@ -362,3 +362,51 @@ def test_pipeline_status_survives_unreadable_analysis(tmp_path, monkeypatch):
         assert status["collection_state"] == "ok"
     finally:
         view.close()
+
+
+def test_pipeline_status_does_not_call_a_reprocess_backlog_a_stall(tmp_path, monkeypatch):
+    """Waiting reprocesses of analysed posts are counted apart; only unanalysed posts make a backlog."""
+    import operational_progress
+
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build)
+    queue = {"pending": 5, "failed": 0, "unknown": 0, "reprocess": 5,
+             "oldest_acquired_age_s": 92 * 86400, "oldest_new_acquired_age_s": None}
+    monkeypatch.setattr(operational_progress, "pipeline_progress",
+                        lambda *a, **k: {"status": "recorded", "enabled": True, "semantic_results_consumed": True,
+                                         "queues": {"arrival": dict(queue, pending=0, reprocess=0,
+                                                                    oldest_acquired_age_s=None),
+                                                    "backfill": dict(queue)}})
+    view = mcs_view.View(snapshot)
+    try:
+        status = local_chat_view._pipeline_status(view)
+        assert status["analysis_state"] == "ok"
+        assert status["analysis_pending"] == 0 and status["analysis_reprocess"] == 5
+        assert status["analysis_oldest_age_s"] is None
+    finally:
+        view.close()
+
+
+def test_pipeline_status_names_a_room_gone_from_mcs_apart_from_a_fetch_gap(tmp_path):
+    """The only "incomplete" room is one gone from MCS's list and still re-checked: not a fetch failure."""
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build, live=True)
+    view = mcs_view.View(snapshot)
+    try:
+        _health(tmp_path, {"run_status": "partial", "collection": "incomplete", "at": 1700000700.0,
+                           "incomplete_projects": [9], "coverage_stalled": [], "frontier_waiting": 1,
+                           "collection_detail": "missing_rooms_rechecking"},
+                stamp=1_700_000_700_000_000_000)
+        status = local_chat_view._pipeline_status(view)
+        assert status["collection_state"] == "rechecking" and status["missing_rooms"] == 1
+        _health(tmp_path, {"run_status": "partial", "collection": "incomplete", "at": 1700001300.0,
+                           "incomplete_projects": [9], "coverage_stalled": [], "frontier_waiting": 1},
+                stamp=1_700_001_300_000_000_000)
+        # A count carried over from an earlier run (a stopped collection) proves no other room was read.
+        assert local_chat_view._pipeline_status(view)["collection_state"] == "partial"
+    finally:
+        view.close()
