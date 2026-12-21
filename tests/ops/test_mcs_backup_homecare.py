@@ -433,7 +433,7 @@ def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch)
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
         "pharmacy_prescription_mixes": 0, "pharmacy_adopted_drugs": 0, "pharmacy_supply_adjustments": 0,
-        "pharmacy_visit_episodes": 0, "pharmacy_episode_events": 0, "pharmacy_work_items": 0, "pharmacy_usage_presets": 22}
+        "pharmacy_visit_episodes": 0, "pharmacy_episode_events": 0, "pharmacy_work_items": 0, "pharmacy_usage_presets": 28}
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
     changed = {**inventory, "counts": {**inventory["counts"], "pharmacy_prescription_mixes": 1}}
     assert not backup_evidence.homecare_inventory_matches(paired, changed)

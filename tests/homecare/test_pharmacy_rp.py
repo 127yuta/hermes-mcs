@@ -231,6 +231,17 @@ def test_the_fields_each_kind_takes_are_saved(ledger):
         ("prn", ""), ("", ""), ("", ""), ("other", "合成の理由")]
 
 
+@pytest.mark.parametrize("route", ["peripheral_iv_drip", "continuous_iv", "epidural"])
+def test_the_routes_added_after_the_pharmacist_review_are_saved_and_named(ledger, route):
+    import pharmacy_copy
+    import pharmacy_rp
+    db, actor, pid = ledger
+    line = drug("合成注射液", 1, form="5", unit="袋", route=route, days=14, kind_source="manual", started_on="2026-12-02")
+    saved = rx.create(db, _new(pid, [line]), actor=actor)
+    assert saved["lines"][0]["route"] == route
+    assert pharmacy_copy._injection(saved["lines"][0]) == [pharmacy_rp.ROUTES[route]]
+
+
 def test_free_text_never_supplies_a_missing_structured_dose(ledger):
     db, actor, pid = ledger
     row = _prn_line("合成錠", 1)

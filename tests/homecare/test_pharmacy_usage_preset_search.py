@@ -77,7 +77,7 @@ def test_master_lookup_preserves_the_official_name_and_keeps_history_out(db, mon
     blank = _read(db, master="1", q="", **params)
     assert blank == _read(db, master="1") == _read(db, master="1", q="　")
     assert blank["master"] == {"edition": master.EDITION, "items": [], "listed": False}
-    assert len(blank["items"]) == 20 and blank["more"] == 2
+    assert len(blank["items"]) == 20 and blank["more"] == 8
     assert all(set(item) == {"number", "text", "reading"} for item in blank["items"])
 
 
@@ -90,3 +90,17 @@ def test_query_limit_and_id_checks_are_identical_for_default_and_explicit_master
             _read(db, **{**mode, **params})
     with pytest.raises(ValueError, match="^not_found$"):
         _read(db, **mode, patient_id="123", rp_index="1")
+
+
+def test_hour_interval_goto_finds_the_official_master_entry():
+    # The preset text "12時間ごと" must surface the official １２時間毎 entry as a candidate;
+    # the user still picks it explicitly (no code is ever assigned by the search).
+    hits = master.search("12時間ごと")
+    assert "1022000000000000" in [hit["code"] for hit in hits]
+    assert master.match_name("１日２回　１２時間毎　服用")["code"] == "1022000000000000"
+    assert master.is_listed("１日２回　１２時間ごと　服用")
+    # Whitespace inside the interval is noise and never hides the official entry,
+    # in either the candidates or the listed check that guards free text.
+    spaced = "1日2回 12時間 毎 服用"
+    assert "1022000000000000" in [hit["code"] for hit in master.search(spaced)]
+    assert master.is_listed(spaced)

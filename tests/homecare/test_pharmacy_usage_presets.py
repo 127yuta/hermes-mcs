@@ -2,15 +2,20 @@
 
 Fully synthetic: a temporary ledger, made-up staff, patients and drug codes, never a real master or patient.
 """
+from contextlib import closing
+from dataclasses import replace
 from datetime import date, timedelta
 import json
+import shutil
 
 import pytest
 
 import homecare_catalog
+import homecare_modules
 import homecare_records as records
 import homecare_store
 import pharmacy_api
+import pharmacy_module
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import historical
 import pharmacy_usage
@@ -20,7 +25,7 @@ from homecare_store import Conflict
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 TODAY = date(2026, 12, 20)
-SEEDED = 22
+SEEDED = 28  # 0025's 22 and 0030's 6
 
 
 @pytest.fixture
@@ -109,6 +114,65 @@ def test_the_first_rows_are_general_usages_valid_as_written_and_made_by_no_one(d
         assert not LEGACY.keys() & presets.get(db, row["preset_id"]).keys()
         assert isinstance(json.loads(row["timings"]), list)
     assert _audits(db, "pharmacy.usage-preset.create") == []
+
+
+ADDED = [(23, "呼吸困難時", "こきゅうこんなんじ", "prn", [], None, None),
+         (24, "嘔気時", "おうきじ", "prn", [], None, None),
+         (25, "不穏時", "ふおんじ", "prn", [], None, None),
+         (26, "1日2回 朝食後と就寝前", "ちょうしょくごとしゅうしんぜん", "regular", ["bedtime", "morning"], 2, None),
+         (27, "12時間ごと", "じゅうにじかんごと", "regular", [], 2, None),
+         (28, "3日ごとに貼り替え", "みっかごとにはりかえ", "topical", [], None, 3)]
+
+
+def _added(db):
+    texts = [text for _number, text, *_rest in ADDED]
+    rows = db.execute("SELECT number, text, reading, line_kind, timings, per_day, interval_days FROM pharmacy_usage_presets "
+                      f"WHERE text IN ({','.join('?' * len(texts))}) AND created_by IS NULL ORDER BY sort_order", texts)
+    return [(*row[:4], json.loads(row[4]), *row[5:]) for row in rows]
+
+
+def test_0030_adds_six_usages_at_their_numbers_after_the_first_rows(db):
+    assert _added(db) == ADDED
+
+
+def _ledger_before_0030(tmp_path):
+    folder = tmp_path / "pharmacy-0029"
+    folder.mkdir()
+    for sql in pharmacy_module.MODULE.migrations.glob("*.sql"):
+        if int(sql.name[:4]) <= 29:
+            shutil.copyfile(sql, folder / sql.name)
+    return [homecare_modules.CORE, replace(pharmacy_module.MODULE, migrations=folder)]
+
+
+def test_0030_moves_a_usage_to_a_free_number_when_the_office_already_uses_its_number(tmp_path):
+    path = tmp_path / "old.db"
+    with closing(homecare_store.connect(path, _ledger_before_0030(tmp_path))) as old:
+        # The office's own preset, removed: its number stays taken.
+        old.execute("INSERT INTO pharmacy_usage_presets(number, text, sort_order, active, created_at, updated_at) "
+                    "VALUES(23, '合成 薬局の用法', 40, 0, 1, 1)")
+        before = [tuple(row) for row in old.execute("SELECT * FROM pharmacy_usage_presets ORDER BY preset_id")]
+    with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
+        after = [tuple(row) for row in db.execute("SELECT * FROM pharmacy_usage_presets ORDER BY preset_id")]
+        assert after[:len(before)] == before, "nothing existing is rewritten"
+        # Only the colliding usage leaves 23-28: it takes the smallest free number outside them (29),
+        # while the other five still take their wished numbers.
+        assert [row[0] for row in _added(db)] == [29, 24, 25, 26, 27, 28]
+        assert [row[1:] for row in _added(db)] == [row[1:] for row in ADDED]
+        added = db.execute("SELECT sort_order FROM pharmacy_usage_presets WHERE preset_id > ? ORDER BY preset_id",
+                           (before[-1][0],))
+        assert [row[0] for row in added] == list(range(41, 47)), "each goes last, after the office's own order"
+
+
+def test_0030_skips_a_taken_fallback_number_too(tmp_path):
+    path = tmp_path / "old.db"
+    with closing(homecare_store.connect(path, _ledger_before_0030(tmp_path))) as old:
+        for number in (23, 29):
+            old.execute("INSERT INTO pharmacy_usage_presets(number, text, sort_order, active, created_at, updated_at) "
+                        "VALUES(?, '合成 薬局の用法', ?, 1, 1, 1)", (number, 40 + number))
+    with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
+        # The first usage cannot take 23 (wished) or 29 (the first free outside 23-28), so it lands on 30;
+        # the others still take their wished numbers.
+        assert [row[0] for row in _added(db)] == [30, 24, 25, 26, 27, 28]
 
 
 def test_the_regular_kind_is_named_naifuku_and_its_key_is_unchanged():
@@ -306,7 +370,7 @@ def test_candidates_match_a_number_kana_reading_or_part_of_the_text(db, presets)
     assert [item["number"] for item in presets.candidates(db, "１２")["items"]] == [12]
     assert presets.candidates(db, "17")["items"] == [], "a removed preset is not offered"
     # kana is the head of the reading, in hiragana or katakana
-    assert [item["number"] for item in presets.candidates(db, "ちょう")["items"]] == [1, 6, 7, 8, 20]
+    assert [item["number"] for item in presets.candidates(db, "ちょう")["items"]] == [1, 6, 7, 8, 20, 26]
     assert [item["number"] for item in presets.candidates(db, "チョウユウ")["items"]] == [7, 8]
     assert presets.candidates(db, "しょくご")["items"] == [], "only the head of the reading"
     # anything else is a part of the text, spacing and width folded
@@ -492,7 +556,7 @@ def test_routes_read_and_write_through_the_same_checks(db, presets):
     found = pharmacy_api.read(db, "usage-candidates", {"q": "", "patient_id": str(patient), "code_system": "demo",
                                                        "drug_code": "D1", "rp_index": "1"}, registry=REGISTRY)
     assert found["items"][0] == {"number": 101, "text": "合成 変更", "reading": "ごうせいあさゆう"}
-    assert len(found["items"]) == 20 and found["more"] == 4
+    assert len(found["items"]) == 20 and found["more"] == SEEDED + 2 - 20
     assert all(item["number"] != 102 for item in found["items"])  # 検索語なしでは並び順の末尾
     assert all(item["text"] != "合成 前回の用法" for item in found["items"])
     with pytest.raises(ValueError, match="bad_request"):
