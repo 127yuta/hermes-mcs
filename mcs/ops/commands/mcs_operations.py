@@ -205,9 +205,11 @@ def _apply_semantic_retire_tx(db, req: dict, now: float) -> tuple[str | None, di
         return "retire_not_pending", {"job_id": row["job_id"]}
     if row["attempts"] != 0:
         return "retire_attempted", {"job_id": row["job_id"]}
-    if (not finite_number(row["created_at"]) or not finite_number(row["updated_at"])
-            or row["updated_at"] != row["created_at"]
-            or now - row["updated_at"] < req["min_age_days"] * 86400):
+    # "Never run" is attempts=0 plus no semantic output for any target (checked
+    # below). updated_at is not used: defers and replay adoption touch it
+    # without running the job. A revived row resets attempts, but any output
+    # its earlier run left for these targets still blocks the retirement.
+    if not finite_number(row["created_at"]) or now - row["created_at"] < req["min_age_days"] * 86400:
         return "retire_age_unverified", {"job_id": row["job_id"]}
     targets = payload.get("targets")
     if not valid_semantic_targets(targets):

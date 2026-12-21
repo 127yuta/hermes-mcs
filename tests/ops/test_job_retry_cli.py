@@ -364,17 +364,43 @@ def test_cli_retirable_lists_content_free_hash_for_old_unstarted_jobs(world, cap
     assert report['jobs'][0]['age_days'] > 30
 
 
-def test_semantic_retire_rejects_reseeded_or_partially_started_job(world):
+def test_semantic_retire_rejects_reseeded_or_partially_started_job(world, capsys):
     ledger, job, payload, cfg = prepare_retirable(world)
-    req = retire_request(world)
-    ledger.db.execute('UPDATE fetch_jobs SET updated_at=created_at+1 WHERE job_id=?', (job,))
-    ledger.db.commit()
-    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_age_unverified'
-    ledger.db.execute('UPDATE fetch_jobs SET updated_at=created_at WHERE job_id=?', (job,))
+    # A revival resets attempts and bumps updated_at; the earlier run's
+    # output for the target is what proves the job already started.
+    ledger.db.execute('UPDATE fetch_jobs SET updated_at=? WHERE job_id=?', (time.time(), job))
     ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) VALUES('semantic_summary',1,42,'{}','{}',1)")
     ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
     req = retire_request(world)
     assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_progress_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_deferred_unrun_job_is_listed_and_retired(world, capsys):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # Defers and replay adoption touch updated_at without running the job.
+    ledger.db.execute('UPDATE fetch_jobs SET updated_at=?,next_try=? WHERE job_id=?',
+                      (time.time(), time.time() + 300, job))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [item['job_id'] for item in report['jobs']] == [job]
+    assert report['jobs'][0]['age_days'] > 30
+    receipt = mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)
+    assert receipt['outcome'] == 'applied'
+    row = ledger.db.execute('SELECT state,attempts,reason_code FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    assert (row['state'], row['attempts'], row['reason_code']) == ('failed', 0, 'semantic_retired')
+
+
+def test_touched_job_with_attempts_is_neither_listed_nor_retired(world, capsys):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    ledger.db.execute('UPDATE fetch_jobs SET attempts=1,updated_at=? WHERE job_id=?', (time.time(), job))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    assert mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)['error'] == 'retire_attempted'
     assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
 
 

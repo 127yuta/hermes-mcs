@@ -144,7 +144,7 @@ def _retirable_jobs(db, min_age_days, limit):
     query = f"""
         SELECT job_id,payload,created_at FROM main.fetch_jobs job
         WHERE kind='semantic' AND state='pending' AND attempts=0
-          AND created_at=updated_at AND created_at<=?
+          AND created_at<=?
           AND typeof(payload)='text' AND octet_length(payload)<=? AND json_valid(payload)
           AND NOT EXISTS ({progress})
         ORDER BY created_at,job_id LIMIT ? OFFSET ?
