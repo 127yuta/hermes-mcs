@@ -163,3 +163,25 @@ def test_consecutive_zero_progress_passes_are_counted_for_health(store, monkeypa
     # the next pass that moves clears it
     assert drain.reprocess_step(store, UNCAPPED)['processed'] == 5
     assert _idle(store) is None
+
+
+def _finish_round(store, cfg=UNCAPPED, limit=8, passes=16):
+    report = {}
+    for _ in range(passes):
+        report = drain.reprocess_step(store, cfg, limit=limit)
+        if report.get('phase') in ('waiting', 'complete'):
+            break
+    return report
+
+
+def test_a_retired_job_is_counted_apart_and_never_blocks_the_round(store):
+    """A retired job's post is neither failed nor waiting: it is closed by a human."""
+    for mid in (1, 2):
+        _save(store, mid)
+    assert drain.reprocess_step(store, UNCAPPED, limit=8)['phase'] == 'verify'
+    _retire_stale_job(store, 1)
+    report = _finish_round(store)
+    assert report['phase'] in ('waiting', 'complete')
+    counts = report['coverage']['counts']
+    assert counts.get('retired') == 1 and 'failed' not in counts
+    assert 'failed' not in report['waiting_reasons']['messages']

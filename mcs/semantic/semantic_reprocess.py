@@ -308,7 +308,8 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
                                 'WHERE kind=? AND project_id=? AND message_id=?',
                                 (_REPROCESS_JOB_MAX_BYTES + 1, JOB_KIND, *key)).fetchone()
         if old is not None and _retired(old):
-            return state, None, []
+            # counted apart, like current_skipped: a human closed this job
+            return (state if state in ('current', 'current_skipped') else 'retired'), None, []
         pl = semantic_store._reprocess_job_payload(ledger, old, *key) if old is not None else {}
         import semantic_intake_hold
         semantic_intake_hold.validate_indexes(ledger.db)
@@ -621,7 +622,8 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
                     'cursor': 0, 'seed_cursor': 0, 'phase': 'seed', 'counts': {}}
     counters = {'current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'pending',
                 'repair_required', 'held', 'failed', 'permission',
-                'scope', 'paused', 'deleted', 'body_unavailable', 'empty_body', 'cap_deferred'}
+                'scope', 'paused', 'deleted', 'body_unavailable', 'empty_body', 'cap_deferred',
+                'retired'}
     if (progress.get('phase') not in ('seed', 'verify', 'verify_patients', 'waiting', 'complete')
             or any(type(progress.get(key)) is not int or not 0 <= progress[key] < 2**63
                    for key in ('cursor', 'upper'))
