@@ -288,6 +288,19 @@ class VisitTasksTest(VisitMapCase):
         with self.assertRaisesRegex(ValueError, "billing_on_hold"):
             self.task(vid, collection="collected")
 
+    def test_a_past_proof_recorded_after_the_current_one_does_not_cover_today_again(self):
+        current = self.proof("2026-06-01")
+        self.review("verified", coverage_id=current["coverage_id"], coverage_version=1, confirmed=True)
+        old = self.proof("2026-01-01", "2026-05-31")
+        self.review("verified", coverage_id=old["coverage_id"], coverage_version=1, confirmed=True)
+
+        def status(day):
+            return self.read("pharmacy/coverage-on", patient=self.a, date=day)["billing"]
+
+        self.assertFalse(status(DAY)["no_claim"])
+        self.assertFalse(status("2026-05-31")["no_claim"])
+        self.assertEqual(status("2026-06-01")["reason"], None)
+
     def test_history_preserves_previous_periods_and_rechecks_changes_and_expiration(self):
         old = self.proof("2026-01-01", "2026-05-31")
         self.review("verified", coverage_id=old["coverage_id"], coverage_version=1, confirmed=True)

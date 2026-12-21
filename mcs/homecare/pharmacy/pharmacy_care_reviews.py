@@ -50,6 +50,15 @@ def _proof_problem(row, day):
     return None
 
 
+def _proof_for_day(rows, day):
+    """The verified period applying to a service day, independent of confirmation order."""
+    proofs = [r for r in rows if r["state"] == "verified" and r["started_on"] <= day]
+    if not proofs:
+        return None
+    covering = [r for r in proofs if not any(r[key] and r[key] < day for key in ("ended_on", "cert_valid_until"))]
+    return max(covering or proofs, key=lambda r: (r["started_on"], r["review_id"]))
+
+
 def flags(rows, day):
     """An open hold covers every unsettled item. Only a reviewed period can release the service day.
 
@@ -60,7 +69,7 @@ def flags(rows, day):
     state = current["state"] if current else "unrecorded"
     reason = state if state in PENDING else None
     if state == "verified":
-        proof = next((r for r in rows if r["state"] == "verified" and r["started_on"] <= day), None)
+        proof = _proof_for_day(rows, day)
         reason = _proof_problem(proof, day) if proof else "outside_period"
     return {"state": state, "revision": rows[0]["review_id"] if rows else 0, "reason": reason,
             "no_claim": bool(reason), "collection_hold": bool(reason)}
