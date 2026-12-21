@@ -136,7 +136,9 @@ def _canonical_readiness(ledger, cfg: dict | None) -> dict:
 
 def _reprocess_cap_report(progress) -> dict:
     """Whether past-post reprocessing is waiting for the next JST day's cap
-    window or for the drain to work down its reprocess backlog."""
+    window or for the drain to work down its reprocess backlog. A backlog
+    wait holds only the bulk walk: active patients' recent posts are still
+    adopted by the priority slice, within the same caps."""
     from inference_version import is_current
     unknown = {'status': 'unverified', 'wait_until': None, 'deferred': None, 'day': None, 'adopted': None,
                'backlog': None}

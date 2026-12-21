@@ -37,8 +37,9 @@ REPROCESS_BULK_RESERVE = 0.3
 # deadline has already run out, so a loop-only check is not cut short.
 REPROCESS_FLOOR_ROW_S = 1.0
 
-# Due reprocess-only jobs waiting in the drain at or above which a pass adopts
-# nothing more. On the production ledger (counted 2026-12-21) the drain finished
+# Due reprocess-only jobs waiting in the drain at or above which the bulk walk
+# adopts nothing more (the priority slice of active patients' recent posts and
+# stubs still does, within the daily and per-patient caps). On the production ledger (counted 2026-12-21) the drain finished
 # 4,002 of them in the last 7 days, about 570 a day, so the queue never holds
 # more than about one day of that work; the daily and per-patient caps alone
 # kept adding to it whatever the drain managed.

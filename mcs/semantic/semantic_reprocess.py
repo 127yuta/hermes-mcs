@@ -547,8 +547,9 @@ def _reprocess_cap_state(progress, now, backlog=None):
     """Mutable per-JST-day adoption counts stored in scheduler progress.
 
     ``backlog`` (due reprocess-only jobs, from _reprocess_backlog) at or above
-    _limits.REPROCESS_BACKLOG_MAX is kept as cap_backlog and stops adoption until the
-    drain brings it below; it is read again on every pass, never waited out.
+    _limits.REPROCESS_BACKLOG_MAX is kept as cap_backlog and stops the bulk walk's
+    adoption until the drain brings it below (the priority slice still adopts);
+    it is read again on every pass, never waited out.
     A new day resets only the counters. A patient over its daily cap is left
     out of the rest of the seed walk, and only its first deferred post is kept
     (cap_resume, one entry per patient). When the walk reaches its end it goes
@@ -876,10 +877,13 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     backlog_full = 'cap_backlog' in cap_state
     wait_until = cap_state.get('cap_wait_until')
     window_wait = type(wait_until) in (int, float) and now < wait_until
-    # A full drain backlog stops the verify walk as well: every outdated post
-    # it met would only wait, and the walk resumes at the same cursor.
-    if (progress['phase'] == 'seed' and window_wait) or backlog_full:
-        progress['remaining_stages'] = ['reprocess_cap_window' if window_wait else 'reprocess_backlog']
+    # A full drain backlog stops only the bulk walk (seed and verify alike: every
+    # outdated post it met would only wait, and it resumes at the same cursor).
+    # The priority slice below keeps adopting active patients' recent posts and
+    # stubs under the same daily and per-patient caps, so a backlog of archived
+    # patients' replays cannot hold back the posts people are reading now.
+    if progress['phase'] == 'seed' and window_wait:
+        progress['remaining_stages'] = ['reprocess_cap_window']
         with _sched_update(ledger) as sched:
             if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
                                               epochs=epochs, version=version, changes=changes):
@@ -958,11 +962,11 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
             priority_planned.append((row, replay))
             cap_state['cap_total'] += 1
             cap_state['cap_patients'][row['project_id']] = patient_count + 1
-    bulk_limit = limit - (priority_limit if priority_planned else 0)
+    bulk_limit = 0 if backlog_full else limit - (priority_limit if priority_planned else 0)
     priority_mids = {row['message_id'] for row, _plan in priority_planned}
 
     resume_filter = cap_state.get('cap_resume_filter')
-    rows = ledger.db.execute(
+    rows = [] if backlog_full else ledger.db.execute(
         _limits.PLAN_ROW_SQL + 'WHERE m.message_id>? AND m.message_id<=? '
         # a resume walk reads only the deferred patients, each from its own post
         + ('AND EXISTS (SELECT 1 FROM json_each(?) r WHERE r.key=CAST(m.project_id AS TEXT) '
@@ -1024,7 +1028,8 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
             progress['cursor'] = row['message_id']
             if progress['phase'] == 'seed':
                 progress['seed_cursor'] = row['message_id']
-        if not cap_stopped and len(planned) == len(rows) and (len(rows) < bulk_limit or progress['cursor'] >= progress['upper']):
+        if (not backlog_full and not cap_stopped and len(planned) == len(rows)
+                and (len(rows) < bulk_limit or progress['cursor'] >= progress['upper'])):
             if progress['phase'] == 'seed':
                 resume = cap_state['cap_resume']
                 if resume:
@@ -1058,11 +1063,13 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
         if priority_reviewed:
             priority_scan['reviewed'] = priority_reviewed
         progress['priority_scan'] = priority_scan
-        progress['remaining_stages'] = ['patient_context', 'rollup', 'karte']
+        progress['remaining_stages'] = (['reprocess_backlog'] if backlog_full
+                                        else ['patient_context', 'rollup', 'karte'])
         sched['inference_reprocess'] = progress
     processed_keys = {(row['project_id'], row['message_id']) for row, _state, _replay in planned}
     processed_keys.update((row['project_id'], row['message_id']) for row, _replay in priority_planned)
-    report = {'status': progress['phase'], 'processed': len(processed_keys), **progress}
+    report = {'status': 'cap_waiting' if backlog_full else progress['phase'],
+              'processed': len(processed_keys), **progress}
     if priority_planned:
         report['priority_processed'] = len(priority_planned)
     return report

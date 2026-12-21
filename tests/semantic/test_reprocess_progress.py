@@ -213,6 +213,40 @@ def test_adoption_waits_while_the_drain_holds_a_full_reprocess_backlog(store, mo
     assert _job(store, 3) is not None
 
 
+def _stale_done(store, mid):
+    """A finished job bound to a foreign execution generation (synthetic)."""
+    row = _job(store, mid)
+    payload = json.loads(row['payload'])
+    payload.update(execution_contract=1, execution_generation='f' * 64)
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET payload=?,state='done' WHERE job_id=?",
+                         (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
+
+
+def test_a_full_backlog_holds_only_the_bulk_walk(store, monkeypatch):
+    """Archived patients' replays filling the drain must not hold back the
+    active patients' recent posts; the caps still apply to them."""
+    for mid in range(1, 7):
+        _save(store, mid)
+    assert drain.reprocess_step(store, UNCAPPED, limit=128)['phase'] == 'verify'
+    monkeypatch.setattr(semantic_reprocess_limits, 'REPROCESS_BACKLOG_MAX', 2)
+    _stale_done(store, 6)   # jobs 1-5 stay pending: a full backlog
+    report = drain.reprocess_step(store, UNCAPPED, limit=4)
+    assert report['status'] == 'cap_waiting' and report['cap_backlog'] == 2
+    assert report['remaining_stages'] == ['reprocess_backlog']
+    assert report['priority_processed'] == 1 and report['processed'] == 1
+    assert _job(store, 6)['state'] == 'pending'
+    # the bulk walk waits at its cursor and its phase
+    assert report['phase'] == 'verify' and report['cursor'] == 0
+    assert _idle(store) is None
+    # a patient already at its daily cap is not adopted while the backlog is full
+    _stale_done(store, 5)
+    capped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
+    report = drain.reprocess_step(store, capped, limit=4)
+    assert report['status'] == 'cap_waiting' and report['processed'] == 0
+    assert _job(store, 5)['state'] == 'done'
+
+
 def test_patient_cap_resumes_only_deferred_patients_from_their_own_posts(store, monkeypatch):
     """No list of deferred post IDs: one position per patient, and the walk back
     reads only those patients, so nobody else is evaluated twice."""
