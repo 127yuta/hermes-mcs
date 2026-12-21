@@ -1131,7 +1131,8 @@ async function checkDisplayGaps() {
       probed.push([url, init?.headers?.["If-None-Match"]]);
       return {ok: true, status: 200, headers: {get: name => name === "ETag" ? '"g.synthetic"' : null},
         json: async () => ({generation_id: "g", generated_at: 1797000000,
-          pipeline: {collection_state: "failed", collected_at: 1797000000, analysis_state: "ok"}})};
+          pipeline: {collection_state: "failed", run_state: "failed", run_at: 1797000700,
+                     collected_at: 1797000000, analysis_state: "ok"}})};
     };
     run('state.pipeline = {collection_state: "ok", analysis_state: "ok"}; snapshotNote()');
     assert.equal(byId("pipeline-band").hidden, true);
@@ -1143,6 +1144,18 @@ async function checkDisplayGaps() {
     await run("checkSnapshotGeneration()");
     assert.deepEqual(probed.map(([url]) => url), ["api/generation?", "api/generation?"], "only the probe was read");
     assert.equal(probed[1][1], '"g.synthetic"', "the next probe sends the shown generation's validator");
+    const patientsAnswer = runAt => ({ok: true, status: 200, headers: {get: () => null}, json: async () => ({
+      snapshot: {generation_id: "g", generated_at: 1797000000},
+      pipeline: {collection_state: "ok", run_state: "ok", run_at: runAt, collected_at: 1797000000, analysis_state: "ok"},
+      items: []})});
+    sandbox.fetch = async () => patientsAnswer(1797000000);
+    await run('api("patients")');
+    assert.equal(run("state.pipeline.collection_state"), "failed", "a late older list reply does not erase the failure");
+    assert.equal(byId("pipeline-band").hidden, false);
+    sandbox.fetch = async () => patientsAnswer(1797000800);
+    await run('api("patients")');
+    assert.equal(run("state.pipeline.collection_state"), "ok", "a newer recovery in the same generation still reaches the page");
+    assert.equal(byId("pipeline-band").hidden, true);
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
   // A newer generation held back while the reader is in older posts: a later failed collection still

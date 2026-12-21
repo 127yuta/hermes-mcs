@@ -221,9 +221,19 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   if (typeof hc !== "undefined") hc.snapshotReady = true;
   if (Array.isArray(data.warnings)) state.snapshotWarnings = data.warnings;
   // The collection/analysis freshness the answer carries belongs to its snapshot generation.
-  if (data.pipeline && typeof data.pipeline === "object") state.pipeline = data.pipeline;
+  // A slow reply may have been built before the collector's newer health record reached the page.
+  // Never let it erase a newer run already learned from the probe; the probe's 304 is correct then.
+  if (data.pipeline && typeof data.pipeline === "object" && !pipelineSuperseded(data.pipeline, state.pipeline)) {
+    state.pipeline = data.pipeline;
+  }
   snapshotNote();
   return data;
+}
+function pipelineSuperseded(incoming, current) {
+  if (!current || typeof current !== "object") return false;
+  const before = Number.isFinite(incoming.run_at) ? incoming.run_at : null;
+  const known = Number.isFinite(current.run_at) ? current.run_at : null;
+  return known != null && (before == null || before < known);
 }
 const errorTexts = {
   snapshot_unavailable: "保存データを読み込めません。少し待ってからもう一度お試しください。",
