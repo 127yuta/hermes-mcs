@@ -202,6 +202,34 @@ def test_patients_and_chats_carry_pipeline_metadata(tmp_path):
         view.close()
 
 
+def test_pipeline_status_does_not_keep_an_interrupted_read(tmp_path, monkeypatch):
+    """A read stopped at its deadline answers unknown once; the next request of the same generation reads again."""
+    import sqlite3
+    import operational_progress
+
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build)
+    calm = {"pending": 0, "failed": 0, "unknown": 0, "oldest_acquired_age_s": None}
+    answers = [sqlite3.OperationalError("interrupted"),
+               {"status": "recorded", "enabled": True, "queues": {"arrival": dict(calm), "backfill": dict(calm)}}]
+
+    def progress(*args, **kwargs):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(operational_progress, "pipeline_progress", progress)
+    view = mcs_view.View(snapshot)
+    try:
+        assert local_chat_view._pipeline_status(view)["analysis_state"] == "unknown"
+        assert local_chat_view._pipeline_status(view)["analysis_state"] == "ok"
+        assert not answers
+    finally:
+        view.close()
+
+
 def test_pipeline_status_survives_unreadable_analysis(tmp_path, monkeypatch):
     """A queue read that fails degrades to unknown, never to a fabricated fault."""
     def build(db):

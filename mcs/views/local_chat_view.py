@@ -518,7 +518,8 @@ def _pipeline_status(view):
     the analysis queues come from this immutable snapshot and are cached per generation. The
     collection state comes from the collector's health record, which a failed run still updates
     without publishing a snapshot, so it is cached per generation and health record. Anything
-    unreadable degrades to "unknown", which the screen treats as no information rather than as a fault.
+    unreadable degrades to "unknown", which the screen treats as no information rather than as a fault;
+    a failed or deadline-interrupted read is never kept, so a later request reads again.
     """
     gen = _generation_id(view)
     key = ("pipeline-status", _health_signature())
@@ -526,7 +527,20 @@ def _pipeline_status(view):
     if cached is not _MISSING:
         return cached
     health = _collector_health() if key[1] is not None else None
-    result = dict(generation_store.get_or_set(gen, "pipeline-snapshot-v2", lambda: _snapshot_pipeline(view)))
+    base = generation_store.get(gen, "pipeline-snapshot-v2", _MISSING)
+    if base is _MISSING:
+        base, complete = _snapshot_pipeline(view)
+        if not complete:
+            # An interrupted (deadline) or failed read is answered as unknown but never kept,
+            # so a later request of the same generation reads again.
+            return _collection_state(dict(base), health)
+        base = generation_store.set(gen, "pipeline-snapshot-v2", base)
+    result = _collection_state(dict(base), health)
+    return generation_store.set_bounded(gen, key, result, group="pipeline-status", limit=4)
+
+
+def _collection_state(result, health):
+    """Overlay the collector's newer health record on the snapshot's part and decide the collection state."""
     snapshot_run_at = result["run_at"]
     if health is not None and (snapshot_run_at is None or (health["run_at"] or 0) >= snapshot_run_at):
         # The newer record of the same collector decides; the data times stay those of the snapshot.
@@ -540,11 +554,13 @@ def _pipeline_status(view):
         result["collection_state"] = "partial"
     elif collection == "ok" or result["collected_at"] is not None:
         result["collection_state"] = "ok"
-    return generation_store.set_bounded(gen, key, result, group="pipeline-status", limit=4)
+    return result
 
 
 def _snapshot_pipeline(view):
-    """The snapshot's own part of the status: data times, room fetch states, last recorded run, analysis queues."""
+    """``(status, complete)``: the snapshot's own part of the status (data times, room fetch states, last
+    recorded run, analysis queues); ``complete`` is False when a read failed or was interrupted."""
+    complete = True
     now = view.meta["generated_at"]
     result = {"observed_at": now, "collected_at": None, "collection_state": "unknown",
               "incomplete_rooms": 0, "run_at": None, "run_state": "unknown",
@@ -569,7 +585,7 @@ def _snapshot_pipeline(view):
             result["run_state"] = run[0] if type(run[0]) is str and len(run[0]) <= 32 else "unknown"
             result["run_at"] = _finite_time(run[1])
     except (sqlite3.Error, ValueError, TypeError, KeyError):
-        pass
+        complete = False
     try:
         cfg = _settings()[0]
         if cfg is not None:
@@ -595,8 +611,8 @@ def _snapshot_pipeline(view):
                 else:
                     result["analysis_state"] = "ok"
     except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError):
-        pass
-    return result
+        complete = False
+    return result, complete
 
 
 def _signal_counts(view):
