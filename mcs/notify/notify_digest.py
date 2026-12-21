@@ -720,23 +720,30 @@ def _homecare_notice_lines(cfg, flt, actor):
             return None
         staff_id = details[0]
 
+    failed = []
+
     def query(hc):
         import homecare_catalog
         import homecare_notices
         registry = homecare_catalog.registry(homecare_catalog.configured(cfg))
         today = datetime.now(JST).date().isoformat()
-        return homecare_notices.counts(hc, registry, today, staff_id=staff_id)
+        return homecare_notices.counts(hc, registry, today, staff_id=staff_id, unavailable=failed)
 
     counted, state = notify_homecare.read_with_state(query)
     if state == "missing":
         return None  # an installation without the ledger shows nothing
     if state != "ok" or counted is None:
         return ["・台帳のお知らせ: 取得できませんでした"]
-    if not counted:
-        return None  # every rule at zero: no section at all
     weight = {"high": 0, "normal": 1}
     counted = sorted(counted, key=lambda row: (weight.get(row["priority"], 2), row["rule"]))
-    return [f"・{row['label']} {row['count']}件" for row in counted]
+    lines = [f"・{row['label']} {row['count']}件" for row in counted]
+    if failed:
+        # A partial count is not a count: the digest says which part never arrived.
+        labels = "・".join(sorted({row["label"] for row in failed}))
+        lines.append(f"・{labels}のお知らせ: 取得できませんでした")
+    if not lines:
+        return None  # every rule at zero: no section at all
+    return lines
 
 
 def _rx_period_lines(latest, ok, room, archived, today, ahead) -> list:
