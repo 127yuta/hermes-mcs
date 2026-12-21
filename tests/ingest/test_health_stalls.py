@@ -234,8 +234,9 @@ def test_real_derive_error_still_reports_stage_errors(db):
     assert health["overall"] == "degraded"
 
 
-def test_deferred_only_errors_do_not_report_stage_errors(db):
-    result = {"errors": ["deadline_deferred: rollup_scan"], "notify": {}}
+@pytest.mark.parametrize("error", ["deadline_deferred: rollup_scan", "cmd_int_drain_deadline"])
+def test_deferred_only_errors_do_not_report_stage_errors(db, error):
+    result = {"errors": [error], "notify": {}}
     health = health_report.build_health(db.db, result, "ok", cfg=SLACK)
     assert "stage_errors" not in health["state_reasons"]
 

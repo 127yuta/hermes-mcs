@@ -104,8 +104,10 @@ _CODES = {
     **dict.fromkeys(("rate_limited", "rate_limit"), "rate_limit"),
     **dict.fromkeys(("deadline_exceeded", "timeout", "worker_timeout", "budget_exhausted"),
                     "deadline"),
-    # a designed queue wait that heals itself next pass, not a fault
-    **dict.fromkeys(("deadline_deferred", "semantic_repair_deferred"), "deferred"),
+    # a designed queue wait that heals itself next pass, not a fault; the
+    # command drain leaves the commands it had no time for in the spool
+    **dict.fromkeys(("deadline_deferred", "semantic_repair_deferred", "cmd_int_drain_deadline"),
+                    "deferred"),
     "rollup_source_changed": "reevaluate",
     **dict.fromkeys(("http_error", "network_error", "connection_error", "worker_failed"),
                     "network"),
