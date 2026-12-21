@@ -708,9 +708,23 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
             out.append(f"{label} {_line_text(removed)}")
     # Unmatched members have no previous index. Never infer a pairing from a shared mix or group number.
     identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
+    # A line with an exact twin on its own side pairs interchangeably: which twin was chosen is arbitrary,
+    # so membership built on such a pairing is never certain. The line-level diff is unaffected because
+    # identical lines read the same either way; the uncertainty belongs to groups only. A pair shares the
+    # uncertainty of either side, one step — the matching never chains further.
+    twin_before = {i for i, line in enumerate(before)
+                   if any(k != i and exact(line, before[k]) for k in range(len(before)))}
+    twin_after = {j for j, line in enumerate(after)
+                  if any(k != j and exact(line, after[k]) for k in range(len(after)))}
+    member_uncertain_before = uncertain_before | twin_before
+    member_uncertain_after = uncertain_after | twin_after
+    for j, i in enumerate(partner):
+        if i is not None and (i in twin_before or j in twin_after):
+            member_uncertain_before.add(i)
+            member_uncertain_after.add(j)
     if previous_groups or current_groups:
-        prior_groups = _prep_diff_groups(before, previous_groups, range(len(before)), uncertain_before)
-        present_groups = _prep_diff_groups(after, current_groups, identities, uncertain_after)
+        prior_groups = _prep_diff_groups(before, previous_groups, range(len(before)), member_uncertain_before)
+        present_groups = _prep_diff_groups(after, current_groups, identities, member_uncertain_after)
         out.extend(_prep_changes(prior_groups, present_groups))
     if previous_mixes or current_mixes:
         prior = _mix_groups(before, previous_mixes, range(len(before)), uncertain_before)

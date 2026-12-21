@@ -767,6 +767,25 @@ def test_course_prep_group_heads_always_show_the_kind(monkeypatch):
     assert addition.startswith("今回の粉砕2［合成包］")
 
 
+def test_course_prep_groups_with_identical_twin_lines_are_never_settled(monkeypatch):
+    # Two lines identical in every compared field pair interchangeably. When the line outside the
+    # pack is the one removed, which twin remains is unknowable — the pack reads as uncertain,
+    # never as a settled removal and addition (Devin Review on #1250).
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    lines = [_line("合成薬A"), _line("合成薬A")]
+    old = {"lines": lines, "prep_groups": [_pack([2], timings=["morning"])], "mixes": []}
+    new = {"lines": [_line("合成薬A")], "prep_groups": [_pack([1], timings=["morning"])], "mixes": []}
+    rows = [row for row in copying.compare_course(old, new) if "一包化" in row]
+    assert len(rows) == 2 and all("（対応未確定）" in row for row in rows), rows
+    # Without twins the same shapes pair exactly: nothing is reported at all.
+    distinct_old = {"lines": [_line("合成薬A"), _line("合成薬B"), _line("合成薬C")],
+                    "prep_groups": [_pack([2], timings=["morning"])], "mixes": []}
+    distinct_new = {"lines": [_line("合成薬B"), _line("合成薬C")],
+                    "prep_groups": [_pack([1], timings=["morning"])], "mixes": []}
+    rows = [row for row in copying.compare_course(distinct_old, distinct_new) if "一包化" in row]
+    assert rows == [], rows
+
+
 def test_prep_diff_groups_marks_uncertain_members():
     # A group whose member pairing is unresolved says so instead of reading as settled.
     rows = [_line("合成薬A"), _line("合成薬B")]
