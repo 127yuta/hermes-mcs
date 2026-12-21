@@ -18317,6 +18317,10 @@ async function checkSeriesReassignment() {
 // The member's login list, the revoke-all result and the administrator's audit log, all on synthetic records.
 async function checkStaffVisitAssignments() {
   await checkSeriesReassignment();
+  const privateProfile = content(sandbox.staffProfile({staff_id: 18}, false));
+  assert.match(privateProfile, /本人と管理者/);
+  assert.doesNotMatch(privateProfile, /未登録/);
+  assert.match(content(sandbox.staffProfile({staff_id: 18, tailscale_login: null}, false)), /未登録/);
   const workspace = vm.runInContext("hc", sandbox);
   const saved = {actor: workspace.actor, api: sandbox.api, review: sandbox.reviewAction, csrfPost: sandbox.csrfPost};
   const member = {staff_id: 18, name: "合成職員", active: true, admin: false, version: 2, tailscale_login: ""};

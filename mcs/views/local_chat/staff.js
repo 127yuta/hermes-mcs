@@ -254,7 +254,12 @@ function staffEntry(person, manage, refresh, initial) {
 }
 
 function staffProfile(person, manage, reload) {
-  const profile = el("div", null, "staff-profile", el("p", `Tailscale のログイン名　${person.tailscale_login || "未登録"}`));
+  const profile = el("div", null, "staff-profile");
+  if (person.tailscale_login === undefined) {
+    profile.append(el("p", "ログイン名は本人と管理者だけが確認できます。", "hc-quiet"));
+  } else {
+    profile.append(el("p", `Tailscale のログイン名　${person.tailscale_login || "未登録"}`));
+  }
   if (manage) {
     const edit = adder("職員情報を編集", () => staffForm(person, reload));
     profile.append(edit.button, edit.area);

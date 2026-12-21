@@ -45,6 +45,19 @@ def one_param(params, name, default=None):
     return values[0]
 
 
+def body_length(handler, limit):
+    """Accept only a bounded ASCII decimal length for a JSON write or file upload."""
+    raw = handler.headers.get("Content-Length", "")
+    if not raw.isascii() or not raw.isdigit():
+        handler._send(411)
+        return None
+    # No upload uses more than ten digits. Never pass an unbounded header to int().
+    if len(raw) > 10 or int(raw) > limit:
+        handler._send(413)
+        return None
+    return int(raw)
+
+
 # The publisher's success marker beside the published copy (maintenance.SNAPSHOT_SIG_NAME). Its
 # ``published_at`` is only written by a successful publish and kept by a failed retry.
 PUBLISH_MARKER = ".publish-sig.json"
@@ -1304,6 +1317,9 @@ def handle(handler, method, route, query=None, body=None):
         handler._json(409, homecare_api.error_body(exc))
     except ValueError as exc:
         _failed(handler, method, route, subject, "rejected")
+        if route in ("file", "file.withdraw") and str(exc) == "project_not_allowed":
+            # The browser must not be able to distinguish hidden files from absent ones.
+            exc = ValueError("not_found")
         handler._json(400, homecare_api.error_body(exc))
     except OverflowError:
         # An id beyond SQLite's integer range names no record.

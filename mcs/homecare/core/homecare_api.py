@@ -726,8 +726,14 @@ def _read_meta(db, params, ctx):
 
 
 def _read_staff(db, params, ctx):
+    # The resident server replaces actor with the authenticated session member.
+    # A local operator needs the complete register to set up the first login.
+    actor = _opt_int(params, "actor")
+    manage = actor is None or records.actor_is_admin(db, actor)
     items = records.staff_list(db)
     for row in items:
+        if not manage and row["staff_id"] != actor:
+            row.pop("tailscale_login", None)
         row["identities"] = homecare_identities.identities_of(db, row["staff_id"])
         row["duties"] = homecare_duties.duties_of(db, row["staff_id"])
     return {"items": items}

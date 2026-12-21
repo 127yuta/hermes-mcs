@@ -1499,15 +1499,14 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def _read_json(self, limit=MAX_BODY):
         """The JSON request body, or ``_NO_BODY`` once a refusal was sent."""
-        length = self.headers.get("Content-Length", "")
-        if not length.isdigit():
-            self._send(411)
-            return _NO_BODY
-        if int(length) > limit:
-            self._send(413)
+        length = hc.body_length(self, limit)
+        if length is None:
             return _NO_BODY
         try:
-            return strict_json(self.rfile.read(int(length)) or b"null")
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ValueError("bad_request")
+            return strict_json(raw or b"null")
         except (ValueError, RecursionError):
             self._error(400, "bad_request")
             return _NO_BODY

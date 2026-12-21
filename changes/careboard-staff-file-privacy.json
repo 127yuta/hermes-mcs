@@ -1,0 +1,7 @@
+{
+  "category": "security",
+  "title": "職員一覧でほかの職員のログイン名を保護",
+  "summary": "職員認証を使うケアボードでは、ログイン名を確認できるのは本人と管理者に限ります。部屋を指定した起動では、範囲外の患者ファイルと存在しないファイルに同じ応答を返します。書き込みのデータ長が不正な場合も、接続エラーにせず処理を断ります。",
+  "upgrade": "追加操作は不要です。手動起動で管理者が初回のログイン名を登録する手順は変わりません。",
+  "refs": ["mcs/homecare/core/homecare_api.py", "mcs/ops/local_chat/local_chat_homecare.py", "mcs/views/local_chat/staff.js"]
+}
