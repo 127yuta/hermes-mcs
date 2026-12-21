@@ -1,3 +1,37 @@
+/* The saved map and its download controls are independent of edits to the office form. */
+.map-download { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; container-type: inline-size; }
+.map-download p, .map-download .hc-field { margin: 0; }
+.map-download :is(button, input, summary) { min-height: 44px; max-width: 100%; white-space: normal; }
+.map-download :is(.map-radius, progress, .map-installed, .map-history-rows) { font-variant-numeric: tabular-nums; }
+.map-installed, .map-center, .map-download-form, .map-download-state {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px;
+}
+.map-installed > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.map-installed > div > span { font-size: var(--fs-sm); color: var(--ink-2); }
+.map-download-form { align-items: end; }
+.map-download-form .hc-field { min-width: 0; width: 11rem; }
+.map-download .map-radius { font-size: max(1rem, 16px); }
+.map-progress { width: 100%; accent-color: var(--accent); }
+.map-download-state p:empty, .map-preview:empty { display: none; }
+.map-preview { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.map-credit { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: var(--fs-sm); color: var(--ink-2); }
+.map-credit a { color: var(--accent-ink); text-underline-offset: .18em; }
+.map-history { border-top: 1px solid var(--line); }
+.map-history summary { color: var(--accent-ink); font-weight: 600; cursor: pointer; padding-block: 10px; }
+.map-history-rows { margin: 0; padding: 0; list-style: none; }
+.map-history-rows li { padding-block: 9px; display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: 4px 12px; }
+.map-history-rows li + li { border-top: 1px solid var(--line); }
+.map-history-rows li div { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.map-history-rows li :is(span, small) { font-size: var(--fs-sm); color: var(--ink-2); }
+.map-history-rows li small { grid-column: 2; color: var(--warn-ink); }
+@container (max-width: 26rem) {
+  .map-download-form { gap: 8px; }
+  .map-download-form .hc-field { flex: 1 0 8rem; }
+  .map-download-form .button-primary { order: 1; width: 100%; }
+  .map-history-rows li { grid-template-columns: minmax(0, 1fr); }
+  .map-history-rows li small { grid-column: 1; }
+}
+
 /* Keep the visit list available while the authenticated, day-specific panel is closed. */
 .visit-map-panel {
   grid-column: 1 / -1;

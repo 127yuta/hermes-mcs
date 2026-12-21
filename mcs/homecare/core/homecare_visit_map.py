@@ -1,5 +1,6 @@
 """訪問日の入居先と閲覧範囲から、地図・ルート共通の訪問先と確認済み地点を作る。"""
 from collections import defaultdict
+from contextlib import nullcontext
 import hashlib
 import json
 import time
@@ -226,6 +227,23 @@ def _save(db, settings, item, body, allowed):
     return {"ok": True}
 
 
+def routing(db, ctx, actor):
+    """An explicitly configured private graph remains authoritative for the route."""
+    if ctx.map_downloads is None:
+        return nullcontext((ctx.route_settings, None))
+    require_access(db, ctx.registry, actor)
+    return ctx.map_downloads.files.routing(db, ctx.route_settings)
+
+
+def background(db, body, op, ctx):
+    """Return only public map lines, never names or appointment data, for one private viewport."""
+    if ctx.map_downloads is None or set(body) != {"actor", "generation", "bounds"}:
+        raise ValueError("bad_request")
+    with store.read_snapshot(db):
+        require_access(db, ctx.registry, body.get("actor"))
+        return ctx.map_downloads.files.drawing(db, body.get("generation"), body.get("bounds"))
+
+
 def handle(db, body, op, ctx):
     """Every view, detail and change reauthorizes in the same transaction as its minimal audit."""
     day, actor = body.get("date"), body.get("actor")
@@ -234,7 +252,10 @@ def handle(db, body, op, ctx):
                         patient_scope=body.get("patient_scope", "all"), staff_id=body.get("staff"),
                         population=body.get("population", "visits"))
         if op == "route.map":
-            result = _overview(db, ctx.registry, ctx.route_settings, items)
+            with routing(db, ctx, actor) as (settings, display):
+                result = _overview(db, ctx.registry, settings, items)
+                if display:
+                    result["background"] = display
             record = {"places": len(items)}
         else:
             key = body.get("target")

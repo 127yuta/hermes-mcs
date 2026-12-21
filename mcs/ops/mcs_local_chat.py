@@ -47,6 +47,7 @@ import local_chat_vocabulary
 import periodic_summary_view
 import homecare_api
 import homecare_catalog
+import homecare_map_downloads
 import homecare_route
 import homecare_store
 
@@ -723,6 +724,8 @@ class ChatServer(ThreadingHTTPServer):
         # None is the catalog's default list; main() passes the configured list or the --homecare-module override.
         self.homecare_registry = homecare_catalog.registry(homecare_catalog.configured(None) if modules is None else modules)
         self.route_settings = route_settings
+        self.map_downloads = (homecare_map_downloads.MapDownloads(self.homecare, self.homecare_registry)
+                              if self.homecare is not None and not read_only else None)
         self.cmd_int = None if cmd_int is None else Path(cmd_int)
         self.command_inbox = None if command_inbox is None else Path(command_inbox)
         self.live_ledger = None if live_ledger is None else Path(live_ledger)
@@ -891,6 +894,8 @@ class ChatServer(ThreadingHTTPServer):
         super().finish_request(request, client_address)
 
     def server_close(self):
+        if getattr(self, "map_downloads", None):
+            self.map_downloads.close()
         self.stop_service_thread()
         super().server_close()
         if self.socket_path is not None and self._socket_identity is not None:

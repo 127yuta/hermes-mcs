@@ -299,6 +299,7 @@ async function showOfficeSettings() {
       control.setCustomValidity?.("");
     }
     resetGuard.compare();
+    mapSettings?.sync();
     actions.message.textContent = "";
   };
 
@@ -353,6 +354,9 @@ async function showOfficeSettings() {
     sections.unshift(card("ローカルAI", [el("p", "稼働状況の確認・モデル切替・性能比較", "hc-quiet"), models]));
   }
   if (canManageStampOperators()) sections.unshift(stampOperatorSettings(current));
+  const mapSettings = isAdmin && hc.actor && hc.officeWide && hc.visitMap && !hc.readOnly &&
+    controls.has("core.office.lat") && controls.has("core.office.lon") ? mapDownloadSettings(current, controls) : null;
+  if (mapSettings) sections.unshift(mapSettings.box);
   hcMain(officePage("settings", ...sections));
   return reload;
 }
