@@ -291,7 +291,24 @@ async function batchStep(status, label, task) {
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
 let reviewSequence = 0;
-function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null}) {
+// A review decides about the content it was opened from. Opened from the header, a drawer or another dialog, it
+// does not depend on the page behind it.
+function reviewOwner() {
+  const page = typeof hc === "undefined" ? null : hc.page, focus = document.activeElement;
+  return focus && focus !== document.body && !page?.contains(focus) ? null : page;
+}
+// Once that content is gone, accepting could change nothing: close the review and say so.
+function watchReviewOwner(owner, dialog) {
+  if (!owner?.isConnected || typeof MutationObserver === "undefined") return null;
+  const observer = new MutationObserver(() => {
+    if (owner.isConnected || !dialog.open) return;
+    dialog.close();
+    if (!closingSession && hc.page?.isConnected) showNotice("画面を閉じたため、保存を中止しました。");
+  });
+  observer.observe(document.body, {childList: true, subtree: true});
+  return observer;
+}
+function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null, owner = reviewOwner()}) {
   const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
   // The dialog names refused fields in its own summary, never in the browser's bubble.
@@ -359,8 +376,9 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     };
     dialog.showModal();
     const viewport = fitReviewViewport(dialog);
-    const observer = fitReview(details, header, evidence);
+    const observer = fitReview(details, header, evidence), watch = watchReviewOwner(owner, dialog);
     dialog.onclose = () => {
+      watch?.disconnect();
       viewport?.abort();
       observer.disconnect();
       dialog.remove();
@@ -526,25 +544,6 @@ function itemRow(item, {title = "", reason = "", time = null, badges = [], place
     row.onkeydown = event => {if (event.target === row && (event.key === "Enter" || event.key === " ")) {event.preventDefault(); open(event);}};
   }
   return row;
-}
-// The right-hand detail of one item. Missing or unfetched fields are said as such; nothing is invented.
-function itemDetail(item, {title = "詳細", rows = [], evidence = [], actions = [], note = ""} = {}) {
-  const box = el("section", null, "item-detail");
-  box.append(el("h2", title));
-  const pairs = [];
-  if (item?.patient_name) pairs.push(["患者", item.patient_name]);
-  if (item?.project_id != null) pairs.push(["MCS ID", item.project_id]);
-  pairs.push(...rows);
-  box.append(kv(pairs));
-  if (item?.reason) box.append(el("p", item.reason, "item-detail-reason"));
-  for (const line of evidence) {
-    const quote = el("blockquote", line.text || line);
-    if (line.source) quote.append(el("small", line.source));
-    box.append(quote);
-  }
-  if (!evidence.length && note) box.append(el("p", note, "state-note"));
-  if (actions.length) {const tools = el("div", null, "item-actions"); tools.append(...actions); box.append(tools);}
-  return box;
 }
 // A native disabled button loses keyboard focus while the read is in flight.
 // Keep it focusable and reject a second activation until the request finishes.
