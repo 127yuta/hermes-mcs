@@ -11,7 +11,7 @@ import attachment_ocr_ack
 import followup_queue
 import homecare_links
 import homecare_rounds
-import homecare_visits
+import homecare_schedule
 import mcs_queries
 import notify_homecare
 import self_identity
@@ -119,7 +119,7 @@ def _visit_rows(day, *, mcs_db=None):
                 continue
             for visit in round_.get("visits") or []:
                 add(visit)
-        for visit in homecare_visits.for_day(hc, day):
+        for visit in homecare_schedule.visits_for_day(hc, day):
             add(visit)
         rows.sort(key=lambda row: (row["visit_time"] == "時刻未定", row["visit_time"]))
         return rows

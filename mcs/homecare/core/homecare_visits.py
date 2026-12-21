@@ -8,7 +8,6 @@ from datetime import date, datetime, timedelta
 from homecare_records import (InvalidFields, calendar_date, clock_minutes, clock_time, get, qualifications, require_actor,
                               require_write_target, text_field, unknown_fields)
 from site_time import JST
-import homecare_absences
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
 
@@ -360,17 +359,14 @@ def _day(value):
 
 
 def for_day(db, visit_date):
-    """Every visit on one date, in time order, with the patient's name, place, caution note and absence."""
+    """Every visit on one date, in time order, with the patient's name, place and caution note.
+
+    homecare_schedule.visits_for_day adds the patient's absence: absences cancel visits, so they import this module."""
     day = _day(visit_date)
-    rows = [dict(row) for row in db.execute(
+    return [dict(row) for row in db.execute(
         "SELECT v.*, s.name AS staff_name, p.name AS patient_name, p.address, p.residence, p.caution_note "
         "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) WHERE v.visit_date=? "
         f"ORDER BY {_IN_DAY}", (day,))]
-    absences = homecare_absences.active_on(db, day, [row["patient_id"] for row in rows])
-    for row in rows:
-        absence = absences.get(row["patient_id"])
-        row["absence_kind"] = None if absence is None else absence["kind"]
-    return rows
 
 
 def week(db, first_day, *, days=7, patients=None):

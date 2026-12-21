@@ -532,7 +532,7 @@ def _read_visits(db, params, ctx):
     if params.get("date"):
         if visit_id is not None or "on" in params:
             raise ValueError("bad_request")
-        items = visits.for_day(db, params["date"])
+        items = homecare_schedule.visits_for_day(db, params["date"])
         return {"items": _day_cards(db, items, params["date"], ctx, schedule=False)}
     patient_id = _id(params.get("patient"))
     conditions = homecare_conditions.primary_of(db, [patient_id])

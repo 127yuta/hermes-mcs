@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+import homecare_absences
 import homecare_availability
 import homecare_facilities as facilities
 import homecare_links as links
@@ -136,9 +137,19 @@ def events_for_day(db, day):
         "WHERE event_date=? ORDER BY all_day DESC,start_time,event_id", (day,))]
 
 
+def visits_for_day(db, day):
+    """One day's visits in time order, each with the kind of the patient's absence that day, if any."""
+    rows = homecare_visits.for_day(db, day)
+    absences = homecare_absences.active_on(db, day, [row["patient_id"] for row in rows])
+    for row in rows:
+        absence = absences.get(row["patient_id"])
+        row["absence_kind"] = None if absence is None else absence["kind"]
+    return rows
+
+
 def for_day(db, day):
     """Visits and staff events of one day; the screen merges them with the day's rounds by time."""
-    return {"visits": homecare_visits.for_day(db, day), "events": events_for_day(db, day)}
+    return {"visits": visits_for_day(db, day), "events": events_for_day(db, day)}
 
 
 def _blocks(registry, event_row, start_time, minutes=None):
