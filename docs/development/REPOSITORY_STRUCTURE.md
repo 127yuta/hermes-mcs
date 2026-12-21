@@ -115,6 +115,12 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 - 表示用のバイタルは`clinical_display`、登録情報のprojectionは`registered_data`が正本です。表示limitでcoverageや全体件数を変えません。
 - 更新の遠隔版探索はreceiptの書込transactionに入る前に行い、ローカルのwrapper/設定はreceipt確定の境界で再確認します。更新journal・復元同意・rollbackはupdater、切り離し起動はcommit後の呼出元が所有します。独立復旧ツールは入口と補助4ファイルの検証済み世代をcheckout外に保持し、checkout破損時にも起動できます。入口だけを単独で差し替えません。
 
+### 依存を計測する
+
+`python3 ci/import_graph.py`は`mcs/`のimportをASTだけで読み、module数・edge数・循環・相互import・`core`から他領域への依存・領域間の集計をJSONで出力します。importは、読み込み時に実行される`top_level`、関数内の`deferred`、`TYPE_CHECKING`内の`type_checking`に分けます。起動時の循環は`top_level_cycles`で確認します。`scc_sizes_with_deferred`は関数内のimportも含む結合の大きさで、起動時の循環を示すものではありません。`importlib`による動的なimportは計測しません。
+
+`--check-cycles`を付けると、スクリプト内の`KNOWN_CYCLES`にない`top_level`の循環が見つかったときに終了コード1を返します。CIではまだ実行していません。
+
 ## 統括に残す状態と互換入口
 
 `Ledger`はwriter接続とtransaction、`run_check`はrun lock・stage順序・締切・終了記録を所有します。`extract_llm`はclaim/carry/checkpointと検証後の保存を一つの流れで扱い、`semantic_drain`はjobのclaim/予算/再開を扱います。これらの状態を複数のmoduleが同時に管理する分割は行いません。用途別のSQL・純粋な計画・検証・公開処理は各正本へ分離します。
