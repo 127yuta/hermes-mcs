@@ -15,7 +15,7 @@ from mcs_util import positive
 # When a done visit actually started and ended, beside the planned start_time; NULL is "not recorded".
 ACTUAL_FIELDS = ("actual_start_time", "actual_end_time", "actual_end_next_day")
 FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id",
-          *ACTUAL_FIELDS)
+          "planned_minutes", *ACTUAL_FIELDS)
 STATUSES = ("planned", "done", "cancelled")
 # Visit dates and times are wall-clock times at the site, which is in Japan.
 SITE_TIME = JST
@@ -100,6 +100,14 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
         row["start_time"] = None
     if row["start_time"] is not None and not clock_time(row["start_time"]):
         bad.append("start_time")
+    minutes = values.get("planned_minutes")
+    if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 600):
+        bad.append("planned_minutes")
+    elif minutes and row["start_time"] and "start_time" not in bad:
+        hour, minute = map(int, row["start_time"].split(":"))
+        if hour * 60 + minute + minutes > 1440:
+            bad.append("planned_minutes")
+    row["planned_minutes"] = minutes
     row["status"] = values.get("status", "planned")
     if row["status"] not in STATUSES:
         bad.append("status")

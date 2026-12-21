@@ -1306,7 +1306,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                                         and (not self.verified_peer or self.verified_peer.personal_owner
                                              and not self.device_policy.shared)),
                 "stamps": False if reader else local_chat_stamps.available(self),
-                "routes": self.server.route_settings is not None,
+                "routes": not reader and getattr(self.server.route_settings, "local", False),
+                "visit_map": self.server.homecare is not None and not reader,
+                "route_state": None if reader else getattr(self.server.route_settings, "state", "unconfigured"),
                 "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host),
                 "build": getattr(self.server, "build", None),
@@ -1686,7 +1688,7 @@ def main(argv=None):
     parser.add_argument("--homecare-module", action="append", choices=sorted(homecare_catalog.AVAILABLE),
                         help="--homecare-db で有効にする職種。複数指定できます。省略時は config.json の homecare.modules を使います")
     parser.add_argument("--route-settings", type=Path,
-                        help="訪問ルートを使うための非公開のJSONファイル（権限600）。操作時に住所だけを送信します")
+                        help="端末内での訪問ルート計算に使う非公開のJSONファイル（権限600）")
     parser.add_argument("--socket", type=Path,
                         help="--tailnet-host 用の非公開のUnixソケット。転送は管理者権限で動くTailscaleからだけ受け付けます")
     parser.add_argument("--tailnet-host", metavar="NAME.ts.net",
@@ -1741,9 +1743,12 @@ def main(argv=None):
     if args.route_settings and not args.homecare_db:
         parser.guidance_error("--route-settings には --homecare-db が必要です。")
     try:
-        routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings)
-    except (OSError, ValueError) as exc:
-        parser.exit(2, f"訪問ルートの設定を読めないため、サーバーは起動していません（{type(exc).__name__}）。\n")
+        routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings, server=True)
+    except (OSError, ValueError, SystemExit):
+        routes = None
+        print("訪問ルートの設定を確認できません。移動時間は手入力してください。", file=sys.stderr)
+    if routes is not None and not routes.local:
+        print("外部サービス用の設定は無効です。端末内計算用の設定を別に作成してください。", file=sys.stderr)
     # Without a home-care ledger no module is used, so an unusable config.json does not stop the chat viewer.
     modules = args.homecare_module or (configured_modules() if args.homecare_db else None)
     try:

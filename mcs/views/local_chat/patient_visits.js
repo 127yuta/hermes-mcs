@@ -31,7 +31,8 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
 }
 
 function visitDescription(visit) {
-  return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id)].join("　");
+  const duration = visit.planned_minutes ? `所要${visit.planned_minutes}分` : "所要時間未指定";
+  return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id), duration].join("　");
 }
 
 async function reviewPatientVisit(patient, values, record, form, reviewed = {}) {
@@ -44,12 +45,18 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}) 
   const invalid = [];
   if (!values.visit_date) invalid.push("visit_date");
   if (!values.kind) invalid.push("kind");
+  if (values.planned_minutes) {
+    values.planned_minutes = Number(values.planned_minutes);
+    if (!Number.isInteger(values.planned_minutes) || values.planned_minutes < 1 || values.planned_minutes > 600) invalid.push("planned_minutes");
+  } else if (record?.planned_minutes) values.planned_minutes = null;
+  else delete values.planned_minutes;
   if (values.status === "done" && !values.staff_id) invalid.push("staff_id");
   invalid.push(...visitActualProblems(actual));
   if (invalid.length) throw Object.assign(new Error(HC_ERRORS.invalid_fields), {code: "invalid_fields", fields: invalid});
   const moved = record && !sameMove(record, values);
   // Only a note changes without a review; a correction of the actual times is reviewed like any other change.
-  if (record && !moved && record.kind === values.kind && record.status === values.status && sameVisitActual(record, actual)) return true;
+  if (record && !moved && record.kind === values.kind && record.status === values.status &&
+      (record.planned_minutes ?? null) === (values.planned_minutes ?? null) && sameVisitActual(record, actual)) return true;
   const fields = [patientRef(patient)];
   if (record) {
     fields.push(["変更前", visitDescription(record)]);
@@ -82,6 +89,7 @@ function patientVisitForm(patient, record, saved, date = "") {
   if (record && !Object.hasOwn(kinds, record.kind)) kinds[record.kind] = `${record.kind}（現在の種類）`;
   const kind = !record && Object.keys(kinds).length === 1 ? Object.keys(kinds)[0] : "";
   const spec = [["visit_date", "訪問日（必須）", "date"], ["start_time", "開始時刻", "time"],
+    ["planned_minutes", "予定の所要時間（分）", "number"],
     ["kind", "種類（必須）", "select", {...(kind || record ? {} : {"": "選択してください"}), ...kinds}],
     ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", VISIT_STATUS], ...VISIT_ACTUAL_SPEC,
     ["note", "記録・申し送り", "textarea"]];
@@ -99,6 +107,7 @@ function patientVisitForm(patient, record, saved, date = "") {
     },
   });
   form.classList.add("patient-visit-form");
+  Object.assign(form.querySelector('[name="planned_minutes"]'), {min: "1", max: "600", step: "1", placeholder: "未入力なら60分で計算"});
   const name = record ? `${visitWhen(record)}の訪問の編集` : "訪問の登録";
   form.setAttribute("aria-label", name);
   form.prepend(el("div", null, "visit-form-title", el("h4", name), el("span", patientRef(patient)[1], "hc-quiet")));

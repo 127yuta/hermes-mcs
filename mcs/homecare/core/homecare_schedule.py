@@ -138,19 +138,21 @@ def for_day(db, day):
     return {"visits": homecare_visits.for_day(db, day), "events": events_for_day(db, day)}
 
 
-def _blocks(registry, event_row, start_time):
+def _blocks(registry, event_row, start_time, minutes=None):
     """Whether a blocking staff event covers a visit starting at ``start_time`` (end exclusive; untimed visits always)."""
     return event_row["kind"] in registry.unavailable_events and (
-        event_row["all_day"] or start_time is None or event_row["start_time"] <= start_time < event_row["end_time"])
+        event_row["all_day"] or start_time is None
+        or (start_time < event_row["end_time"]
+            and _minutes_of(event_row["start_time"]) < _minutes_of(start_time) + (minutes or 1)))
 
 
-def visit_conflicts(db, registry, staff_id, day, start_time):
+def visit_conflicts(db, registry, staff_id, day, start_time, minutes=None):
     """Blocking staff events that overlap a planned visit; untimed visits conflict with any blocking event that day."""
     if staff_id is None:
         return []
     rows = db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=? ORDER BY all_day DESC,start_time,event_id",
                       (staff_id, day))
-    return [dict(row) for row in rows if _blocks(registry, row, start_time)]
+    return [dict(row) for row in rows if _blocks(registry, row, start_time, minutes)]
 
 
 def event_warnings(db, registry, visit):
@@ -159,14 +161,15 @@ def event_warnings(db, registry, visit):
         return []
     return [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
              "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
-            for row in visit_conflicts(db, registry, visit["staff_id"], visit["visit_date"], visit["start_time"])]
+            for row in visit_conflicts(db, registry, visit["staff_id"], visit["visit_date"], visit["start_time"],
+                                      visit.get("planned_minutes"))]
 
 
 def planned_visit_warnings(db, registry, visit, *, preview_separate=False):
     """Give every planner the same non-blocking notices about staff, workload and patient preferences."""
     warnings = event_warnings(db, registry, visit)
     if (visit["status"] == "planned" and visit["staff_id"] is not None and visit["start_time"]
-            and meeting_conflicts(db, visit["staff_id"], visit["visit_date"], visit["start_time"])):
+            and meeting_conflicts(db, visit["staff_id"], visit["visit_date"], visit["start_time"], duration(visit))):
         warnings.append({"code": "staff_meeting_overlap", "label": "担当職員の会議と重なります"})
     return (warnings
             + homecare_availability.warnings_for_visit(db, visit, preview_separate=preview_separate)
@@ -175,13 +178,19 @@ def planned_visit_warnings(db, registry, visit, *, preview_separate=False):
 
 def event_conflicts(db, registry, event_row):
     """The staff member's planned visits that a blocking event overlaps: the same rule as visit_conflicts, reversed."""
-    rows = db.execute("SELECT v.visit_id,v.kind,v.start_time,p.name AS patient_name FROM visits v JOIN patients p USING(patient_id) "
+    rows = db.execute("SELECT v.visit_id,v.kind,v.start_time,v.planned_minutes,p.name AS patient_name "
+                      "FROM visits v JOIN patients p USING(patient_id) "
                       "WHERE v.staff_id=? AND v.visit_date=? AND v.status='planned' "
                       "ORDER BY v.start_time IS NULL,v.start_time,v.visit_id", (event_row["staff_id"], event_row["event_date"]))
-    return [dict(row) for row in rows if _blocks(registry, event_row, row["start_time"])]
+    return [dict(row) for row in rows if _blocks(registry, event_row, row["start_time"], row["planned_minutes"])]
 
 
-DEFAULT_VISIT_MINUTES = 60  # 所要時間の列は #639 が決めるまでの目安
+DEFAULT_VISIT_MINUTES = 60
+
+
+def duration(visit):
+    """Minutes for one planned visit. The default is a guide, never inferred from actuals."""
+    return visit.get("planned_minutes") or DEFAULT_VISIT_MINUTES
 
 
 def _meeting_windows(db, staff_id, day):
@@ -193,18 +202,31 @@ def _meeting_windows(db, staff_id, day):
             yield meeting, (0, 24 * 60)
 
 
-def meeting_conflicts(db, staff_id, day, start_time):
+def meeting_conflicts(db, staff_id, day, start_time, minutes=DEFAULT_VISIT_MINUTES):
     """Meetings that block this slot, with the same provisional duration as the availability search."""
     start = _minutes_of(start_time)
     return [meeting for meeting, (begin, end) in _meeting_windows(db, staff_id, day)
-            if start < end and begin < start + DEFAULT_VISIT_MINUTES]
+            if start < end and begin < start + minutes]
+
+
+def blocked_minutes(db, registry, staff_id, day):
+    """Half-open meeting and non-visit commitments for the calendar and the local route planner."""
+    busy = [span for _, span in _meeting_windows(db, staff_id, day)]
+    for event in db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=?", (staff_id, day)):
+        if event["kind"] not in registry.unavailable_events:
+            continue
+        if event["all_day"]:
+            busy.append((0, 24 * 60))
+        elif event["start_time"] and event["end_time"]:
+            busy.append((_minutes_of(event["start_time"]), _minutes_of(event["end_time"])))
+    return busy
 
 
 def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None):
     """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
 
-    Working hours come from the member's availability (#441); visits occupy their start plus the
-    provisional 60 minutes (#639 decides real durations); blocking events occupy their own span.
+    Working hours come from the member's availability. Visits occupy their planned duration
+    (a provisional 60 minutes if absent), blocking events occupy their own span.
     Windows where travel time cannot be estimated are not adjusted — positions and the office's
     travel factor are #694's reading. A read only: nothing leaves the machine."""
     import datetime
@@ -237,20 +259,13 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
             if current.weekday() not in days:
                 continue
             day_text = current.isoformat()
-            busy = [span for _, span in _meeting_windows(db, staff_id, day_text)]
-            for event in db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=?",
-                                    (staff_id, day_text)):
-                if event["kind"] not in registry.unavailable_events:
-                    continue
-                if event["all_day"]:
-                    busy.append((0, 24 * 60))
-                elif event["start_time"] and event["end_time"]:
-                    busy.append((_minutes_of(event["start_time"]), _minutes_of(event["end_time"])))
+            busy = blocked_minutes(db, registry, staff_id, day_text)
             for visit in db.execute(
-                    "SELECT start_time FROM visits WHERE staff_id=? AND visit_date=? AND status='planned' AND start_time IS NOT NULL",
+                    "SELECT start_time,planned_minutes FROM visits WHERE staff_id=? AND visit_date=?"
+                    " AND status='planned' AND start_time IS NOT NULL",
                     (staff_id, day_text)):
                 start_min = _minutes_of(visit["start_time"])
-                busy.append((start_min, start_min + DEFAULT_VISIT_MINUTES))
+                busy.append((start_min, start_min + duration(dict(visit))))
             busy.sort()
             cursor = _minutes_of(availability_row["start_time"])
             if not_before is not None and offset == 0:
@@ -266,7 +281,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                     break
         if windows:
             out[staff_id] = windows
-    return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間は60分の目安"}
+    return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間が未入力の訪問は60分を目安に計算します。"}
 
 
 def _minutes_of(text):

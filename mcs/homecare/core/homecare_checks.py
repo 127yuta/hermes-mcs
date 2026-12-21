@@ -24,7 +24,7 @@ OVERLAP_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 
 def _load(db, start, end):
     rows = db.execute(
-        "SELECT v.visit_id,v.patient_id,v.staff_id,v.kind,v.visit_date,v.start_time,v.status,v.version,v.round_id,"
+        "SELECT v.visit_id,v.patient_id,v.staff_id,v.kind,v.visit_date,v.start_time,v.status,v.version,v.round_id,v.planned_minutes,"
         "p.name AS patient_name,s.name AS staff_name FROM visits v JOIN patients p USING(patient_id) "
         "LEFT JOIN staff s USING(staff_id) WHERE visit_date>=? AND visit_date<=? AND v.status IN ('planned','done') "
         "ORDER BY visit_date,start_time,visit_id", (start, end))
@@ -45,14 +45,14 @@ def _staff_overlaps(findings, timed):
         # Consecutive appointments less than a slot apart form one conflict. All members
         # of the same facility round count as one appointment, including in a scoped view.
         groups = []
-        previous = None
+        end = 0
         for row in rows:
             start = datetime.time.fromisoformat(row["start_time"])
             minute = start.hour * 60 + start.minute
-            if previous is None or minute - previous >= OVERLAP_MINUTES:
+            if minute >= end:
                 groups.append([])
             groups[-1].append(row)
-            previous = minute
+            end = max(end, minute + schedule.duration(row))
         for group in groups:
             appointments = {("round", row["round_id"]) if row["round_id"] else ("visit", row["visit_id"])
                             for row in group}
@@ -87,12 +87,12 @@ def _visit_findings(db, registry, row, findings):
     if row["staff_id"] is None:
         _finding(findings, "unassigned", f"unassigned:{visit_id}", [row], {"visit_id": visit_id, "date": day})
     elif row["start_time"]:
-        conflicts = schedule.visit_conflicts(db, registry, row["staff_id"], day, row["start_time"])
+        conflicts = schedule.visit_conflicts(db, registry, row["staff_id"], day, row["start_time"], row.get("planned_minutes"))
         if conflicts:
             _finding(findings, "staff_event_overlap", f"event:{visit_id}", [row],
                      {"visit_id": visit_id, "events": [c["event_id"] for c in conflicts]},
                      dependencies=[(c["event_id"], c["version"]) for c in conflicts])
-        meetings = schedule.meeting_conflicts(db, row["staff_id"], day, row["start_time"])
+        meetings = schedule.meeting_conflicts(db, row["staff_id"], day, row["start_time"], schedule.duration(row))
         if meetings:
             _finding(findings, "staff_meeting_overlap", f"meeting:{visit_id}", [row],
                      {"visit_id": visit_id, "times": [[m["start_time"], m["end_time"]] for m in meetings]},

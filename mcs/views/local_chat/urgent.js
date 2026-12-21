@@ -109,8 +109,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     if (result.firstChild || progress.textContent) progress.textContent = "条件を変更しました。最新の予定案を表示してください。";
     result.replaceChildren();
     info.textContent = `${day.value ? dayLabel(day.value) : "日付未選択"} ${time.value || "時刻未選択"}以降・${kind.value ? kindLabel(kind.value) : "訪問の種類を選択してください"}`;
-    if (Number(minutes.value) !== 60) info.textContent += "。予定案は検索条件にかかわらず、1件60分で計算します。";
-    else info.textContent += "。予定案は1件60分で計算します。";
+    info.textContent += minutes.validity.valid ? `。予定案は1件${minutes.value}分で計算します。` : "。所要時間を確認してください。";
   };
   const filter = () => {
     const key = directoryKey(search.value);
@@ -173,7 +172,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     const serial = ++turn;
     result.replaceChildren();
     const who = hc.staff.find(row => row.staff_id === Number(staff.value) && row.active);
-    const needed = [[day, "訪問日"], [time, "開始時刻"], [kind, "訪問の種類"], [staff, "担当職員"]]
+    const needed = [[day, "訪問日"], [time, "開始時刻"], [minutes, "所要時間"], [kind, "訪問の種類"], [staff, "担当職員"]]
       .find(([node]) => !node.value || !node.validity.valid);
     if (needed || !who || !sequence.length) {
       progress.textContent = needed ? `${needed[1]}を選んでください。` : "訪問する患者を追加してください。";
@@ -182,7 +181,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     }
     const scope = hc.scope, actor = hc.actor;
     const values = {day: day.value, depart_time: time.value, kind: kind.value, staff: staff.value,
-      patient_ids: sequence.map(row => row.patient_id)};
+      minutes: Number(minutes.value), patient_ids: sequence.map(row => row.patient_id)};
     const valid = () => serial === turn && current() && hc.scope === scope && hc.actor === actor;
     plan.disabled = true;
     progress.textContent = "予定案を作成しています…";
@@ -194,6 +193,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
       const byId = new Map(sequence.map(row => [row.patient_id, row]));
       const ids = [...proposal.items, ...proposal.unplaceable].map(row => row.patient_id);
       const matches = proposal.staff_id === who.staff_id && proposal.day === values.day && proposal.kind === values.kind &&
+        proposal.visit_minutes === values.minutes &&
         ids.length === sequence.length && new Set(ids).size === sequence.length && ids.every(id => byId.has(id) && scopeAllowsPatient(id));
       if (!matches || proposal.versions?.staff !== who.version ||
           sequence.some(row => proposal.versions?.patients?.[row.patient_id] !== row.version)) {
@@ -263,5 +263,5 @@ function visitProposalReview(proposal, who, byId) {
   }
   return {body, decision: {title: "訪問先と時刻を確認", fields, accept: `${proposal.items.length}件を予定に登録`,
     description: (proposal.unplaceable.length ? "対象外の患者は登録しません。" : "") +
-      "訪問は1件60分、移動時間は直線距離からの目安です。職員への連絡は別途行ってください。"}};
+      `訪問は1件${proposal.visit_minutes}分、移動時間は直線距離からの目安です。職員への連絡は別途行ってください。`}};
 }

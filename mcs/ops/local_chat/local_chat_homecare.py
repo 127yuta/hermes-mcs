@@ -1020,6 +1020,8 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
+                                     "planned_minutes"}),
     "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),
     "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor"}),

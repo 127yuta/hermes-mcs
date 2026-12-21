@@ -68,7 +68,7 @@ def device_login(host):
 def _route_settings(path):
     if path is None:
         return None, None
-    path = Path(path).expanduser().resolve()
+    path = Path(path).expanduser().absolute()
     try:
         info = path.stat()
     except OSError:
@@ -78,7 +78,11 @@ def _route_settings(path):
     import homecare_route
     try:
         # The same check the resident server makes at start, so a bad file never stops the whole workspace.
-        homecare_route.RouteSettings(path)
+        settings = homecare_route.RouteSettings(path, server=True)
+        if not settings.local:
+            return None, "外部サービス用の設定は使えません。端末内計算用の設定を別に作成してください。"
+        if settings.state == "invalid_region":
+            return None, "訪問ルートの地域データと設定の組み合わせを確認してください。"
     except (OSError, SystemExit) as exc:
         return None, f"訪問ルートの設定ファイルを使えません: {exc}"
     return str(path), None

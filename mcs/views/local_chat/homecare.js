@@ -59,7 +59,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   batch_already_reverted: "このまとめ操作は、すでに元に戻されています。",
   batch_revert_not_allowed: "このまとめ操作は元に戻せません。",
   batch_nothing_to_revert: "元に戻せる訪問予定が残っていません。読み直して確かめてください。",
-  route_unavailable: "訪問ルートは設定されていません。", route_failed: "地図サービスからルートを受け取れませんでした。時間をおいてやり直してください。",
+  route_unavailable: "訪問ルートの設定を確認してください。", route_failed: "端末内で計算を完了できませんでした。訪問先を絞るか、移動時間を手入力してください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
   keyperson_required: "優先連絡先がキーパーソンの患者では、連絡の順が1番の人に電話番号が要ります。先にキーパーソンを登録するか、優先連絡先を変えてください。",
   allergy_rows_exist: "この種類に登録があります。「確認してなし」は保存していません。最新の内容を読み直してください。",
@@ -3143,6 +3143,8 @@ async function initHomecare() {
     const sent = Date.now();
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
+    hc.visitMap = session.visit_map === true;
+    hc.routeState = session.route_state;
     hc.tenantAdmin = session.staff_admin === true;
     hc.localAI = session.local_ai === true;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;

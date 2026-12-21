@@ -16,13 +16,13 @@ _SCRIPTS = (
     "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js",
     "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js",
     "schedule_checks.js", "office_status.js", "settings.js", "monthly_outputs.js", "recipient_output.js",
-    "statistics.js", "meetings.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js",
+    "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js",
     "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
     "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
     "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js",
     "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js",
 )
-_STYLES = ("style.css", "mcs.css", "homecare.css", "patient_profile.css")
+_STYLES = ("style.css", "mcs.css", "homecare.css", "patient_profile.css", "visit_map.css")
 FILES = {"": ("index.html", _HTML),
          "mcs-reactions.png": ("mcs-reactions.png", "image/png"),
          **{name: (name, _JS) for name in _SCRIPTS},

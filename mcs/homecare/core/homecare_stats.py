@@ -152,9 +152,7 @@ def _patient_stats(db, today, extra=None):
             "JOIN patients p ON p.patient_id=a.patient_id "
             "WHERE p.status='active' AND a.started_on<=? "
             "AND (a.ended_on IS NULL OR a.ended_on>=?) AND a.kind='hospital'", (day, day))
-    no_location = sum(not locations.matches_address(address, digest) for address, digest in db.execute(
-        "SELECT p.address,l.address_sha256 FROM patients p LEFT JOIN patient_locations l USING(patient_id) "
-        "WHERE p.status='active'"))
+    no_location = sum(point is None for _, point, _ in locations.patient_points(db, active_only=True))
     no_next_where = ("FROM patients p WHERE p.status='active' "
                      "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
                      "AND v.status='planned' AND v.visit_date>=?)")
