@@ -399,6 +399,16 @@ def _held_cursor_for(job, lane):
     return cursor if _held_cursor_valid(cursor, lane) else None
 
 
+def selectable_version_sql() -> str:
+    """Payload versions the drain selects: current jobs, legacy notifiable
+    (``eligible``) arrivals, and unreadable payloads it fails. A legacy
+    notification-free job is never selected; only a reprocess re-seed moves it."""
+    return ('(' + current_meta_pred('fetch_jobs.payload')
+            + ' OR (' + current_meta_pred('fetch_jobs.payload', target=LEGACY_VERSION)
+            + " AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.eligible')=1 END)"
+            + ' OR ' + _MALFORMED_JOB_SQL + ')')
+
+
 def _class_scope(archived: bool, excluded, *, lane=None, held_after=None,
                  yield_to_extraction=False) -> tuple[str, str]:
     """(patient-class + excluded-job SQL predicate, its json_each parameter).
@@ -415,10 +425,7 @@ def _class_scope(archived: bool, excluded, *, lane=None, held_after=None,
     backfill, QC and unreadable payloads stay; a quiet re-seed of an arrival job
     keeps its ``eligible`` ordering flag but waits like any notification-free row."""
     scope = (("" if archived else "NOT ") + _ARCHIVED_JOB
-             + ' AND (' + current_meta_pred('fetch_jobs.payload')
-             + ' OR (' + current_meta_pred('fetch_jobs.payload', target=LEGACY_VERSION)
-             + " AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.eligible')=1 END)"
-             + ' OR ' + _MALFORMED_JOB_SQL + ')'
+             + ' AND ' + selectable_version_sql()
              + " AND job_id NOT IN (SELECT value FROM json_each(?))")
     if _held_cursor_valid(held_after, lane):
         job_id = held_after['job_id']

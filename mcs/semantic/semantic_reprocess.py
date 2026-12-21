@@ -549,11 +549,14 @@ def _mark_priority_reviewed(ledger, key, generation):
 
 
 def _reprocess_backlog(db, now):
-    """Due reprocess-only jobs waiting in the drain, counted up to the threshold."""
-    from semantic_due_selection import _REPROCESS_LAST_SQL
+    """Due reprocess-only jobs the drain can select, counted up to the threshold.
+
+    A legacy notification-free job is never selected, so it is not counted:
+    only the bulk scan re-seeds it, and counting it would stop that scan."""
+    from semantic_due_selection import _REPROCESS_LAST_SQL, selectable_version_sql
     return db.execute(
         "SELECT COUNT(*) FROM (SELECT 1 FROM fetch_jobs WHERE kind=? AND state='pending' "
-        f"AND next_try<=? AND ({_REPROCESS_LAST_SQL})=1 LIMIT ?)",
+        f"AND next_try<=? AND ({_REPROCESS_LAST_SQL})=1 AND {selectable_version_sql()} LIMIT ?)",
         (JOB_KIND, now, _limits.REPROCESS_BACKLOG_MAX)).fetchone()[0]
 
 
