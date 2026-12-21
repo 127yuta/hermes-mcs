@@ -247,6 +247,27 @@ class VisitMapTest(unittest.TestCase):
         self.assertEqual(plan["totals"]["elapsed_seconds"], 52 * 60)
         self.assertEqual(plan["totals"]["break_seconds"], 0)
 
+    def test_provisional_break_overlap_does_not_discard_the_final_morning_route(self):
+        morning = self.visit(self.a, "09:20", minutes=30)
+        held = self.visit(self.b, "12:00", minutes=30)
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        afternoon = []
+        for start in ("13:00", "13:30"):
+            pid = records.create(self.db, "patient", {"name": "合成 " + start, "address": "合成住所", "phone": "000"},
+                                 actor=self.actor, registry=self.registry)["patient_id"]
+            afternoon.append(self.visit(pid, start, minutes=30))
+            self.save(pid, NORTH)
+        # Travel to NORTH takes 20 minutes. Reserving the missed 13:00 slot
+        # in the second pass makes the provisional 13:30 stop impossible too.
+        self.settings.region.outgoing[1] = [(2, 900, 1200)]
+        plan = self.plan(hold=[held], version=self.plan()["version"], break_start="12:00", break_end="13:00",
+                         lunch_return=True)
+        self.assertEqual([s["id"] for s in plan["stops"]], [morning])
+        self.assertEqual(set(plan["unscheduled"]), {held, *afternoon})
+        self.assertEqual(plan["totals"]["break_seconds"], 0)
+        self.assertEqual(plan["legs"][-1]["to"], "office")
+
     def test_excluded_bookings_remain_busy_during_travel_and_service(self):
         a = self.visit(self.a, "09:20", minutes=30)
         b = self.visit(self.b, minutes=40)

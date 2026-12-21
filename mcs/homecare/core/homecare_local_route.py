@@ -246,6 +246,13 @@ def _calculate(data, settings, controls, deadline):
         placed = {s["id"] for s in result["stops"]}
         omitted = {job["id"] for job in jobs if job["start_time"] and job["id"] not in placed}
         if not placed or not omitted:
+            # Restoring a missed booking can eliminate the entire afternoon.
+            # Only the break actually used in the final itinerary can conflict.
+            pause = result["totals"]["break_seconds"]
+            if pause:
+                begin = controls["rest"][0]
+                if any(begin < b and a < begin + pause for a, b in busy):
+                    raise ValueError("bad_request")
             return result
         lost = {vid for job in jobs if job["id"] in omitted for vid in job["visit_ids"]}
         excluded.extend(row for row in result["excluded"] if row["visit_id"] in lost)
@@ -363,9 +370,6 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations):
     service = sum(s["service_seconds"] for s in stops)
     elapsed = cursor - start
     pause = max(0, min(cursor, rest[1]) - rest[0]) if rest else 0
-    # Held and unreachable bookings join the calendar after the initial controls check.
-    if pause and any(rest[0] < b and a < rest[0] + pause for a, b in reservations):
-        raise ValueError("bad_request")
     other = sum(max(0, min(cursor, b) - max(start, a)) for a, b in busy) - pause
     wait = elapsed - driving - walking - service - pause - other
     if wait < 0:
