@@ -326,31 +326,61 @@ def test_task_ids_without_a_room_follow_the_patient_scope(world):
     assert homecare_tasks.detail(db, tid, actor=actor)["task_id"] == tid
 
 
-@pytest.mark.parametrize("unlink_on", ["origin", "patient"])
-def test_route_plan_rechecks_the_scope_before_sending(world, unlink_on):
+@pytest.mark.parametrize("destination", ["patient", "facility", "round"])
+@pytest.mark.parametrize("unlink_on", ["origin", "address", "optimization"])
+def test_route_plan_rechecks_the_scope_before_sending(world, unlink_on, destination):
     """訪問を選んだ後の外部照会の間に連携が解除されたら、その患者の住所も位置も送らない。"""
     db, actor, p = world
-    _visit(db, actor, p["inside"])
+    if destination != "patient":
+        fid = facilities.create_facility(db, {"name": "合成施設", "address": "合成市施設4"}, actor=actor)["facility_id"]
+        facilities.start_residency(db, {"patient_id": p["inside"], "facility_id": fid, "started_on": DAY},
+                                   actor=actor)
+    if destination == "round":
+        values = {"facility_id": fid, "round_date": DAY, "kind": "pharmacy.home_visit"}
+        _write(db, "round.create", {"actor": actor, "values": values}, {11})
+    else:
+        _visit(db, actor, p["inside"])
     asked, optimized = [], []
 
     def fetch(request):
         if "msearch.gsi.go.jp" in request.full_url:
             url = urllib.parse.unquote(request.full_url)
             asked.append(url)
-            if (unlink_on == "origin" and "合成市起点" in url) or (unlink_on == "patient" and "合成市中" in url):
+            if unlink_on == ("origin" if "合成市起点" in url else "address"):
                 links.unlink(db, p["inside"], 11, actor=actor)
             return [{"geometry": {"coordinates": [139.0, 35.0]}}]
         optimized.append(json.loads(request.data.decode()))
-        return {"routes": []}
+        if unlink_on == "optimization":
+            links.unlink(db, p["inside"], 11, actor=actor)
+        return {"routes": [{"steps": [{"type": "job", "id": 1, "arrival": 36000}]}]}
 
     class Settings:
         key, origin, depart = "synthetic-key-0000", "合成市起点1-1", 9 * 3600
 
+    if unlink_on == "optimization":
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            route.plan(db, Settings(), DAY, actor=actor, fetch=fetch, allowed={11})
+        assert len(optimized) == 1
+        return
     planned = route.plan(db, Settings(), DAY, actor=actor, fetch=fetch, allowed={11})
     assert planned["stops"] == [] and planned["unlocated"] == [] and planned["unscheduled"] == []
     assert not optimized, "外れた患者の位置は最適化の照会へ送らない"
+    assert not db.execute("SELECT 1 FROM patient_locations WHERE patient_id=?", (p["inside"],)).fetchone()
     if unlink_on == "origin":
-        assert not any("合成市中" in url for url in asked), "照会の前に外れた患者の住所は送らない"
+        assert len(asked) == 1 and "合成市起点" in asked[0], "照会の前に外れた患者や施設の住所は送らない"
+    else:
+        assert len(asked) == 2 and ("合成市中" if destination == "patient" else "合成市施設") in asked[1]
+
+
+def test_route_residency_lookup_is_bounded_before_the_stop_limit(world):
+    db, actor, p = world
+    fid = facilities.create_facility(db, {"name": "合成施設"}, actor=actor)["facility_id"]
+    facilities.start_residency(db, {"patient_id": p["inside"], "facility_id": fid, "started_on": DAY}, actor=actor)
+    if hasattr(db, "setlimit"):
+        db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+    homes = route._homes(db, DAY, [p["inside"], *range(100, 1200)])
+    assert set(homes) == {p["inside"]}
+    assert homes[p["inside"]]["facility_id"] == fid
 
 
 def test_every_non_transactional_write_checks_the_scope_before_its_handler(world, monkeypatch):

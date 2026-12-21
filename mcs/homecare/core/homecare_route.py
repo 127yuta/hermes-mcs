@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 from mcs_util import NoRedirect, no_proxy_opener, positive
 from safe_io import read_regular_nofollow
 from homecare_records import clock_time, require_actor
-from homecare_store import audit, transaction
+from homecare_store import audit, in_values, transaction
 from homecare_facilities import RESIDENT_ON
 import homecare_links
 import homecare_locations as locations
@@ -215,6 +215,9 @@ class _PlanLocations:
         return point
 
     def _save(self, db, pid, point, located_at):
+        # A lookup or a preceding stop can outlive the link authorizing this write.
+        if not homecare_links.patient_in_scope(db, pid, self.allowed):
+            return
         db.execute("INSERT INTO patient_locations VALUES(?,?,?,?,?) ON CONFLICT(patient_id) DO UPDATE SET "
                    "address_sha256=excluded.address_sha256, lon=excluded.lon, lat=excluded.lat, "
                    "located_at=excluded.located_at",
@@ -246,10 +249,11 @@ def _homes(db, day, patient_ids):
     ids = list(dict.fromkeys(patient_ids))
     if not ids:
         return {}
+    marks, args = in_values(ids)
     rows = db.execute("SELECT r.patient_id,r.facility_id,f.address,f.name AS facility_name "
                       "FROM patient_residencies r "
-                      f"JOIN facilities f USING(facility_id) WHERE {RESIDENT_ON} AND r.patient_id IN "
-                      f"({','.join('?' * len(ids))})", (day, day, *ids))
+                      f"JOIN facilities f USING(facility_id) WHERE {RESIDENT_ON} AND r.patient_id IN ({marks})",
+                      (day, day, *args))
     return {row["patient_id"]: dict(row) for row in rows}
 
 
@@ -269,6 +273,12 @@ def _locate_stops(db, grouped, homes, *, fetch, allowed=None):
         if address:
             fid = facility["facility_id"]
             if fid not in facilities:
+                # Both rounds and ordinary visits can use a facility address.
+                # Recheck after the origin and any previous external lookups.
+                if allowed is not None:
+                    inside = homecare_links.in_scope_patient_ids(db, allowed)
+                    if any(row["patient_id"] not in inside for row in rows):
+                        continue
                 facilities[fid] = _located_facility(db, fid, address, fetch=fetch)
             item["point"] = facilities[fid]
         elif round_row:
@@ -299,8 +309,8 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
     day = [row for row in visits.for_day(db, visit_date)
            if row["status"] == "planned" and (staff_id is None or row["staff_id"] == staff_id)
            and (patients is None or row["patient_id"] in patients)]
-    members = [row["visit_id"] for row in day if row.get("round_id")]
-    eligible = homecare_rounds.routable_visits(db, members)
+    members = {row["visit_id"]: row["patient_id"] for row in day if row.get("round_id")}
+    eligible = homecare_rounds.routable_visits(db, list(members))
     skipped = [visit_id for visit_id in members if visit_id not in eligible]
     exclusions = {}
     if skipped:
@@ -406,4 +416,11 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
                           "travel_seconds": step.get("duration")})
         routed = {visit for stop in stops for visit in stop["visit_ids"]}
         unscheduled = [row["visit_id"] for item in placed for row in item["rows"] if row["visit_id"] not in routed]
+    if allowed is not None and (jobs or skipped):
+        # If permissions changed during optimization, removing a stop would
+        # leave invalid timings for the rest. Never return that plan or its IDs.
+        inside = homecare_links.in_scope_patient_ids(db, allowed)
+        if (any(row["patient_id"] not in inside for item in located for row in item["rows"])
+                or any(members[visit_id] not in inside for visit_id in skipped)):
+            raise ValueError("project_not_allowed")
     return {"date": visit_date, "stops": stops, "unlocated": unlocated, "unscheduled": unscheduled, **exclusions}

@@ -9493,6 +9493,16 @@ async function checkRouteStaffRace() {
   assert.match(content(result), /訪問が2件あり、ルートに入れていません。施設や患者の住所/);
   assert.doesNotMatch(content(result), /前後15分/);
   assert.deepEqual(sent, {date: "2026-11-27", staff: 1, patient_scope: "facility:5", actor: 1});
+  sandbox.fetch = async () => ({ok: true, json: async () => ({stops: [], unscheduled: [13], unlocated: []})});
+  await form.onsubmit({preventDefault() {}});
+  assert.match(content(result), /組み込めなかった訪問が1件/);
+  assert.match(content(result), /時刻指定がある場合は、予定の前後15分以内/);
+  assert.doesNotMatch(content(result), /着けない/);
+  sandbox.fetch = async () => ({ok: false, status: 403, json: async () => ({error: "project_not_allowed"})});
+  await form.onsubmit({preventDefault() {}});
+  assert.match(content(result), /閲覧範囲が変わりました。訪問一覧を読み直して/);
+  assert.doesNotMatch(content(result), /合成二の患者|組み込めなかった/);
+  assert.equal(form.querySelector("button").disabled, false);
   run('hc.scope = "all"');
 }
 
