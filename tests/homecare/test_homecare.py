@@ -1382,7 +1382,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["meetings.js"][0] == "meetings.js"
     assert chat.FILES["record_forms.js"][0] == "record_forms.js"
     assert chat.FILES["schedule.js"][0] == "schedule.js"
-    for asset in ("visit_map.js", "visit_route.js", "map_settings.js", "visit_map.css"):
+    for asset in ("visit_map.js", "visit_route.js", "pharmacy_routes.js", "map_settings.js", "visit_map.css"):
         assert chat.FILES[asset][0] == asset
         contents = (chat.ASSETS / asset).read_text()
         assert not any(token in contents for token in ("innerHTML", "fetch(", "localStorage", "sessionStorage",

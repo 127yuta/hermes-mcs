@@ -9446,6 +9446,10 @@ async function checkFacilityCandidateCard() {
 
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof routeNeedText") === "function") {
+    assert.doesNotMatch(run('routeNeedText({runout: "2026-11-27", preferred_weekdays: ""})'), /曜/);
+    assert.match(run('routeNeedText({runout: "2026-11-27", preferred_weekdays: "0,3"})'), /月木曜/);
+  }
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
   const route = run('routeCard("2026-11-27")', sandbox), form = route.card.querySelector("form"), select = route.card.querySelector("select"), result = route.card.querySelector(".route-result");
   assert.ok(form && select && result);

@@ -57,7 +57,7 @@ def arrange(jobs, evaluate):
     first = sorted(jobs, key=key)
     order, cost = _insert(first, evaluate)
     if len(order) < len(jobs):
-        alternate = sorted(jobs, key=lambda j: (priority(j), j["service_seconds"], key(j)))
+        alternate = sorted(jobs, key=lambda j: (priority(j)[:3], j["service_seconds"] + 2 * j["walk_seconds"], key(j)))
         if alternate != first:
             other, other_cost = _insert(alternate, evaluate)
             if rank(other, other_cost) < rank(order, cost):

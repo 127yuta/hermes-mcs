@@ -50,7 +50,7 @@ def absence_history(db, patient_id, *, limit=50):
         "FROM ranked WHERE position<=? ORDER BY absence_id,position", (patient_id, limit))]
 
 
-def list_batches(db, *, visit_id=None, day=None, kind=None, absence_id=None, limit=50, patients=None):
+def list_batches(db, *, visit_id=None, day=None, kind=None, absence_id=None, limit=50, patients=None, route_staff=None):
     """Recent batches with their item count, optionally narrowed to one visit, visit day, kind or source absence."""
     where, params, item = [], [], []
     # Both the date/visit match and the total must see the same set of visits.
@@ -77,6 +77,13 @@ def list_batches(db, *, visit_id=None, day=None, kind=None, absence_id=None, lim
     if kind:
         where.append("b.kind=?")
         params.append(kind)
+    if route_staff is not None:
+        where.append("b.kind='core.route' AND json_extract(b.source_json,'$.staff')=?")
+        params.append(route_staff)
+        if patients is not None:
+            # A reversal affects the entire batch. Do not offer one spanning a different display scope.
+            where.append("NOT EXISTS (SELECT visit_id FROM visit_batch_items WHERE batch_id=b.batch_id "
+                         "EXCEPT SELECT visit_id FROM visible_items WHERE batch_id=b.batch_id)")
     if absence_id is not None:
         where.append("json_extract(b.source_json,'$.absence_id')=?")
         params.append(absence_id)

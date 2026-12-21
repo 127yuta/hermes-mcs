@@ -88,6 +88,8 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(len(visits.for_day(self.db, DAY)), 1)
         answer = self.apply(result, **args)
         self.assertEqual(answer["count"], 1)
+        self.assertEqual(self.request()["history"][0]["batch_id"], answer["batch_id"])
+        self.assertFalse(self.request(allowed={11})["history"])
         self.assertEqual(visits.visit(self.db, vid)["version"], 2)
         self.assertEqual(len(visits.for_day(self.db, DAY)), 2)
         with self.assertRaises(store.Conflict):
@@ -95,6 +97,7 @@ class SuggestionTest(VisitMapCase):
         plan = batches.revert_plan(self.db, self.registry, answer["batch_id"])
         batches.revert(self.db, self.registry, answer["batch_id"], actor=self.actor, expected_digest=plan["digest"])
         self.assertEqual(visits.for_patient(self.db, self.b)[0]["status"], "cancelled")
+        self.assertEqual(self.request()["history"][0]["status"], "reverted")
 
     def test_emergency_refits_future_only_and_can_depart_from_last_completed_visit(self):
         old = self.visit(self.a, "08:00", minutes=20)

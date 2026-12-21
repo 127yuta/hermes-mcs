@@ -137,6 +137,8 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
             jobs[-1].update(locked=locked, urgent=draft["urgent"] in ids, new=ids[0] < 0,
                             preferred=any(any(p[:3]) for p in wishes), preferences=wishes,
                             buffer_seconds=draft["buffer"] * 60 * len(ids))
+            if len(wishes) == 1:
+                jobs[-1].update(preferred_start=wishes[0][1], preferred_end=wishes[0][2])
     jobs.sort(key=lambda job: (job["upper"], job["id"]))
     office = visit_map.origin(db, registry, settings)
     region = getattr(settings, "region", None)

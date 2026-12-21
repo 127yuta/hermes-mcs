@@ -9,6 +9,7 @@ import homecare_locations as locations
 import homecare_records as records
 import homecare_schedule as schedule
 import homecare_store as store
+import homecare_visit_batches as batches
 import homecare_visit_map as visit_map
 import homecare_visits as visits
 from mcs_util import positive
@@ -223,9 +224,12 @@ def _candidates(db, body, ctx, now):
     pending = [{k: row[k] for k in ("patient_id", "patient_name", "visit_id", "start_time", "time_confirmed",
                                     "kind", "planned_minutes")} for row in unassigned(db, roster, first)]
     previous = last_stop(db, visible, staff, first, now)
+    history = batches.list_batches(db, day=first, route_staff=staff, patients=visible, limit=10)
+    missing = [{"patient_id": pid, "name": person["name"]} for pid, person in roster.items() if pid not in needs]
     return {"date": first, "staff_id": staff, "days": days, "items": rows, "unassigned": pending,
             "previous": {k: previous[k] for k in ("visit_id", "patient_id", "name")} if previous else None,
-            "unknown": len(roster) - len(needs), "target": work["daily_target"],
+            "unknown": len(missing), "missing": missing, "target": work["daily_target"],
+            "history": [{k: r[k] for k in ("batch_id", "at", "actor_name", "item_count", "status")} for r in history],
             "work_start": work["start_time"], "work_end": work["end_time"], "until": until}
 
 

@@ -205,6 +205,6 @@ def _run(db, body, op, ctx, settings, background, saving):
                                                        "placed": result["placed"], "mode": controls["mode"]})
         if saving:
             saved = batches.apply_tx(db, ctx.registry, "core.route", operations, actor=actor,
-                                     source={"date": body["date"], "review": result["review"]})
+                                     source={"date": body["date"], "staff": body["staff"], "review": result["review"]})
             return {"ok": True, "batch_id": saved["batch"]["batch_id"], "count": len(operations)}
         return {**result, "map": overview, "from_previous": bool(data.get("start_point"))}
