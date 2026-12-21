@@ -127,6 +127,7 @@ const scopeIcon = new Element("svg");
 scopeIcon.className = "scope-icon";
 document.getElementById("hc-scope-bar").append(scopeIcon);
 const accountMenu = new Element("div");
+document.getElementById("viewer-tools").hidden = true;
 accountMenu.className = "hc-account-menu";
 const actorRow = new Element("label");
 actorRow.className = "hc-actor";
@@ -380,6 +381,25 @@ async function checkPatientContext() {
   let finishOld;
   sandbox.api = (kind, params) => params.project === 101 ? new Promise(resolve => {finishOld = resolve;}) : Promise.resolve(context("合成疾患B"));
   const old = vm.runInContext("loadPatientContext(101)", sandbox);
+  const expand = document.getElementById("board-expand"), field = document.getElementById("message-search");
+  const previous = field.value, activeBefore = document.activeElement, pendingContext = finishOld;
+  const requests = () => vm.runInContext("JSON.stringify([state.mainRequest, state.contextRequest, state.patientRequest])", sandbox);
+  const before = requests();
+  field.value = "合成の入力途中";
+  for (const [wide, label, name] of [[true, "戻す", "元の表示に戻す"], [false, "広げる", "本文の表示領域を広げる"]]) {
+    field.focus();
+    expand.click();
+    assert.equal(document.body.classList.contains("board-reading"), wide);
+    assert.equal(expand.querySelector("span").textContent, label);
+    assert.equal(expand.getAttribute("aria-label"), name);
+    assert.equal(document.activeElement, expand);
+    assert.equal(vm.runInContext("state.project", sandbox), 101);
+    assert.equal(requests(), before);
+    assert.equal(finishOld, pendingContext, "keep the original context request in flight");
+    assert.equal(document.getElementById("message-search").value, "合成の入力途中");
+  }
+  field.value = previous;
+  document.activeElement = activeBefore;
   assert.doesNotMatch(content(document.getElementById("patient-context")), /合成疾患A/);
   vm.runInContext("state.project = 102", sandbox);
   await vm.runInContext("loadPatientContext(102)", sandbox);
@@ -2414,8 +2434,13 @@ async function checkChatScreen() {
   sandbox.location.hash = "#screen=chats&project=101";
   await run("restoreScreenFromHash()");
   assert.ok(timeline.querySelector('.chat-col[data-project="101"]'), "a single-project link opens the column");
+  const boardExpand = document.getElementById("board-expand");
+  boardExpand.click();
+  assert.ok(document.body.classList.contains("board-reading"));
   sandbox.location.hash = "";
   await run('setScreen("patients", {view: "mcs"})');
+  assert.equal(document.body.classList.contains("board-reading"), false);
+  assert.equal(boardExpand.getAttribute("aria-label"), "本文の表示領域を広げる");
 }
 
 async function checkChatChannelIdentity() {
@@ -7921,8 +7946,15 @@ async function checkChatC5EntriesEverywhere() {
     chatBreakpoint.change(false);
     assert.equal(document.body.classList.contains("chat-reading"), false);
     assert.equal(expand.hidden, true);
+    assert.equal(document.activeElement, document.getElementById("board-expand"));
     assert.ok(phone.querySelector(".chat-col-head").contains(entries("p101")));
     assert.equal(phone.querySelectorAll(".chat-density").length, 1);
+    chatBreakpoint.change(true);
+    assert.equal(document.activeElement, expand, "the active column restores its phone control");
+    a1Run('syncScopeName("mine")');
+    assert.ok(phone.querySelector(".chat-reading-scope").textContent);
+    a1Run('syncScopeName("all")');
+    assert.equal(phone.querySelector(".chat-reading-scope").textContent, "");
   } finally {
     chatBreakpoint.change(false);
     await a1Close(saved);
@@ -8358,6 +8390,16 @@ async function checkScreenRegistryAndHash() {
   assert.equal(byId("account-logout").children.at(-1).textContent, "職員切替", "shared terminals label the same lock action honestly");
   assert.equal(byId("account-login").hidden, true, "shared terminals keep one staff-switch action rather than duplicate login settings");
   run('hc.resident = false; hc.user = null; hc.device = null; updateAccountMenu()');
+  const disabledBefore = byId("hc-actor").disabled;
+  byId("hc-actor").disabled = false;
+  byId("board-expand").click();
+  byId("hc-account").open = false;
+  run("chooseOperator()");
+  assert.equal(byId("hc-account").open, true);
+  assert.equal(document.body.classList.contains("board-reading"), false);
+  assert.equal(document.activeElement, byId("hc-actor"));
+  byId("hc-actor").disabled = disabledBefore;
+  byId("hc-account").open = false;
   assert.ok(byId("hc-scope-bar").querySelector(".scope-icon"), "compact widths still identify the patient scope");
   assert.equal(byId("scope-outside").parentElement, byId("site-header"), "exceptional scope status does not squeeze the menu");
   assert.equal(byId("page-head").contains(byId("hc-scope-bar")), false, "the patient header keeps its width for patient identity");
@@ -9923,13 +9965,22 @@ async function checkDayScheduleAndOutput() {
   const missing = run("weekStrip")("2026-11-23", [{date: "2026-11-23", planned: null, done: 0}], () => {});
   assert.match(missing.querySelector(".week-day").getAttribute("aria-label"), /予定未取得 実施0件/);
   const axis = page().querySelector(".day-tools").querySelectorAll("button")[0];
+  const dayOptions = page().querySelector(".day-filters").querySelector(".board-options");
+  assert.equal(Boolean(dayOptions.open), false);
+  dayOptions.open = true;
   axis.onclick();
   assert.equal(axis.getAttribute("aria-expanded"), "true");
   assert.equal(page().querySelector(".day-grid").hidden, false);
   const formBefore = page().querySelector(".event-add").querySelector("form");
+  page().querySelector(".day-tools").querySelectorAll("button")[1].onclick();
   pick.focus(); pick.onclick();
   assert.equal(document.activeElement, pick);
   assert.equal(pick.getAttribute("aria-pressed"), "true");
+  assert.equal(dayOptions.querySelector(".board-tools-state").hidden, false);
+  dayOptions.open = false;
+  assert.equal(dayOptions.contains(formBefore), false, "a pending save and retry stay outside the disclosure");
+  assert.equal(page().querySelector(".event-add").hidden, false);
+  assert.match(content(page().querySelector(".day-filters").querySelector(".chips")), /合成 二/);
   assert.equal(page().querySelector(".event-add").querySelector("form"), formBefore);
   assert.equal(page().querySelector(".day-grid").hidden, false);
   assert.equal(page().querySelectorAll(".time-grid-visit").length, 0);
@@ -14181,9 +14232,11 @@ async function checkDailyWorkUx() {
     run('hc.dayStaff = {actor: hc.actor, key: "none"}');
     const board = run("dayBoard")("2026-06-19", {items}, {items: []});
     const chooser = board.querySelector(".day-staff"), output = board.querySelector(".output-form");
+    assert.ok(board.querySelector(".day-output").hidden);
     assert.ok(output.hidden, "a remembered unassigned filter must not silently broaden output");
     assert.ok(chooser.querySelector("select") || button(chooser, "全員"));
     await button(board, "担当を全員に切り替える").onclick();
+    assert.equal(board.querySelector(".day-output").hidden, false);
     assert.equal(output.hidden, false);
     assert.equal(run("hc.dayStaff.key"), "all");
     assert.equal(board.querySelectorAll(".visit-card").length, items.length);
@@ -14224,6 +14277,9 @@ async function checkTodayScreen() {
   assert.equal(more.textContent, "読み込み中…");
   await more.onclick();
   const reading = byId("followup-filter");
+  const todayOptions = page.querySelector(".today-toolbar").querySelector(".board-options");
+  assert.equal(Boolean(todayOptions.open), false);
+  todayOptions.open = true;
   reading.focus();
   await extra;
   assert.equal(document.activeElement, reading, "do not take focus back from the filter while appending work items");
@@ -14235,6 +14291,9 @@ async function checkTodayScreen() {
   await tick();
   assert.equal(document.activeElement, byId("followup-filter"));
   assert.equal(byId("followup-filter").value, "urgent");
+  const selectedTools = byId("panel-view").querySelector(".today-toolbar").querySelector(".board-options");
+  assert.equal(selectedTools.open, true);
+  assert.equal(selectedTools.querySelector(".board-tools-state").hidden, false);
   run('hc.todayKind = ""');
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
   await run("showToday()");
@@ -19623,6 +19682,10 @@ async function checkCollabSearchConsistency(run) {
     };
     sandbox.hcPost = async () => ({record: {...task, version: 2, status: "done"}});
     await run("mountCollabFeed")(host, "tasks", {patient_id: 12, name: "合成患者"});
+    const scope = host.querySelector(".feed-groups").querySelector(".feed-applied-scope");
+    assert.ok(scope && !scope.hidden && scope.textContent);
+    assert.equal(host.querySelector(".board-options").contains(host.querySelector(".feed-filters")), true);
+    assert.ok(host.querySelector(".feed-current-view").textContent);
     await host.querySelectorAll("button").find(b => content(b).trim() === "完了にする").onclick();
     assert.equal(calls.length, 2);
     assert.ok(calls[1].overview);
@@ -19741,6 +19804,7 @@ async function checkFeedWriteOrder(run) {
       if (reset) {
         const filters = host.querySelector(".feed-filters").querySelectorAll("button");
         filters.find(b => content(b).trim().startsWith("すべて")).onclick();
+        assert.equal(host.querySelector(".feed-current-view").textContent, "すべて");
       } else state.reloadList({background: true});
       assert.equal(typeof releaseRead, "function");
       releaseWrite();
@@ -20989,6 +21053,10 @@ async function checkTenantCollabAndNotifications() {
     for (const [section, text] of [["tasks", "合成のタスク"], ["messages", "合成の連絡"]]) {
       await run('setScreen("collab", {section: "' + section + '"})');
       await tick();
+      const tools = panelView.querySelector(".board-options"), badge = tools.querySelector(".board-tools-state");
+      assert.equal(Boolean(tools.open), false);
+      assert.equal(badge.hidden, true);
+      tools.open = true;
       if (section === "tasks") {
         const assigned = panelView.querySelectorAll("select").find(node => node["aria-label"] === "担当者で絞り込む");
         assigned.value = "1";
@@ -20998,6 +21066,17 @@ async function checkTenantCollabAndNotifications() {
       input.value = text;
       input.closest("form").onsubmit({preventDefault() {}});
       await tick();
+      assert.equal(badge.hidden, false);
+      assert.equal(badge.textContent, "適用中");
+      tools.listeners.keydown({key: "Escape", isComposing: true});
+      assert.equal(tools.open, true);
+      let prevented = false, stopped = false;
+      tools.listeners.keydown({key: "Escape", preventDefault() {prevented = true;}, stopPropagation() {stopped = true;}});
+      assert.ok(prevented && stopped);
+      assert.equal(tools.open, false);
+      assert.equal(document.activeElement, tools.querySelector("summary"));
+      assert.equal(tools.querySelector("summary").contains(badge), true);
+      assert.equal(feedSearchInput().value, text);
     }
     assert.equal(typeof release, "function");
     run('hc.readOnly = true; startNotificationCenter(); hc.readOnly = false; startNotificationCenter()');

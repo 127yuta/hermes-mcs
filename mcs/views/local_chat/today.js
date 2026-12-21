@@ -664,7 +664,7 @@ function noticeRow(card, row, undo) {
     const actor = hc.actor, scope = hc.scope;
     if (!actor) {
       outcome.textContent = "確認を記録する操作者を選んでください。";
-      $("hc-actor").focus();
+      focusOperator();
       return;
     }
     const choice = await noticeReview(row, patient, undo);
@@ -822,8 +822,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   filter.onchange = () => {hc.todayKind = filter.value; showToday({focusFilter: true});};
   filter.id = "followup-filter";
   filter.setAttribute("aria-label", "確認項目の種類");
-  toolbar.append(el("label", null, "today-filter", el("span", "種類"), filter));
-  if (focusFilter) filter.focus({preventScroll: true});
+  const kindFilter = el("label", null, "today-filter", el("span", "種類"), filter);
   const carry = el("section", null, "hc-card-list");
   queue.append(carry);
   // Each post is named by patient and post time; the room's ID only tells two same-named patients apart.
@@ -868,9 +867,15 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (result?.applied && history.panel.isConnected && history.panel.open) history.read();
   };
   const remaining = el("span", null, "today-count hc-quiet");
-  if (opsAvailable()) {
-    controls.append(roundStart, remaining, closeButton, closeStatus);
-    queue.append(history.panel);
+  const tools = opsAvailable()
+    ? boardTools("絞込み・締め", kindFilter, closeButton, history.panel)
+    : boardTools("絞込み", kindFilter);
+  setBoardToolsActive(tools, Boolean(hc.todayKind));
+  toolbar.append(tools);
+  if (opsAvailable()) controls.append(roundStart, remaining, closeStatus);
+  if (focusFilter) {
+    tools.open = true;
+    filter.focus({preventScroll: true});
   }
   let jump = null, notices = null;
   if (hc.enabled) {
@@ -1156,7 +1161,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     return;
   }
   if (focusRound && host.isConnected && (!document.activeElement || document.activeElement === document.body)) {
-    (roundStart.disabled || roundStart.hidden ? filter : roundStart).focus();
+    if (roundStart.disabled || roundStart.hidden) {
+      tools.open = true;
+      filter.focus();
+    } else roundStart.focus();
   } else if (!focusRound && !focusFilter && place.opened && host.isConnected) {
     // Back from an opened item: its line takes focus again, once. One that has since left the list hands focus to the
     // first line. Focus the person moved into this screen, or into a field, while it loaded is left where it is.

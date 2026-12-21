@@ -196,7 +196,10 @@ function dayOutputForm(date, selectAll = null) {
   all.onclick = async () => {
     if (!selectAll || staff.key !== "none") return;
     await selectAll();
-    if (staff.key === "all" && form.isConnected) fieldset.focus();
+    if (staff.key === "all" && form.isConnected) {
+      options.open = true;
+      fieldset.focus();
+    }
   };
   const reload = el("button", "訪問一覧を読み直す", "button", {type: "button"});
   reload.onclick = () => changeScheduleDay(date);
@@ -214,6 +217,7 @@ function dayOutputForm(date, selectAll = null) {
         const result = await hcPost("output", body, {quiet: true});
         if (current()) {
           message.textContent = "";
+          options.open = true;
           printSheet(result, selected.name, label, print);
         }
       } else {
@@ -229,7 +233,7 @@ function dayOutputForm(date, selectAll = null) {
       if (!current()) return;
       if (error.code === "version_conflict") {
         message.textContent = "訪問一覧が変わったため、出力を中止しました。";
-        notes.hidden = form.hidden = true;
+        options.hidden = notes.hidden = form.hidden = true;
         reload.hidden = false;
         reload.focus();
       } else if (error.code === "payload_too_large") {
@@ -244,13 +248,14 @@ function dayOutputForm(date, selectAll = null) {
   form.append(el("label", "出力する項目", null, fieldset), el("label", "CSVの文字コード", null, encoding), print, csv);
   const box = el("div", null, "output-box"), warning = el("p", null, "state-note output-warning", {role: "status"});
   const notes = el("div", null, "output-notes");
+  const options = el("details", null, "day-output", el("summary", "訪問一覧の印刷・CSV", "button"), form, notes);
   const pick = (key, name, shown = []) => {
     staff = {key, name, visits: shown.map(({visit_id, version}) => ({visit_id, version}))};
     reload.hidden = true;
     target.replaceChildren(el("span", `担当　${name}`), el("span", `患者の範囲　${scopeLabel()}`));
     message.textContent = key === "none" ? none : "";
     all.hidden = key !== "none" || !selectAll;
-    notes.hidden = form.hidden = key === "none";
+    options.hidden = notes.hidden = form.hidden = key === "none";
     const patientIds = new Map();
     const ambiguous = key !== "none" && shown.some(visit => {
       const patientName = directoryKey(visit.patient_name);
@@ -262,7 +267,7 @@ function dayOutputForm(date, selectAll = null) {
     warning.textContent = ambiguous ? "同じ氏名の患者がいます。印刷・CSVに患者IDは入りません。出力前に画面で患者IDと訪問先を確かめてください。" : "";
   };
   pick("all", "全員");
-  box.append(el("h3", "訪問一覧の印刷・CSV"), target, warning, form, message, all, reload, notes);
+  box.append(target, warning, options, message, all, reload);
   notes.append(el("p", "基本の項目に住所・電話番号は含みません。出力者、対象、形式、項目、件数が台帳に記録されます。", "hc-quiet"),
     el("p", "個人情報を含みます。紙やファイルの置き忘れに注意し、使用後は回収・廃棄してください。", "hc-quiet"));
   return {box, pick};
@@ -674,7 +679,7 @@ async function changeVisit(visit, button, status, reload) {
   if (button.disabled) return;
   if (!hc.actor) {
     status.textContent = HC_ERRORS.actor_required;
-    $("hc-actor").focus();
+    focusOperator();
     return;
   }
   const {box, collect} = moveEditor(visit);
@@ -799,13 +804,13 @@ function dayTools(date) {
       panel.hidden = !panel.hidden;
       button.setAttribute("aria-expanded", String(!panel.hidden));
     };
-    box.append(button, panel);
+    box.append(button);
     return panel;
   };
   const grid = addPanel("時間表", "day-grid", "day-grid");
   const form = addPanel("＋ 会議・研修・休み", "day-event", "card event-add");
   form.append(staffEventForm(date, null, () => changeScheduleDay(date)));
-  return {box, grid};
+  return {box, grid, form};
 }
 
 function dayMeetingsSection(rows) {
@@ -906,15 +911,20 @@ function dayBoard(date, data, roundsData) {
       filters.set(key, pick);
     }
   }
-  if (data.items.length || events.length || staff.size) bar.append(counts, people);
-  list.append(bar, ...roundNote, tools.box, entriesBox);
+  const controls = people.children.length ? boardTools("担当・時間表・予定追加", people, tools.box) : boardTools("時間表・予定追加", tools.box);
+  if (data.items.length || events.length || staff.size) bar.append(counts);
+  bar.append(controls);
+  // Closing the filters must not conceal an active form, a pending save or its result.
+  list.append(bar, ...roundNote, tools.grid, tools.form, entriesBox);
   const draw = () => {
     const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
+    setBoardToolsActive(controls, who !== "all");
     output.pick(who, staff.get(who) || "全員", shown);
     const staffSelect = people.querySelector("select");
     if (staffSelect) staffSelect.value = String(who);
     for (const [key, pick] of filters) pick.setAttribute("aria-pressed", String(who === key));
     counts.replaceChildren(el("span", `${longDay(date)}、${staff.get(who) || "全員"}の訪問`, "sr-only"));
+    if (who !== "all") counts.append(chip(staff.get(who)));
     for (const status of Object.keys(VISIT_STATUS)) {
       const count = shown.filter(visit => visit.status === status).length;
       if (count || status !== "cancelled") counts.append(chip(`${VISIT_STATUS[status]} ${count}`, status));

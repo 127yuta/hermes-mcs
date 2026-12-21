@@ -85,6 +85,24 @@ function icon(name) {
   return svg;
 }
 
+// Keep optional controls in place. Reopening must preserve input, focus targets and listeners.
+function boardTools(label, ...controls) {
+  const toggle = el("summary", null, "button", icon("filter"), el("span", label),
+    el("span", "適用中", "board-tools-state", {hidden: true}), icon("chevron"));
+  const tools = el("details", null, "board-options", toggle, el("div", null, "board-tools-content", controls));
+  tools.addEventListener("keydown", event => {
+    if (!tools.open || event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    tools.open = false;
+    toggle.focus();
+  });
+  return tools;
+}
+function setBoardToolsActive(tools, active) {
+  tools.querySelector(".board-tools-state").hidden = !active;
+}
+
 // A tap, Enter or Space opens the same short note. Keep warnings and required fields outside it.
 let helpSequence = 0;
 function actionHelp(label, explanation) {

@@ -492,7 +492,7 @@ function renderPeriod(output, data, filter, detail = "") {
         actorNote.hidden = !(isSaved && who);
       };
       star.onclick = async () => {
-        if (!hc.actor) {feedback.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
+        if (!hc.actor) {feedback.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
         star.disabled = true;
         try {
           await hcPost("statistics.favorite", {section: title, favorite: !saved.has(title)}, {quiet: true});

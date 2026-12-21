@@ -191,7 +191,7 @@ function recordActions(label, reload, refreshScope = null) {
   let busy = false;
   const submit = async decision => {
     if (busy || controls.disabled || !box.isConnected) return;
-    if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
+    if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     const actor = hc.actor;
     busy = true;
     try {
@@ -390,10 +390,21 @@ function hcScreen() {
   return () => turn === hc.view;
 }
 function hcMain(...nodes) {const page = el("div", null, "hc-page"); hc.page = page; page.append(...(hc.notice ? [noticeBar()] : []), ...nodes); shell.main(page);}
-function chooseOperator() {
+function focusOperator() {
   const actor = $("hc-actor");
+  if (hc.resident || $("hc-account").hidden || actor.disabled) return;
+  shell.setReading?.(false);
+  if (document.body.classList.contains("chat-reading")) {
+    document.body.classList.remove("chat-reading");
+    syncChatMobileVisibility();
+  }
+  $("hc-account").open = true;
   actor.focus();
-  try {actor.showPicker?.();} catch {} // Some browsers only allow opening the focused select directly.
+  return actor;
+}
+function chooseOperator() {
+  const actor = focusOperator();
+  try {actor?.showPicker?.();} catch {} // Some browsers only allow opening the focused select directly.
 }
 function operatorPrompt() {
   return restrictToActor(el("button", null, "button choose-operator", {type: "button", onclick: chooseOperator},
@@ -962,8 +973,17 @@ function patientHeading(patient, tab, projectId = null) {
   }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
   chips.push(...facilityReturnAction(patient.patient_id));
+  const actions = [];
   if (tab !== "sheet" && typeof patientComposeAction === "function" && hc.enabled && !hc.readOnly) {
-    for (const task of [false, true]) chips.push(restrictToActor(patientComposeAction(task, patient), notifEnabled));
+    for (const task of [false, true]) actions.push(restrictToActor(patientComposeAction(task, patient), notifEnabled));
+  }
+  if (actions.length || tab === "timeline") {
+    const menu = boardTools("患者の操作", ...actions);
+    menu.classList.add("patient-commands");
+    const toggle = menu.querySelector("summary");
+    toggle.title = "患者の操作";
+    toggle.replaceChildren(icon("more"), el("span", "患者の操作", "sr-only"));
+    chips.push(menu);
   }
   shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `患者ID ${patient.patient_id}`);
   if (tab === "sheet" && hc.enabled && !hc.readOnly) {
@@ -990,7 +1010,7 @@ function showPatientTimeline(patientId, room, current, first) {
     channelIds(room).every(scopeAllowsProject);
   const action = (target, label) => el("button", label, "button", {type: "button",
     onclick: () => linked(room) && openPatientRoom(patientId, room, target).catch(fail)});
-  $("patient-chips").prepend(action("context", "患者背景"), action("search", "投稿を検索"));
+  $("patient-chips").querySelector(".board-tools-content").prepend(action("context", "患者背景"), action("search", "投稿を検索"));
   if (room.kind === "facility_group") $("patient-chips").prepend(chip("施設で共有する部屋", "warn"));
   async function readLinked(kind, params, signal) {
     try {
@@ -1985,6 +2005,7 @@ const primaryIcons = {today: "today", patients: "patients", visits: "visits", fa
 function navButton(definition) {
   const button = el("button");
   button.type = "button"; button.screenKey = definition.key;
+  if (definition.key === "collab") button.classList.add("nav-collab");
   button.textContent = definition.label.replace("・", "・\u200b");
   button.prepend(icon(primaryIcons[definition.key] || "notes"));
   const badge = navBadge(definition.key);
@@ -2172,6 +2193,9 @@ function syncScopeName(scope) {
   const label = [...select.options].find(option => option.value === scope)?.textContent || (scope === "all" ? "全体" : "範囲を選択");
   $("scope-name").textContent = label.replace(/^(施設|ユニット): /, "");
   const title = `患者の範囲: ${label}`;
+  const current = scope && scope !== "all" ? label : "";
+  $("board-scope").textContent = current;
+  for (const name of $("timeline").querySelectorAll(".chat-reading-scope")) name.textContent = current;
   select.title = title;
   if (choice) choice.title = title;
   const use = bar.querySelector(".scope-icon use");
@@ -2419,7 +2443,7 @@ function linkReviewForm(patients, current, loadTime) {
     const actor = hc.actor;
     if (actor == null) {
       message.textContent = hc.resident ? "職員としてログインしてから確認してください。" : "画面上部で操作者を選んでから、もう一度確認してください。";
-      if (!hc.resident) $("hc-actor").focus();
+      if (!hc.resident) focusOperator();
       return;
     }
     const selected = chosen(), rows = selected.map(item => ({
@@ -2549,6 +2573,7 @@ function unlinkedPatientsCard() {
         [counts.profession_unknown, "職種不明"], [counts.shared_room, "共用ルーム"], [counts.out_of_scope, "閲覧範囲外"]]
         .filter(([count]) => count).map(([count, label]) => `${label}${count}件`);
       const expandable = unlinked.length || narrow.length;
+      host.classList.toggle("participation-empty", !expandable && !missing.length);
       const summary = el(expandable ? "summary" : "div", null, "participation-summary",
         chip(`MCS未連携 ${unlinked.length}人`, unlinked.length ? "warn" : "muted"),
         chip(`投稿が1職種 ${narrow.length}人`, narrow.length ? "warn" : "muted"));
@@ -3069,6 +3094,8 @@ async function initHomecare() {
     }
     const tools = $("viewer-tools");
     tools.hidden = !(hc.readOnly && hc.resident && hc.user);
+    // Shared devices must keep the current identity and the staff switch within reach.
+    document.body.classList.toggle("retain-account", isSharedPC() || !tools.hidden || (hc.enabled && !hc.resident));
     if (!tools.hidden) {
       hc.actor = hc.user.staff_id;
       $("viewer-name").replaceChildren(icon("user"), el("span", hc.user.name), icon("chevron"));

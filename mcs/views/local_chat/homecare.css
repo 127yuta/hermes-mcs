@@ -3,6 +3,10 @@
 
 .hc-page { max-width: 1320px; }
 .hc-page:has(> .hc-today, > .collab-body), .hc-page.hc-today { max-width: none; }
+.board-reading .hc-page { max-width: none; }
+@media (max-width: 699px) {
+  body:not([data-mode="chats"]) main#timeline-panel { padding: 5px var(--gutter) 12px; }
+}
 .check-period, .check-presets, .check-period-form, .check-filter, .check-nav {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
 }
@@ -331,6 +335,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
 }
 .today-toolbar, .notice-toolbar { justify-content: space-between; }
+.today-toolbar .today-history[open] { flex-basis: 100%; }
 .today-toolbar h3, .notice-toolbar h3 { margin: 0; font-size: var(--fs); scroll-margin-block: 14px; }
 .today-filter { max-width: 100%; flex-wrap: nowrap; font-size: var(--fs-sm); color: var(--ink-2); }
 .today-filter select { flex: 1; width: 16em; min-width: 0; }
@@ -533,10 +538,25 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory .patient-go { grid-column: 2; grid-row: 1; justify-self: end; gap: 2px; font-size: var(--fs-xs); }
 }
 @container patient-directory (max-width: 22.5rem) {
-  .directory-actions .button { padding-inline: 7px; }
+  .directory-actions .button { padding-inline: 5px; }
+  .directory .directory-actions .icon { display: none; }
   .directory-filter select { padding-inline: 4px; }
 }
 @container patient-directory (min-width: 18.5rem) and (max-width: 42rem) {
+  /* Keep the search box sticky. A visible second selector or partial-ID
+     control needs the full row, so fall back to the stacked layout then. */
+  body:is([data-list-kind="unified"], [data-list-kind="mcs"]) .directory
+      #directory-tools:has(#partial-id-option[hidden]):has(.patient-filters:not([open])):has(.directory-filter:empty)
+      :is(#patient-form, .directory-actions) {
+    grid-column: 1;
+  }
+  .directory .patient-filters:not([open]) { justify-self: end; }
+  .directory .patient-filters:not([open]) .filter-label > span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .directory .patient-filters:not([open]) + .directory-actions { gap: 4px; }
+  .directory-actions .button { min-width: 44px; padding-inline: 4px; }
+  .directory .directory-count { max-width: 8em; overflow-wrap: anywhere; }
   .directory .hc-patient:has(.hc-side-chips > :only-child) .patient-numbers { grid-column: 1; }
   .directory .hc-patient .hc-side-chips:has(> :only-child) { grid-column: 2; justify-self: end; }
 }
@@ -983,11 +1003,12 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   #heading-actions .tabs:has(.tab:nth-child(4)) .tab { padding-inline: 4px; }
 }
 @media (max-width: 459px) {
-  #heading-actions:has(.tab:nth-child(5)) { flex: 1 0 100%; }
+  #heading-actions:has(.tab:nth-child(5)):not(:has(.patient-tabs)) { flex: 1 0 100%; }
   #heading-actions .tabs:has(.tab:nth-child(5)) { width: 100%; }
-  #heading-actions .tabs:has(.tab:nth-child(5)) .tab {
+  #heading-actions .tabs:not(.patient-tabs):has(.tab:nth-child(5)) .tab {
     flex: 1 1 0; padding: 5px 2px; white-space: normal; text-wrap: balance; line-height: 1.4;
   }
+  #heading-actions .patient-tabs:has(.tab:nth-child(5)) .tab { padding-inline: 4px; }
 }
 .visit-history-filter, .visit-history-date { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .visit-history-filter .button { min-height: 44px; }
@@ -1142,7 +1163,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .patient-create-actions .state-note[data-tone="draft"] { color: var(--muted); }
 .patient-create-actions .state-note[data-tone="done"] { color: var(--done-ink); }
 .patient-create :is(input, textarea, select, summary) { scroll-margin-block-end: 70px; }
-@media (max-width: 699px) {
+@media (max-width: 699px), (max-width: 899px) and (max-height: 600px) {
   .patient-create-actions { bottom: var(--mobile-nav-height); }
 }
 @media (max-height: 530px) {
@@ -1206,6 +1227,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   margin-bottom: 6px; font-size: var(--fs-sm); color: var(--ink-2);
 }
 .hc-participation .read-problem { grid-column: 1 / -1; }
+.board-reading .hc-participation.participation-empty:not(:has(.read-problem)) { display: none; }
 .participation-summary {
   display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; min-height: var(--control);
   padding: 4px 0; list-style: none;
@@ -1317,6 +1339,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 @media (max-width: 520px) {
   .facility-directory > .facility-tools { display: grid; grid-template-columns: auto minmax(0, 1fr); }
   .facility-directory > .facility-tools > :is(input, select) { grid-column: 1 / -1; }
+  .facility-directory > .facility-tools > .board-options[open] { grid-column: 1 / -1; }
   .facility-directory > .facility-tools > button { font-size: var(--fs-sm); padding-inline: 8px; }
   .facility-directory .facility-suggestions { margin-inline: -6px; }
   .facility-directory .hc-adder { padding: 8px; }
@@ -1761,13 +1784,18 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .day-tools > .button[aria-expanded="true"] { color: var(--accent-ink); border-color: var(--accent); background: var(--accent-soft); }
 .day-tools > .button::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
 .day-tools > .button[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
-.day-tools > div { grid-column: 1 / -1; min-width: 0; }
+.day-grid, .event-add { min-width: 0; }
 .day-staff .chip-filter { min-height: 44px; min-width: 44px; justify-content: center; overflow-wrap: anywhere; }
 .day-staff:empty, .day-filters:empty { display: none; }
 .day-staff label { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-sm); }
 .day-staff select { min-width: 0; max-width: min(16rem, 64vw); min-height: 44px; height: 44px; font-size: 1rem; }
 .day-staff select:focus-visible { outline-offset: 1px; }
 .day-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 3px 8px; }
+.day-filters .day-tools { width: 100%; }
+.day-output > summary { list-style: none; min-height: 44px; max-width: 100%; }
+.day-output > summary::-webkit-details-marker { display: none; }
+.day-output[open] > summary { color: var(--accent-ink); background: var(--accent-soft); }
+.day-output[open] > form { margin-top: 8px; }
 .chip-filter { border: 1px solid var(--line-strong); background: var(--bg); color: var(--ink-2); }
 .chip-filter[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: #fff; }
 .visit-card { display: grid; grid-template-columns: max(76px, 4.2rem) minmax(0, 1fr); gap: 12px; width: 100%; padding: 10px 14px; border: 1px solid var(--line); border-left: 4px solid var(--planned-line); border-radius: var(--radius); background: var(--bg); text-align: left; }
@@ -2626,6 +2654,13 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
 }
 .feed-controls > .feed-groups { grid-area: filters; column-gap: 8px; }
+.feed-current-view, .feed-deadlines { font-size: var(--fs-sm); font-weight: 650; }
+.feed-deadlines { font-size: var(--fs-xs); color: var(--warn-ink); }
+.feed-groups .board-tools-content .feed-filters { flex-basis: 100%; }
+.feed-groups .board-tools-content .feed-options { flex: 1 1 17rem; }
+.feed-groups .board-tools-content select { max-width: 100%; }
+.inbox-toolbar .board-tools-content { align-items: end; }
+.inbox-toolbar .board-tools-content .chips { flex-basis: 100%; }
 .feed-groups .chip[aria-pressed=false] { border-color: transparent; }
 .feed-groups .chip[aria-pressed=true] { border-color: currentColor; font-weight: 700; color: var(--accent-ink); background: var(--accent-soft); }
 .feed-count { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; font-weight: 700; }

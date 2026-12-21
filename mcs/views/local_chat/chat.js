@@ -2857,6 +2857,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   const titleName = el("span", cs.feed ? "すべての患者" : chatColumnName(cs) || `MCS ID ${cs.project}`, "chat-col-name");
   const titleSub = cs.feed ? null : el("span", chatSubIds(chatPatientRow(cs.project), cs.project, titleName.textContent), "chat-col-sub");
   const titleButton = el("button", null, "chat-col-title-button", {type: "button"}, titleName, titleSub);
+  titleButton.append(el("span", $("board-scope").textContent, "chat-col-sub chat-reading-scope"));
   titleButton.onclick = () => {if (mobileColumns()) openChatSwitcher();}
   title.append(titleButton);
   head.append(title);
@@ -4377,8 +4378,13 @@ async function showChats(options = {}) {
 // Crossing the phone breakpoint changes which columns are shown, so it changes what reads.
 chatMobile?.addEventListener?.("change", () => {
   if (hc.mode !== "chats") return;
+  const phone = chatColumnState.get(chatWorkspace.activeKey)?.filterEls?.expand;
+  const mobile = mobileColumns(), board = $("board-expand");
+  const move = phone && document.activeElement === (mobile ? board : phone);
+  if (mobile) shell.setReading?.(false);
   updateChatHeading();
   syncChatMobileVisibility();
+  if (move) (mobile ? phone : board).focus({preventScroll: true});
   chatDropHiddenReads();
   for (const key of chatWorkspace.columns) chatEnsureRead(chatColumn(key));
 });

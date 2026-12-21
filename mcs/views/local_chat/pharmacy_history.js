@@ -364,7 +364,7 @@ function rxDraftFrom(rx, reload) {
     const selected = ledgerPatient(rx.patient_id), id = selected?.patient_id;
     if (!id || !scopeAllowsPatient(id)) {note.textContent = "患者を確認できません。台帳を読み直してください。"; return;}
     const actor = hc.actor;
-    if (!actor) {note.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
+    if (!actor) {note.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     go.disabled = true;
     note.textContent = "患者を確認しています…";
     try {
