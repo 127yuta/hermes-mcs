@@ -218,8 +218,12 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
     if not isinstance(bundle, dict):
         return None
     try:
-        # Newest-first window: production max is 49 audits for one message
-        # (2025-12), so 100 covers it with headroom while bounding the scan.
+        # Newest-first window bounding the scan. Production reached 367
+        # audits for one message (2026-12) when a refused repair wrote the
+        # same PENDING pair on every pass; that pair is now reused, and a
+        # member-bound cloud hold whose re-asked verdict keeps changing ends
+        # its job after semantic_unsent_defers.LIMIT (12) passes, revived at
+        # most REVIVE_PER_INPUT (5) times: about 72 new rows per input.
         # Rows beyond the window are the oldest; dropping them fails closed.
         rows = db.execute(
             "SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
