@@ -14,6 +14,7 @@ import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -26,12 +27,28 @@ import find_unused_code  # noqa: E402
 PRODUCTION = find_unused_code.PRODUCTION
 TEST_ROOTS = ("tests", "integration")
 DURATIONS_FILE = Path("ci/pytest_durations.linux.json")
-# Mirror the Makefile lint lanes without fetching anything: the Makefile
-# prefers uv with the pinned ruff, so probe uv in offline mode first (a cold
-# cache fails the probe fast instead of reaching the network) and fall back
-# to a ruff on PATH, whose version is reported alongside the result.
-LINT_PATHS = ["mcs/", "tests/", "hermes_plugin/", "adapters/", "lineworks_adapter/",
-              "mcs_standalone/", "integration/", "ci/", "scripts/", "deployment/", "conftest.py"]
+# The Makefile is the single source of the lint lanes and the pinned ruff
+# version; both are read from it at runtime so the baseline lints exactly what
+# `make lint` lints. A format change makes the parse fail loudly instead of
+# drifting silently. uv is probed in offline mode first (a cold cache fails
+# the probe fast instead of reaching the network) with a ruff on PATH as the
+# fallback, whose version is reported alongside the result.
+def _makefile():
+    return (ROOT / "Makefile").read_text(encoding="utf-8")
+
+
+def lint_paths():
+    match = re.search(r"^LINT_PATHS\s*=(.+)$", _makefile(), re.MULTILINE)
+    if not match:
+        raise RuntimeError("the Makefile no longer defines LINT_PATHS on one line")
+    return match.group(1).split()
+
+
+def pinned_ruff():
+    match = re.search(r"^RUFF\s*=.*ruff==([0-9.]+)", _makefile(), re.MULTILINE)
+    if not match:
+        raise RuntimeError("the Makefile no longer pins the ruff version in its RUFF lane")
+    return match.group(1)
 
 
 def unused_candidates():
@@ -188,9 +205,13 @@ def checks():
             return False, ""
 
     def ruff():
+        try:
+            paths, pin = lint_paths(), pinned_ruff()
+        except RuntimeError as error:
+            return {"result": "not-run", "detail": str(error)}
         candidates = []
         if shutil.which("uv"):
-            prefix = ["uv", "run", "--no-project", "--offline", "--with", "ruff==0.17.6", "ruff"]
+            prefix = ["uv", "run", "--no-project", "--offline", "--with", f"ruff=={pin}", "ruff"]
             candidates.append((prefix, "uv offline"))
         exe = shutil.which("ruff")
         if exe:
@@ -199,7 +220,7 @@ def checks():
             ok, version = probe([*prefix, "--version"])
             if not ok:
                 continue
-            result = _run([*prefix, "check", *LINT_PATHS], 300)
+            result = _run([*prefix, "check", *paths], 300)
             result["version"] = f"{version} ({source})"
             return result
         return {"result": "not-run", "detail": "ruff is neither on PATH nor available through uv offline"}

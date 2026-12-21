@@ -152,3 +152,13 @@ def test_collect_shape_flows_through_text_and_json(monkeypatch):
     assert "pytestmark files 1" in text and "unrecorded test files 1" in text
     assert "ruff: pass [ruff 0.17.6 (uv offline)]" in text
     json.dumps(report)  # the same shape must stay JSON-serialisable for --json
+
+
+def test_lint_config_is_parsed_from_the_makefile():
+    # The Makefile is the single source: if its format drifts the parse raises
+    # loudly, which is what keeps the baseline aligned with `make lint`.
+    paths = baseline.lint_paths()
+    assert paths and all(paths), "every lane is a non-empty path"
+    assert "mcs/" in paths and "tests/" in paths and "conftest.py" in paths
+    import re
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", baseline.pinned_ruff())
