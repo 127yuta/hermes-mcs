@@ -1,5 +1,8 @@
 """#1206 item 4: a write of the pharmacy module never reaches a patient outside the launch scope,
 while the whole office (allowed=None) keeps every existing behavior — fully synthetic."""
+from contextlib import closing
+import sqlite3
+
 import pytest
 
 import homecare_api
@@ -240,6 +243,32 @@ def test_in_scope_writes_still_work(world, rows):
     record = _write(db, "visit-record.create",
                     {"actor": actor, "values": {"visit_id": visit["visit_id"], "patient_id": inside}}, {11})
     assert record["record"]["patient_id"] == inside
+
+
+def test_scope_check_holds_the_write_lock_until_the_write(world, tmp_path, monkeypatch):
+    """範囲の確認と書込みを1つのトランザクションで行い、その間に連携解除などの別の書込みを挟ませない。"""
+    db, actor, inside, outside, _ = world
+    raced = []
+    checked = links.require_params_in_scope
+
+    def check_then_race(db_, allowed, params):
+        checked(db_, allowed, params)
+        # 確認の直後に別の接続が連携を変えようとする。確認がまだ書込みのロックを持っていれば割り込めない。
+        with closing(sqlite3.connect(tmp_path / "homecare.db", timeout=0)) as other:
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("ROLLBACK")
+                raced.append("interleaved")
+            except sqlite3.OperationalError:
+                raced.append("blocked")
+
+    monkeypatch.setattr(links, "require_params_in_scope", check_then_race)
+    created = _write(db, "prescription.create",
+                     {"actor": actor, "values": {"patient_id": inside, "issued_on": "2026-02-01",
+                                                 "lines": [line(days=7)]}}, {11})
+    assert created["record"]["patient_id"] == inside
+    assert raced and set(raced) == {"blocked"}
+    assert not db.in_transaction
 
 
 def test_office_wide_writes_are_refused_in_a_restricted_launch(world, rows):

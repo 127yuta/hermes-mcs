@@ -635,12 +635,19 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
     spec = WRITES.get(op)
     if spec is not None:
         ctx = homecare_registry.context(registry=registry, actor=actor, staff_id=staff_id, allowed=allowed)
-        _require_write_scope(db, op, body, ctx.allowed)
         # Preview is a read with a POST body. Keep the scope check and the comparison on one snapshot.
         if op == "prescription.preview" and not db.in_transaction:
             with read_snapshot(db):
+                _require_write_scope(db, op, body, ctx.allowed)
                 return spec["handler"](db, body, op, ctx)
-        return spec["handler"](db, body, op, ctx)
+        if allowed is None or not spec["transactional"]:
+            _require_write_scope(db, op, body, ctx.allowed)
+            return spec["handler"](db, body, op, ctx)
+        # A restricted launch checks the scope in the write's own transaction; the handler's transaction joins
+        # it, so an unlink committed between the check and the write cannot let the write reach that patient.
+        with transaction(db):
+            _require_write_scope(db, op, body, ctx.allowed)
+            return spec["handler"](db, body, op, ctx)
     raise ValueError("bad_request")
 
 
