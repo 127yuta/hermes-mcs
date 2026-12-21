@@ -10904,19 +10904,25 @@ async function checkSettingsHistory() {
 }
 
 async function checkMapViewport() {
-  const saved = {hcPost: sandbox.hcPost, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
+  const home = vm.runInContext("hc", sandbox), savedHome = {...home}, badgeReads = [];
+  const saved = {csrfPost: sandbox.csrfPost, api: sandbox.api, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
   let timer = null, requests = 0;
   const original = [134.9, 33.9, 135.1, 34.1], other = [134.99, 33.99, 135.01, 34.01];
   const canvas = {isConnected: true};
   const backdrop = vm.runInContext("visitBackdrop", sandbox)(canvas, {generation: 6}, () => {});
   try {
+    Object.assign(home, {enabled: true, navLoaded: true, navCounts: {}, scope: "all"});
     sandbox.setTimeout = fn => {timer = fn; return 1;};
     sandbox.clearTimeout = () => {timer = null;};
-    sandbox.hcPost = async (op, body) => {
-      assert.equal(op, "route.background");
+    sandbox.api = async route => {badgeReads.push(route); return {counts: {}, days: []};};
+    sandbox.csrfPost = async (path, body, token) => {
+      if (path === "api/hc/route.location.save") return {ok: true, data: {ok: true}};
+      assert.equal(path, "api/hc/route.background");
+      assert.equal(token, home.csrf);
+      assert.equal(body.actor, home.actor);
       assert.equal(body.generation, 6);
       requests++;
-      return {lines: [[1, [135, 34], [135.01, 34]]], partial: true};
+      return {ok: true, data: {lines: [[1, [135, 34], [135.01, 34]]], partial: true}};
     };
     assert.match(backdrop.frame(original).hint, /読み込/);
     await timer();
@@ -10926,7 +10932,11 @@ async function checkMapViewport() {
     assert.equal(backdrop.frame(original).hint, ready.hint, "returning to a cached view clears pending status");
     if (timer) await timer();
     assert.equal(requests, 1);
-  } finally {backdrop.clear(); Object.assign(sandbox, saved);}
+    assert.deepEqual(badgeReads, [], "a background read must not refresh navigation counts");
+    await sandbox.hcPost("route.location.save", {}, {quiet: true});
+    await vm.runInContext("pendingBadges?.done", sandbox);
+    assert.deepEqual(badgeReads, ["followups", "hc/days"], "a successful write still refreshes both counts");
+  } finally {backdrop.clear(); Object.assign(sandbox, saved); Object.assign(home, savedHome);}
 }
 
 async function checkMapDownloadSettings() {

@@ -89,7 +89,8 @@ async function hcPost(op, body, {quiet = false, verify = null} = {}) {
   if (!quiet && view === hc.view && actor === hc.actor && !closingSession) {
     showNotice(warningText(data.record, data.warnings || []));
   }
-  if (op !== "session.signout") navBadgesStale();
+  // Fetching background roads is a read-only POST. Panning must not supersede pending counts.
+  if (op !== "session.signout" && op !== "route.background") navBadgesStale();
   return data;
 }
 // A saved write that overlaps a staff member's other plans is kept, and says so at the top of the screen: the form that
