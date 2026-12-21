@@ -392,3 +392,24 @@ def test_an_arrival_onto_a_narrowed_replay_redoes_every_target(store, monkeypatc
                         semantic=True, notify={"source": "unread"})
     payload = json.loads(_job(store)["payload"])
     assert "summary_redo_targets" not in payload and sorted(payload["targets"]) == [1, 2]
+
+
+def test_a_later_slice_without_its_own_posts_keeps_the_narrowed_list():
+    """A same-input slice whose post the thread's list already names must not
+    widen the replay to every target by dropping that list."""
+    from ledger_semantic_sources import _SeedIntent
+    intent = _SeedIntent.from_origin(1, {"source": "inference_reprocess", "inference_generation": "g2"},
+                                     ["legacy_summary_generation"])
+    assert intent.summary_redo is None
+    previous = {"targets": [1, 2, 3], "summary_redo_targets": [2, 3]}
+    payload = dict(previous)
+    intent.apply_replay(payload, previous=previous, restrict=True)
+    assert payload["summary_redo_targets"] == [2, 3]
+    # without restrict (an arrival or a changed input) every target is redone
+    payload = dict(previous)
+    intent.apply_replay(payload, previous=previous, restrict=False)
+    assert "summary_redo_targets" not in payload
+    # a new input (previous=None) with no list of its own redoes every target
+    payload = dict(previous)
+    intent.apply_replay(payload, previous=None, restrict=True)
+    assert "summary_redo_targets" not in payload

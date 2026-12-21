@@ -93,9 +93,13 @@ class _SeedIntent:
             prior = previous.get("reprocess_reasons") if previous is not None else None
             reasons = [r for r in prior if type(r) is str] if isinstance(prior, list) else []
             payload["reprocess_reasons"] = list(dict.fromkeys([*reasons, *self.reasons]))
-        if restrict and self.summary_redo is not None:
-            prior = previous.get("summary_redo_targets") if previous is not None else []
-            payload["summary_redo_targets"] = sorted({*prior, *self.summary_redo})
+        if restrict:
+            # A later slice that names no posts of its own (a sibling of a
+            # thread already listed) keeps the narrowed list it extends.
+            prior = previous.get("summary_redo_targets") if previous is not None else None
+            prior = prior if isinstance(prior, list) else None
+            if self.summary_redo is not None or prior is not None:
+                payload["summary_redo_targets"] = sorted({*(prior or ()), *(self.summary_redo or ())})
         if not preserve_live:
             payload["reprocess_only"] = True
 
