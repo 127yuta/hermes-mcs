@@ -295,10 +295,23 @@ def _reprocess_bookmark_sealed(ledger, old_progress, epochs, version, changes, c
                 and _reprocess_proof_time_valid(old_progress, time.time()))
 
 
-def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, deadline):
+def _summary_redo_due(row, recent_since):
+    """Whether a summary of an earlier meaning generation is redone for this post.
+
+    Only an active (not archived) patient's recent post is: recent is the
+    semantic QC window (semantic_qc.QC_REALTIME_MAX_AGE_S, posted_at_ts at or
+    after ``recent_since``). Any other post keeps its earlier summary until new
+    input changes it; oversize or overlong stubs are held, never kept, so they
+    are redone wherever they are (_reprocess_unbound_summary_generation)."""
+    posted = row['posted_at_ts']
+    return not row['patient_archived'] and posted is not None and posted >= recent_since
+
+
+def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, deadline, recent_since):
     """Evaluate one message and prepare its replay without owning caps or cursor state."""
     extra = {'deadline': deadline} if scfg['summary_mode'] == 'off' and scfg['loop_mode'] != 'off' else {}
-    state = semantic_store.reprocess_target_state(ledger, row, scfg, cfg=cfg, **extra)
+    state = semantic_store.reprocess_target_state(
+        ledger, row, scfg, cfg=cfg, keep_earlier_summary=not _summary_redo_due(row, recent_since), **extra)
     replay = None
     reasons = []
     if adopt and state in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'pending', 'repair_required', 'held', 'failed'):
@@ -398,8 +411,10 @@ def _priority_reprocess_rows(db, limit, generation, deadline=None, query=None):
 _PRIORITY_ROWS_PER_PATIENT = 4
 
 # The columns a planned row needs, read for one post at a time.
-_PLAN_ROW_SQL = ('SELECT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
-                 'p.project_id AS patient_id,p.fetch_reason FROM messages m '
+_PLAN_ROW_COLUMNS = ('m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,m.posted_at_ts,'
+                     'p.project_id AS patient_id,p.fetch_reason,'
+                     'COALESCE(p.is_archived,0) AS patient_archived')
+_PLAN_ROW_SQL = ('SELECT ' + _PLAN_ROW_COLUMNS + ' FROM messages m '
                  'LEFT JOIN patients p ON p.project_id=m.project_id ')
 
 
@@ -409,15 +424,19 @@ def _plan_row(db, project_id, message_id):
                       (project_id, message_id)).fetchone()
 
 
-def _priority_reprocess_sql(db, limit, generation, *, exclude=()):
+def _priority_reprocess_sql(db, limit, generation, *, exclude=(), now=None):
     """The bounded priority candidate query itself.
 
     It returns post IDs only (message_id, project_id, parent_id); bodies are
     read later, for the rows a pass actually plans. ``exclude`` names patients
     already at their daily cap, and each patient gives at most
     _PRIORITY_ROWS_PER_PATIENT rows, so a capped patient cannot hold the
-    slice on every pass."""
+    slice on every pass. With ``now`` it reads only posts inside the semantic
+    QC window (_summary_redo_due): an older post of an active patient keeps an
+    earlier-generation summary, so evaluating it here would only refill the slice."""
     import patient_priority
+    import semantic_qc
+    recent_sql, recent_params = semantic_qc.qc_scope_sql(now) if now is not None else ('1', ())
     return db.execute(
         'WITH candidate AS (SELECT m.message_id,m.project_id,m.parent_id,m.posted_at_ts FROM fetch_jobs j '
         'JOIN patients p ON p.project_id=j.project_id AND COALESCE(p.is_archived,0)=0 '
@@ -427,6 +446,7 @@ def _priority_reprocess_sql(db, limit, generation, *, exclude=()):
         'JOIN messages m ON m.project_id=j.project_id AND COALESCE(m.parent_id,m.message_id)=+j.message_id '
         "WHERE j.kind=? AND j.state IN ('pending','done','failed') " + _NOT_RETIRED_SQL +
         "AND j.project_id NOT IN (SELECT value FROM json_each(?)) "
+        f"AND {recent_sql} "
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN ("
         "(json_type(j.payload,'$.execution_contract')='integer' "
         "AND json_extract(j.payload,'$.execution_contract')=1 "
@@ -453,8 +473,8 @@ def _priority_reprocess_sql(db, limit, generation, *, exclude=()):
         'SELECT m.message_id,m.project_id,m.parent_id FROM ranked m WHERE m.patient_rank<=? '
         'ORDER BY ' + patient_priority.latest_activity_sql('m.project_id') + ' DESC,m.project_id ASC,'
         'm.posted_at_ts DESC,m.message_id DESC LIMIT ?',
-        (JOB_KIND, json.dumps(list(exclude)), _HASH64_GLOB, generation, CURRENT_VERSION, generation,
-         _PRIORITY_ROWS_PER_PATIENT, limit)).fetchall()
+        (JOB_KIND, json.dumps(list(exclude)), *recent_params, _HASH64_GLOB, generation, CURRENT_VERSION,
+         generation, _PRIORITY_ROWS_PER_PATIENT, limit)).fetchall()
 
 
 def _stub_reprocess_sql(db, limit, generation, *, exclude=()):
@@ -468,8 +488,7 @@ def _stub_reprocess_sql(db, limit, generation, *, exclude=()):
     index's own text, so only stub rows are read, never every summary.
     ``exclude`` names patients already at their daily cap."""
     return db.execute(
-        'SELECT DISTINCT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
-        'p.project_id AS patient_id,p.fetch_reason FROM artifacts a '
+        'SELECT DISTINCT ' + _PLAN_ROW_COLUMNS + ' FROM artifacts a '
         'JOIN messages m ON m.project_id=a.project_id AND m.message_id=a.message_id '
         'JOIN fetch_jobs j ON j.kind=? AND j.project_id=m.project_id '
         'AND j.message_id=COALESCE(m.parent_id,m.message_id) '
@@ -696,7 +715,7 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     counters = {'current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'pending',
                 'repair_required', 'held', 'failed', 'permission',
                 'scope', 'paused', 'deleted', 'body_unavailable', 'empty_body', 'cap_deferred',
-                'retired'}
+                'retired', 'legacy_kept'}
     if (progress.get('phase') not in ('seed', 'verify', 'verify_patients', 'waiting', 'complete')
             or any(type(progress.get(key)) is not int or not 0 <= progress[key] < 2**63
                    for key in ('cursor', 'upper'))
@@ -925,6 +944,10 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     if deadline is not None:
         started = time.monotonic()
         priority_deadline = started + max(0.0, deadline - started) * (1 - _REPROCESS_BULK_RESERVE)
+    # A summary of an earlier meaning generation is redone only for an active
+    # patient's post inside the semantic QC window, or when it is a stub.
+    import semantic_qc
+    recent_since = now - semantic_qc.QC_REALTIME_MAX_AGE_S
     patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
     # patients already at their daily cap are not read by either priority query
     capped = sorted(pid for pid, count in cap_state['cap_patients'].items()
@@ -938,7 +961,7 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
     # planned replays of both together stay within the priority half.
     priority_rows, priority_scan_skip = (_priority_reprocess_rows(
         ledger.db, min(priority_limit, 32), generation, priority_deadline,
-        query=lambda db, size, gen: _priority_reprocess_sql(db, size, gen, exclude=capped))
+        query=lambda db, size, gen: _priority_reprocess_sql(db, size, gen, exclude=capped, now=now))
         if adopt and priority_limit else ([], None))
     priority_rows = [*stub_rows, *priority_rows]
     priority_planned, priority_sources, priority_seen = [], {}, set()
@@ -959,7 +982,8 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
                 if row is None:
                     continue
             _state, replay, reasons = _reprocess_row_plan(
-                ledger, row, scfg, cfg, generation, priority_sources, adopt, priority_deadline)
+                ledger, row, scfg, cfg, generation, priority_sources, adopt, priority_deadline,
+                recent_since)
             if not reasons:
                 # repair_required/failed rows are unresolved evidence, not scan noise.
                 if _state in ('current', 'current_skipped', 'legacy_passed',
@@ -1009,7 +1033,7 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
             planned.append((row, 'cap_deferred', None))
             continue
         state, replay, reasons = _reprocess_row_plan(
-            ledger, row, scfg, cfg, generation, sources, adopt, row_deadline)
+            ledger, row, scfg, cfg, generation, sources, adopt, row_deadline, recent_since)
         if row['message_id'] in priority_mids:
             replay, reasons = None, []
         if reasons:

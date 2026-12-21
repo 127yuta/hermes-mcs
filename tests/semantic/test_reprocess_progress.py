@@ -335,3 +335,15 @@ def test_priority_read_finds_thread_jobs_through_the_thread_index(store):
     semantic_reprocess._priority_reprocess_sql(Capture(), 8, '0' * 64)
     plans = [row[3] for row in store.db.execute('EXPLAIN QUERY PLAN ' + captured['sql'], captured['params'])]
     assert any('idx_messages_thread_time' in plan and '<expr>=?' in plan for plan in plans), plans
+
+
+def test_priority_read_takes_only_posts_inside_the_semantic_qc_window(store):
+    import semantic_qc
+    _save(store, 1)
+    _finish_round(store)
+    _make_stale(store, 1)
+    now = time.time()
+    assert [row['message_id'] for row in
+            semantic_reprocess._priority_reprocess_sql(store.db, 8, _generation(), now=now)] == [1]
+    later = now + semantic_qc.QC_REALTIME_MAX_AGE_S + 86400
+    assert semantic_reprocess._priority_reprocess_sql(store.db, 8, _generation(), now=later) == []

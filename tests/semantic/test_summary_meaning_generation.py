@@ -275,3 +275,29 @@ def test_repair_keeps_findings_and_legacy_pass_until_resume(store, monkeypatch, 
     assert resumed == ([] if spent else [2048])
     assert _shown(store, cfg)["meta"]["audit_status"] == "NEEDS_REVIEW"
     assert _state(store, cfg) != "legacy_passed"
+
+
+@pytest.mark.parametrize("outside", ["archived_patient", "older_post"])
+def test_an_earlier_generation_summary_outside_active_recent_posts_stays_in_use(store, monkeypatch, outside):
+    """Generation 2 redoes stubs and active patients' recent posts only; any
+    other earlier-generation summary stays current until new input changes it."""
+    import semantic_qc
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _evaluated(store, cfg, "history_import")
+    old_id = _shown(store, cfg)["artifact_id"]
+    before = json.loads(_job(store)["payload"])
+    if outside == "archived_patient":
+        with store.db:
+            store.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    else:
+        # the post (one hour old) is older than a zero-length semantic QC window
+        monkeypatch.setattr(semantic_qc, "QC_REALTIME_MAX_AGE_S", 0)
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    # readers keep seeing an earlier-generation summary as before
+    assert _state(store, cfg) == "legacy_passed"
+    report = _settle(store, cfg)
+    assert _job(store)["state"] == "done" and json.loads(_job(store)["payload"]) == before
+    assert report["coverage"]["counts"].get("legacy_kept") == 1
+    assert "legacy_passed" not in report["waiting_reasons"]["messages"]
+    assert _shown(store, cfg)["artifact_id"] == old_id
