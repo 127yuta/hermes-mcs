@@ -364,7 +364,6 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .review-batch-check input { margin: 2px 0; }
 .hc-today .today-items > .empty { text-align: left; background: var(--bg); padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); }
 .hc-today .today-uncounted { gap: 0; padding: 8px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
-.today-uncounted h3 { padding: 2px 0 8px; font-size: var(--fs); }
 .uncounted-patient { display: flex; align-items: center; flex-wrap: wrap; gap: 0 10px; border-top: 1px solid var(--line); padding-block: 3px; }
 .uncounted-patient .text-button { padding-block: 4px; }
 .work-item-line { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; }
@@ -3103,7 +3102,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .collab-check-item.is-done span { color: var(--muted); text-decoration: line-through; }
 .collab-check-add { display: flex; gap: 6px; align-items: center; margin-top: 2px; }
 .collab-check-add input { flex: 1 1 auto; min-height: 34px; font-size: var(--fs-sm); }
-.today-collab-slot { grid-column: 1 / -1; min-width: 0; }
+.today-collab-slot, .today-visit-line { grid-column: 1 / -1; min-width: 0; }
 .today-collab-slot:empty { display: none; }
 .today-collab-banner {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;

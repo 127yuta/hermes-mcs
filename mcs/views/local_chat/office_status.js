@@ -118,13 +118,16 @@ const OPERATION_TITLES = {
   stale: "運用記録が古くなっています", missing: "運用記録がありません", invalid: "運用記録の内容を確認できません",
   unavailable: "運用記録を読み込めません", unknown: "現在の稼働状況は未確認です",
 };
+// Not read, failed to read, no copy found and a counted 0 are four different answers.
 function fileRows(info) {
-  if (info?.available !== true) return [["台帳と添付ファイルの照合", "未確認"]];
+  if (info?.available !== true) return [["台帳と添付ファイルの照合", info?.available === false
+    ? `${acquisitionLabel("fetch_failed")}（台帳か添付ファイルを読み取れません）` : acquisitionLabel("not_fetched")]];
+  const absent = info.copy_state === "missing";
   const stamp = info.last_backup, date = /^\d{8}$/.test(stamp || "") ?
     `${stamp.slice(0, 4)}/${stamp.slice(4, 6)}/${stamp.slice(6)}` : "";
   const status = {verified: "検証記録と一致", unverified: "検証記録と照合できず"}[info.copy_state] || "検証状態は未確認";
-  return [["在宅台帳の日次の写し", date ? `${date}（${status}）` : "日付未確認"],
-    ["ファイル一覧のある日数", observedCount(info.days_with_content, "日")],
+  return [["在宅台帳の日次の写し", absent ? "写しが見つかりません" : date ? `${date}（${status}）` : "日付未確認"],
+    ...(absent ? [] : [["ファイル一覧のある日数", observedCount(info.days_with_content, "日")]]),
     ["実体がないファイル", observedCount(info.missing_content)], ["サイズが合わないファイル", observedCount(info.size_mismatch)],
     ["台帳に記載がないファイル", observedCount(info.orphan_content)]];
 }
@@ -133,7 +136,8 @@ function configSummaryCard(summary, notes) {
   const NOTIFY_KIND = {slack: "Slack", discord: "Discord", lineworks: "LINE WORKS", off: "無効", configured: "設定済み"};
   const ESCALATION = {on: "有効", shadow: "比較のみ", off: "無効"};
   const CLOUD_MODE = {on: "有効", shadow: "比較のみ", dry_run: "送信せずに試すだけ"};
-  const moduleNames = names => names.map(m => (hc.meta.modules || []).find(module => module.name === m)?.label || m).join("、");
+  const moduleNames = names => [...new Set(names.map(name =>
+    (hc.meta.modules || []).find(module => module.name === name)?.label || "名称を確認できない機能"))].join("、");
   const cli = el("details", null, "system-cli",
     el("summary", "運用構成を確認・変更するコマンド"),
     el("p", "収集や通知・クラウド費用上限などの運用構成は、事業所のMacで次のコマンドから確認・変更できます。", "hc-quiet"),
@@ -146,7 +150,7 @@ function configSummaryCard(summary, notes) {
     const fallbackRows = [];
     if (Number.isInteger(summary?.collection_interval_min)) fallbackRows.push(["収集間隔", `${summary.collection_interval_min}分ごと`]);
     if (Array.isArray(summary?.homecare_modules) && summary.homecare_modules.length) {
-      fallbackRows.push(["有効なモジュール", moduleNames(summary.homecare_modules)]);
+      fallbackRows.push(["有効な機能", moduleNames(summary.homecare_modules)]);
     }
     fallbackRows.push(["運用構成ファイル", "未取得（事業所のMacで確認してください）"]);
     return card("運用構成のサマリ", [kv(fallbackRows), cli]);
@@ -176,19 +180,33 @@ function configSummaryCard(summary, notes) {
     ["緊急の再確認通知", ESCALATION[summary.urgency_escalation] || "未確認"],
     ["まとめ配信（構成）", summary.periodic_summary === true ? "有効" : summary.periodic_summary === false ? "無効" : "未確認"],
     ["クラウドLLMの費用上限", cloudText],
-    ["有効なモジュール", mods],
+    ["有効な機能", mods],
   ];
   return card("運用構成のサマリ", [kv(rows), cli]);
 }
 
+// The people who can repair the office Mac read what stops the stamps and where to look; others read whom to ask.
 function stampSystemStatus() {
   const problem = stampRestriction()?.message;
   if (!problem) return "利用可";
-  if (!canManageStampOperators()) return problem;
-  if (hc.stamps === "sending_disabled") return "利用不可。stamps.enabled と mcs_account_user_id を確認してください。";
-  if (hc.stamps === "intake_unavailable") return "利用不可。設定の読み込みとコマンド取込先（cmd_int）を確認してください。";
-  return problem;
+  const cause = canManageStampOperators() && {
+    sending_disabled: "スタンプの送信が停止中か、送信に使うMCSアカウントが未設定です。",
+    intake_unavailable: "スタンプの送信に必要な設定を読み込めないか、送信の受付先が見つかりません。",
+  }[hc.stamps];
+  return cause ? `利用不可。${cause}事業所のMacで運用構成を確認すると、直す項目が分かります（コマンドは「運用構成のサマリ」にあります）。` : problem;
 }
+
+// Every state the server reports for the road data. A map saved in the office settings also draws roads in the manual
+// states, and this answer does not say whether one is saved, so the line names where to look.
+const MANUAL_ROUTE = "移動時間は手入力（事業所の設定で「訪問地図」をダウンロードすると道路でも計算）";
+const ROUTE_STATES = {
+  ready: "端末内の道路データで計算・手入力も可",
+  addresses: `住所の検索に対応・${MANUAL_ROUTE}`,
+  manual: MANUAL_ROUTE,
+  unconfigured: MANUAL_ROUTE,
+  invalid_region: "道路データを読み取れないため停止中・手入力は可",
+  legacy: "以前の形式の設定のため停止中",
+};
 
 function systemDetails(data) {
   const operation = data.operation || {}, patients = data.patients || {}, files = data.homecare_files;
@@ -241,10 +259,7 @@ function systemDetails(data) {
     card("この画面で使える機能", [kv([["ケアボードの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
       ["スタンプ送信", stampSystemStatus()], ["まとめ配信", hc.summary ? "有効" : "無効"],
-      ["訪問ルートの計算", !hc.visitMap ? "利用不可" : ({
-        ready: "端末内の道路・手入力", invalid_region: "地域データの確認が必要（手入力可）",
-        legacy: "旧形式の設定を停止中", addresses: "住所辞書・移動時間は手入力"
-      }[hc.routeState] || "移動時間を手入力")]])]),
+      ["訪問ルートの計算", !hc.visitMap ? "利用不可" : ROUTE_STATES[hc.routeState] || "状態を確認できません"]])]),
     configCard);
   const lines = Array.isArray(operation.lines) ? operation.lines : [];
   const details = el("details", null, "system-notes", el("summary", "運用記録の詳細"));

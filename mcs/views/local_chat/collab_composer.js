@@ -352,6 +352,8 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const related = preset?.patientId || preset?.projectId;
   if (quick) {
     initial.title = preset.defaultTitle || "";
+    // A suggestion stays in the field to be changed or cleared; preset.patientId is fixed context instead.
+    initial.patientId = preset.suggestedPatientId || null;
     if (task) {
       initial.detail = preset.defaultDetail || "";
       initial.dueDate = preset.dueDate || siteToday();
@@ -504,7 +506,10 @@ function buildComposer(kind, {onCreated, preset = null}) {
       else {owner.open = false; owner.firstChild.focus({preventScroll: true});}
     }
     refresh();
-    if (quick) showNotice(notice, "info");
+    if (quick && task && result.record?.assignee_staff_id === null) {
+      const id = result.record.task_id;
+      showActionToast("未割当で作成しました", "担当を決める", () => setScreen("collab", {section: "tasks", id}), {expires: 0});
+    } else if (quick) showNotice(notice, "info");
     notifState.pollEtag = "";
     broadcastNotifSync();
     pollNotifications({force: true});
@@ -603,6 +608,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     owner.onclose = () => {trackEditor(form, false); owner.remove();};
     owner.append(form); document.body.append(owner);
     owner.showModal(); editor.first.focus();
+    patient?.restore();
   } else {
     const summary = el("summary", null, "collab-composer-summary", icon("plus"), el("span", caption), badge);
     form.append(editor.fields, el("div", null, "collab-form-actions", submit, resend, help, discard, status));

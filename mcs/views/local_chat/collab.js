@@ -541,6 +541,7 @@ function mountNotificationsTab(container) {
         readAllBtn.restrictTo(collabState.notifItems[0]);
         if (filterMeta.firstChild) filterMeta.firstChild.textContent = filteredCount();
         syncToolbarState();
+        settleNotificationGroups(listBox);
         if (!listBox.querySelectorAll(".notif-item").length) {
           if (collabState.notifNextBefore) {
             collabState.notifNextBefore = null;
@@ -575,15 +576,14 @@ function mountNotificationsTab(container) {
         });
       }
       if (append && listBox.querySelector(".notif-item")) {
-        const newNodes = newlyAdded.map(makeNotifNode);
         if (moreBtn && moreBtn.parentNode === listBox) moreBtn.remove();
         else listBox.querySelector(".load-more")?.remove();
-        listBox.append(...newNodes, ...(nextBtn ? [nextBtn] : []));
+        listBox.append(notificationNodes(listBox, newlyAdded, makeNotifNode, {sort: collabState.notifSort, append: true}),
+          ...(nextBtn ? [nextBtn] : []));
         return;
       }
-      const nodes = collabState.notifItems.map(makeNotifNode);
-      if (nextBtn) nodes.push(nextBtn);
-      listBox.replaceChildren(...nodes);
+      listBox.replaceChildren(notificationNodes(listBox, collabState.notifItems, makeNotifNode, {sort: collabState.notifSort}),
+        ...(nextBtn ? [nextBtn] : []));
     } catch (err) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;
