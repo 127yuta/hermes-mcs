@@ -252,3 +252,13 @@ def test_patient_save_checks_displayed_contact_order_and_versions(db):
     updated = records.update(db, "patient", patient, {"contact_note": "合成"}, expected_version=saved["version"],
                              actor=actor, registry=REGISTRY)
     assert updated["contact_note"] == "合成"
+
+
+def test_a_full_width_key_person_phone_is_saved_in_half_width(db):
+    actor = _actor(db)
+    patient = _patient(db, actor)
+    row = keypersons.create(db, patient, {"name": "合成 一夫", "phone": "０９０ー１１１１－２２２２"}, actor=actor)
+    assert row["phone"] == "090-1111-2222"
+    with pytest.raises(records.InvalidFields) as error:
+        keypersons.create(db, patient, {"name": "合成 二郎", "phone": "０９０あ"}, actor=actor)
+    assert error.value.fields == ["phone"]

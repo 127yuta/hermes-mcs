@@ -168,3 +168,11 @@ def test_profile_choices_and_schema_migrate_without_replacing_existing_records(t
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
     finally:
         db.close()
+
+
+def test_a_full_width_profile_phone_is_saved_in_half_width(db):
+    actor = kit.first_staff(db)["staff_id"]
+    pid = kit.patient(db, actor)["patient_id"]
+    _write(db, "patient.update", actor, id=pid, expected_version=1,
+           values={"profile": {"emergency_phone": "０３－１２３４ー５６７８"}})
+    assert _patient(db, pid)["profile"]["emergency_phone"] == "03-1234-5678"

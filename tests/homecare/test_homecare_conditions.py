@@ -323,3 +323,37 @@ def test_closing_twice_and_missing_rows_keep_their_errors(db):
             conditions.update_allergy(db, missing, {"note": "合成"}, expected_version=1, actor=actor)
         with pytest.raises(ValueError, match="not_found"):
             conditions.update_condition(db, missing, {"note": "合成"}, expected_version=1, actor=actor)
+
+
+def test_the_same_cause_is_registered_once_per_kind_while_active(db):
+    actor = _actor(db)
+    patient = _patient(db, actor)
+    values = {"kind": "allergy", "cause": "合成ＡＢＣ 錠", "source": "other"}
+    first = conditions.create_allergy(db, patient, values, actor=actor)
+    for repeated in ({**values, "cause": " 合成abc錠"}, {**values, "cause": "合成ＡＢＣ 錠", "symptom": "発疹"}):
+        with pytest.raises(records.InvalidFields) as error:
+            conditions.create_allergy(db, patient, repeated, actor=actor)
+        assert error.value.fields == ["cause"]
+    # The other kind, and a cause whose earlier row was ended, are new records.
+    conditions.create_allergy(db, patient, {**values, "kind": "side_effect"}, actor=actor)
+    other = conditions.create_allergy(db, patient, {**values, "cause": "合成DEF錠"}, actor=actor)
+    with pytest.raises(records.InvalidFields) as error:
+        conditions.update_allergy(db, other["allergy_id"], {"cause": "合成abc錠"}, expected_version=1, actor=actor)
+    assert error.value.fields == ["cause"]
+    conditions.end_allergy(db, first["allergy_id"], expected_version=1, actor=actor)
+    assert conditions.create_allergy(db, patient, values, actor=actor)["cause"] == "合成ＡＢＣ 錠"
+
+
+def test_an_ended_condition_returns_to_the_current_list_under_its_own_name(db):
+    actor = _actor(db)
+    patient = _patient(db, actor)
+    row = conditions.create_condition(db, patient, {"name": "合成疾患丙", "source": "other",
+                                                    "started_on": "2026-01-01"}, actor=actor)
+    ended = conditions.end_condition(db, row["condition_id"], "2026-03-01", expected_version=1, actor=actor)
+    with pytest.raises(records.InvalidFields) as error:  # one row per name: the history row is reopened instead
+        conditions.create_condition(db, patient, {"name": "合成疾患丙", "source": "other"}, actor=actor)
+    assert error.value.fields == ["name"]
+    reopened = conditions.update_condition(db, row["condition_id"], {"ended_on": ""},
+                                           expected_version=ended["version"], actor=actor)
+    assert reopened["ended_on"] is None and reopened["started_on"] == "2026-01-01"
+    assert [item["condition_id"] for item in conditions.for_patient(db, patient) if not item["ended_on"]] == [row["condition_id"]]

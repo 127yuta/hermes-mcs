@@ -53,7 +53,8 @@ def _clean(values, *, require_name=True):
            for field, limit in (("name", 60), ("relation", 20), ("phone", 20), ("note", 200))}
     if require_name and not row["name"]:
         bad.append("name")
-    if row["phone"] and not all(char.isdigit() or char in "+-() " for char in row["phone"]):
+    row["phone"] = records.half_width_number(row["phone"])
+    if row["phone"] and not all(char in "0123456789+-() " for char in row["phone"]):
         bad.append("phone")
     roles = values.get("roles", [])
     if not isinstance(roles, list) or any(not isinstance(role, str) or role not in KEYPERSON_ROLES for role in roles) \

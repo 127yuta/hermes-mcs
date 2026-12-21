@@ -32,8 +32,10 @@ def _answer(spec, value):
         raise ValueError
     if kind == "date" and not records.calendar_date(value) or kind == "time" and not records.clock_time(value):
         raise ValueError
-    if kind == "tel" and not records.reachable_phone(value):
-        raise ValueError
+    if kind == "tel":
+        value = records.half_width_number(value)
+        if not records.reachable_phone(value):
+            raise ValueError
     if kind == "age" and not (value.isascii() and value.isdigit()):
         raise ValueError
     value.encode("utf-8")
