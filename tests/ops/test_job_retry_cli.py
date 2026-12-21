@@ -602,6 +602,32 @@ def test_retired_job_is_diagnosed_as_retired_not_as_an_unknown_failure(world):
     assert 'reason_unverified' not in report['warnings']
 
 
+def test_retired_job_is_refused_by_retry_routes_without_a_diagnosis(world):
+    """The control route (Hermes /mcs, mcs_view) sends ops.retry without a
+    diagnosis; its preview and its writer refuse a retired job like jobs retry."""
+    from types import SimpleNamespace
+    from adapters.common.human_commands import _semantic_job
+    ledger, job, payload, cfg = prepare_retirable(world)
+    assert mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)['outcome'] == 'applied'
+    ledger.db.execute('BEGIN')
+    try:
+        assert _semantic_job(SimpleNamespace(db=ledger.db), 1, job) == (None, 'retry_blocked', None)
+    finally:
+        ledger.db.rollback()
+    req = {'version': 1, 'cmd': 'ops.retry', 'command_id': str(uuid.uuid4()),
+           'actor': 'synthetic-operator', 'human_confirmed': True, 'project_id': 1,
+           'job_id': job, 'expected_payload_hash': payload_hash(payload)}
+    receipt = mcs_requests.apply_command(ledger, req, cfg=cfg)
+    assert (receipt['outcome'], receipt['error']) == ('rejected', 'retry_blocked')
+    row = ledger.db.execute('SELECT state,reason_code FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    assert (row['state'], row['reason_code']) == ('failed', 'semantic_retired')
+    # The diagnosis keeps reporting the retirement as its own blocker only.
+    ledger.db.execute('BEGIN')
+    report = job_diagnostics.diagnose_job(ledger.db, cfg, job)
+    ledger.db.rollback()
+    assert 'retired' in report['blockers'] and 'retry_blocked' not in report['blockers']
+
+
 @pytest.mark.parametrize('kind', ['semantic_facts_v4', 'semantic_extraction_chunk_v2', 'semantic_coverage'])
 def test_current_semantic_outputs_prove_progress_for_retire_and_retirable(world, capsys, kind):
     ledger, job, payload, cfg = prepare_retirable(world)

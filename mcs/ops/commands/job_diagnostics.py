@@ -285,7 +285,8 @@ def _diagnose(db, cfg, job_id, now, metrics):
                 if not semantic_intake_hold.supported_job(db, source, row["project_id"], row["message_id"]):
                     raise ValueError
                 retry_problem = retry_error(source, payload, None)
-                if retry_problem not in (None, "attempt_limit"):
+                # retry_blocked is the retirement; it is reported as the "retired" blocker below.
+                if retry_problem not in (None, "attempt_limit", "retry_blocked"):
                     blockers.append(retry_problem)
             except (TypeError, ValueError, RecursionError, OverflowError):
                 payload, digest = None, None

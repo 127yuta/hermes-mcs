@@ -28,6 +28,7 @@ def reference_path(data_dir, name: str, stage: str) -> str:
 
 
 _MAX_ADDITIONAL_ATTEMPTS = 3
+RETIRED_REASON = "semantic_retired"  # written by ops.semantic_retire
 
 _FEATURE = "semantic"
 RETRY_PAYLOAD_MAX_BYTES = 1024 * 1024
@@ -71,6 +72,7 @@ def retry_job_row(db, project_id, job_id):
               'job_id,kind,project_id,state,attempts,'
               + ('created_at,' if 'created_at' in columns else 'NULL AS created_at,')
               + ('message_id,' if 'message_id' in columns else 'NULL AS message_id,')
+              + ('reason_code,' if 'reason_code' in columns else 'NULL AS reason_code,')
               + f"typeof(payload) AS payload_type FROM main.fetch_jobs{indexed} "
               "WHERE project_id=? AND job_id=? COLLATE BINARY AND kind='semantic' LIMIT 2")
     rows = db.execute(select, (project_id, job_id)).fetchall()
@@ -251,6 +253,11 @@ def retry_error(row, payload: dict, additional_attempts=None) -> str | None:
         else row.get("attempts")
     if state not in {"failed", "pending"}:
         return "job_not_retryable"
+    reason = row["reason_code"] if not isinstance(row, dict) else row.get("reason_code")
+    if state == "failed" and reason == RETIRED_REASON:
+        # A human-approved retirement is final for every retry route, with or
+        # without a diagnosis (the diagnosis reports it as the "retired" blocker).
+        return "retry_blocked"
     if type(attempts) is not int or attempts < 0:
         return "invalid_attempts"
     from semantic_runtime import MAX_SQL_INTEGER, attempt_limit
