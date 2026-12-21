@@ -119,6 +119,13 @@ def test_backfill_never_walks_a_patient_the_probe_deadline_did_not_reach(db, mon
         assert errors == ["self_probe: deadline_exceeded"]
     assert [[p for k, p in s if k == "probe"] for s, _ in ticks] == [[1, 2], [3, 4], [5, 6]]
 
+def _failure(code):
+    # "forbidden": the adapter's project-level 403 after a valid session check
+    if code == "forbidden":
+        return mcs_contract.MCSError("forbidden", status=403)
+    return mcs_contract.MCSError("http_error", status=code)
+
+
 @pytest.fixture
 def missing_walk(db, monkeypatch):
     """One unavailable room alongside six live rooms. No real account or read ACK."""
@@ -127,7 +134,8 @@ def missing_walk(db, monkeypatch):
     args = SimpleNamespace(mark_read=False, jobs_only=False, no_backfill=False, no_notify=True)
     offset = 0
 
-    def tick(*, probe=404, history=404, partial=False, listed=False, empty=False, advance=480):
+    def tick(*, probe=404, history=404, partial=False, listed=False, empty=False, advance=480,
+             self_posts=True):
         nonlocal offset
         offset += advance
         calls = []
@@ -138,22 +146,29 @@ def missing_walk(db, monkeypatch):
         def latest(pid):
             calls.append(("probe", pid))
             if pid == 1 and probe:
-                raise mcs_contract.MCSError("http_error", status=probe)
+                raise _failure(probe)
             return {"message_id": pid * 10, "is_self_only": False}
 
         def fetch(pid, since, **kwargs):
             calls.append(("backfill", pid))
+            if pid == 1 and history == "nothing":
+                return mcs_contract.MessageBatch([], pages=0)
             if pid == 1 and history:
-                error = mcs_contract.MCSError("http_error", status=history)
+                error = _failure(history)
                 return mcs_contract.MessageBatch([], pages=int(partial), error=error)
             return mcs_contract.MessageBatch([], pages=1, reached=True)
 
         result = {"errors": [], "new_messages": 0, "backfilled": 0, "incomplete": []}
         run_check._stage_fetch(SimpleNamespace(fetch_latest=latest, fetch_history=fetch),
-                               db, args, {"self_posts": True}, result,
+                               db, args, {"self_posts": self_posts}, result,
                                time.monotonic() + 300, 1, False, None)
-        assert [p for op, p in calls if op == "probe"] == [p for op, p in calls if op == "backfill"]
-        assert sum(p != 1 for _, p in calls) == 12
+        probes = [p for op, p in calls if op == "probe"]
+        if self_posts:
+            assert probes == [p for op, p in calls if op == "backfill"]
+            assert sum(p != 1 for _, p in calls) == 12
+        else:
+            # only a recorded missing room is probed; the live rooms are only backfilled
+            assert set(probes) <= {1} and sum(p != 1 for _, p in calls) == 6
         return [op for op, pid in calls if pid == 1], result
     return tick
 
@@ -176,39 +191,178 @@ def test_missing_room_wait_keeps_coverage_and_rechecks_on_expiry_or_listing(db, 
     assert missing_walk()[0] == ["probe", "backfill"]
 
 
-@pytest.mark.parametrize("different", [
-    {"listed": True}, {"empty": True}, {"probe": None}, {"history": None},
-    {"probe": 403}, {"history": 429}, {"history": 500}, {"partial": True},
-])
-def test_unpaired_or_partial_observation_breaks_missing_streak(missing_walk, different):
-    for options in ({}, {}, different, {}, {}, {}):
+@pytest.mark.parametrize("returned", [{"listed": True}, {"probe": None}, {"history": None}])
+def test_listing_or_successful_read_clears_missing_streak(missing_walk, returned):
+    for options in ({}, {}, returned, {}, {}, {}):
         assert missing_walk(**options)[0] == ["probe", "backfill"]
     assert not missing_walk()[0]
 
 
-@pytest.mark.parametrize("gap, remaining", [(frontier_retry.FORGET_S - 1, 0), (frontier_retry.FORGET_S, 2)])
-def test_first_paired_missing_observation_after_gap_counts_towards_new_streak(missing_walk, gap, remaining):
+@pytest.mark.parametrize("different", [
+    {"empty": True}, {"probe": 403}, {"history": 429}, {"history": 500}, {"partial": True},
+    {"history": "nothing"},
+])
+def test_unpaired_or_partial_observation_keeps_missing_streak(missing_walk, different):
+    # Neither a paired 404 nor a successful read: the count neither advances nor resets.
+    for options in ({}, {}, different, {}):
+        assert missing_walk(**options)[0] == ["probe", "backfill"]
+    seen, result = missing_walk()
+    assert not seen and result["frontier_waiting"] == 1
+
+
+@pytest.mark.parametrize("gap", [frontier_retry.WAIT_S, 7 * 86400])
+def test_long_pause_between_observations_keeps_missing_streak(missing_walk, gap):
     for _ in range(2):
         assert missing_walk()[0] == ["probe", "backfill"]
     assert missing_walk(advance=gap)[0] == ["probe", "backfill"]
-    for _ in range(remaining):
-        assert missing_walk()[0] == ["probe", "backfill"]
     assert not missing_walk()[0]
 
 
-def _reach_review(missing_walk):
+def test_due_room_the_walk_did_not_reach_keeps_its_streak(db, missing_walk):
+    for _ in range(2):
+        missing_walk()
+    # A tick whose deadline ends before the room: it is due but never probed.
+    snapshot = mcs_contract.UnreadSnapshot(1800005000, [], [SimpleNamespace(project_id=2)])
+    retry = frontier_retry.for_snapshot(db, snapshot)
+    assert retry.window([{"project_id": 1}]) == [{"project_id": 1}]
+    result = {"incomplete": []}
+    retry.finish(result)
+    assert result["incomplete"] == []
+    assert missing_walk(advance=5000)[0] == ["probe", "backfill"]
+    assert not missing_walk()[0]
+
+
+def test_unreached_room_past_its_wait_stays_incomplete(db, missing_walk):
     for _ in range(frontier_retry.STRIKES):
-        assert missing_walk()[0] == ["probe", "backfill"]
+        missing_walk()
+    snapshot = mcs_contract.UnreadSnapshot(1800000000 + frontier_retry.STRIKES * 480 + frontier_retry.WAIT_S,
+                                           [], [SimpleNamespace(project_id=2)])
+    retry = frontier_retry.for_snapshot(db, snapshot)
+    assert retry.window([{"project_id": 1}]) == [{"project_id": 1}]
+    result = {"incomplete": []}
+    retry.finish(result)
+    assert result["incomplete"] == [1]
+    assert frontier_retry.held_rooms(db) == {1}
+
+
+@pytest.mark.parametrize("snapshot", [
+    mcs_contract.UnreadSnapshot(1800005000, [], [SimpleNamespace(project_id=2)]),   # outage, --no-backfill
+    mcs_contract.UnreadSnapshot(1800005000, [], []),                                # empty listing
+])
+def test_tick_without_a_paired_walk_keeps_missing_streak(db, missing_walk, snapshot):
+    for _ in range(2):
+        missing_walk()
+    result = {"incomplete": []}
+    assert frontier_retry.for_snapshot(db, snapshot, enabled=False, result=result) is None
+    assert result == {"incomplete": []}
+    assert missing_walk(advance=5000)[0] == ["probe", "backfill"]
+    seen, result = missing_walk()
+    assert not seen and result["frontier_waiting"] == 1
+
+
+def test_no_backfill_run_keeps_missing_streak(db, missing_walk, monkeypatch):
+    for _ in range(2):
+        missing_walk()
+    snap = mcs_contract.UnreadSnapshot(1800005000, [], [SimpleNamespace(project_id=2)])
+    monkeypatch.setattr(collection_stages, "stage_unread", lambda *a, **kw: snap)
+    def latest(pid):
+        if pid == 1:
+            raise mcs_contract.MCSError("http_error", status=404)
+        return {"message_id": pid * 10, "is_self_only": False}
+
+    adapter = SimpleNamespace(fetch_latest=latest)
+    args = SimpleNamespace(mark_read=False, jobs_only=False, no_backfill=True, no_notify=True)
+    result = {"errors": [], "new_messages": 0, "backfilled": 0, "incomplete": []}
+    run_check._stage_fetch(adapter, db, args, {"self_posts": True}, result,
+                           time.monotonic() + 300, 1, False, None)
+    assert missing_walk(advance=5000)[0] == ["probe", "backfill"]
+    assert not missing_walk()[0]
+
+
+def test_self_posts_off_still_rechecks_a_held_room_until_review(db, missing_walk):
+    """Holding a room's jobs must not depend on self_posts: backfill rechecks it."""
+    for _ in range(frontier_retry.STRIKES):
+        missing_walk()
+    assert frontier_retry.held_rooms(db) == {1}
+    seen, result = missing_walk(self_posts=False)
+    assert not seen and result["frontier_waiting"] == 1 and result["incomplete"] == [1]
     for strike in range(frontier_retry.STRIKES + 1, frontier_retry.REVIEW_STRIKES + 1):
-        seen, result = missing_walk(advance=frontier_retry.WAIT_S)
+        seen, result = missing_walk(advance=frontier_retry.WAIT_S, self_posts=False)
         assert seen == ["probe", "backfill"]
         assert result.get("frontier_review") == ([1] if strike == frontier_retry.REVIEW_STRIKES else None)
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S, self_posts=False)
+    assert not seen and result["frontier_review"] == [1] and result["incomplete"] == []
+
+
+def test_self_posts_off_recheck_releases_a_room_that_answers(db, missing_walk):
+    for _ in range(frontier_retry.STRIKES):
+        missing_walk()
+    seen, _ = missing_walk(advance=frontier_retry.WAIT_S, probe=None, history=None, self_posts=False)
+    assert seen == ["probe", "backfill"] and frontier_retry.held_rooms(db) == set()
+
+
+def test_self_posts_off_never_starts_a_missing_count(db, missing_walk):
+    for _ in range(frontier_retry.STRIKES + 1):
+        seen, result = missing_walk(self_posts=False)
+        assert seen == ["backfill"] and "frontier_waiting" not in result
+    assert frontier_retry.held_rooms(db) == set()
+
+
+class _JobAdapter:
+    def __init__(self):
+        self.read = []
+
+    def fetch_history(self, pid, since, max_pages=2, start_page=1, **kwargs):
+        self.read.append(pid)
+        return mcs_contract.MessageBatch([], pages=1, reached=True)
+
+
+@pytest.mark.parametrize("kind, drain", [
+    ("history_head", job_ops.run_history_jobs), ("reconcile", job_ops.run_reconcile_jobs)])
+def test_held_missing_room_jobs_are_not_taken(db, missing_walk, kind, drain):
+    payload = {"page": 1} if kind == "reconcile" else {"since": 0, "page": 1, "pages": 1, "trickle": False}
+    for pid in (1, 3):
+        db.job_add(kind, pid, payload=payload)
+    for _ in range(frontier_retry.STRIKES - 1):
+        missing_walk()
+    assert frontier_retry.held_rooms(db) == set()
+    missing_walk()
+    assert frontier_retry.held_rooms(db) == {1}
+    adapter = _JobAdapter()
+    drain(adapter, db, {"errors": []}, time.monotonic() + 300)
+    assert adapter.read == [3]
+    row = db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind=? AND project_id=1", (kind,)).fetchone()
+    assert tuple(row) == ("pending", 0)
+    # A listing releases the room and its jobs are taken again.
+    missing_walk(listed=True, probe=None, history=None)
+    assert frontier_retry.held_rooms(db) == set()
+    drain(adapter, db, {"errors": []}, time.monotonic() + 300)
+    assert 1 in adapter.read[1:]
+
+
+def _reach_review(missing_walk, **failure):
+    for _ in range(frontier_retry.STRIKES):
+        assert missing_walk(**failure)[0] == ["probe", "backfill"]
+    for strike in range(frontier_retry.STRIKES + 1, frontier_retry.REVIEW_STRIKES + 1):
+        seen, result = missing_walk(advance=frontier_retry.WAIT_S, **failure)
+        assert seen == ["probe", "backfill"]
+        assert result.get("frontier_review") == ([1] if strike == frontier_retry.REVIEW_STRIKES else None)
+
+
+@pytest.mark.parametrize("failure", [
+    {"probe": "forbidden", "history": "forbidden"}, {"probe": "forbidden"}, {"history": "forbidden"}])
+def test_room_whose_access_was_withdrawn_reaches_review(db, missing_walk, failure):
+    # A session-checked 403 does not resolve by retrying, unlike 429 or 5xx.
+    _reach_review(missing_walk, **failure)
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S, **failure)
+    assert not seen and result["frontier_review"] == [1] and result["incomplete"] == []
+    assert frontier_retry.held_rooms(db) == {1}
 
 
 def test_long_missing_room_is_set_aside_for_review_without_incomplete_collection(db, missing_walk):
     before = db.coverage_ts(1)
     _reach_review(missing_walk)
-    for advance in (480, frontier_retry.WAIT_S, frontier_retry.FORGET_S + 1):
+    for advance in (480, frontier_retry.WAIT_S, 86400):
         seen, result = missing_walk(advance=advance)
         assert not seen and not result["errors"]
         assert result["incomplete"] == [] and "frontier_waiting" not in result
@@ -293,7 +447,7 @@ def test_review_record_is_dropped_once_the_patient_is_archived(db, missing_walk)
 
 
 def test_review_hold_survives_a_walk_without_a_usable_listing(db, missing_walk):
-    # An unusable listing (as after an outage) restarts the streaks, not a room already set aside.
+    # An unusable listing (as after an outage) leaves a room already set aside where it is.
     _reach_review(missing_walk)
     seen, result = missing_walk(empty=True)
     assert seen == ["probe", "backfill"]
@@ -325,3 +479,53 @@ def test_no_paired_walk_drops_archived_review_room(db, missing_walk):
                                        enabled=False, result=result) is None
     assert health_report.collection(result)["frontier_review"] == []
     assert db.artifacts(frontier_retry.KIND)[0]["content"] == "{}"
+
+
+def _rechecking_tick(missing_walk):
+    for _ in range(frontier_retry.STRIKES):
+        missing_walk()
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S - 1)
+    assert not seen and result["incomplete"] == [1] and not result["errors"]
+    return result
+
+
+def test_only_a_pending_recheck_marks_collection_detail(missing_walk, monkeypatch):
+    monkeypatch.setattr(health_report, "prev_health", lambda: {
+        "collection": "incomplete", "incomplete_projects": [1], "unread_at": 1000})
+    result = _rechecking_tick(missing_walk)
+    assert result["frontier_rechecking"] == [1]
+    verdict = health_report.collection(result)
+    assert verdict["collection"] == "incomplete"
+    assert verdict["collection_detail"] == "missing_rooms_rechecking"
+    # read again after the wait: nothing is incomplete, so there is nothing to explain
+    seen, later = missing_walk(advance=1, probe=None, history=None)
+    assert seen == ["probe", "backfill"] and health_report.collection(later)["collection_detail"] is None
+
+
+@pytest.mark.parametrize("status, update", [
+    ("partial", {"collection_skipped": "account_mismatch", "errors": ["account_mismatch"]}),
+    ("failed", {}),
+    ("session_expired", {}),
+    ("ok", {"jobs_only": True}),
+    ("ok", {"deferred_stages": ["fetch"]}),
+    ("ok", {"outage_since": 1799990000}),
+    ("ok", {"errors": ["backfill 3: http_500"]}),
+    ("ok", {"errors": ["import 4: http_500"]}),
+    ("ok", {"coverage_stalled": [{"pid": 3, "lag_s": 90000, "reason": "failed"}]}),
+    ("ok", {"incomplete": [1, 3]}),
+])
+def test_carried_or_other_gaps_never_mark_collection_detail(missing_walk, monkeypatch, status, update):
+    monkeypatch.setattr(health_report, "prev_health", lambda: {
+        "collection": "incomplete", "incomplete_projects": [1], "unread_at": 1000})
+    result = {**_rechecking_tick(missing_walk), **update}
+    assert health_report.collection(result, status)["collection_detail"] is None
+
+
+def test_unstored_intake_clears_collection_detail(db, missing_walk, monkeypatch):
+    monkeypatch.setattr(health_report, "prev_health", lambda: {})
+    result = _rechecking_tick(missing_walk)
+    coll = health_report.collection(result)
+    assert coll["collection_detail"] == "missing_rooms_rechecking"
+    monkeypatch.setattr(health_report.semantic_intake_unstored, "unstored_epoch", lambda _db: 1)
+    health_report._intake_section(db.db, result, coll, "synthetic", lambda: 5.0)
+    assert coll["collection"] == "incomplete" and coll["collection_detail"] is None

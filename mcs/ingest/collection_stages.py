@@ -508,6 +508,18 @@ def _save_walk(ledger, stage: str, nxt) -> None:
             ledger.artifact_add_tx(WALK_CURSOR_KIND, content, meta={"stage": stage})
 
 
+def _recheck_probe(adapter, retry, pid):
+    """The latest-post half of a missing room's paired recheck, with no self-post fetch."""
+    try:
+        adapter.fetch_latest(pid)
+    except SessionExpired:
+        raise
+    except MCSError as e:
+        retry.probe_failed(pid, e)
+    else:
+        retry.probe_read(pid)
+
+
 def stage_backfill(adapter, ledger, result, deadline, run_id,
                    semantic: bool = False,
                    notify_max_age_s: float | None = None,
@@ -530,6 +542,10 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
     patient not reached, so the next tick probes and backfills it first."""
     own = order is None
     order, nxt = _walk_window(ledger, "backfill") if own else (order, None)
+    # Without this tick's self-post probe, backfill rechecks the recorded missing rooms.
+    recheck = retry if own else None
+    if recheck:
+        order = recheck.window(order)
     if retry:
         retry.begin_history()
     for row in order:
@@ -543,6 +559,8 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
         if not wm and not cov:
             continue  # no baseline anchor yet
         cutoff = (cov or wm) - BACKFILL_OVERLAP_S
+        if recheck and pid in recheck.previous:
+            _recheck_probe(adapter, recheck, pid)
         try:
             batch = adapter.fetch_history(
                 pid, cutoff, max_pages=BACKFILL_MAX_PAGES)
@@ -557,6 +575,9 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
         if (retry and batch.error and not batch.messages and not batch.pages
                 and not batch.reached and not batch.page_observations):
             retry.history_failed(pid, batch.error)
+        elif retry and not batch.error and (batch.reached or batch.pages or batch.messages):
+            # A page read proves the room is there; a capped walk that read nothing proves nothing.
+            retry.history_read(pid)
         hist = batch.messages
         try:
             merged = job_ops.merge_full_replies(
@@ -692,6 +713,8 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
                 retry.probe_failed(pid, e)
             result["errors"].append(f"probe {pid}: {acquisition_code(e)}")
             continue
+        if retry:
+            retry.probe_read(pid)
         probed += 1
         mid = probe["message_id"]
         if mid is None or ledger.has_message(mid):

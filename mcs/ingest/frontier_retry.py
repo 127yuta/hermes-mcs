@@ -1,9 +1,20 @@
-"""Bound repeat reads only for unlisted rooms with paired, first-page 404s.
+"""Bound repeat reads only for unlisted rooms with paired, first-page 404s or 403s.
 
 A room still missing after REVIEW_STRIKES paired observations is set aside for a
 person to check: the paired walk no longer reads it or counts it as unfinished. It
 is reported as unread under ``frontier_review`` until it is listed again or its
-patient is archived. Nothing here archives a room or deletes its posts."""
+patient is archived. Nothing here archives a room or deletes its posts.
+
+Only a paired GONE answer advances a room's count, and only a listing or a successful
+read clears it. A tick that does not observe the room (the walk's deadline, an outage
+catch-up, an empty listing, --no-backfill, a long pause) leaves the count as it was,
+and so does a different failure (429, 5xx, a partial walk). From STRIKES on, the job
+drains leave the room's history_head and reconcile jobs alone until a listing or a
+successful read clears it, instead of re-reading the failure (held_rooms).
+
+The recheck does not depend on self_posts: without the self-post probe, backfill
+probes the latest post itself, only for rooms already recorded, so it never starts
+a count but keeps advancing or clearing the ones that exist."""
 import json
 
 from mcs_contract import UnreadSnapshot, valid_id
@@ -12,9 +23,17 @@ from mcs_util import loads_dict
 KIND = "frontier_missing_retry_v1"
 STRIKES = 3
 WAIT_S = 2 * 3600
-FORGET_S = 12 * 3600
-# STRIKES consecutive ticks, then one recheck every WAIT_S: about a day of 404s.
+# STRIKES observed GONE answers, then one recheck per WAIT_S. The walk visits each room once
+# every ceil(rooms / WALK_TICK_CAP) ticks, so a recheck comes at the first visit after
+# WAIT_S: at least a day of them, longer when a walk cycle exceeds WAIT_S.
 REVIEW_STRIKES = STRIKES + 12
+# What a room the listing no longer names may answer on both its latest-post probe and
+# its first history page to advance the count. 404: the room is gone. "forbidden" 403:
+# the adapter re-checked the session and it is valid, so access to this room was
+# withdrawn. Neither resolves by retrying, so both reach review after REVIEW_STRIKES.
+# 429 and 5xx are transient and keep the count. A 403 whose session check fails is
+# raised as SessionExpired and replays the stage after a re-login, so it is never seen here.
+GONE = frozenset({("http_error", 404), ("forbidden", 403)})
 
 
 def _listed_ids(snapshot):
@@ -29,7 +48,8 @@ def listed_rooms(snapshot):
     return set()
 
 
-def _previous(row, listed, now=None):
+def _previous(row, listed):
+    """Valid records of rooms the listing does not name."""
     previous = {}
     stored = loads_dict(row["content"]) if row else None
     for pid, entry in (stored or {}).items():
@@ -38,12 +58,23 @@ def _previous(row, listed, now=None):
                 and isinstance(entry, list) and len(entry) == 2):
             continue
         count, at = entry
-        # Review holds survive clock changes. Streaks need a paired walk and a later timestamp.
         if (type(count) is int and 1 <= count <= REVIEW_STRIKES and valid_id(at)
-                and (count == REVIEW_STRIKES or now is not None and 0 < now - at < FORGET_S)
                 and int(pid) not in listed):
             previous[int(pid)] = (count, at)
     return previous
+
+
+def _review(previous):
+    return sorted(pid for pid, (count, _) in previous.items() if count == REVIEW_STRIKES)
+
+
+def held_rooms(ledger):
+    """Rooms from STRIKES on: their history_head and reconcile jobs would only re-read
+    the same failure, so they wait until the paired walk clears the room."""
+    row = ledger.db.execute(
+        "SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+        (KIND,)).fetchone()
+    return {pid for pid, (count, _) in _previous(row, set()).items() if count >= STRIKES}
 
 
 def clear_listed(ledger, listed, result=None):
@@ -62,7 +93,7 @@ def clear_listed(ledger, listed, result=None):
                 ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (value, row["artifact_id"]))
             row = dict(row, content=value)
             if result is not None:
-                result["frontier_review"] = sorted(_previous(row, set()))
+                result["frontier_review"] = _review(_previous(row, set()))
     return row
 
 
@@ -75,13 +106,14 @@ def for_snapshot(ledger, snapshot, *, enabled=True, result=None):
     if enabled and returned:
         return FrontierRetry(ledger, snapshot, row)
     if row:
-        # An outage catch-up resets streaks but may be the only tick to see the room again.
-        # No paired walk means no finish() to report outstanding holds or filter archives.
+        # A tick without a paired walk (outage catch-up, empty listing, --no-backfill)
+        # observes no room: counts stay. No finish() runs to report holds or filter archives.
         previous = _previous(row, returned)
         active = {p["project_id"] for p in ledger.frontier_patients()} if previous else set()
         kept = {pid: entry for pid, entry in previous.items() if pid in active}
-        if kept and result is not None:
-            result["frontier_review"] = sorted(kept)
+        review = _review(kept)
+        if review and result is not None:
+            result["frontier_review"] = review
         value = json.dumps(kept, sort_keys=True, separators=(",", ":"))
         if row["content"] != value:
             with ledger.db:
@@ -89,9 +121,9 @@ def for_snapshot(ledger, snapshot, *, enabled=True, result=None):
     return None
 
 
-def _not_found(error):
-    return (getattr(error, "kind", None) == "http_error"
-            and type(error.status) is int and error.status == 404)
+def _gone(error):
+    status = getattr(error, "status", None)
+    return type(status) is int and (getattr(error, "kind", None), status) in GONE
 
 
 class FrontierRetry:
@@ -102,7 +134,7 @@ class FrontierRetry:
         self.at = snapshot.timestamp
         self.listed = _listed_ids(snapshot)
         self._row = row
-        self.previous = _previous(row, self.listed, self.at)
+        self.previous = _previous(row, self.listed)
         self.due = set()
         # A tick walks only a slice of the active rooms. A cooldown outside that slice still
         # means collection is incomplete, just as a review hold stays visible across slices.
@@ -111,33 +143,49 @@ class FrontierRetry:
         self.review = {pid for pid, (count, _) in self.previous.items() if count == REVIEW_STRIKES}
         self.probes = set()
         self.history = set()
+        self.read = set()
+        self.walked = set()
 
     def window(self, order):
         # A session replay starts a fresh attempt, never a second strike.
         self.probes.clear()
+        self.read.clear()
         self.due = {row["project_id"] for row in order} - self.review - self.waiting
         return [row for row in order if row["project_id"] in self.due]
 
     def probe_failed(self, pid, error):
-        if pid not in self.listed and _not_found(error):
+        if pid not in self.listed and _gone(error):
             self.probes.add(pid)
+
+    def probe_read(self, pid):
+        """The room answered its latest-post probe: it is reachable."""
+        self.read.add(pid)
 
     def begin_history(self):
         """Discard observations from an aborted session before replay."""
         self.history.clear()
+        self.walked.clear()
 
     def history_failed(self, pid, error):
-        if pid in self.probes and _not_found(error):
+        if pid in self.probes and _gone(error):
             self.history.add(pid)
+
+    def history_read(self, pid):
+        """A history walk of the room returned without error: it is reachable."""
+        self.walked.add(pid)
 
     def finish(self, result):
         # Reappearance clears the record even before this room's turn in the walk.
-        # Any different, partial or missing observation in a due window starts over.
+        # A paired GONE answer in a due window advances; a successful read clears. A room the
+        # tick did not reach, or answered differently, keeps its count and its date.
         # A patient the walk no longer visits (archived) needs no record.
         active = {row["project_id"] for row in self.ledger.frontier_patients()}
+        # A strike needs a later snapshot than the last one; review holds survive clock changes.
+        struck = {pid for pid in self.history & self.due if self.previous.get(pid, (0, 0))[1] < self.at}
+        cleared = ((self.read | self.walked) & self.due) - self.history
         counts = {pid: value for pid, value in self.previous.items()
-                  if pid not in self.due and pid in active}
-        for pid in self.history & self.due:
+                  if pid not in cleared and pid in active}
+        for pid in struck:
             count = self.previous.get(pid, (0, 0))[0]
             counts[pid] = (min(REVIEW_STRIKES, count + 1), self.at)
         waiting = self.waiting & active
@@ -145,11 +193,13 @@ class FrontierRetry:
             result["frontier_waiting"] = len(waiting)
         # Expiry permits a retry. Only a walk of this room resolves the outstanding gap.
         pending = {pid for pid, (count, _) in counts.items()
-                   if STRIKES <= count < REVIEW_STRIKES and pid not in self.due}
+                   if STRIKES <= count < REVIEW_STRIKES and pid not in struck}
         if pending:
             result["incomplete"].extend(sorted(pending.difference(result["incomplete"])))
+            # the rooms this tick counts as incomplete only while their recheck is pending
+            result["frontier_rechecking"] = sorted(pending)
         # unread rooms a person has to check; never part of the incomplete verdict
-        review = sorted(pid for pid, (count, _) in counts.items() if count == REVIEW_STRIKES)
+        review = _review(counts)
         if review:
             result["frontier_review"] = review
         if not counts and not self._row:

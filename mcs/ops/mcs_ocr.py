@@ -186,7 +186,9 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
     return result
 
 
-_NOT_STARTED = ("busy", "gateway_restart_pending", "writer_busy", "restart_yield",
+# writer_blocked alone is an update in progress refusing the drain before it began;
+# a drain that met the fence returns its counts with it and is still recorded.
+_NOT_STARTED = ("busy", "gateway_restart_pending", "writer_busy", "writer_blocked", "restart_yield",
                 "awaiting_initial_collection")
 
 
@@ -330,7 +332,10 @@ def main():
     # Owner 2026-11-13: deferrals beside saved progress are backlog, not a stall; a run with no progress still fails.
     progressed = bool(result.get("complete", 0) or result.get("local_done", 0))
     deferred = result.get("deferred", 0) or result.get("local_deferred", 0)
-    accepted = (None, "disabled", *_NOT_STARTED) + (("memory_deferred",) if progressed else ())
+    # writer_blocked is a clean refusal only before the drain began; one that met the update fence
+    # mid-drain returns its counts and stays a failed run, as before.
+    refusals = _NOT_STARTED if not started else tuple(r for r in _NOT_STARTED if r != "writer_blocked")
+    accepted = (None, "disabled", *refusals) + (("memory_deferred",) if progressed else ())
     return 0 if (not result.get("failed", 0) and (progressed or not deferred)
                  and result.get("reason") in accepted) else 1
 
