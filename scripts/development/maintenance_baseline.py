@@ -98,7 +98,17 @@ def test_inventory(files=None):
             if isinstance(node, ast.Call):
                 func = node.func
                 leaf = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if leaf in runtime and isinstance(func, ast.Attribute):
+                # pytest.mark.skip()/xfail() calls — decorator and pytestmark forms — are
+                # marker declarations counted above, not runtime guards; without the chain
+                # check, ast.walk would count them in both tallies.
+                chain = func
+                marked = False
+                while isinstance(chain, ast.Attribute):
+                    if chain.attr == "mark":
+                        marked = True
+                        break
+                    chain = chain.value
+                if leaf in runtime and isinstance(func, ast.Attribute) and not marked:
                     runtime[leaf] += 1
                 if leaf == "importorskip" and isinstance(func, ast.Attribute):
                     importorskip += 1

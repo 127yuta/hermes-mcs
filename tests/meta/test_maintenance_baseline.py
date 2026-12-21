@@ -26,9 +26,13 @@ class TestBox:
 def test_three():
     pass
 
-@pytest.mark.xfail
+@pytest.mark.xfail(strict=True, reason="synthetic")
 def test_four():
     pytest.xfail("synthetic")
+
+@pytest.mark.skip(reason="synthetic")
+def test_skipped_whole():
+    pass
 
 def test_five():
     pytest.skip("synthetic guard")
@@ -54,12 +58,14 @@ def test_inventory_counts_items_marks_and_runtime_guards(tmp_path):
     target.write_text(TESTS, encoding="utf-8")
     found = baseline.test_inventory([target])
     assert found["files"] == 1
-    assert found["items"] == 5
-    assert found["skip_marks"] == 0
+    assert found["items"] == 6
+    assert found["skip_marks"] == 1
     assert found["skipif_marks"] == 1
     assert found["xfail_marks"] == 1
     assert found["module_marked_files"] == 0
     assert found["importorskip_calls"] == 0
+    # decorators with arguments are ast.Call nodes too — they must not leak
+    # into the runtime-guard tally (only the in-body guards count)
     assert found["runtime_skip_calls"] == 1
     assert found["runtime_xfail_calls"] == 1
 
@@ -71,6 +77,8 @@ def test_inventory_counts_module_level_skips(tmp_path):
     assert found["items"] == 1
     assert found["module_marked_files"] == 1
     assert found["importorskip_calls"] == 1
+    # the pytestmark call is a marker declaration, not a runtime guard
+    assert found["runtime_skip_calls"] == 0
 
 
 def test_inventory_counts_only_test_prefixed_files(tmp_path):
@@ -78,7 +86,7 @@ def test_inventory_counts_only_test_prefixed_files(tmp_path):
     target.write_text(TESTS, encoding="utf-8")
     found = baseline.test_inventory([target])
     assert found["files"] == 0
-    assert found["items"] == 5
+    assert found["items"] == 6
 
 
 def test_durations_reads_the_recorded_artifact(monkeypatch, tmp_path):
