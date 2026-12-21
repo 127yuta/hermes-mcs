@@ -45,9 +45,9 @@
 | リリースやREADMEを更新する | [変更記録の書き方](../changes/README.md) · [リリースノート規則](development/RELEASE_NOTES.md) · [README運用](development/README_MAINTENANCE.md) |
 | 受入記録を報告する | [受入記録の報告様式](development/ACCEPTANCE_REPORT.md) |
 | 実機へ配置する資産を調べる | [配備資産](../deployment/README.md) · [接続アダプター](../adapters/README.md) |
-| 計画を調べる | [ロードマップ](ROADMAP.md) · [残っている個別の計画と公開計画のJSON](roadmap/) |
+| 計画を調べる | 現在の計画の入口は [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926) とラベル `roadmap` の issue（版の割当の正本は各 issue の版ラベル）。記録は [ロードマップ](ROADMAP.md) と [roadmap/](roadmap/) |
 
-ロードマップの冒頭は現行コードと収録記録の確認先を示し、個別の計画は記載された基準版・日付での判断を保持します。実装・合成検証・公開・本番反映は別の状態です。受入票に公開や配備の完了証拠が含まれるとは限りません。
+ロードマップは 2026-10-19 時点の調査の記録で、個別の計画は記載された基準版・日付での判断を保持します。実装・合成検証・公開・本番反映は別の状態です。受入票に公開や配備の完了証拠が含まれるとは限りません。
 
 ## 画面例と過去の記録
 
