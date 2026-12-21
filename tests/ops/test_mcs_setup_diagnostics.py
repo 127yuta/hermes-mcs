@@ -36,7 +36,7 @@ def test_check_admission_probe_follows_config_then_env(monkeypatch, configured, 
     else:
         monkeypatch.setenv("MCS_LLM_ADMISSION", env)
     errors, _ = mcs_setup.check_environment(cfg)
-    # O6: no production caller reopens the admission epoch, so an enabled boundary is a setup error.
+    # No epoch is recorded in this empty home, so an enabled boundary holds every inference.
     assert any("受付制御" in e and "local_llm.admission" in e for e in errors) is probed
 
 

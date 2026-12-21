@@ -46,7 +46,9 @@ Design contract:
 - **MCS physical slots** — only the scheduled transport supplies a slot,
   after acquiring its flock. Unbound legacy permits block this mode;
   bound unknown permits keep their slot. Neither expiry nor owner loss
-  retires sent work. The default epoch-opening contract is unchanged.
+  retires sent work.
+- **One opener** — only ``llm_admission_opener`` calls ``open_epoch`` in
+  production, from the health watch and under its lock.
 - **Default off** — MCS call paths route through the broker only when
   config.json ``local_llm.admission`` is true or, with that key unset,
   ``MCS_LLM_ADMISSION`` is set. Until a staged rollout proves
@@ -65,6 +67,7 @@ import subprocess
 import time
 from contextlib import contextmanager
 from functools import wraps
+from pathlib import Path
 from threading import RLock
 
 CLASSES = ("RT", "BACKLOG")
@@ -218,6 +221,23 @@ def _connect(path: str) -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+def recorded_state(path: str) -> str | None:
+    """The stored epoch state, read without joining or recovering the broker.
+
+    None when the store is absent, unreadable or holds no epoch yet."""
+    try:
+        conn = sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro",
+                               uri=True, timeout=2)
+        try:
+            row = conn.execute(
+                "SELECT state FROM admission_meta WHERE singleton=1").fetchone()
+        finally:
+            conn.close()
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+    return row[0] if row else None
 
 
 def _serialized(method):
@@ -421,6 +441,30 @@ class Broker:
                 "UPDATE admission_meta SET state='open'"
                 " WHERE singleton=1")
         return True
+
+    @_serialized
+    def fenced_until(self) -> float | None:
+        """Wall-clock time after which no request from before this epoch can
+        still reach the backend, or None when the closure time is unknown.
+
+        That is the closure itself once every fenced owner is gone. A fenced
+        owner that may still run, and the unrecorded direct callers from before
+        the first epoch, can post until their job budget ends (LEASE_S)."""
+        epoch, closed_at = self.db.execute(
+            "SELECT epoch,rotated_at FROM admission_meta"
+            " WHERE singleton=1").fetchone()
+        if not isinstance(closed_at, float):
+            return None
+        owners = self.db.execute(
+            "SELECT DISTINCT owner_pid,owner_started FROM permits"
+            " WHERE epoch=? AND state='fenced' AND outcome='epoch_fence'",
+            (epoch - 1,)).fetchall()
+        probes = {}
+        budget = time.monotonic() + PROBE_BUDGET_S
+        may_post = epoch == 1 or any(
+            _pid_alive(pid) and not self._replaced(pid, started, probes, budget)
+            for pid, started in owners)
+        return closed_at + LEASE_S if may_post else closed_at
 
     @_serialized
     def epoch(self) -> int:

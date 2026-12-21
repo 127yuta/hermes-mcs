@@ -168,7 +168,9 @@ llama-server は `-c 49152 -np 3`（各枠16384 tokens）。`id_slot` は0〜2�
 同じMCS rootを使う新方式の要求同士では、同一物理枠へ同時送信しない。
 任意の外部クライアントや別rootまでこの排他で制御できるとはみなさない。
 
-任意のadmission brokerは既定OFFのまま。ONで有効なepochを持つ場合は、
+任意のadmission brokerは既定OFFのまま。ONにした場合の受付は、AIサーバーの再起動後に
+ヘルス監視が開ける（[受付の開閉](../../docs/development/LLM_RUNTIME.md#admissionの一生)）。
+ONで有効なepochを持つ場合は、
 要求の物理枠をpermitへ記録する。旧形式の枠未記録permitが残る間は全枠を保留し、
 新形式の送信結果が不明なpermitはその枠を保留する。期限やPID消失だけでは解放しない。
 brokerがOFFのときの通信失敗後の確認・終了判定は従来どおりで、backendに残った要求の
