@@ -219,7 +219,7 @@ REFETCH_FAILING = {"count": 1, "persistent": 1, "failed_in_row": 0, "warn_retrie
 
 
 @pytest.mark.parametrize("deferral,observed,reason,degrades", [
-    # an unconfirmed walk saw no stopped original: the progress still stands
+    # an unconfirmed walk cannot tell whether an original is stopped: the progress still stands
     ({"local_done": 1}, ocr_health.OCR_RETAINED_UNVERIFIED, "attachment_ocr_local_inference_deferred", False),
     ({"local_done": 1}, {"retained_originals": {**RETAINED, "accepted": 1}},
      "attachment_ocr_local_inference_deferred", False),

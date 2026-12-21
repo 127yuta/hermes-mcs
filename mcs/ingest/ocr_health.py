@@ -194,7 +194,7 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
     if observed is None:
         return detail
     if observed == OCR_RETAINED_UNVERIFIED:
-        # An unconfirmed walk saw no stopped original, so it replaces only 'ok'.
+        # An unconfirmed walk cannot tell whether an original is stopped, so it replaces only 'ok'.
         detail = {**detail, "retained_originals": dict(OCR_RETAINED_UNVERIFIED)}
         if detail["state"] == "ok":
             detail.update(state="unknown", reason="attachment_ocr_original_retained_unverified")
