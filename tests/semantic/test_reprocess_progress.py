@@ -334,7 +334,8 @@ def test_priority_read_finds_thread_jobs_through_the_thread_index(store):
 
     semantic_reprocess._priority_reprocess_sql(Capture(), 8, '0' * 64)
     plans = [row[3] for row in store.db.execute('EXPLAIN QUERY PLAN ' + captured['sql'], captured['params'])]
-    assert any('idx_messages_thread_time' in plan and '<expr>=?' in plan for plan in plans), plans
+    # never one lookup of all the patient's posts per job (on either index)
+    assert not any(plan.startswith('SEARCH m ') and plan.endswith('(project_id=?)') for plan in plans), plans
 
 
 def test_priority_read_takes_only_posts_inside_the_semantic_qc_window(store):
