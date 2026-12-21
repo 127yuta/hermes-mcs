@@ -516,6 +516,28 @@ def test_update_carries_groups_requires_both_keys_and_refuses_a_stale_screen(led
     assert "stale_client" in homecare_api.ERRORS
 
 
+def test_empty_lines_are_invalid_fields_not_a_stale_screen(ledger):
+    db, actor, pid = ledger
+    group = {"group_no": 1, "kind": "one_pack", "label": "", "timings": ["morning"], "note": "", "positions": [1]}
+    made = rx.create(db, _new(pid, [_rp_line("合成錠A", 1)], prep_groups=[group]), actor=actor)
+    rid = made["prescription_id"]
+    # An explicit empty array is malformed input, reported per-field. It is never an old screen,
+    # even on a record of the rp form whose corrections normally refuse missing instructions.
+    with pytest.raises(records.InvalidFields) as error:
+        rx.update(db, rid, {"lines": []}, expected_version=1, actor=actor)
+    assert error.value.fields == ["lines"]
+    assert rx.prescription(db, rid) == made
+    # Creation answers the same way.
+    with pytest.raises(records.InvalidFields) as error:
+        rx.create(db, _new(pid, []), actor=actor)
+    assert error.value.fields == ["lines"]
+    # A genuine old screen is still refused: lines without rp numbers on a record of the new form.
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.update(db, rid, {"lines": [dict(line, rp_no=None) for line in made["lines"]]},
+                  expected_version=1, actor=actor)
+    assert rx.prescription(db, rid) == made
+
+
 # ---- 2.9: 登録と確定の1承認 ----
 
 def test_registering_and_confirming_is_one_approval_and_all_or_nothing(ledger):
