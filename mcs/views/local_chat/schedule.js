@@ -165,6 +165,7 @@ function visitCard(visit) {
   };
   const body = el("span", null, "visit-body"), top = el("span", null, "visit-top");
   top.append(el("b", visit.patient_name || "氏名未取得", "visit-name"), el("span", `患者ID ${visit.patient_id}`, "visit-id"), visitChip(visit));
+  if (visit.time_confirmed && visit.status === "planned") top.append(chip("時刻連絡済み", "info"));
   body.append(top, el("span", null, "visit-top", el("span", kindLabel(visit.kind), "visit-kind"),
     el("span", `担当 ${visit.staff_name || "未定"}`, "visit-line")));
   if (visit.planned_minutes) body.append(el("span", `予定の所要時間 ${visit.planned_minutes}分`, "visit-line"));
@@ -573,6 +574,16 @@ function roundInScope(round) {
 }
 // A preview describes the proposed appointment only. Lookups never update the visit.
 const moveFields = [["visit_date", "変更後の日付（必須）", "date"], ["start_time", "開始時刻", "time"], ["staff_id", "担当", "staff"]];
+const visitTimeSpec = ["time_confirmed", "この日時を患者に連絡済み（ルートで時刻を固定）", "checkbox", false];
+function bindVisitTime(box) {
+  const select = key => box.querySelector(`[name="${key}"]`);
+  const contact = select("time_confirmed"), time = select("start_time"), date = select("visit_date");
+  const reset = () => {contact.checked = false; contact.disabled = !time.value || !date.value;};
+  time.addEventListener("input", reset);
+  date.addEventListener("input", reset);
+  contact.disabled = !time.value || !date.value;
+  return reset;
+}
 const moveValues = box => {
   const values = formValues(box, moveFields);
   values.start_time ||= null;
@@ -587,6 +598,8 @@ function moveEditor(visit) {
   for (const spec of moveFields) box.append(field(spec, visit[spec[0]], `move-${visit.visit_id}`));
   const date = box.querySelector('[name="visit_date"]'), time = box.querySelector('[name="start_time"]');
   const staff = box.querySelector("select");
+  box.append(field(visitTimeSpec, visit.time_confirmed, `move-${visit.visit_id}`));
+  const resetContact = bindVisitTime(box);
   date.required = true;
   const search = el("button", "空き時間を探す", "button", {type: "button"});
   const minutes = visit.planned_minutes || 60, minimum = Math.max(5, minutes);
@@ -602,6 +615,7 @@ function moveEditor(visit) {
       if (date.value !== slot.date) return;
       staff.value = String(person.staff_id);
       time.value = slot.start;
+      resetContact();
       status.textContent = `${person.name}の空き時間から、開始時刻を${slot.start}にしました。`;
       time.focus();
     };
@@ -634,11 +648,13 @@ function moveEditor(visit) {
   };
   return {box, collect() {
     const values = moveValues(box);
-    if (!sameMove(values, visit)) {
+    const confirmed = box.querySelector('[name="time_confirmed"]').checked;
+    if (confirmed || visit.time_confirmed) values.time_confirmed = confirmed;
+    if (!sameMove(values, visit) || confirmed !== Boolean(visit.time_confirmed)) {
       request++; search.disabled = false; slots.replaceChildren(); status.textContent = "";
       return values;
     }
-    status.textContent = "日付、開始時刻、担当のいずれかを変更してください。";
+    status.textContent = "日付、開始時刻、担当、連絡済みの印のいずれかを変更してください。";
     date.focus();
     return null;
   }};
@@ -676,7 +692,9 @@ function visitChecks({warnings, same_day: others, absence_kind: absence, preview
 function visitReview(visit, values, plan) {
   const fields = [["患者", visitIdentity(visit)], ["変更前", `${moveWhen(visit)}　担当 ${visit.staff_name || assignedName(visit.staff_id)}`],
     ["変更後", `${moveWhen(values)}　担当 ${assignedName(values.staff_id)}`]];
-  return reviewAction({title: "訪問予定を変更しますか", fields, controls: visitChecks(plan, visit.round_id), accept: "変更を保存"});
+  if (visit.time_confirmed || values.time_confirmed) fields.push(["時刻の連絡",
+    (values.time_confirmed ?? visit.time_confirmed) ? "連絡済み・時刻を固定" : "連絡済みの印を外します"]);
+  return reviewAction({title: "訪問予定を変更しますか", fields, controls: visitChecks(plan, visit.round_id && !sameMove(visit, values)), accept: "変更を保存"});
 }
 
 async function changeVisit(visit, button, status, reload) {

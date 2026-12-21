@@ -13,7 +13,7 @@ import homecare_visits as visits
 MAX_OPERATIONS = 200
 CORE_KINDS = {"core.series", "core.facility_visit", "core.absence", "core.proposal", "core.reassign", "core.revert"}
 VISIT_FIELDS = ("staff_id", "kind", "visit_date", "start_time", "planned_minutes", "status", "note",
-                "actual_start_time", "actual_end_time", "actual_end_next_day")
+                "actual_start_time", "actual_end_time", "actual_end_next_day", "time_confirmed")
 
 
 def review_digest(visits, *, scope=None):
@@ -259,7 +259,7 @@ def revert_plan(db, registry, batch_id):
 
 
 def _values_before(row):
-    return {field: row.get(field) for field in VISIT_FIELDS}
+    return {field: row.get(field, 0 if field == "time_confirmed" else None) for field in VISIT_FIELDS}
 
 
 def revert(db, registry, batch_id, *, actor, expected_digest=None):

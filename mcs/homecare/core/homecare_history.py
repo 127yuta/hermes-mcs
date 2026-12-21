@@ -12,6 +12,7 @@ _JST = datetime.timezone(datetime.timedelta(hours=9))
 FIELD_LABELS = {
     "staff_id": "担当", "visit_date": "日付", "start_time": "時刻", "status": "状態",
     "kind": "種類", "note": "備考", "patient_id": "患者", "round_id": "巡回",
+    "planned_minutes": "所要時間（分）", "time_confirmed": "訪問時刻の連絡済み",
     "actual_start_time": "実際の開始", "actual_end_time": "実際の終了", "actual_end_next_day": "終了は翌日",
 }
 KIND_LABELS = {

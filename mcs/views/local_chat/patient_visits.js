@@ -32,7 +32,8 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
 
 function visitDescription(visit) {
   const duration = visit.planned_minutes ? `所要${visit.planned_minutes}分` : "所要時間未指定";
-  return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id), duration].join("　");
+  return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id), duration,
+    visit.time_confirmed ? "時刻連絡済み" : ""].filter(Boolean).join("　");
 }
 
 async function reviewPatientVisit(patient, values, record, form, reviewed = {}) {
@@ -56,6 +57,7 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}) 
   const moved = record && !sameMove(record, values);
   // Only a note changes without a review; a correction of the actual times is reviewed like any other change.
   if (record && !moved && record.kind === values.kind && record.status === values.status &&
+      Boolean(record.time_confirmed) === Boolean(values.time_confirmed) &&
       (record.planned_minutes ?? null) === (values.planned_minutes ?? null) && sameVisitActual(record, actual)) return true;
   const fields = [patientRef(patient)];
   if (record) {
@@ -89,7 +91,7 @@ function patientVisitForm(patient, record, saved, date = "") {
   if (record && !Object.hasOwn(kinds, record.kind)) kinds[record.kind] = `${record.kind}（現在の種類）`;
   const kind = !record && Object.keys(kinds).length === 1 ? Object.keys(kinds)[0] : "";
   const spec = [["visit_date", "訪問日（必須）", "date"], ["start_time", "開始時刻", "time"],
-    ["planned_minutes", "予定の所要時間（分）", "number"],
+    visitTimeSpec, ["planned_minutes", "予定の所要時間（分）", "number"],
     ["kind", "種類（必須）", "select", {...(kind || record ? {} : {"": "選択してください"}), ...kinds}],
     ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", VISIT_STATUS], ...VISIT_ACTUAL_SPEC,
     ["note", "記録・申し送り", "textarea"]];
@@ -107,6 +109,7 @@ function patientVisitForm(patient, record, saved, date = "") {
     },
   });
   form.classList.add("patient-visit-form");
+  bindVisitTime(form);
   Object.assign(form.querySelector('[name="planned_minutes"]'), {min: "1", max: "600", step: "1", placeholder: "未入力なら60分で計算"});
   const name = record ? `${visitWhen(record)}の訪問の編集` : "訪問の登録";
   form.setAttribute("aria-label", name);

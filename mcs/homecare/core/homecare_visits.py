@@ -15,7 +15,7 @@ from mcs_util import positive
 # When a done visit actually started and ended, beside the planned start_time; NULL is "not recorded".
 ACTUAL_FIELDS = ("actual_start_time", "actual_end_time", "actual_end_next_day")
 FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id",
-          "planned_minutes", *ACTUAL_FIELDS)
+          "planned_minutes", "time_confirmed", *ACTUAL_FIELDS)
 STATUSES = ("planned", "done", "cancelled")
 # Visit dates and times are wall-clock times at the site, which is in Japan.
 SITE_TIME = JST
@@ -100,6 +100,11 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
         row["start_time"] = None
     if row["start_time"] is not None and not clock_time(row["start_time"]):
         bad.append("start_time")
+    confirmed = values.get("time_confirmed", 0)
+    if type(confirmed) not in (bool, int) or confirmed not in (0, 1) or confirmed and not row["start_time"]:
+        bad.append("time_confirmed")
+    else:
+        row["time_confirmed"] = int(confirmed)
     minutes = values.get("planned_minutes")
     if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 600):
         bad.append("planned_minutes")
@@ -205,8 +210,11 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     before = visit(db, visit_id)
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
-    row = _clean(db, registry, {field: before[field] for field in FIELDS} | values, before["kind"],
-                 before["staff_id"], requested=values)
+    merged = {field: before[field] for field in FIELDS} | values
+    # Contact was about the old date and time. A manual move cannot confirm a different appointment.
+    if "time_confirmed" not in values and any(before[k] != merged[k] for k in ("visit_date", "start_time")):
+        merged["time_confirmed"] = 0
+    row = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values)
     _require_clinical(db, registry, row, actor, before)
     detached = not in_round and leaves_round(db, before, row)
     if expected_leaves_round is not None:

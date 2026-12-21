@@ -1298,6 +1298,7 @@ function visitItem(visit, big = false) {
   const actual = visitActualText(visit);
   if (visit.start_time) head.append(el("span", actual ? `予定 ${visit.start_time}` : visit.start_time, "sheet-visit-time"));
   head.append(visitChip(visit));
+  if (visit.time_confirmed && visit.status === "planned") head.append(chip("時刻連絡済み", "info"));
   item.append(head);
   if (actual) item.append(el("p", actual, "visit-actual-time"));
   item.append(el("p", [kindLabel(visit.kind), visit.staff_name ? `訪問担当 ${visit.staff_name}` : "訪問担当 未定"].join(" · "), "hc-quiet"));
@@ -1313,6 +1314,7 @@ function visitChangeValue(label, value) {
   if (label === "担当") return `職員ID ${value}`;
   if (label === "患者") return `患者ID ${value}`;
   if (label === "巡回") return `巡回番号 ${value}`;
+  if (label === "訪問時刻の連絡済み") return value ? "連絡済み" : "印なし";
   return String(value);
 }
 function visitHistoryEntry(item) {

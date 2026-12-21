@@ -95,9 +95,11 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
         if any(i["key"] != item["key"] or r["start_time"] != first["start_time"] for r, i in group):
             raise ValueError("route_failed")
         lower, upper = 0, 86400
+        confirmed = any(r["time_confirmed"] for r, _ in group)
         if first["start_time"]:
             booked = _seconds(first["start_time"])
-            lower, upper = max(0, booked - WINDOW_SECONDS), min(86400, booked + WINDOW_SECONDS)
+            tolerance = 0 if confirmed else WINDOW_SECONDS
+            lower, upper = max(0, booked - tolerance), min(86400, booked + tolerance)
         service = 0
         for row, _ in group:
             pref = homecare_preferences.of_patient(db, row["patient_id"])
@@ -113,7 +115,7 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
                      "visits": len(ids), "round_id": first["round_id"], "facility_id": item["facility_id"],
                      "patient_id": None if shared else first["patient_id"],
                      "patient_name": item["name"] if shared else first["patient_name"],
-                     "start_time": first["start_time"], "lower": lower, "upper": upper,
+                     "start_time": first["start_time"], "time_confirmed": confirmed, "lower": lower, "upper": upper,
                      "service_seconds": service, "estimated": any(r["planned_minutes"] is None for r, _ in group),
                      "walk_seconds": item["walk_minutes"] * 60, "position": item["position"]})
     jobs.sort(key=lambda job: (job["upper"], job["id"]))

@@ -34,7 +34,7 @@ function routeTable(result, plan, choose, previous) {
       const who = el("span", null, "route-stop"), label = el("b", routeLabel(stop));
       if (stop.key) who.append(el("button", null, "map-link", {type: "button", onclick: () => choose(stop.key)}, label));
       else who.append(label);
-      if (stop.start_time) who.append(el("small", "予定 " + stop.start_time));
+      if (stop.start_time) who.append(el("small", (stop.time_confirmed ? "連絡済み・固定 " : "予定 ") + stop.start_time));
       if (stop.car_arrival) {
         const parts = ["移動 " + travelLabel(stop.travel_seconds), "車着 " + stop.car_arrival];
         if (stop.walk_seconds) parts.push("片道徒歩 " + travelLabel(stop.walk_seconds));
@@ -54,7 +54,7 @@ function routeTable(result, plan, choose, previous) {
   } else if (!plan.choices?.length) result.append(el("p", "ルートに入れられる予定の訪問がありません。"));
   if (plan.invalid_round_visits?.length) result.append(el("p", `巡回と入居先の不一致・重複がある訪問が${plan.invalid_round_visits.length}件あり、ルートから外しました。`, "state-note"));
   if (plan.unscheduled.length && (!plan.excluded || plan.excluded.some(r => !["held", "travel_required"].includes(r.reason)))) {
-    result.append(el("p", `ルートに組み込めなかった訪問が${plan.unscheduled.length}件あります。時刻指定がある場合は、予定の前後15分以内に訪問を始める条件で計算します。`, "state-note"));
+    result.append(el("p", `ルートに組み込めなかった訪問が${plan.unscheduled.length}件あります。連絡済みの時刻や希望時間、移動時間を確認してください。`, "state-note"));
   }
   if (plan.unlocated.length) result.append(el("p", `位置や道路の確認が必要な訪問が${plan.unlocated.length}件あり、ルートに入れていません。施設や患者の住所と到着地点を確認してください。`, "state-note"));
   if (plan.excluded?.length && plan.excluded.some(row => row.reason !== "travel_required")) {
@@ -204,7 +204,7 @@ function routeCard(date) {
     population.disabled = !!Number(select.value) || requestedStaff === "none";
     hint.textContent = legacy ? "旧形式の設定は停止しています。端末内用の設定に変更してください。"
       : !eligible ? "当日の訪問予定で職員を1人選ぶと、訪問順と帰着時刻を試算できます。"
-      : "予約の前後15分を目安に計算します。試算で訪問予定は変わりません。";
+      : "連絡済みの時刻は固定し、ほかの時刻は前後15分以内で計算します。試算で訪問予定は変わりません。";
   }
   function clearRoute() {
     calculating = 0; lastPlan = null; dirty = false; result.replaceChildren(); order.replaceChildren(); draw(); sync();
