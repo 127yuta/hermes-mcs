@@ -553,8 +553,8 @@ def _check_carry_over(before, values, *, copying=False):
     Without lines, one-pack membership must stay unchanged. Lines with rp numbers require groups
     and mixes too, never filled from before. Lines without: an old screen, refused once the record has the rp form."""
     lines = values.get("lines")
-    if not isinstance(lines, list) or len(lines) > MAX_LINES:
-        return  # _clean reports the row limit before any previous instructions can be compared.
+    if not isinstance(lines, list) or not lines or len(lines) > MAX_LINES:
+        return  # _clean reports empty rows and the row limit before any previous instructions can be compared.
     if any(line["direction"] for line in before["lines"]):
         # An older editor can echo a code or the daily amount while silently dropping the
         # subdivisions or a site. Only explicit blanks can clear a previously used field.
