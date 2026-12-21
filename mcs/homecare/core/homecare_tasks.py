@@ -7,6 +7,7 @@ import math
 import re
 import time
 
+import homecare_links
 import homecare_notifications as notifications
 import homecare_records as records
 from homecare_store import Conflict, audit, escape_like, in_values, transaction
@@ -300,16 +301,24 @@ def _fetch_row(db, task_id):
     ).fetchone()
 
 
-def _require_visible_task(row, allowed_projects):
-    if row is None or (row["project_id"] is not None and allowed_projects is not None
-                       and row["project_id"] not in allowed_projects):
+def _require_visible_task(db, row, allowed_projects):
+    """The task as the lists show it, else ``not_found``: a restricted launch reaches a task in one of its rooms,
+    or a task without a room whose patient is in scope or that names no patient (``project_scope_sql``, #1206)."""
+    if row is None:
         raise ValueError("not_found")
+    if allowed_projects is not None:
+        if row["project_id"] is not None:
+            visible = row["project_id"] in allowed_projects
+        else:
+            visible = row["patient_id"] is None or homecare_links.patient_in_scope(db, row["patient_id"], allowed_projects)
+        if not visible:
+            raise ValueError("not_found")
     return row
 
 
 def _task_for_update(db, task_id, allowed_projects, version):
     row = db.execute("SELECT * FROM tenant_tasks WHERE task_id=?", (task_id,)).fetchone()
-    _require_visible_task(row, allowed_projects)
+    _require_visible_task(db, row, allowed_projects)
     records.require_version(row, version)
     return row
 
@@ -804,7 +813,7 @@ def comment_tx(db, task_id, body, *, actor, allowed_projects=None):
     clean_body = records.text_field({"body": body}, bad, "body", 1000, required=True)
     if bad:
         raise records.InvalidFields(bad)
-    row = _require_visible_task(_fetch_row(db, task_id), allowed_projects)
+    row = _require_visible_task(db, _fetch_row(db, task_id), allowed_projects)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO tenant_task_comments(task_id, author_staff_id, body, created_at) VALUES(?,?,?,?)",
@@ -843,7 +852,7 @@ def comment(db, task_id, body, *, actor, allowed_projects=None):
 def detail(db, task_id, *, actor, allowed_projects=None):
     """Fetch one task with all comments."""
     records.require_actor(db, actor)
-    row = _require_visible_task(_fetch_row(db, task_id), allowed_projects)
+    row = _require_visible_task(db, _fetch_row(db, task_id), allowed_projects)
     return _hydrate(
         db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
 

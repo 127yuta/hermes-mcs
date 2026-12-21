@@ -301,3 +301,28 @@ def test_suggestions_list_only_candidates_whose_patient_is_in_scope(world):
     with pytest.raises(ValueError, match="project_not_allowed"):
         _write(db, "suggestion.reject", {"actor": actor, "id": ids["inside"], "expected_version": 1,
                                          "reason": "not_needed"}, {11})
+
+
+def test_task_ids_without_a_room_follow_the_patient_scope(world):
+    """一覧から隠した部屋なしのタスクは、IDを知っていても読めず変えられない（not_found）。"""
+    db, actor, p = world
+    task = homecare_tasks.create(db, {"title": "合成の患者タスク", "patient_id": p["unlinked"]}, actor=actor)
+    tid, version = task["task_id"], task["version"]
+    attempts = (
+        lambda: homecare_tasks.detail(db, tid, actor=actor, allowed_projects={11}),
+        lambda: homecare_tasks.comment(db, tid, "合成のコメント", actor=actor, allowed_projects={11}),
+        lambda: homecare_tasks.update(db, tid, {"version": version, "title": "合成の変更"}, actor=actor,
+                                      allowed_projects={11}),
+        lambda: homecare_tasks.bulk_update(db, [{"task_id": tid, "version": version}], {"status": "done"},
+                                           actor=actor, allowed_projects={11}),
+    )
+    for attempt in attempts:
+        with pytest.raises(ValueError, match="not_found"):
+            attempt()
+    row = db.execute("SELECT title,status,version FROM tenant_tasks WHERE task_id=?", (tid,)).fetchone()
+    assert tuple(row) == ("合成の患者タスク", task["status"], version)
+    assert not db.execute("SELECT 1 FROM audit_events WHERE kind LIKE 'tenant_task.comment%'").fetchone()
+    # 患者が範囲内の部屋につながれば見える。事業所全体では従来どおり
+    links.link(db, p["unlinked"], 13, actor=actor)
+    assert homecare_tasks.detail(db, tid, actor=actor, allowed_projects={13})["task_id"] == tid
+    assert homecare_tasks.detail(db, tid, actor=actor)["task_id"] == tid
