@@ -90,9 +90,10 @@ def _optional_work_deadline(ledger, result, deadline: float,
         # rounds below the gate for some clock values and released a reserve that fits.
         if (not released and finish_deadline is not None
                 and finish_deadline < work_deadline + snapshots.SNAPSHOT_MIN_WINDOW_GATE_S):
-            # The finish's own deadline leaves less than the window a gated
-            # publish needs before its copy, so the finish would only defer
-            # at the window check: the reserve could never be used.
+            # Measured from the work deadline, the finish's own deadline
+            # falls inside the window a gated publish needs before its copy,
+            # so the finish would only defer at the window check: the reserve
+            # could never be used.
             released = True
             result["snapshot_reserve_reason"] = "window_short"
         result["snapshot_reserve"] = "released" if released else "kept"
