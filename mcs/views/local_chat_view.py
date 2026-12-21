@@ -1904,44 +1904,35 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     room set and generation as the first page)."""
     if cursor is not None and replies_cursor is not None:
         raise ValueError("bad_arguments")
-    rooms, column = None, {}
+    column = {}
     if project is not None:
         require_project(project, allowed)
         projects, rooms = _channel(view, allowed, project)
-    elif allowed is not None:
-        projects = sorted(allowed)
-    else:
-        from patient_read_scope import patient_available_sql
-        projects = [row["project_id"] for row in view.db.execute(
-            "SELECT project_id FROM patients WHERE " + patient_available_sql() + " ORDER BY project_id")]
-    if rooms is not None:
         # A directly opened column retains archived history, but never revoked rooms.
         revoked = {row["project_id"] for row in rooms
                    if patient_channels.inactive({**row, "is_archived": False})}
         projects = [pid for pid in projects if pid not in revoked]
-    elif projects and allowed is not None:
-        from patient_read_scope import patient_available_sql
-        excluded = {row[0] for row in view.db.execute(
-            "SELECT project_id FROM patients WHERE NOT " + patient_available_sql()
-            + " AND project_id IN (" + ",".join("?" for _ in projects) + ")", projects)}
-        projects = [pid for pid in projects if pid not in excluded]
-    if project is not None:
-        # The column names the rooms it reads; empty only when every room was closed to it. A room the
-        # snapshot's patients do not list is read as before and said apart from a closed one.
+        # Preserve the requested ID for the unknown-room state, without reading orphaned posts.
         column = {"project_ids": list(projects),
                   "column_state": "unknown_room" if not rooms else "ok" if projects else "no_access"}
-    if not projects:
+    else:
+        # A launch list can outlive a room. Use the same snapshot rows for
+        # admission, names and pairing in the scoped and unscoped feed.
+        rooms = patient_channels.rooms(view.db, allowed)
+        projects = [row["project_id"] for row in rooms
+                    if row.get("is_archived") == 0 and not patient_channels.inactive(row)]
+    if not rooms or not projects:
         empty = {"pipeline": _pipeline_status(view)} if cursor is None and replies_cursor is None else {}
         return {"snapshot": view.meta, **empty, "items": [], "next_cursor": None,
                 "replies": [], "replies_truncated": False,
                 "replies_next_cursor": None, **column}
     # A filter or a linked pair may contain only old posts. Keep selective room
     # scans for them instead of walking the entire global time index.
-    indexed_chat = len(projects) == 1 or (project is None and allowed is None)
+    selective = len(projects) > 1 and (project is not None or allowed is not None)
     rows, next_cursor = [], None
     if replies_cursor is None:
         page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,
-                              projects=tuple(projects), chat_page=indexed_chat)
+                              projects=tuple(projects), chat_page=True, selective=selective)
         rows, next_cursor = page["items"], page["next_cursor"]
     # Late answers to old roots never enter the roots-only feed, so the first page carries
     # the scope's newest replies independently and ``replies_next_cursor`` continues them.
@@ -1949,7 +1940,7 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     reply_rows, replies_next_cursor = [], None
     if cursor is None:
         reply_page = view._messages("replies", projects[0], CHATS_REPLIES_LIMIT, replies_cursor, None, None, None,
-                                    None, projects=tuple(projects), chat_page=indexed_chat)
+                                    None, projects=tuple(projects), chat_page=True, selective=selective)
         reply_rows, replies_next_cursor = reply_page["items"], reply_page["next_cursor"]
     both = rows + reply_rows
     # One read of the page's per-post details for every room on it, not one per room.
@@ -1960,7 +1951,6 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     if project is not None:
         units = dict.fromkeys(projects, (projects[0],))
     elif both:
-        rooms = patient_channels.rooms(view.db, allowed)
         units = patient_channels.pairs(rooms, separate=getattr(view, "separate_projects", ()))
     else:
         rooms, units = [], {}

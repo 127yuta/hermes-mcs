@@ -242,9 +242,11 @@ class View:
         # Keep selective room scans for narrow scopes, even with many messages elsewhere.
         return room_count * 2 >= self._chat_room_count > 0
 
-    def _messages(self, kind, pid, limit, cursor, query, message_id, since, until, *, projects=(), chat_page=False):
+    def _messages(self, kind, pid, limit, cursor, query, message_id, since, until, *, projects=(), chat_page=False,
+                  selective=False):
         sources = projects or (pid,)
-        first_chat = (chat_page and not cursor and kind in ("timeline", "replies")
+        # A selective chat still batches its captures. Only the choice of time index differs.
+        first_chat = (chat_page and not selective and not cursor and kind in ("timeline", "replies")
                       and self._chat_time_index(len(sources)))
         params = list(sources)
         sql = """SELECT m.message_id,m.project_id,m.parent_id,m.sender_id,m.sender_name,m.posted_at,

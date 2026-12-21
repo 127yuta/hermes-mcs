@@ -44,6 +44,8 @@ def test_first_chat_order_and_scope(tmp_path):
                 assert all("ORDER BY m.posted_at_ts DESC" in s for s in queries)
             elif allowed in ({1, 2}, {1, 2, 3, 4}):
                 assert queries and all("ORDER BY COALESCE" in s for s in queries)
+                metadata = [s for s in statements if " FROM message_metadata " in s]
+                assert len(metadata) == 2 and all("message_id IN (" in s for s in metadata)
             for field, arg in (("next_cursor", "cursor"), ("replies_next_cursor", "replies_cursor")):
                 if page[field]:
                     kwargs = {arg: page[field]}
