@@ -36,7 +36,7 @@ mcs jobs retry --job-id JOB_ID \
 
 `mcs jobs retirable` で退役候補を調べます。対象は、作成から既定で30日以上経ち、一度も試行されておらず、スレッドの親投稿と対象の投稿に解析の結果がまだない解析ジョブです。解析の入力（本文・添付・投稿者など）が変わってから同じ日数が経っていないジョブも対象外です。待ち時間の調整などで更新日時だけが変わったジョブも、未実行として候補に含めます。最低日数は `--min-age-days` で1〜3650日、表示件数は `--limit` で1〜200件（既定50件）を指定できます。
 
-対象と理由を確認したら、`mcs jobs retire --help` で指定方法を確認してください。候補の確認時と同じ最低日数、対象の `job_id` と `expected_payload_hash`、`--confirm-human` と理由が必要です。実行時に処理の進み具合も照合し、退役したジョブは `failed` として残します。退役の記録があるジョブは再試行できません。
+対象と理由を確認したら、`mcs jobs retire --help` で指定方法を確認してください。候補の確認時と同じ最低日数、対象の `job_id` と `expected_payload_hash`、`--confirm-human` と理由が必要です。実行時に処理の進み具合も照合し、退役したジョブは `failed` として残します。退役したジョブは `mcs jobs retry` では再試行できず、自動の再試行の対象にもなりません。`mcs jobs failed --job-id JOB_ID` で照会すると、`reason_code` に `semantic_retired`、`blockers` に `retired` が表示されます。
 
 ## 操作の結果が分からないとき
 
