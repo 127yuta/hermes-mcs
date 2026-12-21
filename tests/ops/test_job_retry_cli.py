@@ -496,3 +496,19 @@ def test_usage_reserved_by_a_failed_attempt_does_not_block_retire(world):
                       "VALUES('semantic_usage',1,42,'{}','{}',1)")
     ledger.db.commit()
     assert mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)['outcome'] == 'applied'
+
+
+def test_a_job_stopped_by_the_unsent_defer_limit_names_that_reason(world):
+    ledger, job, _, cfg = world
+    with ledger.db:
+        ledger.db.execute("UPDATE fetch_jobs SET reason_code='semantic_unsent_defer_limit' WHERE job_id=?",
+                          (job,))
+    ledger.db.execute('BEGIN')
+    report = job_diagnostics.diagnose_job(ledger.db, cfg, job)
+    ledger.db.rollback()
+    # the limit consumes no attempt, so no run metric binds it: it was shown as unknown
+    assert report['reason_code'] == 'semantic_unsent_defer_limit'
+    assert report['reason_basis'] == 'job_reason_code'
+    assert report['remediation_code'] == 'investigate'
+    assert 'ローカルLLM' in report['remedy']['description']
+    assert 'reason_unverified' not in report['warnings']

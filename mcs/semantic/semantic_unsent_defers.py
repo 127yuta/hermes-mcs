@@ -112,13 +112,24 @@ _HEALTH_SQL = (
     "AND json_extract(payload,'$." + PAYLOAD_KEY + ".count')>0 ELSE 0 END")
 
 
+# クラウドの要求は終わったが、ローカルLLMへ引き継げずに1時間ずつ待つ未処理ジョブ
+# （reason_code=cloud_handover_refused）。メンバーにクラウドで作った途中のチャンク
+# （または出所を確かめられないローカルモデルのチャンク）が残る、または別の要求が
+# まだそのメンバーを持つ場合で、ローカルの結果をクラウドの途中結果に継ぎ足さない
+# ための拒否（semantic_job_processor.local_fallback_allowed）。自動では解けない。
+_HANDOVER_SQL = ("SELECT COUNT(*) FROM fetch_jobs WHERE kind='semantic' AND state='pending' "
+                 "AND reason_code=?")
+
+
 def health_detail(db, read) -> dict:
     """health の semantic_jobs に添える件数（判定には使わない）。None は読めなかった。
 
     ``read`` は health の上限つき読取り（呼出元の bounded_health_read）。"""
     try:
-        jobs, highest = read(lambda _check: tuple(db.execute(_HEALTH_SQL).fetchone()))
+        jobs, highest, handover = read(lambda _check: (
+            *db.execute(_HEALTH_SQL).fetchone(),
+            db.execute(_HANDOVER_SQL, (semantic_transport.HANDOVER_REFUSED_REASON,)).fetchone()[0]))
     except Exception:
-        jobs = highest = None
+        jobs = highest = handover = None
     return {"unsent_defer_pending": jobs, "unsent_defer_max": highest,
-            "unsent_defer_limit": LIMIT}
+            "unsent_defer_limit": LIMIT, "handover_refused_pending": handover}

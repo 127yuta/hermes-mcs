@@ -11,6 +11,7 @@ from semantic_runtime import payload_generation
 import semantic_intake_hold
 import cloud_policy
 import semantic_policy
+import semantic_unsent_defers
 from mcs_queries import paused
 from inference_dependency_loss import source_binding
 from inference_version import is_current
@@ -42,6 +43,13 @@ _REASONS = {
     "llm_cloud_failed": ("investigate", "クラウド要求の送信結果と会計記録を確認してください。"),
     "internal_error": ("investigate", "処理中のエラーについて診断情報を確認してください。"),
     "semantic_retired": ("retired", "人の承認で退役させたjobです。再実行や調査は不要です。"),
+    # Written on the job row (semantic_unsent_defers), not in a run metric:
+    # the limit consumes no attempt, so no metric binds it.
+    semantic_unsent_defers.REASON: (
+        "investigate",
+        "クラウドの保留が同じ入力のまま続いたため止めました。クラウドで作った途中結果が残るメンバーは"
+        "ローカルLLMへ引き継げません。クラウドの費用上限・認証・送信状態を確認してください。"
+        "6時間後から自動で再試行されます。"),
 }
 for _phase in ("assess", "audit", "loops"):
     for _kind in ("resource", "retryable", "hard"):
@@ -341,6 +349,9 @@ def _diagnose(db, cfg, job_id, now, metrics):
     warnings = []
     if retired:
         code, basis = "semantic_retired", "retire_receipt"
+        remedy = {"code": _REASONS[code][0], "description": _REASONS[code][1]}
+    elif row["kind"] == "semantic" and row["reason_code"] == semantic_unsent_defers.REASON:
+        code, basis = semantic_unsent_defers.REASON, "job_reason_code"
         remedy = {"code": _REASONS[code][0], "description": _REASONS[code][1]}
     elif code is None:
         code, basis = "unknown", "unbound_or_missing"
