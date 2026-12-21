@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "一時的な処理待ちが混じるスレッドの早すぎる停止を防ぐ",
+  "summary": "複数の投稿をまとめて解析するとき、処理の順番によって容量待ちや時間切れが連続保留の回数に含まれていました。一時的な待ちがあれば連続回数をリセットします。また、別の処理が先にジョブを更新して失敗を記録できなかった場合は、失敗件数に含めません。",
+  "upgrade": "追加操作は不要です。保留の上限、解析の内容、費用の上限と送信の条件は変わりません。",
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/semantic/semantic_job_processor.py", "mcs/semantic/semantic_drain_accounting.py"]
+}
