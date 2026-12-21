@@ -37,6 +37,10 @@ REASON = "semantic_unsent_defer_limit"
 # LLM 停止・GPU の順番待ち・入力保留は、時間か設定で解け得るので数えない。
 COUNTED_STAGES = frozenset({"cloud_unit_unresolved", "cloud_superseded_local",
                             semantic_transport.LOCAL_REFUSED_STAGE})
+# 時間か設定で解け得る保留理由。この種の拒否は unsent の印を持たず unsent_settled を
+# 取り消さないので、同じパスの別の対象にこれが1つでもあればそのパスは数えない。
+_TRANSIENT_STAGES = (frozenset(semantic_transport.MEMBER_HOLD_STAGES) - COUNTED_STAGES) | {
+    "cloud_budget_blocked", "cloud_deadline", "cloud_pricing_unverified", "cloud_owner_transaction"}
 # 同じ入力かどうかを決める payload の項目（実効の実行世代は呼出元が別に渡す）
 _SERIES_FIELDS = ("generation", "source_generation", "retry_command_id",
                   "execution_generation", "manual_attempt_limit")
@@ -48,7 +52,8 @@ def counted(status, diagnostics: dict) -> bool:
     ジョブ全体の停止（not_sent）があればその理由だけで判定する。なければ先頭の理由と、
     対象ごとに確定した保留理由（held_target_codes）のどれかが数える保留であればよい。
     空の要約の修復を断られた対象は、先頭の理由が audit_empty_unverified のままでも
-    対象ごとの理由で数える。"""
+    対象ごとの理由で数える。ただし同じパスのどれかの理由が時間で解け得る保留
+    （容量待ち・時間切れ・予算待ちなど）なら、そのパスは数えない（連続が途切れる）。"""
     if status not in ("deferred", "deferred_backoff"):
         return False
     if diagnostics.get("unsent_settled") is not True or diagnostics.get("unsent_worker_wait") is True:
@@ -58,7 +63,7 @@ def counted(status, diagnostics: dict) -> bool:
         return not_sent in COUNTED_STAGES
     held = diagnostics.get("held_target_codes")
     causes = {diagnostics.get("code"), *(held.values() if isinstance(held, dict) else ())}
-    return not COUNTED_STAGES.isdisjoint(causes)
+    return _TRANSIENT_STAGES.isdisjoint(causes) and not COUNTED_STAGES.isdisjoint(causes)
 
 
 def series_key(payload: dict, execution: str | None = None) -> str:

@@ -173,6 +173,31 @@ def test_refused_empty_summary_repair_is_counted_by_its_target_code(jobs_db, mon
     assert (row["state"], row["reason_code"]) == ("failed", semantic_unsent_defers.REASON)
 
 
+def test_a_transient_hold_of_another_target_breaks_the_run(jobs_db, monkeypatch):
+    """An empty-summary repair refused as a settled repeat counts alone; in a
+    pass where another target waits on cloud capacity it does not, and the run
+    ends (cloud_capacity carries no unsent mark, so unsent_settled stays True)."""
+    held = _job(jobs_db, 100, targets=[100, 101])
+    codes = {"held_target_codes": {100: "cloud_unit_unresolved"}}
+
+    def process(db, scfg, job, jev_client, llm_fn, deadline, **kw):
+        semantic_drain._why(kw["diagnostics"], "audit_empty_unverified")
+        kw["diagnostics"].update(SETTLED, **codes)
+        return "deferred"
+
+    monkeypatch.setattr(semantic_drain, "_process_job", process)
+    for n in (1, 2):
+        _run(jobs_db)
+        assert _drain_count(jobs_db, held) == n
+        with jobs_db.db:
+            jobs_db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE job_id=?", (held,))
+    codes["held_target_codes"] = {100: "cloud_unit_unresolved", 101: "cloud_capacity"}
+    _run(jobs_db)
+    # before the change the mixed pass counted as the 3rd hold
+    assert _drain_count(jobs_db, held) == 0
+    assert _row(jobs_db, held)["state"] == "pending"
+
+
 def test_a_new_execution_generation_starts_a_new_run(tmp_path):
     """A job without a stored execution generation still restarts its count on a model change."""
     db = _seeded_job(tmp_path)
