@@ -26,9 +26,10 @@ import find_unused_code  # noqa: E402
 PRODUCTION = find_unused_code.PRODUCTION
 TEST_ROOTS = ("tests", "integration")
 DURATIONS_FILE = Path("ci/pytest_durations.linux.json")
-# Mirror the Makefile lint lanes without fetching anything: prefer a ruff
-# already on PATH, then uv in offline mode (a cold cache reports not-run
-# instead of reaching the network).
+# Mirror the Makefile lint lanes without fetching anything: the Makefile
+# prefers uv with the pinned ruff, so probe uv in offline mode first (a cold
+# cache fails the probe fast instead of reaching the network) and fall back
+# to a ruff on PATH, whose version is reported alongside the result.
 LINT_PATHS = ["mcs/", "tests/", "hermes_plugin/", "adapters/", "lineworks_adapter/",
               "mcs_standalone/", "integration/", "ci/", "scripts/", "deployment/", "conftest.py"]
 
@@ -70,12 +71,21 @@ def test_inventory(files=None):
         return ".".join(parts)
 
     runtime = {"skip": 0, "xfail": 0}
+    importorskip = 0
+    module_marked = 0
     for path in files:
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         except (SyntaxError, UnicodeDecodeError):
             unreadable += 1
             continue
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark"
+                                                    for t in stmt.targets):
+                names = {mark_name(d) for d in ast.walk(stmt.value)
+                         if isinstance(d, (ast.Attribute, ast.Call, ast.Name))}
+                if any(name.rsplit(".", 1)[-1] in markers for name in names):
+                    module_marked += 1
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
                 items += 1
@@ -90,27 +100,41 @@ def test_inventory(files=None):
                 leaf = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
                 if leaf in runtime and isinstance(func, ast.Attribute):
                     runtime[leaf] += 1
+                if leaf == "importorskip" and isinstance(func, ast.Attribute):
+                    importorskip += 1
     return {"files": sum(1 for p in files if p.name.startswith("test_")), "items": items,
             "unreadable": unreadable,
             # decorator marks declare a permanently or conditionally skipped test — the
             # maintenance procedure's target; pytest.skip()/xfail() calls inside a test
-            # body are runtime guards and are reported apart.
+            # body are runtime guards and are reported apart. Module-level skips — a
+            # pytestmark assignment mentioning a skip/xfail mark and pytest.importorskip —
+            # skip the file as a whole, so they count toward the permanent-skip review.
             "skip_marks": markers["skip"], "skipif_marks": markers["skipif"], "xfail_marks": markers["xfail"],
+            "module_marked_files": module_marked, "importorskip_calls": importorskip,
             "runtime_skip_calls": runtime["skip"], "runtime_xfail_calls": runtime["xfail"]}
 
 
-def durations(top):
+def durations(top, test_files=None):
     path = ROOT / DURATIONS_FILE
     if not path.is_file():
         return {"recorded": False}
     data = json.loads(path.read_text(encoding="utf-8"))
     files = data.get("files", {})
     ranking = sorted(files.items(), key=lambda kv: kv[1], reverse=True)
-    return {"recorded": True,
-            "source": str(DURATIONS_FILE),
-            "files": len(files),
-            "total_seconds": round(sum(files.values()), 1),
-            "top": [{"file": name, "seconds": secs} for name, secs in ranking[:top]]}
+    report = {"recorded": True,
+              "source": str(DURATIONS_FILE),
+              "files": len(files),
+              "total_seconds": round(sum(files.values()), 1),
+              "top": [{"file": name, "seconds": secs} for name, secs in ranking[:top]]}
+    # Files absent from the record carry no measured time, so the total runs low;
+    # the count tells how much of the suite the total actually covers.
+    if test_files is not None:
+        try:
+            rel = [p.relative_to(ROOT).as_posix() for p in test_files if p.name.startswith("test_")]
+            report["unrecorded_files"] = sum(1 for name in rel if name not in files)
+        except ValueError:
+            pass
+    return report
 
 
 def largest_files(top, rel_paths=None):
@@ -144,15 +168,29 @@ def _run(cmd, timeout):
 
 
 def checks():
+    def probe(cmd):
+        try:
+            run = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=120)
+            return run.returncode == 0, (run.stdout or run.stderr).strip().splitlines()[0][:100]
+        except (OSError, subprocess.TimeoutExpired, IndexError):
+            return False, ""
+
     def ruff():
+        candidates = []
+        if shutil.which("uv"):
+            prefix = ["uv", "run", "--no-project", "--offline", "--with", "ruff==0.17.6", "ruff"]
+            candidates.append((prefix, "uv offline"))
         exe = shutil.which("ruff")
-        cmd = [exe, "check", *LINT_PATHS] if exe else None
-        if cmd is None and shutil.which("uv"):
-            cmd = ["uv", "run", "--no-project", "--offline", "--with", "ruff==0.17.6",
-                   "ruff", "check", *LINT_PATHS]
-        if cmd is None:
-            return {"result": "not-run", "detail": "ruff is neither on PATH nor available through uv"}
-        return _run(cmd, 300)
+        if exe:
+            candidates.append(([exe], "PATH"))
+        for prefix, source in candidates:
+            ok, version = probe([*prefix, "--version"])
+            if not ok:
+                continue
+            result = _run([*prefix, "check", *LINT_PATHS], 300)
+            result["version"] = f"{version} ({source})"
+            return result
+        return {"result": "not-run", "detail": "ruff is neither on PATH nor available through uv offline"}
 
     def gates():
         return _run([sys.executable, "ci/gates.py"], 600)
@@ -166,9 +204,10 @@ def checks():
 
 
 def collect(top, with_checks):
+    files = _test_files()
     report = {"unused_candidates": unused_candidates(),
-              "tests": test_inventory(),
-              "durations": durations(top),
+              "tests": test_inventory(files),
+              "durations": durations(top, files),
               "largest_files": largest_files(top)}
     if with_checks:
         report["checks"] = checks()
@@ -185,10 +224,13 @@ def print_text(report):
     print(f"  files {tests['files']}, items {tests['items']}"
           + (f", unreadable {tests['unreadable']}" if tests["unreadable"] else ""))
     print(f"  decorator marks: skip {tests['skip_marks']}, skipif {tests['skipif_marks']}, xfail {tests['xfail_marks']}")
+    print(f"  module-level: pytestmark files {tests['module_marked_files']}, importorskip {tests['importorskip_calls']}")
     print(f"  runtime guards: pytest.skip {tests['runtime_skip_calls']}, pytest.xfail {tests['runtime_xfail_calls']}")
     dur = report["durations"]
     if dur["recorded"]:
-        print(f"recorded durations ({dur['source']}): files {dur['files']}, total {dur['total_seconds']}s")
+        unrecorded = f", unrecorded test files {dur['unrecorded_files']}" if "unrecorded_files" in dur else ""
+        print(f"recorded durations ({dur['source']}, per-file): files {dur['files']}, "
+              f"total {dur['total_seconds']}s{unrecorded}")
         for entry in dur["top"]:
             print(f"  {entry['seconds']:>8.1f}s  {entry['file']}")
     else:
@@ -197,7 +239,9 @@ def print_text(report):
     for entry in report["largest_files"]:
         print(f"  {entry['lines']:>7}  {entry['file']}")
     for name, lane in report.get("checks", {}).items():
-        print(f"{name}: {lane['result']}" + (f"  ({lane['detail']})" if lane["detail"] and lane["result"] != "pass" else ""))
+        version = f" [{lane['version']}]" if lane.get("version") else ""
+        print(f"{name}: {lane['result']}{version}"
+              + (f"  ({lane['detail']})" if lane["detail"] and lane["result"] != "pass" else ""))
 
 
 def main(argv=None):
