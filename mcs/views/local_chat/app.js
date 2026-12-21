@@ -286,36 +286,25 @@ function syncStaleBands(ageSeconds) {
 }
 // A reader may close the band. It stays closed for the same kinds of trouble (times and counts in
 // brackets aside) and comes back when another kind appears or after a day, so a lasting fault is not
-// forgotten. Only the kinds and the closing time are kept in this browser (shared by the staff of a
-// shared PC): no patient, post or collection time.
-const PIPELINE_DISMISS_KEY = "mcs-pipeline-band-dismissed", PIPELINE_DISMISS_MS = 24 * 3600 * 1000;
+// forgotten. The close lives in this page only: the care board keeps nothing in browser storage, so a
+// reload (or the next person on a shared PC opening the page) shows the band again.
+const PIPELINE_DISMISS_MS = 24 * 3600 * 1000;
 let pipelineDismissed = null;
 function pipelineTroubleKey(lines) {
   return lines.map(line => line.replace(/（[^）]*）/g, "")).join("|");
-}
-function readPipelineDismissal() {
-  if (pipelineDismissed) return pipelineDismissed;
-  try {
-    const saved = JSON.parse(globalThis.localStorage?.getItem(PIPELINE_DISMISS_KEY) || "null");
-    if (saved && typeof saved.key === "string" && Number.isFinite(saved.at)) pipelineDismissed = saved;
-  } catch {}
-  return pipelineDismissed;
 }
 function dismissPipelineBand() {
   const lines = pipelineWarnings();
   if (!lines.length) return;
   pipelineDismissed = {key: pipelineTroubleKey(lines), at: Date.now()};
-  try { globalThis.localStorage?.setItem(PIPELINE_DISMISS_KEY, JSON.stringify(pipelineDismissed)); } catch {}
   syncPipelineBand();
 }
 function pipelineBandClosed(lines) {
-  const saved = readPipelineDismissal();
-  if (!saved) return false;
-  if (saved.key === pipelineTroubleKey(lines) && Date.now() - saved.at < PIPELINE_DISMISS_MS) return true;
+  if (!pipelineDismissed) return false;
+  if (pipelineDismissed.key === pipelineTroubleKey(lines) && Date.now() - pipelineDismissed.at < PIPELINE_DISMISS_MS) return true;
   // The trouble changed (or the day passed): the close is spent, so a later return to the same
   // combination shows the band until the reader closes it again.
   pipelineDismissed = null;
-  try { globalThis.localStorage?.removeItem(PIPELINE_DISMISS_KEY); } catch {}
   return false;
 }
 function syncPipelineBand() {
