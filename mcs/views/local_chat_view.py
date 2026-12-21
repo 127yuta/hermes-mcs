@@ -541,19 +541,23 @@ def _pipeline_status(view):
     a failed or deadline-interrupted read is never kept, so a later request reads again.
     """
     gen = _generation_id(view)
-    key = ("pipeline-status", _health_signature(_live_snapshot(getattr(view, "path", None))))
+    cfg, settings_sig = _settings()
+    key = _pipeline_key(getattr(view, "path", None), settings_sig)
     cached = generation_store.get(gen, key, _MISSING)
     if cached is not _MISSING:
         return cached
     health = _collector_health() if key[1] is not None else None
-    base = generation_store.get(gen, "pipeline-snapshot-v2", _MISSING)
+    # The analysis half depends on the settings (processing and its result readers on or off), so a
+    # changed setting reads the queues again within the same generation.
+    base_key = ("pipeline-snapshot-v3", settings_sig)
+    base = generation_store.get(gen, base_key, _MISSING)
     if base is _MISSING:
-        base, complete = _snapshot_pipeline(view)
+        base, complete = _snapshot_pipeline(view, cfg)
         if not complete:
             # An interrupted (deadline) or failed read is answered as unknown but never kept,
             # so a later request of the same generation reads again.
             return _collection_state(dict(base), health)
-        base = generation_store.set(gen, "pipeline-snapshot-v2", base)
+        base = generation_store.set_bounded(gen, base_key, base, group="pipeline-snapshot", limit=4)
     result = _collection_state(dict(base), health)
     return generation_store.set_bounded(gen, key, result, group="pipeline-status", limit=4)
 
@@ -565,8 +569,7 @@ def probe_pipeline_status(generation_id, open_view, snapshot_path):
     left open learns of it here. The cached answer of this generation and health record is returned
     without opening the snapshot; ``open_view()`` runs only when it is missing. None when the snapshot
     opened is no longer ``generation_id``."""
-    cached = generation_store.get(generation_id, ("pipeline-status", _health_signature(_live_snapshot(snapshot_path))),
-                                  _MISSING)
+    cached = generation_store.get(generation_id, _pipeline_key(snapshot_path, _settings()[1]), _MISSING)
     if cached is not _MISSING:
         return cached
     view = open_view()
@@ -574,6 +577,11 @@ def probe_pipeline_status(generation_id, open_view, snapshot_path):
         return _pipeline_status(view) if _generation_id(view) == generation_id else None
     finally:
         view.close()
+
+
+def _pipeline_key(snapshot_path, settings_sig):
+    """The status line's cache key within a generation: the collector's health record and the settings reading."""
+    return ("pipeline-status", _health_signature(_live_snapshot(snapshot_path)), settings_sig)
 
 
 def _collection_state(result, health):
@@ -594,7 +602,7 @@ def _collection_state(result, health):
     return result
 
 
-def _snapshot_pipeline(view):
+def _snapshot_pipeline(view, cfg):
     """``(status, complete)``: the snapshot's own part of the status (data times, room fetch states, last
     recorded run, analysis queues); ``complete`` is False when a read failed or was interrupted."""
     complete = True
@@ -624,7 +632,6 @@ def _snapshot_pipeline(view):
     except (sqlite3.Error, ValueError, TypeError, KeyError):
         complete = False
     try:
-        cfg = _settings()[0]
         if cfg is not None:
             import operational_progress
             progress = operational_progress.pipeline_progress(view.db, cfg, now=now)

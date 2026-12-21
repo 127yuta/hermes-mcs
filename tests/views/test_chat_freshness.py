@@ -300,6 +300,30 @@ def test_pipeline_status_treats_unread_analysis_results_as_disabled(tmp_path, mo
         view.close()
 
 
+def test_pipeline_status_follows_a_changed_setting_within_one_generation(tmp_path, monkeypatch):
+    """Turning the result readers back on is a settings change, not a new generation: the status reads again."""
+    import operational_progress
+
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+    snapshot = _publish(tmp_path, build)
+    held = {"pending": 4, "failed": 0, "unknown": 0, "oldest_acquired_age_s": 3 * 3600}
+    reading = {"consumed": False, "sig": "readers-off"}
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: ({"synthetic": True}, reading["sig"]))
+    monkeypatch.setattr(operational_progress, "pipeline_progress",
+                        lambda *a, **k: {"status": "recorded", "enabled": True,
+                                         "semantic_results_consumed": reading["consumed"],
+                                         "queues": {"arrival": dict(held), "backfill": dict(held)}})
+    view = mcs_view.View(snapshot)
+    try:
+        assert local_chat_view._pipeline_status(view)["analysis_state"] == "disabled"
+        reading.update(consumed=True, sig="readers-on")
+        assert local_chat_view._pipeline_status(view)["analysis_state"] == "busy"
+    finally:
+        view.close()
+
+
 def test_pipeline_status_survives_unreadable_analysis(tmp_path, monkeypatch):
     """A queue read that fails degrades to unknown, never to a fabricated fault."""
     def build(db):
