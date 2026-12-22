@@ -655,7 +655,7 @@ function mountCollabFeed(container, section, patient = null) {
     // A filter reset can clear the rows before a write returns. Re-read the
     // current feed in its own scope rather than inserting the old card.
     if (!row || !list.isConnected) return collabState.reloadList?.({background: true});
-    invalidateCollabList();
+    collabListReads.cancel();
     if (opts.archived) return remove(id);
     const rev = ++row.revision;
     if (opts.refreshCounts) refreshCounts();
@@ -691,9 +691,8 @@ function mountCollabFeed(container, section, patient = null) {
     if (!active() || (background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
     const slot = selection && reviewSlot === draftKey(selection) ? reviewSlot : null;
     const blocked = slot && collabState.pendingReplies.get(slot);
-    const {req, signal} = beginCollabListFetch();
     const focus = collabState.focusId;
-    const current = () => active() && req === collabState.request && (append || focus === collabState.focusId);
+    const {signal, current} = collabListReads.begin(() => active() && (append || focus === collabState.focusId));
     const button = append ? nextButton : null;
     const showLoading = reset || !rows.size;
     const spinner = !showLoading && !append ? buildRevalidateBar(label + "を更新しています…") : null;

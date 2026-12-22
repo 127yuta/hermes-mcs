@@ -26,7 +26,7 @@ check:          ## lint + readme drift check (PR-gate equivalent)
 	$(RUFF) check $(LINT_PATHS) && python3 scripts/development/update_readme.py --check && python3 scripts/development/readme_release.py --check && python3 scripts/development/check_drug_master_bundle.py
 
 gates:          ## incident-derived static gates + dev-record coverage
-	python3 ci/gates.py && python3 ci/mine_gates.py --check && python3 ci/local_chat_script_manifest.py
+	python3 ci/gates.py && python3 ci/mine_gates.py --check && python3 ci/local_chat_script_manifest.py && python3 ci/import_graph.py --check-cycles >/dev/null
 
 setup-check:    ## verify the live machine's required conditions
 	python3 mcs/ops/mcs_setup.py check

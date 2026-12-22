@@ -4549,6 +4549,7 @@
      "postTime",
      "readProblem",
      "relativeDayHeading",
+     "sectionRuntime",
      "shortDate",
      "tabs"
     ],
@@ -4739,7 +4740,6 @@
     "acknowledgeCollab",
     "appendRichTextWithMentions",
     "attachTodayCollabStrip",
-    "beginCollabListFetch",
     "bindCollabReply",
     "briefRow",
     "briefSection",
@@ -4751,6 +4751,7 @@
     "buildTaskCard",
     "buildTaskEditForm",
     "collabChanged",
+    "collabListReads",
     "collabRecordLinks",
     "collabSearchMatches",
     "collabState",
@@ -4759,7 +4760,6 @@
     "focusBriefItem",
     "freshMessageDraft",
     "getActorMessageDraft",
-    "invalidateCollabList",
     "isUserEditingInsideList",
     "messageMatchesActiveFilters",
     "mountHandoverTab",
@@ -4796,6 +4796,7 @@
      "readProblem",
      "reviewAction",
      "reviewField",
+     "sectionRuntime",
      "setBoardToolsActive",
      "tabs"
     ],
@@ -4874,6 +4875,9 @@
     ]
    },
    "needs_at_load": {
+    "ui_kit.js": [
+     "sectionRuntime"
+    ],
     "homecare.js": [
      "hcScreens"
     ]
@@ -4908,7 +4912,8 @@
      "el",
      "icon",
      "reviewAction",
-     "reviewField"
+     "reviewField",
+     "sectionRuntime"
     ],
     "app.js": [
      "api",
@@ -5015,13 +5020,12 @@
      "MSG_PRIORITIES",
      "TASK_PRIORITIES",
      "TASK_STATUSES",
-     "beginCollabListFetch",
      "buildMessageCard",
      "buildTaskCard",
      "collabChanged",
+     "collabListReads",
      "collabRecordLinks",
      "collabState",
-     "invalidateCollabList",
      "isUserEditingInsideList",
      "messageMatchesActiveFilters",
      "patientComposeAction",

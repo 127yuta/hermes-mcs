@@ -177,8 +177,8 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | ディスク | `--preflight`の導入前閾値は基本6 GBに、選択されたモデルの容量を加えた値（Qwen3.5-9Bでは約12 GB、Qwen4-35B-A3Bでは約38 GB）。`--no-llm`または必要なモデルファイルがすべて既存なら6 GB。閾値は長期運用の必要容量ではなく、DB・添付・ログ・バックアップは利用量に応じた余裕が必要 |
 | MCS アカウント | ログイン ID とパスワード（自動再ログイン `auto_login` で使用） |
 | TYPESAFE_API_KEY | 外部Jev用。MCSの `.env`（0600）に登録すると、`semantic.judge=jev` の品質確認で使用。未登録でも意味解析はローカルで動く |
-| MCS_ANTHROPIC_API_KEY | Anthropic用。MCSの `.env`（0600）に登録し、利用先の設定に従って患者文脈更新・履歴解析に使用 |
-| MCS_OPENAI_API_KEY | OpenAI用。MCSの `.env`（0600）に登録し、選択時は用途別モデルで患者文脈更新・履歴解析に使用 |
+| MCS_ANTHROPIC_API_KEY | Anthropic用。MCSの `.env`（0600）に登録し、利用先の設定に従って患者文脈更新・履歴解析に使用。未登録でも、これらの処理はローカルで動く |
+| MCS_OPENAI_API_KEY | OpenAI用。MCSの `.env`（0600）に登録し、選択時は用途別モデルで患者文脈更新・履歴解析に使用。未登録でも、これらの処理はローカルで動く |
 | 通知先アプリ | Slack app・Discord botは両形態で作成・権限設定（付録A/B）。Path Bでは[独立モード](STANDALONE.md#slackとdiscordの接続準備)へ認証情報を登録する。LINE WORKS Botは両形態で[独立接続](LINEWORKS.md)を設定 |
 
 各施設の設定は、その施設の `~/.mcs/config.json`（0600）に保存します。初回導入時に自動で作成し、共通設定と Anthropic・OpenAI・Jev の設定を一緒に管理します。提供元を切り替えても、選んでいない提供元の値を保持します。設定の変更は設定画面またはCLIから行います。APIキーは引き続きMCS専用の `.env` で管理します。
