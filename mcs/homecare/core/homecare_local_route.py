@@ -113,11 +113,16 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
                                           since=draft["cutoff"] // 60 if draft else 0)
     busy.extend((a * 60, b * 60) for a, b in schedule.booked_minutes(
         db, staff_id, day, excluding=selected | companions.keys(), include_done=True))
-    shared_seconds, guessed = defaultdict(int), set()
-    for key, minutes, estimated in companions.values():
-        shared_seconds[key] += minutes * 60
+    shared_seconds, guessed, worked = defaultdict(int), set(), defaultdict(list)
+    for key, minutes, estimated, span in companions.values():
+        if span:
+            worked[key].append(span)
+        else:
+            shared_seconds[key] += minutes * 60
         if estimated:
             guessed.add(key)
+    for key, spans in worked.items():       # two residents seen at once took that time once
+        shared_seconds[key] += sum(b - a for a, b in _intervals(spans)) * 60
     jobs = []
     for key, group in groups.items():
         first, item = group[0]

@@ -539,6 +539,17 @@ class VisitMapTest(VisitMapCase):
                 self.assertEqual(stop["service_seconds"], 4200 if near else 3600)
                 self.assertEqual(plan["totals"]["blocked_seconds"], 0 if near else 600)
 
+    def test_residents_completed_together_take_their_shared_time_once(self):
+        c = records.create(self.db, "patient", {"name": "合成 <患者> 3", "phone": "000"}, actor=self.actor,
+                           registry=self.registry)["patient_id"]
+        self.facility(self.a, self.b, c)
+        for pid, start, end in ((self.a, "10:00", "10:30"), (self.b, "10:10", "10:40")):
+            visits.update(self.db, self.registry, self.visit(pid, "10:00", minutes=30), {
+                "status": "done", "actual_start_time": start, "actual_end_time": end}, actor=self.actor, expected_version=1)
+        waiting = self.visit(c, "10:00", minutes=30)
+        stop, = self.plan()["stops"]
+        self.assertEqual((stop["visit_ids"], stop["service_seconds"]), ([waiting], 70 * 60))
+
     def test_errand_elsewhere_at_the_same_time_is_not_part_of_the_facility_stop(self):
         self.facility(self.a, self.b)
         vid = self.visit(self.a, "10:00")

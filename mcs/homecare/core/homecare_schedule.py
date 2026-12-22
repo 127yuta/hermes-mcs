@@ -263,26 +263,27 @@ def _actual_span(row):
 
 
 def stop_companions(db, registry, staff_id, day, stops, *, selected, tolerance, since=0):
-    """Bookings outside the selection sharing a selected timed stop: {visit_id: (stop key, minutes, estimated)}.
+    """Bookings outside the selection sharing a selected timed stop: {visit_id: (stop key, minutes, estimated, span)}.
 
     They lengthen that stop instead of blocking its start. Completed work belongs to it only when it began
     within ``tolerance`` minutes of the booking and ends after ``since``, the minute a draft starts from.
-    Work past midnight or at another destination stays separate."""
+    Work past midnight or at another destination stays separate. ``span`` is the recorded (start, end) of
+    completed work, which may overlap another's, and None for a booking."""
     companions = {}
     for row in _timed_bookings(db, staff_id, day, include_done=True):
         key = stop_key(row, row["facility_id"])
         if (not row["start_time"] or row["visit_id"] in selected or key not in stops
                 or row["kind"] in registry.manual_destinations):
             continue
-        minutes = duration(row)
+        minutes, span = duration(row), None
         estimated = row["planned_minutes"] is None and not row["actual_end_time"]
         if row["actual_start_time"]:
-            start, end = _actual_span(row)
+            span = start, end = _actual_span(row)
             if (row["actual_end_next_day"] or end <= since
                     or abs(start - _minutes_of(row["start_time"])) > tolerance):
                 continue
             minutes = end - start
-        companions[row["visit_id"]] = key, minutes, estimated
+        companions[row["visit_id"]] = key, minutes, estimated, span
     return companions
 
 
