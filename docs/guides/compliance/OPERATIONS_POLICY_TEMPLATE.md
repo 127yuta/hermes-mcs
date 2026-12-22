@@ -81,6 +81,13 @@ hermes-mcs（以下「本システム」）で保存・整理・通知するに�
 
 `verify` が表示する `records`（件数）と `head` は点検記録に書き、次回の照合に使う。
 
+在宅台帳を使う場合は、出力記録も同じ日に次で点検する。`records`・`head`・`unchained` を点検記録に書き、
+`unchained` が前回より増えていないことを確かめる。初回は `--checkpoint` を付けない。
+
+```bash
+"$PY" mcs/ops/mcs_compliance.py output-log verify --checkpoint 【前回の件数】:【前回のhead】
+```
+
 `many_patients`・`denied`・`off_hours` の印がある利用者は、業務上の理由を確認する。
 `verify` が失敗した場合は第18条の事故として扱う。
 
