@@ -19,7 +19,6 @@ import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
 import update_reservation  # noqa: E402
 import update_homecare  # noqa: E402
-import service_contract  # noqa: E402
 import local_backup  # noqa: E402
 import restore_evidence  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
@@ -132,6 +131,7 @@ from update_services import (
     restart_agents,
     restart_services,
     start_care_board,
+    take_care_board_failure,
 )
 
 
@@ -1023,6 +1023,7 @@ class _ApplyRun:
                 save_error = error
                 self.abort_error = error
         problems = restart_agents() if self.quiesced and not self.rollback_failed else []
+        board_down = take_care_board_failure(problems)
         if save_error is not None:
             raise save_error
         if problems:
@@ -1055,7 +1056,7 @@ class _ApplyRun:
             return 1
         if self.quiesced and not self.rollback_failed:
             _remove_marker()
-        text = f"[MCS] 更新 {self.tag or ''} を中止しました: {abort.reason}"
+        text = f"[MCS] 更新 {self.tag or ''} を中止しました: {abort.reason}{board_down}"
         if _notify_or_defer(_enqueue_notice, state, text, notice_code="aborted", tag=self.tag,
                             use_run_lock=self.run_fd is None):
             journal_store.save_state(STATE_PATH, state)
@@ -1066,7 +1067,7 @@ def _homecare_loss_text(lost) -> str:
     """What the person must agree to before the home-care records go back. Counts and times only."""
     span = "〜".join(time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) for at in (lost["since"], lost["until"]) if at)
     return ("homecare_loss_not_accepted: 在宅台帳も更新前のコピーに戻すため、更新後の操作"
-            f"{lost['events']}件{f'（{span}）' if span else ''}が失われます。戻す直前の台帳は別に残します。"
+            f"{lost['events']}件{f'（{span}）' if span else ''}が失われます（始めるまでに入力した分も含みます）。戻す直前の台帳は別に残します。"
             "了承したうえで続けるときは、Macの端末で mcs update rollback --accept-homecare-loss を実行してください")
 
 
@@ -1168,7 +1169,7 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                     return 2
                 raise UpdateError(_homecare_loss_text(homecare["lost"]))
             if homecare["needed"]:
-                entry = {**entry, "homecare_loss": homecare["lost"]["events"]}      # what the person agreed to
+                entry = {**entry, "homecare_loss": homecare["lost"]["events"]}      # agreed to: all until it starts, counted now
             try:
                 _check_runtime_restore(entry)
             except UpdateError as e:
@@ -1257,9 +1258,7 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             # must never leave drainers down (H4)
             problems = restart_agents()
             # The program and its records went back: a care board that did not start is told, not a failure.
-            board_down = f"bootstrap_failed:{service_contract.REMOTE_ACCESS_LABEL}" in problems and not rb_error
-            if board_down:
-                problems.remove(f"bootstrap_failed:{service_contract.REMOTE_ACCESS_LABEL}")
+            board_down = "" if rb_error else take_care_board_failure(problems)
             _remove_marker()
             quiesced = False
             if rb_error or problems:
@@ -1283,8 +1282,7 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             # gateway restart AFTER the durable save (self-deadlock)
             _enqueue_notice(f"[MCS] ロールバックしました: "
                             f"{entry.get('tag')} → {prev[:12]}" + (f"\n{records}" if records else "")
-                            + ("\nケアボードを起動できませんでした。Macの端末で mcs setup services を実行してください。"
-                               if board_down else ""),
+                            + board_down,
                             notice_code="rolled_back")
             restart_services(mcs_util.load_config(), entry.get("plugin_changed"), notice_handoff=True)
             return 0

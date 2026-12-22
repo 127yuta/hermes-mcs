@@ -57,6 +57,7 @@ const UNDO_RESULTS = {
 const UNDO_BLOCKED = {
   none: "この更新は、プログラムだけでは元に戻せません。",
   unverified: "元に戻せるかどうかを確認できませんでした。",
+  recovery_tool_outdated: "Macの復旧ツールが今の版と違うため、画面からは元に戻せません。",
 };
 const ROLLBACK = {
   program: "プログラムだけを戻せます。",
@@ -213,7 +214,7 @@ function render(data) {
   if (undo) {
     const possible = canUndo(undo);
     $("undo-lead").textContent = possible ? `使用中の ${undo.tag} を、更新前の ${undo.to_name} に戻します。`
-      : `更新前の版は ${undo.to_name} です。${UNDO_BLOCKED[undo.reach]}Macの端末で mcs update rollback を実行し、表示される内容を確かめてください。`;
+      : `更新前の版は ${undo.to_name} です。${UNDO_BLOCKED[undo.reason] || UNDO_BLOCKED[undo.reach]}Macの端末で mcs update rollback を実行し、表示される内容を確かめてください。`;
     $("undo-form").hidden = !possible;
     $("undo-gate").hidden = undo.gate;
     const loses = undo.reach === "homecare";

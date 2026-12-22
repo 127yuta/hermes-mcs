@@ -99,6 +99,7 @@ from update_services import (
     restart_agents,
     restart_services,
     start_care_board,
+    take_care_board_failure,
 )
 
 @_legacy_entry
@@ -467,6 +468,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                 return 1
             cid = (applying or {}).get("command_id")
             if cid:
+                update_homecare.keep_set_aside(state)
                 _record_executed(state, cid, "escalated", detail)
                 journal_store.save_state(STATE_PATH, state)
             key = _alert_key(state, detail)
@@ -680,11 +682,14 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                 if not _provider_recovery_ready():
                     return 1
                 problems = drainers(_drainers_key(state, head))
+                board_down = take_care_board_failure(problems)
                 errors = _postcheck(state, target)
                 if problems or errors:
                     return escalate("resume postcheck: "
                                     + ",".join(problems + errors))
                 _enable_log_rotation()
+                if board_down:
+                    _enqueue_notice("[MCS] 中断した更新の復旧は続けています。" + board_down, notice_code="recovery_required")
                 return _finish_resumed(state, applying)
             except UpdateError as e:
                 return escalate("resume failed: " + str(e))
@@ -812,6 +817,7 @@ def _undo_interrupted_migration(state, applying, drainers, escalate) -> int:
             return 1
         raise
     problems = drainers(_drainers_key(state, _head_sha()))
+    board_down = take_care_board_failure(problems)
     if problems:
         return escalate("runtime migration rollback: " + ",".join(problems))
     state = journal_store.load_state(STATE_PATH)
@@ -829,7 +835,7 @@ def _undo_interrupted_migration(state, applying, drainers, escalate) -> int:
     _remove_marker()
     _report("rolled_back", "interrupted runtime migration undone")
     _enqueue_notice("[MCS] 中断されたPython 3.14への移行を元に戻しました。"
-                    "scripts/mcs_upgrade.py で再度更新してください" + (f"\n{records}" if records else ""), notice_code="runtime_rolled_back")
+                    "scripts/mcs_upgrade.py で再度更新してください" + (f"\n{records}" if records else "") + board_down, notice_code="runtime_rolled_back")
     return 0
 
 
@@ -845,6 +851,7 @@ def _finish_recovery(state: dict, result: str, removed: list) -> int:
         problems = restart_agents(bounce=False)
     else:
         problems = restart_agents()
+    board_down = take_care_board_failure(problems)
     if problems:
         _report("recovery_incomplete", "restart:" + ",".join(problems),
                 drainers_key=dkey)
@@ -862,5 +869,5 @@ def _finish_recovery(state: dict, result: str, removed: list) -> int:
     state.pop("restore_consent", None)
     journal_store.save_state(STATE_PATH, state)
     _report(result, "removed locks: " + ",".join(removed))
-    _enqueue_notice(f"[MCS] 更新が中断され復旧しました: {result}", notice_code="recovery_completed")
+    _enqueue_notice(f"[MCS] 更新が中断され復旧しました: {result}{board_down}", notice_code="recovery_completed")
     return 0

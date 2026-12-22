@@ -58,7 +58,7 @@ def _closed(handler, state, reservation) -> str | None:
         return "reserved"
     if state.get("applying") or state.get("stages"):
         return "in_progress"
-    if update_policy.update_mode(mcs_util.load_config()) == "off":
+    if mcs_util.config_unreadable() or update_policy.update_mode(mcs_util.load_config()) == "off":
         return "update_off"
     return None
 

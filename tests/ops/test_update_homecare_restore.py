@@ -296,3 +296,56 @@ def test_attachments_the_older_ledger_names_come_back(world):
         patch.setattr(local_backup, "homecare_file_rows", lambda *_a, **_k: rows)
         assert local_backup.restore_homecare_files(world.copy["path"]) == 1          # one is nowhere
     assert (store / sha).read_bytes() == body and os.listdir(store) == [sha]
+
+
+@pytest.mark.parametrize("record, detail", [
+    ({"path": "x", "sha256": "0" * 64}, "homecare_set_aside_invalid"), ("lost", "にありません")])
+def test_records_that_cannot_be_returned_say_why(interrupted, updater, record, detail):
+    state = interrupted.state()
+    if record == "lost":
+        os.unlink(state["applying"]["homecare_set_aside"]["path"])
+    else:
+        state["applying"]["homecare_set_aside"] = record
+        updater.journal_store.save_state(updater.STATE_PATH, state)
+    with pytest.raises(update_restore.UpdateError, match=detail):
+        update_restore.put_back_homecare()
+    assert interrupted.state()["applying"]["homecare_set_aside"] and _count(interrupted.ledger) == 1
+
+
+@pytest.mark.parametrize("program", ["newer", "older"])
+def test_the_recovery_tool_returns_the_records_only_under_the_newer_program(world, updater, monkeypatch, program):
+    with pytest.MonkeyPatch.context() as dying:
+        _reset_raises(dying, Died())
+        with pytest.raises(Died):
+            updater.rollback("rb-1", accept_homecare_loss=True)
+    tool = _load()
+    monkeypatch.setattr(tool.mcs_recovery_core, "DATA", str(world.data))
+    monkeypatch.setattr(tool.mcs_recovery_core, "STATE_PATH", str(world.data / "update_state.json"))
+    monkeypatch.setattr(tool.mcs_recovery_core, "_check_recovery_root", lambda: None)
+    monkeypatch.setattr(tool.mcs_recovery_core, "_head", lambda: world.head if program == "newer" else world.prev)
+    returned = tool._put_back_records(world.state())
+    assert ("homecare_set_aside" not in returned["applying"]) is (program == "newer")
+    assert returned == world.state() and _count(world.ledger) == (3 if program == "newer" else 1)
+
+
+def test_an_older_view_saved_over_the_journal_keeps_where_the_records_are(world, updater):
+    kept = {"path": "x", "sha256": "0" * 64, "restored_last": None}
+    older = {**world.state(), "applying": {"rollback": True}}
+    updater.journal_store.save_state(updater.STATE_PATH, {**older, "applying": {"rollback": True, "homecare_set_aside": kept}})
+    update_homecare.keep_set_aside(older)
+    assert older["applying"]["homecare_set_aside"] == kept
+    updater.journal_store.save_state(updater.STATE_PATH, {**older, "applying": {"rollback": True}})
+    update_homecare.keep_set_aside(older)
+    assert "homecare_set_aside" not in older["applying"]
+
+
+def test_a_care_board_that_does_not_start_never_keeps_a_recovery_unfinished(world, updater, monkeypatch):
+    _git(world.repo, "reset", "-q", "--hard", world.prev)          # died before the merge moved the program
+    state = {**world.state(), "applied": [], "stages": [{"stage": "quiesce", "at": 1.0}],
+             "applying": {"tag": "v1.1.0", "sha": world.head, "prev_sha": world.prev, "at": 1.0}}
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    patch_updater(monkeypatch, "restart_agents", lambda **_k: ["bootstrap_failed:ai.mcs.local-chat"])
+    patch_updater(monkeypatch, "start_care_board", lambda: ["bootstrap_failed:ai.mcs.local-chat"])
+    assert updater.recover_interrupted() == 0
+    assert world.state()["applying"] is None and world.state()["stages"] == []
+    assert "ケアボードを起動できませんでした" in world.notices[-1]

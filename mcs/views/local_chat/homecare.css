@@ -269,7 +269,7 @@
 .system-news > h3, .news-head h4, .news-part h5 { margin: 0; }
 .news-item { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); max-width: 75ch; }
 .news-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.news-head h4 { font-size: var(--fs); }
+.system-news .news-head h4 { margin: 0; font-size: var(--fs); font-weight: 600; color: var(--ink); }
 .news-item p, .news-item li { line-height: 1.7; white-space: pre-line; }
 .news-item p { margin: 6px 0 0; }
 .news-item ul { margin: 6px 0 0; padding-left: 1.4em; }

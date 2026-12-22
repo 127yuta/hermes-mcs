@@ -38,7 +38,7 @@ def inspect_launch(*, root, hermes_wrapper: str) -> tuple[bool, dict]:
     retain the configured Hermes fallback, while an unreadable mode is off.
     No Git, process launch, receipt or journal operation occurs here.
     """
-    from mcs_util import load_config
+    from mcs_util import config_unreadable, load_config
     try:
         wrapper = wrapper_path(load_config(), root=root, hermes_wrapper=hermes_wrapper)
     except Exception:
@@ -48,7 +48,7 @@ def inspect_launch(*, root, hermes_wrapper: str) -> tuple[bool, dict]:
     update = {"mode": "off"}
     try:
         configured = load_config().get("update", {})
-        if isinstance(configured, dict):
+        if isinstance(configured, dict) and not config_unreadable():
             update = configured
     except Exception:
         pass
