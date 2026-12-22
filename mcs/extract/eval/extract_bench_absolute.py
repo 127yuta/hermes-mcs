@@ -1296,10 +1296,9 @@ def judge_attempt(suite: Suite, attempt: dict) -> dict:
             invalid.add("input_truncated")
         if not first:
             invalid.add("raw_missing")
-    # a run that failed after answering still showed whether it can write the format
-    unstructured = invalid - ({"output_missing", "run_failed"} if first else set())
+    # Count the format of each answer below, but a partial run cannot pass any task.
     for task in tasks:
-        reporter("run")(unstructured if task == "structured_output" else invalid, task, None)
+        reporter("run")(invalid, task, None)
 
     structure = [sorted(_structure(call)) for call in first]
     reporter("response")(set().union(*structure), "structured_output", None)

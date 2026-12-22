@@ -1097,6 +1097,7 @@ def test_an_unknown_schema_keyword_is_refused_instead_of_ignored():
 def test_an_attempt_without_usable_evidence_is_never_a_pass(changes, code):
     row = absolute.judge_attempt(SUITE, _attempt("lm-dose", **changes))
     assert code in _codes(row, "run") and row["tasks"]["extraction"] == "invalid"
+    assert row["tasks"]["structured_output"] == "invalid"
 
 
 def test_a_failed_run_still_shows_the_mistake_it_made():
@@ -1104,6 +1105,7 @@ def test_a_failed_run_still_shows_the_mistake_it_made():
     wrong["meds"][0]["dose"] = "50mg"
     row = absolute.judge_attempt(SUITE, _attempt("lm-dose", [wrong], status="failed", output=None))
     assert _codes(row) == {"run_failed", "dose_value"}
+    assert row["structure"] == [[]] and row["tasks"]["structured_output"] == "invalid"
 
 
 def test_what_a_broken_run_never_reached_is_not_a_missed_fact():

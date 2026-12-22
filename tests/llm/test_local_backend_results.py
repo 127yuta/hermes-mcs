@@ -101,6 +101,15 @@ def test_a_rate_below_the_criterion_is_not_ranked():
     assert report["models"][1]["json"] == {"calls": 75, "conforming": 69, "rate": 69 / 75}
 
 
+@pytest.mark.parametrize("status", ["failed", "completed"])
+def test_conforming_answers_without_a_final_result_cannot_win_on_format(status):
+    missing = at("lm-dose", lambda record: record["attempt"].update(status=status, output=None))
+    report = conclude(Model("a"), Model("b", 1.0, change=missing))
+    assert report["models"][1]["json"] == {"calls": 75, "conforming": 75, "rate": 1}
+    assert reasons(report, 1, "structured_output") == ("ineligible", ["incomplete"])
+    assert decision(report, "structured_output") == ("none", "no_eligible_candidate", [])
+
+
 def test_a_current_model_that_fails_gives_no_difference():
     bad = at("lm-dose", kit.critical)
     report = conclude(Model("a", change=bad), Model("b", 1.0))
