@@ -27,6 +27,8 @@ def _tree(root, scripts, *, server=None, page=None):
     source, count = re.subn(r"^_SCRIPTS = \(.*?^\)", lambda _: f"_SCRIPTS = {tuple(server or scripts)!r}",
                             (gate.ROOT / gate.ASSETS).read_text(encoding="utf-8"), flags=re.S | re.M)
     assert count == 1
+    source, count = re.subn(r"^PAGE_SCRIPTS = \{.*?^\}", "PAGE_SCRIPTS = {}", source, flags=re.S | re.M)
+    assert count == 1
     assets.write_text(source, encoding="utf-8")
     if not (root / gate.MANIFEST).exists():
         (root / gate.MANIFEST).write_text('{"environment": ["document"], "scripts": []}', encoding="utf-8")
@@ -284,3 +286,26 @@ def test_top_level_declarations_are_globals():
     script = gate.scan("let a = 1, {b, c: [d]} = {};\nasync function e() {}\nclass F {}\nwindow.g = 1;\n"
                        "for (const h of []) {}\n{const i = 1;}\n")
     assert set(script.provides) == {"a", "b", "d", "e", "F", "g"}
+
+
+def test_a_separate_page_is_checked_against_its_own_scripts_only(tree, capsys):
+    assets = tree / gate.ASSETS
+    assets.write_text(assets.read_text(encoding="utf-8").replace(
+        "PAGE_SCRIPTS = {}", 'PAGE_SCRIPTS = {"own.html": (("own-kit.js", "kit.js"), ("own.js", "own.js"))}'), encoding="utf-8")
+    page = tree / gate.VIEWS / "own.html"
+    page.write_text('<script src="own-kit.js" defer></script>\n<script src="own.js" defer></script>\n', encoding="utf-8")
+    _write(tree, "own.js", 'const draft = make("p");\n')
+    assert gate.main([], tree) == 0
+    _write(tree, "own.js", "const kit = showView();\n")        # view.js is not loaded there
+    capsys.readouterr()
+    assert gate.main([], tree) == 1
+    out = capsys.readouterr().out
+    assert "own.js:1: global kit is already defined by kit.js on own.html" in out
+    assert "own.js:1: showView is defined by no script of own.html" in out
+    _write(tree, "own.js", 'const draft = make("p");\nfunction once() {}\nfunction once() {}\n')
+    assert gate.main([], tree) == 1
+    assert "own.js: global once is declared twice" in capsys.readouterr().out
+    _write(tree, "own.js", 'const draft = make("p");\n')
+    page.write_text('<script src="own.js" defer></script>\n', encoding="utf-8")
+    assert gate.main([], tree) == 1
+    assert "own.html and PAGE_SCRIPTS" in capsys.readouterr().out

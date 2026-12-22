@@ -14,6 +14,7 @@ import subprocess
 
 import pytest
 
+import error_codes
 import ledger
 import local_chat_view
 import local_chat_vocabulary
@@ -906,7 +907,7 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
 
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
-                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
+                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
 
 
 def test_resident_static_page_preserves_script_and_style_order_with_two_requests():
@@ -1050,13 +1051,15 @@ def test_browser_dom_contracts():
         assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
 
 
-@pytest.mark.parametrize("script", ["office_status_race.cjs", "clinical_editor_race.cjs", "emergency_contact_race.cjs", "section_runtime_race.cjs"])
+@pytest.mark.parametrize("script", ["office_status_race.cjs", "clinical_editor_race.cjs", "emergency_contact_race.cjs", "section_runtime_race.cjs", "system_news_render.cjs"])
 def test_panel_refresh_preserves_latest_state(script):
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; panel refresh checks require it")
+    reasons = sorted(error_codes.LLM_OPERATION_CODES | error_codes.LLM_TRANSITION_CODES)
     run = subprocess.run([node, str(Path(__file__).with_name(script))],
-                         cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
+                         cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
+                         env={**os.environ, "MCS_LLM_REASONS": json.dumps(reasons)})
     assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
 
 

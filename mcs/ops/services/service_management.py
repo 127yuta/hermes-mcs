@@ -173,8 +173,9 @@ def desired_agents(subs, cfg, *, paths: ServicePaths) -> dict[str, str]:
         out[label] = contract.render_agent(Path(pdir, label + '.plist').read_text(encoding='utf-8'), subs)
     return out
 
-def _converge_agent(label, body, manifest, note, dry, *, paths: ServicePaths, stale=False) -> int:
+def _converge_agent(label, body, manifest, note, dry, *, paths: ServicePaths, stale=False, hold=False) -> int:
     """Write one rendered agent and converge its loaded state; 1 when it could not be loaded.
+    `hold`: only write the file; whoever holds the agent starts it later.
     `stale`: the loaded job is known to run other settings than `body`, so it reloads even when the plist matches."""
     dst = os.path.join(paths.agents_dir, label + '.plist')
     try:
@@ -187,7 +188,10 @@ def _converge_agent(label, body, manifest, note, dry, *, paths: ServicePaths, st
         if not dry:
             service_launchd.write_service_file(dst, body)
     loaded = True
-    if changed or stale or not service_launchd.agent_loaded(label, paths=paths):
+    if hold:
+        note(f'常駐処理{label}: 更新が確定してから起動します')
+        loaded = False
+    elif changed or stale or not service_launchd.agent_loaded(label, paths=paths):
         outcome = service_launchd.agent_reconcile(label, dst, note, dry, paths=paths)
         loaded = bool(outcome)
         if outcome is False and changed and not dry:
@@ -204,7 +208,7 @@ def _converge_agent(label, body, manifest, note, dry, *, paths: ServicePaths, st
     else:
         note(f'常駐処理{label}: 読み込み済みです')
     manifest['agents'].append({'label': label, 'sha256': contract.content_digest(body), 'loaded': loaded})
-    return 0 if loaded else 1
+    return 0 if loaded or hold else 1
 
 def sync_remote_access(subs, cfg, manifest, note, dry, *, paths: ServicePaths) -> int:
     """The resident patient workspace beside either runtime, only on a Mac `mcs setup remote` set up."""
@@ -233,7 +237,8 @@ def sync_remote_access(subs, cfg, manifest, note, dry, *, paths: ServicePaths) -
     # A reload handed to the waiter (the old job was still draining) leaves the plist current while the old job
     # runs on: the loaded job's own settings, not the plist, decide whether this run reloads it again.
     status = _converge_agent(label, contract.render_agent(template, subs | {'REMOTE_ACCESS': settings}), manifest,
-                             note, dry, paths=paths, stale=runs_other_settings())
+                             note, dry, paths=paths, stale=runs_other_settings(),
+                             hold=bool(os.environ.get(contract.CARE_BOARD_HOLD_ENV)))
     if not dry and runs_other_settings():
         note(f'  常駐処理{label}: 以前の設定の処理がまだ動いています。終了後の読み込み直しを待っています'
              '（次の services でも確かめます）')

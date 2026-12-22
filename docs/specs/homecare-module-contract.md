@@ -48,7 +48,7 @@
 
 - 訪問（`visits`）は core が持ち、書ける欄は `homecare_visits.py` の `FIELDS` が決める。種類（`kind`）だけをモジュールが `visit_kinds` で宣言する。
 - 実施済みの訪問は、予定の開始時刻（`start_time`）とは別に、実際の開始（`actual_start_time`）・実際の終了（`actual_end_time`）・終了は翌日（`actual_end_next_day`）を持てる（`ACTUAL_FIELDS`）。時刻は `HH:MM` か未入力、印は 0・1 か未入力である。終了には開始が要り、印がなければ開始より後、印があれば開始より前の時刻とする。実施済みでない訪問は3欄を持たない。
-- 3欄は訪問の版つき更新（`visit.update`）と監査の経路だけで書く。モジュールは自分の表に写しを持たない。薬局の訪問記録の画面は、実際の時刻を `visit.update` で先に保存し、応答が返す訪問の新しい版を記録の保存の `expected_visit_version` に使う。
+- 3欄は訪問の版つき更新と監査の経路だけで書く。入口は `visit.update` と、巡回の実施（`round.complete`）の `actuals` の2つで、どちらも同じ検査を通る。モジュールは自分の表に写しを持たない。薬局の訪問記録の画面は、実際の時刻を `visit.update` で先に保存し、応答が返す訪問の新しい版を記録の保存の `expected_visit_version` に使う。
 - 集計・帳票・点検の日付は開始日（`visit_date`）のままで、帳票の列に3欄は出さない。
 
 ## 人でない実行者
@@ -75,11 +75,56 @@
 
 core（`homecare_api`）と職種モジュール（`pharmacy_api`）の経路は、宣言的な registry に集める。契約は `homecare_registry` が正本である。
 
-- 1経路は1項目で、`{handler, actor, transactional, idempotent, kind}` を持つ。read の handler は `(db, params, ctx)`、write の handler は `(db, body, op, ctx)` を受け取る。`ctx` は registry・scope・snapshot の協力オブジェクトを運ぶ。
-- 経路を足すときは registry 1項目と handler の追加で済ませ、dispatcher 本体は編集しない。dispatcher は body の形の検査・スナップショット・モジュールへの委譲・未登録の `bad_request` だけを持つ。
-- `transactional`・`actor`・`idempotent` は現行の形を写す記録であり、新しい権限モデルではない（権限モデルは v1.12.0 の #940）。dispatcher はトランザクションを開かず、通信やファイル出力を内側に入れない現在の境界を保つ。`actor` は `none`・`required`・`first_optional`（最初の職員だけ実行者なしで作れる）のいずれか。`transactional` は1回の呼出しが単一のトランザクションに収まるときだけ真で、行ごとに確定する一括処理は偽。`idempotent` は同じ入力の再送が再利用や無書込みで済むとき真。
-- 経路の一覧は `homecare_registry.describe` で機械検査できる。対象は JSON の read/write 経路で、患者ファイルの閲覧（`file`）は対象外: バイナリ応答で、閲覧の監査書込みが済まない限り実体を返さない安全ゲートなので、常にロールバックする read_snapshot の内側には置けず、dispatcher の専用分岐のままにする。payload の形・未登録経路・actorなし・版不一致の応答は `tests/homecare/test_homecare_route_registry.py` が固定する。
+- 1経路は1項目で、`{handler, actor, transactional, idempotent, kind}` に加えて read は `subject`、write は `level` を持つ。read の handler は `(db, params, ctx)`、write の handler は `(db, body, op, ctx)` を受け取る。`ctx` は registry・scope・snapshot の協力オブジェクトを運ぶ。
+- 経路を足すときは registry 1項目と handler の追加で済ませ、dispatcher 本体は編集しない。dispatcher が持つのは、body の形の検査・スナップショット・起動の範囲の検査・`level` の検査・`request_key` による再送の扱い・モジュールへの委譲・未登録の `bad_request` である。
+- `transactional`・`actor`・`idempotent` は現行の形を写す記録であり、新しい権限モデルではない（権限モデルは v1.12.0 の #940）。通常、トランザクションは handler か業務関数が開く。制限起動で `transactional` が真の write だけは、範囲の検査と書込みの間に連携の解除が入らないように dispatcher が先に開き、handler のトランザクションはそこへ join する。通信やファイル出力はトランザクションの内側に入れない。`actor` は `none`・`required`・`first_optional`（最初の職員だけ実行者なしで作れる）のいずれか。`transactional` は1回の呼出しが単一のトランザクションに収まるときだけ真で、行ごとに確定する一括処理と、トランザクションの外で通信やファイルの処理をする経路は偽。`idempotent` は同じ入力の再送が再利用や無書込みで済むとき真。
+- 経路と宣言の一覧は `homecare_registry.describe` で機械検査できる。一覧の正本はこの出力で、この文書には写さない。対象は JSON の read/write 経路で、患者ファイルの閲覧（`file`）は対象外: バイナリ応答で、閲覧の監査書込みが済まない限り実体を返さない安全ゲートなので、常にロールバックする read_snapshot の内側には置けず、dispatcher の専用分岐のままにする。payload の形・未登録経路・actorなし・版不一致の応答は `tests/homecare/test_homecare_route_registry.py` が固定する。
 - 関数内 import は循環回避が必要なものだけ残す（`pharmacy_module` はモジュール宣言が api を読むので関数内のまま）。
+
+### read の `subject`
+
+`subject` は、経路がだれの情報を返すかの宣言で、省くと登録できない（`homecare_registry.SUBJECTS`）。
+
+| 値 | 返す情報 | 制限起動での扱い |
+| --- | --- | --- |
+| `patient` | 患者1人の情報 | handler の前に `patient`・`patient_id` を検査して拒否する。記録の id で患者を指す経路は、handler が `homecare_links.require_row_patient_scope` で検査する |
+| `office` | 複数の患者にまたがる情報か、事業所の情報 | `patient`・`patient_id` は同じく検査する。そのうえで handler が行を範囲内の患者に絞るか、経路ごと拒否する |
+| `reference` | 患者の情報を含まない参照データ | `patient`・`patient_id` があれば同じく検査する |
+| `self` | 患者の登録と対応付け、連絡・タスクなど core の経路 | dispatcher は検査せず、handler が範囲外の情報を除く。モジュールの経路では使わない |
+
+### write の `level`
+
+`level` は、その操作にどこまでの許可が要るかの宣言で、省くと登録できない（`homecare_auth.LEVELS`）。低い順に次の4段である。
+
+| 値 | 意味 |
+| --- | --- |
+| `read_only` | 書込みを許さない。通常起動の設定で使う値 |
+| `nonclinical_write` | 臨床の確定にも下書きにも当たらない書込み |
+| `clinical_draft` | 訪問記録・報告書・計画などの下書き |
+| `clinical_confirm` | 臨床の確定。ログインのない通常起動には許さない |
+
+ログインした職員の操作は `clinical_confirm` まで進める。通常起動の上限は設定 `core.security.normal_mode_write_level` が決め、既定は `nonclinical_write` である。上限を超える操作は `auth_required` で拒む。入力によって確定になる操作は最低限の段を宣言し、確定する箇所で `clinical_confirm` を求める。資格の検査は別に行う。
+
+### 起動の範囲と応答
+
+制限起動は、扱う MCS の部屋を限った起動である（`allowed` が部屋の集合。事業所全体の起動では `None`）。患者が範囲内になるのは、連携した部屋のどれかが `allowed` に入るときで、部屋と連携していない患者は範囲外とする。
+
+- 範囲外の患者を指す読取りと書込みは `project_not_allowed` で拒む。id で指した行が存在しないときも同じ応答にし、範囲外の行があるかどうかを応答の違いから分からないようにする。事業所全体の起動では、存在しない行は従来どおり `not_found` などの経路自身の応答になる。
+- 値がない id や形の正しくない id には、経路自身の入力検査が答える。
+- 一覧と集計は範囲内の患者の行だけで作る。事業所全体の文書は一部だけでは作らず、拒む。
+- 職員の予定と負担を見る次の経路は、制限起動でも全患者の訪問から計算し、範囲外の訪問を含む件数を返す。範囲内だけで数えると、空いていない職員を空きと示し、週の件数の上限も誤るためである。返すのは職員ごとの空き時間と件数だけで、患者名や患者の id は返さない。対象は緊急の人員の提案（`urgent-staffing` の `visits_that_day`）と、薬局の職員別の週の件数（`staff-week-counts`）である。
+- 次の経路は別の応答を返すが、存在しない行と範囲外の行を区別しない点は同じである。まとめ操作の明細（`visit-batch`）と、id で指す連絡・タスク・通知は `not_found`、まとめ操作の履歴（`history/batch`）は空の結果を返す。患者ファイルの閲覧と取下げ（`file`・`file.withdraw`）は、HTTP の応答で `not_found` に置き換える。
+- 患者のない事故報告は、一覧・集計・id 指定（写しと更新）のどれでも範囲外として扱う。登録は拒まない。
+- `check.dismiss`・`check.restore` の旧形式（`start`・`end`・`scope`・`review_version` のどれも送らない要求）は、`rule` と `target_key` だけでは患者の範囲を調べられない。範囲を限った起動では、対象の有無を調べる前に `project_not_allowed` で拒否する。事業所全体の起動では受け付ける。どれかを送る要求は、範囲内の予定チェックの結果と照合する。
+
+write の op は、患者の見つけ方で分類する。分類の表はコードにあり、新しい op をどれかに入れるまでテスト（`test_core_write_scope.py`・`test_scope_guard_remaining.py`）が通らない。
+
+| 分類 | 検査 | 表 |
+| --- | --- | --- |
+| 記録の id で患者を指す | id の行の患者を dispatcher が検査する | core と薬局の `_WRITE_ROW_REFS` |
+| 患者を直接指すか、患者に触れない | body と `values` の `patient`・`patient_id`・`patient_ids` を dispatcher が検査する。それ以外の指し方をする op は handler が検査する | core は `_DIRECT_OR_NO_PATIENT_WRITES`、薬局はテストの表 |
+| 患者と部屋の対応付け | handler が部屋を検査する | core の `_LINK_WRITES` |
+| 事業所全体の行を書き換える | 制限起動では必ず拒む | 薬局の `_OFFICE_WIDE_WRITES` |
 
 ## 検証
 

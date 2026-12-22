@@ -45,6 +45,9 @@ UNSUPPORTED = "unsupported"       # この版では扱えない定義・構成
 MISSING = "missing"               # ファイルか容量が足りない
 RECHECK = "recheck"               # 識別情報が無いか古い。fingerprint() で確かめ直す
 
+CHANGED = "llm_entity_changed"        # 検査した時点の実体と違う
+UNVERIFIED = "llm_entity_unverified"  # 読めない・記録が無いなどで、同じとも違うとも言えない
+
 # 検証済みの起動方式。検査・起動・照合・停止・計測の手順をこの名前で選ぶ。定義にコマンドは書けない。
 LAUNCH_LLAMA = "llama-launchagent"    # 元の LaunchAgent（切替の qwen 側）
 LAUNCH_STRATA = "strata-serve-v1"     # strata serve --profile <設定>
@@ -87,7 +90,10 @@ class _Unfit(Exception):
 @dataclass(frozen=True)
 class Candidate:
     """登録1件の検査結果。files は (役割, 実パス, ハッシュ)、paths は登録に
-    書かれたままのパス、identity は実体の識別子で、確かめられなければ空。"""
+    書かれたままのパス、identity は実体の識別子で、確かめられなければ空。
+
+    stamps は files と同じ並びの、検査した時点のファイルの状態。targets は paths と同じ並びの、リンクの向き先。argv と cwd は登録に書かれたパスでの起動方法、
+    config_sha256 は設定ファイル（qwen では LaunchAgent）の内容。verify と running_matches はこの1件だけを見る。"""
     key: str
     slot: str
     launch: str
@@ -100,8 +106,13 @@ class Candidate:
     metrics: tuple = ()
     engine_build: str = ""
     config: str = ""
+    config_sha256: str = ""
     files: tuple = ()
+    stamps: tuple = ()
     paths: tuple = ()
+    targets: tuple = ()
+    argv: tuple = ()
+    cwd: str = ""
     weights_identity: str = ""
     identity: str = ""
     status: str = UNSUPPORTED
@@ -112,7 +123,7 @@ class Candidate:
     @property
     def opaque(self):
         """画面用の不透明ID。登録名と実体に結び付くので、差し替えの後は別のIDになる。"""
-        return "c-" + _hash([self.key, self.slot, self.identity or self.status])[:20]
+        return candidate_id(self.key, self.slot, self.identity or self.status)
 
     def public(self):
         return {"candidate": self.opaque, "key": self.key, "slot": self.slot, "launch": self.launch,
@@ -159,6 +170,11 @@ def _hash(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=True, sort_keys=True).encode()).hexdigest()
 
 
+def candidate_id(key, slot, identity):
+    """登録と測定時の識別情報を、計画に記録した不透明IDと照合するための値。"""
+    return "c-" + _hash([key, slot, identity])[:20]
+
+
 def _unique(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -166,15 +182,23 @@ def _unique(pairs):
     return result
 
 
-def _load(path):
+def _read(path):
     with open(path, "rb") as stream:
         data = stream.read(JSON_LIMIT + 1)
     if len(data) > JSON_LIMIT:
         raise ValueError("too large")
+    return data
+
+
+def _parse(data):
     value = json.loads(data, object_pairs_hook=_unique)
     if not isinstance(value, dict):
         raise ValueError("not an object")
     return value
+
+
+def _load(path):
+    return _parse(_read(path))
 
 
 # ---- ファイルの識別情報 ----
@@ -390,10 +414,12 @@ def _settings(item, path, declared, engine, adopt):
     設定にフォルダの値があれば、ファイル名だけの値はそのフォルダからも探す。adopt は、補助ファイルを書く欄の
     無い既存形式で、登録に無いファイルを拒まずに識別へ含めること。"""
     try:
-        data = _load(path)
+        body = _read(path)
+        data = _parse(body)
         leaves = list(_walk(data))
     except (OSError, ValueError, RecursionError):
         raise _Unfit(UNSUPPORTED, "config_invalid") from None
+    item["config_sha256"] = hashlib.sha256(body).hexdigest()
     used, extra, names, home = {}, [], {os.path.basename(row) for row in declared}, os.path.dirname(path)
     texts = []
     for keys, value in leaves:
@@ -473,12 +499,13 @@ def _bind(item, store, *, engine, settings, used, files):
     """ファイルの保存済みハッシュから実体の識別子を作る。1つでも無ければ recheck にする。
 
     settings は起動設定か引数、used はその中でファイルを指す値と実パスの対応。"""
-    rows, size = [], 0
+    rows, stamps, size = [], [], 0
     for role, path in [*(("engine", path) for path in engine), *files]:
         info = os.stat(path)
         rows.append((role, path, _known(store, path, info)))
+        stamps.append(tuple(_stamp(info)))
         size += info.st_size if role != "engine" else 0
-    item.update(files=tuple(rows), size=size)
+    item.update(files=tuple(rows), stamps=tuple(stamps), size=size)
     if not all(row[2] for row in rows):
         raise _Unfit(RECHECK, "fingerprint_needed")
     values = {path: value for _role, path, value in rows}
@@ -513,6 +540,7 @@ def _checked(item, check):
     item["model"] = item["model"] if _text(item.get("model")) else ""
     item["notes"] = tuple(dict.fromkeys(item.get("notes", ())))
     item["paths"] = tuple(item.get("paths", ()))
+    item["targets"] = tuple(map(os.path.realpath, item["paths"]))
     if status == UNSUPPORTED:
         item.update(identity="", weights_identity="")
     return Candidate(**item, status=status, reasons=reasons)
@@ -525,8 +553,9 @@ def _llama(settings, store):
     item = {"key": "qwen", "slot": "qwen", "launch": LAUNCH_LLAMA, "model": settings.get("qwen")}
 
     def check(item):
-        command, folder = _original_command(settings)
-        item["config"] = str(_original(settings))
+        path = _original(settings)
+        command, folder, digest = _original_command(path)
+        item.update(config=str(path), config_sha256=digest, argv=tuple(command), cwd=folder)
         files, used, index = [], {}, 1
         while index < len(command):
             option, joined, value = command[index].partition("=")
@@ -577,11 +606,11 @@ def _original(settings):
     return Path.home() / "Library/LaunchAgents" / (label + ".plist")
 
 
-def _original_command(settings):
-    """記録用の外側のコマンド（run_log exec … --）を除いた、常駐サーバー自身の引数と作業フォルダ。"""
+def _original_command(path):
+    """記録用の外側のコマンド（run_log exec … --）を除いた、常駐サーバー自身の引数・作業フォルダと、定義のハッシュ。"""
     try:
-        with open(_original(settings), "rb") as stream:
-            data = plistlib.load(stream)
+        body = _read(path)
+        data = plistlib.loads(body)
         command, folder = data["ProgramArguments"], data.get("WorkingDirectory", "/")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ExpatError):
         raise _Unfit(UNSUPPORTED, "launch_agent_unsupported") from None
@@ -591,13 +620,17 @@ def _original_command(settings):
         command = command[command.index("--") + 1:]
     if not command or not all(isinstance(part, str) for part in command):
         raise _Unfit(UNSUPPORTED, "launch_agent_unsupported")
-    return command, folder
+    return command, folder, hashlib.sha256(body).hexdigest()
 
 
 def _strata(item, store, *, engine, config, weights, aux, default=False, adopt=False):
     """strata serve で起動する構成の共通の検査。weights の先頭が入口のファイル。"""
+    written = engine, config
     engine = _engine(item, engine)
     config = item["config"] = _file(item, config, "config_missing")
+    # 切替が起動する形（llm_switch.preflight）と同じ引数。リンクは解決せず、向き先が変わったかは別に確かめる。
+    binary, profile = map(Path, written)
+    item.update(argv=(str(binary), "serve", "--profile", str(profile), "--port", "8080"), cwd=str(profile.parent))
     paths = [_file(item, value, "weights_missing") for value in weights]
     entry = paths[0]
     paths = [paths[index] for index in _shards(weights)]
@@ -749,47 +782,18 @@ def _seconds(text):
     return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
 
 
-def _running(settings, candidates):
+def _running(candidates):
     """稼働中の実体に当たる候補。モデルIDに加えて、起動時の引数と、起動後にファイルが変わっていないことを確かめる。"""
     sw.verified_backend(require_idle=False)
     service = sw.current()
-    inkling = (sw.ROOT / "active").exists()
-    key = sw.read_profile().get("preset", "inkling") if inkling else "qwen"
+    key = sw.read_profile().get("preset", "inkling") if (sw.ROOT / "active").exists() else "qwen"
     item = next((row for row in candidates if row.key == key), None)
     if item is None or item.status != READY:
         raise _Unfit(RECHECK, "baseline_" + (item.status if item else "unverified"))
-    # 言語の指定が無い常駐では ps が日本語のパスを崩すため、文字コードを決めて呼ぶ。
-    result = sw.run("/usr/bin/env", "LC_ALL=en_US.UTF-8", "/bin/ps", "-ww", "-o", "etime=,args=",
-                    "-p", str(service[2]))
-    elapsed, _gap, args = result.stdout.strip().partition(" ")
-    command = _original_command(settings)[0] if not inkling else [
-        settings["strata"], "serve", "--profile", sw.read_profile()["config"], "--port", "8080"]
-    args, script = args.strip(), item.files[0][1]
-    with open(script, "rb") as stream:
-        wrapped = stream.read(2) == b"#!"  # 起動用のスクリプトは、別の実行ファイルの引数として見える
-    if result.returncode or not (args == " ".join(command)
-                                 or wrapped and args.endswith(" " + " ".join(command[1:]))):
-        raise _Unfit(RECHECK, "baseline_unverified")
-    started = time.time() - _seconds(elapsed)
-    changed = [os.stat(path).st_ctime for path in (item.config, *(row[1] for row in item.files))]
-    changed += [os.lstat(link).st_ctime for path in item.paths for link in _links(path)]
-    if any(stamp > started + 2 for stamp in changed):
-        raise _Unfit(RECHECK, "baseline_changed")
-    opened = _opened(service[2])
-    declared = {tuple(_place(os.stat(row[1]))) for row in item.files}
-    weights = {tuple(_place(os.stat(path))) for role, path, _value in item.files if role == "weights"}
-    held = {place for place, _size, _name, _pid in opened}
-    if any((size >= _LARGE or name.endswith(_MODEL_SUFFIX)) and place not in declared
-           for place, size, name, _pid in opened) or held & weights and not weights <= held:
-        raise _Unfit(RECHECK, "baseline_changed")
-    notes = list(item.notes)
-    if not held & weights:
-        # 重みを読み終えて閉じるサーバーでは照合できない。起動後の変更の検査だけに頼ることを示す。
-        notes.append("running_files_unobserved")
-    if any(name.endswith((".so", ".dylib")) and not name.startswith(_SYSTEM_LIBRARIES) and place not in declared
-           and pid == str(service[2]) for place, _size, name, pid in opened):  # 記録用の子プロセスは数えない
-        notes.append("engine_library_unresolved")
-    return replace(item, notes=tuple(dict.fromkeys(notes)))
+    code, notes = running_matches(item, service[2])
+    if code:
+        raise _Unfit(RECHECK, "baseline_changed" if code == CHANGED else "baseline_unverified")
+    return replace(item, notes=tuple(dict.fromkeys((*item.notes, *notes))))
 
 
 def _place(info):
@@ -823,6 +827,100 @@ def _opened(group):
     return rows
 
 
+# ---- 1件だけの起動方法と照合 ----
+
+def _launchable(item):
+    """起動方法とファイルがそろった、この版で扱える構成か。ハッシュが未計算のものも含む。"""
+    return bool(item.launch in (LAUNCH_LLAMA, LAUNCH_STRATA) and item.status in (READY, RECHECK) and item.argv
+                and item.files and len(item.files) == len(item.stamps) and item.config_sha256)
+
+
+def launch_spec(item):
+    """検査した時点の起動方法 {argv, cwd}。argv は記録用の外側のコマンドを除いた、サーバー自身の引数。
+
+    ほかの登録や設定は読まない。起動できる形がそろっていなければ PlanRefused。"""
+    if not _launchable(item):
+        raise PlanRefused(UNVERIFIED)
+    return {"argv": list(item.argv), "cwd": item.cwd}
+
+
+def verify(item, *, rehash=False):
+    """検査した時点から実体が変わっていなければ None、変わっていれば固定コード。何も書かない。
+
+    見るのはこの1件だけで、ほかの登録や profile.json は読まない。rehash は、状態が変わったファイルに限り内容の
+    ハッシュを計算し直して、検査した時点の値と比べる。その値が無ければ、確かめられないと返す。"""
+    try:
+        if not _launchable(item) or not os.access(item.argv[0], os.X_OK):
+            return UNVERIFIED
+        # 設定は小さいので毎回読む。内容と参照先が同じなら、ファイルと合わせて識別子も同じになる。
+        if hashlib.sha256(_read(item.config)).hexdigest() != item.config_sha256:
+            return CHANGED
+        # リンクは1本ずつ比べる。向き先を互いに入れ替えると、ファイルの集まりは同じでも役割や倍率の対応が変わる。
+        real = {item.config, *(row[1] for row in item.files)}
+        if any(os.path.realpath(path, strict=True) != target or target not in real
+               for path, target in zip(item.paths, item.targets, strict=True)):
+            return CHANGED
+        for (_role, path, value), stamp in zip(item.files, item.stamps, strict=True):
+            info = os.stat(path)
+            if _stamp(info) == list(stamp):
+                continue
+            if not rehash:
+                return CHANGED
+            if not value:
+                return UNVERIFIED
+            if info.st_size != stamp[1] or _digest(path)[-1] != value:
+                return CHANGED
+    except (_Unfit, OSError, ValueError):
+        return UNVERIFIED
+    return None
+
+
+def running_matches(item, pid):
+    """pid がこの実体を動かしているかを (固定コードか None, 注記) で返す。active と preset は読まない。
+
+    None は食い違いが無いことだけを表す。注記に running_files_unobserved があれば、重みを開いているところは
+    観測できていないので、起動や解放に成功した証拠にしない。pid はプロセス群の先頭でなければ観測できない。
+    応答しているサーバーがこの pid であることは、呼び出し側が別に確かめる。"""
+    if not _launchable(item):
+        return UNVERIFIED, ()
+    try:
+        return _compared(item, pid)
+    except (_Unfit, sw.Refused, OSError, ValueError, subprocess.SubprocessError):
+        return UNVERIFIED, ()
+
+
+def _compared(item, pid):
+    # 言語の指定が無い常駐では ps が日本語のパスを崩すため、文字コードを決めて呼ぶ。
+    result = sw.run("/usr/bin/env", "LC_ALL=en_US.UTF-8", "/bin/ps", "-ww", "-o", "etime=,args=", "-p", str(pid))
+    elapsed, _gap, args = result.stdout.strip().partition(" ")
+    args = args.strip()
+    with open(item.files[0][1], "rb") as stream:
+        wrapped = stream.read(2) == b"#!"  # 起動用のスクリプトは、別の実行ファイルの引数として見える
+    if result.returncode or not (args == " ".join(item.argv)
+                                 or wrapped and args.endswith(" " + " ".join(item.argv[1:]))):
+        return UNVERIFIED, ()
+    started = time.time() - _seconds(elapsed)
+    changed = [os.stat(path).st_ctime for path in (item.config, *(row[1] for row in item.files))]
+    changed += [os.lstat(link).st_ctime for path in item.paths for link in _links(path)]
+    if any(stamp > started + 2 for stamp in changed):
+        return CHANGED, ()
+    opened = _opened(pid)
+    declared = {_place(os.stat(row[1])) for row in item.files}
+    weights = {_place(os.stat(path)) for role, path, _value in item.files if role == "weights"}
+    held = {place for place, _size, _name, _pid in opened}
+    if any((size >= _LARGE or name.endswith(_MODEL_SUFFIX)) and place not in declared
+           for place, size, name, _pid in opened) or held & weights and not weights <= held:
+        return CHANGED, ()
+    notes = []
+    if not held & weights:
+        # 重みを読み終えて閉じるサーバーでは照合できない。起動後の変更の検査だけに頼ることを示す。
+        notes.append("running_files_unobserved")
+    if any(name.endswith((".so", ".dylib")) and not name.startswith(_SYSTEM_LIBRARIES) and place not in declared
+           and owner == str(pid) for place, _size, name, owner in opened):  # 記録用の子プロセスは数えない
+        notes.append("engine_library_unresolved")
+    return None, tuple(notes)
+
+
 def inventory(*, baseline=True):
     """登録済みの候補を1件ずつ検査する。壊れた登録は理由を付けて残し、ほかの候補の検査は続ける。"""
     try:
@@ -845,7 +943,7 @@ def inventory(*, baseline=True):
     current, reason = None, "" if baseline else "not_checked"
     if baseline:
         try:
-            current = _running(settings, items)
+            current = _running(items)
         except _Unfit as exc:
             reason = exc.reason
         except (sw.Refused, OSError, ValueError, KeyError, TypeError, AttributeError,

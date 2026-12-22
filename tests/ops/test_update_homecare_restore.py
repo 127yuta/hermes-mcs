@@ -1,0 +1,668 @@
+"""Going back over a home-care migration also returns the ledger, and gives it up only by agreement.
+
+Synthetic repository and ledger built from the shipped migration files; no names and no real records."""
+from contextlib import closing
+from dataclasses import replace
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_catalog
+import homecare_devices
+import homecare_sessions
+import homecare_store
+import local_backup
+import mcs_update
+import mcs_util
+import owned_process
+import service_contract
+import service_management
+import update_homecare
+import update_restore
+import update_runtime_migration
+from mcs_update_testkit import updater as updater
+from ops_testkit import _git, _load, _make_repo, patch_updater
+
+SERVICES_RECONCILE = update_runtime_migration._services_reconcile
+NEW = homecare_catalog.registry(["pharmacy"]).modules
+NEWEST = max(int(path.name.split("_")[0]) for module in NEW if module.name == "core" for path in module.migrations.iterdir())
+
+
+def _count(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]
+
+
+def _core(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT MAX(number) FROM schema_migrations WHERE module='core'").fetchone()[0]
+
+
+def _enter(path, *at):
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executemany("INSERT INTO audit_events(at,kind,entity_id) VALUES(?,'synthetic.note',1)", [(one,) for one in at])
+
+
+@pytest.fixture
+def world(updater, tmp_path, monkeypatch):
+    """v1.1.0 added a home-care migration; one operation predates it and two follow it."""
+    repo, data = _make_repo(tmp_path)[0], tmp_path / "data"
+    for module in NEW:
+        shutil.copytree(module.migrations, repo / "mcs/homecare" / module.name / "migrations")
+    core = repo / "mcs/homecare/core/migrations"
+    added = max(core.iterdir())
+    body = added.read_bytes()
+    added.unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "before")
+    prev = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    older = tmp_path / "older"
+    shutil.copytree(core, older)
+    added.write_bytes(body)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "after")
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    ledger = data / "homecare.db"
+    for name, value in (("HOME", tmp_path), ("BACKUP_DIR", data / "backups"), ("HOMECARE_DB", ledger),
+                        ("HOMECARE_FILES_DIR", data / "homecare_files"),
+                        ("FILES_BACKUP_DIR", data / "backups/homecare_files")):
+        monkeypatch.setattr(local_backup, name, str(value))
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(local_backup.shutil, "disk_usage", lambda _: type(usage)(usage.total, usage.used, 16 * 1024**3))
+    homecare_store.connect(ledger, [replace(module, migrations=older) if module.name == "core" else module
+                                    for module in NEW]).close()
+    _enter(ledger, 100.0)
+    copy = update_homecare.take_copy()
+    homecare_store.connect(ledger, NEW).close()
+    _enter(ledger, 200.0, 300.0)
+
+    entry = {"tag": "v1.1.0", "sha": head, "prev_sha": prev, "schema_bump": False, "at": 150.0, "homecare_backup": copy}
+    world = SimpleNamespace(repo=repo, data=data, prev=prev, head=head, ledger=ledger, copy=copy, entry=entry, notices=[],
+                            state=lambda: updater.journal_store.load_state(updater.STATE_PATH),
+                            at=lambda: _git(repo, "rev-parse", "HEAD").stdout.strip())
+
+    def save(**changes):
+        entry.update(changes)
+        updater.journal_store.save_state(updater.STATE_PATH, {**updater.journal_store.default_state(), "applied": [entry]})
+    world.save = save
+    save()
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    monkeypatch.setattr(service_management, "retire_to_snapshot", lambda *_a, **_k: [])
+    for name, value in (("quiesce", lambda: []), ("restart_agents", lambda **_k: []), ("_services_reconcile", lambda: None),
+                        ("restart_services", lambda *_a, **_k: None),
+                        ("_enqueue_notice", lambda text, **_k: world.notices.append(text) or True)):
+        patch_updater(monkeypatch, name, value)
+    return world
+
+
+def _set_aside(world):
+    return sorted((world.data / "backups").glob("homecare-rollback-*.db"))
+
+
+def test_nothing_starts_until_somebody_agrees_to_the_loss(world, updater, monkeypatch, capsys):
+    patch_updater(monkeypatch, "quiesce", lambda: pytest.fail("nothing may stop"))
+    assert updater.rollback() == 2
+    assert "更新後の操作2件" in capsys.readouterr().out
+    assert world.state()["applying"] is None and world.state()["executed"] == {}
+    assert updater.rollback("rb-1") == 1
+    assert world.state()["executed"]["rb-1"]["detail"].count("homecare_loss_not_accepted") == 1
+    assert world.at() == world.head and _count(world.ledger) == 3 and not _set_aside(world)
+
+
+def test_the_ledger_goes_back_with_the_program_and_the_replaced_one_is_kept(world, updater):
+    newest = _core(world.ledger)
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
+    assert world.at() == world.prev and world.state()["applied"] == []
+    assert (_core(world.ledger), _count(world.ledger)) == (newest - 1, 1)
+    [kept] = _set_aside(world)
+    assert (_core(kept), _count(kept)) == (newest, 3)
+    assert "更新後の操作2件" in world.notices[-1] and kept.name in world.notices[-1]
+    assert mcs_update._rollback_homecare_error(world.entry) is None      # the version before opens it
+
+
+@pytest.mark.parametrize("damage, code", [
+    ("absent", "homecare_copy_not_recorded"), ("bytes", "homecare_copy_changed"), ("version", "homecare_copy_wrong_version")])
+def test_a_copy_that_cannot_be_used_refuses_before_anything_stops(world, updater, monkeypatch, damage, code):
+    patch_updater(monkeypatch, "quiesce", lambda: pytest.fail("nothing may stop"))
+    if damage == "absent":
+        world.save(homecare_backup=None)
+    elif damage == "bytes":
+        _enter(world.copy["path"], 1.0)
+    else:
+        world.save(homecare_backup=update_homecare.take_copy())         # taken after the migration
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    assert code in world.state()["executed"]["rb-1"]["detail"]
+    assert world.at() == world.head and _count(world.ledger) == 3
+
+
+def _reset_raises(monkeypatch, error):
+    run = update_restore._git_out
+
+    def git(args, *rest, **options):
+        if args[:2] == ["reset", "--hard"]:
+            raise error
+        return run(args, *rest, **options)
+    monkeypatch.setattr(update_restore, "_git_out", git)
+
+
+def test_the_newer_program_keeps_its_records_when_the_rollback_fails(world, updater, monkeypatch):
+    newest = _core(world.ledger)
+    _reset_raises(monkeypatch, update_restore.UpdateError("synthetic reset failure"))
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    assert world.at() == world.head and (_core(world.ledger), _count(world.ledger)) == (newest, 3)
+
+
+def test_a_return_that_fails_too_keeps_and_tells_where_the_records_are(world, updater, monkeypatch):
+    _reset_raises(monkeypatch, update_restore.UpdateError("synthetic reset failure"))
+    read = local_backup.last_homecare_entry
+
+    def unreadable(path, *, finished=False):
+        if finished:
+            return read(path, finished=True)
+        raise sqlite3.OperationalError("synthetic")
+    monkeypatch.setattr(local_backup, "last_homecare_entry", unreadable)
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    [kept] = _set_aside(world)
+    assert world.state()["applying"]["homecare_set_aside"]["path"] == str(kept) and kept.name in world.notices[-1]
+
+
+def test_nobodys_entries_are_given_up_by_an_unattended_rollback(world):
+    assert "戻せませんでした" in update_restore._restore_homecare(world.entry, False)
+    assert _count(world.ledger) == 3 and not _set_aside(world)
+    with pytest.raises(update_restore.UpdateError, match="homecare_loss_not_accepted"):
+        update_homecare.restore({**world.entry, "homecare_loss": 1}, lambda *_a, **_k: pytest.fail("more than agreed"))
+
+
+@pytest.mark.parametrize("installed", ["older", "same"])
+def test_an_older_recovery_tool_refuses_before_anything_stops(world, updater, monkeypatch, tmp_path, installed):
+    shipped, folder = tmp_path / "shipped", tmp_path / "installed"
+    (shipped / "deployment/recovery").mkdir(parents=True)
+    folder.mkdir()
+    (shipped / "deployment/recovery/mcs_recover.py").write_text("new")
+    (folder / "mcs_recover.py").write_text("new" if installed == "same" else "old")
+    monkeypatch.setattr(update_restore, "REPO", str(shipped))
+    monkeypatch.setattr(update_restore, "_service_paths", lambda: SimpleNamespace(recovery_dir=str(folder)))
+    if installed == "same":
+        assert update_restore._recovery_tool_error() is None
+        return
+    patch_updater(monkeypatch, "quiesce", lambda: pytest.fail("nothing may stop"))
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    assert "recovery_tool_outdated" in world.state()["executed"]["rb-1"]["detail"] and _count(world.ledger) == 3
+
+
+def test_a_care_board_that_does_not_start_is_told_but_is_no_failed_rollback(world, updater, monkeypatch):
+    patch_updater(monkeypatch, "restart_agents", lambda **_k: ["bootstrap_failed:ai.mcs.local-chat"])
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
+    assert world.state()["executed"]["rb-1"]["result"] == "rolled_back" and "ケアボードを起動できませんでした" in world.notices[-1]
+
+
+class Died(BaseException):
+    """The process ended here."""
+
+
+def _interrupt(request, world, updater, monkeypatch):
+    with pytest.MonkeyPatch.context() as dying:
+        _reset_raises(dying, Died())
+        with pytest.raises(Died):
+            updater.rollback("rb-1", accept_homecare_loss=True)
+    assert world.at() == world.head and _count(world.ledger) == 1 and _core(world.ledger) < NEWEST
+    applying = world.state()["applying"]
+    assert applying["homecare_set_aside"]["path"] == str(_set_aside(world)[0])
+    if request.param == "updater":
+        world.recover = update_restore.put_back_homecare
+    else:
+        tool = _load()
+        monkeypatch.setattr(tool.mcs_recovery_core, "DATA", str(world.data))
+        monkeypatch.setattr(tool.mcs_recovery_core, "STATE_PATH", str(world.data / "update_state.json"))
+        world.recover = lambda: tool.mcs_recovery_database._put_back_homecare(applying)
+    return world
+
+
+@pytest.fixture(params=["updater", "recovery tool"])
+def interrupted(request, world, updater, monkeypatch):
+    """The older copy is in place, the program never went back, and one of the two recoveries runs."""
+    return _interrupt(request, world, updater, monkeypatch)
+
+
+@pytest.fixture(params=["updater", "recovery tool"])
+def interrupted_without_operations(request, world, updater, monkeypatch):
+    """As ``interrupted``, but all that followed the update is a device, which leaves no operation."""
+    os.unlink(world.ledger)
+    shutil.copy(world.copy["path"], world.ledger)
+    with closing(homecare_store.connect(world.ledger, NEW)) as db, homecare_store.transaction(db):
+        db.execute("INSERT INTO staff_devices VALUES(?,?,'synthetic','shared',NULL,1,2)", ("9" * 64, "f" * 64))
+    return _interrupt(request, world, updater, monkeypatch)
+
+
+def _devices(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT COUNT(*) FROM staff_devices").fetchone()[0]
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_recovery_returns_what_left_no_operation(interrupted_without_operations, opened):
+    world = interrupted_without_operations
+    assert _devices(world.ledger) == 0
+    if opened:
+        homecare_store.connect(world.ledger, NEW).close()
+    for _ in range(2):                                          # a second pass changes nothing
+        assert world.recover() == ""
+        assert (_core(world.ledger), _count(world.ledger), _devices(world.ledger)) == (NEWEST, 1, 1)
+
+
+def test_recovery_tells_where_what_left_no_operation_is_once_the_copy_was_used(interrupted_without_operations):
+    world = interrupted_without_operations
+    _enter(world.ledger, 400.0)
+    assert _set_aside(world)[0].name in world.recover()
+    assert _count(world.ledger) == 2 and _devices(world.ledger) == 0
+
+
+def test_recovery_returns_the_records_of_the_program_that_stayed(interrupted):
+    assert interrupted.recover() == "" and _count(interrupted.ledger) == 3
+    assert interrupted.recover() == "" and _count(interrupted.ledger) == 3       # a second pass changes nothing
+
+
+def test_opening_the_older_copy_is_no_entry_and_the_care_board_waits_for_the_return(interrupted, monkeypatch):
+    import mcs_local_chat
+    assert update_homecare.return_unfinished()
+    with pytest.raises(SystemExit, match="ケアボードを起動していません"):
+        mcs_local_chat.main(["--resident"])
+    homecare_store.connect(interrupted.ledger, NEW).close()         # a start before this version held itself
+    assert interrupted.recover() == "" and _count(interrupted.ledger) == 3
+
+
+def test_an_unreadable_journal_holds_the_care_board_only_when_a_replaced_ledger_is_kept(world, updater, interrupted):
+    import mcs_local_chat
+    (world.data / "update_state.json").write_text("{")
+    assert update_homecare.return_unfinished() and not update_homecare.return_unfinished(world.data / "elsewhere.db")
+    with pytest.raises(SystemExit, match="自動では復旧しません"):
+        mcs_local_chat.main(["--resident"])
+    for kept in _set_aside(world):
+        kept.unlink()
+    assert not update_homecare.return_unfinished()
+
+
+def test_a_care_board_started_by_hand_waits_for_the_return_but_a_copy_elsewhere_opens(
+        interrupted, updater, monkeypatch, tmp_path):
+    import mcs_local_chat
+    opened = []
+
+    def server(*_args, homecare=None, **_options):
+        opened.append(homecare)
+        raise ValueError("synthetic stop")
+    monkeypatch.setattr(mcs_local_chat, "View", lambda _path: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(mcs_local_chat, "ChatServer", server)
+    kept = tmp_path / "restored.db"
+    shutil.copy(_set_aside(interrupted)[0], kept)
+    alias = tmp_path / "alias.db"
+    alias.symlink_to(interrupted.ledger)
+
+    def start(ledger):
+        with pytest.raises(SystemExit) as stopped:
+            mcs_local_chat.main(["--snapshot", str(tmp_path / "snapshot.db"), "--all-patients",
+                                 "--homecare-db", str(ledger), "--homecare-module", "pharmacy"])
+        return str(stopped.value)
+    for ledger in (interrupted.ledger, alias):
+        assert "ケアボードを起動していません" in start(ledger)
+    assert opened == [] and _core(interrupted.ledger) < NEWEST          # neither opened nor migrated
+    start(kept)
+    assert opened == [kept]
+    state = interrupted.state()                                         # recovery is done
+    state["applying"] = None
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    start(interrupted.ledger)
+    assert opened == [kept, interrupted.ledger]
+
+
+def test_recovery_never_replaces_a_ledger_somebody_has_used_since(interrupted):
+    _enter(interrupted.ledger, 400.0)
+    before = hashlib.sha256(interrupted.ledger.read_bytes()).hexdigest()
+    assert _set_aside(interrupted)[0].name in interrupted.recover()
+    assert hashlib.sha256(interrupted.ledger.read_bytes()).hexdigest() == before
+
+
+@pytest.mark.parametrize("rollback, program", [(True, "newer"), (False, "newer"), (True, "older")])
+def test_the_recovery_pass_puts_records_back_only_under_the_newer_program(world, updater, monkeypatch, rollback, program):
+    calls, stayed = [], program == "newer"
+    if not stayed:
+        _git(world.repo, "reset", "-q", "--hard", world.prev)
+    source, target = (world.head, world.prev) if rollback else (world.prev, world.head)
+    state = world.state()
+    state["applying"] = {"tag": "v1.1.0", "sha": target, "prev_sha": source, "at": 1.0, "homecare_set_aside": {"path": "x"},
+                         **({"rollback": True, "schema_bump": False} if rollback else {})}
+    state["stages"] = [{"stage": "rollback" if rollback else "merge", "at": 1.0}]
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    patch_updater(monkeypatch, "_postcheck", lambda *_a: [])
+    patch_updater(monkeypatch, "put_back_homecare", lambda: calls.append("put_back") or "")
+    patch_updater(monkeypatch, "start_care_board", lambda: calls.append("start") or [])
+    updater.recover_interrupted()
+    assert calls == (["put_back"] if stayed else []) + ["start"]
+
+
+@pytest.mark.parametrize("why", ["healthy", "fresh"])
+def test_a_recovery_pass_with_nothing_to_do_leaves_a_stopped_care_board_alone(world, updater, monkeypatch, why):
+    if why == "fresh":
+        state = world.state()
+        state["applying"] = {"tag": "v1.1.0", "sha": world.head, "prev_sha": world.prev, "at": time.time()}
+        state["stages"] = [{"stage": "merge", "at": time.time()}]
+        updater.journal_store.save_state(updater.STATE_PATH, state)
+    patch_updater(monkeypatch, "start_care_board", lambda: pytest.fail("stopped on purpose"))
+    assert updater.recover_interrupted(if_stale=True) == 0
+
+
+def test_the_copy_an_undo_still_needs_outlives_the_rotation(world):
+    for _ in range(local_backup.BACKUP_KEEP + 1):
+        update_homecare.take_copy()
+    (world.data / "update_state.json").write_text("{damaged")
+    local_backup.rotate_homecare_preupdate()
+    assert len(local_backup._homecare_preupdate_backups()) == local_backup.BACKUP_KEEP + 2     # unknown: nothing removed
+    world.save()
+    os.rename(world.copy["path"], renamed := str(Path(world.copy["path"]).with_name("homecare-preupdate-20200101-000000-a.db")))
+    world.save(homecare_backup={**world.copy, "path": renamed})
+    local_backup.rotate_homecare_preupdate()
+    kept = local_backup._homecare_preupdate_backups()
+    assert kept[0] == renamed and len(kept) == local_backup.BACKUP_KEEP + 1
+
+
+def test_attachments_the_older_ledger_names_come_back(world):
+    body, sha = b"synthetic image", hashlib.sha256(b"synthetic image").hexdigest()
+    store = world.data / "homecare_files"
+    store.mkdir(mode=0o700)
+    rows = [(sha, len(body)), ("0" * 64, 1)]
+    archive = world.data / "backups/homecare_files"
+    archive.mkdir(mode=0o700, exist_ok=True)
+    (archive / sha).write_bytes(body)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(local_backup, "homecare_file_rows", lambda *_a, **_k: rows)
+        assert local_backup.restore_homecare_files(world.copy["path"]) == 1          # one is nowhere
+    assert (store / sha).read_bytes() == body and os.listdir(store) == [sha]
+
+
+@pytest.mark.parametrize("record, detail", [
+    ({"path": "x", "sha256": "0" * 64}, "homecare_set_aside_invalid"), ("lost", "にありません")])
+def test_records_that_cannot_be_returned_say_why(interrupted, updater, record, detail):
+    state = interrupted.state()
+    if record == "lost":
+        os.unlink(state["applying"]["homecare_set_aside"]["path"])
+    else:
+        state["applying"]["homecare_set_aside"] = record
+        updater.journal_store.save_state(updater.STATE_PATH, state)
+    with pytest.raises(update_restore.UpdateError, match=detail):
+        update_restore.put_back_homecare()
+    assert interrupted.state()["applying"]["homecare_set_aside"] and _count(interrupted.ledger) == 1
+
+
+@pytest.mark.parametrize("program", ["newer", "older"])
+def test_the_recovery_tool_returns_the_records_only_under_the_newer_program(world, updater, monkeypatch, program):
+    with pytest.MonkeyPatch.context() as dying:
+        _reset_raises(dying, Died())
+        with pytest.raises(Died):
+            updater.rollback("rb-1", accept_homecare_loss=True)
+    tool = _load()
+    monkeypatch.setattr(tool.mcs_recovery_core, "DATA", str(world.data))
+    monkeypatch.setattr(tool.mcs_recovery_core, "STATE_PATH", str(world.data / "update_state.json"))
+    monkeypatch.setattr(tool.mcs_recovery_core, "_check_recovery_root", lambda: None)
+    monkeypatch.setattr(tool.mcs_recovery_core, "_head", lambda: world.head if program == "newer" else world.prev)
+    returned = tool._put_back_records(world.state())
+    assert ("homecare_set_aside" not in returned["applying"]) is (program == "newer")
+    assert returned == world.state() and _count(world.ledger) == (3 if program == "newer" else 1)
+
+
+def test_an_older_view_saved_over_the_journal_keeps_where_the_records_are(world, updater):
+    kept = {"path": "x", "sha256": "0" * 64, "restored_last": None}
+    older = {**world.state(), "applying": {"rollback": True}}
+    updater.journal_store.save_state(updater.STATE_PATH, {**older, "applying": {"rollback": True, "homecare_set_aside": kept}})
+    update_homecare.keep_set_aside(older)
+    assert older["applying"]["homecare_set_aside"] == kept
+    updater.journal_store.save_state(updater.STATE_PATH, {**older, "applying": {"rollback": True}})
+    update_homecare.keep_set_aside(older)
+    assert "homecare_set_aside" not in older["applying"]
+
+
+def test_a_care_board_that_does_not_start_never_keeps_a_recovery_unfinished(world, updater, monkeypatch):
+    _git(world.repo, "reset", "-q", "--hard", world.prev)          # died before the merge moved the program
+    state = {**world.state(), "applied": [], "stages": [{"stage": "quiesce", "at": 1.0}],
+             "applying": {"tag": "v1.1.0", "sha": world.head, "prev_sha": world.prev, "at": 1.0}}
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    patch_updater(monkeypatch, "restart_agents", lambda **_k: ["bootstrap_failed:ai.mcs.local-chat"])
+    patch_updater(monkeypatch, "start_care_board", lambda: ["bootstrap_failed:ai.mcs.local-chat"])
+    assert updater.recover_interrupted() == 0
+    assert world.state()["applying"] is None and world.state()["stages"] == []
+    assert "ケアボードを起動できませんでした" in world.notices[-1]
+
+
+@pytest.fixture
+def board_down(updater, world, monkeypatch):
+    """The care board is installed but launchd never starts it: ``services`` fails unless it is held."""
+    runs, real = [], owned_process.run_owned
+
+    def run(argv, *args, **kwargs):
+        if argv[-1] != "services":
+            return real(argv, *args, **kwargs)
+        runs.append(bool(args[1].get(service_contract.CARE_BOARD_HOLD_ENV)))
+        return SimpleNamespace(returncode=0 if runs[-1] else 1)
+    monkeypatch.delenv(service_contract.CARE_BOARD_HOLD_ENV, raising=False)
+    monkeypatch.setattr(owned_process, "run_owned", run)
+    failure = ["bootstrap_failed:ai.mcs.local-chat"]
+    for name, value in (("_services_reconcile", SERVICES_RECONCILE), ("_prepare_run_log", lambda: None),
+                        ("_care_board_plist", lambda: "synthetic.plist"), ("stop_care_board", lambda: None),
+                        ("start_care_board", lambda: list(failure)),
+                        ("restart_agents", lambda **_k: list(failure))):
+        patch_updater(monkeypatch, name, value)
+    return runs
+
+
+def test_services_that_fail_only_for_the_care_board_do_not_fail_the_rollback(world, updater, board_down):
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
+    assert board_down == [False, True] and world.at() == world.prev and _count(world.ledger) == 1
+    assert world.state()["applying"] is None and "ケアボードを起動できませんでした" in world.notices[-1]
+
+
+def test_services_that_fail_for_something_else_still_fail(world, monkeypatch, board_down):
+    monkeypatch.setattr(owned_process, "run_owned", lambda *_a, **_k: SimpleNamespace(returncode=1))
+    with pytest.raises(update_restore.UpdateError, match="services_failed: exit_1"):
+        SERVICES_RECONCILE()
+    assert service_contract.CARE_BOARD_HOLD_ENV not in os.environ
+
+
+def test_a_resumed_update_is_finished_while_the_care_board_stays_down(world, updater, monkeypatch, board_down):
+    state = {**world.state(), "applied": [],
+             "applying": {"tag": "v1.1.0", "sha": world.head, "prev_sha": world.prev, "at": 1.0},
+             "stages": [{"stage": name, "at": 1.0} for name in ("quiesce", "merge", "post_merge")]}
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    patch_updater(monkeypatch, "_postcheck", lambda *_a: (
+        [] if os.environ.get(service_contract.CARE_BOARD_HOLD_ENV) else ["new_env_error: ai.mcs.local-chat"]))
+    updater.recover_interrupted()
+    assert board_down == [False, True] and world.state()["applying"] is None
+    assert any("ケアボードを起動できませんでした" in text for text in world.notices)
+
+
+def _access(path):
+    with closing(sqlite3.connect(path)) as db:
+        return (dict(db.execute("SELECT substr(device_key,1,1),mode FROM staff_devices")),
+                *(db.execute(f"SELECT {column} FROM {table}").fetchone()[0] for table, column in (
+                    ("staff_passkeys", "revoked_at"), ("staff_sessions", "revoked_at"), ("staff_enrollments", "used_at"))))
+
+
+def test_access_ended_after_the_update_stays_ended_in_the_older_ledger(tmp_path):
+    newer, older = tmp_path / "newer.db", tmp_path / "older.db"
+    with closing(homecare_store.connect(newer, NEW)) as db, homecare_store.transaction(db):
+        db.execute("INSERT INTO staff(staff_id,name,created_at,updated_at) VALUES(1,'合成',1,1)")
+        for key in "ab":
+            db.execute("INSERT INTO staff_devices(device_key,owner_key,label,mode,staff_id,changed_at)"
+                       " VALUES(?,?,'synthetic','personal',1,1)", (key * 64, "f" * 64))
+        db.execute("INSERT INTO staff_passkeys(credential_hash,staff_id,rp_id,user_handle,public_key,sign_count,"
+                   "backup_eligible,created_at) VALUES(?,1,'rp','handle',?,0,0,1)", ("c" * 64, b"k" * 65))
+        db.execute("INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at,device_key)"
+                   " VALUES(?,1,'a@example.invalid',1,9e9,?)", ("d" * 64, "a" * 64))
+        db.execute("INSERT INTO staff_enrollments(token_hash,staff_id,created_at,expires_at) VALUES(?,1,1,9e9)", ("e" * 64,))
+    shutil.copy(newer, older)
+    with closing(homecare_store.connect(newer, NEW)) as db:
+        homecare_devices.revoke(db, "a" * 64)
+        with homecare_store.transaction(db):
+            db.execute("UPDATE staff_passkeys SET revoked_at=5")
+            db.execute("UPDATE staff_enrollments SET used_at=6")
+            db.execute("INSERT INTO staff_devices VALUES(?,?,'synthetic','revoked',NULL,2,7)", ("9" * 64, "f" * 64))
+    assert _access(older) == ({"a": "personal", "b": "personal"}, None, None, None)
+    update_homecare._carry_access_ends(str(older), str(newer))
+    devices, passkey, session, code = _access(older)
+    assert devices == {"a": "revoked", "b": "personal", "9": "revoked"}
+    assert passkey == 5 and session and code == 6
+
+
+def test_a_ledger_that_cannot_keep_access_ended_is_not_put_back(world, updater, monkeypatch):
+    def fails(*_a):
+        raise sqlite3.OperationalError("synthetic")
+    monkeypatch.setattr(update_homecare, "_carry_access_ends", fails)
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    assert world.at() == world.head and _count(world.ledger) == 3
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_a_resumed_update_records_the_copy_its_older_updater_did_not(world, updater, monkeypatch, opened):
+    """The updater before this version died after moving the program; recovery finishes that update."""
+    os.unlink(world.ledger)
+    shutil.copy(world.copy["path"], world.ledger)
+    if opened:                                  # the care board of the new version was started by hand meanwhile
+        homecare_store.connect(world.ledger, NEW).close()
+    updater.journal_store.save_state(updater.STATE_PATH, {
+        **updater.journal_store.default_state(), "stages": [{"stage": "post_merge", "at": 1.0}],
+        "applying": {"tag": "v1.1.0", "sha": world.head, "prev_sha": world.prev, "at": 1.0}})
+    patch_updater(monkeypatch, "_postcheck", lambda *_a: [])
+    assert updater.recover_interrupted() == 0
+    [applied] = world.state()["applied"]
+    if opened:
+        assert applied["homecare_backup"] is None
+    else:
+        assert update_homecare.copy_error(applied["homecare_backup"], world.prev) is None
+
+
+def test_the_care_board_waits_while_an_unknown_program_is_checked_out(interrupted):
+    (interrupted.repo / "synthetic.txt").write_text("synthetic")
+    _git(interrupted.repo, "add", "-A")
+    _git(interrupted.repo, "commit", "-qm", "somebody else's version")
+    assert update_homecare.return_unfinished()
+    assert not update_homecare.newer_program_runs(interrupted.state()["applying"])
+
+
+def _staff(path, *rows):
+    with closing(homecare_store.connect(path, NEW)) as db, homecare_store.transaction(db):
+        db.executemany("INSERT INTO staff(staff_id,name,active,admin,tailscale_login,created_at,updated_at)"
+                       " VALUES(?,'合成',?,?,?,1,1)", rows)
+
+
+def _roles(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT staff_id,active,admin,tailscale_login FROM staff ORDER BY staff_id").fetchall()
+
+
+def test_staff_who_left_or_lost_a_role_since_the_update_do_not_get_it_back(tmp_path):
+    newer, older = tmp_path / "newer.db", tmp_path / "older.db"
+    before = [(1, 1, 1, "a@example.invalid"), (2, 1, 1, "b@example.invalid"), (3, 1, 0, "c@example.invalid")]
+    after = [(1, 1, 1, "b@example.invalid"), (2, 1, 0, "a@example.invalid"), (3, 0, 0, None), (4, 1, 0, "c@example.invalid")]
+    _staff(older, *before)
+    _staff(newer, *after)
+    last = local_backup.last_homecare_entry(str(older))
+    update_homecare._carry_access_ends(str(older), str(newer))
+    assert _roles(older) == [*after[:3], (4, 0, 0, None)]           # the one who joined since only keeps the number
+    assert local_backup.last_homecare_entry(str(older)) == last     # the copy still counts as untouched
+
+
+def test_a_number_used_since_the_update_never_goes_to_another_person(tmp_path):
+    newer, older = tmp_path / "newer.db", tmp_path / "older.db"
+    _staff(older, (1, 1, 1, "a@example.invalid"), (2, 1, 0, "b@example.invalid"))
+    with closing(homecare_store.connect(older, NEW)) as db, homecare_store.transaction(db):
+        db.executemany("INSERT INTO staff_devices(device_key,owner_key,label,mode,staff_id,changed_at)"
+                       " VALUES(?,?,'synthetic','personal',?,1)", [("a" * 64, "f" * 64, 1), ("b" * 64, "f" * 64, 2)])
+    _enter(older, 100.0)
+    shutil.copy(older, newer)
+    _staff(newer, (3, 1, 1, "c@example.invalid"))
+    with closing(homecare_store.connect(newer, NEW)) as db, homecare_store.transaction(db):
+        db.execute("UPDATE staff SET name='合成の新人' WHERE staff_id=3")
+        db.execute("UPDATE staff SET active=0 WHERE staff_id=2")
+        db.execute("UPDATE staff_devices SET staff_id=3,changed_at=2 WHERE device_key=?", ("a" * 64,))
+        db.execute("UPDATE staff_devices SET owner_key=?,changed_at=2 WHERE device_key=?", ("e" * 64, "b" * 64))
+    last = local_backup.last_homecare_entry(str(older))
+    update_homecare._carry_access_ends(str(older), str(newer))
+    assert _roles(older) == [(1, 1, 1, "a@example.invalid"), (2, 0, 0, "b@example.invalid"), (3, 0, 0, None)]
+    assert local_backup.last_homecare_entry(str(older)) == last
+    with closing(homecare_store.connect(older, NEW)) as db, homecare_store.transaction(db):
+        assert db.execute("SELECT name FROM staff WHERE staff_id=3").fetchone()[0] == "合成の新人"
+        assert [tuple(row) for row in db.execute("SELECT mode,staff_id FROM staff_devices")] == [("revoked", None)] * 2
+        assert db.execute("INSERT INTO staff(name,tailscale_login,created_at,updated_at)"
+                          " VALUES('合成の別人','c@example.invalid',3,3)").lastrowid == 4
+
+
+def test_a_copy_without_any_staff_still_accepts_its_first_administrator(tmp_path):
+    newer, older = tmp_path / "newer.db", tmp_path / "older.db"
+    _staff(older)
+    _staff(newer, (1, 1, 1, "a@example.invalid"))
+    update_homecare._carry_access_ends(str(older), str(newer))
+    assert _roles(older) == []
+    with closing(homecare_store.connect(older, NEW)) as db:
+        assert homecare_sessions.issue_enrollment(db, first_admin=True)
+
+
+def test_what_is_entered_until_the_care_board_stops_is_part_of_the_agreement(world, updater, monkeypatch):
+    patch_updater(monkeypatch, "quiesce", lambda: _enter(world.ledger, 400.0))
+    journaled, run = [], update_homecare.restore
+    monkeypatch.setattr(update_homecare, "restore", lambda *args: (
+        journaled.append(world.state()["applying"]["homecare_loss"]), run(*args))[1])
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
+    assert journaled == [3] and world.at() == world.prev and _count(world.ledger) == 1
+    assert "更新後の操作3件" in world.notices[-1] and _count(_set_aside(world)[0]) == 4
+
+
+@pytest.mark.parametrize("why", ["entered later", "uncounted", "unexpected"])
+def test_a_rollback_that_fails_after_the_stop_starts_everything_again(world, updater, monkeypatch, why):
+    started = []
+    patch_updater(monkeypatch, "restart_agents", lambda **_k: started.append(True) or [])
+    if why == "entered later":
+        count = update_homecare.count_loss
+        monkeypatch.setattr(update_homecare, "count_loss", lambda entry: (count(entry), _enter(world.ledger, 400.0))[0])
+    else:
+        error = update_homecare.UpdateError("synthetic") if why == "uncounted" else OSError("synthetic")
+        monkeypatch.setattr(update_homecare, "count_loss", lambda _entry: (_ for _ in ()).throw(error))
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    detail = world.state()["executed"]["rb-1"]["detail"]
+    assert ("homecare_loss_not_accepted" if why == "entered later" else "synthetic") in detail
+    assert started == [True] and world.at() == world.head and not _set_aside(world)
+    assert _count(world.ledger) == (4 if why == "entered later" else 3)
+
+
+def test_a_copy_that_would_leave_no_administrator_is_not_used(tmp_path):
+    newer, older = tmp_path / "newer.db", tmp_path / "older.db"
+    _staff(older, (1, 1, 1, None))
+    _staff(newer, (1, 1, 0, None), (2, 1, 1, None))
+    with pytest.raises(RuntimeError, match="homecare_no_administrator_left"):
+        update_homecare._carry_access_ends(str(older), str(newer))
+    assert _roles(older) == [(1, 1, 1, None)]
+
+
+def test_a_resumed_update_finishes_without_a_copy_it_cannot_take(world, updater, monkeypatch):
+    def full():
+        raise local_backup.MaintenanceError("backup_disk_low")
+    monkeypatch.setattr(local_backup, "preupdate_homecare_backup", full)
+    updater.journal_store.save_state(updater.STATE_PATH, {
+        **updater.journal_store.default_state(), "stages": [{"stage": "post_merge", "at": 1.0}],
+        "applying": {"tag": "v1.1.0", "sha": world.head, "prev_sha": world.prev, "at": 1.0}})
+    patch_updater(monkeypatch, "_postcheck", lambda *_a: [])
+    assert updater.recover_interrupted() == 0
+    assert world.state()["applied"][-1]["homecare_backup"] is None and world.state()["applying"] is None
+    assert any("在宅台帳の更新前のコピーを残せませんでした" in text for text in world.notices)
+
+
+def test_a_missing_attachment_refuses_the_rollback_before_anything_stops(world, monkeypatch):
+    monkeypatch.setattr(local_backup, "homecare_file_rows", lambda *_a, **_k: [("0" * 64, 3)])
+    assert update_homecare.plan_restore(world.entry)["error"].startswith("homecare_backup_files_failed")
+    store = world.data / "homecare_files"
+    store.mkdir(mode=0o700)
+    (store / ("0" * 64)).write_bytes(b"abc")
+    assert update_homecare.plan_restore(world.entry)["error"] is None

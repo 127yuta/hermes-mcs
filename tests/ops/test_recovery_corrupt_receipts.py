@@ -3,6 +3,7 @@ import json
 import sqlite3
 
 import mcs_update
+import mcs_util
 import restore_evidence
 from functools import partial
 import pytest
@@ -19,7 +20,7 @@ def test_deep_corrupt_receipt_preserves_bound_consent(
     path = tmp_path / "ledger.db"
     con = _receipts_db(path)
     if has_bound_consent:
-        receipt = {"cmd": "ops.restore_approve", "scheduled": True, **report}
+        receipt = {"cmd": "ops.restore_approve", "scheduled": True, "actor": "synthetic-operator", "origin": "terminal", **report}
         con.execute(
             "INSERT INTO command_receipts(command_id,outcome,receipt_json,"
             "processed_at) VALUES(?,?,?,?)",
@@ -40,10 +41,11 @@ def test_deep_corrupt_receipt_preserves_bound_consent(
 
 _REPORT = {"report_id": "synthetic-report", "backup_sha256": "a" * 64,
            "backup_schema": 1}
-_BOUND = {"cmd": "ops.restore_approve", "scheduled": True, **_REPORT}
+_BOUND = {"cmd": "ops.restore_approve", "scheduled": True, "actor": "synthetic-operator", "origin": "terminal", **_REPORT}
 
 
 def _consent(tmp_path, monkeypatch, scanner, rows):
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda: {})
     path = tmp_path / "ledger.db"
     con = _receipts_db(path)
     for n, (cid, raw) in enumerate(rows, 1):
@@ -55,11 +57,21 @@ def _consent(tmp_path, monkeypatch, scanner, rows):
     module = restore_evidence if scanner == "update" else _load()
     if scanner != "update":
         patch_lifecycle_lookup(monkeypatch, module, "LEDGER", str(path))
+        patch_lifecycle_lookup(monkeypatch, module, "DATA", str(tmp_path / "data"))
     read = partial(module.find_restore_consent, live_path=str(path)) if scanner == "update" else module._consent_for
     return read(_REPORT)
 
 
 _INVALID = {
+    "legacy_unregistered_chat": json.dumps({**{k: v for k, v in _BOUND.items() if k != "origin"},
+                                            "actor": "discord:42"}),
+    "developer_with_terminal_actor": json.dumps({**_BOUND, "origin": "developer"}),
+    "null_origin": json.dumps({**_BOUND, "origin": None}),
+    "unknown_origin": json.dumps({**_BOUND, "origin": "other"}),
+    "missing_actor": json.dumps({k: v for k, v in _BOUND.items() if k != "actor"}),
+    "blank_actor": json.dumps({**_BOUND, "actor": " "}),
+    **{f"terminal_{transport}": json.dumps({**_BOUND, "actor": transport + ":42"})
+       for transport in ("discord", "slack", "lineworks", "tailscale", "staff")},
     "error_set": json.dumps({**_BOUND, "error": "denied"}),
     "command_id_mismatch": json.dumps({**_BOUND, "command_id": "other"}),
     "outcome_rejected": json.dumps({**_BOUND, "outcome": "rejected"}),
@@ -90,7 +102,7 @@ def test_newer_invalid_row_never_masks_or_replaces_a_bound_consent(
 
 
 @pytest.mark.parametrize("scanner", ["update", "watchdog"])
-def test_historical_receipt_with_matching_command_id_still_counts(
+def test_terminal_receipt_with_matching_command_id_still_counts(
         tmp_path, monkeypatch, scanner):
     raw = json.dumps({**_BOUND, "command_id": "cid-7", "outcome": "applied",
                       "error": None, "reason": "synthetic"})

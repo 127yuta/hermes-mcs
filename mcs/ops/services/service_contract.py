@@ -35,6 +35,9 @@ LINEWORKS_LABEL = "ai.mcs.lineworks"
 LINEWORKS_UNIT = "hermes-mcs-lineworks.service"
 
 REMOTE_ACCESS_LABEL = "ai.mcs.local-chat"
+# Set while an update is not yet recorded as applied: nothing starts the care board, so nobody can
+# enter a record that returning to the previous version would lose.
+CARE_BOARD_HOLD_ENV = "MCS_UPDATE_HOLDS_CARE_BOARD"
 
 SDC_LABEL = "local.mcs-sdc"
 

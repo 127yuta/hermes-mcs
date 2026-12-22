@@ -49,9 +49,9 @@ def staff_actor(handler):
     return f"homecare:{handler.user['staff_id']}"
 
 
-def signed_command_error(handler, body, commands):
+def signed_command_error(handler, body, commands, *, actor=None):
     """The fixed error of a confirmation body that is not an unchanged preview of one of ``commands``
-    by this staff member, else None.  Each operation adds its own payload checks after this one."""
+    by this staff member (or ``actor``), else None.  Each operation adds its own payload checks after this one."""
     if not isinstance(body, dict) or set(body) != {"payload", "payload_hash"} or not isinstance(body["payload"], dict):
         return "bad_confirmation"
     payload, supplied = body["payload"], body["payload_hash"]
@@ -59,7 +59,7 @@ def signed_command_error(handler, body, commands):
         return "payload_hash_mismatch"
     if not isinstance(payload.get("cmd"), str) or payload["cmd"] not in commands:
         return "invalid_command"
-    if payload.get("actor") != staff_actor(handler):
+    if payload.get("actor") != (actor or staff_actor(handler)):
         return "actor_mismatch"
     return None
 

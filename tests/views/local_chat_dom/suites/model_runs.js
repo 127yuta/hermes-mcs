@@ -1,0 +1,401 @@
+"use strict";
+// ローカルAI: choosing, confirming, following, stopping and recovering a comparison, and its result.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {Element, document, timers, sandbox, content, find, findAll, button, settle, runTimers, reply, lostAnswers} = require("../runtime");
+const {residentSession} = require("../resident_support");
+const {collected} = require("../registry");
+
+const MARKUP = "<img src=x onerror=alert(1)>";
+const TEXTS = {
+  codes: {plan_changed: "モデルか設定が変わりました。選び直してください", llm_run_cancelled: "比較を中止しました",
+    llm_run_publish_failed: "結果をまとめて保存できませんでした。空き容量を確かめてください。測定記録が壊れているときは、新しい計画で測り直してください",
+    llm_run_scoring_changed: "判定できません。測り直してください", llm_run_history_failed: "履歴に追加できませんでした", candidate_changed: "候補が変わりました。"},
+  decisions: {keep: "現行維持", recommend: "推薦", review: "要確認", none: "推薦なし", equal: "同等"},
+  decision_reasons: {faster_with_quality: "基準を満たし、処理時間が短いためです", candidate_review_pending: "人が確認する項目が残っています"},
+  model_reasons: {review_pending: "人が確認する項目が残っています"},
+  standings: {measured: "測定済み", unmeasured: "未測定"}, outdated: {model_changed: "候補が変更されました"},
+  tasks: {extraction: "抽出", summary: "要約"},
+};
+const model = (key, extra = {}) => ({candidate: `c-${key.repeat(20)}`, key, name: `架空 ${key}`, quantization: "SQ-6", revision: "r1",
+  short: key.repeat(12), current: false, reason: null, standing: {state: "unmeasured", run: null, recorded: null}, ...extra});
+const ORIGIN = model("a", {current: true}), B = model("b"), NEW = model("c", {name: MARKUP});
+const run = (extra = {}) => ({run: "1-run", updated: 1800000000, phase: "measuring", outcome: null, code: null, restored: null, position: 1, candidates: 3,
+  condition: "long", condition_done: 18, condition_planned: 40, done: 100, planned: 633, transition: null, published: null, history: null,
+  interrupted: false, cancel_requested: false, models: [ORIGIN, B, NEW].map(({name, quantization, revision}) => ({name, quantization, revision})), ...extra});
+const idle = (extra = {}) => ({state: "idle", run: null, recovery: null, blocked: null, enabled: true, result: null, older: [], texts: TEXTS, ...extra});
+const running = (extra = {}) => ({state: "running", run: run(extra), recovery: null, blocked: null, enabled: true, texts: TEXTS});
+const plan = {ok: true, run: "1-run", plan: "p-1", order: [ORIGIN, B, NEW].map(row => ({...row, config_only: false})), left_out: [],
+  volumes: [{roles: ["home", "models"], existing: 1, required_free: 5368709120, free: 107374182400}],
+  memory: {ram: 34359738368, pressure: 1, swap: 0}, cases: null, update: "morning"};
+const MISSING = {missing: "not_reported"}, half = {median: 5, p95: MISSING}, times = {all: {median: 5, p95: 6}, short: {first: half, repeat: half}, long: {first: half, repeat: half}};
+const measured = (row, position, state) => ({position, name: row.name, quantization: row.quantization, revision: row.revision, short: row.short, status: "measured",
+  counts: {planned: 75, completed: 75, failed: 0, truncated: 0, unsupported: 0, not_run: 0}, times, speed: {prompt: MISSING, generation: 200},
+  seconds: {start_to_ready: 5, first_response: 2, stop_to_release: MISSING}, process: {rss_peak_bytes: MISSING}, host: {pressure_max: 1, swap_growth_bytes: 0, disk_free_min_bytes: MISSING},
+  critical: 0, tasks: Object.fromEntries(["extraction", "summary"].map(task => [task, {planned: 20, passed: 20, failed: 0, review: state === "review" ? 2 : 0, invalid: 0, state,
+    reasons: state === "review" ? ["review_pending"] : [], difference: position ? {attempts: 60, seconds: -300, ratio: -0.5, worse: 0, better: 1} : null}]))});
+const RESULT = {run: "1-run", recorded: 1800000000, models: [measured(ORIGIN, 0, "eligible"), measured(B, 1, "eligible"), measured(NEW, 2, "review")],
+  decisions: {extraction: {decision: "recommend", reason: "faster_with_quality", positions: [1], pending: []},
+    summary: {decision: "review", reason: "candidate_review_pending", positions: [], pending: [2]}}};
+const DONE = {phase: "finished", outcome: "completed", restored: true, published: "result", history: "saved"};
+
+// One open screen. ``server`` is what the next requests are answered with; every sent body is kept.
+async function screen(check, state = idle()) {
+  const prior = {api: sandbox.api, fetch: sandbox.fetch, panel: sandbox.loadModelPanel}, active = document.activeElement;
+  const server = {state, found: {candidates: [ORIGIN, B], baseline_reason: null, definitions_broken: false, outdated: [], unchecked: []},
+    plan, answer: () => reply({ok: true}, true, 202), posted: [], panels: 0};
+  residentSession();
+  sandbox.api = async path => {
+    assert.equal(path, "ops/model.runs");
+    if (server.state instanceof Error) throw server.state;
+    return server.state;
+  };
+  sandbox.fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    server.posted.push([url, body]);
+    if (server.wait) await server.wait;
+    if (body.action === "inspect") {
+      if (server.found instanceof Error) throw server.found;
+      return reply({ok: true, result: server.state.result?.run ?? null, ...server.found});
+    }
+    return body.action === "plan" ? (server.plan.error ? reply(server.plan, false, 409) : reply(server.plan)) : server.answer(body);
+  };
+  sandbox.loadModelPanel = async () => {server.panels++;};
+  const page = {host: new Element("div"), current: true};
+  const open = async () => {
+    page.host = new Element("div");
+    document.activeElement = null;
+    timers.splice(0);
+    await vm.runInContext("mountLocalAI", sandbox)(page.host, () => page.current);
+    await settle();
+  };
+  try {
+    await open();
+    await check({server, page, open, text: () => content(page.host), press: async label => {button(page.host, label).click(); await settle();},
+      sent: action => server.posted.filter(([, body]) => body.action === action).map(([, body]) => body),
+      choose: id => {const box = find(page.host, node => node.dataset?.candidate === id); box.checked = true; box.onchange();},
+      heading: () => page.host.querySelector("h3")});
+  } finally {
+    page.current = false;
+    timers.splice(0);
+    Object.assign(sandbox, {api: prior.api, fetch: prior.fetch, loadModelPanel: prior.panel});
+    document.activeElement = active;
+  }
+}
+
+const checkChooseConfirmFollowRead = () => screen(async ({server, page, open, text, press, sent, choose, heading}) => {
+  assert.equal(button(page.host, "内容を確認する").disabled, true, "nothing chosen, nothing to confirm");
+  const boxes = findAll(page.host, node => node.type === "checkbox");
+  assert.deepEqual(boxes.map(box => [box.checked, box.disabled]), [[true, true], [false, false]], "the current model is always measured");
+  // A model registered while the screen is open, with a name no program knows.
+  server.found = {...server.found, candidates: [ORIGIN, B, NEW]};
+  choose(B.candidate);
+  await press("登録モデルを再検査");
+  assert.match(text(), /確認し直しました/);
+  assert.equal(document.activeElement, page.host.querySelector(".model-run-again"), "the keyboard stays on the button");
+  assert.ok(text().includes(MARKUP), "a name is text");
+  assert.equal(page.host.querySelector("img"), null);
+  assert.equal(find(page.host, node => node.dataset?.candidate === B.candidate).checked, true, "an unchanged choice is kept");
+  choose(NEW.candidate);
+  assert.equal(sent("start").length + sent("plan").length, 0, "choosing starts nothing");
+  await press("内容を確認する");
+  assert.deepEqual(sent("plan"), [{action: "plan", candidates: [B.candidate, NEW.candidate]}]);
+  assert.equal(document.activeElement.textContent, "内容を確認する");
+  assert.equal(document.activeElement.tagName, "h4");
+  const order = page.host.querySelector(".model-run-order");
+  assert.equal(order.children.length, 3);
+  for (const part of [/100\.00 GiB（必要 5\.00 GiB）/, /32\.00 GiB/, /添付の読み取りを保留/, /元のモデルに戻ります/, /開始後に表示/, /朝5時から7時/, /識別子 bbbbbbbbbbbb/]) assert.match(text(), part);
+  await runTimers();
+  assert.ok(button(page.host, "比較を開始"), "an update of the state leaves the confirmation open");
+  assert.equal(sent("start").length, 0);
+  // Two taps are one start.
+  const go = button(page.host, "比較を開始");
+  server.answer = () => {server.state = running(); return reply({ok: true, run: "1-run"}, true, 202);};
+  go.click();
+  if (!go.disabled) go.click();
+  await settle();
+  assert.deepEqual(sent("start"), [{action: "start", run: "1-run", plan: "p-1"}]);
+  assert.equal(document.activeElement, heading());
+  assert.equal(heading().textContent, "モデルを比較しています");
+  for (const part of [/候補 1\/2・架空 b　SQ-6・長文 18\/40件/, /全体 100\/633件/, /通常のAI処理: 保留中/]) assert.match(text(), part);
+  assert.equal(page.host.children[1].hidden, true, "no other model operation while it runs");
+  // The same nodes are updated: the reader's place and focus stay.
+  const stop = button(page.host, "中止して元のモデルに戻す");
+  stop.focus();
+  server.state = running({condition_done: 19, done: 101});
+  await runTimers();
+  assert.match(text(), /長文 19\/40件/);
+  assert.equal(document.activeElement, stop);
+  // Closing the screen or restarting the server changes nothing.
+  await open();
+  assert.match(text(), /全体 101\/633件/);
+  server.state = new Error("synthetic");
+  await runTimers();
+  assert.match(text(), /処理は続いています/);
+  server.state = idle({run: run(DONE), result: RESULT, older: [{run: "0-old", recorded: 1700000000, models: [{position: 0, name: "以前のモデル", short: "abc"}],
+    decisions: {extraction: {decision: "keep", reason: "x", positions: []}}}]});
+  await runTimers();
+  for (const part of [/推薦: 抽出は 架空 b　SQ-6。要約は、人の確認が必要です。使うモデルは変わりません。/, /通常のAI処理は再開しています/, /−?-?50\.0%/, /60件の合計/,
+    /人の確認が残る候補/, /未計測/, /以前の比較（1件）/, /以前のモデル/]) assert.match(text(), part);
+  assert.equal(page.host.children[1].hidden, false);
+  assert.equal(page.host.querySelector("img"), null);
+  assert.ok(!findAll(page.host, node => node.tagName === "button").some(node => /採用|削除|ダウンロード/.test(node.textContent)));
+  const cell = page.host.querySelector(".model-run-table").querySelectorAll("td")[0];
+  assert.ok(cell.dataset.label, "a narrow screen names each value");
+  assert.ok(server.posted.every(([, body]) => ["inspect", "plan", "start"].includes(body.action)));
+});
+
+const checkUnusableCandidates = () => screen(async ({server, page, text, press}) => {
+  server.found = {...server.found, baseline_reason: "baseline_unverified", definitions_broken: true, outdated: ["model_changed"],
+    candidates: [B, model("d", {reason: "登録したファイルが見つかりません。", standing: null})]};
+  await press("登録モデルを再検査");
+  assert.match(text(), /登録したファイルが見つかりません。/);
+  assert.match(text(), /candidates\.json/);
+  assert.match(page.host.querySelector(".stale-band").textContent, /いまの推薦としては使えません。候補が変更されました。もう一度比べて/);
+  const [first, second] = findAll(page.host, node => node.type === "checkbox");
+  assert.deepEqual([first.disabled, second.disabled], [false, true]);
+  first.checked = true; first.onchange();
+  assert.equal(button(page.host, "内容を確認する").disabled, true, "without the current model nothing can be compared");
+}, idle({run: run(DONE), result: RESULT}));
+
+const checkUncheckedResult = () => screen(async ({server, page, text, press}) => {
+  const band = () => page.host.querySelector(".stale-band");
+  assert.equal(band().hidden, true, "everything was compared and nothing had changed");
+  server.found = {...server.found, unchecked: ["baseline_changed"]};
+  await press("登録モデルを再検査");
+  assert.equal(band().hidden, false, "what could not be checked is not shown as current");
+  assert.match(band().textContent, /確認できませんでした/);
+  server.found = {...server.found, outdated: ["model_changed"]};
+  await press("登録モデルを再検査");
+  assert.match(band().textContent, /候補が変更されました/);
+}, idle({run: run(DONE), result: RESULT}));
+
+const checkResultDuringInspection = () => screen(async ({server, page, press, text}) => {
+  const band = () => page.host.querySelector(".stale-band");
+  assert.equal(band().hidden, true);
+  server.found = {...server.found, result: "2-run"};
+  await press("登録モデルを再検査");
+  assert.equal(band().hidden, false, "inspecting another report cannot validate the one on screen");
+  server.state = idle({run: run({...DONE, run: "2-run"}), result: {...RESULT, run: "2-run"}});
+  await runTimers();
+  assert.equal(band().hidden, true, "a matching inspection can validate the replacement");
+  server.found = new Error("synthetic");
+  await press("登録モデルを再検査");
+  assert.equal(band().hidden, false, "a failed inspection does not leave the old all-clear in effect");
+  assert.match(text(), /登録したモデルを確認できません/);
+}, idle({run: run(DONE), result: RESULT}));
+
+const checkSwitchedModel = () => screen(async ({server, page, text, choose, press, sent}) => {
+  const band = () => page.host.querySelector(".stale-band");
+  assert.equal(band().hidden, true);
+  choose(B.candidate);
+  await press("内容を確認する");
+  await runTimers();
+  assert.ok(button(page.host, "比較を開始"), "the same model leaves the confirmation open");
+  // The panel saw its switch end between two questions for the state, so both answers say idle.
+  const asked = sent("inspect").length;
+  let answer;
+  server.wait = new Promise(resolve => {answer = resolve;});
+  server.state = {...server.state, selected: "inkling"};
+  server.found = {...server.found, outdated: ["model_changed"]};
+  page.host.children[1].jobEnded();
+  await settle();
+  assert.equal(band().hidden, false, "unconfirmed until it is checked again");
+  assert.match(band().textContent, /確認していません/);
+  answer();
+  server.wait = null;
+  await settle();
+  assert.equal(sent("inspect").length, asked + 1);
+  assert.match(band().textContent, /いまの推薦としては使えません/);
+  assert.equal(find(page.host, node => node.dataset?.candidate === B.candidate).checked, true, "the choice is kept");
+  // A switch from the terminal or another tab is seen with the next question.
+  server.state = {...server.state, selected: "qwen"};
+  server.found = {...server.found, outdated: []};
+  await runTimers();
+  assert.equal(sent("inspect").length, asked + 2);
+  assert.equal(band().hidden, true);
+  await runTimers();
+  assert.equal(sent("inspect").length, asked + 2, "once for each switch");
+}, idle({run: run(DONE), result: RESULT, selected: "qwen"}));
+
+// The harness clicks disabled buttons too, so the attribute is what is checked.
+const checkOneRequestAtATime = () => screen(async ({server, page, choose}) => {
+  const box = () => find(page.host, node => node.dataset?.candidate === B.candidate);
+  const states = () => [button(page.host, "内容を確認する").disabled, button(page.host, "登録モデルを再検査").disabled, box().disabled];
+  choose(B.candidate);
+  assert.deepEqual(states(), [false, false, false]);
+  for (const label of ["登録モデルを再検査", "内容を確認する"]) {
+    let answer;
+    server.wait = new Promise(resolve => {answer = resolve;});
+    server.plan = {error: "candidate_changed"};
+    button(page.host, label).click();
+    await settle();
+    assert.deepEqual(states(), [true, true, true], label);
+    answer();
+    server.wait = null;
+    await settle();
+    assert.deepEqual(states(), [false, false, false], `${label}: after the answer`);
+    assert.equal(box().checked, true);
+  }
+});
+
+const checkWhatADecisionSays = () => {
+  const said = (extraction, summary) => vm.runInContext("modelRunRecommendation", sandbox)({texts: TEXTS},
+    {...RESULT, decisions: {extraction: {positions: [], pending: [], ...extraction}, summary: {positions: [], pending: [], ...summary}}});
+  const keep = {decision: "keep", reason: "current_fastest"}, equal = {decision: "equal", reason: "within_margin", positions: [1]};
+  const unranked = {decision: "review", reason: "candidate_unranked"};
+  assert.match(said(keep, keep), /現行のモデルより速い候補はありません。/);
+  assert.match(said(keep, keep), /基準を満たした候補/);
+  assert.match(said(equal, keep), /基準を満たした候補/);
+  assert.match(said(equal, keep), /5%を超えて速い候補はありません。/);
+  assert.doesNotMatch(said(equal, keep), /モデルより速い候補はありません/);
+  assert.match(said(unranked, keep), /抽出は、まだ判定できていません。/);
+  assert.doesNotMatch(said(unranked, keep), /人の確認/);
+  assert.match(said({...unranked, pending: [2]}, keep), /抽出は、人の確認が必要です。/);
+  assert.match(said(unranked, {decision: "review", reason: "baseline_review_pending"}), /要約は、人の確認が必要です。抽出は、まだ判定できていません。/);
+};
+
+const checkRefusedAndUnknownStart = () => screen(async ({server, page, text, press, sent, choose}) => {
+  choose(B.candidate);
+  server.plan = {error: "candidate_changed"};
+  await press("内容を確認する");
+  assert.match(text(), /候補が変わりました。/);
+  server.plan = plan;
+  await press("内容を確認する");
+  for (const lost of lostAnswers()) {
+    server.answer = lost;
+    await press("比較を開始");
+    assert.match(text(), /二重には始まりません/);
+    assert.equal(button(page.host, "比較を開始").disabled, false);
+  }
+  assert.equal(new Set(sent("start").map(body => JSON.stringify(body))).size, 1, "always the same run");
+  server.answer = () => reply({error: "plan_changed"}, false, 409);
+  await press("比較を開始");
+  assert.match(text(), /選び直してください。/);
+  assert.equal(button(page.host, "比較を開始").disabled, true);
+  await press("選び直す");
+  assert.ok(button(page.host, "登録モデルを再検査"));
+  assert.equal(document.activeElement, page.host.querySelector("h3"));
+  // The answer was lost although the start had arrived: the state tells it.
+  choose(B.candidate);
+  await press("内容を確認する");
+  server.answer = async () => {server.state = running(); throw new TypeError("Failed to fetch");};
+  await press("比較を開始");
+  assert.match(text(), /全体 100\/633件/);
+});
+
+const checkStopWhileReleasing = () => screen(async ({server, page, text, sent}) => {
+  assert.match(text(), /メモリが空くのを待っています/);
+  assert.equal(button(page.host, "元のモデルに復旧"), null, "a change of model is not a failed way back");
+  server.answer = () => {server.state = running({phase: "switching", transition: "releasing", cancel_requested: true}); return reply({ok: true}, true, 202);};
+  const stop = button(page.host, "中止して元のモデルに戻す");
+  stop.click(); stop.click();
+  await settle();
+  stop.click();
+  await settle();
+  assert.deepEqual(sent("cancel"), [{action: "cancel", run: "1-run"}]);
+  assert.match(text(), /中止を受け付けました/);
+  server.state = idle({run: run({phase: "finished", outcome: "stopped", code: "llm_run_cancelled", restored: true})});
+  await runTimers();
+  assert.match(text(), /比較を中止しました。終わった測定 100件 \/ 予定 633件/);
+  assert.match(text(), /通常のAI処理は再開しています/);
+}, running({phase: "switching", transition: "releasing"}));
+
+const checkRecoveryAgain = () => screen(async ({server, page, text, press, heading}) => {
+  assert.equal(heading().textContent, "元のモデルへの復旧が必要です");
+  assert.equal(button(page.host, "比較を開始"), null);
+  await press("元のモデルに復旧");
+  assert.deepEqual(server.posted, [["api/ops/model.switch", {target: "recover", confirm: true}]]);
+  server.state = {...server.state, state: "recovering"};
+  await runTimers();
+  assert.equal(heading().textContent, "元のモデルに復旧しています");
+  assert.equal(button(page.host, "元のモデルに復旧"), null);
+  server.state = {...server.state, state: "recovery", recovery: {failed: true, reason: "llm_origin_changed"}};
+  await runTimers();
+  assert.match(text(), /元に戻してから、もう一度復旧してください/);
+  assert.match(text(), /--use-qwen --confirm-human --reason/);
+  await press("元のモデルに復旧");
+  assert.equal(server.posted.length, 2);
+  server.state = idle({run: run({phase: "finished", outcome: "unrestored", restored: false})});
+  await runTimers();
+  assert.match(text(), /その後に復旧しました/);
+  assert.ok(button(page.host, "登録モデルを再検査"));
+}, {...idle(), state: "recovery", enabled: false, run: run({phase: "switching", interrupted: true, recovery_required: true})});
+
+const checkReasonOfAComparisonThatCouldNotReturn = () => screen(async ({server, page, text, open, press}) => {
+  assert.match(text(), /元に戻してから、もう一度復旧してください/);
+  assert.match(text(), /--use-qwen --confirm-human --reason/);
+  assert.ok(button(page.host, "元のモデルに復旧"));
+  // The latest attempt tells more than the comparison did.
+  const left = server.state;
+  server.state = {...left, recovery: {failed: true, reason: "llm_release_timeout"}};
+  await runTimers();
+  assert.match(text(), /時間を置いて復旧してください/);
+  assert.doesNotMatch(text(), /--use-qwen/);
+  await press("元のモデルに復旧");
+  server.state = {...left, state: "recovering"};
+  await runTimers();
+  assert.doesNotMatch(text(), /llm_switch\.py/, "no command beside a recovery at work");
+  // A code that is not about the way back is not given as its reason.
+  server.state = {...left, run: {...left.run, code: "llm_run_cancelled"}};
+  await open();
+  assert.match(text(), /戻ったことを確認できませんでした/);
+  assert.doesNotMatch(text(), /比較を中止しました/);
+  // The record belongs to another run.
+  server.state = {...left, run: {...left.run, recovery_required: false}};
+  await open();
+  assert.match(text(), /比較が途中で止まりました/);
+  assert.doesNotMatch(text(), /llm_switch\.py/);
+}, {...idle(), state: "recovery", run: run({phase: "finished", outcome: "unrestored", code: "llm_origin_changed", restored: false, recovery_required: true})});
+
+const checkAnotherProcessBegins = () => screen(async ({server, page, text}) => {
+  const before = server.panels;
+  server.state = idle({state: "busy"});
+  await runTimers();
+  assert.match(text(), /ほかのモデル操作が進行中です/);
+  assert.equal(server.panels, before + 1, "the panel takes back its operations");
+  assert.equal(page.host.children[1].hidden, false);
+  await runTimers();
+  assert.equal(server.panels, before + 1, "once");
+});
+
+const checkResultKeptApartFromHistory = () => screen(async ({server, text, open}) => {
+  assert.match(text(), /履歴に追加できませんでした。/);
+  assert.doesNotMatch(text(), /測り直してください/);
+  assert.match(text(), /series --publish 1-run/);
+  assert.match(text(), /通常のAI処理は再開しています/);
+  assert.match(text(), /推薦: 抽出は/);
+  server.state = idle({run: run({...DONE, run: "2-run", published: null}), result: RESULT});
+  await open();
+  assert.match(text(), /結果をまとめて保存できませんでした/);
+  assert.match(text(), /測定記録が壊れているときは、新しい計画で測り直してください。/);
+  assert.match(text(), /空き容量/);
+  assert.match(text(), /series --publish 2-run/);
+  assert.match(text(), /それより前に最後まで測ったもの/);
+  server.state = idle({run: run({...DONE, run: "3-run", published: null, publish_code: "llm_run_scoring_changed"}), result: RESULT});
+  await open();
+  assert.match(text(), /測り直してください。/);
+  assert.doesNotMatch(text(), /--publish/, "saving again cannot help");
+}, idle({run: run({...DONE, history: "failed"}), result: RESULT}));
+
+const checkClosedToOthers = () => screen(async ({server, text}) => {
+  assert.match(text(), /モデルの比較は無効です/);
+  assert.equal(server.posted.length, 0, "without permission nothing is inspected");
+  assert.match(text(), /当てはまるかは、確認していません/);
+}, idle({enabled: false, result: RESULT}));
+
+module.exports = [
+  collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
+  collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),
+  collected("ローカルAI: 確認できなかった結果", checkUncheckedResult),
+  collected("ローカルAI: 再検査中の結果の入れ替わりと通信失敗", checkResultDuringInspection),
+  collected("ローカルAI: 切替後の結果の再照合", checkSwitchedModel),
+  collected("ローカルAI: 再検査と計画を重ねない", checkOneRequestAtATime),
+  collected("ローカルAI: 推薦の一文", checkWhatADecisionSays),
+  collected("ローカルAI: 開始の拒否と通信不明", checkRefusedAndUnknownStart),
+  collected("ローカルAI: 解放待ちの中止と連打", checkStopWhileReleasing),
+  collected("ローカルAI: 復帰失敗からの再復旧", checkRecoveryAgain),
+  collected("ローカルAI: 比較の終わりに戻せなかった理由", checkReasonOfAComparisonThatCouldNotReturn),
+  collected("ローカルAI: 別のプロセスの操作が始まったとき", checkAnotherProcessBegins),
+  collected("ローカルAI: 結果の保存と履歴の失敗", checkResultKeptApartFromHistory),
+  collected("ローカルAI: 許可がないとき", checkClosedToOthers),
+];

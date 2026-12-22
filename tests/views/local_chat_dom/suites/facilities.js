@@ -1,7 +1,7 @@
 "use strict";
 // Facility rounds, the facility board and the settings history.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, realApi, content, button} = require("../runtime");
+const {Element, StubEvent, document, sandbox, realApi, content, button, settle, reply} = require("../runtime");
 const {direct} = require("../registry");
 
 // ---------- Facility rounds and the facility card (schedule.js roundCard, round_planner.js roundForm and facilities.js facilityCard) ----------
@@ -311,6 +311,7 @@ async function checkSettingsHistory() {
   } finally {sandbox.api = api;}
   await checkOfficeReloads();
   await checkMapDownloadSettings();
+  await checkMapDownloadPolling();
   await checkMapViewport();
 }
 
@@ -406,6 +407,59 @@ async function checkMapDownloadSettings() {
     await submit();
     assert.equal(posts.length, 1, "approval after changing screens must not submit the previous request");
   } finally {Object.assign(sandbox, saved); Object.assign(home, savedHome);}
+}
+
+// The status is read every 1.6 s during a download. Older rows stay open and only the stage is announced.
+async function checkMapDownloadPolling() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home};
+  const saved = {api: sandbox.api, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
+  const focused = document.activeElement, entry = id => ({update_id: id, status: "ready", started: 1766000000, finished: 1766000100,
+    radius: id, edition: "2026-12-18", bytes: 100});
+  const page = {revision: "v1", center: [135, 34], default_radius: 25, history: [entry(9), entry(8)], more: true,
+    job: {update_id: 10, status: "running", radius: 25, progress: {stage: "downloading", done: 10, size: 100}}};
+  const controls = new Map(["lat", "lon"].map(key => ["core.office." + key, {control: document.createElement("input")}]));
+  let poll = null, answerOlder = null;
+  const asked = [];
+  try {
+    Object.assign(home, {actor: 31, view: 1, resident: false});
+    sandbox.setTimeout = fn => {poll = fn; return 1;};
+    sandbox.clearTimeout = () => {};
+    sandbox.api = async (_route, params) => {
+      if (!params.before) return JSON.parse(JSON.stringify(page));
+      asked.push(params.before);
+      return new Promise(resolve => {answerOlder = resolve;});
+    };
+    const {box} = run("mapDownloadSettings")(() => true, controls);
+    await settle();
+    const rows = box.querySelector(".map-history-rows"), more = button(box, "さらに前の履歴を表示");
+    const status = box.querySelector(".map-download-state").querySelector("p");
+    const step = async () => {await poll(); await settle();};
+    assert.equal(status.textContent, "地域データをダウンロード中。");
+    assert.match(content(box), /25 km 10%/);
+    const reading = more.onclick();
+    page.job.progress.done = 40;
+    await step();
+    answerOlder({history: [entry(7)], more: true});
+    await reading;
+    assert.equal(rows.children.length, 3, "a poll that overtakes the older page does not discard it");
+    const older = rows.children[2];
+    assert.equal(document.activeElement, older);
+    page.job.progress.done = 50;
+    await step();
+    assert.equal(rows.children[2], older);
+    assert.equal(status.textContent, "地域データをダウンロード中。", "the share is not announced");
+    assert.match(content(box), /25 km 50%/);
+    const next = more.onclick();
+    assert.deepEqual(asked, [8, 7], "the next page continues after the last row shown");
+    page.history = [{...entry(9), status: "restored"}, entry(8)];
+    page.job.progress = {stage: "building", done: 0, size: 0};
+    await step();
+    answerOlder({history: [entry(6)], more: false});
+    await next;
+    assert.equal(rows.children.length, 2, "a changed first page starts over and refuses the earlier answer");
+    assert.equal(more.hidden, false);
+    assert.equal(status.textContent, "地図と道路を作成中。");
+  } finally {Object.assign(sandbox, saved); Object.assign(home, savedHome); document.activeElement = focused;}
 }
 
 async function checkOfficeReloads() {
@@ -772,8 +826,179 @@ async function checkFacilityBoard() {
   sandbox.api = realApi;
 }
 
+// ---------- Actual times entered while completing a round (schedule.js roundActualEditor), in the real review dialog ----------
+async function checkRoundActualTimes() {
+  const run = code => vm.runInContext(code, sandbox), proto = Element.prototype;
+  const names = ["showModal", "close", "setCustomValidity", "checkValidity"];
+  const previous = {proto: names.map(name => [name, Object.getOwnPropertyDescriptor(proto, name)]),
+    fetch: sandbox.fetch, observer: sandbox.ResizeObserver};
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.navLoaded = false');
+  proto.showModal = function() {this.open = true;};
+  proto.close = function() {this.open = false; this.onclose?.();};
+  proto.setCustomValidity = function(text) {this.validationMessage = text; this.validity = {customError: Boolean(text)};};
+  proto.checkValidity = function() {return !this.validity?.customError;};
+  sandbox.ResizeObserver = class {observe() {} disconnect() {}};
+  const sent = [];
+  const answer = (data, ok, status) => {
+    sandbox.fetch = async (url, options) => {sent.push({url, body: JSON.parse(options.body)}); return reply(data, ok, status);};
+  };
+  const visit = (id, patient, name) => ({visit_id: id, patient_id: patient, patient_name: name, kind: "pharmacy.home_visit",
+    status: "planned", room_label: String(200 + id), absence_kind: null});
+  const round = {round_id: 70, version: 3, visits_digest: "a".repeat(64), status: "planned", facility_id: 2, unit_id: 5,
+    round_date: "2026-11-24", staff_id: null, start_time: "10:00", facility_name: "見本ホーム", unit_name: "北棟", note: "",
+    visits: [visit(1, 11, "合成 花子"), visit(2, 12, "合成 太郎")]};
+  const open = card => {
+    const answered = button(card, "巡回を実施済みにする").onclick();
+    const dialog = document.body.querySelectorAll(".action-review").at(-1), form = dialog.querySelector("form");
+    const [first, second] = dialog.querySelectorAll(".round-actual").map(node => {
+      const input = name => node.querySelector(`[name="${name}"]`);
+      return {node, start: input("actual_start_time"), end: input("actual_end_time"), mark: input("actual_end_next_day")};
+    });
+    return {dialog, form, answered, first, second, submit: () => form.onsubmit({preventDefault() {}})};
+  };
+  const type = (input, value) => {input.value = value; input.dispatchEvent(new StubEvent("input", {bubbles: true}));};
+  const tickMark = input => {input.checked = true; input.dispatchEvent(new StubEvent("change", {bubbles: true}));};
+  const shown = ({start, end, mark}) => [start.value, end.value, Boolean(mark.checked)];
+  const kept = card => !card.querySelectorAll("p").find(node => node.textContent.startsWith("入力した実際の時刻")).hidden;
+  try {
+    const card = run("roundCard")(round);
+    assert.equal(kept(card), false);
+    let review = open(card);
+    assert.equal(review.dialog.querySelectorAll(".round-actual").length, 2, "each planned resident has its own times");
+    assert.match(content(review.first.node), /実際の時刻を入れる（任意）/);
+    // A wrong entry keeps the review open and says whose it is.
+    type(review.first.end, "10:20");
+    type(review.second.start, "23:40"); type(review.second.end, "00:25");
+    review.submit();
+    assert.equal(review.dialog.open, true);
+    assert.equal(sent.length, 0);
+    const problems = content(review.dialog.querySelector(".form-problems"));
+    assert.match(problems, /2か所[\s\S]*合成 花子：実際の終了を入れるときは[\s\S]*合成 太郎：[\s\S]*終了は翌日/);
+    type(review.first.start, "10:02");
+    tickMark(review.second.mark);
+    assert.match(content(review.second.node), /実際 23:40〜翌 00:25/, "a folded resident shows what was entered");
+    answer({error: "invalid_fields", fields: ["actual_end_time", "patient:12"]}, false);
+    review.submit();
+    assert.equal(review.dialog.open, false);
+    await review.answered;
+    assert.equal(sent.at(-1).url, "api/hc/round.complete");
+    assert.deepEqual([sent.at(-1).body.expected_version, sent.at(-1).body.expected_digest], [3, round.visits_digest]);
+    assert.deepEqual(sent.at(-1).body.actuals, [
+      {visit_id: 1, actual_start_time: "10:02", actual_end_time: "10:20", actual_end_next_day: 0},
+      {visit_id: 2, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1}]);
+    assert.match(content(card), /実際の時刻を確かめてください[\s\S]*（合成 太郎）/);
+    assert.equal(kept(card), true);
+    // A refusal keeps the entries on this card, and a stale round keeps them for the redrawn one.
+    review = open(card);
+    assert.deepEqual([shown(review.first), shown(review.second)], [["10:02", "10:20", false], ["23:40", "00:25", true]]);
+    answer({error: "version_conflict"}, false, 409);
+    review.submit(); await review.answered;
+    assert.match(content(card), /画面を読み直す/);
+    const redrawn = run("roundCard")({...round, version: 4});
+    assert.equal(kept(redrawn), true);
+    review = open(redrawn);
+    assert.deepEqual([shown(review.first), shown(review.second)], [["10:02", "10:20", false], ["23:40", "00:25", true]]);
+    // Another operator does not see them; going back does not drop them.
+    button(review.dialog, "戻る").onclick(); await review.answered;
+    assert.equal(kept(redrawn), true);
+    run("hc.actor = 2");
+    assert.equal(kept(run("roundCard")({...round, version: 4})), false);
+    run("hc.actor = 1");
+    review = open(redrawn);
+    type(review.first.start, ""); type(review.first.end, "");
+    answer({record: {}, warnings: [{code: "staff_unavailable", title: "合成会議", label: "会議"}]}, true);
+    review.submit(); await review.answered;
+    assert.equal(sent.at(-1).body.expected_version, 4);
+    assert.deepEqual(sent.at(-1).body.actuals.map(row => row.visit_id), [2], "only the residents with times are sent");
+    assert.equal(kept(redrawn), false, "a saved round leaves no draft");
+    assert.equal(run("roundActualDrafts.size"), 0);
+    // The answer can arrive after the card left the screen or the operator changed: only the sender's times are cleared.
+    for (const switched of [false, true]) {
+      if (switched) {
+        run("hc.actor = 2");
+        const other = open(run("roundCard")(round));
+        type(other.first.start, "11:11");
+        button(other.dialog, "戻る").onclick(); await other.answered;
+        run("hc.actor = 1");
+      }
+      const left = run("roundCard")(round);
+      review = open(left);
+      type(review.first.start, "10:02");
+      let release;
+      sandbox.fetch = () => new Promise(resolve => {release = () => resolve(reply({record: {}, warnings: []}));});
+      review.submit(); await settle();
+      assert.equal(typeof release, "function");
+      assert.equal(run("roundActualDrafts.has('1:70')"), true, "nothing is dropped before the answer");
+      if (switched) run("hc.actor = 2");
+      else left.querySelector(".record-operations").isConnected = false;
+      release(); await review.answered;
+      assert.equal(run("roundActualDrafts.has('1:70')"), false);
+      assert.equal(run("roundActualDrafts.has('2:70')"), switched, "another operator's times stay");
+      assert.equal(run("pageDrafts.size"), switched ? 1 : 0);
+    }
+    run("keepRoundActuals")(round, []);
+    run("hc.actor = 1");
+    answer({record: {}, warnings: []}, true);
+    // Without any entry the request is the one sent before the times existed.
+    const blank = run("roundCard")(round);
+    review = open(blank);
+    assert.deepEqual(shown(review.first), ["", "", false]);
+    review.submit(); await review.answered;
+    assert.equal(Object.hasOwn(sent.at(-1).body, "actuals"), false);
+    // A half-typed time reads as "" and no script can set it: going back keeps the control itself, still refused.
+    const half = run("roundCard")(round), blanks = sent.length;
+    review = open(half);
+    const typed = review.first.end;
+    let partial = true;
+    Object.defineProperty(typed, "validity", {configurable: true, set() {},
+      get() {return {badInput: partial, customError: Boolean(typed.validationMessage)};}});
+    type(review.first.start, "10:02");
+    typed.dispatchEvent(new StubEvent("focusout", {bubbles: true}));
+    review.submit();
+    assert.equal(typed.getAttribute("aria-invalid"), "true");
+    button(review.dialog, "戻る").onclick(); await review.answered;
+    assert.equal(kept(half), true);
+    review = open(half);
+    assert.ok(review.first.end === typed, "the half-typed control is shown again");
+    assert.deepEqual(shown(review.first), ["10:02", "", false]);
+    assert.deepEqual([typed.getAttribute("aria-invalid"), typed.closest(".hc-field").querySelector(".field-problem")], [null, null]);
+    assert.match(content(review.first.node), /実際の時刻を確かめてください/);
+    review.submit();
+    assert.equal(review.dialog.open, true);
+    assert.equal(sent.length, blanks, "a start alone is not sent in its place");
+    // Alone it is a draft as well, and once completed it is an ordinary time.
+    type(review.first.start, "");
+    assert.equal(run("roundActualDrafts.size"), 1);
+    partial = false;
+    type(review.first.start, "10:02"); type(typed, "10:20");
+    review.submit(); await review.answered;
+    assert.deepEqual(sent.at(-1).body.actuals, [{visit_id: 1, actual_start_time: "10:02", actual_end_time: "10:20", actual_end_next_day: 0}]);
+    assert.equal(run("roundActualDrafts.size"), 0);
+    // A round someone else completed meanwhile drops the entries that can no longer be sent.
+    review = open(run("roundCard")(round));
+    type(review.first.start, "10:02");
+    button(review.dialog, "戻る").onclick(); await review.answered;
+    assert.equal(run("roundActualDrafts.size"), 1);
+    run("roundCard")({...round, status: "done", visits: round.visits.map(row => ({...row, status: "done"}))});
+    assert.equal(run("roundActualDrafts.size"), 0);
+    assert.equal(run("roundDecision")(round, "round.cancel").controls.some(node => node.querySelector(".round-actual")), false);
+    await settle();
+  } finally {
+    run("for (const draft of roundActualDrafts.values()) trackPageDraft(draft, false); roundActualDrafts.clear(); hc.actor = 1");
+    for (const dialog of document.body.querySelectorAll(".action-review")) dialog.remove();
+    for (const [name, held] of previous.proto) {
+      if (held) Object.defineProperty(proto, name, held);
+      else delete proto[name];
+    }
+    sandbox.fetch = previous.fetch;
+    if (previous.observer) sandbox.ResizeObserver = previous.observer;
+    else delete sandbox.ResizeObserver;
+  }
+}
+
 module.exports = [
   direct(checkFacilityRounds),
+  direct(checkRoundActualTimes),
   direct(checkFacilityBoard),
   direct(checkSettingsHistory),
 ];

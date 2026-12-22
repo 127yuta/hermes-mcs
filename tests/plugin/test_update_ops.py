@@ -18,13 +18,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import hermes_plugin
 import mcs_requests
 from plugin_testkit import _Context, _context
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
-def _handler(tmp_path):
+def _handler(tmp_path, user="user-1"):
     ctx = _Context({
         "snapshot": str(tmp_path / "snap.db"),
         "inbox": str(tmp_path / "cmd"),
-        "allowed_user_ids": ["user-1"],
+        "allowed_user_ids": [user],
         "allowed_chat_ids": ["chat-1"],
         "project_ids": [1],
     })

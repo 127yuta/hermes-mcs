@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 from cli_args import JapaneseArgumentParser
-from mcs_config import TAILNET_HOST, remote_access, remote_authority
+from mcs_config import TAILNET_HOST, board_writable, remote_access, remote_authority
 from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import cloud_profile_contract  # noqa: F401  held from the start: an update on disk must not reach a running service
@@ -39,10 +39,13 @@ import local_chat_notifications
 import local_chat_files
 import local_chat_requests
 import local_chat_closing
+import local_chat_developer
 import local_chat_rounds
 import local_chat_stamp_operators as stamp_operators
 import local_chat_stamps
+import local_chat_news
 import local_chat_system
+import local_chat_model_runs
 import local_chat_models
 import local_chat_view
 import local_chat_vocabulary
@@ -90,6 +93,7 @@ ENROLL_STYLE_HASH = _enrollment_hash("style")
 MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allowed", "bad_search_filter",
                         "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required", "item_not_found"})
 REQUEST_OPS = {"api/ops/model.switch": local_chat_models.change,
+               "api/ops/model.runs": local_chat_model_runs.change,
                "api/ops/request.preview": local_chat_requests.preview,
                "api/ops/request.confirm": local_chat_requests.confirm,
                "api/ops/round.preview": local_chat_rounds.preview,
@@ -1183,7 +1187,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             return None
         route = parts.path[len(prefix):]
         self.user, self.login = None, None
-        if landing and route not in ("", "enroll"):
+        if landing and route not in ("", "enroll", local_chat_developer.PAGE):
             self._send(403)
             return None
         if resident:
@@ -1213,6 +1217,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                     or not peer and restricted is not None and self.login != restricted):
                 self._denied(self.login, "login_not_allowed", route)
                 self._send(403)
+                return None
+            if local_chat_developer.owns(route) and (not landing or route == local_chat_developer.PAGE):
+                local_chat_developer.handle(self, route, write=write)
                 return None
             try:
                 # The landing never resolves or refreshes a session, whatever cookie a browser sends.
@@ -1373,8 +1380,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_system.statistics(self, query)
         elif route == "api/ops/model.status":
             local_chat_models.status(self)
+        elif route == "api/ops/model.runs":
+            local_chat_model_runs.status(self)
         elif route == "api/ops/system.status":
             local_chat_system.status(self, query)
+        elif route == "api/ops/system.news":
+            local_chat_news.read(self, query)
         elif route == "api/ops/requests-all":
             local_chat_requests.read_all(self, query)
         elif route == "api/requests":
@@ -1406,7 +1417,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             project, patients, searched = read_subject(route, query, result)
         except ValueError:
             return False
-        return self._audit("view", route, outcome=outcome, query=searched,
+        # The access log keeps only [a-z0-9_.] kinds: facility-board is spelled facility_board, not "invalid".
+        return self._audit("view", route.replace("-", "_"), outcome=outcome, query=searched,
                            **local_chat_access.fields(route, query, project, patients))
 
     def _read_scope(self, route, query, allowed):
@@ -1531,6 +1543,11 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._error(400, "bad_request")
             return _NO_BODY
 
+    def read_json(self):
+        """The JSON request body, or None once a refusal was sent (a JSON null is refused by its reader)."""
+        body = self._read_json()
+        return None if body is _NO_BODY else {} if body is None else body
+
     def do_POST(self):
         found = self._route(write=True)
         if found is None:
@@ -1644,15 +1661,13 @@ def resident_argv(cfg, root):
             "--homecare-db", str(homecare_store.default_path(root)),
             "--socket", str(resident_socket_path(root)), "--tailnet-host", remote["tailnet_host"],
             "--access-log-dir", str(Path(root) / "data")]
-    viewer = remote.get("viewer")
-    # Direct TLS verifies the node and staff member independently. The personal Serve viewer stays read-only.
-    if viewer and not (viewer == "personal" and remote.get("https_identity")):
+    if not board_writable(cfg):
         argv.append("--read-only")
     else:
         argv += ["--cmd-int", str(Path(root) / "data" / "cmd_int"),
                  "--command-inbox", str(Path(root) / "data" / "cmd"),
                  "--live-ledger", str(Path(root) / "data" / "ledger.db")]
-    if viewer == "personal":
+    if remote.get("viewer") == "personal":
         argv.append("--my-devices")
     for module in homecare_catalog.configured(cfg):
         argv += ["--homecare-module", module]
@@ -1671,12 +1686,24 @@ def configured_modules():
         sys.exit(homecare_catalog.refusal(cfg) + "サーバーは起動していません。")
 
 
+def _refuse_unfinished_return(ledger=None):
+    """Exit while an interrupted rollback has the older home-care copy in place (``ledger`` None: the resident's)."""
+    import update_homecare
+    if update_homecare.return_unfinished(ledger):       # launchd asks the resident again until recovery is done
+        if update_homecare.journal_unreadable():
+            sys.exit("更新記録（data/update_state.json）を読めず、在宅の記録を戻す処理が終わったか確かめられないため、"
+                     "ケアボードを起動していません。自動では復旧しません。data/ の中は変えずに、管理担当者に確認してください。")
+        sys.exit("元の版へ戻す処理が途中で止まっているため、ケアボードを起動していません。"
+                 "自動の復旧が終わると、常駐のケアボードは起動します。端末で開いたものは、もう一度起動してください。")
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     https_identity = None
     if argv == ["--resident"]:
         # The LaunchAgent form: every setting comes from config.json, so the agent's plist stays fixed.
         import mcs_util
+        _refuse_unfinished_return()
         cfg = mcs_util.load_config_checked()
         try:
             argv = resident_argv(cfg or {}, mcs_util.HOME)
@@ -1766,6 +1793,8 @@ def main(argv=None):
         print("外部サービス用の設定は無効です。端末内計算用の設定を別に作成してください。", file=sys.stderr)
     # Without a home-care ledger no module is used, so an unusable config.json does not stop the chat viewer.
     modules = args.homecare_module or (configured_modules() if args.homecare_db else None)
+    if args.homecare_db:
+        _refuse_unfinished_return(args.homecare_db)     # last, right before the ledger is opened and migrated
     try:
         server = ChatServer(args.snapshot, args.project, args.port, homecare=args.homecare_db,
                             modules=modules, route_settings=routes,

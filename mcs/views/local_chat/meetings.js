@@ -2,30 +2,36 @@
 // The schedule can be open before a patient is selected. Load the directory only on demand.
 function scheduledPatientPicker(label, {activeOnly = true, changed = () => {}} = {}) {
   const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "氏名・フリガナ・患者ID"});
-  const pick = pickList([["", "患者を選択"]]), note = el("span", null, "hc-quiet", {role: "status"});
+  const pick = pickList([["", "患者を選択"]]), message = el("span", null, "hc-quiet", {role: "status"});
+  const retry = el("button", "もう一度読み込む", "text-button", {hidden: true}), note = el("span", null, "", message, " ", retry);
   const fields = [el("label", "患者を探す", "hc-field", search), el("label", label, "hc-field", pick)];
   let people = null, loading = false;
   pick.disabled = true;
+  bindReadButton(retry, async () => {
+    await load();
+    if (people && [retry, document.body, null].includes(document.activeElement)) search.focus();
+  });
   function filter() {
+    if (!people) return;  // Unread is not "no match".
     const key = directoryKey(search.value);
-    const available = (people || []).filter(p => p.in_launch_scope !== false && scopeAllowsPatient(p.patient_id) &&
+    const available = people.filter(p => p.in_launch_scope !== false && scopeAllowsPatient(p.patient_id) &&
       (!activeOnly || p.status === "active") && directoryKey([p.name, p.kana, p.patient_id].join(" ")).includes(key));
     const placeholder = !activeOnly ? "患者を選択" : available.length ? "選択なし" : "該当する患者がいません";
     pick.replaceChildren(el("option", placeholder, "", {value: ""}),
       ...available.map(row => el("option", patientRef(row)[1] + (row.status === "ended" ? "・終了" : ""), "", {value: String(row.patient_id)})));
     pick.disabled = !available.length;
-    note.textContent = !available.length ? "該当する患者がいません。" : "";
+    message.textContent = !available.length ? "該当する患者がいません。" : "";
   }
   async function load() {
     if (loading || people || !pick.isConnected) return;
-    loading = true; note.textContent = "患者を読み込んでいます…";
+    loading = true; message.textContent = "患者を読み込んでいます…";
     const actor = hc.actor, scope = hc.scope, view = hc.view;
     try {
       const rows = await readPatientRows();
-      if (pick.isConnected && actor === hc.actor && scope === hc.scope && view === hc.view && !closingSession) {
-        people = rows; filter();
+      if (pick.isConnected && sameReader(actor) && scope === hc.scope && view === hc.view && !closingSession) {
+        people = rows; retry.hidden = true; filter();
       }
-    } catch {if (pick.isConnected) note.textContent = "患者を読み込めませんでした。開き直してください。";}
+    } catch {if (pick.isConnected) {message.textContent = "患者を読み込めませんでした。"; retry.hidden = false;}}
     finally {loading = false;}
   }
   search.oninput = () => {const selected = pick.value; filter(); if (selected) changed(0);};

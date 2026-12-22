@@ -44,6 +44,7 @@ KNOWN_CRON_SCRIPTS = frozenset({
 
 
 STANDALONE_LABEL = "ai.mcs.standalone"
+CARE_BOARD_LABEL = "ai.mcs.local-chat"
 
 
 CRON_LABEL_PREFIX = "ai.mcs.cron."

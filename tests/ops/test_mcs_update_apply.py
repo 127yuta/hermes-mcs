@@ -2,6 +2,7 @@
 import update_apply
 import update_cli
 import update_execution
+import update_homecare
 import update_lifecycle_context
 import update_planning
 import update_preflight
@@ -13,6 +14,7 @@ import update_services
 from ops_testkit import patch_updater
 from ops_testkit import in_process_post_merge
 import restore_evidence
+import service_contract
 import service_management
 import update_discovery
 import json
@@ -24,6 +26,7 @@ import mcs_update
 import mcs_util
 from ops_testkit import _git, _make_repo, _mk_schema, _receipts_db
 from mcs_update_testkit import _apply_env as _apply_env, _rec as _rec, prepared_run_log as prepared_run_log, updater as updater
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 @pytest.mark.parametrize("path,needs_restart", [
@@ -124,6 +127,31 @@ def test_apply_unreachable_origin_keeps_receipt_and_attempts(updater, tmp_path, 
     assert "cid-offline" not in after.get("executed", {})
     assert "v1.1.0" not in after.get("attempts", {})
     assert after["stages"] == []
+
+
+@pytest.mark.parametrize("head", ["target", "other"])
+def test_a_reserved_version_somebody_applied_meanwhile_is_no_failed_update(updater, monkeypatch, head):
+    repo, notices = _apply_env(updater, monkeypatch), []
+    patch_updater(monkeypatch, "_enqueue_notice", lambda text, **_k: notices.append(text) or True)
+    patch_updater(monkeypatch, "quiesce", lambda: pytest.fail("nothing may stop"))
+    base, sha = (_git(repo, "rev-list", "-n1", tag).stdout.strip() for tag in ("v1.0.0", "v1.1.0"))
+    _git(repo, "reset", "-q", "--hard", base)
+    monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda t, **_lif05_paths: sha)
+    if head == "target":
+        _git(repo, "merge", "-q", "--ff-only", sha)
+    else:
+        _git(repo, "commit", "--allow-empty", "-qm", "another version")
+    applied = {"result": "applied", "at": 1.0}
+    updater.journal_store.save_state(updater.STATE_PATH, {
+        **updater.journal_store.default_state(), "attempts": {"v1.1.0": applied}})
+    assert updater.apply("v1.1.0", sha, "cid-morning", base, not_after=int(time.time()) + 600) == (0 if head == "target" else 1)
+    after = updater.journal_store.load_state(updater.STATE_PATH)
+    assert after["stages"] == [] and not after["applying"]
+    if head == "target":
+        assert after["executed"]["cid-morning"]["result"] == "already_applied"
+        assert after["attempts"]["v1.1.0"] == applied and notices == []
+    else:
+        assert "base_sha_mismatch" in after["attempts"]["v1.1.0"]["detail"] and len(notices) == 1
 
 
 def test_apply_update_lock_busy_returns_cleanly(updater, tmp_path,
@@ -720,7 +748,7 @@ def test_parent_tail_failure_after_child_done_never_rolls_back(updater, monkeypa
     monkeypatch.setattr(update_apply, "_run_post_merge", child_done_then_tail_failed)
     monkeypatch.setattr(update_apply, "_rollback_tree", lambda *_a, **_k: pytest.fail("no rollback"))
     import local_backup
-    monkeypatch.setattr(local_backup, "preupdate_homecare_backup", lambda **_k: "copy-applied")
+    monkeypatch.setattr(update_homecare, "take_copy", lambda: _copy("copy-applied"))
     monkeypatch.setattr(local_backup, "discard_homecare_preupdate",
                         lambda path: pytest.fail("the applied update keeps its home-care copy"))
     assert updater.apply("v1.1.0", target, "cid-done") == 1
@@ -800,6 +828,10 @@ def test_apply_says_when_it_ran_recovery_or_did_not_start(updater, monkeypatch, 
     assert "中断した更新の復旧を先に行います" in capsys.readouterr().out
 
 
+def _copy(path):
+    return {"path": path, "sha256": "e" * 64, "migrations": {}}
+
+
 def test_home_care_copy_is_made_only_when_the_update_really_applies(
         updater, prepared_run_log, tmp_path, monkeypatch):
     """A re-run that exits as already applied must not rotate away the
@@ -815,7 +847,6 @@ def test_home_care_copy_is_made_only_when_the_update_really_applies(
     monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda tag, **_lif05_paths: sha)
     monkeypatch.setattr(updater, "_run_post_merge", in_process_post_merge(updater, monkeypatch))
     monkeypatch.setattr(update_apply, '_run_post_merge', updater._run_post_merge)
-    import local_backup
     copies = []
     acquire = update_apply._acquire_run_lock_wait
 
@@ -825,12 +856,12 @@ def test_home_care_copy_is_made_only_when_the_update_really_applies(
         return fd
 
     monkeypatch.setattr(update_apply, "_acquire_run_lock_wait", lock)
-    monkeypatch.setattr(local_backup, "preupdate_homecare_backup",
-                        lambda **_k: copies.append("copy"))
+    monkeypatch.setattr(update_apply, "quiesce", lambda: copies.append("stopped"))
+    monkeypatch.setattr(update_homecare, "take_copy", lambda: copies.append("copy"))
     assert updater.apply("v1.2.0", sha, "cid-first") == 0
     assert updater.apply("v1.2.0", sha, "cid-again") == 0
     assert updater.apply("v1.2.0", sha, "cid-first") == 0
-    assert copies[:2] == ["locked", "copy"]
+    assert copies[:3] == ["locked", "stopped", "copy"]     # nobody writes the ledger any more
     assert copies.count("copy") == 1
 
 
@@ -851,22 +882,71 @@ def test_a_failed_attempt_discards_its_home_care_copy_and_only_success_rotates(
     monkeypatch.setattr(update_apply, '_run_post_merge', updater._run_post_merge)
     import local_backup
     events = []
-    monkeypatch.setattr(local_backup, "preupdate_homecare_backup",
-                        lambda **_k: events.append("copy") or f"copy-{len(events)}")
+    monkeypatch.setattr(update_homecare, "take_copy",
+                        lambda: events.append("copy") or _copy(f"copy-{len(events)}"))
     monkeypatch.setattr(local_backup, "discard_homecare_preupdate",
                         lambda path: events.append(("discard", path)))
     monkeypatch.setattr(local_backup, "rotate_homecare_preupdate",
                         lambda: events.append("rotate"))
-    snapshot = update_apply._read_manifest_snapshot
+    merge = update_apply._ApplyRun._merge
 
-    def broken(**_k):
+    def broken(_run):
         raise RuntimeError("synthetic failure after the copies")
-    monkeypatch.setattr(update_apply, "_read_manifest_snapshot", broken)
+    monkeypatch.setattr(update_apply._ApplyRun, "_merge", broken)
     assert updater.apply("v1.2.0", sha, "cid-failed") != 0
     assert events == ["copy", ("discard", "copy-1")]
-    monkeypatch.setattr(update_apply, "_read_manifest_snapshot", snapshot)
+    monkeypatch.setattr(update_apply._ApplyRun, "_merge", merge)
     assert updater.apply("v1.2.0", sha, "cid-ok") == 0
     assert events[2:] == ["copy", "rotate"]
+    state = updater.journal_store.load_state(updater.STATE_PATH)
+    assert state["applied"][-1]["homecare_backup"] == _copy("copy-3")
+
+
+def test_a_parent_from_before_the_stop_gets_its_copy_from_the_new_code(
+        updater, prepared_run_log, monkeypatch):
+    """v1.5.1 copied the ledger while the care board still ran, and recorded no copy."""
+    repo = _apply_env(updater, monkeypatch)
+    _git(repo, "reset", "-q", "--hard", "v1.0.0")
+    target = _git(repo, "rev-parse", "v1.1.0^{commit}").stdout.strip()
+    monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda tag, **_kwargs: target)
+    events, post_merge = [], in_process_post_merge(updater, monkeypatch)
+
+    def older_parent(expected, **kwargs):
+        state = updater.journal_store.load_state(updater.STATE_PATH)
+        del state["applying"]["homecare_backup"]
+        updater.journal_store.save_state(updater.STATE_PATH, state)
+        monkeypatch.setattr(update_homecare, "take_copy", lambda: events.append("copy") or _copy("quiet"))
+        monkeypatch.setattr(update_homecare, "copy_error", lambda *_a: None)     # the stand-in has no file
+        return post_merge(expected, **kwargs)
+    monkeypatch.setattr(update_apply, "_run_post_merge", older_parent)
+    monkeypatch.setattr(update_runtime_migration, "stop_care_board", lambda: events.append("stop"))
+    monkeypatch.setattr(update_runtime_migration, "start_care_board", lambda: events.append("start") or [])
+    assert updater.apply("v1.1.0", target, "cid-older") == 0
+    assert events == ["stop", "copy", "start"]
+    state = updater.journal_store.load_state(updater.STATE_PATH)
+    assert state["applied"][-1]["homecare_backup"] == _copy("quiet")
+
+
+@pytest.mark.parametrize("outcome", ["recorded", "failed", "not_started"])
+def test_the_care_board_waits_until_the_update_is_recorded(updater, monkeypatch, outcome):
+    held, started, notices = [], [], []
+
+    def stages(_state, **_kwargs):
+        held.append(os.environ.get(service_contract.CARE_BOARD_HOLD_ENV))
+        if outcome == "failed":
+            raise updater.UpdateError("synthetic")
+        return 0
+    monkeypatch.setattr(update_runtime_migration, "_post_merge_stages", stages)
+    monkeypatch.setattr(update_runtime_migration, "start_care_board", lambda: started.append(
+        os.environ.get(service_contract.CARE_BOARD_HOLD_ENV)) or (["synthetic"] if outcome == "not_started" else []))
+    monkeypatch.setattr(update_runtime_migration, "_enqueue_notice", lambda text, **_k: notices.append(text))
+    if outcome == "failed":
+        with pytest.raises(updater.UpdateError):
+            updater._post_merge({"applying": {}})
+    else:
+        assert updater._post_merge({"applying": {}}) == 0
+    assert held == ["1"] and started == ([] if outcome == "failed" else [None])
+    assert len(notices) == (outcome == "not_started")
 
 
 def test_an_interrupt_before_any_change_discards_its_home_care_copy(
@@ -882,19 +962,20 @@ def test_an_interrupt_before_any_change_discards_its_home_care_copy(
     monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda tag, **_lif05_paths: sha)
     import local_backup
     discarded = []
-    monkeypatch.setattr(local_backup, "preupdate_homecare_backup", lambda **_k: "copy-1")
+    monkeypatch.setattr(update_homecare, "take_copy", lambda: _copy("copy-1"))
     monkeypatch.setattr(local_backup, "discard_homecare_preupdate", discarded.append)
 
-    def interrupted(**_kw):
+    def interrupted(_run):
         raise KeyboardInterrupt
-    monkeypatch.setattr(update_apply, "_read_manifest_snapshot", interrupted)
+    monkeypatch.setattr(update_apply._ApplyRun, "_merge", interrupted)
     with pytest.raises(KeyboardInterrupt):
         updater.apply("v1.2.0", sha, "cid-interrupted")
     assert discarded == ["copy-1"]
 
 
-def test_a_stop_failure_before_the_merge_discards_its_home_care_copy(
-        updater, prepared_run_log, tmp_path, monkeypatch):
+@pytest.mark.parametrize("trouble", ["stop", "copy"])
+def test_an_update_that_cannot_copy_the_quiet_home_care_ledger_changes_nothing(
+        updater, prepared_run_log, tmp_path, monkeypatch, trouble):
     _apply_env(updater, monkeypatch)
     remote_work = tmp_path / "remote-work"
     (remote_work / "homecare-copy.txt").write_text("synthetic\n")
@@ -905,15 +986,17 @@ def test_a_stop_failure_before_the_merge_discards_its_home_care_copy(
     sha = _git(remote_work, "rev-parse", "HEAD").stdout.strip()
     monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda tag, **_lif05_paths: sha)
     import local_backup
-    discarded = []
-    monkeypatch.setattr(local_backup, "preupdate_homecare_backup", lambda **_k: "copy-1")
-    monkeypatch.setattr(local_backup, "discard_homecare_preupdate", discarded.append)
+    before, started = updater._head_sha(), []
 
-    def stop_failed(*_a, **_k):
-        raise updater.UpdateError("quiesce_unconfirmed")
-    monkeypatch.setattr(update_apply, "quiesce", stop_failed)
+    def failed():
+        raise (updater.UpdateError("care_board_stop_failed: synthetic") if trouble == "stop"
+               else local_backup.MaintenanceError("backup_space_insufficient"))
+    monkeypatch.setattr(*((update_apply, "quiesce") if trouble == "stop" else (update_homecare, "take_copy")), failed)
+    if trouble == "stop":
+        monkeypatch.setattr(update_homecare, "take_copy", lambda: pytest.fail("somebody may still be writing"))
+    monkeypatch.setattr(update_apply, "start_care_board", lambda: started.append(True))
     assert updater.apply("v1.2.0", sha, "cid-stop-failed") != 0
-    assert discarded == ["copy-1"]
+    assert updater._head_sha() == before and started
 
 
 def test_post_merge_failure_before_settings_migration_rolls_back(updater, monkeypatch):
@@ -932,7 +1015,7 @@ def test_post_merge_failure_before_settings_migration_rolls_back(updater, monkey
     monkeypatch.setattr(update_apply, "_provider_migration_recovery_hold",
                         lambda **_k: pytest.fail("pre-effect failure must not enter the migration hold"))
     monkeypatch.setattr(update_apply, "_rollback_tree",
-                        lambda entry, *a, **k: _git(repo, "reset", "--hard", entry["prev_sha"]))
+                        lambda entry, *a, **k: _git(repo, "reset", "--hard", entry["prev_sha"]) and "")
 
     def child_failed(_sha, *, run_lock_fd):
         raise updater.UpdateError("post_merge_failed: synthetic")

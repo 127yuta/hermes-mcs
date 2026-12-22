@@ -279,8 +279,6 @@ function rxMatchesReview(record, checked) {
   return rxSameHeader(checked.header, record, record.patient_id) &&
     ["lines", "prep_groups", "mixes"].every(key => rxEqual(record[key], checked[key]));
 }
-// The lines a form would save (the server takes them in this shape).
-function rxLines(form) {return form.grid.collect().lines;}
 
 function rxProfession() {
   const staff = hc.staff.find(row => row.staff_id === hc.actor);

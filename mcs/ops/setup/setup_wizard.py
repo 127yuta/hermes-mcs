@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import copy
+from functools import cache
 import re
-import time
 
 from chat_destination import patient_delivery_off
 from cli_args import print_guidance as _tell, terminal_text, terminal_value
@@ -126,20 +126,16 @@ def _reply_cards_apply(cfg):
     return _discord_on(cfg) and get_key(cfg, "notify.card_thread") is True
 
 
-def _stamp_board_writable(remote):
-    return bool(remote and (not remote.get("viewer") or remote.get("https_identity")))
-
-
 def _stamp_operators_set(cfg):
     """Offer the switch even when sending is off, so a registered operator can be enabled again."""
     import stamp_contract
-    from mcs_config import remote_access
+    from mcs_config import board_writable
 
     stamps = cfg.get("stamps")
     operators = stamp_contract.operator_set(stamps)
     if _cards_on(cfg):
         return bool(operators)
-    return (_stamp_board_writable(remote_access(cfg)) and not stamp_contract.config_error(stamps)
+    return (board_writable(cfg) and not stamp_contract.config_error(stamps)
             and any(actor.startswith("homecare:") for actor in operators))
 
 
@@ -149,13 +145,6 @@ def _ocr_on(cfg):
 
 def _patient_context_on(cfg):
     return get_key(cfg, stored_key(cfg, "extract.patient_context.enabled")) is not False
-
-
-def _update_consent_managed():
-    """The release owner state governs automatic apply here, the same check the update command makes."""
-    import release_auto_status
-    from runtime_entry import control_root
-    return release_auto_status.legacy_auto_blocked_at(str(control_root()))
 
 
 def _installed_ocr():
@@ -372,7 +361,7 @@ WIZARD = [
          "薬剤判定から除外する語・カンマ区切り（空欄可）", None),
     ]),
     ("更新と保守", [
-        ("update.mode", "choice:off,notify,auto", "off",
+        ("update.mode", "choice:off,notify", "notify",
          "新しい版が出たときの扱いを選んでください", None),
         ("auto_recovery.enabled", "bool", True,
          "止まった処理や通知の自動復旧を使いますか？", None),
@@ -448,9 +437,9 @@ FEATURES = {
         "依頼の投稿に自分の「承知」「完了」スタンプが付いていたら、返信がなくても未応答の候補から外します。"
         "スタンプを取得できた投稿だけが対象です。"),
     "update.mode": ("新しい版の扱い",
-        "新しい版が公開されたときに、何もしないか、知らせるだけか、自動で適用するかを選びます。"
-        "自動更新の同意を登録済みのMacでは、自動の適用はその同意に従い、ここでは変わりません"
-        "（止めるときは mcs update auto-disable）。"),
+        "新しい版が公開されたときに、知らせるかどうかを選びます。知らせる場合は、毎朝GitHubへ接続して確かめます。自動では適用しません"
+        "（以前の「自動」（auto）の設定も、知らせるだけになります）。"
+        "画面とチャットから更新を実行できるのは、mcs update developers で登録した人だけです。"),
     "stamps.enabled": ("MCSへのスタンプ送信",
         "書き込み可能なケアボードと通知カードに共通の設定です。送信のたびに操作者本人の操作と承認の記録が必要です。"),
     "attachment_ocr.enabled": ("添付の文字読取り（OCR）",
@@ -580,9 +569,6 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
         if mcs_account.account_user_id(cfg) is None:
             return ("MCSアカウントのユーザーIDが未設定のため、オンを保存できません。"
                     "いいえを選ぶか、MCSへのログイン設定でユーザーIDを登録してから設定してください。")
-    if key == "update.mode" and value == "auto" and value != get_key(cfg, key) and _update_consent_managed():
-        return ("このMacの自動更新は、登録した同意で管理しています。ここでは自動の適用を選べません。"
-                "知らせるだけにするか、mcs update の自動更新の手順で同意を確認してください。")
     if key == "notify_target" and (
             value == "slack:new"
             or unanswered and get_key(cfg, "notify.interactive") == "slack"):
@@ -693,7 +679,8 @@ _CHOICE_LABELS = {
     "notify.interactive=off": "カードを使わない（文字だけの通知）",
     "update.mode=off": "新しい版を確認しない",
     "update.mode=notify": "新しい版が出たら知らせる（適用は手動）",
-    "update.mode=auto": "新しい版を自動で適用する（提供元を信頼できる場合だけ）",
+    # No longer offered, but a saved value stays valid and works as notify.
+    "update.mode=auto": "新しい版が出たら知らせる（以前の「自動」の設定。自動では適用しません）",
     "urgency_escalation.mode=shadow": "記録だけ（通知は送らない）",
     "urgency_escalation.mode=on": "再確認の通知を送る",
     "off": "使わない", "slack": "Slack のカード通知（通知を使う場合の推奨）",
@@ -1069,7 +1056,7 @@ def _stamp_summary(cfg):
     import mcs_account
     import stamp_contract
     import stamp_write
-    from mcs_config import remote_access
+    from mcs_config import board_writable, remote_access
 
     stamps = cfg.get("stamps", {})
     if stamp_contract.config_error(stamps):
@@ -1077,12 +1064,11 @@ def _stamp_summary(cfg):
     if stamps.get("enabled") is False:
         return "  MCSスタンプ送信: 現在の設定では無効（ケアボード・通知カード共通）。"
 
-    remote = remote_access(cfg)
     ready = "設定上は利用可能。操作者の個別操作と承認記録が必要です。"
     account = mcs_account.account_user_id(cfg)
-    if not remote:
+    if not remote_access(cfg):
         board = "書き込み可能な固定URLの設定が必要です。"
-    elif not _stamp_board_writable(remote):
+    elif not board_writable(cfg):
         board = "閲覧専用のため送信できません。"
     elif account is None:
         board = "共有MCSアカウントの確認が必要です。"
@@ -1135,6 +1121,100 @@ def feature_summary(cfg: dict) -> list[str]:
     return lines
 
 
+def _preview_cloud_transfers(cfg, key_presence, transfer_status, local_judge, shown):
+    """Show each new destination and any separate continuation under a patient contract."""
+    import cloud_policy
+    import cloud_profile_contract
+    import external_transfer
+    import provider_registry
+
+    def key_present(name):
+        return key_presence.get(name) is True
+
+    cloud, _, cloud_held = cloud_policy.select_settings(cfg, key_present, transfer_status)
+    provider = cloud["provider"]
+    budgets = cloud["provider_budgets"]
+    caps = " / ".join(
+        f"{shown(name)} 1日 {shown(limit['daily_cost_limit_usd'])} USD・1か月 {shown(limit['monthly_cost_limit_usd'])} USD"
+        for name, limit in budgets.items()) or "個別の指定なし"
+    _tell(f"  AI利用先: {shown(cloud['provider'])} / モデル {shown(cloud['model'])}\n  API別上限: {caps}")
+    if provider in provider_registry.CLOUD_PROVIDERS:
+        for label, route, purpose in (("患者コンテキスト", "patient_context", "patient_context"),
+                                      ("同じ患者コンテキストの品質修復", "patient_context", "quality_repair")):
+            selection, profile_errors = cloud_profile_contract.profile_for_settings(cfg, cloud, route=route, purpose=purpose)
+            if profile_errors:
+                _tell(f"  {label}: 設定を確認できません")
+            else:
+                _tell(f"  {label}: {shown(selection['model'])} / 推論 {shown(selection['effort'])}")
+    projects = cloud["project_ids"]
+    cloud_scope = "全対象" if projects is None else shown(projects)
+    if cloud["exclude_project_ids"]:
+        cloud_scope += f"（除外 {shown(cloud['exclude_project_ids'])}）"
+    has_targets = projects is None or bool(set(projects) - set(cloud["exclude_project_ids"]))
+    active = cloud["mode"] in ("on", "shadow") and key_present(provider)
+    period = cloud_policy.setting_block_reason(cloud)
+    stopped = {"expired": "送信期間が終了しました",
+               "window_history_unverified": "期間予算の使用額を確認できません"}.get(period)
+    if not stopped and any(cloud[key] == 0 for key in
+                           ("daily_cost_limit_usd", "monthly_cost_limit_usd", "daily_request_budget", "window_budget_usd")):
+        stopped = "費用または要求件数の上限が0です"
+
+    def funded(name):
+        return key_present(name) and all(limit > 0 for limit in budgets.get(name, {}).values())
+
+    planned = active and not stopped and has_targets
+    offered = cloud_policy.offered_providers(cfg, funded, transfer_status) if planned else ()
+    destinations = "・".join(provider_registry.display_name(name) for name in offered)
+    context = planned and "patient_context" in cloud["routes"]
+    if planned and period == "not_started":
+        _tell(f"  外部AIの送信期間は {shown(cloud['window_start'])} からです。それまでは送信しません。")
+    if context and offered:
+        _tell(f"  外部AI追加処理: {cloud['mode']} / 対象 {cloud_scope}。新しく始める患者コンテキストの作成・更新と同じコンテキストの品質修復で、"
+              f"患者名を含む投稿本文・参考文脈を匿名化せず選択した{destinations}のAPIへ送信します。通常のAPI保持条件が適用されます。"
+              "キー登録だけではZDRやHIPAAに関する契約は確認できません。保持条件と契約を利用者側で確認してください。"
+              "詳細: docs/guides/CLOUD_LLM.md")
+    elif active:
+        reason = stopped or ("患者コンテキストの送信対象がありません" if not context else
+                             "送信先にAPI別の費用上限がないか、上限が0です")
+        _tell(f"  外部AI追加処理: {cloud['mode']} / {reason}。患者コンテキストの新規処理では送信しません。")
+    elif cloud_held:
+        _tell(f"  外部AI追加処理: {cloud['mode']}。"
+              + external_transfer.hold_message(provider_registry.display_name(
+                                                   cloud_held, provider_registry.display_name(provider_registry.DEFAULT_PROVIDER)),
+                                               transfer_status()))
+    else:
+        reason = ("この設定では外部へ送りません" if cloud["mode"] in ("off", "dry_run")
+                  else "選択したサービスのキーを確認できないため、現在は外部へ送りません")
+        _tell(f"  外部AI追加処理: {cloud['mode']} / {reason}。")
+    if context and cloud["mode"] == "on":
+        previous = "・".join(provider_registry.display_name(name) for name in provider_registry.CLOUD_PROVIDERS
+                            if name not in offered and cloud_policy.provider_permitted(cloud, name, funded, transfer_status()))
+        if previous:
+            _tell(f"  処理途中の患者コンテキストは、開始時の提供元が{previous}なら、施設の許可と費用上限の範囲で、"
+                  "引き続きその提供元に患者名を含む投稿本文・参考文脈を匿名化せず送信する場合があります。")
+    # A window sends only while cloud sending is on with a key; judge=local keeps semantic work local.
+    # Like the sending path, a route left out of routes or an empty project scope plans nothing.
+    # An expired cloud_llm.until stops every new send at runtime, so no window can be open.
+    open_windows = [f"{label} {cloud[key]} まで" if key in cloud else f"{label}（期限なし）"
+                    for label, key, route, window, kept_local in (
+        ("保存済み投稿の再抽出", "reextract_backlog_until", "reextract",
+         cloud_policy.reextract_backlog_window, False),
+        ("意味解析の滞留分", "semantic_backlog_until", "semantic_backlog",
+         cloud_policy.semantic_backlog_window, local_judge))
+                    if cloud["mode"] == "on" and offered and not kept_local and window(cfg) and route in cloud["routes"]]
+    if open_windows:
+        _tell(f"  {destinations}への個別の投稿・意味解析の送信期間: " + "、".join(open_windows)
+              + f"。対象 {cloud_scope}。送信条件と費用上限を満たす場合に限り、患者名を含む投稿本文を匿名化せず送ります。"
+              "添付OCRの新規送信は行いません。"
+              "過去の課金済み回答や送信結果不明の回復・保留は維持します。")
+    else:
+        _tell("  OpenAI・Anthropicへの個別の投稿・添付OCR・意味解析の新規送信は行いません。"
+              "過去の課金済み回答や送信結果不明の回復・保留は維持します。")
+    daily_cap, monthly_cap = ("上限なし" if cloud[key] is None else f"{cloud[key]:g} USD"
+                              for key in ("daily_cost_limit_usd", "monthly_cost_limit_usd"))
+    _tell(f"  外部AI合計費用上限: 1日 {daily_cap} / 1か月 {monthly_cap}（両方の上限を適用）")
+
+
 def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installation=False) -> bool:
     """Show the selected destinations and writes; require an explicit answer before saving.
 
@@ -1146,8 +1226,6 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     import local_llm
     import semantic_policy
     from semantic_policy import semantic_config
-    import cloud_policy
-    import cloud_profile_contract
     import provider_registry
 
     def shown(value):
@@ -1162,6 +1240,8 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     patient_off = patient_delivery_off(cfg) and not ntf.get("routes")
     scope = ntf.get(interactive) or {}
     digest = cfg.get("daily_digest") or {}
+
+    @cache
     def transfer_status():
         state = external_transfer.status()
         return external_transfer.PENDING if new_installation and state["state"] == "not_required" else state
@@ -1173,11 +1253,6 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         from mcs_util import private_env_problem
         key_presence = {name: private_env_problem(module.KEY_ENV) is None
                         for name, module in provider_registry.PROVIDER_MODULES.items()}
-    # The runtime's own choice (keys and facility review), so the preview names where data goes.
-    cloud, _, cloud_held = cloud_policy.select_settings(
-        cfg, lambda name: key_presence.get(name) is True, transfer_status)
-    provider = cloud["provider"]
-    cloud_key = key_presence.get(provider) is True
     _tell("\n【保存前の確認】この設定で保存するか、最後に選んでください。"
           "\n  中止した場合、今回の設定・認証情報・辞書は保存しません。")
     import notify_sender
@@ -1257,60 +1332,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     _tell("  意味解析判定器: " + shown(semantic["judge"]) + " / Jev設定: "
           + ", ".join(f"{key}={shown(semantic[key])}" for key in features)
           + f" / 1日の外部Jev要求上限 {semantic['daily_request_budget']} / 対象 {project_scope}")
-    budgets = cloud["provider_budgets"]
-    caps = " / ".join(
-        f"{shown(name)} 1日 {shown(limit['daily_cost_limit_usd'])} USD・1か月 {shown(limit['monthly_cost_limit_usd'])} USD"
-        for name, limit in budgets.items()) or "個別の指定なし"
-    _tell(f"  AI利用先: {shown(cloud['provider'])} / モデル {shown(cloud['model'])}\n  API別上限: {caps}")
-    if provider in provider_registry.CLOUD_PROVIDERS:
-        for label, route, purpose in (("患者コンテキスト", "patient_context", "patient_context"),
-                                      ("同じ患者コンテキストの品質修復", "patient_context", "quality_repair")):
-            selection, profile_errors = cloud_profile_contract.profile_for_settings(cfg, cloud, route=route, purpose=purpose)
-            if profile_errors:
-                _tell(f"  {label}: 設定を確認できません")
-            else:
-                _tell(f"  {label}: {shown(selection['model'])} / 推論 {shown(selection['effort'])}")
-    cloud_scope = "全対象" if cloud["project_ids"] is None else shown(cloud["project_ids"])
-    if cloud["mode"] in ("on", "shadow") and cloud_key:
-        # Under auto the work is spread over every provider with a key, so name each destination.
-        offered = cloud_policy.offered_providers(cfg, lambda name: key_presence.get(name) is True, transfer_status)
-        destinations = "・".join(provider_registry.display_name(name) for name in offered or (provider,))
-        _tell(f"  外部AI追加処理: {cloud['mode']} / 対象 {cloud_scope}。患者コンテキストの作成・更新と同じコンテキストの品質修復で、"
-              f"患者名を含む投稿本文・参考文脈を匿名化せず選択した{destinations}のAPIへ送信します。通常のAPI保持条件が適用されます。"
-              "キー登録だけではZDRやHIPAAに関する契約は確認できません。保持条件と契約を利用者側で確認してください。"
-              "詳細: docs/guides/CLOUD_LLM.md")
-    elif cloud_held:
-        _tell(f"  外部AI追加処理: {cloud['mode']}。"
-              + external_transfer.hold_message(provider_registry.display_name(
-                                                   cloud_held, provider_registry.display_name(provider_registry.DEFAULT_PROVIDER)),
-                                               transfer_status()))
-    else:
-        reason = ("この設定では外部へ送りません" if cloud["mode"] in ("off", "dry_run")
-                  else "選択したサービスのキーを確認できないため、現在は外部へ送りません")
-        _tell(f"  外部AI追加処理: {cloud['mode']} / {reason}。")
-    # A window sends only while cloud sending is on with a key; judge=local keeps semantic work local.
-    # Like the sending path, a route left out of routes or an empty project scope plans nothing.
-    # An expired cloud_llm.until stops every new send at runtime, so no window can be open.
-    cloud_expired = (cloud.get("until") is not None
-                     and time.time() >= cloud_policy.until_epoch(cloud["until"]))
-    open_windows = [f"{label} {cloud[key]} まで" if key in cloud else f"{label}（期限なし）"
-                    for label, key, route, window, kept_local in (
-        ("保存済み投稿の再抽出", "reextract_backlog_until", "reextract",
-         cloud_policy.reextract_backlog_window, False),
-        ("意味解析の滞留分", "semantic_backlog_until", "semantic_backlog",
-         cloud_policy.semantic_backlog_window, local_judge))
-                    if cloud["mode"] == "on" and cloud_key and not cloud_expired and not kept_local
-                    and window(cfg) and route in cloud["routes"] and cloud["project_ids"] != []]
-    if open_windows:
-        _tell("  OpenAI・Anthropicへの個別の投稿・意味解析の送信期間: " + "、".join(open_windows)
-              + "。送信条件と費用上限を満たす場合に限ります。添付OCRの新規送信は行いません。"
-              "過去の課金済み回答や送信結果不明の回復・保留は維持します。")
-    else:
-        _tell("  OpenAI・Anthropicへの個別の投稿・添付OCR・意味解析の新規送信は行いません。"
-              "過去の課金済み回答や送信結果不明の回復・保留は維持します。")
-    daily_cap, monthly_cap = ("上限なし" if cloud[key] is None else f"{cloud[key]:g} USD"
-                              for key in ("daily_cost_limit_usd", "monthly_cost_limit_usd"))
-    _tell(f"  外部AI合計費用上限: 1日 {daily_cap} / 1か月 {monthly_cap}（両方の上限を適用）")
+    _preview_cloud_transfers(cfg, key_presence, transfer_status, local_judge, shown)
     _tell("  公開薬情報の照会: 同梱公開マスターで照合した薬品名・一般疾患名・公式URLを"
           "\n    このMacのTinyFishゲートウェイへ送ります。患者本文は送りません。"
           "\n    トークンがない場合は照会を止め、ほかへは送りません。"

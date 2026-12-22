@@ -8,6 +8,7 @@
 
 | 版 | 記録 |
 |---|---|
+| 1.5.2 | [変更一覧](v1.5.2/changelog-1.5.2.md) · [リリースノート](v1.5.2/release-notes-1.5.2.md) · [画面例](v1.5.2/update-page-v152.png) |
 | 1.5.1 | [変更一覧](v1.5.1/changelog-1.5.1.md) · [変更ごとの説明](v1.5.1/changes-1.5.1.md) · [リリースノート](v1.5.1/release-notes-1.5.1.md) · [画面例](v1.5.1/visit-map-v151.png) |
 | 1.5.0 | [変更一覧](v1.5.0/changelog-1.5.0.md) · [リリースノート](v1.5.0/release-notes-1.5.0.md) · [説明図](v1.5.0/homecare-cooperation-v150.png) |
 | 1.4.3 | [変更一覧](v1.4.3/changelog-1.4.3.md) · [リリースノート](v1.4.3/release-notes-1.4.3.md) · [説明図](v1.4.3/morning-brief-v143.png) |
