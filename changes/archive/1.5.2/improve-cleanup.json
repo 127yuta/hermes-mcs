@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "重複した処理をまとめ、使われていない画面の部品を削除",
+  "summary": "画面の見た目と動作は変わりません。患者の要約の修復、患者の範囲の確認、収集状況の表示、固定URLの閲覧専用の判定で重複していた処理をまとめました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "使われていない画面の関数、スタイル、アイコンを消した。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/app.js",
+    "mcs/core/mcs_config.py"
+  ]
+}
