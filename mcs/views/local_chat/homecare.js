@@ -459,10 +459,10 @@ async function showLocalAI() {
   const current = hcScreen();
   closeDetail();
   markPatient(null);
-  shell.heading("ローカルAI", "稼働状況・モデルの切替と比較");
-  const models = el("div");
-  hcMain(officePage("local-ai", models));
-  await mountLocalAI(models, current);
+  shell.heading("ローカルAI", "処理状況・モデルの切替と比較");
+  const models = el("div"), progress = modelProgressPanel(current);
+  hcMain(officePage("local-ai", progress.box, models));
+  await Promise.all([progress.load(), mountLocalAI(models, current)]);
 }
 
 function officeSection(key) {

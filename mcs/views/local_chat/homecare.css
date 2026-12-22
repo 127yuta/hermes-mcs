@@ -265,6 +265,26 @@
 .system-sections .hc-quiet { margin-top: 12px; }
 .system-notes > summary { cursor: pointer; padding: 12px 0; min-height: 44px; }
 .system-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* ---------- Local AI ---------- */
+.card-ai-progress { margin-bottom: 16px; font-variant-numeric: tabular-nums; }
+.card-ai-progress .card-head { margin: 0; }
+.ai-progress-content > p { margin: 5px 0; }
+.ai-progress-metrics {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  align-items: start; gap: 16px 32px; margin-block: 12px;
+}
+.ai-progress-metric { min-width: 0; }
+.ai-progress-heading { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; }
+.ai-progress-count { color: var(--muted); white-space: nowrap; }
+.ai-progress-count strong { color: var(--accent-ink); font-size: 1.375rem; }
+.ai-progress-metric progress { display: block; width: 100%; height: 12px; margin-block: 3px 6px; accent-color: var(--accent); }
+.ai-progress-reasons { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: var(--fs-sm); color: var(--ink-2); }
+.ai-progress-warning { color: var(--warn-ink); font-weight: 600; }
+.ai-progress-source { margin-top: 6px; color: var(--muted); }
+.ai-progress-detail { border-top: 1px solid var(--line); margin-top: 12px; }
+.ai-progress-detail summary { cursor: pointer; color: var(--accent-ink); font-weight: 600; font-size: var(--fs-sm); min-height: 44px; padding-block: 12px 6px; }
+.ai-progress-detail summary .chip { margin-inline-start: 6px; }
+.ai-progress-detail .kv { margin-block: 10px; }
 /* ---------- Comparing local models ---------- */
 .model-runs { margin-bottom: 16px; overflow-wrap: anywhere; }
 .model-runs p { margin: 6px 0 0; max-width: 75ch; }

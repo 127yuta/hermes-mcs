@@ -383,7 +383,82 @@ const checkClosedToOthers = () => screen(async ({server, text}) => {
   assert.match(text(), /当てはまるかは、確認していません/);
 }, idle({enabled: false, result: RESULT}));
 
+async function checkPatientProgress() {
+  const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox);
+  const prior = {...hc};
+  const patients = {total: 7, paired: 2, unmatched_rooms: 1,
+    posts: {complete: 2, pending: 2, incomplete: 2, empty: 1},
+    context: {published: 3, partial: 1, held: 1, failed: 0, dependency_gap: 1, invalid: 0, in_progress: 1, no_record: 0,
+      producers: {local: 1, cloud: 0, mixed: 1, unknown: 1}}};
+  const work = {state: "stale", rooms: 11, computed_at: 1799980000, counts: {initial_pending: 6, delta_pending: 3,
+    history_pending: 4, audit_pending: 7, failed: 0, complete: 3, invalid: 0}};
+  let data = {patients, work, snapshot_at: 1800000000}, reads = 0, wait, done;
+  const paths = [];
+  sandbox.api = async path => {
+    paths.push(path);
+    reads++;
+    if (wait) await wait;
+    if (data instanceof Error) throw data;
+    return data;
+  };
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true});
+    const make = vm.runInContext("modelProgressPanel", sandbox);
+    let here = true;
+    const {box, load} = make(() => here);
+    const text = () => content(box);
+    await load();
+    const update = button(box, "進捗を更新");
+    assert.deepEqual(findAll(box, node => node.tagName === "progress").map(node => node.getAttribute("aria-valuetext")),
+      ["2 / 7人", "3 / 7人"]);
+    for (const label of ["一部公開 1人", "取得未完了 2人", "ローカル 1人", "両方 1人", "作成元不明 1人",
+      "1室は人数に含めていません", "前回の集計が古い", "11室", "根拠の照合待ち", "7室"]) assert.ok(text().includes(label), label);
+    box.querySelector("details").open = true;
+    wait = new Promise(resolve => {done = resolve;});
+    data = {patients: {...patients, posts: null}, work: {state: "missing"}};
+    const reloading = update.onclick();
+    await update.onclick();
+    assert.equal(reads, 2);
+    assert.equal(update.getAttribute("aria-busy"), "true");
+    done();
+    await reloading;
+    assert.equal(document.activeElement, update);
+    assert.equal(box.querySelector("details").open, true);
+    assert.match(text(), /作業集計の記録なし/);
+    assert.match(text(), /未取得/);
+    assert.equal(findAll(box, node => node.tagName === "progress").length, 1);
+    data = new Error(MARKUP);
+    await update.onclick();
+    assert.match(text(), /処理状況を取得できません/);
+    assert.doesNotMatch(text(), /onerror|解析待ち/);
+    data = {patients: {total: 0}, work: null};
+    await update.onclick();
+    assert.match(text(), /集計対象の患者はいません/);
+    assert.doesNotMatch(text(), /0 \/ 0/);
+    data = {patients, work};
+    const late = update.onclick();
+    here = false;
+    await late;
+    assert.doesNotMatch(text(), /解析待ち 2人/);
+    here = true;
+    const revoked = update.onclick();
+    hc.tenantAdmin = false;
+    await revoked;
+    assert.doesNotMatch(text(), /解析待ち 2人/);
+    const before = reads;
+    await make(() => true).load();
+    assert.equal(reads, before);
+    assert.deepEqual([...new Set(paths)], ["ops/model.progress"]);
+  } finally {
+    sandbox.api = savedAPI;
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
 module.exports = [
+  collected("ローカルAI: 患者単位の解析・公開と部屋単位の作業", checkPatientProgress),
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
   collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),
   collected("ローカルAI: 確認できなかった結果", checkUncheckedResult),

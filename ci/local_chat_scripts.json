@@ -2023,6 +2023,8 @@
     "fileRows",
     "loadModelPanel",
     "modelPanelRequests",
+    "modelProgressContents",
+    "modelProgressPanel",
     "observedCount",
     "previousClosings",
     "showClosingHistory",
@@ -2033,6 +2035,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "card",
      "chip",
      "csrfPost",
@@ -2061,6 +2064,9 @@
     ],
     "system_news.js": [
      "loadSystemNews"
+    ],
+    "resident_session.js": [
+     "closingSession"
     ],
     "homecare.js": [
      "dayLabel",
@@ -3243,6 +3249,7 @@
      "showScheduleChecks"
     ],
     "office_status.js": [
+     "modelProgressPanel",
      "showClosingHistory",
      "showOfficeSystem"
     ],

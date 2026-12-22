@@ -1380,6 +1380,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_system.statistics(self, query)
         elif route == "api/ops/model.status":
             local_chat_models.status(self)
+        elif route == "api/ops/model.progress":
+            local_chat_models.progress(self, query)
         elif route == "api/ops/model.runs":
             local_chat_model_runs.status(self)
         elif route == "api/ops/system.status":
