@@ -21,6 +21,7 @@
 | `qualifications` | 職員の資格 |
 | `roles` | 患者ごとの担当の役割 |
 | `visit_kinds` / `done_requires` | 訪問の種類と、実績を記録できる資格 |
+| `visit_counting` / `week_first_day` | 月・週の回数に数える訪問の種類と、週の回数を数える週の始まりの曜日（`date.weekday()` の番号。既定は月曜の0、薬局は日曜の6）。週の始まりは `homecare_records.week_start` で求める |
 | `outlook_kinds` | 見込み日の種類の符号と表示名。実際の日付は `api.outlook` が返す |
 | `notices` | お知らせの規則の符号 |
 | `schedule_checks` | 予定チェックの規則の符号 |

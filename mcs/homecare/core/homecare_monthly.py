@@ -72,7 +72,7 @@ def review(db, registry, year_month):
         staff_counts[staff_key] = staff_counts.get(staff_key, 0) + 1
         staff_names[staff_key] = row["staff_name"] or "未定"
         day = datetime.date.fromisoformat(row["visit_date"])
-        week = (day - datetime.timedelta(days=day.weekday())).isoformat()
+        week = records.week_start(day)
         by_week[week] = by_week.get(week, 0) + 1
         kind_label = registry.visit_kinds.get(row["kind"], row["kind"])
         by_kind[kind_label] = by_kind.get(kind_label, 0) + 1

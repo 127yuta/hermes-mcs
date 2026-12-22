@@ -57,6 +57,8 @@ class Module:
     visit_kinds: dict[str, str] = field(default_factory=dict)
     # Which visit kinds count toward the month/week tallies of the schedule checks (#646); labels for grouping only.
     visit_counting: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # The first day of the week those weekly tallies cover, numbered as date.weekday(): the fee rules set it (#1342).
+    week_first_day: int = 0
     # Outlook date kinds the module may return from api.outlook; the core only carries their namespaced codes and labels.
     outlook_kinds: dict[str, str] = field(default_factory=dict)
     # A kind listed here is a clinical record once done: only staff with one of these qualifications record it.
@@ -113,6 +115,8 @@ class Module:
         for code in self.unavailable_events:
             if not code.startswith(self.name + "."):
                 raise ValueError(f"{self.name} declares a code outside its namespace: {code}")
+        if type(self.week_first_day) is not int or not 0 <= self.week_first_day <= 6:
+            raise ValueError(f"{self.name} declares a week that starts on no weekday")
         if not set(self.manual_destinations) <= set(self.visit_kinds):
             raise ValueError("unknown manual destination kind")
         if not set(self.unavailable_events) <= set(self.event_kinds):

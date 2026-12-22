@@ -959,6 +959,11 @@ async function checkAdminUx() {
       const current = description(["synthetic.visit"]);
       assert.match(current, /12\/28\(月\)〜(?:2027\/)?1\/3\(日\)/);
       assert.match(current, /週40件の確認は「合成の定期訪問」が対象です/);
+      assert.doesNotMatch(current, /が対象です。\d/, "an answer without the check's own period names none");
+      const guided = text(run("staffOverview")({items: [], weekly_guide_kinds: ["synthetic.visit"], over_weekly_guide: [],
+        weekly_guide_periods: [["2027-01-03", "2027-01-09"]]}, "2027-01-03"));
+      assert.match(guided, /12\/28\(月\)〜(?:2027\/)?1\/3\(日\)の実施と予定/);
+      assert.match(guided, /が対象です。(?:2027\/)?1\/3\(日\)〜(?:2027\/)?1\/9\(土\)の実施と予定を数えます/);
       assert.match(current, /予定チェックとは数え方が異なる場合があります/);
       assert.match(description([]), /週40件の確認はすべての訪問が対象です/);
       assert.match(description(["synthetic.visit", "synthetic.unknown"]), /確認対象は未取得/);

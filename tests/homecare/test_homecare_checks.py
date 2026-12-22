@@ -148,6 +148,83 @@ def test_pharmacy_spacing_and_weekly_limit(db, world):
     assert isinstance(findings2, list)
 
 
+def _coverage(db, actor, pid, kind):
+    import pharmacy_coverages as coverages
+    coverages.create(db, {"patient_id": pid, "kind": kind, "care_level": "要介護3" if kind == "care" else "",
+                          "started_on": "2020-01-01", "ended_on": "", "cert_valid_until": "",
+                          "confirmed_on": "2020-01-01", "confirmed_method": "card", "note": ""}, actor=actor)
+
+
+def _exception(db, actor, pid):
+    import pharmacy_count_exceptions
+    with homecare_store.transaction(db):
+        pharmacy_count_exceptions.create_tx(db, pid, {"started_on": "2020-01-01"}, actor=actor)
+
+
+def _spacing(db, start, end):
+    import pharmacy_checks
+    return [(f["rule"], len(f["visits"])) for f in pharmacy_checks.run(db, REGISTRY, start, end)
+            if f["rule"].startswith("pharmacy_spacing")]
+
+
+@pytest.mark.parametrize("days, found", [
+    (("2027-01-03", "2027-01-04"), True), (("2027-01-09", "2027-01-10"), False),
+    (("2026-12-27", "2027-01-02"), True), (("2026-12-26", "2026-12-27"), False)])
+def test_medical_week_runs_sunday_to_saturday(db, world, days, found):
+    actor, pid = world
+    _coverage(db, actor, pid, "medical")
+    for day in days:
+        _visit(db, actor, pid, day, "10:00")
+    assert _spacing(db, "2026-12-01", "2027-01-31") == ([("pharmacy_spacing_medical_weekly", 2)] if found else [])
+
+
+@pytest.mark.parametrize("coverage, sunday_week", [("medical", True), ("care", False), (None, False)])
+def test_count_exception_uses_the_sunday_week_only_for_medical_insurance(db, world, coverage, sunday_week):
+    actor, pid = world
+    if coverage:
+        _coverage(db, actor, pid, coverage)
+    _exception(db, actor, pid)
+    for day in ("2027-01-03", "2027-01-04", "2027-01-05"):  # 日・月・火: 3回が同じ週なのは日曜始まりだけ
+        _visit(db, actor, pid, day, "10:00")
+    assert _spacing(db, "2027-01-01", "2027-01-31") == ([("pharmacy_spacing_exception", 3)] if sunday_week else [])
+    for day in ("2027-01-15", "2027-01-16", "2027-01-17"):  # 金・土・日: 3回が同じ週なのは月曜始まりだけ
+        _visit(db, actor, pid, day, "10:00")
+    assert _spacing(db, "2027-01-10", "2027-01-31") == ([] if sunday_week else [("pharmacy_spacing_exception", 3)])
+
+
+def _weekly(db, start="2027-01-01", end="2027-01-31"):
+    report = homecare_checks.run(db, REGISTRY, start, end)
+    return [[f for f in report[group] if f["rule"] == "pharmacy_weekly_limit"] for group in ("findings", "dismissed")]
+
+
+def test_staff_weekly_limit_counts_sunday_to_saturday(db, world):
+    actor, pid = world
+    for _ in range(40):
+        _visit(db, actor, pid, "2027-01-04", "10:00")
+    _visit(db, actor, pid, "2027-01-10", "10:00")  # 次の日曜は次の週
+    assert _weekly(db) == [[], []]
+    _visit(db, actor, pid, "2027-01-03", "10:00")
+    (found,), _ = _weekly(db)
+    assert found["target_key"] == f"week:{actor}:2027-01-03" and found["detail"]["count"] == 41
+
+
+def test_a_weekly_review_saved_under_the_monday_is_kept_while_its_visits_are_the_same(db, world):
+    actor, pid = world
+    for _ in range(41):
+        _visit(db, actor, pid, "2027-01-04", "10:00")
+    (found,), _ = _weekly(db)
+    monday = f"week:{actor}:2027-01-04"
+    homecare_checks.dismiss(db, found["rule"], monday, found["fingerprint"], note="合成の確認", actor=actor)
+    pending, (kept,) = _weekly(db)
+    assert pending == [] and kept["target_key"] == monday
+    homecare_checks.restore(db, kept["rule"], kept["target_key"], actor=actor)
+    assert len(_weekly(db)[0]) == 1
+    homecare_checks.dismiss(db, found["rule"], monday, found["fingerprint"], note="合成の確認", actor=actor)
+    _visit(db, actor, pid, "2027-01-03", "10:00")  # 日曜が加わった並びは、確認した並びと違う
+    (again,), dismissed = _weekly(db)
+    assert again["target_key"] == f"week:{actor}:2027-01-03" and dismissed == []
+
+
 @pytest.mark.parametrize("rule, target_key, fingerprint, fields", [
     ("Bad Rule", "staff:1:2026-06-01", "0" * 16, ["rule"]), ("unassigned", "", "0" * 16, ["target_key"]),
     ("unassigned", "unassigned", "0" * 16, ["target_key"]), ("unassigned", "unassigned:1", "xyz", ["fingerprint"]),

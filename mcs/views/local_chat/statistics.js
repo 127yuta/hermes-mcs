@@ -53,7 +53,9 @@ function staffOverview(load, date) {
   if (Array.isArray(over)) {
     const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(kind => hc.meta?.visit_kinds?.[kind]);
     const target = labels && labels.every(Boolean) ? labels.map(name => `「${name}」`).join("、") || "すべての訪問" : null;
-    parts.push(el("p", target ? `週40件の確認は${target}が対象です。予定チェックとは数え方が異なる場合があります。` :
+    // The fee rules set the week of this check, so its days can differ from the table's.
+    const weeks = (load.weekly_guide_periods || []).map(([from, to]) => `${dayLabel(from)}〜${dayLabel(to)}`).join("、");
+    parts.push(el("p", target ? `週40件の確認は${target}が対象です。${weeks && `${weeks}の実施と予定を数えます。`}予定チェックとは数え方が異なる場合があります。` :
       "週40件の確認対象は未取得です。", "hc-quiet"));
     if (over.length) parts.push(el("p", "週40件を超えた職員　" +
       over.map(person => `${person.name}（職員ID ${person.staff_id}）${observedCount(person.week_count)}`).join("、"), "hc-caution"));
