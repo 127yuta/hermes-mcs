@@ -858,6 +858,33 @@ async function checkRoundActualTimes() {
     assert.deepEqual(sent.at(-1).body.actuals.map(row => row.visit_id), [2], "only the residents with times are sent");
     assert.equal(kept(redrawn), false, "a saved round leaves no draft");
     assert.equal(run("roundActualDrafts.size"), 0);
+    // The answer can arrive after the card left the screen or the operator changed: only the sender's times are cleared.
+    for (const switched of [false, true]) {
+      if (switched) {
+        run("hc.actor = 2");
+        const other = open(run("roundCard")(round));
+        type(other.first.start, "11:11");
+        button(other.dialog, "戻る").onclick(); await other.answered;
+        run("hc.actor = 1");
+      }
+      const left = run("roundCard")(round);
+      review = open(left);
+      type(review.first.start, "10:02");
+      let release;
+      sandbox.fetch = () => new Promise(resolve => {release = () => resolve(reply({record: {}, warnings: []}));});
+      review.submit(); await settle();
+      assert.equal(typeof release, "function");
+      assert.equal(run("roundActualDrafts.has('1:70')"), true, "nothing is dropped before the answer");
+      if (switched) run("hc.actor = 2");
+      else left.querySelector(".record-operations").isConnected = false;
+      release(); await review.answered;
+      assert.equal(run("roundActualDrafts.has('1:70')"), false);
+      assert.equal(run("roundActualDrafts.has('2:70')"), switched, "another operator's times stay");
+      assert.equal(run("pageDrafts.size"), switched ? 1 : 0);
+    }
+    run("keepRoundActuals")(round, []);
+    run("hc.actor = 1");
+    answer({record: {}, warnings: []}, true);
     // Without any entry the request is the one sent before the times existed.
     const blank = run("roundCard")(round);
     review = open(blank);

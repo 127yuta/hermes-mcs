@@ -158,7 +158,24 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
 戻した時点から後の入力は台帳にありません。新しい版で作られた世代は、古い版のコードでは開けません
 （古い版の世代は、開いたときに今の版へ進みます）。更新を元に戻すときは、`rollback` が必要に応じて台帳も更新前のコピーに戻すので、
 この手順は要りません（[更新の手引き](UPGRADE_AGENT.md)の §7）。戻した後に更新後の入力を確かめるときは、
-`homecare-rollback-*.db` を使います。台帳の形式が新しい版のものなので、`restore` は新しい版でだけ使えます。
+`homecare-rollback-*.db` を使います。台帳の形式が新しい版のものなので、戻した後の版では取り出せません。次の手順で、更新後の版を導入先とは別の場所に用意して取り出します。
+
+<a id="homecare-rollback-read"></a>
+#### 元の版へ戻した後に、更新後の入力を確かめる
+
+`v1.5.2` は、戻す前に使っていた版に置き換えてください。`$WORK` には、まだないフォルダーを、所有者だけが読める（0700）フォルダーの中に指定します。
+
+```bash
+mkdir -m 700 "$WORK"
+git clone --depth 1 --branch v1.5.2 "file://$REPO" "$WORK/code"
+MCS_ROOT="$REPO" "$PY" "$WORK/code/mcs/ops/mcs_local_backup.py" restore \
+  --backup homecare-rollback-YYYYMMDD-HHMMSS-XXXX.db --destination "$WORK/restored"
+"$PY" "$WORK/code/mcs/ops/mcs_local_chat.py" \
+  --snapshot "$REPO/data/snapshots/ledger-snapshot.db" --all-patients \
+  --homecare-db "$WORK/restored/homecare.db"
+```
+
+表示されたURLをこのMacで開くと、戻す直前の台帳を読めます。必要な記録は、いつものケアボードで入力し直してください。この画面で入力しても、使用中の台帳には反映されません。確認が終わったら `Ctrl+C` で止めます。`$WORK` には患者情報が入っているので、不要になったら削除してください。元の `homecare-rollback-*.db` は `data/backups/` に残ります。
 
 原本 DB の日次 backup が1件も公開されていない状態が2日を超えて続くとき、または最新の検証済み backup が2日を超えて古いとき、健康状態は `backup_local_overdue` で要確認になります。検証待ちの写し（staged）がある間は、収集の制限時間による見送りを `backup_deferred_deadline` の理由で要確認にせず、`backup.local.staged` で検証が進行中と分かるようにします。台帳の日次 backup はこれらの判定に含みません。
 台帳のコピーの失敗は収集の実行記録のエラー（`homecare_backup: …`）、見送りは `homecare_backup_skipped` に残るので、

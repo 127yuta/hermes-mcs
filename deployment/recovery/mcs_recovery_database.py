@@ -520,7 +520,8 @@ def _replace_database(backup_path, expected_sha, before_replace, database=None):
 def _put_back_homecare(applying):
     """= update_homecare.put_back, self-contained: a rollback put the older home-care copy in place and
     died before the program returned. Only a copy nobody has entered anything into is replaced (a migration
-    is no entry); any other stays, and the returned sentence says where the records before it are kept."""
+    is no entry), also when the kept ledger has no newer operation; any other stays, and the returned sentence
+    says where the records before it are kept."""
     record = applying.get("homecare_set_aside")
     path = os.path.join(mcs_recovery_core.DATA, "homecare.db")
     _settle_staging(mcs_recovery_core.DATA)
@@ -531,15 +532,16 @@ def _put_back_homecare(applying):
         with closing(sqlite3.connect(Path(record["path"]).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
             last = db.execute("SELECT event_id,at,kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()
         with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
-            kept = last is None or db.execute(
+            held = last is None or db.execute(
                 "SELECT 1 FROM audit_events WHERE event_id=? AND at=? AND kind=?", last).fetchone() is not None
             newest = db.execute("SELECT event_id,at,kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()
     except sqlite3.Error as exc:
         raise OSError("homecare_put_back_unverifiable") from exc
-    if kept:
-        return ""
-    if (None if newest is None else list(newest)) == record["restored_last"]:
+    last, newest = (None if row is None else list(row) for row in (last, newest))
+    if newest == record["restored_last"]:
         _replace_database(record["path"], record["sha256"], lambda: None, path)
+        return ""
+    if held and last != record["restored_last"]:
         return ""
     return "中断した巻戻しの直前の在宅の記録は data/backups/" + os.path.basename(record["path"]) + " に残っています"
 

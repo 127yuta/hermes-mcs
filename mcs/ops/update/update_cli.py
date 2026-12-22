@@ -8,7 +8,6 @@ import time
 import uuid
 from contextlib import suppress
 from cli_args import JapaneseArgumentParser as _JapaneseParser  # noqa: E402
-import mcs_config  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_developers  # noqa: E402
@@ -197,6 +196,7 @@ def cmd_check() -> int:
         return 2
     cfg = mcs_util.load_config()
     upd = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
+    board = update_offer.board_writable(cfg)
     mode = "off" if mcs_util.config_unreadable() else update_policy.update_mode(cfg)
     # --- lock-free detection -----------------------------------------
     tag = sha = None
@@ -242,13 +242,14 @@ def cmd_check() -> int:
                               "current_sha": cur_sha,
                               "first_seen": time.time()})
             need_notify = cur_sha and newer \
-                and state.get("notified_at") != tag
+                and state.get("notified_at") != tag \
+                and (not board or _tag_fetched(tag, sha))   # the board has nothing to show before that: wait a day
             if need_notify:
                 notes = release_notes(tag, cur_tag)
                 if _enqueue_notice(f"[MCS] 新しいバージョン {tag} を検出しました（現在 {cur_tag or cur_sha[:12]}）",
                                    use_run_lock=True, notice_code="available", tag=tag,
                                    summary=notes[-1]["summary"] if notes else "",
-                                   care_board=bool(mcs_config.remote_access(cfg))):
+                                   care_board=board):
                     state["notified_at"] = tag
         if not (held or restore_held):
             if state.get("pending_notices"):

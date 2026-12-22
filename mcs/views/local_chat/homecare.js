@@ -258,6 +258,8 @@ function recordActions(label, reload, refreshScope = null) {
         else controls.disabled = false;
         return;
       }
+      // A draft held outside the screen is settled by the save itself, wherever the operator is now.
+      request.clearPageDraft?.();
       if (!box.isConnected || actor !== hc.actor) {
         // The assignment can commit after navigation. Invalidate the reading scope even then.
         if (refreshScope) await refreshAfterWrite(refreshScope);

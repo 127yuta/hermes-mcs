@@ -30,6 +30,7 @@ from ops_testkit import _git, _load, _make_repo, patch_updater
 
 SERVICES_RECONCILE = update_runtime_migration._services_reconcile
 NEW = homecare_catalog.registry(["pharmacy"]).modules
+NEWEST = max(int(path.name.split("_")[0]) for module in NEW if module.name == "core" for path in module.migrations.iterdir())
 
 
 def _count(path):
@@ -205,14 +206,12 @@ class Died(BaseException):
     """The process ended here."""
 
 
-@pytest.fixture(params=["updater", "recovery tool"])
-def interrupted(request, world, updater, monkeypatch):
-    """The older copy is in place, the program never went back, and one of the two recoveries runs."""
+def _interrupt(request, world, updater, monkeypatch):
     with pytest.MonkeyPatch.context() as dying:
         _reset_raises(dying, Died())
         with pytest.raises(Died):
             updater.rollback("rb-1", accept_homecare_loss=True)
-    assert world.at() == world.head and _count(world.ledger) == 1
+    assert world.at() == world.head and _count(world.ledger) == 1 and _core(world.ledger) < NEWEST
     applying = world.state()["applying"]
     assert applying["homecare_set_aside"]["path"] == str(_set_aside(world)[0])
     if request.param == "updater":
@@ -223,6 +222,45 @@ def interrupted(request, world, updater, monkeypatch):
         monkeypatch.setattr(tool.mcs_recovery_core, "STATE_PATH", str(world.data / "update_state.json"))
         world.recover = lambda: tool.mcs_recovery_database._put_back_homecare(applying)
     return world
+
+
+@pytest.fixture(params=["updater", "recovery tool"])
+def interrupted(request, world, updater, monkeypatch):
+    """The older copy is in place, the program never went back, and one of the two recoveries runs."""
+    return _interrupt(request, world, updater, monkeypatch)
+
+
+@pytest.fixture(params=["updater", "recovery tool"])
+def interrupted_without_operations(request, world, updater, monkeypatch):
+    """As ``interrupted``, but all that followed the update is a device, which leaves no operation."""
+    os.unlink(world.ledger)
+    shutil.copy(world.copy["path"], world.ledger)
+    with closing(homecare_store.connect(world.ledger, NEW)) as db, homecare_store.transaction(db):
+        db.execute("INSERT INTO staff_devices VALUES(?,?,'synthetic','shared',NULL,1,2)", ("9" * 64, "f" * 64))
+    return _interrupt(request, world, updater, monkeypatch)
+
+
+def _devices(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT COUNT(*) FROM staff_devices").fetchone()[0]
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_recovery_returns_what_left_no_operation(interrupted_without_operations, opened):
+    world = interrupted_without_operations
+    assert _devices(world.ledger) == 0
+    if opened:
+        homecare_store.connect(world.ledger, NEW).close()
+    for _ in range(2):                                          # a second pass changes nothing
+        assert world.recover() == ""
+        assert (_core(world.ledger), _count(world.ledger), _devices(world.ledger)) == (NEWEST, 1, 1)
+
+
+def test_recovery_tells_where_what_left_no_operation_is_once_the_copy_was_used(interrupted_without_operations):
+    world = interrupted_without_operations
+    _enter(world.ledger, 400.0)
+    assert _set_aside(world)[0].name in world.recover()
+    assert _count(world.ledger) == 2 and _devices(world.ledger) == 0
 
 
 def test_recovery_returns_the_records_of_the_program_that_stayed(interrupted):
@@ -491,6 +529,33 @@ def test_staff_who_left_or_lost_a_role_since_the_update_do_not_get_it_back(tmp_p
     update_homecare._carry_access_ends(str(older), str(newer))
     assert _roles(older) == after[:3]                       # the one who joined since is an entry, and is lost
     assert local_backup.last_homecare_entry(str(older)) == last     # the copy still counts as untouched
+
+
+def test_what_is_entered_until_the_care_board_stops_is_part_of_the_agreement(world, updater, monkeypatch):
+    patch_updater(monkeypatch, "quiesce", lambda: _enter(world.ledger, 400.0))
+    journaled, run = [], update_homecare.restore
+    monkeypatch.setattr(update_homecare, "restore", lambda *args: (
+        journaled.append(world.state()["applying"]["homecare_loss"]), run(*args))[1])
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
+    assert journaled == [3] and world.at() == world.prev and _count(world.ledger) == 1
+    assert "更新後の操作3件" in world.notices[-1] and _count(_set_aside(world)[0]) == 4
+
+
+@pytest.mark.parametrize("why", ["entered later", "uncounted", "unexpected"])
+def test_a_rollback_that_fails_after_the_stop_starts_everything_again(world, updater, monkeypatch, why):
+    started = []
+    patch_updater(monkeypatch, "restart_agents", lambda **_k: started.append(True) or [])
+    if why == "entered later":
+        count = update_homecare.count_loss
+        monkeypatch.setattr(update_homecare, "count_loss", lambda entry: (count(entry), _enter(world.ledger, 400.0))[0])
+    else:
+        error = update_homecare.UpdateError("synthetic") if why == "uncounted" else OSError("synthetic")
+        monkeypatch.setattr(update_homecare, "count_loss", lambda _entry: (_ for _ in ()).throw(error))
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    detail = world.state()["executed"]["rb-1"]["detail"]
+    assert ("homecare_loss_not_accepted" if why == "entered later" else "synthetic") in detail
+    assert started == [True] and world.at() == world.head and not _set_aside(world)
+    assert _count(world.ledger) == (4 if why == "entered later" else 3)
 
 
 def test_a_copy_that_would_leave_no_administrator_is_not_used(tmp_path):

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sqlite3
 import time
 import uuid
@@ -261,3 +262,66 @@ def test_an_undo_that_gives_up_records_shows_how_many_and_needs_its_own_acknowle
     assert updated.ask(CONFIRM, shown)[0] == 200
     [queued] = [json.loads(path.read_text()) for path in updated.inbox.glob("*.json")]
     assert mcs_requests.validate(queued) is None
+
+
+def test_a_reinstalled_recovery_tool_opens_the_undo_without_a_new_check(updated, monkeypatch, tmp_path):
+    with sqlite3.connect(updated.path) as db, sqlite3.connect(updated.data / "copy.db") as copy:
+        db.backup(copy)
+    db.close()
+    copy.close()
+    shipped, folder = updated.data.parent / "deployment/recovery", tmp_path / "installed"
+    shipped.mkdir(parents=True)
+    folder.mkdir()
+    (shipped / "mcs_recover.py").write_text("new")
+    (folder / "mcs_recover.py").write_text("old")
+    monkeypatch.setattr(update_offer, "RECOVERY_DIR", str(folder))
+    updated.undo("homecare")
+    undo = updated.ask("api/developer/update")[1]["undo"]
+    assert (undo["reach"], undo["reason"]) == ("none", "recovery_tool_outdated")
+    assert updated.ask(UNDO, _why(loss_understood=True)) == (409, {"error": "undo_needs_terminal"})
+    (folder / "mcs_recover.py").write_text("new")
+    undo = updated.ask("api/developer/update")[1]["undo"]
+    assert (undo["reach"], undo["reason"]) == ("homecare", None)
+    assert updated.ask(UNDO, _why(loss_understood=True))[0] == 200
+
+
+_REFUSED_PAGE = """
+const assert = require("node:assert/strict"), fs = require("node:fs"), vm = require("node:vm");
+const nodes = {}, reads = [];
+const node = () => ({children: [], listeners: {}, elements: {start: {value: "now"}}, focus() {}, append() {},
+  addEventListener(name, run) { this.listeners[name] = run; }, replaceChildren(...items) { this.children = items; }});
+const $ = id => nodes[id] ||= node();
+const el = (tag, text) => Object.assign(node(), {tag, text});
+const page = {csrf: "c", blocked: null, reservation: null, undo: null, storage: {free_bytes: 1, need_bytes: 1},
+  offer: {state: "available", tag: "v1.6.0", versions: [], impact: {rollback: "program"}}};
+const reply = (status, data) => ({ok: status === 200, status, json: async () => data});
+const fetch = async path => {
+  if (path === "api/developer/session") return reply(200, {signed_in: true, csrf: "c", login: "synthetic"});
+  if (path === "api/developer/update/preview") {
+    Object.assign(page, {blocked: "reserved", reservation: {command_id: "r", status: "waiting", tag: "v1.6.0", not_before: 1}});
+    return reply(409, {error: "reserved"});
+  }
+  reads.push(path);
+  return reply(200, page);
+};
+const settle = () => new Promise(done => setTimeout(done, 20));
+vm.runInNewContext(fs.readFileSync("mcs/views/local_chat/developer.js", "utf8"), {$, el, fetch, AbortSignal,
+  fmt: String, newsSection: () => null, location: {hash: ""}, setTimeout: () => 0, clearTimeout() {}});
+(async () => {
+  await settle();
+  assert.equal($("plan").hidden, false);
+  $("plan").listeners.submit({preventDefault() {}});
+  await settle();
+  assert.equal(reads.length, 2);
+  assert.equal($("plan").hidden, true);
+  assert.match($("problem").textContent, /受け付けられています/);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_a_page_that_missed_another_approval_says_so_and_catches_up():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is optional; the page check requires it")
+    run = subprocess.run([node, "-e", _REFUSED_PAGE], cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr[-4000:]

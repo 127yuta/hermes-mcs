@@ -7,9 +7,13 @@ from contextlib import closing
 
 import mcs_util
 import update_developers
+import update_offer
 from cli_args import JapaneseArgumentParser
 
 _FAILED = "登録一覧を保存できませんでした。ほかの設定作業が終わってから、もう一度実行してください。"
+_VIEW_ONLY = ("このMacのケアボードは、固定URLが未設定か閲覧専用のため、開発者の画面を開けません。\n"
+              "画面から更新するには、編集できる接続を設定してください: mcs setup remote --tailnet-https\n"
+              "このMacの端末からの更新（mcs update）は、このまま使えます。")
 
 
 def _staff_with(login):
@@ -71,12 +75,17 @@ def _add(cfg, actor) -> int:
     if not _save(cfg, [*kept, entry]):
         return 1
     print(f"開発者を登録しました: {actor}")
+    board = update_offer.board_writable(cfg)
     if "staff_id" in entry:
-        print(f"職員「{member['name']}」（職員ID {entry['staff_id']}）と結び付けました。ふだんのログインのまま使えます。")
+        print(f"職員「{member['name']}」（職員ID {entry['staff_id']}）と結び付けました。"
+              + ("ふだんのログインのまま使えます。" if board else ""))
         print("この職員の在籍かログイン名が変わると、登録は無効になります。")
     elif actor.startswith("tailscale:"):
         print("更新だけできる登録です。患者の画面は開けません。")
-        print(f"画面から使うには登録リンクを発行してください: mcs update developers link --login {actor.partition(':')[2]}")
+        if board:
+            print(f"画面から使うには登録リンクを発行してください: mcs update developers link --login {actor.partition(':')[2]}")
+    if actor.startswith("tailscale:") and not board:
+        print(_VIEW_ONLY)
     return 0
 
 
@@ -128,6 +137,9 @@ def _link(cfg, actor) -> int:
     entry = update_developers.registration(cfg, actor)
     if entry is None:
         print("先に登録してください: mcs update developers add --login <Tailscaleのログイン名>")
+        return 1
+    if not update_offer.board_writable(cfg):
+        print(_VIEW_ONLY)
         return 1
     if entry.get("staff_id") is not None:
         print("この開発者は職員として登録済みです。ふだんのログインのまま使えます。リンクは不要です。")

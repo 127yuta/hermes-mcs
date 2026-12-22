@@ -21,6 +21,11 @@ from postinstall_watch import REPOSITORY_URL
 HISTORY = 10                    # announcements listed, newest first
 NOTIFY_WITHIN_S = 7 * 86400     # an older event is history, not news for the bell
 CHANGELOG_LIMIT = 64 * 1024 * 1024
+# Results the recovery (update_recovery and mcs_recover) records for an update it returned to the version before.
+# An interrupted undo is recorded under "rollback:<tag>", so it never reads as a failed update.
+RECOVERED = ("merge_aborted", "interrupted_pre_merge", "mixed_tree_reset", "post_merge_reverted")
+# An approved undo that ended with the version still installed.
+UNDO_FAILED = ("rollback_failed", "expired", "interrupted_recovered", update_developers.NOT_REGISTERED)
 
 
 @dataclass(frozen=True)
@@ -74,12 +79,13 @@ def _planned(data_dir, state, now) -> list[dict]:
         if row and row["undo"]:
             if row["status"] in update_reservation.UNFINISHED:
                 return [_item("returning", row["tag"], row["at"], when="まもなく")]
-            return [_item("undo_failed", row["tag"], row["at"])] if row["status"] in ("rollback_failed", "expired") else []
+            return [_item("undo_failed", row["tag"], row["at"])] if row["status"] in UNDO_FAILED else []
         if row and row["status"] in update_reservation.UNFINISHED:
             begin = datetime.fromtimestamp(row["not_before"], timezone(timedelta(hours=9)))
             when = "まもなく" if row["start"] == update_reservation.NOW else f"{begin.month}月{begin.day}日の朝5時から7時の間"
             return [_item("scheduled", row["tag"], row["at"], when=when)]
-        if row and row["status"] == "cancelled" and row["start"] == update_reservation.MORNING:
+        # A removed developer's approval is withdrawn like a cancelled one: everyone was told of the plan.
+        if row and row["status"] in ("cancelled", update_developers.NOT_REGISTERED) and row["start"] == update_reservation.MORNING:
             return [_item("cancelled", row["tag"], row["at"])]
     return []
 
@@ -102,9 +108,11 @@ def items(data_dir, *, now=None) -> dict:
             found.append(_item("updated", row["tag"], row["at"], latest=index == len(applied) - 1,
                                since=applied[index - 1]["tag"] if index else None))
         for tag, attempt in state["attempts"].items():
-            if (update_policy.release_tag(tag) and isinstance(attempt, dict) and attempt.get("result") in ("failed", "rolled_back")
+            result = attempt.get("result") if isinstance(attempt, dict) else None
+            kind = "failed" if result in RECOVERED else result
+            if (update_policy.release_tag(tag) and kind in ("failed", "rolled_back")
                     and type(attempt.get("at")) in (int, float) and attempt["at"] > done.get(tag, 0)):
-                found.append(_item(attempt["result"], tag, attempt["at"]))
+                found.append(_item(kind, tag, attempt["at"]))
     # What can be done next stays first; the rest is history.
     found.sort(key=lambda item: (item["kind"] not in ("scheduled", "returning", "available"), item["kind"] == "available", -item["at"]))
     return {"offer": offer["state"], "checked_at": offer.get("checked_at"), "readable": readable, "items": found[:HISTORY]}

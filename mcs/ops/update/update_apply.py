@@ -572,7 +572,10 @@ class _ApplyRun:
         # re-verify inside the locks (TOCTOU on state + tree, S11/S20)
         if not _tree_clean(**self.before_args):
             return self.bail("tree_dirty_after_lock")
-        if self.base_sha and _head_sha(**self.before_args) != self.base_sha:
+        head = _head_sha(**self.before_args)
+        if self.base_sha and head != self.base_sha:
+            if self.borrowed is None and head == self.sha:
+                return self._exit_if_applied()      # somebody applied this very version since the approval
             return self.bail("base_sha_mismatch: 承認時点と HEAD が異なる"
                              " — 要再レビュー")
         if self.borrowed is None:
@@ -1171,7 +1174,7 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                     return 2
                 raise UpdateError(_homecare_loss_text(homecare["lost"]))
             if homecare["needed"]:
-                entry = {**entry, "homecare_loss": homecare["lost"]["events"]}      # agreed to: all until it starts, counted now
+                entry = {**entry, "homecare_loss": homecare["lost"]["events"]}      # so far; counted again once all has stopped
             try:
                 _check_runtime_restore(entry)
             except UpdateError as e:
@@ -1204,10 +1207,14 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             quiesced = True
             quiesce()
             schema_hold = bool(entry.get("schema_bump") and entry.get("backup_path"))
-            if schema_hold:
-                consent_hold = True
             rb_error = None
             try:
+                if homecare["needed"]:
+                    # The care board stopped last, and the person agreed to all entered until then.
+                    entry["homecare_loss"] = state["applying"]["homecare_loss"] = update_homecare.count_loss(entry)
+                    journal_store.save_state(STATE_PATH, state)
+                if schema_hold:
+                    consent_hold = True
                 _freeze_schema_rollback(state, entry)
                 expected_rollback = dict(state["applying"])
                 records = _rollback_tree(entry, lambda report: _consent_hold(

@@ -7,11 +7,13 @@ import os
 import re
 import time
 
+import mcs_config
 import safe_io
 import update_policy
 
 FILENAME = "update_offer.json"
 UNDO_FILENAME = "update_undo.json"
+RECOVERY_DIR = "~/.mcs-recovery"
 LIMIT = 4 * 1024 * 1024
 STALE_S = 3 * 86400          # the check runs daily; three missed days mean "unknown", not "up to date"
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -22,6 +24,29 @@ _IMPACT = ("route", "blockers", "reinstall", "schema_bump", "restarts", "recover
 ROLLBACKS = ("program", "homecare", "none", "unverified")
 _IMPACT_LISTS = ("blockers", "reinstall", "restarts")
 _TEXTS = ("version", "summary", "before", *update_policy.RELEASE_SECTIONS)
+
+
+def board_writable(cfg) -> bool:
+    """Whether the resident care board takes operations. The view-only one (mcs_local_chat.resident_argv)
+    opens neither the developer page nor the system news."""
+    remote = mcs_config.remote_access(cfg)
+    return bool(remote and (not remote.get("viewer") or remote.get("https_identity")))
+
+
+def recovery_tool_outdated(checkout, folder=None) -> bool:
+    """Whether the installed watchdog differs from the one this version ships. None installed is fine."""
+    try:
+        with open(os.path.join(folder or os.path.expanduser(RECOVERY_DIR), "mcs_recover.py"), "rb") as stream:
+            installed = stream.read()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        with open(os.path.join(checkout, "deployment/recovery/mcs_recover.py"), "rb") as stream:
+            return installed != stream.read()
+    except OSError:
+        return True
 
 
 def build(current, *, target=None, plan=None, versions=(), rolled_back=False, now=None) -> dict:

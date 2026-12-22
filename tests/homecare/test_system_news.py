@@ -122,10 +122,31 @@ def test_an_undo_is_announced_and_its_failure_reaches_the_developers(db, data, m
     _approve(data, "starting", monkeypatch, "now", undo=True)
     local_chat_news.sync(db, _server(data), now=NOW)
     assert _titles(db, member) == ["v1.6.0 を元の版へ戻します"]
-    for status, expected in (("rollback_failed", ["undo_failed"]), ("expired", ["undo_failed"]), ("rolled_back", [])):
+    for status, expected in (("rollback_failed", ["undo_failed"]), ("expired", ["undo_failed"]), ("interrupted_recovered", ["undo_failed"]),
+                             ("developer_not_registered", ["undo_failed"]), ("rolled_back", [])):
         _approve(data, status, monkeypatch, "now", undo=True)
         found = local_chat_news.items(data, now=NOW)["items"]
         assert [item["kind"] for item in found] == expected and not any(item["everyone"] for item in found)
+
+
+@pytest.mark.parametrize("result", ["merge_aborted", "interrupted_pre_merge", "mixed_tree_reset", "post_merge_reverted"])
+def test_an_interrupted_update_that_was_put_back_is_news_but_an_interrupted_undo_is_no_failed_update(db, data, monkeypatch, result):
+    admin, member, _other, _patient = _setup_tenant(db)
+    _journal(data, attempts={"v1.6.0": {"result": result, "at": NOW - 5}})
+    _approve(data, "interrupted_recovered", monkeypatch)
+    local_chat_news.sync(db, _server(data), now=NOW)
+    assert _titles(db, admin) == ["v1.6.0 への更新を行えませんでした"] and _titles(db, member) == []
+    _journal(data, applied=[{"tag": "v1.6.0", "at": NOW - 50}], attempts={"rollback:v1.6.0": {"result": result, "at": NOW - 5}})
+    _approve(data, "interrupted_recovered", monkeypatch, "now", undo=True)
+    assert [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]] == ["undo_failed", "updated"]
+
+
+def test_everyone_learns_that_a_removed_developers_planned_update_is_off(db, data, monkeypatch):
+    _admin, member, _other, _patient = _setup_tenant(db)
+    _journal(data)
+    _approve(data, "developer_not_registered", monkeypatch)
+    local_chat_news.sync(db, _server(data), now=NOW)
+    assert _titles(db, member) == ["v1.6.0 への更新の予定を取り消しました"]
 
 
 def test_a_later_success_replaces_the_failure_of_the_same_version(data):
