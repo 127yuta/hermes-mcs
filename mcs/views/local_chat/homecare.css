@@ -1893,6 +1893,15 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 .round-confirm { margin: 0; padding-inline-start: 1.5rem; }
 .round-confirm li { padding-block: 8px; border-top: 1px solid var(--line); }
 .round-confirm li > span { display: block; font-size: var(--fs-sm); }
+.round-actual > summary { min-height: 44px; padding-block: 11px; color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+/* Start and end side by side even in a phone's review, the next-day mark on its own line below them. */
+.round-actual .hc-group-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.round-actual .hc-check { grid-column: 1 / -1; }
+.round-actual :is(.hc-field, input) { min-width: 0; }
+.round-actual input { font-size: var(--fs-field); }
+@container review (max-width: 16rem) {
+  .round-actual .hc-group-fields { grid-template-columns: minmax(0, 1fr); }
+}
 .record-actions { margin: 0; padding: 0; border: 0; min-width: 0; }
 .record-actions:disabled summary { color: var(--muted); }
 .record-result { margin-block-start: 8px; padding: 10px; color: var(--warn-ink); background: var(--warn-bg); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
