@@ -394,6 +394,14 @@ def test_label_events_never_start_ci_and_full_ci_is_dispatched():
 
 # ---------- the fixed matrix ----------
 
+
+def test_only_ordinary_prs_leave_portable_macos_checks_to_linux():
+    jobs = _jobs()
+    assert _field(jobs["pytest-linux"], "MCS_CI_TEST_SCOPE", indent=6) == "${{ needs.scope.outputs.mode }}"
+    assert _field(jobs["pytest-macos"], "MCS_CI_TEST_SCOPE", indent=6) == (
+        "${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, "
+        "'full-ci') && 'macos-pr' || 'full' }}")
+
 def _ci_local_body(job):
     return RUNNER.read_text().split(f"job_{job.replace('-', '_')}() {{\n", 1)[1].split("\n}\n", 1)[0]
 

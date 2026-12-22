@@ -7,6 +7,7 @@ process runs only slice K's P shards, so M matrix jobs together run every
 shard once; --verify-reports then checks the M jobs' shard reports together.
 MCS_CI_SKIP_PERF=1 deselects tests marked perf, and MCS_CI_TEST_SCOPE=docs
 runs only the tests a documentation change can affect (ci/ci_scope.py).
+On ordinary PRs macos-pr leaves portable repository checks to Linux.
 """
 import argparse
 from collections import deque
@@ -38,6 +39,21 @@ REQUIRED_TESTS = {
         "tests/extract/test_bugsweep_ocr_sandbox_profile.py::test_sandbox_reads_synthetic_file_under_non_ascii_hub",
     ),
 }
+# An explicit list, so new tests run on both platforms by default. Keep
+# process, filesystem, shell, installer, updater and service tests on macOS.
+LINUX_ONLY_ON_PR = (
+    "tests/meta/test_agent_control.py",
+    "tests/meta/test_agent_control_workflow.py",
+    "tests/meta/test_auto_merge.py",
+    "tests/meta/test_ci_scope_gates.py",
+    "tests/meta/test_ci_scripts.py",
+    "tests/meta/test_import_graph.py",
+    "tests/meta/test_merge_gate.py",
+    "tests/meta/test_module_layout.py",
+    "tests/meta/test_pr_branch_sync.py",
+    "tests/meta/test_release_source_inventory_gate.py",
+    "tests/meta/test_sdk_ci_lanes.py",
+)
 MAX_SHARDS = 64
 TAIL_LINES = 20
 REPORT_NAME = re.compile(r"shard-([0-9]+)\.report\.json")
@@ -50,6 +66,19 @@ def _relay(name, stream, log, tail):
             log.flush()
             tail.append(line)
             print(f"[{name}] {line}", end="", flush=True)
+
+
+def _completed(processes, started):
+    """Time each shell's exit independently of launch order and open pipes."""
+    pending = processes.copy()
+    while pending:
+        for name, process in list(pending.items()):
+            code = process.poll()
+            if code is not None:
+                del pending[name]
+                yield name, code, time.monotonic() - started[name]
+        if pending:
+            time.sleep(0.05)
 
 
 def _stop_children(processes):
@@ -319,7 +348,8 @@ def main(argv=None):
         parser.error("--slices needs --verify-reports (a test run takes --slice K/M)")
     indexes, total, label = _partition(parser, args)
     skip_perf = _env_choice(parser, "MCS_CI_SKIP_PERF", {"", "0", "1"}) == "1"
-    scope = _env_choice(parser, "MCS_CI_TEST_SCOPE", {"", "full", "docs"})
+    scope = _env_choice(parser, "MCS_CI_TEST_SCOPE",
+                        {"", "full", "macos-pr" if args.lane == "macos" else "docs"})
     if args.output_dir is None:
         parent = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())).resolve()
         if parent == ROOT or ROOT in parent.parents:
@@ -353,6 +383,9 @@ def main(argv=None):
         for name in files:
             print(f"  {name}", flush=True)
         extra.append(f"--mcs-only-files={only}")
+    elif scope == "macos-pr":
+        print(f"test scope: macos-pr, {len(LINUX_ONLY_ON_PR)} portable files run on Linux", flush=True)
+        extra.extend(f"--ignore={name}" for name in LINUX_ONLY_ON_PR)
     durations = ROOT / f"ci/pytest_durations.{args.lane}.json"
     required = REQUIRED_TESTS.get(args.lane, ())
     xmls = {i: output / f"shard-{i}.xml" for i in indexes}
@@ -387,9 +420,8 @@ def main(argv=None):
             thread.start()
             threads.append(thread)
         # A failed shard must not cancel the other shards' remaining tests.
-        for name, process in processes.items():
-            results[name] = process.wait()
-            elapsed[name] = time.monotonic() - started[name]
+        for name, code, seconds in _completed(processes, started):
+            results[name], elapsed[name] = code, seconds
     except KeyboardInterrupt:
         return 130
     finally:

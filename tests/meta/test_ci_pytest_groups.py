@@ -4,12 +4,14 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -74,6 +76,16 @@ def test_lanes_run_the_ci_targets():
         "tests/extract/test_attachment_ocr.py::test_actual_sandbox_boots_python_through_alias_and_confines_source_and_cache",
         "tests/extract/test_bugsweep_ocr_sandbox_profile.py::test_sandbox_reads_synthetic_file_under_non_ascii_hub",
     )}
+
+
+def test_pr_exclusions_are_portable_meta_checks_covered_by_linux():
+    linux = set(_test_files(groups.LANES["linux"]))
+    macos = set(_test_files(groups.LANES["macos"]))
+    assert groups.LINUX_ONLY_ON_PR and set(groups.LINUX_ONLY_ON_PR) <= linux & macos
+    for name in groups.LINUX_ONLY_ON_PR:
+        assert name.startswith("tests/meta/")
+        assert not re.search(r"sys\.platform|platform\.system|os\.uname|pytest\.skip\(|^\s*@pytest\.mark\.skip",
+                             (ROOT / name).read_text(), re.M), name
 
 
 @pytest.mark.parametrize("lane", ["linux", "macos"])
@@ -360,6 +372,22 @@ def test_every_shard_finishes_and_every_exit_is_checked(tmp_path, failed, expect
     assert "incomplete run" not in result.stderr
 
 
+def test_elapsed_time_does_not_include_waiting_for_an_earlier_worker(monkeypatch):
+    class Worker:
+        def __init__(self, *states):
+            self.states = iter(states)
+
+        def poll(self):
+            return next(self.states)
+
+    clock = iter((12.0, 17.0))
+    monkeypatch.setattr(groups, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda delay: None))
+    workers = {"slow": Worker(None, 0), "fast": Worker(1)}
+    assert list(groups._completed(workers, {"slow": 9.0, "fast": 10.0})) == [
+        ("fast", 1, 2.0), ("slow", 0, 8.0)]
+    assert set(workers) == {"slow", "fast"}  # cleanup still owns both process groups
+
+
 @pytest.mark.parametrize("args,env,expected", [
     (["--shards", "4"], {}, 4),
     ([], {"MCS_TEST_SHARDS": "3"}, 3),
@@ -419,10 +447,11 @@ def test_junit_count_mismatch_is_a_warning_when_every_selected_test_ran(tmp_path
     assert "incomplete run" not in result.stderr
 
 
-def test_default_reports_use_runner_temp_outside_the_checkout(tmp_path):
+@pytest.mark.parametrize("scope", ["", "full", "macos-pr"])
+def test_default_reports_use_runner_temp_outside_the_checkout(tmp_path, scope):
     script, _ = _synthetic_repo(tmp_path)
     result = subprocess.run([sys.executable, str(script), "macos", "--shards", "2"],
-                            env=dict(ENV, RUNNER_TEMP=str(tmp_path)),
+                            env=dict(ENV, RUNNER_TEMP=str(tmp_path), MCS_CI_TEST_SCOPE=scope),
                             text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     output, = tmp_path.glob("mcs-pytest-macos-*")
@@ -430,6 +459,14 @@ def test_default_reports_use_runner_temp_outside_the_checkout(tmp_path):
     for index in (1, 2):
         args = json.loads((output / f"shard-{index}.args.json").read_text())
         assert args[:4] == ["tests/meta", "tests/ops", *groups.REQUIRED_TESTS["macos"]]
+        excluded = [arg.removeprefix("--ignore=") for arg in args if arg.startswith("--ignore=")]
+        assert excluded == (list(groups.LINUX_ONLY_ON_PR) if scope == "macos-pr" else [])
+
+
+def test_macos_pr_exclusions_cannot_affect_linux(tmp_path):
+    script, output = _synthetic_repo(tmp_path)
+    assert _runner(script, output, "--shards", "1", MCS_CI_TEST_SCOPE="macos-pr").returncode == 2
+    assert not output.exists()
 
 
 def test_existing_reports_and_checkout_paths_are_never_overwritten(tmp_path):

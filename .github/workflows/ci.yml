@@ -374,6 +374,7 @@ jobs:
       MCS_CI_SLICE: ${{ matrix.slice }}
       MCS_CI_SLICES: "2"
       MCS_CI_PER_SLICE: "4"
+      MCS_CI_TEST_SCOPE: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'macos-pr' || 'full' }}
       MCS_CI_SKIP_PERF: ${{ github.event_name == 'pull_request' && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
