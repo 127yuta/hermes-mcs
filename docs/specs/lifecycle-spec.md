@@ -221,8 +221,8 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   台帳を戻すロールバックは、導入済みの独立復旧ツールが配布版と違うと `recovery_tool_outdated` で停止前に拒否する。
   自動巻戻しと中断復旧では、台帳を戻せないことを理由にプログラムの復旧を止めない
 - **スキーマ互換**: 候補の `SCHEMA_VERSION` > 現行 DB の
-  `user_version` なら auto は中止（旧コードが migrated DB を拒否する
-  ため code-only rollback 不能）。notify は DB 復元の消失を明示して承認待ち
+  `user_version` なら、旧コードが migrated DB を拒否するため
+  code-only rollback はできない。DB 復元で失われる内容を明示し、人の承認を待つ（保存済みの `auto` も通知だけ）
 - **ロールバック**: 失敗/不合格/`unverifiable`（検証不能）→
   `reset --hard prev_sha`（両ロック・処理停止下で追跡済みファイルを復旧し、未追跡ファイルは追加削除しない）→
   （schema_bump 時のみ）損失報告と対象backupに束縛した `ops.restore_approve` の人承認後に `preupdate-*` DB 復元 → manifest スナップ
@@ -286,7 +286,7 @@ grace をこの仕様から補わない。`status` は私有ローカル記録�
 | 提供元設定を `config.json` に集約した後の巻戻し | 巻戻し先が集約形式を読めると確認できない（`provider_rollback_target_unverified`） | コードの切替前に停止する。設定と更新記録を保持し、集約形式に対応した版の `mcs_update.py recover` で状態を確認する。[更新ガイド §3-A](../guides/UPGRADE_AGENT.md#3-a-提供元設定の保存形式が変わるときの復旧監視)に従う | 人手 |
 | DB 破損 | `valid_mcs_db` 失敗 | backups/ から人が復元（原本上書き禁止・別配置で検証後） | 人手のみ |
 | 端末喪失・暗号化 offsite からの回復 | 独立 SHA receipt・MAC・schema/件数・鮮度の検証 | 外部 escrow 鍵を明示 FD で入力→`drill`→`restore`。新規私有配置限定、DBより先に `awaiting_consent` を保持 | 人手。配置後も稼働再開しない |
-| schema_bump 更新 | 事前互換判定 | auto 中止。notify 承認時のみ適用し、rollback は DB 復元（消失を明示） | 人手 |
+| schema_bump 更新 | 事前互換判定 | 人の承認後だけ適用する（保存済みの `auto` も通知だけ）。rollback は DB 復元（消失を明示し、別の承認が要る） | 人手 |
 | updater 自身の破損 | watchdog 定期検出（launchd `org.mcs.recovery`）/ repo import probe 失敗 | `~/.mcs-recovery/mcs_recover.py` が git 復旧+manifest snapshot reconcile+旧コード services を実行 | ✅ |
 | quiesce 中 crash | `applying` 残存（停止操作前に記録済み） | recover が判定表で復帰 — drainer 恒久停止を防ぐ | ✅ |
 
