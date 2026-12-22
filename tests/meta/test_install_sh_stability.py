@@ -170,6 +170,42 @@ def test_repair_llm_restores_only_qwens_files(installed_world, damage):
                 or "mcs_setup.py" in call]
 
 
+@pytest.mark.parametrize("missing", [True, False], ids=["only_in_previous_mode", "already_shared"])
+def test_repair_llm_keeps_the_previous_modes_model_path(installed_world, missing):
+    home, hermes_home, stub, env = installed_world
+    _interrupted_comparison(home, "restore.json")
+    weights = next((hermes_home / "models").glob("*.gguf"))
+    previous = home / ".mcs/models" / weights.name
+    previous.parent.mkdir(exist_ok=True)
+    os.link(weights, previous)
+    before = _files(home)
+    if missing:
+        weights.unlink()
+    done = len(_calls(stub))
+    result = _run(env, hermes_home, "--repair-llm")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _files(home) == before
+    assert previous.samefile(weights)
+    assert not [line for line in _calls(stub)[done:] if "huggingface.co" in line]
+
+
+@pytest.mark.parametrize("kind", ["directory", "symlink"])
+def test_repair_llm_requires_a_regular_recovery_record(installed_world, kind):
+    home, hermes_home, _stub, env = installed_world
+    root = _interrupted_comparison(home)
+    record = root / "restore.json"
+    if kind == "directory":
+        record.mkdir()
+    else:
+        (root / "other").write_text("{}")
+        record.symlink_to(root / "other")
+    (home / "Library/LaunchAgents/ai.mcs.llamaserver.plist").unlink()
+    before = _files(home)
+    result = _run(env, hermes_home, "--repair-llm")
+    assert result.returncode == 1 and "通常のファイル" in result.stderr
+    assert _files(home) == before
+
+
 @pytest.mark.parametrize("case", ["no folder", "no record", "switch only", "busy", "update", "with option", "hermes"])
 def test_repair_llm_is_refused_without_changes(installed_world, case):
     home, hermes_home, stub_root, env = installed_world

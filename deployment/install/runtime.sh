@@ -124,8 +124,10 @@ prepare_llama_files() {
             _moved_any=0
             # The MCS-managed server of the previous mode keeps its loaded
             # launch definition — and its KeepAlive relaunch path — until a
-            # reload this run may defer while it serves.
-            _mig_keep_old=0
+            # reload this run may defer while it serves. A repair only
+            # restores the current files. Never retire the other mode's
+            # path, even if its server is down during a comparison.
+            _mig_keep_old="$REPAIR_LLM"
             if loaded ai.mcs.llamaserver \
                     && launchctl print "gui/$(id -u)/ai.mcs.llamaserver" 2>/dev/null \
                        | grep -F -q -- "$_prev_model_dir/"; then
@@ -156,7 +158,7 @@ prepare_llama_files() {
                             # volumes nothing moves and the file downloads.
                             if ln "$_mig_src" "$_mig_dst" 2>/dev/null; then
                                 _moved_any=1
-                                ok "前の保存先の AI モデルを共有しました（稼働中のサーバーのため元の場所も残します）: $_mig_file"
+                                ok "前の保存先の AI モデルを共有しました（元の場所にも残します）: $_mig_file"
                             fi
                         elif mv "$_mig_src" "$_mig_dst"; then
                             _moved_any=1
@@ -170,7 +172,7 @@ prepare_llama_files() {
 $MODEL_SPECS
 EOF_MIGRATE_SPECS
             if [ "$_moved_any" -eq 1 ]; then
-                sum "4/6 ローカルAI:      前の保存先のモデルを移動"
+                sum "4/6 ローカルAI:      前の保存先のモデルを再利用"
             fi
         fi
     fi
@@ -240,8 +242,13 @@ EOF_MODEL_SPECS
 if [ "$REPAIR_LLM" -eq 1 ]; then
     say "Qwen のモデルと起動設定の修復（AI サーバーの起動・停止はしません）"
     [ "$OS" = Darwin ] || die "--repair-llm は macOS 専用です"
-    if [ -f "$HERMES_LLAMA_PLIST" ] || grep -qF ai.hermes.llamacpp "$HOME/.mcs-llm-switch/restore.json" 2>/dev/null; then
+    _repair_record="$HOME/.mcs-llm-switch/restore.json"
+    [ -f "$_repair_record" ] && [ ! -L "$_repair_record" ] && [ -r "$_repair_record" ] \
+        || die "復旧の記録を読み取れる通常のファイルとして確認できません。記録を残して担当者に確認してください"
+    if [ -f "$HERMES_LLAMA_PLIST" ] || grep -qF ai.hermes.llamacpp "$_repair_record" 2>/dev/null; then
         die "Hermes 管理の AI（ai.hermes.llamacpp）は、このコマンドでは直せません。Hermes 側で $HERMES_LLAMA_PLIST とモデルを直してください"
+    elif [ "$?" -ne 1 ]; then
+        die "復旧の記録を読み取れません。記録を残して担当者に確認してください"
     fi
     py_ok "$VENV_PY" 14 15 || die "MCS の実行環境の Python を使えないため、起動設定を作れません。$(venv_unusable_hint)"
     MCS_PY="$VENV_PY"
