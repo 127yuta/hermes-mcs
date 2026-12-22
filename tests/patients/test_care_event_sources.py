@@ -646,6 +646,7 @@ def _stored_repair(db):
 
 
 def test_locally_repaired_care_events_reach_the_timeline(tmp_path):
+    import hashlib
     db, repair_calls = _drain_repaired_care_events(tmp_path, ["local"])
     try:
         assert len(repair_calls) == 1
@@ -661,6 +662,10 @@ def test_locally_repaired_care_events_reach_the_timeline(tmp_path):
                    ("model", "another-local-model"),
                    ("backend", "openai"), ("reservation_id", "b" * 32)]
         damaged = [("answers", [{**answer, key: value}]) for key, value in changes]
+        # another answer with a matching hash still cannot rebuild the stored document
+        other = answer["text"].replace("入院", "転院")
+        damaged.append(("answers", [{**answer, "text": other,
+                                     "text_sha256": hashlib.sha256(other.encode()).hexdigest()}]))
         damaged += [("answers", [{k: v for k, v in answer.items() if k != "backend"}]), ("answers", []),
                     ("target_revision", "other"), ("repaired_doc_hash", "0" * 64), ("source_binding", "other")]
         for key, value in damaged:
