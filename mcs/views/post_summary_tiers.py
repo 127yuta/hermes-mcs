@@ -29,6 +29,7 @@ class TierZone:
     items: tuple[TierItem, ...]
     more: int = 0        # items past the zone's cap, counted but not listed
     total: int | None = None   # pre-consolidation item count when the screen needs it
+    is_summary: bool = False   # a lead sentence, not the fallback list of points
 
 
 # Zones in reading order: what to do, what changed, then what is not a confirmed statement about the patient.

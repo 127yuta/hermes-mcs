@@ -333,6 +333,19 @@ def test_screen_preserves_subjects_and_actionable_rows_outside_supporting_detail
     assert zones and all(not zone['supporting'] for zone in local_chat_view._summary_zones(zones, '咳がある。'))
 
 
+def test_screen_keeps_confirmed_high_and_low_lab_results_outside_supporting_details():
+    import local_chat_view
+    for flag, label in [('high', '高'), ('low', '低')]:
+        evidence = f'CRP 5.2mg/dL{label}値'
+        body = f'本人の検査です。{evidence}。体温は37.1℃。'
+        frame = _frame({'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'flag': flag,
+                                  'subject': 'patient', 'evidence': evidence}], 'vitals': {'bt': 37.1}}, body)
+        _, zones = post_summary_tiers.render_tiered(frame, clarity=True, concise=True)
+        measurement = next(z for z in local_chat_view._summary_zones(zones, body) if z['key'] == 'measurements')
+        assert any(f'({label})' in item['text'] for item in measurement['items'])
+        assert not measurement['supporting']
+
+
 def test_screen_zones_use_the_filtered_point_headline(tmp_path):
     store = ledger.Ledger(str(tmp_path / 'ledger.db'))
     try:
@@ -348,6 +361,7 @@ def test_screen_zones_use_the_filtered_point_headline(tmp_path):
         lines, _, zones = structured_view.tiered_summary(store.db, 1, clarity=True)
         assert lines[0] == '要点: 食事の確認'
         headline = next(zone for zone in zones if zone.key == 'headline')
+        assert not headline.is_summary
         assert [item.text for item in headline.items] == ['要点: 食事の確認']
     finally:
         store.close()

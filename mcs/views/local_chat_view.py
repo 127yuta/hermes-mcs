@@ -1043,12 +1043,14 @@ def _summary_zones(zones, body):
         return [[len(body[:start].encode("utf-16-le")) // 2, len(body[:end].encode("utf-16-le")) // 2]
                 for start, end in merged]
     def supporting(zone):
-        # Keep carried warnings (e.g. threshold crossings), requests, medication and
+        # Keep carried warnings, flagged lab results, requests, medication and
         # uncertain subjects visible. Do not infer a row's role from its Japanese text.
         return zone.key in {"measurements", "condition", "services", "life"} and all(
-            item.rows and all(row.subject == "patient" for row in item.rows) for item in zone.items)
+            item.rows and all(row.subject == "patient" and not row.fields.get("flag") for row in item.rows)
+            for item in zone.items)
 
     return [{"key": zone.key, "label": zone.label, "more": zone.more, "supporting": supporting(zone),
+             "is_summary": zone.is_summary,
              "total": zone.total if zone.total is not None else len(zone.items) + zone.more,
              "items": [{"text": item.text, "inline": item.inline, "spans": spans(item)} for item in zone.items]}
             for zone in zones]

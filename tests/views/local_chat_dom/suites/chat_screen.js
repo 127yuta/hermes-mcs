@@ -1326,7 +1326,7 @@ async function checkChatCardTiers() {
   sandbox.row = {project_id: 101, message_id: 50, sender_name: "合成 職員", posted_at_ts: 1793491200,
     body_state: "full", body_complete: true, body_text: "合成の長めの本文".repeat(20),
     organization: "合成事業所", profession: "看護師", summary_lines: ["記録"], summary_zones: [
-      {key: "headline", label: "", items: [{text: "合成の概要"}]},
+      {key: "headline", is_summary: true, label: "", items: [{text: "合成の概要"}]},
       {key: "action", label: "📌", total: 1, items: [{text: "合成の依頼"}]},
       {key: "medication", label: "💊 薬", items: [{text: "合成薬の変更"}]},
       {key: "measurements", label: "🌡 測定", supporting: true, items: [{text: "合成の測定", spans: [[0, 2]]}]},
@@ -1361,6 +1361,9 @@ async function checkChatCardTiers() {
   const noLead = run('chatPost({...row, summary_zones: row.summary_zones.slice(1)}, chatColumn("feed"))');
   assert.ok(!noLead.querySelector(".summary-support"));
   assert.match(content(noLead.querySelector(".post-summary")), /合成の測定/);
+  const pointsOnly = run('chatPost({...row, summary_zones: [{key: "headline", is_summary: false, items: [{text: "要点: 合成"}]}, ...row.summary_zones.slice(1)]}, chatColumn("feed"))');
+  assert.ok(!pointsOnly.querySelector(".summary-support"));
+  assert.match(content(pointsOnly.querySelector(".post-summary")), /要点: 合成[\s\S]*合成の測定/);
   const detail = run('post(row, true)');
   assert.ok(!detail.querySelector(".summary-support"));
   assert.match(content(detail.querySelector(".post-heading")), /合成事業所/);

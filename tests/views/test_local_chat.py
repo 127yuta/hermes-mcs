@@ -617,6 +617,7 @@ def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(s
     assert [(zone["key"], [item["text"] for item in zone["items"]]) for zone in zones] == [
         ("headline", ["自由文概要"]), ("action", ["看護師へ連絡"]), ("measurements", ["体温 37.1℃"])]
     assert [zone["key"] for zone in zones if zone["supporting"]] == ["measurements"]
+    assert [zone["key"] for zone in zones if zone["is_summary"]] == ["headline"]
     flagged = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]
     carried = flagged["summary_lines"]
     assert any("閾値超過: SpO2 85" in line for line in carried)

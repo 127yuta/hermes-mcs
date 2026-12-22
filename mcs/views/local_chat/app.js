@@ -1703,7 +1703,7 @@ function postSummary(row, body, original, chatCard = false) {
   }
   // Only a real lead sentence can stand in for supporting observations.
   // Earlier servers do not mark them: in that case the whole summary stays visible.
-  const hasLead = chatCard && zones.some(zone => zone.key === "headline" && zone.items?.some(item => item.text?.trim()));
+  const hasLead = chatCard && zones.some(zone => zone.key === "headline" && zone.is_summary && zone.items?.some(item => item.text?.trim()));
   const support = hasLead ? zones.filter(zone => zone.supporting && zone.items?.length) : [];
   const extra = support.length ? el("details", null, "summary-support",
     el("summary", "補足　" + support.map(zone => zone.label.replace(/^\S+\s+/u, "")).join("・"))) : null;
