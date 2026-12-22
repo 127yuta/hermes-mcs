@@ -9,9 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 import unicodedata
-import urllib.request
 from contextlib import contextmanager, suppress
-import mcs_util  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
@@ -224,33 +222,6 @@ def _local_changes_outside(prev, target) -> list[str]:
         return foreign
     except (OSError, ValueError) as exc:
         raise UpdateError("diff: content provenance unknown") from exc
-
-
-def fetch_notes(tag: str) -> str | None:
-    """Release notes via the public GitHub API — no auth needed for a
-    public repo; failure never blocks the notification itself."""
-    remote = _git_out(["remote", "get-url", "origin"]).strip()
-    m = re.search(r"github\.com[:/]([^/]+)/([^/.]+)", remote)
-    if not m:
-        return None
-    url = (f"https://api.github.com/repos/{m.group(1)}/{m.group(2)}"
-           f"/releases/tags/{tag}")
-    try:
-        req = urllib.request.Request(
-            url, headers={"Accept": "application/vnd.github+json",
-                          "User-Agent": "mcs-update"})
-        with mcs_util.no_proxy_opener(mcs_util.NoRedirect).open(req, timeout=15) as resp:
-            raw = resp.read(1024 * 1024 + 1)
-            if len(raw) > 1024 * 1024:
-                return None
-            data = json.loads(raw)
-    except Exception:
-        return None
-    if not isinstance(data, dict):
-        return None
-    title = data.get("name") if isinstance(data.get("name"), str) else tag
-    body = data.get("body") if isinstance(data.get("body"), str) else ""
-    return f"{title}\n{body}".strip()
 
 
 def _tag_is_newer(tag, sha, cur_sha) -> bool:

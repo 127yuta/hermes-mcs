@@ -1,5 +1,5 @@
 """Synthetic mcs update release boundary contracts; shared helpers preserve isolated runtime state."""
-from ops_testkit import patch_updater
+from ops_testkit import patch_updater, publish_releases
 from ops_testkit import patch_lifecycle_lookup
 import update_apply
 import update_cli
@@ -88,6 +88,7 @@ def test_detect_latest_prerelease_excluded(updater, monkeypatch):
             stderr = ""
         return R()
     monkeypatch.setattr(update_discovery, "git", fake_git)
+    publish_releases(monkeypatch, "v1.2.0", "v1.3.0-rc1")
     tag, sha = update_discovery.detect_latest(checkout=mcs_update.REPO, environment=mcs_update.os.environ)
     assert tag == "v1.2.0"
     tag, sha = update_discovery.detect_latest(include_prerelease=True, checkout=mcs_update.REPO, environment=mcs_update.os.environ)
@@ -102,7 +103,7 @@ def test_prerelease_numeric_components_follow_semver_order():
     assert mcs_update.update_policy.version_key(["invalid"]) is None
 
 
-def test_deferred_update_notice_refetches_release_context(updater, monkeypatch):
+def test_deferred_update_notice_keeps_the_release_summary(updater, monkeypatch):
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {"update": {"mode": "notify"}})
     monkeypatch.setattr(update_discovery, 'detect_latest', lambda pre, **_lif05_paths: ("v1.1.0", "a" * 40))
     monkeypatch.setattr(update_discovery, 'current_version', lambda**_lif05_paths: ("v1.0.0", "b" * 40))
@@ -110,9 +111,9 @@ def test_deferred_update_notice_refetches_release_context(updater, monkeypatch):
     monkeypatch.setattr(update_cli, 'scan_pending_approvals', updater.scan_pending_approvals)
     patch_updater(monkeypatch, "_git", lambda args, **kw:
                         subprocess.CompletedProcess(args, int(args[0] == "merge-base"), "", ""))
-    fetched, notices = [], []
-    monkeypatch.setattr(updater, "fetch_notes", lambda tag: fetched.append(tag) or "synthetic release notes")
-    monkeypatch.setattr(update_cli, 'fetch_notes', updater.fetch_notes)
+    patch_updater(monkeypatch, "release_notes", lambda tag, cur: [
+        {"version": "1.1.0", "summary": "synthetic @everyone summary"}])
+    notices = []
     monkeypatch.setattr(updater, "_enqueue_notice", lambda text, **kw:
                         notices.append(text) or len(notices) > 1)
     monkeypatch.setattr(update_apply, '_enqueue_notice', updater._enqueue_notice)
@@ -124,11 +125,10 @@ def test_deferred_update_notice_refetches_release_context(updater, monkeypatch):
     assert updater.journal_store.load_state(updater.STATE_PATH)["latest_tag"] == "v1.1.0"
     assert updater.journal_store.load_state(updater.STATE_PATH).get("notified_at") != "v1.1.0"
     assert updater.cmd_check() == 0
-    assert fetched == ["v1.1.0", "v1.1.0"]
-    assert "synthetic release notes" in notices[1]
+    assert "1.1.0: synthetic ＠everyone summary" in notices[1]
     assert updater.journal_store.load_state(updater.STATE_PATH)["notified_at"] == "v1.1.0"
     assert updater.cmd_check() == 0
-    assert len(fetched) == 2 and len(notices) == 2
+    assert len(notices) == 2
 
 
 @pytest.mark.parametrize('marker', ['release-owner.json', 'release-owner-activation.json'])

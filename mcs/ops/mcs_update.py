@@ -196,7 +196,6 @@ from update_repository import (
     _head_sha as _head_sha,
     _tree_clean as _tree_clean,
     _local_changes_outside as _local_changes_outside,
-    fetch_notes as fetch_notes,
     _tag_is_newer as _tag_is_newer,
     _ls_tree_paths as _ls_tree_paths,
     _split_source_tree as _split_source_tree,

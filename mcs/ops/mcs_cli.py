@@ -184,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
                                      "apply    更新を実行\n"
                                      "rollback 元の版に戻す\n"
                                      "developers 画面とチャットから更新を実行できる人を登録")
-            update.add_argument("--to", help="更新する版（例: v1.0.23。省略時: 最新の正式版）")
+            update.add_argument("--to", help="更新する版（例: v1.0.23。省略時: GitHubで公開済みの最新の正式版）")
             update.add_argument("--no-fetch", action="store_true", help="版情報の事前取得を省く（Hermesではplan/guide/applyの版照合に通信。単独実行は導入済みupdaterに従う）")
             update.add_argument("--reinstall", action="store_true", help="更新時に必要なソフトと設定も再導入する")
             update.add_argument("--install-arg", action="append", default=[], help="再導入に渡すオプション（例: --install-arg=--no-llm。複数指定可）",

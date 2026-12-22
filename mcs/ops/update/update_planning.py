@@ -98,13 +98,20 @@ def planned_restarts(tag: str, cfg: dict) -> list[str]:
     return restarts
 
 
-def upgrade_notes(tag: str, cur_tag: str | None) -> list[dict]:
-    """Read the target changelog and return upgrade notes for skipped versions."""
+def release_notes(tag: str, cur_tag: str | None) -> list[dict]:
+    """Read the target changelog and return what changed in every skipped version."""
     try:
         text = _git_out(["show", f"{tag}:CHANGELOG.md"])
     except UpdateError:
         return []
-    return update_policy.parse_upgrade_notes(text, tag, cur_tag)
+    return update_policy.parse_release_notes(text, tag, cur_tag)
+
+
+def upgrade_notes(tag: str, cur_tag: str | None) -> list[dict]:
+    """The skipped versions' operator steps alone, for the terminal plan."""
+    return [{"version": item["version"],
+             "notes": item["notes"] + ("\n…（続きは変更履歴の全文で確認してください）" if "notes" in item["cut"] else "")}
+            for item in release_notes(tag, cur_tag) if item["notes"]]
 
 
 def _candidate_commit(sha: str) -> str:

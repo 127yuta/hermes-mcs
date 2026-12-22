@@ -6,6 +6,7 @@ repo-external recovery tool.  Not a test module (no ``test_`` prefix);
 sibling files import it via the tests/ sys.path bootstrap."""
 import update_apply
 import update_cli
+import update_discovery
 import update_repository
 import update_runtime_migration
 import update_services
@@ -49,6 +50,13 @@ def patch_updater(monkeypatch, name, value):
     assert holders, name
     for module in holders:
         monkeypatch.setattr(module, name, value)
+
+
+def publish_releases(monkeypatch, *tags):
+    """GitHub answers that exactly these tags have a published Release."""
+    monkeypatch.setattr(update_discovery, "github_repository", lambda **_paths: "synthetic/repo")
+    monkeypatch.setattr(update_discovery, "release_published",
+                        lambda repository, tag, include_prerelease=False: tag in tags)
 
 
 def _source(tmp_path):

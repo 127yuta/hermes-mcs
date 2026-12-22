@@ -13,6 +13,7 @@ import update_journal as journal_store  # noqa: E402
 import update_developers  # noqa: E402
 import update_policy  # noqa: E402
 import owned_process  # noqa: E402
+import update_offer  # noqa: E402
 import update_discovery  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
 import notify_digest  # noqa: E402,F401 - restored digest card reissue
@@ -52,6 +53,7 @@ from update_lifecycle_context import (
 )
 from update_planning import (
     plan,
+    release_notes,
 )
 from update_preflight import (
     _candidate_args_valid,
@@ -65,7 +67,6 @@ from update_repository import (
     _git,
     _release_git_scope,
     _tag_is_newer,
-    fetch_notes,
 )
 from update_runtime_migration import (
     _post_merge,
@@ -86,6 +87,33 @@ def _drug_info_notices(cfg: dict) -> None:
                 drug_info.mark_notified(key, value)
     except Exception:  # noqa: BLE001 -- best effort; the outcome stays in data/drug-info
         return
+
+
+def _tag_fetched(tag, sha) -> bool:
+    """Whether the local tag already names the commit origin publishes."""
+    with suppress(UpdateError):
+        found = _git(["rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"])
+        return found.returncode == 0 and found.stdout.strip() == sha
+    return False
+
+
+def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
+    """Write what the care board shows about this check. Best effort: a failure
+    leaves the previous offer, which its reader rejects once it is old or moved."""
+    current = {"tag": cur_tag, "sha": cur_sha}
+    with suppress(UpdateError, update_discovery.DiscoveryError, OSError, ValueError):
+        if not newer:
+            offer = update_offer.build(current)
+        elif _tag_fetched(tag, sha):
+            attempt = (state.get("attempts") or {}).get(tag)
+            repository = update_discovery.github_repository(checkout=REPO, environment=os.environ)
+            offer = update_offer.build(
+                current, target={"tag": tag, "sha": sha}, plan=plan(tag), versions=release_notes(tag, cur_tag),
+                rolled_back=isinstance(attempt, dict) and attempt.get("result") == "rolled_back",
+                url=f"https://github.com/{repository}/releases/tag/{tag}")
+        else:
+            return                      # nothing verified to describe yet
+        update_offer.write(os.path.dirname(STATE_PATH), offer)
 
 
 @_legacy_entry
@@ -112,7 +140,6 @@ def cmd_check() -> int:
         except update_discovery.DiscoveryError:
             tag = sha = None            # receipts still get processed
     cur_tag, cur_sha = _current_version()
-    notes = None
     newer = _tag_is_newer(tag, sha, cur_sha)
     # --- serialized state update + decision --------------------------
     picked = None
@@ -126,14 +153,11 @@ def cmd_check() -> int:
             return 2
         if state.get("_corrupt"):
             return 2
-        # refetch for a deferred notice only while one is still owed — a
-        # checkout ahead of the latest tag never gets it and must not refetch
-        if tag and (tag != state.get("latest_tag")
-                    or (newer and state.get("notified_at") != tag)):
+        # Once the tag is here nothing is fetched again.
+        if tag and not _tag_fetched(tag, sha):
             with suppress(UpdateError):
-                # fetch objects first: the ancestry test below needs them
+                # fetch objects first: the ancestry test and the notes need them
                 _git(["fetch", "--tags", "origin"], timeout=T_FETCH)
-            notes = fetch_notes(tag)
             newer = _tag_is_newer(tag, sha, cur_sha)   # objects present now
         if state.get("applying") or state.get("stages"):
             # an interrupted/held update owns the journal — check must
@@ -156,8 +180,8 @@ def cmd_check() -> int:
             if need_notify:
                 lines = [f"[MCS] 新しいバージョン {tag} を検出しました"
                          f"（現在 {cur_tag or cur_sha[:12]}）",
-                         "", (notes or "(release notes 取得不可)")[:1500],
-                         ""]
+                         "", *(update_policy.defuse_mentions(f"{item['version']}: {item['summary']}")
+                               for item in release_notes(tag, cur_tag)[-10:] if item["summary"])]
                 lines += ["", "適用: /mcs "
                           '{"op":"control","phase":"preview",'
                           f'"action":"update_apply","tag":"{tag}",'
@@ -197,6 +221,11 @@ def cmd_check() -> int:
         return 0
     if not (held or (mode != "off" and picked)):
         _drug_info_notices(cfg)
+        if mode == "off":
+            with suppress(OSError):
+                update_offer.clear(os.path.dirname(STATE_PATH))
+        elif tag and cur_sha:
+            _publish_offer(tag, sha, cur_tag, cur_sha, newer, state)
     if held:
         return recover_interrupted()
     # --- execution (apply/rollback re-acquire their own locks) --------

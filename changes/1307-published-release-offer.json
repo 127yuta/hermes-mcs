@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "新しい版は、GitHubで公開済みになってから知らせる",
+  "summary": "毎朝の確認と端末の mcs update は、GitHubで公開済みのReleaseがある版だけを最新版として扱うようになりました。公開前のタグや下書きの版を知らせたり、更新先に選んだりしません。GitHubに確認できない日は知らせず、次の確認で調べ直します。",
+  "upgrade": "端末で版を指定せずに mcs update を使うときは、GitHubへの接続が必要です。--no-fetch を付けても、公開済みかどうかの確認は行います。接続できない場合は、公開を確認した版を --to で指定してください。originがgithub.com以外の導入先では公開を確認できないため、新しい版を知らせません。",
+  "details": [
+    "更新先の版に入っている変更履歴から、飛ばす版も含めて、要約・更新前の確認・新機能・不具合修正・更新時の注意を版ごとに取り出す。見出しがない版でも止まらない。",
+    "取り出した内容とこの導入先への影響を data/update_offer.json に書き出す。読むときに、3日より古い、壊れている、現在の版と合わない内容を使わない。",
+    "一度適用して戻した版は、前回戻した版として記録する。",
+    "GitHub APIからのリリースノート本文の取得をやめた。"
+  ],
+  "refs": [
+    "#1307",
+    "mcs/ops/update/update_discovery.py",
+    "mcs/ops/update/update_policy.py",
+    "mcs/ops/update/update_offer.py",
+    "scripts/mcs_upgrade.py"
+  ]
+}

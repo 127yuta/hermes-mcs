@@ -60,6 +60,8 @@ def _launcher():
         "mcs_upgrade_launcher", ROOT / "scripts" / "mcs_upgrade.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    mod._github_repository = lambda repo: "synthetic/repo"
+    mod._release_published = lambda repository, tag: True
     return mod
 
 
@@ -1642,11 +1644,14 @@ def test_launcher_passes_only_a_full_confirmed_hermes_commit(tmp_path, capfd, mo
 PRERELEASE = "v1.3.0-rc.1"
 
 
-def _grammar_launcher():
+def _grammar_launcher(*, stub_releases=True):
     spec = importlib.util.spec_from_file_location(
         "mcs_upgrade_grammar", ROOT / "scripts" / "mcs_upgrade.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    if stub_releases:
+        mod._github_repository = lambda repo: "synthetic/repo"
+        mod._release_published = lambda repository, tag: True
     return mod
 
 

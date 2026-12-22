@@ -143,9 +143,18 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
 
 更新時は[更新ガイド](../guides/UPGRADE_AGENT.md)に従う。以前の復旧監視が構成されている環境では、設定を移す前に同ガイドの §3-A で監視を停止する。
 
-- **検出**: 日次 `mcs_update` cron が `git ls-remote --tags` で semver
-  最大 tag を検出 → release notes を GitHub API で取得 → sanitize して
-  `update_notice` outbox → `notify_system_target` へ（tag 単位 dedup）
+- **検出**: 日次 `mcs_update` cron が `git ls-remote --tags` の tag を新しい順に
+  GitHub API へ問い合わせ、公開済みの Release がある最初の版を選ぶ。tag だけの版と
+  下書きは除き、先行版は `update.include_prerelease` のときだけ含める。GitHub に
+  確認できない日は知らせず、次の確認で調べ直す。origin が github.com 以外の
+  導入先では公開を確認できないため、知らせない。端末の `mcs update` も同じ判定で
+  最新版を選び、確認できなければ `--to` の指定を求める
+  → 更新先 commit の `CHANGELOG.md` から、飛ばす版を含む版ごとの要約・更新前の確認・
+  新機能・不具合修正・更新時の注意を取り出す
+  → `update_notice` outbox → `notify_system_target` へ（tag 単位 dedup）
+- **画面向けの書出し**: 検出の結果と `plan()` の判定を `data/update_offer.json` に
+  書く。読む側は git も通信も使わず、3日より古い・形式が違う・現在の commit と
+  合わない内容を使わない。`update.mode=off` では削除する
 - **適用**（stages ジャーナル駆動 — local_checks→remote_verify→
   fetch→tag_checks→backup→lock→applying→quiesce→merge→
   post_merge(services→restart→postcheck→applied)→gateway_restart→done
@@ -285,6 +294,7 @@ grace をこの仕様から補わない。`status` は私有ローカル記録�
 | `data/mcs.log` | 共通ログhelperが実行ログの記録とローテーションを管理。`run.log`・`extract_drain*.log`・`semantic_drain.log`等の旧名は移行元として扱う |
 | `health.json` | 機械可読な健全状態（外部監視・警報判定の正本） |
 | `update_state.json` | 更新機構の状態・試行履歴・rollback 情報 |
+| `update_offer.json` | 毎朝の確認で見つけた新しい版の変更点と、この導入先への影響（画面表示用） |
 
 患者情報の本文・有効な通知カードにSlackを使う場合、運用通知は各送り先との分離を確認できる
 明示先だけへ送る。いずれかの送り先との分離を確認できなければ運用通知を保留する。

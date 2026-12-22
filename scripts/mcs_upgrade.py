@@ -34,6 +34,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 
 # Self-contained copy of update_policy.RELEASE_TAG_RE (a test pins equality):
 # an explicit --to may name a prerelease; the default target never does.
@@ -46,6 +48,14 @@ CANDIDATE_RUNTIME_ASSETS = (
 # Self-contained copy of install_options_contract.OPTIONS (pinned by test).
 INSTALL_ARGS = ("--no-llm", "--no-brew", "--no-plugin", "--no-recovery", "--with-tailscale", "--with-yomitoku")
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# Self-contained copies of update_discovery's release check (pinned by test).
+GITHUB_REMOTE_RE = re.compile(
+    r"^(?:https://(?:[^/@]+@)?|(?:ssh://)?git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+RELEASE_TIMEOUT_S = 15
+RELEASE_LIMIT = 1024 * 1024
+RELEASE_CHECKS = 10
+RELEASE_UNCONFIRMED = ("公開済みの最新版をGitHubで確認できませんでした。時間をおいてやり直すか、"
+                       "公開を確認した版を --to で指定してください（例: --to v1.0.23）")
 
 
 _RELEASE_GATE_FD = None
@@ -186,12 +196,57 @@ def _origin_tags(repo: str) -> set:
             if "\trefs/tags/" in line}
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect, so only the addressed host answers."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _github_repository(repo: str) -> str:
+    """The origin's owner/name on github.com; any other origin cannot confirm a release."""
+    remote = GITHUB_REMOTE_RE.fullmatch(_git(repo, "remote", "get-url", "origin").strip())
+    if remote is None:
+        raise SystemExit(RELEASE_UNCONFIRMED)
+    return "/".join(remote.groups())
+
+
+def _release_published(repository: str, tag: str) -> bool:
+    """Whether GitHub publicly serves a final Release for <tag>; a draft or bare tag answers 404."""
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repository}/releases/tags/{tag}",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "mcs-update"})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+        with opener.open(request, timeout=RELEASE_TIMEOUT_S) as response:
+            raw = response.read(RELEASE_LIMIT + 1)
+        if len(raw) > RELEASE_LIMIT:
+            raise ValueError("too large")
+        release = json.loads(raw)
+        if release["tag_name"] != tag:
+            raise ValueError("another tag")
+        return release["draft"] is False and release["prerelease"] is False
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code == 404:
+            return False
+        raise SystemExit(RELEASE_UNCONFIRMED) from None
+    except Exception:  # noqa: BLE001 -- network, TLS and malformed answers all mean "not confirmed"
+        raise SystemExit(RELEASE_UNCONFIRMED) from None
+
+
 def latest_tag(repo: str, published=None) -> str:
+    """The newest fetched release tag that has a published GitHub Release, as the daily check picks it."""
     found = [m for m in map(SEMVER_RE.fullmatch, _git(repo, "tag", "--list").split())
              if m and m.group(4) is None and (published is None or m.group(0) in published)]
     if not found:
         raise SystemExit("公開版が見つかりません。git fetch --tags origin で版情報を取得してください")
-    return max(found, key=lambda m: tuple(map(int, m.groups()[:3]))).group(0)
+    repository = _github_repository(repo)
+    newest = sorted(found, key=lambda m: (tuple(map(int, m.groups()[:3])), m.group(0)), reverse=True)
+    for match in newest[:RELEASE_CHECKS]:
+        if _release_published(repository, match.group(0)):
+            return match.group(0)
+    raise SystemExit(RELEASE_UNCONFIRMED)
 
 
 def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) -> None:
@@ -600,7 +655,7 @@ def _main(argv=None) -> int:
     for name in ("plan", "apply", "guide"):
         p = sub.add_parser(name, help="更新内容を確認する（変更しません・JSON出力）" if name == "plan" else "日本語の対話形式で更新を案内する" if name == "guide" else "更新を実行する")
         target = p.add_mutually_exclusive_group()
-        target.add_argument("--to", help="更新する版（例: v1.0.23。省略時: 最新の正式版）")
+        target.add_argument("--to", help="更新する版（例: v1.0.23。省略時: GitHubで公開済みの最新の正式版）")
         if name != "guide":
             target.add_argument("--candidate-sha", help="未公開のローカル候補（40桁のコミット識別子。通信しません）")
             p.add_argument("--base-sha", help="未公開候補の更新前コミット識別子（40桁）")
