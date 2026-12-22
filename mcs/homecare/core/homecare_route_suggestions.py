@@ -87,6 +87,25 @@ def _activities(db, body, rules, visible, additions):
         additions.append(visit)
 
 
+def _minute(day, now):
+    """The first whole minute of ``day`` not yet past, in seconds. 0 on any other day."""
+    if day != now.date().isoformat():
+        return 0
+    return (now.hour * 60 + now.minute + int(bool(now.second or now.microsecond))) * 60
+
+
+def _as_of(body, now):
+    """When a same-day proposal was made. Confirming it plans from that minute, so a visit whose old time
+    passes meanwhile is still moved as shown; _run checks the departure itself against the clock."""
+    current = _minute(body["date"], now)
+    text = body.get("as_of")
+    if text is None or not current:
+        return current
+    if not records.clock_time(text) or planner._seconds(text) > current:
+        raise ValueError("bad_request")
+    return planner._seconds(text)
+
+
 def _prepare(db, body, ctx, now):
     """Reconstruct every proposed visit from current patient, team, prescription and appointment records."""
     rules, visible, minutes = candidates.context(db, body, ctx, now)
@@ -145,10 +164,7 @@ def _prepare(db, body, ctx, now):
         previous = candidates.last_stop(db, visible, staff, day, now, ctx.registry)
         if not previous or body["from_visit"] != previous["visit_id"]:
             raise store.Conflict("version_conflict")
-    cutoff = 0
-    if day == now.date().isoformat():
-        cutoff = (now.hour * 60 + now.minute + int(bool(now.second or now.microsecond))) * 60
-    return {"additions": additions, "cutoff": cutoff, "previous": previous, "urgent": urgent, "buffer": buffer,
+    return {"additions": additions, "cutoff": _as_of(body, now), "previous": previous, "urgent": urgent, "buffer": buffer,
             "flexible": flexible, "needs": needs, "joint": rules["joint"],
             "team": [p["assignment_id"] for p in selected.values()] +
             [roster[entry["patient_id"]]["assignment_id"] for entry in additions if entry["visit_id"] > 0]}
@@ -220,7 +236,7 @@ def _review(data, controls, result, body):
 def handle(db, body, op, ctx):
     """Preview or confirm. Solve without a write lock, then re-authorize inside the same transaction as the batch."""
     saving = op == "route.apply"
-    if set(body) - (_FIELDS | ({"review", "confirmed"} if saving else set())):
+    if set(body) - (_FIELDS | ({"review", "confirmed", "as_of"} if saving else set())):
         raise ValueError("bad_request")
     if saving and (body.get("confirmed") is not True or not isinstance(body.get("review"), str)):
         raise ValueError("bad_request")
@@ -247,8 +263,9 @@ def _run(db, body, op, ctx, settings, background, saving):
     if saving and (body["review"] != result["review"] or not result["can_apply"]):
         raise store.Conflict("version_conflict")
     with store.transaction(db):
-        current = _inputs(db, body, ctx, settings, visits.site_now())
-        if current["version"] != data["version"] or current["draft"]["cutoff"] > controls["start"]:
+        now = visits.site_now()
+        current = _inputs(db, body, ctx, settings, now)
+        if current["version"] != data["version"] or _minute(body["date"], now) > controls["start"]:
             raise store.Conflict("version_conflict")
         actor = body["actor"]
         store.audit(db, actor, op, body["staff"], None, {"date": body["date"], "count": len(operations),
@@ -257,4 +274,6 @@ def _run(db, body, op, ctx, settings, background, saving):
             saved = batches.apply_tx(db, ctx.registry, "core.route", operations, actor=actor,
                                      source={"date": body["date"], "staff": body["staff"], "review": result["review"]})
             return {"ok": True, "batch_id": saved["batch"]["batch_id"], "count": len(operations)}
-        return {**result, "map": overview, "from_previous": bool(data.get("start_point"))}
+        cutoff = data["draft"]["cutoff"]
+        return {**result, "map": overview, "from_previous": bool(data.get("start_point")),
+                "as_of": planner._clock(cutoff) if cutoff else None}

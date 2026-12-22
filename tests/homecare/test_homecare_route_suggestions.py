@@ -53,7 +53,8 @@ class SuggestionTest(VisitMapCase):
         return self.request("route.suggest", **params)
 
     def apply(self, result, **params):
-        return self.request("route.apply", review=result["review"], confirmed=True, **params)
+        return self.request("route.apply", **{"review": result["review"], "as_of": result["as_of"],
+                                              "confirmed": True, **params})
 
     def test_default_hour_and_explicit_minutes_match_in_both_event_conflict_directions(self):
         event = schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
@@ -341,6 +342,46 @@ class SuggestionTest(VisitMapCase):
         at("10:09:50")
         self.assertEqual(self.apply(result, **args, options=confirmed)["count"], 1)
         self.assertEqual(visits.for_patient(self.db, self.a)[0]["start_time"], result["changes"][0]["after"])
+
+    def test_a_moved_visit_may_pass_its_old_time_while_the_proposal_is_checked(self):
+        def at(clock):
+            self.now = datetime.fromisoformat(f"{DAY}T{clock}+09:00")
+
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        vid = self.visit(self.b, "10:15", minutes=20)
+        args = {"urgent_patient_id": self.a, "urgent_minutes": 10, "options": {"depart_time": "10:30"}}
+        at("10:00:00")
+        result = self.preview(**args)
+        self.assertEqual((result["as_of"], result["departure"]), ("10:00", "10:30"))
+        moved = {row["visit_id"]: row["after"] for row in result["changes"]}
+        at("10:15:10")
+        with self.assertRaisesRegex(ValueError, "bad_request"):     # never a time still to come
+            self.apply(result, **args, as_of="10:17")
+        # A page from before the update sends no time, and a new proposal leaves the visit where it was.
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **args, as_of=None)
+        self.assertEqual([row["reason"] for row in self.preview(**args)["excluded"]], ["started"])
+        at("10:30:01")
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **args)
+        at("10:29:50")
+        self.assertEqual(self.apply(result, **args)["count"], 2)
+        self.assertEqual(visits.visit(self.db, vid)["start_time"], moved[vid])
+
+    def test_a_visit_recorded_while_the_proposal_is_checked_still_refuses_it(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        vid = self.visit(self.b, "10:15", minutes=20)
+        args = {"urgent_patient_id": self.a, "urgent_minutes": 10, "options": {"depart_time": "10:30"}}
+        self.now = datetime.fromisoformat(DAY + "T10:00:00+09:00")
+        result = self.preview(**args)
+        self.now = datetime.fromisoformat(DAY + "T10:20:00+09:00")
+        visits.update(self.db, self.registry, vid, {"status": "done", "actual_start_time": "10:14",
+                                                   "actual_end_time": "10:19"}, actor=self.actor, expected_version=1)
+        with self.assertRaises(store.Conflict):
+            self.apply(result, **args)
+        self.assertFalse(visits.for_patient(self.db, self.a))
 
     def test_later_departure_is_kept_and_a_late_one_stays_inside_work_hours(self):
         self.save(self.a, EAST)
