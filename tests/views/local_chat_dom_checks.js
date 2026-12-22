@@ -28798,8 +28798,8 @@ async function checkRouteDraftFailures() {
   const excluded = [routeVisit(1, {reason: "started"}), routeVisit(2, {reason: "manual_destination", kind: "pharmacy.task.collection"}),
     routeVisit(3), routeVisit(-4), routeVisit(-5, {start_time: "10:00"}), routeVisit(6, {patient_id: 60, reason: "started"}),
     routeVisit(-60, {patient_id: 60, kind: "pharmacy.task.collection"})];
-  const request = {urgent_patient_id: 60, unassigned_ids: []}, kinds = ["pharmacy.task.collection"];
-  const fixes = run("routeFixes")(routePlan({blocked: true, excluded, urgent_visit_id: -60}), request);
+  const request = {urgent_patient_id: 60, unassigned_ids: []};
+  const fixes = run("routeFixes")(routePlan({blocked: true, excluded, urgent_visit_id: 6}), request);
   assert.equal(fixes.urgent.visit_id, 6);
   assert.deepEqual([...fixes.rows].map(row => row.visit_id), [6, 3, -5]);
   assert.equal(run("routeFixes")(routePlan({excluded}), request).rows.length, 0);

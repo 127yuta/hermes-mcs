@@ -235,10 +235,10 @@ const routePharmacists = () => hc.staff.filter(p => p.active && p.qualifications
 
 // The map and timetable of one calculated plan, and the confirmation that belongs to exactly this plan.
 // ``screen`` is the part that outlives the plan: where it is shown, and how its inputs are offered again.
-function routeDraftView(plan, {previous, request, activities, substitute, live, reload, again}, screen) {
+function routeDraftView(plan, {previous, request, substitute, live, reload, again}, screen) {
   const {output, editor, make, stale, say} = screen;
   const map = el("div", null, "map-drawing"), result = el("div", null, "route-result");
-  const detail = el("div", null, "map-place-wrap"), {urgent, rows} = routeFixes(plan, request, activities);
+  const detail = el("div", null, "map-place-wrap"), {urgent, rows} = routeFixes(plan, request);
   const confirmation = routeConfirmation(plan, request, substitute, reload,
     () => screen.retry(ROUTE_ERRORS.route_plan_expired, "もう一度計算する", again));
   const heading = longDay(plan.date) + "　" + staffLabel(plan.staff_id);
@@ -441,7 +441,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current}) {
         if (!live()) return;
         make.disabled = editor.inert = false;
         if (plan.date !== params.date || plan.staff_id !== params.staff) throw Object.assign(new Error(), {code: "version_conflict"});
-        drawing = routeDraftView(plan, {previous, request, activities: data.activities, substitute, live, reload,
+        drawing = routeDraftView(plan, {previous, request, substitute, live, reload,
           again: () => calculate(extra)}, screen);
         editor.replaceChildren();
         if (plan.choices.length) editor.append(routeOrderEditor(plan, request.options, calculate, () => clearResult(true)));

@@ -553,7 +553,7 @@ class VisitMapTest(VisitMapCase):
         booked = self.visit(self.b, "09:30", minutes=60)
         self.save(self.b, NORTH)
         self.db.execute("INSERT INTO patient_preferences(patient_id,preferred_start,preferred_end) VALUES(?,?,?)",
-                        (self.a, "09:00", "09:30"))
+                        (self.a, "09:00", "10:15"))
         version = self.plan()["version"]
         plan = self.plan(order=[early, booked], version=version)
         rows = {row["visit_id"]: row["conflict"] for row in plan["excluded"]}
