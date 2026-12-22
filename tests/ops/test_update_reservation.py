@@ -262,6 +262,24 @@ def world(updater, monkeypatch):
     return repo, picked, notices, journal
 
 
+@pytest.mark.parametrize("read", ["load_config", "config_unreadable"])
+def test_a_provider_read_interruption_holds_the_check_but_not_recovery(updater, monkeypatch, capsys, read):
+    def unavailable():
+        raise mcs_util.ProviderSettingsUnreadable("synthetic")
+
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    monkeypatch.setattr(mcs_util, read, unavailable)
+    monkeypatch.setattr(update_discovery, "detect_latest", lambda *_a, **_k: pytest.fail("no network"))
+    monkeypatch.setattr(update_cli, "scan_pending_approvals", lambda *_a: pytest.fail("cannot spend an approval"))
+    before = updater.journal_store.load_state(updater.STATE_PATH)
+    assert mcs_update.cmd_check() == 2
+    assert "提供元の設定" in capsys.readouterr().out
+    assert updater.journal_store.load_state(updater.STATE_PATH) == before
+    updater.journal_store.save_state(updater.STATE_PATH, {**before, "stages": [{"stage": "local_checks"}]})
+    monkeypatch.setattr(update_cli, "recover_interrupted", lambda: 37)
+    assert mcs_update.cmd_check() == 37
+
+
 @pytest.mark.parametrize("trouble", ["lock", "unreachable", "expired", "refused", "ledger", "unregistered", "disabled",
                                      "withdrawn", "unconfirmed"])
 def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkeypatch, trouble):

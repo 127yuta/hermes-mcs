@@ -196,10 +196,16 @@ def cmd_check() -> int:
     if state.get("_corrupt"):
         print("更新履歴を読み取れないため停止しました。update_state.jsonを削除せず、管理者に確認してください")
         return 2
-    cfg = mcs_util.load_config()
+    try:
+        cfg = mcs_util.load_config()
+        mode = "off" if mcs_util.config_unreadable() else update_policy.update_mode(cfg)
+    except mcs_util.ProviderSettingsUnreadable:
+        if state.get("applying") or state.get("stages"):
+            return recover_interrupted()    # recovery verifies the settings under the locks
+        print("提供元の設定を確認できないため、更新の確認を保留しました。設定を確認してから、もう一度実行してください。")
+        return 2
     upd = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
     board = mcs_config.board_writable(cfg)
-    mode = "off" if mcs_util.config_unreadable() else update_policy.update_mode(cfg)
     # --- lock-free detection -----------------------------------------
     tag = sha = None
     if mode != "off":
