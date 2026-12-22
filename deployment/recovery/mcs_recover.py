@@ -50,7 +50,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': 'c3c78b074e7ffd41009d07ec5c40dadf7df17f9cfbe4e06c3f1cf9c051761e00', 'mcs_recovery_database.py': 'c055871e1229d4e1da4029c3438e705a4677a7fa5939286844ac1ba895791cbe'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': 'c3c78b074e7ffd41009d07ec5c40dadf7df17f9cfbe4e06c3f1cf9c051761e00', 'mcs_recovery_database.py': 'a891eff94a7ceddcdbc0d1bcc0345276519c266b260172f98eb6ef8ec1d045c8'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -292,8 +292,9 @@ def _recovery_explanation(detail):
         "restore_marker_failed:": "復元の保留記録を保存できません。保存先の権限と空き容量を確認してください。",
         "restore_report_failed:": "復元で失われるデータを確認できません。確認できるまで復元を進めないでください。",
         "restore_consent_pending:": "データベースの復元は人の承認待ちです。損失報告を確認してください。"
-                                    "独立復旧ではMacの端末からの承認だけを使います。承認元が不明なときは "
-                                    "mcs_update.py restore-approve で承認し直してください。" + mcs_recovery_database.RESTORE_LOSS_NOTICE,
+                                    "登録した開発者がチャットの /mcs で承認するか、Macの端末から "
+                                    "mcs_update.py restore-approve で承認してください。"
+                                    "職員と結び付けた登録は mcs_update.py recover で確認してください。" + mcs_recovery_database.RESTORE_LOSS_NOTICE,
         "restore_failed:": "データベースを復元できません。保留を維持して復旧結果の記録を確認してください。",
         "restore_verify_failed": "復元後のデータベースを確認できません。復旧結果の記録を確認してください。",
         "restore_marker_adopted": "バックアップを採用した導入先では、更新の巻戻しでデータベースを戻しません。保留を維持し、戻すかどうかを担当者が判断してください。",
@@ -544,6 +545,7 @@ def _check_common(raw, marker):
                 "model", "daily_request_budget", "until", "attempt_timeout_seconds",
                 "max_attempts_per_try", "max_questions_per_request"})):
         raise ValueError("provider_config_ambiguous")
+    return common
 
 
 def _authority_marker(raw):
@@ -565,16 +567,20 @@ def _authority_marker(raw):
     return authority
 
 
-def _without_authority(root_fd):
+def _without_authority(root_fd, *, snapshot=False):
     """An embedded provider document requires its committed authority marker."""
     try:
-        raw, _ = _private_bytes(root_fd, "config.json", private=False)
+        raw, identity = _private_bytes(root_fd, "config.json", private=False)
         common = _strict_json(raw)
     except FileNotFoundError:
         return "legacy"
     except (OSError, ValueError, TypeError, RecursionError):
         return "provider_settings_unverified"
-    return "provider_settings_unverified" if isinstance(common, dict) and "provider_settings" in common else "legacy"
+    if isinstance(common, dict) and "provider_settings" in common:
+        return "provider_settings_unverified"
+    if snapshot and isinstance(common, dict):
+        return "legacy", identity, common.get("update")
+    return "legacy"
 
 
 def _provider_snapshot(root_fd, data_fd):
@@ -605,17 +611,17 @@ def _provider_snapshot(root_fd, data_fd):
             if entry.name in _PROVIDER_FIXED or entry.name.startswith(_PROVIDER_REMNANTS):
                 names.add(entry.name)
     if not names:
-        return _without_authority(root_fd)
+        return _without_authority(root_fd, snapshot=True)
     if '.provider-settings-pending.json' in names or '.provider-settings-authority.json' not in names:
         raise ValueError("provider_authority_missing")
     raw, authority = _private_bytes(data_fd, '.provider-settings-authority.json')
     marker = _authority_marker(raw)
     raw, common = _private_bytes(root_fd, "config.json", private=False)
-    _check_common(raw, marker)
+    update = _check_common(raw, marker).get("update")
     single = marker["version"] == 3
     snapshot = ("single" if single else "split", frozenset(names), authority, common)
     if single and "provider_settings" not in names:
-        return snapshot
+        return (*snapshot, update)
     settings_fd = os.open('provider_settings', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
                           dir_fd=data_fd)
     try:
@@ -639,10 +645,10 @@ def _provider_snapshot(root_fd, data_fd):
             raise ValueError("provider_settings_changed")
     finally:
         os.close(settings_fd)
-    return (*snapshot, _file_identity(held), tuple(files))
+    return (*snapshot, _file_identity(held), tuple(files), update)
 
 
-def _provider_settings_state():
+def _provider_settings_state(*, developers=None):
     """'legacy', verified 'split' or 'single', or the reason to hold recovery.
 
     Pending, bootstrap, incomplete, unprovable and changed-during-scan states
@@ -677,9 +683,9 @@ def _provider_settings_state():
             try:
                 first = _provider_snapshot(root_fd, data_fd)
                 second = _provider_snapshot(root_fd, data_fd)
+                if first != second:
+                    return "provider_settings_unverified"
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                return "provider_settings_unverified"
-            if first != second:
                 return "provider_settings_unverified"
             after = os.fstat(data_fd)
             current = os.stat(mcs_recovery_core.DATA, follow_symlinks=False)
@@ -693,13 +699,32 @@ def _provider_settings_state():
             if (anchor(before) != anchor(after) or anchor(after) != anchor(current)
                     or anchor(root_info) != anchor(root_after) or anchor(root_after) != anchor(root_current)):
                 return unverified
-            return first if isinstance(first, str) else first[0]
+            if isinstance(first, str):
+                return first
+            # Only expose the registry read with the verified common policy. Never
+            # reopen config.json after verification or use an uncommitted snapshot.
+            if developers is not None and isinstance(first[-1], dict):
+                entries = first[-1].get("developers")
+                if isinstance(entries, list):
+                    developers.extend(entries)
+            return first[0]
         finally:
             os.close(data_fd)
     except OSError:
         return unverified
     finally:
         os.close(root_fd)
+
+
+def _verified_developers():
+    """Read through the same authority and directory checks even on a retry."""
+    developers = []
+    if _provider_settings_state(developers=developers) not in ("legacy", "split", "single"):
+        return []
+    return developers
+
+
+mcs_recovery_database.configure(_verified_developers)
 
 
 def _rendered_wrapper(head, path):

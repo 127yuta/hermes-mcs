@@ -88,11 +88,12 @@ def _consent_hold(state, e, backup_path) -> str:
     rid = e.report["report_id"]
     state["restore_consent"] = _consent_hold_record(e, backup_path)
     journal_store.save_state(STATE_PATH, state)
-    guidance = ("承認した人の登録を確認できません。承認を残し、設定と在宅台帳が読めるようになってから再確認します。"
+    guidance = ("承認した人の登録を確認できないため、承認を残して復元を保留しています。"
+                "設定と在宅台帳が読めるようになったら、mcs_update.py recover で再確認できます。"
+                "損失報告を確認したうえで、Macの端末から mcs_update.py restore-approve で改めて承認することもできます。"
                 if e.unverified else
                 "restore_report.json を確認し、登録した開発者がチャットの /mcs で、または端末の "
-                "mcs_update.py restore-approve で承認してください（ops.restore_approve）。"
-                "承認元が記録されていない旧版の承認は使えません。新しい操作として承認し直してください。")
+                "mcs_update.py restore-approve で承認してください（ops.restore_approve）。")
     _report("restore_consent_pending", rid + " — " + guidance + restore_evidence.RESTORE_LOSS_NOTICE)
     return rid
 

@@ -174,10 +174,13 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   fire-and-forget（自己待機回避）
 - **モード**: `update.mode` = `off|notify`（未設定と保存済みの `auto` は notify、`update` がブロックでなければ off。#1312）。承認できるのは
   画面とチャットでは `update.developers` の登録者だけで、受付時と実行直前（run.lock の取得後）に照合する（#1306）。
-  `ops.restore_approve` の受付票には承認元（`origin`）を記録する。本体は開発者の承認（`developer`）を使う前と
-  DB の置換直前に登録と登録日時を確かめる。登録解除前の承認は再登録後も使えない。設定や在宅台帳が読めないときは
-  承認を残し、置換を保留する。端末の承認（`terminal`）には登録を求めない。独立復旧ツールは端末の承認だけを使う。
-  承認元の記録がない場合は再承認が必要。DB を置き換えた後の照合を再開するときは再承認を求めない。更新の承認は
+  `ops.restore_approve` の受付票には承認元（`origin`）を記録する。旧版の受付票でこの項目がない場合は、
+  `actor` の接頭辞で画面・チャットと端末を区別する。承認元と承認者が矛盾する受付票は使わない。
+  本体と独立復旧ツールは、コピーの前と DB の置換直前に開発者（`developer`）の登録を照合する。
+  登録日時（`registered_at`）が受付時刻（`processed_at`）より後なら承認を使わない。
+  登録を解除する前に受付が済んだ承認は、再登録後も使えない。職員と結び付けた登録は本体だけが照合する。
+  設定や在宅台帳が読めず登録を確認できないときは、承認を残し、置換を保留する。端末の承認（`terminal`）には登録を求めない。
+  DB を置き換えた後の照合を再開するときは再承認を求めない。更新の承認は
   `ops.update_apply` — **receipt commit が承認確定の境界**（receipt
   駆動キュー、`command_id` 単位の実行管理、`{tag,target_sha,base_sha}`
   ピン・`human_confirmed`/`actor`/`reason` 必須・projectless）。

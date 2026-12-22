@@ -2,6 +2,7 @@
 import ast
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -10,6 +11,7 @@ import stat
 import tempfile
 import time
 from contextlib import closing, suppress
+from functools import lru_cache
 from pathlib import Path
 from . import mcs_recovery_core
 from . import mcs_recovery_gateway
@@ -338,6 +340,43 @@ def _approval_receipt(raw, command_id):
     return receipt
 
 
+_read_developers = None
+
+
+def configure(read_developers):
+    """Bind the entry point's verified settings reader to this pinned generation."""
+    global _read_developers
+    _read_developers = read_developers
+
+
+# = update_developers.problems. A single invalid entry invalidates the list.
+_ACTOR = re.compile(
+    r"slack:[A-Za-z0-9]{1,40}:[A-Za-z0-9]{1,40}"
+    r"|discord:[0-9]{1,30}"
+    r"|lineworks:[^\s:]{1,60}:[^\s:]{1,60}"
+    r"|tailscale:[^\s:A-Z]{1,100}")
+
+
+def _registrations():
+    entries = _read_developers() if _read_developers else []
+    if not isinstance(entries, list) or len(entries) > 20:
+        return {}
+    found = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not {"actor"} <= entry.keys() <= {"actor", "registered_at", "staff_id"}:
+            return {}
+        actor, since = entry["actor"], entry.get("registered_at", 0)
+        if (not isinstance(actor, str) or len(actor) > 120 or not _ACTOR.fullmatch(actor) or actor in found
+                or type(since) not in (float, int) or not 0 <= since < math.inf):
+            return {}
+        if "staff_id" in entry and (type(entry["staff_id"]) is not int or entry["staff_id"] < 1
+                                    or not actor.startswith("tailscale:")):
+            return {}
+        # The frozen watchdog cannot authenticate a staff binding against the home-care ledger.
+        found[actor] = None if "staff_id" in entry else since
+    return found
+
+
 def _consent_for(report):
     """The newest ops.restore_approve receipt bound to this exact loss
     report, or None — an earlier update/rollback approval never counts."""
@@ -347,13 +386,14 @@ def _consent_for(report):
     except sqlite3.Error:
         return None
     found = None
+    registrations = lru_cache(maxsize=1)(_registrations)  # one verified snapshot per scan, never across scans
     try:
         rows = con.execute(
-            "SELECT command_id, receipt_json FROM command_receipts"
+            "SELECT command_id, receipt_json, processed_at FROM command_receipts"
             " WHERE outcome='applied'"
             " ORDER BY processed_at DESC, rowid DESC")
-        for cid, rj in rows:
-            if found is None and _bound_consent(rj, cid, report):
+        for cid, rj, approved_at in rows:
+            if found is None and _bound_consent(rj, cid, report, approved_at=approved_at, registrations=registrations):
                 found = cid   # newest bound receipt; keep reading (unparsed)
         # so an unreadable later row still fails closed, as fetchall() did
     except sqlite3.Error:
@@ -363,22 +403,24 @@ def _consent_for(report):
     return found
 
 
-def _bound_consent(raw, command_id, report):
-    """Only an explicit terminal approval is independent of the checkout.
-
-    The watchdog cannot authenticate split provider settings or consult
-    the application's staff registry. Leave developer approvals to the updater.
-    """
+def _bound_consent(raw, command_id, report, *, approved_at=None, registrations=_registrations):
+    """= restore_evidence.bound_restore_consent, except a staff binding is left to the updater."""
     rec = _approval_receipt(raw, command_id)
     actor = rec.get("actor") if rec else None
-    return (rec is not None and rec.get("cmd") == "ops.restore_approve"
-            and rec.get("origin") == "terminal"
-            and isinstance(actor, str) and 0 < len(actor) <= 120 and bool(actor.strip()) and "\x00" not in actor
-            and not actor.startswith(("slack:", "discord:", "lineworks:", "tailscale:", "staff:"))
-            and type(rec.get("backup_schema")) is int
-            and rec.get("report_id") == report["report_id"]
-            and rec.get("backup_sha256") == report["backup_sha256"]
-            and rec.get("backup_schema") == report["backup_schema"])
+    if (rec is None or rec.get("cmd") != "ops.restore_approve"
+            or not isinstance(actor, str) or len(actor) > 120 or not actor.strip() or "\x00" in actor
+            or type(rec.get("backup_schema")) is not int
+            or rec.get("report_id") != report["report_id"]
+            or rec.get("backup_sha256") != report["backup_sha256"]
+            or rec.get("backup_schema") != report["backup_schema"]):
+        return False
+    # Old receipts have no origin, but their transport actors already had a prefix.
+    if not actor.startswith(("slack:", "discord:", "lineworks:", "tailscale:", "staff:")):
+        return rec.get("origin", "terminal") == "terminal"
+    if rec.get("origin", "developer") != "developer" or type(approved_at) not in (float, int) or not 0 <= approved_at < 1e12:
+        return False
+    since = registrations().get(actor)
+    return since is not None and approved_at >= since
 
 
 _STAGING_NAME = re.compile(r"\.restore\.[A-Za-z0-9_]{8}\.db")
@@ -568,6 +610,10 @@ def _record_hold(state, report, backup_path):
     mcs_recovery_core._save_state(state)
 
 
+class _ConsentPending(Exception):
+    """The approval was withdrawn or could no longer be verified while staging."""
+
+
 def _restore_db(backup_path, on_hold=None):
     """Restore only when the live schema differs, with a verified staged copy.
     Checkpoint the live DB before replacement to preserve committed WAL data.
@@ -647,10 +693,16 @@ def _restore_db(backup_path, on_hold=None):
         on_hold(report)
     if _consent_for(report) is None:
         return "restore_consent_pending:" + report["report_id"]
+
+    def before_replace():
+        if _consent_for(report) is None:
+            raise _ConsentPending
+        _mark_restored(backup_path, report_id=report["report_id"])
+
     try:
-        _replace_database(backup_path, report["backup_sha256"],
-                          lambda: _mark_restored(
-                              backup_path, report_id=report["report_id"]))
+        _replace_database(backup_path, report["backup_sha256"], before_replace)
+    except _ConsentPending:
+        return "restore_consent_pending:" + report["report_id"]
     except OSError as e:
         with suppress(OSError):
             _mark_restored(backup_path, phase="awaiting_consent",

@@ -143,7 +143,7 @@ def _remove(cfg, actor) -> int:
         if not _save(cfg, kept):
             return 1
         print(f"開発者の登録を解除しました: {actor}")
-        print("承認済みで未実行の更新とロールバックも実行されません。")
+        print("この人の受付済みの承認は、未実行の更新・ロールバック・DB復元には使えなくなります。")
     else:
         print(f"登録されていません: {actor}")
     if actor.startswith("tailscale:") and os.path.exists(local_backup.HOMECARE_DB):

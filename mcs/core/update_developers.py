@@ -44,7 +44,7 @@ def problems(value) -> list[str]:
                                     or not entry["actor"].startswith("tailscale:")):
             return [f"{SETTING}: 職員との結び付けが正しくありません。mcs update developers で登録し直してください"]
         if "registered_at" in entry and (type(entry["registered_at"]) not in (int, float)
-                                         or not math.isfinite(entry["registered_at"]) or entry["registered_at"] < 0):
+                                         or not 0 <= entry["registered_at"] < math.inf):
             return [f"{SETTING}: 登録日時が正しくありません。mcs update developers で登録し直してください"]
         if entry["actor"] in seen:
             return [f"{SETTING}: 同じ開発者が重複しています"]
@@ -89,20 +89,31 @@ def registration(cfg, actor, *, login_of=staff_login) -> dict | None:
 
 def terminal_restore(req) -> bool:
     """Only the local restore command can act without a developer registration."""
-    actor = req.get("actor")
-    return (req.get("cmd") == "ops.restore_approve" and req.get("origin") == TERMINAL
-            and valid_text(actor, 120) and not actor.startswith(_TRANSPORTS))
+    return req.get("origin") == TERMINAL and restore_receipt_origin(req) == TERMINAL
+
+
+def restore_receipt_origin(receipt) -> str | None:
+    """Older receipts have no origin, but all transport actors already had a prefix.
+
+    Only stored approvals get that fallback. A new terminal request must say so explicitly.
+    """
+    actor = receipt.get("actor")
+    if receipt.get("cmd") != "ops.restore_approve" or not valid_text(actor, 120):
+        return None
+    expected = DEVELOPER if actor.startswith(_TRANSPORTS) else TERMINAL
+    return expected if receipt.get("origin", expected) == expected else None
 
 
 def approval_refusal(receipt, cfg, approved_at) -> str | None:
     """Why this stored approval may not run any more, or None.
 
-    Registering somebody again never revives what they approved before: the removal ended it for good.
+    Registering somebody again never revives receipts committed before the removal.
     ``UNVERIFIED`` is no removal: the settings or the staff ledger could not be read."""
     if receipt.get("cmd") == "ops.restore_approve":
-        if terminal_restore(receipt):
+        origin = restore_receipt_origin(receipt)
+        if origin == TERMINAL:
             return None
-        if receipt.get("origin") != DEVELOPER or type(approved_at) not in (int, float) or not 0 <= approved_at < 1e12:
+        if origin != DEVELOPER or type(approved_at) not in (int, float) or not 0 <= approved_at < 1e12:
             return NOT_REGISTERED
     if receipt.get("cmd") in GATED_COMMANDS and isinstance(cfg, UnreadableConfig):
         return UNVERIFIED
@@ -131,4 +142,5 @@ def refusal(req, cfg, **reading) -> str | None:
 
 
 __all__ = ["DEVELOPER", "GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "UNVERIFIED", "approval_refusal",
-           "entries", "problems", "refusal", "registration", "staff_login", "terminal_restore", "valid_actor"]
+           "entries", "problems", "refusal", "registration", "restore_receipt_origin", "staff_login", "terminal_restore",
+           "valid_actor"]

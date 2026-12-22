@@ -3,12 +3,12 @@ import json
 import sqlite3
 
 import mcs_update
+import mcs_util
 import restore_evidence
 from functools import partial
 import pytest
 from ops_testkit import _load, _receipts_db
 from ops_testkit import patch_lifecycle_lookup
-from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 @pytest.mark.parametrize("scanner", ["update", "watchdog"])
@@ -45,6 +45,7 @@ _BOUND = {"cmd": "ops.restore_approve", "scheduled": True, "actor": "synthetic-o
 
 
 def _consent(tmp_path, monkeypatch, scanner, rows):
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda: {})
     path = tmp_path / "ledger.db"
     con = _receipts_db(path)
     for n, (cid, raw) in enumerate(rows, 1):
@@ -56,14 +57,16 @@ def _consent(tmp_path, monkeypatch, scanner, rows):
     module = restore_evidence if scanner == "update" else _load()
     if scanner != "update":
         patch_lifecycle_lookup(monkeypatch, module, "LEDGER", str(path))
+        patch_lifecycle_lookup(monkeypatch, module, "DATA", str(tmp_path / "data"))
     read = partial(module.find_restore_consent, live_path=str(path)) if scanner == "update" else module._consent_for
     return read(_REPORT)
 
 
 _INVALID = {
-    "legacy_origin_missing": json.dumps({k: v for k, v in _BOUND.items() if k != "origin"}),
-    "legacy_registered_chat": json.dumps({**{k: v for k, v in _BOUND.items() if k != "origin"},
-                                          "actor": "discord:42"}),
+    "legacy_unregistered_chat": json.dumps({**{k: v for k, v in _BOUND.items() if k != "origin"},
+                                            "actor": "discord:42"}),
+    "developer_with_terminal_actor": json.dumps({**_BOUND, "origin": "developer"}),
+    "null_origin": json.dumps({**_BOUND, "origin": None}),
     "unknown_origin": json.dumps({**_BOUND, "origin": "other"}),
     "missing_actor": json.dumps({k: v for k, v in _BOUND.items() if k != "actor"}),
     "blank_actor": json.dumps({**_BOUND, "actor": " "}),

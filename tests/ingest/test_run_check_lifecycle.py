@@ -267,7 +267,7 @@ def test_consent_hold_tick_freezes_all_but_approve(tmp_path, monkeypatch,
     rid = "a" * 64
     mcs_requests.enqueue(
         {"version": 1, "cmd": "ops.restore_approve",
-         "command_id": str(uuid.uuid4()), "actor": "t",
+         "command_id": str(uuid.uuid4()), "actor": "discord:42",
          "human_confirmed": True, "project_id": None,
          "report_id": rid, "backup_sha256": "b" * 64,
          "backup_schema": 7, "reason": "synthetic"}, str(cmd))

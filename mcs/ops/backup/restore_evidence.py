@@ -271,9 +271,9 @@ def bound_restore_consent(raw, command_id, report: dict, *, approved_at=None) ->
             or rec.get("backup_sha256") != report["backup_sha256"]
             or rec.get("backup_schema") != report["backup_schema"]):
         return False
-    # Older receipts do not prove that the operator used this Mac's terminal.
-    if rec.get("origin") != update_developers.DEVELOPER:
-        return update_developers.terminal_restore(rec)
+    origin = update_developers.restore_receipt_origin(rec)
+    if origin != update_developers.DEVELOPER:
+        return origin == update_developers.TERMINAL
     try:
         cfg = mcs_util.load_config_marked()
     except mcs_util.ProviderSettingsUnreadable:

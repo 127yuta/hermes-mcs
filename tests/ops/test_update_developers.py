@@ -81,6 +81,7 @@ def test_intake_accepts_only_the_registered_actor(intake, cmd, monkeypatch):
 
 def test_the_terminal_approves_a_restore_with_nobody_registered_but_a_chat_cannot_claim_it(intake):
     assert intake(_req("ops.restore_approve", "synthetic-human", origin="terminal"), _cfg())["outcome"] == "applied"
+    assert intake(_req("ops.restore_approve", "synthetic-human"), _cfg())["error"] == "developer_not_registered"
     for actor in (DEV, f"tailscale:{LOGIN}", "staff:1"):
         refused = intake(_req("ops.restore_approve", actor, origin="terminal"), _cfg())
         assert refused["error"] == "developer_not_registered"
@@ -247,6 +248,7 @@ def test_the_terminal_adds_lists_and_removes(terminal, capsys):
     assert developer_cli.main(["add", "--chat", f"tailscale:{LOGIN}"]) == 1
     assert developer_cli.main(["add", "--chat", "U0DEV"]) == 1
     assert developer_cli.main(["remove", "--chat", DEV]) == 0
+    assert "DB復元" in capsys.readouterr().out
     assert developer_cli.main(["remove", "--chat", DEV]) == 1
     assert _registered(terminal) == [{"actor": f"tailscale:{LOGIN}"}]
 

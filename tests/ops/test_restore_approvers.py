@@ -1,5 +1,6 @@
 """A pending rollback uses only consent that is still authorized at replacement (#1306)."""
 from contextlib import closing
+import hashlib
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ import mcs_requests
 import mcs_update
 import mcs_util
 import notify_spool
+import provider_settings
 import restore_evidence
 import run_command_modes
 import update_launch
@@ -23,8 +25,9 @@ DEV = "slack:T0SYNTH:U0DEV"
 
 @pytest.fixture
 def restore(tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
     data = tmp_path / "data"
-    data.mkdir()
+    data.mkdir(mode=0o700)
     live, backup = data / "ledger.db", data / "backup.db"
     _mk_schema(live, 8, messages=2)
     _mk_schema(backup, 7, messages=1)
@@ -40,6 +43,13 @@ def restore(tmp_path, monkeypatch):
     cfg = {"update": {"developers": developers}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
     monkeypatch.setattr(mcs_util, "load_config_marked", lambda: cfg)
+    config = tmp_path / "config.json"
+
+    def save():
+        config.write_text(json.dumps(cfg))
+        config.chmod(0o600)
+
+    save()
 
     def approve(actor=DEV, **fields):
         req = {"version": 1, "cmd": "ops.restore_approve", "command_id": str(uuid.uuid4()), "actor": actor,
@@ -53,18 +63,19 @@ def restore(tmp_path, monkeypatch):
 
     return SimpleNamespace(approve=approve, developers=developers, report=report, live=live, backup=str(backup),
                            scan=lambda: restore_evidence.find_restore_consent(report, live_path=str(live)),
-                           watchdog=watchdog.mcs_recovery_database)
+                           watchdog=watchdog.mcs_recovery_database, save=save, config=config, cfg=cfg)
 
 
 @pytest.mark.parametrize("claim", [{}, {"origin": "terminal"}])
 def test_removed_and_reregistered_developer_must_approve_again(restore, claim):
     receipt = restore.approve(**claim)
     assert receipt["origin"] == "developer" and restore.scan() == receipt["command_id"]
-    # Even a registered chat cannot supply a terminal approval to the independent tool.
-    assert restore.watchdog._consent_for(restore.report) is None
+    assert restore.watchdog._consent_for(restore.report) == receipt["command_id"]
     restore.developers.clear()
+    restore.save()
     assert restore.scan() is None and restore.watchdog._consent_for(restore.report) is None
     restore.developers.append({"actor": DEV, "registered_at": receipt["processed_at"] + 1})
+    restore.save()
     assert restore.scan() is None and restore.watchdog._consent_for(restore.report) is None
     with pytest.raises(update_restore.RestoreConsentPending) as pending:
         update_restore._restore_db(restore.backup)
@@ -86,9 +97,11 @@ def test_unreadable_registration_keeps_the_receipt_and_the_hold(restore, monkeyp
         restore.developers[:] = [{"actor": actor}]
         receipt = restore.approve(actor)
         restore.developers[0]["staff_id"] = 1
+        restore.save()
         monkeypatch.setattr(local_backup, "HOMECARE_DB", str(restore.live.parent / "missing.db"))
     else:
         receipt = restore.approve()
+        restore.config.write_text("{" if problem == "settings" else '{"provider_settings": {}}')
     with monkeypatch.context() as patch:
         if problem != "staff":
             patch.setattr(mcs_util, "load_config_marked", unreadable)
@@ -99,7 +112,8 @@ def test_unreadable_registration_keeps_the_receipt_and_the_hold(restore, monkeyp
         assert restore_evidence.database_version(str(restore.live)) == 8
         assert notify_spool.restore_awaiting_consent(str(restore.live.parent))["report_id"] == restore.report["report_id"]
     restore.developers[0].pop("staff_id", None)
-    assert restore.scan() == receipt["command_id"]
+    restore.save()
+    assert restore.scan() == restore.watchdog._consent_for(restore.report) == receipt["command_id"]
 
 
 def test_the_consent_tick_does_not_respawn_on_unverified_consent(restore, monkeypatch):
@@ -118,29 +132,98 @@ def test_the_consent_tick_does_not_respawn_on_unverified_consent(restore, monkey
     assert run_command_modes._drain_consent(None, None, False)["errors"] == [] and spawned == [True]
 
 
-def test_a_legacy_consent_needs_a_new_command_before_either_tool_can_use_it(restore):
-    old = restore.approve("synthetic operator", origin="terminal")
+@pytest.mark.parametrize("actor", ["synthetic operator", DEV, "discord:42", "lineworks:tenant:person",
+                                  "tailscale:synthetic@example.invalid"])
+def test_legacy_consent_uses_the_actor_prefix_only_for_stored_receipts(restore, actor):
+    terminal = actor == "synthetic operator"
+    restore.developers[:] = [] if terminal else [{"actor": actor}]
+    restore.save()
+    old = restore.approve(actor, **({"origin": "terminal"} if terminal else {}))
     del old["origin"]
     with closing(sqlite3.connect(restore.live)) as db, db:
         db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
                    (json.dumps(old), old["command_id"]))
+    assert restore.scan() == restore.watchdog._consent_for(restore.report) == old["command_id"]
+    restore.developers.clear()
+    restore.save()
+    if terminal:
+        assert restore.watchdog._restore_db(restore.backup) == "restore_reconcile_pending"
+        assert restore_evidence.database_version(str(restore.live)) == 7
+    else:
+        assert restore.scan() is None and restore.watchdog._consent_for(restore.report) is None
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_independent_restore_uses_only_the_verified_registry(restore, version):
+    data = restore.live.parent
+    providers = {"anthropic": {}, "openai": {}, "jev": {}}
+    raw = provider_settings._json_bytes
+    hashes = {name: hashlib.sha256(raw(values)).hexdigest() for name, values in providers.items()}
+    if version == 2:
+        directory = data / "provider_settings"
+        directory.mkdir(mode=0o700)
+        for name, values in providers.items():
+            path = directory / (name + ".json")
+            path.write_bytes(raw(values))
+            path.chmod(0o600)
+    else:
+        restore.config.write_bytes(raw({**restore.cfg, "provider_settings": providers}))
+    authority = data / ".provider-settings-authority.json"
+    authority.write_bytes(raw({"version": version, "state": "committed", "files": hashes,
+                               "common_policy_sha256": provider_settings.common_policy_digest(restore.cfg)}))
+    authority.chmod(0o600)
+    receipt = restore.approve()
+    assert restore.watchdog._consent_for(restore.report) == receipt["command_id"]
+    original = restore.config.read_bytes()
+    # The actor still matches, but the common policy no longer matches the committed digest.
+    restore.config.write_bytes(raw({**json.loads(original), "runtime_mode": "standalone"}))
+    assert restore.watchdog._restore_db(restore.backup) == "restore_consent_pending:" + restore.report["report_id"]
+    assert restore_evidence.database_version(str(restore.live)) == 8
+    restore.config.write_bytes(original)
+    assert restore.watchdog._restore_db(restore.backup) == "restore_reconcile_pending"
+    assert restore_evidence.database_version(str(restore.live)) == 7
+
+
+@pytest.mark.parametrize("bad", [
+    {"actor": DEV}, {"actor": "discord:synthetic"}, {"actor": "discord:2", "staff_id": 1},
+    {"actor": "tailscale:synthetic", "staff_id": True}, {"actor": "discord:2", "unknown": True},
+    {"actor": "discord:2", "registered_at": -1}, {"actor": "discord:2", "registered_at": True},
+])
+def test_a_malformed_registration_list_holds_even_a_matching_receipt(restore, bad):
+    restore.approve()
+    restore.developers.append(bad)
+    restore.save()
     assert restore.scan() is None and restore.watchdog._consent_for(restore.report) is None
-    new = restore.approve("synthetic operator", origin="terminal")
-    assert new["command_id"] != old["command_id"]
-    assert restore.scan() == restore.watchdog._consent_for(restore.report) == new["command_id"]
 
 
-def test_removal_while_staging_prevents_the_swap(restore, monkeypatch):
+def test_an_independent_restore_never_guesses_a_staff_binding(restore, monkeypatch):
+    import update_developers
+    actor = "tailscale:synthetic@example.invalid"
+    restore.developers[:] = [{"actor": actor}]
+    receipt = restore.approve(actor)
+    restore.developers[0]["staff_id"] = 1
+    restore.save()
+    monkeypatch.setattr(update_developers, "_read_login", lambda _staff: actor.partition(":")[2])
+    assert restore.scan() == receipt["command_id"]
+    assert restore.watchdog._consent_for(restore.report) is None
+
+
+@pytest.mark.parametrize("tool", ["update", "watchdog"])
+def test_removal_while_staging_prevents_the_swap(restore, monkeypatch, tool):
     restore.approve()
     copy = update_restore.shutil.copyfileobj
 
     def remove_while_copying(src, dst):
         copy(src, dst)
         restore.developers.clear()
+        restore.save()
 
     monkeypatch.setattr(update_restore.shutil, "copyfileobj", remove_while_copying)
-    with pytest.raises(update_restore.RestoreConsentPending):
-        update_restore._restore_db(restore.backup)
+    if tool == "update":
+        with pytest.raises(update_restore.RestoreConsentPending):
+            update_restore._restore_db(restore.backup)
+    else:
+        assert restore.watchdog._restore_db(restore.backup) == "restore_consent_pending:" + restore.report["report_id"]
     assert not restore.developers and restore_evidence.database_version(str(restore.live)) == 8
     assert notify_spool.restore_awaiting_consent(str(restore.live.parent))["report_id"] == restore.report["report_id"]
     _journal_kept(mcs_update)
@@ -157,6 +240,7 @@ def test_terminal_consent_and_post_swap_recovery_need_no_registration(restore, m
     assert terminal["origin"] == "terminal"
     restore.approve()  # A more recent but unverifiable chat approval cannot mask the terminal.
     monkeypatch.setattr(mcs_util, "load_config_marked", unavailable)
+    restore.config.write_text("{")
     assert restore.scan() == restore.watchdog._consent_for(restore.report) == terminal["command_id"]
     if tool == "update":
         with pytest.raises(update_restore.UpdateError, match="restore_reconcile_schema_blocked"):

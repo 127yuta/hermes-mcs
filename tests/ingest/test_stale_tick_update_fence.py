@@ -226,7 +226,7 @@ def test_update_hold_processes_only_approval_with_current_code(tmp_path, monkeyp
     for req in (
         {'cmd': 'ops.pause', 'project_id': 1, 'feature': 'semantic'},
         {'cmd': 'ops.restore_approve', 'project_id': None, 'report_id': rid,
-         'backup_sha256': 'b' * 64, 'backup_schema': 7, 'reason': 'synthetic'},
+         'backup_sha256': 'b' * 64, 'backup_schema': 7, 'reason': 'synthetic', 'origin': 'terminal'},
     ):
         req.update(version=1, command_id=str(uuid.uuid4()), actor='synthetic', human_confirmed=True)
         mcs_requests.enqueue(req, str(cmd))
@@ -322,7 +322,7 @@ def test_consent_hold_records_approval_on_newer_schema_db(tmp_path, monkeypatch,
     for req in (
         {'cmd': 'ops.pause', 'project_id': 1, 'feature': 'semantic'},
         {'cmd': 'ops.restore_approve', 'project_id': None, 'report_id': rid,
-         'backup_sha256': 'd' * 64, 'backup_schema': 7, 'reason': 'synthetic'},
+         'backup_sha256': 'd' * 64, 'backup_schema': 7, 'reason': 'synthetic', 'origin': 'terminal'},
     ):
         req.update(version=1, command_id=str(uuid.uuid4()), actor='synthetic', human_confirmed=True)
         mcs_requests.enqueue(req, str(cmd))
