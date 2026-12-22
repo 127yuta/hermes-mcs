@@ -143,17 +143,19 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
             lower, upper = max(0, booked - tolerance), min(86400, booked + tolerance)
         service = 0
         wishes = []
+        # A fixed time is what was agreed on, so the usual wishes no longer move or refuse it.
+        bound = not locked
         for row, _ in group:
             pref = homecare_preferences.of_patient(db, row["patient_id"])
             if draft:
                 wishes.append((pref["preferred_weekdays"], pref["preferred_start"], pref["preferred_end"],
                                pref["version"]))
-            if pref["preferred_weekdays"] and weekday not in pref["preferred_weekdays"].split(","):
+            if bound and pref["preferred_weekdays"] and weekday not in pref["preferred_weekdays"].split(","):
                 upper = -1
-            if pref["preferred_start"]:
+            if bound and pref["preferred_start"]:
                 lower = max(lower, _seconds(pref["preferred_start"]) - service)
             service += schedule.duration(row) * 60
-            if pref["preferred_end"]:
+            if bound and pref["preferred_end"]:
                 upper = min(upper, _seconds(pref["preferred_end"]) - service)
         shared = first["round_id"] is not None or len({r["patient_id"] for r, _ in group}) > 1
         jobs.append({"id": ids[0], "key": item["key"], "visit_id": ids[0], "visit_ids": ids,

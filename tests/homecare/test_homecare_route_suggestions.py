@@ -277,6 +277,24 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(visits.for_patient(self.db, self.b)[0]["status"], "cancelled")
         self.assertEqual(self.request()["history"][0]["status"], "reverted")
 
+    def test_a_communicated_time_outside_the_usual_wishes_stays_in_the_route(self):
+        vid = self.visit(self.a, "10:00", minutes=30)
+        visits.update(self.db, self.registry, vid, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        args = {"urgent_patient_id": self.b, "urgent_minutes": 15}
+        for version, wish in enumerate((("", "", "2"), ("13:00", "", ""), ("", "10:20", ""))):
+            with self.subTest(wish=wish):
+                self.prefer(self.a, *wish, version=version)
+                result = self.preview(**args)
+                self.assertEqual((result["placed"], result["excluded"], result["can_apply"]), (2, [], True))
+                self.assertIn((vid, "10:00"), [(s["id"], s["arrival"]) for s in result["stops"]])
+                plan = self.call("route.plan", staff=self.actor, options={})
+                self.assertEqual([(s["id"], s["arrival"]) for s in plan["stops"]], [(vid, "10:00")])
+        # A time nobody was told yet still follows the wish.
+        visits.update(self.db, self.registry, vid, {"time_confirmed": False}, actor=self.actor, expected_version=2)
+        self.assertEqual(self.preview(**args)["excluded"][0]["visit_id"], vid)
+
     def test_emergency_refits_future_only_and_can_depart_from_last_completed_visit(self):
         old = self.visit(self.a, "08:00", minutes=20)
         visits.update(self.db, self.registry, old, {"status": "done", "actual_start_time": "08:05",
