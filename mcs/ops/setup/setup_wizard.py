@@ -151,13 +151,6 @@ def _patient_context_on(cfg):
     return get_key(cfg, stored_key(cfg, "extract.patient_context.enabled")) is not False
 
 
-def _update_consent_managed():
-    """The release owner state governs automatic apply here, the same check the update command makes."""
-    import release_auto_status
-    from runtime_entry import control_root
-    return release_auto_status.legacy_auto_blocked_at(str(control_root()))
-
-
 def _installed_ocr():
     """The OCR command the installer's --with-yomitoku puts in the MCS folder, when it is there."""
     import os
@@ -372,7 +365,7 @@ WIZARD = [
          "薬剤判定から除外する語・カンマ区切り（空欄可）", None),
     ]),
     ("更新と保守", [
-        ("update.mode", "choice:off,notify,auto", "off",
+        ("update.mode", "choice:off,notify", "off",
          "新しい版が出たときの扱いを選んでください", None),
         ("auto_recovery.enabled", "bool", True,
          "止まった処理や通知の自動復旧を使いますか？", None),
@@ -448,9 +441,9 @@ FEATURES = {
         "依頼の投稿に自分の「承知」「完了」スタンプが付いていたら、返信がなくても未応答の候補から外します。"
         "スタンプを取得できた投稿だけが対象です。"),
     "update.mode": ("新しい版の扱い",
-        "新しい版が公開されたときに、何もしないか、知らせるだけか、自動で適用するかを選びます。"
-        "自動更新の同意を登録済みのMacでは、自動の適用はその同意に従い、ここでは変わりません"
-        "（止めるときは mcs update auto-disable）。"),
+        "新しい版が公開されたときに、知らせるかどうかを選びます。自動では適用しません"
+        "（以前の「自動」（auto）の設定も、知らせるだけになります）。"
+        "画面とチャットから更新を実行できるのは、mcs update developers で登録した人だけです。"),
     "stamps.enabled": ("MCSへのスタンプ送信",
         "書き込み可能なケアボードと通知カードに共通の設定です。送信のたびに操作者本人の操作と承認の記録が必要です。"),
     "attachment_ocr.enabled": ("添付の文字読取り（OCR）",
@@ -580,9 +573,6 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
         if mcs_account.account_user_id(cfg) is None:
             return ("MCSアカウントのユーザーIDが未設定のため、オンを保存できません。"
                     "いいえを選ぶか、MCSへのログイン設定でユーザーIDを登録してから設定してください。")
-    if key == "update.mode" and value == "auto" and value != get_key(cfg, key) and _update_consent_managed():
-        return ("このMacの自動更新は、登録した同意で管理しています。ここでは自動の適用を選べません。"
-                "知らせるだけにするか、mcs update の自動更新の手順で同意を確認してください。")
     if key == "notify_target" and (
             value == "slack:new"
             or unanswered and get_key(cfg, "notify.interactive") == "slack"):
@@ -693,7 +683,6 @@ _CHOICE_LABELS = {
     "notify.interactive=off": "カードを使わない（文字だけの通知）",
     "update.mode=off": "新しい版を確認しない",
     "update.mode=notify": "新しい版が出たら知らせる（適用は手動）",
-    "update.mode=auto": "新しい版を自動で適用する（提供元を信頼できる場合だけ）",
     "urgency_escalation.mode=shadow": "記録だけ（通知は送らない）",
     "urgency_escalation.mode=on": "再確認の通知を送る",
     "off": "使わない", "slack": "Slack のカード通知（通知を使う場合の推奨）",

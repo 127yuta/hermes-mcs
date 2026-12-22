@@ -374,6 +374,15 @@ def _preview(identity: dict[str, str | None], operation: str,
                origin=origin, queued=False, confirmation_required=True, **extra)
 
 
+def _developer_refusal(command: str, identity: dict[str, str | None]) -> str | None:
+    """The denial for anyone but a registered developer. It names the asker's own ID so that the
+    person at the Mac can register exactly that one (``mcs update developers add --chat``)."""
+    import mcs_util
+    import update_developers
+    error = update_developers.refusal({"cmd": command, "actor": actor(identity)}, mcs_util.load_config())
+    return encode_reply({"ok": False, "error": error, "actor": actor(identity)}) if error else None
+
+
 def build_control_preview(data: dict, settings: dict[str, Any],
                            identity: dict[str, str | None]) -> str:
     retry_budget = None
@@ -401,10 +410,13 @@ def build_control_preview(data: dict, settings: dict[str, Any],
         error = authorize_system(settings, identity)
         if error:
             return deny(error)
+        requests, _ = modules()
+        refused = _developer_refusal(f"ops.{action}", identity)
+        if refused:
+            return refused
         reason_error = _reason_error(data)
         if reason_error:
             return deny(reason_error)
-        requests, _ = modules()
         try:
             payload = _new_control(requests, identity, data, None,
                                    f"ops.{action}")
@@ -554,6 +566,10 @@ def confirm(data: dict, settings: dict[str, Any],
             settings, identity, payload.get("project_id"))
     if error:
         return deny(error)
+    if command in _PROJECTLESS_OPS:
+        refused = _developer_refusal(command, identity)
+        if refused:
+            return refused
     if not is_control:
         reason_error = _reason_error(payload)
         if reason_error:

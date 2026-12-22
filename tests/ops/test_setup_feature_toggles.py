@@ -99,10 +99,10 @@ def test_a_set_value_is_shown_next_to_the_recommended_one(monkeypatch):
 
 def test_a_set_choice_marks_the_recommended_option(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt: "")
-    assert setup_wizard.ask("update.mode", "choice:off,notify,auto", "off", "扱い", "auto") == "auto"
+    assert setup_wizard.ask("update.mode", "choice:off,notify", "off", "扱い", "notify") == "notify"
     out = capsys.readouterr().out
     assert "1. 新しい版を確認しない（推奨）" in out
-    assert "3. 新しい版を自動で適用する（提供元を信頼できる場合だけ）（現在の設定・Enter で保持）" in out
+    assert "2. 新しい版が出たら知らせる（適用は手動）（現在の設定・Enter で保持）" in out
 
 
 def test_summary_before_saving_lists_features_by_section_with_the_recommended_value():
@@ -229,30 +229,6 @@ def test_going_back_keeps_a_block_that_was_empty_before_the_answer(monkeypatch):
     assert seen == ["extract.patient_context.enabled", "back", "extract.patient_context.enabled"]
     assert held is cfg and cfg["extract"] == before["extract"]
     assert patient_context_refresh_state.options(cfg)["enabled"] is True
-
-
-def test_automatic_update_is_not_chosen_here_once_updates_use_their_own_consent(monkeypatch):
-    monkeypatch.setattr(setup_wizard, "_update_consent_managed", lambda: True)
-    assert "mcs update" in setup_wizard.item_problem({}, "update.mode", "auto")
-    assert setup_wizard.item_problem({}, "update.mode", "notify") is None
-    monkeypatch.setattr(setup_wizard, "_update_consent_managed", lambda: False)
-    assert setup_wizard.item_problem({}, "update.mode", "auto") is None
-    assert "auto-disable" in setup_wizard.FEATURES["update.mode"][1]
-
-
-def test_update_choice_uses_the_update_command_check(monkeypatch, tmp_path):
-    import runtime_entry
-    from adapters.sdc import release_auto_state
-    from adapters.sdc.storage import Store
-    root = tmp_path / "control"
-    monkeypatch.setattr(runtime_entry, "control_root", lambda *a: root)
-    assert setup_wizard._update_consent_managed() is False     # never updated
-    with Store(root, create=True):
-        pass
-    assert setup_wizard._update_consent_managed() is False     # a manual update left the folder only
-    with Store(root) as store:
-        store.write(release_auto_state.OWNER_NAME, {"broken": True})
-    assert setup_wizard._update_consent_managed() is True      # an owner state, even unreadable, governs
 
 
 def test_summary_says_when_stamp_sending_waits_for_the_account():

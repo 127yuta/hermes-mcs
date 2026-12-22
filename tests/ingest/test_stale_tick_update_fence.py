@@ -17,6 +17,7 @@ import run_check
 from run_check_stage_testkit import _patch_run_check
 import writer_lock
 from semantic_testkit import _ledger, _message, _patient
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def test_tick_with_changed_code_stamp_does_not_run_fetch(tmp_path, monkeypatch):

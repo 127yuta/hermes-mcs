@@ -16,6 +16,7 @@ import command_drain
 import mcs_queries
 import mcs_requests
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def _command(cmd, project_id=1, **fields):

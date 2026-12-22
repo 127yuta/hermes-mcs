@@ -38,6 +38,7 @@ import local_chat_notifications
 import local_chat_files
 import local_chat_requests
 import local_chat_closing
+import local_chat_developer
 import local_chat_rounds
 import local_chat_stamp_operators as stamp_operators
 import local_chat_stamps
@@ -1179,7 +1180,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             return None
         route = parts.path[len(prefix):]
         self.user, self.login = None, None
-        if landing and route not in ("", "enroll"):
+        if landing and route not in ("", "enroll", local_chat_developer.PAGE):
             self._send(403)
             return None
         if resident:
@@ -1209,6 +1210,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                     or not peer and restricted is not None and self.login != restricted):
                 self._denied(self.login, "login_not_allowed", route)
                 self._send(403)
+                return None
+            if local_chat_developer.owns(route) and (not landing or route == local_chat_developer.PAGE):
+                local_chat_developer.handle(self, route, write=write)
                 return None
             try:
                 # The landing never resolves or refreshes a session, whatever cookie a browser sends.
@@ -1525,6 +1529,11 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             self._error(400, "bad_request")
             return _NO_BODY
+
+    def read_json(self):
+        """The JSON request body, or None once a refusal was sent (a JSON null is refused by its reader)."""
+        body = self._read_json()
+        return None if body is _NO_BODY else {} if body is None else body
 
     def do_POST(self):
         found = self._route(write=True)

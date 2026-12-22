@@ -11,6 +11,7 @@ import mcs_operations
 import mcs_util
 import update_discovery
 import update_launch
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def _installed_helper(tmp_path):

@@ -12,6 +12,7 @@ import sqlite3
 import pytest
 
 import mcs_update
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 @pytest.mark.parametrize('bad_time,expected_consumed', [

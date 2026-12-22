@@ -17,6 +17,8 @@ import stat
 import tempfile
 import time
 
+import mcs_util
+import update_developers
 from mcs_util import valid_text
 from mcs_util import canonical, payload_hash
 from update_policy import RELEASE_TAG_RE
@@ -938,6 +940,9 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
         return "updater_not_deployed", {}
     if not deployed:
         return "updater_not_deployed", {}
+    refused = update_developers.refusal(req, {"update": upd})
+    if refused:
+        return refused, {}
     if upd.get("mode", "off") == "off":
         # fail fast: accepting a receipt under mode=off would leave it
         # silently dormant while telling the user it was scheduled
@@ -976,6 +981,9 @@ def _apply_restore_op_tx(db, req, current) -> tuple[str | None, dict]:
     and the independent watchdog when they reach the DB-replace step;
     nothing executes inside this transaction. scheduled=True also makes
     job_ops spawn the updater so a held rollback converges at once."""
+    refused = update_developers.refusal(req, mcs_util.load_config())
+    if refused:
+        return refused, {}
     extra = {"cmd": req["cmd"], "scheduled": True,
              "report_id": req["report_id"],
              "backup_sha256": req["backup_sha256"],

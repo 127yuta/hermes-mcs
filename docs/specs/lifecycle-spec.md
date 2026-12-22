@@ -163,7 +163,8 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   subprocess で実行**（services reconcile・drainer 再起動+稼働版確認・
   事後チェック・`applied` 記録・通知）→ gateway restart は
   fire-and-forget（自己待機回避）
-- **モード**: `update.mode` = `off|notify|auto`。notify の承認は
+- **モード**: `update.mode` = `off|notify`（保存済みの `auto` は notify と同じ）。承認できるのは
+  `update.developers` の登録者だけで、受付時と実行直前に照合する（#1306）。承認は
   `ops.update_apply` — **receipt commit が承認確定の境界**（receipt
   駆動キュー、`command_id` 単位の実行管理、`{tag,target_sha,base_sha}`
   ピン・`human_confirmed`/`actor`/`reason` 必須・projectless）。
@@ -171,7 +172,6 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   `mcs_requests.validate()` は `update_apply`/`update_rollback` の
   preview/confirm・検証済みコマンドに対応済み。任意の `cmd` や
   人承認情報のない要求を受理するものではない。
-  auto は猶予付き（検出→翌日 check で apply）を既定案とする
 - **スキーマ互換**: 候補の `SCHEMA_VERSION` > 現行 DB の
   `user_version` なら auto は中止（旧コードが migrated DB を拒否する
   ため code-only rollback 不能）。notify は DB 復元の消失を明示して承認待ち
@@ -305,7 +305,7 @@ manifest reconcile・中断復旧の git 復旧部分（`mcs_recover.py`）。
 **人承認が必須**: MCS への一切の書込み（既読化は snapshot 検証を
 通る定期経路のみ）、要求の作成/更新（`--confirm-human`+receipt）、
 ops コマンド経由の apply/rollback 指示、破壊的 DB 復元
-（schema_bump 更新の rollback 含む）、`update.mode` の auto 化、
+（schema_bump 更新の rollback 含む）、
 分類不能な repo 状態への介入。
 
 **自動化しない**: GitHub への push/tag・リリース作成、hermes-agent

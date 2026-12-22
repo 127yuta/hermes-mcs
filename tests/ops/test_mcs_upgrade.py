@@ -40,6 +40,7 @@ from ledger import Ledger
 import mcs_cli
 import mcs_requests
 import update_policy
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 updater = test_mcs_update.updater   # shared fixture
 prepared_run_log = test_mcs_update.prepared_run_log

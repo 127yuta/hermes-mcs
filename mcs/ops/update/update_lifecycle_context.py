@@ -611,8 +611,10 @@ def _free_sibling(path: str, suffix: str) -> str:
 
 
 def _update_mode(cfg: dict) -> str:
+    """The effective mode. A stored "auto" only notifies: a person approves every update (#1306)."""
     upd = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
-    return upd.get("mode", "off")
+    mode = upd.get("mode", "off")
+    return "notify" if mode == "auto" else mode
 
 
 _CARD_LAYOUT_RE = re.compile(r"^CARD_LAYOUT\s*=\s*(\d+)", re.M)

@@ -2,7 +2,6 @@
 from __future__ import annotations
 import argparse
 import json
-import math
 import os
 import secrets
 import time
@@ -11,6 +10,7 @@ from contextlib import suppress
 from cli_args import JapaneseArgumentParser as _JapaneseParser  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
+import update_developers  # noqa: E402
 import update_policy  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
@@ -90,7 +90,7 @@ def _drug_info_notices(cfg: dict) -> None:
 
 @_legacy_entry
 def cmd_check() -> int:
-    """Daily driver: detect -> notify -> pending approvals -> auto.
+    """Daily driver: detect -> notify -> pending approvals. Nothing applies without a person.
 
     Two phases: (1) lock-free network detection, (2) ALL state
     mutations inside update.lock after a fresh reload — a stale dict
@@ -115,7 +115,7 @@ def cmd_check() -> int:
     notes = None
     newer = _tag_is_newer(tag, sha, cur_sha)
     # --- serialized state update + decision --------------------------
-    picked = auto = None
+    picked = None
     held = restore_held = False
     upd_fd = acquire_update_lock()
     if upd_fd is None:
@@ -188,15 +188,6 @@ def cmd_check() -> int:
             for cid, result in consumed:
                 _record_executed(state, cid, result)
             picked = pendings[0] if pendings else None
-            if not picked and mode == "auto" and newer:
-                delay = upd.get("auto_delay_h", 24)
-                first_seen = state.get("first_seen") or 0
-                if type(delay) not in (int, float) or not math.isfinite(delay) or delay < 0:
-                    # A hand-edited value must not crash before the state save.
-                    print("update.auto_delay_h が0以上の数値ではないため、自動更新を行いません。設定を確認してください。")
-                elif time.time() - first_seen >= delay * 3600 \
-                        and not state.get("attempts", {}).get(tag):
-                    auto = (tag, sha)
             journal_store.save_state(STATE_PATH, state)
     finally:
         if upd_fd is not None:
@@ -204,7 +195,7 @@ def cmd_check() -> int:
     # public look-ups take minutes; never delay a recovery or an approved apply/rollback
     if restore_held:
         return 0
-    if not (held or (mode != "off" and (picked or auto))):
+    if not (held or (mode != "off" and picked)):
         _drug_info_notices(cfg)
     if held:
         return recover_interrupted()
@@ -216,12 +207,6 @@ def cmd_check() -> int:
     if picked:
         return apply(picked["tag"], picked["target_sha"],
                      picked["command_id"], picked.get("base_sha"))
-    if auto:
-        # v3 owner stateが存在する(または読めない)限りlegacy auto適用を抑止。
-        # 人間承認済みpicked経路は従来どおり(auto無人経路のみが対象)。
-        if _v3_auto_blocked():
-            return 0
-        return apply(auto[0], auto[1], None)
     return 0
 
 
@@ -248,16 +233,6 @@ def _v3_migrated_root():
                          ensure_ascii=False))
         return None
     return root
-
-
-def _v3_auto_blocked() -> bool:
-    """v3 owner state存在/読取不能でlegacy auto適用を抑止する(fail-closed)。
-
-    control root未作成=未移行のみFalse。dirがあるのにStoreが開けない・
-    owner stateが読めない場合はTrue — 状態不明でlegacy経路を開かない。
-    """
-    import release_auto_status as v3_status
-    return v3_status.legacy_auto_blocked_at(_v3_state_root())
 
 
 def _v3_status_dto():
@@ -359,7 +334,8 @@ def cmd_restore_approve(args) -> int:
     req = {"version": 1, "cmd": "ops.restore_approve", "command_id": args.command_id or str(uuid.uuid4()),
            "actor": args.actor, "human_confirmed": True, "project_id": None,
            "report_id": args.report_id, "backup_sha256": args.backup_sha256,
-           "backup_schema": args.backup_schema, "reason": args.reason}
+           "backup_schema": args.backup_schema, "reason": args.reason,
+           "origin": update_developers.TERMINAL}
     error = mcs_requests.validate(req)
     if error:
         print("復元の承認: 指定を確認してください（" + error + "）")

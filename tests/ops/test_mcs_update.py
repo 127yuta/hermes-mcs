@@ -30,6 +30,7 @@ import mcs_util
 from ops_testkit import patch_updater
 from ops_testkit import _git, _make_repo, _mk_schema, _receipts_db, _seed_consent as _seed_consent
 from mcs_update_testkit import _EnsureLaunchd as _EnsureLaunchd, _HANG_EXCS as _HANG_EXCS, _HungLaunchd as _HungLaunchd, _apply_env as _apply_env, _assert_old_schema_restore_held as _assert_old_schema_restore_held, _cron_listing as _cron_listing, _hang_git as _hang_git, _hold_condition as _hold_condition, _journal_kept as _journal_kept, _live_version as _live_version, _rec as _rec, _rollback_journal as _rollback_journal, _schema_bump_world as _schema_bump_world, _standalone_heartbeat as _standalone_heartbeat, prepared_run_log as prepared_run_log, updater as updater
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def _stub_post_merge_stages(updater, monkeypatch, calls):
@@ -639,22 +640,6 @@ def test_scan_same_tag_newest_receipt_wins(updater, tmp_path):
     assert dict(consumed) == {"c-old": "superseded"}
 
 
-def test_schema_bump_never_auto_applies(updater, tmp_path, monkeypatch):
-    """mode=auto + a schema-bumping tag => refused; only a human
-    receipt may proceed past this gate (R2)."""
-    repo = _apply_env(updater, monkeypatch,
-                      precheck_errors=["schema_bump:7->8"],
-                      cfg={"update": {"mode": "auto"}})
-    sha = _git(repo, "rev-list", "-n1", "v1.1.0").stdout.strip()
-    monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda t, **_lif05_paths: sha)
-    rc = updater.apply("v1.1.0", sha, None)   # auto path: no receipt
-    assert rc == 1
-    after = updater.journal_store.load_state(updater.STATE_PATH)
-    assert after["attempts"]["v1.1.0"]["result"] == "failed"
-    assert "schema_bump_auto_blocked" in \
-        after["attempts"]["v1.1.0"]["detail"]
-
-
 # ----------------------------------------------------------------- config
 
 def test_update_config_validation():
@@ -735,7 +720,7 @@ def test_awaiting_consent_marker_matches_notify_cards(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("ancestry_rc, expect_notice", [(0, False), (1, True),
                                                         (128, True)])
-def test_check_skips_notice_and_auto_when_head_contains_tag(
+def test_check_skips_the_notice_when_head_contains_tag_and_never_applies_alone(
         updater, monkeypatch, ancestry_rc, expect_notice):
     """HEAD ahead of the newest tag is not an update; only rc 0 proves it."""
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {
@@ -770,7 +755,7 @@ def test_check_skips_notice_and_auto_when_head_contains_tag(
     assert mcs_update.cmd_check() == 0
     assert ["merge-base", "--is-ancestor", "a" * 40, "HEAD"] in calls
     assert bool(notices) is expect_notice
-    assert bool(applied) is expect_notice
+    assert applied == []          # a stored mode=auto only notifies
 
 
 def test_drug_info_hook_never_delays_recovery_or_an_execution(updater, monkeypatch):

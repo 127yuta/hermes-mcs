@@ -24,6 +24,7 @@ import mcs_update
 import mcs_util
 from ops_testkit import _git, _make_repo, _mk_schema, _receipts_db
 from mcs_update_testkit import _apply_env as _apply_env, _rec as _rec, prepared_run_log as prepared_run_log, updater as updater
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 @pytest.mark.parametrize("path,needs_restart", [

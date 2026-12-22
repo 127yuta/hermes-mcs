@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import hermes_plugin
 import mcs_requests
 from plugin_testkit import _Context, _context
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def _handler(tmp_path):

@@ -8,6 +8,7 @@ import sqlite3
 from datetime import date
 
 from mcs_util import canonical, positive, valid_hash, valid_text, valid_uuid
+from update_developers import TERMINAL
 from update_policy import release_tag
 
 REFSTAT_APPROVAL_KIND = "refstat_approval_v1"
@@ -597,8 +598,8 @@ def _v_restore_approve(req: dict, base: set) -> str | None:
     if req.get("project_id") is not None:
         return "bad_project_id"
     allowed = base | {"report_id", "backup_sha256", "backup_schema",
-                      "reason"}
-    if req.keys() - allowed:
+                      "reason", "origin"}
+    if req.keys() - allowed or req.get("origin", TERMINAL) != TERMINAL:
         return "unknown_field"
     if not valid_hash(req.get("report_id")):
         return "bad_report_id"

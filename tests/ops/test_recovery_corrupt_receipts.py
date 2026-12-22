@@ -8,6 +8,7 @@ from functools import partial
 import pytest
 from ops_testkit import _load, _receipts_db
 from ops_testkit import patch_lifecycle_lookup
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 @pytest.mark.parametrize("scanner", ["update", "watchdog"])

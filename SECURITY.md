@@ -117,10 +117,15 @@
   旧版の `--reextract-backlog-until none` は項目を削除するため、更新前に止めていた導入先も、更新後に送信を始めます。送らない場合は更新前に
   `cloud-llm stop` を実行し、更新後の版で `--reextract-backlog-until none` と `--semantic-backlog-until none` を実行してから
   `cloud-llm resume --confirm-human` で再開します。
-- 自己更新の信頼境界は GitHub/TLS と approval receipt。タグ署名は
-  検証しないため `update.mode=auto` は「GitHub リポジトリへの
-  push 権限 = このマシンでのコード実行」を意味する — auto は
-  リモート管理を完全に信頼できる場合のみ有効化すること
+- 更新・ロールバック・DB 復元を画面とチャットから承認できるのは、Mac の端末で `mcs update developers` を使って登録した開発者
+  （`update.developers`）だけです。職員の管理者権限やチャットの操作許可では承認できず、登録が0人なら画面とチャットからは誰も実行できません。
+  登録は `mcs settings` や画面からは変更できません。承認の受付時と実行の直前の両方で登録を照合し、その間に登録を外した人の承認は実行しません。
+  職員と結び付けた登録は、その職員が在籍し、登録時の Tailscale ログイン名のままの間だけ有効です。
+  Mac の端末からの更新・復旧（`mcs update`、`mcs recover`、`restore-approve`）は、登録が0人でも使えます。
+- 更新だけできる開発者は、職員とは別のセッションで `/developer` の画面だけを開けます。端末で発行した登録リンク（30分・1回だけ有効）、
+  Tailscale のログイン名、登録した端末の3つがそろう必要があり、患者の画面・API・検索・通知は開けません。共用PCと承認を取り消した端末では使えません。
+- 自己更新の信頼境界は GitHub/TLS と approval receipt です。タグ署名は検証しません。人の承認なしに更新を適用する動作はなく、
+  以前の `update.mode=auto` も通知だけを行います。
 
 ## 復旧と解析の限界
 

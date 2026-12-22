@@ -80,7 +80,7 @@ def parse_upgrade_notes(text: str, tag: str, cur_tag: str | None) -> list[dict]:
 
 def preflight_decision(local_errors: list[str], tag_errors: list[str], state: dict,
                        *, restore_pending: bool, legacy_source: bool,
-                       standalone: bool, automatic: bool, noop: bool,
+                       standalone: bool, noop: bool,
                        entry_context: str = "external") -> dict:
     """Classify already-observed gates without reading files, git or services."""
     reinstall = [error for error in tag_errors if error in REINSTALL_ERRORS]
@@ -100,8 +100,6 @@ def preflight_decision(local_errors: list[str], tag_errors: list[str], state: di
         blockers.append("legacy_source_manual")
     if standalone and entry_context not in ("installed_standalone", "target_standalone"):
         blockers.append("standalone_external_apply")
-    if bump and automatic:
-        blockers.append("schema_bump_auto_blocked")
     return {"route": ("noop" if noop else "blocked" if blockers
                       else "reinstall" if reinstall else "apply"),
             "blockers": sorted(set(blockers)), "reinstall": reinstall,

@@ -37,7 +37,6 @@ from update_lifecycle_context import (
     _awaiting_consent_marker,
     _bounded_timeout,
     _service_paths,
-    _update_mode,
 )
 from update_preflight import (
     _candidate_args_valid,
@@ -165,7 +164,7 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
         restore_pending=bool(_awaiting_consent_marker()),
         legacy_source=_git(["cat-file", "-e", "HEAD:mcs/ops/mcs_update.py"]).returncode != 0,
         standalone=mcs_runtime.standalone(cfg),
-        automatic=_update_mode(cfg) == "auto", noop=cur_sha == target_sha,
+        noop=cur_sha == target_sha,
         entry_context=("installed_standalone" if installed else
                        "target_standalone" if os.environ.get("MCS_UPDATE_TARGET_STANDALONE") == "1"
                        else "external"))

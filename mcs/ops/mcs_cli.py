@@ -170,6 +170,9 @@ def main(argv: list[str] | None = None) -> int:
                 return pipeline_doctor.main(rest[1:])
             import mcs_setup
             return mcs_setup.main(["doctor", *rest])
+        case "update" if rest[:1] == ["developers"]:
+            import developer_cli
+            return developer_cli.main(rest[1:])
         case "update":
             update = _JapaneseParser(
                 prog="mcs update", description="更新する前に mcs update plan で変更内容を確認できます。")
@@ -179,7 +182,8 @@ def main(argv: list[str] | None = None) -> int:
                                      "status   現在の版と更新履歴をこのMacで確認（JSON出力）\n"
                                      "plan     変更せず更新内容を確認（JSON出力）\n"
                                      "apply    更新を実行\n"
-                                     "rollback 元の版に戻す")
+                                     "rollback 元の版に戻す\n"
+                                     "developers 画面とチャットから更新を実行できる人を登録")
             update.add_argument("--to", help="更新する版（例: v1.0.23。省略時: 最新の正式版）")
             update.add_argument("--no-fetch", action="store_true", help="版情報の事前取得を省く（Hermesではplan/guide/applyの版照合に通信。単独実行は導入済みupdaterに従う）")
             update.add_argument("--reinstall", action="store_true", help="更新時に必要なソフトと設定も再導入する")

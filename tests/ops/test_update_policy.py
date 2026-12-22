@@ -6,21 +6,21 @@ import pytest
 from update_policy import preflight_decision
 
 
-@pytest.mark.parametrize("state,tag_errors,automatic,noop,route,blocker", [
-    ({}, [], False, False, "apply", None),
-    ({}, ["install_sh_changed"], False, False, "reinstall", None),
-    ({"applying": {"sha": "a" * 40}}, [], False, False,
+@pytest.mark.parametrize("state,tag_errors,noop,route,blocker", [
+    ({}, [], False, "apply", None),
+    ({}, ["install_sh_changed"], False, "reinstall", None),
+    ({"applying": {"sha": "a" * 40}}, [], False,
      "blocked", "update_in_progress_or_interrupted"),
-    ({"restore_consent": {"report_id": "synthetic"}}, [], False, False,
+    ({"restore_consent": {"report_id": "synthetic"}}, [], False,
      "blocked", "restore_consent_pending"),
-    ({}, ["schema_bump:1->2"], True, False, "blocked", "schema_bump_auto_blocked"),
-    ({"_corrupt": True}, [], False, True, "noop", "update_state_corrupt"),
+    ({}, ["schema_bump:1->2"], False, "apply", None),
+    ({"_corrupt": True}, [], True, "noop", "update_state_corrupt"),
 ])
-def test_plan_classification_keeps_observations(state, tag_errors, automatic, noop, route, blocker):
+def test_plan_classification_keeps_observations(state, tag_errors, noop, route, blocker):
     before = copy.deepcopy((state, tag_errors))
     decision = preflight_decision([], tag_errors, state, restore_pending=False,
                                   legacy_source=False, standalone=False,
-                                  automatic=automatic, noop=noop)
+                                  noop=noop)
     assert decision["route"] == route
     assert decision["blockers"] == ([blocker] if blocker else [])
     assert decision["schema_bump"] == next(
@@ -32,7 +32,7 @@ def test_plan_classification_keeps_observations(state, tag_errors, automatic, no
 @pytest.mark.parametrize('errors,expected', [([], 'apply'), (['install_sh_changed'], 'reinstall')])
 def test_standalone_entry_context_is_explicit_and_preserves_other_holds(context, errors, expected):
     kwargs = dict(restore_pending=False, legacy_source=False, standalone=True,
-                  automatic=False, noop=False, entry_context=context)
+                  noop=False, entry_context=context)
     result = preflight_decision([], errors, {}, **kwargs)
     if context in ('installed_standalone', 'target_standalone'):
         assert result['route'] == expected and result['blockers'] == []

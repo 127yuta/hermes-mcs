@@ -28,6 +28,7 @@ import notify_flush
 import run_check
 from run_check_stage_testkit import _point_run_check_at, _patch_run_check
 from run_check_stage_testkit import _no_disk_guard as _no_disk_guard
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def test_tick_real_storage_snapshot_and_replay(tmp_path, monkeypatch, capsys):

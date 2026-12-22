@@ -78,6 +78,8 @@ TABLES = {
     "mcs_patient_channels": Table(CHILD, allow=("naming.index",), note=_APPLIED_INDEX_NAMES),
     "patient_professionals": Table(CHILD, allow=("naming.index",), note=_APPLIED_INDEX_NAMES),
     "care_team": Table(CHILD),
+    "developer_links": Table(CHILD),
+    "developer_sessions": Table(CHILD),
     "facility_units": Table(CHILD),
     "followup_item_marks": Table(CHILD,
                                  allow=("naming.index",),
@@ -137,6 +139,7 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
+    "developer_links", "developer_sessions",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
     "notification_sync_state", "organization_contacts", "organizations", "output_event_chain",

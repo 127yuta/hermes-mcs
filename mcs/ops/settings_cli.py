@@ -471,6 +471,9 @@ def _validate(changes):
     """Refuse the ledger's forbidden keys before any value is printed or recorded."""
     import settings_ops
     error = settings_ops.validate_changes(changes)
+    if error == "settings_key_forbidden" and settings_ops.forbidden_setting(changes) == "update.developers":
+        raise ValueError("更新を実行できる開発者は mcs settings では変更できません。"
+                         "このMacの端末で mcs update developers を使ってください")
     if error == "settings_key_forbidden":
         raise ValueError(f"{terminal_value(settings_ops.forbidden_setting(changes))} は認証情報か実行方式の項目のため、"
                          "mcs settings では保存できません。値は表示・保存していません")

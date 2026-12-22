@@ -1,0 +1,90 @@
+"""更新・ロールバック・復元を承認できる開発者の登録一覧（``update.developers``）を読み、承認者を照合する。"""
+from __future__ import annotations
+
+import re
+import sqlite3
+from contextlib import closing
+
+SETTING = "update.developers"
+MAX_DEVELOPERS = 20
+GATED_COMMANDS = frozenset({"ops.update_apply", "ops.update_rollback", "ops.restore_approve"})
+NOT_REGISTERED = "developer_not_registered"
+# A restore approval typed on this Mac. Chat and browser payloads always carry a transport actor.
+TERMINAL = "terminal"
+# The exact actors the approval paths record: adapters.common.access.actor and the care board's login.
+_ACTOR = re.compile(
+    r"slack:[A-Za-z0-9]{1,40}:[A-Za-z0-9]{1,40}"
+    r"|discord:[0-9]{1,30}"
+    r"|lineworks:[^\s:]{1,60}:[^\s:]{1,60}"
+    r"|tailscale:[^\s:A-Z]{1,100}")
+_TRANSPORTS = ("slack:", "discord:", "lineworks:", "tailscale:", "staff:")
+
+
+def valid_actor(actor) -> bool:
+    return isinstance(actor, str) and len(actor) <= 120 and _ACTOR.fullmatch(actor) is not None
+
+
+def problems(value) -> list[str]:
+    """Every reason ``update.developers`` cannot be used. A list with any problem registers nobody."""
+    if not isinstance(value, list) or len(value) > MAX_DEVELOPERS:
+        return [f"{SETTING}: 開発者を{MAX_DEVELOPERS}人以内の一覧で指定してください"]
+    seen = set()
+    for entry in value:
+        if not isinstance(entry, dict) or not {"actor"} <= entry.keys() <= {"actor", "staff_id"} \
+                or not valid_actor(entry["actor"]):
+            return [f"{SETTING}: 登録の形式が正しくありません。mcs update developers で登録し直してください"]
+        if "staff_id" in entry and (type(entry["staff_id"]) is not int or entry["staff_id"] < 1
+                                    or not entry["actor"].startswith("tailscale:")):
+            return [f"{SETTING}: 職員との結び付けが正しくありません。mcs update developers で登録し直してください"]
+        if entry["actor"] in seen:
+            return [f"{SETTING}: 同じ開発者が重複しています"]
+        seen.add(entry["actor"])
+    return []
+
+
+def entries(cfg) -> list[dict]:
+    update = cfg.get("update") if isinstance(cfg, dict) else None
+    value = update.get("developers", []) if isinstance(update, dict) else []
+    return [] if problems(value) else value
+
+
+def staff_login(staff_id, path=None) -> str | None:
+    """The Tailscale login an active staff member has now, or None (also when the ledger is unreadable)."""
+    import homecare_store
+    import local_backup
+    try:
+        with closing(homecare_store.connect_readonly(path or local_backup.HOMECARE_DB)) as db:
+            row = db.execute("SELECT tailscale_login FROM staff WHERE staff_id=? AND active=1",
+                             (staff_id,)).fetchone()
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+    return row[0] if row else None
+
+
+def registration(cfg, actor, *, login_of=staff_login) -> dict | None:
+    """The entry that authorizes ``actor`` now.
+
+    An entry tied to a staff member holds only while that member is active and still has the
+    registered login, so an edited staff record can neither keep nor move the permission."""
+    for entry in entries(cfg):
+        if entry["actor"] == actor:
+            linked = entry.get("staff_id")
+            return entry if linked is None or f"tailscale:{login_of(linked)}" == actor else None
+    return None
+
+
+def refusal(req, cfg) -> str | None:
+    """Why this lifecycle command (or its stored receipt) may not be approved, or None.
+
+    The terminal stays usable with nobody registered: it is the recovery entry of the install."""
+    if req.get("cmd") not in GATED_COMMANDS:
+        return None
+    actor = req.get("actor")
+    if req["cmd"] == "ops.restore_approve" and req.get("origin") == TERMINAL \
+            and isinstance(actor, str) and not actor.startswith(_TRANSPORTS):
+        return None
+    return None if registration(cfg, actor) else NOT_REGISTERED
+
+
+__all__ = ["GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "entries", "problems",
+           "refusal", "registration", "staff_login", "valid_actor"]

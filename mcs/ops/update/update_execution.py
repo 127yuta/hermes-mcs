@@ -12,6 +12,7 @@ import service_management  # noqa: E402
 import service_contract  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
+import update_developers  # noqa: E402
 import update_policy  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
@@ -49,7 +50,6 @@ from update_lifecycle_context import (
     _bounded_timeout,
     _service_paths,
     _stop_update_child,
-    _update_mode,
 )
 from update_preflight import (
     _candidate_args_valid,
@@ -70,7 +70,7 @@ def _commit_order(op: dict) -> tuple:
     return op["at"] is not None, op["rowid"]
 
 
-def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid) -> None:
+def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cfg) -> None:
     """One receipt row of scan_pending_approvals, in _commit_order."""
     if cid in executed:
         return
@@ -80,6 +80,11 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid) ->
     if rec is None:
         return
     cmd = rec.get("cmd")
+    if cmd in ("ops.update_apply", "ops.update_rollback") and update_developers.refusal(rec, cfg):
+        # approved by someone who is not (or no longer) a developer: spent, so a later
+        # registration or an older version cannot start it
+        consumed.append((cid, update_developers.NOT_REGISTERED))
+        return
     if cmd == "ops.update_apply":
         base = rec.get("base_sha")
         if update_policy.version_key(rec.get("tag")) is None \
@@ -115,13 +120,15 @@ def scan_pending_approvals(state: dict
       clock that moved backward must not let an earlier apply escape a
       later rollback's veto.
       consumed — (command_id, result) pairs to record as executed
-        without running (superseded / vetoed applies)."""
+        without running (superseded / vetoed applies, or an approver who
+        is no longer a registered developer)."""
     try:
         con = sqlite3.connect(
             Path(LEDGER).resolve().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error:
         return [], []
     executed = state.get("executed", {})
+    cfg = mcs_util.load_config()
     applies: list[dict] = []
     rollbacks: list[dict] = []
     consumed: list[tuple[str, str]] = []
@@ -134,7 +141,7 @@ def scan_pending_approvals(state: dict
             " ORDER BY processed_at IS NOT NULL, rowid")
         for cid, rj, at, rowid in rows:
             _scan_receipt(executed, applies, rollbacks, consumed,
-                          cid, rj, at, rowid)
+                          cid, rj, at, rowid, cfg)
     except sqlite3.Error:
         return [], []
     finally:
@@ -395,11 +402,6 @@ def _apply_tag_gate(tag: str, cfg: dict, command_id: str | None,
               and not (reinstall and e in REINSTALL_ERRORS)]
     if errors:
         return "tag_checks: " + ",".join(errors), bump
-    if bump and command_id is None \
-            and _update_mode(cfg) == "auto":
-        # schema-bumping updates NEVER auto-apply (R2); a human
-        # receipt is the only way past this gate
-        return "schema_bump_auto_blocked: " + bump[0], bump
     return None, bump
 
 

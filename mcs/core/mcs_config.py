@@ -13,6 +13,7 @@ import install_options_contract
 from mcs_util import REPO
 from stats_math import finite_number
 import summary_schedule
+import update_developers
 
 # ---- typesafe config rules ------------------------------------------
 # name -> (required, check) — check(v) -> error string | None
@@ -600,11 +601,11 @@ def validate_notify(ntf: dict) -> list[str]:
 
 def _validate_update(upd: dict) -> list[str]:
     """Subkey checks for the update block — the self-updater's policy.
-    mode is a killswitch/opt-in gate; auto_delay_h==0 means 'apply as
-    soon as detected' (explicit opt-in, default is delayed)."""
-    errors = []
+    mode is a killswitch. "auto" and auto_delay_h stay valid for installs
+    that already store them; "auto" now only notifies (#1306)."""
+    errors = update_developers.problems(upd["developers"]) if "developers" in upd else []
     if "mode" in upd and upd["mode"] not in ("off", "notify", "auto"):
-        errors.append('update.mode: "off"（無効）、"notify"（通知のみ）、"auto"（自動更新）から選んでください')
+        errors.append('update.mode: "off"（無効）、"notify"（通知のみ）から選んでください（以前の "auto" も通知のみとして扱います）')
     if "auto_delay_h" in upd:
         v = upd["auto_delay_h"]
         if type(v) not in (int, float) or not 0 <= v <= 1e9:

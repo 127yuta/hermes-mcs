@@ -85,7 +85,8 @@ def _consent_hold(state, e, backup_path) -> str:
     journal_store.save_state(STATE_PATH, state)
     _report("restore_consent_pending",
             rid + " — restore_report.json を確認し "
-            "ops.restore_approve で承認。" + restore_evidence.RESTORE_LOSS_NOTICE)
+            "登録した開発者がチャットの /mcs で、または端末の "
+            "mcs_update.py restore-approve で承認（ops.restore_approve）。" + restore_evidence.RESTORE_LOSS_NOTICE)
     return rid
 
 

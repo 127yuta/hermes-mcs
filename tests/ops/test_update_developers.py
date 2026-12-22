@@ -1,0 +1,196 @@
+"""Only a registered developer approves an update, a rollback or a restore from a screen or a chat (#1306)."""
+import json
+import sqlite3
+import uuid
+
+import pytest
+
+import developer_cli
+import homecare_catalog
+import homecare_store
+import mcs_requests
+import mcs_update
+import mcs_util
+import settings_ops
+import update_developers
+import update_execution
+import update_launch
+from ledger import Ledger
+from mcs_config import validate_config
+
+DEV = "slack:T0SYNTH:U0DEV"
+LOGIN = "dev@example.invalid"
+
+
+def _cfg(*developers, **update):
+    return {"update": {"mode": "notify", "developers": list(developers), **update}}
+
+
+def _req(cmd="ops.update_apply", actor=DEV, **fields):
+    req = {"version": 1, "cmd": cmd, "command_id": str(uuid.uuid4()), "actor": actor, "human_confirmed": True,
+           "project_id": None, "reason": "synthetic"}
+    if cmd == "ops.update_apply":
+        req.update(tag="v1.2.3", target_sha="a" * 40, base_sha="b" * 40)
+    elif cmd == "ops.restore_approve":
+        req.update(report_id="a" * 64, backup_sha256="b" * 64, backup_schema=1)
+    return {**req, **fields}
+
+
+@pytest.fixture
+def intake(tmp_path, monkeypatch):
+    """Apply one command on a temporary ledger under the given configuration."""
+    wrapper = tmp_path / "mcs_update.sh"
+    wrapper.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(update_launch, "HERMES_WRAPPER", str(wrapper))
+    monkeypatch.setattr(update_launch, "wrapper_path", lambda *_a, **_k: str(wrapper))
+
+    def apply(req, cfg):
+        monkeypatch.setattr(mcs_util, "load_config", lambda *_a: cfg)
+        db = Ledger(str(tmp_path / "ledger.db"))
+        try:
+            return mcs_requests.apply_command(db, req)
+        finally:
+            db.close()
+    return apply
+
+
+@pytest.mark.parametrize("cmd", sorted(update_developers.GATED_COMMANDS))
+@pytest.mark.parametrize("actor", [DEV, f"tailscale:{LOGIN}", "discord:42", "staff:1", "local-operator"])
+def test_intake_refuses_everyone_while_nobody_is_registered(intake, cmd, actor):
+    receipt = intake(_req(cmd, actor), _cfg())
+    assert (receipt["outcome"], receipt["error"]) == ("rejected", "developer_not_registered")
+
+
+@pytest.mark.parametrize("cmd", sorted(update_developers.GATED_COMMANDS))
+def test_intake_accepts_only_the_registered_actor(intake, cmd):
+    cfg = _cfg({"actor": DEV})
+    assert intake(_req(cmd), cfg)["outcome"] == "applied"
+    assert intake(_req(cmd, "slack:T0SYNTH:U0OTHER"), cfg)["error"] == "developer_not_registered"
+    assert intake(_req(cmd, "slack:T0OTHER:U0DEV"), cfg)["error"] == "developer_not_registered"
+
+
+def test_the_terminal_approves_a_restore_with_nobody_registered_but_a_chat_cannot_claim_it(intake):
+    assert intake(_req("ops.restore_approve", "synthetic-human", origin="terminal"), _cfg())["outcome"] == "applied"
+    for actor in (DEV, f"tailscale:{LOGIN}", "staff:1"):
+        refused = intake(_req("ops.restore_approve", actor, origin="terminal"), _cfg())
+        assert refused["error"] == "developer_not_registered"
+    assert mcs_requests.validate(_req("ops.restore_approve", origin="chat")) == "unknown_field"
+    assert mcs_requests.validate(_req("ops.update_apply", origin="terminal")) == "unknown_field"
+
+
+def test_an_unusable_list_registers_nobody():
+    for bad in ("x", [{"actor": DEV}, {"actor": "bad"}], [{"actor": DEV}] * 2, [{"actor": DEV, "staff_id": 1}],
+                [{"actor": f"tailscale:{LOGIN}", "staff_id": True}], [{"actor": DEV, "extra": 1}]):
+        assert update_developers.registration({"update": {"developers": bad}}, DEV) is None
+        assert any("update.developers" in error for error in
+                   validate_config({"runtime_mode": "standalone", "update": {"developers": bad}})[0])
+
+
+def _receipts(path, *receipts):
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE command_receipts(command_id TEXT,receipt_json TEXT,outcome TEXT,processed_at REAL)")
+        for at, (cid, receipt) in enumerate(receipts, 1):
+            db.execute("INSERT INTO command_receipts VALUES(?,?,'applied',?)",
+                       (cid, json.dumps({"scheduled": True, **receipt}), at))
+    db.close()
+
+
+def test_a_removed_developers_approvals_are_spent_and_affect_nobody_elses(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.db"
+    mine = {"cmd": "ops.update_apply", "tag": "v1.2.0", "target_sha": "a" * 40, "actor": DEV}
+    _receipts(path, ("mine", mine), ("newer", {**mine, "tag": "v1.3.0", "actor": "discord:42"}),
+              ("undo", {"cmd": "ops.update_rollback", "actor": "discord:42"}))
+    monkeypatch.setattr(update_execution, "LEDGER", str(path))
+    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: _cfg({"actor": DEV}))
+    candidates, consumed = mcs_update.scan_pending_approvals({"executed": {}})
+    assert [row["command_id"] for row in candidates] == ["mine"]
+    assert dict(consumed) == {"newer": "developer_not_registered", "undo": "developer_not_registered"}
+    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: _cfg())
+    candidates, consumed = mcs_update.scan_pending_approvals({"executed": {}})
+    assert candidates == [] and set(dict(consumed)) == {"mine", "newer", "undo"}
+
+
+@pytest.fixture
+def staff(tmp_path):
+    """Two active staff members; the first is the registered developer."""
+    path = tmp_path / "homecare.db"
+    registry = homecare_catalog.registry(["pharmacy"])
+    db = homecare_store.connect(path, registry.modules)
+    for name, login in (("合成 開発", LOGIN), ("合成 職員", "other@example.invalid")):
+        db.execute("INSERT INTO staff(name,tailscale_login,admin,active,version,created_at,updated_at)"
+                   " VALUES(?,?,1,1,1,0,0)", (name, login))
+    yield db, registry, path
+    db.close()
+
+
+def test_an_edited_staff_record_neither_keeps_nor_moves_the_permission(staff):
+    db, _registry, path = staff
+    cfg = _cfg({"actor": f"tailscale:{LOGIN}", "staff_id": 1})
+
+    def allowed(login):
+        return update_developers.registration(
+            cfg, f"tailscale:{login}", login_of=lambda sid: update_developers.staff_login(sid, path)) is not None
+    assert allowed(LOGIN) and not allowed("other@example.invalid")
+    db.execute("UPDATE staff SET tailscale_login='moved@example.invalid' WHERE staff_id=1")
+    assert not allowed(LOGIN) and not allowed("moved@example.invalid")
+    db.execute("UPDATE staff SET tailscale_login=? WHERE staff_id=2", (LOGIN,))
+    assert not allowed(LOGIN)
+    db.execute("UPDATE staff SET tailscale_login=NULL WHERE staff_id=2")
+    db.execute("UPDATE staff SET tailscale_login=?,active=0 WHERE staff_id=1", (LOGIN,))
+    assert not allowed(LOGIN)
+
+
+@pytest.mark.parametrize("changes", [
+    {"update.developers": [{"actor": DEV}]}, {"update.developers": None}, {"update": {"developers": []}}])
+def test_settings_apply_names_the_list_as_forbidden(changes):
+    assert settings_ops.validate_changes(changes) == "settings_key_forbidden"
+
+
+@pytest.mark.parametrize("changes", [{"update": None}, {"update": {"mode": "notify"}}])
+def test_settings_apply_cannot_drop_the_list_with_its_block(monkeypatch, changes):
+    cfg = _cfg({"actor": DEV})
+    monkeypatch.setattr(settings_ops, "read_current", lambda: ({"mode": "legacy", "config": cfg}, cfg, None))
+    monkeypatch.setattr(settings_ops, "approval_hash", lambda *_a: "h")
+    req = {"changes": changes, "expected_config_hash": "h", "reason": "synthetic", "command_id": "c"}
+    assert settings_ops.apply_tx(None, req, object()) == ("settings_key_forbidden", {})
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    """The terminal command over an in-memory configuration."""
+    cfg = {"update": {"mode": "notify"}}
+    monkeypatch.setattr(settings_ops, "read_current", lambda: (None, cfg, None))
+
+    def save(current, entries):
+        cfg["update"]["developers"] = entries
+        return True
+    monkeypatch.setattr(developer_cli, "_save", save)
+    monkeypatch.setattr(developer_cli, "_staff_with", lambda login: None)
+    return cfg
+
+
+def test_the_terminal_adds_lists_and_removes(terminal, capsys):
+    assert developer_cli.main([]) == 0 and "登録された開発者はいません" in capsys.readouterr().out
+    assert developer_cli.main(["add", "--login", " Dev@Example.invalid "]) == 0
+    assert developer_cli.main(["add", "--chat", DEV]) == 0
+    assert developer_cli.main(["add", "--chat", DEV]) == 0
+    assert terminal["update"]["developers"] == [{"actor": f"tailscale:{LOGIN}"}, {"actor": DEV}]
+    assert developer_cli.main(["add", "--chat", f"tailscale:{LOGIN}"]) == 1
+    assert developer_cli.main(["add", "--chat", "U0DEV"]) == 1
+    assert developer_cli.main(["remove", "--chat", DEV]) == 0
+    assert developer_cli.main(["remove", "--chat", DEV]) == 1
+    assert terminal["update"]["developers"] == [{"actor": f"tailscale:{LOGIN}"}]
+
+
+def test_registering_a_staff_login_pins_the_staff_id(terminal, monkeypatch, capsys):
+    monkeypatch.setattr(developer_cli, "_staff_with", lambda login: {"staff_id": 3, "name": "合成 開発"})
+    assert developer_cli.main(["add", "--login", LOGIN]) == 0
+    assert terminal["update"]["developers"] == [{"actor": f"tailscale:{LOGIN}", "staff_id": 3}]
+
+
+def test_a_stored_auto_mode_only_notifies():
+    from update_lifecycle_context import _update_mode
+    assert _update_mode({"update": {"mode": "auto"}}) == "notify"
+    assert _update_mode({"update": {"mode": "off"}}) == _update_mode({}) == "off"
+    assert not [e for e in validate_config({"runtime_mode": "standalone", "update": {"mode": "auto", "auto_delay_h": 24}})[0]
+                if "update." in e]

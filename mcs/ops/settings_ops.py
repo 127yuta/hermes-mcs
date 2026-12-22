@@ -15,7 +15,8 @@ CMD = "ops.settings_apply"
 MAX_CHANGES_BYTES = 16384
 REASON_MAX = 200
 _KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)?")
-_BLOCKED_EXACT = {"runtime_mode", "install_args", "recovery_python", "health.heartbeat_url"}
+# update.developers decides who may approve updates: only `mcs update developers` on this Mac changes it.
+_BLOCKED_EXACT = {"runtime_mode", "install_args", "recovery_python", "health.heartbeat_url", "update.developers"}
 _BLOCKED_PARTS = ("token", "secret", "password", "credential", "api_key")
 
 
@@ -239,6 +240,12 @@ def validated_state_and_view(cfg: dict, changes: dict, meta) -> tuple[dict, dict
         model_owners=owners, jev_model=semantic_jev.default_model())
     return {"mode": "split", "common": common, "providers": providers}, view
 
+
+def _developers(cfg: dict):
+    update = cfg.get("update")
+    return update.get("developers") if isinstance(update, dict) else None
+
+
 def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
     """Commit the approval receipt first; the validated config follows the COMMIT."""
     from mcs_config import validate_config
@@ -255,6 +262,9 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
         after_state, trial = validated_state_and_view(cfg, changes, meta)
     except (ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         return "settings_invalid", {}
+    if _developers(trial) != _developers(cfg):
+        # replacing or clearing the whole ``update`` block must not change them either
+        return "settings_key_forbidden", {}
     if changes and validate_config(trial)[0]:
         return "settings_invalid", {}
     after_hash = state_hash(after_state)
