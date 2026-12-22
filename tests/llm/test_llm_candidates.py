@@ -30,7 +30,7 @@ def host(tmp_path, monkeypatch):
     for folder in (root, home / "Library/LaunchAgents", models):
         folder.mkdir(parents=True)
     state = SimpleNamespace(root=root, models=models, model="Qwen", elapsed="00:00", args=None,
-                            free=100 * GIB, calls=[], opened=[], profile={}, rows=[])
+                            free=100 * GIB, calls=[], opened=[], helper=[], profile={}, rows=[])
 
     def file(name, body=None):
         path = models / name
@@ -79,9 +79,12 @@ def host(tmp_path, monkeypatch):
     def run(*args):
         state.calls.append(args)
         if args[0] == "/usr/sbin/lsof":
-            rows = [(os.stat(path), path) for path in state.opened]
-            return SimpleNamespace(returncode=0, stdout="p42\nfcwd\ntDIR\nD0x1\ni2\nn/\n" + "".join(
-                f"ftxt\ntREG\nD{hex(info.st_dev)}\ns{info.st_size}\ni{info.st_ino}\nn{path}\n" for info, path in rows))
+            def listing(paths):
+                rows = [(os.stat(path), path) for path in paths]
+                return "".join(f"ftxt\ntREG\nD{hex(info.st_dev)}\ns{info.st_size}\ni{info.st_ino}\nn{path}\n"
+                               for info, path in rows)
+            return SimpleNamespace(returncode=0, stdout="p42\nfcwd\ntDIR\nD0x1\ni2\nn/\n"
+                                   + listing(state.opened) + "p43\n" + listing(state.helper))
         assert args[:3] == ("/usr/bin/env", "LC_ALL=en_US.UTF-8", "/bin/ps"), "停止・起動のコマンドを呼ばない"
         return SimpleNamespace(returncode=0, stdout=f" {state.elapsed} {state.args or ' '.join(state.command)}\n")
 
@@ -654,5 +657,17 @@ def test_a_script_that_starts_the_engine_is_noted_and_still_matched(host, shown,
 
 def test_a_part_loaded_while_running_is_noted(host):
     lc.fingerprint()
-    host.opened = [host.command[2], host.file("libexec/backend.so")]
+    host.opened, host.helper = [host.command[2]], [host.file("python/_json.so")]
+    assert lc.inventory().baseline.notes == ()  # 同じ組にいる記録用のプロセスの部品
+    host.opened.append(host.file("libexec/backend.so"))
     assert lc.inventory().baseline.notes == ("engine_library_unresolved",)
+
+
+def test_the_default_model_must_not_read_other_weights(host):
+    host.profile["config"] = host.config("sq.json", host.file("other.strata"), title="Inkling SQ-10")
+    host.save()
+    assert outcome("inkling") == ("unsupported", "config_weights_mismatch")
+    host.profile["config"] = host.config("sq.json", title="Inkling SQ-10")
+    host.save()
+    lc.fingerprint()
+    assert outcome("inkling") == ("ready",) and item("inkling").notes == ("config_binding_unverified",)

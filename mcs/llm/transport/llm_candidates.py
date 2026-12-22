@@ -613,7 +613,8 @@ def _strata(item, store, *, engine, config, weights, aux, default=False, adopt=F
                 raise _Unfit(MISSING, f"{role}_missing")
     files += [("extra", path) for path in extra]
     referenced = set(used.values())
-    if paths[0] not in referenced and (referenced & declared or not default):
+    if paths[0] not in referenced and (
+            referenced & declared or not default or any(path.lower().endswith(_MODEL_SUFFIX) for path in extra)):
         raise _Unfit(UNSUPPORTED, "config_weights_mismatch")
     if paths[0] not in referenced:
         item.setdefault("notes", []).append("config_binding_unverified")
@@ -768,17 +769,17 @@ def _running(settings, candidates):
     opened = _opened(service[2])
     declared = {tuple(_place(os.stat(row[1]))) for row in item.files}
     weights = {tuple(_place(os.stat(path))) for role, path, _value in item.files if role == "weights"}
-    held = {place for place, _size, _name in opened}
+    held = {place for place, _size, _name, _pid in opened}
     if any((size >= _LARGE or name.endswith(_MODEL_SUFFIX)) and place not in declared
-           for place, size, name in opened) or held & weights and not weights <= held:
+           for place, size, name, _pid in opened) or held & weights and not weights <= held:
         raise _Unfit(RECHECK, "baseline_changed")
     notes = list(item.notes)
     if not held & weights:
         # 重みを読み終えて閉じるサーバーでは照合できない。起動後の変更の検査だけに頼ることを示す。
         notes.append("running_files_unobserved")
     if any(name.endswith((".so", ".dylib")) and not name.startswith(_SYSTEM_LIBRARIES) and place not in declared
-           for place, _size, name in opened):
-        notes.append("engine_library_unresolved")  # 実行中に読み込んだ部品
+           and pid == str(service[2]) for place, _size, name, pid in opened):  # 記録用の子プロセスは数えない
+        notes.append("engine_library_unresolved")
     return replace(item, notes=tuple(dict.fromkeys(notes)))
 
 
@@ -799,15 +800,15 @@ def _links(path):
 
 
 def _opened(group):
-    """稼働中のプロセス群が開いているか割り当てているファイルの (場所, 大きさ, 名前)。"""
+    """稼働中のプロセス群が開いているか割り当てているファイルの (場所, 大きさ, 名前, PID)。"""
     result = sw.run("/usr/sbin/lsof", "-nP", "-a", "-g", str(group), "-FtDisn")
-    rows, row = [], {}
+    rows, row, pid = [], {}, ""
     for line in [*result.stdout.splitlines(), "f"]:
         if line[:1] in ("f", "p"):
             if row.get("t") == "REG" and row.get("D", "").startswith("0x") and row.get("i", "").isdecimal():
                 size = int(row["s"]) if row.get("s", "").isdecimal() else 0
-                rows.append(((int(row["D"], 16), int(row["i"])), size, row.get("n", "")))
-            row = {}
+                rows.append(((int(row["D"], 16), int(row["i"])), size, row.get("n", ""), pid))
+            row, pid = {}, line[1:] if line[0] == "p" else pid
         elif line:
             row[line[0]] = line[1:]
     return rows
