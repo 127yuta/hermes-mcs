@@ -18,7 +18,7 @@ import time
 import pytest
 
 import llm_admission as adm
-from llm_testkit import broker, broker_path
+from llm_testkit import broker, broker_path, claim_store
 
 __all__ = ["broker", "broker_path"]
 
@@ -362,6 +362,7 @@ def _open_broker_at(path):
 @pytest.fixture
 def admitted_env(tmp_path, monkeypatch):
     import local_llm
+    claim_store(monkeypatch, tmp_path, tmp_path / "adm.db")
     path = _open_broker_at(tmp_path / "adm.db")
     monkeypatch.setenv("MCS_LLM_ADMISSION", path)
     local_llm._BROKERS.clear()
@@ -751,6 +752,7 @@ def test_setup_gate_reports_the_recorded_epoch_state(tmp_path, monkeypatch, open
     import mcs_setup
     import environment_diagnostics
     path = str(tmp_path / "adm.db")
+    claim_store(monkeypatch, tmp_path, path)
     b = adm.Broker(path)
     if opened:
         b.open_epoch(lambda: True)

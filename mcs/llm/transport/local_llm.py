@@ -393,6 +393,21 @@ def _admission_db_path() -> str:
     return v
 
 
+def admission_state_dir() -> str:
+    """The fixed directory that records sends outside the admission store."""
+    from mcs_util import HOME
+    return os.path.join(HOME, "data")
+
+
+def _note_direct_send(body) -> None:
+    """Leave evidence of a request without a permit, so that no open admission
+    epoch from before it is continued. Runs with admission off as well."""
+    if body.get("admission_token") is None:
+        import llm_admission
+        with suppress(OSError):   # no data directory: nothing was ever admitted here
+            llm_admission.note_direct_send(admission_state_dir())
+
+
 _BROKERS: dict = {}
 _BROKERS_LOCK = Lock()
 
@@ -411,7 +426,8 @@ def _broker(path: str | None = None):
     with _BROKERS_LOCK:
         b = _BROKERS.get(p)
         if b is None or getattr(b, "_closed", False):
-            b = llm_admission.Broker(p, slots=SLOT_COUNT)
+            b = llm_admission.Broker(p, slots=SLOT_COUNT,
+                                     state_dir=admission_state_dir())
             _BROKERS[p] = b
         return b
 
@@ -1134,6 +1150,7 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
         try:
             with wire(endpoint, body) as outgoing:
                 sent_slot = outgoing.get("id_slot")
+                _note_direct_send(outgoing)
                 try:
                     status, _headers, raw = send(
                         endpoint, "POST", outgoing,

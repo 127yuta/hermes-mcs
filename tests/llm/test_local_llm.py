@@ -532,6 +532,8 @@ def test_turn_without_env_never_touches_a_lock(monkeypatch):
     monkeypatch.delenv(local_llm.TURN_LOCK_ENV, raising=False)
     monkeypatch.setattr(local_llm.fcntl, "flock",
                         lambda *a: pytest.fail("flock without turn lock"))
+    # the direct-send marker has its own lock; only the turn lock is under test
+    monkeypatch.setattr(local_llm, "_note_direct_send", lambda body: None)
     response = local_llm.chat("prompt", request_fn=_fake_request(
         _response("{}")))
     assert response["text"] == "{}"

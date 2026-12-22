@@ -11,6 +11,7 @@ import pytest
 
 import bounded_http
 import local_llm
+from llm_testkit import claim_store
 from test_local_llm import _lock_is_free
 
 
@@ -217,6 +218,7 @@ def test_admitted_chat_keeps_permit_unknown_after_confirmed_idle(turn, tmp_path,
     monkeypatch.setattr(adm, "_pid_alive", lambda pid: True)
     path = str(tmp_path / "adm.db")
     monkeypatch.setenv("MCS_LLM_ADMISSION", path)
+    claim_store(monkeypatch, tmp_path, path)
     broker = local_llm._broker(path)
     broker.open_epoch(lambda: True)
     assert isinstance(broker, adm.Broker)

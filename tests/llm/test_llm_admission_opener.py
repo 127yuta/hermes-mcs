@@ -5,6 +5,7 @@ import ast
 import json
 import time
 from pathlib import Path
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,7 @@ import environment_diagnostics
 import llm_admission as adm
 import llm_admission_opener as opener
 import local_llm
+import mcs_util
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = {"local_llm": {"admission": True}}
@@ -33,6 +35,10 @@ def server(tmp_path, monkeypatch):
         return 200, {}, json.dumps(
             [{"id": n, "is_processing": state.busy and n == 1} for n in range(3)]).encode()
 
+    root = tmp_path / "root"
+    (root / "data").mkdir(parents=True)
+    monkeypatch.setattr(mcs_util, "HOME", str(root))
+    monkeypatch.setattr(local_llm, "_BROKERS", {})
     monkeypatch.setenv("MCS_LLM_ADMISSION", state.path)
     monkeypatch.setattr(adm, "_proc_started", lambda pid: "proc:1000")
     monkeypatch.setattr(adm, "_pid_alive", lambda pid: False)
@@ -40,7 +46,18 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setattr(environment_diagnostics, "process_started_at",
                         lambda pid, **kw: state.started)
     monkeypatch.setattr(local_llm, "bounded_request", request)
-    return state
+    _claimed_long_ago(state.path)
+    yield state
+    for broker in local_llm._BROKERS.values():
+        broker.close()
+
+
+def _claimed_long_ago(path, at=0.0):
+    """The store has been the one in use since ``at``, by default longer than any job budget."""
+    state_dir = local_llm.admission_state_dir()
+    adm.claim_store(state_dir, path)
+    record = Path(state_dir, adm.ACTIVE_STORE_RECORD)
+    record.write_text(json.dumps({**json.loads(record.read_text()), "claimed_at": at}))
 
 
 def _closed_at(path, value, direct_until=None):
@@ -102,27 +119,147 @@ def test_reopening_after_a_crash_does_not_double_the_slots(server):
         broker.close()
 
 
-@pytest.mark.parametrize("was_open", [True, False])
-def test_turning_admission_off_and_on_needs_a_later_server_restart(server, was_open):
-    """Direct sends made while admission was off have no permit (PR #1263 review)."""
+OFF = {"local_llm": {"admission": False}}
+
+
+def _open(server):
+    """An epoch the opener itself opened, on a server that then keeps running."""
     _crash_with_live_permit(server.path)
-    _closed_at(server.path, time.time() - 7200)
-    server.started = time.time() - 3600           # restarted while admission was off
-    if was_open:
-        assert opener.run(CFG)["state"] == "open"
-    shared = adm.Broker(server.path)              # a resident worker keeps its handle
-    try:
-        epoch = shared.epoch()
-        off = {"local_llm": {"admission": False}}
-        assert opener.run(off) is None and opener.run(off) is None
-        assert adm.recorded_state(server.path) == "dirty"
-        assert shared.acquire("mcs.extract", "BACKLOG")["reason"] == "epoch_closed"
+    _closed_at(server.path, time.time() - 60)
+    server.started = time.time() - 30
+    assert opener.run(CFG) == {"state": "open", "reason": "reopened"}
+
+
+def _send_directly(monkeypatch):
+    """One synthetic request through the real shared send path, without a permit."""
+    seen = []
+
+    def send(url, method, body, timeout, deadline=None):
+        seen.append(body)
+        return 200, {}, json.dumps({"choices": [
+            {"message": {"content": "{}"}, "finish_reason": "stop"}]}).encode()
+
+    assert local_llm.chat("synthetic prompt", request_fn=send)["status"] == 200
+    assert len(seen) == 1 and "admission_token" not in seen[0]
+
+
+def test_an_off_period_the_watch_never_saw_is_not_continued(server, monkeypatch):
+    """Off and on again between two watches (PR #1270 review, finding 1)."""
+    _open(server)
+    resident = local_llm._broker(server.path)     # keeps its handle through the toggle
+    epoch = resident.epoch()
+    assert resident.acquire("mcs.extract", "BACKLOG")["admitted"]
+    _send_directly(monkeypatch)                   # admission was off; no watch ran
+    # A client is refused before any watch runs, and the watch does not adopt it either.
+    assert resident.acquire("mcs.extract", "BACKLOG")["reason"] == "epoch_closed"
+    assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
+    assert resident.epoch() == epoch + 1
+    assert resident.fenced_until() >= time.time() + adm.LEASE_S - 60
+
+
+def test_the_watch_closes_an_epoch_another_process_still_holds(server, monkeypatch):
+    """The watch joins the store beside a resident client that has not sent since."""
+    _open(server)
+    resident = local_llm._broker(server.path)
+    _send_directly(monkeypatch)
+    assert not resident.is_open()
+    assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
+    assert adm.recorded_state(server.path) == "closed"
+
+
+def test_an_unset_and_restored_custom_store_is_not_continued(server, monkeypatch):
+    """MCS_LLM_ADMISSION names the store as well (PR #1270 review, finding 2)."""
+    _open(server)
+    monkeypatch.delenv("MCS_LLM_ADMISSION")
+    assert opener.run({}) is None                 # the watch cannot see the custom store
+    _send_directly(monkeypatch)
+    monkeypatch.setenv("MCS_LLM_ADMISSION", server.path)
+    assert adm.recorded_state(server.path) == "open"
+    assert adm.recorded_state(server.path, local_llm.admission_state_dir()) == "closed"
+    assert opener.run({}) == {"state": "closed", "reason": "server_not_restarted"}
+    assert adm.recorded_state(server.path) == "closed"
+
+
+def test_an_off_period_without_any_send_keeps_the_epoch(server):
+    _open(server)
+    assert opener.run(OFF) is None
+    assert opener.run(CFG) == {"state": "open"}
+
+
+def test_a_switched_store_waits_out_the_permits_of_the_previous_one(server, tmp_path, monkeypatch):
+    """A closed store must not open beside requests the previous store admitted."""
+    first, second = server.path, str(tmp_path / "second.db")
+    _closed_at(second, time.time() - 7200)        # closed long before the running server
+    _open(server)
+    previous = local_llm._broker(first)
+    sent, admitted = (previous.acquire("mcs.extract", "BACKLOG")["permit_id"] for _ in range(2))
+    assert previous.sent(sent)["sent"]
+    monkeypatch.setenv("MCS_LLM_ADMISSION", second)
+    for _ in range(2):                            # a repeated watch neither opens nor restarts the wait
         assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
-        assert shared.epoch() == epoch + 1
-        assert shared.fenced_until() >= time.time() + adm.LEASE_S - 60
-        assert opener.run(CFG)["state"] == "closed" and shared.epoch() == epoch + 1
-    finally:
-        shared.close()
+    assert not previous.sent(admitted)["sent"]    # the previous store stops at the switch
+    assert previous.acquire("mcs.extract", "BACKLOG")["reason"] == "epoch_closed"
+    _claimed_long_ago(second, time.time() - 160)  # restarted after the switch, inside the budget
+    server.started = time.time() - 100
+    assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
+    _claimed_long_ago(second)                     # the budget passed and the server restarted
+    assert opener.run(CFG) == {"state": "open", "reason": "reopened"}
+    # Back again: the first store does not continue either.
+    monkeypatch.setenv("MCS_LLM_ADMISSION", first)
+    assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
+
+
+def test_an_open_store_is_not_continued_after_another_was_in_use(server, tmp_path, monkeypatch):
+    """Away and back while the first store itself was never touched."""
+    _open(server)
+    state_dir = local_llm.admission_state_dir()
+    adm.claim_store(state_dir, str(tmp_path / "second.db"))
+    adm.claim_store(state_dir, server.path)
+    assert adm.recorded_state(server.path) == "open"
+    assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
+
+
+@pytest.mark.parametrize("damage", ["marker_lost", "record_lost", "record_corrupt"])
+def test_lost_evidence_closes_the_epoch(server, damage):
+    _open(server)
+    state = Path(local_llm.admission_state_dir())
+    if damage == "marker_lost":
+        (state / adm.DIRECT_SEND_MARKER).unlink()
+    elif damage == "record_lost":
+        (state / adm.ACTIVE_STORE_RECORD).unlink()
+    else:
+        (state / adm.ACTIVE_STORE_RECORD).write_text("{")
+    assert adm.recorded_state(server.path, str(state)) == "closed"
+    for _ in range(2):                            # restored evidence proves nothing earlier
+        assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
+
+
+def test_a_direct_send_during_marker_creation_keeps_its_time(tmp_path, monkeypatch):
+    link = adm.os.link
+
+    def send_first(src, dst):
+        adm.note_direct_send(str(tmp_path))
+        link(src, dst)
+
+    monkeypatch.setattr(adm.os, "link", send_first)
+    before = time.time() - 1
+    adm.claim_store(str(tmp_path), str(tmp_path / "adm.db"))
+    assert adm._direct_sent_at(str(tmp_path)) >= before
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        adm.ACTIVE_STORE_RECORD, adm.DIRECT_SEND_MARKER]
+
+
+def test_an_admitted_send_leaves_the_epoch_open(server, monkeypatch):
+    _open(server)
+
+    def send(url, method, body, timeout, deadline=None):
+        assert body["admission_token"]
+        return 200, {}, json.dumps({"choices": [
+            {"message": {"content": "{}"}, "finish_reason": "stop"}]}).encode()
+
+    out = local_llm.admitted_chat("mcs.extract", "synthetic prompt", request_fn=send)
+    assert out["status"] == 200 and "admission" not in out
+    assert opener.run(CFG) == {"state": "open"}
 
 
 def test_a_store_from_an_older_version_gets_a_fresh_grace_period(server):
@@ -256,3 +393,31 @@ def test_production_has_one_open_epoch_caller():
                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                and node.func.attr == "open_epoch"]
     assert callers == ["mcs/llm/admission/llm_admission_opener.py"]
+
+
+def test_a_send_stalled_between_clock_and_marker_holds_the_reopening_check(server, monkeypatch):
+    """A time read before the check began must not land after the check read the marker."""
+    _open(server)
+    state_dir = local_llm.admission_state_dir()
+    clock, sampled, written = time.time_ns, Event(), Event()
+    stamps, seen = [], []
+
+    def stalled_clock():
+        stamps.append(clock())
+        sampled.set()
+        assert written.wait(10)
+        return stamps[0]
+
+    monkeypatch.setattr(adm.time, "time_ns", stalled_clock)
+    sender = Thread(target=adm.note_direct_send, args=(state_dir,))
+    watch = Thread(target=lambda: local_llm._broker(server.path).open_epoch(
+        lambda: seen.append(adm._direct_sent_at(state_dir)) or False))
+    sender.start()
+    assert sampled.wait(10)
+    watch.start()
+    watch.join(0.2)
+    assert watch.is_alive() and not seen          # the check waits for the write
+    written.set()
+    sender.join(10)
+    watch.join(10)
+    assert seen == [pytest.approx(stamps[0] / 1e9)]
