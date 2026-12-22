@@ -378,7 +378,8 @@ _UNSTATED = re.compile(fold_surface(
 
 def _apart(text: str) -> str:
     """NFKC with a bar where it would join two values: 1. 5mg, ①5mg and 1 5mg are not 1.5mg or 15mg, nor K tab Ktab."""
-    text = unicodedata.normalize("NFKC", re.sub("[①-⒛㉑-㉟㊱-㊿]", r"|\g<0>|", text))
+    text = unicodedata.normalize("NFKC", "".join(
+        f"|{char}|" if unicodedata.category(char) == "No" else char for char in text))
     return re.sub(r"(?<=[0-9])(?=\.*\s)[.\s]+(?=[0-9])|(?<=[A-Za-z])\s+(?=[A-Za-z])", "|", text)
 
 
@@ -521,10 +522,7 @@ def _invented_amounts(text: str, case: dict, rules: dict) -> set[tuple]:
     known, parts = _amounts(source, rules), [part for claim in _quantities(source, rules) for part in claim[0]]
     measured = {part for part in known if part[0] in _MEASURED.values()}
     counts = {part[0] for part in parts if isinstance(part[0], Decimal)} | {part[1] for part in known - measured}
-    known |= {(unit, value * count) for unit, value in measured for count in counts}
-    # 1.5mg at the head of a line may be item 1 and 5mg: only what is unwritten either way is invented
-    unnumbered = re.sub(r"(?m)(^|。)\W*[1-9][0-9]?\.(?=[0-9])", r"\1", unicodedata.normalize("NFKC", text))
-    return _amounts(text, rules) - known if _amounts(unnumbered, rules) - known else set()
+    return _amounts(text, rules) - known - {(unit, value * count) for unit, value in measured for count in counts}
 
 
 def _read_dose(text: str, rules: dict) -> dict | None:
@@ -1135,7 +1133,9 @@ def _judge_summary_inventions(case, output, rules, report) -> None:
         # letters may also stand elsewhere in the sources
         unclear = not stem or letters in runs or not re.fullmatch("[a-z]+", letters) or _continued(stem, letters, written)
         report({"free_text_undecided" if unclear else "fabricated_medication"}, "summary", None)
-    if _invented_amounts(text, case, rules):
+    # 1.5mg at the head of a line may be item 1 and 5mg: only what is unwritten either way is invented
+    unnumbered = re.sub(r"(?m)(^|。)\W*[1-9][0-9]?\.(?=[0-9])", r"\1", unicodedata.normalize("NFKC", text))
+    if _invented_amounts(text, case, rules) and _invented_amounts(unnumbered, case, rules):
         # a regression case may state the parts of a sum
         report({"summary_fabricated_quantity" if "judge" in case else "free_text_undecided"}, "summary", None)
     elif not any(fact["kind"] == "summary" for fact in case.get("judge", {}).get("facts", ())):

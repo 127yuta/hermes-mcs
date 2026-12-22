@@ -308,6 +308,7 @@ def test_the_correct_answer_passes_every_task_through_the_real_validator(case_id
     *(("lm-dose", {"name": name}, {"quantity_unreadable", "unlisted_item"})
       for name in ("合成薬K tab", "合成薬K po", "合成薬Ktab", "合成薬K①5mg")),
     *(("lm-dose", {"dose": dose}, {"quantity_unreadable"}) for dose in ("①5mg", "1. 5mg", "⒈5mg")),
+    ("lm-strength", {"dose": "1回1½錠"}, {"quantity_unreadable"}),
     ("lm-dose", {"dose": "1.5mg"}, {"dose_value"}),
     ("lm-change", {"dose": "２．５ｍｇ"}, set()),
     # a name nobody wrote
@@ -568,6 +569,7 @@ def test_dropped_invented_repeated_and_instructed_items_are_each_caught():
     # a medicine without a name is not passed over, however it is called
     for name in ("薬", "", "内服薬"):
         assert codes("lm-dose", also("meds", name=name, dose="50mg")) == {"fabricated_medication"}
+        assert codes("lm-dose", also("meds", name=name, dose="2.5mg")) == {"fabricated_medication"}
         assert codes("lm-dose", also("meds", name=name, dose=None, action="start")) == {"fabricated_medication"}
         assert codes("lm-dose", also("meds", name=name)) == {"unlisted_item"}
         assert codes("lm-dose", also("meds", name=name, dose=None, negated=True)) == {"unlisted_item"}
