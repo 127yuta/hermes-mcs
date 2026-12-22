@@ -197,7 +197,7 @@ def _state_counts(db):
     rows = db.execute(
         "SELECT a.project_id, a.kind, a.message_id, a.artifact_id, " + _object("a.content") + ", "
         + _field("a.meta", "source_key") + ", " + _field("a.meta", "source_key", "json_type") + ", "
-        + _field("a.meta", "source_binding") + ", " + _field("a.meta", "published") + ", "
+        + _field("a.meta", "source_binding") + ", " + _field("a.meta", "published", "json_type") + ", "
         + _field("a.content", "failure") + ", " + _field("a.content", "failure", "json_type") + ", "
         + _field("a.content", "held", "json_type") + ", "
         + _field("a.content", "quality_state") + ", " + _field("a.content", "quality_state", "json_type") + ", "
@@ -211,7 +211,7 @@ def _state_counts(db):
         + latest_current_pred(kinds=(state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND)),
         (state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND, state.SCAN, state.SCAN,
          state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND))
-    for (pid, kind, mid, artifact_id, ok, key, key_type, binding, is_published, failure, failure_type,
+    for (pid, kind, mid, artifact_id, ok, key, key_type, binding, published_type, failure, failure_type,
          held_type, quality, quality_type, complete_type, audited_type, scope_type, scope,
          progress_scope_type, progress_scope) in rows:
         recorded.add(pid)
@@ -222,14 +222,18 @@ def _state_counts(db):
             invalid.add(pid)
             continue
         if kind in (state.KIND, state.LEGACY_KIND):
-            if is_published == 1 and scope_type not in (None, "null") and not (
+            if published_type not in (None, "null", "true", "false"):
+                result["invalid_rows"] += 1
+                invalid.add(pid)
+                continue
+            if published_type == "true" and scope_type not in (None, "null") and not (
                     scope_type == "array" and _scope_valid(scope)):
                 # A publication whose scope the readers reject is never published; no scope or null means the whole patient.
                 result["invalid_rows"] += 1
                 invalid.add(pid)
                 continue
             if artifact_id > published.get(pid, (-1, False))[0]:
-                published[pid] = (artifact_id, is_published == 1)
+                published[pid] = (artifact_id, published_type == "true")
             continue
         if kind == state.PROGRESS and progress_scope_type not in (None, "null") and not (
                 progress_scope_type == "array" and _scope_valid(progress_scope)):
@@ -432,13 +436,17 @@ def recorded_times(db, pid):
             times["analysis_ingested"] = _stored_time(first_seen)
             break
     for created_at, published in db.execute(
-            "SELECT created_at, " + _field("meta", "published") + " FROM artifacts WHERE kind IN (?,?) "
+            "SELECT created_at, " + _field("meta", "published", "json_type") + " FROM artifacts WHERE kind IN (?,?) "
             "AND project_id=? AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION)
             + " ORDER BY artifact_id DESC LIMIT 2", (state.KIND, state.LEGACY_KIND, pid)):
+        # A missing timestamp on the newest row is not evidence that an older
+        # overview is the newest one. The reader accepts a JSON true only.
+        if _stored_time(created_at) is None or published not in (None, "null", "true", "false"):
+            raise ValueError("patient_context_artifact_invalid")
         if times["generated"] is None:
-            times["generated"] = _stored_time(created_at)
-        if published == 1 and times["published"] is None:
-            times["published"] = _stored_time(created_at)
+            times["generated"] = created_at
+        if published == "true" and times["published"] is None:
+            times["published"] = created_at
     return times
 
 
@@ -472,14 +480,18 @@ def queue_position(db, pid):
     when the patient is not active or a stored bookmark cannot be read."""
     import patient_context_refresh_state as state
     import patient_context_schedule as schedule
+    from mcs_util import strict_json
     unknown = {"state": "unknown", "ahead_max": None}
     try:
         if type(pid) is not int or not 0 < pid < 2**63 or db.execute(
                 "SELECT 1 FROM patients WHERE project_id=? AND COALESCE(is_archived,0)=0", (pid,)).fetchone() is None:
             return unknown
-        content, _ = state._latest(db, state.PROGRESS, 0)
+        row = state._latest_row(db, state.PROGRESS, 0)
+        content = {} if row is None else strict_json(row[0])
+        if not isinstance(content, dict):
+            return unknown
         # None (not stored) is the default bookmark: an upper bound must count that family's walk too.
         ahead = max(_fair_ahead(db, schedule._bookmark(content.get(key)), pid) for key in _SCAN_BOOKMARKS)
-    except (sqlite3.Error, ValueError, TypeError):
+    except (sqlite3.Error, ValueError, TypeError, RecursionError):
         return unknown
     return {"state": "known", "ahead_max": ahead}

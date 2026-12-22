@@ -119,6 +119,31 @@ def test_the_waiting_place_is_unknown_rather_than_guessed(db, stored, pid):
     assert patient_context_status.queue_position(db, pid) == {"state": "unknown", "ahead_max": None}
 
 
+@pytest.mark.parametrize("content", ["{", "[]", "null", '{"patient_scan":null,"patient_scan":null}'])
+def test_an_unreadable_rotation_is_not_a_fresh_cycle(db, content):
+    bookmarks(db, patient_scan=fair(1, 5))
+    with db:
+        db.execute("UPDATE artifacts SET content=? WHERE project_id=0 AND kind=?", (content, state.PROGRESS))
+    assert patient_context_status.queue_position(db, 4) == {"state": "unknown", "ahead_max": None}
+    assert "順番待ち: 不明" in lines(db, 4)
+
+
+def test_a_missing_generation_time_never_borrows_the_kept_overviews_time(db):
+    overview(db, 1, NOW - 5 * HOUR, published=True)
+    post(db, 1, 10, NOW - 3 * HOUR)
+    overview(db, 1, None, published=False)
+    found = lines(db, ev=COMPLETE)
+    assert "直近の記録: 不明" in found
+    assert "直近の作成より後に取り込んだ投稿があります" not in found
+
+
+def test_a_numeric_publication_flag_is_not_a_published_overview(db):
+    overview(db, 1, NOW - HOUR, published=1)
+    assert "直近の記録: 不明" in lines(db, ev=COMPLETE)
+    counts = patient_context_status.state_counts(db)
+    assert counts["partition"]["invalid"] == 1 and counts["partition"]["published"] == 0
+
+
 def test_reading_the_place_never_moves_the_bookmark(db):
     bookmarks(db, patient_scan=fair(1, 5))
     before = db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=?", (state.PROGRESS,)).fetchall()

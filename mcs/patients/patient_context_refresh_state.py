@@ -303,14 +303,19 @@ def workday_window(now):
     return start.isoformat(), end.timestamp()
 
 
-def _latest(db, kind, pid, mid=None):
+def _latest_row(db, kind, pid, mid=None):
+    """The newest matching stored record, or None only if the row is absent."""
     mid = None if kind in (SCAN, CHUNK) and mid == 0 else mid
     kinds = (kind, LEGACY_KIND) if kind == KIND else (kind,)
-    row = db.execute("SELECT content,meta FROM artifacts WHERE kind IN ("
-                     + ",".join("?" for _ in kinds) + ") AND project_id=? "
-                     "AND message_id IS ? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
-                     + " ORDER BY artifact_id DESC LIMIT 1",
-                     (*kinds, pid, mid)).fetchone()
+    return db.execute("SELECT content,meta FROM artifacts WHERE kind IN ("
+                      + ",".join("?" for _ in kinds) + ") AND project_id=? "
+                      "AND message_id IS ? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+                      + " ORDER BY artifact_id DESC LIMIT 1",
+                      (*kinds, pid, mid)).fetchone()
+
+
+def _latest(db, kind, pid, mid=None):
+    row = _latest_row(db, kind, pid, mid)
     return (loads_dict(row[0]) or {}, loads_dict(row[1]) or {}) if row else ({}, {})
 
 
