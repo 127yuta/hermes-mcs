@@ -299,7 +299,8 @@ def read_report(run):
     if kind is None:
         return None
     data = _read(folder(run) / REPORTS[kind])
-    if data.get("run") != run or data.get("kind") != kind or not isinstance(data.get("models"), list):
+    if (data.get("run") != run or data.get("kind") != kind or type(data.get("recorded")) is not int
+            or not isinstance(data.get("models"), list)):
         raise RunRefused("llm_run_invalid")
     return data
 
@@ -417,13 +418,13 @@ def tidy(keep):
     now, groups = time.time(), {True: [], False: []}
     for run in _names():
         place = folder(run)
-        with suppress(OSError):
-            try:
-                if not _own(read_plan(run)):
-                    continue
-            except RunRefused:
-                pass                            # no plan can be read: left while it was made or removed
-            kind = _published(place)
+        # An unrecognised folder or an unreadable plan proves no ownership. Neither counts against this
+        # tenant's limit. A damaged report is not evidence that its answers can be discarded either.
+        with suppress(OSError, RunRefused):
+            if not _own(read_plan(run)):
+                continue
+            report = read_report(run)
+            kind = report["kind"] if report else None
             path = place / REPORTS[kind] if kind else place
             groups[kind is not None].append((path.stat().st_mtime, run))
     kept = {keep, next((report["run"] for report in reports() if report["kind"] == "result"), None)}

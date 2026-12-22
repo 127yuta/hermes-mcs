@@ -214,6 +214,27 @@ def test_the_number_of_runs_is_limited(mac, run, monkeypatch):
     assert left(mac) == {run, result, *diagnoses[:2]}
 
 
+def test_cleanup_leaves_unknown_folders_unreadable_plans_and_damaged_reports_alone(mac, run, monkeypatch):
+    unknown = mac.root / "runs" / "other"
+    unknown.mkdir()
+    (unknown / "keep").write_text("synthetic")
+    foreign = another(mac, tenant=str(mac.home / "other"))
+    (llm_runs.folder(foreign) / "plan.json").write_text("{")
+    saved = another(mac, kind="result", recorded=2)
+    damaged = another(mac, kind="result", recorded=3)
+    folder = llm_runs.folder(damaged)
+    path = folder / "result.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), recorded=None)))
+    assert refused(llm_runs.read_report, damaged) == "llm_run_invalid"
+    assert [row["run"] for row in llm_runs.reports()] == [saved]
+    llm_runs.tidy(run)
+    assert (folder / "results").is_dir()
+    monkeypatch.setattr(llm_runs, "KEEP", 0)
+    llm_runs.tidy(run)
+    assert left(mac) == {"other", foreign, damaged, saved, run}
+    assert (unknown / "keep").read_text() == "synthetic" and (folder / "results").is_dir()
+
+
 def test_nothing_is_removed_while_a_recovery_record_is_left_or_through_a_link(mac, run, tmp_path):
     old = another(mac, days=400)
     outside = tmp_path / "outside"
