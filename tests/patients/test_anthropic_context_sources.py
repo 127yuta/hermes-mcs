@@ -756,6 +756,11 @@ def test_unanswered_source_question_is_asked_once_more_after_six_hours(runtime, 
         assert patient_context_refresh_readiness.pending_estimate(led.db, 1, CFG, now=clock.wall)['targets'] == 1
     monkeypatch.setattr(semantic_store, 'jev_usage_today', real_usage)
     assert patient_context_refresh_readiness.context_view_read(led.db, 1, cfg=CFG)[1]['quality']['held'] == 0
+    # Settings the worker cannot ask under keep the question waiting whatever is left of the share.
+    for change in ({'mode': 'off'}, {'project_ids': [2]}):
+        closed = dict(CFG, semantic=dict(CFG['semantic'], **change))
+        assert patient_context_refresh_readiness._source_reask_blocked(led.db, 1, closed), change
+    assert not patient_context_refresh_readiness._source_reask_blocked(led.db, 1, CFG)
     # With the share back it is asked once more, and the request that got no answer is sealed.
     run(lambda: len(sent) > asked)
     assert len(sent) == asked + 1

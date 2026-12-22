@@ -219,17 +219,22 @@ def _jev_share_left(scfg, purpose, used):
                 or semantic_policy.patient_context_jev_cap(scfg["daily_request_budget"], purpose) > used)
 
 
-def _source_share_spent(db, cfg):
-    """Whether no source check can be asked today. Reads no key, so a status reader can ask."""
+def _source_reask_blocked(db, pid, cfg):
+    """Whether no source check of this patient can be asked now, as far as it shows without a key:
+    the settings, the judge's patient scope and today's share. An unreadable answer counts as
+    blocked, so no waiting place is shown on a guess."""
     from types import SimpleNamespace
     import semantic_policy
     from semantic_store import jev_usage_today
     try:
-        scfg = semantic_policy.jev_scope_policy(cfg)[0]
+        scfg, errs = semantic_policy.jev_scope_policy(cfg)
+        if (errs or not semantic_policy.judge_available(scfg, True)
+                or semantic_policy.jev_scope_excludes(scfg, pid)):
+            return True
         used = None if semantic_policy.local_judge(scfg) else jev_usage_today(SimpleNamespace(db=db))
         return not _jev_share_left(scfg, "source", used)
     except (ValueError, TypeError, KeyError, sqlite3.Error):
-        return False
+        return True
 
 
 def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None):
@@ -247,7 +252,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     counts = dict.fromkeys(("total", "eligible", "scanned", "audited", "skipped", "pending", "held", "failed",
                            "incomplete", "excluded", "observed_empty"), 0)
     quality = {"held": 0, "failed": 0, "summary": None}
-    share_spent = None
+    reask_blocked = None
     usable = 0
     publishable = 0
     gaps = 0
@@ -276,11 +281,11 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                        else "failed" if scan.get("failure") else "pending"] += 1
                 # ``_quality_held``, not the stored verdict: a released one only waits for its turn.
                 waits = scan.get("_quality_held")
-                # A question due to be asked again still waits while today's source share is spent.
+                # A question due to be asked again still waits while the worker cannot ask it.
                 if not waits and patient_context_refresh_sources._reask_due(scan):
-                    if share_spent is None:
-                        share_spent = _source_share_spent(db, cfg)
-                    waits = share_spent
+                    if reask_blocked is None:
+                        reask_blocked = _source_reask_blocked(db, pid, cfg)
+                    waits = reask_blocked
                 if waits:
                     quality["failed" if scan.get("quality_state") == "failed" else "held"] += 1
     # The overview the display reads (``_shown_row``): a newer one that waits for its quality check is not it.
