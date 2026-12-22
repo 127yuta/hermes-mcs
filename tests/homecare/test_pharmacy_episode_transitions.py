@@ -5,6 +5,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_history
 import homecare_records as records
 import homecare_store
 import homecare_visits as visits
@@ -115,6 +116,7 @@ def test_finishing_marks_the_visit_done_and_opens_the_later_work_once(world):
                                "set": "open", "delivery": "open"}
     kinds = [event["kind"] for event in world.db.execute("SELECT kind FROM audit_events ORDER BY event_id")]
     assert kinds.count("visit.update") == 1 and kinds.count("pharmacy.episode.transition") == 3
+    assert homecare_history.kind_label("pharmacy.episode.transition") == "薬局の記録の状態の変更"
 
 
 def test_finishing_needs_a_signed_in_pharmacist_and_a_qualified_visitor(world):
@@ -136,6 +138,16 @@ def test_a_visit_already_done_is_left_as_it_was_recorded(world):
                          expected_version=visit["version"], actor=world.pharmacist)
     assert world.move(row, "visit_finished")["phase"] == "visit_finished"
     assert visits.visit(world.db, row["visit_id"]) == done
+
+
+@pytest.mark.parametrize("phases", [(), ("departed",), ("departed", "blocked")])
+def test_an_episode_whose_visit_happened_cannot_be_cancelled(world, phases):
+    row = world.episode(*phases)
+    world.item(row, "audit")
+    visit = visits.visit(world.db, row["visit_id"])
+    visits.update(world.db, REGISTRY, visit["visit_id"], {"status": "done"}, expected_version=visit["version"],
+                  actor=world.pharmacist)
+    world.refused("bad_transition", world.move, row, "cancelled", actor=world.clerk, session=False)
 
 
 def test_a_restart_keeps_unfinished_work_and_clears_the_old_times(world):

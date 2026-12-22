@@ -4,9 +4,8 @@ An episode is created ``planned`` for a planned ``pharmacy.home_visit`` — one 
 moves only through ``transition_episode`` and a work item's status only through ``transition_work_item``
 (#448); create/update/assign edit metadata and cannot confirm, complete or block either. Finishing the
 visit, and completing an audit, a drug history or a report, are a pharmacist's confirmation. The patient
-of both is always derived
-server-side from the visit or episode, never trusted from input, and the same mismatch is refused by
-database triggers as well.
+of both is always derived server-side from the visit or episode, never trusted from input, and the same
+mismatch is refused by database triggers as well.
 """
 from __future__ import annotations
 
@@ -249,6 +248,9 @@ def transition_episode_tx(db, registry, episode_id, to_phase, *, reason, expecte
     reason = _reason(reason, to_phase)
     if to_phase != "cancelled":  # an episode whose visit was cancelled can still be closed
         _episode_visit_for_write(db, episode_id)
+    elif before["visit_status"] == "done":
+        # Cancelling is final and drops the audit, drug history and report a visit that happened still needs.
+        raise ValueError("bad_transition")
     now = time.time()
     changes = {"phase": to_phase, "blocked_reason": reason if to_phase == "blocked" else None}
     if to_phase == "planned":
