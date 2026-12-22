@@ -15,6 +15,24 @@ function availableFacility(facility) {
   return {...facility, residencies: stays, residents: here.length, absent: here.filter(row => row.absence_kind).length};
 }
 
+// In a restricted scope both board reads include the operator. Refresh just those reads,
+// even if the operator changes twice before the previous response comes back.
+function facilityReader(host, read) {
+  const {scope, scopeResolved, user} = hc;
+  let turn = 0;
+  const refresh = () => {
+    const request = ++turn, {actor} = hc;
+    const current = () => request === turn && !closingSession && user === hc.user &&
+      scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor);
+    if (current()) return read(() => current() && host.isConnected);
+  };
+  if (scope !== "all") {
+    host.classList.add("actor-restricted");
+    host.refreshActor = refresh;
+  }
+  return refresh;
+}
+
 async function showFacilities(selected = null, section = "") {
   const reload = () => showFacilities(selected, section);
   if (preserveEditors(hc.page, reload, "施設の一覧")) return;
@@ -124,20 +142,20 @@ async function showFacilities(selected = null, section = "") {
     });
     filter();
     // Retry just the aggregate read: keep the directory, its current search and every open editor.
-    const {scope, scopeResolved, user} = hc;
-    const current = actor => host.isConnected && !closingSession && user === hc.user &&
-      scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor);
-    async function readWaiting() {
-      const {actor} = hc;
-      if (!current(actor)) return;
+    const readWaiting = facilityReader(host, async current => {
+      if (!current()) return;
+      for (const row of rows) if (row.waiting !== "pending") {
+        row.waiting = "pending";
+        row.card.showWaiting(row.waiting);
+      }
       const waiting = await api("facility-board", scopeParams()).catch(() => null);
-      if (!current(actor)) return;
+      if (!current()) return;
       const valid = Array.isArray(waiting?.items) && waiting.items.every(item => Number.isSafeInteger(item?.facility_id) &&
         [item.residents, item.waiting, item.waiting_people, item.uncounted].every(n => Number.isSafeInteger(n) && n >= 0));
       const counts = valid ? new Map(waiting.items.map(item => [item.facility_id, item])) : null;
       for (const row of rows) {
         row.waiting = counts ? counts.get(row.id) || {residents: 0} : null;
-        row.card.showWaiting?.(row.waiting);
+        row.card.showWaiting(row.waiting);
       }
       if (!counts && !problem.firstChild) {
         problem.append(readProblem("施設ごとの確認項目を取得できませんでした。", null, readWaiting));
@@ -147,7 +165,7 @@ async function showFacilities(selected = null, section = "") {
         if (focused) count.focus({preventScroll: true});
       }
       arrange();
-    }
+    });
     readWaiting();
     // The board restores its place when it has drawn; any other panel is already drawn.
     const returned = back && rows.find(row => row.id === back.facility_id)?.card;
@@ -215,8 +233,7 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
       slot.replaceChildren(...(node ? [node] : []));
       named(node?.textContent || "");
     };
-    if (waiting === "pending") {slot.append(chip("確認項目 読み込み中", "muted")); named("確認項目 読み込み中");}
-    else box.showWaiting(waiting);
+    box.showWaiting(waiting);
     counts.append(slot);
   }
   if (facility.next_round !== undefined && facility.active) counts.append(el("span", nextRoundLabel(facility.next_round), "facility-next"));
@@ -263,6 +280,7 @@ function nextRoundLabel(round) {
 }
 // A count that could not be read is never shown as zero.
 function facilityWaitingChip(summary) {
+  if (summary === "pending") return chip("確認項目 読み込み中", "muted");
   if (!summary) return chip(`確認項目 ${acquisitionLabel("not_fetched")}`, "muted");
   if (!summary.residents) return null;
   const known = summary.waiting_people ? `確認項目あり ${summary.waiting_people}人（${summary.waiting}件）` : summary.uncounted ? "" : "確認項目なし";
@@ -506,17 +524,20 @@ function facilityBoardView(data, facility = null) {
 }
 function facilityBoard(facility, back = null) {
   const host = el("div", null, "board-panel facility-board", {"aria-busy": "true"});
-  const read = async () => {
+  const read = facilityReader(host, async current => {
     host.setAttribute("aria-busy", "true");
     host.replaceChildren(el("p", "施設ボードを読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const data = await api("facility-board", scopeParams({facility: facility.facility_id}));
+      if (!current()) return;
       host.replaceChildren(facilityBoardView(data, facility));
       restoreFacilityPlace(host, back);
     } catch (error) {
-      host.replaceChildren(readProblem("施設ボードを読み込めませんでした。", error, read));
-    } finally {host.setAttribute("aria-busy", "false"); back = null;}
-  };
+      if (current()) host.replaceChildren(readProblem("施設ボードを読み込めませんでした。", error, read));
+    } finally {
+      if (current()) {host.setAttribute("aria-busy", "false"); back = null;}
+    }
+  });
   read();
   return host;
 }

@@ -1604,6 +1604,7 @@
     "facilityInfo",
     "facilityOpenKinds",
     "facilityPlace",
+    "facilityReader",
     "facilityRef",
     "facilityResidentCount",
     "facilityReturnAction",

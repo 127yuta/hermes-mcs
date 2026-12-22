@@ -859,6 +859,45 @@ async function checkFacilityBoard() {
   assert.equal(document.activeElement, null, "nor the focus on the resident");
   assert.deepEqual(page.querySelectorAll(".facility-card").filter(node => node.open).map(node => node.querySelector("strong").textContent), ["見本ホーム"]);
   assert.equal(run("hc.facilityView.back"), null);
+  // A scope-bound read may still be pending when the actor changes, including A -> B -> A.
+  {
+    const before = sandbox.api, reads = [], late = [];
+    let directoryReads = 0;
+    run('hc.scope = "unit:5"; hc.actor = 1');
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/facilities") directoryReads++;
+      if (kind !== "facility-board") return before(kind, params);
+      reads.push([params.actor, params.facility || 0]);
+      if (reads.length <= 2) return new Promise(resolve => late.push(() => resolve(params.facility ?
+        {...sandbox.boardData, items: []} :
+        {items: [{facility_id: 2, residents: 3, waiting: 99, waiting_people: 1, uncounted: 0}]})));
+      return params.facility ? sandbox.boardData : counted;
+    };
+    await run('showFacilities(2, "board")'); await tick();
+    const directory = page.querySelector(".facility-directory"), panel = page.querySelector(".facility-board");
+    const search = directory.querySelector(".facility-tools").querySelector("input");
+    search.value = "見本"; search.oninput();
+    assert.match(content(directory), /確認項目 読み込み中/);
+    for (const actor of [2, 1]) {
+      run(`hc.actor = ${actor}`);
+      for (const target of [directory, panel]) {
+        assert.ok(target.classList.contains("actor-restricted"));
+        target.refreshActor();
+      }
+      await tick();
+      assert.match(content(directory.querySelector(".facility-heading")), /確認項目あり 2人（5件）/);
+      assert.match(content(panel), /合成 花子（201）/);
+    }
+    late.forEach(finish => finish()); await tick();
+    assert.equal(reads.length, 6);
+    assert.deepEqual(reads.map(([actor]) => actor), [1, 1, 2, 2, 1, 1]);
+    assert.equal(directoryReads, 1);
+    assert.equal(search.value, "見本");
+    assert.doesNotMatch(content(directory), /99件|確認項目 読み込み中/);
+    assert.match(content(panel), /合成 花子（201）/);
+    sandbox.api = before;
+    run('hc.scope = "all"; hc.actor = 1');
+  }
   // A failed aggregate never turns into zero. Retry that read alone without dropping text or edits.
   {
     const before = sandbox.api;
