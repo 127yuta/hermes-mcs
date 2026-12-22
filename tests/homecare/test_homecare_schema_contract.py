@@ -89,6 +89,49 @@ def test_fresh_install_and_stepwise_upgrade_produce_the_same_schema(tmp_path):
     assert fresh_shape == stepped_shape
 
 
+# The latest released ledger (v1.5.0) upgrades in one step, all or nothing.
+
+RELEASED_V150 = {"core": 50, "pharmacy": 27}
+
+
+def test_a_v150_ledger_upgrades_to_the_fresh_schema_or_not_at_all(tmp_path):
+    fresh = homecare_store.connect(tmp_path / "fresh.db", REGISTRY.modules)
+    try:
+        fresh_shape = contract.schema_dump(fresh)
+    finally:
+        fresh.close()
+    released = [_partial_module(module, RELEASED_V150[module.name], tmp_path / f"v150-{module.name}")[0]
+                for module in REGISTRY.modules]
+    path = tmp_path / "upgraded.db"
+    db = homecare_store.connect(path, released)
+    try:
+        released_shape = contract.schema_dump(db)
+    finally:
+        db.close()
+
+    # A failure after the real pending migrations leaves the released ledger as it was.
+    last = REGISTRY.modules[-1]
+    broken, total = _partial_module(last, len(homecare_store._compiled_migrations(last.migrations)),
+                                    tmp_path / "broken")
+    (broken.migrations / f"{total + 1:04d}_broken.sql").write_text("INSERT INTO missing_table VALUES(1);\n")
+    with pytest.raises(sqlite3.OperationalError):
+        homecare_store.connect(path, [*REGISTRY.modules[:-1], broken])
+    db = homecare_store.connect(path, released, migrate=False)
+    try:
+        assert contract.schema_dump(db) == released_shape
+    finally:
+        db.close()
+
+    for _attempt in ("upgrade", "reapply"):
+        db = homecare_store.connect(path, REGISTRY.modules)
+        try:
+            assert contract.schema_dump(db) == fresh_shape
+            assert db.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == sum(
+                len(homecare_store._compiled_migrations(module.migrations)) for module in REGISTRY.modules)
+        finally:
+            db.close()
+
+
 # Violations fail with guidance: what to fix, reclassify, or record as a noted exemption.
 
 def test_an_unregistered_table_is_reported_with_registration_guidance():
