@@ -219,11 +219,17 @@ def _path():
     return sw.ROOT / "restore.json"
 
 
+def _beside():
+    return sw.ROOT / "restore.started.json"
+
+
 def _save(record):
-    if record["version"] != VERSION:
-        return                                      # an earlier version's record is read, never rewritten
+    """Write the record. One of an earlier version, or one given up for Qwen, is read but never rewritten:
+    what the way back started is noted beside it."""
+    ours = record["version"] == VERSION
+    path, row = (_path(), record) if ours else (_beside(), {name: record.get(name) for name in ("group", "unnoted")})
     try:
-        safe_io.atomic_write(str(_path()), lambda stream: json.dump(record, stream), 0o600, makedirs=False)
+        safe_io.atomic_write(str(path), lambda stream: json.dump(row, stream), 0o600, makedirs=False)
     except OSError:
         raise TransitionRefused(RECORD_INVALID) from None
 
@@ -235,8 +241,21 @@ def _note(record, **values):
         _save(record)
 
 
+def _started_since(record):
+    """Take over what an interrupted way back noted beside the record. False when there is no such note."""
+    try:
+        noted = json.loads(_read(_beside()) or "")
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(noted, dict):
+        return False
+    record.update(group=_recorded_group(noted), unnoted=_recorded_start(noted))
+    return True
+
+
 def _forget(record):
     """Remove the record, which lets ordinary requests through again, and then this run's job definitions."""
+    _beside().unlink(missing_ok=True)               # first: it must never be read beside a later record
     _path().unlink(missing_ok=True)
     with suppress(OSError):
         safe_io.fsync_dir(sw.ROOT)
@@ -258,10 +277,10 @@ def loaded(record):
     return _entity(record, record["current"])
 
 
-def _read():
-    """The record as text, or None when it cannot be read."""
+def _read(path=None):
+    """The record, or the note beside it, as text; None when it cannot be read."""
     try:
-        with os.fdopen(os.open(_path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        with os.fdopen(os.open(path or _path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
             data = stream.read(LIMIT + 1)
         return data.decode() if len(data) <= LIMIT else None
     except (OSError, ValueError):
@@ -556,6 +575,13 @@ def restore(record):
 
     It goes by what is loaded now, not by the recorded phase, so it may run any number of times."""
     with _coded(record), sw.guard(sw.ROOT / "lock", wait_s=LOCK_WAIT_S):
+        if _started_since(record):
+            if record["phase"] == "reserved":
+                record["phase"] = "restoring"       # resuming on Qwen stopped the original meanwhile
+            if record["version"] == VERSION:        # the note moves into the record
+                with suppress(TransitionRefused):
+                    _save(record)
+                    _beside().unlink()
         if record["phase"] == "reserved":           # nothing was stopped yet
             _forget(record)
             return {}
@@ -647,6 +673,7 @@ def _resume_on_qwen(reason):
     qwen = _current_qwen(record if isinstance(record, dict) else {})
     stamps = _unchanged(qwen)
     state = {"version": None, "group": _recorded_group(record), "unnoted": _recorded_start(record), "entities": []}
+    _started_since(state)
     service, pid = sw.current(), None
     if service and service[:2] == qwen.place and service[2] \
             and _until(lambda: sw.serving(*qwen.place, qwen.model), sw.START_WAIT_S):
@@ -661,6 +688,7 @@ def _resume_on_qwen(reason):
             if service[2]:
                 _until(lambda: not _generating(), IDLE_WAIT_S)
                 state["group"] = _group(service[2])
+            _note(state)
             _unload(service, state["group"])
         _release(state)
         pid = _load(state, qwen, _note)
