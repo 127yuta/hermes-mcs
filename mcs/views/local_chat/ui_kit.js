@@ -113,9 +113,10 @@ function boardTools(label, ...controls) {
   bindDisclosureEscape(tools);
   return tools;
 }
-function bindDisclosureEscape(tools) {
-  tools.addEventListener("keydown", event => {
-    if (!tools.open || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+function bindDisclosureEscape(tools, scope = tools) {
+  scope.addEventListener("keydown", event => {
+    if (!tools.open || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+        tools.checkVisibility?.() === false) return;
     event.preventDefault();
     event.stopPropagation();
     tools.open = false;

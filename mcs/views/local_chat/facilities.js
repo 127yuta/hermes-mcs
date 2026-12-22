@@ -124,13 +124,14 @@ async function showFacilities(selected = null, section = "") {
     });
     filter();
     // Retry just the aggregate read: keep the directory, its current search and every open editor.
-    const {scope, scopeResolved, user, actor} = hc;
-    const current = () => host.isConnected && !closingSession && user === hc.user &&
+    const {scope, scopeResolved, user} = hc;
+    const current = actor => host.isConnected && !closingSession && user === hc.user &&
       scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor);
     async function readWaiting() {
-      if (!current()) return;
+      const {actor} = hc;
+      if (!current(actor)) return;
       const waiting = await api("facility-board", scopeParams()).catch(() => null);
-      if (!current()) return;
+      if (!current(actor)) return;
       const valid = Array.isArray(waiting?.items) && waiting.items.every(item => Number.isSafeInteger(item?.facility_id) &&
         [item.residents, item.waiting, item.waiting_people, item.uncounted].every(n => Number.isSafeInteger(n) && n >= 0));
       const counts = valid ? new Map(waiting.items.map(item => [item.facility_id, item])) : null;
