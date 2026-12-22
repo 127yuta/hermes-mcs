@@ -40,7 +40,13 @@ Jevキーの追加は `summary_mode`、`loop_mode`、`extract_qc`、canonicalへ
 新規導入・更新後のキー設定でもOpenAIを登録できます。キーは既存の認証情報と同じMCS専用 `.env` に保存します。
 OpenAIでモデルもprofileも指定していない場合の既定は、背景抽出・意味解析・患者コンテキストに `gpt-6-luna`（推論 `medium`）、正式な品質確認で必要になった有限の修復に `gpt-6.2-sol`（`high`）です。`cloud_llm.model` にモデルを明示し、用途別のprofileを指定しない場合はその明示モデルを保持します（`gpt-6-luna` は従来の推論 `low`、`gpt-6.2-sol` は `sol62-medium`、`gpt-6.1-sol` は `sol-medium`）。上位モデルの `gpt-6.2-sol`（`medium`）や以前の `gpt-6.1-sol` は profile `sol62-medium`・`sol-medium`・`sol-high` でも選べます。新着投稿の抽出と意味解析はローカルで処理し、保存済みの過去分は費用上限がある間、既定でクラウドへ送ります。添付OCRの新規クラウド送信は再開しません。過去のクラウド記録の読み取り・回復も維持します。
 用途別の最大出力は順に8192・16384・32768トークンで、推論トークンも含みます。用途別のprofile指定があればその設定を優先します。Anthropicでは用途別profileが常に適用され、profileを設定していない用途は `cloud_llm.model` の指定有無にかかわらず既定値（再抽出・意味解析・患者コンテキストがHaiku 5.5 medium、品質修復がSonnet 5.6 high）になります。Anthropicのprofileは `haiku-medium`・`sonnet56-medium`・`sonnet56-high`（Sonnet 5.6）と `sonnet-medium`・`sonnet-high`（Sonnet 5.5）から選べます。`sonnet-medium`・`sonnet-high` を明示した設定はSonnet 5.5のまま動きます。
-提供元別の設定に分けていない `config.json` で `auto` を使う場合、`cloud_llm.model` の指定はそのモデルの提供元だけに適用し、もう一方の提供元は自分の既定のモデルを使います。`provider` に別の提供元を明示した場合と、`provider_order` にない提供元のモデルを指定した場合は、設定の誤りとして送信を止めます。提供元別に分けた設定では `provider` に別の提供元を明示しても、すでに始めた患者コンテキストの処理は、始めたときの提供元・モデル・profileで続けます。保存済み投稿の再抽出と意味解析の処理は、明示した提供元以外では続けません。
+提供元別の設定に分けていない `config.json` で `auto` を使う場合、`cloud_llm.model` の指定はそのモデルの提供元だけに適用し、もう一方の提供元は自分の既定のモデルを使います。`provider` に別の提供元を明示した場合と、`auto` で `provider_order` にない提供元のモデルを指定した場合は、設定の誤りとして送信を止めます。
+
+提供元別に設定を分けている場合、`provider` で別の提供元を選んだり、`auto` の `provider_order` から1社を外したりすると、新しい処理には変更後の候補を使います。保存済み投稿の再抽出と意味解析は、候補から外した提供元には送りません。
+
+すでに始めた患者コンテキストの処理には、引き続き開始時の提供元・モデル・profileを使うことがあります。APIキーがあり、施設の送信許可、対象範囲、費用上限などの条件を満たす場合に限ります。セットアップで保存する前に、新しい処理の送信先と、処理途中の患者コンテキストで使う可能性がある提供元を確認できます。
+処理途中の分も含めて送信を止めるには、`cloud_llm.mode` を `off` にしてください。施設の確認を記録している場合は、送信を許可するサービスに絞って[施設の確認を記録し直す](COMPLIANCE.md)こともできます。
+
 名前の末尾に `-s` が付くprofile（Anthropicの `haiku-medium-s`・`sonnet-medium-s`・`sonnet-high-s`、OpenAIの `luna-medium-s`・`sol62-medium-s`・`sol62-high-s`）は、`-s` のないprofileと同じモデル・推論強度で送り、ローカルの呼び出しと同じJSONスキーマを構造化出力（Anthropicは `output_config.format`、OpenAIは `text.format` の `json_schema`）として付けます。スキーマを付けるのは患者コンテキストのscan・要約と意味解析の要約です。抽出のスキーマは任意の項目と型の組合せが多く、両社の構造化出力の制約に収まらないため付けません。送るスキーマからは文字数・数値の範囲・正規表現などの値の制約を除きます（ローカルの検証は従来どおり行います）。既定のprofileは変わりません。Sonnet 5.6には `-s` のprofileがまだありません。使う場合は設定画面またはCLIで用途ごとに選んでください。
 OpenAIの用途別設定は施設の `config.json` の `provider_settings.openai`に保持します。`mcs setup api-keys` の利用先設定画面で実効モデルを確認できます。利用先と予算を保存した後、同じ画面でキーの設定を続けられます。別の操作で設定が変わった場合は、画面を開き直してください。
 
