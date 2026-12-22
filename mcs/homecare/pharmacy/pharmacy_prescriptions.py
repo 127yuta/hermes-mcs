@@ -26,6 +26,8 @@ VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力�
               "duplicate": "二重の登録", "other": "その他"}
 # Reads that feed calculations (expected dates, notices, differences, the visit sheet) filter with this one condition.
 EFFECTIVE = "voided_at IS NULL"
+# No status column: "effective" is a row with an empty voided_at. A void can be taken back.
+TRANSITIONS = {"effective": frozenset({"voided"}), "voided": frozenset({"effective"})}
 LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on",
                "line_kind", "timings", "per_day", "daily_quantity", "quantity_unit", "interval_days", "usage_read",
                "one_pack", "mixing", "comment", "rp_no", "times", "total_quantity", "total_unit", "route", "administration",
@@ -258,10 +260,10 @@ def _reviewed_prescription(db, prescription_id, expected_version, expected_patie
     """Check the prescription and the patient reviewed on screen under the same write lock."""
     before = prescription(db, prescription_id)
     state = "effective" if before["voided_at"] is None else "voided"
-    if restoring and not homecare_states.allows("prescription", state, "effective"):
+    if restoring and not homecare_states.allows(TRANSITIONS, state, "effective"):
         raise Conflict("not_voided")
     # Every other checked write (void, edit, period confirmation) needs a record that can still be voided.
-    if not restoring and not homecare_states.allows("prescription", state, "voided"):
+    if not restoring and not homecare_states.allows(TRANSITIONS, state, "voided"):
         raise ValueError("prescription_voided")
     require_same_version(before, expected_version)
     if expected_patient_id is not None and (not positive(expected_patient_id) or before["patient_id"] != expected_patient_id):

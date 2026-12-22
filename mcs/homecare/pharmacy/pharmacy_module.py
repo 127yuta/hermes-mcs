@@ -5,6 +5,7 @@ from pathlib import Path
 
 from homecare_modules import Module, Role, SystemActor
 import pharmacy_api
+import pharmacy_prescriptions
 import pharmacy_settings
 import pharmacy_statistics
 import pharmacy_tables
@@ -43,6 +44,7 @@ MODULE = Module(
                     "pharmacy.task.correction", "pharmacy.task.shortage")},
     report_words=("薬剤師", "薬", "配薬", "服薬"),
     tables=pharmacy_tables.TABLES,
+    transitions={"pharmacy.prescription": pharmacy_prescriptions.TRANSITIONS},
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
     errors=frozenset({"prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
