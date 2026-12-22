@@ -120,13 +120,15 @@ def test_unknown_files_weigh_the_median_and_an_empty_table_weighs_test_counts():
     assert info["unit"] == "tests" and info["planned"] == [4.0]
 
 
-def test_split_file_is_cut_into_contiguous_sorted_chunks():
+def test_split_file_spreads_adjacent_expensive_parameters_across_shards():
     nodeids = [f"big.py::t{i:02d}" for i in range(12)] + ["small.py::t"]
     assignment, info = shards.plan(nodeids, 3, {"big.py": 30.0, "small.py": 1.0}, {"big.py"})
     assert info["heaviest"]["chunks"] == 3
     owners = [assignment[f"big.py::t{i:02d}"] for i in range(12)]
     assert len(set(owners)) == 3
-    assert owners == sorted(owners, key=owners.index)   # each chunk is one run of sorted ids
+    assert owners == owners[:3] * 4
+    assert set(owners[:3]) == {0, 1, 2}
+    assert shards.plan(list(reversed(nodeids)), 3, {"big.py": 30.0, "small.py": 1.0}, {"big.py"})[0] == assignment
     assert sorted(assignment) == sorted(nodeids)
 
 
@@ -775,6 +777,23 @@ def test_durations_refuse_a_failing_run_unless_asked(tmp_path, capsys):
     assert not output.exists() and "1 testcases failed" in capsys.readouterr().err
     assert durations_tool.main(["--allow-failures", "--output", str(output), str(xml)]) == 0
     assert json.loads(output.read_text())["files"] == {"tests/test_a.py": 0.2}
+
+
+def test_durations_average_complete_runs_without_reintroducing_missing_or_skipped_files(tmp_path):
+    current = _junit(tmp_path / "current.xml", [
+        ("a.py", "x", "1.0", None), ("a.py", "y", "2.0", None), ("new.py", "x", "2.0", None),
+        ("native.py", "x", "4.0", None), ("skipped.py", "x", "0.0", "skipped")])
+    prior = _junit(tmp_path / "prior.xml", [
+        ("a.py", "x", "7.0", None), ("old.py", "x", "1.0", None),
+        ("native.py", "x", "0.0", "skipped"), ("skipped.py", "x", "6.0", None)])
+    output = tmp_path / "durations.json"
+    args = ["--output", str(output), str(current), "--also-run", str(prior)]
+    assert durations_tool.main(args) == 0
+    assert json.loads(output.read_text())["files"] == {"a.py": 5, "new.py": 2, "native.py": 4}
+    original = output.read_bytes()
+    _junit(prior, [("a.py", "x", "0.2", "failure")])
+    assert durations_tool.main(args) == 2
+    assert output.read_bytes() == original
 
 
 def test_durations_resolve_a_file_from_the_classname_without_a_file_attribute(tmp_path):
