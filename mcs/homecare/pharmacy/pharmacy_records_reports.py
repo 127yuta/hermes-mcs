@@ -9,6 +9,7 @@ import time
 
 import homecare_records as records
 import homecare_settings
+import homecare_states
 import homecare_visits
 from homecare_document_render import document, review_digest
 import pharmacy_settings
@@ -25,6 +26,8 @@ RECIPIENT_LIMIT = 100
 PROVIDED_NOTE_LIMIT = 200
 RECIPIENTS = {"physician": "医師", "caremanager": "ケアマネジャー"}
 METHODS = {"hand": "手渡し", "fax": "FAX", "mail": "郵送", "electronic": "電磁的方法", "other": "その他"}
+# 薬歴と報告に共通: 確定は一度だけで、下書きへは戻さない。確定した薬歴の訂正と、確定した報告の提供の記録は状態を変えない。
+TRANSITIONS = {"draft": frozenset({"confirmed"}), "confirmed": frozenset()}
 
 
 def _clean_texts(values):
@@ -61,13 +64,11 @@ def _visit_version(db, visit_id, expected):
         raise Conflict("version_conflict")
 
 
-def _record_for_write(db, record_id, expected_version, expected_visit_version, status, wrong_status):
-    """The record checked against the visit and record versions the operator saw, then against its status."""
+def _record_for_write(db, record_id, expected_version, expected_visit_version):
+    """The record checked against the visit and record versions the operator saw; the caller checks its status next."""
     row = _record(db, record_id)
     _visit_version(db, row["visit_id"], expected_visit_version)
     records.require_same_version(row, expected_version)
-    if row["status"] != status:
-        raise Conflict(wrong_status)
     return row
 
 
@@ -110,7 +111,9 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
-    _record_for_write(db, record_id, expected_version, expected_visit_version, "draft", "already_confirmed")
+    row = _record_for_write(db, record_id, expected_version, expected_visit_version)
+    if row["status"] != "draft":
+        raise Conflict("already_confirmed")
     cleaned = _clean_texts(values)
     _write_texts(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1})
@@ -123,7 +126,9 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     require_pharmacist(db, actor, registry)
-    row = _record_for_write(db, record_id, expected_version, expected_visit_version, "draft", "already_confirmed")
+    row = _record_for_write(db, record_id, expected_version, expected_visit_version)
+    if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
+        raise Conflict("already_confirmed")
     if not (row["patient_specific"] or "").strip():
         raise records.InvalidFields(["patient_specific"])
     now = time.time()
@@ -139,7 +144,9 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
-    row = _record_for_write(db, record_id, expected_version, expected_visit_version, "confirmed", "not_confirmed")
+    row = _record_for_write(db, record_id, expected_version, expected_visit_version)
+    if row["status"] != "confirmed":
+        raise Conflict("not_confirmed")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise records.InvalidFields(["reason"])
     cleaned = _clean_texts(values)
@@ -235,7 +242,7 @@ def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expec
                       expected_digest=None, expected_visit_version=None):
     require_pharmacist(db, actor, registry)
     row = _for_write(db, report_id, expected_version)
-    if row["status"] != "draft":
+    if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
     _source(db, row["record_id"], row["patient_id"], expected_record_version, expected_visit_version)
     # Name and footer come from the live ledger and can change without a new report version.
