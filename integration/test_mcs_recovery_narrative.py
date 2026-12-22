@@ -372,7 +372,14 @@ class _Narrative:
         self.adm_path = str(self.data / "adm.db")
         self._real_state_dir = local_llm.admission_state_dir
         local_llm.admission_state_dir = lambda: str(self.data)
-        adm.claim_store(str(self.data), self.adm_path)   # as the health watch does
+        # The health watch records the store before it opens it; the narrative's clock stands still,
+        # and a claim no earlier than the opening is not continued.
+        clock = adm.time.time
+        adm.time.time = lambda: clock() - 1
+        try:
+            adm.claim_store(str(self.data), self.adm_path)
+        finally:
+            adm.time.time = clock
         b = adm.Broker(self.adm_path, slots=local_llm.SLOT_COUNT)
         b.open_epoch(lambda: True)
         b.close()
