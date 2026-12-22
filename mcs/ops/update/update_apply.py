@@ -113,6 +113,7 @@ from update_restore import (
     _hold_rollback_for_consent,
     _rollback_applying,
     _rollback_backup_error,
+    _rollback_homecare_error,
     _rollback_layout_error,
     _rollback_tree,
 )
@@ -1097,6 +1098,7 @@ def rollback(command_id: str | None = None) -> int:
             _provider_rollback_preflight(prev)
             # an unusable backup aborts before the journal: nothing runs
             err = (_rollback_backup_error(entry) or _rollback_layout_error(entry)
+                   or _rollback_homecare_error(entry)
                    or _standalone_sdk_rollback_error(entry, mcs_util.load_config()))
             if err:
                 raise UpdateError(err)

@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 _NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+_SHIPPED_PATH = re.compile(r"^mcs/homecare/([a-z0-9_]+)/migrations/([^/]+)$")
 FOUNDATION = "0001_foundation.sql"
 _CACHE_LOCK = threading.Lock()
 _MIGRATIONS_CACHE: dict[tuple, tuple[tuple[int, str, str, str], ...]] = {}
@@ -157,20 +158,36 @@ def verified_backup_versions(db) -> dict[str, int] | None:
 
 def verified_migration_versions(db, modules) -> dict[str, int] | None:
     """Validate a snapshot against an unbroken prefix of each shipped module's migrations."""
-    folders = {module.name: module.migrations for module in modules}
+    return recorded_versions(db, {
+        module.name: [(number, name, digest) for number, name, _sql, digest in _compiled_migrations(module.migrations)]
+        for module in modules})
+
+
+def shipped_migrations(files) -> dict[str, list[tuple[int, str, str]]]:
+    """``{module: [(number, name, sha256)]}`` for another version's ``(repository path, bytes)`` files."""
+    shipped = {}
+    for path, raw in files:
+        match = _SHIPPED_PATH.match(path)
+        name = match and _NAME.match(match.group(2))
+        if name:
+            shipped.setdefault(match.group(1), []).append(
+                (int(name.group(1)), name.group(0), hashlib.sha256(raw).hexdigest()))
+    for module, entries in shipped.items():
+        entries.sort()
+        if [number for number, _name, _digest in entries] != list(range(1, len(entries) + 1)):
+            raise ValueError(f"homecare migrations have gaps: {module}")
+    return shipped
+
+
+def recorded_versions(db, shipped) -> dict[str, int] | None:
+    """The applied number per module when the record is an unbroken prefix of ``shipped``, otherwise None."""
     versions = {}
-    compiled = {}
     for module, number, name, digest in db.execute(
             "SELECT module,number,name,sha256 FROM schema_migrations ORDER BY module,number"):
-        if module not in folders or type(number) is not int or number != versions.get(module, 0) + 1:
+        known = shipped.get(module, ())
+        if type(number) is not int or number != versions.get(module, 0) + 1 or number > len(known):
             return None
-        if number == 1:
-            compiled[module] = _compiled_migrations(folders[module])
-        known = compiled[module]
-        if number > len(known):
-            return None
-        _, expected_name, _, expected_digest = known[number - 1]
-        if (name, digest) != (expected_name, expected_digest):
+        if (number, name, digest) != known[number - 1]:
             return None
         versions[module] = number
     return versions if "core" in versions else None
