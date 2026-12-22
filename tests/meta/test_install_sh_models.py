@@ -11,12 +11,10 @@ import pytest
 from install_sh_testkit import INSTALL as INSTALL, _bootstraps as _bootstraps, _calls as _calls, _installed_world_snapshot as _installed_world_snapshot, _run as _run, _world as _world, installed_world as installed_world
 
 
-def test_llama_stage_when_models_endpoint_unanswered(tmp_path):
+def test_llama_stage_when_models_endpoint_unanswered(installed_world):
     """The whole llama branch is exercised: model 'download' via stub
     curl, plist render, bootstrap — then rerun skips cleanly."""
-    home, hermes_home, stub_root, env = _world(tmp_path)
-    r = _run(env, hermes_home)
-    assert r.returncode == 0, r.stderr
+    home, hermes_home, stub_root, env = installed_world
     model = hermes_home / "models" / "Qwen3.5-9B-Q4_K_M.gguf"
     assert model.read_text() == "stub-model-bytes\n"
     # second run: model exists + launchd label loaded -> quiet
@@ -264,12 +262,10 @@ def test_existing_qwen_model_is_kept_on_high_memory_mac(tmp_path):
     assert "Qwen3.5-9B-Q4_K_M.gguf" in plist.read_text()
 
 
-def test_active_plist_model_wins_over_larger_cached_model(tmp_path):
+def test_active_plist_model_wins_over_larger_cached_model(installed_world):
     """A rerun must keep the model the launch agent actually loads: a larger
     GGUF that merely sits in the models directory is not a switch."""
-    home, hermes_home, stub_root, env = _world(tmp_path)
-    r = _run(env, hermes_home)
-    assert r.returncode == 0, r.stderr
+    home, hermes_home, stub_root, env = installed_world
     plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
     assert "Qwen3.5-9B-Q4_K_M.gguf" in plist.read_text()
     bigger = hermes_home / "models" / "Qwen3.8-27B-UD-Q4_K_M.gguf"
