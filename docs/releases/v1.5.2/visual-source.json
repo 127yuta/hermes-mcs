@@ -1,0 +1,22 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.5.2/system-news-v152.png",
+      "sha256": "b8a2dddaf87ce80f01131025c1d79c30fb7d216e78590a77eec252fef2419328"
+    },
+    {
+      "path": "docs/releases/v1.5.2/update-page-v152.png",
+      "sha256": "12b8452033e0d2054a61daad1a1222d7c55dc7b7a426273e89209ae01a0e472d"
+    }
+  ],
+  "kind": "synthetic application screenshot",
+  "source": "「更新の管理」は、実際のHTML・CSS・JavaScriptに架空の版・件数の応答を与えた画面。「システムのお知らせ」は、使い捨ての在宅台帳に架空の職員とお知らせを登録して起動したケアボードの画面",
+  "code": [
+    "mcs/views/local_chat/developer.js",
+    "mcs/views/local_chat/homecare.css",
+    "changes/archive/1.5.2/"
+  ],
+  "renderer": "Chrome headless",
+  "visual_check": "2枚を開き、文字の欠けと重なりがないことを確認した。「システムのお知らせ」は390px幅の表示も確認した。「更新の管理」の390px幅は確認していない。",
+  "publication": "リポジトリに保管し、GitHub Releaseに添付した画像をリリースノートから参照する。"
+}
