@@ -1347,6 +1347,7 @@ def test_update_apply_rejects_when_mode_off(tmp_path, monkeypatch):
     wrapper.write_text("#!/bin/sh\n")
     monkeypatch.setattr(update_launch, 'HERMES_WRAPPER', str(wrapper))
     monkeypatch.setattr(mcs_util, "load_config", lambda: {"update": {"mode": "off"}})
+    monkeypatch.setattr(mcs_util, "load_config_marked", mcs_util.load_config)
     db = Ledger(str(tmp_path / "ledger.db"))
     req = _update_command("ops.update_apply", tag="v1.2.3",
                           target_sha="a" * 40)

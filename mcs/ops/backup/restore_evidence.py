@@ -30,7 +30,7 @@ class RestoreEvidenceError(Exception):
 
 
 class RestoreApproverUnverified(RestoreEvidenceError):
-    """A queued or recorded approval may still be valid. Keep it for another check."""
+    """A recorded approval may still be valid. Keep it for another check."""
 
 
 _STORED_TABLES = ("messages", "attachments")

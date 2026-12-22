@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 
+import command_drain
 import developer_cli
 import homecare_catalog
 import homecare_store
@@ -88,6 +89,49 @@ def test_the_terminal_approves_a_restore_with_nobody_registered_but_a_chat_canno
         assert refused["error"] == "developer_not_registered"
     assert mcs_requests.validate(_req("ops.restore_approve", origin="chat")) == "unknown_field"
     assert mcs_requests.validate(_req("ops.update_apply", origin="terminal")) == "unknown_field"
+
+
+@pytest.mark.parametrize("problem", ["settings", "providers"])
+def test_update_intake_waits_for_readable_settings_without_blocking_other_commands(tmp_path, monkeypatch, problem):
+    inbox, config, wrapper = tmp_path / "cmd", tmp_path / "config.json", tmp_path / "mcs_update.sh"
+    inbox.mkdir()
+    wrapper.touch()
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(update_launch, "HERMES_WRAPPER", str(wrapper))
+    launched = []
+    monkeypatch.setattr(update_launch, "spawn_detached", lambda **_kw: launched.append(True))
+    requests = [_req(cmd) for cmd in sorted(update_developers.GATED_COMMANDS - {"ops.restore_approve"})]
+    terminal = _req("ops.restore_approve", "synthetic operator", origin="terminal")
+    for req in [*requests, terminal]:
+        mcs_requests.enqueue(req, str(inbox))
+    read = mcs_util.load_config_marked
+    config.write_text("{")
+
+    def unavailable():
+        if problem == "providers":
+            raise mcs_util.ProviderSettingsUnreadable("synthetic")
+        return read(str(config))
+
+    ledger = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(mcs_util, "load_config_marked", unavailable)
+            patch.setattr(mcs_util, "load_config", unavailable if problem == "providers" else lambda: {})
+            result = {"errors": []}
+            command_drain.drain_commands(ledger, result, str(inbox))
+            assert not ledger.db.in_transaction and result["errors"] == ["developer_unverified"]
+            assert [mcs_requests.read_command(path) for path in sorted(inbox.glob("*.json"))] == requests
+            assert [r[0] for r in ledger.db.execute("SELECT command_id FROM command_receipts")] == [terminal["command_id"]]
+            assert launched == [True]
+        # Read the actual registration after repair. A removed developer must not get an approval.
+        config.write_text(json.dumps(_cfg()))
+        monkeypatch.setattr(mcs_util, "load_config_marked", lambda: read(str(config)))
+        result = {"errors": []}
+        command_drain.drain_commands(ledger, result, str(inbox))
+        assert result["errors"] == ["cmd_invalid: developer_not_registered"] * len(requests)
+        assert not list(inbox.glob("*.json")) and launched == [True]
+    finally:
+        ledger.close()
 
 
 def test_an_unusable_list_registers_nobody():

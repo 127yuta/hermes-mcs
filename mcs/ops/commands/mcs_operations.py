@@ -930,6 +930,7 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
     that claims 'scheduled' while nothing can launch it is a lie (C).
     sha pins must arrive resolved (prepare_update_pins pre-tx); this
     function never performs network I/O inside the write transaction."""
+    cfg = update_developers.require_approval_config()
     try:
         import update_journal
         import update_launch
@@ -937,12 +938,12 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
         from mcs_util import HOME
         state_path = os.path.join(HOME, "data", "update_state.json")
         deployed, upd = update_launch.inspect_launch(
-            root=HOME, hermes_wrapper=update_launch.HERMES_WRAPPER)
+            root=HOME, hermes_wrapper=update_launch.HERMES_WRAPPER, cfg=cfg)
     except Exception:
         return "updater_not_deployed", {}
     if not deployed:
         return "updater_not_deployed", {}
-    refused = update_developers.refusal(req, {"update": upd})
+    refused = update_developers.refusal(req, cfg)
     if refused:
         return refused, {}
     if req["cmd"] == update_reservation.CANCEL:
@@ -1002,10 +1003,7 @@ def _apply_restore_op_tx(db, req, current) -> tuple[str | None, dict]:
     job_ops spawn the updater so a held rollback converges at once."""
     terminal = update_developers.terminal_restore(req)
     if not terminal:
-        refused = update_developers.refusal(req, update_developers.approval_config())
-        if refused == update_developers.UNVERIFIED:
-            from restore_evidence import RestoreApproverUnverified
-            raise RestoreApproverUnverified(refused)
+        refused = update_developers.refusal(req, update_developers.require_approval_config())
         if refused:
             return refused, {}
     extra = {"cmd": req["cmd"], "scheduled": True,

@@ -1669,6 +1669,7 @@ def _approve(tmp_path, monkeypatch, update_cfg, tag):
     wrapper.write_text("#!/bin/sh\n")
     monkeypatch.setattr(update_launch, 'HERMES_WRAPPER', str(wrapper))
     monkeypatch.setattr(mcs_util, "load_config", lambda: {"update": update_cfg})
+    monkeypatch.setattr(mcs_util, "load_config_marked", mcs_util.load_config)
     monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda t, **_lif05_paths: "b" * 40)
     monkeypatch.setattr(update_discovery, 'current_version',
                         lambda**_lif05_paths: ("v1.2.0", "c" * 40))

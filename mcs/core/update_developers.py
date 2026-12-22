@@ -112,6 +112,18 @@ def approval_config() -> dict:
         return mcs_util.UnreadableConfig()
 
 
+class RegistrationUnverified(Exception):
+    """A registration lookup could not finish. No approval or rejection may be committed."""
+
+
+def require_approval_config() -> dict:
+    """One snapshot for the gate and update policy, or a retry without a receipt."""
+    cfg = approval_config()
+    if isinstance(cfg, mcs_util.UnreadableConfig):
+        raise RegistrationUnverified(UNVERIFIED)
+    return cfg
+
+
 def approval_refusal(receipt, cfg, approved_at) -> str | None:
     """Why this stored approval may not run any more, or None.
 
@@ -149,6 +161,7 @@ def refusal(req, cfg, **reading) -> str | None:
     return None if registration(cfg, actor, **reading) else NOT_REGISTERED
 
 
-__all__ = ["DEVELOPER", "GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "UNVERIFIED", "approval_config", "approval_refusal",
+__all__ = ["DEVELOPER", "GATED_COMMANDS", "NOT_REGISTERED", "RegistrationUnverified", "SETTING", "TERMINAL", "UNVERIFIED",
+           "approval_config", "approval_refusal", "require_approval_config",
            "entries", "problems", "refusal", "registration", "restore_receipt_origin", "staff_login", "terminal_restore",
            "valid_actor"]
