@@ -72,7 +72,12 @@ def test_clinical_drafts_follow_the_setting_and_confirmation_never_does(world):
     confirm = {"id": draft["record_id"], "expected_version": draft["version"]}
     with pytest.raises(ValueError, match="^auth_required$"):
         write(db, actor, "pharmacy/visit-record.confirm", confirm, NORMAL)
-    assert write(db, actor, "pharmacy/visit-record.confirm", confirm, session(actor))["record"]["status"] == "confirmed"
+    confirmed = write(db, actor, "pharmacy/visit-record.confirm", confirm, session(actor))["record"]
+    assert confirmed["status"] == "confirmed"
+    with pytest.raises(ValueError, match="^auth_required$"):  # correcting a confirmed record is a confirmation too
+        write(db, actor, "pharmacy/visit-record.correct",
+              {"id": confirmed["record_id"], "expected_version": confirmed["version"], "reason": "合成の理由",
+               "values": {"patient_specific": "合成の書き換え"}}, NORMAL)
 
 
 def test_read_only_stops_every_write_of_a_launch_without_a_session(world):

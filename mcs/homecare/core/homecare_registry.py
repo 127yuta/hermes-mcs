@@ -41,7 +41,8 @@ def write(handler, *, actor="required", transactional=True, idempotent=False, le
     and the write atomic). An op that does file or network work outside its transaction is marked False,
     so the dispatcher never holds the write lock across that work. ``idempotent`` records that repeating
     the same request cannot double-apply. ``level`` is what a launch without a sign-in must be allowed to run
-    the op (#452); a confirmation is checked where it happens, not here.
+    the op (#452). A qualified confirmation is checked where it happens; a change to a confirmed record that asks
+    for no qualification declares ``clinical_confirm`` here.
     """
     return {"handler": handler, "actor": actor, "transactional": transactional,
             "idempotent": idempotent, "kind": "write", "level": level}

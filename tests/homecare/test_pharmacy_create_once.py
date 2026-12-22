@@ -39,7 +39,7 @@ def desk(tmp_path, monkeypatch):
 
 def _post(db, body, *, scope=None, member=None):
     return homecare_api.write(db, "pharmacy/prescription.create", body, registry=REGISTRY, allowed=scope,
-                              actor_context={"staff_id": member})
+                              actor_context={"staff_id": member, "auth_method": "session"})
 
 
 def _counts(db):
