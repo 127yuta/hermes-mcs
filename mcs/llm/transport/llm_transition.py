@@ -30,6 +30,7 @@ import cloud_backlog_pool
 import llm_candidates
 import llm_operation
 import llm_switch as sw
+import local_llm
 import mcs_util
 import safe_io
 
@@ -191,6 +192,22 @@ def _remains(group):
     if started is not None and group["started"] and started != group["started"]:
         return False                                # the number belongs to a later process now
     return sw.group_alive(group["pgid"])            # also true for children that outlived the leader
+
+
+def _leaderless(record):
+    """Whether a server of this record left processes behind whose first one is gone.
+
+    An interruption between a start and the note of its group leaves no number to wait for. launchd ends such
+    a group itself, but not at once. A server of another program still has its first process."""
+    rows = [record["origin"]["entity"], *record["entities"]]
+    engines = {llm_candidates.launch_spec(llm_candidates.Candidate(**row["item"]))["argv"][0] for row in rows}
+    result = sw.run("/usr/bin/env", "LC_ALL=en_US.UTF-8", "/bin/ps", "-axww", "-o", "pid=,pgid=,args=")
+    found = [line.split(None, 2) for line in result.stdout.splitlines()]
+    if result.returncode or not found:
+        raise TransitionRefused(RELEASE_UNVERIFIED)
+    alive = {row[0] for row in found}
+    return any(len(row) == 3 and row[1] not in alive and any(f" {path} " in f" {row[2]} " for path in engines)
+               for row in found)
 
 
 # ---- the recovery record ----
@@ -375,7 +392,8 @@ def released(record, *, relative=False):
     grew meanwhile need not shrink again, and pressure from other programs must not lock the original out."""
     try:
         # The record may name another group than the one a stop was interrupted on.
-        if sw.current() is not None or _remains(record["group"]) or sw.retiring_group():
+        if sw.current() is not None or _remains(record["group"]) or sw.retiring_group() \
+                or _leaderless(record):
             return RELEASE_TIMEOUT, None
         if not sw.vacant():
             return UNMANAGED, None
@@ -594,8 +612,8 @@ def recover(*, use_qwen=False, reason=""):
     try:
         if use_qwen:
             with _coded(), sw.guard(sw.ROOT / "lock", wait_s=LOCK_WAIT_S):
-                kept = _resume_on_qwen(reason)
-            return f"Qwen で再開しました。元のモデルには戻していません。記録: {kept}"
+                kept, model = _resume_on_qwen(reason)
+            return f"Qwen で再開しました。元のモデルには戻していません。記録: {kept}{_differing_name(model)}"
         with _coded():
             record = _parse(_read())
         restore(record)
@@ -619,7 +637,8 @@ def _resume_on_qwen(reason):
         record = None
     qwen = _current_qwen(record if isinstance(record, dict) else {})
     stamps = _unchanged(qwen)
-    state = {"version": None, "group": _recorded_group(record), "entities": []}
+    state = {"version": None, "group": _recorded_group(record), "origin": {"entity": asdict(qwen)},
+             "entities": _recorded_entities(record)}
     service, pid = sw.current(), None
     if service and service[:2] == qwen.place and service[2] \
             and _until(lambda: sw.serving(*qwen.place, qwen.model), sw.START_WAIT_S):
@@ -646,7 +665,7 @@ def _resume_on_qwen(reason):
     safe_io.atomic_write(str(kept), lambda stream: json.dump(receipt, stream, ensure_ascii=False), 0o600)
     run = record.get("run") if isinstance(record, dict) else None
     _forget({"run": run if isinstance(run, str) and _RUN.fullmatch(run) else None})
-    return kept
+    return kept, qwen.model
 
 
 def _recorded_group(record):
@@ -656,6 +675,30 @@ def _recorded_group(record):
         if group["pgid"] > 1:
             return group
     return None
+
+
+def _recorded_entities(record):
+    """The models named by a record that may be damaged, as far as they can be read."""
+    rows = []
+    with suppress(KeyError, TypeError):
+        for row in (record["origin"]["entity"], *record["entities"]):
+            with suppress(KeyError, TypeError, ValueError, llm_candidates.PlanRefused):
+                llm_candidates.launch_spec(llm_candidates.Candidate(**row["item"]))
+                rows.append(row)
+    return rows
+
+
+def _differing_name(served):
+    """A sentence for the person when ordinary requests still ask for another model than ``served``.
+
+    The setting is not changed here: approvals of the semantic analysis are bound to that name, and
+    install.sh is the one place that knows when it may follow the server."""
+    config, state = mcs_util.config_read_state(os.path.join(mcs_util.HOME, "config.json"))
+    endpoint, asked = local_llm.resolve(config)
+    if state == "unreadable" or not sw.manages(endpoint) or asked == served:
+        return ""
+    return (f"\n設定の AI モデル名（{asked}）が、起動した {served} と違うため、通常のAI処理はまだ再開しません。"
+            f"./install.sh を実行して設定を合わせてください。合わせられなかったときは、その表示に従ってください")
 
 
 def _current_qwen(record):

@@ -203,6 +203,12 @@ class FakeMac:
         elif command[0] == "/bin/ps":
             if "ps" in self.unreadable:
                 raise subprocess.TimeoutExpired("ps", 20)
+            if "-axww" in command:
+                # The children of a server whose first process ended keep its group and its arguments.
+                rows = [(row.pid if row.leader else row.pid + 50000, row.pid, " ".join(row.argv))
+                        for row in self.groups.values() if self.alive(row.pid)]
+                text = "".join(f"{pid:5} {group:5} {args}\n" for pid, group, args in [(1, 1, "/sbin/launchd"), *rows])
+                return SimpleNamespace(returncode=0, stdout=text, stderr="")
             process = self.groups.get(int(command[-1]))
             if process is None or not process.leader or not self.alive(process.pid):
                 code = 1
