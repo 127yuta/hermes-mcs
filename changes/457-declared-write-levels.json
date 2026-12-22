@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "在宅ケアの書込みは、権限の段を宣言したものだけを実行するように変更",
+  "summary": "在宅ケアの画面や API の使い方は変わりません。内部では、すべての書込みに権限の段の宣言を必須にし、宣言のない書込みは実行しません。通常起動で訪問記録・報告書・薬学的な計画の確定、服用期間の確定、残薬の調整と取消しを送った場合は、内容を調べる前に auth_required で拒否します（保存できない点はこれまでと同じです）。",
+  "upgrade": "不要です。保存形式と既存の記録は変わりません。",
+  "details": ["権限の段は homecare_registry.write の必須引数。モジュールの未宣言の書込みは bad_request で拒否します。"],
+  "refs": [
+    "mcs/homecare/core/homecare_registry.py",
+    "mcs/homecare/core/homecare_api.py"
+  ]
+}

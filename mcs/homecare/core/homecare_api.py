@@ -1450,9 +1450,11 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     if sub_op:
         api = registry.module(module).api
         with homecare_auth.bounded(level):
+            # An op the module did not declare has no level to check, so it never runs (#457).
             entry = getattr(api, "WRITES", {}).get(sub_op)
-            if entry is not None:
-                homecare_auth.require_level(entry["level"])
+            if entry is None:
+                raise ValueError("bad_request")
+            homecare_auth.require_level(entry["level"])
             return api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
                              staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
     raise ValueError("bad_request")
