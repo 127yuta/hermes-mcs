@@ -12,7 +12,6 @@ import unicodedata
 import urllib.request
 from contextlib import contextmanager, suppress
 import mcs_util  # noqa: E402
-import update_policy  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
@@ -252,13 +251,6 @@ def fetch_notes(tag: str) -> str | None:
     title = data.get("name") if isinstance(data.get("name"), str) else tag
     body = data.get("body") if isinstance(data.get("body"), str) else ""
     return f"{title}\n{body}".strip()
-
-
-def impact_summary(cur_sha: str, tag: str) -> list[str]:
-    """Read changed paths and explain their operational impact."""
-    out = _git_out(["diff", "--name-status", f"{cur_sha}..{tag}"])
-    names = [line.split("\t")[-1] for line in out.splitlines() if line]
-    return update_policy.environment_impact(names, mcs_util.load_config())
 
 
 def _tag_is_newer(tag, sha, cur_sha) -> bool:

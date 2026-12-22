@@ -4,7 +4,6 @@ import update_apply
 import update_cli
 import update_execution
 import update_lifecycle_context
-import update_planning
 import update_preflight
 import update_recovery
 import update_repository
@@ -17,6 +16,7 @@ import sqlite3
 import pytest
 
 import mcs_update
+from ops_testkit import patch_updater
 from ops_testkit import _git, _make_repo
 from test_mcs_update import updater  # noqa: F401
 
@@ -31,16 +31,7 @@ def test_rollback_with_unusable_schema_backup_never_resets(
     rollback step must stop before the reset, not leave old code on the
     newer schema."""
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     before = _git(repo, "rev-parse", "v1.0.0").stdout.strip()
     after = _head(repo)
     state = updater.journal_store.default_state()
@@ -153,8 +144,7 @@ def test_restart_services_without_plugin_change_still_refreshes_lineworks(monkey
 
 def test_standalone_restart_leaves_lineworks_to_the_host(monkeypatch):
     requested = []
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c, **_: requested.append(c))
-    monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
+    patch_updater(monkeypatch, "restart_gateway", lambda c, **_: requested.append(c))
     monkeypatch.setattr(mcs_update.subprocess, "Popen",
                         lambda *a, **k: pytest.fail("no launchctl in standalone"))
     cfg = {"runtime_mode": "standalone", "notify": {"interactive": "lineworks"}}
@@ -222,14 +212,8 @@ def test_release_notes_fetch_refuses_redirects(monkeypatch):
         def open(self, req, timeout):
             raise OSError("synthetic: no network")
 
-    monkeypatch.setattr(mcs_update, "_git_out",
+    patch_updater(monkeypatch, "_git_out",
                         lambda argv, **k: "https://github.com/o/r.git")
-    monkeypatch.setattr(update_apply, '_git_out', mcs_update._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', mcs_update._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', mcs_update._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', mcs_update._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', mcs_update._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', mcs_update._git_out)
     monkeypatch.setattr(mcs_util, "no_proxy_opener",
                         lambda *h: seen.append(h) or Opener())
     assert mcs_update.fetch_notes("v1.0.0") is None
@@ -262,16 +246,7 @@ def _source_repo(tmp_path):
 
 def test_split_target_requires_matching_committed_real_source(updater, tmp_path, monkeypatch):  # noqa: F811
     repo, compatible = _source_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     assert updater._split_target_source_matches(compatible)
     path = repo / "mcs/ingest/consumer.py"
     original = path.read_text()
@@ -290,16 +265,7 @@ def test_split_target_requires_matching_committed_real_source(updater, tmp_path,
 
 def test_split_target_rejects_staged_or_hidden_worktree_change(updater, tmp_path, monkeypatch):  # noqa: F811
     repo, compatible = _source_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     path = repo / "mcs/core/mcs_util.py"
     path.write_text("# synthetic changed loader\n")
     _git(repo, "update-index", "--assume-unchanged", "mcs/core/mcs_util.py")
@@ -308,14 +274,7 @@ def test_split_target_rejects_staged_or_hidden_worktree_change(updater, tmp_path
 
 def test_provider_preflight_refuses_pending_missing_evidence_and_snapshot_change(monkeypatch, tmp_path):
     import provider_settings
-    monkeypatch.setattr(mcs_update, "HOME", str(tmp_path))
-    monkeypatch.setattr(update_apply, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_cli, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_execution, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_lifecycle_context, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_preflight, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_recovery, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_runtime_migration, 'HOME', mcs_update.HOME)
+    patch_updater(monkeypatch, "HOME", str(tmp_path))
     monkeypatch.setattr(provider_settings, "probe", lambda root: {"state": "pending"})
     with pytest.raises(mcs_update.UpdateError, match="settings_unverified"):
         mcs_update._provider_rollback_preflight("a" * 40)
@@ -338,14 +297,7 @@ def test_provider_preflight_refuses_pending_missing_evidence_and_snapshot_change
 @pytest.mark.parametrize("state", ["root_missing", "uninitialized_or_legacy_unverified", "legacy_unverified"])
 def test_provider_preflight_preserves_legacy_behavior(monkeypatch, tmp_path, state):
     import provider_settings
-    monkeypatch.setattr(mcs_update, "HOME", str(tmp_path))
-    monkeypatch.setattr(update_apply, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_cli, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_execution, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_lifecycle_context, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_preflight, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_recovery, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_runtime_migration, 'HOME', mcs_update.HOME)
+    patch_updater(monkeypatch, "HOME", str(tmp_path))
     monkeypatch.setattr(provider_settings, "probe", lambda root: {"state": state})
     monkeypatch.setattr(mcs_update, "_split_target_source_matches", lambda target, **kwargs: pytest.fail("legacy target check"))
     monkeypatch.setattr(update_preflight, '_split_target_source_matches', mcs_update._split_target_source_matches)
@@ -355,16 +307,7 @@ def test_provider_preflight_preserves_legacy_behavior(monkeypatch, tmp_path, sta
 
 def test_rollback_provider_hold_precedes_quiesce_and_tree_change(updater, tmp_path, monkeypatch):  # noqa: F811
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     before, after = _git(repo, "rev-parse", "v1.0.0").stdout.strip(), _head(repo)
     state = updater.journal_store.default_state()
     state["applied"] = [{"tag": "v1.1.0", "sha": after, "prev_sha": before, "schema_bump": False}]
@@ -396,16 +339,7 @@ def test_rollback_provider_hold_precedes_quiesce_and_tree_change(updater, tmp_pa
 
 def test_recovery_provider_hold_never_resets_or_restarts(updater, tmp_path, monkeypatch):  # noqa: F811
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     head = _head(repo)
     state = updater.journal_store.default_state()
     state["applying"] = {"sha": head, "prev_sha": "a" * 40, "tag": "synthetic", "rollback": True}
@@ -421,13 +355,7 @@ def test_recovery_provider_hold_never_resets_or_restarts(updater, tmp_path, monk
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "_git_out", lambda *a, **k: pytest.fail("no reset"))
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
+    patch_updater(monkeypatch, "_git_out", lambda *a, **k: pytest.fail("no reset"))
     assert updater.recover_interrupted() == 1
     assert _head(repo) == head
     saved = updater.journal_store.load_state(updater.STATE_PATH)
@@ -437,16 +365,7 @@ def test_recovery_provider_hold_never_resets_or_restarts(updater, tmp_path, monk
 def test_provider_preflight_allows_only_matching_target_and_stable_snapshot(updater, tmp_path, monkeypatch):  # noqa: F811
     import provider_settings
     repo, compatible = _source_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     monkeypatch.setattr(provider_settings, "probe", lambda root: {"state": "requires_checked_read"})
     reads = []
     def read(*args, **kwargs):
@@ -466,16 +385,7 @@ def test_rollback_pending_after_quiesce_keeps_marker_and_journal(updater, tmp_pa
     import provider_settings
 
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     before, after = _git(repo, "rev-parse", "v1.0.0").stdout.strip(), _head(repo)
     state = updater.journal_store.default_state()
     state["applied"] = [{"tag": "v1.1.0", "sha": after, "prev_sha": before, "schema_bump": False}]
@@ -509,10 +419,7 @@ def test_rollback_pending_after_quiesce_keeps_marker_and_journal(updater, tmp_pa
     monkeypatch.setattr(updater, "_split_target_source_matches", lambda target, **kwargs: True)
     monkeypatch.setattr(update_preflight, '_split_target_source_matches', updater._split_target_source_matches)
     monkeypatch.setattr(update_runtime_migration, '_split_target_source_matches', updater._split_target_source_matches)
-    monkeypatch.setattr(updater, "_check_runtime_restore", lambda entry: None)
-    monkeypatch.setattr(update_apply, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_recovery, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_runtime_migration, '_check_runtime_restore', updater._check_runtime_restore)
+    patch_updater(monkeypatch, "_check_runtime_restore", lambda entry: None)
     monkeypatch.setattr(updater, "_local_changes_outside", lambda *a: [])
     monkeypatch.setattr(update_apply, '_local_changes_outside', updater._local_changes_outside)
     monkeypatch.setattr(update_recovery, '_local_changes_outside', updater._local_changes_outside)
@@ -524,10 +431,7 @@ def test_rollback_pending_after_quiesce_keeps_marker_and_journal(updater, tmp_pa
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "restart_services", lambda *a, **k: pytest.fail("no service restart"))
-    monkeypatch.setattr(update_apply, 'restart_services', updater.restart_services)
-    monkeypatch.setattr(update_recovery, 'restart_services', updater.restart_services)
-    monkeypatch.setattr(update_services, 'restart_services', updater.restart_services)
+    patch_updater(monkeypatch, "restart_services", lambda *a, **k: pytest.fail("no service restart"))
     monkeypatch.setattr(updater, "_restore_runtime", lambda *a, **k: pytest.fail("no runtime change"))
     monkeypatch.setattr(update_recovery, '_restore_runtime', updater._restore_runtime)
     monkeypatch.setattr(update_restore, '_restore_runtime', updater._restore_runtime)
@@ -551,16 +455,7 @@ def test_migration_undo_pending_after_quiesce_keeps_hold(updater, tmp_path, monk
     import provider_settings
 
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     before, after = _git(repo, "rev-parse", "v1.0.0").stdout.strip(), _head(repo)
     applying = {"tag": "synthetic", "sha": before, "prev_sha": after,
                 "rollback": True, "schema_bump": False}
@@ -585,16 +480,7 @@ def test_migration_undo_pending_after_quiesce_keeps_hold(updater, tmp_path, monk
 def test_split_target_rejects_sourceless_bytecode_without_rejecting_pycache(
         updater, tmp_path, monkeypatch):  # noqa: F811
     repo, compatible = _source_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     cache = repo / "mcs" / "__pycache__"
     cache.mkdir()
     (cache / "synthetic.cpython-314.pyc").write_bytes(b"synthetic")
@@ -627,34 +513,19 @@ def test_recovery_empty_journal_pending_keeps_marker(updater, tmp_path, monkeypa
 def test_recovery_stage_only_uses_current_split_target(updater, tmp_path, monkeypatch):  # noqa: F811
     import provider_settings
     repo, _ = _source_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     state = updater.journal_store.default_state()
     state["stages"] = [{"stage": "fetch"}]
     updater.journal_store.save_state(updater.STATE_PATH, state)
     monkeypatch.setattr(provider_settings, "probe", lambda root: {"state": "requires_checked_read"})
     monkeypatch.setattr(provider_settings, "read", lambda *a, **k: {"mode": "split", "snapshot": {"v": 1}})
-    monkeypatch.setattr(updater, "_migrate_log_tail", lambda: None)
-    monkeypatch.setattr(update_execution, '_migrate_log_tail', updater._migrate_log_tail)
-    monkeypatch.setattr(update_recovery, '_migrate_log_tail', updater._migrate_log_tail)
-    monkeypatch.setattr(updater, "_check_runtime_restore", lambda entry: None)
-    monkeypatch.setattr(update_apply, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_recovery, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_runtime_migration, '_check_runtime_restore', updater._check_runtime_restore)
+    patch_updater(monkeypatch, "_migrate_log_tail", lambda: None)
+    patch_updater(monkeypatch, "_check_runtime_restore", lambda entry: None)
     monkeypatch.setattr(updater, "_clean_stale_git_locks", lambda: [])
     monkeypatch.setattr(update_recovery, '_clean_stale_git_locks', updater._clean_stale_git_locks)
     finished = []
-    monkeypatch.setattr(updater, "_finish_recovery",
+    patch_updater(monkeypatch, "_finish_recovery",
                         lambda state, result, removed: finished.append(result) or 0)
-    monkeypatch.setattr(update_recovery, '_finish_recovery', updater._finish_recovery)
     assert updater.recover_interrupted() == 0
     assert finished == ["interrupted_pre_merge"]
 
@@ -671,16 +542,7 @@ def test_split_forward_recovery_uses_target_without_requiring_previous_source(up
     _git(repo, "add", "mcs/ingest/consumer.py", "mcs/core/provider_settings.py")
     _git(repo, "commit", "-qm", "synthetic updated source")
     target = _head(repo)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     assert not updater._split_target_source_matches(previous)
     assert updater._split_target_source_matches(target)
 
@@ -717,27 +579,16 @@ def test_split_forward_recovery_uses_target_without_requiring_previous_source(up
     state["applying"] = {"tag": "synthetic", "sha": target, "prev_sha": previous, "rollback": False}
     state["stages"] = [{"stage": "post_merge"}]
     updater.journal_store.save_state(updater.STATE_PATH, state)
-    monkeypatch.setattr(updater, "_migrate_log_tail", lambda: None)
-    monkeypatch.setattr(update_execution, '_migrate_log_tail', updater._migrate_log_tail)
-    monkeypatch.setattr(update_recovery, '_migrate_log_tail', updater._migrate_log_tail)
-    monkeypatch.setattr(updater, "_check_runtime_restore", lambda entry: None)
-    monkeypatch.setattr(update_apply, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_recovery, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_runtime_migration, '_check_runtime_restore', updater._check_runtime_restore)
+    patch_updater(monkeypatch, "_migrate_log_tail", lambda: None)
+    patch_updater(monkeypatch, "_check_runtime_restore", lambda entry: None)
     monkeypatch.setattr(updater, "_clean_stale_git_locks", lambda: [])
     monkeypatch.setattr(update_recovery, '_clean_stale_git_locks', updater._clean_stale_git_locks)
-    monkeypatch.setattr(updater, "_services_reconcile", lambda: None)
-    monkeypatch.setattr(update_recovery, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', updater._services_reconcile)
+    patch_updater(monkeypatch, "_services_reconcile", lambda: None)
     monkeypatch.setattr(updater, "restart_agents", lambda *a, **k: [])
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "restart_services", lambda *a, **k: None)
-    monkeypatch.setattr(update_apply, 'restart_services', updater.restart_services)
-    monkeypatch.setattr(update_recovery, 'restart_services', updater.restart_services)
-    monkeypatch.setattr(update_services, 'restart_services', updater.restart_services)
+    patch_updater(monkeypatch, "restart_services", lambda *a, **k: None)
     monkeypatch.setattr(updater, "_enqueue_notice", lambda *a, **k: True)
     monkeypatch.setattr(update_apply, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_cli, '_enqueue_notice', updater._enqueue_notice)
@@ -764,16 +615,7 @@ def test_split_forward_recovery_uses_target_without_requiring_previous_source(up
 ])
 def test_split_target_rejects_changed_runtime_consumer(updater, tmp_path, monkeypatch, name):  # noqa: F811
     repo, compatible = _source_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     path = repo / name
     path.write_text("# synthetic changed runtime consumer\n")
     _git(repo, "add", name)
@@ -783,16 +625,7 @@ def test_split_target_rejects_changed_runtime_consumer(updater, tmp_path, monkey
 
 def test_rollback_error_with_new_pending_keeps_hold(updater, tmp_path, monkeypatch):  # noqa: F811
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     before, after = _git(repo, "rev-parse", "v1.0.0").stdout.strip(), _head(repo)
     state = updater.journal_store.default_state()
     state["applied"] = [{"tag": "v1.1.0", "sha": after, "prev_sha": before, "schema_bump": False}]
@@ -812,10 +645,7 @@ def test_rollback_error_with_new_pending_keeps_hold(updater, tmp_path, monkeypat
     monkeypatch.setattr(update_apply, '_provider_rollback_preflight', updater._provider_rollback_preflight)
     monkeypatch.setattr(update_recovery, '_provider_rollback_preflight', updater._provider_rollback_preflight)
     monkeypatch.setattr(update_restore, '_provider_rollback_preflight', updater._provider_rollback_preflight)
-    monkeypatch.setattr(updater, "_check_runtime_restore", lambda entry: None)
-    monkeypatch.setattr(update_apply, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_recovery, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_runtime_migration, '_check_runtime_restore', updater._check_runtime_restore)
+    patch_updater(monkeypatch, "_check_runtime_restore", lambda entry: None)
     monkeypatch.setattr(updater, "_local_changes_outside", lambda *a: [])
     monkeypatch.setattr(update_apply, '_local_changes_outside', updater._local_changes_outside)
     monkeypatch.setattr(update_recovery, '_local_changes_outside', updater._local_changes_outside)

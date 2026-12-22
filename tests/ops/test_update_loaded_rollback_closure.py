@@ -1,10 +1,6 @@
 """Cold updater retains its finite rollback closure after a synthetic old-tree cut."""
 import update_apply
 import update_cli
-import update_execution
-import update_lifecycle_context
-import update_planning
-import update_preflight
 import update_recovery
 import update_restore
 import update_runtime_migration
@@ -16,6 +12,7 @@ import subprocess
 import sys
 
 import pytest
+from ops_testkit import patch_updater
 
 
 _CHILD = r'''
@@ -344,14 +341,7 @@ def test_writer_hold_distinguishes_updater_restore_from_backup_adoption(
     import mcs_update
     import notify_spool
 
-    monkeypatch.setattr(mcs_update, "DATA", str(tmp_path))
-    monkeypatch.setattr(update_apply, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_lifecycle_context, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_planning, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_preflight, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_recovery, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_restore, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_services, 'DATA', mcs_update.DATA)
+    patch_updater(monkeypatch, "DATA", str(tmp_path))
     monkeypatch.setattr(mcs_restore, "writers_resumed", lambda path: adopted)
     marker = {"v": 1, "by": owner, "phase": phase,
               "restored_at": 1, "report_id": "synthetic-report"}
@@ -404,28 +394,9 @@ def test_empty_journal_retry_keeps_updater_restore_witness(tmp_path, monkeypatch
         mcs_update.journal_store.save_state(
             str(state_path), mcs_update.journal_store.default_state())
     before = state_path.read_bytes() if state_path.exists() else None
-    monkeypatch.setattr(mcs_update, "DATA", str(tmp_path))
-    monkeypatch.setattr(update_apply, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_lifecycle_context, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_planning, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_preflight, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_recovery, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_restore, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_services, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(mcs_update, "STATE_PATH", str(state_path))
-    monkeypatch.setattr(update_apply, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_cli, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_execution, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_lifecycle_context, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_planning, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_preflight, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_recovery, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_restore, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_runtime_migration, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(mcs_update, "MARKER_PATH", str(update_marker))
-    monkeypatch.setattr(update_lifecycle_context, 'MARKER_PATH', mcs_update.MARKER_PATH)
-    monkeypatch.setattr(update_runtime_migration, 'MARKER_PATH', mcs_update.MARKER_PATH)
-    monkeypatch.setattr(update_services, 'MARKER_PATH', mcs_update.MARKER_PATH)
+    patch_updater(monkeypatch, "DATA", str(tmp_path))
+    patch_updater(monkeypatch, "STATE_PATH", str(state_path))
+    patch_updater(monkeypatch, "MARKER_PATH", str(update_marker))
     monkeypatch.setattr(mcs_update, "acquire_update_lock", lambda: os.open(
         tmp_path / "update-lock", os.O_CREAT | os.O_RDWR, 0o600))
     monkeypatch.setattr(update_apply, 'acquire_update_lock', mcs_update.acquire_update_lock)

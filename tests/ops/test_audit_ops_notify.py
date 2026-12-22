@@ -2,12 +2,7 @@
 updater recovery keeps unrelated manual edits."""
 import update_apply
 import update_cli
-import update_execution
-import update_lifecycle_context
-import update_planning
-import update_preflight
 import update_recovery
-import update_repository
 import update_restore
 import update_runtime_migration
 import update_services
@@ -29,6 +24,7 @@ from adapters.lineworks import __main__ as cli
 from adapters.lineworks import server
 from hermes_plugin.card_workers import _interactive_settings
 from lineworks_testkit import NOW, SECRET, event, raw, signature, world
+from ops_testkit import patch_updater
 from ops_testkit import _git, _load, _make_repo, patch_lifecycle_lookup
 
 updater = test_mcs_update.updater   # shared fixture
@@ -105,16 +101,7 @@ def test_lineworks_callback_is_handled_before_a_slow_delivery_tick(monkeypatch, 
                                   "third_worktree", "third_staged", "third_index_only"])
 def test_updater_recovery_resets_only_update_paths(updater, tmp_path, monkeypatch, dirty, at):
     repo, bare = _make_repo(tmp_path)
-    monkeypatch.setattr(mcs_update, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_services, 'REPO', mcs_update.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS', ())
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS', ())
     monkeypatch.setattr(mcs_update, "_enqueue_notice", lambda *a, **k: True)
@@ -127,14 +114,8 @@ def test_updater_recovery_resets_only_update_paths(updater, tmp_path, monkeypatc
     monkeypatch.setattr(update_apply, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', mcs_update.restart_agents)
-    monkeypatch.setattr(mcs_update, "restart_services", lambda *a, **k: None)
-    monkeypatch.setattr(update_apply, 'restart_services', mcs_update.restart_services)
-    monkeypatch.setattr(update_recovery, 'restart_services', mcs_update.restart_services)
-    monkeypatch.setattr(update_services, 'restart_services', mcs_update.restart_services)
-    monkeypatch.setattr(mcs_update, "_services_reconcile", lambda: None)
-    monkeypatch.setattr(update_recovery, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', mcs_update._services_reconcile)
+    patch_updater(monkeypatch, "restart_services", lambda *a, **k: None)
+    patch_updater(monkeypatch, "_services_reconcile", lambda: None)
     monkeypatch.setattr(mcs_update, "_postcheck", lambda *a: [])
     monkeypatch.setattr(update_recovery, '_postcheck', mcs_update._postcheck)
     monkeypatch.setattr(update_runtime_migration, '_postcheck', mcs_update._postcheck)
@@ -308,20 +289,9 @@ def test_rollback_preserves_third_content_before_restoring_runtime(updater, tmp_
     repo, prev, target = _provenance_repo(tmp_path)
     _git(repo, "checkout", "-q", "--detach", target)
     (repo / "f.txt").write_text("MANUAL THIRD CONTENT")
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {"runtime_mode": "hermes"})
-    monkeypatch.setattr(updater, "_rollback_layout_error", lambda entry: None)
-    monkeypatch.setattr(update_apply, '_rollback_layout_error', updater._rollback_layout_error)
-    monkeypatch.setattr(update_restore, '_rollback_layout_error', updater._rollback_layout_error)
+    patch_updater(monkeypatch, "_rollback_layout_error", lambda entry: None)
     monkeypatch.setattr(updater, "_restore_runtime", lambda entry: pytest.fail("runtime restore before refusal"))
     monkeypatch.setattr(update_recovery, '_restore_runtime', updater._restore_runtime)
     monkeypatch.setattr(update_restore, '_restore_runtime', updater._restore_runtime)
@@ -331,15 +301,7 @@ def test_rollback_preserves_third_content_before_restoring_runtime(updater, tmp_
         assert args[0] != "reset", "reset before refusing third content"
         return git(args, *positional, **kwargs)
 
-    monkeypatch.setattr(updater, "_git", no_reset)
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
+    patch_updater(monkeypatch, "_git", no_reset)
     before = _provenance_snapshot(repo)
     with pytest.raises(updater.UpdateError) as stopped:
         updater._rollback_tree({"prev_sha": prev, "sha": target})
@@ -445,16 +407,7 @@ def test_rollback_untracked_collision_refuses_before_journal_and_recovery_is_noo
         updater, tmp_path, monkeypatch):
     repo, prev, target = _provenance_repo(tmp_path)
     (repo / "deleted.txt").write_text("UNTRACKED OPERATOR CONTENT")
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {"runtime_mode": "hermes"})
     events, notices = [], []
     monkeypatch.setattr(updater, "quiesce", lambda: events.append("quiesce") or [])
@@ -464,10 +417,7 @@ def test_rollback_untracked_collision_refuses_before_journal_and_recovery_is_noo
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "restart_services", lambda *a, **k: events.append("services"))
-    monkeypatch.setattr(update_apply, 'restart_services', updater.restart_services)
-    monkeypatch.setattr(update_recovery, 'restart_services', updater.restart_services)
-    monkeypatch.setattr(update_services, 'restart_services', updater.restart_services)
+    patch_updater(monkeypatch, "restart_services", lambda *a, **k: events.append("services"))
     monkeypatch.setattr(updater, "_restore_runtime", lambda entry: events.append("runtime"))
     monkeypatch.setattr(update_recovery, '_restore_runtime', updater._restore_runtime)
     monkeypatch.setattr(update_restore, '_restore_runtime', updater._restore_runtime)

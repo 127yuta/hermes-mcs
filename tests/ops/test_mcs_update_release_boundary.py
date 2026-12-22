@@ -1,4 +1,5 @@
 """Synthetic mcs update release boundary contracts; shared helpers preserve isolated runtime state."""
+from ops_testkit import patch_updater
 from ops_testkit import patch_lifecycle_lookup
 import update_apply
 import update_cli
@@ -7,7 +8,6 @@ import update_lifecycle_context
 import update_planning
 import update_preflight
 import update_recovery
-import update_repository
 import update_restore
 import update_runtime_migration
 import update_services
@@ -47,10 +47,7 @@ def test_release_post_merge_requires_native_adoption_and_never_calls_legacy(upda
     monkeypatch.setattr(updater.journal_store, 'load_state', lambda *_: saved)
     monkeypatch.setenv(updater._UPDATE_PM_ENV, 'a' * 40)
     monkeypatch.delenv(release_apply_owner.CHILD_FDS_ENV, raising=False)
-    monkeypatch.setattr(updater, '_call_legacy', lambda *_: pytest.fail('release fell back to legacy'))
-    monkeypatch.setattr(update_apply, '_call_legacy', updater._call_legacy)
-    monkeypatch.setattr(update_cli, '_call_legacy', updater._call_legacy)
-    monkeypatch.setattr(update_lifecycle_context, '_call_legacy', updater._call_legacy)
+    patch_updater(monkeypatch, '_call_legacy', lambda *_: pytest.fail('release fell back to legacy'))
     calls = []
     monkeypatch.setattr(updater, '_post_merge',
                         lambda value, **kwargs: calls.append((value, kwargs)) or 0)
@@ -111,21 +108,11 @@ def test_deferred_update_notice_refetches_release_context(updater, monkeypatch):
     monkeypatch.setattr(update_discovery, 'current_version', lambda**_lif05_paths: ("v1.0.0", "b" * 40))
     monkeypatch.setattr(updater, "scan_pending_approvals", lambda state: ([], []))
     monkeypatch.setattr(update_cli, 'scan_pending_approvals', updater.scan_pending_approvals)
-    monkeypatch.setattr(updater, "_git", lambda args, **kw:
+    patch_updater(monkeypatch, "_git", lambda args, **kw:
                         subprocess.CompletedProcess(args, int(args[0] == "merge-base"), "", ""))
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
     fetched, notices = [], []
     monkeypatch.setattr(updater, "fetch_notes", lambda tag: fetched.append(tag) or "synthetic release notes")
     monkeypatch.setattr(update_cli, 'fetch_notes', updater.fetch_notes)
-    monkeypatch.setattr(updater, "impact_summary", lambda current, tag: ["synthetic restart required"])
-    monkeypatch.setattr(update_cli, 'impact_summary', updater.impact_summary)
     monkeypatch.setattr(updater, "_enqueue_notice", lambda text, **kw:
                         notices.append(text) or len(notices) > 1)
     monkeypatch.setattr(update_apply, '_enqueue_notice', updater._enqueue_notice)
@@ -139,7 +126,6 @@ def test_deferred_update_notice_refetches_release_context(updater, monkeypatch):
     assert updater.cmd_check() == 0
     assert fetched == ["v1.1.0", "v1.1.0"]
     assert "synthetic release notes" in notices[1]
-    assert "synthetic restart required" in notices[1]
     assert updater.journal_store.load_state(updater.STATE_PATH)["notified_at"] == "v1.1.0"
     assert updater.cmd_check() == 0
     assert len(fetched) == 2 and len(notices) == 2
@@ -182,15 +168,7 @@ def test_release_activation_blocks_legacy_before_journal_or_cleanup(updater, tmp
         monkeypatch.setattr(update_discovery, 'current_version', lambda **_: ('v1.0.0', 'b' * 40))
         monkeypatch.setattr(updater, '_tag_is_newer', lambda *_: True)
         monkeypatch.setattr(update_cli, '_tag_is_newer', updater._tag_is_newer)
-        monkeypatch.setattr(updater, '_git', lambda *_, **__: pytest.fail('fetch forbidden'))
-        monkeypatch.setattr(update_apply, '_git', updater._git)
-        monkeypatch.setattr(update_cli, '_git', updater._git)
-        monkeypatch.setattr(update_planning, '_git', updater._git)
-        monkeypatch.setattr(update_preflight, '_git', updater._git)
-        monkeypatch.setattr(update_recovery, '_git', updater._git)
-        monkeypatch.setattr(update_repository, '_git', updater._git)
-        monkeypatch.setattr(update_restore, '_git', updater._git)
-        monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
+        patch_updater(monkeypatch, '_git', lambda *_, **__: pytest.fail('fetch forbidden'))
         result = updater.cmd_check()
     else:
         result = updater.recover_interrupted()
@@ -218,8 +196,7 @@ def test_fixed_release_fence_survives_lost_sdc_config(updater, monkeypatch):
     with release_apply_owner._control_store(updater.HOME) as store:
         store.write('release-owner-activation.json', {'synthetic': True})
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {})
-    monkeypatch.setattr(updater, '_apply_pipeline', lambda *_a, **_k: pytest.fail('legacy pipeline after config loss'))
-    monkeypatch.setattr(update_apply, '_apply_pipeline', updater._apply_pipeline)
+    patch_updater(monkeypatch, '_apply_pipeline', lambda *_a, **_k: pytest.fail('legacy pipeline after config loss'))
     assert updater.apply('v1.1.0', 'a' * 40, None) == 2
 
 
@@ -252,16 +229,7 @@ def test_static_release_target_checks_keep_tree_and_runtime_refusals_without_run
     _git(work, 'push', '-q', str(tmp_path / 'remote.git'), 'main')
     _git(repo, 'fetch', '-q', 'origin')
     _mk_schema(tmp_path / 'ledger.db', 8)
-    monkeypatch.setattr(updater, 'REPO', str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, 'REPO', str(repo))
     monkeypatch.setattr(updater, 'LEDGER', str(tmp_path / 'ledger.db'))
     monkeypatch.setattr(update_apply, 'LEDGER', updater.LEDGER)
     monkeypatch.setattr(update_execution, 'LEDGER', updater.LEDGER)
@@ -273,11 +241,7 @@ def test_static_release_target_checks_keep_tree_and_runtime_refusals_without_run
     def only_git(argv, **kwargs):
         assert os.path.basename(argv[0]) == 'git', 'static target checks ran candidate code'
         return run(argv, **kwargs)
-    monkeypatch.setattr(updater, '_run_with_lifetime', only_git)
-    monkeypatch.setattr(update_lifecycle_context, '_run_with_lifetime', updater._run_with_lifetime)
-    monkeypatch.setattr(update_preflight, '_run_with_lifetime', updater._run_with_lifetime)
-    monkeypatch.setattr(update_repository, '_run_with_lifetime', updater._run_with_lifetime)
-    monkeypatch.setattr(update_services, '_run_with_lifetime', updater._run_with_lifetime)
+    patch_updater(monkeypatch, '_run_with_lifetime', only_git)
     errors, entries = updater._precheck_target_tree(target, False)
     assert entries and any(e.startswith('protected_path:') for e in errors)
     assert any(e.startswith('bad_entry_type:') for e in errors)
@@ -287,25 +251,9 @@ def test_static_release_target_checks_keep_tree_and_runtime_refusals_without_run
 
 
 def test_release_static_schema_must_match_the_authenticated_core(updater, tmp_path, monkeypatch):
-    monkeypatch.setattr(updater, '_ls_tree_paths', lambda *_a, **_k: [])
-    monkeypatch.setattr(update_preflight, '_ls_tree_paths', updater._ls_tree_paths)
-    monkeypatch.setattr(update_repository, '_ls_tree_paths', updater._ls_tree_paths)
-    monkeypatch.setattr(updater, '_git', lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, '', ''))
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
-    monkeypatch.setattr(updater, '_git_out', lambda argv, **kwargs: 'SCHEMA_VERSION = 9' if argv[0] == 'show' else '')
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
+    patch_updater(monkeypatch, '_ls_tree_paths', lambda *_a, **_k: [])
+    patch_updater(monkeypatch, '_git', lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, '', ''))
+    patch_updater(monkeypatch, '_git_out', lambda argv, **kwargs: 'SCHEMA_VERSION = 9' if argv[0] == 'show' else '')
     errors, _ = updater._precheck_target_tree('a' * 40, False, deadline=time.monotonic() + 3,
         installed_schema=8, expected_target_schema=8)
     assert 'release_schema_target_mismatch' in errors
@@ -334,16 +282,7 @@ def test_release_git_scope_uses_fixed_binary_and_environment_after_quiesce(tmp_p
     monkeypatch.setenv('PATH', str(fake))
     monkeypatch.setenv('GIT_DIR', str(tmp_path / 'foreign.git'))
     monkeypatch.setenv('GIT_WORK_TREE', str(tmp_path / 'foreign'))
-    monkeypatch.setattr(updater, 'REPO', str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, 'REPO', str(repo))
     with updater._release_git_scope():
         assert updater._head_sha() == expected
         assert updater._tree_clean()

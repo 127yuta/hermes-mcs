@@ -1,4 +1,5 @@
 """Apply errors survive recovery holds without exposing child output or restarting."""
+from ops_testkit import patch_updater
 from ops_testkit import patch_lifecycle_lookup
 import update_apply
 import update_cli
@@ -6,10 +7,8 @@ import update_execution
 import update_planning
 import update_preflight
 import update_recovery
-import update_repository
 import update_restore
 import update_runtime_migration
-import update_services
 import copy
 import json
 from contextlib import nullcontext
@@ -67,9 +66,7 @@ def test_post_merge_failure_survives_early_recovery_hold(
     monkeypatch.setattr(updater.mcs_util, "load_config", lambda: {"runtime_mode": "standalone"})
     monkeypatch.setattr(updater, "_apply_validate_args", lambda *_a, **_k: None)
     monkeypatch.setattr(update_apply, '_apply_validate_args', updater._apply_validate_args)
-    monkeypatch.setattr(updater, "_candidate_commit", lambda *_a: None)
-    monkeypatch.setattr(update_apply, '_candidate_commit', updater._candidate_commit)
-    monkeypatch.setattr(update_planning, '_candidate_commit', updater._candidate_commit)
+    patch_updater(monkeypatch, "_candidate_commit", lambda *_a: None)
     monkeypatch.setattr(updater, "_apply_runtime_gate_errors", lambda *_a: [])
     monkeypatch.setattr(update_apply, '_apply_runtime_gate_errors', updater._apply_runtime_gate_errors)
     monkeypatch.setattr(updater, "_install_options_snapshot", lambda: (None, None))
@@ -82,13 +79,7 @@ def test_post_merge_failure_survives_early_recovery_hold(
     monkeypatch.setattr(updater, "precheck_local", lambda *_a, **_k: [])
     monkeypatch.setattr(update_apply, 'precheck_local', updater.precheck_local)
     monkeypatch.setattr(update_planning, 'precheck_local', updater.precheck_local)
-    monkeypatch.setattr(updater, "_head_sha", lambda **_k: target if merged else previous)
-    monkeypatch.setattr(update_apply, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_execution, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_recovery, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_repository, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_restore, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_runtime_migration, '_head_sha', updater._head_sha)
+    patch_updater(monkeypatch, "_head_sha", lambda **_k: target if merged else previous)
     monkeypatch.setattr(updater, "_apply_tag_gate", lambda *_a: (None, []))
     monkeypatch.setattr(update_apply, '_apply_tag_gate', updater._apply_tag_gate)
     import local_backup
@@ -111,15 +102,11 @@ def test_post_merge_failure_survives_early_recovery_hold(
     monkeypatch.setattr(update_apply, '_provider_bridge_verified', lambda *_a: True)
     monkeypatch.setattr(update_apply, '_split_source_extras', lambda: [])
     monkeypatch.setattr(update_recovery, '_provider_migration_needed', updater._provider_migration_needed)
-    monkeypatch.setattr(updater, "_plugin_changed", lambda *_a, **_k: False)
-    monkeypatch.setattr(update_apply, '_plugin_changed', updater._plugin_changed)
-    monkeypatch.setattr(update_planning, '_plugin_changed', updater._plugin_changed)
+    patch_updater(monkeypatch, "_plugin_changed", lambda *_a, **_k: False)
     monkeypatch.setattr(updater, "quiesce", lambda: None)
     monkeypatch.setattr(update_apply, 'quiesce', updater.quiesce)
     monkeypatch.setattr(update_recovery, 'quiesce', updater.quiesce)
-    monkeypatch.setattr(updater, "_plan_runtime_migration", lambda *_a: None)
-    monkeypatch.setattr(update_apply, '_plan_runtime_migration', updater._plan_runtime_migration)
-    monkeypatch.setattr(update_runtime_migration, '_plan_runtime_migration', updater._plan_runtime_migration)
+    patch_updater(monkeypatch, "_plan_runtime_migration", lambda *_a: None)
 
     def merge(*_args, **_kwargs):
         nonlocal merged
@@ -147,15 +134,7 @@ def test_post_merge_failure_survives_early_recovery_hold(
         if hold == "stop_unverified":
             raise OSError("SYNTHETIC_PRIVATE_STOP_DIAGNOSTIC")
 
-    monkeypatch.setattr(updater, "_git", merge)
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
+    patch_updater(monkeypatch, "_git", merge)
     monkeypatch.setattr(updater, "_run_post_merge", post_merge)
     monkeypatch.setattr(update_apply, '_run_post_merge', updater._run_post_merge)
     monkeypatch.setattr(updater, "_provider_rollback_preflight", deny_restore)
@@ -169,19 +148,13 @@ def test_post_merge_failure_survives_early_recovery_hold(
     monkeypatch.setattr(update_apply, '_pin_recovery_marker', updater._pin_recovery_marker)
     monkeypatch.setattr(update_recovery, '_pin_recovery_marker', updater._pin_recovery_marker)
     monkeypatch.setattr(update_runtime_migration, '_pin_recovery_marker', updater._pin_recovery_marker)
-    monkeypatch.setattr(updater, "_quiesce_for_mode", stop)
-    monkeypatch.setattr(update_apply, '_quiesce_for_mode', updater._quiesce_for_mode)
-    monkeypatch.setattr(update_recovery, '_quiesce_for_mode', updater._quiesce_for_mode)
-    monkeypatch.setattr(update_runtime_migration, '_quiesce_for_mode', updater._quiesce_for_mode)
-    monkeypatch.setattr(update_services, '_quiesce_for_mode', updater._quiesce_for_mode)
+    patch_updater(monkeypatch, "_quiesce_for_mode", stop)
     # Exercise the provider hold's report without probing any real configuration.
     def provider_hold(**_kwargs):
         updater._report("provider_migration_recovery_blocked", "provider migration is not verified",
                         writers_stopped=True)
         return 1
-    monkeypatch.setattr(updater, "_provider_migration_recovery_hold", provider_hold)
-    monkeypatch.setattr(update_apply, '_provider_migration_recovery_hold', updater._provider_migration_recovery_hold)
-    monkeypatch.setattr(update_recovery, '_provider_migration_recovery_hold', updater._provider_migration_recovery_hold)
+    patch_updater(monkeypatch, "_provider_migration_recovery_hold", provider_hold)
     if hold == "journal_unwritable":
         save = updater.journal_store.save_state
 

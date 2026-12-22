@@ -27,21 +27,17 @@ from pathlib import Path
 import pytest
 import mcs_update
 import mcs_util
+from ops_testkit import patch_updater
 from ops_testkit import _git, _make_repo, _mk_schema, _receipts_db, _seed_consent as _seed_consent
 from mcs_update_testkit import _EnsureLaunchd as _EnsureLaunchd, _HANG_EXCS as _HANG_EXCS, _HungLaunchd as _HungLaunchd, _apply_env as _apply_env, _assert_old_schema_restore_held as _assert_old_schema_restore_held, _cron_listing as _cron_listing, _hang_git as _hang_git, _hold_condition as _hold_condition, _journal_kept as _journal_kept, _live_version as _live_version, _rec as _rec, _rollback_journal as _rollback_journal, _schema_bump_world as _schema_bump_world, _standalone_heartbeat as _standalone_heartbeat, prepared_run_log as prepared_run_log, updater as updater
 
 
 def _stub_post_merge_stages(updater, monkeypatch, calls):
     """Replace every post-merge stage that touches services or the journal with a recorder."""
-    monkeypatch.setattr(updater, '_plan_runtime_migration', lambda *_args: None)
-    monkeypatch.setattr(update_apply, '_plan_runtime_migration', updater._plan_runtime_migration)
-    monkeypatch.setattr(update_runtime_migration, '_plan_runtime_migration', updater._plan_runtime_migration)
+    patch_updater(monkeypatch, '_plan_runtime_migration', lambda *_args: None)
     monkeypatch.setattr(updater, '_prepare_run_log', lambda **_kwargs: calls.append('run_log'))
     monkeypatch.setattr(update_runtime_migration, '_prepare_run_log', updater._prepare_run_log)
-    monkeypatch.setattr(updater, '_services_reconcile', lambda: calls.append('services'))
-    monkeypatch.setattr(update_recovery, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', updater._services_reconcile)
+    patch_updater(monkeypatch, '_services_reconcile', lambda: calls.append('services'))
     monkeypatch.setattr(updater, 'restart_agents', lambda: calls.append('restart') or [])
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
@@ -182,15 +178,7 @@ def test_standalone_update_requests_restart_for_the_observed_generation(updater)
 def test_standalone_refuses_rollback_to_a_tag_without_runtime(updater, monkeypatch):
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {"runtime_mode": "standalone"})
     calls = []
-    monkeypatch.setattr(updater, "_git", lambda argv: calls.append(argv) or subprocess.CompletedProcess(argv, 1, "", ""))
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
+    patch_updater(monkeypatch, "_git", lambda argv: calls.append(argv) or subprocess.CompletedProcess(argv, 1, "", ""))
     with pytest.raises(updater.UpdateError, match="standalone_runtime_missing_in_target"):
         updater._rollback_tree({"prev_sha": "0" * 40})
     assert not any("reset" in call for call in calls)
@@ -294,44 +282,6 @@ def test_defuse_mentions():
     assert "＠everyone" in out
 
 
-def test_impact_summary(updater, tmp_path):
-    repo, _ = _make_repo(tmp_path)
-    mcs_update.REPO = str(repo)
-    cur = _git(repo, "rev-parse", "HEAD~0").stdout.strip()
-    # tag touches only f.txt — no impact flags
-    assert mcs_update.impact_summary(cur, "v1.1.0") == []
-
-
-@pytest.mark.parametrize("path,gateway,lineworks", [
-    ("hermes_plugin/card_workers.py", True, False),
-    ("adapters/common/worker.py", True, True),
-    ("adapters/slack/actions.py", True, False),
-    ("adapters/discord/delivery.py", True, False),
-    ("adapters/lineworks/actions.py", False, True),
-    ("adapters/sdc/storage.py", True, True),
-    ("lineworks_adapter/__main__.py", False, True),
-    ("adapters/README.md", False, False),
-])
-def test_impact_summary_distinguishes_gateway_and_independent_adapter(
-        updater, monkeypatch, path, gateway, lineworks):
-    monkeypatch.setattr(updater, "_git_out", lambda args: "M\t" + path + "\n")
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
-    monkeypatch.setattr(mcs_util, 'load_config',
-                        lambda: {"notify": {"interactive": "lineworks"}})
-    impact = updater.impact_summary("synthetic-before", "v1.1.0")
-    assert any("通知接続（gateway）の再起動" in line for line in impact) is gateway
-    assert any("LINE WORKS" in line and "再起動" in line for line in impact) is lineworks
-    # without the LINE WORKS adapter (plan() restarts none) there is no note
-    monkeypatch.setattr(mcs_util, 'load_config', lambda: {})
-    impact = updater.impact_summary("synthetic-before", "v1.1.0")
-    assert not any("LINE WORKS" in line for line in impact)
-
-
 @pytest.mark.parametrize("changed,cfg,expected", [
     # Hermes gateway: hermes_plugin/ is not the only code it runs in-process.
     ("mcs/notify/notify_render.py", {}, ["gateway"]),
@@ -382,28 +332,12 @@ def test_precheck_tag_rejects_dependency_lock_changes(updater, tmp_path, monkeyp
     monkeypatch.setattr(update_planning, 'LEDGER', updater.LEDGER)
     monkeypatch.setattr(update_preflight, 'LEDGER', updater.LEDGER)
     monkeypatch.setattr(update_restore, 'LEDGER', updater.LEDGER)
-    monkeypatch.setattr(updater, '_ls_tree_paths', lambda *args: [])
-    monkeypatch.setattr(update_preflight, '_ls_tree_paths', updater._ls_tree_paths)
-    monkeypatch.setattr(update_repository, '_ls_tree_paths', updater._ls_tree_paths)
+    patch_updater(monkeypatch, '_ls_tree_paths', lambda *args: [])
     def git(argv):
         denied = argv[:2] == ['diff', '--quiet'] and changed.startswith(tuple(argv[argv.index('--') + 1:]))
         return subprocess.CompletedProcess(argv, int(denied), '', '')
-    monkeypatch.setattr(updater, '_git', git)
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
-    monkeypatch.setattr(updater, '_git_out', lambda argv: 'SCHEMA_VERSION = 8' if argv[0] == 'show' else '')
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
+    patch_updater(monkeypatch, '_git', git)
+    patch_updater(monkeypatch, '_git_out', lambda argv: 'SCHEMA_VERSION = 8' if argv[0] == 'show' else '')
     monkeypatch.setattr(updater.subprocess, 'run', lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, '[]', ''))
     assert 'release_dependency_lock_changed' in updater.precheck_tag('v1.1.0')
 
@@ -439,27 +373,11 @@ def test_precheck_schema_uses_exact_live_uri_path(updater, tmp_path, monkeypatch
     monkeypatch.setattr(update_planning, 'LEDGER', updater.LEDGER)
     monkeypatch.setattr(update_preflight, 'LEDGER', updater.LEDGER)
     monkeypatch.setattr(update_restore, 'LEDGER', updater.LEDGER)
-    monkeypatch.setattr(updater, "_ls_tree_paths", lambda *args: [])
-    monkeypatch.setattr(update_preflight, '_ls_tree_paths', updater._ls_tree_paths)
-    monkeypatch.setattr(update_repository, '_ls_tree_paths', updater._ls_tree_paths)
-    monkeypatch.setattr(updater, "_git", lambda argv:
+    patch_updater(monkeypatch, "_ls_tree_paths", lambda *args: [])
+    patch_updater(monkeypatch, "_git", lambda argv:
                         subprocess.CompletedProcess(argv, 0, "", ""))
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
-    monkeypatch.setattr(updater, "_git_out", lambda argv:
+    patch_updater(monkeypatch, "_git_out", lambda argv:
                         "SCHEMA_VERSION = 8" if argv[0] == "show" else "")
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
     monkeypatch.setattr(updater.subprocess, "run", lambda argv, **kwargs:
                         subprocess.CompletedProcess(argv, 0, "[]", ""))
 
@@ -478,27 +396,11 @@ def test_precheck_schema_unreadable_ledger_is_unknown_not_zero(
     monkeypatch.setattr(update_planning, 'LEDGER', updater.LEDGER)
     monkeypatch.setattr(update_preflight, 'LEDGER', updater.LEDGER)
     monkeypatch.setattr(update_restore, 'LEDGER', updater.LEDGER)
-    monkeypatch.setattr(updater, "_ls_tree_paths", lambda *args: [])
-    monkeypatch.setattr(update_preflight, '_ls_tree_paths', updater._ls_tree_paths)
-    monkeypatch.setattr(update_repository, '_ls_tree_paths', updater._ls_tree_paths)
-    monkeypatch.setattr(updater, "_git", lambda argv:
+    patch_updater(monkeypatch, "_ls_tree_paths", lambda *args: [])
+    patch_updater(monkeypatch, "_git", lambda argv:
                         subprocess.CompletedProcess(argv, 0, "", ""))
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
-    monkeypatch.setattr(updater, "_git_out", lambda argv:
+    patch_updater(monkeypatch, "_git_out", lambda argv:
                         "SCHEMA_VERSION = 8" if argv[0] == "show" else "")
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
     monkeypatch.setattr(updater.subprocess, "run", lambda argv, **kwargs:
                         subprocess.CompletedProcess(argv, 0, "[]", ""))
 
@@ -824,14 +726,7 @@ def test_awaiting_consent_marker_matches_notify_cards(tmp_path, monkeypatch,
     """recover reads the hold marker without importing notify_spool (a
     rolled-back tree may predate it) — same fail-closed verdict."""
     import notify_spool
-    monkeypatch.setattr(mcs_update, "DATA", str(tmp_path))
-    monkeypatch.setattr(update_apply, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_lifecycle_context, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_planning, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_preflight, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_recovery, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_restore, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_services, 'DATA', mcs_update.DATA)
+    patch_updater(monkeypatch, "DATA", str(tmp_path))
     if content is not None:
         (tmp_path / "restore_pending.json").write_bytes(content)
     assert (mcs_update._awaiting_consent_marker() is None) \
@@ -851,8 +746,6 @@ def test_check_skips_notice_and_auto_when_head_contains_tag(
                         lambda**_lif05_paths: ("v9.0.0", "b" * 40))
     monkeypatch.setattr(mcs_update, "fetch_notes", lambda tag: "notes")
     monkeypatch.setattr(update_cli, 'fetch_notes', mcs_update.fetch_notes)
-    monkeypatch.setattr(mcs_update, "impact_summary", lambda a, b: [])
-    monkeypatch.setattr(update_cli, 'impact_summary', mcs_update.impact_summary)
     monkeypatch.setattr(mcs_update, "scan_pending_approvals",
                         lambda state: ([], []))
     monkeypatch.setattr(update_cli, 'scan_pending_approvals', mcs_update.scan_pending_approvals)
@@ -862,15 +755,7 @@ def test_check_skips_notice_and_auto_when_head_contains_tag(
         calls.append(args)
         rc = ancestry_rc if args[0] == "merge-base" else 0
         return subprocess.CompletedProcess(args, rc, "", "")
-    monkeypatch.setattr(mcs_update, "_git", fake_git)
-    monkeypatch.setattr(update_apply, '_git', mcs_update._git)
-    monkeypatch.setattr(update_cli, '_git', mcs_update._git)
-    monkeypatch.setattr(update_planning, '_git', mcs_update._git)
-    monkeypatch.setattr(update_preflight, '_git', mcs_update._git)
-    monkeypatch.setattr(update_recovery, '_git', mcs_update._git)
-    monkeypatch.setattr(update_repository, '_git', mcs_update._git)
-    monkeypatch.setattr(update_restore, '_git', mcs_update._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', mcs_update._git)
+    patch_updater(monkeypatch, "_git", fake_git)
     notices, applied = [], []
     monkeypatch.setattr(mcs_update, "_enqueue_notice",
                         lambda text, **k: notices.append(text) or True)
@@ -895,8 +780,7 @@ def test_drug_info_hook_never_delays_recovery_or_an_execution(updater, monkeypat
     monkeypatch.setattr(updater, "scan_pending_approvals", lambda state: ([], []))
     monkeypatch.setattr(update_cli, 'scan_pending_approvals', updater.scan_pending_approvals)
     hooks = []
-    monkeypatch.setattr(updater, "_drug_info_notices", hooks.append)
-    monkeypatch.setattr(update_cli, '_drug_info_notices', updater._drug_info_notices)
+    patch_updater(monkeypatch, "_drug_info_notices", hooks.append)
     assert updater.cmd_check() == 0 and len(hooks) == 1      # nothing to execute
     monkeypatch.setattr(updater, "scan_pending_approvals",
                         lambda state: ([{"rollback": True, "command_id": "c1"}], []))
@@ -907,47 +791,18 @@ def test_drug_info_hook_never_delays_recovery_or_an_execution(updater, monkeypat
     state = updater.journal_store.default_state()
     state["stages"].append({"stage": "local_checks", "at": 1.0})
     updater.journal_store.save_state(updater.STATE_PATH, state)
-    monkeypatch.setattr(updater, "recover_interrupted", lambda: 0)
-    monkeypatch.setattr(update_apply, 'recover_interrupted', updater.recover_interrupted)
-    monkeypatch.setattr(update_cli, 'recover_interrupted', updater.recover_interrupted)
-    monkeypatch.setattr(update_recovery, 'recover_interrupted', updater.recover_interrupted)
+    patch_updater(monkeypatch, "recover_interrupted", lambda: 0)
     assert updater.cmd_check() == 0 and len(hooks) == 1      # recovery first
 
 
-def test_core_change_requires_gateway_restart_and_notice(updater, monkeypatch):
+def test_core_change_requires_gateway_restart(updater, monkeypatch):
     def diff(args):
-        if "--name-status" in args:
-            return "M\tmcs/notify/notify_cards.py\n"
         return "mcs/notify/notify_cards.py\0" if "mcs" in args else ""
 
-    monkeypatch.setattr(updater, "_git_out", diff)
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
+    patch_updater(monkeypatch, "_git_out", diff)
     monkeypatch.setattr(mcs_util, 'load_config',
                         lambda: {"notify": {"interactive": "lineworks"}})
     assert updater._plugin_changed("v1.1.0", {})
-    impact = updater.impact_summary("synthetic-before", "v1.1.0")
-    assert any("通知接続（gateway）の再起動" in line for line in impact)
-    assert any("LINE WORKS" in line and "再起動" in line for line in impact)
-
-
-def test_lineworks_impact_only_when_the_adapter_is_in_use(updater, monkeypatch):
-    monkeypatch.setattr(updater, "_git_out", lambda args: "M\tmcs/notify/notify_cards.py\n")
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
-    for cfg in ({}, {"notify": {"interactive": "slack"}}, {"notify": "lineworks"}):
-        monkeypatch.setattr(mcs_util, 'load_config', lambda cfg=cfg: cfg)
-        impact = updater.impact_summary("synthetic-before", "v1.1.0")
-        assert any("通知接続（gateway）の再起動" in line for line in impact)
-        assert not any("LINE WORKS" in line for line in impact)
 
 
 def test_checkout_ahead_of_latest_tag_does_not_refetch_daily(updater, monkeypatch):
@@ -957,21 +812,11 @@ def test_checkout_ahead_of_latest_tag_does_not_refetch_daily(updater, monkeypatc
     monkeypatch.setattr(updater, "scan_pending_approvals", lambda state: ([], []))
     monkeypatch.setattr(update_cli, 'scan_pending_approvals', updater.scan_pending_approvals)
     calls = []
-    monkeypatch.setattr(updater, "_git", lambda args, **kw: calls.append(args[0])
+    patch_updater(monkeypatch, "_git", lambda args, **kw: calls.append(args[0])
                         or subprocess.CompletedProcess(args, 0, "", ""))   # ancestor of HEAD
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
     fetched = []
     monkeypatch.setattr(updater, "fetch_notes", lambda tag: fetched.append(tag) or "notes")
     monkeypatch.setattr(update_cli, 'fetch_notes', updater.fetch_notes)
-    monkeypatch.setattr(updater, "impact_summary", lambda current, tag: [])
-    monkeypatch.setattr(update_cli, 'impact_summary', updater.impact_summary)
     monkeypatch.setattr(updater, "_enqueue_notice", lambda text, **kw: pytest.fail("no notice"))
     monkeypatch.setattr(update_apply, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_cli, '_enqueue_notice', updater._enqueue_notice)
@@ -989,16 +834,7 @@ def test_checkout_ahead_of_latest_tag_does_not_refetch_daily(updater, monkeypatc
 def test_invalid_runtime_mode_is_reported_not_raised(updater, tmp_path, monkeypatch):
     from ops_testkit import _make_repo
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {"runtime_mode": "synthetic-invalid"})
     monkeypatch.setattr(updater, "precheck_local", lambda cfg: [])
     monkeypatch.setattr(update_apply, 'precheck_local', updater.precheck_local)
@@ -1006,30 +842,13 @@ def test_invalid_runtime_mode_is_reported_not_raised(updater, tmp_path, monkeypa
     result = updater.plan("v1.1.0")
     assert result["route"] == "blocked"
     assert any(b.startswith("plan_failed: runtime_mode_invalid") for b in result["blockers"])
-    monkeypatch.setattr(updater, "_git_out", lambda args: "M\tmcs/notify/notify_cards.py\n")
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
-    with pytest.raises(ValueError):
-        updater.impact_summary("synthetic-before", "v1.1.0")
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {
         "runtime_mode": "synthetic-invalid", "update": {"mode": "notify"}})
     monkeypatch.setattr(update_discovery, 'detect_latest', lambda pre, **_lif05_paths: ("v1.1.0", "a" * 40))
     monkeypatch.setattr(update_discovery, 'current_version', lambda**_lif05_paths: ("v1.0.0", "b" * 40))
     monkeypatch.setattr(updater, "scan_pending_approvals", lambda state: ([], []))
     monkeypatch.setattr(update_cli, 'scan_pending_approvals', updater.scan_pending_approvals)
-    monkeypatch.setattr(updater, "_git", lambda args, **kw: subprocess.CompletedProcess(args, 1, "", ""))
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
+    patch_updater(monkeypatch, "_git", lambda args, **kw: subprocess.CompletedProcess(args, 1, "", ""))
     monkeypatch.setattr(updater, "fetch_notes", lambda tag: "notes")
     monkeypatch.setattr(update_cli, 'fetch_notes', updater.fetch_notes)
     notices = []
@@ -1053,14 +872,7 @@ def test_invalid_runtime_mode_is_reported_not_raised(updater, tmp_path, monkeypa
     ('{"install_args": "--no-llm"}', None),
 ])
 def test_recorded_install_args_only_trusts_known_opt_outs(tmp_path, monkeypatch, body, expected):
-    monkeypatch.setattr(mcs_update, "DATA", str(tmp_path))
-    monkeypatch.setattr(update_apply, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_lifecycle_context, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_planning, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_preflight, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_recovery, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_restore, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_services, 'DATA', mcs_update.DATA)
+    patch_updater(monkeypatch, "DATA", str(tmp_path))
     monkeypatch.setattr(mcs_update.mcs_util, "CONF_PATH", str(tmp_path / "config.json"))
     if body is not None:
         (tmp_path / "install_options.json").write_text(body)
@@ -1068,14 +880,7 @@ def test_recorded_install_args_only_trusts_known_opt_outs(tmp_path, monkeypatch,
 
 
 def test_recorded_install_args_ignores_a_symlinked_record(tmp_path, monkeypatch):
-    monkeypatch.setattr(mcs_update, "DATA", str(tmp_path))
-    monkeypatch.setattr(update_apply, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_lifecycle_context, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_planning, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_preflight, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_recovery, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_restore, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_services, 'DATA', mcs_update.DATA)
+    patch_updater(monkeypatch, "DATA", str(tmp_path))
     monkeypatch.setattr(mcs_update.mcs_util, "CONF_PATH", str(tmp_path / "config.json"))
     (tmp_path / "real.json").write_text('{"install_args": ["--no-llm"]}')
     (tmp_path / "install_options.json").symlink_to(tmp_path / "real.json")
@@ -1108,13 +913,7 @@ def test_postcheck_accepts_only_same_legacy_diagnostic(
     values = tuple(f"synthetic-{i}" for i in range(original.count("{}")))
     before = original.format(*values)
     after = translated.format(*values)
-    monkeypatch.setattr(mcs_update, "_head_sha", lambda: "synthetic-sha")
-    monkeypatch.setattr(update_apply, '_head_sha', mcs_update._head_sha)
-    monkeypatch.setattr(update_execution, '_head_sha', mcs_update._head_sha)
-    monkeypatch.setattr(update_recovery, '_head_sha', mcs_update._head_sha)
-    monkeypatch.setattr(update_repository, '_head_sha', mcs_update._head_sha)
-    monkeypatch.setattr(update_restore, '_head_sha', mcs_update._head_sha)
-    monkeypatch.setattr(update_runtime_migration, '_head_sha', mcs_update._head_sha)
+    patch_updater(monkeypatch, "_head_sha", lambda: "synthetic-sha")
     monkeypatch.setattr(mcs_update, "_tree_clean", lambda: True)
     monkeypatch.setattr(update_apply, '_tree_clean', mcs_update._tree_clean)
     monkeypatch.setattr(update_execution, '_tree_clean', mcs_update._tree_clean)
@@ -1123,9 +922,7 @@ def test_postcheck_accepts_only_same_legacy_diagnostic(
     monkeypatch.setattr(update_restore, '_tree_clean', mcs_update._tree_clean)
     monkeypatch.setattr(update_runtime_migration, '_tree_clean', mcs_update._tree_clean)
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {})
-    monkeypatch.setattr(mcs_update, "_agent_pid", lambda label: 123)
-    monkeypatch.setattr(update_execution, '_agent_pid', mcs_update._agent_pid)
-    monkeypatch.setattr(update_services, '_agent_pid', mcs_update._agent_pid)
+    patch_updater(monkeypatch, "_agent_pid", lambda label: 123)
     _mk_schema(updater.LEDGER, 8)
     monkeypatch.setattr(ledger, "Ledger", lambda path:
                         SimpleNamespace(db=SimpleNamespace(close=lambda: None)))
@@ -1444,7 +1241,6 @@ def test_check_writes_and_applies_nothing_while_a_restore_holds(updater, monkeyp
     monkeypatch.setattr(update_discovery, 'current_version',
                         lambda **_paths: ("v8.0.0", "b" * 40))
     monkeypatch.setattr(update_cli, 'fetch_notes', lambda tag: "notes")
-    monkeypatch.setattr(update_cli, 'impact_summary', lambda a, b: [])
     monkeypatch.setattr(update_cli, '_git',
                         lambda args, timeout=None: subprocess.CompletedProcess(args, 1, "", ""))
     monkeypatch.setattr(update_repository, '_git', update_cli._git)
@@ -1506,7 +1302,6 @@ def test_invalid_auto_delay_never_crashes_before_the_state_save(updater, monkeyp
     monkeypatch.setattr(update_discovery, 'detect_latest', lambda pre, **_paths: ("v9.0.0", "a" * 40))
     monkeypatch.setattr(update_discovery, 'current_version', lambda **_paths: ("v8.0.0", "b" * 40))
     monkeypatch.setattr(update_cli, 'fetch_notes', lambda tag: "notes")
-    monkeypatch.setattr(update_cli, 'impact_summary', lambda a, b: [])
     monkeypatch.setattr(update_cli, '_git',
                         lambda args, timeout=None: subprocess.CompletedProcess(args, 1, "", ""))
     monkeypatch.setattr(update_repository, '_git', update_cli._git)

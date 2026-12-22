@@ -5,14 +5,13 @@ need neither Git history nor a live database. Service/Git boundaries in public
 rollback are stubbed; SQLite migration, backup, consent, replacement,
 reconciliation, locks and updater bookkeeping remain real.
 """
+from ops_testkit import patch_updater
 from ops_testkit import patch_lifecycle_lookup
 import update_apply
 import update_cli
 import update_execution
-import update_planning
 import update_preflight
 import update_recovery
-import update_repository
 import update_restore
 import update_runtime_migration
 import update_services
@@ -313,15 +312,10 @@ def updater(tmp_path, monkeypatch):
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "_services_reconcile", lambda: None)
-    monkeypatch.setattr(update_recovery, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', mcs_update._services_reconcile)
+    patch_updater(monkeypatch, "_services_reconcile", lambda: None)
     monkeypatch.setattr(service_management, 'retire_to_snapshot', lambda manifest, **_service_kwargs: [])
     monkeypatch.setattr(environment_diagnostics, "check_environment", lambda cfg, **facts: ([], []))
-    monkeypatch.setattr(mcs_update, "_agent_pid", lambda label: 12345)
-    monkeypatch.setattr(update_execution, '_agent_pid', mcs_update._agent_pid)
-    monkeypatch.setattr(update_services, '_agent_pid', mcs_update._agent_pid)
+    patch_updater(monkeypatch, "_agent_pid", lambda label: 12345)
     return mcs_update
 
 
@@ -377,29 +371,9 @@ def test_released_schema_update_rollback_requires_bound_consent(
             out = ""  # No staged differences or intent-to-add entries.
         return subprocess.CompletedProcess(args, 0, out, "")
 
-    monkeypatch.setattr(updater, "_git", git)
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
-    monkeypatch.setattr(updater, "_git_out", git_out)
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
-    monkeypatch.setattr(updater, "_head_sha", lambda: head[0])
-    monkeypatch.setattr(update_apply, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_execution, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_recovery, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_repository, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_restore, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_runtime_migration, '_head_sha', updater._head_sha)
+    patch_updater(monkeypatch, "_git", git)
+    patch_updater(monkeypatch, "_git_out", git_out)
+    patch_updater(monkeypatch, "_head_sha", lambda: head[0])
     monkeypatch.setattr(updater, "_tree_clean", lambda: True)
     monkeypatch.setattr(update_apply, '_tree_clean', updater._tree_clean)
     monkeypatch.setattr(update_execution, '_tree_clean', updater._tree_clean)
@@ -525,13 +499,7 @@ def test_same_schema_restored_witness_reconciles_then_resumes(
     assert restore_evidence.find_restore_consent(report, live_path=str(live)) is not None
     assert report["backup_schema"] == ledger.SCHEMA_VERSION
     restarts = []
-    monkeypatch.setattr(updater, "_head_sha", lambda: "a" * 40)
-    monkeypatch.setattr(update_apply, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_execution, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_recovery, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_repository, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_restore, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_runtime_migration, '_head_sha', updater._head_sha)
+    patch_updater(monkeypatch, "_head_sha", lambda: "a" * 40)
     monkeypatch.setattr(updater, "_tree_clean", lambda: True)
     monkeypatch.setattr(update_apply, '_tree_clean', updater._tree_clean)
     monkeypatch.setattr(update_execution, '_tree_clean', updater._tree_clean)

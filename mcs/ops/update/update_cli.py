@@ -66,7 +66,6 @@ from update_repository import (
     _release_git_scope,
     _tag_is_newer,
     fetch_notes,
-    impact_summary,
 )
 from update_runtime_migration import (
     _post_merge,
@@ -113,7 +112,7 @@ def cmd_check() -> int:
         except update_discovery.DiscoveryError:
             tag = sha = None            # receipts still get processed
     cur_tag, cur_sha = _current_version()
-    notes = impact = None
+    notes = None
     newer = _tag_is_newer(tag, sha, cur_sha)
     # --- serialized state update + decision --------------------------
     picked = auto = None
@@ -132,14 +131,9 @@ def cmd_check() -> int:
         if tag and (tag != state.get("latest_tag")
                     or (newer and state.get("notified_at") != tag)):
             with suppress(UpdateError):
-                # fetch objects BEFORE notes/impact — otherwise the summary
-                # silently runs against missing objects (dead code, F15)
+                # fetch objects first: the ancestry test below needs them
                 _git(["fetch", "--tags", "origin"], timeout=T_FETCH)
             notes = fetch_notes(tag)
-            try:
-                impact = impact_summary(cur_sha, tag) if cur_sha else []
-            except (UpdateError, ValueError):     # ValueError: invalid runtime_mode
-                impact = []
             newer = _tag_is_newer(tag, sha, cur_sha)   # objects present now
         if state.get("applying") or state.get("stages"):
             # an interrupted/held update owns the journal — check must
@@ -164,7 +158,6 @@ def cmd_check() -> int:
                          f"（現在 {cur_tag or cur_sha[:12]}）",
                          "", (notes or "(release notes 取得不可)")[:1500],
                          ""]
-                lines += ["影響: " + i for i in (impact or [])]
                 lines += ["", "適用: /mcs "
                           '{"op":"control","phase":"preview",'
                           f'"action":"update_apply","tag":"{tag}",'

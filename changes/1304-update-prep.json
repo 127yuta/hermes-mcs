@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "更新まわりのコードを整理（動作は変わりません）",
+  "summary": "更新・ロールバックの動作と、届く通知の文面は変わりません。通知に表示されていなかった影響の判定を消し、更新前の確認（mcs update plan）の判定だけを使うようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "impact_summary と environment_impact を削除した。結果は通知の内部データに入るだけで、画面にもチャットにも出ていなかった。",
+    "mcs/ops/mcs_update.py から、参照のない別名41個を削除した。更新開始前に読み込むモジュールの集合は変わらない。",
+    "テストで更新モジュールを1つずつ差し替えていた記述を、共通の補助関数 patch_updater にまとめた。"
+  ],
+  "refs": ["#1304", "mcs/ops/update/", "mcs/ops/mcs_update.py"]
+}

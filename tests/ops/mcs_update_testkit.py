@@ -7,10 +7,10 @@ import update_migrations
 import update_planning
 import update_preflight
 import update_recovery
-import update_repository
 import update_restore
 import update_runtime_migration
 import update_services
+from ops_testkit import patch_updater
 from ops_testkit import select_updater_service_python
 import service_management
 import owned_process
@@ -56,14 +56,7 @@ def updater(tmp_path, monkeypatch):
     selected.touch()
     selected.chmod(0o700)
     monkeypatch.setattr(mcs_setup, "HOME", str(runtime_home))
-    monkeypatch.setattr(mcs_update, "HOME", str(runtime_home))
-    monkeypatch.setattr(update_apply, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_cli, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_execution, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_lifecycle_context, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_preflight, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_recovery, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_runtime_migration, 'HOME', mcs_update.HOME)
+    patch_updater(monkeypatch, "HOME", str(runtime_home))
     # Most post-merge contracts use a runtime-shaped fixture without config.json;
     # the budget migration's own tests use real provider settings instead.
     monkeypatch.setattr(update_migrations, 'migrate_cloud_budget_defaults', lambda *_args: False)
@@ -76,23 +69,11 @@ def updater(tmp_path, monkeypatch):
     (agents / "org.mcs.recovery.plist").write_bytes(plistlib.dumps(
         {"ProgramArguments": [str(selected), "synthetic-recovery.py"]}))
     monkeypatch.setattr(mcs_setup, "AGENTS_DIR", str(agents))
-    monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(agents))
-    monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_services, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
+    patch_updater(monkeypatch, "AGENTS_DIR", str(agents))
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: _facts())
     monkeypatch.setattr(update_preflight.http.client, "HTTPConnection",
                         lambda *args, **kwargs: (_ for _ in ()).throw(OSError("synthetic no LLM")))
-    monkeypatch.setattr(mcs_update, "REPO", str(tmp_path / "repo"))
-    monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_services, 'REPO', mcs_update.REPO)
+    patch_updater(monkeypatch, "REPO", str(tmp_path / "repo"))
     monkeypatch.setattr(mcs_update, "DATA", str(tmp_path / "data"))
     monkeypatch.setattr(update_apply, 'DATA', mcs_update.DATA)
     monkeypatch.setattr(update_lifecycle_context, 'DATA', mcs_update.DATA)
@@ -103,33 +84,16 @@ def updater(tmp_path, monkeypatch):
     monkeypatch.setattr(update_recovery, 'DATA', mcs_update.DATA)
     monkeypatch.setattr(update_restore, 'DATA', mcs_update.DATA)
     monkeypatch.setattr(update_services, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(mcs_update, "STATE_PATH",
+    patch_updater(monkeypatch, "STATE_PATH",
                         str(tmp_path / "data" / "update_state.json"))
-    monkeypatch.setattr(update_apply, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_cli, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_execution, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_lifecycle_context, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_planning, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_preflight, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_recovery, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_restore, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_runtime_migration, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(mcs_update, "UPDATE_LOCK",
+    patch_updater(monkeypatch, "UPDATE_LOCK",
                         str(tmp_path / "data" / "update.lock"))
-    monkeypatch.setattr(update_lifecycle_context, 'UPDATE_LOCK', mcs_update.UPDATE_LOCK)
-    monkeypatch.setattr(update_runtime_migration, 'UPDATE_LOCK', mcs_update.UPDATE_LOCK)
-    monkeypatch.setattr(mcs_update, "RUN_LOCK",
+    patch_updater(monkeypatch, "RUN_LOCK",
                         str(tmp_path / "data" / "run.lock"))
-    monkeypatch.setattr(update_lifecycle_context, 'RUN_LOCK', mcs_update.RUN_LOCK)
-    monkeypatch.setattr(update_runtime_migration, 'RUN_LOCK', mcs_update.RUN_LOCK)
-    monkeypatch.setattr(mcs_update, "MARKER_PATH",
+    patch_updater(monkeypatch, "MARKER_PATH",
                         str(tmp_path / "data" / "marker"))
-    monkeypatch.setattr(update_lifecycle_context, 'MARKER_PATH', mcs_update.MARKER_PATH)
-    monkeypatch.setattr(update_runtime_migration, 'MARKER_PATH', mcs_update.MARKER_PATH)
-    monkeypatch.setattr(update_services, 'MARKER_PATH', mcs_update.MARKER_PATH)
-    monkeypatch.setattr(mcs_update, "REPORT_PATH",
+    patch_updater(monkeypatch, "REPORT_PATH",
                         str(tmp_path / "data" / "recovery_report.json"))
-    monkeypatch.setattr(update_lifecycle_context, 'REPORT_PATH', mcs_update.REPORT_PATH)
     monkeypatch.setattr(mcs_update, "RESTORE_REPORT_PATH",
                         str(tmp_path / "data" / "restore_report.json"))
     monkeypatch.setattr(update_restore, 'RESTORE_REPORT_PATH', mcs_update.RESTORE_REPORT_PATH)
@@ -142,10 +106,8 @@ def updater(tmp_path, monkeypatch):
     monkeypatch.setattr(update_restore, 'LEDGER', mcs_update.LEDGER)
     monkeypatch.setattr(mcs_update, "BACKUP_DIR",
                         str(tmp_path / "data" / "backups"))
-    monkeypatch.setattr(mcs_update, "MANIFEST_PATH",
+    patch_updater(monkeypatch, "MANIFEST_PATH",
                         str(tmp_path / "data" / "service_manifest.json"))
-    monkeypatch.setattr(update_execution, 'MANIFEST_PATH', mcs_update.MANIFEST_PATH)
-    monkeypatch.setattr(update_lifecycle_context, 'MANIFEST_PATH', mcs_update.MANIFEST_PATH)
     os.makedirs(tmp_path / "data", exist_ok=True)
     return mcs_update
 
@@ -159,14 +121,8 @@ def prepared_run_log(updater, tmp_path, monkeypatch):
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     recovery = tmp_path / "run-log-recovery"
     original_paths = updater._service_paths
-    monkeypatch.setattr(updater, "_service_paths", lambda: replace(
+    patch_updater(monkeypatch, "_service_paths", lambda: replace(
         original_paths(), recovery_dir=str(recovery)))
-    monkeypatch.setattr(update_execution, '_service_paths', updater._service_paths)
-    monkeypatch.setattr(update_lifecycle_context, '_service_paths', updater._service_paths)
-    monkeypatch.setattr(update_planning, '_service_paths', updater._service_paths)
-    monkeypatch.setattr(update_preflight, '_service_paths', updater._service_paths)
-    monkeypatch.setattr(update_recovery, '_service_paths', updater._service_paths)
-    monkeypatch.setattr(update_restore, '_service_paths', updater._service_paths)
     source = updater._RUN_LOG_SOURCE
     assert isinstance(source, bytes) and not updater._RUN_LOG_SOURCE_ERROR
     updater._prepare_run_log()
@@ -225,10 +181,7 @@ def _apply_env(updater, monkeypatch, *, precheck_errors=(),
     monkeypatch.setattr(update_apply, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', mcs_update.restart_agents)
-    monkeypatch.setattr(mcs_update, "_services_reconcile", lambda: None)
-    monkeypatch.setattr(update_recovery, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', mcs_update._services_reconcile)
+    patch_updater(monkeypatch, "_services_reconcile", lambda: None)
     monkeypatch.setattr(mcs_update, "_postcheck", lambda s, e: [])
     monkeypatch.setattr(update_recovery, '_postcheck', mcs_update._postcheck)
     monkeypatch.setattr(update_runtime_migration, '_postcheck', mcs_update._postcheck)
@@ -239,8 +192,7 @@ def _apply_env(updater, monkeypatch, *, precheck_errors=(),
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c, **_: None)
-    monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
+    patch_updater(monkeypatch, "restart_gateway", lambda c, **_: None)
     import local_backup
     monkeypatch.setattr(local_backup, "preupdate_backup",
                         lambda db: str(db) + ".bak")
@@ -276,16 +228,7 @@ def _schema_bump_world(updater, tmp_path, monkeypatch):
     monkeypatch.setattr(update_apply, '_provider_migration_needed', updater._provider_migration_needed)
     monkeypatch.setattr(update_recovery, '_provider_migration_needed', updater._provider_migration_needed)
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(mcs_update, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_services, 'REPO', mcs_update.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     before = _git(repo, "rev-parse", "v1.0.0").stdout.strip()
     after = _git(repo, "rev-list", "-n1", "v1.1.0").stdout.strip()
     live = str(tmp_path / "data" / "ledger.db")   # under DATA — the
@@ -306,10 +249,7 @@ def _schema_bump_world(updater, tmp_path, monkeypatch):
                         lambda: (mcs_update._write_marker(), [])[1])
     monkeypatch.setattr(update_apply, 'quiesce', mcs_update.quiesce)
     monkeypatch.setattr(update_recovery, 'quiesce', mcs_update.quiesce)
-    monkeypatch.setattr(mcs_update, "_services_reconcile", lambda: None)
-    monkeypatch.setattr(update_recovery, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', mcs_update._services_reconcile)
+    patch_updater(monkeypatch, "_services_reconcile", lambda: None)
     monkeypatch.setattr(service_management, 'retire_to_snapshot', lambda m, **_service_kwargs: [])
     monkeypatch.setattr(mcs_update, "_postcheck", lambda s, e: [])
     monkeypatch.setattr(update_recovery, '_postcheck', mcs_update._postcheck)
@@ -321,8 +261,7 @@ def _schema_bump_world(updater, tmp_path, monkeypatch):
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c, **_: None)
-    monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
+    patch_updater(monkeypatch, "restart_gateway", lambda c, **_: None)
     restarts = []
     monkeypatch.setattr(mcs_update, "restart_agents",
                         lambda: restarts.append(1) or [])
