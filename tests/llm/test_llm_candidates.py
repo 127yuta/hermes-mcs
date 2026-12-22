@@ -13,6 +13,16 @@ import llm_switch as sw
 GIB = 1024**3
 
 
+def _mach_o(libraries, search=()):
+    def command(kind, text, head):
+        body = struct.pack("<I", head) + bytes(head - 12) + text.encode() + b"\0"
+        body += bytes(-len(body) % 8)
+        return struct.pack("<2I", kind, len(body) + 8) + body
+    rows = [command(0xC, text, 24) for text in libraries] + [command(0x8000001C, text, 12) for text in search]
+    data = b"".join(rows)
+    return b"\xcf\xfa\xed\xfe" + struct.pack("<7I", 0x0100000C, 0, 2, len(rows), len(data), 0, 0) + data
+
+
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     """現行が元の LaunchAgent で動き、SQ-10 と任意の登録を持つ架空の端末。"""
@@ -31,10 +41,11 @@ def host(tmp_path, monkeypatch):
     def config(name, *paths, **values):
         return file(name, json.dumps({"runtime": {"files": list(paths)}, **values}))
 
-    engine = file("bin/strata")
-    os.chmod(engine, 0o755)
-    llama = file("bin/llama-server")
-    os.chmod(llama, 0o755)
+    engine, llama = file("bin/strata"), file("bin/llama-server")
+    for path in (engine, llama):
+        with open(path, "wb") as stream:
+            stream.write(_mach_o([]))
+        os.chmod(path, 0o755)
     state.command = [llama, "-m", file("qwen.gguf"), "--alias", "Qwen", "--host", "127.0.0.1", "--port", "8080"]
     plist = home / "Library/LaunchAgents" / (sw.LABELS[0] + ".plist")
 
@@ -51,7 +62,7 @@ def host(tmp_path, monkeypatch):
     def register(key, weights=None, **values):
         weights = weights or [file(f"{key}.strata")]
         row = {"id": key, "name": f"架空 {key}", "model": f"Imaginary-{key}", "launch": lc.LAUNCH_STRATA,
-               "engine_builds": [lc._hash([["strata", lc._digest(engine)[-1]]])], "config": config(f"{key}.json", weights[0]),
+               "engine_builds": [lc._build([(engine, lc._digest(engine)[-1])])], "config": config(f"{key}.json", weights[0]),
                "weights": weights, "context": 16384, **values}
         state.rows.append(row)
         save()
@@ -478,20 +489,12 @@ def test_the_files_the_server_holds_open_decide_which_model_is_running(host):
     assert lc.inventory().baseline.notes == ("running_files_unobserved",)
 
 
-def _mach_o(libraries, search=()):
-    def command(kind, text, head):
-        body = struct.pack("<I", head) + bytes(head - 12) + text.encode() + b"\0"
-        body += bytes(-len(body) % 8)
-        return struct.pack("<2I", kind, len(body) + 8) + body
-    rows = [command(0xC, text, 24) for text in libraries] + [command(0x8000001C, text, 12) for text in search]
-    data = b"".join(rows)
-    return b"\xcf\xfa\xed\xfe" + struct.pack("<7I", 0x0100000C, 0, 2, len(rows), len(data), 0, 0) + data
-
-
 def test_an_updated_library_makes_a_different_engine(host):
     library, deeper = host.file("lib/libmodel.dylib"), host.file("lib/libmath.dylib")
     with open(library, "wb") as stream:
         stream.write(_mach_o(["@loader_path/libmath.dylib", "/usr/lib/libSystem.B.dylib"]))
+    with open(deeper, "wb") as stream:
+        stream.write(_mach_o([]))
     with open(host.command[0], "wb") as stream:
         stream.write(_mach_o(["@rpath/libmodel.dylib", "/usr/lib/libc++.1.dylib"], ["@executable_path/../lib"]))
     lc.fingerprint()
@@ -578,3 +581,78 @@ def test_an_existing_entry_with_a_bad_name_stays_visible(host):
     host.profile["profiles"] = []
     host.save()
     assert lc.inventory(baseline=False).candidates[2].reasons == ("catalog_invalid",)
+
+
+def test_an_existing_preset_may_use_files_it_has_no_field_for(host):
+    entry = host.preset("old")
+    template, log = host.file("t.jinja"), host.file("run.log")
+    entry["config"] = host.config("more.json", entry["weights"], entry["draft"], template, log)
+    host.save()
+    lc.fingerprint()
+    old = item("old")
+    host.file("run.log", "grown")
+    assert old.status == "ready" and item("old").identity == old.identity
+    host.file("t.jinja", "replaced")
+    assert outcome("old") == ("recheck", "fingerprint_needed")
+    lc.fingerprint()
+    assert item("old").identity != old.identity
+
+
+@pytest.mark.parametrize("option,form", [("--lora", "{0},{1}"), ("--lora-scaled", "{0}:0.5,{1}:1"),
+                                         ("--control-vector", "{0}")])
+def test_adapter_lists_are_identified_or_refused(host, option, form):
+    first, second = host.file("a.adapter"), host.file("b.adapter")
+    host.command += [option, form.format(first, second)]
+    host.launch_agent(host.command)
+    lc.fingerprint()
+    old = item("qwen")
+    host.file("a.adapter", "replaced")
+    lc.fingerprint()
+    assert old.status == "ready" and item("qwen").identity != old.identity
+    os.unlink(first)
+    assert outcome("qwen") == ("unsupported", "launch_agent_unsupported")
+
+
+def test_a_link_inside_the_configuration_is_checked_against_the_start(host, monkeypatch):
+    entry, link = host.preset("old"), host.models / "cur.strata"
+    link.symlink_to(entry["weights"])
+    entry["config"] = host.config("linked.json", str(link), entry["draft"])
+    host.save()
+    lc.fingerprint()
+    (host.root / "active").write_text(entry["model"])
+    (host.root / "preset").write_text("old")
+    host.args = f"{host.engine} serve --profile {entry['config']} --port 8080"
+    assert lc.inventory().baseline.key == "old"
+    real = os.lstat
+    monkeypatch.setattr(lc.os, "lstat", lambda path, **k: SimpleNamespace(
+        st_mode=real(path).st_mode, st_ctime=real(path).st_ctime + 60) if str(path) == str(link) else real(path, **k))
+    assert lc.inventory().baseline_reason == "baseline_changed"
+
+
+def test_the_engine_build_is_available_before_any_candidate_is_usable(host):
+    os.unlink(host.profile["draft"])
+    assert outcome("inkling") == ("missing", "draft_missing") and lc.engine_build() is None
+    lc.fingerprint([])
+    build = lc.engine_build()
+    host.register("alpha", engine_builds=[build])
+    lc.fingerprint()
+    assert outcome("alpha") == ("ready",)
+
+
+@pytest.mark.parametrize("shown,known", [("/bin/bash {engine} {rest}", True), ("/x/libexec/strata {rest}", True),
+                                         ("/x/libexec/strata serve --profile /other.json --port 8080", False)])
+def test_a_script_that_starts_the_engine_is_noted_and_still_matched(host, shown, known):
+    host.file("bin/strata", "#!/bin/bash\nexec real \"$@\"")
+    entry = host.preset("old")
+    lc.fingerprint()
+    (host.root / "active").write_text(entry["model"])
+    (host.root / "preset").write_text("old")
+    host.args = shown.format(engine=host.engine, rest=f"serve --profile {entry['config']} --port 8080")
+    found = lc.inventory()
+    assert "engine_library_unresolved" in item("old").notes and (found.baseline is not None) is known
+
+
+def test_a_part_loaded_while_running_is_noted(host):
+    lc.fingerprint()
+    host.opened = [host.command[2], host.file("libexec/backend.so")]
+    assert lc.inventory().baseline.notes == ("engine_library_unresolved",)
