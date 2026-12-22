@@ -13,10 +13,13 @@ import mcs_compliance
     ("board", None, "scope=all"),
     ("followups", "scope=facility:3&kinds=urgent,task&cursor=abc", "scope=facility:3;kinds=urgent,task;next_page"),
     ("patients", "filter=waiting,mine&station=%E5%90%88%E6%88%90", "scope=all;filter=waiting,mine;station"),
-    ("homecare.messages", "actor=1&channel=%E5%90%88%E6%88%90&before=9", "scope=all;channel;next_page"),
+    ("homecare.messages", "actor=1&channel=direct&before=9", "scope=all;channel=direct;next_page"),
     ("homecare.tasks", "view=%E5%90%88%E6%88%90&scope=mine", "scope=mine;view=other"),
-    ("homecare.tasks", "actor=1&assignee=3&due_bucket=overdue", "scope=all;view=mine;due_bucket=overdue;assignee=3"),
-    ("homecare.notifications", "actor=1&unread=1&severity=urgent", "scope=all;severity=urgent;unread=1"),
+    ("homecare.tasks", "actor=1&assignee=3&due_bucket=overdue", "scope=all;view=mine;assignee=3;due_bucket=overdue"),
+    ("homecare.notifications", "actor=1&unread=1&severity=urgent", "scope=all;severity=urgent;unread"),
+    ("homecare.tasks", "view=all&assignee=unassigned", "scope=all;view=all;assignee=unassigned"),
+    ("homecare.patients", "status=yamada_hanako&unread=yamada", "scope=all"),
+    ("homecare.pharmacy.cooperation.events.unlinked", "offset=50", "scope=all;next_page"),
     ("requests_all", "status=active&assignee=sato", "scope=all;status=active;assignee"),
 ])
 def test_a_cross_patient_screen_leaves_its_range_and_count(kind, query, channel):
