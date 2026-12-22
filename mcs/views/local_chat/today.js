@@ -589,7 +589,7 @@ async function showRoundScreen(items, labels, actionLabels) {
 }
 
 function elapsedLabel(seconds) {
-  if (!Number.isFinite(seconds) || seconds < 0) return "未取得";
+  if (!Number.isFinite(seconds) || seconds < 0) return acquisitionLabel("not_fetched");
   if (seconds < 60) return "1分未満";
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}分`;
