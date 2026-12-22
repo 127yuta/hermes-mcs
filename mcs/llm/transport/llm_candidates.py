@@ -483,8 +483,10 @@ def _bind(item, store, *, engine, settings, used, files):
         raise _Unfit(RECHECK, "fingerprint_needed")
     values = {path: value for _role, path, value in rows}
     build = _build([(path, value) for role, path, value in rows if role == "engine"])
-    weights = _hash([[value for role, _path, value in rows if role == "weights"],
-                     sorted([role, value] for role, _path, value in rows if role not in ("engine", "weights"))])
+    extras = [[role, value] for role, _path, value in rows if role not in ("engine", "weights")]
+    if item["launch"] == LAUNCH_STRATA:  # Qwen では、引数の順が LoRA の中身と倍率の対応を表す
+        extras.sort()
+    weights = _hash([[value for role, _path, value in rows if role == "weights"], extras])
     config = _hash(_replaced(settings, {text: values[path] for text, path in used.items()}))
     item.update(engine_build=build, weights_identity=weights,
                 identity=_hash([item["launch"], build, config, weights]))

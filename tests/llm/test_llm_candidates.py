@@ -694,3 +694,16 @@ def test_the_order_of_registered_parts_does_not_make_another_entity(host):
     plan = lc.plan(pick("first", "second"))
     assert [row.key for row in plan.order] == ["qwen", "first"]
     assert [row["reason"] for row in plan.excluded] == ["same_entity"]
+
+
+def test_swapping_the_contents_of_scaled_adapters_is_a_different_entity(host):
+    first, second = host.file("a.adapter"), host.file("b.adapter")
+    host.launch_agent([*host.command, "--lora-scaled", f"{first}:0.5,{second}:1"])
+    lc.fingerprint()
+    before = item("qwen")
+    swap = first + ".swap"
+    for source, target in ((first, swap), (second, first), (swap, second)):
+        os.rename(source, target)
+    lc.fingerprint()
+    assert (before.status, item("qwen").status) == ("ready", "ready")
+    assert item("qwen").identity != before.identity
