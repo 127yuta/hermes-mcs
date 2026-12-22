@@ -552,9 +552,9 @@ function patientChoice(person, unified) {
   if (person.status && person.status !== "active" && PATIENT_STATUS[person.status]) notes.append(chip(PATIENT_STATUS[person.status], "muted"));
   if (person.activity) {
     const {latest_at, message_count, waiting} = person.activity;
+    if (waiting !== undefined && waiting !== 0) notes.append(chip(waiting == null ? "確認件数不明" : `確認 ${waiting}件`, "warn"));
     if (latest_at != null) notes.append(chip(`最終投稿 ${shortDate(latest_at)}`, "muted"));
     else if (message_count) notes.append(chip("投稿日時不明", "muted"));
-    if (waiting !== undefined) notes.append(chip(waiting == null ? "確認件数不明" : `確認 ${waiting}件`, waiting ? "warn" : "muted"));
   }
   const action = el("span", hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報",
     "patient-go", icon("chevron"));

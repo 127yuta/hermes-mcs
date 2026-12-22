@@ -128,6 +128,10 @@ async function checkPatientDirectory() {
   assert.match(content(visible()[3]), /MCS ID 104[\s\S]*患者情報/);
   assert.equal(list.querySelectorAll(".patient-room").length, 0, "no room shortcut on a directory row");
   assert.ok(visible().every(button => content(button).includes("患者情報")));
+  const activity = waiting => content(sandbox.patientChoice({...rows[0], activity: {latest_at: 1793664600, waiting}}, true));
+  assert.doesNotMatch(activity(0), /確認 0件/);
+  assert.match(activity(null), /確認件数不明[\s\S]*最終投稿/);
+  assert.match(activity(2), /確認 2件[\s\S]*最終投稿/);
   const select = filters.querySelector("select"), tabs = filters.querySelectorAll("button");
   const preview = (q, isComposing = false) => {search.value = q; return search.oninput({isComposing});};
   const ids = () => visible().map(b => b.dataset.patient);
@@ -163,6 +167,16 @@ async function checkPatientDirectory() {
     second.getBoundingClientRect = () => ({top: 620, bottom: 680, height: 60});
     const sidebar = byId("sidebar"), filters = byId("patient-filters");
     const layout = [sidebar.scrollHeight, sidebar.clientHeight, sidebar.scrollTop, filters.open];
+    filters.open = true;
+    const summary = document.createElement("summary");
+    filters.append(summary);
+    const escape = {key: "Escape", preventDefault() {}, stopPropagation() {}};
+    filters.listeners.keydown({...escape, isComposing: true});
+    assert.equal(filters.open, true);
+    filters.listeners.keydown(escape);
+    assert.equal(filters.open, false);
+    assert.equal(document.activeElement, summary);
+    summary.remove(); second.focus();
     filters.open = true;
     sidebar.scrollHeight = 560; sidebar.clientHeight = 390;
     sidebar.scrollTop = 0;

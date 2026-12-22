@@ -595,7 +595,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory .patient-browser { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; }
   .directory .patient-filters:not([open]) { justify-self: end; }
   .directory .directory-actions { justify-content: start; }
-  .directory-filter { grid-column: 2; justify-content: end; }
+  .directory-filter { grid-column: 2; justify-content: end; flex-wrap: nowrap; }
+  .directory-filter:not(:empty)::before { flex: none; }
   .directory-filter select { display: block; min-width: 0; width: min(100%, 14rem); font-size: 1rem; }
   .directory-filter .directory-choice, .directory-actions .long-action { display: none; }
   .directory-actions .short-action { display: inline; }
@@ -608,9 +609,13 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 @container patient-directory (max-width: 42rem) {
   .directory .patient-browser { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; }
   .directory .patient-filters:not([open]) { justify-self: start; }
-  .directory .patient-filters summary { padding-inline: 0; gap: 4px; }
+  .directory .patient-filters summary { padding-inline: 8px; gap: 4px; }
   .directory .directory-actions, .directory .patient-filters[open] + .directory-actions { grid-column: 1 / -1; grid-row: auto; }
   .directory-filter { grid-column: 2; grid-row: 2; min-width: 0; }
+  .directory-filter select { flex: 1; width: 100%; }
+  .directory .patient-browser:has(.directory-filter:not(:empty)):has(.patient-filters:not([open])) {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
   .directory:has(.patient-filters[open]) .directory-filter { grid-column: 1 / -1; grid-row: auto; }
   .directory .directory-count { grid-row: 2; }
   .directory:has(.patient-filters[open]) .directory-count { grid-row: auto; }
@@ -628,6 +633,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory-actions .button { padding-inline: 5px; }
   .directory .directory-actions .icon { display: none; }
   .directory-filter select { padding-inline: 4px; }
+  .directory-filter:not(:empty)::before { display: none; }
+  .directory .patient-filters:not([open]) summary { padding-inline: 5px; }
 }
 @container patient-directory (min-width: 18.5rem) and (max-width: 42rem) {
   /* Keep the search box sticky. A visible second selector or partial-ID
@@ -637,7 +644,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
       :is(#patient-form, .directory-actions) {
     grid-column: 1;
   }
-  .directory .patient-filters:not([open]) { justify-self: end; }
+  .directory #directory-tools:has(.directory-filter:empty) .patient-filters:not([open]) { justify-self: end; }
   .directory .patient-filters:not([open]) .filter-label > span {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
@@ -1389,6 +1396,11 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0;
 }
 .facility-tools { justify-content: space-between; margin-block: 6px 12px; }
+.facility-results { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; margin-block: 6px; }
+.facility-results .text-button { margin-inline-start: auto; }
+.facility-count-problem:empty { display: none; }
+.facility-heading:focus-visible { outline-offset: -3px; }
+.facility-name, .facility-address, .facility-counts { overflow-wrap: anywhere; }
 .facility-tools > h4 { margin: 0; }
 .facility-tools + .hc-quiet { margin-block: 6px; }
 .card.facility-card { padding: 0; }

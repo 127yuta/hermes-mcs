@@ -802,6 +802,51 @@ async function checkFacilityBoard() {
   await tick();
   assert.deepEqual(names(), ["見本ホーム", "見本の里", "合成荘", "終了ホーム"]);
   assert.equal(run("hc.facilitySort"), "waiting");
+  {
+    const directory = page.querySelector(".facility-directory");
+    const search = directory.querySelector(".facility-tools").querySelector("input");
+    const results = directory.querySelector(".facility-results"), reset = results.querySelector("button");
+    const filter = value => {search.value = value; search.oninput();};
+    const arrow = (key, extra = {}) => {
+      let handled = false;
+      directory.listeners.keydown({target: document.activeElement, key, preventDefault() {handled = true;}, ...extra});
+      return handled;
+    };
+    const [home, village, , ended] = directory.querySelectorAll(".facility-heading");
+    filter("ホーム");
+    assert.match(content(results), /2 \/ 4施設が該当/);
+    assert.doesNotMatch(content(results), /編集中/);
+    search.focus();
+    assert.equal(arrow("ArrowDown", {keyCode: 229}), false);
+    assert.equal(arrow("ArrowDown", {shiftKey: true}), false);
+    assert.ok(arrow("ArrowDown"));
+    assert.equal(document.activeElement, home);
+    assert.ok(arrow("ArrowDown"));
+    assert.equal(document.activeElement, ended);
+    assert.ok(!ended.parentNode.open, "focus alone does not open an ended facility");
+    assert.ok(arrow("ArrowUp"));
+    assert.equal(document.activeElement, home);
+    assert.ok(arrow("ArrowUp"));
+    assert.equal(document.activeElement, search);
+    filter("見本の里");
+    assert.ok(arrow("ArrowDown"));
+    assert.equal(document.activeElement, village, "hidden rows are skipped at the head too");
+    const editor = new Element("input");
+    home.parentNode.append(editor);
+    sandbox.trackEditor(editor, true, "合成の編集");
+    filter("該当なし");
+    assert.match(content(results), /0 \/ 4施設が該当（ほかに編集中の1施設を表示）/);
+    assert.equal(home.parentNode.hidden, false);
+    sandbox.trackEditor(editor, false);
+    editor.remove();
+    filter("該当なし");
+    assert.match(content(results), /該当する施設はありません/);
+    reset.onclick();
+    assert.equal(search.value, "");
+    assert.equal(document.activeElement, search);
+    assert.equal(reset.hidden, true);
+    assert.ok(directory.querySelectorAll(".facility-card").every(card => !card.hidden));
+  }
   // Arriving by the navigation while that chart was shown: the facility and panel open again, but neither the
   // scroll nor the focus comes back.
   run('hc.facilityView.back = {facility_id: 2, patient_id: 11, scroll: 480}');
@@ -814,6 +859,44 @@ async function checkFacilityBoard() {
   assert.equal(document.activeElement, null, "nor the focus on the resident");
   assert.deepEqual(page.querySelectorAll(".facility-card").filter(node => node.open).map(node => node.querySelector("strong").textContent), ["見本ホーム"]);
   assert.equal(run("hc.facilityView.back"), null);
+  // A failed aggregate never turns into zero. Retry that read alone without dropping text or edits.
+  {
+    const before = sandbox.api;
+    let attempts = 0, directoryReads = 0;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/facilities") directoryReads++;
+      if (kind !== "facility-board" || params?.facility) return before(kind, params);
+      if (++attempts === 1) throw new Error("合成の失敗");
+      if (attempts === 2) return {items: [null]};
+      return counted;
+    };
+    await run("showFacilities()"); await tick();
+    const search = page.querySelector(".facility-tools").querySelector("input");
+    const problem = page.querySelector(".facility-count-problem"), retry = problem.querySelector("button");
+    assert.match(content(problem), /施設ごとの確認項目を取得できません/);
+    assert.match(content(page.querySelector(".facility-heading")), /確認項目 未取得/);
+    search.value = "見本"; search.oninput();
+    const editor = new Element("input");
+    page.querySelector(".facility-card").append(editor);
+    sandbox.trackEditor(editor, true, "合成の編集");
+    run('hc.scope = "mine"');
+    await retry.onclick();
+    assert.equal(attempts, 1, "the old directory cannot issue a read under a new scope");
+    run('hc.scope = "all"');
+    retry.focus(); await retry.onclick();
+    assert.equal(problem.querySelector("button"), retry, "an invalid response can be retried");
+    await retry.onclick();
+    assert.equal(directoryReads, 1);
+    assert.equal(attempts, 3);
+    assert.equal(problem.children.length, 0);
+    assert.equal(document.activeElement, page.querySelector(".facility-results").firstElementChild);
+    assert.equal(search.value, "見本");
+    assert.ok(page.contains(editor));
+    assert.equal(page.querySelectorAll(".facility-tools").length, 1);
+    assert.match(content(page.querySelector(".facility-heading")), /確認項目あり 2人（5件）/);
+    sandbox.trackEditor(editor, false);
+    sandbox.api = before;
+  }
   await run('showFacilities(2, "people")');
   await tick();
   const placement = page.querySelector(".facility-residents");

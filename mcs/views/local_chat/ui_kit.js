@@ -110,14 +110,29 @@ function boardTools(label, ...controls) {
   const toggle = el("summary", null, "button", icon("filter"), el("span", label),
     el("span", "適用中", "board-tools-state", {hidden: true}), icon("chevron"));
   const tools = el("details", null, "board-options", toggle, el("div", null, "board-tools-content", controls));
+  bindFilterEscape(tools);
+  return tools;
+}
+function bindFilterEscape(tools) {
   tools.addEventListener("keydown", event => {
-    if (!tools.open || event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+    if (!tools.open || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
     event.preventDefault();
     event.stopPropagation();
     tools.open = false;
-    toggle.focus();
+    tools.querySelector("summary").focus();
   });
-  return tools;
+}
+// Move focus only. The directory decides which rows are visible and safe to visit.
+function bindDirectoryArrows(host, next) {
+  host.addEventListener("keydown", event => {
+    if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = next(event.target, event.key === "ArrowDown");
+    if (!target) return;
+    event.preventDefault();
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: "nearest", inline: "nearest"});
+  });
 }
 function setBoardToolsActive(tools, active) {
   tools.querySelector(".board-tools-state").hidden = !active;

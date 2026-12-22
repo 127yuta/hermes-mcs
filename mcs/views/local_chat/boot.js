@@ -312,24 +312,17 @@ const livePatientSearch = bindDebouncedSearch($("patient-search"),
   () => listedQuery != null && samePatientQuery(listedQuery) ? listedQuery : null,
   () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : loadHcPatients({searchMode: "input"}),
   {delay: 120, enabled: remotePatientPreview});
-// Arrow keys move focus only. Opening a record still takes a separate click or Enter.
-$("patient-browser").addEventListener("keydown", event => {
-  if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-      livePatientSearch.composing() || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const list = $("patients"), search = $("patient-search"), down = event.key === "ArrowDown";
-  if (list.getAttribute("aria-busy") || (document.body.dataset.listKind === "mcs" &&
+bindFilterEscape($("patient-filters"));
+bindDirectoryArrows($("patient-browser"), (current, down) => {
+  const list = $("patients"), search = $("patient-search");
+  if (livePatientSearch.composing() || list.getAttribute("aria-busy") || (document.body.dataset.listKind === "mcs" &&
       (listedQuery == null || !samePatientQuery(listedQuery)))) return;
-  let target;
-  if (event.target === search && down) target = list.querySelector(".patient");
-  else if (list.contains(event.target) && event.target.matches(".patient")) {
-    const row = down ? event.target.nextElementSibling : event.target.previousElementSibling;
-    if (row?.matches(".patient")) target = row;
-    else if (!down) target = search;
+  if (current === search && down) return list.querySelector(".patient");
+  if (list.contains(current) && current.matches(".patient")) {
+    const row = down ? current.nextElementSibling : current.previousElementSibling;
+    if (row?.matches(".patient")) return row;
+    if (!down) return search;
   }
-  if (!target) return;
-  event.preventDefault();
-  target.focus({preventScroll: true});
-  target.scrollIntoView({block: "nearest", inline: "nearest"});
 });
 $("partial-id").onchange = () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : previewPatientSearch();
 $("patient-form").onsubmit = event => {

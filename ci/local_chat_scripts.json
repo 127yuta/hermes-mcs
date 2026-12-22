@@ -66,6 +66,8 @@
     "batchStep",
     "batchTimes",
     "bindDebouncedSearch",
+    "bindDirectoryArrows",
+    "bindFilterEscape",
     "bindReadButton",
     "boardTools",
     "captureTabStripFocus",
@@ -699,6 +701,8 @@
     "ui_kit.js": [
      "$",
      "bindDebouncedSearch",
+     "bindDirectoryArrows",
+     "bindFilterEscape",
      "el",
      "helpSequence",
      "icon"
@@ -751,7 +755,9 @@
    "needs_at_load": {
     "ui_kit.js": [
      "$",
-     "bindDebouncedSearch"
+     "bindDebouncedSearch",
+     "bindDirectoryArrows",
+     "bindFilterEscape"
     ],
     "app.js": [
      "closeDetailByReader",
@@ -1619,6 +1625,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDirectoryArrows",
      "boardTools",
      "chip",
      "el",
@@ -1659,6 +1666,9 @@
     "schedule.js": [
      "absentLabel",
      "residentNamer"
+    ],
+    "resident_session.js": [
+     "closingSession"
     ],
     "homecare.js": [
      "adder",
