@@ -605,6 +605,8 @@ def test_a_failure_of_a_source_nobody_reads_never_reads_the_active_model(runtime
     receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
     assert (receipt["outcome"], receipt["error"]) == ("rejected", "nothing_to_release"), receipt
     assert _rows(led) == before
+
+
 def test_a_row_holding_nothing_never_reaches_the_source_lookup(runtime, monkeypatch):
     """Rows with nothing to release are excluded before the original-source check, as the status
     aggregator does it: even a malformed source key is not counted as unreadable, and the preview
