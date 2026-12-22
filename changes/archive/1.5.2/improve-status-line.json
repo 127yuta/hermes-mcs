@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "処理状況の帯の読取りを減らし、短縮要約の作り直しを優先",
+  "summary": "画面上部の処理状況は、終わっていない処理だけを読みます。表示は変わりません。文字数の都合で短縮した要約の作り直しでは、すでに新しい要約がある投稿を優先の枠に入れず、まだ短縮のままの投稿を先に作り直します。",
+  "upgrade": "追加操作は不要です。作り直しの件数の上限、使うモデル、予算は変わりません。",
+  "details": [
+    "「システムの状態」など、終わった件数を表示する画面は、これまでどおり数える。",
+    "新しい要約がある投稿は優先の枠から外れるだけで、通常の再処理の対象には残る。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/views/operational_progress.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/semantic/semantic_reprocess.py"
+  ]
+}
