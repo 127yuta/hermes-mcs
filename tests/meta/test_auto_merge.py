@@ -518,6 +518,58 @@ def test_missing_annotation_test_unknown_and_arbitrary_text_never_retry(change):
     assert not allowed
 
 
+UNACQUIRED = {"annotation_level": "failure", "path": ".github",
+              "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+QUEUE_NOTICE = {"annotation_level": "notice", "path": ".github",
+                "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."}
+
+
+def unacquired_runner_fixture():
+    """The shape GitHub returned on 2026-12-22: the slice is cancelled without a step, its gate fails."""
+    return [
+        {"id": 1, "check_run_url": "https://api.github.com/repos/owner/repo/check-runs/301", "name": "pytest-macos (1)",
+         "status": "completed", "conclusion": "cancelled", "steps": []},
+        {"id": 2, "check_run_id": 302, "name": "pytest-macos (2)", "status": "completed", "conclusion": "success"},
+        {"id": 3, "check_run_id": 303, "name": "macos", "status": "completed", "conclusion": "failure",
+         "steps": [{"name": "gate", "conclusion": "failure"}]},
+        {"id": 4, "check_run_id": 304, "name": "lint-test", "status": "completed", "conclusion": "success"},
+    ], {301: [UNACQUIRED, QUEUE_NOTICE], 303: []}
+
+
+def test_a_job_no_runner_picked_up_is_retried_once():
+    jobs, annotations = unacquired_runner_fixture()
+    api, _, _ = run_fixture(jobs=jobs, annotations=annotations)
+    result = run_controller(api, REPO, DEFAULT_BRANCH, automation_enabled=True, auto_merge_enabled=False,
+                            allow_retry=True, source_run_id=RUN_ID, source_head=HEAD)
+    assert result["results"][0]["action"] == "retried"
+    assert len(retry_mutations(api)) == 1
+
+
+@pytest.mark.parametrize("change", [
+    "superseded", "both_reasons", "other_path", "no_annotation", "had_started", "gate_cancelled", "test_failure", "unknown_job",
+])
+def test_any_other_cancellation_is_not_retried(change):
+    jobs, annotations = unacquired_runner_fixture()
+    superseded = {**UNACQUIRED, "message": "Canceling since a higher priority waiting request for ci-refs/pull/1/merge exists"}
+    if change == "superseded":
+        annotations[301] = [superseded, QUEUE_NOTICE]
+    elif change == "both_reasons":
+        annotations[301] = [UNACQUIRED, superseded]
+    elif change == "other_path":
+        annotations[301] = [{**UNACQUIRED, "path": "tests/x.py"}]
+    elif change == "no_annotation":
+        annotations[301] = []
+    elif change == "had_started":
+        jobs[0]["steps"] = [{"name": "Set up job", "conclusion": "success"}]
+    elif change == "gate_cancelled":
+        jobs[2].update(conclusion="cancelled", steps=[])
+    elif change == "test_failure":
+        jobs[1].update(conclusion="failure", steps=[{"name": "Run pytest", "conclusion": "failure"}])
+    else:
+        jobs[0]["name"] = "unlisted"
+    assert not retry_classification(jobs, annotations)[0]
+
+
 def run_fixture(*, pr=None, run_attempt=1, conclusion="failure", jobs=None, annotations=None):
     api = StubAPI()
     pr = make_pr() if pr is None else pr
