@@ -841,6 +841,7 @@
     ],
     "app.js": [
      "INITIAL_SNAPSHOT_NOTE",
+     "acquisitionLabel",
      "api",
      "channelIds",
      "currentChannel",
