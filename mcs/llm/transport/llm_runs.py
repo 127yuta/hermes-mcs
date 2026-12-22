@@ -75,18 +75,20 @@ DECISIONS = {
     "none": "推薦なし",
     "review": "要確認",
 }
-DECISION_REASONS = {
-    "baseline_not_eligible": "現行のモデルが基準を満たさないため、差を出していません",
-    "baseline_review_pending": "現行のモデルに、人が確認する項目が残っています",
-    "baseline_time_missing": "現行のモデルの処理時間に欠測があり、順位を付けられません",
-    "candidate_review_pending": "候補に、人が確認する項目が残っています",
-    "candidate_unranked": "基準を満たした候補はありますが、測定の条件がそろわず、順位を付けられません",
-    "current_fastest": "基準を満たした候補より、現行のモデルの処理時間が短いためです",
-    "faster_with_quality": "基準を満たし、同じ入力の処理時間が現行のモデルより短いためです",
-    "no_eligible_candidate": "基準を満たした候補がありません",
-    "no_eligible_model": "現行のモデルも候補も、基準を満たしていません",
-    "within_margin": "基準を満たし、同じ入力の処理時間の差が5%以内です",
+_DECISION_TEXT = {
+    "baseline_not_eligible": ("review", "現行のモデルが基準を満たさないため、差を出していません"),
+    "baseline_review_pending": ("review", "現行のモデルに、人が確認する項目が残っています"),
+    "baseline_time_missing": ("review", "現行のモデルの処理時間に欠測があり、順位を付けられません"),
+    "candidate_review_pending": ("review", "候補に、人が確認する項目が残っています"),
+    "candidate_unranked": ("review", "基準を満たした候補はありますが、測定の条件がそろわず、順位を付けられません"),
+    "current_fastest": ("keep", "基準を満たした候補より、現行のモデルの処理時間が短いためです"),
+    "faster_with_quality": ("recommend", "基準を満たし、同じ入力の処理時間が現行のモデルより短いためです"),
+    "no_eligible_candidate": ("none", "基準を満たした候補がありません"),
+    "no_eligible_model": ("none", "現行のモデルも候補も、基準を満たしていません"),
+    "within_margin": ("equal", "基準を満たし、同じ入力の処理時間の差が5%以内です"),
 }
+DECISION_FOR = {key: kind for key, (kind, _) in _DECISION_TEXT.items()}
+DECISION_REASONS = {key: text for key, (_, text) in _DECISION_TEXT.items()}
 # Why a model is not recommended, or not ranked, for a task.
 MODEL_REASONS = {
     "attempts_unpaired": "現行のモデルと測定した件数がそろっていません",
@@ -323,14 +325,31 @@ def _published(place):
     return kinds[0] if kinds else None
 
 
-def _valid_decision(row, count, *, history=False):
-    if not isinstance(row, dict) or row.get("decision") not in DECISIONS or row.get("reason") not in DECISION_REASONS:
+def _valid_decision(row, models, task, *, history=False):
+    if (not isinstance(row, dict) or row.get("decision") not in DECISIONS
+            or DECISION_FOR.get(row.get("reason")) != row["decision"]):
         return False
     for name in (("positions",) if history else ("positions", "pending")):
         positions = row.get(name)
-        if not isinstance(positions, list) or not all(type(pos) is int and 0 < pos < count for pos in positions):
+        if (not isinstance(positions, list) or not all(type(pos) is int and 0 < pos < len(models) for pos in positions)
+                or len(set(positions)) != len(positions)):
             return False
-    return bool(row["positions"]) == (row["decision"] in ("recommend", "equal"))
+    if bool(row["positions"]) != (row["decision"] in ("recommend", "equal")):
+        return False
+    if not history:
+        pending = [i for i, model in enumerate(models) if i and model["tasks"][task]["state"] == "review"]
+        if row["pending"] != pending:
+            return False
+    if row["decision"] in ("recommend", "equal", "keep"):
+        for pos in (0, *row["positions"]):
+            model = models[pos]
+            if history and not {"tasks", "critical", "status"} & model.keys():
+                continue    # older summaries only named the models
+            state = model["tasks"][task]
+            if (model["status"] != "measured" or type(model["critical"]) is not int or model["critical"] != 0
+                    or (state if history else state["state"]) != "eligible"):
+                return False
+    return True
 
 
 def valid_history(row):
@@ -338,10 +357,12 @@ def valid_history(row):
     try:
         return (isinstance(row["run"], str) and _RUN.fullmatch(row["run"]) is not None
                 and type(row["recorded"]) is int and isinstance(row["models"], list) and bool(row["models"])
-                and all(model["position"] == i and isinstance(model["name"], str)
+                and all(isinstance(model, dict) and type(model["position"]) is int
+                        and model["position"] == i and isinstance(model["name"], str)
                         for i, model in enumerate(row["models"]))
                 and isinstance(row["decisions"], dict) and bool(row["decisions"])
-                and all(_valid_decision(decision, len(row["models"]), history=True) for decision in row["decisions"].values()))
+                and all(_valid_decision(decision, row["models"], task, history=True)
+                        for task, decision in row["decisions"].items()))
     except (KeyError, TypeError, IndexError):
         return False
 
@@ -357,6 +378,8 @@ def _valid_model(row, position):
             and isinstance(row["times"]["all"], dict) and {"median", "p95"} <= row["times"]["all"].keys()
             and row["tasks"].keys() == TASKS.keys()
             and all(isinstance(task["reasons"], list) and task["state"] in ("eligible", "ineligible", "unranked", "review")
+                    and (task["state"] != "eligible" or row["identity"] and not task["reasons"]
+                         and task["invalid"] == task["review"] == 0)
                     for task in row["tasks"].values()))
 
 
@@ -372,7 +395,7 @@ def _valid_report(data, run, kind):
             return data["decisions"] is None
         return (kind == "result" and data["outcome"] == "completed" and data["restored"] is True
                 and isinstance(data["decisions"], dict) and data["decisions"].keys() == TASKS.keys()
-                and all(_valid_decision(row, len(data["models"])) for row in data["decisions"].values()))
+                and all(_valid_decision(row, data["models"], task) for task, row in data["decisions"].items()))
     except (KeyError, TypeError, IndexError):
         return False
 

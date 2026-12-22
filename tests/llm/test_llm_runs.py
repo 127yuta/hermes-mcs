@@ -251,6 +251,14 @@ def test_the_number_of_runs_is_limited(mac, run, monkeypatch):
     lambda row: row.update(recorded=None), lambda row: row.update(models=[]),
     lambda row: row["models"][0].pop("identity"), lambda row: row["models"][1].update(tasks={}),
     lambda row: row.update(decisions=None), lambda row: row["decisions"]["extraction"].update(positions=[7]),
+    lambda row: row["decisions"]["extraction"].update(positions=[1, 1]),
+    lambda row: row["decisions"]["extraction"].update(pending=[1]),
+    lambda row: row["decisions"]["extraction"].update(reason="faster_with_quality"),
+    lambda row: row["models"][0].update(critical=1), lambda row: row["models"][1].update(critical=1),
+    lambda row: row["models"][1].update(status="failed"),
+    lambda row: row["models"][1]["tasks"]["extraction"].update(state="ineligible"),
+    lambda row: row["models"][1]["tasks"]["extraction"].update(reasons=["review_pending"]),
+    lambda row: row["models"][1]["tasks"]["extraction"].update(invalid=1),
     lambda row: row.update(restored=False), lambda row: row.update(scoring={"key": None}),
 ])
 def test_cleanup_leaves_unknown_folders_unreadable_plans_and_damaged_reports_alone(mac, run, monkeypatch, damage):

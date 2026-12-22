@@ -345,8 +345,9 @@ def _difference(base, other, task):
             "worse": sum(step < 0 for step in moved), "better": sum(step > 0 for step in moved)}
 
 
-def _decided(decision, reason, positions=(), **more):
-    return {"decision": decision, "reason": reason, "positions": list(positions), "attempts": 0, "ranking": [], **more}
+def _decided(reason, positions=(), **more):
+    return {"decision": llm_runs.DECISION_FOR[reason], "reason": reason, "positions": list(positions),
+            "attempts": 0, "ranking": [], **more}
 
 
 def _decide(task, models):
@@ -356,21 +357,21 @@ def _decide(task, models):
     waiting = {"pending": positions["review"]}
     if rows[0]["state"] != "eligible":
         if rows[0]["state"] in ("review", "unranked"):
-            return _decided("review", "baseline_review_pending" if rows[0]["state"] == "review" else
+            return _decided("baseline_review_pending" if rows[0]["state"] == "review" else
                             "baseline_time_missing", **waiting)
         if any(positions.values()):
-            return _decided("review", "baseline_not_eligible", **waiting)
-        return _decided("none", "no_eligible_model", **waiting)
+            return _decided("baseline_not_eligible", **waiting)
+        return _decided("no_eligible_model", **waiting)
     chosen = [0, *positions["eligible"]]
     if len(chosen) == 1:
         if positions["review"]:
-            return _decided("review", "candidate_review_pending", **waiting)
+            return _decided("candidate_review_pending", **waiting)
         if positions["unranked"]:
-            return _decided("review", "candidate_unranked", **waiting)
-        return _decided("none", "no_eligible_candidate", **waiting)
+            return _decided("candidate_unranked", **waiting)
+        return _decided("no_eligible_candidate", **waiting)
     common = set.intersection(*(_completed(models[index], task) for index in chosen))
     if not common:
-        return _decided("review", "candidate_unranked", **waiting)
+        return _decided("candidate_unranked", **waiting)
     totals = {index: _total(models[index], common) for index in chosen}
     base, margin = totals[0], RULES["equal_margin"]
     others = [totals[index] for index in chosen[1:]]
@@ -380,11 +381,11 @@ def _decide(task, models):
     faster = [row["position"] for row in ranking if row["position"] and row["seconds"] < base * (1 - margin)
               and row["seconds"] <= best * (1 + margin)]
     if faster:
-        return _decided("recommend", "faster_with_quality", faster, **more)
+        return _decided("faster_with_quality", faster, **more)
     equal = [row["position"] for row in ranking if row["position"] and row["seconds"] <= base * (1 + margin)]
     if equal:
-        return _decided("equal", "within_margin", equal, **more)
-    return _decided("keep", "current_fastest", **more)
+        return _decided("within_margin", equal, **more)
+    return _decided("current_fastest", **more)
 
 
 def _rank(models):

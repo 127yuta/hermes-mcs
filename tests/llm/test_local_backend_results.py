@@ -315,6 +315,17 @@ def test_no_answer_case_or_path_is_in_the_report_or_the_history():
     assert report["models"][1]["name"] == "架空 b"
 
 
+def test_history_rejects_a_recommendation_that_contradicts_the_recorded_quality():
+    entry = results.history(conclude(Model("a"), Model("b", 1.0)))
+    assert llm_runs.valid_history(entry)
+    model = entry["models"][1]
+    model["critical"] = 1
+    assert not llm_runs.valid_history(entry)
+    model["critical"] = 0
+    model["tasks"]["extraction"] = "ineligible"
+    assert not llm_runs.valid_history(entry)
+
+
 def test_every_code_has_a_text():
     base = {"decision", "reason"}
     found = {row[key] for models in (
