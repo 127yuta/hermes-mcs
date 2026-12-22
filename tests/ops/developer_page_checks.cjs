@@ -172,6 +172,52 @@ const checks = {
     assert.equal(page.$("enroll").hidden, false);
     assert.equal(page.$("work").hidden, true);
   },
+  async "a new session never inherits a confirmation or its agreement"() {
+    const page = await open({update: [200, state({undo: UNDO})]});
+    page.$("agreed-with").value = "合成の担当者";
+    page.$("agreed-on").value = "2026-12-01";
+    page.$("undo-reason").value = "合成の理由";
+    page.$("undo-understood").checked = page.$("undo-loss-understood").checked = true;
+    page.answers[`${UPDATE}/preview`] = [200, {payload: {cmd: "ops.update_schedule", tag: "v1.6.0",
+      start: "now", not_after: 1, reason: "導入先の了承: 合成の担当者"}, payload_hash: "h"}];
+    await page.press("plan", "submit");
+    assert.equal(page.$("confirm").hidden, false);
+    page.answers[SESSION] = [200, SIGNED_OUT];
+    await page.answer([403], 60);
+    assert.equal(page.$("confirm-rows").children.length, 0);
+    for (const id of ["agreed-with", "agreed-on", "undo-reason"]) assert.equal(page.$(id).value, "");
+    for (const id of ["undo-understood", "undo-loss-understood"]) assert.equal(page.$(id).checked, false);
+    page.answers[SESSION] = [200, SIGNED_IN];
+    page.answers["api/developer/enroll"] = [200, {ok: true}];
+    page.answers[UPDATE] = [200, state({undo: UNDO})];
+    await page.press("form", "submit");
+    assert.equal(page.$("confirm").hidden, true);
+    assert.equal(page.$("plan").hidden, false);
+  },
+  async "signing out discards a late approval and needs no further read to hide the page"() {
+    const page = await open();
+    let late;
+    page.answers[`${UPDATE}/preview`] = new Promise(done => { late = done; });
+    await page.press("plan", "submit");
+    page.answers["api/developer/signout"] = [200, {ok: true}];
+    page.answers[SESSION] = [502];
+    await page.press("signout");
+    assert.equal(page.$("work").hidden, true);
+    late([200, {payload: {cmd: "ops.update_schedule", tag: "v1.6.0", start: "now", not_after: 1, reason: "合成"}}]);
+    await flush();
+    assert.equal(page.$("confirm-rows").children.length, 0);
+    assert.equal(page.$("confirm").hidden, true);
+    assert.equal(page.timers.size, 0);
+  },
+  async "the management page closes when registration is removed"() {
+    const page = await open();
+    page.$("agreed-with").value = "合成の担当者";
+    await page.answer([403, {error: "developer_not_registered"}], 60);
+    assert.equal(page.$("work").hidden, true);
+    assert.equal(page.$("agreed-with").value, "");
+    assert.match(page.failed(), /開発者として登録されていません/);
+    assert.equal(page.timers.size, 0);
+  },
   async "an ended session shows the registration"() {
     const page = await open();
     page.answers[SESSION] = [200, SIGNED_OUT];

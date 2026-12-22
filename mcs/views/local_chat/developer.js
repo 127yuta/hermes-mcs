@@ -73,7 +73,7 @@ const ROLLBACK = {
 const RESTARTS = {gateway: "チャットの窓口", lineworks_adapter: "LINE WORKS の接続", local_chat: "ケアボード"};
 let csrf = "", situation = null, draft = null, pending = null, timer = null, lost = false, leaving = null;
 // turn: only the newest read may change the page. reread: the session was asked again after a bare 403.
-let turn = 0, reread = false;
+let turn = 0, reread = false, sessionTurn = 0;
 
 const canUndo = undo => ["program", "homecare"].includes(undo?.reach);
 // 患者名と内容は出さず、件数と期間だけを示す。
@@ -88,6 +88,7 @@ function problem(text) {
 }
 
 async function call(path, body) {
+  const started = sessionTurn;
   const options = {method: body ? "POST" : "GET", mode: "cors", redirect: "error", credentials: "same-origin",
     cache: "no-store", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(30000)};
   if (body) {
@@ -96,6 +97,7 @@ async function call(path, body) {
   }
   const response = await fetch(path, options);
   const text = await response.text().catch(() => "");
+  if (started !== sessionTurn) throw Error("session ended");
   let data = {};
   try {
     data = JSON.parse(text);
@@ -106,9 +108,33 @@ async function call(path, body) {
 
 const explain = error => BLOCKED[error.code]?.filter(Boolean).join("。") || PROBLEMS[error.code] || "確認できませんでした。Tailscaleの接続を確かめて、画面を開き直してください。";
 
-function show(session) {
+function clearWork() {
   clearTimeout(timer);
   turn += 1;
+  sessionTurn += 1;
+  csrf = "";
+  $("work").hidden = true;
+  situation = draft = pending = leaving = null;
+  for (const id of ["situation", "release", "confirm-rows"]) $(id).replaceChildren();
+  for (const id of ["version", "who", "undo-lead", "undo-loss-count"]) $(id).textContent = "";
+  for (const id of ["agreed-with", "agreed-on", "undo-reason"]) $(id).value = "";
+  for (const id of ["undo-understood", "undo-loss-understood"]) $(id).checked = false;
+  $("plan").elements.start.value = "morning";
+  $("undo").open = false;
+  for (const id of ["plan", "undo", "confirm"]) $(id).hidden = true;
+  problem("");
+}
+
+function closeIfRemoved(error) {
+  if (error.status === 403 && error.code === "developer_not_registered") clearWork();
+}
+
+function show(session) {
+  if (!session.signed_in) clearWork();
+  else {
+    clearTimeout(timer);
+    turn += 1;
+  }
   csrf = session.csrf || "";
   lost = false;
   $("notice").hidden = true;
@@ -129,11 +155,14 @@ function show(session) {
 const load = async () => show(await call("api/developer/session"));
 
 async function act(button, work) {
+  const started = sessionTurn;
   button.disabled = true;
   problem("");
   try {
     await work();
   } catch (error) {
+    if (started !== sessionTurn) return;
+    closeIfRemoved(error);
     $("notice").hidden = true;
     problem(explain(error));
     if (error.status === 409) await refresh();      // the page was showing an older state
@@ -283,6 +312,7 @@ async function unread(error, asked) {
     timer = setTimeout(refresh, 5000);
   } else {
     reached();
+    closeIfRemoved(error);
     problem(explain(error));
   }
 }
@@ -320,14 +350,15 @@ async function refresh() {
 }
 
 async function send(path, body) {
+  const started = sessionTurn;
   const {receipt} = await call(path, body).catch(error => {
-    leaving = null;
+    if (started === sessionTurn) leaving = null;
     throw error;
   });
   pending = receipt;
   draft = null;
   await refresh();
-  $("situation").focus();
+  if (started === sessionTurn) $("situation").focus();
 }
 
 function askConfirmation(title, pairs, accept) {
@@ -388,7 +419,7 @@ $("form").addEventListener("submit", event => {
 });
 $("signout").addEventListener("click", () => act($("signout"), async () => {
   await call("api/developer/signout", {});
-  await load();
+  show({signed_in: false, staff: false});
 }));
 
 const linked = /^#t=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
