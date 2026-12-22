@@ -108,7 +108,8 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
             return
         _spend(applies, consumed, "vetoed", lambda _p: True)
         rollbacks.append({"command_id": cid, "rollback": True, "at": at, "rowid": rowid,
-                          **{key: rec[key] for key in ("tag", "target_sha", "base_sha", "not_after")}})
+                          **{key: rec[key] for key in ("tag", "target_sha", "base_sha", "not_after")},
+                          "homecare_loss": rec.get("homecare_loss") is True})
     elif cmd == update_reservation.SCHEDULE:
         if update_reservation.error(rec) is None:
             _spend(applies, consumed, "superseded", lambda p: p.get("not_before", 0) > now)
@@ -301,8 +302,10 @@ def _postcheck_core(state: dict, expect_sha: str, open_ledger) -> list[str]:
                     for e in (state.get("baseline_check") or [])}
         # Stopping workers mid-request closes the admission epoch; the health watch
         # reopens it later, so a held epoch never rolls an update back.
+        # The care board is held stopped until this very check has passed.
+        held = service_contract.REMOTE_ACCESS_LABEL if os.environ.get(service_contract.CARE_BOARD_HOLD_ENV) else None
         new = [e for e in errs if update_policy.environment_error_identity(e) not in baseline
-               and e not in environment_diagnostics.ADMISSION_HELD_ERRORS]
+               and e not in environment_diagnostics.ADMISSION_HELD_ERRORS and not (held and held in e)]
         errors.extend("new_env_error: " + e for e in new)
     except Exception:
         errors.append("postcheck_unverifiable")

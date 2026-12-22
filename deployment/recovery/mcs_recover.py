@@ -50,7 +50,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '9cf9b494488743f6e52d8ed90d3c79c4ddacac0ffefd49afed361f138340b72a', 'mcs_recovery_services.py': '59f8e829566c77663a5ed0ce94243f3867c7e01e37ab874c12272da9058e193d', 'mcs_recovery_database.py': '24649d5c034b17411e1b4d4806719f457e9f1f23cbed9529851ede176947abcd'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': 'c3c78b074e7ffd41009d07ec5c40dadf7df17f9cfbe4e06c3f1cf9c051761e00', 'mcs_recovery_database.py': '561c833736c0779316a42dd9ec7afd88e204585d1141702023f068a306dd3609'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -239,6 +239,7 @@ _intake_comparison = mcs_recovery_database._intake_comparison
 _intake_evidence = mcs_recovery_database._intake_evidence
 _loss_report = mcs_recovery_database._loss_report
 _mark_restored = mcs_recovery_database._mark_restored
+_put_back_homecare = mcs_recovery_database._put_back_homecare
 _record_hold = mcs_recovery_database._record_hold
 _release_staging = mcs_recovery_database._release_staging
 _replace_database = mcs_recovery_database._replace_database
@@ -1148,6 +1149,19 @@ def _recover_legacy(if_stale=False):
             return _finish(state, "interrupted_pre_merge", removed)
 
         head = mcs_recovery_core._head()
+        if applying.get("homecare_set_aside") and head and head == (prev if applying.get("rollback") else target):
+            # The newer program is still checked out: it goes on with the records it had.
+            try:
+                kept = mcs_recovery_database._put_back_homecare(applying)
+            except (OSError, ValueError, TypeError) as error:
+                return escalate("homecare put back: " + str(error))
+            state = mcs_recovery_core._load_state()     # the replacement journaled its own staging
+            applying = state["applying"]
+            applying.pop("homecare_set_aside", None)
+            mcs_recovery_core._save_state(state)
+            if kept:
+                mcs_recovery_core._report("homecare_set_aside_kept", kept)
+                mcs_recovery_services._notify("[MCS] " + kept)
         if provider_head is not None and head != provider_head:
             return _hold("provider_checkout_hold", 1)
         if ("provider_settings_migration_required" in applying
@@ -1360,6 +1374,8 @@ def _recover_legacy(if_stale=False):
         return escalate("unclassifiable repo state — no destructive "
                         f"action taken (HEAD={head[:12]})")
     finally:
+        if record:                              # not while a fresh journal is left alone
+            mcs_recovery_services._start_care_board()   # whatever this pass decided, people can use their records
         if editor_fd is not None:
             os.close(editor_fd)
         os.close(run_fd)

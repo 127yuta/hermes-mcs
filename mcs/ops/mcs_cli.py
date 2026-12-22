@@ -190,7 +190,11 @@ def main(argv: list[str] | None = None) -> int:
             update.add_argument("--install-arg", action="append", default=[], help="再導入に渡すオプション（例: --install-arg=--no-llm。複数指定可）",
                                 choices=("--no-llm", "--no-brew", "--no-plugin",
                                          "--no-recovery"))
+            update.add_argument("--accept-homecare-loss", action="store_true",
+                                help="rollback で在宅台帳を更新前のコピーに戻し、更新後の操作が失われることを了承する")
             opts = update.parse_args(rest)
+            if opts.accept_homecare_loss and opts.phase != "rollback":
+                update.guidance_error("--accept-homecare-loss は元の版に戻す操作（rollback）でのみ使えます")
             if opts.to and not release_tag(opts.to):
                 update.guidance_error("--to には公開版を指定してください（例: --to v1.0.23）")
             if opts.phase != "apply" and (opts.reinstall or opts.install_arg):
@@ -198,7 +202,8 @@ def main(argv: list[str] | None = None) -> int:
             if opts.phase in ("status", "rollback"):
                 if opts.to is not None or opts.no_fetch:
                     update.guidance_error("status と rollback では --to と --no-fetch は指定できません")
-                os.execv(sys.executable, [sys.executable, str(REPO / "mcs/ops/mcs_update.py"), opts.phase])
+                os.execv(sys.executable, [sys.executable, str(REPO / "mcs/ops/mcs_update.py"), opts.phase,
+                                          *(["--accept-homecare-loss"] if opts.accept_homecare_loss else [])])
                 return 1
             cmd = [sys.executable, str(REPO / "scripts/mcs_upgrade.py"),
                    "--repo", str(REPO)]

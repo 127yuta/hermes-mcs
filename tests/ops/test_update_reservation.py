@@ -16,6 +16,7 @@ import update_apply
 import update_cli
 import update_discovery
 import update_execution
+import update_homecare
 import update_journal
 import update_launch
 import update_reservation as reservation
@@ -301,6 +302,21 @@ def test_an_undo_is_accepted_once_for_the_update_that_is_installed(intake):
     assert intake(_cancel(held["command_id"]))["outcome"] == "applied"
 
 
+@pytest.mark.parametrize("loss, error", [(True, None), (False, "bad_homecare_loss"), (1, "bad_homecare_loss")])
+def test_giving_up_records_is_agreed_to_explicitly(loss, error):
+    assert mcs_requests.validate(_undo(homecare_loss=loss)) == error
+    assert mcs_requests.validate({**_schedule(), "homecare_loss": True}) == "unknown_field"
+
+
+@pytest.mark.parametrize("agreed", [True, False])
+def test_the_agreement_reaches_the_rollback(intake, monkeypatch, agreed):
+    update_journal.save_state(str(intake.state), _applied())
+    req = _undo(**({"homecare_loss": True} if agreed else {}))
+    assert intake(req)["outcome"] == "applied"
+    [picked], _consumed = _scan(monkeypatch, req["not_before"])
+    assert picked["homecare_loss"] is agreed
+
+
 def test_an_undo_runs_only_in_its_hour_and_no_older_version_runs_it(intake, monkeypatch):
     update_journal.save_state(str(intake.state), _applied())
     req = _undo()
@@ -321,13 +337,13 @@ def installed(world, updater, monkeypatch):
     state = updater.journal_store.default_state()
     state["applied"] = [{"tag": "v1.1.0", "sha": after, "prev_sha": before, "schema_bump": False, "at": 100.0}]
     updater.journal_store.save_state(updater.STATE_PATH, state)
-    picked.update(rollback=True, base_sha=after, target_sha=before)
+    picked.update(rollback=True, base_sha=after, target_sha=before, homecare_loss=False)
     monkeypatch.setattr(update_apply, "_rollback_refusal", lambda _entry: None)
-    monkeypatch.setattr(update_apply, "_rollback_homecare_error", lambda _entry: None)
+    monkeypatch.setattr(update_homecare, "plan_restore", lambda _entry: {"needed": False, "error": None, "lost": None})
     monkeypatch.setattr(update_apply, "_provider_rollback_preflight", lambda _target: None)
     monkeypatch.setattr(update_apply, "_freeze_schema_rollback", lambda *_a: None)
     monkeypatch.setattr(update_apply, "_rollback_tree",
-                        lambda entry, *_a, **_k: _git(repo, "reset", "--hard", entry["prev_sha"]))
+                        lambda entry, *_a, **_k: _git(repo, "reset", "--hard", entry["prev_sha"]) and "")
     monkeypatch.setattr(update_apply, "restart_services", lambda *_a, **_k: None)
     return repo, picked, notices, journal
 
@@ -345,7 +361,7 @@ def test_an_approved_undo_returns_to_the_version_before(installed, monkeypatch):
     assert changed == [{"update.mode": "notify"}] and len(notices) == 1
 
 
-@pytest.mark.parametrize("trouble", ["lock", "moved", "expired", "schema", "refused", "runtime", "auto_mode"])
+@pytest.mark.parametrize("trouble", ["lock", "moved", "expired", "schema", "refused", "loss", "runtime", "auto_mode"])
 def test_an_undo_that_cannot_start_stops_nothing_and_ends_there(installed, updater, monkeypatch, trouble):
     repo, picked, notices, journal = installed
     monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
@@ -360,7 +376,11 @@ def test_an_undo_that_cannot_start_stops_nothing_and_ends_there(installed, updat
         state["applied"][-1].update(schema_bump=True, backup_path="synthetic")
         updater.journal_store.save_state(updater.STATE_PATH, state)
     elif trouble == "refused":
-        monkeypatch.setattr(update_apply, "_rollback_homecare_error", lambda _entry: "rollback_blocked_homecare_schema")
+        monkeypatch.setattr(update_homecare, "plan_restore", lambda _entry: {
+            "needed": True, "error": "homecare_copy_changed", "lost": None})
+    elif trouble == "loss":                 # the screen showed an undo that gives nothing up
+        monkeypatch.setattr(update_homecare, "plan_restore", lambda _entry: {
+            "needed": True, "error": None, "lost": {"events": 2, "since": 1.0, "until": 2.0}})
     elif trouble == "runtime":
         def changed(_entry):
             raise update_apply.UpdateError("runtime_restore_checkout_changed")

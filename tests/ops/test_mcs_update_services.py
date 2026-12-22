@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 import pytest
 import mcs_update
 import mcs_util
@@ -31,6 +32,54 @@ def test_standalone_quiesce_and_restart_keep_the_host_alive(updater, monkeypatch
     _standalone_heartbeat(updater)
     assert updater.restart_agents() == []
     assert not Path(updater.MARKER_PATH).exists()
+
+
+@pytest.fixture
+def care_board(updater, tmp_path, monkeypatch):
+    """The resident care board is set up; launchctl is a stub that remembers what it was asked."""
+    label, asked = service_contract.REMOTE_ACCESS_LABEL, []
+    patch_updater(monkeypatch, "AGENTS_DIR", str(tmp_path))
+    plist = tmp_path / f"{label}.plist"
+    plist.write_text("<plist/>")
+    monkeypatch.delenv(service_contract.CARE_BOARD_HOLD_ENV, raising=False)
+    board = SimpleNamespace(plist=plist, asked=asked, loaded=True, stops=True, starts=True)
+
+    def run(argv, **_kwargs):
+        asked.append(argv[1])
+        return subprocess.CompletedProcess(argv, 0 if board.loaded else 113, "", "")
+    monkeypatch.setattr(update_services, "_run", run)
+    monkeypatch.setattr(update_services, "_wait_stopped", lambda *_a: board.stops)
+    monkeypatch.setattr(update_services, "_bootstrap_agent", lambda *_a: asked.append("bootstrap") or board.starts)
+    return board
+
+
+def test_the_care_board_stops_after_every_other_writer(care_board, updater, monkeypatch):
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    monkeypatch.setattr(update_services, "_quiesce_for_mode", lambda _mode: care_board.asked.append("drainers") or ["x"])
+    assert updater.quiesce() == ["x"] and care_board.asked == ["drainers", "bootout"]
+    care_board.stops = False
+    with pytest.raises(updater.UpdateError, match="care_board_stop_failed"):
+        updater.quiesce()
+    care_board.asked.clear()
+    care_board.plist.unlink()                   # never set up: nothing of ours to stop
+    assert updater.quiesce() == ["x"] and care_board.asked == ["drainers"]
+
+
+def test_the_care_board_starts_once_nothing_holds_it(care_board, monkeypatch):
+    assert update_services.start_care_board() == [] and care_board.asked == ["print"]      # already running
+    care_board.loaded = False
+    with update_services.care_board_held():
+        with update_services.care_board_held():
+            pass
+        assert update_services.start_care_board() == []
+    assert care_board.asked == ["print"]
+    assert update_services.start_care_board() == [] and care_board.asked[-1] == "bootstrap"
+    care_board.starts = False
+    assert update_services.start_care_board() == [f"bootstrap_failed:{service_contract.REMOTE_ACCESS_LABEL}"]
+    monkeypatch.setattr(update_services, "_restart_drainers", lambda _bounce: ["runtime_mode_unverifiable"])
+    care_board.starts = True
+    care_board.asked.clear()
+    assert update_services.restart_agents() == ["runtime_mode_unverifiable"] and "bootstrap" in care_board.asked
 
 
 def test_standalone_quiesce_fails_closed_on_missing_host(updater, monkeypatch):

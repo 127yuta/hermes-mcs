@@ -32,7 +32,7 @@ from ledger import valid_mcs_db
 from llm_availability import disk_floor_mb
 from maintenance_errors import MaintenanceError
 from mcs_util import HOME, has_sqlite_sidecars, strict_json, valid_hash
-from safe_io import atomic_write, publish_tmp, read_json_nofollow, read_regular_nofollow
+from safe_io import atomic_write, publish_new_bytes, publish_tmp, read_json_nofollow, read_regular_nofollow
 import sql_deadline
 
 BACKUP_DIR = os.path.join(HOME, "data", "backups")
@@ -960,7 +960,8 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
     backups = _daily_backups("homecare_daily", "homecare")
     if not backups:
         return None
-    return _backup_homecare_files(_homecare_preupdate_backups() + backups, deadline, prune=True)
+    return _backup_homecare_files(_homecare_copies("rollback") + _homecare_preupdate_backups() + backups,
+                                  deadline, prune=True)
 
 
 def _backup_homecare_files(backups, deadline, *, prune, missing=None):
@@ -1317,9 +1318,13 @@ def preupdate_homecare_backup(*, deadline: float | None = None) -> str | None:
     return path
 
 
+def _homecare_copies(kind) -> list[str]:
+    return sorted(path for path in glob.glob(os.path.join(BACKUP_DIR, f"homecare-{kind}-*.db"))
+                  if backup_class(os.path.basename(path)) == f"homecare_{kind}")
+
+
 def _homecare_preupdate_backups() -> list[str]:
-    return sorted(path for path in glob.glob(os.path.join(BACKUP_DIR, "homecare-preupdate-*.db"))
-                  if backup_class(os.path.basename(path)) == "homecare_preupdate")
+    return _homecare_copies("preupdate")
 
 
 def discard_homecare_preupdate(path: str | None) -> None:
@@ -1336,9 +1341,71 @@ def _remove_homecare_preupdate(path):
 
 
 def rotate_homecare_preupdate() -> None:
-    """After a successful apply, keep the newest BACKUP_KEEP home-care copies."""
+    """After a successful apply, keep the newest BACKUP_KEEP home-care copies and the one the last
+    update's rollback needs. An unreadable update journal removes nothing."""
+    try:
+        with open(os.path.join(HOME, "data", "update_state.json"), encoding="utf-8") as stream:
+            state = json.load(stream)
+        needed = {os.path.abspath(record["homecare_backup"]["path"])
+                  for record in (*(state.get("applied") or [])[-1:], state.get("applying") or {})
+                  if record.get("homecare_backup")}
+    except FileNotFoundError:
+        needed = set()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return
     for old in _homecare_preupdate_backups()[:-BACKUP_KEEP]:
-        _remove_homecare_preupdate(old)
+        if os.path.abspath(old) not in needed:
+            _remove_homecare_preupdate(old)
+
+
+def valid_homecare_copy(path: str) -> bool:
+    """Whether a finished home-care copy is intact and its migration record matches its tables."""
+    return _valid_homecare(path, None)
+
+
+def homecare_entries_since(copy: str, ledger: str) -> dict:
+    """How many operations the live home-care ledger recorded after ``copy``, and when. Counts and times only."""
+    with closing(sqlite3.connect(Path(copy).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        last = db.execute("SELECT COALESCE(MAX(event_id),0) FROM audit_events").fetchone()[0]
+    with closing(sqlite3.connect(Path(ledger).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+        events, since, until = db.execute(
+            "SELECT COUNT(*),MIN(at),MAX(at) FROM audit_events WHERE event_id>?", (last,)).fetchone()
+    return {"events": events, "since": since, "until": until}
+
+
+def holds_homecare_entries(ledger: str, copy: str) -> bool:
+    """Whether ``ledger`` still has the last operation ``copy`` recorded."""
+    with closing(sqlite3.connect(Path(copy).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        last = db.execute("SELECT event_id,at,kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()
+    if last is None:
+        return True
+    with closing(sqlite3.connect(Path(ledger).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+        return db.execute("SELECT 1 FROM audit_events WHERE event_id=? AND at=? AND kind=?", last).fetchone() is not None
+
+
+def set_aside_homecare(db_path: str) -> str:
+    """Verified copy of the home-care ledger a rollback is about to replace, with its content files; never rotated."""
+    path = _stamped_copy(db_path, "homecare-rollback", _valid_homecare, None)
+    _backup_homecare_files([path], None, prune=False)
+    return path
+
+
+def restore_homecare_files(copy: str) -> int:
+    """Return the content files ``copy`` names to the live store when they are gone; how many could not be found."""
+    missing = 0
+    for sha, size in set(homecare_file_rows(Path(copy), active_only=True)):
+        try:
+            homecare_content.read_verified(Path(HOMECARE_FILES_DIR), sha, size)
+            continue
+        except (OSError, ValueError):
+            pass
+        try:
+            content = homecare_content.read_verified(Path(FILES_BACKUP_DIR), sha, size)
+            os.makedirs(HOMECARE_FILES_DIR, mode=0o700, exist_ok=True)
+            publish_new_bytes(os.path.join(HOMECARE_FILES_DIR, sha), content)
+        except (OSError, ValueError):
+            missing += 1
+    return missing
 
 
 def reset_backup(db_path: str) -> str:
@@ -1521,7 +1588,7 @@ def staging_patterns() -> list[str]:
 
 
 _GENERATION_ORDER = ("daily", "preupdate", "patient_context_reset", "operation",
-                     "homecare_daily", "homecare_preupdate")
+                     "homecare_daily", "homecare_preupdate", "homecare_rollback")
 
 
 def generations() -> list[tuple[str, str, os.stat_result]]:

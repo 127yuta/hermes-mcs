@@ -51,7 +51,7 @@ def board(tmp_path, monkeypatch):
             if value is not None:
                 req.headers[name] = value
         sent = []
-        req._send = lambda *args: sent.append(args)
+        req._send = lambda *args, **_headers: sent.append(args)
         (req.do_GET if body is None else req.do_POST)()
         status, data, *_rest = [*sent[0], b""]
         return status, data, sent[0]

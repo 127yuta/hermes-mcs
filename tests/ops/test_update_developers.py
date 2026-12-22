@@ -69,7 +69,8 @@ def test_intake_refuses_everyone_while_nobody_is_registered(intake, cmd, actor):
 
 
 @pytest.mark.parametrize("cmd", sorted(update_developers.GATED_COMMANDS - {update_reservation.CANCEL}))
-def test_intake_accepts_only_the_registered_actor(intake, cmd):
+def test_intake_accepts_only_the_registered_actor(intake, cmd, monkeypatch):
+    monkeypatch.setattr(update_reservation, "undone_from", lambda _state: ("b" * 40, "a" * 40))
     cfg = _cfg({"actor": DEV})
     assert intake(_req(cmd), cfg)["outcome"] == "applied"
     assert intake(_req(cmd, "slack:T0SYNTH:U0OTHER"), cfg)["error"] == "developer_not_registered"

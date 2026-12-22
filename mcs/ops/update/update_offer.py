@@ -62,6 +62,7 @@ def read_undo(directory, checkout, pair) -> dict | None:
     usable = (isinstance(undo, dict) and undo.get("v") == 1 and (undo.get("from"), undo.get("to")) == pair
               and update_policy.release_tag(undo.get("tag")) and undo.get("reach") in ROLLBACKS
               and isinstance(undo.get("to_name"), str) and type(undo.get("gate")) is bool
+              and (undo["reach"] != "homecare" or isinstance(undo.get("homecare_copy"), str))
               and (undo.get("reason") is None or isinstance(undo["reason"], str)))
     return undo if usable and head_sha(checkout) == pair[0] else None
 

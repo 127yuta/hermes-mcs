@@ -160,6 +160,6 @@ def test_the_shared_tree_restore_does_not_refuse_a_newer_ledger(updater, repo, t
     patch_lifecycle_lookup(monkeypatch, mcs_update, "_services_reconcile", lambda: None)
     monkeypatch.setattr(service_management, "retire_to_snapshot", lambda *a, **k: [])
 
-    updater._rollback_tree({"sha": head, "prev_sha": prev})
+    assert "戻せませんでした" in updater._rollback_tree({"sha": head, "prev_sha": prev})
 
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == prev

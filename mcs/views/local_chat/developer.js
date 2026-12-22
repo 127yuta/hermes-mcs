@@ -18,6 +18,7 @@ const PROBLEMS = {
   update_disabled: "更新機能が止められています。",
   undo_reason_required: "元に戻す理由を200文字以内で入力してください。",
   undo_not_understood: "取り消せないものがあることを確かめて、チェックを付けてください。",
+  undo_loss_not_understood: "更新後の記録が失われることを確かめて、チェックを付けてください。",
   undo_not_available: "元に戻せる更新がありません。画面の状態を確かめてください。",
   undo_needs_terminal: "この更新は画面からは戻せません。Macの端末で mcs update rollback を実行し、表示される内容を確かめてください。",
 };
@@ -54,18 +55,23 @@ const UNDO_RESULTS = {
 };
 // 画面から戻せない理由。
 const UNDO_BLOCKED = {
-  homecare: "この更新では在宅台帳の形式が変わったため、画面からは戻せません。",
   none: "この更新は、プログラムだけでは元に戻せません。",
   unverified: "元に戻せるかどうかを確認できませんでした。",
 };
 const ROLLBACK = {
   program: "プログラムだけを戻せます。",
-  homecare: "この版では在宅台帳の形式も変わります。画面からは戻せません。",
+  homecare: "在宅台帳も更新前のコピーに戻します。更新後に入力した記録は失われます。",
   none: "この版では台帳の形式が変わります。画面からは戻せません。",
   unverified: "戻せるかどうかを確認できませんでした。戻せないものとして判断してください。",
 };
 const RESTARTS = {gateway: "チャットの窓口", lineworks_adapter: "LINE WORKS の接続", local_chat: "ケアボード"};
 let csrf = "", situation = null, draft = null, pending = null, timer = null, lost = false, leaving = null;
+
+const canUndo = undo => ["program", "homecare"].includes(undo?.reach);
+// 患者名と内容は出さず、件数と期間だけを示す。
+function lossText({events, since, until}) {
+  return `更新後の操作 ${events}件${events ? `（${clock(since)}〜${clock(until)}）` : ""}`;
+}
 
 function problem(text) {
   $("problem").textContent = text;
@@ -200,16 +206,21 @@ function render(data) {
   $("release").replaceChildren(...(known ? releaseNodes(data) : []));
   const open = !data.blocked && !pending, undo = pending ? null : data.undo;
   const undoing = draft?.payload.cmd === "ops.update_undo";
-  if (undoing ? undo?.reach !== "program" : !open) draft = null;
+  if (undoing ? !canUndo(undo) : !open) draft = null;
   $("plan").hidden = !open || Boolean(draft);
   $("confirm").hidden = !draft;
   $("undo").hidden = !undo || Boolean(draft);
   if (undo) {
-    const possible = undo.reach === "program";
+    const possible = canUndo(undo);
     $("undo-lead").textContent = possible ? `使用中の ${undo.tag} を、更新前の ${undo.to_name} に戻します。`
       : `更新前の版は ${undo.to_name} です。${UNDO_BLOCKED[undo.reach]}Macの端末で mcs update rollback を実行し、表示される内容を確かめてください。`;
     $("undo-form").hidden = !possible;
     $("undo-gate").hidden = undo.gate;
+    const loses = undo.reach === "homecare";
+    $("undo-loss").hidden = $("undo-loss-choice").hidden = !loses;
+    $("undo-loss-understood").required = loses;
+    $("undo-kept").hidden = loses;
+    if (loses) $("undo-loss-count").textContent = lossText(undo.lost);
   }
 }
 
@@ -288,9 +299,10 @@ $("undo-form").addEventListener("submit", event => {
   act($("undo-review"), async () => {
     const undo = situation.undo;
     draft = await call("api/developer/update/undo", {tag: undo.tag, reason: $("undo-reason").value,
-      understood: $("undo-understood").checked});
+      understood: $("undo-understood").checked, loss_understood: $("undo-loss-understood").checked});
     askConfirmation("この内容で元に戻しますか", [["戻す版", `${undo.tag} → ${undo.to_name}`],
       ["始める時刻", `今すぐ（${clock(draft.payload.not_after)}までに始められなければ、戻しません）`],
+      ...(undo.reach === "homecare" ? [["失われる記録", lossText(undo.lost)]] : []),
       ["理由", draft.payload.reason]], "今すぐ元に戻す");
   });
 });

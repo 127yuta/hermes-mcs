@@ -42,13 +42,16 @@ def error(req) -> str | None:
     """The fixed reason one of these commands (or its receipt) is unusable, or None.
 
     An undo has a schedule's fields: ``base_sha`` is the version to leave, ``target_sha`` the one to return to
-    and ``tag`` names the update being undone."""
+    and ``tag`` names the update being undone. ``homecare_loss`` (undo only) agrees to give up what was entered
+    into the home-care records since the update."""
     if req.get("cmd") == CANCEL:
         return None if valid_uuid(req.get("reservation_id")) else "bad_reservation_id"
     if not update_policy.release_tag(req.get("tag")):
         return "bad_tag"
     if not all(isinstance(req.get(key), str) and _SHA.fullmatch(req[key]) for key in ("target_sha", "base_sha")):
         return "bad_sha"
+    if "homecare_loss" in req and (req["homecare_loss"] is not True or req["cmd"] != UNDO):
+        return "bad_homecare_loss"
     begin, end = req.get("not_before"), req.get("not_after")
     if type(begin) is not int or type(end) is not int or not 0 < begin < 1e11:
         return "bad_window"

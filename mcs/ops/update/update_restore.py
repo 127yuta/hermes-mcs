@@ -7,12 +7,13 @@ import stat
 import tempfile
 import time
 from pathlib import Path
-from contextlib import closing, suppress
+from contextlib import suppress
 import service_management  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import restore_evidence  # noqa: E402
 import homecare_store  # noqa: E402
+import update_homecare  # noqa: E402
 import ledger  # noqa: E402
 import notify_spool  # noqa: E402
 import notify_reconcile  # noqa: E402
@@ -108,6 +109,7 @@ def _rollback_applying(entry, prev_sha, command_id) -> dict:
         "plugin_changed": entry.get("plugin_changed"),
         "schema_bump": entry.get("schema_bump"),
         "backup_path": entry.get("backup_path"),
+        **({"homecare_backup": entry["homecare_backup"]} if entry.get("homecare_backup") else {}),
         "manifest_snapshot": entry.get("manifest_snapshot"),
         **({"runtime_migration": entry["runtime_migration"]}
            if entry.get("runtime_migration") else {}),
@@ -238,26 +240,6 @@ def _rollback_layout_error(entry: dict) -> str | None:
             f"target layout {target} ({entry['prev_sha'][:12]})")
 
 
-def _target_homecare_migrations(ref: str) -> dict:
-    """The home-care migrations the code at ref ships per module; empty before the feature existed."""
-    listed = _git_out(["ls-tree", "-r", "-l", "-z", ref, "--", "mcs/homecare"])
-    if not listed:
-        return {}
-    rows = [row.split("\t", 1) for row in listed.split("\0") if "/migrations/" in row]
-    if not rows:
-        raise UpdateError("target_homecare_migrations_missing")
-    blobs = [(path, *meta.split()[2:4]) for meta, path in rows]
-    # One git call for all the files: the listed sizes split its output, and the total proves nothing was altered.
-    content = _git_out(["show", *(oid for _path, oid, _size in blobs)]).encode()
-    if len(content) != sum(int(size) for _path, _oid, size in blobs):
-        raise UpdateError("target_homecare_migrations_unreadable")
-    files, start = [], 0
-    for path, _oid, size in blobs:
-        files.append((path, content[start:start + int(size)]))
-        start += int(size)
-    return homecare_store.shipped_migrations(files)
-
-
 def _rollback_reach(ref: str, schema_bump, back_to: str = "HEAD") -> str:
     """What returning from ``ref`` to ``back_to`` would need: ``program`` alone, also the
     ``homecare`` ledger, ``none`` (another ledger changes its form), or ``unverified``."""
@@ -266,7 +248,7 @@ def _rollback_reach(ref: str, schema_bump, back_to: str = "HEAD") -> str:
     try:
         if not os.path.lexists(homecare_store.default_path(Path(DATA).parent)):
             return "program"
-        now, then = _target_homecare_migrations(back_to), _target_homecare_migrations(ref)
+        now, then = update_homecare.target_migrations(back_to), update_homecare.target_migrations(ref)
     except (UpdateError, OSError, ValueError):
         return "unverified"
     return "homecare" if any(len(steps) > len(now.get(module, ())) for module, steps in then.items()) else "program"
@@ -281,7 +263,7 @@ def _rollback_refusal(entry: dict) -> str | None:
 def rollback_outlook(entry: dict) -> dict:
     """What undoing ``entry`` needs, judged by rollback()'s own checks before anything stops."""
     prev = entry["prev_sha"]
-    outlook = {"to_name": prev[:12], "gate": False, "reason": None}
+    outlook = {"to_name": prev[:12], "gate": False, "reason": None, "homecare_copy": None}
     try:
         outlook["to_name"] = next(iter(_git_out(["tag", "--points-at", prev]).split()), prev[:12])
         outlook["gate"] = bool(_git_out(["ls-tree", prev, "--", "mcs/core/update_developers.py"]))
@@ -290,44 +272,44 @@ def rollback_outlook(entry: dict) -> dict:
         _provider_rollback_preflight(prev)
         _check_runtime_restore(entry)
         refused = _rollback_refusal(entry)
+        reach = _rollback_reach(entry["sha"], None, prev)
+        if refused is None and reach == "homecare":
+            # The ledger may not have been opened by the new version yet, so ask about the copy itself.
+            refused = update_homecare.copy_error(entry.get("homecare_backup"), prev)
         if refused:
             raise UpdateError(refused)
     except (UpdateError, OSError, ValueError) as error:
         return {**outlook, "reach": "none", "reason": str(error).split(":")[0][:80]}
-    return {**outlook, "reach": _rollback_reach(entry["sha"], None, prev)}
+    if reach == "homecare":
+        outlook["homecare_copy"] = entry["homecare_backup"]["path"]
+    return {**outlook, "reach": reach}
 
 
-def _rollback_homecare_error(entry: dict) -> str | None:
-    """Refuse to start a rollback to code that cannot open the home-care ledger as it is now.
-
-    A rollback never restores that ledger, so old code would meet a newer schema and refuse every
-    request. Only rollback() asks: recovery and the apply bail continue a change already begun, where
-    a refusal would leave collection stopped. A missing ledger, and a target from before the feature
-    (it never opens the file), pass; a ledger or target that cannot be read is unverified, never safe."""
-    path = homecare_store.default_path(Path(DATA).parent)
-    if not os.path.lexists(path):
-        return None
+def _restore_homecare(entry: dict, required: bool) -> str:
+    """The home-care half of a rollback; without a person's agreement (``required``) a copy that
+    cannot be used never keeps the program, and with it the collection, from going back."""
     try:
-        shipped = _target_homecare_migrations(entry["prev_sha"])
-        if not shipped:
-            return None
-        with closing(homecare_store.connect_readonly(path)) as db:
-            newer = [f"{module} {stored} > {len(shipped.get(module, ()))}" for module, stored in
-                     db.execute("SELECT module,MAX(number) FROM schema_migrations GROUP BY module ORDER BY module")
-                     if type(stored) is int and stored > len(shipped.get(module, ()))]
-            if newer:
-                return (f"rollback_blocked_homecare_schema: ledger {', '.join(newer)} "
-                        f"({entry['prev_sha'][:12]})")
-            if homecare_store.recorded_versions(db, shipped) is None:
-                return "rollback_homecare_unverified: migration record does not match the target"
-    except (UpdateError, sqlite3.Error, OSError, ValueError) as e:
-        return f"rollback_homecare_unverified: {e}"
-    return None
+        return update_homecare.restore(entry, _replace_database)
+    except UpdateError as error:
+        if required:
+            put_back_homecare()
+            raise
+        return f"在宅の記録は更新前の状態に戻せませんでした（{str(error)[:120]}）"
 
 
-def _rollback_tree(entry: dict, on_hold=None, *, expected_rollback=None) -> None:
+def put_back_homecare() -> str:
+    """After a rollback that stopped before the program returned: see update_homecare.put_back."""
+    try:
+        _settle_staging(os.path.dirname(LEDGER))
+        return update_homecare.put_back(_replace_database)
+    except OSError as error:
+        raise UpdateError(f"homecare_put_back_failed: {error}") from error
+
+
+def _rollback_tree(entry: dict, on_hold=None, *, expected_rollback=None, homecare_required=False) -> str:
     """Restore tracked files to prev_sha — shared by rollback() and the
-    post-merge failure path. Caller holds both locks and drainers are
+    post-merge failure path. Returns what to tell people about the
+    home-care records. Caller holds both locks and drainers are
     already quiesced. Do not additionally delete untracked paths just
     because their names occur in the update diff; ownership is unproven."""
     prev = entry["prev_sha"]
@@ -350,9 +332,15 @@ def _rollback_tree(entry: dict, on_hold=None, *, expected_rollback=None) -> None
     # runtime first: once the tree is back on prev, an older updater that
     # knows nothing of runtime_migration may run the next recovery
     _restore_runtime(entry)
-    _git_out(["reset", "--hard", prev])
-    if _head_sha() != prev or not _tree_clean():
-        raise UpdateError("rollback_verify_failed")
+    records = _restore_homecare(entry, homecare_required)
+    try:
+        _git_out(["reset", "--hard", prev])
+        if _head_sha() != prev or not _tree_clean():
+            raise UpdateError("rollback_verify_failed")
+    except UpdateError:
+        if _head_sha() != prev:         # the newer program stays: so do its records
+            put_back_homecare()
+        raise
     if entry.get("reinstall"):
         # install.sh may have replaced these even when it failed; only install.sh places them.
         # A closed or full stdout must not cut the rollback short before the DB restore.
@@ -371,6 +359,7 @@ def _rollback_tree(entry: dict, on_hold=None, *, expected_rollback=None) -> None
     _services_reconcile()
     if problems:
         raise UpdateError("membership: " + ",".join(problems))
+    return records
 
 
 def _cancel_unsent_notices() -> int:
@@ -529,11 +518,13 @@ def _release_staging(directory, record, journaled=True) -> None:
         journal_store.save_state(STATE_PATH, state)
 
 
-def _replace_database(backup_path, expected_sha, before_replace):
+def _replace_database(backup_path, expected_sha, before_replace, *, database=None):
     """Stage and verify the backup before checkpointing and replacing the live DB.
     The staging copy is journaled (applying.restore_staging) before any byte
-    of the backup is copied; there is no unjournaled fallback."""
-    directory = os.path.dirname(LEDGER)
+    of the backup is copied; there is no unjournaled fallback. ``database``
+    is the file to replace: the home-care ledger, or LEDGER when None."""
+    database = LEDGER if database is None else database
+    directory = os.path.dirname(database)
     _settle_staging(directory)
     fd, temporary = tempfile.mkstemp(dir=directory, prefix=".restore.", suffix=".db")
     try:
@@ -568,7 +559,7 @@ def _replace_database(backup_path, expected_sha, before_replace):
             candidate.close()
         # Preserve committed WAL contents even if the subsequent replace fails.
         # SQLite owns journal removal; never unlink a live WAL by hand.
-        live = sqlite3.connect(Path(LEDGER).resolve().as_uri() + "?mode=rw",
+        live = sqlite3.connect(Path(database).resolve().as_uri() + "?mode=rw",
                                uri=True, timeout=5)
         try:
             if live.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0:
@@ -580,11 +571,11 @@ def _replace_database(backup_path, expected_sha, before_replace):
         # = deployment/recovery/mcs_recover._replace_database: same lexists
         # sidecar rule, kept as an independent copy (recovery must run
         # without the repo's modules)
-        if any(os.path.lexists(LEDGER + suffix)
+        if any(os.path.lexists(database + suffix)
                for suffix in ("-wal", "-shm", "-journal")):
             raise OSError("live_sidecars_remaining")
         before_replace()
-        os.replace(temporary, LEDGER)
+        os.replace(temporary, database)
         fsync_dir(directory, require_dir=False)
     except sqlite3.Error as exc:
         raise OSError("restore_database_unverifiable") from exc

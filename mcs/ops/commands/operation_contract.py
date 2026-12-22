@@ -619,7 +619,8 @@ def _v_update_reservation(req: dict, base: set) -> str | None:
         return "bad_project_id"
     import update_reservation
     fields = ({"reservation_id"} if req["cmd"] == update_reservation.CANCEL
-              else {"tag", "target_sha", "base_sha", "start", "not_before", "not_after"})
+              else {"tag", "target_sha", "base_sha", "start", "not_before", "not_after"}
+              | ({"homecare_loss"} if req["cmd"] == update_reservation.UNDO else set()))
     if req.keys() - base - fields - {"reason"}:
         return "unknown_field"
     return update_reservation.error(req) or (None if valid_text(req.get("reason"), 2000) else "bad_reason")

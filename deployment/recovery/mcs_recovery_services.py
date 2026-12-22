@@ -188,6 +188,18 @@ def _restart_drainers(bounce=True):
     return problems
 
 
+def _start_care_board():
+    """= mcs_update.start_care_board: an update stops the resident care board, and a dead one leaves it
+    stopped. A board that is loaded already, or was never set up, is left alone."""
+    label = mcs_recovery_core.CARE_BOARD_LABEL
+    plist = os.path.join(mcs_recovery_core.AGENTS_DIR, label + ".plist")
+    if not os.path.exists(plist):
+        return
+    loaded = _launchctl(["print", f"gui/{os.getuid()}/{label}"])
+    if loaded is None or loaded.returncode != 0:
+        _bootstrap_agent(label, plist)
+
+
 def _restart_gateway():
     """True when the restart request was saved/started (or none applies).
     Runs after durable bookkeeping — never undo it (mirrors

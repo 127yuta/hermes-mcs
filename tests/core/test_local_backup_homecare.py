@@ -224,7 +224,9 @@ def test_home_care_copies_are_not_ledger_restore_points():
     assert backup_names.backup_class("homecare-20261101.db") == "homecare_daily"
     assert backup_names.backup_class("homecare-20261101.db.ok") == "homecare_daily_ok"
     assert backup_names.backup_class("homecare-preupdate-20261101-000000-x.db") == "homecare_preupdate"
+    assert backup_names.backup_class("homecare-rollback-20261101-000000-x.db") == "homecare_rollback"
     assert not backup_names.restorable("homecare-20261101.db")
+    assert not backup_names.restorable("homecare-rollback-20261101-000000-x.db")
     assert not backup_names.restorable("homecare-preupdate-20261101-000000-x.db")
     assert backup_names.restorable("ledger-20261101.db") and backup_names.restorable("hand-made.db")
 

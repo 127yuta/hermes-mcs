@@ -717,7 +717,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ra_p.add_argument("--actor", required=True, help="承認した人（監査用）")
     ra_p.add_argument("--command-id", help="同じ承認を再送する場合の承認記録UUID")
     ra_p.set_defaults(fn=lambda args: cmd_restore_approve(args))
-    sub.add_parser("rollback", help="直近の更新前の版に戻す（データ復元には承認が必要な場合があります）").set_defaults(fn=lambda args: rollback())
+    back = sub.add_parser("rollback", help="直近の更新前の版に戻す（データ復元には承認が必要な場合があります）")
+    back.add_argument("--accept-homecare-loss", action="store_true",
+                      help="在宅台帳を更新前のコピーに戻し、更新後の操作が失われることを了承する")
+    back.set_defaults(fn=lambda args: rollback(accept_homecare_loss=args.accept_homecare_loss))
     sub.add_parser("recover", help="更新履歴を確認し、中断した更新を安全に復旧する").set_defaults(
         fn=lambda args: recover_interrupted(_resume_provider_migration=True))
     sub.add_parser("reinstall-done",

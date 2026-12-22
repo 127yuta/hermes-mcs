@@ -52,7 +52,8 @@
       <p id="undo-lead"></p>
       <form id="undo-form" autocomplete="off">
         <ul>
-          <li>戻すあいだ、ケアボードと収集が数分間止まります。入力済みの記録は消えません。</li>
+          <li>戻すあいだ、ケアボードと収集が数分間止まります。<span id="undo-kept">入力済みの記録は消えません。</span></li>
+          <li id="undo-loss">在宅台帳を更新前のコピーに戻すため、更新後に入力した記録は失われます。対象は、<strong id="undo-loss-count"></strong>です。始まるまでに入力した分も含みます。戻す直前の台帳はMacに残るので、必要な記録は後から確かめて入力し直せます。</li>
           <li>MCSへ送った投稿・スタンプと、送信済みの通知は取り消せません。</li>
           <li id="undo-gate">戻した先の版には、この画面と開発者の登録がありません。その後の更新は、Macの端末で行ってください。</li>
         </ul>
@@ -60,6 +61,7 @@
         <input id="undo-reason" required maxlength="200" autocomplete="off" aria-describedby="undo-hint">
         <p id="undo-hint" class="hint">更新の記録に残ります。患者さんの情報は書かないでください。</p>
         <label class="choice"><input id="undo-understood" type="checkbox" required> <span>取り消せないものがあることを確かめました</span></label>
+        <label class="choice" id="undo-loss-choice"><input id="undo-loss-understood" type="checkbox"> <span>更新後の記録が失われることを確かめました</span></label>
         <button id="undo-review" class="secondary">内容を確認する</button>
       </form>
     </details>

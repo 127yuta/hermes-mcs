@@ -11,6 +11,7 @@ import update_repository
 import update_runtime_migration
 import update_services
 import update_execution
+import update_homecare
 import update_lifecycle_context
 import update_planning
 import update_preflight
@@ -39,7 +40,7 @@ from mcs_contract import Attachment, Message
 
 
 _UPDATER_MODULES = (
-    mcs_update, update_apply, update_cli, update_execution, update_lifecycle_context,
+    mcs_update, update_apply, update_cli, update_execution, update_homecare, update_lifecycle_context,
     update_planning, update_preflight, update_recovery, update_repository, update_restore,
     update_runtime_migration, update_services)
 
@@ -268,7 +269,7 @@ def lifecycle_lookup_owners(tool, name):
     if vars(tool).get("UpdateError") is update_lifecycle_context.UpdateError:
         namespaces = (update_lifecycle_context, update_repository, update_preflight,
                       update_planning, update_services, update_runtime_migration,
-                      update_execution, update_apply, update_restore, update_recovery, update_cli)
+                      update_execution, update_apply, update_homecare, update_restore, update_recovery, update_cli)
     else:
         # Recovery imports use unique packages: never patch a different loaded generation.
         support = vars(tool).get("_support")

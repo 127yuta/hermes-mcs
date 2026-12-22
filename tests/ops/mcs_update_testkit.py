@@ -7,6 +7,7 @@ import update_migrations
 import update_planning
 import update_preflight
 import update_recovery
+import update_homecare
 import update_restore
 import update_runtime_migration
 import update_services
@@ -82,6 +83,7 @@ def updater(tmp_path, monkeypatch):
     monkeypatch.setattr(update_planning, '_provider_migration_needed', lambda: False)
     monkeypatch.setattr(update_preflight, 'DATA', mcs_update.DATA)
     monkeypatch.setattr(update_recovery, 'DATA', mcs_update.DATA)
+    monkeypatch.setattr(update_homecare, 'DATA', mcs_update.DATA)
     monkeypatch.setattr(update_restore, 'DATA', mcs_update.DATA)
     monkeypatch.setattr(update_services, 'DATA', mcs_update.DATA)
     patch_updater(monkeypatch, "STATE_PATH",

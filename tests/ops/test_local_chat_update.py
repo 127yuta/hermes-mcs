@@ -186,7 +186,8 @@ def updated(screen, monkeypatch):
             **update_journal.default_state(),
             "applied": [{"tag": "v1.5.2", "sha": HEAD, "prev_sha": NEXT, "at": 100.0}], **journal})
         update_offer.write_undo(screen.data, {"v": 1, "tag": "v1.5.2", "from": HEAD, "to": NEXT, "to_name": "v1.5.1",
-                                              "gate": False, "reason": None, "reach": reach})
+                                              "gate": False, "reason": None, "reach": reach,
+                                              "homecare_copy": str(screen.data / "copy.db") if reach == "homecare" else None})
     monkeypatch.setattr(homecare_store, "default_path", lambda _root: screen.path)
     undo()
     screen.undo = undo
@@ -194,13 +195,13 @@ def updated(screen, monkeypatch):
 
 
 def _why(**changes):
-    return {"tag": "v1.5.2", "reason": "合成の理由", "understood": True, **changes}
+    return {"tag": "v1.5.2", "reason": "合成の理由", "understood": True, "loss_understood": False, **changes}
 
 
 def test_the_last_update_can_be_undone_from_the_page(updated):
     page = updated.ask("api/developer/update")[1]
     assert page["blocked"] == "offer_current" and page["undo"] == {
-        "tag": "v1.5.2", "to_name": "v1.5.1", "reach": "program", "reason": None, "gate": False}
+        "tag": "v1.5.2", "to_name": "v1.5.1", "reach": "program", "reason": None, "gate": False, "lost": None}
     status, shown = updated.ask(UNDO, _why())
     assert status == 200 and not list(updated.inbox.iterdir())
     assert (shown["payload"]["cmd"], shown["payload"]["base_sha"], shown["payload"]["target_sha"]) == (
@@ -219,10 +220,10 @@ def test_an_undo_needs_its_reason_and_the_acknowledgement(updated, changes, erro
     assert updated.ask(UNDO, _why(**changes))[1] == {"error": error}
 
 
-@pytest.mark.parametrize("why", ["homecare", "none", "moved", "other_ledger", "update_off"])
+@pytest.mark.parametrize("why", ["none", "uncounted", "moved", "other_ledger", "update_off"])
 def test_an_undo_the_page_cannot_do_is_refused(updated, monkeypatch, why):
-    if why in ("homecare", "none"):
-        updated.undo(why)
+    if why in ("none", "uncounted"):            # uncounted: the copy to compare with is gone
+        updated.undo("none" if why == "none" else "homecare")
     elif why == "moved":
         (updated.data.parent / ".git/HEAD").write_text("d" * 40)
     elif why == "update_off":
@@ -231,3 +232,23 @@ def test_an_undo_the_page_cannot_do_is_refused(updated, monkeypatch, why):
         monkeypatch.setattr(homecare_store, "default_path", lambda _root: updated.data / "elsewhere.db")
     expected = {"moved": "undo_not_available", "update_off": "update_off"}.get(why, "undo_needs_terminal")
     assert updated.ask(UNDO, _why()) == (409, {"error": expected})
+
+
+def test_an_undo_that_gives_up_records_shows_how_many_and_needs_its_own_acknowledgement(updated):
+    with sqlite3.connect(updated.path) as db, sqlite3.connect(updated.data / "copy.db") as copy:
+        db.backup(copy)
+        db.executemany("INSERT INTO audit_events(at,kind,entity_id) VALUES(?,'synthetic.note',1)", [(5e9,), (6e9,)])
+    db.close()
+    copy.close()
+    updated.undo("homecare")
+    lost = updated.ask("api/developer/update")[1]["undo"]["lost"]
+    assert lost["events"] >= 2 and lost["until"] == 6e9 and set(lost) == {"events", "since", "until"}
+    assert updated.ask(UNDO, _why()) == (400, {"error": "undo_loss_not_understood"})
+    status, shown = updated.ask(UNDO, _why(loss_understood=True))
+    assert status == 200 and shown["payload"]["homecare_loss"] is True
+    updated.undo("program")                     # what was agreed to is no longer what would happen
+    assert updated.ask(CONFIRM, shown) == (409, {"error": "undo_not_available"})
+    updated.undo("homecare")
+    assert updated.ask(CONFIRM, shown)[0] == 200
+    [queued] = [json.loads(path.read_text()) for path in updated.inbox.glob("*.json")]
+    assert mcs_requests.validate(queued) is None

@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import uuid
 
 import homecare_store
+import local_backup
 import local_chat_notifications
 import local_chat_requests
 import mcs_requests
@@ -25,6 +26,7 @@ _JST = timezone(timedelta(hours=9))
 _SPACE_MARGIN = 64 * 1024 * 1024
 _CLOSED = ("commands_unavailable", "state_unreadable", "reserved", "in_progress", "update_off")
 _IMPACT = ("schema_bump", "restarts", "rollback", "recovery_tool_changed", "blockers", "reinstall")
+_UNDOABLE = ("program", "homecare")         # what this page can undo; the rest needs a person at the Mac
 
 
 def _actor(handler):
@@ -90,9 +92,15 @@ def _undo(server, data_dir, pair) -> dict | None:
     """The last update when it may be undone, with what that needs; None when nothing current was written."""
     checkout = os.path.dirname(os.path.abspath(data_dir))
     undo = update_offer.read_undo(data_dir, checkout, pair)
-    if undo and undo["reach"] == "program" and server.homecare and os.path.realpath(server.homecare) != \
-            os.path.realpath(homecare_store.default_path(checkout)):
+    if undo is None or undo["reach"] not in _UNDOABLE:
+        return undo
+    if server.homecare and os.path.realpath(server.homecare) != os.path.realpath(homecare_store.default_path(checkout)):
         return {**undo, "reach": "unverified"}  # the checks read only the standard home-care ledger
+    if undo["reach"] == "homecare":
+        try:                            # counted now: people keep working until it starts
+            return {**undo, "lost": local_backup.homecare_entries_since(undo["homecare_copy"], str(server.homecare))}
+        except (OSError, sqlite3.Error):
+            return {**undo, "reach": "unverified"}
     return undo
 
 
@@ -106,6 +114,7 @@ def _public(situation) -> dict:
                                impact={key: offer["impact"].get(key) for key in _IMPACT})
     if situation["undo"]:
         answer["undo"] = {key: situation["undo"][key] for key in ("tag", "to_name", "reach", "reason", "gate")}
+        answer["undo"]["lost"] = situation["undo"].get("lost")
     if reservation is not None:
         answer["reservation"] = {key: reservation[key] for key in (
             "command_id", "status", "detail", "at", "tag", "undo", "start", "not_before", "not_after", "reason", "actor")}
@@ -162,7 +171,7 @@ def _refused(handler, *, undo=False) -> dict | None:
         return None
     why = situation["blocked"]
     if undo and situation["undo"]:
-        why = None if situation["undo"]["reach"] == "program" else "undo_needs_terminal"
+        why = None if situation["undo"]["reach"] in _UNDOABLE else "undo_needs_terminal"
     elif undo:
         why = why if why in _CLOSED else "undo_not_available"
     if why:
@@ -204,7 +213,7 @@ def _shown(handler, payload):
 
 def undo_preview(handler, body):
     """Fix one undo: the installed version, the one before it and why. It starts at once or not at all."""
-    if not isinstance(body, dict) or set(body) != {"tag", "reason", "understood"} or not isinstance(body["reason"], str):
+    if not isinstance(body, dict) or set(body) != {"tag", "reason", "understood", "loss_understood"} or not isinstance(body["reason"], str):
         handler._error(400, "bad_request")
         return
     reason = body["reason"].strip()
@@ -221,11 +230,16 @@ def undo_preview(handler, body):
     if body["tag"] != undo["tag"]:
         handler._error(409, "undo_not_available")
         return
+    loses = undo["reach"] == "homecare"
+    if loses and body["loss_understood"] is not True:
+        handler._error(400, "undo_loss_not_understood")
+        return
     begin, end = update_reservation.window(update_reservation.NOW, time.time())
     try:
         payload = _payload(handler, update_reservation.UNDO, {
             "tag": undo["tag"], "target_sha": undo["to"], "base_sha": undo["from"],
-            "start": update_reservation.NOW, "not_before": begin, "not_after": end, "reason": reason})
+            "start": update_reservation.NOW, "not_before": begin, "not_after": end, "reason": reason,
+            **({"homecare_loss": True} if loses else {})})
     except ValueError as error:
         handler._error(400, local_chat_requests.fixed_code(error))
         return
@@ -275,7 +289,8 @@ def confirm(handler, body):
     offer, undo, now = situation["offer"], situation["undo"], time.time()
     shown = (undo["tag"], undo["to"], undo["from"]) if undoing else (
         offer["target"]["tag"], offer["target"]["sha"], offer["current"]["sha"])
-    if (payload["tag"], payload["target_sha"], payload["base_sha"]) != shown:
+    if (payload["tag"], payload["target_sha"], payload["base_sha"]) != shown \
+            or undoing and (undo["reach"] == "homecare") is not payload.get("homecare_loss", False):
         handler._error(409, "undo_not_available" if undoing else "offer_changed")
     elif now > (payload["not_after"] if payload["start"] == update_reservation.NOW else payload["not_before"]):
         handler._error(409, "reservation_window_passed")

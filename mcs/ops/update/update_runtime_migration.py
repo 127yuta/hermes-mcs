@@ -8,6 +8,8 @@ import time
 from contextlib import ExitStack, contextmanager
 import mcs_runtime  # noqa: E402
 import mcs_util  # noqa: E402
+import local_backup  # noqa: E402
+import update_homecare  # noqa: E402
 import update_migrations  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import owned_process  # noqa: E402
@@ -77,7 +79,10 @@ from update_repository import (
 from update_services import (
     _enable_log_rotation,
     _quiesce_for_mode,
+    care_board_held,
     restart_agents,
+    start_care_board,
+    stop_care_board,
 )
 
 _SERVICES_PYTHON: str | None = None   # rebuilt runtime after a migration
@@ -451,8 +456,31 @@ def _ledger_prepare_write_open() -> None:
 def _post_merge(state: dict, *, native_provider_migration: bool = False,
                 legacy_provider_migration: bool = False) -> int:
     """Post-merge stages, run as a NEW-code subprocess while the parent
-    holds both locks (--locks-held)."""
+    holds both locks (--locks-held).
+
+    The care board stays stopped until the update is recorded: until then the parent may still
+    return to the previous version, and nobody may enter a record that version cannot read."""
+    with care_board_held():
+        done = _post_merge_stages(state, native_provider_migration=native_provider_migration,
+                                  legacy_provider_migration=legacy_provider_migration)
+    problems = start_care_board()
+    if problems:
+        _enqueue_notice("[MCS] 更新は完了しましたが、ケアボードを起動できませんでした。"
+                        "Macの端末で mcs setup services を実行してください。", notice_code="recovery_required")
+    return done
+
+
+def _post_merge_stages(state: dict, *, native_provider_migration: bool, legacy_provider_migration: bool) -> int:
     applying = state["applying"]
+    if "homecare_backup" not in applying:
+        # The parent is an updater that copied the ledger while the care board still ran and
+        # recorded no copy: take one now that nothing can enter a record any more.
+        stop_care_board()
+        try:
+            applying["homecare_backup"] = update_homecare.take_copy()
+        except local_backup.MaintenanceError as error:
+            raise UpdateError(f"homecare_{error}") from error
+        journal_store.save_state(STATE_PATH, state)
     try:
         with ExitStack() as guards:
             before_publication = (guards.enter_context(_legacy_provider_migration_guard(state))
@@ -524,6 +552,7 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
         "reinstall": applying.get("reinstall", False),
         "reinstall_done": applying.get("reinstall_done", False),
         "manifest_snapshot": applying.get("manifest_snapshot"),
+        "homecare_backup": applying.get("homecare_backup"),
         **({"runtime_migration": applying["runtime_migration"]}
            if applying.get("runtime_migration") else {}),
         **({"target_kind": "local_candidate", "human_confirmed": True,

@@ -1,0 +1,245 @@
+"""Going back over a home-care migration also returns the ledger, and gives it up only by agreement.
+
+Synthetic repository and ledger built from the shipped migration files; no names and no real records."""
+from contextlib import closing
+from dataclasses import replace
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_catalog
+import homecare_store
+import local_backup
+import mcs_update
+import mcs_util
+import service_management
+import update_homecare
+import update_restore
+from mcs_update_testkit import updater as updater
+from ops_testkit import _git, _load, _make_repo, patch_updater
+
+NEW = homecare_catalog.registry(["pharmacy"]).modules
+
+
+def _count(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]
+
+
+def _core(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT MAX(number) FROM schema_migrations WHERE module='core'").fetchone()[0]
+
+
+def _enter(path, *at):
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executemany("INSERT INTO audit_events(at,kind,entity_id) VALUES(?,'synthetic.note',1)", [(one,) for one in at])
+
+
+@pytest.fixture
+def world(updater, tmp_path, monkeypatch):
+    """v1.1.0 added a home-care migration; one operation predates it and two follow it."""
+    repo, data = _make_repo(tmp_path)[0], tmp_path / "data"
+    for module in NEW:
+        shutil.copytree(module.migrations, repo / "mcs/homecare" / module.name / "migrations")
+    core = repo / "mcs/homecare/core/migrations"
+    added = max(core.iterdir())
+    body = added.read_bytes()
+    added.unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "before")
+    prev = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    older = tmp_path / "older"
+    shutil.copytree(core, older)
+    added.write_bytes(body)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "after")
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    ledger = data / "homecare.db"
+    for name, value in (("HOME", tmp_path), ("BACKUP_DIR", data / "backups"), ("HOMECARE_DB", ledger),
+                        ("HOMECARE_FILES_DIR", data / "homecare_files"),
+                        ("FILES_BACKUP_DIR", data / "backups/homecare_files")):
+        monkeypatch.setattr(local_backup, name, str(value))
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(local_backup.shutil, "disk_usage", lambda _: type(usage)(usage.total, usage.used, 16 * 1024**3))
+    homecare_store.connect(ledger, [replace(module, migrations=older) if module.name == "core" else module
+                                    for module in NEW]).close()
+    _enter(ledger, 100.0)
+    copy = update_homecare.take_copy()
+    homecare_store.connect(ledger, NEW).close()
+    _enter(ledger, 200.0, 300.0)
+
+    entry = {"tag": "v1.1.0", "sha": head, "prev_sha": prev, "schema_bump": False, "at": 150.0, "homecare_backup": copy}
+    world = SimpleNamespace(repo=repo, data=data, prev=prev, head=head, ledger=ledger, copy=copy, entry=entry, notices=[],
+                            state=lambda: updater.journal_store.load_state(updater.STATE_PATH),
+                            at=lambda: _git(repo, "rev-parse", "HEAD").stdout.strip())
+
+    def save(**changes):
+        entry.update(changes)
+        updater.journal_store.save_state(updater.STATE_PATH, {**updater.journal_store.default_state(), "applied": [entry]})
+    world.save = save
+    save()
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    monkeypatch.setattr(service_management, "retire_to_snapshot", lambda *_a, **_k: [])
+    for name, value in (("quiesce", lambda: []), ("restart_agents", lambda **_k: []), ("_services_reconcile", lambda: None),
+                        ("restart_services", lambda *_a, **_k: None),
+                        ("_enqueue_notice", lambda text, **_k: world.notices.append(text) or True)):
+        patch_updater(monkeypatch, name, value)
+    return world
+
+
+def _set_aside(world):
+    return sorted((world.data / "backups").glob("homecare-rollback-*.db"))
+
+
+def test_nothing_starts_until_somebody_agrees_to_the_loss(world, updater, monkeypatch, capsys):
+    patch_updater(monkeypatch, "quiesce", lambda: pytest.fail("nothing may stop"))
+    assert updater.rollback() == 2
+    assert "更新後の操作2件" in capsys.readouterr().out
+    assert world.state()["applying"] is None and world.state()["executed"] == {}
+    assert updater.rollback("rb-1") == 1
+    assert world.state()["executed"]["rb-1"]["detail"].count("homecare_loss_not_accepted") == 1
+    assert world.at() == world.head and _count(world.ledger) == 3 and not _set_aside(world)
+
+
+def test_the_ledger_goes_back_with_the_program_and_the_replaced_one_is_kept(world, updater):
+    newest = _core(world.ledger)
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
+    assert world.at() == world.prev and world.state()["applied"] == []
+    assert (_core(world.ledger), _count(world.ledger)) == (newest - 1, 1)
+    [kept] = _set_aside(world)
+    assert (_core(kept), _count(kept)) == (newest, 3)
+    assert "更新後の操作2件" in world.notices[-1] and kept.name in world.notices[-1]
+    assert mcs_update._rollback_homecare_error(world.entry) is None      # the version before opens it
+
+
+@pytest.mark.parametrize("damage, code", [
+    ("absent", "homecare_copy_not_recorded"), ("bytes", "homecare_copy_changed"), ("version", "homecare_copy_wrong_version")])
+def test_a_copy_that_cannot_be_used_refuses_before_anything_stops(world, updater, monkeypatch, damage, code):
+    patch_updater(monkeypatch, "quiesce", lambda: pytest.fail("nothing may stop"))
+    if damage == "absent":
+        world.save(homecare_backup=None)
+    elif damage == "bytes":
+        _enter(world.copy["path"], 1.0)
+    else:
+        world.save(homecare_backup=update_homecare.take_copy())         # taken after the migration
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    assert code in world.state()["executed"]["rb-1"]["detail"]
+    assert world.at() == world.head and _count(world.ledger) == 3
+
+
+def _reset_raises(monkeypatch, error):
+    run = update_restore._git_out
+
+    def git(args, *rest, **options):
+        if args[:2] == ["reset", "--hard"]:
+            raise error
+        return run(args, *rest, **options)
+    monkeypatch.setattr(update_restore, "_git_out", git)
+
+
+def test_the_newer_program_keeps_its_records_when_the_rollback_fails(world, updater, monkeypatch):
+    newest = _core(world.ledger)
+    _reset_raises(monkeypatch, update_restore.UpdateError("synthetic reset failure"))
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    assert world.at() == world.head and (_core(world.ledger), _count(world.ledger)) == (newest, 3)
+
+
+class Died(BaseException):
+    """The process ended here."""
+
+
+@pytest.fixture(params=["updater", "recovery tool"])
+def interrupted(request, world, updater, monkeypatch):
+    """The older copy is in place, the program never went back, and one of the two recoveries runs."""
+    with pytest.MonkeyPatch.context() as dying:
+        _reset_raises(dying, Died())
+        with pytest.raises(Died):
+            updater.rollback("rb-1", accept_homecare_loss=True)
+    assert world.at() == world.head and _count(world.ledger) == 1
+    applying = world.state()["applying"]
+    assert applying["homecare_set_aside"]["path"] == str(_set_aside(world)[0])
+    if request.param == "updater":
+        world.recover = update_restore.put_back_homecare
+    else:
+        tool = _load()
+        monkeypatch.setattr(tool.mcs_recovery_core, "DATA", str(world.data))
+        monkeypatch.setattr(tool.mcs_recovery_core, "STATE_PATH", str(world.data / "update_state.json"))
+        world.recover = lambda: tool.mcs_recovery_database._put_back_homecare(applying)
+    return world
+
+
+def test_recovery_returns_the_records_of_the_program_that_stayed(interrupted):
+    assert interrupted.recover() == "" and _count(interrupted.ledger) == 3
+    assert interrupted.recover() == "" and _count(interrupted.ledger) == 3       # a second pass changes nothing
+
+
+def test_recovery_never_replaces_a_ledger_somebody_has_used_since(interrupted):
+    _enter(interrupted.ledger, 400.0)
+    before = hashlib.sha256(interrupted.ledger.read_bytes()).hexdigest()
+    assert _set_aside(interrupted)[0].name in interrupted.recover()
+    assert hashlib.sha256(interrupted.ledger.read_bytes()).hexdigest() == before
+
+
+@pytest.mark.parametrize("rollback, program", [(True, "newer"), (False, "newer"), (True, "older")])
+def test_the_recovery_pass_puts_records_back_only_under_the_newer_program(world, updater, monkeypatch, rollback, program):
+    calls, stayed = [], program == "newer"
+    if not stayed:
+        _git(world.repo, "reset", "-q", "--hard", world.prev)
+    source, target = (world.head, world.prev) if rollback else (world.prev, world.head)
+    state = world.state()
+    state["applying"] = {"tag": "v1.1.0", "sha": target, "prev_sha": source, "at": 1.0, "homecare_set_aside": {"path": "x"},
+                         **({"rollback": True, "schema_bump": False} if rollback else {})}
+    state["stages"] = [{"stage": "rollback" if rollback else "merge", "at": 1.0}]
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    patch_updater(monkeypatch, "_postcheck", lambda *_a: [])
+    patch_updater(monkeypatch, "put_back_homecare", lambda: calls.append("put_back") or "")
+    patch_updater(monkeypatch, "start_care_board", lambda: calls.append("start") or [])
+    updater.recover_interrupted()
+    assert calls == (["put_back"] if stayed else []) + ["start"]
+
+
+@pytest.mark.parametrize("why", ["healthy", "fresh"])
+def test_a_recovery_pass_with_nothing_to_do_leaves_a_stopped_care_board_alone(world, updater, monkeypatch, why):
+    if why == "fresh":
+        state = world.state()
+        state["applying"] = {"tag": "v1.1.0", "sha": world.head, "prev_sha": world.prev, "at": time.time()}
+        state["stages"] = [{"stage": "merge", "at": time.time()}]
+        updater.journal_store.save_state(updater.STATE_PATH, state)
+    patch_updater(monkeypatch, "start_care_board", lambda: pytest.fail("stopped on purpose"))
+    assert updater.recover_interrupted(if_stale=True) == 0
+
+
+def test_the_copy_an_undo_still_needs_outlives_the_rotation(world):
+    for _ in range(local_backup.BACKUP_KEEP + 1):
+        update_homecare.take_copy()
+    (world.data / "update_state.json").write_text("{damaged")
+    local_backup.rotate_homecare_preupdate()
+    assert len(local_backup._homecare_preupdate_backups()) == local_backup.BACKUP_KEEP + 2     # unknown: nothing removed
+    world.save()
+    os.rename(world.copy["path"], renamed := str(Path(world.copy["path"]).with_name("homecare-preupdate-20200101-000000-a.db")))
+    world.save(homecare_backup={**world.copy, "path": renamed})
+    local_backup.rotate_homecare_preupdate()
+    kept = local_backup._homecare_preupdate_backups()
+    assert kept[0] == renamed and len(kept) == local_backup.BACKUP_KEEP + 1
+
+
+def test_attachments_the_older_ledger_names_come_back(world):
+    body, sha = b"synthetic image", hashlib.sha256(b"synthetic image").hexdigest()
+    store = world.data / "homecare_files"
+    store.mkdir(mode=0o700)
+    rows = [(sha, len(body)), ("0" * 64, 1)]
+    archive = world.data / "backups/homecare_files"
+    archive.mkdir(mode=0o700, exist_ok=True)
+    (archive / sha).write_bytes(body)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(local_backup, "homecare_file_rows", lambda *_a, **_k: rows)
+        assert local_backup.restore_homecare_files(world.copy["path"]) == 1          # one is nowhere
+    assert (store / sha).read_bytes() == body and os.listdir(store) == [sha]

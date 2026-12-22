@@ -82,10 +82,10 @@ OCR 失敗の受付と通知の取消が適用の前に作る `op-ocr_ack-*.db`�
 操作を記録した実行のコピーは、作成から7日を過ぎると日次の保守が自動で削除します。`restore` では指定できません。
 鍵・policy・外部媒体は使いません。在宅台帳（[ケアボードの使い方](LOCAL_CHAT.md)の
 `--homecare-db`）が `data/homecare.db` にあるときは、その日次の `homecare-YYYYMMDD.db`（3世代）と
-更新前の `homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` も同じ場所にあります。更新が完了すると、新しい3世代を残します。`mcs recover` で更新が完了した場合も同じです。この形でない名前の手作りのコピーは自動では削除せず、`restore` でも指定できません。台帳がほかの場所にあるときや
+更新前の `homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` も同じ場所にあります。更新が完了すると、新しい3世代と、直前の更新を元に戻すために必要なコピーを残します。`mcs recover` で更新が完了した場合も同じです。更新を元に戻すときに台帳も戻した場合は、戻す直前の台帳を `homecare-rollback-YYYYMMDD-HHMMSS-<英数字と_>.db` として残します。このコピーは自動では削除しません。この形でない名前の手作りのコピーは自動では削除せず、`restore` でも指定できません。台帳がほかの場所にあるときや
 まだ作っていないときは、台帳のバックアップは作りません。
 
-更新前には、台帳が参照する添付ファイルも保管します。利用中の添付を保管できない場合は更新を中止します。取り下げた添付の実体がすでになく、ほかに有効な参照がなければ更新を続けます。日次の整理では、日次コピーと更新前コピーのどちらかが参照する添付を残します。
+更新前には、台帳が参照する添付ファイルも保管します。利用中の添付を保管できない場合は更新を中止します。取り下げた添付の実体がすでになく、ほかに有効な参照がなければ更新を続けます。日次の整理では、日次コピー・更新前コピー・`homecare-rollback-*.db` のどれかが参照する添付を残します。
 
 日次コピーは直近3世代の検証が済むまで、それより古い世代も残します。ケアボードの台帳では、記録が参照する患者や職員などが台帳に存在することも確認します。日次コピーの横に SQLite の作業ファイル（`-wal`、`-shm`、`-journal`）がある間は、そのコピーを検証済みとして扱わず、上書きや削除も見合わせます。
 残された日次コピーのうち最新の世代以外は、検証済みのバイト列であることを伸長と SHA-256 で確かめたうえで、lzma 圧縮の `ledger-YYYYMMDD.db.xz`（ケアボードの台帳では `homecare-YYYYMMDD.db.xz`）に置き換わります。横の `.sha256` は伸長したバイト列の SHA-256 で、これが無い・壊れている世代は検証済みとして扱いません。最新の世代は圧縮されません。どちらの形も `list` と `restore` でそのまま指定できます。
@@ -147,7 +147,7 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
   --backup homecare-YYYYMMDD.db --destination "$NEW_DIR"
 ```
 
-`homecare-YYYYMMDD.db`・`homecare-YYYYMMDD.db.xz`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
+`homecare-YYYYMMDD.db`・`homecare-YYYYMMDD.db.xz`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db`・`homecare-rollback-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
 確認のあと、`NEW_DIR/homecare.db` を置きます。台帳が参照する添付ファイルは、バックアップから取得できたものを `NEW_DIR/homecare_files/` に復元します。復元数は `files_restored`、不足数は `files_missing` で確認してください。添付ファイルの一覧を読み取れないときは、復元先を作る前に停止します。配送とは関係しないので同意待ちのマーカーは置かず、
 `mcs_restore.py` の承認も使いません。稼働中の `data/homecare.db` は置換・削除しません。
 
@@ -156,10 +156,9 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
 3. `NEW_DIR/homecare_files/` がある場合は、`data/homecare_files/` の既存ファイルを残し、不足分を補う。`NEW_DIR/homecare.db` を `data/homecare.db` へ移してから、チャット表示を起動し直す。
 
 戻した時点から後の入力は台帳にありません。新しい版で作られた世代は、古い版のコードでは開けません
-（古い版の世代は、開いたときに今の版へ進みます）。更新を戻したときは、その更新の前の
-`homecare-preupdate-*.db` を使います。`rollback` が `rollback_blocked_homecare_schema` で拒否されたときは、
-更新を戻す前に台帳を戻します。チャット表示を起動する時期が上の手順3と異なるため、
-[更新の手引き](UPGRADE_AGENT.md)の §7 に従ってください。
+（古い版の世代は、開いたときに今の版へ進みます）。更新を元に戻すときは、`rollback` が必要に応じて台帳も更新前のコピーに戻すので、
+この手順は要りません（[更新の手引き](UPGRADE_AGENT.md)の §7）。戻した後に更新後の入力を確かめるときは、
+`homecare-rollback-*.db` を使います。台帳の形式が新しい版のものなので、`restore` は新しい版でだけ使えます。
 
 原本 DB の日次 backup が1件も公開されていない状態が2日を超えて続くとき、または最新の検証済み backup が2日を超えて古いとき、健康状態は `backup_local_overdue` で要確認になります。検証待ちの写し（staged）がある間は、収集の制限時間による見送りを `backup_deferred_deadline` の理由で要確認にせず、`backup.local.staged` で検証が進行中と分かるようにします。台帳の日次 backup はこれらの判定に含みません。
 台帳のコピーの失敗は収集の実行記録のエラー（`homecare_backup: …`）、見送りは `homecare_backup_skipped` に残るので、

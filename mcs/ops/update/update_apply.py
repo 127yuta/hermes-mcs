@@ -18,6 +18,8 @@ import update_journal as journal_store  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
 import update_reservation  # noqa: E402
+import update_homecare  # noqa: E402
+import local_backup  # noqa: E402
 import restore_evidence  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
 import notify_digest  # noqa: E402,F401 - restored digest card reissue
@@ -113,7 +115,6 @@ from update_restore import (
     _consent_hold,
     _hold_rollback_for_consent,
     _rollback_applying,
-    _rollback_homecare_error,
     _rollback_refusal,
     _rollback_tree,
 )
@@ -127,6 +128,7 @@ from update_services import (
     quiesce,
     restart_agents,
     restart_services,
+    start_care_board,
 )
 
 
@@ -400,7 +402,7 @@ class _ApplyRun:
             for step in (self._lock_update, self._local_checks, self._verify_target,
                          self._tag_checks, self._refuse_unsafe_source, self._backup,
                          self._lock_run, self._claim_reservation, self._locked_snapshot, self._exit_if_applied, self._journal_applying,
-                         self._quiesce, self._merge, self._post_merge):
+                         self._quiesce, self._copy_homecare, self._merge, self._post_merge):
                 rc = step()
                 if rc is not None or self.delegated:
                     return rc
@@ -420,11 +422,12 @@ class _ApplyRun:
             raise
         finally:
             if self.homecare_copy is not None and not self.tree_may_change:
-                import local_backup
-                local_backup.discard_homecare_preupdate(self.homecare_copy)
+                local_backup.discard_homecare_preupdate(self.homecare_copy["path"])
             if self.quiesced and not self.consent_hold and not self.rollback_failed \
                     and (not self.interrupted or self.terminal):
                 _remove_marker()
+            if self.quiesced and not self.interrupted:
+                start_care_board()      # a hold keeps the collection stopped, never the people's records
             if self.borrowed is None:
                 for fd in (self.run_fd, self.upd_fd):
                     if fd is not None:
@@ -551,7 +554,6 @@ class _ApplyRun:
 
     def _backup(self):
         journal(self.state, "backup")
-        import local_backup
         try:
             self.bpath = local_backup.preupdate_backup(LEDGER, **self.before_args)
         except local_backup.MaintenanceError as e:
@@ -593,20 +595,6 @@ class _ApplyRun:
         return None
 
     def _locked_snapshot(self):
-        # Daily maintenance also owns run.lock. It must not prune new files
-        # with a list of retained snapshots taken before this copy existed.
-        import local_backup
-        # Restoring the home-care records stays manual. After a rollback the
-        # older code refuses a database the new version migrated; this is its
-        # copy, with its own room check. A re-run that will exit as already
-        # applied makes none, so it neither needs that room nor rotates the
-        # copies that still predate the real update.
-        if _head_sha(**self.before_args) != self.sha and not (
-                self.command_id and self.state.get("executed", {}).get(self.command_id)):
-            try:
-                self.homecare_copy = local_backup.preupdate_homecare_backup(**self.before_args)
-            except local_backup.MaintenanceError as e:
-                return self.bail(f"homecare_{e}")
         self.snap = _read_manifest_snapshot(**self.before_args)
         self.state["baseline_check"] = _baseline_check(self.cfg, **self.before_args)
         journal_store.save_state(STATE_PATH, self.state)
@@ -700,6 +688,17 @@ class _ApplyRun:
         quiesce()
         return None
 
+    def _copy_homecare(self):
+        """The home-care ledger as the previous version leaves it: taken after everything that writes
+        it has stopped, so a rollback that needs it loses nothing entered before the update."""
+        try:
+            self.homecare_copy = update_homecare.take_copy()
+        except local_backup.MaintenanceError as e:
+            return self.bail(f"homecare_{e}")
+        self.state["applying"]["homecare_backup"] = self.homecare_copy
+        journal_store.save_state(STATE_PATH, self.state)
+        return None
+
     def _merge(self):
         if self.borrowed is not None:
             self.release_owner._check_git_metadata(REPO, deadline=time.monotonic() + 10)
@@ -742,7 +741,6 @@ class _ApplyRun:
     def _record_success(self) -> int:
         self.state = _apply_record_success(self.tag, self.command_id)
         self.terminal = True
-        import local_backup
         if self.homecare_copy is not None:
             local_backup.rotate_homecare_preupdate()
         try:
@@ -938,7 +936,7 @@ class _ApplyRun:
                 self.consent_hold = True
             _freeze_schema_rollback(self.state, entry)
             expected_rollback = dict(self.state["applying"])
-            _rollback_tree(entry, lambda report: _consent_hold(
+            records = _rollback_tree(entry, lambda report: _consent_hold(
                 _fresh_rollback_state(expected_rollback)[0],
                 RestoreConsentPending(report), entry["backup_path"]),
                 **({"expected_rollback": expected_rollback} if schema_hold else {}))
@@ -946,7 +944,7 @@ class _ApplyRun:
                 self.state, _current = _fresh_rollback_state(expected_rollback)
             self.consent_hold = False
             self.state.pop("restore_consent", None)
-            abort.reason += " (rolled back)"
+            abort.reason += " (rolled back)" + (f"。{records}" if records else "")
         except RestoreConsentPending as e:
             # the post-merge child may already have restarted the
             # drainers (and removed the marker) — hold exactly like
@@ -1057,6 +1055,14 @@ class _ApplyRun:
         return 1
 
 
+def _homecare_loss_text(lost) -> str:
+    """What the person must agree to before the home-care records go back. Counts and times only."""
+    span = "〜".join(time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) for at in (lost["since"], lost["until"]) if at)
+    return ("homecare_loss_not_accepted: 在宅台帳も更新前のコピーに戻すため、更新後の操作"
+            f"{lost['events']}件{f'（{span}）' if span else ''}が失われます。戻す直前の台帳は別に残します。"
+            "了承したうえで続けるときは、Macの端末で mcs update rollback --accept-homecare-loss を実行してください")
+
+
 def _retire_auto_mode() -> None:
     """A stored ``auto`` only notifies here, but an older version would install the next release by itself."""
     cfg = mcs_util.load_config()
@@ -1072,11 +1078,13 @@ def _retire_auto_mode() -> None:
 
 
 @_legacy_entry
-def rollback(command_id: str | None = None, *, undo: dict | None = None) -> int:
+def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_homecare_loss: bool = False) -> int:
     """Restore the latest applied entry's prev_sha (⑤).
 
     ``undo`` is a care-board approval of one exact update: anything else as the
     latest entry, or a passed window, refuses before anything stops.
+    ``accept_homecare_loss`` (an undo carries its own) agrees to give up what was entered
+    into the home-care records since the update, when going back needs the copy from before it.
 
     Journaled exactly like apply(): a crash after quiesce must still be
     recoverable, so a rollback-shaped `applying` record is written
@@ -1139,9 +1147,15 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None) -> int:
                 raise UpdateError("tree_dirty_before_rollback")
             _provider_rollback_preflight(prev)
             # an unusable backup aborts before the journal: nothing runs
-            err = _rollback_refusal(entry) or _rollback_homecare_error(entry)
+            homecare = update_homecare.plan_restore(entry)
+            err = _rollback_refusal(entry) or homecare["error"]
             if err:
                 raise UpdateError(err)
+            if homecare["needed"] and not (undo["homecare_loss"] if undo is not None else accept_homecare_loss):
+                if command_id is None:      # a person at the terminal: tell them and wait for their answer
+                    print(_homecare_loss_text(homecare["lost"]))
+                    return 2
+                raise UpdateError(_homecare_loss_text(homecare["lost"]))
             try:
                 _check_runtime_restore(entry)
             except UpdateError as e:
@@ -1180,10 +1194,11 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None) -> int:
             try:
                 _freeze_schema_rollback(state, entry)
                 expected_rollback = dict(state["applying"])
-                _rollback_tree(entry, lambda report: _consent_hold(
+                records = _rollback_tree(entry, lambda report: _consent_hold(
                     _fresh_rollback_state(expected_rollback)[0],
                     RestoreConsentPending(report), entry["backup_path"]),
-                    **({"expected_rollback": expected_rollback} if schema_hold else {}))
+                    **({"expected_rollback": expected_rollback} if schema_hold else {}),
+                    **({"homecare_required": True} if homecare["needed"] else {}))
                 if schema_hold:
                     state, _current = _fresh_rollback_state(expected_rollback)
                 _provider_rollback_preflight(_PROVIDER_SETTINGS_ONLY)
@@ -1250,7 +1265,8 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None) -> int:
             journal_open = False
             # gateway restart AFTER the durable save (self-deadlock)
             _enqueue_notice(f"[MCS] ロールバックしました: "
-                            f"{entry.get('tag')} → {prev[:12]}", notice_code="rolled_back")
+                            f"{entry.get('tag')} → {prev[:12]}" + (f"\n{records}" if records else ""),
+                            notice_code="rolled_back")
             restart_services(mcs_util.load_config(), entry.get("plugin_changed"), notice_handoff=True)
             return 0
         except Exception as e:
@@ -1287,6 +1303,8 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None) -> int:
         # writers/senders frozen until the bound approval arrives
         if quiesced and not consent_hold and not interrupted:
             _remove_marker()
+        if quiesced and not interrupted:
+            start_care_board()          # a hold keeps the collection stopped, never the people's records
         for fd in (run_fd, upd_fd):
             if fd is not None:
                 os.close(fd)

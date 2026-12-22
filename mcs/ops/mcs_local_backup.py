@@ -38,8 +38,8 @@ from safe_io import publish_new_bytes  # noqa: E402
 
 _NAME = re.compile(r"(?:ledger|homecare)-\d{8}\.db(?:\.xz)?"
                    r"|(?:preupdate|patient-context-reset)-[0-9A-Za-z_-]+\.db"
-                   r"|homecare-preupdate-\d{8}-\d{6}-[0-9A-Za-z_]+\.db")
-_HOMECARE = ("homecare_daily", "homecare_preupdate")
+                   r"|homecare-(?:preupdate|rollback)-\d{8}-\d{6}-[0-9A-Za-z_]+\.db")
+_HOMECARE = ("homecare_daily", "homecare_preupdate", "homecare_rollback")
 
 
 def list_backups(*, verify: bool = False) -> list[dict]:

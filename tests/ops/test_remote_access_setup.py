@@ -114,6 +114,13 @@ def test_services_install_and_retire_the_resident_agent_beside_either_runtime(mo
     route.write_text('{"depart_time": "10:00"}')
     assert service_management.sync_remote_access(subs, routed, manifest, lambda _m: None, False, paths=paths) == 0
     assert converged == ["ai.mcs.local-chat"] * 4
+    # An update that is not recorded yet only writes the file; its updater starts the agent afterwards.
+    with monkeypatch.context() as held:
+        held.setenv(service_contract.CARE_BOARD_HOLD_ENV, "1")
+        manifest["agents"].clear()
+        assert service_management.sync_remote_access(subs, moved, manifest, lambda _m: None, False, paths=paths) == 0
+    assert converged == ["ai.mcs.local-chat"] * 4 and manifest["agents"][0]["loaded"] is False
+    assert b"9000" in (agents / "ai.mcs.local-chat.plist").read_bytes()
     assert service_management.sync_remote_access(subs, {"runtime_mode": mode, "remote_access": {}}, manifest,
                                                  lambda _m: None, False, paths=paths) == 0
     assert retired == [{"ai.mcs.local-chat"}]

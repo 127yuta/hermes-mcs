@@ -29,6 +29,7 @@ from update_execution import (
 )
 from update_lifecycle_context import (
     DATA,
+    MARKER_PATH,
     ProviderRollbackUnverified,
     RestoreConsentPending,
     STALE_S,
@@ -77,6 +78,7 @@ from update_restore import (
     _restore_entered,
     _rollback_applying,
     _rollback_tree,
+    put_back_homecare,
 )
 from update_runtime_migration import (
     _check_runtime_restore,
@@ -94,6 +96,7 @@ from update_services import (
     quiesce,
     restart_agents,
     restart_services,
+    start_care_board,
 )
 
 @_legacy_entry
@@ -290,6 +293,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
     if upd_fd is None:
         return 0                       # apply alive — leave it alone
     run_fd = None
+    unfinished = False                 # a dead update may have left the care board stopped
     try:
         state = journal_store.load_state(STATE_PATH)
         if _release_legacy_hold(state):
@@ -305,6 +309,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
         stages = [s.get("stage") for s in state.get("stages", [])]
         if if_stale and _journal_is_fresh(state, applying):
             return 0                   # fresh journal — leave it alone
+        unfinished = bool(applying or stages or os.path.lexists(MARKER_PATH))
         provider_recovery_needs_migration = False
         provider_recovery_mode = None
         try:
@@ -517,6 +522,14 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             return _finish_recovery(state, "interrupted_pre_merge", removed)
 
         head = _head_sha()
+        if applying.get("homecare_set_aside") and head == (prev if applying.get("rollback") else target):
+            # The rollback put the older home-care copy in place and died before the program returned.
+            # The newer program goes on, with the records it had.
+            kept = put_back_homecare()
+            applying.pop("homecare_set_aside", None)
+            applying.pop("restore_staging", None)
+            if kept:
+                _enqueue_notice("[MCS] " + kept, notice_code="recovery_required")
         head_route = update_policy.classify_recovery_head_position(
             head=head, previous_sha=prev, target_sha=target,
             restore_incomplete=bool(applying.get("restore_incomplete")))
@@ -721,6 +734,8 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
         return escalate(detail if detail.startswith("local changes outside update:")
                         else f"git unverifiable: {detail}")
     finally:
+        if unfinished:
+            start_care_board()          # whatever this pass decided, people can use their records
         for fd in (run_fd, upd_fd):
             if fd is not None:
                 os.close(fd)
@@ -754,7 +769,7 @@ def _undo_interrupted_migration(state, applying, drainers, escalate) -> int:
     try:
         _freeze_schema_rollback(state, entry)
         expected_rollback = dict(state["applying"])
-        _rollback_tree(entry, lambda report: _consent_hold(
+        records = _rollback_tree(entry, lambda report: _consent_hold(
             _fresh_rollback_state(expected_rollback)[0],
             RestoreConsentPending(report), entry.get("backup_path")),
             **({"expected_rollback": expected_rollback}
@@ -804,7 +819,7 @@ def _undo_interrupted_migration(state, applying, drainers, escalate) -> int:
     _remove_marker()
     _report("rolled_back", "interrupted runtime migration undone")
     _enqueue_notice("[MCS] 中断されたPython 3.14への移行を元に戻しました。"
-                    "scripts/mcs_upgrade.py で再度更新してください", notice_code="runtime_rolled_back")
+                    "scripts/mcs_upgrade.py で再度更新してください" + (f"\n{records}" if records else ""), notice_code="runtime_rolled_back")
     return 0
 
 

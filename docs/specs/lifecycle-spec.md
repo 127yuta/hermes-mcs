@@ -168,7 +168,7 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   `preupdate-*` backup+manifest 退避 → update.lock→run.lock（両保持・
   lock 下で clean+state+base_sha 再検証）→ `applying` 記録 →
   **quiesce**（`update_in_progress.marker`→drainer bootout+停止検証+
-  stray sweep）→ `merge --ff-only` → **post-merge は新コードの
+  stray sweep→ケアボード停止）→ 在宅台帳のコピー → `merge --ff-only` → **post-merge は新コードの
   subprocess で実行**（services reconcile・drainer 再起動+稼働版確認・
   事後チェック・`applied` 記録・通知）→ gateway restart は
   fire-and-forget（自己待機回避）
@@ -197,6 +197,18 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   `rollback()` と同じ検査で調べ、更新完了時と毎朝の確認で `data/update_undo.json` に書く。画面は
   ジャーナルと HEAD が一致するときだけ使う。どの経路の `rollback()` でも、停止を始める前に
   保存済みの `update.mode=auto` を `notify` に書き換える。書き換えられなければ戻さない
+- **在宅台帳の退避と復元**（#1311）: quiesce は最後に `ai.mcs.local-chat` を止める。その後、merge の前に
+  `homecare-preupdate-*.db` を作って `applying.homecare_backup` に path・SHA-256・移行番号を記録し、`applied` に
+  引き継ぐ。ケアボードの起動は `applied` の記録後で、それまで `MCS_UPDATE_HOLDS_CARE_BOARD` が services 段階の
+  起動も止める。原本DBの復元承認待ちなどで収集を保留する場合も、ケアボードは起動する。
+  コピーの記録を持たない旧版の更新処理から移るときは、post-merge が停止とコピーを行う。
+  `rollback()` は戻り先が今の台帳を開けないときだけコピーを使い、失われる操作の件数を示して了承
+  （`--accept-homecare-loss` か `ops.update_undo` の `homecare_loss=true`）を求める。了承がない・コピーが使えないときは
+  停止の前に拒否する。復元は `reset --hard` の直前に行い、置き換える台帳は `homecare-rollback-*.db` に残して
+  `applying.homecare_set_aside` に記録する。旧版が checkout されている間は、台帳も必ず旧版の形式になる。
+  HEAD が新版のまま終わったときは、その場の処理か次の復旧（独立復旧ツールを含む）が別名の台帳を戻す。
+  復元したコピーのSHA-256が変わっていれば使用済みとみなし、置き換えずに場所を知らせる。
+  自動巻戻しと中断復旧では、台帳を戻せないことを理由にプログラムの復旧を止めない
 - **スキーマ互換**: 候補の `SCHEMA_VERSION` > 現行 DB の
   `user_version` なら auto は中止（旧コードが migrated DB を拒否する
   ため code-only rollback 不能）。notify は DB 復元の消失を明示して承認待ち
@@ -222,6 +234,8 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
 |---|---|---|---|
 | ledger.db（日次） | `daily_backup`: sqlite `.backup`→tmp→`valid_mcs_db` 検証→atomic rename | 3件（`BACKUP_KEEP`） | ✅ |
 | homecare.db（日次、ファイルがあれば） | 専用DBを検証して `homecare-YYYYMMDD.db` を保存 | 3件 | ✅ |
+| homecare.db（更新前） | 常駐のケアボードと抽出処理を止めてから `homecare-preupdate-<ts>.db` に保存。path・SHA-256・移行番号を `applying`→`applied` に記録 | 新しい3件＋直前の更新が参照する1件 | ✅ |
+| homecare.db（巻戻しで置き換える直前） | `homecare-rollback-<ts>.db` に検証して保存 | 自動削除なし | ✅ |
 | ledger.db（暗号化 offsite） | `mcs_backup.py offsite`: 静的日次 DB→gzip→固定 OS OpenSSL→encrypt-then-MAC→復号検証→公開・SHA照合 | 承認済み `max_snapshots` の容量上限。自動 prune なし | 有効化には保存先と定期実行の明示指定が必要（[ガイド](../guides/BACKUP.md#9-定期登録の実装と実機での確認)） |
 | ledger.db（更新前） | `preupdate-<ts>.db` 同パターン・別 prefix で日次ローテーションと分離 | **参照ベース**（actionable rollback 点が参照する限り保持） | ✅ |
 | snapshot | `publish_snapshot`: backup→tmp→DELETE journal→verify→atomic rename。plugin/CCO の読取専用コピー | 単一 latest | ✅ |

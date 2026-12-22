@@ -1,0 +1,184 @@
+"""Carry the home-care records through an update and back: one copy taken while nothing writes them, and its return."""
+from __future__ import annotations
+from contextlib import closing
+import os
+from pathlib import Path
+import re
+import sqlite3
+import homecare_store  # noqa: E402
+import local_backup  # noqa: E402
+import update_journal as journal_store  # noqa: E402
+from mcs_util import file_sha256 as _file_sha256, has_sqlite_sidecars  # noqa: E402
+
+from update_lifecycle_context import (
+    DATA,
+    STATE_PATH,
+    UpdateError,
+)
+from update_repository import (
+    _git_out,
+)
+
+_BLOCKED = "rollback_blocked_homecare_schema"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _ledger() -> Path:
+    return homecare_store.default_path(Path(DATA).parent)
+
+
+def take_copy() -> dict | None:
+    """A verified copy and what identifies it, or None without a ledger. The caller stopped every writer first."""
+    path = local_backup.preupdate_homecare_backup()
+    if path is None:
+        return None
+    with closing(_static(path)) as db:
+        return {"path": path, "sha256": _file_sha256(path),
+                "migrations": dict(db.execute("SELECT module,MAX(number) FROM schema_migrations GROUP BY module"))}
+
+
+def _static(path) -> sqlite3.Connection:
+    """A finished copy, read without creating SQLite's side files next to it."""
+    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+
+
+def target_migrations(ref: str) -> dict:
+    """The home-care migrations the code at ref ships per module; empty before the feature existed."""
+    listed = _git_out(["ls-tree", "-r", "-l", "-z", ref, "--", "mcs/homecare"])
+    if not listed:
+        return {}
+    rows = [row.split("\t", 1) for row in listed.split("\0") if "/migrations/" in row]
+    if not rows:
+        raise UpdateError("target_homecare_migrations_missing")
+    blobs = [(path, *meta.split()[2:4]) for meta, path in rows]
+    # One git call for all the files: the listed sizes split its output, and the total proves nothing was altered.
+    content = _git_out(["show", *(oid for _path, oid, _size in blobs)]).encode()
+    if len(content) != sum(int(size) for _path, _oid, size in blobs):
+        raise UpdateError("target_homecare_migrations_unreadable")
+    files, start = [], 0
+    for path, _oid, size in blobs:
+        files.append((path, content[start:start + int(size)]))
+        start += int(size)
+    return homecare_store.shipped_migrations(files)
+
+
+def _unopenable(db, prev) -> str | None:
+    """Why the code at ``prev`` could not open this home-care database, or None."""
+    shipped = target_migrations(prev)
+    if not shipped:                     # from before the feature: it never opens the file
+        return None
+    newer = [f"{module} {stored} > {len(shipped.get(module, ()))}" for module, stored in
+             db.execute("SELECT module,MAX(number) FROM schema_migrations GROUP BY module ORDER BY module")
+             if type(stored) is int and stored > len(shipped.get(module, ()))]
+    if newer:
+        return f"{_BLOCKED}: ledger {', '.join(newer)} ({prev[:12]})"
+    if homecare_store.recorded_versions(db, shipped) is None:
+        return "rollback_homecare_unverified: migration record does not match the target"
+    return None
+
+
+def _rollback_homecare_error(entry: dict) -> str | None:
+    """Why the code this rollback returns to could not open the home-care ledger as it is now.
+
+    A missing ledger passes; a ledger or target that cannot be read is unverified, never safe."""
+    path = _ledger()
+    if not os.path.lexists(path):
+        return None
+    try:
+        with closing(homecare_store.connect_readonly(path)) as db:
+            return _unopenable(db, entry["prev_sha"])
+    except (UpdateError, sqlite3.Error, OSError, ValueError) as e:
+        return f"rollback_homecare_unverified: {e}"
+
+
+def copy_error(copy, prev) -> str | None:
+    """Why the copy recorded by the update cannot replace the ledger for the code at ``prev``."""
+    if not isinstance(copy, dict) or not isinstance(copy.get("path"), str) \
+            or not isinstance(copy.get("sha256"), str) or not _SHA256.fullmatch(copy["sha256"]):
+        return "homecare_copy_not_recorded"
+    try:
+        if os.path.islink(copy["path"]) or _file_sha256(copy["path"]) != copy["sha256"]:
+            return "homecare_copy_changed"
+        if not local_backup.valid_homecare_copy(copy["path"]):
+            return "homecare_copy_invalid"
+        with closing(_static(copy["path"])) as db:
+            return "homecare_copy_wrong_version" if _unopenable(db, prev) else None
+    except (UpdateError, sqlite3.Error, OSError, ValueError):
+        return "homecare_copy_unreadable"
+
+
+def plan_restore(entry: dict) -> dict:
+    """Whether returning to ``entry``'s previous version also needs its home-care copy, why that is
+    impossible (``error``), and how much was entered since (``lost``, no names or contents)."""
+    error = _rollback_homecare_error(entry)
+    if error is None:
+        return {"needed": False, "error": None, "lost": None}
+    if error.startswith(_BLOCKED):
+        unusable = copy_error(entry.get("homecare_backup"), entry["prev_sha"])
+        if unusable is None:
+            try:
+                return {"needed": True, "error": None,
+                        "lost": local_backup.homecare_entries_since(entry["homecare_backup"]["path"], str(_ledger()))}
+            except (sqlite3.Error, OSError):
+                unusable = "homecare_entries_uncounted"
+        error = f"{unusable}: {error}"
+    return {"needed": True, "error": error, "lost": None}
+
+
+def restore(entry: dict, replace) -> str:
+    """Put the copy from before the update back when the previous version needs it; the sentence to tell people.
+
+    Runs just before the program returns, so older code never meets a newer ledger: whenever a
+    later step is interrupted with the older program checked out, its ledger is already in place.
+    The ledger being replaced is kept under its own name, which no rotation removes."""
+    plan = plan_restore(entry)
+    if not plan["needed"]:
+        return ""
+    if plan["error"]:
+        raise UpdateError(plan["error"])
+    copy, path = entry["homecare_backup"], str(_ledger())
+    try:
+        aside = local_backup.set_aside_homecare(path)
+        record = {"path": aside, "sha256": _file_sha256(aside), "restored_sha256": copy["sha256"]}
+        _journal_set_aside(record)
+        replace(copy["path"], copy["sha256"], lambda: None, database=path)
+        missing = local_backup.restore_homecare_files(copy["path"])
+    except local_backup.MaintenanceError as error:
+        raise UpdateError(f"homecare_{error}") from error
+    except (sqlite3.Error, OSError) as error:
+        raise UpdateError(f"homecare_restore_failed: {error}") from error
+    return (f"在宅の記録は更新前の状態に戻りました（更新後の操作{plan['lost']['events']}件は含まれません）。"
+            f"戻す直前の台帳: data/backups/{os.path.basename(aside)}"
+            + (f"。見つからない添付ファイル: {missing}件" if missing else ""))
+
+
+def _journal_set_aside(record) -> None:
+    state = journal_store.load_state(STATE_PATH)
+    if state.get("_corrupt") or not isinstance(state.get("applying"), dict):
+        raise UpdateError("rollback_journal_unverifiable")
+    if record is None:
+        state["applying"].pop("homecare_set_aside", None)
+    else:
+        state["applying"]["homecare_set_aside"] = record
+    journal_store.save_state(STATE_PATH, state)
+
+
+def put_back(replace) -> str:
+    """Undo ``restore`` when the rollback stopped while the newer program is still checked out.
+
+    Only the untouched copy is replaced. A ledger somebody has used since stays, and the returned
+    sentence says where the other one is kept."""
+    record = (journal_store.load_state(STATE_PATH).get("applying") or {}).get("homecare_set_aside")
+    if not isinstance(record, dict):
+        return ""
+    path, kept = str(_ledger()), ""
+    try:
+        if not local_backup.holds_homecare_entries(path, record["path"]):
+            if not has_sqlite_sidecars(Path(path)) and _file_sha256(path) == record["restored_sha256"]:
+                replace(record["path"], record["sha256"], lambda: None, database=path)
+            else:
+                kept = f"中断した巻戻しの直前の在宅の記録は data/backups/{os.path.basename(record['path'])} に残っています"
+    except (sqlite3.Error, OSError) as error:
+        raise UpdateError(f"homecare_put_back_failed: {error}") from error
+    _journal_set_aside(None)
+    return kept
