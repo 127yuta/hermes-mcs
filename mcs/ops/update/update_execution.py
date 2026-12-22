@@ -90,7 +90,7 @@ def approval_refused(command_id) -> str | None:
     except sqlite3.Error:                       # not known is no removal
         return update_developers.UNVERIFIED
     receipt = read_scheduled_receipt(row[0], command_id) if row else None
-    return update_developers.approval_refusal(receipt, mcs_util.load_config_marked(), row[1]) if receipt else None
+    return update_developers.approval_refusal(receipt, update_developers.approval_config(), row[1]) if receipt else None
 
 
 class _ApproverUnverified(Exception):
@@ -193,11 +193,11 @@ def scan_pending_approvals(state: dict
         return [], []
     executed = state.get("executed", {})
     now = time.time()
-    cfg = mcs_util.load_config_marked()
     applies: list[dict] = []
     rollbacks: list[dict] = []
     consumed: list[tuple[str, str]] = []
     try:
+        cfg = update_developers.approval_config()
         # streamed in the same order; any unreadable row still fails the
         # whole scan closed, exactly like the former fetchall()
         rows = con.execute(

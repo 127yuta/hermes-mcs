@@ -12,7 +12,6 @@ from pathlib import Path
 import sqlite3
 import time
 
-import mcs_util
 import update_developers
 from mcs_requests import read_scheduled_receipt
 from mcs_util import file_sha256
@@ -274,11 +273,7 @@ def bound_restore_consent(raw, command_id, report: dict, *, approved_at=None) ->
     origin = update_developers.restore_receipt_origin(rec)
     if origin != update_developers.DEVELOPER:
         return origin == update_developers.TERMINAL
-    try:
-        cfg = mcs_util.load_config_marked()
-    except mcs_util.ProviderSettingsUnreadable:
-        cfg = mcs_util.UnreadableConfig()
-    refused = update_developers.approval_refusal(rec, cfg, approved_at)
+    refused = update_developers.approval_refusal(rec, update_developers.approval_config(), approved_at)
     if refused == update_developers.UNVERIFIED:
         raise RestoreApproverUnverified(refused)
     return refused is None

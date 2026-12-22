@@ -6,7 +6,7 @@ import re
 import sqlite3
 from contextlib import closing
 
-from mcs_util import UnreadableConfig, valid_text
+import mcs_util
 
 SETTING = "update.developers"
 MAX_DEVELOPERS = 20
@@ -98,10 +98,18 @@ def restore_receipt_origin(receipt) -> str | None:
     Only stored approvals get that fallback. A new terminal request must say so explicitly.
     """
     actor = receipt.get("actor")
-    if receipt.get("cmd") != "ops.restore_approve" or not valid_text(actor, 120):
+    if receipt.get("cmd") != "ops.restore_approve" or not mcs_util.valid_text(actor, 120):
         return None
     expected = DEVELOPER if actor.startswith(_TRANSPORTS) else TERMINAL
     return expected if receipt.get("origin", expected) == expected else None
+
+
+def approval_config() -> dict:
+    """A consistent registration list or an explicit hold, including during a provider settings change."""
+    try:
+        return mcs_util.load_config_marked()
+    except mcs_util.ProviderSettingsUnreadable:
+        return mcs_util.UnreadableConfig()
 
 
 def approval_refusal(receipt, cfg, approved_at) -> str | None:
@@ -115,7 +123,7 @@ def approval_refusal(receipt, cfg, approved_at) -> str | None:
             return None
         if origin != DEVELOPER or type(approved_at) not in (int, float) or not 0 <= approved_at < 1e12:
             return NOT_REGISTERED
-    if receipt.get("cmd") in GATED_COMMANDS and isinstance(cfg, UnreadableConfig):
+    if receipt.get("cmd") in GATED_COMMANDS and isinstance(cfg, mcs_util.UnreadableConfig):
         return UNVERIFIED
     try:
         refused = refusal(receipt, cfg, login_of=_read_login)
@@ -141,6 +149,6 @@ def refusal(req, cfg, **reading) -> str | None:
     return None if registration(cfg, actor, **reading) else NOT_REGISTERED
 
 
-__all__ = ["DEVELOPER", "GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "UNVERIFIED", "approval_refusal",
+__all__ = ["DEVELOPER", "GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "UNVERIFIED", "approval_config", "approval_refusal",
            "entries", "problems", "refusal", "registration", "restore_receipt_origin", "staff_login", "terminal_restore",
            "valid_actor"]

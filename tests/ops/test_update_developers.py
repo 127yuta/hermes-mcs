@@ -148,6 +148,23 @@ def test_settings_that_cannot_be_read_end_no_approval(tmp_path, monkeypatch):
     assert update_execution.approval_refused("chat") == "developer_unverified"
 
 
+def test_provider_settings_interruption_holds_the_scan_and_the_last_approval_check(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.db"
+    _receipts(path, ("chat", {"cmd": "ops.update_apply", "tag": "v1.2.0", "target_sha": "a" * 40, "actor": DEV}))
+    monkeypatch.setattr(update_execution, "LEDGER", str(path))
+
+    def unavailable():
+        raise mcs_util.ProviderSettingsUnreadable("synthetic")
+
+    monkeypatch.setattr(mcs_util, "load_config_marked", unavailable)
+    assert update_execution.scan_pending_approvals({}) == ([], [])
+    assert update_execution.approval_refused("chat") == "developer_unverified"
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda: _cfg({"actor": DEV}))
+    pending, consumed = update_execution.scan_pending_approvals({})
+    assert [item["command_id"] for item in pending] == ["chat"] and not consumed
+    assert update_execution.approval_refused("chat") is None
+
+
 @pytest.fixture
 def staff(tmp_path):
     """Two active staff members; the first is the registered developer."""
