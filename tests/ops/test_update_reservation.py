@@ -454,6 +454,27 @@ def installed(world, updater, monkeypatch):
     return repo, picked, notices, journal
 
 
+@pytest.mark.parametrize("action", ["apply", "chat_rollback", "undo"])
+def test_a_second_check_cannot_reuse_an_approval_spent_before_relocking(
+        installed, updater, monkeypatch, action):
+    """Both checks picked the receipt. The other one has finished and released update.lock."""
+    repo, picked, notices, journal = installed
+    if action == "apply":
+        picked.update(rollback=False, base_sha=picked["target_sha"], target_sha=picked["base_sha"])
+    elif action == "chat_rollback":
+        picked.pop("not_after")
+    finished = {"result": "applied" if action == "apply" else "rolled_back", "at": 120.0}
+    state = journal()
+    state["executed"][picked["command_id"]] = finished
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    before = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("a second version would be lost"))
+    monkeypatch.setattr(llm_operation, "hold_for_update", lambda: pytest.fail("already finished"))
+    assert mcs_update.cmd_check() == 0
+    assert journal() == state and notices == []
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == before
+
+
 def test_an_approved_undo_returns_to_the_version_before(installed, monkeypatch):
     repo, picked, notices, journal = installed
     changed = []

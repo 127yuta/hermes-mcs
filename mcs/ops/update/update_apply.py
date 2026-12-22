@@ -474,6 +474,10 @@ class _ApplyRun:
             # _rollback_tree it unlocked, then overwrite it
             self.delegated = True
             return _recover_first()
+        # check releases update.lock after picking the receipt. Another run
+        # may have spent it before we took the lock back. Keep its result.
+        if self.command_id and self.command_id in self.state.get("executed", {}):
+            return 0
         if _restore_hold_active():
             # Same restore gate as plan and recover: writes now would join its loss report.
             print("DBの復元が承認待ちまたは未完了のため、更新を開始しません（変更はありません）。"
@@ -672,10 +676,6 @@ class _ApplyRun:
             self.state["stages"] = []
             if self.command_id:
                 _record_executed(self.state, self.command_id, "already_applied")
-            journal_store.save_state(STATE_PATH, self.state)
-            return 0
-        if self.command_id and self.state.get("executed", {}).get(self.command_id):
-            self.state["stages"] = []
             journal_store.save_state(STATE_PATH, self.state)
             return 0
         return None
@@ -1166,6 +1166,10 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             os.close(upd_fd)
             upd_fd = None
             return _recover_first()
+        # A second check can have picked the same receipt before this lock.
+        # A chat rollback takes the latest entry, which may now be one older.
+        if command_id and command_id in state.get("executed", {}):
+            return 0
         applied = state.get("applied") or []
         entry = applied[-1] if applied else None
         if not entry or not entry.get("prev_sha"):
