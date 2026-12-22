@@ -674,7 +674,7 @@ def test_mixed_provider_budgets_keep_legacy_reserves_and_original_receipts(tmp_p
         assert policy.reservation_evidence(ledger.db, reserve_id)["reservation"]["model"] == client.MODEL
         capped = {"cloud_llm": {**cfg["cloud_llm"], "provider_budgets": {**budgets, "openai": {
             "daily_cost_limit_usd": 0, "monthly_cost_limit_usd": 15}}}}
-        assert policy.budget_block_reason(ledger, capped) == "provider_daily_cap"
+        assert policy.budget_block_reason(ledger, capped) == "provider_daily_cap_unreachable"
         legacy = {"cloud_llm": {"mode": "on", "project_ids": [1]}}
         policy.usage_reserver(ledger, legacy, route="patient_context", project_id=1, unit_key="legacy")(
             {"model": policy.MODEL, "max_tokens": 100, "system": "synthetic system",
@@ -683,7 +683,7 @@ def test_mixed_provider_budgets_keep_legacy_reserves_and_original_receipts(tmp_p
         assert tally.provider_totals["anthropic"] > 0 and tally.provider_totals["openai"] > 0
         assert cloud_usage_tally.usage_report(ledger)["unresolved_requests"] == 1
         blocked = {"cloud_llm": {**legacy["cloud_llm"], "daily_cost_limit_usd": 0}}
-        assert policy.budget_block_reason(ledger, blocked) == "daily_cost_cap"
+        assert policy.budget_block_reason(ledger, blocked) == "daily_cap_unreachable"
 
 
 def test_priority_uses_only_mcs_private_key_and_validates_split(tmp_path, monkeypatch):
@@ -821,3 +821,32 @@ def test_incomplete_without_content_filter_is_never_a_refusal(details):
         instance.answer(incomplete, {'usage': None})
     except AnthropicError as error:
         assert error.detail != "refusal"
+
+
+def _failed_generation(**kw):
+    """The official ``response.failed`` shape: a named error, no output, no usage and no tier."""
+    doc = {**response(status="failed", output=[], usage=None), "error": {"code": "server_error", "message": "synthetic"}}
+    doc.pop("service_tier")
+    return {**doc, **kw}
+
+
+@pytest.mark.parametrize("doc,kind", [
+    (_failed_generation(), "response_failed"),
+    (_failed_generation(service_tier=None), "response_failed"),
+    (_failed_generation(service_tier="default"), "response_failed"),
+    ({key: value for key, value in _failed_generation().items() if key != "usage"}, "response_failed"),
+    # what the answer does state is still verified
+    (_failed_generation(service_tier="priority"), "pricing_unverified"),
+    (_failed_generation(model="unexpected"), "model_mismatch"),
+    (_failed_generation(usage=usage()), "pricing_unverified"),        # usage without a tier has no price
+    (_failed_generation(usage={}), "pricing_unverified"),
+    (_failed_generation(service_tier="default", usage=usage()), "contract_error"),
+    # any other status without usage stays an unverified price
+    (_failed_generation(status="completed", service_tier="default"), "pricing_unverified"),
+    (_failed_generation(status="incomplete", service_tier="default"), "pricing_unverified"),
+])
+def test_only_a_failed_generation_without_usage_is_the_providers_own_failure(doc, kind):
+    instance = client.OpenAIClient("synthetic", model=client.MODEL, effort="low")
+    with pytest.raises(AnthropicError) as caught:
+        instance.answer(doc, {"usage": None})
+    assert caught.value.kind == kind and caught.value.retryable is False

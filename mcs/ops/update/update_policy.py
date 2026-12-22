@@ -207,6 +207,11 @@ ENV_DIAGNOSTIC_TRANSLATIONS = (
         'SLOT_COUNT',
         'AIサーバーの同時処理枠は{}ですが、設定では{}です。サーバーの-npを修正するか、SLOT_COUNTを減らしてください',
     ),
+    (
+        'llama-server advertises {} slots but the selected count is {} — fix -np or lower '
+        'SLOT_COUNT',
+        'AIサーバーの同時処理枠は{}ですが、設定では{}です。サーバーの-npを3に直してください',
+    ),
 )
 
 

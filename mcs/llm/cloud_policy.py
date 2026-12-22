@@ -448,15 +448,37 @@ def select_settings(cfg, key_present, transfer_status, *, pinned=None):
         for key in BACKLOG_KEYS:
             c.setdefault(key, None)
     c["provider"] = provider
-    if isinstance(block, dict) and "model" in block:
+    # The default model is each provider's own: a configured model applies to the provider
+    # that owns it, and the others keep theirs. cloud_config has already refused a model that
+    # contradicts an explicitly named provider or belongs to none in provider_order.
+    if not isinstance(block, dict) or "model" not in block:
+        c["model"] = PROVIDERS[provider]
+    else:
         try:
             if _price_definition(c["model"])["provider"] != provider:
-                errors.append("config: cloud_llm_model_invalid")
+                c["model"] = PROVIDERS[provider]
         except AnthropicError:
             errors.append("config: cloud_llm_model_invalid")
-    else:
-        c["model"] = PROVIDERS[provider]
+    legacy = provider_registry.LEGACY_PROFILES_PROVIDER
+    if provider != legacy and "profiles" in c:
+        # The older "profiles" belongs to one provider too; beside another selected provider it
+        # is spelled by owner, so that the resolved settings stay valid when normalized again.
+        c["provider_profiles"] = {**c.get("provider_profiles", {}), legacy: c.pop("profiles")}
     return c, errors, held
+
+
+def offered_providers(cfg, key_present, transfer_status):
+    """Every provider new work may go to now, in order: the named one, or under ``auto`` each
+    in ``provider_order``, that has a key, the facility's approval and, once per-provider
+    caps are set, a cap of its own. Stops, circuits and spent caps are judged when sending."""
+    c, errors = cloud_config(cfg)
+    if errors:
+        return ()
+    import external_transfer
+    names = c["provider_order"] if c["provider"] == "auto" else [c["provider"]]
+    review, budgets = transfer_status(), c["provider_budgets"]
+    return tuple(name for name in names if key_present(name) and external_transfer.service_allowed(review, name)
+                 and (not budgets or name in budgets))
 
 
 def _profile_map_valid(module, mapping):
@@ -521,7 +543,7 @@ def send_stops(cfg, root=None, *, now=None):
 
 # A provider's own spending caps (``cloud_llm.provider_budgets``) hold only that provider. The
 # shared caps (daily, monthly, window) hold every provider alike and never fail over.
-PROVIDER_CAP_STOPS = frozenset({"provider_daily_cap", "provider_monthly_cap"})
+PROVIDER_CAP_STOPS = frozenset({"provider_daily_cap", "provider_daily_cap_unreachable", "provider_monthly_cap"})
 # The failure classes of one provider's own circuit: its transient outages and contract
 # violations. The provider-neutral circuit (pricing faults, rows predating the split) holds
 # every provider alike; the takeover scan itself refuses each candidate those global stops
@@ -559,12 +581,14 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
     scope was a key or review read that has since recovered: ``env_file_unreadable``.
     With ``route`` and ``ledger``, an account stop or provider spending cap of ``model``'s provider
     that another provider takes over now (``provider: auto``) is a wait for that provider:
-    ``provider_failover``.
+    ``provider_failover``. A provider's daily cap that refuses this very request even with nothing
+    spent is not one: the choice of provider does not see the request's size, so the next pass
+    would come back to the same provider and refusal.
     Every other code is returned as it is."""
     try:
         if code in FAILOVER_STOPS:
             # A process that never loaded the contracts keeps the stop under its own code.
-            if ledger is None or route is None or _failover_judge is None:
+            if ledger is None or route is None or _failover_judge is None or code == "provider_daily_cap_unreachable":
                 return code
             purpose = "patient_context" if route == "patient_context" else "backlog"
             moved = _failover_judge(
@@ -823,9 +847,13 @@ def budget_block_reason(ledger, cfg, *, max_tokens=ORIGINAL_MAX_TOKENS, input_bo
         return "pricing_unverified"
     day = _periods(now)[0]
     today = tally.days.get(day, [0, Decimal(0)])
+    cost = max_cost(max_tokens, input_bound=input_bound, model=selected_model)
+    # A day's cap that refuses this request even with nothing spent never opens by waiting.
+    if (c["daily_request_budget"] == 0
+            or c["daily_cost_limit_usd"] is not None and cost > _decimal(c["daily_cost_limit_usd"])):
+        return "daily_cap_unreachable"
     if c["daily_request_budget"] is not None and today[0] >= c["daily_request_budget"]:
         return "daily_cap"
-    cost = max_cost(max_tokens, input_bound=input_bound, model=selected_model)
     if c["daily_cost_limit_usd"] is not None and today[1] + cost > _decimal(c["daily_cost_limit_usd"]):
         return "daily_cost_cap"
     limit = c["monthly_cost_limit_usd"]
@@ -836,6 +864,8 @@ def budget_block_reason(ledger, cfg, *, max_tokens=ORIGINAL_MAX_TOKENS, input_bo
     if c["provider_budgets"] and caps is None:
         return "provider_budget_missing"
     if caps is not None:
+        if cost > _decimal(caps["daily_cost_limit_usd"]):
+            return "provider_daily_cap_unreachable"
         if tally.provider_days.get((provider, day), Decimal(0)) + cost > _decimal(caps["daily_cost_limit_usd"]):
             return "provider_daily_cap"
         if tally.provider_totals.get(provider, Decimal(0)) + cost > _decimal(caps["monthly_cost_limit_usd"]):

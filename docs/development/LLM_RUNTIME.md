@@ -33,7 +33,7 @@
 ## レーンとadmissionは別の契約
 
 レーン1/2/3は`local_llm.LANES`のwire `id_slot` 0/1/2です。
-背景レーン2/3は1つのturn lockで交代します。処理順、plistとwrapperの正本は
+背景レーン2/3は枠ごとのロック（`llm_slot_<番号>.lock`）を持ち、並行して動きます。1つのturn lockで交代するのは、`MCS_LLM_SCHEDULE_DIR`を使わず`MCS_LLM_TURN_LOCK`を設定した従来の呼出元だけです。処理順、plistとwrapperの正本は
 [3レーン構成](../../deployment/launchagents/README.md#3レーン構成)を参照してください。
 
 共有brokerは `config.json` の `local_llm.admission: true`（または従来の環境変数 `MCS_LLM_ADMISSION`）によるopt-inです。
@@ -98,8 +98,10 @@
 `temperature=0`だけで実生成が完全に決定的になるとは扱いません。
 長文は全区間をchunkで処理し、参考contextを原文evidenceへ付け替えません。
 
-投稿抽出は`json_schema → json_object → plain`、semanticは`json_object → plain`の
-形式probe・降格経路を持ちます。probeのbusyを形式拒否として固定しません。
+投稿抽出と患者コンテキストの形式probe・降格経路は`json_schema → json_object → plain`です。semanticは`json_object → plain`ですが、
+要約の呼出しだけはprobeをせずに`json_schema`から始めます。形式を下げるのは、サーバーが形式を拒否したときだけです。
+文脈長の超過（`context_overflow`）では形式を下げず、再送もしません。probeのbusyは形式拒否として記憶せず、
+5xxを含むprobeの`plain`もその呼出しだけに使います。
 投稿抽出の`--batch`既定は0（単発）です。明示した`--batch K`では条件を満たす入力をまとめますが、
 各itemの原文照合を省かず、欠落や無効itemは既存の残予算内で単発処理します。
 schemaの正本は[extract_schema](../../mcs/extract/llm/extract_schema.py)です。
@@ -154,7 +156,7 @@ hashを固定して通す方法や、単なる再exportで変更検知から外�
 非streaming経路のTTFTや、取得していないtoken数を推定値で埋めません。
 
 `local_llm.bounded_request`は、ローカルLLMへの生成要求（`messages`を持つPOST）を受けるたびに、`event=local_llm_call`の1行JSONを`mcs.log`へ記録します。
-項目は`ts`・`route`（呼出し元の固定名）・`seconds`・`status`・`prompt_n`・`cache_n`・`predicted_n`・`prompt_ms`・`predicted_ms`・`finish_reason`と、失敗時の`error`だけで、本文・プロンプト・モデル出力は含みません。
+項目は`ts`・`route`（呼出し元の固定名）・`seconds`・`status`・`prompt_n`・`cache_n`・`predicted_n`・`prompt_ms`・`predicted_ms`・`finish_reason`、要求の形を表す`cap`（出力上限）・`fmt`（応答形式）・`schema`（schemaの固定名）・`prompt_chars`（入力の文字数）・`slot`・`slot_ctx`（1枠の文脈長）です。出力上限で止まった応答には`repeat_ratio`（繰返しの割合）、失敗時には`error`が加わります。本文・プロンプト・モデル出力は含みません。
 `error`は`not_sent`（期限切れで送っていない）・`unreachable`（接続の拒否）・`invalid`（送る前の検証で拒否）・`transport`（それ以外の通信の失敗）を区別し、失敗した呼出しのtoken数と`prompt_ms`・`predicted_ms`はnullです。
 `/slots`・`/models`の確認は生成ではないので記録しません。
 保存済みのログは`python3 mcs/ops/llm_call_report.py <ログ> [--json]`で集計できます。routeごとの件数・分位点・`cache_hit_ratio`と、抽出passの修復率を数値と固定コードだけで出し、固定名以外のrouteは`other`にまとめます。

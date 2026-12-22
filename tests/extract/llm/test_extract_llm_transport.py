@@ -1145,3 +1145,14 @@ def test_format_retry_selects_the_wire_slot_at_each_send(monkeypatch):
     monkeypatch.setattr(local_llm, "chat", chat)
     assert extract_llm_provider._llm_call("synthetic prompt") == {}
     assert wire_slots == [1, 2]
+
+
+def test_probe_reads_a_server_error_as_plain_once_then_recovers(monkeypatch):
+    """A 5xx run answers plain for this call only; the recovered server gets the schema back."""
+    replies = {"schema": (500, ""), "object": (500, "")}
+    monkeypatch.setattr(extract_llm_provider, "_FMT_CACHE", {})
+    monkeypatch.setattr(extract_llm_provider, "_FMT_MODE", None)
+    monkeypatch.setattr(extract_llm_provider, "_opener_request", _request_from_opener(_ProbeOpener(replies)))
+    assert extract_llm_provider._probe_format() == "plain"
+    replies.update(schema=(200, '{"probe": "schema"}'))
+    assert extract_llm_provider._probe_format() == "schema"

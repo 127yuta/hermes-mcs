@@ -131,6 +131,35 @@ def test_chat_keeps_other_plain_rejections_distinct_from_context_overflow():
     assert response["status"] == 400 and response["rejection"] == "http_rejection"
 
 
+@pytest.mark.parametrize("error,expected", [
+    # llama.cpp, current and older wording
+    ({"code": 400, "type": "exceed_context_size_error",
+      "message": "request (20000 tokens) exceeds the available context size (16384 tokens), try increasing it"},
+     "context_overflow"),
+    ({"code": 400, "type": "invalid_request_error",
+      "message": "the request exceeds the available context size. try increasing the context size"},
+     "context_overflow"),
+    # OpenAI-compatible servers
+    ({"code": 400, "message": "This model's maximum context length is 16384 tokens. However, you requested 20000 tokens"},
+     "context_overflow"),
+    ({"code": "context_length_exceeded", "message": "messages and response schema are over the limit"},
+     "context_overflow"),
+    # refused formats that also speak of limits, length or context
+    ({"code": 400, "message": "Failed to initialize samplers: failed to parse grammar"}, "http_rejection"),
+    ({"code": 400, "message": "number of repetitions exceeds sane defaults, please reduce the number of repetitions"},
+     "http_rejection"),
+    ({"code": 400, "message": "JSON schema conversion failed: pattern is too long"}, "http_rejection"),
+    ({"code": 400, "message": "JSON schema is nested more than 64 levels: input length"}, "http_rejection"),
+    ({"code": 400, "message": "Invalid schema for response_format 'x': In context=(), 'required' is missing"},
+     "http_rejection"),
+    ({"code": 400, "message": "complexity limit exceeded"}, "http_rejection"),
+    ({"code": 400, "message": "this field is not allowed in this context"}, "http_rejection"),
+])
+def test_context_overflow_is_never_read_from_a_refused_format(error, expected):
+    response = local_llm.chat("合成の本文", request_fn=_fake_request({"error": error}, status=400))
+    assert response["rejection"] == expected
+
+
 def test_semantic_llm_chat_uses_shared_adapter(monkeypatch):
     captured = {}
 

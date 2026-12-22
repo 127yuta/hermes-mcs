@@ -125,3 +125,45 @@ def test_a_row_changing_under_the_audit_read_defers_the_audit(runtime, monkeypat
     outcome = step(runtime)
     assert (outcome['status'], outcome['lane']) == ('progressed', 'C'), outcome
     assert document(led, state.SCAN)['audited'] is True
+
+
+def _held_before_the_fix(led, content, checks):
+    """The checkpoint as a release before the retirement left it: held on the stray unit under ``checks``."""
+    return _store_checkpoint(led, led.db, {
+        **content, 'cursor': 0, 'facts': [], 'failure': 'patient_context_original_unit_unverified',
+        'held': True, 'attempts': 1, 'failure_at': 0, 'next_try': 0, 'checks': checks,
+        'retry_generation': state.RETRY_GENERATION, 'retry_model': 'synthetic'})
+
+
+def test_a_held_source_reopens_once_on_a_changed_retry_marker_and_rescans_its_stray_unit(runtime):
+    """A source held on its stray local unit before the retirement reopens once when the retry marker
+    changes while the scan contract stays (a summary generation raise changes ``_checks()``), then
+    retires the stray unit and scans it again (#874). A scan generation raise instead changes the
+    scan contract and the unit keys, so the held row is no current checkpoint and the source is
+    scanned again from its start."""
+    led, _, calls = runtime
+    stray_id, stray, content = _first_unit_stored_past_its_checkpoint(runtime)
+    first = scan_wire_testkit.scan_text(calls[0])
+    older = state._digest([state._SCAN_CODE, state._generation_code('summary', state.SUMMARY_GENERATION + 1)])
+    assert older != state._checks()
+    _held_before_the_fix(led, content, older)
+    outcome = step(runtime)
+    assert outcome['status'] == 'source_changed', outcome
+    assert len(calls) == 1 and _chunks(led) == [(stray_id, {**stray, 'invalidated': True})]
+    outcome = step(runtime)
+    assert (outcome['status'], outcome['lane']) == ('progressed', 'B'), outcome
+    assert len(calls) == 2 and scan_wire_testkit.scan_text(calls[1]) == first
+    saved = document(led, state.SCAN)
+    assert saved['cursor'] == 1 and not saved.get('failure') and not saved.get('held')
+    assert saved['checks'] == state._checks()
+
+
+def test_a_held_source_stays_held_under_the_current_retry_marker(runtime):
+    """Negative control: without a changed retry marker the hold stays and nothing is scanned."""
+    led, _, calls = runtime
+    stray_id, stray, content = _first_unit_stored_past_its_checkpoint(runtime)
+    _held_before_the_fix(led, content, state._checks())
+    for _ in range(3):
+        step(runtime)
+    assert len(calls) == 1 and _chunks(led) == [(stray_id, stray)]
+    assert document(led, state.SCAN)['held'] is True

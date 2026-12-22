@@ -203,6 +203,9 @@ def _load_config(path, *, allow_provider_unavailable=False, provider=None, wait=
                 raise ValueError("provider_settings_unverified")
             selected, errors = cloud_policy.resolve_settings(state["common"], root)
             if cloud_policy.blocking_errors(errors):
+                if allow_provider_unavailable:
+                    # Verified common settings whose only fault is inside cloud_llm: local work goes on.
+                    return _paid_routes_closed(state["common"])
                 raise ValueError("provider_settings_invalid")
             return provider_settings.execution_view(state["common"], state["providers"],
                 selected_provider=selected["provider"] if provider is None else provider,

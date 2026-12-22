@@ -398,6 +398,39 @@ def test_source_repair_sealing_checkpoint_resumes_without_repeating_a_completed_
     assert len(source_repair['sent']) == before == 2
 
 
+@pytest.mark.parametrize('save_fails', [False, True])
+def test_source_repair_finishes_under_the_model_that_began_it(runtime, source_repair, monkeypatch, save_fails):
+    """A changed repair default (an update, or the owner's setting) reaches only new repairs."""
+    led, _, _ = runtime
+    for _ in range(25):
+        step(runtime)
+        rows = led.artifacts(patient_context_refresh_state.SOURCE_REPAIR, project_id=1)
+        if rows and json.loads(rows[0]['content'])['cursor'] == 1:
+            break
+    else:
+        pytest.fail('the first repaired span was not saved')
+    assert len(source_repair['sent']) == 1
+    began = json.loads(rows[0]['meta'])['repair_provider']
+    monkeypatch.setitem(CFG, 'cloud_llm', {**CFG['cloud_llm'], 'provider_profiles': {
+        'anthropic': {'quality_repair': 'sonnet-medium'}}})
+    if save_fails:   # the second answer is paid but not saved: it is recovered, not asked for again
+        with monkeypatch.context() as failing:
+            failing.setattr(patient_context_refresh_sources, '_source_repair_update_tx',
+                            lambda *_args: (_ for _ in ()).throw(ValueError('synthetic save failure')))
+            for _ in range(25):
+                step(runtime)
+                if len(led.artifacts('cloud_usage_result', project_id=1)) == 2:
+                    break
+            else:
+                pytest.fail('the second repair answer did not reach its receipt')
+        runtime[1].wall += 3600   # past the failed save's backoff
+    drain(runtime)
+    slots = led.artifacts(patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE, project_id=1)
+    assert len(source_repair['sent']) == 2
+    assert source_repair['models'] == [began['model']] * 2
+    assert [json.loads(row['meta'])['repair_provider'] for row in slots] == [began] * len(slots)
+
+
 def test_paid_source_repair_resumes_after_candidate_save_failure_without_a_second_post(runtime, source_repair, monkeypatch):
     led, clock, _ = runtime
     update = patient_context_refresh_sources._source_repair_update_tx
@@ -1071,6 +1104,20 @@ def test_a_local_lane_repairs_a_failed_summary_without_the_cloud(runtime, cloud,
     publish_summary_repair(runtime, monkeypatch, tmp_path, before_repair=local_only, expected_sends=0)
     assert not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR, project_id=1)
     assert not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR_CANDIDATE, project_id=1)
+
+
+def test_an_expired_price_table_repairs_a_failed_summary_locally_with_the_cloud_on(
+        runtime, cloud, monkeypatch, tmp_path):
+    """With ``mode`` still on, a price table past its end repairs the failed overview locally; it is
+    audited and published without a send."""
+    led, _, _ = runtime
+
+    def expired(_sends):
+        monkeypatch.setattr(worker.cloud_policy, 'pricing_valid', lambda *_args, **_kwargs: False)
+
+    publish_summary_repair(runtime, monkeypatch, tmp_path, before_repair=expired, expected_sends=0)
+    assert not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR, project_id=1)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
 
 
 @pytest.mark.parametrize('save_interrupted', [False, True])

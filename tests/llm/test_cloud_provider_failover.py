@@ -16,7 +16,7 @@ from ledger import Ledger
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    now = datetime(2026, 12, 15, 12, tzinfo=cloud_policy.JST).timestamp()
+    now = datetime(2026, 12, 22, 12, tzinfo=cloud_policy.JST).timestamp()
     monkeypatch.setattr(cloud_policy.time, "time", lambda: now)
     for name in ("MCS_ANTHROPIC_API_KEY", "MCS_OPENAI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
@@ -63,6 +63,67 @@ def test_a_stopped_provider_yields_to_the_next_usable_one_both_ways(world, route
     _stop(db, "openai", kind)
     selection, errors = _choose(root, db, cfg, route, purpose)
     assert errors == [] and selection["provider"] == "anthropic"
+
+
+@pytest.mark.parametrize("model", [None, "gpt-6-luna", "claude-haiku-5-5"])
+def test_auto_offers_every_keyed_provider_under_its_own_models(world, model):
+    """A shared cloud_llm.model belongs to its owner: the other provider keeps its default."""
+    root, _db = world
+    cfg = _cfg(root, **({"model": model} if model else {}))
+    offered = cloud_profile_contract.offered_profiles(cfg, str(root))
+    assert {name: {contract["provider"] for contract in profiles.values()} for name, profiles in offered.items()} \
+        == {"anthropic": {"anthropic"}, "openai": {"openai"}}
+    assert offered["anthropic"]["backlog"]["model"] == "claude-haiku-5-5"
+    assert offered["anthropic"]["quality_repair"]["profile"] == "sonnet56-high"
+    assert (offered["openai"]["backlog"]["model"], offered["openai"]["backlog"]["effort"]) == (
+        "gpt-6-luna", "low" if model == "gpt-6-luna" else "medium")
+    for env, provider in (("MCS_ANTHROPIC_API_KEY=synthetic-a\n", "anthropic"),
+                          ("MCS_OPENAI_API_KEY=synthetic-b\n", "openai")):
+        (root / ".env").write_text(env)
+        settings, errors = cloud_policy.resolve_settings(cfg, str(root))
+        assert (settings["provider"], settings["mode"], errors) == (provider, "on", [])
+        assert list(cloud_profile_contract.offered_profiles(cfg, str(root))) == [provider]
+
+
+@pytest.mark.parametrize("block", [{"model": "gpt-6-luna"}, {"profiles": {}}, {"profiles": {"backlog": "luna-medium"}},
+                                   {"provider_profiles": {"openai": {"backlog": "luna-medium"}}}])
+def test_a_setting_of_one_provider_never_stops_the_other(world, block):
+    """The settings resolved for the selected provider stay valid when a send reads them again."""
+    root, _db = world
+    settings, errors = cloud_policy.resolve_settings(_cfg(root, **block), str(root))
+    assert (settings["provider"], errors) == ("anthropic", [])
+    assert cloud_policy.cloud_config({"cloud_llm": settings})[1] == []
+    assert cloud_policy.in_scope(settings, "reextract", 1)
+    assert cloud_policy.send_stops(_cfg(root, **block), str(root))[2:] == ("on", [])
+
+
+def test_only_providers_that_may_take_new_work_are_offered(world):
+    root, _db = world
+    caps = {"daily_cost_limit_usd": 1, "monthly_cost_limit_usd": 10}
+
+    def offered(**block):
+        return list(cloud_profile_contract.offered_profiles(_cfg(root, **block), str(root)))
+    assert offered(provider_order=["openai", "anthropic"]) == ["openai", "anthropic"]
+    assert offered(provider="openai") == ["openai"]
+    assert offered(provider_order=["anthropic"]) == ["anthropic"]
+    assert offered(provider_budgets={"anthropic": caps}) == ["anthropic"], "a provider without its cap never sends"
+    external_transfer.require(str(root))
+    external_transfer.acknowledge(by="synthetic", reason="synthetic", services=["openai"],
+                                  confirm_human=True, root=str(root))
+    assert offered() == ["openai"]
+
+
+def test_the_price_notice_covers_the_other_provider_in_use(world, monkeypatch):
+    root, _db = world
+    cfg = _cfg(root)
+    settings, _errors = cloud_policy.resolve_settings(cfg, str(root))
+    real = cloud_profile_contract.price_info
+    monkeypatch.setattr(cloud_profile_contract, "price_info", lambda model, now=None: {
+        **real(model, now), **({"price_valid_until": "2026-12-23"} if model == "gpt-6.2-sol" else {})})
+    assert settings["provider"] == "anthropic"
+    assert cloud_profile_contract.earliest_price_info(cfg, settings, str(root))["price_model"] == "gpt-6.2-sol"
+    named = _cfg(root, provider="anthropic")
+    assert cloud_profile_contract.earliest_price_info(named, settings, str(root))["price_model"].startswith("claude-")
 
 
 def test_every_provider_stopped_keeps_the_first_with_its_reason(world):
@@ -150,6 +211,18 @@ def test_a_provider_cap_another_provider_takes_over_waits_instead_of_going_local
     assert verdict(_cfg(root)) == ("provider_failover", "defer")
     # An explicit provider stays pinned: its own cap keeps its fixed classification.
     assert verdict(_cfg(root, provider="anthropic"))[0] == code
+
+
+def test_a_cap_too_small_for_this_request_goes_local_though_another_provider_can_send(world):
+    """The choice of provider prices no request text, so it would pick the capped one every pass."""
+    import cloud_send_admission
+    root, db = world
+    code = "provider_daily_cap_unreachable"
+    model = _choose(root, db, _cfg(root))[0]["model"]
+    assert cloud_policy.refusal_code(_cfg(root), code, model=model, root=str(root), route="patient_context",
+                                     project_id=1, ledger=db) == code
+    assert {cloud_send_admission.classify_refusal("pre_send", code, progress=progress)
+            for progress in (True, False)} == {"local"}
 
 
 @pytest.mark.parametrize("code", ["daily_cost_cap", "monthly_cap", "window_cap"])

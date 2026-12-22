@@ -41,7 +41,8 @@ def test_original_haiku_contract_keeps_its_exact_wire_body():
                     "messages": [{"role": "user", "content": "synthetic prompt"}]}
 
 
-@pytest.mark.parametrize("profile", ["haiku-medium", "sonnet-medium", "sonnet-high"])
+@pytest.mark.parametrize("profile", ["haiku-medium", "sonnet-medium", "sonnet-high",
+                                     "sonnet56-medium", "sonnet56-high"])
 def test_profiles_send_their_model_and_effort(profile):
     model, effort = a.PROFILE_DEFINITIONS[profile]
     body = a.AnthropicClient("synthetic", model=model, effort=effort).body("p", 100, None)
@@ -50,6 +51,7 @@ def test_profiles_send_their_model_and_effort(profile):
 
 @pytest.mark.parametrize("model,effort", [
     (a.MODEL, "low"), (a.MODEL, "high"), (a.SONNET_MODEL, None), (a.SONNET_MODEL, "low"),
+    (a.SONNET56_MODEL, None), (a.SONNET56_MODEL, "low"),
     ("claude-unknown", "high"), (a.MODEL, 1),
 ])
 def test_unknown_model_effort_combinations_are_refused(model, effort):
@@ -72,14 +74,15 @@ def test_refusal_keeps_its_usage_and_is_never_an_answer():
     assert meta["usage"]["input_tokens"] == 10 and meta["usage"]["output_tokens"] == 5
 
 
-def test_sonnet_prices_have_one_tier_and_their_own_cache_rates():
-    cost = accounting.usage_cost({"input_tokens": 1000, "output_tokens": 1000}, model=a.SONNET_MODEL)
+@pytest.mark.parametrize("model", [a.SONNET_MODEL, a.SONNET56_MODEL])
+def test_sonnet_prices_have_one_tier_and_their_own_cache_rates(model):
+    cost = accounting.usage_cost({"input_tokens": 1000, "output_tokens": 1000}, model=model)
     assert cost == Decimal(2 * 1000 + 10 * 1000) / Decimal(1000000)
     # far above Haiku's 100k step: still the single Sonnet rate
-    big = accounting.usage_cost({"input_tokens": 200000, "output_tokens": 0}, model=a.SONNET_MODEL)
+    big = accounting.usage_cost({"input_tokens": 200000, "output_tokens": 0}, model=model)
     assert big == Decimal(2 * 200000) / Decimal(1000000)
     read = accounting.usage_cost({"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1000000},
-                                 model=a.SONNET_MODEL)
+                                 model=model)
     assert read == Decimal("0.10")
     # the Haiku table and its current version are unchanged
     assert accounting._price_definition(a.MODEL)["price_version"] == a.PRICE_VERSION
@@ -91,6 +94,12 @@ def test_sonnet_prices_have_one_tier_and_their_own_cache_rates():
     ("anthropic", a.MODEL, "medium", "haiku-medium", 8192, True),
     ("anthropic", a.SONNET_MODEL, "medium", "sonnet-medium", 32768, True),
     ("anthropic", a.SONNET_MODEL, "high", "sonnet-high", 16384, True),
+    ("anthropic", a.SONNET56_MODEL, "medium", "sonnet56-medium", 32768, True),
+    ("anthropic", a.SONNET56_MODEL, "high", "sonnet56-high", 32768, True),
+    # A stored 5.5 contract is never read as 5.6, nor the other way round.
+    ("anthropic", a.SONNET56_MODEL, "high", "sonnet-high", 32768, False),
+    ("anthropic", a.SONNET_MODEL, "high", "sonnet56-high", 32768, False),
+    ("anthropic", a.SONNET56_MODEL, None, None, None, False),
     ("anthropic", a.SONNET_MODEL, "high", "haiku-medium", 16384, False),
     ("anthropic", a.SONNET_MODEL, "medium", "sonnet-high", 32768, False),
     ("anthropic", a.SONNET_MODEL, "high", None, 16384, False),
@@ -111,8 +120,8 @@ def test_profile_contracts_are_finite_per_provider(provider, model, effort, prof
     ("reextract", "backlog", a.MODEL, "medium", "haiku-medium", 8192),
     ("semantic_backlog", "backlog", a.MODEL, "medium", "haiku-medium", 8192),
     ("patient_context", "patient_context", a.MODEL, "medium", "haiku-medium", 16384),
-    ("patient_context", "quality_repair", a.SONNET_MODEL, "high", "sonnet-high", 32768),
-    ("semantic_backlog", "quality_repair", a.SONNET_MODEL, "high", "sonnet-high", 32768),
+    ("patient_context", "quality_repair", a.SONNET56_MODEL, "high", "sonnet56-high", 32768),
+    ("semantic_backlog", "quality_repair", a.SONNET56_MODEL, "high", "sonnet56-high", 32768),
 ])
 def test_anthropic_without_profiles_resolves_the_original_contract(route, purpose, model, effort, profile, limit):
     """An unset profiles block resolves the purpose defaults, including the
@@ -132,7 +141,7 @@ def test_anthropic_without_profiles_resolves_the_original_contract(route, purpos
     ("reextract", "backlog", a.MODEL, "medium", 8192),
     ("semantic_backlog", "backlog", a.MODEL, "medium", 8192),
     ("patient_context", "patient_context", a.MODEL, "medium", 16384),
-    ("semantic_backlog", "quality_repair", a.SONNET_MODEL, "high", 32768),
+    ("semantic_backlog", "quality_repair", a.SONNET56_MODEL, "high", 32768),
 ])
 def test_opted_in_anthropic_profiles_follow_the_owner_defaults(route, purpose, model, effort, limit):
     selection, errors = cloud_profile_contract.resolve_profile(_cfg(provider_profiles={"anthropic": {}}), route=route, purpose=purpose)
@@ -142,16 +151,17 @@ def test_opted_in_anthropic_profiles_follow_the_owner_defaults(route, purpose, m
     assert contract != cloud_inference._CLOUD_CONTRACT and cloud_inference.is_supported_cloud_contract(contract)
 
 
-def test_anthropic_sonnet_medium_profile_is_selectable_for_quality_repair():
-    cfg = _cfg(provider_profiles={"anthropic": {"quality_repair": "sonnet-medium"}})
+@pytest.mark.parametrize("profile,model", [("sonnet-medium", a.SONNET_MODEL), ("sonnet56-medium", a.SONNET56_MODEL)])
+def test_anthropic_sonnet_medium_profile_is_selectable_for_quality_repair(profile, model):
+    cfg = _cfg(provider_profiles={"anthropic": {"quality_repair": profile}})
     selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="quality_repair")
     assert not errors
     assert (selection["model"], selection["effort"], selection["profile"], selection["max_tokens"]) == (
-        a.SONNET_MODEL, "medium", "sonnet-medium", 32768)
+        model, "medium", profile, 32768)
     assert accounting.profile_contract_valid(
         selection["provider"], selection["model"], selection["effort"], selection["profile"],
         selection["max_tokens"])
-    assert a.ATTEMPT_TIMEOUTS[(a.SONNET_MODEL, "medium")] == 600.0
+    assert a.ATTEMPT_TIMEOUTS[(model, "medium")] == 600.0
 
 
 def test_invalid_or_conflicting_profiles_fail_closed():

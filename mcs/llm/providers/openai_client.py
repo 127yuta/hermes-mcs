@@ -7,7 +7,7 @@ from types import MappingProxyType
 import bounded_http
 import openai_errors
 from cloud_client import CloudClient, CloudError, MAX_TOKENS, SYSTEM  # noqa: F401
-from cloud_client import response_format_valid
+from cloud_client import RESPONSE_FAILED, response_format_valid
 from mcs_util import payload_hash
 
 AnthropicError = CloudError
@@ -300,6 +300,11 @@ class OpenAIClient(CloudClient):
     def answer(self, obj, meta):
         if not isinstance(obj, dict) or obj.get("model") != self.model:
             raise AnthropicError("model_mismatch")
+        # A failed generation reports ``usage: null`` and may leave the tier out; a tier it
+        # does name must still be the one the price table covers.
+        if (obj.get("status") == "failed" and obj.get("usage") is None
+                and obj.get("service_tier") in (None, "default")):
+            raise AnthropicError(RESPONSE_FAILED, "generation_failed")
         if obj.get("service_tier") != "default":
             raise AnthropicError("pricing_unverified", "service_tier_unknown")
         meta["usage"] = validate_usage(obj.get("usage"))

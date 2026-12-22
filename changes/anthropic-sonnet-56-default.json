@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "Anthropicの品質修復の既定モデルを Claude Sonnet 5.6 に変更",
+  "summary": "Anthropicで品質確認に合格しなかった結果を修復するときの既定モデルを、claude-sonnet-5-5 から claude-sonnet-5-6 に変えます（推論は high のまま）。料金は同じ（入力 $2・出力 $10 / 100万トークン）で、公式ページで2026-12-22に確認しました。再抽出・意味解析・患者コンテキストの claude-haiku-5-5、OpenAIのモデル、費用上限は変わりません。",
+  "upgrade": "quality_repair のprofileが未設定なら、操作なしで Sonnet 5.6 に変わります。sonnet-medium・sonnet-high を明示した環境は Sonnet 5.5 のままで、変えるには `cloud-llm providers --anthropic-quality-repair-profile sonnet56-medium`（または sonnet56-high）を実行します。戻すときは sonnet-high を指定します。Sonnet 5.5 で修復した同じ入力を再び処理すると、保存済みの回答を使わず作り直し、その分の費用がかかる場合があります。候補指紋が変わるため、承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "anthropic_client に claude-sonnet-5-6 と profile sonnet56-medium・sonnet56-high、料金定義 anthropic-sonnet-5-6-2026-12-22（確認日2026-12-22、期限2027-01-15）を追加した。",
+    "claude-sonnet-5-5 の料金定義と profile は、保存済みの記録の精算と明示設定のために残した。",
+    "構造化出力を付ける -s の profile は、Sonnet 5.6 には追加していない。"
+  ],
+  "refs": [
+    "mcs/llm/providers/anthropic_client.py",
+    "docs/guides/CLOUD_LLM.md"
+  ]
+}

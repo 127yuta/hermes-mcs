@@ -179,18 +179,14 @@ class _Unit:
 
     def quality_step(self, *args, **kwargs):
         """Audit under this unit's cloud mode: a local lane, the takeover included, never sends a
-        repair. Where the cloud is not on, a source repair the cloud has not begun is made by the
-        local LLM, unless the reason the cloud is off is one to wait for, read as a scan reads it
-        (``cloud_off``). A repair the cloud began is deferred as with the cloud off; only where
-        the takeover turned the cloud off (a child would continue it) does the pass report a wait
-        for a child."""
-        local_repair = None
-        if self.mode != "on":
-            local_repair = "wait" if self.cloud_off(False, False)[0] == "defer" else "local"
+        repair. Who makes a repair the cloud has not begun is ``local_repair``'s reading, taken
+        only once a repair is due. A repair the cloud began is deferred as with the cloud off;
+        only where the takeover turned the cloud off (a child would continue it) does the pass
+        report a wait for a child."""
         with patient_context_refresh_state.capture_quality_detail() as detail:
             try:
                 status, value = patient_context_quality_controller._quality_step(
-                    *args, cloud_mode=self.mode, local_repair=local_repair, local_admit=self.local_admit, **kwargs)
+                    *args, cloud_mode=self.mode, local_repair=self.local_repair, local_admit=self.local_admit, **kwargs)
             except Exception as exc:
                 patient_context_refresh_state.record_quality_detail(
                     "deadline" if patient_context_refresh_state.time.monotonic()
@@ -202,6 +198,39 @@ class _Unit:
             self.repair_waits = self.takeover
             status = "deferred"
         return status, value
+
+    def local_repair(self, refusal=None, **bound):
+        """Who makes a repair that holds no cloud work: ``local`` (the local side), ``wait`` (nobody
+        until the cloud is back) or None (the cloud path decides).
+
+        With the cloud off, its reason is read as a scan reads it (``cloud_off``), and only one to
+        wait for waits. With the cloud on, only a definitive stop of the repair's own send moves
+        the repair: the ``refusal`` its cloud unit met before sending, else the stop the send
+        checks would name now for the ``quality_repair`` profile (``bound``: the request's
+        ``input_bound``). A transient, unproven or unreadable stop keeps the cloud path."""
+        if self.mode != "on":
+            return "wait" if self.cloud_off(False, False)[0] == "defer" else "local"
+        import cloud_inference
+        import cloud_profile_contract
+        import extract_llm
+        verdict = None
+        try:
+            if refusal is not None:
+                # A stop after a send, or by the paid history, leaves cloud work behind.
+                if refusal[0] == "pre_send":
+                    verdict = self.cloud_stop(refusal, False, False)[0]
+            else:
+                scope = {"route": "patient_context", "purpose": "quality_repair", "root": extract_llm.HOME}
+                selection, errors = cloud_profile_contract.resolve_runtime_profile(
+                    self.cfg, ledger=self.ledger, distribution_key=("patient_context", self.pid), **scope)
+                settings = None if errors or selection is None else cloud_profile_contract.selection_settings(
+                    self.cfg, cloud_inference.resolve_cloud_settings(self.cfg), selection, **scope)
+                if settings is not None:
+                    # The profile just resolved has already moved to a provider that can take over.
+                    verdict = self.send_stop(settings, selection, failover=False, **bound)[0]
+        except Exception:
+            return None   # the send path decides again, with the same table
+        return "local" if verdict == "local" else None
 
     def answer_stale(self, latest):
         """Whether a change of the patient's inputs reached the input this unit asked about.
@@ -606,17 +635,33 @@ class _Unit:
         return self.cloud_stop(("pre_send", "local_pinned" if pinned else self.off_reason),
                                progress, history, cloud_requested=self.cloud_requested)
 
+    def send_stop(self, settings, selection, *, failover=True, **bound):
+        """The verdict and code of the stop a new cloud request under ``selection`` would meet now,
+        or two None when it may be sent.
+
+        Reads the same checks the send path makes, without sending or reserving, for a unit that
+        holds no cloud work. ``failover`` asks whether another provider would take the unit over."""
+        import cloud_policy
+        import extract_llm
+        ledger, pid, model = self.ledger, self.pid, selection["model"]
+        code = (cloud_policy.block_reason(ledger, settings, "patient_context", pid, model=model)
+                or cloud_policy.setting_block_reason(settings)
+                or cloud_policy.budget_block_reason(ledger, settings,
+                    max_tokens=cloud_policy.selection_max_tokens(selection), selection=selection, **bound))
+        if code in cloud_policy.REFINED_CODES:
+            code = cloud_policy.refusal_code(self.cfg, code, model=model, root=extract_llm.HOME, settings=settings,
+                                             route="patient_context", project_id=pid,
+                                             ledger=ledger if failover else None)
+        return self.cloud_stop(("pre_send", code), False, False)[:2] if code else (None, None)
+
     def cloud_wait(self):
         """Defer a new overview before it claims a generation slot when the cloud stopped for
         a transient reason, so that a wait takes no slot.
 
-        Reads the same checks the send path makes, without sending or reserving. An input whose
-        generation already began is left to the send path: it claims no new slot, and an answer
-        it already paid for is taken up there without a send."""
-        import extract_llm
-        import cloud_policy
+        Reads the same checks the send path makes (``send_stop``). An input whose generation
+        already began is left to the send path: it claims no new slot, and an answer it already
+        paid for is taken up there without a send."""
         ledger, pid, mode = self.ledger, self.pid, self.mode
-        cloud_settings, cloud_selection = self.cloud_settings, self.cloud_selection
         if mode not in ("on", "off"):
             return
         try:
@@ -629,16 +674,7 @@ class _Unit:
             if mode == "off":
                 verdict, code, _ = self.cloud_off(False, False)
             else:
-                code = (cloud_policy.block_reason(ledger, cloud_settings, "patient_context", pid,
-                                                  model=cloud_selection["model"])
-                        or cloud_policy.setting_block_reason(cloud_settings)
-                        or cloud_policy.budget_block_reason(ledger, cloud_settings,
-                            max_tokens=cloud_policy.selection_max_tokens(cloud_selection), selection=cloud_selection))
-                if code in cloud_policy.REFINED_CODES:
-                    code = cloud_policy.refusal_code(self.cfg, code, model=cloud_selection["model"],
-                                                     root=extract_llm.HOME, settings=cloud_settings,
-                                                     route="patient_context", project_id=pid, ledger=ledger)
-                verdict, code, _ = self.cloud_stop(("pre_send", code), False, False) if code else (None, None, False)
+                verdict, code = self.send_stop(self.cloud_settings, self.cloud_selection)
         except Exception:
             return   # the send path decides again, with the same table
         if verdict == "defer":

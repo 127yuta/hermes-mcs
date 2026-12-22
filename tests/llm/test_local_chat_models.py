@@ -131,6 +131,17 @@ class PanelTests(unittest.TestCase):
         monitor.snapshot.assert_called_once_with("strata")
         self.assertEqual(self.h._json.call_args.args[1]["active"], "inkling")
 
+    def test_status_names_the_configured_models_without_their_folders(self):
+        settings = dict(qwen="/Users/synthetic/models/Qwen3.8-27B.gguf", inkling="Inkling-2-Mini", weights="/private/w")
+        with patch.object(panel, "profile", return_value=settings), \
+                patch.object(panel, "host_metrics", return_value={}), \
+                patch.object(sw, "verified_backend", side_effect=sw.Refused("synthetic")):
+            panel.status(self.h)
+        data = self.h._json.call_args.args[1]
+        self.assertEqual(data["models"], {"qwen": "Qwen3.8-27B", "inkling": "Inkling-2-Mini"})
+        self.assertNotIn("/private", json.dumps(data))
+        self.assertEqual(panel.model_names({"qwen": 9}), {})
+
     def test_audit(self):
         with patch.object(sw, "switch") as switch:
             panel.worker("qwen", "test")

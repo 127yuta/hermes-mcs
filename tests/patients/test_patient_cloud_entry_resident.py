@@ -89,6 +89,10 @@ def test_patient_resident_next_pass_checks_old_input(runtime, monkeypatch, prior
     before = len(calls)
     if barrier == 'budget':
         cfg['cloud_llm']['daily_cost_limit_usd'] = 0
+        if prior == 'fresh':
+            # One request fits this day but not a second; a cap no request fits would not be waited out.
+            [paid] = ledger.artifacts('cloud_usage_reserve')
+            cfg['cloud_llm']['daily_cost_limit_usd'] = 1.5 * float(json.loads(paid['meta'])['max_cost_usd'])
     else:
         monkeypatch.setattr(cloud_policy, 'block_reason', lambda *a, **k: 'circuit_open')
     again = step(runtime, cfg=cfg)

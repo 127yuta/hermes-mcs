@@ -761,3 +761,17 @@ def test_context_freshness_without_a_readable_home_care_ledger_keeps_every_patie
     assert fresh["priority_state"] == "unreadable" and fresh["priority"] is None
     # a configuration that keeps the context off reads no freshness
     assert report(home, {**CFG, "extract": {"patient_context": {"enabled": False}}})["context_freshness"] is None
+
+
+def test_a_stopped_provider_is_shown_as_degraded_while_another_one_sends(home, provider, monkeypatch):
+    import mcs_util
+    monkeypatch.setattr(mcs_util, "HOME", str(home))
+    provider["openai"] = "synthetic-key"
+    add(home, "cloud_provider_stop", ago=5, content=PAYMENT_STOP, model="anthropic")
+    add(home, "cloud_usage_result", ago=1, meta={"http_class": "http_200"}, model="gpt-synthetic")
+    cloud = {**CLOUD_ON, "provider": "auto", "daily_cost_limit_usd": 50, "monthly_cost_limit_usd": 500}
+    result = report(home, {**CFG, "cloud_llm": cloud})
+    row = result["pipelines"]["cloud_llm"]
+    assert row["verdict"] == "progressing" and row["stopped_providers"] == {"anthropic": "payment_required"}
+    text = "\n".join(pipeline_doctor._lines(result))
+    assert "縮退" in text and "Anthropic" in text and "payment_required" in text
