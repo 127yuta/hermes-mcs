@@ -105,6 +105,26 @@ def _cached_provider(db, row):
         return None
 
 
+def ended_cloud_chunk(db, row):
+    """Whether a stored cloud chunk's own paid facts request is proven replaced by local work.
+
+    Neither side reuses such a chunk: its receipt no longer proves an answer (_cached_provider).
+    Anything unproven is False."""
+    try:
+        import cloud_request_guard
+        prepared = _provider_input(row)
+        if prepared is None or prepared[1] == "local":
+            return False
+        artifact_id = _provider_reservation_id(db, row, prepared[3])
+        reservation = (None if artifact_id is None
+                       else cloud_request_guard.ended_facts_reservation(db, artifact_id))
+        return reservation is not None and _provider_from_reservation(row, prepared, reservation) is not None
+    except sqlite3.Error as error:
+        if fatal_read_error(error):
+            raise
+        return False
+
+
 def _cached_providers(db, rows):
     """Validate one bounded page against one financial read, preserving single outcomes."""
     import cloud_policy
