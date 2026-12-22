@@ -389,7 +389,8 @@ def test_the_acceptance_requests_are_held_back_and_then_finished_once(host, tmp_
     def command(path):
         monkeypatch.setattr(sys, "argv", ["command", str(path)])
         ordinary.main()
-        return tuple(json.loads(capsys.readouterr().out)[name] for name in ("done", "deferred", "failed", "saved"))
+        report = json.loads(capsys.readouterr().out)
+        return tuple(report[name] for name in ("done", "deferred", "failed", "saved"))
     (host / "restore.json").write_text("{}")
     assert command(folder) == (0, 3, 0, 0) and sent == []
     (host / "restore.json").unlink()
@@ -399,6 +400,48 @@ def test_the_acceptance_requests_are_held_back_and_then_finished_once(host, tmp_
     with pytest.raises(SystemExit, match="FileExistsError"):
         command(tmp_path / "other")
     assert not list((tmp_path / "other").iterdir())
+
+
+@pytest.mark.parametrize("kind", ["existing", "replacement", "symlink", "hardlink", "folder_link"])
+def test_the_acceptance_command_checks_its_ledger_before_opening_it(host, tmp_path, monkeypatch, kind):
+    _answering(monkeypatch, ordinary.POSTS)
+    folder, other = tmp_path / "requests", tmp_path / "other"
+    other.write_text("synthetic")
+    if kind == "existing":
+        folder.mkdir(mode=0o700)
+        other.rename(folder / ordinary.FILE)
+    else:
+        (host / "restore.json").write_text("{}")
+        assert ordinary.once(folder)["deferred"] == 3
+        path = folder / ordinary.FILE
+        if kind == "replacement":
+            other.replace(path)
+        elif kind == "symlink":
+            path.unlink()
+            path.symlink_to(other)
+        elif kind == "hardlink":
+            os.link(path, tmp_path / "copy")
+        else:
+            (tmp_path / "link").symlink_to(folder)
+            folder = tmp_path / "link"
+    monkeypatch.setattr(ordinary, "Ledger", lambda _path: pytest.fail("must refuse before opening"))
+    with pytest.raises(FileExistsError):
+        ordinary.once(folder)
+
+
+def test_the_acceptance_command_never_sends_an_unexpected_post(host, tmp_path, monkeypatch):
+    _answering(monkeypatch, ordinary.POSTS)
+    folder = tmp_path / "requests"
+    (host / "restore.json").write_text("{}")
+    assert ordinary.once(folder)["deferred"] == 3
+    ledger = ordinary.Ledger(str(folder / ordinary.FILE))
+    try:
+        ledger.save_messages([_message(mid=4, body="別の合成投稿")])
+    finally:
+        ledger.close()
+    monkeypatch.setattr(extract_llm, "run_pending", lambda *_a, **_kw: pytest.fail("no extraction"))
+    with pytest.raises(ValueError, match="unexpected messages"):
+        ordinary.once(folder)
 
 
 def test_requests_wait_while_a_comparison_owns_the_model(host):
