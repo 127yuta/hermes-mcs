@@ -283,7 +283,7 @@ class SuggestionTest(VisitMapCase):
         self.save(self.a, EAST)
         self.save(self.b, NORTH)
         args = {"urgent_patient_id": self.b, "urgent_minutes": 15}
-        for version, wish in enumerate((("", "", "2"), ("13:00", "", ""), ("", "10:20", ""))):
+        for version, wish in enumerate((("13:00", "", ""), ("", "09:20", ""), ("", "", "2"))):
             with self.subTest(wish=wish):
                 self.prefer(self.a, *wish, version=version)
                 result = self.preview(**args)
