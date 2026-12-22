@@ -44,8 +44,8 @@ def write(handler, *, actor="required", transactional=True, idempotent=False, le
     so the dispatcher never holds the write lock across that work. ``idempotent`` records that repeating
     the same request cannot double-apply. ``level`` is what a launch without a sign-in must be allowed to run
     the op (#452); it is required so a new write cannot register without the decision (#457). An op that always
-    confirms, or changes a confirmed record without asking for a qualification, declares ``clinical_confirm``; one
-    that confirms only for some input declares its floor and the check sits where it confirms.
+    confirms, or rewrites confirmed clinical content without asking for a qualification, declares
+    ``clinical_confirm``; one that confirms only for some input declares its floor and the check sits where it confirms.
     """
     if level not in homecare_auth.LEVELS:
         raise ValueError(f"unknown write level: {level!r}")
