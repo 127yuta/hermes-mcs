@@ -2,11 +2,11 @@ name: ci
 run-name: ci-pr-${{ inputs.pr_number || github.event.pull_request.number || 'unscoped' }}-${{ github.ref_type }}-${{ github.event.pull_request.head.sha || github.sha }}
 
 on:
-  # release gate only: the full suite runs for a vX.Y.Z tag, a pull request,
-  # the weekly schedule or a manual dispatch — never for a plain push to main
+  # Tags, the weekly schedule and manual dispatch run the full suite.
+  # Pull requests have their own scope. Plain pushes to main run main-check.yml.
   push:
     tags: ['v*']
-  # ready_for_review starts the full run of a draft; the scope job decides what
+  # ready_for_review re-evaluates a draft; the scope job decides what
   # each pull request run needs (ci/ci_scope.py). A label never starts a run here:
   # an approval label must not rerun passing CI. agent-control.yml dispatches a
   # full run on the PR branch when full-ci is added.
@@ -89,8 +89,8 @@ jobs:
         run: python3 ci/ci_scope.py
 
   lint:
-    # ruff and the medicine-master bundle in every mode. The PR-only checks
-    # that need a merge base run in hygiene, alongside this job.
+    # ruff and the medicine-master bundle in every mode. Checks that need
+    # a merge base run in hygiene on PRs and manual dispatches.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

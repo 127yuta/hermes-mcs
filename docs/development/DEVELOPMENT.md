@@ -1422,35 +1422,44 @@ setup/teardownの失敗時に領域が残る保証はなく、runner終了時に
 
 ### CIの構成と実行範囲
 
-`ci.yml`の job は12個です。必須チェックとリリース受入の6 lane（`lint-test`・`hygiene`・`standalone-sdk`・
-`incident-gates`・`macos`・`hermes-integration`）の名前は変えず、「全6ジョブ」はこの6 lane を指します。
-テストは matrix job の`pytest-linux`（`tests/`・`integration/`）と`pytest-macos`（`tests/meta`・`tests/ops`）が実行し、
-`lint-test`と`macos`はそれらの結果を判定するだけの gate job です。ruff・同梱医薬品マスター・生成文書の検査は
-並行する`lint` job が行います。`macos` gate は判定と報告の照合だけなので ubuntu で動かします（macOS runner の課金は10倍）。
+`ci.yml` の job 定義は12個です。通常の full モードの PR では Linux と macOS のテストを分割し、計19個の job を実行します。
+「全6ジョブ」は必須チェックとリリース受入に使う `lint-test`・`hygiene`・`standalone-sdk`・`incident-gates`・`macos`・`hermes-integration` を指します。
+main へのマージには別のワークフローによる `merge-gate` の判定も必要です。
 
-最初の`scope` job が実行の mode を決めます。タグの push・週次 schedule・手動実行は、ci.yml の式だけで常に`full`です
-（スクリプトに依存しません）。pull request だけを`ci/ci_scope.py`が分類します。
+`scope` による対象の判定と並行して、`lint` が ruff と同梱医薬品マスターを、`incident-gates` が安全上の規約などを検査します。
+`hygiene` は秘密値の混入やシェルスクリプトなどを検査します。PR と手動実行では、比較元との共通祖先を基準に、
+README の生成部分、DEVELOPMENT.md の生成表、実行時の変更に伴う `changes/*.json`、意味契約も確認します。
+PR では README の生成部分を最新にし、DEVELOPMENT.md の生成表は変更しないでください。
+
+`scope` の判定後、対象の pytest と SDK の検証を並列に開始します。各 OS のテストはほかの分割で失敗しても続行します。
+Ubuntu 上の `lint-test` は `lint` と `pytest-linux` の結果を、`macos` は `pytest-macos` の結果を判定し、分割ごとの報告を照合します。
+
+タグの push・週次実行・手動実行では、`ci.yml` が常に `full` を指定します。
+PR のときだけ `ci/ci_scope.py` が実行範囲を判定します。差分を特定できない場合は下書きでも `full` にします。
 
 | mode | 対象の pull request | 実行するもの |
 |---|---|---|
-| full | `full-ci` label 付き、docs 集合の外を変更・文書を削除/改名・変更なし | すべて |
-| docs | 準備完了で、変更がすべて docs 集合 | `lint`・`hygiene`・`incident-gates`、`pytest-linux`の1 slice で文書関連テストだけ |
-| draft | 下書きで`full-ci` label なし | `lint`・`hygiene`・`incident-gates`のみ（テストは実行しない） |
+| full | `full-ci` 付き。または準備完了で、docs 集合の外を変更した場合、文書を削除・改名した場合、変更がない場合 | 静的検査、Linux と macOS のテスト、両 SDK の検証。PR イベントでは `perf` を除く |
+| docs | 準備完了で `full-ci` がなく、docs 集合のファイルを追加・編集しただけ | 静的検査と `pytest-linux` の1 slice で文書関連テストを実行 |
+| draft | 下書きで `full-ci` なし | `lint`・`hygiene`・`incident-gates` の静的検査のみ。pytest と SDK の検証は省略 |
 
-docs 集合は明示した許可リストです：ルートの`*.md`と`LICENSE*`、`docs/**`の`.md`・`.png`・`.svg`・`.jpg`、
-`changes/**`、`.github/ISSUE_TEMPLATE/**`。`adapters/`・`mcs/`・`resources/`・`evaluation/`・`deployment/`・`hermes_plugin/`
+docs 集合に含めるのは、ルートの `*.md` と `LICENSE*`、`docs/**` の `.md`・`.png`・`.svg`・`.jpg`・`.jpeg`、
+`changes/**`、`.github/ISSUE_TEMPLATE/**` です。`adapters/`・`mcs/`・`resources/`・`evaluation/`・`deployment/`・`hermes_plugin/`
 配下の`.md`（契約の固定コピーやコードが参照する説明）と、`docs/**`の json・html・py・txt はコードや検査が読むため full です。
 変更ファイルは pull_request の merge commit の first-parent 差分（`HEAD^1..HEAD`）で、base が先へ進んでも PR の変更だけを見ます。
 この差分が PR の変更と一致するのは、HEAD が親2つの merge commit で、2番目の親がイベントの PR head（`MCS_CI_HEAD_SHA`）と同じときだけです。
 それ以外の checkout（親が1つ、または2番目の親が別のコミット）は最後のコミットしか見えないため、理由を出して full にします。
-docs mode の`pytest-linux`は、`tests/meta`と、文書の場所（`docs/`・README・CHANGELOG・`changes/`・`.md`）を本文・
-conftest・import する test helper のいずれかで参照するテストファイルを実行時に選び、一覧をログに出します。収集はディレクトリ指定のまま行い、
-ルート`conftest.py`の`--mcs-only-files`が一覧の外を shard 分割の前に deselect するので、完全性の照合はそのまま有効です。
+docs モードの `pytest-linux` はテスト本体、各ディレクトリの `conftest.py`、直接または間接的に読み込むテスト用の補助モジュールから、
+`docs/`・README・CHANGELOG・`changes/`・`.md` への参照を探します。
+`tests/meta/` は原則として全件を含め、`test_install_*.py` だけは他の領域と同じ参照条件で選びます。
+導入ガイドと実際の案内の対応は `tests/meta/test_installation_docs.py` で検証します。
+選んだファイルをログに出し、ルートの `conftest.py` が `--mcs-only-files` で対象を絞ってから分割します。分割結果は full と同じ方法で照合します。
 
 PR は下書きにせず、最初から通常の PR として開きます（[AUTOMATION.md](AUTOMATION.md)、所有者 2026-11-17）。
 draft mode は、それでも下書きのまま届いた PR（Copilot が GitHub の仕様で作るものなど）だけに働きます。
-**下書きの pull request にはテスト結果が付きません。** テストを流すには Ready for review にするか`full-ci` label を付けます。
-draft・docs の run の gate は、テストを実行していない成功（job summary に「tests not run」と表示）で、テストの証拠ではありません。
+下書きでテストを実行するには Ready for review にするか、`full-ci` ラベルを付けます。
+draft では両方の gate に、docs では `macos` に「tests not run」と表示します。
+docs の `lint-test` は文書関連テストの結果を含みます。どちらのモードも全体の実行を示すリリース受入の証拠には使えません。
 準備完了・label 追加の run は少し遅れて始まるため、その間は同じ head SHA に draft の成功が見えます。merge 判断には準備完了後の run の結果を使ってください。
 label の追加・削除では`ci.yml`は始まりません（承認ラベルで成功済みの CI を流し直さないため）。`full-ci`を付けると`agent-control.yml`が
 PR ブランチに full の run を dispatch します。fork の PR はブランチを dispatch できないので、label を付けたあとに push か reopen が必要です。
@@ -1458,33 +1467,56 @@ PR ブランチに full の run を dispatch します。fork の PR はブラ�
 `lint-test`・`macos` gate は`ci/ci_gate.py`の表で、必要な job がすべて成功か、その mode で設計上 skip されたものだけかを判定します。
 full mode では skip を一切認めず、`scope`の失敗・不明な mode・上流の失敗による skip は失敗です。取り消された run では判定しません（`!cancelled()`）。
 
-`perf` marker の付いたテスト（合成規模での実時間・p95 の予算や問い合わせ回数の比例性。対象ファイルの一覧は`tests/meta/test_ci_scope_gates.py`が固定し、直列 step のコマンド行に列挙する）は、
-実時間の予算を他のテストプロセスと競合する runner で測らないため、どの event でも shard 側が`MCS_CI_SKIP_PERF=1`で外し、
-タグ・schedule・手動実行では`pytest-linux`の slice 1 が自分の shard 群の完了後に直列の step で実行します。
+患者一覧の SQL 実行回数と SQLite の処理量は、通常の full モードの PR でも検査します。
+合成データの処理時間や p95 に上限を設けるテストには `perf` を付けます。
+同じマシン上の他のテストに影響されないよう、Linux の並列実行では常に `MCS_CI_SKIP_PERF=1` で除きます。
+タグ・週次・手動実行では、`pytest-linux` の slice 1 が自分の担当分に合格した後、`perf` を直列で実行します。
+対象ファイルは実行コマンドに列挙し、`tests/meta/test_ci_scope_gates.py` で一覧を照合します。
 その step の JUnit・ログは slice の pytest diagnostics artifact 内の`mcs-pytest-perf-linux/`に shard 報告と分けて残し、
 上流失敗で実行されなかったことも`perf-result.txt`に記録します。perf の失敗や0件収集（pytest の終了コード5）は
-`continue-on-error`なしの step なので`pytest-linux`と lint-test ゲートを失敗にします。pull request では step 自体を実行しません。
+`pytest-linux` と `lint-test` の失敗になります。PR イベントではこの処理を実行しません。
 `scripts/run_tests.sh`・`make test`・`ci_local.sh`はすべて実行します。終了や所有権を時間で確かめるテスト
 （ReDoS 防止・ハングガード等）と、規模での正しさを見るテストには付けません。
 
 ### CIの並列実行と診断
 
-`pytest-linux`は`tests/`・`integration/`全体を、`pytest-macos`は`tests/meta`・`tests/ops`を shard に分けて並列で実行します。
+full モードの `pytest-linux` は `tests/`・`integration/`、`pytest-macos` は `tests/meta/`・`tests/ops/` を対象とします。
+`full-ci` の付いていない PR では、`ci/run_pytest_groups.py` の `LINUX_ONLY_ON_PR` に明示した OS 共通の11ファイルを Linux だけで実行します。
+導入・更新、プロセスやファイル操作のテストは macOS に残します。`tests/meta/` と `tests/ops/` に加えたテストは既定で両 OS の対象です。
+`full-ci` 付きの PR、タグ、週次、手動実行では macOS でも11ファイルを実行します。
+
+macOS では毎回、`tests/extract/` の OCR サンドボックスのテスト2件も個別に指定します。
+別名を経由した Python の起動とファイルの読み取り制限、日本語を含むパスからの読み取りを合成ファイルで検証します。
+`macos` は `REQUIRED_TESTS` の各テストで本体が1回ずつ成功したかを照合します。未収集、スキップ、重複、結果の欠落は失敗です。
+
+新規導入の `fresh-install.yml` は必須6項目とは別に実行します。PR では導入スクリプト、配備物、アプリや接続部のコード、
+`pyproject.toml`、このワークフロー自体の変更が対象です。`scripts/` の開発・診断・評価用ディレクトリや
+`mcs/views/local_chat/` の JS・CSS・HTML だけを変えた場合は起動しません。
+対象の PR では必須テストとの競合を減らすため、standalone と Hermes を1台ずつ順に検証します。
+タグ・週次・手動実行では両方を並列に検証します。いずれも片方の失敗で他方を中止しません。
+
+テストを分けて実行する1プロセスを shard、1台の runner で同時に動かす shard の組を slice と呼びます。
 CI では shard の総数を`ci.yml`に固定し（runner の CPU 数から決めない）、`pytest-linux`は full で9 slice×4 shard＝36、docs で1 slice×4、
 `pytest-macos`は2 slice×4 shard＝8 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
 全体 M×P のうち K 番目の P 個（`--mcs-shard=i/M×P`）だけを実行し、自分の shard の完了と収集集合の一致を確認します。
 各 slice は shard 報告だけを固定名の小さい artifact（`pytest-report-<lane>-<slice>`、`overwrite: true`。失敗 job だけの再実行でその slice の分を置き換える）
 に上げ、gate が`actions/download-artifact`で集めて`--verify-reports DIR --slices M --per-slice P`を実行します。
 1..M×P の報告がちょうど1つずつそろい、全 shard が同じテスト集合を収集し、選択の合計が全体と一致して各テストがちょうど1回選ばれたことを
-確認できなければ失敗です（slice 間で計画が食い違った場合も検出します）。報告が欠けた・読めない場合も失敗側に倒します。
+確認できなければ失敗です。slice 間で計画が食い違う場合や、報告が欠けている場合、読み取れない場合も失敗です。
 artifact 保存の失敗はインフラ要因の失敗で、[リリース記録](RELEASE_NOTES.md#失敗項目の再検証と受入)の`ci_local.sh`による代替確認の対象です。
 gate は判定結果と照合した報告を`ci-gate-<gate>` artifact にまとめ、受入の`lint-test`・`macos` lane はこの gate job と artifact を参照できます。
 `ci/run_pytest_groups.py`が shard ごとに既存の`scripts/run_tests.sh`を起動し、一時HOMEと認証情報の隔離を shard ごとに維持します。
-各 shard はディレクトリ指定で同じ全体を収集し（root の`collect_ignore_glob`も有効）、ルート`conftest.py`の
-`--mcs-shard=I/N`が`ci/pytest_shards.py`の決定的な割り当てで自分の担当ファイル以外を deselect します。
-ファイル内の順序は保ちますが、ファイルの実行順と組合せは割り当てで変わり、同じディレクトリのファイルが別プロセスで同時に動きます。
-shard だけが失敗したときは、同じ lane の対象と`--mcs-shard=I/N --mcs-shard-durations=ci/pytest_durations.<lane>.json`で
-その shard を単独で再実行し、同時実行による失敗か回帰かを切り分けてください。
+各 shard は同じ範囲のテストを収集します。ルートの `conftest.py` は `--mcs-shard=I/N` と
+`ci/pytest_shards.py` の割り当てを使い、自分の担当だけを残します。各プロセス内では収集時の順序を保ちます。
+失敗を切り分けるときは、稼働環境から隔離した環境で、同じ SHA、OS、`MCS_CI_TEST_SCOPE`、`MCS_CI_SKIP_PERF` を使います。
+通常の PR で macOS の2番目の slice を再現するには、次のコマンドを使います。
+
+```bash
+MCS_CI_TEST_SCOPE=macos-pr MCS_CI_SKIP_PERF=1 \
+  python3 ci/run_pytest_groups.py macos --slice 2/2 --per-slice 4
+```
+
+1つの shard だけを再現するには、同じ指定のまま `--slice I/N --per-slice 1` で元の shard 番号 I と総数 N を指定します。
 `--slice`なしのとき（ローカル・クラウド実行）、Nは`--shards`、`MCS_TEST_SHARDS`、使えるCPU数（2〜8）の順に決まります。
 `--slice`は`--shards`と併用できず、`MCS_TEST_SHARDS`を無視します（slice の shard 数は`--per-slice`が決める）。
 
@@ -1500,13 +1532,19 @@ JUnit 出力に依存するため）。固定版 pytest を更新した最初の
 「durations: none usable …」と1行表示します）。0.0秒と記録されたファイルも最小0.05秒として扱い、ファイルがある限り空の
 shard を作りません。有限でない値・負の値・巨大な整数は表から除きます。テスト数による配分は実行時間の近似として粗く、
 特に`tests/meta`（install.sh を起動する）では偏ります。1ファイルが1 shard 分を超えると
-runner が警告するので、そのファイルを`split`に加えると node id 単位の連続した塊に分けます。表は同じ lane の
-CIの「pytest diagnostics」artifact（`pytest-<lane>-<slice>-<attempt>`）の全 slice 分を合わせて更新します
-（失敗を含む実行は拒否されます。root 実行や別OSの計測は使わないこと）。full mode の run を使用し、
-直列の性能テストは shard の外で実行するため、`perf.xml`ではなく`shard-*.xml`だけを入力します。
+runner が警告します。そのファイルを `split` に加えると、大きなファイル内で負荷の高いテストが連続しても偏りにくいように、
+テストの識別子（node id）を並べ替え、各組に1件ずつ順に振り分けます。
+各 shard の所要時間は、そのプロセスの起動から終了を検知するまでを個別に計測します。
+
+時間表の更新には同じ OS で成功した全範囲の実行を使います。macOS では11ファイルも含む実行を選びます。
+各回の「pytest diagnostics」（`pytest-<lane>-<slice>-<attempt>`）から全 slice 分の `shard-*.xml` をそろえてください。
+直列実行の `perf.xml` と root 権限での計測は含めません。失敗を含む計測は既定で拒否します。
+`--also-run` に別の成功回を指定すると、主となる回の表にあるファイルについて、利用できる回の秒数を平均します。
+次の例では最新回を `current/`、もう1回を `previous/` に展開しています。
 
 ```bash
-python3 ci/update_pytest_durations.py --output ci/pytest_durations.linux.json */shard-*.xml
+python3 ci/update_pytest_durations.py --output ci/pytest_durations.linux.json \
+  current/*/shard-*.xml --also-run previous/*/shard-*.xml
 ```
 
 `scripts/run_tests.sh`は一時HOMEの親を、`MCS_TEST_TMPDIR`（指定時。書込み・実行できない場合は exit 2）、
@@ -1530,10 +1568,12 @@ slice・試行ごとの artifact として7日間保持します。全体を再�
 ### hosted CI を開始できない場合のローカル同等チェック
 
 課金・利用上限・runner 障害で最終 SHA の CI job が開始できない場合、または artifact 保存などインフラ要因だけで失敗した場合に限り、
-`scripts/development/ci_local.sh` で `ci.yml` の全12 job を、その SHA の clean な clone で直列に実行します。
-ローカル実行は常に full mode 相当で、`perf`テストも含みます（`MCS_CI_SKIP_PERF`・`MCS_CI_TEST_SCOPE`は解除）。
-`pytest-linux`・`pytest-macos`は CI と同じ slice・shard の分割で slice を順に実行し（同時に動くのは1 slice 分の2〜3プロセス）、
-linux では全 slice の後に perf テストを直列実行します（失敗は pipefail で job を失敗にします）、
+稼働環境と切り離したホストで `scripts/development/ci_local.sh` を使います。稼働中の Mac では pytest を実行しません。
+`ci.yml` の12定義のうち11個を、対象 SHA の変更のない複製で順に実行します。GitHub 専用の `merge-gate-request` は未実行と記録します。
+呼び出し元に `origin/main` があれば複製先でも同じ参照を使い、`hygiene` で生成文書・変更記録・意味契約を共通祖先と比較します。
+実行範囲は常に full 相当です。`MCS_CI_SKIP_PERF` と `MCS_CI_TEST_SCOPE` を解除し、通常の PR で Linux だけが担当する検査も macOS で実行します。
+`pytest-linux` と `pytest-macos` は CI と同じ分割で、1 slice ずつ4プロセスを同時に実行します。
+Linux の全 slice が終わったら `perf` を直列で実行します。失敗は `pipefail` で検出します。
 `lint-test`・`macos`はその shard 報告を CI と同じ`--verify-reports`で照合します。CI の gate が判定する needs の結果の代わりに、
 この runner の job ごとの結果を使います（`scope`・`lint-test`・`macos`の行は「判定のみ」）。pytest job が実行されていなければ gate は実行不能です。
 未commit・untracked の変更がある checkout では実行を拒否し、job・run 行・固定版はすべて clone 側のランナーと `ci.yml` から読みます。
@@ -1547,7 +1587,7 @@ scripts/development/ci_local.sh --fetch                              # ci.yml �
 
 python・pytest・uv・hermes-agent の ref は `ci.yml` から読み取ります。出力先に job ごとのログ、
 `summary.tsv`（状態・終了コード・開始/終了時刻・runs-on・host）、`meta.txt`（SHA・clean 確認・固定版）を残します。
-前提が揃わない job は「実行不能」となり、全 job が pass した場合だけ終了コード0です。
+前提が揃わない job は「実行不能」となります。ローカルの11個がすべて成功し、複製に変更が残らなかった場合だけ終了コード0です。
 ubuntu runner 固有の差は未検証として残り、結果は CI 成功として記録しません。
 `tests/meta/test_ci_local_runner.py` が job 名と run 行の `ci.yml` との一致を検証します。
 
