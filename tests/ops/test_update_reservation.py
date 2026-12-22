@@ -15,6 +15,7 @@ import llm_operation
 import mcs_requests
 import mcs_update
 import mcs_util
+import service_management
 import update_apply
 import update_cli
 import update_discovery
@@ -590,6 +591,10 @@ def test_an_undo_keeps_comparisons_out_until_it_ends(installed, model_dir, monke
 
 
 def test_the_post_merge_child_is_handed_the_model_lock(world, model_dir, monkeypatch):
+    repo, picked, _notices, _journal = world
+    _git(repo, "reset", "-q", "--hard", "v1.0.0")           # a target already in place ends before the merge
+    picked["base_sha"] = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    monkeypatch.setattr(service_management, "retire_to_snapshot", lambda *_a, **_k: [])
     handed = []
 
     def post_merge(_sha, **_kwargs):
@@ -600,6 +605,7 @@ def test_the_post_merge_child_is_handed_the_model_lock(world, model_dir, monkeyp
     assert mcs_update.cmd_check() != 0
     assert handed == [True] and llm_operation.update_refusal() is None
     assert update_apply._POST_MERGE_LLM_FD.get() is None
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
 
 
 @pytest.mark.parametrize("trouble", _MODEL_TROUBLES)
