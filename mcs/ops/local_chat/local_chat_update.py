@@ -29,6 +29,7 @@ _SPACE_MARGIN = 64 * 1024 * 1024
 _CLOSED = ("commands_unavailable", "state_unreadable", "reserved", "in_progress", "update_off")
 _IMPACT = ("schema_bump", "restarts", "rollback", "recovery_tool_changed", "blockers", "reinstall")
 _AGREED = re.compile(r"導入先の了承: (.+)（(\d{4}-\d{2}-\d{2})）")
+_CANCEL_TRIES = 50                          # refusals to pass; beyond it the last refusal is answered again
 _UNDOABLE = ("program", "homecare")         # what this page can undo; the rest needs a person at the Mac
 
 
@@ -274,6 +275,28 @@ def _enqueue(handler, payload):
     handler._json(200, {"receipt": receipt})
 
 
+def _receipts(handler):
+    """The intake's receipts, read-only. Raises OSError, sqlite3.Error or AttributeError when unreadable."""
+    return closing(sqlite3.connect(f"{handler.server.live_ledger.resolve().as_uri()}?mode=ro", uri=True, timeout=2))
+
+
+def _outcome(db, command_id) -> str | None:
+    """How the intake answered this command, or None before it did."""
+    row = db.execute("SELECT outcome FROM command_receipts WHERE command_id=?", (command_id,)).fetchone()
+    return row and row[0]
+
+
+def _cancel_id(handler, reservation_id) -> str:
+    """One id per operator and approval, so two presses are one command; the next one once the intake refused it."""
+    command_id = uuid.uuid5(uuid.UUID(reservation_id), _actor(handler))
+    with _receipts(handler) as db:
+        for _refusal in range(_CANCEL_TRIES):
+            if _outcome(db, str(command_id)) != "rejected":
+                break
+            command_id = uuid.uuid5(command_id, _actor(handler))
+    return str(command_id)
+
+
 def confirm(handler, body):
     """Queue the unchanged preview once. The same command sent twice is one receipt."""
     error = local_chat_requests.signed_command_error(
@@ -288,10 +311,8 @@ def confirm(handler, body):
         return
     payload = body["payload"]
     try:
-        with closing(sqlite3.connect(f"{handler.server.live_ledger.resolve().as_uri()}?mode=ro",
-                                     uri=True, timeout=2)) as db:
-            repeated = db.execute("SELECT 1 FROM command_receipts WHERE command_id=?",
-                                  (payload["command_id"],)).fetchone()
+        with _receipts(handler) as db:
+            repeated = _outcome(db, payload["command_id"])
     except (OSError, sqlite3.Error, AttributeError):
         handler._error(503, "status_unavailable")
         return
@@ -316,7 +337,7 @@ def confirm(handler, body):
 
 
 def cancel(handler, body):
-    """Queue the cancellation of the approval on screen; pressing twice sends the same command."""
+    """Queue the cancellation of the approval on screen; pressing twice sends the same command until it is refused."""
     if not isinstance(body, dict) or set(body) != {"reservation_id"} or not mcs_util.valid_uuid(body["reservation_id"]):
         handler._error(400, "bad_request")
         return
@@ -334,9 +355,14 @@ def cancel(handler, body):
     elif held["status"] == "running":
         handler._error(409, "update_already_started")
     else:
+        try:
+            command_id = _cancel_id(handler, held["command_id"])
+        except (OSError, sqlite3.Error, AttributeError):
+            handler._error(503, "status_unavailable")
+            return
         payload = _payload(handler, update_reservation.CANCEL, {
             "reservation_id": held["command_id"], "reason": "ケアボードで取り消し"})
-        payload["command_id"] = str(uuid.uuid5(uuid.UUID(held["command_id"]), _actor(handler)))
+        payload["command_id"] = command_id
         _enqueue(handler, payload)
 
 
