@@ -131,8 +131,9 @@ def restore(entry: dict, replace) -> str:
 
     Runs just before the program returns, so older code never meets a newer ledger: whenever a
     later step is interrupted with the older program checked out, its ledger is already in place.
-    The ledger being replaced is kept under its own name, which no rotation removes. Nobody loses
-    more than they agreed to: ``homecare_loss`` in the entry is that number, none without a person."""
+    The ledger being replaced is kept under its own name, which no rotation removes. A person
+    agrees to give up everything entered until the rollback starts; ``homecare_loss`` in the entry is that
+    number, counted right before anything stops. Without a person it is 0 and nothing is given up."""
     plan = plan_restore(entry)
     if not plan["needed"]:
         return ""
@@ -186,14 +187,27 @@ def _journal_set_aside(record) -> None:
     journal_store.save_state(STATE_PATH, state)
 
 
+def keep_set_aside(state) -> None:
+    """Carry the journaled place of the records into ``state``, an older view about to be saved over it."""
+    fresh = journal_store.load_state(STATE_PATH)
+    if fresh.get("_corrupt") or not isinstance(fresh.get("applying"), dict) or not isinstance(state.get("applying"), dict):
+        return
+    state["applying"].pop("homecare_set_aside", None)
+    if fresh["applying"].get("homecare_set_aside"):
+        state["applying"]["homecare_set_aside"] = fresh["applying"]["homecare_set_aside"]
+
+
 def put_back(replace) -> str:
     """Undo ``restore`` when the rollback stopped while the newer program is still checked out.
 
     Only a copy nobody has entered anything into is replaced; opening it (a migration) is no entry. A ledger somebody has used since stays, and the returned
     sentence says where the other one is kept."""
     record = (journal_store.load_state(STATE_PATH).get("applying") or {}).get("homecare_set_aside")
-    if not isinstance(record, dict):
+    if not record:
         return ""
+    if not isinstance(record, dict) or not all(isinstance(record.get(key), str) for key in ("path", "sha256")) \
+            or "restored_last" not in record:
+        raise UpdateError("homecare_set_aside_invalid")
     path, kept = str(_ledger()), ""
     try:
         if not local_backup.holds_homecare_entries(path, record["path"]):
@@ -202,7 +216,8 @@ def put_back(replace) -> str:
             else:
                 kept = f"中断した巻戻しの直前の在宅の記録は data/backups/{os.path.basename(record['path'])} に残っています"
     except (sqlite3.Error, OSError) as error:
+        where = "に残っています" if os.path.isfile(record["path"]) else "にありません（消えたか移動されています）"
         raise UpdateError(f"homecare_put_back_failed: 戻す直前の台帳は data/backups/"
-                          f"{os.path.basename(record['path'])} に残っています: {error}") from error
+                          f"{os.path.basename(record['path'])} {where}: {error}") from error
     _journal_set_aside(None)
     return kept

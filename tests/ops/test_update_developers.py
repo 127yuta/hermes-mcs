@@ -201,5 +201,21 @@ def test_a_stored_auto_mode_only_notifies():
     assert update_mode({"update": {"mode": "auto"}}) == "notify"
     assert update_mode({}) == update_mode({"update": {"include_prerelease": True}}) == "notify"
     assert update_mode({"update": {"mode": "off"}}) == update_mode({"update": "broken"}) == "off"
+    assert {update_mode({"update": {"mode": value}}) for value in ("OFF", None, False, "always")} == {"off"}
     assert not [e for e in validate_config({"runtime_mode": "standalone", "update": {"mode": "auto", "auto_delay_h": 24}})[0]
                 if "update." in e]
+
+
+def test_settings_that_cannot_be_read_are_off_not_the_default(tmp_path, monkeypatch):
+    import mcs_util
+    import update_launch
+    wrapper, broken = tmp_path / "mcs_update.sh", tmp_path / "config.json"
+    wrapper.write_text("")
+    broken.write_text('{"update": {"mode": "off"')
+    unreadable = mcs_util.load_config_marked(str(broken))
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda: unreadable)
+    assert mcs_util.config_unreadable()
+    assert update_launch.inspect_launch(root=tmp_path, hermes_wrapper=str(wrapper)) == (True, {"mode": "off"})
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda: {})
+    assert update_launch.inspect_launch(root=tmp_path, hermes_wrapper=str(wrapper)) == (True, {})

@@ -965,6 +965,10 @@ def _recover_legacy(if_stale=False):
             return 1
         applying = state.get("applying")
         stages = [s.get("stage") for s in state.get("stages", [])]
+        if not (if_stale and _journal_fresh(state)):
+            with suppress(OSError, ValueError, TypeError):
+                state = _put_back_records(state)    # first, whatever holds the rest; asked again below
+                applying = state.get("applying")
 
         def provider_migration_hold(result="provider_migration_pending"):
             # The marker prevents new launches; it is not stop evidence.
@@ -990,9 +994,6 @@ def _recover_legacy(if_stale=False):
                 return provider_migration_hold()
         if if_stale and _journal_fresh(state):
             return 0                        # newest locked journal is still fresh
-        with suppress(OSError, ValueError, TypeError):
-            state = _put_back_records(state)    # first, whatever holds the rest; asked again below
-            applying = state.get("applying")
         if isinstance(applying, dict) and "runtime_migration" in applying:
             # Only the target updater may change an interrupted source+venv migration.
             _report_alert("runtime_migration_pending", state,

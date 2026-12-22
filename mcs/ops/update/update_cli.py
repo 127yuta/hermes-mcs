@@ -181,7 +181,7 @@ def cmd_check() -> int:
         return 2
     cfg = mcs_util.load_config()
     upd = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
-    mode = update_policy.update_mode(cfg)
+    mode = "off" if mcs_util.config_unreadable() else update_policy.update_mode(cfg)
     # --- lock-free detection -----------------------------------------
     tag = sha = None
     if mode != "off":

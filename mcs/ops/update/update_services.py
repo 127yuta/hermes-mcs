@@ -305,6 +305,21 @@ def restart_agents(bounce: bool = True) -> list[str]:
     return _restart_drainers(bounce) + start_care_board()
 
 
+CARE_BOARD_DOWN = "\nケアボードを起動できませんでした。Macの端末で mcs setup services を実行してください。"
+
+
+def take_care_board_failure(problems: list[str]) -> str:
+    """Remove a care board that did not start from ``problems``; what to add to the notice, or "".
+
+    The program and its records are where they should be, so people are told and nothing is failed for it:
+    an unfinished journal would refuse every later update and rollback."""
+    failure = f"bootstrap_failed:{service_contract.REMOTE_ACCESS_LABEL}"
+    if failure not in problems:
+        return ""
+    problems.remove(failure)
+    return CARE_BOARD_DOWN
+
+
 def _restart_drainers(bounce: bool) -> list[str]:
     mode = _restart_runtime_mode()
     if mode is None:

@@ -27,11 +27,12 @@ def release_tag(value):
 def update_mode(cfg) -> str:
     """What this install does about new versions: ``notify`` unless it says ``off`` (#1312).
 
-    A stored "auto" only notifies: a person approves every update (#1306). An ``update`` value
-    that is not a block says nothing trustworthy, so it is off."""
+    A stored "auto" only notifies: a person approves every update (#1306). Any other value, or an
+    ``update`` that is not a block, says nothing trustworthy, so it is off. An unreadable file is the
+    caller's to ask about (mcs_util.config_unreadable): here it looks like an empty one."""
     update = cfg.get("update", {})
     mode = update.get("mode", "notify") if isinstance(update, dict) else "off"
-    return "notify" if mode == "auto" else mode
+    return "notify" if mode in ("notify", "auto") else "off"
 
 
 def version_key(name: str) -> tuple | None:

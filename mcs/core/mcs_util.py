@@ -292,6 +292,11 @@ def load_config_marked(path: str = CONF_PATH) -> dict:
     return config if config is not None else UnreadableConfig()
 
 
+def config_unreadable() -> bool:
+    """Whether the settings file exists but cannot be read, which ``load_config`` hides behind an empty dict."""
+    return isinstance(load_config_marked(), UnreadableConfig)
+
+
 def env_value(key: str, paths=None, check_env: bool = True) -> str | None:
     """KEY=value lookup shared by notify_flush/semantic/semantic_jev.
 
