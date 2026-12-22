@@ -70,6 +70,13 @@ def test_a_saved_file_is_reported_without_asking_github(tmp_path, monkeypatch, c
     assert "29% of the hours" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("limit", ["0", "1001"])
+def test_a_limit_github_cannot_answer_is_refused(monkeypatch, limit):
+    monkeypatch.setattr(ci_usage, "_gh", lambda *_: pytest.fail("the report asked GitHub"))
+    with pytest.raises(SystemExit):
+        ci_usage.main(["--limit", limit])
+
+
 def test_fetch_reads_pages_once_and_keeps_each_run_with_its_jobs(monkeypatch):
     first = [{"id": n, "event": "pull_request", "conclusion": "success", "branch": "synthetic/a",
               "created": "2026-01-01T00:00:00Z"} for n in range(100)]

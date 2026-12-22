@@ -76,6 +76,8 @@ BACKUP_TABLES = {
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
 # saved format. A new table goes here or into BACKUP_TABLES; the tests refuse one that is in neither.
+# Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
+# table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
     "pharmacy_building_confirmations", "pharmacy_care_plan_revisions", "pharmacy_care_plans",
     "pharmacy_care_reviews", "pharmacy_cooperation_cases", "pharmacy_cooperation_direct_contacts",

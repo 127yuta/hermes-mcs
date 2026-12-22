@@ -25,6 +25,7 @@ RUN_FIELDS = "{id, event, conclusion, branch: .head_branch, created: .created_at
 JOB_FIELDS = "{name, conclusion, started: .started_at, completed: .completed_at, runner: .runner_name}"
 REPLACED_WITHIN = (2, 5, 10, 20, 60)
 WORKERS = 12
+MAX_RUNS = 1000   # GitHub lists no more than this for a filtered query
 
 
 def _gh(path, query):
@@ -137,8 +138,8 @@ def main(argv=None):
     parser.add_argument("--load", type=Path, help="report a saved JSON file instead of asking GitHub")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
-    if args.limit < 1:
-        parser.error("--limit must be at least 1")
+    if not 1 <= args.limit <= MAX_RUNS:
+        parser.error(f"--limit must be between 1 and {MAX_RUNS}")
     if args.load:
         runs = json.loads(args.load.read_text(encoding="utf-8"))
     else:
