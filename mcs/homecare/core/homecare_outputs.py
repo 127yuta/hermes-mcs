@@ -11,6 +11,7 @@ import time
 import homecare_facilities
 import homecare_keypersons
 import homecare_links
+import homecare_output_chain
 import homecare_records as records
 import homecare_scope
 import homecare_store
@@ -168,10 +169,12 @@ def record_output(db, actor, report, scope, fmt, fieldset, row_count):
     if not db.in_transaction:
         raise RuntimeError("output record outside transaction")
     records.require_actor(db, actor)
-    return db.execute("INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
+    output_id = db.execute("INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
                       "VALUES(?,?,?,?,?,?,?)",
                       (time.time(), actor, report, json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
                        fmt, fieldset, row_count)).lastrowid
+    homecare_output_chain.append(db, output_id)
+    return output_id
 
 
 def output(db, registry, body, *, actor, allowed=None):
