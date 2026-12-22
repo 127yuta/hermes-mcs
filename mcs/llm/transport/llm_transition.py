@@ -482,6 +482,8 @@ def _load(record, entity, save):
     if not _until(lambda: sw.serving(*entity.place, entity.model), sw.START_WAIT_S):
         raise TransitionRefused(START_FAILED)
     now = group()
+    if not now:                                     # it ended just now: its children may still be there
+        raise TransitionRefused(START_FAILED)
     if now != record["group"]:                      # launchd started it a second time meanwhile
         record["group"] = now
         save(record)
@@ -540,7 +542,7 @@ def _reserve(run, origin, targets):
             _confirm(first, service[2], _unchanged(first))
             record.update(phase="measuring", group=_group(service[2]))
             _save(record)
-    except Exception:
+    except (Exception, KeyboardInterrupt):          # nothing was stopped yet, so nothing needs recovery
         _forget(record)
         raise
     return record
