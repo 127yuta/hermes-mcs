@@ -698,20 +698,26 @@ function noticeList(card, rows, undo) {
   return list;
 }
 
+function focusNoticeTitle(card, reveal) {
+  const heading = card.querySelector("h3");
+  heading.tabIndex = -1;
+  heading.focus({preventScroll: true});
+  if (reveal) {
+    // Only move the reading pane. Align the result above the title below the pinned header.
+    const area = scroller(), offset = postStart(area, card);
+    if (offset != null) area.scrollTop += offset;
+  }
+}
 async function loadNotices(card, {showAcked = false, message = ""} = {}) {
   const request = Symbol();
   card.request = request;
   card.setAttribute("aria-busy", "true");
+  let keepFocus = false;
   const replace = (...nodes) => {
     // A jump during loading (or a retry) must not strand keyboard focus on the document.
     const active = document.activeElement;
-    const keepFocus = card.contains(active) || (message && (!active || active === document.body));
+    keepFocus = card.contains(active) || (message && (!active || active === document.body));
     card.replaceChildren(...nodes);
-    if (keepFocus) {
-      const heading = card.querySelector("h3");
-      heading.tabIndex = -1;
-      heading.focus({preventScroll: true});
-    }
   };
   try {
     const data = await api("hc/notices", {acked: "1"});
@@ -758,7 +764,10 @@ async function loadNotices(card, {showAcked = false, message = ""} = {}) {
       message ? `${message} 一覧を更新できませんでした。` : "お知らせを読み込めませんでした。",
       null, () => loadNotices(card, {showAcked, message})));
   } finally {
-    if (card.request === request) card.removeAttribute("aria-busy");
+    if (card.request === request) {
+      card.removeAttribute("aria-busy");
+      if (keepFocus && card.isConnected) focusNoticeTitle(card, Boolean(message));
+    }
   }
 }
 
@@ -915,10 +924,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   if (hc.enabled) {
     // The narrow layout needs a way past the queue even before the notice count arrives.
     jump = el("button", "お知らせへ", "text-button today-jump", {type: "button"});
-    jump.onclick = () => {
-      const title = notices.querySelector("h3");
-      title.tabIndex = -1; title.focus(); title.scrollIntoView({block: "start"});
-    };
+    jump.onclick = () => focusNoticeTitle(notices, true);
     const band = el("span", null, "today-notice-band", {hidden: true});
     const priority = el("button", null, "text-button", {type: "button", onclick: jump.onclick});
     const partialNote = chip("一部未取得", "warn");
