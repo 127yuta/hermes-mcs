@@ -74,6 +74,7 @@ _KIND_VERBS = {
     "bulk_update": "まとめての変更", "draft": "下書き", "provided": "提供の記録", "correct": "訂正", "link": "紐付け",
     "void": "取消し", "merge": "統合", "unmerge": "統合の取消し", "backfill": "補完", "apply_failed": "反映の失敗",
     "answer_document": "回答書の作成", "transfer_discharge": "退院時の引継ぎ", "transfer_first_visit": "初回訪問の引継ぎ",
+    "transition": "状態の変更",
 }
 
 

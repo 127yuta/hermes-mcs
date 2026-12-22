@@ -20,7 +20,16 @@ ALLOWED = {("core.suggestion", "pending", "adopted"), ("core.suggestion", "pendi
            ("core.visit", "cancelled", "planned"), ("core.visit", "cancelled", "done"),
            ("pharmacy.prescription", "effective", "voided"), ("pharmacy.prescription", "voided", "effective"),
            ("pharmacy.visit_record", "draft", "confirmed"), ("pharmacy.report", "draft", "confirmed"),
-           ("pharmacy.care_plan", "draft", "confirmed"), ("pharmacy.care_plan", "confirmed", "draft")}
+           ("pharmacy.care_plan", "draft", "confirmed"), ("pharmacy.care_plan", "confirmed", "draft"),
+           *(("pharmacy.episode", *change) for change in (
+               ("planned", "departed"), ("planned", "cancelled"), ("departed", "onsite"), ("departed", "blocked"),
+               ("departed", "cancelled"), ("onsite", "visit_finished"), ("onsite", "blocked"), ("blocked", "planned"),
+               ("blocked", "cancelled"))),
+           *(("pharmacy.work_item", *change) for change in (
+               ("open", "in_progress"), ("open", "blocked"), ("open", "done"), ("open", "cancelled"),
+               ("in_progress", "open"), ("in_progress", "blocked"), ("in_progress", "done"),
+               ("in_progress", "cancelled"), ("blocked", "open"), ("blocked", "in_progress"),
+               ("blocked", "cancelled")))}
 
 
 def test_only_the_listed_changes_are_allowed():
