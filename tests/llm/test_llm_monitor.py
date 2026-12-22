@@ -35,24 +35,25 @@ class MonitorTests(unittest.TestCase):
         (self.home / "profile.json").touch()
         body = {"model": "i", "messages": []}
         other = "http://127.0.0.1:9090/v1/chat/completions"
+        calls = []
         ok = (200, {}, b'{"choices":[{"finish_reason":"stop"}]}')
         with (patch.dict(os.environ, MCS_SYNTHETIC_EVALUATION="0"),
               patch.object(sw, "ROOT", self.home),
               patch.object(sw, "read_profile", return_value=dict(self.settings, monitor=True)),
               patch.object(local_llm, "_emit_call_record") as emit,
               patch.object(local_llm.bounded_http, "bounded_http_request",
-                           side_effect=[ok, TimeoutError(), ok, TimeoutError()])):
-            for endpoint in (other, sw.ENDPOINT):
+                           side_effect=[ok, TimeoutError(), ok, TimeoutError()] * 2)):
+            for endpoint in (other, sw.ENDPOINT, other, sw.ENDPOINT.replace("127.0.0.1", "localhost")):
                 local_llm.bounded_request(endpoint, "POST", body, 1)
                 with self.assertRaises(TimeoutError):
                     local_llm.bounded_request(endpoint, "POST", body, 1)
-                if endpoint == other:
-                    self.assertEqual(mon._read("calls"), [])
-            self.assertEqual(emit.call_count, 4)
+                calls.append(sum(row[2] for row in mon._read("calls")))
+            self.assertEqual(calls, [0, 2, 2, 4])
+            self.assertEqual(emit.call_count, 8)
             self.assertNotIn("http://", repr(emit.call_args_list))
         rows = mon._read("calls")
-        self.assertEqual(sum(row[2] for row in rows), 2)
-        self.assertEqual(sum(row[3] for row in rows), 1)
+        self.assertEqual(sum(row[2] for row in rows), 4)
+        self.assertEqual(sum(row[3] for row in rows), 2)
 
     def test_tenant_isolation(self):
         self.add(self.now)

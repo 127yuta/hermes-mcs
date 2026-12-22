@@ -173,6 +173,43 @@ class SwitchTests(unittest.TestCase):
                 self.fail()
         self.assertEqual(body["id_slot"], 2)
 
+    def test_every_loopback_spelling_is_the_switched_server(self):
+        path = "/v1/chat/completions"
+        self.change("inkling")
+        (sw.ROOT / "pending").touch()
+        for host in ("127.0.0.1", "localhost", "LOCALHOST"):
+            endpoint = f"http://{host}:8080{path}"
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(sw.selected_model(endpoint, "Qwen"), "Inkling")
+                with self.assertRaises(sw.SwitchBusy), sw.wire(endpoint, {"model": "Inkling"}):
+                    self.fail()
+        for endpoint in (f"http://[::1]:8080{path}", f"http://localhost:9090{path}", f"http://localhost{path}", "http://localhost:8080/other",
+                         f"http://example.invalid:8080{path}", f"https://localhost:8080{path}",
+                         f"http://localhost:bad{path}", "synthetic", None):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(sw.selected_model(endpoint, "Qwen"), "Qwen")
+
+    def test_same_model_reads_file_names_and_paths(self):
+        for configured, served in (
+                ("Qwen3.5-9B", "Qwen3.5-9B"),
+                ("Qwen3.5-9B", "Qwen_Qwen3.5-9B-Q4_K_M.gguf"),
+                ("Qwen3.5-9B", "Qwen3.5-9B.i1-Q4_K_M.gguf"),
+                ("Qwen3.5-9B", "Qwen3.5-9B-Instruct"),
+                ("Qwen3.8-27B-UD-Q4_K_M", "Qwen3.8-27B"),
+                ("Qwen3.5-9B", "/Users/synthetic/models/Qwen3.5-9B-Q4_K_M.gguf"),
+                ("Qwen3.5-9B", "unsloth/Qwen3.5-9B-GGUF:Q4_K_M"),
+                ("Qwen3.8-27B", "Qwen3.8-27B-UD-Q4_K_M.gguf"),
+                ("Qwen4-35B-A3B-UD-IQ4_XS", "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"),
+                ("Qwen3.5-122B-A10B", "Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf"),
+                ("C:\\models\\Qwen3.5-9B.gguf", "qwen3.5-9b")):
+            with self.subTest(configured=configured, served=served):
+                self.assertTrue(sw.same_model(configured, served))
+        for configured, served in (("Qwen3.5-9B", "Qwen3.8-27B-UD-Q4_K_M.gguf"), ("Qwen3.5-9B", "Qwen3.5-122B-A10B"),
+                            ("Qwen4-35B-A3B-UD-IQ4_XS", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf")):
+            with self.subTest(configured=configured, served=served):
+                self.assertFalse(sw.same_model(configured, served))
+        self.assertEqual(len(sw.model_label("x" * 200)), 80)
+
     def test_stale_login_marker(self):
         self.change("inkling")
         self.job = self.label, self.original, 46

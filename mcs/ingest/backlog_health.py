@@ -91,7 +91,9 @@ def cloud_route_state(db, cfg) -> str | None:
     """Classify the cloud route from the configuration and its durable stop, without probing it.
 
     ``"config_invalid"`` and ``"off"`` never send (a config error fails closed), ``"paused"`` is a
-    human stop, a fixed stop reason is an unintended stop, and None is a route free to send."""
+    human stop, a fixed stop reason is an unintended stop, and None is a route free to send:
+    under ``provider: auto`` also while another provider takes the stopped one's new work over
+    (:func:`cloud_provider_stops` names the stopped one)."""
     from types import SimpleNamespace
     import cloud_policy
     # an unreadable config ({}) keeps the route off (cloud_inference.resolve_cloud_settings)
@@ -109,8 +111,30 @@ def cloud_route_state(db, cfg) -> str | None:
         return "no_api_key"
     if reason is None:
         return None
+    import cloud_profile_contract
+    if (reason in cloud_policy.FAILOVER_STOPS
+            and cloud_profile_contract.serving_provider(cfg, SimpleNamespace(db=db)) is not None):
+        return None
+    return _cloud_stop_code(reason)
+
+
+def _cloud_stop_code(reason) -> str:
     return (reason if reason in ("auth_error", "payment_required", "pricing_unverified", "account_suspected")
             else "circuit_open")
+
+
+def cloud_provider_stops(db, cfg) -> dict:
+    """{provider: fixed stop reason} of each provider new work may go to that is itself stopped now.
+
+    Read beside :func:`cloud_route_state`, which stays free while any other provider can send."""
+    from types import SimpleNamespace
+    import cloud_policy
+    import external_transfer
+    ledger = SimpleNamespace(db=db)
+    offered = cloud_policy.offered_providers(cfg, lambda name: bool(cloud_policy.provider_key(name)),
+                                             external_transfer.status)
+    reasons = {name: cloud_policy.global_block_reason(ledger, model=cloud_policy.PROVIDERS[name]) for name in offered}
+    return {name: _cloud_stop_code(reason) for name, reason in reasons.items() if reason in cloud_policy.FAILOVER_STOPS}
 
 
 def cloud_stop_reason(db, cfg) -> str | None:
@@ -191,9 +215,13 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
 
     reasons = []
     _phase("cloud_policy")
-    cloud_reason = cloud_stop_reason(db, cfg)
-    if cloud_reason:
-        reasons.append(f"cloud_llm_{cloud_reason}")
+    state = cloud_route_state(db, cfg)
+    if state is None:
+        # Another provider carries the work, but only a person ends these stops.
+        reasons.extend(f"cloud_llm_provider_{code}" for code in sorted(
+            {"auth_error", "payment_required"} & set(cloud_provider_stops(db, cfg).values())))
+    elif state not in ("config_invalid", "off", "paused"):
+        reasons.append(f"cloud_llm_{state}")
     _phase("transfer_review")
     reasons.extend(transfer_review_holds(cfg))
     if notify_scope.interactive_enabled(cfg):

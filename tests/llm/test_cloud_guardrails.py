@@ -488,12 +488,12 @@ def test_provider_cap_reduction_preserves_paid_result_but_blocks_new_reservation
                   "http_class": "http_200", "request_id": "synthetic", "error_kind": None}
         cloud_usage_record.record_result(ledger, reservation, result)
         assert len(ledger.artifacts("cloud_usage_result")) == 1
-        assert c.budget_block_reason(ledger, low) == "provider_daily_cap"
+        assert c.budget_block_reason(ledger, low) == "provider_daily_cap_unreachable"
         with pytest.raises(c.AnthropicError) as raised:
             c.usage_reserver(ledger, low, route="patient_context", project_id=1, unit_key="next")(
                 {"model": c.MODEL, "max_tokens": 100, "system": "synthetic system",
                  "messages": [{"role": "user", "content": "next"}]}, 2)
-        assert raised.value.detail == "provider_daily_cap"
+        assert raised.value.detail == "provider_daily_cap_unreachable"
         assert len(ledger.artifacts("cloud_usage_reserve")) == 1
 
 
@@ -539,3 +539,27 @@ def test_replayed_cloud_result_does_not_increment_circuit_twice(tmp_path, now):
         assert cloud_circuit._circuit_state(ledger, kind="cloud_circuit", provider="anthropic") == first
         assert [dict(row) for row in ledger.artifacts("cloud_circuit")] == circuit_rows
         assert len(ledger.artifacts("cloud_usage_result")) == 1
+
+
+def test_a_day_cap_below_one_request_is_named_apart_from_a_spent_day(tmp_path, monkeypatch):
+    monkeypatch.setattr(c, "pricing_valid", lambda *args, **kwargs: True)
+    one = float(c.max_cost(c.ORIGINAL_MAX_TOKENS, input_bound=c.INPUT_RESERVATION_MARGIN, model=c.MODEL))
+    base = {"mode": "on", "project_ids": [1], "provider": "anthropic"}
+
+    def own(day, month=50):
+        return {"provider_budgets": {"anthropic": {"daily_cost_limit_usd": day, "monthly_cost_limit_usd": month}}}
+    with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
+        def reason(**caps):
+            return c.budget_block_reason(ledger, {"cloud_llm": {**base, **caps}})
+        assert reason(daily_request_budget=0) == "daily_cap_unreachable"
+        assert reason(daily_cost_limit_usd=one / 2) == "daily_cap_unreachable"
+        assert reason(**own(one / 2)) == "provider_daily_cap_unreachable"
+        assert reason(daily_request_budget=1, daily_cost_limit_usd=one) is None and reason(**own(one)) is None
+        c.usage_reserver(ledger, {"cloud_llm": base}, route="patient_context", project_id=1, unit_key="paid")(
+            {"model": c.MODEL, "max_tokens": 100, "system": "synthetic system",
+             "messages": [{"role": "user", "content": "paid"}]}, 2)
+        # the same caps once the day is spent are waited out as before
+        assert reason(daily_request_budget=1) == "daily_cap"
+        assert reason(daily_cost_limit_usd=one) == "daily_cost_cap"
+        assert reason(**own(one)) == "provider_daily_cap"
+    assert "provider_daily_cap_unreachable" in c.FAILOVER_STOPS and "daily_cap_unreachable" not in c.FAILOVER_STOPS

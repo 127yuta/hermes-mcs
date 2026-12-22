@@ -224,7 +224,7 @@ def diagnostics(cfg, *, root=None, probe=False):
                 "daily_cost_limit_usd": cloud["daily_cost_limit_usd"],
                 "monthly_cost_limit_usd": cloud["monthly_cost_limit_usd"],
                 "scope": "all" if cloud["project_ids"] is None else "none" if not cloud["project_ids"] else "selected",
-                **cloud_profile_contract.earliest_price_info(cfg, cloud), "model": cloud["model"],
+                **cloud_profile_contract.earliest_price_info(cfg, cloud, root), "model": cloud["model"],
                 "provider_budgets": cloud["provider_budgets"],
                 "accounting": None, "dry_run": None,
                 "block_reason": "cost_limit_required" if errors and not policy.blocking_errors(errors) else None}}
@@ -471,7 +471,7 @@ def _safe_log(row, meta):
             result[key] = meta[key]
     kinds = {"auth_error", "payment_required", "pricing_unverified", "budget_exceeded", "no_api_key",
              "rate_limited", "transport", "timeout", "contract_error", "protocol_error", "model_mismatch",
-             "response_too_large"}
+             "response_too_large", "response_failed"}
     if isinstance(meta.get("error_kind"), str) and meta["error_kind"] in kinds:
         result["error_kind"] = meta["error_kind"]
     if (row["kind"] == "cloud_usage_result"
@@ -811,7 +811,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
         "estimate_excludes": ["unmeasured_repair_retry", "prompt_overhead_and_added_context"],
         "cost_basis": "reference_range_not_budget_reservation_or_invoice",
         "reservation_input_upper_bound_tokens": policy.INPUT_RESERVATION_BOUND,
-        **cloud_profile_contract.earliest_price_info(cfg, settings),
+        **cloud_profile_contract.earliest_price_info(cfg, settings, root),
         "provider": settings["provider"], "model": settings["model"],
         "provider_budgets": settings["provider_budgets"],
         "usd_jpy": settings["usd_jpy"], "log": log}

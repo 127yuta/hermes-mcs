@@ -72,8 +72,9 @@ def measure(directory, backend, progress=None):
     profile = sw.read_profile()
     model = profile[backend]
     with sw.guard(sw.ROOT / "lock", False), sw.guard(sw.ROOT / "benchmark"):
+        resolved = extract_llm._resolved_llm()
         if ((sw.ROOT / "pending").exists() or sw.verified_backend() != model
-                or extract_llm._resolved_llm() != (sw.ENDPOINT, model)):
+                or not sw.manages(resolved[0]) or resolved[1] != model):
             raise ValueError("wrong backend or endpoint")
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         output = directory / (backend + ".json")

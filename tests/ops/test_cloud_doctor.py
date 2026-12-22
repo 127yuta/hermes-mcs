@@ -124,10 +124,10 @@ def test_daily_cost_stop_is_visible_in_readonly_diagnostics_and_forecast(local, 
     before = [tuple(row) for row in ledger.db.execute("SELECT * FROM artifacts ORDER BY artifact_id")]
     provider = cloud_cli.diagnostics(cfg, root=str(root), probe=True)["anthropic"]
     assert provider["daily_cost_limit_usd"] == 0 and provider["monthly_cost_limit_usd"] == 40
-    assert provider["status"] == "blocked" and provider["block_reason"] == "daily_cost_cap"
+    assert provider["status"] == "blocked" and provider["block_reason"] == "daily_cap_unreachable"
     forecast = cloud_cli.observe(cfg, root=str(root))
     assert forecast["daily_cost_limit_usd"] == 0 and forecast["monthly_cost_limit_usd"] == 40
-    assert forecast["send_decision"] == "daily_cost_cap"
+    assert forecast["send_decision"] == "daily_cap_unreachable"
     assert [tuple(row) for row in ledger.db.execute("SELECT * FROM artifacts ORDER BY artifact_id")] == before
 
 

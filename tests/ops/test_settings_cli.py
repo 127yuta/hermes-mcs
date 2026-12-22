@@ -815,12 +815,23 @@ def test_list_shows_every_cloud_setting_without_patient_ids(conf, capsys):
     assert all(f"  {settings_cli._CLOUD_LABELS.get(key, key)}: " in out for key in settings)
 
 
-def test_a_config_error_that_leaves_the_resolved_mode_on_is_shown_off(conf, capsys, decide):
+def test_a_model_of_a_provider_without_a_key_leaves_the_keyed_one_on_its_default(conf, capsys, decide):
+    import cloud_policy
     import openai_client
-    # an OpenAI model while only the Anthropic key exists: the selection keeps "on", the scope check closes it
     cfg = _with_cloud(conf, {"model": sorted(openai_client.CONFIG_MODELS)[0]})
     _key(conf.parent)
-    assert decide(cfg) == ("off", "scope")
+    assert decide(cfg) == ("on", None)
+    cloud, out = _listed(capsys)
+    assert cloud["decision"] == {"mode": "on", "stops": []}
+    assert cloud["model"] == {"value": cloud_policy.PROVIDERS["anthropic"], "source": "default"}
+    assert "cloud_llm_model_invalid" not in out
+
+
+def test_a_model_of_another_provider_than_the_named_one_is_shown_off(conf, capsys, decide):
+    import openai_client
+    cfg = _with_cloud(conf, {"provider": "anthropic", "model": sorted(openai_client.CONFIG_MODELS)[0]})
+    _key(conf.parent)
+    assert decide(cfg)[0] == "off"
     cloud, out = _listed(capsys)
     assert cloud["decision"] == {"mode": "off", "stops": ["config_invalid"]}
     assert "実際の動作: off" in out and "cloud_llm_model_invalid" in out

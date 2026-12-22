@@ -297,9 +297,10 @@ def record_result(ledger, reservation, metadata, *, answer=None):
     error_kind = metadata.get("error_kind")
     http_class = metadata.get("http_class")
     if (http_class == "http_200" and metadata.get("usage") is None
-            and error_kind != cloud_client.RESPONSE_TOO_LARGE):
-        # An oversized response is the reader's own bound, not a failed price check: it is
-        # charged at the reserved maximum and stays unsettled without stopping other sends.
+            and error_kind not in cloud_client.UNPRICED_RESPONSES):
+        # An oversized response is the reader's own bound, and a failed generation the provider's
+        # own failure, not a failed price check: each is charged at the reserved maximum and
+        # stays unsettled without stopping every provider's sends.
         error_kind = "pricing_unverified"
     error = None
     if error_kind:

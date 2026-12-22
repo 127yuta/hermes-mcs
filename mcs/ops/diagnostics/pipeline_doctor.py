@@ -20,6 +20,7 @@ import cloud_send_admission
 import mcs_queries
 import mcs_util
 import patient_context_refresh_state
+import provider_registry
 import cloud_circuit
 import semantic_policy
 import sql_deadline
@@ -401,6 +402,9 @@ def _cloud(ledger, cfg, start, passes, log_stop):
     if state is not None:
         return _row(*{"off": ("disabled", "cloud_off"), "paused": ("disabled", "cloud_paused"),
                       "config_invalid": ("unknown", "config_invalid")}.get(state, ("stalled", state)))
+    stopped, stop = ledger.step(lambda: backlog_health.cloud_provider_stops(ledger.db, cfg))
+    if stop:
+        return _row("unknown", stop)
 
     def read():
         succeeded = failed = not_sent = 0
@@ -421,7 +425,9 @@ def _cloud(ledger, cfg, start, passes, log_stop):
     codes = None if log_stop else Counter(passes["codes"]["cloud"])
     if not_sent:
         codes = (codes or Counter()) + Counter(not_sent=not_sent)
-    return _row(*judge_cloud(succeeded, failed), completions=succeeded, failures=failed, codes=codes)
+    return {**_row(*judge_cloud(succeeded, failed), completions=succeeded, failures=failed, codes=codes),
+            # the providers stopped while another one still sends; they never decide the verdict
+            **({"stopped_providers": stopped} if stopped else {})}
 
 
 def _local(ledger, start, records, log_stop):
@@ -623,6 +629,10 @@ def _lines(report, *, terminal=False):
         verdict, reason = row["verdict"], row["reason"]
         yield f"  {LABELS[name]}: {VERDICTS[verdict]}（{reason}）"
         yield "    " + _REASON_TEXT[reason]
+        if row.get("stopped_providers"):
+            yield "    縮退: 一部の利用先が停止中で、残りの利用先へ送信します（" + "、".join(
+                f"{provider_registry.display_name(provider, provider)}: {code}"
+                for provider, code in sorted(row["stopped_providers"].items())) + "）"
         counts = []
         # A Jev sample counts due work only. The current queue also excludes paused and
         # out-of-scope jobs that an earlier observation may have included.

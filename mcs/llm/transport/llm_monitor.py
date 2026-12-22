@@ -168,7 +168,7 @@ def snapshot(active, now=None):
 
 def track(body, metric, *, endpoint):
     import llm_switch as sw
-    if endpoint != sw.ENDPOINT:
+    if not sw.manages(endpoint):
         return
     if sw.evaluation_owner.get() or os.environ.get("MCS_SYNTHETIC_EVALUATION") == "1":
         return

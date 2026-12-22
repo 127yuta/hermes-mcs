@@ -434,7 +434,7 @@ blocker 一覧と launchd agent の状態は `check` で確認する:
   checkout で `./install.sh`（移動した場合。別 checkout が残っていれば
   `--force-repo` は【ユーザー確認】）
 - `hermes gateway is not supervised` → `services` 再実行
-- `llama-server advertises N slots` → plist の `-np 3` 確認
+- `AIサーバーの同時処理枠は{N}ですが、設定では3です` → plist の `-np 3` 確認
 
 ### 5-5. 動作確認
 

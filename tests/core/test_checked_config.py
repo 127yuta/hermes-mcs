@@ -357,3 +357,56 @@ def test_common_or_authority_failure_is_not_a_provider_only_fallback(tmp_path, m
     provider.write_bytes(provider_original)
     provider.chmod(0o600)
     assert mcs_util.load_config_checked(str(config))["runtime_mode"] == "standalone"
+
+
+@pytest.mark.parametrize("cloud", [{"mode": "synthetic-unknown"}, {"mode": "on", "project_ids": "x"},
+                                   {"mode": "on", "provider": "synthetic-unknown"}, "not-a-mapping"])
+def test_a_fault_only_inside_cloud_settings_closes_paid_routes_and_keeps_local_work(tmp_path, monkeypatch, cloud):
+    common = {"runtime_mode": "standalone", "notify_target": "synthetic-target", "cloud_llm": cloud,
+              "semantic": {"mode": "assist", "project_ids": [1]}}
+    config, _, _ = _split_root(tmp_path, monkeypatch, common, {"jev": {"daily_request_budget": 7}},
+                               ("openai", "anthropic"))
+    loaded = mcs_util.load_config(str(config))
+    assert loaded["provider_unavailable"] is True
+    assert loaded["runtime_mode"] == "standalone" and loaded["notify_target"] == "synthetic-target"
+    effective, _ = cloud_policy.resolve_settings(loaded, str(tmp_path))
+    assert effective["mode"] == "off"
+    assert semantic_policy.runtime_config(loaded, root=str(tmp_path))[0]["daily_request_budget"] == 0
+    # saving, checking and the alerting watcher keep the strict reading
+    assert mcs_util.load_config_checked(str(config)) is None
+    with pytest.raises(mcs_util.ProviderSettingsUnreadable):
+        mcs_util._load_config(str(config))
+
+
+@pytest.mark.parametrize("own,named,files", [
+    ("openai", "anthropic", {"profiles": {"patient_context": "luna-medium"}}),
+    ("openai", "anthropic", {"model": openai_client.MODEL}),
+    ("anthropic", "openai", {"model": cloud_policy.PROVIDERS["anthropic"]}),
+])
+def test_split_settings_naming_another_provider_keep_a_started_contract_readable(
+        tmp_path, monkeypatch, own, named, files):
+    import cloud_profile_contract as contract
+    common = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": named,
+                            "daily_cost_limit_usd": 5, "monthly_cost_limit_usd": 50}, "semantic": {"mode": "off"}}
+    config, _, _ = _split_root(tmp_path, monkeypatch, common, {own: files}, ("openai", "anthropic"))
+    cfg, root = mcs_util.load_config(str(config)), str(tmp_path)
+    pins = {route: contract.route_contract(cfg, {"provider": own}, route=route, purpose=purpose, root=root)
+            for route, purpose in (("patient_context", "patient_context"), ("reextract", "backlog"))}
+    pin = pins["patient_context"]
+    state = contract.resolve_contract(cfg, pin, route="patient_context", purpose="patient_context", root=root)
+    assert (state.state, state.selection["provider"], state.settings["provider"]) == ("usable", own, own)
+    assert contract.answer_current(cfg, contract.request_contract(own, *[pin["patient_context"][key] for key in (
+        "model", "effort")]), route="patient_context", purpose="patient_context", root=root) is True
+    # other work is still not offered to the provider the settings no longer name
+    state = contract.resolve_contract(cfg, pins["reextract"], route="reextract", purpose="backlog", root=root)
+    assert (state.state, state.reason) == ("gone", "provider_not_offered")
+
+
+def test_a_single_config_naming_another_provider_beside_profiles_stays_an_error(tmp_path, monkeypatch):
+    import cloud_profile_contract as contract
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic")
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic",
+                         "profiles": {"patient_context": "luna-medium"}}}
+    _private_json(tmp_path / "config.json", cfg)
+    assert contract.route_contract(cfg, {"provider": "openai"}, route="patient_context",
+                                   purpose="patient_context", root=str(tmp_path)) is None

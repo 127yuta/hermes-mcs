@@ -121,6 +121,7 @@ def _pass_timing_observation(result):
 _WAIT_CODES = {"paused", "circuit_open", "pricing_unverified", "profile_invalid",
                "daily_cap", "daily_cost_cap", "monthly_cap", "provider_budget_missing",
                "provider_daily_cap", "provider_monthly_cap", "window_history_unverified",
+               "daily_cap_unreachable", "provider_daily_cap_unreachable",
                "window_cap", "expired", "not_started",
                # fixed circuit failure classes (cloud_circuit): global_block_reason returns one while open
                "auth_error", "payment_required", "pricing_unverified", "contract_error", "transport",

@@ -868,12 +868,12 @@ def repair(tmp_path, monkeypatch):
             'usage': {'input_tokens': 2, 'output_tokens': 1}}).encode()
     monkeypatch.setattr(worker.anthropic_client.AnthropicClient, 'request', request)
     monkeypatch.setattr(cloud_inference, 'CloudInferenceUnit', _REAL_CLOUD_PROVIDER)
-    def run():
+    def run(local_repair=None):
         return patient_context_quality_controller._quality_repair_candidate(led, 1, repair_cfg, '2026-10-27',
             {'summary': summary, 'temporal_view': {}}, identity, claim, lambda *_: current[0],
             time.monotonic() + 600, lambda: True, facts, assessment, 0.8,
             {'groups': {}, 'relations': []},
-            cloud_mode=worker._cloud_mode(led, repair_cfg, 'patient_context', 1))
+            cloud_mode=worker._cloud_mode(led, repair_cfg, 'patient_context', 1), local_repair=local_repair)
     yield led, run, facts, responses, sent, enabled, current
     led.close()
 
@@ -1110,6 +1110,40 @@ def test_local_summary_repair_is_not_repeated_after_its_candidate_fails(repair):
                   'failure_key': identity['failure_key'], 'audit_key': identity['audit_key']})
     assert run() == ('failed', None)
     assert not sent and not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR)
+
+
+@pytest.mark.parametrize('named_by', ['estimate', 'refusal'])
+def test_a_definitive_stop_with_the_cloud_on_repairs_the_summary_locally(repair, monkeypatch, named_by):
+    """The local repair is taken where the unit names a definitive stop, before the send or by the
+    refusal of the exact request; it reserves and spends nothing."""
+    led, run, facts, _, sent, _, _ = repair
+    asked = []
+
+    def local_repair(refusal=None, **bound):
+        asked.append(refusal or bound)
+        return 'local' if named_by == 'estimate' or refusal == ('pre_send', 'monthly_cap') else None
+    if named_by == 'refusal':
+        monkeypatch.setattr(worker.cloud_policy, 'request_send_block_reason', lambda *_args, **_kwargs: 'monthly_cap')
+    status, candidate = run(local_repair)
+    assert status == 'candidate' and candidate['fact_ids'] == [facts[1]['id'], facts[0]['id']]
+    assert asked[0]['input_bound'] > 0 and len(asked) == (1 if named_by == 'estimate' else 2)
+    assert not sent and not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR)
+    assert not led.artifacts('cloud_usage_reserve', project_id=1)
+
+
+@pytest.mark.parametrize('outcome', ['timeout', 'answered'])
+def test_a_spent_summary_repair_is_never_redone_locally(repair, outcome):
+    """A repair the cloud was paid for, or may have been, keeps the cloud path under a definitive stop."""
+    led, run, facts, responses, sent, _, _ = repair
+    if outcome == 'timeout':
+        responses[:] = ['timeout']
+    first = run()
+    assert first[0] == ('held' if outcome == 'timeout' else 'candidate') and len(sent) == 1
+
+    def local_repair(**_kwargs):
+        pytest.fail('a spent repair asks for no local one')
+    assert run(local_repair) == first and len(sent) == 1
+    assert len(led.artifacts(patient_context_refresh_state.QUALITY_REPAIR)) == 1
 
 
 def test_exact_repair_prompt_over_cost_cap_does_not_spend_repair(repair, monkeypatch):

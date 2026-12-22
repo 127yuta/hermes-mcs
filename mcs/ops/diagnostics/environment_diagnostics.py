@@ -638,6 +638,26 @@ def _strata_model_matches(endpoint: str, model: str, models_raw: bytes) -> bool:
         return False
 
 
+def _served_model_warning(model: str, models_raw: bytes) -> str | None:
+    """Warn when no served model id can mean the configured model; an unreadable list says nothing."""
+    import llm_switch
+
+    try:
+        payload = json.loads(models_raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    ids = [row["id"] for row in (data if isinstance(data, list) else [])
+           if isinstance(row, dict) and isinstance(row.get("id"), str) and llm_switch.model_label(row["id"])]
+    if not ids or any(llm_switch.same_model(model, served) for served in ids):
+        return None
+    served = "、".join(llm_switch.model_label(name) for name in ids[:3]) + ("など" if len(ids) > 3 else "")
+    return (f"AIサーバーが返したモデル名（{served}）と、設定のモデル名（{llm_switch.model_label(model)}）が一致しません。"
+            "設定と違うモデルが動いている可能性があります。AIサーバーの起動設定（モデルファイルと--alias）を確認してください。"
+            "動いているモデルが正しければ、mcs_setup.py initの「AIモデル名」をAIサーバーが返した名前に合わせてください。"
+            "意味解析の承認はモデル名に結び付いているため、承認済みの場合は変更後に再評価と再承認が必要です")
+
+
 _STRATA_COMPARISON_WARNING = (
     "Strataの自動比較用に予約されているため、通常のAI処理は保留中です。"
     "比較の終了を待ち、終了後も保留が続く場合は「元のモデルに復旧」を実行してください"
@@ -653,7 +673,7 @@ def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
     active = comparing = False
     try:
         endpoint, model = local_llm.resolve(cfg)
-        if endpoint == llm_switch.ENDPOINT and llm_switch.ROOT.is_dir():
+        if llm_switch.manages(endpoint) and llm_switch.ROOT.is_dir():
             active = (llm_switch.ROOT / "active").exists()
             comparing = (llm_switch.ROOT / "restore.json").exists()
             if (llm_switch.ROOT / "pending").exists():
@@ -688,14 +708,17 @@ def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
         return [], [_STRATA_COMPARISON_WARNING]
     if not available:
         return [], ["ローカルAIのモデル情報を取得できません。AIサーバーの稼働と接続先を確認してください"]
+    mismatch = None if active else _served_model_warning(model, models_raw)
+    if mismatch:
+        warnings.append(mismatch)
     try:
         status, _, raw = local_llm.bounded_request(slots_url, "GET", None, 3, **({} if deadline is None else {"deadline": deadline}))
         if len(raw) > bounded_http.MAX_RESPONSE_BYTES:
-            return [], ["ローカルAIの同時処理枠を確認できません。応答が大きすぎます"]
+            return [], [*warnings, "ローカルAIの同時処理枠を確認できません。応答が大きすぎます"]
         slots = json.loads(raw.decode("utf-8"))
         if status != 200 or not isinstance(slots, list) \
                 or not all(isinstance(slot, dict) for slot in slots):
-            return [], ["ローカルAIの同時処理枠を読み取れないため、設定との一致を確認できません"]
+            return [], [*warnings, "ローカルAIの同時処理枠を読み取れないため、設定との一致を確認できません"]
         if active and (len(slots) == 1 or len(slots) >= local_llm.SLOT_COUNT):
             for slot in slots:
                 n_ctx = slot.get("n_ctx")
@@ -707,8 +730,8 @@ def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
         if len(slots) < local_llm.SLOT_COUNT:
             errors.append(
                 f"AIサーバーの同時処理枠は{len(slots)}ですが、"
-                f"設定では{local_llm.SLOT_COUNT}です。サーバーの-npを修正するか、"
-                "SLOT_COUNTを減らしてください")
+                f"設定では{local_llm.SLOT_COUNT}です。"
+                "サーバーの-npを3に直してください")
     except (OSError, ValueError, RuntimeError, RecursionError):
         warnings.append("ローカルAIの同時処理枠を読み取れないため、設定との一致を確認できません")
     return errors, warnings

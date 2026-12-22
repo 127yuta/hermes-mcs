@@ -69,6 +69,7 @@ def test_request_contracts():
 def test_original_contracts():
     assert anthropic_client.original_contract_valid(anthropic_client.MODEL, None)
     assert not anthropic_client.original_contract_valid(anthropic_client.SONNET_MODEL, None)
+    assert not anthropic_client.original_contract_valid(anthropic_client.SONNET56_MODEL, None)
     assert openai_client.original_contract_valid(*openai_client.ORIGINAL_CONTRACT)
     assert not openai_client.original_contract_valid(openai_client.SOL_MODEL, "medium")
     limits = cloud_policy.PROFILE_MAX_TOKENS

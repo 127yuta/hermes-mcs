@@ -7,6 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
+import cloud_inference
+import cloud_policy
+import cloud_profile_contract
 import extract_llm as worker
 import patient_context_artifacts as context_artifacts
 import patient_context_quality_controller as controller
@@ -273,7 +276,6 @@ def test_a_local_repair_stays_local_when_the_cloud_comes_back(runtime, cloud, so
 
 
 @pytest.mark.parametrize('mode,reason,requested,takeover,expected', [
-    ('on', None, True, False, None),
     ('off', 'mode_off', True, False, 'local'),
     ('off', 'scope', True, False, 'local'),
     # a transient reason waits only where the settings ask the cloud for the patient
@@ -293,6 +295,7 @@ def test_the_unit_names_who_repairs_by_the_scans_reading_of_the_cloud_stop(
                            deadline=float('inf'), local_admit=lambda: True, repair_waits=False, quality_detail=None)
     unit.cloud_stop = types.MethodType(refresh_unit._Unit.cloud_stop, unit)
     unit.cloud_off = types.MethodType(refresh_unit._Unit.cloud_off, unit)
+    unit.local_repair = types.MethodType(refresh_unit._Unit.local_repair, unit)
     seen, answer = [], ['passed', {}]
 
     def quality_step(*args, **kwargs):
@@ -300,11 +303,227 @@ def test_the_unit_names_who_repairs_by_the_scans_reading_of_the_cloud_stop(
         return tuple(answer)
     monkeypatch.setattr(controller, '_quality_step', quality_step)
     assert refresh_unit._Unit.quality_step(unit, 'synthetic') == ('passed', {})
-    assert (seen[0]['cloud_mode'], seen[0]['local_repair']) == (mode, expected)
+    assert (seen[0]['cloud_mode'], seen[0]['local_repair']()) == (mode, expected)
     assert seen[0]['local_admit'] is unit.local_admit
     answer[:] = ['cloud_off', None]
     assert refresh_unit._Unit.quality_step(unit, 'synthetic') == ('deferred', None)
     assert unit.repair_waits is takeover
+
+
+def _stop_cloud(monkeypatch, code):
+    """Stop the sends the way each reason does, with ``cloud_llm.mode`` still ``on``."""
+    if code == 'price_expired':
+        monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *_args, **_kwargs: False)
+    elif code in ('monthly_cap', 'provider_monthly_cap', 'daily_cap', 'daily_cost_cap', 'provider_daily_cap'):
+        monkeypatch.setattr(cloud_policy, 'budget_block_reason', lambda *_args, **_kwargs: code)
+    else:
+        monkeypatch.setattr(cloud_policy, 'global_block_reason', lambda *_args, **_kwargs: code)
+
+
+DEFINITIVE = ['price_expired', 'monthly_cap', 'provider_monthly_cap', 'payment_required', 'auth_error']
+TRANSIENT = ['circuit_open', 'transport', 'http_429', 'daily_cap', 'daily_cost_cap', 'provider_daily_cap']
+
+
+def _mode_on_unit(led):
+    unit = object.__new__(refresh_unit._Unit)
+    unit.ledger, unit.cfg, unit.pid, unit.mode = led, CFG, 1, 'on'
+    return unit
+
+
+@pytest.mark.parametrize('code,expected', [(None, None), *((code, 'local') for code in [*DEFINITIVE, 'paused']),
+                                           *((code, None) for code in [*TRANSIENT, 'pricing_unverified'])])
+def test_with_the_cloud_on_only_a_definitive_stop_moves_a_repair(
+        runtime, cloud, source_repair, monkeypatch, code, expected):
+    """The unit reads the stop of the repair's own profile and output limit: a definitive one names
+    the local side; a transient or unproven one, or none, leaves the repair to the cloud path."""
+    led, _, _ = runtime
+    unit, asked = _mode_on_unit(led), []
+    if code == 'paused':
+        cloud_policy.stop(led)
+    elif code == 'pricing_unverified':
+        monkeypatch.setattr(cloud_policy, 'budget_block_reason', lambda *_args, **_kwargs: code)
+    elif code is not None:
+        _stop_cloud(monkeypatch, code)
+    judge = cloud_policy.budget_block_reason
+
+    def budget(*args, **kwargs):
+        asked.append(kwargs)
+        return judge(*args, **kwargs)
+    monkeypatch.setattr(cloud_policy, 'budget_block_reason', budget)
+    assert unit.local_repair(input_bound=4321) == expected
+    if code in (None, 'monthly_cap'):
+        selection, _ = cloud_profile_contract.resolve_runtime_profile(
+            CFG, route='patient_context', purpose='quality_repair', root=worker.HOME)
+        own, = [call for call in asked if call.get('input_bound') == 4321]
+        assert dict(own['selection']) == dict(selection) and own['max_tokens'] == selection['max_tokens']
+
+
+@pytest.mark.parametrize('alternate,expected', [(True, None), (False, 'local')])
+def test_a_stopped_provider_moves_a_repair_only_when_no_other_provider_repairs(
+        runtime, cloud, source_repair, monkeypatch, alternate, expected):
+    """Under ``provider: auto`` an account stop of one provider leaves the repair to the other one;
+    once every provider is stopped the local side makes it."""
+    led, _, _ = runtime
+    monkeypatch.setitem(CFG, 'cloud_llm', {'mode': 'on', 'provider': 'auto', 'project_ids': [1],
+                                           'routes': ['patient_context']})
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
+    settings = cloud_policy.resolve_settings(CFG, worker.HOME)[0]
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg: settings)
+    stopped = settings['provider']
+    monkeypatch.setattr(cloud_policy, 'global_block_reason', lambda _ledger, *, model: (
+        'payment_required' if not alternate or cloud_policy.model_provider(model) == stopped else None))
+    assert _mode_on_unit(led).local_repair() == expected
+
+
+def test_a_failed_judgment_or_a_stop_that_left_cloud_work_keeps_the_cloud_path(runtime, cloud, monkeypatch):
+    """Nothing is moved to the local side on a reading that failed, or for a stop after a send or by
+    the paid history."""
+    unit = _mode_on_unit(runtime[0])
+    assert unit.local_repair(refusal=('pre_send', 'monthly_cap')) == 'local'
+    for refusal in [('pre_send', 'daily_cap'), ('pre_send', 'unknown'), ('pre_send', 'cloud_capacity'),
+                    ('after_send', 'http_5xx'), ('history', 'result_missing')]:
+        assert unit.local_repair(refusal=refusal) is None, refusal
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError('synthetic read failure')
+    monkeypatch.setattr(cloud_profile_contract, 'resolve_runtime_profile', unreadable)
+    assert unit.local_repair() is None
+
+
+@pytest.mark.parametrize('code', DEFINITIVE)
+def test_a_definitive_stop_with_the_cloud_on_repairs_the_source_locally(
+        runtime, cloud, source_repair, monkeypatch, code):
+    """With ``mode`` still on, a source Jev failed is repaired by the local model and adopted: nothing
+    is sent or reserved. The cloud coming back halfway takes nothing over."""
+    led, _, _ = runtime
+    _until_failed(runtime)
+    reserves = len(led.artifacts('cloud_usage_reserve'))
+    _local_model(monkeypatch, runtime, [_REPAIR_HOME, _REPAIR_BED])
+    with monkeypatch.context() as stopped:
+        _stop_cloud(stopped, code)
+        _run(runtime, lambda: _rows(led, state.SOURCE_REPAIR_CANDIDATE))
+    assert _local_header(led)['phase'] == 'scanning'
+    _run(runtime, lambda: _scan(led).get('accepted_candidate_ref'))
+    assert not source_repair['sent'] and len(led.artifacts('cloud_usage_reserve')) == reserves
+    assert _local_header(led)['phase'] == 'ready' and _adopted_texts(led) == {_REPAIR_HOME, _REPAIR_BED}
+
+
+@pytest.mark.parametrize('code,moves', [('monthly_cap', True), ('daily_cap', False)])
+def test_a_cap_only_the_exact_request_reaches_is_judged_the_same(
+        runtime, cloud, source_repair, monkeypatch, code, moves):
+    """Near a cap the estimate still fits and the exact request does not: the refusal the cloud unit
+    met before reserving decides, so the repair does not wait out the month."""
+    led, _, _ = runtime
+    _until_failed(runtime)
+    _local_model(monkeypatch, runtime, [_REPAIR_HOME, _REPAIR_BED])
+    monkeypatch.setattr(cloud_policy, 'budget_block_reason',
+                        lambda *_args, **kwargs: code if 'input_bound' in kwargs else None)
+    if moves:
+        _run(runtime, lambda: _scan(led).get('accepted_candidate_ref'))
+        assert _local_header(led)['phase'] == 'ready'
+    else:
+        for _ in range(4):
+            runtime[1].wall += 3600
+            step(runtime)
+        assert not _repair_calls(runtime) and not _rows(led, state.SOURCE_REPAIR)
+    assert not source_repair['sent'] and not led.artifacts('cloud_usage_reserve', project_id=1)
+
+
+@pytest.mark.parametrize('code', ['circuit_open', 'daily_cap'])
+def test_a_transient_stop_with_the_cloud_on_waits_for_the_cloud(runtime, cloud, source_repair, monkeypatch, code):
+    """A cooldown or a daily cap writes nothing and asks nobody; the cloud then makes the repair."""
+    led, _, _ = runtime
+    _until_failed(runtime)
+    _local_model(monkeypatch, runtime, [_REPAIR_HOME, _REPAIR_BED])
+    with monkeypatch.context() as stopped:
+        _stop_cloud(stopped, code)
+        for _ in range(4):
+            runtime[1].wall += 3600
+            step(runtime)
+        assert not _repair_calls(runtime) and not source_repair['sent'] and not _rows(led, state.SOURCE_REPAIR)
+    _run(runtime, lambda: _scan(led).get('accepted_candidate_ref'), wall=3600)
+    assert source_repair['sent'] and not _repair_calls(runtime)
+    assert 'repair_backend' not in json.loads(_rows(led, state.SOURCE_REPAIR)[0][3])
+
+
+@pytest.mark.parametrize('work', ['reservation', 'unknown', 'scanning'])
+def test_a_definitive_stop_never_redoes_a_repair_that_holds_cloud_work(
+        runtime, cloud, source_repair, monkeypatch, work):
+    """One reservation of the repair's input, a request with an unknown result or a cloud repair
+    under way keeps the source from the local model; its rows stay as they were."""
+    led, clock, _ = runtime
+    _until_failed(runtime)
+    _local_model(monkeypatch, runtime, [_REPAIR_HOME, _REPAIR_BED])
+    if work == 'reservation':
+        real = controller._headerless_repair_work
+
+        def reserved(db, pid, repair_key):
+            if not led.artifacts('cloud_usage_reserve', project_id=1):
+                led.artifact_add('cloud_usage_reserve', '{}', project_id=1,
+                                 meta={'route': 'patient_context', 'project_id': 1,
+                                       'owner': {'repair_input_key': repair_key}})
+            return real(db, pid, repair_key)
+        monkeypatch.setattr(controller, '_headerless_repair_work', reserved)
+    else:
+        source_repair['fault'] = 'timeout' if work == 'unknown' else None
+        _run(runtime, lambda: source_repair['sent'])
+    before = [_rows(led, kind) for kind in (state.SOURCE_REPAIR, state.SOURCE_REPAIR_CANDIDATE)]
+    sent = len(source_repair['sent'])
+    _stop_cloud(monkeypatch, 'payment_required')
+    for _ in range(5):
+        clock.wall += 3600
+        step(runtime)
+    if work == 'reservation':
+        assert led.artifacts('cloud_usage_reserve', project_id=1)
+    assert not _repair_calls(runtime) and len(source_repair['sent']) == sent
+    assert [_rows(led, kind) for kind in (state.SOURCE_REPAIR, state.SOURCE_REPAIR_CANDIDATE)] == before
+    assert not _scan(led).get('accepted_candidate_ref')
+
+
+def test_cloud_stop_still_stops_the_external_judge_before_any_repair(runtime, cloud, source_repair, monkeypatch):
+    """``cloud-llm stop`` also stops Jev: with the external judge the audit waits, so no repair starts
+    until the stop is lifted."""
+    led, clock, _ = runtime
+    _until_failed(runtime)
+    _local_model(monkeypatch, runtime, [_REPAIR_HOME, _REPAIR_BED])
+    cloud_policy.stop(led)
+    judged = len(led.synthetic_jev_requests)
+    for _ in range(4):
+        clock.wall += 3600
+        step(runtime)
+    assert not _repair_calls(runtime) and not source_repair['sent'] and not _rows(led, state.SOURCE_REPAIR)
+    assert len(led.synthetic_jev_requests) == judged
+
+
+def test_cloud_stop_repairs_locally_where_the_judge_is_local(runtime, cloud, source_repair, monkeypatch):
+    """With ``semantic.judge=local`` the stop leaves the judge running: the failed source is repaired
+    by the local model, judged again locally and adopted."""
+    import semantic_local_jev
+    led, _, _ = runtime
+    monkeypatch.setitem(CFG, 'semantic', {**CFG['semantic'], 'judge': 'local'})
+
+    def judge(prompt, timeout=None, max_tokens=None):
+        assert not led.db.in_transaction and timeout > 0 and max_tokens > 0
+        lines = prompt.split('\n')
+        target = json.loads(lines[lines.index('state:') + 1])['target']
+        answers = {}
+        for qid, question in json.loads(lines[lines.index('questions:') + 1]).items():
+            options = question['criteria']
+            choice = 'supports' if 'supports' in options else 'omission_ok'
+            if target['id'] == 'source_coverage':
+                found = {fact['text'] for fact in target['candidate_facts']}
+                choice = 'complete' if {_REPAIR_HOME, _REPAIR_BED} <= found else 'missing'
+            answers[qid] = {'type': 'choice', 'choice': choice, 'confidence': 1.0,
+                            'probabilities': {option: float(option == choice) for option in options}}
+        return json.dumps({'answers': answers})
+    monkeypatch.setattr(semantic_local_jev.LocalJevClient, '_llm', lambda _self: judge)
+    _until_failed(runtime)
+    _local_model(monkeypatch, runtime, [_REPAIR_HOME, _REPAIR_BED])
+    cloud_policy.stop(led)
+    _run(runtime, lambda: _scan(led).get('accepted_candidate_ref'))
+    assert _local_header(led)['phase'] == 'ready' and _adopted_texts(led) == {_REPAIR_HOME, _REPAIR_BED}
+    assert not source_repair['sent'] and not led.artifacts('cloud_usage_reserve', project_id=1)
+    assert not led.synthetic_jev_requests
 
 
 def test_a_local_repair_without_a_local_slot_writes_nothing_and_resumes(runtime, cloud, source_repair, monkeypatch):

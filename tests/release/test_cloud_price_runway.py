@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNWAY_DAYS = 21
 VERSION_DATE = re.compile(r"^## \[\d+\.\d+\.\d+\] — (\d{4}-\d{2}-\d{2})\s*$", re.MULTILINE)
 CURRENT_MODELS = {
-    anthropic_client.MODEL, anthropic_client.SONNET_MODEL,
+    anthropic_client.MODEL, anthropic_client.SONNET_MODEL, anthropic_client.SONNET56_MODEL,
     openai_client.MODEL, openai_client.SOL_MODEL, openai_client.SOL62_MODEL,
 }
 USAGE = {
@@ -63,6 +63,7 @@ EXPECTED_SNAPSHOT_VERSIONS = frozenset({
     ("gpt-6-luna", "openai-gpt-6-luna-2026-12-16"),
     ("gpt-6.1-sol", "openai-gpt-6.1-sol-2026-12-16"),
     ("gpt-6.2-sol", "openai-gpt-6.2-sol-2026-12-17"),
+    ("claude-sonnet-5-6", "anthropic-sonnet-5-6-2026-12-22"),
 })
 
 
@@ -87,7 +88,7 @@ def _runway_ok(now):
 
 
 class CloudPriceRunwayTest(unittest.TestCase):
-    def test_gate_covers_exactly_the_five_current_models(self):
+    def test_gate_covers_exactly_the_six_current_models(self):
         self.assertEqual(_current_models(), CURRENT_MODELS)
 
     def test_current_price_runway_at_the_release_reference_date(self):
@@ -110,7 +111,8 @@ class CloudPriceRunwayTest(unittest.TestCase):
 
     def test_issued_price_versions_resolve_by_name_for_reservation_reconciliation(self):
         """Every issued price version — the four current 2026-12-16 tables, the
-        current 2026-12-17 gpt-6.2-sol table, plus the historical ones stored reservations may still name — resolves
+        current 2026-12-17 gpt-6.2-sol and 2026-12-22 claude-sonnet-5-6 tables, plus the
+        historical ones stored reservations may still name — resolves
         through the same by-name path ``record_result`` uses. The inventory is
         a fixed list, not derived from the implementation constants, so a
         version renamed in a provider module or dropped from PRICE_SNAPSHOTS
