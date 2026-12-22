@@ -613,6 +613,18 @@ def _v_restore_approve(req: dict, base: set) -> str | None:
     return None
 
 
+def _v_update_reservation(req: dict, base: set) -> str | None:
+    """A care-board approval with its start window, or its cancellation: every field is pinned at the preview."""
+    if req.get("project_id") is not None:
+        return "bad_project_id"
+    import update_reservation
+    fields = ({"reservation_id"} if req["cmd"] == update_reservation.CANCEL
+              else {"tag", "target_sha", "base_sha", "start", "not_before", "not_after"})
+    if req.keys() - base - fields - {"reason"}:
+        return "unknown_field"
+    return update_reservation.error(req) or (None if valid_text(req.get("reason"), 2000) else "bad_reason")
+
+
 def _v_update(req: dict, base: set) -> str | None:
     # System-wide lifecycle ops — no project_id (the mcs_requests
     # early-return routes them here before the positive-pid gate).
@@ -770,6 +782,8 @@ _OPS_VALIDATORS = {
     "ops.refstat_approve": _v_refstat_approve,
     "ops.restore_approve": _v_restore_approve,
     "ops.update_apply": _v_update,
+    "ops.update_schedule": _v_update_reservation,
+    "ops.update_cancel": _v_update_reservation,
     "ops.update_rollback": _v_update,
     "ops.previsit_assignment_set": _v_previsit,
     "ops.previsit_assignment_revoke": _v_previsit,

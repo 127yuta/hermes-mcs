@@ -6,7 +6,6 @@ import os
 import shlex
 import sys
 import time
-import uuid
 from contextlib import ExitStack
 from dataclasses import dataclass
 import mcs_runtime  # noqa: E402
@@ -18,6 +17,7 @@ import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
+import update_reservation  # noqa: E402
 import restore_evidence  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
 import notify_digest  # noqa: E402,F401 - restored digest card reissue
@@ -67,6 +67,7 @@ from update_lifecycle_context import (
     _ensure_recovery_marker,
     _hold_after_interrupt,
     _legacy_entry,
+    _notify_or_defer,
     _pin_recovery_marker,
     _record_executed,
     _release_legacy_hold,
@@ -190,14 +191,15 @@ def _recover_first() -> int:
 def apply(tag: str | None, sha: str | None, command_id: str | None,
           base_sha: str | None = None, reinstall: bool = False,
           install_args: tuple = (), *, candidate_sha: str | None = None,
-          confirm_human: bool = False, reason: str | None = None) -> int:
+          confirm_human: bool = False, reason: str | None = None, not_after: int | None = None) -> int:
+    """``not_after`` marks a care-board approval: it starts by then or never (see _claim_reservation)."""
     rc = _apply_validate_args(tag, sha, command_id, reinstall, install_args,
                               candidate_sha=candidate_sha, base_sha=base_sha,
                               confirm_human=confirm_human, reason=reason)
     if rc is not None:
         return rc
     return _call_legacy(_apply_pipeline, tag, sha, command_id, base_sha, reinstall, install_args,
-                        candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason)
+                        candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason, not_after=not_after)
 
 
 def _apply_pre_lock_checks(tag, sha, command_id, base_sha, reinstall,
@@ -260,7 +262,8 @@ def _apply_pre_lock_checks(tag, sha, command_id, base_sha, reinstall,
 def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
           base_sha: str | None = None, reinstall: bool = False,
           install_args: tuple = (), *, candidate_sha: str | None = None,
-          confirm_human: bool = False, reason: str | None = None, _release_cap=None) -> int:
+          confirm_human: bool = False, reason: str | None = None, not_after: int | None = None,
+          _release_cap=None) -> int:
     """The staged apply pipeline (④).
 
     Lock discipline: update.lock is acquired BEFORE the first journal
@@ -271,7 +274,7 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
     block on update.lock, so no lock-order inversion exists. A verified
     release entry instead borrows its already-held gate/update/run locks."""
     run = _ApplyRun(tag, sha, command_id, base_sha, reinstall, install_args,
-                    candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason)
+                    candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason, not_after=not_after)
     lifetime = ExitStack()
     if settings_migration_receipt.pending(DATA):
         print('導入設定の移行結果を確認できません。保留記録と設定を保持し、担当者に確認してください。')
@@ -307,7 +310,7 @@ class _ApplyRun:
     refusal and failure, rolling back a merged tree when one exists."""
 
     def __init__(self, tag, sha, command_id, base_sha, reinstall, install_args, *,
-                 candidate_sha, confirm_human, reason):
+                 candidate_sha, confirm_human, reason, not_after=None):
         self.tag = tag
         self.sha = sha
         self.command_id = command_id
@@ -317,6 +320,7 @@ class _ApplyRun:
         self.candidate_sha = candidate_sha
         self.confirm_human = confirm_human
         self.reason = reason                  # the human approval reason, not a bail reason
+        self.not_after = not_after
         self.release_owner = None
         self.borrowed = None
         self.candidate = False
@@ -396,7 +400,7 @@ class _ApplyRun:
         try:
             for step in (self._lock_update, self._local_checks, self._verify_target,
                          self._tag_checks, self._refuse_unsafe_source, self._backup,
-                         self._lock_run, self._locked_snapshot, self._exit_if_applied, self._journal_applying,
+                         self._lock_run, self._claim_reservation, self._locked_snapshot, self._exit_if_applied, self._journal_applying,
                          self._quiesce, self._merge, self._post_merge):
                 rc = step()
                 if rc is not None or self.delegated:
@@ -572,6 +576,21 @@ class _ApplyRun:
             if self.expected_runtime is not None \
                     and mcs_util.load_config().get('runtime_mode') != self.expected_runtime:
                 return self.bail('runtime_mode_changed')
+        return None
+
+    def _claim_reservation(self):
+        """Last look at a care-board approval. Commands are taken in under run.lock, which this
+        run holds from here on, so no cancellation can arrive between this answer and the change."""
+        if self.not_after is None:
+            return None
+        if update_reservation.cancelled(LEDGER, self.command_id):
+            self.state["stages"] = []
+            _record_executed(self.state, self.command_id, "cancelled")
+            journal_store.save_state(STATE_PATH, self.state)
+            print("予約が取り消されたため、この更新は開始していません。")
+            return 0
+        if time.time() > self.not_after:
+            return self.bail("reservation_expired")
         return None
 
     def _locked_snapshot(self):
@@ -761,7 +780,8 @@ class _ApplyRun:
         unreachable = (any(reason == code or reason.startswith(code + ":") or reason.startswith(code + " ")
                            for code in _NETWORK_BAIL)
                        and set(stages) <= _PRE_CHANGE_STAGES)
-        transient = reason.split(":")[0] in _TRANSIENT_BAIL or unreachable
+        # A care-board approval is for one time: it ends here instead of waiting for another day.
+        transient = self.not_after is None and (reason.split(":")[0] in _TRANSIENT_BAIL or unreachable)
         merged = "merge" in stages or "post_merge" in stages
         if merged and self.state.get("applying"):
             stop, rc = self._undo_merged(abort)
@@ -1032,15 +1052,8 @@ class _ApplyRun:
         if self.quiesced and not self.rollback_failed:
             _remove_marker()
         text = f"[MCS] 更新 {self.tag or ''} を中止しました: {abort.reason}"
-        notice_id = uuid.uuid4().hex
-        if not _enqueue_notice(text, use_run_lock=self.run_fd is None,
-                               notice_code="aborted", tag=self.tag, notice_id=notice_id) \
-                and self.run_fd is None:
-            # A tick held run.lock and the receipt is already consumed:
-            # keep the notice for the next daily check to send.
-            state["pending_notices"] = [*(state.get("pending_notices") or []),
-                                        {"text": text, "notice_code": "aborted", "tag": self.tag,
-                                         "notice_id": notice_id}][-10:]
+        if _notify_or_defer(_enqueue_notice, state, text, notice_code="aborted", tag=self.tag,
+                            use_run_lock=self.run_fd is None):
             journal_store.save_state(STATE_PATH, state)
         return 1
 

@@ -57,6 +57,7 @@ function newsBody(item) {
   const parts = [newsSection("できるようになること", versions, "features", {many}),
     newsSection("直した不具合", versions, "fixes", {many}), newsSection("更新時の注意", versions, "notes", {many})].filter(Boolean);
   if (parts.length) nodes.push((details.append(...parts), details));
+  if (item.manage) nodes.push(el("p", null, "news-link", el("a", "更新の管理を開く", null, {href: "developer"})));
   nodes.push(el("p", null, "news-link", el("a", "変更履歴の全文（GitHub）",
     null, {href: item.url, target: "_blank", rel: "noopener noreferrer"})));
   return nodes.filter(Boolean);

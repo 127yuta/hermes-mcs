@@ -1,5 +1,7 @@
 """「システムのお知らせ」: 種類・見える人・文面をここだけで決め、更新の記録と変更履歴から組み立てる。患者の情報は読まない。"""
+from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import os
 import sqlite3
@@ -13,6 +15,7 @@ import update_developers
 import update_journal
 import update_offer
 import update_policy
+import update_reservation
 from postinstall_watch import REPOSITORY_URL
 
 HISTORY = 10                    # announcements listed, newest first
@@ -35,6 +38,11 @@ class Kind:
 KINDS = {
     "available": Kind("新しい版", "planned", "新しい版 {tag} があります",
                       "変更点と更新前の確認事項を読んでください。まだ更新していません。", everyone=False),
+    "scheduled": Kind("予定", "planned", "{tag} への更新を予定しています",
+                      "{when}に、ケアボードが数分間使えなくなります。予定が変わったときは、もう一度お知らせします。",
+                      everyone=True),
+    "cancelled": Kind("取り消し", "", "{tag} への更新の予定を取り消しました",
+                      "いまの版をそのまま使えます。", everyone=True),
     "updated": Kind("更新済み", "done", "{tag} に更新しました",
                     "変わったことを「システムのお知らせ」で確認できます。", everyone=True),
     "failed": Kind("更新できず", "warn", "{tag} への更新を行えませんでした",
@@ -45,12 +53,26 @@ KINDS = {
 }
 
 
-def _item(kind, tag, at, **extra):
+def _item(kind, tag, at, *, when="", **extra):
     meta = KINDS[kind]
     return {"key": f"sysnotice:{kind}:{tag}" + ("" if kind == "available" else f":{int(at)}"),
             "kind": kind, "label": meta.label, "tone": meta.tone, "tag": tag, "at": at,
-            "title": meta.title.format(tag=tag), "summary": meta.summary, "everyone": meta.everyone,
+            "title": meta.title.format(tag=tag), "summary": meta.summary.format(when=when), "everyone": meta.everyone,
             "severity": meta.severity, "url": f"{REPOSITORY_URL}/releases/tag/{tag}", **extra}
+
+
+def _planned(data_dir, state, now) -> list[dict]:
+    """The approved update that has not started, or the withdrawn morning one. An unreadable ledger names none:
+    the developer's page says so, and this list still shows the rest."""
+    with suppress(OSError, ValueError, sqlite3.Error):
+        row = update_reservation.read(os.path.join(data_dir, "ledger.db"), state, now=now)
+        if row and row["status"] in update_reservation.UNFINISHED:
+            begin = datetime.fromtimestamp(row["not_before"], timezone(timedelta(hours=9)))
+            when = "まもなく" if row["start"] == update_reservation.NOW else f"{begin.month}月{begin.day}日の朝5時から7時の間"
+            return [_item("scheduled", row["tag"], row["at"], when=when)]
+        if row and row["status"] == "cancelled" and row["start"] == update_reservation.MORNING:
+            return [_item("cancelled", row["tag"], row["at"])]
+    return []
 
 
 def items(data_dir, *, now=None) -> dict:
@@ -63,6 +85,7 @@ def items(data_dir, *, now=None) -> dict:
         found.append(_item("available", offer["target"]["tag"], offer["checked_at"], offer=offer))
     readable = not state.get("_corrupt")
     if readable:
+        found += _planned(data_dir, state, now)
         done = {}                       # tag -> when it was last applied
         applied = [row for row in state["applied"] if update_policy.release_tag(row.get("tag")) and row.get("at")]
         for index, row in enumerate(applied):
@@ -74,7 +97,7 @@ def items(data_dir, *, now=None) -> dict:
                     and type(attempt.get("at")) in (int, float) and attempt["at"] > done.get(tag, 0)):
                 found.append(_item(attempt["result"], tag, attempt["at"]))
     # What can be done next stays first; the rest is history.
-    found.sort(key=lambda item: (item["kind"] != "available", -item["at"]))
+    found.sort(key=lambda item: (item["kind"] not in ("scheduled", "available"), item["kind"] == "available", -item["at"]))
     return {"offer": offer["state"], "checked_at": offer.get("checked_at"), "readable": readable, "items": found[:HISTORY]}
 
 
@@ -134,14 +157,15 @@ def read(handler, query):
         handler._json(200, {"offer": "none", "checked_at": None, "readable": False, "items": []})
         return
     try:
-        manager = user is None or bool(user.get("admin")) \
-            or user["staff_id"] in developer_staff(mcs_util.load_config(), server.homecare)
+        developer = user is not None and user["staff_id"] in developer_staff(mcs_util.load_config(), server.homecare)
+        manager = user is None or bool(user.get("admin")) or developer
         answer = items(data_dir)
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "status_unavailable")
         return
     shown = [{**{key: item[key] for key in ("key", "kind", "label", "tone", "tag", "at", "title", "summary", "url")},
-              "versions": _versions(item, data_dir), "rolled_back": item.get("offer", {}).get("rolled_back", False)}
+              "versions": _versions(item, data_dir), "rolled_back": item.get("offer", {}).get("rolled_back", False),
+              "manage": developer and item["kind"] in ("available", "scheduled")}
              for item in answer["items"] if manager or item["everyone"]]
     answer = {**answer, "items": shown}
     if not manager:                     # what is on offer is for the people who decide

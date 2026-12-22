@@ -169,11 +169,11 @@ def test_release_notes_name_the_text_cut_at_the_limit():
 
 
 def _offer(sha, **changes):
-    plan = {"route": "apply", "blockers": [], "reinstall": [], "restarts": ["gateway"], "schema_bump": None}
+    plan = {"route": "apply", "blockers": [], "reinstall": [], "restarts": ["gateway"], "schema_bump": None,
+            "rollback": "program"}
     return {**update_offer.build(
         {"tag": "v1.0.0", "sha": sha}, target={"tag": "v1.3.0", "sha": "b" * 40}, plan=plan,
-        versions=update_policy.parse_release_notes(CHANGELOG, "v1.3.0", "v1.0.0"),
-        url="https://github.com/synthetic/repo/releases/tag/v1.3.0", now=NOW), **changes}
+        versions=update_policy.parse_release_notes(CHANGELOG, "v1.3.0", "v1.0.0"), now=NOW), **changes}
 
 
 @pytest.fixture
@@ -203,8 +203,6 @@ def test_reader_returns_a_usable_offer_and_names_every_other_state(tmp_path, che
 
 @pytest.mark.parametrize("changes", [
     {"v": 2}, {"checked_at": "now"}, {"target": {"tag": "v1.3.0; rm", "sha": "b" * 40}},
-    {"url": "https://example.invalid/synthetic/repo/releases/tag/v1.3.0"},
-    {"url": "https://github.com/synthetic/repo/releases/tag/v1.2.0"},
     {"versions": [{"version": "1.3.0"}]}, {"impact": None}, {"rolled_back": "yes"},
 ])
 def test_reader_refuses_a_malformed_offer(tmp_path, checkout, changes):
@@ -273,6 +271,7 @@ def test_daily_check_writes_the_offer_and_turning_it_off_removes_it(updater, tmp
     offer = update_offer.read(data, str(repo))
     assert offer["state"] == "available" and offer["rolled_back"] is True
     assert offer["target"]["tag"] == "v1.3.0" and offer["impact"]["route"] == "reinstall"
+    assert offer["impact"]["rollback"] == "program"       # no home-care ledger here
     assert [item["version"] for item in offer["versions"]] == ["1.1.0", "1.2.0", "1.3.0"]
     assert len(notices) == 1 and "合成の要約3" in notices[0]
 

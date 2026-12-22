@@ -1,0 +1,172 @@
+"""/developer shows the offer and queues exactly the approval it showed. Synthetic versions and logins only."""
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import time
+import uuid
+
+import pytest
+
+import local_chat_update
+import mcs_requests
+import update_journal
+import update_offer
+import update_reservation as reservation
+from ledger import Ledger
+from test_local_chat_developer import DEV, _enter
+from test_local_chat_developer import board as board
+
+HEAD, NEXT = "a" * 40, "b" * 40
+PREVIEW, CONFIRM, CANCEL = (f"api/developer/update/{name}" for name in ("preview", "confirm", "cancel"))
+
+
+@pytest.fixture
+def screen(board, tmp_path):
+    """A signed-in developer on a runtime with a ledger, an inbox and v1.6.0 on offer."""
+    data = tmp_path / "data"
+    inbox = data / "cmd"
+    inbox.mkdir(parents=True)
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git/HEAD").write_text(HEAD)
+    ledger = data / "ledger.db"
+    Ledger(str(ledger)).close()
+    board.server.live_ledger, board.server.command_inbox = ledger, inbox
+    board.server.status_path = data / "status.json"
+    board.server.access_log_dir = data
+    board.data, board.inbox = data, inbox
+    board.cookie = _enter(board)
+    session = json.loads(board.request("api/developer/session", cookie=board.cookie)[1])
+
+    def offer(**plan):
+        update_offer.write(data, update_offer.build(
+            {"tag": "v1.5.2", "sha": HEAD}, target={"tag": "v1.6.0", "sha": NEXT}, versions=[],
+            plan={"route": "apply", "blockers": [], "reinstall": [], "restarts": [], "rollback": "program", **plan}))
+
+    def ask(route, body=None, **options):
+        status, raw, _ = board.request(route, body, cookie=board.cookie, csrf=session["csrf"], **options)
+        return status, json.loads(raw) if raw else None
+
+    def take_in():
+        db = Ledger(str(ledger))
+        try:
+            return [mcs_requests.apply_command(db, json.loads(path.read_text())) for path in sorted(inbox.glob("*.json"))]
+        finally:
+            db.close()
+    offer()
+    board.offer, board.ask, board.take_in = offer, ask, take_in
+    return board
+
+
+def _plan(**changes):
+    return {"tag": "v1.6.0", "start": "morning", "agreed_with": "合成 薬局長",
+            "agreed_on": time.strftime("%Y-%m-%d", time.gmtime(time.time() + 9 * 3600)), **changes}
+
+
+def _stored(board, receipt):
+    with sqlite3.connect(board.server.live_ledger) as db:
+        db.execute("INSERT INTO command_receipts(command_id,payload_hash,receipt_json,outcome,processed_at)"
+                   " VALUES(?,?,?,'applied',?)",
+                   (receipt["command_id"], "0" * 64, json.dumps({**receipt, "scheduled": True}), time.time()))
+    db.close()
+
+
+def test_the_confirmed_approval_is_the_one_that_was_shown(screen):
+    status, page = screen.ask("api/developer/update")
+    assert status == 200 and page["blocked"] is None and page["offer"]["tag"] == "v1.6.0"
+    assert page["offer"]["impact"]["rollback"] == "program" and page["reservation"] is None
+    status, shown = screen.ask(PREVIEW, _plan())
+    payload = shown["payload"]
+    assert status == 200 and mcs_requests.validate(payload) is None and not list(screen.inbox.iterdir())
+    assert (payload["cmd"], payload["actor"], payload["target_sha"], payload["base_sha"]) == (
+        reservation.SCHEDULE, f"tailscale:{DEV}", NEXT, HEAD)
+    assert payload["reason"].startswith("導入先の了承: 合成 薬局長（")
+    assert screen.ask(CONFIRM, shown)[0] == 200 and screen.ask(CONFIRM, shown)[0] == 200      # pressed twice
+    [queued, again] = [json.loads(path.read_text()) for path in screen.inbox.glob("*.json")]
+    assert queued == again == payload
+    kinds = [json.loads(line)["kind"] for path in Path(screen.data).glob("**/access-*.jsonl")
+             for line in path.read_text().splitlines()]
+    assert kinds.count("update_preview") == 1 and kinds.count(reservation.SCHEDULE) == 2
+
+
+def test_a_changed_or_stale_confirmation_is_refused(screen):
+    shown = screen.ask(PREVIEW, _plan(start="now"))[1]
+    changed = {**shown, "payload": {**shown["payload"], "target_sha": "c" * 40}}
+    assert screen.ask(CONFIRM, changed) == (400, {"error": "payload_hash_mismatch"})
+    update_offer.write(screen.data, update_offer.build(
+        {"tag": "v1.5.2", "sha": HEAD}, target={"tag": "v1.6.1", "sha": "c" * 40}, versions=[],
+        plan={"route": "apply", "blockers": [], "reinstall": [], "restarts": [], "rollback": "program"}))
+    assert screen.ask(CONFIRM, shown) == (409, {"error": "offer_changed"})
+    assert screen.ask(PREVIEW, _plan()) == (409, {"error": "offer_changed"})
+    (screen.data.parent / ".git/HEAD").write_text("d" * 40)
+    assert screen.ask(CONFIRM, shown) == (409, {"error": "offer_moved"})
+    assert not list(screen.inbox.iterdir())
+
+
+@pytest.mark.parametrize("changes, error", [
+    ({"agreed_with": " "}, "agreed_with_required"), ({"agreed_with": "合成\n改行"}, "agreed_with_required"),
+    ({"agreed_on": "2999-01-01"}, "agreed_on_required"), ({"agreed_on": "きのう"}, "agreed_on_required"),
+    ({"start": "tonight"}, "bad_request"), ({"command_id": str(uuid.uuid4())}, "bad_request")])
+def test_the_sites_agreement_and_the_time_are_required(screen, changes, error):
+    assert screen.ask(PREVIEW, _plan(**changes)) == (400, {"error": error})
+
+
+@pytest.mark.parametrize("why", ["reinstall", "blockers", "in_progress", "state_unreadable", "update_off",
+                                 "insufficient_disk", "commands_unavailable"])
+def test_a_version_that_cannot_be_applied_here_has_no_way_in(screen, monkeypatch, why):
+    if why == "reinstall":
+        screen.offer(route="reinstall", reinstall=["install_sh_changed"])
+    elif why == "blockers":
+        screen.offer(route="blocked", blockers=["tree_dirty"])
+    elif why == "in_progress":
+        update_journal.save_state(str(screen.data / "update_state.json"), {
+            **update_journal.default_state(), "applying": {"tag": "v1.5.2", "command_id": None}})
+    elif why == "state_unreadable":
+        (screen.data / "update_state.json").write_text("not json")
+    elif why == "update_off":
+        screen.cfg["update"]["mode"] = "off"
+    elif why == "insufficient_disk":
+        monkeypatch.setattr(local_chat_update.shutil, "disk_usage", lambda _path: shutil._ntuple_diskusage(1, 1, 0))
+    else:
+        screen.server.command_inbox = None
+    assert screen.ask("api/developer/update")[1]["blocked"] == why
+    assert screen.ask(PREVIEW, _plan()) == (409, {"error": why})
+
+
+def test_a_waiting_approval_is_shown_and_can_be_withdrawn(screen):
+    shown = screen.ask(PREVIEW, _plan())[1]
+    held = {key: value for key, value in shown["payload"].items() if key not in ("version", "human_confirmed")}
+    _stored(screen, held)
+    page = screen.ask("api/developer/update")[1]
+    assert page["blocked"] == "reserved" and page["reservation"]["status"] == "waiting"
+    assert screen.ask(PREVIEW, _plan()) == (409, {"error": "reserved"})
+    assert screen.ask(CONFIRM, shown)[0] == 200 and not list(screen.inbox.iterdir())           # already taken in
+    assert screen.ask(CANCEL, {"reservation_id": str(uuid.uuid4())}) == (409, {"error": "reservation_not_found"})
+    assert screen.ask(CANCEL, {"reservation_id": held["command_id"]})[0] == 200
+    assert screen.ask(CANCEL, {"reservation_id": held["command_id"]})[0] == 200
+    first, second = [json.loads(path.read_text()) for path in screen.inbox.glob("*.json")]
+    assert first == second and first["cmd"] == reservation.CANCEL
+    update_journal.save_state(str(screen.data / "update_state.json"), {
+        **update_journal.default_state(), "applying": {"tag": "v1.6.0", "command_id": held["command_id"]}})
+    assert screen.ask(CANCEL, {"reservation_id": held["command_id"]}) == (409, {"error": "update_already_started"})
+
+
+def test_the_page_learns_why_the_intake_refused(screen):
+    shown = screen.ask(PREVIEW, _plan())[1]
+    assert screen.ask(CONFIRM, shown)[0] == 200
+    query = f"api/developer/update?command_id={shown['payload']['command_id']}&payload_hash={shown['payload_hash']}"
+    assert screen.ask(query)[1]["receipt"]["outcome"] == "not_processed"
+    [receipt] = screen.take_in()
+    answer = screen.ask(query)[1]["receipt"]
+    assert answer == {"outcome": receipt["outcome"], "error": receipt["error"]} and answer["outcome"] == "rejected"
+
+
+def test_an_unrecorded_operation_is_not_queued_and_every_write_needs_the_session(screen, monkeypatch):
+    shown = screen.ask(PREVIEW, _plan())[1]
+    for route, body in ((PREVIEW, _plan()), (CONFIRM, shown), (CANCEL, {"reservation_id": str(uuid.uuid4())})):
+        assert screen.request(route, body, cookie=screen.cookie)[0] == 403
+        assert screen.request(route, body)[0] == 403
+    assert screen.request("api/developer/update")[0] == 403
+    monkeypatch.setattr("mcs_local_chat.ChatHandler._audit", lambda *_a, **_k: False)
+    assert screen.ask(CONFIRM, shown) == (503, {"error": "access_log_unavailable"})
+    assert not list(screen.inbox.iterdir())

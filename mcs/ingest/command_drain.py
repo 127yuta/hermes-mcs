@@ -63,6 +63,11 @@ def _asserts_never_started(req) -> bool:
             and req.get("result") == "mark_not_sent" and req.get("cmd") in ("ops.card_resolve", "ops.card_part_resolve"))
 
 
+def _launches_updater(receipt) -> bool:
+    import update_reservation
+    return update_reservation.launches_updater(receipt)
+
+
 def drain_commands(ledger, result, cmd_dir: str = CMD_DIR, *, consent_only=False):
     """Consume queued bot requests into durable fetch_jobs FIRST. Files may
     arrive mid-write (producer writes non-atomically): a parse failure is
@@ -187,10 +192,7 @@ def drain_commands(ledger, result, cmd_dir: str = CMD_DIR, *, consent_only=False
                 continue
             if receipt["outcome"] == "rejected":
                 result["errors"].append("cmd_invalid: " + receipt["error"])
-            elif receipt.get("scheduled") is True \
-                    and receipt.get("cmd") in (
-                        "ops.update_apply", "ops.update_rollback",
-                        "ops.restore_approve"):
+            elif receipt.get("scheduled") is True and _launches_updater(receipt):
                 # The committed receipt is the approval boundary — spawn
                 # the detached updater only AFTER commit, never inside
                 # apply_tx (S9). The spawned process re-verifies via

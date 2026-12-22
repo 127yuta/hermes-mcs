@@ -14,6 +14,7 @@ import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_developers  # noqa: E402
 import update_policy  # noqa: E402
+import update_reservation  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
 import update_launch  # noqa: E402
@@ -70,7 +71,13 @@ def _commit_order(op: dict) -> tuple:
     return op["at"] is not None, op["rowid"]
 
 
-def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cfg) -> None:
+def _spend(applies, consumed, result, matches) -> None:
+    """Move the matching pending applies to ``consumed`` with ``result``."""
+    consumed.extend((p["command_id"], result) for p in applies if matches(p))
+    applies[:] = [p for p in applies if not matches(p)]
+
+
+def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cfg, now) -> None:
     """One receipt row of scan_pending_approvals, in _commit_order."""
     if cid in executed:
         return
@@ -80,12 +87,23 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
     if rec is None:
         return
     cmd = rec.get("cmd")
-    if cmd in ("ops.update_apply", "ops.update_rollback") and update_developers.refusal(rec, cfg):
+    if cmd in ("ops.update_apply", update_reservation.SCHEDULE, "ops.update_rollback") and update_developers.refusal(rec, cfg):
         # approved by someone who is not (or no longer) a developer: spent, so a later
         # registration or an older version cannot start it
         consumed.append((cid, update_developers.NOT_REGISTERED))
         return
-    if cmd == "ops.update_apply":
+    if cmd == update_reservation.CANCEL:
+        # Honored whoever sent it: the intake checked the sender, and stopping is the safe side.
+        if update_reservation.error(rec) is None:
+            _spend(applies, consumed, "cancelled", lambda p: p["command_id"] == rec["reservation_id"])
+            consumed.append((cid, "cancelled"))
+        return
+    if cmd == update_reservation.SCHEDULE:
+        if update_reservation.error(rec) is None:
+            _spend(applies, consumed, "superseded", lambda p: p.get("not_before", 0) > now)
+            applies.append({"command_id": cid, "at": at, "rowid": rowid,
+                            **{key: rec[key] for key in ("tag", "target_sha", "base_sha", "not_before", "not_after")}})
+    elif cmd == "ops.update_apply":
         base = rec.get("base_sha")
         if update_policy.version_key(rec.get("tag")) is None \
                 or not isinstance(rec.get("target_sha"), str) \
@@ -93,14 +111,14 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
                 or (base is not None and (not isinstance(base, str)
                                           or not update_discovery.COMMIT_SHA_RE.fullmatch(base))):
             return
+        # A later approval replaces one still waiting for its morning.
+        _spend(applies, consumed, "superseded", lambda p: p.get("not_before", 0) > now)
         applies.append({"command_id": cid, "tag": rec.get("tag"),
                         "target_sha": rec.get("target_sha"),
                         "base_sha": base,
                         "at": at, "rowid": rowid})
     elif cmd == "ops.update_rollback":
-        consumed.extend((p["command_id"], "vetoed")
-                        for p in applies)
-        applies.clear()
+        _spend(applies, consumed, "vetoed", lambda _p: True)
         rollbacks.append({"command_id": cid, "rollback": True,
                           "at": at, "rowid": rowid})
 
@@ -113,21 +131,24 @@ def scan_pending_approvals(state: dict
       candidates — unexecuted ops in receipt commit order: among pending
         applies only the newest tag is eligible (older ones are
         superseded); each ops.update_rollback is its own op AND vetoes
-        every apply receipt that arrived before it.
+        every apply receipt that arrived before it. A care-board approval
+        is eligible only inside its window; before it the receipt stays
+        pending and unrecorded.
       "Before" and "newest" are _commit_order, the rowid of
       command_receipts (the code only appends to it, never deletes or
       replaces a row, and writers are serialized), not processed_at: a
       clock that moved backward must not let an earlier apply escape a
       later rollback's veto.
       consumed — (command_id, result) pairs to record as executed
-        without running (superseded / vetoed applies, or an approver who
-        is no longer a registered developer)."""
+        without running (superseded / vetoed / cancelled / expired applies,
+        or an approver who is no longer a registered developer)."""
     try:
         con = sqlite3.connect(
             Path(LEDGER).resolve().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error:
         return [], []
     executed = state.get("executed", {})
+    now = time.time()
     cfg = mcs_util.load_config()
     applies: list[dict] = []
     rollbacks: list[dict] = []
@@ -141,11 +162,13 @@ def scan_pending_approvals(state: dict
             " ORDER BY processed_at IS NOT NULL, rowid")
         for cid, rj, at, rowid in rows:
             _scan_receipt(executed, applies, rollbacks, consumed,
-                          cid, rj, at, rowid, cfg)
+                          cid, rj, at, rowid, cfg, now)
     except sqlite3.Error:
         return [], []
     finally:
         con.close()
+    _spend(applies, consumed, "expired", lambda p: now > p.get("not_after", now))
+    applies = [p for p in applies if p.get("not_before", now) <= now]
     # same-tag duplicates: the NEWEST receipt wins (it carries the
     # freshest sha pin / review context) — older ones are superseded
     by_tag: dict[str, dict] = {}

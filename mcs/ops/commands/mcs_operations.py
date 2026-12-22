@@ -932,8 +932,11 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
     sha pins must arrive resolved (prepare_update_pins pre-tx); this
     function never performs network I/O inside the write transaction."""
     try:
+        import update_journal
         import update_launch
+        import update_reservation
         from mcs_util import HOME
+        state_path = os.path.join(HOME, "data", "update_state.json")
         deployed, upd = update_launch.inspect_launch(
             root=HOME, hermes_wrapper=update_launch.HERMES_WRAPPER)
     except Exception:
@@ -943,11 +946,15 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
     refused = update_developers.refusal(req, {"update": upd})
     if refused:
         return refused, {}
+    if req["cmd"] == update_reservation.CANCEL:
+        refused = update_reservation.refusal(db, req, update_journal.load_state(state_path))
+        return refused, {} if refused else {"cmd": req["cmd"], "scheduled": True, "reason": req["reason"],
+                                            "reservation_id": req["reservation_id"]}
     if upd.get("mode", "off") == "off":
         # fail fast: accepting a receipt under mode=off would leave it
         # silently dormant while telling the user it was scheduled
         return "update_disabled", {}
-    if req["cmd"] == "ops.update_apply" \
+    if req["cmd"] in ("ops.update_apply", update_reservation.SCHEDULE) \
             and RELEASE_TAG_RE.fullmatch(req["tag"]).group(4) \
             and not upd.get("include_prerelease"):
         # same opt-in as cmd_check's detection: only a notified
@@ -972,6 +979,11 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
             # reviewed-HEAD pin would let apply() skip its base check
             return "update_base_unresolvable", {}
         extra["base_sha"] = base
+    elif req["cmd"] == update_reservation.SCHEDULE:
+        refused = update_reservation.refusal(db, req, update_journal.load_state(state_path))
+        if refused:
+            return refused, {}
+        extra.update({key: req[key] for key in ("target_sha", "base_sha", "start", "not_before", "not_after")})
     return None, extra
 
 
@@ -1079,7 +1091,7 @@ def apply_tx(db, req: dict, now: float | None = None, *,
         return _apply_refstat_approve_tx(db, req, current, filesystem_changes)
     if req["cmd"] == "ops.restore_approve":
         return _apply_restore_op_tx(db, req, current)
-    if req["cmd"] in ("ops.update_apply", "ops.update_rollback"):
+    if req["cmd"] in ("ops.update_apply", "ops.update_schedule", "ops.update_cancel", "ops.update_rollback"):
         return _apply_update_op_tx(db, req, current)
     return "unknown_ops_cmd", {}
 

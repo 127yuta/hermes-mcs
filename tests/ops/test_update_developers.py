@@ -1,6 +1,7 @@
 """Only a registered developer approves an update, a rollback or a restore from a screen or a chat (#1306)."""
 import json
 import sqlite3
+import time
 import uuid
 
 import pytest
@@ -15,6 +16,7 @@ import settings_ops
 import update_developers
 import update_execution
 import update_launch
+import update_reservation
 from ledger import Ledger
 from mcs_config import validate_config
 
@@ -31,6 +33,11 @@ def _req(cmd="ops.update_apply", actor=DEV, **fields):
            "project_id": None, "reason": "synthetic"}
     if cmd == "ops.update_apply":
         req.update(tag="v1.2.3", target_sha="a" * 40, base_sha="b" * 40)
+    elif cmd == "ops.update_schedule":
+        begin, end = update_reservation.window("now", time.time())
+        req.update(tag="v1.2.3", target_sha="a" * 40, base_sha="b" * 40, start="now", not_before=begin, not_after=end)
+    elif cmd == "ops.update_cancel":
+        req.update(reservation_id=str(uuid.uuid4()))
     elif cmd == "ops.restore_approve":
         req.update(report_id="a" * 64, backup_sha256="b" * 64, backup_schema=1)
     return {**req, **fields}
@@ -61,7 +68,7 @@ def test_intake_refuses_everyone_while_nobody_is_registered(intake, cmd, actor):
     assert (receipt["outcome"], receipt["error"]) == ("rejected", "developer_not_registered")
 
 
-@pytest.mark.parametrize("cmd", sorted(update_developers.GATED_COMMANDS))
+@pytest.mark.parametrize("cmd", sorted(update_developers.GATED_COMMANDS - {update_reservation.CANCEL}))
 def test_intake_accepts_only_the_registered_actor(intake, cmd):
     cfg = _cfg({"actor": DEV})
     assert intake(_req(cmd), cfg)["outcome"] == "applied"

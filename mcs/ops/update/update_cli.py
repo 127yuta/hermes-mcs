@@ -15,6 +15,7 @@ import update_developers  # noqa: E402
 import update_policy  # noqa: E402
 import owned_process  # noqa: E402
 import update_offer  # noqa: E402
+import update_reservation  # noqa: E402
 import update_discovery  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
 import notify_digest  # noqa: E402,F401 - restored digest card reissue
@@ -35,10 +36,12 @@ from update_apply import (
     rollback,
 )
 from update_execution import (
+    _record_attempt,
     scan_pending_approvals,
 )
 from update_lifecycle_context import (
     INSTALL_ARGS,
+    LEDGER,
     STATE_PATH,
     T_FETCH,
     UpdateError,
@@ -46,6 +49,7 @@ from update_lifecycle_context import (
     _call_legacy,
     _enqueue_notice,
     _legacy_entry,
+    _notify_or_defer,
     _record_executed,
     _release_legacy_hold,
     _restore_hold_active,
@@ -68,6 +72,9 @@ from update_repository import (
     _git,
     _release_git_scope,
     _tag_is_newer,
+)
+from update_restore import (
+    _rollback_reach,
 )
 from update_runtime_migration import (
     _post_merge,
@@ -107,8 +114,10 @@ def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
             offer = update_offer.build(current)
         elif _tag_fetched(tag, sha):
             attempt = (state.get("attempts") or {}).get(tag)
+            planned = plan(tag)
             offer = update_offer.build(
-                current, target={"tag": tag, "sha": sha}, plan=plan(tag), versions=release_notes(tag, cur_tag),
+                current, target={"tag": tag, "sha": sha},
+                plan={**planned, "rollback": _rollback_reach(sha, planned.get("schema_bump"))}, versions=release_notes(tag, cur_tag),
                 rolled_back=isinstance(attempt, dict) and attempt.get("result") == "rolled_back")
         else:
             return                      # nothing verified to describe yet
@@ -116,6 +125,30 @@ def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
 
 
 @_legacy_entry
+def _give_up(state, tag, reason) -> None:
+    """Record and announce a care-board approval that never started. The caller holds update.lock and saves."""
+    _record_attempt(state, tag, "failed", reason)
+    _notify_or_defer(_enqueue_notice, state, f"[MCS] 更新 {tag} を開始しませんでした: {reason}",
+                     notice_code="aborted", tag=tag, use_run_lock=True)
+
+
+def _settle_unstarted(picked) -> None:
+    """End a care-board approval whose apply was refused before its own journal existed."""
+    upd_fd = acquire_update_lock()
+    if upd_fd is None:
+        return                          # another updater runs; the approval still ends with its window
+    try:
+        state = journal_store.load_state(STATE_PATH)
+        if (state.get("_corrupt") or state.get("applying") or state.get("stages")
+                or picked["command_id"] in state.get("executed", {})):
+            return
+        _record_executed(state, picked["command_id"], "failed", "not_started")
+        _give_up(state, picked["tag"], "開始前の確認で止まりました。mcs update status で確認してください")
+        journal_store.save_state(STATE_PATH, state)
+    finally:
+        os.close(upd_fd)
+
+
 def cmd_check() -> int:
     """Daily driver: detect -> notify -> pending approvals. Nothing applies without a person.
 
@@ -206,6 +239,9 @@ def cmd_check() -> int:
             pendings, consumed = scan_pending_approvals(state)
             for cid, result in consumed:
                 _record_executed(state, cid, result)
+                if result == "expired":
+                    _give_up(state, update_reservation.approved_tag(LEDGER, cid),
+                             "予約の時間内に開始できませんでした")
             picked = pendings[0] if pendings else None
             journal_store.save_state(STATE_PATH, state)
     finally:
@@ -228,6 +264,12 @@ def cmd_check() -> int:
         return 0                        # receipts stay dormant (Q17)
     if picked and picked.get("rollback"):
         return rollback(command_id=picked.get("command_id"))
+    if picked and "not_after" in picked:
+        rc = apply(picked["tag"], picked["target_sha"], picked["command_id"], picked["base_sha"],
+                   not_after=picked["not_after"])
+        if rc:
+            _settle_unstarted(picked)
+        return rc
     if picked:
         return apply(picked["tag"], picked["target_sha"],
                      picked["command_id"], picked.get("base_sha"))

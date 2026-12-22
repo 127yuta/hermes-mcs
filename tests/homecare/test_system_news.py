@@ -9,6 +9,7 @@ import local_chat_news
 import mcs_util
 import update_journal
 import update_offer
+import update_reservation
 from homecare_notification_testkit import _setup_tenant
 from homecare_notification_testkit import db as db  # noqa: F401
 
@@ -39,7 +40,7 @@ def data(tmp_path, monkeypatch):
 def _offer(data, tag="v1.6.0", **changes):
     update_offer.write(data, update_offer.build(
         {"tag": "v1.5.2", "sha": HEAD}, target={"tag": tag, "sha": "b" * 40},
-        plan={"route": "apply", "blockers": [], "reinstall": [], "restarts": []},
+        plan={"route": "apply", "blockers": [], "reinstall": [], "restarts": [], "rollback": "program"},
         versions=[{"version": "1.6.0", "summary": "合成の要約3。", "before": "", "features": "", "fixes": "",
                    "notes": "", "cut": []}], now=NOW, **changes))
 
@@ -85,6 +86,26 @@ def test_old_events_stay_history_without_a_bell(db, data):
     _journal(data, applied=[{"tag": "v1.5.2", "at": NOW - local_chat_news.NOTIFY_WITHIN_S - 1}])
     assert local_chat_news.sync(db, _server(data), now=NOW) == 0 and _titles(db, member) == []
     assert [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]] == ["updated"]
+
+
+def _approve(data, status, monkeypatch, start="morning"):
+    begin, end = update_reservation.window(start, NOW)
+    monkeypatch.setattr(update_reservation, "read", lambda *_a, **_k: {
+        "tag": "v1.6.0", "status": status, "start": start, "at": NOW - 5, "not_before": begin, "not_after": end})
+
+
+@pytest.mark.parametrize("start, when", [("morning", "日の朝5時から7時の間"), ("now", "まもなく")])
+def test_everyone_learns_of_a_planned_update_and_of_its_withdrawal(db, data, monkeypatch, start, when):
+    _admin, member, _other, _patient = _setup_tenant(db)
+    _journal(data)
+    _approve(data, "waiting", monkeypatch, start)
+    local_chat_news.sync(db, _server(data), now=NOW)
+    assert _titles(db, member) == ["v1.6.0 への更新を予定しています"]
+    [item] = local_chat_news.items(data, now=NOW)["items"]
+    assert when in item["summary"]
+    _approve(data, "cancelled", monkeypatch, start)
+    kinds = [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]]
+    assert kinds == (["cancelled"] if start == "morning" else [])
 
 
 def test_a_later_success_replaces_the_failure_of_the_same_version(data):

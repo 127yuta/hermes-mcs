@@ -1,0 +1,251 @@
+"""開発者の画面（/developer）からの更新: 影響の表示・今すぐ/翌朝の承認・取消し。承認は既存の受付へ登録するだけで、ここでは更新しない。"""
+from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
+import os
+import shutil
+import sqlite3
+import time
+from urllib.parse import parse_qs, urlsplit
+import uuid
+
+import local_chat_notifications
+import local_chat_requests
+import mcs_requests
+import mcs_util
+import request_build
+import update_journal
+import update_offer
+import update_reservation
+from postinstall_watch import REPOSITORY_URL
+
+READ = "api/developer/update"
+_JST = timezone(timedelta(hours=9))
+# The daily check's own floor (update_preflight.precheck_local): twice the ledger and 64 MiB.
+_SPACE_MARGIN = 64 * 1024 * 1024
+_IMPACT = ("schema_bump", "restarts", "rollback", "recovery_tool_changed", "blockers", "reinstall")
+
+
+def _actor(handler):
+    return f"tailscale:{handler.login}"
+
+
+def _size(path) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _storage(server, data_dir) -> dict:
+    ledger = _size(server.live_ledger)
+    return {"free_bytes": shutil.disk_usage(data_dir).free,
+            "need_bytes": ledger * 2 + _size(server.homecare) + _SPACE_MARGIN}
+
+
+def _blocked(handler, offer, state, reservation, storage) -> str | None:
+    """Why no update can be approved here now, or None. The updater repeats every check itself."""
+    inbox, update = handler.server.command_inbox, mcs_util.load_config().get("update")
+    if inbox is None or not inbox.is_dir():
+        return "commands_unavailable"
+    if state.get("_corrupt"):
+        return "state_unreadable"
+    if reservation is not None and reservation["status"] in update_reservation.UNFINISHED:
+        return "reserved"
+    if state.get("applying") or state.get("stages"):
+        return "in_progress"
+    if not isinstance(update, dict) or update.get("mode", "off") == "off":
+        return "update_off"
+    if offer["state"] != "available":
+        return "offer_" + offer["state"]
+    if offer["impact"]["reinstall"]:
+        return "reinstall"
+    if offer["impact"]["blockers"] or offer["impact"]["route"] != "apply":
+        return "blockers"
+    return "insufficient_disk" if storage["free_bytes"] < storage["need_bytes"] else None
+
+
+def _situation(handler) -> dict:
+    """What the page shows and every write re-reads. Raises OSError, ValueError or sqlite3.Error."""
+    server = handler.server
+    data_dir = local_chat_notifications._data_dir(server)
+    if data_dir is None or server.live_ledger is None:
+        raise OSError("update_unavailable")
+    offer = update_offer.read(data_dir, os.path.dirname(os.path.abspath(data_dir)))
+    state = update_journal.load_state(os.path.join(data_dir, "update_state.json"))
+    reservation = update_reservation.read(server.live_ledger, state)
+    storage = _storage(server, data_dir)
+    return {"offer": offer, "reservation": reservation, "storage": storage,
+            "blocked": _blocked(handler, offer, state, reservation, storage)}
+
+
+def _public(situation) -> dict:
+    offer, reservation = situation["offer"], situation["reservation"]
+    answer = {**situation, "offer": {"state": offer["state"], "checked_at": offer.get("checked_at")}}
+    if offer["state"] == "available":
+        tag = offer["target"]["tag"]
+        answer["offer"].update(tag=tag, versions=offer["versions"], rolled_back=offer["rolled_back"],
+                               url=f"{REPOSITORY_URL}/releases/tag/{tag}",
+                               impact={key: offer["impact"].get(key) for key in _IMPACT})
+    if reservation is not None:
+        answer["reservation"] = {key: reservation[key] for key in (
+            "command_id", "status", "detail", "at", "tag", "start", "not_before", "not_after", "reason", "actor")}
+    return answer
+
+
+def read(handler, csrf):
+    """The offer, its impact, the current approval and, when asked, one command's receipt."""
+    query = parse_qs(urlsplit(handler.path).query)
+    if set(query) - {"command_id", "payload_hash"}:
+        handler._error(400, "bad_request")
+        return
+    try:
+        answer = _public(_situation(handler))
+    except (OSError, ValueError, sqlite3.Error):
+        handler._error(503, "status_unavailable")
+        return
+    if query:
+        found = request_build.lookup_command_receipt(
+            handler.server.live_ledger, *(query.get(key, [""])[0] for key in ("command_id", "payload_hash")))
+        answer["receipt"] = {key: found.get(key) for key in ("outcome", "error")}
+    # The board restarts during an update and signs with a new key afterwards. Never compressed: see _status.
+    handler._json(200, {**answer, "csrf": csrf}, compress=False)
+
+
+def _agreement(body, now) -> str:
+    """The approval's reason: who at the installed site agreed, and when. Raises ValueError with a fixed code."""
+    who, day = body.get("agreed_with"), body.get("agreed_on")
+    if not isinstance(who, str) or not who.strip() or len(who) > 60 or not who.isprintable():
+        raise ValueError("agreed_with_required")
+    try:
+        agreed = date.fromisoformat(day) if isinstance(day, str) else None
+    except ValueError:
+        agreed = None
+    if agreed is None or not timedelta(0) <= datetime.fromtimestamp(now, _JST).date() - agreed <= timedelta(days=90):
+        raise ValueError("agreed_on_required")
+    return f"導入先の了承: {who.strip()}（{agreed.isoformat()}）"
+
+
+def _payload(handler, command, fields) -> dict:
+    payload = {**request_build.command_base(_actor(handler), {}, None, command), **fields}
+    error = mcs_requests.validate(payload)
+    if error:
+        raise ValueError(error)
+    return payload
+
+
+def _refused(handler) -> dict | None:
+    """The situation when an update can be approved; otherwise None after answering why not."""
+    try:
+        situation = _situation(handler)
+    except (OSError, ValueError, sqlite3.Error):
+        handler._error(503, "status_unavailable")
+        return None
+    if situation["blocked"]:
+        handler._error(409, situation["blocked"])
+        return None
+    return situation
+
+
+def preview(handler, body):
+    """Fix one approval: the shown version, both commits, the window and the site's agreement."""
+    if not isinstance(body, dict) or set(body) != {"tag", "start", "agreed_with", "agreed_on"} \
+            or body["start"] not in (update_reservation.NOW, update_reservation.MORNING):
+        handler._error(400, "bad_request")
+        return
+    situation = _refused(handler)
+    if situation is None:
+        return
+    offer, now = situation["offer"], time.time()
+    if body["tag"] != offer["target"]["tag"]:
+        handler._error(409, "offer_changed")
+        return
+    begin, end = update_reservation.window(body["start"], now)
+    try:
+        payload = _payload(handler, update_reservation.SCHEDULE, {
+            "tag": offer["target"]["tag"], "target_sha": offer["target"]["sha"], "base_sha": offer["current"]["sha"],
+            "start": body["start"], "not_before": begin, "not_after": end, "reason": _agreement(body, now)})
+    except ValueError as error:
+        handler._error(400, local_chat_requests.fixed_code(error))
+        return
+    if not handler._audit("view", "update_preview", outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
+    handler._json(200, {"payload": payload, "payload_hash": mcs_util.payload_hash(payload)})
+
+
+def _enqueue(handler, payload):
+    """Record the operation first, then queue it: an operation that cannot be recorded is never queued."""
+    if not handler._audit("command", payload["cmd"], outcome="submit"):
+        handler._error(503, "access_log_unavailable")
+        return
+    try:
+        receipt = mcs_requests.enqueue(payload, str(handler.server.command_inbox))
+    except (OSError, ValueError):
+        handler._audit("command", payload["cmd"], outcome="enqueue_failed")
+        handler._error(503, "enqueue_failed")
+        return
+    handler._json(200, {"receipt": receipt})
+
+
+def confirm(handler, body):
+    """Queue the unchanged preview once. The same command sent twice is one receipt."""
+    error = local_chat_requests.signed_command_error(
+        handler, body, (update_reservation.SCHEDULE,), actor=_actor(handler))
+    if error is None and mcs_requests.validate(body["payload"]):
+        error = "invalid_command"
+    if error is not None:
+        handler._error(400, error)
+        return
+    payload = body["payload"]
+    try:
+        with closing(sqlite3.connect(f"{handler.server.live_ledger.resolve().as_uri()}?mode=ro",
+                                     uri=True, timeout=2)) as db:
+            repeated = db.execute("SELECT 1 FROM command_receipts WHERE command_id=?",
+                                  (payload["command_id"],)).fetchone()
+    except (OSError, sqlite3.Error, AttributeError):
+        handler._error(503, "status_unavailable")
+        return
+    if repeated:                                # the first press was taken in already: answer it again
+        handler._json(200, {"receipt": {"command_id": payload["command_id"],
+                                        "payload_hash": body["payload_hash"], "outcome": "queued"}})
+        return
+    situation = _refused(handler)
+    if situation is None:
+        return
+    offer, now = situation["offer"], time.time()
+    if (payload["tag"], payload["target_sha"], payload["base_sha"]) != (
+            offer["target"]["tag"], offer["target"]["sha"], offer["current"]["sha"]):
+        handler._error(409, "offer_changed")
+    elif now > (payload["not_after"] if payload["start"] == update_reservation.NOW else payload["not_before"]):
+        handler._error(409, "reservation_window_passed")
+    else:
+        _enqueue(handler, payload)
+
+
+def cancel(handler, body):
+    """Queue the cancellation of the approval on screen; pressing twice sends the same command."""
+    if not isinstance(body, dict) or set(body) != {"reservation_id"} or not mcs_util.valid_uuid(body["reservation_id"]):
+        handler._error(400, "bad_request")
+        return
+    try:
+        situation = _situation(handler)
+    except (OSError, ValueError, sqlite3.Error):
+        handler._error(503, "status_unavailable")
+        return
+    held = situation["reservation"]
+    if situation["blocked"] == "commands_unavailable":
+        handler._error(409, "commands_unavailable")
+    elif held is None or held["command_id"] != body["reservation_id"] \
+            or held["status"] not in update_reservation.UNFINISHED:
+        handler._error(409, "reservation_not_found")
+    elif held["status"] == "running":
+        handler._error(409, "update_already_started")
+    else:
+        payload = _payload(handler, update_reservation.CANCEL, {
+            "reservation_id": held["command_id"], "reason": "ケアボードで更新を取り消し"})
+        payload["command_id"] = str(uuid.uuid5(uuid.UUID(held["command_id"]), _actor(handler)))
+        _enqueue(handler, payload)
+
+
+WRITES = {"api/developer/update/preview": preview, "api/developer/update/confirm": confirm,
+          "api/developer/update/cancel": cancel}

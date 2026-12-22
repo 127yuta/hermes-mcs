@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from contextlib import ExitStack, contextmanager, suppress
 import service_management  # noqa: E402
 import install_options_contract  # noqa: E402
@@ -628,6 +629,18 @@ _STAGING_NAME = re.compile(r"\.restore\.[A-Za-z0-9_]{8}\.db")
 
 
 _STAGING_KEYS = ("dev", "ino", "uid")
+
+
+def _notify_or_defer(enqueue, state: dict, text: str, *, notice_code, tag, use_run_lock: bool) -> bool:
+    """Announce through ``enqueue`` an outcome whose approval is already consumed. True when a tick held run.lock and
+    the notice now waits in ``state`` for the next daily check: the caller saves the journal."""
+    notice_id = uuid.uuid4().hex
+    if enqueue(text, use_run_lock=use_run_lock, notice_code=notice_code, tag=tag,
+               notice_id=notice_id) or not use_run_lock:
+        return False
+    state["pending_notices"] = [*(state.get("pending_notices") or []),
+                                {"text": text, "notice_code": notice_code, "tag": tag, "notice_id": notice_id}][-10:]
+    return True
 
 
 def _report(result: str, detail: str, **extra) -> None:

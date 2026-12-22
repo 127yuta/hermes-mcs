@@ -256,6 +256,20 @@ def _target_homecare_migrations(ref: str) -> dict:
     return homecare_store.shipped_migrations(files)
 
 
+def _rollback_reach(ref: str, schema_bump) -> str:
+    """What returning from ``ref`` to the version in use would need: ``program`` alone, also the
+    ``homecare`` ledger, ``none`` (another ledger changes its form), or ``unverified``."""
+    if schema_bump:
+        return "none"
+    try:
+        if not os.path.lexists(homecare_store.default_path(Path(DATA).parent)):
+            return "program"
+        now, then = _target_homecare_migrations("HEAD"), _target_homecare_migrations(ref)
+    except (UpdateError, OSError, ValueError):
+        return "unverified"
+    return "homecare" if any(len(steps) > len(now.get(module, ())) for module, steps in then.items()) else "program"
+
+
 def _rollback_homecare_error(entry: dict) -> str | None:
     """Refuse to start a rollback to code that cannot open the home-care ledger as it is now.
 

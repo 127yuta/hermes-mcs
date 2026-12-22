@@ -1,0 +1,274 @@
+"""Care-board approvals start inside their window or never, and an older version never starts them (#1309)."""
+from datetime import datetime, timedelta, timezone
+import json
+import sqlite3
+import time
+import uuid
+
+import pytest
+
+import command_drain
+import mcs_requests
+import mcs_update
+import mcs_util
+import update_apply
+import update_cli
+import update_discovery
+import update_execution
+import update_journal
+import update_launch
+import update_reservation as reservation
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
+from ledger import Ledger
+from mcs_update_testkit import _apply_env
+from mcs_update_testkit import updater as updater
+from ops_testkit import _git, patch_updater
+
+JST = timezone(timedelta(hours=9))
+DEV = "tailscale:dev@example.invalid"
+
+
+def _at(hour, minute=0):
+    return datetime(2027, 1, 10, hour, minute, tzinfo=JST).timestamp()
+
+
+def _clock(value):
+    return datetime.fromtimestamp(value, JST).strftime("%d %H:%M")
+
+
+@pytest.mark.parametrize("now, expected", [
+    (_at(4, 59), ("10 05:00", "10 07:00")), (_at(5), ("11 05:00", "11 07:00")),
+    (_at(6, 30), ("11 05:00", "11 07:00")), (_at(23), ("11 05:00", "11 07:00"))])
+def test_the_morning_is_the_next_one_that_has_not_begun(now, expected):
+    assert tuple(map(_clock, reservation.window("morning", now))) == expected
+
+
+def _schedule(start="now", now=None, tag="v1.2.3", **fields):
+    begin, end = reservation.window(start, time.time() if now is None else now)
+    return {"version": 1, "cmd": reservation.SCHEDULE, "command_id": str(uuid.uuid4()), "actor": DEV,
+            "human_confirmed": True, "project_id": None, "reason": "導入先の了承: 合成（2027-01-10）", "tag": tag,
+            "target_sha": "a" * 40, "base_sha": "b" * 40, "start": start, "not_before": begin, "not_after": end, **fields}
+
+
+def _cancel(target):
+    return {"version": 1, "cmd": reservation.CANCEL, "command_id": str(uuid.uuid4()), "actor": DEV,
+            "human_confirmed": True, "project_id": None, "reason": "synthetic", "reservation_id": target}
+
+
+@pytest.mark.parametrize("changes, error", [
+    ({"start": "later"}, "bad_start"), ({"base_sha": None}, "bad_sha"), ({"tag": "main"}, "bad_tag"),
+    ({"not_after": 2_000_000_000}, "bad_window"), ({"not_before": 1.5}, "bad_window"), ({"extra": 1}, "unknown_field"),
+    ({"reason": ""}, "bad_reason"), ({"project_id": 1}, "bad_project_id")])
+def test_a_command_carries_only_a_window_the_page_can_show(changes, error):
+    assert mcs_requests.validate(_schedule()) is None and mcs_requests.validate(_schedule("morning")) is None
+    assert mcs_requests.validate(_schedule(**changes)) == error
+
+
+@pytest.fixture
+def intake(tmp_path, monkeypatch):
+    """The real receipt transaction on a temporary runtime, plus its journal."""
+    wrapper = tmp_path / "mcs_update.sh"
+    wrapper.write_text("#!/bin/sh\n")
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(update_launch, "HERMES_WRAPPER", str(wrapper))
+    monkeypatch.setattr(update_launch, "wrapper_path", lambda *_a, **_k: str(wrapper))
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: {"update": {"mode": "notify"}})
+    path = tmp_path / "data/ledger.db"
+    monkeypatch.setattr(update_execution, "LEDGER", str(path))
+
+    def apply(req):
+        db = Ledger(str(path))
+        try:
+            return mcs_requests.apply_command(db, req)
+        finally:
+            db.close()
+    apply.path, apply.state = path, tmp_path / "data/update_state.json"
+    return apply
+
+
+def _executed(consumed):
+    return {"executed": {cid: {"result": result} for cid, result in consumed}}
+
+
+def test_one_approval_is_held_at_a_time_and_a_repeat_is_the_same_one(intake):
+    first = _schedule("morning")
+    assert intake(first)["outcome"] == "applied" and intake(first)["outcome"] == "applied"
+    assert intake(_schedule())["error"] == "update_already_reserved"
+    assert intake(_cancel(str(uuid.uuid4())))["error"] == "reservation_not_found"
+    assert intake(_cancel(first["command_id"]))["outcome"] == "applied"
+    assert intake(_cancel(first["command_id"]))["error"] == "reservation_not_found"
+    assert intake(_schedule())["outcome"] == "applied"
+
+
+def test_a_late_command_and_a_running_update_are_refused(intake):
+    assert intake(_schedule(now=time.time() - reservation.NOW_WINDOW_S - 5))["error"] == "reservation_window_passed"
+    held = _schedule()
+    assert intake(held)["outcome"] == "applied"
+    update_journal.save_state(str(intake.state), {
+        **update_journal.default_state(), "applying": {"tag": "v1.2.3", "command_id": held["command_id"]}})
+    assert intake(_cancel(held["command_id"]))["error"] == "update_already_started"
+    update_journal.save_state(str(intake.state), {
+        **update_journal.default_state(), "applying": {"tag": "v1.2.3", "command_id": "other"},
+        "executed": {held["command_id"]: {"result": "failed"}}})
+    assert intake(_schedule())["error"] == "update_in_progress"
+    intake.state.write_text("not json")
+    assert intake(_schedule())["error"] == "update_state_unreadable"
+
+
+def _scan(monkeypatch, now, state=None):
+    monkeypatch.setattr(update_execution.time, "time", lambda: now)
+    return update_execution.scan_pending_approvals(state or {"executed": {}})
+
+
+def test_an_approval_runs_only_inside_its_window(intake, monkeypatch):
+    req = _schedule("morning")
+    intake(req)
+    assert _scan(monkeypatch, req["not_before"] - 1) == ([], [])
+    [due], consumed = _scan(monkeypatch, req["not_before"])
+    assert (due["command_id"], due["base_sha"], due["not_after"], consumed) == (
+        req["command_id"], "b" * 40, req["not_after"], [])
+    assert _scan(monkeypatch, req["not_after"] + 1) == ([], [(req["command_id"], "expired")])
+
+
+def test_a_cancelled_or_replaced_approval_is_spent(intake, monkeypatch):
+    now, req = time.time(), _schedule("morning")
+    intake(req)
+    stop = _cancel(req["command_id"])
+    intake(stop)
+    candidates, consumed = _scan(monkeypatch, req["not_before"])
+    assert candidates == [] and dict(consumed) == {req["command_id"]: "cancelled", stop["command_id"]: "cancelled"}
+    monkeypatch.setattr(update_execution.time, "time", lambda: now)
+    waiting = _schedule("morning")
+    assert intake(waiting)["outcome"] == "applied"
+    direct = {key: value for key, value in _schedule(tag="v1.2.2").items()
+              if key not in ("start", "not_before", "not_after")} | {"cmd": "ops.update_apply"}
+    assert intake(direct)["outcome"] == "applied"
+    [picked], consumed = _scan(monkeypatch, now, _executed(consumed))
+    assert picked["command_id"] == direct["command_id"] and consumed == [(waiting["command_id"], "superseded")]
+
+
+def test_a_later_rollback_vetoes_a_waiting_approval(intake, monkeypatch):
+    req = _schedule("morning")
+    intake(req)
+    undo = {key: req[key] for key in ("version", "actor", "human_confirmed", "project_id", "reason")} | {
+        "cmd": "ops.update_rollback", "command_id": str(uuid.uuid4())}
+    intake(undo)
+    [picked], consumed = _scan(monkeypatch, time.time())
+    assert picked["rollback"] is True and consumed == [(req["command_id"], "vetoed")]
+
+
+def _v151_starts(path, executed):
+    """The command selection of v1.5.1's update_execution._scan_receipt, frozen."""
+    with sqlite3.connect(path) as db:
+        rows = db.execute("SELECT command_id,receipt_json FROM command_receipts WHERE outcome='applied'").fetchall()
+    db.close()
+    return [cid for cid, raw in rows if cid not in executed and json.loads(raw).get("scheduled") is True
+            and json.loads(raw)["cmd"] in ("ops.update_apply", "ops.update_rollback")]
+
+
+@pytest.mark.parametrize("state", ["waiting", "cancelled", "expired"])
+def test_an_older_version_starts_nothing_after_a_rollback(intake, state):
+    req = _schedule("morning")
+    intake(req)
+    if state == "cancelled":
+        intake(_cancel(req["command_id"]))
+    executed = {req["command_id"]} if state == "expired" else set()
+    assert _v151_starts(intake.path, executed) == []
+
+
+def test_only_an_approval_for_now_starts_the_updater(intake, tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(update_launch, "spawn_detached", lambda **_k: started.append(True))
+    inbox = tmp_path / "cmd"
+    inbox.mkdir()
+
+    def drain(req):
+        mcs_requests.enqueue(req, str(inbox))
+        db = Ledger(str(intake.path))
+        try:
+            command_drain.drain_commands(db, {"errors": []}, str(inbox))
+        finally:
+            db.close()
+        return len(started)
+    morning = _schedule("morning")
+    assert drain(morning) == 0
+    assert drain(_cancel(morning["command_id"])) == 1
+    assert drain(_schedule()) == 2
+
+
+def test_the_status_follows_the_journal(intake):
+    req = _schedule("morning")
+    intake(req)
+
+    def status(now, **state):
+        return reservation.read(intake.path, state, now=now)["status"]
+    cid = req["command_id"]
+    assert status(req["not_before"] - 1) == "waiting" and status(req["not_before"]) == "starting"
+    assert status(req["not_after"] + 1) == "expired"
+    assert status(req["not_before"], applying={"command_id": cid}) == "running"
+    assert status(req["not_before"], executed={cid: {"result": "applied"}}) == "applied"
+    intake(_cancel(cid))
+    assert status(req["not_before"]) == "cancelled"
+
+
+@pytest.fixture
+def world(updater, monkeypatch):
+    """apply() with synthetic outer boundaries and v1.1.0 on offer."""
+    repo = _apply_env(updater, monkeypatch, cfg={"update": {"mode": "notify"}})
+    sha = _git(repo, "rev-list", "-n1", "v1.1.0").stdout.strip()
+    monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda _tag, **_paths: sha)
+    monkeypatch.setattr(update_discovery, "detect_latest", lambda *_a, **_k: (None, None))
+    monkeypatch.setattr(update_cli, "_drug_info_notices", lambda _cfg: None)
+    notices = []
+    patch_updater(monkeypatch, "_enqueue_notice", lambda text, **_k: notices.append(text) or True)
+    picked = {"command_id": "reserved", "tag": "v1.1.0", "target_sha": sha, "rowid": 1, "at": 1.0,
+              "base_sha": _git(repo, "rev-parse", "HEAD").stdout.strip(), "not_after": int(time.time()) + 600}
+    patch_updater(monkeypatch, "scan_pending_approvals", lambda _state: ([picked], []))
+    monkeypatch.setattr(update_apply.update_reservation, "cancelled", lambda *_a: False)
+
+    def journal():
+        return updater.journal_store.load_state(updater.STATE_PATH)
+    return repo, picked, notices, journal
+
+
+@pytest.mark.parametrize("trouble", ["lock", "unreachable", "expired", "refused", "ledger"])
+def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkeypatch, trouble):
+    repo, picked, notices, journal = world
+    if trouble == "lock":
+        patch_updater(monkeypatch, "_acquire_run_lock_wait", lambda **_k: None)
+    elif trouble == "unreachable":
+        def unreachable(*_a, **_k):
+            raise update_discovery.DiscoveryError("git_timeout: ls-remote")
+        monkeypatch.setattr(update_discovery, "remote_tag_sha", unreachable)
+    elif trouble == "expired":
+        picked["not_after"] = int(time.time()) - 1
+    elif trouble == "refused":
+        monkeypatch.setattr(update_apply, "_apply_runtime_gate_errors", lambda *_a: ["synthetic"])
+    else:
+        def unreadable(*_a):
+            raise sqlite3.OperationalError("synthetic")
+        monkeypatch.setattr(update_apply.update_reservation, "cancelled", unreadable)
+    assert mcs_update.cmd_check() != 0
+    state = journal()
+    assert state["executed"]["reserved"]["result"] == "failed" and state["attempts"]["v1.1.0"]["result"] == "failed"
+    assert len(notices) == 1 and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
+
+def test_a_cancellation_taken_in_while_the_updater_prepared_stops_it_quietly(world, monkeypatch):
+    repo, picked, notices, journal = world
+    monkeypatch.setattr(update_apply.update_reservation, "cancelled", lambda _path, cid: cid == "reserved")
+    assert mcs_update.cmd_check() == 0
+    state = journal()
+    assert state["executed"]["reserved"]["result"] == "cancelled" and not state["stages"] and not state["attempts"]
+    assert notices == [] and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
+
+def test_a_window_that_passed_unused_is_recorded_and_announced(world, monkeypatch):
+    _repo, _picked, notices, journal = world
+    patch_updater(monkeypatch, "scan_pending_approvals", lambda _state: ([], [("reserved", "expired")]))
+    monkeypatch.setattr(update_cli.update_reservation, "approved_tag", lambda *_a: "v1.1.0")
+    assert mcs_update.cmd_check() == 0
+    state = journal()
+    assert state["executed"]["reserved"]["result"] == "expired" and state["attempts"]["v1.1.0"]["result"] == "failed"
+    assert len(notices) == 1 and "v1.1.0" in notices[0]

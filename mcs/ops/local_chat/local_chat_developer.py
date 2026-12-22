@@ -10,6 +10,7 @@ import sqlite3
 
 import homecare_developers
 import homecare_store
+import local_chat_update
 import local_chat_homecare as hc
 import mcs_util
 import update_developers
@@ -18,7 +19,10 @@ from local_chat_assets import ASSETS
 
 COOKIE = "__Host-mcs_developer_session"
 PAGE = "developer"
+# The two shared scripts get names of their own: under the staff page's names they would need its session.
 FILES = {PAGE: ("developer.html", "text/html; charset=utf-8"),
+         "developer-ui.js": ("ui_kit.js", "text/javascript; charset=utf-8"),
+         "developer-news.js": ("system_news.js", "text/javascript; charset=utf-8"),
          "developer.js": ("developer.js", "text/javascript; charset=utf-8"),
          "developer.css": ("developer.css", "text/css; charset=utf-8")}
 
@@ -126,6 +130,17 @@ def handle(handler, route, *, write):
             return
         if route == "api/developer/session" and not write:
             _status(handler, entry, _session(handler, entry))
+            return
+        if not write and route == local_chat_update.READ or write and route in local_chat_update.WRITES:
+            session = _session(handler, entry)
+            if session is None or write and not _csrf_ok(handler, session):
+                handler._send(403)
+            elif not write:
+                local_chat_update.read(handler, _csrf(handler, session))
+            elif handler.headers.get_all("Content-Type") != ["application/json"]:
+                handler._send(403)
+            elif (body := handler.read_json()) is not None:
+                local_chat_update.WRITES[route](handler, body)
             return
         if not write or route not in ("api/developer/enroll", "api/developer/signout"):
             handler._send(404)

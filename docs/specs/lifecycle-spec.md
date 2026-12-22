@@ -181,6 +181,14 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   `mcs_requests.validate()` は `update_apply`/`update_rollback` の
   preview/confirm・検証済みコマンドに対応済み。任意の `cmd` や
   人承認情報のない要求を受理するものではない。
+- **ケアボードからの承認**（#1309）: `ops.update_schedule` と `ops.update_cancel`。`ops.update_apply` に
+  時刻を足さないのは、旧版が未知の項目を無視し、ロールバック後に予約をすぐ実行するため。
+  未知の命令なら旧版は何もしない。承認は `{tag,target_sha,base_sha,start,not_before,not_after}` を
+  固定し、`start=now` は受付から1時間、`start=morning` は次の5:00〜7:00（JST）だけ実行対象になる。
+  morning は毎朝5:10の確認が拾う。取消しの受付は run.lock 下で行われ、更新は run.lock を取った後に
+  取消しと期限をもう一度読むため、その後に取消しが成立することはない。期限切れ・取消し・開始前の拒否は
+  `executed` に記録し、`run_lock_timeout` や origin への接続失敗でも承認を持ち越さない。
+  未完了の承認があるときは次の予約を受け付けない
 - **スキーマ互換**: 候補の `SCHEMA_VERSION` > 現行 DB の
   `user_version` なら auto は中止（旧コードが migrated DB を拒否する
   ため code-only rollback 不能）。notify は DB 復元の消失を明示して承認待ち

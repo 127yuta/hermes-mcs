@@ -17,7 +17,8 @@ _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _REF_RE = re.compile(r"refs/heads/[A-Za-z0-9_./-]+")
 # Only what the existing plan decided; nothing here is judged a second time.
 _IMPACT = ("route", "blockers", "reinstall", "schema_bump", "restarts", "recovery_tool_changed",
-           "settings_migration", "provider_settings_migration", "reinstall_requires_recovery_repair")
+           "settings_migration", "provider_settings_migration", "reinstall_requires_recovery_repair", "rollback")
+ROLLBACKS = ("program", "homecare", "none", "unverified")
 _IMPACT_LISTS = ("blockers", "reinstall", "restarts")
 _TEXTS = ("version", "summary", "before", *update_policy.RELEASE_SECTIONS)
 
@@ -90,6 +91,7 @@ def _valid(offer) -> bool:
         return True
     return bool(_commit(target)
                 and isinstance(impact, dict) and isinstance(impact.get("route"), str)
+                and impact.get("rollback") in ROLLBACKS
                 and all(_strings(impact.get(key)) for key in _IMPACT_LISTS)
                 and isinstance(versions, list)
                 and all(isinstance(item, dict) and _strings([item.get(key) for key in _TEXTS])

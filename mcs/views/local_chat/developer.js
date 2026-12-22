@@ -1,18 +1,60 @@
 "use strict";
-const byId = id => document.getElementById(id);
 const PROBLEMS = {
   developer_not_registered: "このTailscaleアカウントは開発者として登録されていません。ケアボードを動かしているMacで登録してください。",
   enrollment_invalid: "この登録コードは使えません。Macの端末で新しいコードを発行してください。",
   enrollment_expired: "登録コードの期限（30分）が過ぎました。Macの端末で新しいコードを発行してください。",
   enrollment_login_mismatch: "別のTailscaleアカウント用の登録コードです。接続中のアカウントを確認してください。",
   device_not_approved: "この端末は共用か、承認を取り消した端末です。ご自分の端末で開いてください。",
+  agreed_with_required: "了承した方の名前を60文字以内で入力してください。",
+  agreed_on_required: "了承した日を、今日までの90日以内で入力してください。",
+  offer_changed: "表示した後に、版の情報が変わりました。画面の内容をもう一度確かめてください。",
+  reservation_window_passed: "確認している間に、更新できる時刻が過ぎました。もう一度時刻を選んでください。",
+  reservation_not_found: "取り消せる予約がありません。画面の状態を確かめてください。",
+  update_already_started: "更新がすでに始まっているため、取り消せません。",
+  update_already_reserved: "ほかの更新がすでに受け付けられています。",
+  update_in_progress: "ほかの更新か復旧が進行中です。終わってからやり直してください。",
+  enqueue_failed: "受付に登録できませんでした。もう一度押してください。",
+  access_log_unavailable: "操作の記録を残せないため、中止しました。Macの空き容量を確認してください。",
+  update_disabled: "更新機能が止められています。",
 };
-let csrf = "";
+// 更新のボタンを出さない理由と、代わりにすること。
+const BLOCKED = {
+  commands_unavailable: ["この画面からは更新できません", "ケアボードが操作を受け付ける設定になっていません。Macの端末で mcs update を実行してください。"],
+  state_unreadable: ["更新の記録を読み取れません", "記録を消さずに、Macの端末で mcs update status を実行してください。"],
+  in_progress: ["ほかの更新か復旧が進行中です", "終わると、この画面の表示が変わります。長く続くときは、Macの端末で mcs update status を実行してください。"],
+  update_off: ["更新の確認が止められています", "Macの端末で update.mode を notify にすると、新しい版を確認します。"],
+  offer_current: ["使用中の版は最新です", ""],
+  offer_none: ["新しい版の確認はまだ行われていません", "毎朝5時10分ごろに確認します。"],
+  offer_broken: ["新しい版の確認結果を読み取れません", "次の朝の確認で作り直します。"],
+  offer_stale: ["新しい版の確認が3日以上行われていません", "定期処理が動いているか確認してください。"],
+  offer_moved: ["前回の確認の後に版が変わりました", "次の朝の確認までお待ちください。"],
+  reinstall: ["この版は、Macの端末で更新してください", "導入プログラムも変わるため、画面からは更新できません。端末で mcs update を実行し、表示される手順に従ってください。"],
+  blockers: ["更新の前に、直すことがあります", "Macの端末で mcs update を実行し、表示される手順に従ってください。"],
+  insufficient_disk: ["Macの空き容量が足りません", "不要なファイルを片付けてから、この画面を開き直してください。"],
+};
+const RESULTS = {
+  applied: tag => [`${tag} に更新しました`, "画面を読み直すと、新しい版の画面になります。"],
+  already_applied: tag => [`${tag} はすでに使用中です`, ""],
+  cancelled: tag => [`${tag} への更新を取り消しました`, "更新は行っていません。"],
+  expired: tag => [`${tag} への更新を行えませんでした`, "時間内に始められなかったため、更新していません。必要なら、もう一度選んでください。"],
+  superseded: tag => [`${tag} への更新は、後から受け付けた更新に置き換わりました`, ""],
+  vetoed: tag => [`${tag} への更新は、後から受け付けたロールバックにより取り消されました`, ""],
+  developer_not_registered: tag => [`${tag} への更新は行いませんでした`, "承認した方の開発者登録が解除されています。"],
+  failed: tag => [`${tag} への更新を行えませんでした`, "Macの端末で mcs update status を実行し、状況を確認してください。"],
+};
+const ROLLBACK = {
+  program: "プログラムだけを戻せます。",
+  homecare: "この版では在宅台帳の形式も変わります。画面からは戻せません。",
+  none: "この版では台帳の形式が変わります。画面からは戻せません。",
+  unverified: "戻せるかどうかを確認できませんでした。戻せないものとして判断してください。",
+};
+const RESTARTS = {gateway: "チャットの窓口", lineworks_adapter: "LINE WORKS の接続", local_chat: "ケアボード"};
+let csrf = "", situation = null, draft = null, pending = null, timer = null, lost = false;
 
 function problem(text) {
-  byId("problem").textContent = text;
-  byId("problem").hidden = !text;
-  if (text) byId("problem").focus();
+  $("problem").textContent = text;
+  $("problem").hidden = !text;
+  if (text) $("problem").focus();
 }
 
 async function call(path, body) {
@@ -24,25 +66,26 @@ async function call(path, body) {
   }
   const response = await fetch(path, options);
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(Error("refused"), {code: data.error});
+  if (!response.ok) throw Object.assign(Error("refused"), {code: data.error, status: response.status});
   return data;
 }
 
-const explain = error => PROBLEMS[error.code] || "確認できませんでした。Tailscaleの接続を確かめて、画面を開き直してください。";
+const explain = error => BLOCKED[error.code]?.filter(Boolean).join("。") || PROBLEMS[error.code] || "確認できませんでした。Tailscaleの接続を確かめて、画面を開き直してください。";
 
 function show(session) {
   csrf = session.csrf || "";
-  byId("notice").hidden = true;
-  byId("enroll").hidden = session.signed_in || session.staff;
-  byId("work").hidden = !session.signed_in;
+  $("notice").hidden = true;
+  $("enroll").hidden = session.signed_in || session.staff;
+  $("work").hidden = !session.signed_in;
   if (session.signed_in) {
-    byId("version").textContent = session.version || "版の名前を確認できません";
-    byId("who").textContent = `ログイン中: ${session.login}`;
-    byId("signout").hidden = session.staff;
+    $("version").textContent = session.version || "版の名前を確認できません";
+    $("who").textContent = `ログイン中: ${session.login}`;
+    $("signout").hidden = session.staff;
+    refresh();
   } else if (session.staff) {
     problem("職員として登録済みです。先にケアボードへログインしてから、この画面を開き直してください。");
   } else {
-    byId("token").focus();
+    $("token").focus();
   }
 }
 
@@ -54,28 +97,176 @@ async function act(button, work) {
   try {
     await work();
   } catch (error) {
-    byId("notice").hidden = true;
+    $("notice").hidden = true;
     problem(explain(error));
   } finally {
     button.disabled = false;
   }
 }
 
-byId("form").addEventListener("submit", event => {
+const clock = at => fmt(at, {month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit"});
+const size = bytes => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+const by = actor => String(actor || "").replace(/^tailscale:/, "");
+
+function stateBox(title, text, {warn = false, extra = []} = {}) {
+  return el("div", null, warn ? "state state-warn" : "state", el("p", title, "state-title"), text ? el("p", text) : null, extra);
+}
+
+// 予約と実行の状態。終わった結果は、次の版が公開されるまで残す。
+function reservationBox(row) {
+  if (["waiting", "starting"].includes(row.status)) {
+    const undo = el("button", "この更新を取り消す", "secondary", {type: "button"});
+    undo.addEventListener("click", () => act(undo, async () => {
+      await send("api/developer/update/cancel", {reservation_id: row.command_id});
+    }));
+    return stateBox(row.status === "waiting" ? `${row.tag} への更新を予定しています` : `${row.tag} への更新を始めます`,
+      row.status === "waiting" ? `${clock(row.not_before)}以降、7時までに始めます。始まるまでは取り消せます。`
+        : "更新の準備をしています。ケアボードが数分間使えなくなります。",
+      {extra: [el("p", `${row.reason}　受付: ${by(row.actor)}`, "hc-quiet"), undo]});
+  }
+  if (row.status === "running") {
+    return stateBox(`${row.tag} に更新しています`, "終わるまで数分かかります。この画面は開いたままでかまいません。");
+  }
+  const [title, text] = (RESULTS[row.status] || RESULTS.failed)(row.tag);
+  const extra = [];
+  if (row.status === "applied") {
+    const reload = el("button", "画面を読み直す", null, {type: "button"});
+    reload.addEventListener("click", () => location.reload());
+    extra.push(reload);
+  }
+  if (row.status === "failed" && row.detail) extra.push(el("p", "記録された理由: ", "hc-quiet", el("code", row.detail)));
+  return stateBox(title, text, {warn: ["failed", "expired"].includes(row.status), extra});
+}
+
+function rows(target, pairs) {
+  target.replaceChildren(...pairs.flatMap(([name, value]) => [el("dt", name), el("dd", value)]));
+}
+
+function impactRows({offer, storage}) {
+  const restarts = (offer.impact.restarts || []).map(name => RESTARTS[name] || name);
+  return [["更新中の停止", "ケアボードと収集が数分間止まります。"],
+    ["再起動するもの", ["収集と通知", ...restarts].join("、")],
+    ["戻すとき", ROLLBACK[offer.impact.rollback]],
+    ["Macの空き容量", `${size(storage.free_bytes)}（更新に必要な目安は${size(storage.need_bytes)}）`]];
+}
+
+function releaseNodes(data) {
+  const versions = [...data.offer.versions].reverse(), many = versions.length > 1;
+  const impact = el("dl");
+  rows(impact, impactRows(data));
+  const details = [newsSection("できるようになること", versions, "features", {many}),
+    newsSection("直した不具合", versions, "fixes", {many}), newsSection("更新時の注意", versions, "notes", {many})].filter(Boolean);
+  return [el("h2", `新しい版 ${data.offer.tag}`),
+    ...versions.filter(version => version.summary).map(version => el("p", (many ? `v${version.version}　` : "") + version.summary)),
+    data.offer.rolled_back ? stateBox("前回更新したあとに元へ戻した版です", "戻した原因が直っているか、変更点で確かめてください。", {warn: true}) : null,
+    newsSection("更新前にご確認ください", versions, "before", {many}),
+    el("h2", "更新の影響"), impact,
+    details.length ? el("details", null, null, el("summary", "変更点と注意を読む"), details) : null,
+    el("p", null, null, el("a", "変更履歴の全文（GitHub）", null, {href: data.offer.url, target: "_blank", rel: "noopener noreferrer"})),
+  ].filter(Boolean);
+}
+
+function render(data) {
+  const row = data.reservation, held = data.blocked === "reserved";
+  const known = data.offer.state === "available";
+  const nodes = [];
+  // An outcome belongs to its version: once another one is on offer it is history.
+  if (row && (held || !known || row.tag === data.offer.tag)) nodes.push(reservationBox(row));
+  if (pending) nodes.push(stateBox("受け付けています", "登録されると、この表示が変わります。"));
+  if (data.blocked && !held && !(row && data.blocked === "offer_moved" && row.status === "applied")) {
+    const [title, text] = BLOCKED[data.blocked] || BLOCKED.blockers;
+    nodes.push(stateBox(title, text, {warn: !["offer_current", "offer_none", "offer_moved"].includes(data.blocked),
+      extra: data.blocked === "blockers" ? [el("p", "止めている検査: ", "hc-quiet", el("code", data.offer.impact.blockers.join(", ")))] : []}));
+  }
+  $("situation").replaceChildren(...nodes);
+  $("release").replaceChildren(...(known ? releaseNodes(data) : []));
+  const open = !data.blocked && !pending;
+  if (!open) draft = null;
+  $("plan").hidden = !open || Boolean(draft);
+  $("confirm").hidden = !open || !draft;
+}
+
+// 登録した操作の結果が出るまで、同じ操作の番号で確かめ続ける。
+async function refresh() {
+  clearTimeout(timer);
+  const query = pending ? `?command_id=${pending.command_id}&payload_hash=${pending.payload_hash}` : "";
+  let data;
+  try {
+    data = await call(`api/developer/update${query}`);
+  } catch (error) {
+    if (error.code || error.status) {
+      problem(explain(error));
+      if (error.status !== 503) return;
+    } else if (!lost) {
+      lost = true;
+      $("notice").textContent = "接続を待っています。更新中はケアボードが数分間止まります。";
+      $("notice").hidden = false;
+    }
+    timer = setTimeout(refresh, 5000);
+    return;
+  }
+  csrf = data.csrf;
+  if (lost) {lost = false; $("notice").hidden = true;}
+  if (pending && data.receipt.outcome !== "not_processed" && data.receipt.outcome !== "result_unavailable") {
+    if (data.receipt.outcome !== "applied") problem(PROBLEMS[data.receipt.error] || "受け付けられませんでした。画面の状態を確かめてください。");
+    pending = null;
+  }
+  // The same answer again must not rebuild the page under the reader's cursor.
+  const shown = JSON.stringify([data.offer, data.reservation, data.blocked, Boolean(pending)]);
+  if (shown !== situation?.shown) render(data);
+  situation = {...data, shown};
+  const active = pending || data.blocked === "in_progress" || ["starting", "running"].includes(data.reservation?.status);
+  timer = setTimeout(refresh, active ? 4000 : 60000);
+}
+
+async function send(path, body) {
+  const {receipt} = await call(path, body);
+  pending = receipt;
+  draft = null;
+  await refresh();
+  $("situation").focus();
+}
+
+$("plan").addEventListener("submit", event => {
   event.preventDefault();
-  act(byId("submit"), async () => {
-    const value = byId("token").value.trim();
+  act($("review"), async () => {
+    draft = await call("api/developer/update/preview", {tag: situation.offer.tag,
+      start: new FormData($("plan")).get("start"), agreed_with: $("agreed-with").value, agreed_on: $("agreed-on").value});
+    const now = draft.payload.start === "now";
+    rows($("confirm-rows"), [["更新する版", `${$("version").textContent} → ${draft.payload.tag}`],
+      ["始める時刻", now ? `今すぐ（${clock(draft.payload.not_after)}までに始められなければ、更新しません）`
+        : `${clock(draft.payload.not_before)}以降、7時まで`],
+      ["了承", draft.payload.reason.replace(/^導入先の了承: /, "")], ["戻すとき", ROLLBACK[situation.offer.impact.rollback]]]);
+    $("accept").textContent = now ? "今すぐ更新する" : "この時刻に更新する";
+    $("plan").hidden = true;
+    $("confirm").hidden = false;
+    $("confirm").focus();
+  });
+});
+$("accept").addEventListener("click", () => act($("accept"), () => send("api/developer/update/confirm", draft)));
+$("back").addEventListener("click", () => {
+  draft = null;
+  problem("");
+  $("confirm").hidden = true;
+  $("plan").hidden = false;
+  $("review").focus();
+});
+
+$("form").addEventListener("submit", event => {
+  event.preventDefault();
+  act($("submit"), async () => {
+    const value = $("token").value.trim();
     await call("api/developer/enroll", {token: /#t=([A-Za-z0-9_-]+)$/.exec(value)?.[1] || value});
-    byId("token").value = "";
+    $("token").value = "";
     await load();
   });
 });
-byId("signout").addEventListener("click", () => act(byId("signout"), async () => {
+$("signout").addEventListener("click", () => act($("signout"), async () => {
   await call("api/developer/signout", {});
   await load();
 }));
 
 const linked = /^#t=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
 if (location.hash) history.replaceState(null, "", location.pathname);
-if (linked) byId("token").value = linked;
-act(byId("submit"), load);
+if (linked) $("token").value = linked;
+act($("submit"), load);
