@@ -30,6 +30,7 @@ import cloud_backlog_pool
 import llm_candidates
 import llm_operation
 import llm_switch as sw
+import local_llm
 import mcs_util
 import safe_io
 
@@ -193,6 +194,25 @@ def _remains(group):
     return sw.group_alive(group["pgid"])            # also true for children that outlived the leader
 
 
+def _left_unnoted(start):
+    """Whether a start whose group was never noted left processes behind, its first one being gone.
+
+    ``start`` names the server and the moment. launchd ends such a group itself, but not at once. Anything
+    that ran before that moment, or still has its first process, belongs to somebody else."""
+    if not start:
+        return False
+    result = sw.run("/usr/bin/env", "LC_ALL=en_US.UTF-8", "/bin/ps", "-axww", "-o", "pid=,pgid=,etime=,args=")
+    found = [row for row in (line.split(None, 3) for line in result.stdout.splitlines()) if len(row) == 4]
+    if result.returncode or not found:
+        raise TransitionRefused(RELEASE_UNVERIFIED)
+    alive, age = {row[0] for row in found}, time.time() - start["at"] + 2       # etime counts whole seconds
+    try:
+        return any(group not in alive and f" {start['server']} " in f" {args} "
+                   and llm_candidates._seconds(elapsed) <= age for _pid, group, elapsed, args in found)
+    except llm_candidates._Unfit:
+        raise TransitionRefused(RELEASE_UNVERIFIED) from None
+
+
 # ---- the recovery record ----
 
 def _path():
@@ -256,7 +276,7 @@ def _parse(text):
             return _legacy(record)
         run, origin = record["run"], _entity(record, ORIGIN)
         entities = [_entity(record, index) for index in range(len(record["entities"]))]
-        group = record["group"]
+        group, start = record["group"], record["unnoted"]
         if (record["version"] != VERSION or not _RUN.fullmatch(run) or record["label"] not in sw.LABELS
                 or not isinstance(record["phase"], str)
                 or origin.plist not in (str(_original(record["label"])), str(sw.ROOT / "inkling.plist"))
@@ -264,7 +284,9 @@ def _parse(text):
                 or any(row.plist not in (str(_original(row.label)), str(sw.ROOT / "runs" / run / f"{index}.plist"))
                        for index, row in enumerate(entities))
                 or group is not None and not (type(group["pgid"]) is int and group["pgid"] > 1
-                                              and type(group["started"]) is int)):
+                                              and type(group["started"]) is int)
+                or start is not None and not (isinstance(start["server"], str) and start["server"]
+                                              and type(start["at"]) is int)):
             raise ValueError("invalid record")
         return record
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -375,7 +397,8 @@ def released(record, *, relative=False):
     grew meanwhile need not shrink again, and pressure from other programs must not lock the original out."""
     try:
         # The record may name another group than the one a stop was interrupted on.
-        if sw.current() is not None or _remains(record["group"]) or sw.retiring_group():
+        if sw.current() is not None or _remains(record["group"]) or sw.retiring_group() \
+                or _left_unnoted(record.get("unnoted")):
             return RELEASE_TIMEOUT, None
         if not sw.vacant():
             return UNMANAGED, None
@@ -399,6 +422,7 @@ def _release(record, *, relative=False):
         waited = time.monotonic() - began
         if stable >= RELEASE_STABLE:
             (sw.ROOT / "retiring").unlink(missing_ok=True)
+            record["unnoted"] = None
             # Which processes use the GPU is not read: the ended group and settled memory stand for it.
             return {"release_seconds": round(waited, 1), "gpu": "unobserved"}
         if waited >= RELEASE_WAIT_S:
@@ -418,7 +442,8 @@ def _load(record, entity, save):
     """Start one entity after ``_release`` and return the process that serves it."""
     if sw.current() is not None or not sw.vacant():
         raise TransitionRefused(UNMANAGED)
-    record.update(phase="starting", group=None)
+    record.update(phase="starting", group=None,
+                  unnoted={"server": llm_candidates.launch_spec(entity.item)["argv"][0], "at": int(time.time())})
     save(record)
     try:
         sw.load(Path(entity.plist))
@@ -431,6 +456,7 @@ def _load(record, entity, save):
     record.update(phase="verifying", group=_until(group, sw.START_WAIT_S))
     if record["group"] is None:
         raise TransitionRefused(START_FAILED)
+    record["unnoted"] = None
     save(record)
     if not _until(lambda: sw.serving(*entity.place, entity.model), sw.START_WAIT_S):
         raise TransitionRefused(START_FAILED)
@@ -469,7 +495,8 @@ def _reserve(run, origin, targets):
               "started": int(time.time()),
               "origin": {"slot": origin.slot, "preset": settings.get("preset", "inkling"),
                          "active": sw.selected_model(sw.ENDPOINT, None), "entity": asdict(first)},
-              "entities": [], "current": ORIGIN, "next": None, "group": None, "before_stop": None, "reason": None}
+              "entities": [], "current": ORIGIN, "next": None, "group": None, "unnoted": None,
+              "before_stop": None, "reason": None}
     try:
         for index, item in enumerate(targets):
             plist = None
@@ -622,8 +649,8 @@ def recover(*, use_qwen=False, reason=""):
     try:
         if use_qwen:
             with _coded(), sw.guard(sw.ROOT / "lock", wait_s=LOCK_WAIT_S):
-                kept = _resume_on_qwen(reason)
-            return f"Qwen で再開しました。元のモデルには戻していません。記録: {kept}"
+                kept, model = _resume_on_qwen(reason)
+            return f"Qwen で再開しました。元のモデルには戻していません。記録: {kept}{_differing_name(model)}"
         with _coded():
             record = _parse(_read())
         restore(record)
@@ -647,7 +674,7 @@ def _resume_on_qwen(reason):
         record = None
     qwen = _current_qwen(record if isinstance(record, dict) else {})
     stamps = _unchanged(qwen)
-    state = {"version": None, "group": _recorded_group(record), "entities": []}
+    state = {"version": None, "group": _recorded_group(record), "unnoted": _recorded_start(record), "entities": []}
     service, pid = sw.current(), None
     if service and service[:2] == qwen.place and service[2] \
             and _until(lambda: sw.serving(*qwen.place, qwen.model), sw.START_WAIT_S):
@@ -674,7 +701,7 @@ def _resume_on_qwen(reason):
     safe_io.atomic_write(str(kept), lambda stream: json.dump(receipt, stream, ensure_ascii=False), 0o600)
     run = record.get("run") if isinstance(record, dict) else None
     _forget({"run": run if isinstance(run, str) and _RUN.fullmatch(run) else None})
-    return kept
+    return kept, qwen.model
 
 
 def _recorded_group(record):
@@ -684,6 +711,27 @@ def _recorded_group(record):
         if group["pgid"] > 1:
             return group
     return None
+
+
+def _recorded_start(record):
+    """The start without a noted group from a record that may be damaged, or None."""
+    with suppress(KeyError, TypeError, ValueError):
+        start = record["unnoted"]
+        return {"server": str(start["server"]), "at": int(start["at"])}
+    return None
+
+
+def _differing_name(served):
+    """A sentence for the person when ordinary requests still ask for another model than ``served``.
+
+    The setting is not changed here: approvals of the semantic analysis are bound to that name, and
+    install.sh is the one place that knows when it may follow the server."""
+    config, state = mcs_util.config_read_state(os.path.join(mcs_util.HOME, "config.json"))
+    endpoint, asked = local_llm.resolve(config)
+    if state == "unreadable" or not sw.manages(endpoint) or asked == served:
+        return ""
+    return (f"\n設定の AI モデル名（{asked}）が、起動した {served} と違うため、通常のAI処理はまだ再開しません。"
+            f"./install.sh を実行して設定を合わせてください。合わせられなかったときは、その表示に従ってください")
 
 
 def _current_qwen(record):

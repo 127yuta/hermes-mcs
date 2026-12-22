@@ -2073,8 +2073,7 @@ if [ "$REPAIR_LLM" -eq 1 ]; then
     fi
     _install_stage_cleanup' EXIT
     # shellcheck source=deployment/install/runtime.sh
-    . "$INSTALL_RUNTIME_FIXED"
-    exit 0
+    . "$INSTALL_RUNTIME_FIXED"          # ends the script itself after the repair
 fi
 if [ -e "$_fresh_marker" ] || [ -L "$_fresh_marker" ]; then
     # A first install stopped before it saved any settings (network, Homebrew
