@@ -84,26 +84,3 @@ def test_doctor_reports_missing_watch_and_host_problems(monkeypatch, tmp_path):
         (tmp_path / "units" / name).write_text(body)
     errors, _ = service_runtime_gate.check_standalone_health(paths=mcs_setup._service_paths())
     assert errors == ["独立動作の稼働監視は導入済みですが、読み込まれていません — `mcs_setup.py services`を実行してください"]
-
-
-def test_checks_compare_installed_units_with_the_named_checkout(monkeypatch, tmp_path):
-    """A staged updater checks the installed checkout's units, not ones rendered for its own copy."""
-    import dataclasses
-    _linux(monkeypatch, tmp_path)
-    import health_watch
-    monkeypatch.setattr(health_watch, "standalone_host_reasons", lambda home, now, cfg: ("ok", [], {}))
-    cfg = {"runtime_mode": "standalone"}
-    monkeypatch.setattr(mcs_util, 'load_config', lambda path=None: cfg)
-    monkeypatch.setattr(service_runtime_gate, 'standalone_py_problem', lambda *args, **kwargs: None)
-    monkeypatch.setattr(service, "helper_path", lambda *args, **kwargs: "/synthetic/helper.py")
-    installed = tmp_path / "installed"
-    installed.mkdir()
-    paths = dataclasses.replace(mcs_setup._service_paths(), checkout=str(installed))
-    units = [service.render(tmp_path, platform="linux", checkout=installed),
-             *service.render_health(tmp_path, platform="linux", checkout=installed)]
-    for name, body in units:
-        (tmp_path / "units" / name).write_text(body)
-    assert service_runtime_gate.check_runtime(cfg, paths=paths) == ([], [])
-    other = dataclasses.replace(paths, checkout=str(tmp_path / "elsewhere"))
-    errors, _ = service_runtime_gate.check_runtime(cfg, paths=other)
-    assert len(errors) == 2

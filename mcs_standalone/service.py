@@ -136,14 +136,13 @@ def _systemd_quote(value):
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
 
 
-def render_health(root, platform=None, *, recovery_dir=None, checkout=None):
+def render_health(root, platform=None, *, recovery_dir=None):
     """The independent health watcher as [(file name, content)] for launchd or
     systemd. It runs outside the host, so a dead, wedged or crash-looping host
-    still raises an alert (health_watch reads standalone-status.json).
-    ``checkout`` is the installed one when a staged updater renders it."""
+    still raises an alert (health_watch reads standalone-status.json)."""
     root = Path(root).expanduser().resolve()
     platform = platform or sys.platform
-    repository = str(Path(checkout or Path(__file__).parents[1]).resolve())
+    repository = str(Path(__file__).resolve().parents[1])
     python = python_executable({"runtime_mode": "standalone"}, root=root)
     argv = [python, repository + "/mcs/ingest/health_watch.py", "--home", str(root), "--send"]
     argv = [python, "-I", helper_path(root, recovery_dir, checkout=repository), "exec",
@@ -170,11 +169,10 @@ def render_health(root, platform=None, *, recovery_dir=None, checkout=None):
     raise ValueError("standalone_service_platform_unsupported")
 
 
-def render(root, platform=None, *, recovery_dir=None, checkout=None):
-    """The host service as (file name, content), run from ``checkout`` (default: this one)."""
+def render(root, platform=None, *, recovery_dir=None):
     root = Path(root).expanduser().resolve()
     platform = platform or sys.platform
-    repository = str(Path(checkout or Path(__file__).parents[1]).resolve())
+    repository = str(Path(__file__).resolve().parents[1])
     python = python_executable({"runtime_mode": "standalone"}, root=root)
     argv = [python, "-m", "mcs_standalone", "run", "--root", str(root)]
     argv = [python, "-I", helper_path(root, recovery_dir, checkout=repository), "exec",

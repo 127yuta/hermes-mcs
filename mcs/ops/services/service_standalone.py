@@ -60,7 +60,7 @@ def sync_standalone_health(manifest, note, dry, *, paths: ServicePaths) -> int:
     wedged or crash-looping host must still raise an alert."""
     from mcs_standalone.service import render_health
     changed = False
-    bodies = render_health(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir, checkout=paths.checkout)
+    bodies = render_health(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir)
     for name, body in bodies:
         path = health_unit_path(name, paths=paths)
         try:
@@ -109,7 +109,7 @@ def sync_standalone_service(manifest, note, dry, *, paths: ServicePaths):
     if paths.platform != 'darwin' and (not paths.platform.startswith('linux')):
         note('独立動作の常駐設定にはlaunchdかsystemdが必要です。このOSでは別の常駐管理ツールを使ってください')
         return 1
-    _, body = render(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir, checkout=paths.checkout)
+    _, body = render(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir)
     path = standalone_service_path(paths=paths)
     try:
         current = Path(path).read_text(encoding='utf-8')

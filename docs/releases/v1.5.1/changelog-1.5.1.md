@@ -27,7 +27,7 @@ v1.5.1は、訪問の予定をこのMacの中で組み立てられるように�
 > - **`cloud_llm.provider` が `auto`（未設定を含む）で、`cloud_llm.model` か `cloud_llm.profiles` に片方の会社のモデルだけを書いていた事業所**では、止まっていたもう片方の会社への送信が始まることがあります。患者名を含む本文が対象です。1社だけを使う場合は、更新前に `cloud_llm.provider` でその会社を指定してください。
 > - **部屋を指定してケアボードを起動している事業所**では、範囲外の患者への書き込みや、範囲外の入居者を含む巡回の操作がエラーになります。新しく登録した患者も、範囲内の部屋と対応付けるまでは編集できません。これらの操作には、全患者を対象に起動したケアボードを使ってください。
 
-[変更ごとの説明と更新時の注意](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.1/docs/releases/v1.5.1/changes-1.5.1.md)に、113件の変更をすべて収録しています。
+[変更ごとの説明と更新時の注意](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.1/docs/releases/v1.5.1/changes-1.5.1.md)に、111件の変更をすべて収録しています。
 
 ### 新機能
 
@@ -115,9 +115,6 @@ v1.5.1は、訪問の予定をこのMacの中で組み立てられるように�
 
 - **独立モードの更新が切替前に止まる問題**
   更新先の版から取り出した更新ツールに `--target-standalone` を付けて適用すると、常駐処理を止める段階で必ず失敗していました。この手順で止まった環境では、`~/.mcs/venv/bin/python3 ~/.mcs/mcs/ops/mcs_update.py recover` を実行してから計画をやり直してください。通常の `mcs update` の手順は変わりません。
-
-- **更新ツールの診断と、巻戻し後の照合**
-  更新先の版から取り出した更新ツールが、独立モードの更新前の診断に、実際にはない設定の不一致を記録することがありました。また、更新の巻戻しで原本データベースを復元すると、通知の照合を終えられませんでした。どちらも直しました。
 
 - **患者情報と繰り返しの予定**
   既往歴にした病名を現在の病名に戻せます。電話番号と郵便番号は全角数字でも入力できます。繰り返しの予定で、内容が同じ訪問まで更新する問題も直しました。
@@ -921,15 +918,5 @@ v1.5.1は、訪問の予定をこのMacの中で組み立てられるように�
 
 - scripts/mcs_upgrade.py が取り出す対象に mcs_standalone を加えた。通常のファイル以外と、対象外のパスを拒む検査は変わらない。
 - 根拠: scripts/mcs_upgrade.py、tests/ops/test_mcs_upgrade.py
-
-#### データベースの復元を伴う更新の巻戻しで、通知の照合が失敗する問題を修正
-
-- scripts/mcs_upgrade.py が取り出す対象に adapters/__init__.py と adapters/common を加え、対象の一覧を STAGED_SOURCES にまとめた。
-- 根拠: scripts/mcs_upgrade.py、mcs/notify/notify_reconcile.py、tests/ops/test_mcs_upgrade.py
-
-#### 独立モードの更新前の診断に、実際にはない設定の不一致が記録される問題を修正
-
-- mcs_standalone/service.py の render と render_health が導入先のパスを受け取り、サービスの診断と生成の両方が同じ値を渡す。
-- 根拠: mcs_standalone/service.py、mcs/ops/services/service_runtime_gate.py、mcs/ops/services/service_standalone.py、tests/ops/test_stab_standalone_health_agent.py
 
 </details>

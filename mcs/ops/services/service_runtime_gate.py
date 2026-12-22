@@ -268,7 +268,7 @@ def check_runtime(cfg: dict, *, paths: ServicePaths) -> tuple[list[str], list[st
             else:
                 try:
                     from mcs_standalone.service import render
-                    _, desired = render(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir, checkout=paths.checkout)
+                    _, desired = render(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir)
                     if Path(path).read_text(encoding='utf-8') != desired:
                         errors.append('独立動作の常駐設定が現在のプログラムと一致しません。`mcs_setup.py services`を実行してください')
                 except run_log_install.LogInstallError as e:
@@ -350,7 +350,7 @@ def check_standalone_health(*, paths: ServicePaths) -> tuple[list[str], list[str
     errors, warnings = ([], [])
     try:
         from mcs_standalone.service import render_health
-        bodies = render_health(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir, checkout=paths.checkout)
+        bodies = render_health(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir)
     except run_log_install.LogInstallError as e:
         return ([log_helper_problem(e, paths=paths)], warnings)
     except ValueError:

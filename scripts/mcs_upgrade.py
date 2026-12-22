@@ -45,10 +45,6 @@ CANDIDATE_RUNTIME_ASSETS = (
 )
 # Self-contained copy of install_options_contract.OPTIONS (pinned by test).
 INSTALL_ARGS = ("--no-llm", "--no-brew", "--no-plugin", "--no-recovery", "--with-tailscale", "--with-yomitoku")
-# What the staged updater imports or runs: the core, the standalone service contract it stops and
-# restarts that runtime through, the delivery contract a restore reconcile reads, and the independent
-# recovery helper. Platform adapters and their SDK connections stay out.
-STAGED_SOURCES = ("mcs", "mcs_standalone", "adapters/__init__.py", "adapters/common", "deployment/recovery")
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -199,10 +195,11 @@ def latest_tag(repo: str, published=None) -> str:
 
 
 def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) -> None:
-    """Exact updater/runtime blobs (STAGED_SOURCES and CANDIDATE_RUNTIME_ASSETS)."""
+    """Exact updater/runtime blobs, including its independent recovery helper and the
+    standalone service contract the updater stops and restarts that runtime through."""
     ref = tag if local_candidate or COMMIT_SHA_RE.fullmatch(tag) else "refs/tags/" + tag
-    for rec in _git(repo, "ls-tree", "-rz", ref, "--", *STAGED_SOURCES,
-                    *CANDIDATE_RUNTIME_ASSETS).split("\0"):
+    for rec in _git(repo, "ls-tree", "-rz", ref, "--", "mcs",
+                    "mcs_standalone", "deployment/recovery", *CANDIDATE_RUNTIME_ASSETS).split("\0"):
         if not rec:
             continue
         meta, _, path = rec.partition("\t")
@@ -212,8 +209,8 @@ def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) ->
         parts = path.split("/")
         if path.startswith("/") or any(p in ("", ".", "..") for p in parts):
             raise SystemExit(f"更新先 {tag} に安全でないファイルパスがあります: {path!r}")
-        if not (path in ("adapters/__init__.py", *CANDIDATE_RUNTIME_ASSETS)
-                or path.startswith(("mcs/", "mcs_standalone/", "adapters/common/", "deployment/recovery/"))):
+        if not (path.startswith(("mcs/", "mcs_standalone/", "deployment/recovery/"))
+                or path in CANDIDATE_RUNTIME_ASSETS):
             raise SystemExit(f"更新先 {tag} に対象外のファイルがあります: {path!r}")
         out = os.path.join(dest, path)
         os.makedirs(os.path.dirname(out), exist_ok=True)
