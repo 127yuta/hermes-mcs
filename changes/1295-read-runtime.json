@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "meaning_contract": "unchanged",
+  "title": "ケアボードの検索と一覧で、遅れて届いた結果を捨てる処理を共通化",
+  "summary": "画面の見た目と操作は変わりません。サマリーの検索、関連患者の検索、連絡と申し送りの一覧、通知の一覧で、検索語や表示を切り替えたあとに遅れて届いた古い結果を表示しない処理を、ほかの画面と同じ共通処理にまとめました。",
+  "upgrade": "不要です。保存形式と既存の記録は変わりません。",
+  "details": ["対象の画面が個別に持っていた読取りの番号と中断の処理をなくし、sectionRuntime を使います。"],
+  "refs": [
+    "mcs/views/local_chat/ui_kit.js",
+    "mcs/views/local_chat/summary.js",
+    "mcs/views/local_chat/collab.js",
+    "mcs/views/local_chat/collab_composer.js",
+    "mcs/views/local_chat/collab_feed.js"
+  ]
+}

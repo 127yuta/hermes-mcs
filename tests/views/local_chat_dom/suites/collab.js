@@ -246,6 +246,41 @@ async function checkCollabComposer(run) {
   }
 }
 
+// The patient lookup shows only the answer to the words typed now, and nothing once it is closed.
+async function checkComposerPatientLookup(run) {
+  const api = sandbox.api, host = document.createElement("div"), reads = [], chosen = [];
+  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const answer = (read, id, name) => read.resolve({items: [{name, kana: "", patient_id: id, status: "active"}], more: false});
+  try {
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.api = (route, params) => new Promise((resolve, reject) => reads.push({q: params.q, resolve, reject}));
+    document.body.append(host);
+    run("openComposerPatients")(host, null, row => chosen.push(row.patient_id));
+    const dialog = host.querySelector(".patient-lookup"), search = dialog.querySelector("input");
+    const list = dialog.querySelector(".lookup-list");
+    const type = text => {
+      search.value = text; search.dispatchEvent(new StubEvent("input"));
+      search.onkeydown({key: "Enter", preventDefault() {}});
+    };
+    type("合成甲"); type("合成乙");
+    assert.deepEqual(reads.map(read => read.q), ["", "合成甲", "合成乙"]);
+    answer(reads[2], 22, "合成乙"); await tick();
+    assert.match(content(list), /患者ID 22/);
+    answer(reads[1], 21, "合成甲"); reads[0].reject(new Error("合成の失敗")); await tick();
+    assert.match(content(list), /患者ID 22/);
+    assert.doesNotMatch(content(dialog), /患者ID 21|再試行|取得できませんでした/, "late answers and failures are dropped");
+    type("合成丙"); dialog.close();
+    answer(reads[3], 23, "合成丙"); await tick();
+    assert.doesNotMatch(content(list), /患者ID 23/, "an answer after closing is dropped");
+    assert.deepEqual(chosen, []);
+  } finally {
+    host.remove();
+    sandbox.api = api;
+    Element.prototype.showModal = oldShow; Element.prototype.close = oldClose;
+  }
+}
+
 async function checkCollabWriteSafety(run) {
   const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged, review = sandbox.reviewAction;
   const host = document.createElement("div");
@@ -776,6 +811,7 @@ async function checkTenantCollabAndNotifications() {
     await checkTaskDueSettings(run);
     await checkVisitTaskNotices(run);
     await checkCollabComposer(run);
+    await checkComposerPatientLookup(run);
     await checkCollabWriteSafety(run);
     await checkFeedWriteOrder(run);
     await checkCollabSearchConsistency(run);
