@@ -1,9 +1,10 @@
 """Visit episodes and work items (#447): where one home visit stands, and the human work hanging off it.
 
-An episode is created ``planned`` for a planned ``pharmacy.home_visit`` — one per visit at most — and
-phase transitions are a later issue's workflow API; here only ``accompanying`` is editable. Work items
-are non-clinical metadata: create/update/assign cannot confirm, complete or block them, because those
-are business-state operations the module workflow owns. The patient of both is always derived
+An episode is created ``planned`` for a planned ``pharmacy.home_visit`` — one per visit at most. Its phase
+moves only through ``transition_episode`` and a work item's status only through ``transition_work_item``
+(#448); create/update/assign edit metadata and cannot confirm, complete or block either. Finishing the
+visit, and completing an audit, a drug history or a report, are a pharmacist's confirmation. The patient
+of both is always derived
 server-side from the visit or episode, never trusted from input, and the same mismatch is refused by
 database triggers as well.
 """
@@ -12,24 +13,44 @@ from __future__ import annotations
 import re
 import time
 
+import homecare_states
+import homecare_visits
 from homecare_records import (
     InvalidFields, calendar_date, get, optional_positive_id, require_actor, require_write_target, text_field, unknown_fields,
 )
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
+from pharmacy_staff import require_pharmacist
 
 PHASES = ("planned", "departed", "onsite", "visit_finished", "blocked", "cancelled")
 ACCOMPANYING = ("unknown", "yes", "no")
 WORK_ITEM_KINDS = ("entry", "packaging", "audit", "stapling", "set", "delivery", "drug_history",
                    "report", "plan_review", "dispensing_exception", "remaining_medication")
 WORK_ITEM_STATUSES = ("open", "in_progress", "blocked", "done", "cancelled")
+# 中断した訪問は予定へ戻してからやり直す。訪問の終了と中止は終わりの状態で、どこへも変えない。
+EPISODE_TRANSITIONS = {
+    "planned": frozenset({"departed", "cancelled"}), "departed": frozenset({"onsite", "blocked", "cancelled"}),
+    "onsite": frozenset({"visit_finished", "blocked"}), "blocked": frozenset({"planned", "cancelled"}),
+    "visit_finished": frozenset(), "cancelled": frozenset()}
+WORK_ITEM_TRANSITIONS = {
+    "open": frozenset({"in_progress", "blocked", "done", "cancelled"}),
+    "in_progress": frozenset({"open", "blocked", "done", "cancelled"}),
+    "blocked": frozenset({"open", "in_progress", "cancelled"}), "done": frozenset(), "cancelled": frozenset()}
+CLINICAL_WORK_KINDS = frozenset({"audit", "drug_history", "report"})
+UNFINISHED = ("open", "in_progress", "blocked")
+# The work a phase opens. Drug history and report follow the delivery, which has its own record later.
+PHASE_WORK = {"departed": (("entry", "入力"),),
+              "visit_finished": (("packaging", "一包化"), ("audit", "監査"), ("stapling", "ホチキス止め"),
+                                 ("set", "セット"), ("delivery", "配達"))}
 PRIORITIES = ("normal", "high", "urgent")
+REASON_LIMIT = 500
 EPISODE_CREATE_FIELDS = ("visit_id", "accompanying")
 EPISODE_UPDATE_FIELDS = ("accompanying",)
 WORK_ITEM_CREATE_FIELDS = ("episode_id", "kind", "title", "priority", "assignee_staff_id", "due_date")
 WORK_ITEM_UPDATE_FIELDS = ("title", "priority", "due_date")
 EPISODE_KIND = "pharmacy.home_visit"
 PAGE_SIZE = 50
+_UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 
 
 # The visit can be cancelled, restored or reclassified independently. Keep its current
@@ -182,6 +203,85 @@ def create_episode(db, values, *, actor):
         return create_episode_tx(db, values, actor=actor)
 
 
+def _reason(value, target):
+    """The stripped reason; blocking and cancelling need one."""
+    bad = []
+    text = text_field({"reason": value}, bad, "reason", REASON_LIMIT)
+    if bad or _UNSTORABLE.search(text):
+        raise InvalidFields(["reason"])
+    if not text and target in ("blocked", "cancelled"):
+        raise ValueError("reason_required")
+    return text
+
+
+def _open_phase_work(db, episode_id, phase, *, actor):
+    """Open the work the phase starts, except a kind that already has an unfinished item in this episode."""
+    for kind, title in PHASE_WORK.get(phase, ()):
+        if db.execute("SELECT 1 FROM pharmacy_work_items WHERE episode_id=? AND kind=? AND status IN (?,?,?)",
+                      (episode_id, kind, *UNFINISHED)).fetchone() is None:
+            create_work_item_tx(db, {"episode_id": episode_id, "kind": kind, "title": title}, actor=actor)
+
+
+def _finish_visit(db, registry, visit_id, *, actor):
+    """Mark the visit done through the visit's own checked edit, unless someone already did."""
+    visit = homecare_visits.visit(db, visit_id)
+    if visit["status"] != "done":
+        homecare_visits.update_tx(db, registry, visit_id, {"status": "done"}, expected_version=visit["version"],
+                                  actor=actor)
+
+
+def transition_episode_tx(db, registry, episode_id, to_phase, *, reason, expected_version, actor):
+    """Move an episode one phase on, with its event, the visit's completion and its work items in one transaction."""
+    require_write_target(db, actor, "episode", episode_id)
+    if type(expected_version) is not int:
+        raise InvalidFields(["expected_version"])
+    if to_phase not in PHASES:
+        raise InvalidFields(["to_phase"])
+    if to_phase == "visit_finished":
+        require_pharmacist(db, actor, registry)
+    before = episode(db, episode_id)
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    if not EPISODE_TRANSITIONS[before["phase"]]:
+        raise ValueError("episode_closed")
+    if not homecare_states.allows(EPISODE_TRANSITIONS, before["phase"], to_phase):
+        raise ValueError("bad_transition")
+    reason = _reason(reason, to_phase)
+    if to_phase != "cancelled":  # an episode whose visit was cancelled can still be closed
+        _episode_visit_for_write(db, episode_id)
+    now = time.time()
+    changes = {"phase": to_phase, "blocked_reason": reason if to_phase == "blocked" else None}
+    if to_phase == "planned":
+        # The next attempt has its own times; the earlier ones stay in the events.
+        changes.update(departed_at=None, onsite_at=None)
+    elif to_phase != "blocked":
+        changes[f"{to_phase}_at"] = now
+    if to_phase == "cancelled":
+        changes["cancel_reason"] = reason
+    db.execute(f"UPDATE pharmacy_visit_episodes SET {','.join(f'{field}=?' for field in changes)},"
+               "version=version+1,updated_at=? WHERE episode_id=? AND version=?",
+               (*changes.values(), now, episode_id, expected_version))
+    db.execute(
+        "INSERT INTO pharmacy_episode_events(episode_id,from_phase,to_phase,reason,actor_staff_id,at)"
+        " VALUES(?,?,?,?,?,?)", (episode_id, before["phase"], to_phase, reason, actor, now))
+    if to_phase == "visit_finished":
+        _finish_visit(db, registry, before["visit_id"], actor=actor)
+    _open_phase_work(db, episode_id, to_phase, actor=actor)
+    if to_phase == "cancelled":
+        for row in db.execute("SELECT work_item_id FROM pharmacy_work_items WHERE episode_id=? AND status IN (?,?,?)"
+                              " ORDER BY work_item_id", (episode_id, *UNFINISHED)).fetchall():
+            _set_work_item_status(db, work_item(db, row["work_item_id"]), "cancelled", "", actor=actor)
+    after = episode(db, episode_id)
+    audit(db, actor, "pharmacy.episode.transition", episode_id, before, after)
+    return after
+
+
+def transition_episode(db, registry, episode_id, to_phase, *, reason, expected_version, actor):
+    with transaction(db):
+        return transition_episode_tx(db, registry, episode_id, to_phase, reason=reason,
+                                     expected_version=expected_version, actor=actor)
+
+
 def update_episode_tx(db, episode_id, values, *, expected_version, actor):
     require_write_target(db, actor, "episode", episode_id)
     if not isinstance(values, dict) or type(expected_version) is not int:
@@ -223,7 +323,7 @@ def _work_item_details(values, bad, *, before=None):
     else:
         title = text_field(values, bad, "title", 100, required=True)
         # SQLite length() stops at NUL, and unpaired JSON surrogates cannot be bound as UTF-8.
-        if re.search(r"[\x00\ud800-\udfff]", title):
+        if _UNSTORABLE.search(title):
             bad.append("title")
     priority = values.get("priority", before["priority"] if before else "normal")
     if priority not in PRIORITIES:
@@ -259,6 +359,9 @@ def create_work_item_tx(db, values, *, actor):
     require_actor(db, actor)
     row = _clean_work_item_create(db, values)
     parent = _episode_visit_for_write(db, row["episode_id"])
+    if db.execute("SELECT phase FROM pharmacy_visit_episodes WHERE episode_id=?",
+                  (row["episode_id"],)).fetchone()["phase"] == "cancelled":
+        raise ValueError("episode_closed")  # its work was cancelled with it
     now = time.time()
     work_item_id = db.execute(
         "INSERT INTO pharmacy_work_items(episode_id,patient_id,kind,title,priority,assignee_staff_id,due_date,"
@@ -321,3 +424,44 @@ def assign_work_item_tx(db, work_item_id, staff_id, *, expected_version, actor):
 def assign_work_item(db, work_item_id, staff_id, *, expected_version, actor):
     with transaction(db):
         return assign_work_item_tx(db, work_item_id, staff_id, expected_version=expected_version, actor=actor)
+
+
+def _set_work_item_status(db, before, status, reason, *, actor):
+    """Write one status change; the caller has checked that it is allowed."""
+    now = time.time()
+    done = status == "done"
+    db.execute("UPDATE pharmacy_work_items SET status=?,blocked_reason=?,completed_by=?,completed_at=?,"
+               "version=version+1,updated_at=? WHERE work_item_id=? AND version=?",
+               (status, reason if status == "blocked" else None, actor if done else None, now if done else None,
+                now, before["work_item_id"], before["version"]))
+    after = work_item(db, before["work_item_id"])
+    # The table keeps only a blocking reason, so the audit entry carries the reason of any change.
+    audit(db, actor, "pharmacy.work_item.transition", before["work_item_id"], before,
+          {**after, **({"reason": reason} if reason else {})})
+    return after
+
+
+def transition_work_item_tx(db, registry, work_item_id, to_status, *, reason, expected_version, actor):
+    """Move a work item to another status; completing an audit, a drug history or a report is a pharmacist's."""
+    require_write_target(db, actor, "work_item", work_item_id)
+    if type(expected_version) is not int:
+        raise InvalidFields(["expected_version"])
+    if to_status not in WORK_ITEM_STATUSES:
+        raise InvalidFields(["to_status"])
+    before = work_item(db, work_item_id)
+    if to_status == "done" and before["kind"] in CLINICAL_WORK_KINDS:
+        require_pharmacist(db, actor, registry)
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    if not homecare_states.allows(WORK_ITEM_TRANSITIONS, before["status"], to_status):
+        raise ValueError("bad_transition")
+    reason = _reason(reason, to_status)
+    if to_status != "cancelled":
+        _episode_visit_for_write(db, before["episode_id"])
+    return _set_work_item_status(db, before, to_status, reason, actor=actor)
+
+
+def transition_work_item(db, registry, work_item_id, to_status, *, reason, expected_version, actor):
+    with transaction(db):
+        return transition_work_item_tx(db, registry, work_item_id, to_status, reason=reason,
+                                       expected_version=expected_version, actor=actor)
