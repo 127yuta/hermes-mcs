@@ -214,6 +214,24 @@ def test_ocr_progressing_deferral_promotes_a_stopped_original_warning(tmp_path, 
     assert ocr_health.degrades_overall(report)
 
 
+@pytest.mark.parametrize("counted,looked_up", [
+    ({"queue_status": "known"}, False),
+    ({"queue_status": "known", "acknowledged_exhausted": 1}, True),
+    ({"queue_status": "known", "policy_rejected_failed": 1}, True),
+    # a count that stopped early cannot say there was no accepted failure
+    ({"queue_status": "partial"}, True),
+    ({}, True),
+])
+def test_accepted_failures_are_looked_up_unless_a_finished_count_found_none(tmp_path, monkeypatch, counted, looked_up):
+    asked = []
+    monkeypatch.setattr(ocr_health, "_attachment_ocr_status", lambda *args: {
+        "state": "deferred", "reason": "attachment_ocr_processing_deferred", "complete": 1,
+        "acknowledged_exhausted": 0, "policy_rejected_failed": 0, **counted})
+    monkeypatch.setattr(ocr_health, "_ocr_originals", lambda *args: asked.append(args[-1]))
+    ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    assert asked == [looked_up]
+
+
 RETAINED = {"count": 1, "lower_bound": False, "oldest_days": 40, "warn_days": 30}
 REFETCH_FAILING = {"count": 1, "persistent": 1, "failed_in_row": 0, "warn_retries": 3}
 
