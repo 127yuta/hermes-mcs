@@ -126,7 +126,9 @@ def test_a_recorded_gap_in_the_acquisition_is_always_shown(world, change):
     (0, "done", '{"notify":true}', False),
     (0, "pending", '{"notify":true}', True),  # 既読化の後に届いた投稿の追いかけ取得
     (0, "failed", None, True),
-    (99, "pending", '{"page":1}', True)])  # 見えたのに手元に無い投稿
+    (99, "pending", '{"page":1}', True),  # 見えたのに手元に無い投稿
+    (99, "failed", None, True),
+    (1, "failed", None, False)])  # 追っていた投稿は、別の取得で手元に入った
 def test_a_newest_side_walk_is_a_gap_only_when_posts_may_be_missing(world, message_id, state, payload, gap):
     world.post(1)
     with world.store.db:

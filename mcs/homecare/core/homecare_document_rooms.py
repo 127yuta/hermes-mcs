@@ -36,10 +36,13 @@ ORIGIN_UNKNOWN = "unknown"
 _ATTACHMENTS = ("(SELECT json_group_array(json_array(a.attachment_id,a.file_id,a.state)) FROM attachments a "
                 "WHERE a.message_id=m.message_id AND a.state IS NOT 'withdrawn')")
 # history_head の通常の待ちは定期の確認で、欠けではない。止まったもの、既読化や停止の後に届いた投稿を追うもの
-# （notify）、見えた投稿1件を取りに行くもの（message_id）だけが、手元に無い投稿があり得る記録になる。
-_OPEN_HEAD = ("SELECT 1 FROM fetch_jobs WHERE project_id=? AND kind='history_head' AND state IS NOT 'done' "
-              "AND (state='failed' OR message_id<>0 "
-              "OR json_extract(CASE WHEN json_valid(payload) THEN payload END,'$.notify')) LIMIT 1")
+# （notify）、見えたのに手元に無い投稿1件を取りに行くもの（message_id）だけが、欠けの記録になる。止まった記録は
+# 後の収集で範囲を確かめ直しても残ることがあり、そのときは欠けを多めに示す。
+_OPEN_HEAD = ("SELECT 1 FROM fetch_jobs j WHERE j.project_id=? AND j.kind='history_head' AND j.state IS NOT 'done' "
+              "AND CASE WHEN j.message_id<>0 "
+              "THEN NOT EXISTS (SELECT 1 FROM messages m WHERE m.message_id=j.message_id) "
+              "ELSE j.state='failed' OR json_extract(CASE WHEN json_valid(j.payload) THEN j.payload END,'$.notify') "
+              "END LIMIT 1")
 _REVISION = "(SELECT COALESCE(MAX(r.seq),1) FROM message_revisions r WHERE r.message_id=m.message_id)"
 
 
