@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "Slack 接続のSDKと関連する依存を更新",
+  "summary": "独立接続で使う Slack のSDKを slack-sdk 3.52.0・slack-bolt 1.31.2 へ、関連する依存を multidict 7.3.0・audioop-lts 0.3.1 へ更新します。上流の修正には、Socket Mode で処理中のメッセージが稀なタイミングで失われ得る問題の修正と、デバッグ記録にトークンが残らないようにする修正が含まれます。通知・収集の動作は変わりません。",
+  "upgrade": "独立接続の既存環境では、通常の更新メニュー（`mcs update`）で計画に表示される再導入を確認してから実行してください。再導入までは旧版が使われます。",
+  "details": [
+    "slack-sdk 3.52.0 の主な変更は API メソッドと Block Kit 要素の追加で、この接続が使わない機能です。修正のうち処理中のリスナーが回収されないようにする変更は非同期の Socket Mode を使うこの接続に効きます。websocket-client 版の再接続の変更は使っていない経路です。",
+    "slack-bolt 1.31.2 も同じ趣旨の修正を含みます。OAuth まわりの修正はこの接続が使わない導入経路のものです。",
+    "multidict 7.3.0 は aiohttp の依存で、C 拡張の性能とクラッシュの修正が入っています。audioop-lts 0.3.1 は discord-py の依存で、標準ライブラリ移植の保守更新にあたります。",
+    "あわせて CI で使う uv を 0.13.15 から 0.13.17 へ更新しました。こちらは製品の動作には関係しません。"
+  ],
+  "refs": [
+    "deployment/requirements-standalone.txt",
+    "deployment/requirements-standalone.lock",
+    ".github/workflows/ci.yml"
+  ]
+}
