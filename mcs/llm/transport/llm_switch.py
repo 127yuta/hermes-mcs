@@ -117,23 +117,29 @@ def manages(endpoint):
         return False
 
 
-def model_label(model):
+def _model_name(model):
     """The model's own name in an id, GGUF file name or path, without the folders before it."""
     tail = re.split(r"[/\\]", model.strip().rstrip("/\\"))[-1]
     tail = re.sub(r"(?:-\d{5}-of-\d{5})?\.gguf$", "", tail, flags=re.I)
-    return "".join(c for c in tail if c.isprintable())[:80]
+    return "".join(c for c in tail if c.isprintable())
+
+
+def model_label(model):
+    """Shorten names only for display, never to identify the model."""
+    return _model_name(model)[:80]
 
 
 _QUANT = r"I?Q[0-9]+(?:_[0-9A-Z]+)*|B?F16|F32|[0-9]+bit"
-_PACKAGING = re.compile(rf"(?:[-_.:](?:UD|GGUF|MLX|latest|{_QUANT}))+$", re.I)
+_PACKAGING = re.compile(rf"(?:[-_.:](?:UD|GGUF|MLX|latest|{_QUANT}))++$", re.I)
 
 
 def same_model(configured, served):
     """Whether a served id can mean the configured model: it contains that name. A quantization
     only one side states is no difference: install.sh names some models without it."""
     def split(model):
-        label = model_label(model).lower()
-        stem = _PACKAGING.sub("", label)
+        label = _model_name(model).lower()
+        # Only look for packaging suffixes in a file name's worth of text, even for a very long served id.
+        stem = label[:-255] + _PACKAGING.sub("", label[-255:])
         return stem, re.findall(_QUANT, label[len(stem):], re.I)
     (stem, quant), (other, other_quant) = split(configured), split(served)
     return (re.search(rf"(?<![0-9a-z]){re.escape(stem)}(?![0-9a-z])", other) is not None

@@ -264,6 +264,10 @@ class SwitchTests(unittest.TestCase):
             with self.subTest(configured=configured, served=served):
                 self.assertFalse(sw.same_model(configured, served))
         self.assertEqual(len(sw.model_label("x" * 200)), 80)
+        long = "x" * 90
+        self.assertTrue(sw.same_model(long, f"prefix_{long}-Q4_K_M.gguf"))
+        self.assertFalse(sw.same_model(long + "a", long + "b"))
+        self.assertFalse(sw.same_model(long + "-Q4_K_M", long + "-Q8_0.gguf"))
 
     def test_stale_login_marker(self):
         self.change("inkling")
