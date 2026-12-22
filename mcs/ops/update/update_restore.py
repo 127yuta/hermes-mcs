@@ -7,11 +7,12 @@ import stat
 import tempfile
 import time
 from pathlib import Path
-from contextlib import suppress
+from contextlib import closing, suppress
 import service_management  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import restore_evidence  # noqa: E402
+import homecare_store  # noqa: E402
 import ledger  # noqa: E402
 import notify_spool  # noqa: E402
 import notify_reconcile  # noqa: E402
@@ -233,6 +234,54 @@ def _rollback_layout_error(entry: dict) -> str | None:
         return None
     return (f"rollback_blocked_layout_floor: ledger layout {stored} > "
             f"target layout {target} ({entry['prev_sha'][:12]})")
+
+
+def _target_homecare_migrations(ref: str) -> dict:
+    """The home-care migrations the code at ref ships per module; empty before the feature existed."""
+    listed = _git_out(["ls-tree", "-r", "-l", "-z", ref, "--", "mcs/homecare"])
+    if not listed:
+        return {}
+    rows = [row.split("\t", 1) for row in listed.split("\0") if "/migrations/" in row]
+    if not rows:
+        raise UpdateError("target_homecare_migrations_missing")
+    blobs = [(path, *meta.split()[2:4]) for meta, path in rows]
+    # One git call for all the files: the listed sizes split its output, and the total proves nothing was altered.
+    content = _git_out(["show", *(oid for _path, oid, _size in blobs)]).encode()
+    if len(content) != sum(int(size) for _path, _oid, size in blobs):
+        raise UpdateError("target_homecare_migrations_unreadable")
+    files, start = [], 0
+    for path, _oid, size in blobs:
+        files.append((path, content[start:start + int(size)]))
+        start += int(size)
+    return homecare_store.shipped_migrations(files)
+
+
+def _rollback_homecare_error(entry: dict) -> str | None:
+    """Refuse to start a rollback to code that cannot open the home-care ledger as it is now.
+
+    A rollback never restores that ledger, so old code would meet a newer schema and refuse every
+    request. Only rollback() asks: recovery and the apply bail continue a change already begun, where
+    a refusal would leave collection stopped. A missing ledger, and a target from before the feature
+    (it never opens the file), pass; a ledger or target that cannot be read is unverified, never safe."""
+    path = homecare_store.default_path(Path(DATA).parent)
+    if not os.path.lexists(path):
+        return None
+    try:
+        shipped = _target_homecare_migrations(entry["prev_sha"])
+        if not shipped:
+            return None
+        with closing(homecare_store.connect_readonly(path)) as db:
+            newer = [f"{module} {stored} > {len(shipped.get(module, ()))}" for module, stored in
+                     db.execute("SELECT module,MAX(number) FROM schema_migrations GROUP BY module ORDER BY module")
+                     if type(stored) is int and stored > len(shipped.get(module, ()))]
+            if newer:
+                return (f"rollback_blocked_homecare_schema: ledger {', '.join(newer)} "
+                        f"({entry['prev_sha'][:12]})")
+            if homecare_store.recorded_versions(db, shipped) is None:
+                return "rollback_homecare_unverified: migration record does not match the target"
+    except (UpdateError, sqlite3.Error, OSError, ValueError) as e:
+        return f"rollback_homecare_unverified: {e}"
+    return None
 
 
 def _rollback_tree(entry: dict, on_hold=None, *, expected_rollback=None) -> None:
