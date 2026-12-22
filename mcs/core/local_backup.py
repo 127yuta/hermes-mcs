@@ -291,6 +291,12 @@ def backup_need_mb(db_path: str) -> float:
     return os.path.getsize(db_path) * 2 / (1024 * 1024) + disk_floor_mb()
 
 
+def update_need_bytes(db_path: str) -> int:
+    """Free bytes an update needs: the backup's own guard, and never less than the updater's 64 MiB reserve."""
+    mib = 1024 * 1024
+    return max(os.path.getsize(db_path) * 2 + 64 * mib, math.ceil(backup_need_mb(db_path) * mib))
+
+
 def _short_of_room(directory: str, db_path: str) -> bool:
     """Whether ``directory`` has less free space than a copy of ``db_path`` needs."""
     return shutil.disk_usage(directory).free / (1024 * 1024) < backup_need_mb(db_path)

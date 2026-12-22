@@ -17,6 +17,7 @@ import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
+import update_developers  # noqa: E402
 import update_reservation  # noqa: E402
 import update_homecare  # noqa: E402
 import local_backup  # noqa: E402
@@ -1046,6 +1047,8 @@ class _ApplyRun:
             self.terminal = True
             print("origin に接続できないため、この更新は開始していません。承認は保留のまま、次の確認で再試行します。"
                   if unreachable else
+                  "承認した人の開発者登録を確認できないため、この更新は開始していません。承認は保留のまま、次の確認で再試行します。"
+                  if abort.reason.startswith(update_developers.UNVERIFIED) else
                   "実行ロックを取得できないため、この更新は開始していません。承認は保留のまま、次の確認で再試行します。")
             return 2
         if self.command_id:
@@ -1160,6 +1163,9 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                 raise UpdateError("tree_dirty_before_rollback")
             _provider_rollback_preflight(prev)
             refused = approval_refused(command_id)
+            if refused == update_developers.UNVERIFIED and undo is None:
+                print("承認した人の開発者登録を確認できないため、巻戻しは開始していません。承認は保留のまま、次の確認で再試行します。")
+                return 2                # transient — receipt stays
             if refused:
                 raise UpdateError(refused)
             # an unusable backup aborts before the journal: nothing runs

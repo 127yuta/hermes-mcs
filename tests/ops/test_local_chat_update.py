@@ -10,6 +10,7 @@ import uuid
 import pytest
 
 import homecare_store
+import local_backup
 import local_chat_update
 import mcs_requests
 import mcs_util
@@ -92,6 +93,13 @@ def test_the_confirmed_approval_is_the_one_that_was_shown(screen):
     assert kinds.count("update_preview") == 1 and kinds.count(reservation.SCHEDULE) == 2
 
 
+def test_a_version_left_since_the_last_check_is_offered_with_its_warning(screen):
+    assert screen.ask("api/developer/update")[1]["offer"]["rolled_back"] is False
+    update_journal.save_state(str(screen.data / "update_state.json"), {
+        **update_journal.default_state(), "attempts": {"v1.6.0": {"result": "rolled_back", "at": 200.0}}})
+    assert screen.ask("api/developer/update")[1]["offer"]["rolled_back"] is True
+
+
 def test_a_changed_or_stale_confirmation_is_refused(screen):
     shown = screen.ask(PREVIEW, _plan(start="now"))[1]
     changed = {**shown, "payload": {**shown["payload"], "target_sha": "c" * 40}}
@@ -141,6 +149,19 @@ def test_a_version_that_cannot_be_applied_here_has_no_way_in(screen, monkeypatch
         screen.server.command_inbox = None
     assert screen.ask("api/developer/update")[1]["blocked"] == why
     assert screen.ask(PREVIEW, _plan()) == (409, {"error": why})
+
+
+@pytest.mark.parametrize("floor", [0, 512, 20480])
+def test_the_space_asked_for_is_what_the_updater_will_ask_for(screen, monkeypatch, floor):
+    mib = 1024 * 1024
+    monkeypatch.setattr(local_backup, "disk_floor_mb", lambda: float(floor))
+    copies = screen.server.live_ledger.stat().st_size * 2 + Path(screen.server.homecare).stat().st_size
+    need = copies + max(floor, 64) * mib
+    for free, blocked in ((need - 1, "insufficient_disk"), (need, None)):
+        monkeypatch.setattr(local_chat_update.shutil, "disk_usage",
+                            lambda _path, free=free: shutil._ntuple_diskusage(need, 0, free))
+        page = screen.ask("api/developer/update")[1]
+        assert (page["storage"], page["blocked"]) == ({"free_bytes": free, "need_bytes": need}, blocked)
 
 
 def test_a_waiting_approval_is_shown_and_can_be_withdrawn(screen):
@@ -340,7 +361,7 @@ const $ = id => nodes[id] ||= node();
 const el = (tag, text) => Object.assign(node(), {tag, text});
 const page = {csrf: "c", blocked: null, reservation: null, undo: null, storage: {free_bytes: 1, need_bytes: 1},
   offer: {state: "available", tag: "v1.6.0", versions: [], impact: {rollback: "program"}}};
-const reply = (status, data) => ({ok: status === 200, status, json: async () => data});
+const reply = (status, data) => ({ok: status === 200, status, text: async () => JSON.stringify(data)});
 const fetch = async path => {
   if (path === "api/developer/session") return reply(200, {signed_in: true, csrf: "c", login: "synthetic"});
   if (path === "api/developer/update/preview") {

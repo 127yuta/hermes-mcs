@@ -28,7 +28,7 @@ function scheduledPatientPicker(label, {activeOnly = true, changed = () => {}} =
     const actor = hc.actor, scope = hc.scope, view = hc.view;
     try {
       const rows = await readPatientRows();
-      if (pick.isConnected && actor === hc.actor && scope === hc.scope && view === hc.view && !closingSession) {
+      if (pick.isConnected && sameReader(actor) && scope === hc.scope && view === hc.view && !closingSession) {
         people = rows; retry.hidden = true; filter();
       }
     } catch {if (pick.isConnected) {message.textContent = "患者を読み込めませんでした。"; retry.hidden = false;}}

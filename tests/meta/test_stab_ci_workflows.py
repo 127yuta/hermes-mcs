@@ -228,3 +228,41 @@ def test_perf_budgets_run_serially_after_the_shards_on_slice_one_only():
     assert "perf-result.txt" in record
     # the macOS lane holds meta/ops tests only — no perf step there
     assert "pytest perf" not in jobs["pytest-macos"]
+
+
+@pytest.mark.parametrize('result,open_issues,newer_run,expected', [
+    ('failure', '', '', 'create'),
+    ('failure', '7', '', None),        # one issue for as long as main fails
+    ('success', '7', '', 'close 7'),
+    ('success', '', '', None),
+    ('failure', '', '100 success', None),  # an old check run again says nothing about main now
+    ('success', '7', '100 failure', None),
+    ('failure', '', '100 null', 'create'),       # a newer run that waits or was cancelled has no result
+    ('success', '7', '100 cancelled', 'close 7'),
+])
+def test_main_check_keeps_one_issue_while_main_fails(tmp_path, result, open_issues, newer_run, expected):
+    block = _jobs((ROOT / '.github/workflows/main-check.yml').read_text())['report']
+    script = textwrap.dedent(re.search(r'^        run: \|\n(.*)\Z', block, re.M | re.S)[1])
+    gh = tmp_path / 'gh'
+    gh.write_text('#!/bin/sh\ncase "$*" in *main-check.yml/runs*) printf "%s\\n" "$NEWER" "99 null" "98 failure"; exit;; esac\n'
+                  'if [ "$1" = api ]; then printf %s "$OPEN"; else echo "$2 $3" >> "$CALLS"; '
+                  'printf "%s\\n" "$@" > "$CALLS.args"; fi\n')
+    gh.chmod(0o755)
+    calls = tmp_path / 'calls'
+    subprocess.run(['bash', '-c', script], check=True, env={
+        'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'OPEN': open_issues, 'NEWER': newer_run, 'RUN_ID': '99',
+        'CALLS': str(calls), 'GH_REPO': 'o/r',
+        'RESULT': result, 'SHA': 'a' * 40, 'RUN_URL': 'https://example.invalid/run'})
+    if expected is None:
+        assert not calls.exists()
+        return
+    assert calls.read_text().startswith(expected) and len(calls.read_text().splitlines()) == 1
+    if expected == 'create':
+        # the marker the next run looks for opens the body
+        assert '\n<!-- main-check -->\n' in (tmp_path / 'calls.args').read_text()
+
+
+def test_only_the_job_without_the_code_of_main_can_write_issues():
+    jobs = _jobs((ROOT / '.github/workflows/main-check.yml').read_text())
+    assert [name for name, block in jobs.items() if 'issues: write' in block] == ['report']
+    assert 'uses:' not in jobs['report'] and 'git ' not in jobs['report']

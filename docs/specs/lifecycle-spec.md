@@ -189,7 +189,12 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   morning は毎朝5:10の確認が拾う。取消しの受付は run.lock 下で行われ、更新は run.lock を取った後に
   取消しと期限をもう一度読むため、その後に取消しが成立することはない。期限切れ・取消し・開始前の拒否は
   `executed` に記録し、`run_lock_timeout` や origin への接続失敗でも承認を持ち越さない。
-  未完了の承認があるときは次の予約を受け付けない
+  未完了の承認があるときは次の予約を受け付けない。
+  ロールバックが完了すると、それより前に受け付けた更新の承認は、どの経路で戻しても `vetoed` で終わる
+  （端末の `rollback()` は承認記録を残さないため、`attempts` の `rolled_back`・`returned_at` の時刻で判定する）。
+  config.json か職員の台帳を読めず承認者の登録を確かめられない間は、承認を実行も消費もしない。
+  実行の直前に確かめられなければ `developer_unverified` で止め、ケアボードの承認はそこで終わり、
+  チャットの承認は次の確認まで残る
 - **ケアボードからのロールバック**（#1310）: `ops.update_undo`。`ops.update_rollback` と分けるのは、
   残った承認を旧版が実行して2つ前の版へ戻るのを防ぐため。項目は `ops.update_schedule` と同じで、
   `base_sha` は使用中の版、`target_sha` は `applied` の最後の `prev_sha`、`start` は `now` だけ。

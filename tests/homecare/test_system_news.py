@@ -223,6 +223,14 @@ def test_the_page_shows_a_member_only_what_concerns_everyone(data, monkeypatch):
     assert first["url"] == "https://github.com/yusuketakuma/hermes-mcs/releases/tag/v1.6.0"
 
 
+def test_a_version_left_since_the_last_check_is_offered_with_its_warning(data, monkeypatch):
+    _offer(data)
+    for attempts, warned in (({}, False), ({"v1.6.0": {"result": "failed", "at": NOW - 10, "returned_at": NOW - 40}}, True)):
+        _journal(data, attempts=attempts)
+        _status, seen = _read(data, {"staff_id": 1, "admin": 1}, monkeypatch)
+        assert [item["rolled_back"] for item in seen["items"] if item["kind"] == "available"] == [warned]
+
+
 def test_news_only_managers_see_takes_no_place_from_everyones(db, data, monkeypatch):
     admin, member, _other, _patient = _setup_tenant(db)
     many = local_chat_news.HISTORY + 2
@@ -231,10 +239,10 @@ def test_news_only_managers_see_takes_no_place_from_everyones(db, data, monkeypa
     _status, seen = _read(data, {"staff_id": 2, "admin": 0}, monkeypatch)
     assert [item["kind"] for item in seen["items"]] == ["updated"]
     _status, managed = _read(data, {"staff_id": 1, "admin": 1}, monkeypatch)
-    assert [item["kind"] for item in managed["items"]] == ["failed"] * local_chat_news.HISTORY
+    assert [item["kind"] for item in managed["items"]] == ["failed"] * local_chat_news.HISTORY + ["updated"]
     local_chat_news.sync(db, _server(data), now=NOW)
     assert _titles(db, member) == ["v1.5.2 に更新しました"]
-    assert len(_titles(db, admin)) == local_chat_news.HISTORY + 1
+    assert sorted(_titles(db, admin)) == sorted(item["title"] for item in managed["items"])
 
 
 def test_the_page_answers_without_developer_rights_while_provider_settings_are_unreadable(data, monkeypatch):
