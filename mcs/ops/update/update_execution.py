@@ -85,7 +85,7 @@ def approval_refused(command_id) -> str | None:
                 return None
             row = db.execute("SELECT receipt_json,processed_at FROM command_receipts WHERE command_id=? AND outcome='applied'",
                              (command_id,)).fetchone()
-    except sqlite3.Error:                       # a busy ledger ends no approval
+    except sqlite3.Error:                       # not known is no removal
         return update_developers.UNVERIFIED
     receipt = read_scheduled_receipt(row[0], command_id) if row else None
     return update_developers.approval_refusal(receipt, mcs_util.load_config_marked(), row[1]) if receipt else None

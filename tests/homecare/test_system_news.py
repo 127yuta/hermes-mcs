@@ -1,6 +1,8 @@
 """Synthetic announcements about updates: who sees which type, one bell per event, and nothing read about patients."""
 import json
+import sqlite3
 import time
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -152,6 +154,29 @@ def test_everyone_learns_of_a_planned_update_and_of_its_withdrawal(db, data, mon
     _approve(data, "expired", monkeypatch, start)
     local_chat_news.sync(db, _server(data), now=NOW)
     assert ("v1.6.0 への更新は予定の時間に行われませんでした" in _titles(db, member)) is (start == "morning")
+
+
+def test_a_missed_morning_is_told_after_a_long_absence_and_apart_from_a_failure(db, data, monkeypatch):
+    _admin, member, _other, _patient = _setup_tenant(db)
+    _journal(data)
+    begin, end = update_reservation.window("morning", NOW)
+    row = {"command_id": "c", "tag": "v1.6.0", "start": "morning", "undo": False, "not_before": begin, "not_after": end}
+    monkeypatch.setattr(update_reservation, "read", lambda *_a, **_k: {**row, "at": NOW, "status": "failed", "detail": detail})
+    for detail, kinds in (("reservation_expired", ["missed"]), ("reservation_expired restart:x", ["missed"]),
+                          ("tree_dirty_after_lock", []), (None, [])):
+        assert [item["kind"] for item in local_chat_news.items(data, now=end + 60)["items"]] == kinds
+    monkeypatch.undo()
+    receipt = {"scheduled": True, "cmd": update_reservation.SCHEDULE, "command_id": "11111111-1111-4111-8111-111111111111",
+               "tag": "v1.6.0", "target_sha": "b" * 40, "base_sha": HEAD, "actor": "staff:1", "reason": "synthetic",
+               "start": "morning", "not_before": begin, "not_after": end}
+    with closing(sqlite3.connect(data / "ledger.db")) as runtime, runtime:
+        runtime.execute("CREATE TABLE command_receipts(command_id TEXT,receipt_json TEXT,outcome TEXT,processed_at REAL)")
+        runtime.execute("INSERT INTO command_receipts VALUES(?,?,'applied',?)", (receipt["command_id"], json.dumps(receipt), NOW))
+    back = NOW + 5 * 86400
+    assert update_reservation.read(data / "ledger.db", {}, now=back) is None        # nothing that old can be run or cancelled
+    local_chat_news.sync(db, _server(data), now=back)
+    assert _titles(db, member) == ["v1.6.0 への更新は予定の時間に行われませんでした"]
+    assert local_chat_news.items(data, now=back)["items"][0]["at"] == end
 
 
 def test_an_undo_is_announced_and_its_failure_reaches_the_developers(db, data, monkeypatch):

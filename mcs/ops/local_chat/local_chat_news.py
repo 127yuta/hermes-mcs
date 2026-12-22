@@ -77,7 +77,8 @@ def _planned(data_dir, state, now) -> list[dict]:
     """The approved update or undo that has not started, the morning one that was withdrawn or missed, or the undo that failed. An unreadable ledger names none:
     the developer's page says so, and this list still shows the rest."""
     with suppress(OSError, ValueError, sqlite3.Error):
-        row = update_reservation.read(os.path.join(data_dir, "ledger.db"), state, now=now)
+        row = update_reservation.read(os.path.join(data_dir, "ledger.db"), state, now=now,
+                                      lookback=NOTIFY_WITHIN_S + update_reservation.LOOKBACK_S)
         if row and row["undo"]:
             if row["status"] in update_reservation.UNFINISHED:
                 return [_item("returning", row["tag"], row["at"], when="まもなく")]
@@ -87,9 +88,13 @@ def _planned(data_dir, state, now) -> list[dict]:
             when = "まもなく" if row["start"] == update_reservation.NOW else f"{begin.month}月{begin.day}日の朝5時から7時の間"
             return [_item("scheduled", row["tag"], row["at"], when=when)]
         # Everyone was told of a morning plan, so its end is told too. A removed developer's approval is withdrawn.
-        ended = {"cancelled": "cancelled", update_developers.NOT_REGISTERED: "cancelled", "expired": "missed"}
-        if row and row["status"] in ended and row["start"] == update_reservation.MORNING:
-            return [_item(ended[row["status"]], row["tag"], row["at"])]
+        if row and row["start"] == update_reservation.MORNING:
+            if row["status"] in ("cancelled", update_developers.NOT_REGISTERED):
+                return [_item("cancelled", row["tag"], row["at"])]
+            # The window may also close while the updater prepares; the event is its end, not the approval.
+            late = row["status"] == "failed" and str(row.get("detail")).startswith("reservation_expired")
+            if late or row["status"] == "expired":
+                return [_item("missed", row["tag"], row["not_after"])]
     return []
 
 
