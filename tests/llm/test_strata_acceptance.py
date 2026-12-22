@@ -55,6 +55,7 @@ def engine(mac, monkeypatch):
 def call(engine, monkeypatch, capsys):
     """One command line in this process: its exit status and everything it showed."""
     def command(module, *arguments):
+        capsys.readouterr()  # A direct call such as change_model() may also have printed.
         monkeypatch.setattr(sys, "argv", ["command", *arguments])
         code = 0
         try:
