@@ -10,6 +10,7 @@ import mcs_config
 import mcs_util
 import update_developers
 from cli_args import JapaneseArgumentParser
+from homecare_staff_login import staff_login
 
 _FAILED = "登録一覧を保存できませんでした。ほかの設定作業が終わってから、もう一度実行してください。"
 _VIEW_ONLY = ("このMacのケアボードは、固定URLが未設定か閲覧専用のため、開発者の画面を開けません。\n"
@@ -70,7 +71,7 @@ def _list(cfg) -> int:
     for entry in value:
         if entry.get("staff_id") is None:
             state = _unlinked_state(entry["actor"])
-        elif update_developers.registration(cfg, entry["actor"]):
+        elif update_developers.registration(cfg, entry["actor"], login_of=staff_login):
             state = f"職員ID {entry['staff_id']}"
         else:
             state = f"無効（職員ID {entry['staff_id']} の在籍かログイン名が変わったか、台帳を読めません）"
@@ -100,7 +101,7 @@ def _add(cfg, actor) -> int:
             return 1
         if member:
             entry["staff_id"] = member["staff_id"]
-    held = update_developers.registration(cfg, actor)
+    held = update_developers.registration(cfg, actor, login_of=staff_login)
     # A new registration starts now: what the same person approved before a removal stays ended.
     entry = held if held and held.get("staff_id") == entry.get("staff_id") else {**entry, "registered_at": time.time()}
     kept = [item for item in current if item["actor"] != actor]
@@ -166,7 +167,7 @@ def _remove(cfg, actor) -> int:
 def _link(cfg, actor) -> int:
     import homecare_developers
     import remote_access_setup
-    entry = update_developers.registration(cfg, actor)
+    entry = update_developers.registration(cfg, actor, login_of=staff_login)
     if entry is None:
         print("先に登録してください: mcs update developers add --login <Tailscaleのログイン名>")
         return 1

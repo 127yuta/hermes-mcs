@@ -13,6 +13,7 @@ import sqlite3
 import time
 
 import update_developers
+from homecare_staff_login import verified_staff_login
 from mcs_requests import read_scheduled_receipt
 from mcs_util import file_sha256
 from safe_io import atomic_write
@@ -273,7 +274,8 @@ def bound_restore_consent(raw, command_id, report: dict, *, approved_at=None) ->
     origin = update_developers.restore_receipt_origin(rec)
     if origin != update_developers.DEVELOPER:
         return origin == update_developers.TERMINAL
-    refused = update_developers.approval_refusal(rec, update_developers.approval_config(), approved_at)
+    refused = update_developers.approval_refusal(rec, update_developers.approval_config(), approved_at,
+                                                 login_of=verified_staff_login)
     if refused == update_developers.UNVERIFIED:
         raise RestoreApproverUnverified(refused)
     return refused is None

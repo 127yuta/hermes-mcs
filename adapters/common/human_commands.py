@@ -378,7 +378,9 @@ def _developer_refusal(command: str, identity: dict[str, str | None]) -> str | N
     """Only a confirmed non-member needs their ID for registration on the Mac.
     If the list is unreadable, refuse without suggesting another registration."""
     import update_developers
-    error = update_developers.refusal({"cmd": command, "actor": actor(identity)}, update_developers.approval_config())
+    from homecare_staff_login import staff_login
+    error = update_developers.refusal({"cmd": command, "actor": actor(identity)}, update_developers.approval_config(),
+                                      login_of=staff_login)
     if error == update_developers.UNVERIFIED:
         return deny(error)
     return encode_reply({"ok": False, "error": error, "actor": actor(identity)}) if error else None

@@ -8,6 +8,7 @@ import sqlite3
 import time
 
 import homecare_notifications
+import homecare_staff_login
 import local_chat_notifications
 import mcs_util
 import safe_io
@@ -173,7 +174,7 @@ def developer_staff(cfg, homecare) -> list[int]:
     """Active staff members whose developer registration is valid now."""
     return [entry["staff_id"] for entry in update_developers.entries(cfg)
             if entry.get("staff_id") is not None and update_developers.registration(
-                cfg, entry["actor"], login_of=lambda staff_id: update_developers.staff_login(staff_id, homecare))]
+                cfg, entry["actor"], login_of=lambda staff_id: homecare_staff_login.staff_login(staff_id, homecare))]
 
 
 def sync(db, server, *, now=None) -> int:
