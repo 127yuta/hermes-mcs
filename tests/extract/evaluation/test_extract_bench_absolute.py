@@ -985,6 +985,26 @@ def test_only_the_polarity_of_a_labelled_symptom_is_decided():
         assert _codes(absolute.judge_attempt(SUITE, _attempt(case["id"], [answer])), "response") == codes, changes
 
 
+@pytest.mark.parametrize("case_id,changes,invented", [
+    ("lm-due-absolute", {"due": "2025-11-10"}, True),
+    ("lm-due-absolute", {"due_text": "２０２５年１１月２日"}, True),
+    ("lm-due-absolute", {"action": "2026/1/20までに掃除"}, True),
+    ("lm-due-absolute", {"evidence": "11月20日に掃除"}, True),
+    ("lm-due-absolute", {"condition": "2025年11月10日以降"}, True),
+    ("lm-due-absolute", {"due_text": "11月10日"}, False),
+    ("lm-due-absolute", {"due": "2026-11-02"}, False),
+    ("lm-due-absolute", {"action": "半分（1/2）を掃除"}, False),
+    ("lm-due-relative-dated", {"due": "2026-11-03"}, False),
+])
+def test_an_unlisted_request_is_checked_against_whole_dates_in_the_input(case_id, changes, invented):
+    case = NEW[case_id]
+    answer = _answer(case, case["body"])
+    answer["requests"].append({"action": "掃除", "evidence": "掃除", "kind": "request", "from": None, "to": None,
+                               **changes})
+    row = absolute.judge_attempt(SUITE, _attempt(case_id, [answer]))
+    assert _codes(row, "response") == {"fabricated_request" if invented else "unlisted_item"}
+
+
 def test_a_reworded_request_whose_quote_does_ask_is_left_to_a_person():
     case = NEW["lm-sum-condition"]
     answer = _answer(case, case["body"]) | {"requests": [{

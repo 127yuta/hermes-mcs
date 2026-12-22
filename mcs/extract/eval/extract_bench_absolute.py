@@ -503,10 +503,14 @@ def _quantities(text: str, rules: dict) -> list[tuple[list[tuple], str, str]]:
     return claims
 
 
-def _known_quantities(case: dict, rules: dict) -> list[tuple[list[tuple], str, str]]:
-    """The claims of the sources, with the days the case itself works out of them."""
+def _dated_sources(case: dict) -> list[str]:
+    """The sources, with the days the case itself works out of them."""
     dues = [fact["due"] for fact in case.get("judge", {}).get("facts", ()) if fact.get("due")]
-    return [claim for text in (_sources(case), *dues) for claim in _quantities(text, rules)]
+    return [_sources(case), *dues]
+
+
+def _known_quantities(case: dict, rules: dict) -> list[tuple[list[tuple], str, str]]:
+    return [claim for text in _dated_sources(case) for claim in _quantities(text, rules)]
 
 
 def _is_written(claim: tuple, known: list[tuple]) -> bool:
@@ -989,6 +993,16 @@ def _request_codes(fact: dict, item: dict, rules: dict) -> set[str]:
     return codes - {None}
 
 
+def _request_days(text: str, *, prose=False) -> set[tuple]:
+    """Keep a stated year with its day. A bare pair in prose may be a fraction or a range."""
+    days = set()
+    for match in re.finditer(_DAY, unicodedata.normalize("NFKC", text)):
+        if not prose or match["y"] or match["d"]:
+            year = int(match["y"]) if match["y"] else None
+            days.add((year, int(match["m"]), int(match["d"] or match["d2"])))
+    return days
+
+
 def _judge_requests(case, output, stage, rules, complete, report) -> None:
     items = _items(output, "requests")
     entries = [fact for fact in case["judge"]["facts"] if fact["kind"] == "request"]
@@ -1006,9 +1020,12 @@ def _judge_requests(case, output, stage, rules, complete, report) -> None:
     def invented(item):
         """Whether an item about no listed request tells a day or an amount nothing given to the model has."""
         due, told = ("\n".join(filter(None, (_text(item.get(key)) for key in keys)))
-                     for keys in (("due", "due_text"), ("action", "evidence")))
-        known = _known_quantities(case, rules) + _quantities((case.get("posted_at") or "")[:10], rules)
-        return _days(_quantities(due, rules)) - _days(known) or _invented_amounts(told, case, rules)
+                     for keys in (("due", "due_text"), ("action", "evidence", "condition")))
+        known = _request_days("\n".join([*_dated_sources(case), (case.get("posted_at") or "")[:10]]))
+        # A model may omit the year of a known date, but may not substitute another one.
+        known |= {(None, month, day) for _, month, day in known}
+        days = _request_days(due) | _request_days(told, prose=True)
+        return days - known or _invented_amounts(told, case, rules)
 
     claims = [about(item) for item in items]
     unplaced = [item for item, (ids, _) in zip(items, claims) if not ids]
