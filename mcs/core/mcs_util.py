@@ -150,6 +150,16 @@ _TRANSIENT_PROVIDER_READ = frozenset({
     "provider_file_changed", "provider_file_missing", "provider_snapshot_changed"})
 
 
+def provider_read_interrupted(error) -> bool:
+    """Positive evidence of a pending save or change during a read. A missing file alone is insufficient."""
+    if isinstance(error, ProviderSettingsUnreadable) and error.__cause__ is not None:
+        error = error.__cause__
+    if not isinstance(error, (ValueError, ProviderSettingsUnreadable)):
+        return False
+    reason = str(error)
+    return reason in _TRANSIENT_PROVIDER_READ and reason != "provider_file_missing"
+
+
 def _paid_routes_closed(common: dict) -> dict:
     """Common settings with every provider-owned paid route closed."""
     # The mark lets guards hold (not discard) work: this "off" is synthesized, not the owner's.
@@ -290,6 +300,11 @@ def load_config_marked(path: str = CONF_PATH) -> dict:
     except (OSError, ValueError, TypeError, RecursionError):
         return UnreadableConfig()
     return config if config is not None else UnreadableConfig()
+
+
+def config_unreadable() -> bool:
+    """Whether the settings file exists but cannot be read, which ``load_config`` hides behind an empty dict."""
+    return isinstance(load_config_marked(), UnreadableConfig)
 
 
 def env_value(key: str, paths=None, check_env: bool = True) -> str | None:
@@ -468,6 +483,13 @@ def payload_hash(value) -> str:
 def positive(value) -> bool:
     """A positive SQLite rowid-range int (bool excluded)."""
     return type(value) is int and 0 < value < 2**63
+
+
+def sql_trim_whitespace() -> str:
+    """Second argument to SQLite trim() when matching Python's str.strip()."""
+    return (' \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680'
+            '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
+            '\u2028\u2029\u202f\u205f\u3000')
 
 
 def valid_text(value, size, nullable=False):

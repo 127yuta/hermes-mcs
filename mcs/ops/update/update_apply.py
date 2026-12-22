@@ -6,7 +6,6 @@ import os
 import shlex
 import sys
 import time
-import uuid
 from contextlib import ExitStack
 from dataclasses import dataclass
 import mcs_runtime  # noqa: E402
@@ -18,6 +17,10 @@ import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
+import update_developers  # noqa: E402
+import update_reservation  # noqa: E402
+import update_homecare  # noqa: E402
+import local_backup  # noqa: E402
 import restore_evidence  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
 import notify_digest  # noqa: E402,F401 - restored digest card reissue
@@ -27,6 +30,7 @@ import extraction_progress  # noqa: E402,F401 - restored card presentation
 import present_discord  # noqa: E402,F401 - restored card presentation
 import present_slack  # noqa: E402,F401 - restored card presentation
 import present_lineworks  # noqa: E402,F401 - restored card presentation
+import llm_operation  # noqa: E402
 import local_llm  # noqa: E402,F401 - postcheck model/admission diagnostics
 import llm_admission  # noqa: E402,F401 - postcheck admission diagnostics
 import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
@@ -42,6 +46,7 @@ from update_execution import (
     _read_manifest_snapshot,
     _record_attempt,
     _run_post_merge,
+    approval_refused,
 )
 from update_lifecycle_context import (
     DATA,
@@ -52,6 +57,7 @@ from update_lifecycle_context import (
     T_FETCH,
     T_MERGE,
     UpdateError,
+    _POST_MERGE_LLM_FD,
     _POST_MERGE_UPDATE_FD,
     _PROVIDER_SETTINGS_ONLY,
     _TRANSIENT_BAIL,
@@ -67,6 +73,7 @@ from update_lifecycle_context import (
     _ensure_recovery_marker,
     _hold_after_interrupt,
     _legacy_entry,
+    _notify_or_defer,
     _pin_recovery_marker,
     _record_executed,
     _release_legacy_hold,
@@ -112,9 +119,8 @@ from update_restore import (
     _consent_hold,
     _hold_rollback_for_consent,
     _rollback_applying,
-    _rollback_backup_error,
-    _rollback_homecare_error,
-    _rollback_layout_error,
+    _recovery_tool_error,
+    _rollback_refusal,
     _rollback_tree,
 )
 from update_runtime_migration import (
@@ -127,6 +133,8 @@ from update_services import (
     quiesce,
     restart_agents,
     restart_services,
+    start_care_board,
+    take_care_board_failure,
 )
 
 
@@ -187,17 +195,32 @@ def _recover_first() -> int:
     return recover_interrupted()
 
 
+def _stop_before_change(state, command_id) -> int | None:
+    """Recheck the fresh journal under update.lock, before writing even the first stage."""
+    # Another check may have spent the receipt since we picked it. A second
+    # chat rollback would take the next entry and undo one more version.
+    if command_id and command_id in state.get("executed", {}):
+        return 0
+    if _restore_hold_active():
+        # No writer may join a pending restore's loss report.
+        print("DBの復元が承認待ちまたは未完了のため、更新・巻戻しを開始しません（変更はありません）。"
+              "復元を完了してから再実行してください。")
+        return 2
+    return None
+
+
 def apply(tag: str | None, sha: str | None, command_id: str | None,
           base_sha: str | None = None, reinstall: bool = False,
           install_args: tuple = (), *, candidate_sha: str | None = None,
-          confirm_human: bool = False, reason: str | None = None) -> int:
+          confirm_human: bool = False, reason: str | None = None, not_after: int | None = None) -> int:
+    """``not_after`` marks a care-board approval: it starts by then or never (see _claim_reservation)."""
     rc = _apply_validate_args(tag, sha, command_id, reinstall, install_args,
                               candidate_sha=candidate_sha, base_sha=base_sha,
                               confirm_human=confirm_human, reason=reason)
     if rc is not None:
         return rc
     return _call_legacy(_apply_pipeline, tag, sha, command_id, base_sha, reinstall, install_args,
-                        candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason)
+                        candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason, not_after=not_after)
 
 
 def _apply_pre_lock_checks(tag, sha, command_id, base_sha, reinstall,
@@ -221,7 +244,11 @@ def _apply_pre_lock_checks(tag, sha, command_id, base_sha, reinstall,
             return 2
         tag = "candidate:" + candidate_sha
         sha = candidate_sha
-    cfg = mcs_util.load_config()
+    try:
+        cfg = mcs_util.load_config()
+    except mcs_util.ProviderSettingsUnreadable:
+        print("提供元の設定を確認できないため、更新を開始しません。設定を確認してください。")
+        return 2
     expected_runtime = os.environ.get('MCS_UPDATE_RUNTIME_EXPECTED')
     if expected_runtime is not None and (
             expected_runtime != 'standalone' or cfg.get('runtime_mode') != expected_runtime):
@@ -248,7 +275,10 @@ def _apply_pre_lock_checks(tag, sha, command_id, base_sha, reinstall,
             if (expected_options is not None and not install_options_contract.valid(expected_options)) \
                     or current_options != (sorted(set(expected_options)) if expected_options is not None else None):
                 raise ValueError("install_options_changed")
-    except (OSError, ValueError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        if command_id and mcs_util.provider_read_interrupted(error):
+            print("提供元の設定が保存中か、保存が中断したため、更新を開始しません。")
+            return 2
         if reinstall or os.environ.get("MCS_UPDATE_OPTIONS_EXPECTED") is not None:
             print("導入設定が変更されたか確認できないため更新を開始しません。設定を確認してください。")
             return 1
@@ -260,7 +290,8 @@ def _apply_pre_lock_checks(tag, sha, command_id, base_sha, reinstall,
 def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
           base_sha: str | None = None, reinstall: bool = False,
           install_args: tuple = (), *, candidate_sha: str | None = None,
-          confirm_human: bool = False, reason: str | None = None, _release_cap=None) -> int:
+          confirm_human: bool = False, reason: str | None = None, not_after: int | None = None,
+          _release_cap=None) -> int:
     """The staged apply pipeline (④).
 
     Lock discipline: update.lock is acquired BEFORE the first journal
@@ -268,28 +299,38 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
     update_state.json is serialized and 'journal exists + lock free'
     reliably means the writer died. run.lock is taken second (after
     the long pre-checks) — run.lock holders (drainer ticks) never
-    block on update.lock, so no lock-order inversion exists. A verified
+    block on update.lock, so no lock-order inversion exists. The
+    model-operation lock sits between them, before the first journal
+    write: a comparison that holds it reads a settled journal. A verified
     release entry instead borrows its already-held gate/update/run locks."""
     run = _ApplyRun(tag, sha, command_id, base_sha, reinstall, install_args,
-                    candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason)
+                    candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason, not_after=not_after)
     lifetime = ExitStack()
     if settings_migration_receipt.pending(DATA):
         print('導入設定の移行結果を確認できません。保留記録と設定を保持し、担当者に確認してください。')
         return 2
-    if _release_cap is not None:
-        import release_apply_owner
-        run.release_owner = release_apply_owner
-        run.borrowed = release_apply_owner._claim_effect_entry(_release_cap,
-            arguments=(tag, sha, command_id, base_sha, reinstall, install_args, candidate_sha, confirm_human, reason),
-            runtime_home=HOME, repository=REPO, journal_path=STATE_PATH)
     try:
+        if _release_cap is not None:
+            import release_apply_owner
+            try:        # before the capability is claimed: a refusal must not use it up
+                run.llm_fd = llm_operation.hold_for_update()
+            except llm_operation.OperationRefused:
+                raise release_apply_owner.ReleaseApplyError('EFFECT_HOLD') from None
+            run.release_owner = release_apply_owner
+            run.borrowed = release_apply_owner._claim_effect_entry(_release_cap,
+                arguments=(tag, sha, command_id, base_sha, reinstall, install_args, candidate_sha, confirm_human, reason),
+                runtime_home=HOME, repository=REPO, journal_path=STATE_PATH)
         return run.execute(lifetime)
     finally:
         try:
             lifetime.close()
         finally:
-            if run.borrowed is not None:
-                run.release_owner._finish_effect_entry(run.borrowed)
+            try:
+                if run.borrowed is not None:
+                    run.release_owner._finish_effect_entry(run.borrowed)
+            finally:
+                if run.llm_fd is not None:
+                    os.close(run.llm_fd)
 
 
 @dataclass
@@ -307,7 +348,7 @@ class _ApplyRun:
     refusal and failure, rolling back a merged tree when one exists."""
 
     def __init__(self, tag, sha, command_id, base_sha, reinstall, install_args, *,
-                 candidate_sha, confirm_human, reason):
+                 candidate_sha, confirm_human, reason, not_after=None):
         self.tag = tag
         self.sha = sha
         self.command_id = command_id
@@ -317,6 +358,7 @@ class _ApplyRun:
         self.candidate_sha = candidate_sha
         self.confirm_human = confirm_human
         self.reason = reason                  # the human approval reason, not a bail reason
+        self.not_after = not_after
         self.release_owner = None
         self.borrowed = None
         self.candidate = False
@@ -328,6 +370,7 @@ class _ApplyRun:
         self.state = None
         self.run_fd = None
         self.upd_fd = None
+        self.llm_fd = None      # keeps model comparisons and switches out until this run is over
         self.before_args = {}
         self.quiesced = False
         self.rollback_failed = False
@@ -392,12 +435,20 @@ class _ApplyRun:
         self.base_sha = borrowed.spent['preconditions']['current_commit']
         self.tag = 'release:' + str(borrowed.reference['target_code_seq'])
 
+    def _wait_for_settings(self, error) -> bool:
+        """Only a chat approval before the first settings publication or tree change may wait."""
+        return bool(self.command_id and self.not_after is None and self.borrowed is None
+                    and mcs_util.provider_read_interrupted(error)
+                    and not self.state.get("applying") and not self.quiesced
+                    and {row["stage"] for row in self.state["stages"]}
+                    <= _PRE_CHANGE_STAGES | {"tag_checks", "backup", "lock"})
+
     def _run_steps(self) -> int:
         try:
             for step in (self._lock_update, self._local_checks, self._verify_target,
                          self._tag_checks, self._refuse_unsafe_source, self._backup,
-                         self._lock_run, self._locked_snapshot, self._exit_if_applied, self._journal_applying,
-                         self._quiesce, self._merge, self._post_merge):
+                         self._lock_run, self._claim_reservation, self._locked_snapshot, self._exit_if_applied, self._journal_applying,
+                         self._quiesce, self._copy_homecare, self._merge, self._post_merge):
                 rc = step()
                 if rc is not None or self.delegated:
                     return rc
@@ -407,6 +458,8 @@ class _ApplyRun:
                 raise
             if self.borrowed is not None and isinstance(e, self.release_owner.ReleaseApplyError):
                 return self.bail(e.code)
+            if self._wait_for_settings(e):
+                return self.bail(update_developers.UNVERIFIED)
             if isinstance(e, UpdateError):
                 return self.bail(str(e))
             return self.bail(f"unexpected:{type(e).__name__}")
@@ -417,11 +470,12 @@ class _ApplyRun:
             raise
         finally:
             if self.homecare_copy is not None and not self.tree_may_change:
-                import local_backup
-                local_backup.discard_homecare_preupdate(self.homecare_copy)
+                local_backup.discard_homecare_preupdate(self.homecare_copy["path"])
             if self.quiesced and not self.consent_hold and not self.rollback_failed \
                     and (not self.interrupted or self.terminal):
                 _remove_marker()
+            if self.quiesced and not self.interrupted:
+                start_care_board()      # a hold keeps the collection stopped, never the people's records
             if self.borrowed is None:
                 for fd in (self.run_fd, self.upd_fd):
                     if fd is not None:
@@ -451,10 +505,14 @@ class _ApplyRun:
             # _rollback_tree it unlocked, then overwrite it
             self.delegated = True
             return _recover_first()
-        if _restore_hold_active():
-            # Same restore gate as plan and recover: writes now would join its loss report.
-            print("DBの復元が承認待ちまたは未完了のため、更新を開始しません（変更はありません）。"
-                  "復元を完了してから再実行してください。")
+        if (rc := _stop_before_change(self.state, self.command_id)) is not None:
+            return rc
+        try:
+            self.llm_fd = llm_operation.hold_for_update()
+        except llm_operation.OperationRefused as refusal:
+            if self.command_id:
+                return self.bail(str(refusal))      # one approval, one attempt: it must not start another day
+            print("この更新は開始していません（変更はありません）。", refusal)
             return 2
         return None
 
@@ -522,6 +580,15 @@ class _ApplyRun:
             # The live factory binds actual TTY change consent to this exact Core, including its schema.
         return None
 
+    def _needs_provider_migration(self):
+        """Use the same refusal before backup and under run.lock."""
+        try:
+            return _provider_migration_needed()
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError) as error:
+            if self._wait_for_settings(error):
+                raise UpdateError(update_developers.UNVERIFIED) from None
+            raise UpdateError("provider_settings_unverified") from None
+
     def _refuse_unsafe_source(self):
         if self.borrowed is not None and _release_migration_probe(self.borrowed.prequiesce_deadline) != 'none':
             return self.bail('settings_migration_requires_manual_update')
@@ -529,10 +596,7 @@ class _ApplyRun:
         # Both refusals run before the backup and the settings migration so
         # their "nothing changed" text holds; an already-applied target exits below.
         if self.borrowed is None and _head_sha() != self.sha:
-            try:
-                bridge_needed = _provider_migration_needed()
-            except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
-                return self.bail("provider_settings_unverified")
+            bridge_needed = self._needs_provider_migration()
             # Check the migration source before stopping writers, using the
             # same evidence required of the post-merge child.
             if bridge_needed and not _provider_bridge_verified(_head_sha(), self.sha):
@@ -548,7 +612,6 @@ class _ApplyRun:
 
     def _backup(self):
         journal(self.state, "backup")
-        import local_backup
         try:
             self.bpath = local_backup.preupdate_backup(LEDGER, **self.before_args)
         except local_backup.MaintenanceError as e:
@@ -564,7 +627,10 @@ class _ApplyRun:
         # re-verify inside the locks (TOCTOU on state + tree, S11/S20)
         if not _tree_clean(**self.before_args):
             return self.bail("tree_dirty_after_lock")
-        if self.base_sha and _head_sha(**self.before_args) != self.base_sha:
+        head = _head_sha(**self.before_args)
+        if self.base_sha and head != self.base_sha:
+            if self.borrowed is None and head == self.sha:
+                return self._exit_if_applied()      # somebody applied this very version since the approval
             return self.bail("base_sha_mismatch: 承認時点と HEAD が異なる"
                              " — 要再レビュー")
         if self.borrowed is None:
@@ -574,21 +640,24 @@ class _ApplyRun:
                 return self.bail('runtime_mode_changed')
         return None
 
+    def _claim_reservation(self):
+        """Last look at a care-board approval. Commands are taken in under run.lock, which this
+        run holds from here on, so no cancellation can arrive between this answer and the change.
+        Every approval, also one from a chat, needs its approver to be registered still."""
+        if self.not_after is not None and update_reservation.cancelled(LEDGER, self.command_id):
+            self.state["stages"] = []
+            _record_executed(self.state, self.command_id, "cancelled")
+            journal_store.save_state(STATE_PATH, self.state)
+            print("予約が取り消されたため、この更新は開始していません。")
+            return 0
+        refused = approval_refused(self.command_id)
+        if refused:
+            return self.bail(refused)
+        if self.not_after is not None and time.time() > self.not_after:
+            return self.bail("reservation_expired")
+        return None
+
     def _locked_snapshot(self):
-        # Daily maintenance also owns run.lock. It must not prune new files
-        # with a list of retained snapshots taken before this copy existed.
-        import local_backup
-        # Restoring the home-care records stays manual. After a rollback the
-        # older code refuses a database the new version migrated; this is its
-        # copy, with its own room check. A re-run that will exit as already
-        # applied makes none, so it neither needs that room nor rotates the
-        # copies that still predate the real update.
-        if _head_sha(**self.before_args) != self.sha and not (
-                self.command_id and self.state.get("executed", {}).get(self.command_id)):
-            try:
-                self.homecare_copy = local_backup.preupdate_homecare_backup(**self.before_args)
-            except local_backup.MaintenanceError as e:
-                return self.bail(f"homecare_{e}")
         self.snap = _read_manifest_snapshot(**self.before_args)
         self.state["baseline_check"] = _baseline_check(self.cfg, **self.before_args)
         journal_store.save_state(STATE_PATH, self.state)
@@ -614,7 +683,9 @@ class _ApplyRun:
             self.options_base, self.options_before_merge = _install_options_snapshot()
             if receipt is not None:
                 receipt.finish()
-        except (update_migrations.MigrationError, OSError, ValueError, TypeError, RecursionError):
+        except (update_migrations.MigrationError, OSError, ValueError, TypeError, RecursionError) as error:
+            if receipt is None and self._wait_for_settings(error):
+                return self.bail(update_developers.UNVERIFIED)
             if receipt is not None:
                 try:
                     receipt._parent()
@@ -637,17 +708,10 @@ class _ApplyRun:
                 _record_executed(self.state, self.command_id, "already_applied")
             journal_store.save_state(STATE_PATH, self.state)
             return 0
-        if self.command_id and self.state.get("executed", {}).get(self.command_id):
-            self.state["stages"] = []
-            journal_store.save_state(STATE_PATH, self.state)
-            return 0
         return None
 
     def _journal_applying(self):
-        try:
-            self.provider_migration_needed = _provider_migration_needed()  # re-read under run.lock
-        except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
-            return self.bail("provider_settings_unverified")
+        self.provider_migration_needed = self._needs_provider_migration()  # re-read under run.lock
         borrowed = self.borrowed
         plugin_target = (self.target_ref if borrowed is not None
                          else self.candidate_sha if self.candidate else self.tag)
@@ -682,6 +746,17 @@ class _ApplyRun:
         quiesce()
         return None
 
+    def _copy_homecare(self):
+        """The home-care ledger as the previous version leaves it: taken after everything that writes
+        it has stopped, so a rollback that needs it loses nothing entered before the update."""
+        try:
+            self.homecare_copy = update_homecare.take_copy()
+        except local_backup.MaintenanceError as e:
+            return self.bail(f"homecare_{e}")
+        self.state["applying"]["homecare_backup"] = self.homecare_copy
+        journal_store.save_state(STATE_PATH, self.state)
+        return None
+
     def _merge(self):
         if self.borrowed is not None:
             self.release_owner._check_git_metadata(REPO, deadline=time.monotonic() + 10)
@@ -704,9 +779,11 @@ class _ApplyRun:
         journal(self.state, "post_merge")
         if self.borrowed is None:
             token = _POST_MERGE_UPDATE_FD.set(self.upd_fd)
+            llm_token = _POST_MERGE_LLM_FD.set(self.llm_fd)
             try:
                 _run_post_merge(self.sha, run_lock_fd=self.run_fd)
             finally:
+                _POST_MERGE_LLM_FD.reset(llm_token)
                 _POST_MERGE_UPDATE_FD.reset(token)
             if self.provider_migration_needed:
                 if _provider_migration_needed():
@@ -724,7 +801,6 @@ class _ApplyRun:
     def _record_success(self) -> int:
         self.state = _apply_record_success(self.tag, self.command_id)
         self.terminal = True
-        import local_backup
         if self.homecare_copy is not None:
             local_backup.rotate_homecare_preupdate()
         try:
@@ -761,7 +837,8 @@ class _ApplyRun:
         unreachable = (any(reason == code or reason.startswith(code + ":") or reason.startswith(code + " ")
                            for code in _NETWORK_BAIL)
                        and set(stages) <= _PRE_CHANGE_STAGES)
-        transient = reason.split(":")[0] in _TRANSIENT_BAIL or unreachable
+        # A care-board approval is for one time: it ends here instead of waiting for another day.
+        transient = self.not_after is None and (reason.split(":")[0] in _TRANSIENT_BAIL or unreachable)
         merged = "merge" in stages or "post_merge" in stages
         if merged and self.state.get("applying"):
             stop, rc = self._undo_merged(abort)
@@ -919,7 +996,7 @@ class _ApplyRun:
                 self.consent_hold = True
             _freeze_schema_rollback(self.state, entry)
             expected_rollback = dict(self.state["applying"])
-            _rollback_tree(entry, lambda report: _consent_hold(
+            records = _rollback_tree(entry, lambda report: _consent_hold(
                 _fresh_rollback_state(expected_rollback)[0],
                 RestoreConsentPending(report), entry["backup_path"]),
                 **({"expected_rollback": expected_rollback} if schema_hold else {}))
@@ -927,7 +1004,7 @@ class _ApplyRun:
                 self.state, _current = _fresh_rollback_state(expected_rollback)
             self.consent_hold = False
             self.state.pop("restore_consent", None)
-            abort.reason += " (rolled back)"
+            abort.reason += " (rolled back)" + (f"。{records}" if records else "")
         except RestoreConsentPending as e:
             # the post-merge child may already have restarted the
             # drainers (and removed the marker) — hold exactly like
@@ -983,6 +1060,8 @@ class _ApplyRun:
             # keep remnants when the rollback itself failed — recovery
             # must still be able to see and escalate the wedged state
             state["applying"] = None
+        else:
+            update_homecare.keep_set_aside(state)       # the failed rollback may have journaled a place
         save_error = None
         if self.quiesced and not self.rollback_failed:
             # The update is unfinished until the drainers are restarted: save the journal with
@@ -999,6 +1078,7 @@ class _ApplyRun:
                 save_error = error
                 self.abort_error = error
         problems = restart_agents() if self.quiesced and not self.rollback_failed else []
+        board_down = take_care_board_failure(problems)
         if save_error is not None:
             raise save_error
         if problems:
@@ -1014,9 +1094,8 @@ class _ApplyRun:
             state["stages"] = []
             journal_store.save_state(STATE_PATH, state)
             self.terminal = True
-            print("origin に接続できないため、この更新は開始していません。承認は保留のまま、次の確認で再試行します。"
-                  if unreachable else
-                  "実行ロックを取得できないため、この更新は開始していません。承認は保留のまま、次の確認で再試行します。")
+            why = "origin に接続できないため" if unreachable else _TRANSIENT_BAIL[abort.reason.split(":")[0]]
+            print(f"{why}、この更新は開始していません。承認は保留のまま、次の確認で再試行します。")
             return 2
         if self.command_id:
             _record_executed(state, self.command_id, "failed", abort.reason)
@@ -1031,23 +1110,55 @@ class _ApplyRun:
             return 1
         if self.quiesced and not self.rollback_failed:
             _remove_marker()
-        text = f"[MCS] 更新 {self.tag or ''} を中止しました: {abort.reason}"
-        notice_id = uuid.uuid4().hex
-        if not _enqueue_notice(text, use_run_lock=self.run_fd is None,
-                               notice_code="aborted", tag=self.tag, notice_id=notice_id) \
-                and self.run_fd is None:
-            # A tick held run.lock and the receipt is already consumed:
-            # keep the notice for the next daily check to send.
-            state["pending_notices"] = [*(state.get("pending_notices") or []),
-                                        {"text": text, "notice_code": "aborted", "tag": self.tag,
-                                         "notice_id": notice_id}][-10:]
+        text = f"[MCS] 更新 {self.tag or ''} を中止しました: {abort.reason}{board_down}"
+        if _notify_or_defer(_enqueue_notice, state, text, notice_code="aborted", tag=self.tag,
+                            use_run_lock=self.run_fd is None):
             journal_store.save_state(STATE_PATH, state)
         return 1
 
 
+def _homecare_loss_text(lost) -> str:
+    """What the person must agree to before the home-care records go back. Counts and times only."""
+    span = "〜".join(time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) for at in (lost["since"], lost["until"]) if at)
+    return ("homecare_loss_not_accepted: 在宅台帳も更新前のコピーに戻すため、更新後の操作"
+            f"{lost['events']}件{f'（{span}）' if span else ''}が失われます（始めるまでに入力した分も含みます）。戻す直前の台帳は別に残します。"
+            "了承したうえで続けるときは、Macの端末で mcs update rollback --accept-homecare-loss を実行してください")
+
+
+def _retire_auto_mode() -> None:
+    """A stored ``auto`` only notifies here, but an older version would install the next release by itself."""
+    cfg = mcs_util.load_config()
+    if not isinstance(cfg.get("update"), dict) or cfg["update"].get("mode") != "auto":
+        return
+    import config_edit
+    try:
+        _cfg, errors = config_edit.apply({"update.mode": "notify"}, expected=cfg, origin="settings")
+    except (OSError, ValueError, RuntimeError, mcs_util.ProviderSettingsUnreadable) as error:
+        raise UpdateError("auto_mode_not_retired") from error
+    if errors:
+        raise UpdateError("auto_mode_not_retired")
+
+
+def _refuse_rollback(state, tag, command_id, refusal) -> int:
+    """Nothing was stopped. An approval ends here, so the way back never starts on another day."""
+    if command_id:
+        _record_executed(state, command_id, "rollback_failed", str(refusal))
+        journal_store.save_state(STATE_PATH, state)
+        text = f"[MCS] 更新 {tag or ''} を元に戻す操作を開始しませんでした: {refusal}"
+        if _notify_or_defer(_enqueue_notice, state, text, notice_code="rollback_failed", tag=tag, use_run_lock=True):
+            journal_store.save_state(STATE_PATH, state)
+    print("元の版へ戻す操作は開始していません（変更はありません）。", refusal)
+    return 2
+
+
 @_legacy_entry
-def rollback(command_id: str | None = None) -> int:
+def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_homecare_loss: bool = False) -> int:
     """Restore the latest applied entry's prev_sha (⑤).
+
+    ``undo`` is a care-board approval of one exact update: anything else as the
+    latest entry, or a passed window, refuses before anything stops.
+    ``accept_homecare_loss`` (an undo carries its own) agrees to give up what was entered
+    into the home-care records since the update, when going back needs the copy from before it.
 
     Journaled exactly like apply(): a crash after quiesce must still be
     recoverable, so a rollback-shaped `applying` record is written
@@ -1064,7 +1175,7 @@ def rollback(command_id: str | None = None) -> int:
     if upd_fd is None:
         print("別の更新処理が動いています。完了するまで待ってから再実行してください")
         return 2
-    run_fd = None
+    run_fd = llm_fd = None
     quiesced = False
     consent_hold = False
     interrupted = False   # as in apply(): an interrupted rollback journal keeps its marker
@@ -1079,6 +1190,8 @@ def rollback(command_id: str | None = None) -> int:
             os.close(upd_fd)
             upd_fd = None
             return _recover_first()
+        if (rc := _stop_before_change(state, command_id)) is not None:
+            return rc
         applied = state.get("applied") or []
         entry = applied[-1] if applied else None
         if not entry or not entry.get("prev_sha"):
@@ -1087,24 +1200,62 @@ def rollback(command_id: str | None = None) -> int:
                 journal_store.save_state(STATE_PATH, state)
             print("元に戻す更新はありません（nothing_to_rollback）")
             return 0
+        try:
+            llm_fd = llm_operation.hold_for_update()
+        except llm_operation.OperationRefused as refusal:
+            return _refuse_rollback(state, entry.get("tag"), command_id, refusal)
         run_fd = _acquire_run_lock_wait()
         if run_fd is None:
             print("実行ロックを取得できないため、巻戻しは開始していません。承認は保留のまま、次の確認で再試行します。")
             return 2                    # transient — receipt stays
         prev = entry["prev_sha"]
+        if undo is not None and update_reservation.cancelled(LEDGER, command_id):
+            _record_executed(state, command_id, "cancelled")
+            journal_store.save_state(STATE_PATH, state)
+            print("取り消されたため、元の版へ戻す操作は開始していません。")
+            return 0
         try:
+            if undo is not None:
+                if (undo["base_sha"], undo["target_sha"]) != update_reservation.undone_from(state) \
+                        or _head_sha() != undo["base_sha"]:
+                    raise UpdateError("undo_target_changed")
+                if time.time() > undo["not_after"]:
+                    raise UpdateError("reservation_expired")
+                if entry.get("schema_bump"):    # restoring the ledger needs its own approval
+                    raise UpdateError("undo_needs_terminal")
             if not _tree_clean():
                 raise UpdateError("tree_dirty_before_rollback")
-            _provider_rollback_preflight(prev)
+            try:
+                _provider_rollback_preflight(prev)
+            except ProviderRollbackUnverified as error:
+                if not (error.changing and command_id and undo is None):
+                    raise
+                refused = update_developers.UNVERIFIED
+            else:
+                refused = approval_refused(command_id)
+            if refused in _TRANSIENT_BAIL and undo is None:
+                print(f"{_TRANSIENT_BAIL[refused]}、巻戻しは開始していません。承認は保留のまま、次の確認で再試行します。")
+                return 2                # transient — receipt stays
+            if refused:
+                raise UpdateError(refused)
             # an unusable backup aborts before the journal: nothing runs
-            err = (_rollback_backup_error(entry) or _rollback_layout_error(entry)
-                   or _rollback_homecare_error(entry)
-                   or _standalone_sdk_rollback_error(entry, mcs_util.load_config()))
+            homecare = update_homecare.plan_restore(entry)
+            err = _rollback_refusal(entry) or homecare["error"] or (
+                _recovery_tool_error() if homecare["needed"] else None)
             if err:
                 raise UpdateError(err)
+            if homecare["needed"] and not (undo["homecare_loss"] if undo is not None else accept_homecare_loss):
+                if command_id is None:      # a person at the terminal: tell them and wait for their answer
+                    print(_homecare_loss_text(homecare["lost"]))
+                    return 2
+                raise UpdateError(_homecare_loss_text(homecare["lost"]))
+            if homecare["needed"]:
+                entry = {**entry, "homecare_loss": homecare["lost"]["events"]}      # so far; counted again once all has stopped
             try:
                 _check_runtime_restore(entry)
             except UpdateError as e:
+                if undo is not None:            # one approval, one attempt: it ends here with its reason
+                    raise
                 # The receipt stays so the rollback can run once the checkout is
                 # fixed; the approver hears about the hold once per condition (IA-090).
                 key = _alert_key({"applying": {"rollback_of": entry.get("sha"), "command_id": command_id}},
@@ -1122,6 +1273,7 @@ def rollback(command_id: str | None = None) -> int:
             if foreign:
                 raise UpdateError("local changes outside update: "
                                   + ",".join(foreign)[:160])
+            _retire_auto_mode()
             # crash-visible journal BEFORE quiesce (H4): recover can
             # converge the tree toward prev even if we die mid-reset
             state["applying"] = _rollback_applying(
@@ -1131,16 +1283,21 @@ def rollback(command_id: str | None = None) -> int:
             quiesced = True
             quiesce()
             schema_hold = bool(entry.get("schema_bump") and entry.get("backup_path"))
-            if schema_hold:
-                consent_hold = True
             rb_error = None
             try:
+                if homecare["needed"]:
+                    # The care board stopped last, and the person agreed to all entered until then.
+                    entry["homecare_loss"] = state["applying"]["homecare_loss"] = update_homecare.count_loss(entry)
+                    journal_store.save_state(STATE_PATH, state)
+                if schema_hold:
+                    consent_hold = True
                 _freeze_schema_rollback(state, entry)
                 expected_rollback = dict(state["applying"])
-                _rollback_tree(entry, lambda report: _consent_hold(
+                records = _rollback_tree(entry, lambda report: _consent_hold(
                     _fresh_rollback_state(expected_rollback)[0],
                     RestoreConsentPending(report), entry["backup_path"]),
-                    **({"expected_rollback": expected_rollback} if schema_hold else {}))
+                    **({"expected_rollback": expected_rollback} if schema_hold else {}),
+                    **({"homecare_required": True} if homecare["needed"] else {}))
                 if schema_hold:
                     state, _current = _fresh_rollback_state(expected_rollback)
                 _provider_rollback_preflight(_PROVIDER_SETTINGS_ONLY)
@@ -1185,6 +1342,8 @@ def rollback(command_id: str | None = None) -> int:
             # restart ALWAYS runs after quiesce — a failed rollback
             # must never leave drainers down (H4)
             problems = restart_agents()
+            # The program and its records went back: a care board that did not start is told, not a failure.
+            board_down = "" if rb_error else take_care_board_failure(problems)
             _remove_marker()
             quiesced = False
             if rb_error or problems:
@@ -1207,7 +1366,9 @@ def rollback(command_id: str | None = None) -> int:
             journal_open = False
             # gateway restart AFTER the durable save (self-deadlock)
             _enqueue_notice(f"[MCS] ロールバックしました: "
-                            f"{entry.get('tag')} → {prev[:12]}", notice_code="rolled_back")
+                            f"{entry.get('tag')} → {prev[:12]}" + (f"\n{records}" if records else "")
+                            + board_down,
+                            notice_code="rolled_back")
             restart_services(mcs_util.load_config(), entry.get("plugin_changed"), notice_handoff=True)
             return 0
         except Exception as e:
@@ -1227,6 +1388,9 @@ def rollback(command_id: str | None = None) -> int:
             # consume the receipt — the attempt genuinely ran and the
             # human must see a result, not an infinite retry
             if command_id:
+                if journal_open:            # the rollback journaled where the records are: keep that
+                    fresh = journal_store.load_state(STATE_PATH)
+                    state = state if fresh.get("_corrupt") else fresh
                 _record_executed(state, command_id, "rollback_failed", str(e))
                 journal_store.save_state(STATE_PATH, state)
             journal_open = False   # escalate-like contract: the applying record stays, the hold is released
@@ -1244,6 +1408,8 @@ def rollback(command_id: str | None = None) -> int:
         # writers/senders frozen until the bound approval arrives
         if quiesced and not consent_hold and not interrupted:
             _remove_marker()
-        for fd in (run_fd, upd_fd):
+        if quiesced and not interrupted:
+            start_care_board()          # a hold keeps the collection stopped, never the people's records
+        for fd in (run_fd, llm_fd, upd_fd):
             if fd is not None:
                 os.close(fd)

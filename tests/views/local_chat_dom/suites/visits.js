@@ -3,7 +3,7 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {Element, StubEvent, document, sandbox, realApi, content, find, button, pharmacyLoaded, settle, reply
 } = require("../runtime");
-const {direct, collected} = require("../registry");
+const {direct, collected, whenPharmacy} = require("../registry");
 
 async function checkBulkLinkReview() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
@@ -1277,9 +1277,456 @@ async function checkDayScheduleAndOutput() {
   sandbox.api = realApi;
 }
 
+// ---------- Leaving the page while the route panel is open (visit_route.js and pharmacy_routes.js) ----------
+// Its own visibility listeners keep the rest of the page out of the round trip.
+async function withRoutePanel(date, answers, check) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {hcPost: sandbox.hcPost, visitDrawing: sandbox.visitDrawing, reviewAction: sandbox.reviewAction,
+    changeScheduleDay: sandbox.changeScheduleDay, MutationObserver: sandbox.MutationObserver, addEventListener: sandbox.addEventListener,
+    removeEventListener: sandbox.removeEventListener};
+  let leave = null;
+  const {addEventListener, removeEventListener, hidden, activeElement} = document;
+  const watchers = new Set(), requests = [], pens = {open: 0};
+  const target = {key: "f-12", facility: true, name: "合成施設", status: "missing", position: null};
+  const turn = async away => {
+    document.hidden = away;
+    for (const watcher of [...watchers]) watcher();
+    await settle();
+  };
+  try {
+    document.addEventListener = (type, fn) => {if (type === "visibilitychange") watchers.add(fn);};
+    document.removeEventListener = (type, fn) => {watchers.delete(fn);};
+    document.hidden = false;
+    sandbox.addEventListener = (type, fn) => {if (type === "pagehide") leave = fn;};
+    sandbox.removeEventListener = () => {};
+    Element.prototype.reportValidity = () => true;
+    sandbox.MutationObserver = class {observe() {} disconnect() {}};
+    Object.assign(home, {enabled: true, routes: true, visitMap: true, actor: 2, scope: "all", csrf: "synthetic",
+      staff: [{staff_id: 2, name: "合成 担当", qualifications: ["pharmacy.pharmacist"], active: true}],
+      meta: {...home.meta, visit_kinds: {"pharmacy.home_visit": "訪問"}, meeting_kinds: {"core.care_team": "会議"}}});
+    sandbox.visitDrawing = () => {pens.open++; return {draw() {}, edit() {}, clear() {pens.open--;}};};
+    sandbox.hcPost = async (op, params) => {
+      requests.push([op, params]);
+      if (answers[op]) return answers[op](params);
+      if (op === "route.map") return {state: "manual", map_version: "m1", items: [{...target, visits: 1, people: 1}]};
+      if (op === "route.location") return {...target, version: "seen", address: "合成の住所", members: [], candidates: [],
+        staff: [], can_edit: true, position: null};
+      throw new Error(op);
+    };
+    const {panel} = run("routeCard")(date), select = panel.querySelector("select");
+    panel.open = true;
+    await panel.ontoggle();
+    select.value = "2";
+    await select.listeners.change();
+    await check({home, panel, requests, turn, pens, body: panel.children[2], notice: panel.children[1], leave: () => leave()});
+  } finally {
+    Object.assign(document, {addEventListener, removeEventListener, hidden, activeElement});
+    delete Element.prototype.reportValidity;
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+    for (const name of ["MutationObserver", "addEventListener", "removeEventListener"]) if (!saved[name]) delete sandbox[name];
+  }
+}
+
+async function checkRouteKeepsInputsWhileAway() {
+  const choices = [21, 22].map(id => ({id, patient_id: id, patient_name: "合成候補" + id, service_seconds: 1200}));
+  let answerPlan = null, answerSave = null, refusePlan = null;
+  const plan = {stops: [], mode: "manual", choices, version: "v1", unscheduled: [], unlocated: []};
+  await withRoutePanel("2099-04-01", {
+    "route.plan": () => refusePlan ? Promise.reject(Object.assign(new Error("合成の失敗"), {code: refusePlan})) : answerPlan ? new Promise(resolve => answerPlan.push(resolve)) : plan,
+    "route.location.save": () => new Promise(resolve => {answerSave = resolve;}),
+  }, async ({home, panel, requests, turn, pens, body, notice}) => {
+    const form = panel.querySelector(".route-form"), result = panel.querySelector(".route-result");
+    const maps = () => requests.filter(([op]) => op === "route.map").length;
+    // Nothing typed: the map is simply read again.
+    let reads = maps();
+    await turn(true);
+    assert.equal(body.hidden, true, "nothing in the panel names a patient while the page is away");
+    assert.equal(pens.open, 0);
+    await turn(false);
+    assert.equal(body.hidden, false);
+    assert.equal(maps(), reads + 1);
+    assert.equal(pens.open, 1);
+    assert.match(content(panel.querySelector(".route-standard")), /画面を離れたため、地図と試算を消しました/);
+
+    await form.onsubmit({preventDefault() {}});
+    const times = () => panel.querySelector(".route-order").querySelectorAll("input");
+    assert.equal(times().length, 3);
+    times().forEach((input, i) => {input.value = String(10 + i); input.valueAsNumber = 10 + i; input.oninput();});
+    await panel.querySelector(".map-target").onclick();
+    const place = panel.querySelector(".map-place-form"), [lon, lat] = place.querySelectorAll("input");
+    Object.assign(lon, {value: "135.5", valueAsNumber: 135.5}); Object.assign(lat, {value: "34.5", valueAsNumber: 34.5});
+    const kept = times();
+    reads = maps();
+    await turn(true);
+    assert.equal(panel.open, true);
+    assert.equal(body.hidden, true);
+    assert.equal(pens.open, 0);
+    assert.equal(panel.querySelectorAll(".map-target").length, 0);
+    assert.equal(content(result).trim(), "");
+    await turn(false);
+    assert.equal(body.hidden, false);
+    assert.equal(notice.role, "status");
+    assert.match(content(notice), /画面を離れたため、地図と試算を消しました。入力は残っています。.*更新.*再計算/);
+    assert.equal(maps(), reads, "a return never rebuilds the inputs by itself");
+    await panel.querySelector(".map-tools").querySelectorAll("button").find(b => content(b) === "更新").onclick();
+    assert.equal(maps(), reads + 1);
+    assert.equal(pens.open, 1);
+    assert.deepEqual(times().map(input => input.value), ["10", "11", "12"]);
+    assert.ok(times().every((input, i) => input === kept[i]));
+    assert.equal(panel.querySelector(".map-place-form"), place);
+    assert.deepEqual([lon.value, lat.value], ["135.5", "34.5"]);
+
+    // A calculation overtaken by the absence leaves no pending text and no locked editor.
+    const order = panel.querySelector(".route-order-box").parentNode;
+    const recalculate = () => panel.querySelector(".route-order-box").querySelector(".button-primary");
+    const submit = () => panel.querySelector(".route-order-box").querySelector("form").onsubmit({preventDefault() {}});
+    answerPlan = [];
+    const lost = submit();
+    assert.equal(order.inert, true);
+    await turn(true);
+    answerPlan.pop()(plan);
+    await lost;
+    await turn(false);
+    assert.equal(order.inert, false);
+    assert.doesNotMatch(content(result), /確認しています/);
+    assert.ok(times().every((input, i) => input === kept[i]));
+
+    // Recalculating rebuilds the editor. The keyboard lands on the new button, unless the reader has moved.
+    const first = recalculate();
+    first.focus();
+    let pending = submit();
+    answerPlan.pop()(plan);
+    await pending;
+    assert.notEqual(recalculate(), first);
+    assert.equal(document.activeElement, recalculate());
+    times().forEach(input => {input.valueAsNumber = 5;});
+    pending = submit();
+    lon.focus();
+    answerPlan.pop()(plan);
+    await pending;
+    assert.equal(document.activeElement, lon);
+
+    // An open confirmation survives the round trip, and an answer that arrives while away is reported on return.
+    let decide;
+    sandbox.reviewAction = () => new Promise(resolve => {decide = resolve;});
+    const saving = place.onsubmit({preventDefault() {}});
+    await turn(true); await turn(false);
+    decide(true);
+    await settle();
+    assert.equal(requests.at(-1)[0], "route.location.save");
+    await turn(true);
+    answerSave({ok: true});
+    await settle();
+    assert.equal(requests.at(-1)[0], "route.location.save");
+    await turn(false);
+    await saving;
+    assert.match(content(panel.querySelector(".route-standard")), /位置を登録しました/);
+
+    // Another operator finds nothing of the previous one.
+    answerPlan = null;
+    await form.onsubmit({preventDefault() {}});
+    assert.ok(panel.querySelector(".route-order-box"));
+
+    // A trial changes nothing, so a lost or failed answer keeps the typed minutes and the map for another try.
+    const typed = times();
+    typed.forEach(input => {input.valueAsNumber = 7;});
+    reads = maps();
+    for (const code of ["outcome_unknown", "synthetic_failure"]) {
+      refusePlan = code;
+      await submit();
+      assert.ok(times().length && times().every((input, i) => input === typed[i] && input.valueAsNumber === 7));
+      assert.equal(pens.open, 1);
+      assert.equal(form.querySelector(".button-primary").disabled, false);
+      assert.match(content(result), code === "outcome_unknown" ? /計算結果を受け取れませんでした。もう一度計算してください/ : /合成の失敗/);
+    }
+    assert.equal(maps(), reads);
+    refusePlan = "version_conflict";
+    await submit();
+    assert.equal(panel.querySelector(".route-order-box"), null, "places that changed are never recalculated from old inputs");
+    assert.equal(pens.open, 0);
+    refusePlan = null;
+    await panel.ontoggle();
+    await form.onsubmit({preventDefault() {}});
+    assert.ok(panel.querySelector(".route-order-box"));
+    await turn(true);
+    home.actor = 99;
+    await turn(false);
+    assert.equal(panel.open, false);
+    assert.equal(panel.querySelector(".route-order-box"), null);
+    assert.equal(panel.querySelectorAll(".map-target").length, 0);
+  });
+}
+
+async function checkSuggestionKeepsInputsWhileAway() {
+  const date = "2099-04-02", row = {patient_id: 5, patient_name: "合成患者", visit_id: 12, kind: "pharmacy.home_visit"};
+  let answerPlan = null, moved = 0;
+  const plan = {date, staff_id: 2, mode: "estimate", placed: 1, stops: [], choices: [{id: 12, ...row, service_seconds: 1200}],
+    changes: [{...row, before: "10:00", after: "10:30", assigned: true}], unscheduled: [], unlocated: [], excluded: [],
+    map: {items: []}, can_apply: true, review: "r1", as_of: "08:50", departure: "09:00", return_at: "12:00"};
+  await withRoutePanel(date, {
+    "route.candidates": params => ({date: params.date, staff_id: 2, activities: ["pharmacy.task.collection"], history: [],
+      commitments: [], items: [], missing: [], unassigned: [row]}),
+    "route.suggest": () => answerPlan ? new Promise(resolve => {answerPlan = resolve;}) : plan,
+    "route.apply": () => ({ok: true, count: 1, batch_id: 3}),
+    "route.location.save": () => ({ok: true}),
+  }, async ({panel, requests, turn, pens, body, notice, leave}) => {
+    sandbox.changeScheduleDay = async () => {moved++;};
+    panel.querySelector(".route-tabs").querySelectorAll("button")[1].onclick();
+    const criteria = panel.querySelector(".suggest-criteria");
+    for (const input of criteria.querySelectorAll("input").filter(i => i.type === "number")) input.valueAsNumber = Number(input.value);
+    await criteria.onchange();
+    const form = panel.querySelector(".suggest-form"), meeting = panel.querySelector(".day-conference");
+    const place = meeting.querySelectorAll("input").find(input => input.maxLength === 100);
+    place.value = "合成の会議室";
+    const make = form.querySelectorAll("button").find(b => content(b) === "ルートを提案");
+    const propose = () => form.onsubmit({preventDefault() {}});
+    const apply = () => button(panel.querySelector(".suggest-confirm"), "変更を確認して反映");
+    await propose();
+    assert.ok(apply());
+    const order = panel.querySelector(".route-order-box");
+    await turn(true);
+    assert.equal(body.hidden, true);
+    assert.equal(pens.open, 0);
+    assert.equal(panel.querySelector(".suggest-confirm"), null);
+    await turn(false);
+    assert.equal(body.hidden, false);
+    assert.match(content(notice), /入力は残っています。ルートを再計算してください/);
+    assert.equal(panel.querySelector(".suggest-form"), form);
+    assert.equal(panel.querySelector(".day-conference"), meeting);
+    assert.equal(place.value, "合成の会議室");
+    assert.equal(panel.querySelector(".route-order-box"), order);
+
+    answerPlan = true;
+    const lost = propose(), late = answerPlan;
+    assert.equal(make.disabled, true);
+    await turn(true);
+    late(plan);
+    await lost;
+    await turn(false);
+    assert.equal(make.disabled, false);
+    assert.doesNotMatch(content(panel), /計算しています/);
+    assert.equal(panel.querySelector(".suggest-confirm"), null);
+    answerPlan = null;
+
+    // Cancelling after the return drops the erased proposal; approving still sends it.
+    let decide;
+    sandbox.reviewAction = () => new Promise(resolve => {decide = resolve;});
+    for (const approved of [false, true]) {
+      await propose();
+      assert.equal(notice.textContent, "", "a new proposal answers the notice");
+      const sent = apply().onclick();
+      await turn(true);
+      assert.equal(pens.open, 0);
+      assert.equal(panel.querySelector(".visit-review-list"), null);
+      await turn(false);
+      assert.ok(apply(), "an open review keeps the control that reports its outcome");
+      decide(approved);
+      await sent;
+      assert.equal(requests.some(([op]) => op === "route.apply"), approved);
+      if (approved) {
+        const [asked, applied] = ["route.suggest", "route.apply"].map(name => requests.findLast(([op]) => op === name)[1]);
+        assert.deepEqual({...applied.options}, {...asked.options, depart_time: plan.departure},
+          "the proposal is confirmed with the departure it showed");
+        assert.equal(applied.as_of, plan.as_of, "and with the time it was made");
+      }
+      if (!approved) assert.equal(panel.querySelector(".suggest-confirm"), null);
+    }
+    assert.equal(moved, 1);
+
+    // An open place editor outlives its map: no control may point at the missing map, and the notice says how to go on.
+    plan.map = {items: [{key: "f-12", facility: true, name: "合成施設", position: null}]};
+    plan.excluded = [{...row, key: "f-12", reason: "missing"}];
+    const mapPick = () => panel.querySelectorAll("button").find(b => /地図で位置を指定|地図での指定をやめる/.test(content(b)));
+    const openPlace = async () => {
+      await propose();
+      await panel.querySelector(".map-unplaced").querySelector(".map-link").onclick();
+      const location = panel.querySelector(".map-place-form"), [lon, lat] = location.querySelectorAll("input");
+      Object.assign(lon, {value: "135.5", valueAsNumber: 135.5}); Object.assign(lat, {value: "34.5", valueAsNumber: 34.5});
+      return location;
+    };
+    for (const picking of [false, true]) {
+      const location = await openPlace(), [lon, lat] = location.querySelectorAll("input");
+      assert.ok(mapPick());
+      if (picking) mapPick().onclick();
+      await turn(true);
+      assert.equal(pens.open, 0);
+      await turn(false);
+      assert.equal(panel.querySelector(".map-place-form"), location);
+      assert.deepEqual([lon.value, lat.value], ["135.5", "34.5"]);
+      assert.equal(mapPick(), undefined);
+      assert.match(content(notice), /位置を登録するか入力欄を閉じてから、ルートを再計算してください/);
+      assert.equal(make.disabled, true);
+      button(panel.querySelector(".map-place"), "閉じる").onclick();
+      assert.equal(panel.querySelector(".map-place-form"), null);
+      assert.equal(notice.textContent, "", "the closed editor is no longer asked for");
+      assert.match(content(panel), /もう一度ルートを計算してください/);
+      assert.equal(make.disabled, false);
+      assert.equal(document.activeElement, make);
+    }
+    // Registering the kept position answers the notice as well.
+    const location = await openPlace();
+    await turn(true);
+    await turn(false);
+    sandbox.reviewAction = async () => true;
+    await location.onsubmit({preventDefault() {}});
+    assert.equal(requests.at(-1)[0], "route.location.save");
+    assert.equal(notice.textContent, "");
+    assert.match(content(panel), /位置を登録しました。入力した条件で再計算してください/);
+    assert.equal(make.disabled, false);
+    // A page kept in the history cache still loses everything.
+    await turn(true);
+    leave();
+    assert.equal(panel.open, false);
+    assert.equal(panel.querySelector(".suggest-form"), null);
+  });
+}
+
+async function checkPatientPickerFailure() {
+  const home = vm.runInContext("hc", sandbox), before = {...home}, saved = sandbox.readPatientRows, focused = document.activeElement;
+  let fail = true;
+  try {
+    Object.assign(home, {actor: 1, scope: "all"});
+    sandbox.readPatientRows = async () => {
+      if (fail) throw new Error("合成の失敗");
+      return [{patient_id: 5, name: "合成 花子", kana: "ゴウセイ ハナコ", status: "active"}];
+    };
+    const picker = sandbox.scheduledPatientPicker("合成の患者"), search = picker.fields[0].querySelector("input");
+    const retry = button(picker.note, "もう一度読み込む");
+    search.value = "合成"; search.oninput();
+    assert.doesNotMatch(content(picker.note), /該当する患者がいません/, "unread is not empty");
+    assert.equal(retry.hidden, true);
+    await picker.load();
+    for (const act of [() => search.oninput(), () => picker.reset()]) {
+      act();
+      assert.match(content(picker.note), /患者を読み込めませんでした/);
+      assert.doesNotMatch(content(picker.note), /該当する患者がいません/);
+    }
+    assert.equal(retry.hidden, false);
+    fail = false;
+    await retry.onclick();
+    assert.equal(retry.hidden, true);
+    assert.equal(document.activeElement, search);
+    assert.deepEqual(picker.pick.options.map(option => option.value), ["", "5"]);
+    search.value = "該当なし"; search.oninput();
+    assert.match(content(picker.note), /該当する患者がいません/);
+  } finally {
+    sandbox.readPatientRows = saved; Object.assign(home, before); document.activeElement = focused;
+  }
+}
+
+function checkClaimHint() {
+  const hint = /請求済みにするには、先に訪問を実施済みにしてください/;
+  const editor = (status, claim = "pending", no_claim = false, kind = "pharmacy.home_visit") => sandbox.visitTaskEditor(
+    {visit_id: 12, patient_id: 5, patient_name: "合成患者", visit_date: "2099-04-02", status, kind},
+    {version: 1, visit_tasks: {collection: "none", prescription: "none", paperwork: "none", claim,
+      billing: {no_claim, reason: "changing", revision: "b1"}}}, () => {});
+  const open = editor("planned"), claim = open.querySelector('[name="claim"]');
+  const note = find(open, node => hint.test(node.textContent));
+  assert.ok(note);
+  assert.equal(claim["aria-describedby"], note.id);
+  for (const form of [editor("done"), editor("planned", "submitted"), editor("planned", "pending", true),
+    editor("planned", "none", false, "pharmacy.task.collection")]) assert.doesNotMatch(content(form), hint);
+}
+
+// The first operator is often chosen after the server asked for one: what was typed until then is that operator's.
+async function checkFirstOperatorKeepsInput() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), Input = document.createElement("input").constructor;
+  const saved = {api: sandbox.api, fetch: sandbox.fetch, readPatientRows: sandbox.readPatientRows, reviewAction: sandbox.reviewAction,
+    startNotificationCenter: sandbox.startNotificationCenter};
+  const before = Object.fromEntries(["enabled", "resident", "readOnly", "actor", "mode", "officeSection", "staff", "meta", "day", "csrf",
+    "page", "visitMap", "routes", "user", "scope"].map(key => [key, home[key]]));
+  const select = document.getElementById("hc-actor"), chosen = select.value, own = Object.getOwnPropertyDescriptor(Input.prototype, "validity");
+  let asked = 0;
+  const posts = [];
+  const choose = async id => {select.value = id; await select.onchange(); await settle();};
+  try {
+    Input.prototype.reportValidity = () => true;
+    Object.defineProperty(Input.prototype, "validity", {configurable: true, get: () => ({valid: true})});
+    Object.assign(home, {enabled: true, resident: false, readOnly: false, actor: null, mode: "visits", day: "2026-06-16", csrf: "synthetic",
+      visitMap: true, routes: true, user: null, scope: "all",
+      staff: [1, 2].map(id => ({staff_id: id, name: `合成 職員${id}`, active: true, version: 1})),
+      meta: {qualifications: {}, roles: {}, visit_kinds: {synthetic: "合成の訪問"}, staff_event_kinds: {training: "研修"}, meeting_kinds: {}}});
+    sandbox.startNotificationCenter = () => {};
+    sandbox.reviewAction = async () => {asked++; return false;};
+    sandbox.api = async kind => kind === "hc/schedule" ? {visits: [], events: []} : kind === "hc/urgent-staffing" ? {proposals: []} : {items: [], days: []};
+    sandbox.fetch = async (route, options) => {
+      const body = JSON.parse(options.body), op = route.replace("api/hc/", "");
+      posts.push([op, body]);
+      if (!body.actor) return reply({error: "actor_required"}, false);
+      return reply(op === "route.map" ? {state: "ready", origin: null, items: []} : {});
+    };
+    await run('showDay("2026-06-16")');
+    const page = home.page, map = page.querySelector(".visit-map-panel");
+    map.open = true; await map.ontoggle();
+    assert.match(content(map), /操作者を選んでください/);
+    const form = page.querySelector(".event-add").querySelectorAll("form").at(-1), title = form.querySelector('[name="title"]');
+    form.querySelector('[name="staff_id"]').value = "1"; title.value = "合成の研修";
+    form.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.match(content(form), /操作者を選んでください/);
+    await choose("1");
+    assert.deepEqual([home.actor, asked], [1, 0], "nothing typed so far belongs to another operator");
+    assert.ok(home.page === page && page.contains(form), "the day is not rebuilt around the form");
+    assert.equal(title.value, "合成の研修");
+    assert.equal(posts.at(-1)[0], "route.map", "the open map is read for the new operator");
+    await form.onsubmit({preventDefault() {}}); await settle();
+    const sent = posts.filter(([op]) => op === "staff-event.create").at(-1)[1];
+    assert.deepEqual([sent.actor, sent.values.title], [1, "合成の研修"]);
+    run("trackEditor")(form, false);
+
+    // One operator to another still asks first, and a refusal keeps the first one.
+    await run('showDay("2026-06-16")');
+    const other = home.page.querySelector(".event-add").querySelectorAll("form").at(-1);
+    other.querySelector('[name="title"]').value = "合成の休み";
+    other.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    await choose("2");
+    assert.deepEqual([home.actor, asked], [1, 1]);
+    run("trackEditor")(other, false);
+
+    Object.assign(home, {actor: null, mode: "office", officeSection: "urgent"}); select.value = "";
+    sandbox.readPatientRows = async () => [{patient_id: 7, name: "合成 患者", kana: "", version: 1}];
+    await run("showOffice()"); await settle();
+    const urgent = home.page.querySelector(".urgent-form"), planner = urgent.querySelector(".urgent-plan");
+    const minutes = urgent.querySelectorAll("input").find(input => input.type === "number");
+    minutes.value = "25";
+    await choose("1");
+    assert.ok(home.page.contains(urgent), "the conditions alone are kept too");
+    assert.equal(minutes.value, "25");
+    await choose(""); // Dropping the operator rebuilds the page, as before.
+    const fresh = home.page.querySelector(".urgent-form"), plan = fresh.querySelector(".urgent-plan");
+    assert.notEqual(fresh, urgent);
+    plan.open = true; plan.ontoggle(); await settle();
+    const [staff, add] = plan.querySelectorAll("select");
+    staff.value = "1"; fresh.querySelector(".urgent-fields").querySelector("select").value = "synthetic";
+    add.value = "7"; add.onchange();
+    assert.ok(run("hasEditors")(home.page), "patients picked before an operator are protected from leaving");
+    const button = plan.querySelector(".button-primary");
+    assert.equal(button.disabled, true);
+    asked = 0;
+    await choose("1");
+    assert.equal(asked, 0);
+    assert.equal(home.page.contains(fresh) && plan.querySelector(".urgent-chosen").children.length, 1);
+    assert.equal(button.disabled, false);
+    assert.doesNotMatch(content(plan.querySelector(".urgent-status")), /操作者|条件を変更/);
+    await button.onclick();
+    const asks = posts.filter(([op]) => op === "visit-proposal.preview");
+    assert.deepEqual([asks.length, asks[0][1].actor, asks[0][1].patient_ids], [1, 1, [7]]);
+    run("trackEditor")(fresh, false);
+  } finally {
+    delete Input.prototype.reportValidity;
+    if (own) Object.defineProperty(Input.prototype, "validity", own); else delete Input.prototype.validity;
+    Object.assign(sandbox, saved); Object.assign(home, before); select.value = chosen;
+  }
+}
+
 module.exports = [
   direct(checkBulkLinkReview),
   direct(checkRouteStaffRace),
+  collected("checkRouteKeepsInputsWhileAway", checkRouteKeepsInputsWhileAway),
+  whenPharmacy(collected("checkSuggestionKeepsInputsWhileAway", checkSuggestionKeepsInputsWhileAway)),
+  collected("checkPatientPickerFailure", checkPatientPickerFailure),
+  whenPharmacy(collected("checkClaimHint", checkClaimHint)),
   direct(checkDayScheduleAndOutput),
   direct(checkHistoryPages),
   direct(checkPatientVisitReview),
@@ -1289,4 +1736,5 @@ module.exports = [
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),
   collected("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow),
+  collected("checkFirstOperatorKeepsInput", checkFirstOperatorKeepsInput),
 ];

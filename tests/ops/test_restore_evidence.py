@@ -107,7 +107,7 @@ def test_same_timestamp_consent_uses_newest_rowid(tmp_path):
         con.execute("CREATE TABLE command_receipts(command_id TEXT, receipt_json TEXT,"
                     " outcome TEXT, processed_at REAL)")
         for cid in ["synthetic-first", "synthetic-second"]:
-            receipt = {**report, "cmd": "ops.restore_approve", "scheduled": True,
+            receipt = {**report, "cmd": "ops.restore_approve", "scheduled": True, "actor": "synthetic-operator", "origin": "terminal",
                        "command_id": cid}
             con.execute("INSERT INTO command_receipts VALUES(?,?,'applied',1)",
                         (cid, json.dumps(receipt)))
@@ -252,7 +252,7 @@ def test_complete_report_keeps_fields_but_requires_consent_to_the_extended_diges
     assert legacy_id != expected_id
     with closing(sqlite3.connect(live)) as con, con:
         con.execute('CREATE TABLE command_receipts(command_id TEXT, receipt_json TEXT, outcome TEXT, processed_at REAL)')
-        receipt = {'cmd': 'ops.restore_approve', 'scheduled': True, 'command_id': 'synthetic-old',
+        receipt = {'cmd': 'ops.restore_approve', 'scheduled': True, "actor": "synthetic-operator", "origin": "terminal", 'command_id': 'synthetic-old',
                    'report_id': legacy_id, 'backup_sha256': expected['backup_sha256'],
                    'backup_schema': expected['backup_schema']}
         con.execute("INSERT INTO command_receipts VALUES('synthetic-old',?,'applied',1)", (json.dumps(receipt),))
@@ -285,7 +285,7 @@ def test_artifact_change_invalidates_prior_consent_in_both_restore_paths(tmp_pat
     baseline = _both_reports(tmp_path, monkeypatch, live, backup)
     with closing(sqlite3.connect(live)) as con, con:
         con.execute('CREATE TABLE command_receipts(command_id TEXT, receipt_json TEXT, outcome TEXT, processed_at REAL)')
-        receipt = {'cmd': 'ops.restore_approve', 'scheduled': True, 'command_id': 'synthetic-old',
+        receipt = {'cmd': 'ops.restore_approve', 'scheduled': True, "actor": "synthetic-operator", "origin": "terminal", 'command_id': 'synthetic-old',
                    'report_id': baseline['report_id'], 'backup_sha256': baseline['backup_sha256'],
                    'backup_schema': baseline['backup_schema']}
         con.execute("INSERT INTO command_receipts VALUES('synthetic-old',?,'applied',1)", (json.dumps(receipt),))

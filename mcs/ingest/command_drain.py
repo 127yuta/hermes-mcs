@@ -12,6 +12,7 @@ import mcs_requests
 from job_ops import _valid_history_payload
 from mcs_requests import QUEUED_REQUEST_RE
 from mcs_util import HOME, loads_dict, payload_hash, positive, valid_uuid
+from update_developers import RegistrationUnverified, UNVERIFIED
 
 CMD_DIR = os.path.join(HOME, "data", "cmd")
 CMD_TORN_S = 3600
@@ -61,6 +62,11 @@ def _asserts_never_started(req) -> bool:
     evidence = req.get("evidence") if isinstance(req, dict) else None
     return (isinstance(evidence, dict) and evidence.get("proof") == "no_journal_started"
             and req.get("result") == "mark_not_sent" and req.get("cmd") in ("ops.card_resolve", "ops.card_part_resolve"))
+
+
+def _launches_updater(receipt) -> bool:
+    import update_reservation
+    return update_reservation.launches_updater(receipt)
 
 
 def drain_commands(ledger, result, cmd_dir: str = CMD_DIR, *, consent_only=False):
@@ -146,6 +152,14 @@ def drain_commands(ledger, result, cmd_dir: str = CMD_DIR, *, consent_only=False
                     receipt = notify_card_resolve.apply_card_resolve(ledger, req)
                 else:
                     receipt = mcs_requests.apply_command(ledger, req)
+            except RegistrationUnverified:
+                # No receipt: keep this approval queued, and let independent
+                # commands (including terminal restore consent) through.
+                if ledger.db.in_transaction:
+                    raise
+                if UNVERIFIED not in result["errors"]:
+                    result["errors"].append(UNVERIFIED)
+                continue
             except mcs_requests.AliasCommitUnknown:
                 # Keep the command for receipt-first reconciliation; other
                 # commands can run only if the database has closed its TX.
@@ -187,10 +201,7 @@ def drain_commands(ledger, result, cmd_dir: str = CMD_DIR, *, consent_only=False
                 continue
             if receipt["outcome"] == "rejected":
                 result["errors"].append("cmd_invalid: " + receipt["error"])
-            elif receipt.get("scheduled") is True \
-                    and receipt.get("cmd") in (
-                        "ops.update_apply", "ops.update_rollback",
-                        "ops.restore_approve"):
+            elif receipt.get("scheduled") is True and _launches_updater(receipt):
                 # The committed receipt is the approval boundary — spawn
                 # the detached updater only AFTER commit, never inside
                 # apply_tx (S9). The spawned process re-verifies via

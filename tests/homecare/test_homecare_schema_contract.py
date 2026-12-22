@@ -89,18 +89,19 @@ def test_fresh_install_and_stepwise_upgrade_produce_the_same_schema(tmp_path):
     assert fresh_shape == stepped_shape
 
 
-# The latest released ledger (v1.5.0) upgrades in one step, all or nothing.
+# Every released ledger upgrades in one step, all or nothing.
 
-RELEASED_V150 = {"core": 50, "pharmacy": 27}
+RELEASED_COUNTS = {"v1.5.0": {"core": 50, "pharmacy": 27}, "v1.5.1": {"core": 55, "pharmacy": 30}}
 
 
-def test_a_v150_ledger_upgrades_to_the_fresh_schema_or_not_at_all(tmp_path):
+@pytest.mark.parametrize("release", RELEASED_COUNTS)
+def test_a_released_ledger_upgrades_to_the_fresh_schema_or_not_at_all(tmp_path, release):
     fresh = homecare_store.connect(tmp_path / "fresh.db", REGISTRY.modules)
     try:
         fresh_shape = contract.schema_dump(fresh)
     finally:
         fresh.close()
-    released = [_partial_module(module, RELEASED_V150[module.name], tmp_path / f"v150-{module.name}")[0]
+    released = [_partial_module(module, RELEASED_COUNTS[release][module.name], tmp_path / f"released-{module.name}")[0]
                 for module in REGISTRY.modules]
     path = tmp_path / "upgraded.db"
     db = homecare_store.connect(path, released)

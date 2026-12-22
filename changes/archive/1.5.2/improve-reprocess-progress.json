@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "優先して再処理に回した投稿を翌日待ちに数える問題を修正",
+  "summary": "過去の投稿の再処理で、患者ごとの1日の上限に達したとき、すでに処理待ちに入れた投稿を翌日分にも数え、全体の確認が翌日まで止まることがありました。上限に達しても、ほかに保留した投稿がなければそのまま確認に進みます。",
+  "upgrade": "追加操作は不要です。再処理の上限や解析の内容は変わりません。",
+  "details": [
+    "優先走査で採用した投稿を同じ回の一括走査で見つけたときは、優先走査の判定を使って先に進む。上限を超える別の投稿があれば、その投稿から翌日に再開する。",
+    "解析を停止中の患者や、閲覧権限や対象範囲から外れた患者の投稿は、優先走査の件数を絞る前に除く。処理待ちが多くて一括走査が止まっていても、ほかの患者の投稿を優先枠で採用できる。",
+    "同じ入力のクラウド保留が続いた回数は、別の例外で再試行になったときも0に戻す。処理中にジョブが変わって結果を反映できなかった場合は、そのジョブの失敗や混雑時の再試行に数えない。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/semantic/semantic_reprocess.py",
+    "mcs/semantic/semantic_drain.py",
+    "mcs/semantic/semantic_drain_accounting.py",
+    "tests/semantic/test_reprocess_progress.py",
+    "tests/semantic/test_unsent_defer_limit.py"
+  ]
+}

@@ -1856,12 +1856,14 @@ function settleChatStamp(box, target) {
   if (stampRefreshTargets.has(active) && !hasPendingStamps()) pollSnapshotGeneration();
 }
 const CHAT_OPEN_DETAILS = ".post-original[open]:not([data-density-open]), .summary-support[open], .zone-fold[open], .stamp-actors[open]";
-// The reader is into the column's history when any of these hold. An automatic refresh then
-// waits: it would restart the window and search for the post under the reader's eyes.
+// The reader is into a column's history, or past the start of its visit changes, when any of these
+// hold. An automatic refresh then waits: it would restart both from their first page and search for
+// the post under the reader's eyes.
 function chatReadingHistory() {
   return chatWorkspace.columns.some(key => {
     const cs = chatColumnState.get(key);
     return cs && chatColumnShown(cs) && (cs.postsEl?.scrollTop > 80 || cs.seek || cs.loading || cs.queued ||
+      (cs.visitChangesOpen && (cs.visitChanges?.page > 0 || cs.el.querySelector(".chat-visit-panel")?.scrollTop > 2)) ||
       cs.postsEl?.querySelector(CHAT_OPEN_DETAILS + ", .chat-tiers[open], .chat-inline-thread"));
   });
 }
@@ -2419,7 +2421,7 @@ async function readChatVisitChanges(cs, {page = 0, turn = false} = {}) {
   const period = chatVisitPeriod(cs);
   // 「指定日時以降」 reads only once a start is accepted.
   if (period === "since" && !first && cs.visitSince == null) return;
-  const entry = {status: "reading", controller, period, first};
+  const entry = {status: "reading", controller, period, first, page};
   cs.visitChanges = entry;
   if (turn && cs.visitChangesOpen && cs.el) syncChatVisitChanges(cs);  // a page turn shows it is reading
   // Through the deck's loader: it waits while the column is hidden, and a read replaced before it
@@ -2455,7 +2457,7 @@ async function readChatVisitChanges(cs, {page = 0, turn = false} = {}) {
     if (first && (first.generation !== generation || first.since !== base.since)) {
       throw Object.assign(new Error("visit_changes_moved"), {code: "visit_changes_moved"});
     }
-    cs.visitChanges = {status: "ready", period, panel, ...base, generation,
+    cs.visitChanges = {status: "ready", period, panel, page, ...base, generation,
       first: first || {generation, since: base.since}};
   } catch (error) {
     if (cs.visitChanges !== entry) return;

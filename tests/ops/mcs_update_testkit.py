@@ -7,6 +7,7 @@ import update_migrations
 import update_planning
 import update_preflight
 import update_recovery
+import update_homecare
 import update_restore
 import update_runtime_migration
 import update_services
@@ -82,6 +83,7 @@ def updater(tmp_path, monkeypatch):
     monkeypatch.setattr(update_planning, '_provider_migration_needed', lambda: False)
     monkeypatch.setattr(update_preflight, 'DATA', mcs_update.DATA)
     monkeypatch.setattr(update_recovery, 'DATA', mcs_update.DATA)
+    monkeypatch.setattr(update_homecare, 'DATA', mcs_update.DATA)
     monkeypatch.setattr(update_restore, 'DATA', mcs_update.DATA)
     monkeypatch.setattr(update_services, 'DATA', mcs_update.DATA)
     patch_updater(monkeypatch, "STATE_PATH",
@@ -97,13 +99,7 @@ def updater(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_update, "RESTORE_REPORT_PATH",
                         str(tmp_path / "data" / "restore_report.json"))
     monkeypatch.setattr(update_restore, 'RESTORE_REPORT_PATH', mcs_update.RESTORE_REPORT_PATH)
-    monkeypatch.setattr(mcs_update, "LEDGER", str(tmp_path / "ledger.db"))
-    monkeypatch.setattr(update_apply, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(update_execution, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(update_lifecycle_context, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(update_planning, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(update_preflight, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(update_restore, 'LEDGER', mcs_update.LEDGER)
+    patch_updater(monkeypatch, "LEDGER", str(tmp_path / "ledger.db"))
     monkeypatch.setattr(mcs_update, "BACKUP_DIR",
                         str(tmp_path / "data" / "backups"))
     patch_updater(monkeypatch, "MANIFEST_PATH",
@@ -233,13 +229,7 @@ def _schema_bump_world(updater, tmp_path, monkeypatch):
     after = _git(repo, "rev-list", "-n1", "v1.1.0").stdout.strip()
     live = str(tmp_path / "data" / "ledger.db")   # under DATA — the
     # marker/data_root paths must coincide like production
-    monkeypatch.setattr(mcs_update, "LEDGER", live)
-    monkeypatch.setattr(update_apply, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(update_execution, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(update_lifecycle_context, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(update_planning, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(update_preflight, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(update_restore, 'LEDGER', mcs_update.LEDGER)
+    patch_updater(monkeypatch, "LEDGER", live)
     back = tmp_path / "data" / "backups" / "preupdate.db"
     back.parent.mkdir(parents=True, exist_ok=True)
     _mk_schema(back, 7, messages=2)

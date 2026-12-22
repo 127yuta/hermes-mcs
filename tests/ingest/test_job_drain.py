@@ -14,6 +14,7 @@ import command_drain
 import ledger
 import mcs_adapter
 from ingest_testkit import _ledger, _message, _unread_patient
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def test_default_command_drain_follows_mcs_root_and_preserves_other_root(tmp_path):

@@ -176,7 +176,7 @@ def _record_lines(db, project_id, ev, upcoming, now) -> list[str]:
     no time is promised for the next overview, and what cannot be read is shown as unknown."""
     try:
         times = patient_context_status.recorded_times(db, project_id)
-    except sqlite3.Error:
+    except (sqlite3.Error, ValueError):
         return ["直近の記録: 不明"]
     lines = [f"最終取込: {_record_stamp(times['ingested'], now)}"
              f" / 直近の作成: {_record_stamp(times['generated'], now)}"

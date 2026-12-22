@@ -64,6 +64,11 @@
 #   画面の案内に従ってください。保留記録があれば、設定と記録を残したまま
 #   担当者に確認してください。
 #
+# ローカルAIの比較が途中で止まり、Qwenにも戻せないとき
+#   --repair-llm        復旧の記録がある時だけ使えます。ほかのオプションとは併用できません。
+#                       Qwen のモデルと起動設定だけを直し、記録は残します。
+#                       AIサーバーなどのサービスは起動・停止しません。
+#
 # 導入後は mcs setup でログイン情報や通知先を設定します。
 # パスワード・トークンは画面に表示しません。
 set -eu
@@ -115,8 +120,11 @@ WITH_TAILSCALE=0
 WITHOUT_YOMITOKU=0
 WITHOUT_TAILSCALE=0
 FORCE_REPO=0
+REPAIR_LLM=0
+OTHER_OPTIONS=0
 ARG_HOME=""
 while [ $# -gt 0 ]; do
+    case "$1" in --repair-llm) ;; -*) OTHER_OPTIONS=1 ;; esac
     case "$1" in
         --mode)       [ $# -ge 2 ] || { printf '%s\n' '--mode の後に hermes または standalone を指定してください' >&2; exit 2; }
                       RUNTIME_MODE="$2"; RUNTIME_EXPLICIT=1; shift
@@ -133,6 +141,7 @@ while [ $# -gt 0 ]; do
         --no-services) SKIP_SERVICES=1 ;;
         --no-recovery) SKIP_RECOVERY=1 ;;
         --force-repo)  FORCE_REPO=1 ;;
+        --repair-llm)  REPAIR_LLM=1 ;;
         --preflight|--check-only) MODE=preflight ;;
         --dry-run)     MODE=dry-run ;;
         -h|--help)     usage; exit 0 ;;
@@ -155,6 +164,15 @@ sum()  { SUMMARY="$SUMMARY  $*
 
 [ "$WITH_YOMITOKU" -eq 0 ] || [ "$WITHOUT_YOMITOKU" -eq 0 ] || { printf '%s\n' '--with-yomitoku と --without-yomitoku は同時に指定できません' >&2; exit 2; }
 [ "$WITH_TAILSCALE" -eq 0 ] || [ "$WITHOUT_TAILSCALE" -eq 0 ] || { printf '%s\n' '--with-tailscale と --without-tailscale は同時に指定できません' >&2; exit 2; }
+
+if [ "$REPAIR_LLM" -eq 1 ]; then
+    [ "$OTHER_OPTIONS" -eq 0 ] || { printf '%s\n' '--repair-llm はほかのオプションと同時に指定できません' >&2; exit 2; }
+    [ -z "${MCS_UPDATE_REINSTALL:-}${MCS_UPDATE_LOCK_FD:-}${MCS_LLM_OPERATION_FD:-}" ] \
+        || die "--repair-llm は更新からは使えません。ターミナルで直接実行してください"
+    # Every stage but the AI server's files is left out; none of this is saved as an install option.
+    SKIP_BREW=1; SKIP_PLUGIN=1; SKIP_SERVICES=1; SKIP_RECOVERY=1
+fi
+no_model_record() { die "ローカルAIの比較が途中で止まった記録がないため、--repair-llm は使えません。変更は行っていません。通常の導入や修復は ./install.sh を実行してください"; }
 
 # lexical absolute path without trailing slash; an existing directory is
 # cleaned of ./.. via cd (logical — ~/.hermes may itself be a symlink)
@@ -208,7 +226,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="c071dfb12859e0e400a21d83b819ebdda4c247dd3392145598d8501cbe3e6a04"
+INSTALL_RUNTIME_SHA256="64168c62aab51df0052ba3c87c87703cc08e89f55e92638294044bf389c787d8"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -268,6 +286,11 @@ if [ "${MCS_ROOT+x}" = x ]; then
 fi
 MCS_ROOT="$(abspath "$HOME")/.mcs"
 export MCS_ROOT
+if [ "$REPAIR_LLM" -eq 1 ]; then
+    # Asked again once the operation lock is held; here it keeps a refused run from creating a lock.
+    [ -e "$HOME/.mcs-llm-switch/restore.json" ] || [ -L "$HOME/.mcs-llm-switch/restore.json" ] || no_model_record
+    [ -e "$MCS_ROOT/config.json" ] || die "導入済みの設定がないため、--repair-llm は使えません。変更は行っていません"
+fi
 
 # Keep this lock through software preparation and the optional setup child.
 # macOS lockf and Linux flock operate on the inherited descriptor, so no
@@ -636,6 +659,97 @@ EOF
     export MCS_INSTALL_UPDATE_LOCK_FD
     _install_lock_held=1
     }
+    # The model-operation lock (mcs/llm/transport/llm_operation.py) keeps a model comparison or switch
+    # from meeting this run's start and stop of the AI server. It is held until the end; the updater
+    # hands over its own. Hosts without the model switch have no folder and skip this. --no-llm never
+    # reaches the server. An unfinished comparison refuses the run; an unfinished switch alone does not.
+    # --repair-llm is the reverse: it runs only beside the record of an unfinished comparison.
+    acquire_model_operation() {
+        _model_dir="$HOME/.mcs-llm-switch"
+        if [ "$SKIP_LLM" -eq 1 ]; then return 0; fi
+        if [ ! -e "$_model_dir" ] && [ ! -L "$_model_dir" ]; then
+            [ "$REPAIR_LLM" -eq 0 ] || no_model_record
+            return 0
+        fi
+        _model_lock="$_model_dir/operation"
+        _model_fd="${MCS_LLM_OPERATION_FD:-}"
+        _model_borrowed=1
+        case "$_model_fd" in *[!0-9]*) die "ローカルAIの排他制御を確認できません。更新ツールから再導入してください" ;; esac
+        if [ -n "$_model_fd" ] && [ -z "${MCS_UPDATE_REINSTALL:-}" ]; then
+            die "ローカルAIの排他制御が不明です。担当者に確認してください"
+        fi
+        _model_py="$(runnable_py "$MCS_ROOT/venv/bin/python3")" \
+            || die "ローカルAIの排他制御を確認する Python を実行できません（venv の Python と python3 のどちらも起動しません）。変更は行っていません"
+        if [ -z "$_model_fd" ]; then
+            _model_borrowed=0
+            if [ ! -d "$_model_dir" ] || [ -L "$_model_lock" ] || { [ -e "$_model_lock" ] && [ ! -f "$_model_lock" ]; }; then
+                die "ローカルAIの排他制御ファイルを確認できません。変更は行っていません"
+            fi
+            # A descriptor that no inherited lock uses, as for the locks above.
+            case " ${MCS_UPDATE_RUN_LOCK_FD:-} ${MCS_UPDATE_LOCK_FD:-} " in
+                *" 5 "*)
+                    case " ${MCS_UPDATE_RUN_LOCK_FD:-} ${MCS_UPDATE_LOCK_FD:-} " in
+                        *" 4 "*) exec 3>>"$_model_lock" || die "ローカルAIの排他制御ファイルを開けません"; _model_fd=3 ;;
+                        *) exec 4>>"$_model_lock" || die "ローカルAIの排他制御ファイルを開けません"; _model_fd=4 ;;
+                    esac ;;
+                *) exec 5>>"$_model_lock" || die "ローカルAIの排他制御ファイルを開けません"; _model_fd=5 ;;
+            esac
+        fi
+        _model_status=0
+        "$_model_py" -I -c '
+# mcs-installer-model-operation
+import fcntl, os, stat, sys, time
+def mine(fd, path):
+    held, named = os.fstat(fd), os.stat(path, follow_symlinks=False)
+    if (not stat.S_ISREG(held.st_mode) or held.st_uid != os.getuid() or held.st_nlink != 1
+            or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino)):
+        raise ValueError
+    return stat.S_IMODE(held.st_mode)
+try:
+    fd = int(sys.argv[1]); path = sys.argv[2]; borrowed = sys.argv[3] == "1"
+    if fd < 3: raise ValueError
+    mode = mine(fd, path)
+    if borrowed:
+        if mode != 0o600: raise ValueError
+        probe = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try: fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError: pass
+        else: raise ValueError
+        finally: os.close(probe)
+    deadline = time.monotonic() + (0 if borrowed else 5)
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if borrowed: raise
+            if time.monotonic() >= deadline: raise SystemExit(75) from None
+            time.sleep(0.1)
+    if not borrowed: os.fchmod(fd, 0o600)
+    mine(fd, path)
+except (OSError, ValueError, OverflowError): raise SystemExit(1) from None
+root = os.path.dirname(path)
+if os.path.lexists(os.path.join(root, "restore.json")): raise SystemExit(76)
+if os.path.lexists(os.path.join(root, "pending")): raise SystemExit(77)
+' "$_model_fd" "$_model_lock" "$_model_borrowed" || _model_status=$?
+        if [ "$REPAIR_LLM" -eq 1 ]; then
+            case "$_model_status" in
+                76) return 0 ;;
+                0|77) no_model_record ;;
+            esac
+        fi
+        case "$_model_status" in
+            0) ;;
+            75) die "ローカルAIの比較・切替が進行中です。終わってから再実行してください" ;;
+            76) die "ローカルAIの比較が途中で止まった記録があります。ケアボードの「ローカルAI」か python3 $(shell_quote "$REPO/mcs/llm/transport/llm_switch.py") recover で元のモデルに復旧してから再実行してください。Qwen のモデルや起動設定も壊れている場合は ./install.sh --repair-llm で直せます。復旧できない場合は、記録とモデルのファイルを消さずに担当者へ連絡してください" ;;
+            77)
+                # Repairing Qwen's launch definition is the way out when returning to Qwen itself fails.
+                # The lock is held and the record stays until llm_switch.py confirms Qwen.
+                [ "$_model_borrowed" -eq 0 ] || die "ローカルAIの切替が途中で止まっているため、更新からの再導入を中止しました"
+                warn "ローカルAIの切替が途中で止まっています。Qwen の起動設定を確認し、必要なら直します。導入後に python3 $(shell_quote "$REPO/mcs/llm/transport/llm_switch.py") qwen を実行して、切替の記録を解消してください" ;;
+            *) die "ローカルAIの排他制御を確認できません。$_model_dir の所有者を確認してください" ;;
+        esac
+    }
     # The view the read-only checks start from; acquire_install_lock writes
     # only while the live claim record and data/ still match it.
     _seen_claim=0
@@ -756,6 +870,9 @@ else
         RUNTIME_MODE=hermes
     fi
 fi
+if [ "$REPAIR_LLM" -eq 1 ] && [ "$CONFIG_EMPTY" -eq 1 ]; then
+    die "初期設定が終わっていないため、--repair-llm は使えません。変更は行っていません"
+fi
 # Only a checked bootstrap authority can authorize a later initial choice.
 _bootstrap_runtime_token=""
 if [ "$MODE" = install ] && [ "$CONFIG_ABSENT" -eq 0 ] \
@@ -789,7 +906,7 @@ if [ "$RUNTIME_EXPLICIT" -eq 0 ] && [ "$_fresh_install" -eq 1 ]; then
 else
     _choose_runtime=0
 fi
-if [ "$MODE" = install ] && [ -t 0 ] && [ -t 1 ] && [ -z "$ARG_HOME" ] \
+if [ "$MODE" = install ] && [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ -z "$ARG_HOME" ] \
         && { [ "$_choose_runtime" -eq 1 ] || { [ "$RUNTIME_EXPLICIT" -eq 0 ] && [ -n "$_bootstrap_runtime_token" ]; }; }; then
     printf '%s\n' "MCS の導入を始めます。ケアボードは、患者ごとの投稿や訪問予定を確認する画面です。" \
         "番号を入力して Enter で進みます。この質問では Enter だけで 1 を選べます。" \
@@ -1872,13 +1989,15 @@ if recovery_wanted; then
     fi
 fi
 
-preflight
+# A repair installs nothing, and another model may hold port 8080 meanwhile: what it needs
+# (Python, llama-server, disk space) is checked where it is used.
+[ "$REPAIR_LLM" -eq 1 ] || preflight
 if [ "$PF_NG" -ne 0 ]; then
     printf 'エラー: 事前確認で導入を妨げる問題が %s 件見つかりました。上の対処を解消してから再実行してください。設定やファイルは変更していません。\n' "$PF_NG" >&2
     exit 1
 fi
 
-if [ -t 0 ] && [ -t 1 ]; then
+if [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
     printf '\nこれから行うこと\n'
     if [ "$RUNTIME_MODE" = standalone ]; then
         printf '  このMacにMCS単独で使うケアボードを用意します。\n'
@@ -1926,6 +2045,7 @@ _refuse_prior_fresh_state() {
 # settings change; creating the lock alone is not an existing opt-out record.
 _prechecks_locked="$_install_lock_held"
 acquire_install_lock
+acquire_model_operation
 if [ "$_prechecks_locked" -eq 0 ]; then
     if [ "$CONFIG_ABSENT" -eq 1 ]; then
         if [ -e "$MCS_ROOT/config.json" ] || [ -L "$MCS_ROOT/config.json" ]; then
@@ -1946,6 +2066,15 @@ _fresh_authorized=0
 _legacy_uninitialized=0
 _fresh_resumed=0
 [ -n "${_fresh_claimed:-}" ] || _fresh_claimed=0
+if [ "$REPAIR_LLM" -eq 1 ]; then
+    _verify_root_alias || die "設定フォルダーのリンクが変更されました。記録を保持してください"
+    trap 'if [ "$?" -ne 0 ]; then
+        printf "%s\n" "エラー: 修復を完了できませんでした。復旧の記録は残しています。原因を解消し、./install.sh --repair-llm を再実行してください。整合性を確認できないモデルのファイルは、別の場所へ移してから再実行すると取得し直します。" >&2
+    fi
+    _install_stage_cleanup' EXIT
+    # shellcheck source=deployment/install/runtime.sh
+    . "$INSTALL_RUNTIME_FIXED"          # ends the script itself after the repair
+fi
 if [ -e "$_fresh_marker" ] || [ -L "$_fresh_marker" ]; then
     # A first install stopped before it saved any settings (network, Homebrew
     # or Ctrl-C during software preparation) resumes as the same fresh install.

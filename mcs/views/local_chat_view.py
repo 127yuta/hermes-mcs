@@ -679,7 +679,9 @@ def _snapshot_pipeline(view, cfg, allowed=None):
     try:
         if cfg is not None:
             import operational_progress
-            progress = operational_progress.pipeline_progress(view.db, cfg, now=now, allowed=allowed)
+            # The status line shows unfinished work only, and finished jobs are most of the table.
+            progress = operational_progress.pipeline_progress(view.db, cfg, now=now, allowed=allowed,
+                                                              count_done=False)
             if progress.get("status") == "recorded":
                 queues = progress["queues"]
                 # A reprocess of an analysed post refines a result the reader already has: counted
@@ -1476,16 +1478,6 @@ def _count_replies(view, project, cfg):
             valid_until = -math.inf      # an evaluation without a known expiry is not kept
     return ({"requests": requests_total, "not_found": not_found, "unknown": unknown, "state": "partial"},
             True, valid_until)
-
-
-def _build_replies(view, project, cfg):
-    """``(counts, whether every read succeeded, when the evaluation expires)`` with the analysis judged:
-    what the patient's heading and opened room read."""
-    counts, kept, valid_until = _count_replies(view, project, cfg)
-    if counts["state"] == "failed":
-        return counts, kept, valid_until
-    pending, judged = _analysis_pending(view, project, cfg)
-    return {**counts, "state": "partial" if pending else "observed"}, kept and judged, valid_until
 
 
 def _analysis_pending(view, project, cfg):

@@ -58,7 +58,7 @@ def test_zero_byte_backup_never_replaces_live_ledger(tmp_path, monkeypatch):
                 " outcome TEXT, receipt_json TEXT, processed_at REAL)")
     con.execute("INSERT INTO command_receipts VALUES(?,?,NULL,NULL,'applied',?,?)",
                 ("cid-synthetic", "h" * 64, json.dumps({
-                    "cmd": "ops.restore_approve", "scheduled": True,
+                    "cmd": "ops.restore_approve", "scheduled": True, "actor": "synthetic-operator", "origin": "terminal",
                     "command_id": "cid-synthetic", "report_id": report["report_id"],
                     "backup_sha256": report["backup_sha256"],
                     "backup_schema": report["backup_schema"]}), time.time()))

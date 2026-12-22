@@ -665,6 +665,8 @@ async function showCooperationScreen(options = {}) {
     if (turn !== performanceTurn || !current()) return;
     if (!data) {performanceBox.replaceChildren(readProblem("実績集計を読み込めませんでした。", null, loadPerformance)); return;}
     const row = data.record;
+    // A restricted launch counts only its in-scope rows and gets no draft text (#1206).
+    const scoped = hc.officeWide ? [] : [el("p", "（この起動の範囲内だけの集計です）", "hc-note")];
     const facts = el("ul", null, "hc-list");
     for (const text of [`登録患者 ${row.active_patients}人（医療${row.medical_patients}・介護${row.care_patients}・不明${row.unknown_insurance_patients}）`,
       `代行依頼 ${row.request_count}件・応需 ${row.accepted_count}件・応需不可 ${row.declined_count}件`,
@@ -673,8 +675,8 @@ async function showCooperationScreen(options = {}) {
       facts.append(el("li", text));
     const copy = hc.officeWide ? coopTemplateButton("実績報告の下書きを写す", {kind: "performance_report", month: shownMonth, months: 3})
       : el("p", "実績報告の下書きは事業所全体の文書のため、範囲を限定した起動では写せません。", "hc-note");
-    const preview = el("pre", data.text, "hc-preview");
-    performanceBox.replaceChildren(facts, copy, preview);
+    const preview = data.text ? [el("pre", data.text, "hc-preview")] : [];
+    performanceBox.replaceChildren(...scoped, facts, copy, ...preview);
   };
   loadPerformance();
   month.addEventListener("change", loadPerformance);

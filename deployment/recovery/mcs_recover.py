@@ -50,7 +50,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '9cf9b494488743f6e52d8ed90d3c79c4ddacac0ffefd49afed361f138340b72a', 'mcs_recovery_services.py': '59f8e829566c77663a5ed0ce94243f3867c7e01e37ab874c12272da9058e193d', 'mcs_recovery_database.py': '24649d5c034b17411e1b4d4806719f457e9f1f23cbed9529851ede176947abcd'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': 'c3c78b074e7ffd41009d07ec5c40dadf7df17f9cfbe4e06c3f1cf9c051761e00', 'mcs_recovery_database.py': 'a891eff94a7ceddcdbc0d1bcc0345276519c266b260172f98eb6ef8ec1d045c8'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -239,6 +239,7 @@ _intake_comparison = mcs_recovery_database._intake_comparison
 _intake_evidence = mcs_recovery_database._intake_evidence
 _loss_report = mcs_recovery_database._loss_report
 _mark_restored = mcs_recovery_database._mark_restored
+_put_back_homecare = mcs_recovery_database._put_back_homecare
 _record_hold = mcs_recovery_database._record_hold
 _release_staging = mcs_recovery_database._release_staging
 _replace_database = mcs_recovery_database._replace_database
@@ -290,7 +291,14 @@ def _recovery_explanation(detail):
         "live_db_unreadable": "現在のデータベースを読み取れません。復旧結果の記録とデータベースの状態を確認してください。",
         "restore_marker_failed:": "復元の保留記録を保存できません。保存先の権限と空き容量を確認してください。",
         "restore_report_failed:": "復元で失われるデータを確認できません。確認できるまで復元を進めないでください。",
-        "restore_consent_pending:": "データベースの復元は人の承認待ちです。損失報告を確認してください。" + mcs_recovery_database.RESTORE_LOSS_NOTICE,
+        "restore_consent_pending:": "データベースの復元は、人の承認待ちか、承認した人の登録の確認待ちです。"
+                                    "損失報告を確認してください。"
+                                    "未承認ならMacの端末で mcs_update.py restore-approve を実行してください。"
+                                    "チャットと承認の取込みが動いていれば、登録した開発者は /mcs でも承認できます。"
+                                    "単独運用で保留中にホストが再起動すると、/mcs も承認の取込みも動きません。"
+                                    "職員と結び付けた登録の確認や、提供元設定が確定済みの分割形式（v2）または"
+                                    "単一形式（v3）の巻戻しには更新ツールが必要です。起動できないときは修復してから "
+                                    "mcs_update.py recover を実行してください。" + mcs_recovery_database.RESTORE_LOSS_NOTICE,
         "restore_failed:": "データベースを復元できません。保留を維持して復旧結果の記録を確認してください。",
         "restore_verify_failed": "復元後のデータベースを確認できません。復旧結果の記録を確認してください。",
         "restore_marker_adopted": "バックアップを採用した導入先では、更新の巻戻しでデータベースを戻しません。保留を維持し、戻すかどうかを担当者が判断してください。",
@@ -541,6 +549,7 @@ def _check_common(raw, marker):
                 "model", "daily_request_budget", "until", "attempt_timeout_seconds",
                 "max_attempts_per_try", "max_questions_per_request"})):
         raise ValueError("provider_config_ambiguous")
+    return common
 
 
 def _authority_marker(raw):
@@ -562,16 +571,20 @@ def _authority_marker(raw):
     return authority
 
 
-def _without_authority(root_fd):
+def _without_authority(root_fd, *, snapshot=False):
     """An embedded provider document requires its committed authority marker."""
     try:
-        raw, _ = _private_bytes(root_fd, "config.json", private=False)
+        raw, identity = _private_bytes(root_fd, "config.json", private=False)
         common = _strict_json(raw)
     except FileNotFoundError:
         return "legacy"
     except (OSError, ValueError, TypeError, RecursionError):
         return "provider_settings_unverified"
-    return "provider_settings_unverified" if isinstance(common, dict) and "provider_settings" in common else "legacy"
+    if isinstance(common, dict) and "provider_settings" in common:
+        return "provider_settings_unverified"
+    if snapshot and isinstance(common, dict):
+        return "legacy", identity, common.get("update")
+    return "legacy"
 
 
 def _provider_snapshot(root_fd, data_fd):
@@ -602,17 +615,17 @@ def _provider_snapshot(root_fd, data_fd):
             if entry.name in _PROVIDER_FIXED or entry.name.startswith(_PROVIDER_REMNANTS):
                 names.add(entry.name)
     if not names:
-        return _without_authority(root_fd)
+        return _without_authority(root_fd, snapshot=True)
     if '.provider-settings-pending.json' in names or '.provider-settings-authority.json' not in names:
         raise ValueError("provider_authority_missing")
     raw, authority = _private_bytes(data_fd, '.provider-settings-authority.json')
     marker = _authority_marker(raw)
     raw, common = _private_bytes(root_fd, "config.json", private=False)
-    _check_common(raw, marker)
+    update = _check_common(raw, marker).get("update")
     single = marker["version"] == 3
     snapshot = ("single" if single else "split", frozenset(names), authority, common)
     if single and "provider_settings" not in names:
-        return snapshot
+        return (*snapshot, update)
     settings_fd = os.open('provider_settings', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
                           dir_fd=data_fd)
     try:
@@ -636,10 +649,10 @@ def _provider_snapshot(root_fd, data_fd):
             raise ValueError("provider_settings_changed")
     finally:
         os.close(settings_fd)
-    return (*snapshot, _file_identity(held), tuple(files))
+    return (*snapshot, _file_identity(held), tuple(files), update)
 
 
-def _provider_settings_state():
+def _provider_settings_state(*, developers=None):
     """'legacy', verified 'split' or 'single', or the reason to hold recovery.
 
     Pending, bootstrap, incomplete, unprovable and changed-during-scan states
@@ -674,9 +687,9 @@ def _provider_settings_state():
             try:
                 first = _provider_snapshot(root_fd, data_fd)
                 second = _provider_snapshot(root_fd, data_fd)
+                if first != second:
+                    return "provider_settings_unverified"
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                return "provider_settings_unverified"
-            if first != second:
                 return "provider_settings_unverified"
             after = os.fstat(data_fd)
             current = os.stat(mcs_recovery_core.DATA, follow_symlinks=False)
@@ -690,13 +703,32 @@ def _provider_settings_state():
             if (anchor(before) != anchor(after) or anchor(after) != anchor(current)
                     or anchor(root_info) != anchor(root_after) or anchor(root_after) != anchor(root_current)):
                 return unverified
-            return first if isinstance(first, str) else first[0]
+            if isinstance(first, str):
+                return first
+            # Only expose the registry read with the verified common policy. Never
+            # reopen config.json after verification or use an uncommitted snapshot.
+            if developers is not None and isinstance(first[-1], dict):
+                entries = first[-1].get("developers")
+                if isinstance(entries, list):
+                    developers.extend(entries)
+            return first[0]
         finally:
             os.close(data_fd)
     except OSError:
         return unverified
     finally:
         os.close(root_fd)
+
+
+def _verified_developers():
+    """Read through the same authority and directory checks even on a retry."""
+    developers = []
+    if _provider_settings_state(developers=developers) not in ("legacy", "split", "single"):
+        return []
+    return developers
+
+
+mcs_recovery_database.configure(_verified_developers)
 
 
 def _rendered_wrapper(head, path):
@@ -885,6 +917,25 @@ def _lock_provider_editor():
         os.close(root_fd)
 
 
+def _put_back_records(state):
+    """= update_recovery._put_back_records: while the newer program is still checked out it goes on with
+    the records it had. Returns the journal as it is then."""
+    applying = state.get("applying")
+    if not isinstance(applying, dict) or not applying.get("homecare_set_aside"):
+        return state
+    head = mcs_recovery_core._head()
+    if not head or head != applying.get("prev_sha" if applying.get("rollback") else "sha"):
+        return state
+    kept = mcs_recovery_database._put_back_homecare(applying)
+    state = mcs_recovery_core._load_state()     # the replacement journaled its own staging
+    state["applying"].pop("homecare_set_aside", None)
+    mcs_recovery_core._save_state(state)
+    if kept:
+        mcs_recovery_core._report("homecare_set_aside_kept", kept)
+        mcs_recovery_services._notify("[MCS] " + kept)
+    return state
+
+
 def _recover_legacy(if_stale=False):
     mcs_recovery_core._check_recovery_root()
     state = mcs_recovery_core._load_state()
@@ -945,6 +996,10 @@ def _recover_legacy(if_stale=False):
             return 1
         applying = state.get("applying")
         stages = [s.get("stage") for s in state.get("stages", [])]
+        if not (if_stale and _journal_fresh(state)):
+            with suppress(OSError, ValueError, TypeError):
+                state = _put_back_records(state)    # before the program and provider holds below
+                applying = state.get("applying")
 
         def provider_migration_hold(result="provider_migration_pending"):
             # The marker prevents new launches; it is not stop evidence.
@@ -1148,6 +1203,11 @@ def _recover_legacy(if_stale=False):
             return _finish(state, "interrupted_pre_merge", removed)
 
         head = mcs_recovery_core._head()
+        try:
+            state = _put_back_records(state)
+        except (OSError, ValueError, TypeError) as error:
+            return escalate("homecare put back: " + str(error))
+        applying = state["applying"]
         if provider_head is not None and head != provider_head:
             return _hold("provider_checkout_hold", 1)
         if ("provider_settings_migration_required" in applying
@@ -1263,7 +1323,7 @@ def _recover_legacy(if_stale=False):
                     # markers stay up, 'applying' stays — each watchdog
                     # pass re-checks the consent receipt until a bound
                     # approval arrives.
-                    mcs_recovery_core._report("restore_consent_pending", err + " — " + mcs_recovery_database.RESTORE_LOSS_NOTICE)
+                    mcs_recovery_core._report("restore_consent_pending", err + " — " + _recovery_explanation(err))
                     return 0
                 if err == "restore_reconcile_pending":
                     mcs_recovery_core._report("restore_reconcile_pending", "restored DB awaits compatible notification reconciliation")
@@ -1360,6 +1420,8 @@ def _recover_legacy(if_stale=False):
         return escalate("unclassifiable repo state — no destructive "
                         f"action taken (HEAD={head[:12]})")
     finally:
+        if record:                              # not while a fresh journal is left alone
+            mcs_recovery_services._start_care_board()   # whatever this pass decided, people can use their records
         if editor_fd is not None:
             os.close(editor_fd)
         os.close(run_fd)
@@ -1387,8 +1449,12 @@ def _finish(state, result, removed):
         state.setdefault("executed", {})[cid] = {
             "result": "interrupted_recovered", "at": time.time()}
     if applying.get("tag"):
-        state.setdefault("attempts", {})[applying["tag"]] = {
-            "result": result, "at": time.time()}
+        attempts = state.setdefault("attempts", {})
+        earlier = attempts.get(applying["tag"]) or {}
+        # = update_reservation.returned_at: a version left by a rollback stays known as one
+        returned = earlier.get("at") if earlier.get("result") == "rolled_back" else earlier.get("returned_at")
+        attempts[applying["tag"]] = {"result": result, "at": time.time(),
+                                     **({"returned_at": returned} if returned is not None else {})}
     state["applying"] = None
     state["stages"] = []
     state.pop("restore_consent", None)
@@ -1459,7 +1525,10 @@ def interactive_recovery():
     if mcs_recovery_core._unreconciled_restore() is not None and not mcs_recovery_database._restored_writer_compatible():
         print(_recovery_explanation("restore_reconcile_pending"))
         return 1
-    if state.get("restore_consent") or mcs_recovery_core._awaiting_consent():
+    if state.get("restore_consent"):
+        print(_recovery_explanation("restore_consent_pending:"))
+        return 1
+    if mcs_recovery_core._awaiting_consent():
         print("データを戻す前の確認で保留しています。未承認なら既存の承認手順を使ってください。承認済みなら自動監視の再確認を待ち、進まなければ担当者に確認を依頼してください。")
         return 1
     if result or state.get("_corrupt"):

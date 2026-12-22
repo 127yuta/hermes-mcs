@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+import calendar
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 import fcntl
 import hashlib
@@ -19,14 +20,20 @@ import sys
 import time
 import urllib.parse
 
-ROOT = Path.home() / ".mcs-llm-switch"
+from llm_operation import RECOVER_WAIT_S, ROOT, Refused, operation
+
 LABELS = ("ai.mcs.llamaserver", "ai.hermes.llamacpp")
 DOMAIN = f"gui/{os.getuid()}"
 RESERVE = 5 * 1024**3
 MIN_SLOT_CONTEXT = 16384
 ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
+RECOVERY_WAIT_S = 2
+RECOVERY_POLL_S = 0.1
+STOP_WAIT_S = 300
+START_WAIT_S = 150
 
 
+# During a comparison: the llm_transition.Entity being measured, in the measuring thread only.
 evaluation_owner = ContextVar("evaluation_owner", default=False)
 
 
@@ -34,18 +41,21 @@ class SwitchBusy(BlockingIOError):
     """No HTTP request has been sent."""
 
 
-class Refused(RuntimeError):
-    """Safe operator-facing reason, never contains model responses."""
-
-
 @contextmanager
-def guard(path, exclusive=True):
-    with path.open("a+b") as handle:
+def guard(path, exclusive=True, wait_s=0):
+    """One of the locks taken below ``operation``. ``wait_s`` lets a comparison pass a request that
+    only looks in and leaves again; everything else answers at once."""
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+b") as handle:
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-        try:
-            fcntl.flock(handle, mode | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise SwitchBusy("backend busy") from exc
+        deadline = time.monotonic() + wait_s if wait_s else None
+        while True:
+            try:
+                fcntl.flock(handle, mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if deadline is None or time.monotonic() >= deadline:
+                    raise SwitchBusy("backend busy") from exc
+                time.sleep(RECOVERY_POLL_S)
         yield
 
 
@@ -107,54 +117,70 @@ def manages(endpoint):
         return False
 
 
-def model_label(model):
+def _model_name(model):
     """The model's own name in an id, GGUF file name or path, without the folders before it."""
     tail = re.split(r"[/\\]", model.strip().rstrip("/\\"))[-1]
     tail = re.sub(r"(?:-\d{5}-of-\d{5})?\.gguf$", "", tail, flags=re.I)
-    return "".join(c for c in tail if c.isprintable())[:80]
+    return "".join(c for c in tail if c.isprintable())
+
+
+def model_label(model):
+    """Shorten names only for display, never to identify the model."""
+    return _model_name(model)[:80]
 
 
 _QUANT = r"I?Q[0-9]+(?:_[0-9A-Z]+)*|B?F16|F32|[0-9]+bit"
-_PACKAGING = re.compile(rf"(?:[-_.:](?:UD|GGUF|MLX|latest|{_QUANT}))+$", re.I)
+_PACKAGING = re.compile(rf"(?:[-_.:](?:UD|GGUF|MLX|latest|{_QUANT}))++$", re.I)
 
 
 def same_model(configured, served):
     """Whether a served id can mean the configured model: it contains that name. A quantization
     only one side states is no difference: install.sh names some models without it."""
     def split(model):
-        label = model_label(model).lower()
-        stem = _PACKAGING.sub("", label)
+        label = _model_name(model).lower()
+        # Only look for packaging suffixes in a file name's worth of text, even for a very long served id.
+        stem = label[:-255] + _PACKAGING.sub("", label[-255:])
         return stem, re.findall(_QUANT, label[len(stem):], re.I)
     (stem, quant), (other, other_quant) = split(configured), split(served)
     return (re.search(rf"(?<![0-9a-z]){re.escape(stem)}(?![0-9a-z])", other) is not None
             and (not quant or not other_quant or quant == other_quant))
 
 
-def selected_model(endpoint, default):
-    """Resolve the model for fingerprints, extraction and transport together."""
-    marker = ROOT / "active"
-    if not manages(endpoint):
-        return default
+def _expected(default):
+    """The model the managed server must be serving, and whether Strata serves it. A comparison
+    answers with the entity it measures; the saved selection stays as it was before it."""
+    owner = evaluation_owner.get()
+    if owner:
+        return owner.model, owner.strata
     try:
-        model = marker.read_text().strip()
+        model = (ROOT / "active").read_text().strip()
     except FileNotFoundError:
-        return default
+        return default, False
     if not model:
         raise Refused("empty model marker")
-    return model
+    return model, True
+
+
+def selected_model(endpoint, default):
+    """Resolve the model for fingerprints, extraction and transport together."""
+    return _expected(default)[0] if manages(endpoint) else default
 
 
 def verified_backend(*, require_idle=True):
-    profile = read_profile()
+    owner = evaluation_owner.get()
+    if owner:
+        label, path, model = owner.label, Path(owner.plist), owner.model
+        selected = model
+    else:
+        profile = read_profile()
+        label = profile["label"]
+        selected, strata = _expected(profile["qwen"])
+        path = ROOT / "inkling.plist" if strata else Path.home() / "Library/LaunchAgents" / (label + ".plist")
+        model = profile["inkling" if strata else "qwen"]
     service = current()
-    label = profile["label"]
     if not service or service[0] != label or not service[2] or not owns_port(service[2]):
         raise Refused("unverified service")
-    inkling = (ROOT / "active").exists()
-    path = (ROOT / "inkling.plist" if inkling else
-            Path.home() / "Library/LaunchAgents" / (label + ".plist"))
-    model = profile["inkling" if inkling else "qwen"]
-    if (service[1] != path or selected_model(ENDPOINT, profile["qwen"]) != model
+    if (service[1] != path or selected != model
             or not (idle(model) if require_idle else model_matches(model))):
         raise Refused("stale or busy backend")
     return model
@@ -167,19 +193,20 @@ def wire(endpoint, body):
         yield body
         return
     with guard(ROOT / "lock", False):
-        if (ROOT / "restore.json").exists() and not evaluation_owner.get():
+        owner = evaluation_owner.get()
+        if os.path.lexists(ROOT / "restore.json") and not owner:
             raise SwitchBusy("synthetic evaluation reserved")
-        if (ROOT / "pending").exists():
+        if os.path.lexists(ROOT / "pending"):
             raise SwitchBusy("switch incomplete")
-        if not (ROOT / "profile.json").exists():
+        if not owner and not (ROOT / "profile.json").exists():
             if (ROOT / "active").exists():
                 raise SwitchBusy("missing profile")
             yield body
             return
-        profile = read_profile()
-        if body.get("model") != selected_model(endpoint, profile["qwen"]):
+        model, strata = _expected(None if owner else read_profile()["qwen"])
+        if body.get("model") != model:
             raise SwitchBusy("stale model")
-        if not (ROOT / "active").exists():
+        if not strata:
             yield body
             return
         with guard(ROOT / "serial"):
@@ -188,7 +215,31 @@ def wire(endpoint, body):
             adapted = dict(body, reasoning_effort="low")
             adapted.pop("id_slot", None)
             adapted.pop("chat_template_kwargs", None)
-            yield adapted
+            try:
+                yield adapted
+            except OSError as error:
+                # The server may still be generating the answer nobody reads any more.
+                _await_idle(error, body["model"])
+                raise
+
+
+def _await_idle(error, model):
+    """Hold the serial lock a moment longer after a sent request broke off, so that the next
+    request or a switch does not meet a server that is still working. Never raises: the
+    caller re-raises ``error``. A request that was never sent leaves nothing to wait for."""
+    with suppress(Exception):
+        from bounded_http import NotSentTimeout
+        if (isinstance(error, (SwitchBusy, NotSentTimeout))
+                or isinstance(getattr(error, "reason", error), ConnectionRefusedError)):
+            return
+    deadline = time.monotonic() + RECOVERY_WAIT_S
+    while True:
+        with suppress(Exception):
+            if idle(model):
+                return
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(RECOVERY_POLL_S)
 
 
 def probe(path):
@@ -273,6 +324,15 @@ def group_alive(group):
     return True
 
 
+def started_at(pid):
+    """When a process started (Unix seconds), or None when it is gone or cannot be read."""
+    result = run("/usr/bin/env", "LC_ALL=C", "TZ=UTC", "/bin/ps", "-o", "lstart=", "-p", str(pid))
+    try:
+        return calendar.timegm(time.strptime(result.stdout.strip(), "%a %b %d %H:%M:%S %Y"))
+    except ValueError:
+        return None
+
+
 def wait(check, seconds):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -280,7 +340,7 @@ def wait(check, seconds):
             if check():
                 return
         except (OSError, ValueError, KeyError, TypeError, AttributeError,
-                http.client.HTTPException, Refused):
+                subprocess.SubprocessError, http.client.HTTPException, Refused):
             pass
         time.sleep(0.5)
     raise Refused("service did not reach expected state")
@@ -295,6 +355,45 @@ def owns_port(pid):
             and all(os.getpgid(owner) == pid for owner in pids))
 
 
+def retiring_group():
+    """The process group an interrupted stop left behind, while it still runs. Otherwise None."""
+    path = ROOT / "retiring"
+    try:
+        text, written = path.read_text().strip(), path.stat().st_mtime
+    except FileNotFoundError:
+        return None
+    if not text:
+        return None                     # an earlier version on a full disk; it then stopped nothing
+    group = int(text)
+    # Older than the record: the group it names. Younger: another process got the number since.
+    if (started_at(group) or 0) > written + 1:
+        return None
+    return group if group_alive(group) else None
+
+
+def unload(service, *, recorded=False):
+    """Unload a job the caller has identified, without waiting. Returns its process group, or None
+    when it had no process. The number stays in ``retiring`` until the caller has seen it end.
+    ``recorded``: the recovery record on disk names the group too, so a full disk does not stop this."""
+    label, _path, pid = service
+    group = os.getpgid(pid) if pid else None
+    if group and group != pid:
+        raise Refused("not an isolated launchd process group")
+    if not vacant() and (not pid or not owns_port(pid)):
+        raise Refused("unexpected listener; not stopping")
+    if group:
+        try:
+            staged = ROOT / "retiring.next"
+            staged.write_text(str(group))
+            staged.replace(ROOT / "retiring")
+        except OSError:
+            if not recorded:
+                raise
+    if run("/bin/launchctl", "bootout", f"{DOMAIN}/{label}").returncode:
+        raise Refused("bootout failed")
+    return group
+
+
 def stop(label, path, *, stopped=None):
     service = current()
     if stopped is not None and service != stopped:
@@ -305,30 +404,34 @@ def stop(label, path, *, stopped=None):
         return
     if service[:2] != (label, path):
         raise Refused("unexpected service; not stopping")
-    pid = service[2]
-    group = os.getpgid(pid) if pid else None
-    if group and group != pid:
-        raise Refused("not an isolated launchd process group")
-    if not vacant() and (not pid or not owns_port(pid)):
-        raise Refused("unexpected listener; not stopping")
-    if group:
-        (ROOT / "retiring").write_text(str(group))
-    if run("/bin/launchctl", "bootout", f"{DOMAIN}/{label}").returncode:
-        raise Refused("bootout failed")
-    wait(lambda: not current() and (not group or not group_alive(group)) and vacant(), 45)
+    group = unload(service)
+    wait(lambda: not current() and (not group or not group_alive(group)) and vacant(), STOP_WAIT_S)
     (ROOT / "retiring").unlink(missing_ok=True)
 
 
-def start(label, path, model):
+def load(path):
     if current() or not vacant():
         raise Refused("service or port still active")
     if run("/bin/launchctl", "bootstrap", DOMAIN, str(path)).returncode:
         raise Refused("bootstrap failed")
-    def ready():
-        service = current()
-        return (service and service[:2] == (label, path) and service[2]
-                and owns_port(service[2]) and idle(model))
-    wait(ready, 150)
+
+
+def serving(label, path, model):
+    """Whether exactly this job answers on the port with this model and no request."""
+    service = current()
+    return (service and service[:2] == (label, path) and service[2]
+            and owns_port(service[2]) and idle(model))
+
+
+def start(label, path, model):
+    load(path)
+    wait(lambda: serving(label, path, model), START_WAIT_S)
+
+
+def strata_plist(label, args, folder):
+    """The job definition of a Strata model. Login never starts it: it lies outside LaunchAgents."""
+    return plistlib.dumps(dict(Label=label, ProgramArguments=args, RunAtLoad=True, KeepAlive=False,
+                               WorkingDirectory=folder, EnvironmentVariables={"STRATA_BIND": "127.0.0.1"}))
 
 
 def preflight(profile):
@@ -379,12 +482,10 @@ def switch(target, profile, *, stopped=None):
     if stopped is not None and (target != "qwen" or service != stopped
                                 or service[2] is not None or not vacant()):
         raise Refused("cannot recover stopped service")
-    retiring = ROOT / "retiring"
-    if retiring.exists():
-        old_group = int(retiring.read_text())
-        if group_alive(old_group) and (not service or old_group != service[2]):
-            raise Refused("previous process group still active")
-        retiring.unlink()
+    old_group = retiring_group()
+    if old_group and (not service or old_group != service[2]):
+        raise Refused("previous process group still active")
+    (ROOT / "retiring").unlink(missing_ok=True)
     prior = "inkling" if service and service[1] == other else "qwen"
     models = {key: profile[key] for key in ("inkling", "qwen")}
     if not all(isinstance(v, str) and v.strip() for v in models.values()) or models["qwen"] == models["inkling"]:
@@ -405,9 +506,7 @@ def switch(target, profile, *, stopped=None):
         publish(target, models[target])
         return
     if target == "inkling":
-        other.write_bytes(plistlib.dumps(dict(Label=label, ProgramArguments=args,
-            RunAtLoad=True, KeepAlive=False, WorkingDirectory=str(Path(profile["config"]).parent),
-            EnvironmentVariables={"STRATA_BIND": "127.0.0.1"})))
+        other.write_bytes(strata_plist(label, args, str(Path(profile["config"]).parent)))
     paths = {"inkling": other, "qwen": original}
     pending.touch()
     try:
@@ -451,9 +550,16 @@ def storage_plan(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--volume", type=Path, default=Path.home())
-    parser.add_argument("action", choices=["plan", "status", "check", "inkling", "qwen"])
+    parser.add_argument("action", choices=["plan", "status", "check", "inkling", "qwen", "recover"])
+    parser.add_argument("--use-qwen", action="store_true",
+                        help="recover: 元のモデルに戻せないとき、Qwen で再開する")
+    parser.add_argument("--confirm-human", action="store_true", help="--use-qwen: 内容を確認した本人が指定する（必須）")
+    parser.add_argument("--reason", default="", help="--use-qwen: 元のモデルに戻さない理由（必須）")
     args = parser.parse_args()
     action = args.action
+    human = args.use_qwen, args.confirm_human, bool(args.reason.strip())
+    if any(human) and (action != "recover" or not all(human)):
+        parser.error("Qwen で再開するには recover --use-qwen --confirm-human --reason 理由 の全部を指定してください")
     if sys.platform != "darwin":
         raise Refused("macOS only")
     free = shutil.disk_usage(Path.home()).free
@@ -469,8 +575,35 @@ def main():
         preflight(read_profile())
         print("local files ready")
         return
-    with guard(ROOT / "operation"), guard(ROOT / "lock"):
-        if (ROOT / "restore.json").exists():
+    with operation(ROOT, wait_s=RECOVER_WAIT_S if action == "recover" else 0):
+        if action == "recover":
+            recover_model(args.use_qwen, args.reason.strip())
+        else:
+            change_model(action)
+
+
+def recover_model(use_qwen=False, reason=""):
+    """The command line's way back after an interrupted comparison, with the operation lock held.
+    It needs neither profile.json nor the care board's permission to switch."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    import _mcs_path  # noqa: F401
+    import llm_transition
+    from llm_operation import ocr_paused
+    with ocr_paused(required=False):
+        print(llm_transition.recover(use_qwen=use_qwen, reason=reason))
+
+
+def change_model(action):
+    """The command line's switch, with the operation lock held. Returning to Qwen stays possible
+    while an update is unfinished; leaving it does not."""
+    if action == "inkling":
+        # The update state lives outside this folder. Only this branch needs the other import roots.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        import _mcs_path  # noqa: F401
+        from llm_operation import require_no_update
+        require_no_update()
+    with guard(ROOT / "lock"):
+        if os.path.lexists(ROOT / "restore.json"):
             raise Refused("recover the benchmark first")
         switch(action, read_profile())
         print("ready:", action)

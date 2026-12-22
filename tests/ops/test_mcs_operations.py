@@ -16,6 +16,7 @@ import command_drain
 import mcs_queries
 import mcs_requests
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def _command(cmd, project_id=1, **fields):
@@ -1345,7 +1346,8 @@ def test_update_apply_rejects_when_mode_off(tmp_path, monkeypatch):
     wrapper = tmp_path / "mcs_update.sh"
     wrapper.write_text("#!/bin/sh\n")
     monkeypatch.setattr(update_launch, 'HERMES_WRAPPER', str(wrapper))
-    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {"update": {"mode": "off"}})
+    monkeypatch.setattr(mcs_util, "load_config_marked", mcs_util.load_config)
     db = Ledger(str(tmp_path / "ledger.db"))
     req = _update_command("ops.update_apply", tag="v1.2.3",
                           target_sha="a" * 40)

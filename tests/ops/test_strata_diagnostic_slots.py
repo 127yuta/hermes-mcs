@@ -150,6 +150,14 @@ def test_ordinary_server_with_another_model_warns_without_its_path(monkeypatch, 
         assert "--alias" in mismatch[0] and "AIモデル名" in mismatch[0] and "/Users" not in mismatch[0]
 
 
+def test_long_aliases_that_look_alike_are_compared_before_shortening():
+    configured = "Synthetic-" + "a" * 80
+    models = json.dumps({"data": [{"id": "/synthetic/private/" + configured + "-Q8_0.gguf"}]}).encode()
+    warning = environment_diagnostics._served_model_warning(configured + "-Q4_K_M", models)
+    assert "先頭の80文字" in warning and "一致しません" in warning and "/synthetic" not in warning
+    assert environment_diagnostics._served_model_warning(configured, models) is None
+
+
 def test_localhost_spelling_reports_an_unfinished_switch(monkeypatch, tmp_path):
     monkeypatch.setattr(llm_switch, "ROOT", tmp_path)
     (tmp_path / "pending").touch()

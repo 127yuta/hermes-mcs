@@ -15,7 +15,7 @@ the type name, matching the previous code-shape contract.
 """
 
 # The shared set is also the vocabulary for patient-summary quality reports.
-# New codes specific to the home-care ledger belong to the separate set below.
+# Codes used only by other domains belong to the separate sets below.
 SHARED_ERROR_CODES = frozenset({
     "RELEASE_REGISTRATION_INVALID", "SDC_BODY_TOO_LARGE", "SDC_CONFIRM_UNCERTAIN", "SDC_CONSENT_REQUIRED", "SDC_CONSENT_UNSAVED", "SDC_CREDENTIAL_APPROVAL_INVALID", "SDC_CREDENTIAL_APPROVAL_REQUIRED", "SDC_CREDENTIAL_APPROVAL_STALE",
     "SDC_CREDENTIAL_DEADLINE", "SDC_CREDENTIAL_DEADLINE_INVALID", "SDC_CREDENTIAL_IDENTITY_MISMATCH", "SDC_CREDENTIAL_LOCK_REENTRY", "SDC_CREDENTIAL_LOCK_REQUIRED", "SDC_CREDENTIAL_MUTATION_HELD", "SDC_CREDENTIAL_MUTATION_MISMATCH", "SDC_CREDENTIAL_MUTATION_UNRESOLVED",
@@ -51,7 +51,7 @@ SHARED_ERROR_CODES = frozenset({
     "bad_publication", "bad_query", "bad_value", "bad_receipt_identity", "bad_render_rev", "bad_request_id", "bad_route_epoch", "bad_schema", "bad_search_filter",
     "bad_search_scope", "bad_section_divider_version", "bad_services", "bad_slack_file_group", "bad_slack_response", "bad_slack_schema", "bad_slack_scope", "bad_slack_thread_policy", "bad_source_thread",
     "bad_spec", "bad_status", "bad_thread_body_parts", "bad_thread_drug_actions", "bad_thread_name", "bad_thread_notice", "bad_thread_part", "bad_time_arg",
-    "bad_time_range", "bad_transition", "bad_transport", "bad_transport_parts", "bad_wait_seconds", "baseline_malformed", "body_part_count", "body_part_sha256", "body_part_too_long",
+    "bad_time_range", "bad_transport", "bad_transport_parts", "bad_wait_seconds", "baseline_malformed", "body_part_count", "body_part_sha256", "body_part_too_long",
     "borrowed_run_lock_requires_serial_local", "bot", "bundle_csv_integrity", "bundle_manifest", "bundle_member_duplicate", "bundle_member_invalid", "bundle_member_source_invalid", "bundle_members_invalid",
     "by_and_reason_required", "cache_prefix_invalid", "cached_evidence_invalid", "callback_bind_must_be_loopback", "candidate_artifact_mismatch", "candidate_malformed", "card_part_sha256", "card_result_timestamp_invalid",
     "care_event_scope_invalid", "changed", "checkpoint_invalid", "chunk_coverage_incomplete", "chunk_limit_must_be_positive", "chunk_size_exceeded", "chunk_size_invalid", "chunk_size_must_be_positive_integer",
@@ -72,7 +72,7 @@ SHARED_ERROR_CODES = frozenset({
     "drug_map_empty_alias", "drug_map_entry", "drug_map_file", "drug_map_impact_argument", "drug_map_json", "drug_map_lookup_name", "drug_map_path_or_pin", "drug_map_private_or_size",
     "drug_map_product_metadata", "drug_map_provenance_or_entries", "drug_map_related_argument", "drug_map_schema", "drug_map_search_argument", "drug_map_sha256", "drug_map_size", "drug_map_source_dates",
     "drug_map_source_identity", "drug_map_terms_date", "drug_master_compare_dictionary", "drug_master_compare_limit", "drug_surface_argument", "dryrun_invalid", "dryrun_observation_invalid", "duplicate_journal_key",
-    "duplicate_json_key", "duplicate_key", "duplicate_part_id", "duplicate_risk_acknowledgement_required", "empty_repair_prior_invalid", "episode_closed", "episode_exists", "endpoint_not_allowed", "engine_version", "enrollment_expired", "enrollment_invalid", "enrollment_login_mismatch", "enrollment_login_unset", "enrollment_not_first", "enrollment_staff_invalid", "env_changed",
+    "duplicate_json_key", "duplicate_key", "duplicate_part_id", "duplicate_risk_acknowledgement_required", "empty_repair_prior_invalid", "episode_exists", "endpoint_not_allowed", "engine_version", "enrollment_expired", "enrollment_invalid", "enrollment_login_mismatch", "enrollment_login_unset", "enrollment_not_first", "enrollment_staff_invalid", "env_changed",
     "env_parent_changed", "env_parent_untrusted", "env_save_unverified", "env_too_large", "env_unreadable", "evaluation_input_too_large", "existing_applied_receipt_required", "export_directory_unsafe",
     "external_transfer_io_error", "external_transfer_no_data_dir", "external_transfer_not_required", "external_transfer_record_invalid", "external_transfer_superseded", "extract_budget_invalid", "extract_checkpoint_path_invalid", "extract_chunk_size_invalid", "extract_gc_cursor_invalid", "extract_limit_invalid", "extract_proof_checkpoint_changed",
     "extract_proof_checkpoint_missing", "extract_proof_origin_missing", "extract_proof_qc_changed", "extract_proof_qc_invalid", "extract_repair_origin_invalid", "extract_transaction_owned", "extract_version_invalid", "extraction_changed", "extraction_input_invalid", "extraction_progress_invalid",
@@ -185,7 +185,38 @@ SHARED_ERROR_CODES = frozenset({
 })
 
 
-HOMECARE_ERROR_CODES = frozenset({"bad_route_data", "billing_on_hold", "visit_settled"})
-KNOWN_ERROR_CODES = SHARED_ERROR_CODES | HOMECARE_ERROR_CODES
+HOMECARE_ERROR_CODES = frozenset({
+    "bad_route_data", "bad_transition", "billing_on_hold", "episode_closed", "visit_settled",
+})
+UPDATE_ERROR_CODES = frozenset({
+    "agreed_on_required", "agreed_with_required", "developer_login_invalid", "model_lock_missing",
+    "update_offer_too_large",
+})
+# Why a model comparison, a model switch or an update did not start (llm_operation.MESSAGES).
+LLM_OPERATION_CODES = frozenset({
+    "llm_ocr_running", "llm_operation_busy", "llm_operation_unverifiable", "llm_recovery_required",
+    "llm_switch_incomplete", "llm_update_pending",
+})
+# Why a comparison plan could not be made (llm_candidates.PlanRefused).
+LLM_PLAN_CODES = frozenset({
+    "baseline_changed", "baseline_missing", "baseline_recheck", "baseline_unsupported", "baseline_unverified",
+    "candidate_changed", "no_comparison", "plan_changed", "profile_unreadable", "selection_invalid", "volume_space",
+})
+# Why moving from one local model to the next, or back to the original one, stopped.
+LLM_TRANSITION_CODES = frozenset({
+    "llm_entity_changed", "llm_entity_unverified", "llm_memory_unobservable", "llm_origin_changed",
+    "llm_record_invalid", "llm_release_timeout", "llm_release_unverified", "llm_reload_pending",
+    "llm_requests_active", "llm_service_unmanaged", "llm_start_failed",
+})
+# Why a comparison of several local models did not start, ended early or was not published (llm_runs.MESSAGES).
+LLM_RUN_CODES = frozenset({
+    "llm_run_cancelled", "llm_run_deadline", "llm_run_disabled", "llm_run_disk_low", "llm_run_failed",
+    "llm_run_finished", "llm_run_history_failed", "llm_run_invalid", "llm_run_memory_pressure",
+    "llm_run_no_response", "llm_run_not_ready", "llm_run_not_started", "llm_run_plan_failed",
+    "llm_run_publish_failed", "llm_run_scoring_changed", "llm_run_write_failed",
+})
+KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | UPDATE_ERROR_CODES | LLM_OPERATION_CODES
+                     | LLM_PLAN_CODES | LLM_TRANSITION_CODES | LLM_RUN_CODES)
 
-__all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES"]
+__all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "UPDATE_ERROR_CODES",
+           "LLM_OPERATION_CODES", "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES"]

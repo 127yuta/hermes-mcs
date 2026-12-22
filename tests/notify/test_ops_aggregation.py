@@ -175,7 +175,8 @@ def test_operational_notification_policy_table_is_explicit():
     assert {key[1] for key in keys if key[0] == "update_notice" and by_key[key]["classification"] == "immediate"} == {
         "aborted", "rolled_back", "rollback_failed", "recovery_required", "runtime_rolled_back",
         "gateway_restart_failed", "lineworks_restart_failed", "standalone_restart_failed",
-        "delivery_reconcile_held", "drug_master_changed", "drug_insert_changed", "unknown"}
+        "delivery_reconcile_held", "drug_master_changed", "drug_insert_changed", "unknown",
+        "care_board_down", "homecare_attention"}
     assert {key[1] for key in keys if key[0] == "update_notice"} == set(notify_system_text._UPDATE_TEXT)
     assert by_key[("system_alert", "backup_receipt")]["classification"] == "daily_summary"
     assert notify_ops_aggregation.operational_classification("system_alert", "backup_receipt") == "daily_summary"

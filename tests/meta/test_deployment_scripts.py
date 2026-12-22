@@ -1,5 +1,6 @@
 """Deployment wrappers preserve quiesce guards and collect around the clock."""
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -169,6 +170,66 @@ def test_llama_restart_falls_back_to_loaded_repo_label(tmp_path):
     assert "restarted ai.mcs.llamaserver" in log
 
 
+@pytest.mark.parametrize("pending", [False, True], ids=["restart", "not_loaded"])
+@pytest.mark.parametrize("trouble", ["held", "restore.json", "pending", "operation"])
+def test_llama_restart_leaves_a_model_operation_alone(tmp_path, trouble, pending):
+    """A comparison owns the server from its first check until the first model is back."""
+    import fcntl
+    root = tmp_path / ".mcs-llm-switch"
+    root.mkdir(mode=0o700)
+    lock = root / "operation"
+    if trouble == "operation":                  # not a file this script may lock
+        lock.symlink_to(tmp_path / "elsewhere")
+    elif trouble != "held":
+        (root / trouble).write_text("{}")
+    launchctl = "exit 0\n"
+    if pending:                                 # a definition waits and nothing is loaded
+        _reload_marker(tmp_path).write_bytes(b"synthetic-model")
+        _published_plist(tmp_path)
+        launchctl = "exit 113\n"
+    with open(os.devnull if trouble == "operation" else lock, "ab") as holder:
+        if trouble == "held":
+            fcntl.flock(holder, fcntl.LOCK_EX)
+        proc, log = _llama_restart(tmp_path, launchctl)
+    assert proc.returncode == 0, proc.stderr
+    assert ("not loaded this time" if pending else "restart skipped") in log
+    arguments = (tmp_path / "stub/launchctl.args").read_text()
+    assert not {"kickstart", "bootout", "bootstrap"} & set(arguments.split())
+    assert not (tmp_path / "elsewhere").exists()
+
+
+def test_llama_restart_takes_the_model_lock_and_leaves_it_free(tmp_path):
+    import fcntl
+    root = tmp_path / ".mcs-llm-switch"
+    root.mkdir(mode=0o700)
+    lock = root / "operation"
+    lock.touch()
+    lock.chmod(0o644)                           # as earlier versions created it
+    proc, log = _llama_restart(tmp_path, "exit 0\n")
+    assert proc.returncode == 0 and "restarted ai.hermes.llamacpp" in log
+    assert lock.stat().st_mode & 0o777 == 0o600
+    with lock.open("ab") as free:
+        fcntl.flock(free, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("second", ["[{\"is_processing\":true}]", "{}"], ids=["busy", "unknown"])
+def test_llama_restart_waits_on_when_a_request_slips_in(tmp_path, second):
+    """Busy again right after the lock was taken: the rest of the 15 minutes is still used."""
+    import fcntl
+    root = tmp_path / ".mcs-llm-switch"
+    root.mkdir(mode=0o700)
+    curl = (f"echo x >> '{tmp_path}/probes'\n"
+            f"if [ $(wc -l < '{tmp_path}/probes') -eq 2 ]; then printf '%s\\n' '{second}'\n"
+            "else printf '[{\"is_processing\":false}]\\n'; fi\n")
+    proc, log = _llama_restart(tmp_path, "exit 0\n", curl_body=curl, clock_step=10)
+    assert proc.returncode == 0, proc.stderr
+    assert "restarted ai.hermes.llamacpp" in log and "skipped" not in log
+    assert len((tmp_path / "probes").read_text().splitlines()) == 4
+    assert (tmp_path / "stub/launchctl.args").read_text().split().count("kickstart") == 1
+    with (root / "operation").open("ab") as free:
+        fcntl.flock(free, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 _MCS_LABEL_ONLY = 'case "$2" in */ai.hermes.llamacpp) exit 113;; esac\n'
 
 
@@ -234,6 +295,38 @@ def test_llama_restart_loads_a_pending_plist_instead_of_kickstarting(tmp_path):
         tmp_path / "Library/LaunchAgents/ai.mcs.llamaserver.plist")
     assert "reloaded ai.mcs.llamaserver" in log
     assert not marker.exists()
+
+
+def test_llama_restart_asks_again_when_the_model_name_is_unanswered(tmp_path):
+    """One failed /v1/models after the lock is not a changed model: the reload still happens this run."""
+    (tmp_path / ".mcs-llm-switch").mkdir(mode=0o700)
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    models = tmp_path / "models"
+    curl = (f"case \"$*\" in */v1/models) echo x >> '{models}'\n"
+            f"[ $(wc -l < '{models}') -eq 2 ] && exit 28;; esac\n" + _SERVING)
+    proc, log = _llama_restart(tmp_path, _launchd(), curl_body=curl, clock_step=10)
+    assert proc.returncode == 0, proc.stdout
+    assert "reloaded ai.mcs.llamaserver" in log and "skipped" not in log
+    assert len(models.read_text().splitlines()) == 3
+    assert not marker.exists()
+
+
+def test_llama_restart_spares_a_request_that_starts_during_the_model_check(tmp_path):
+    """The idle check is the last question before the server is unloaded."""
+    (tmp_path / ".mcs-llm-switch").mkdir(mode=0o700)
+    _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    models, busy = tmp_path / "models", tmp_path / "busy"
+    curl = (f"case \"$*\" in */v1/models) echo x >> '{models}'\n"
+            f"[ $(wc -l < '{models}') -eq 2 ] && touch '{busy}';;\n"
+            f"*) if [ -f '{busy}' ]; then rm '{busy}'; echo x >> '{busy}.seen'\n"
+            "printf '[{\"is_processing\":true}]\\n'; exit 0; fi;; esac\n" + _SERVING)
+    proc, log = _llama_restart(tmp_path, _launchd(), curl_body=curl, clock_step=10)
+    assert proc.returncode == 0, proc.stdout
+    assert (tmp_path / "busy.seen").exists() and not busy.exists()      # noticed before the unload
+    assert len(models.read_text().splitlines()) == 3                    # and waited for another turn
+    assert "reloaded ai.mcs.llamaserver" in log and "skipped" not in log
 
 
 def test_llama_restart_keeps_the_pending_marker_when_bootstrap_fails(tmp_path):

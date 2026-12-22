@@ -214,10 +214,14 @@ async function openVisitLocation(detail, query, {current, close, preview, pickin
   if (!current()) return;
   if (place?.key !== query.target) throw Object.assign(new Error(), {code: "version_conflict"});
   const active = () => current() && detail.firstElementChild === pane;
+  // A write can be answered while the page is hidden. Its outcome is reported when the page is shown again.
+  const pageShown = () => document.hidden &&
+    new Promise(resolve => document.addEventListener("visibilitychange", resolve, {once: true}));
   const pane = visitPlaceEditor(place, {date: query.date, close, preview, picking, save: async values => {
     if (!active()) return;
     try {
-      await hcPost("route.location.save", {...values, ...query}, {quiet: true, verify: data => data.ok === true});
+      try {await hcPost("route.location.save", {...values, ...query}, {quiet: true, verify: data => data.ok === true});}
+      finally {await pageShown();}
       if (active()) await saved(values.purpose === "withdrawn" ? "位置の登録を取り消しました。" : "位置を登録しました。");
     } catch (error) {if (active()) failed(error);}
   }});
@@ -227,8 +231,8 @@ async function openVisitLocation(detail, query, {current, close, preview, pickin
 }
 
 function routeCard(date) {
-  const card = el("section", null, "card");
-  if (!hc.visitMap && !hc.routes) return {card, pick() {}};
+  if (!hc.visitMap && !hc.routes) return {card: el("section", null, "card"), pick() {}};
+  const card = el("section", null, "card actor-restricted");
   const panel = el("details", null, "visit-map-panel"), summary = el("summary", "訪問マップ・ルート");
   const form = el("form", null, "route-form"), staffPick = field(["staff", "担当職員", "staff"], null, "route");
   const select = staffPick.querySelector("select"), make = el("button", "ルートを試算", "button button-primary", {type: "submit"});
@@ -240,7 +244,7 @@ function routeCard(date) {
     el("option", "移動時間を手入力", "", {value: "manual"}));
   mode.value = "roads";
   const {timing, times, lunch, values} = routeTiming();
-  const result = el("div", null, "route-result", {role: "status"}), order = el("div"), hint = el("p", null, "hc-quiet");
+  const result = el("div", null, "route-result", {role: "status", tabIndex: -1}), order = el("div"), hint = el("p", null, "hc-quiet");
   const status = el("p", null, "map-status", {role: "status"}), map = el("div", null, "map-drawing");
   const list = el("div", null, "map-targets"), detail = el("div", null, "map-place-wrap");
   const body = el("div", null, "map-split", map, el("div", null, "map-side", detail, list));
@@ -248,7 +252,7 @@ function routeCard(date) {
     [["all", "全地点"], ["pending", "位置の確認が必要"], ["away", "不在期間"], ["facility", "施設のみ"]].map(
       ([value, label]) => el("option", label, "", {value})));
   filter.value = "all";
-  const reload = mapAction("更新", () => load());
+  const reload = mapAction("更新", () => load("", mapDropped));
   const tools = el("div", null, "map-tools", staffPick, mapField("表示対象", population), reload);
   form.append(el("p", `${longDay(date)}　${scopeLabel()}の予定を職員ごとに試算します。住所や位置は外部に送りません。`, "route-scope"),
     mapField("移動時間", mode), make, timing, hint);
@@ -262,7 +266,8 @@ function routeCard(date) {
     if (normal.hidden) return;
     clear();
     switchView(true);
-    dispose = pharmacyRouteSuggestions(suggestions, {date, staff: Number(select.value), current: snapshot()});
+    proposal = pharmacyRouteSuggestions(suggestions, {date, staff: Number(select.value), current: snapshot(),
+      restarted: () => {notice.textContent = "";}});
   });
   function switchView(auto) {
     normal.hidden = auto;
@@ -270,20 +275,27 @@ function routeCard(date) {
     browse.setAttribute("aria-pressed", String(!auto));
     propose.setAttribute("aria-pressed", String(auto));
   }
-  let dispose = null;
+  let proposal = null;
   switchView(false);
-  panel.append(summary);
+  // Hidden as one block while the page is away: every part of it can name a patient.
+  const content = el("div"), notice = el("p", null, "map-status", {role: "status"});
+  panel.append(summary, notice, content);
   if (typeof pharmacyRouteSuggestions === "function" && hc.meta.visit_kinds?.["pharmacy.home_visit"]) {
-    panel.append(el("div", null, "map-buttons route-tabs", {role: "group", "aria-label": "ルートの操作"}, browse, propose));
+    content.append(el("div", null, "map-buttons route-tabs", {role: "group", "aria-label": "ルートの操作"}, browse, propose));
   }
-  panel.append(normal, suggestions);
+  content.append(normal, suggestions);
   card.append(panel);
   let revision = 0, inquiry = 0, calculating = 0, overview = null, drawing = null, selected = "", proposed = null;
   let requestedStaff = null, lastPlan = null, dirty = false, detached = false, listener = null;
+  let reading = 0, picker = null, mapDropped = false, returning = null;
+  const sameScreen = () => {
+    const generation = revision, actor = hc.actor, user = hc.user, scope = hc.scope, view = hc.view, resolved = hc.scopeResolved;
+    return () => !detached && panel.isConnected && generation === revision && actor === hc.actor && user === hc.user &&
+      scope === hc.scope && view === hc.view && resolved === hc.scopeResolved && !closingSession;
+  };
   const snapshot = () => {
-    const generation = revision, actor = hc.actor, scope = hc.scope, view = hc.view, resolved = hc.scopeResolved;
-    return () => !detached && panel.isConnected && generation === revision && actor === hc.actor && scope === hc.scope &&
-      view === hc.view && resolved === hc.scopeResolved && !closingSession && !document.hidden;
+    const same = sameScreen();
+    return () => same() && !document.hidden;
   };
   const params = () => ({date, staff: requestedStaff === "none" ? "none" : Number(select.value) || null,
     population: population.value, ...patientFilter()});
@@ -322,16 +334,22 @@ function routeCard(date) {
     draw(); sync();
   }
   function close() {
-    inquiry++; selected = ""; proposed = null; detail.replaceChildren(); drawing?.edit(null); draw();
+    inquiry++; selected = ""; proposed = picker = null; detail.replaceChildren(); drawing?.edit(null); draw();
     for (const button of list.querySelectorAll(".map-target")) button.setAttribute("aria-pressed", "false");
   }
-  function clear() {
-    revision++; close(); drawing?.clear(); drawing = null; overview = null;
-    dispose?.(); dispose = null; suggestions.replaceChildren(); switchView(false);
-    map.replaceChildren(); list.replaceChildren(); status.textContent = ""; clearRoute();
+  function dropMap() {
+    reading++; drawing?.clear(); drawing = null;
+    map.replaceChildren(); list.replaceChildren(); status.textContent = "";
   }
+  function clear() {
+    revision++; close(); dropMap(); overview = null; mapDropped = false;
+    proposal?.dispose(); proposal = null; suggestions.replaceChildren(); switchView(false);
+    returning = null; content.hidden = false; notice.textContent = ""; clearRoute();
+  }
+  // Erase only when the reader or the plotted places are no longer valid. Any other failure can be retried as typed.
+  const outdated = error => ["project_not_allowed", "not_qualified", "actor_required", "version_conflict"].includes(error.code);
   function showError(error) {
-    if (["project_not_allowed", "not_qualified", "actor_required", "version_conflict"].includes(error.code)) clear();
+    if (outdated(error)) clear();
     status.textContent = fail(error);
   }
   function renderList() {
@@ -362,27 +380,28 @@ function routeCard(date) {
         current,
         close: () => {
           close();
-          [...list.querySelectorAll(".map-target")].find(b => b.dataset.key === key)?.focus();
+          ([...list.querySelectorAll(".map-target")].find(b => b.dataset.key === key) || reload).focus();
         },
         preview: point => {proposed = point; draw();},
-        picking: fn => {drawing?.edit(fn); if (fn) map.scrollIntoView?.({block: "nearest"});},
+        picking: fn => {picker = fn; drawing?.edit(fn); if (fn) map.scrollIntoView?.({block: "nearest"});},
         saved: load, failed: showError
       });
     } catch (error) {if (current()) {close(); showError(error);}}
   }
-  async function load(message = "") {
-    clear();
+  // keep: read the dropped map again without rebuilding the inputs that outlived it.
+  async function load(message = "", keep = false) {
+    if (keep) {dropMap(); notice.textContent = "";} else clear();
     if (!panel.open) return;
     if (!hc.actor) {status.textContent = HC_ERRORS.actor_required; return;}
-    const current = snapshot();
+    const live = snapshot(), id = ++reading, current = () => live() && reading === id;
     status.textContent = "訪問先を読み込んでいます…";
     try {
       const data = await hcPost("route.map", params(), {quiet: true});
       if (!current()) return;
-      overview = data;
+      overview = data; mapDropped = false;
       const usable = data.state === "ready" && !!data.origin;
       mode.options[0].disabled = !usable;
-      mode.value = usable ? "roads" : "manual";
+      if (!keep || !usable) mode.value = usable ? "roads" : "manual";
       const available = data.items.filter(item => item.position).length;
       const state = data.state === "invalid_region" ? "地域データを検証できませんでした。"
         : data.state === "legacy" ? "外部送信を伴う旧設定は無効です。"
@@ -390,6 +409,7 @@ function routeCard(date) {
         : data.background?.routing ? "移動時間は道路の種類からの目安です。渋滞や一時的な通行止めは反映されません。" : "";
       status.textContent = message + `${data.items.length}地点　位置確認済み ${available}　要確認 ${data.items.length - available}　` + state;
       drawing = visitDrawing(map, data, choose);
+      if (keep) {drawing.edit(picker); draw();}
       renderList(); sync();
     } catch (error) {if (current()) showError(error);}
   }
@@ -400,7 +420,8 @@ function routeCard(date) {
     const current = () => live() && calculating === id;
     const options = {mode: mode.value, ...extra, ...values()};
     if (overview) options.map_version = overview.map_version;
-    const previous = lastPlan;
+    const previous = lastPlan, restore = holdFocus(order), from = document.activeElement;
+    notice.textContent = "";
     dirty = true; draw(); sync();
     result.replaceChildren(el("p", "訪問時間と移動を確認しています…", "hc-quiet"));
     try {
@@ -412,13 +433,19 @@ function routeCard(date) {
       if (plan.choices?.length) order.append(routeOrderEditor(plan, options, calculate, invalidatePlan));
     } catch (error) {
       if (!current()) return;
-      if (!["bad_request", "route_failed", "route_unavailable"].includes(error.code)) clear();
-      result.replaceChildren(el("p", fail(error), "state-note"));
+      if (outdated(error)) clear();
+      // A trial stores nothing, so a lost answer needs no check of what was saved.
+      result.replaceChildren(el("p", error.code === "outcome_unknown"
+        ? "計算結果を受け取れませんでした。もう一度計算してください。" : fail(error), "state-note"));
     } finally {
       // Only the owner of this pending request can unlock it. Never leave a stale map on an actor change.
       if (calculating === id) {
         if (!live()) clear();
         else {calculating = 0; sync();}
+      }
+      // The editor was inert until here. Leave a reader who has moved on where they are.
+      if (!calculating && !document.hidden && [from, document.body, null].includes(document.activeElement)) {
+        restore(order.querySelector(".button-primary") || result);
       }
     }
   }
@@ -441,7 +468,39 @@ function routeCard(date) {
     if (!panel.open) return;
     panel.open = false; clear();
   }
-  function hidden() {if (document.hidden) conceal();}
+  // The map and every result are erased as before; the inputs stay mounted, out of sight, until the same reader returns.
+  function hide() {
+    if (!panel.open || returning) return;
+    const same = sameScreen(), focused = document.activeElement, restore = holdFocus(content);
+    returning = () => {
+      if (!same()) return false;
+      content.hidden = false;
+      if ([focused, document.body, null].includes(document.activeElement)) restore(focused);
+      return true;
+    };
+    content.hidden = true;
+    if (!detail.querySelector("form")) close();
+    dropMap(); mapDropped = true;
+    if (order.querySelector("form")) {invalidatePlan(); result.replaceChildren();} else clearRoute();
+    proposal?.conceal();
+  }
+  function show() {
+    if (!returning) return;
+    const back = returning;
+    returning = null;
+    if (!back()) {conceal(); return;}
+    const away = "画面を離れたため、地図と試算を消しました。入力は残っています。";
+    if (proposal) {
+      // Recalculating stays locked while a place is being edited.
+      notice.textContent = away + (suggestions.querySelector(".map-place-form") ? "位置を登録するか入力欄を閉じてから、" : "") +
+        "ルートを再計算してください。";
+      return;
+    }
+    if (normal.hidden) return;
+    if (!detail.querySelector("form") && !order.querySelector("form")) return load(away, true);
+    notice.textContent = away + "「更新」で地図を読み直し、訪問順は再計算してください。";
+  }
+  const hidden = () => document.hidden ? hide() : show();
   function unsubscribe() {
     listener?.disconnect(); listener = null;
     document.removeEventListener?.("visibilitychange", hidden);
@@ -465,6 +524,7 @@ function routeCard(date) {
     return load();
   };
   sync();
+  card.refreshActor = () => load();
   return {card, panel, pick(key) {
     const value = key === "all" ? "" : String(key);
     requestedStaff = key === "all" ? null : key;

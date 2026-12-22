@@ -1,5 +1,7 @@
 """Timed-out update children are reaped before journal outcome is resolved."""
+import llm_operation
 import update_apply
+import update_lifecycle_context
 import update_runtime_migration
 import mcs_util
 import os
@@ -138,3 +140,90 @@ def test_reinstall_timeout_cleanup_errors_do_not_replace_timeout(monkeypatch, he
     monkeypatch.setattr(mcs_update.os, "killpg", lambda *a: (_ for _ in ()).throw(OSError("synthetic failure")))
     with pytest.raises(mcs_update.UpdateError, match="install_failed: timeout"):
         mcs_update._reinstall({"reinstall": True, "install_options_base": "empty"})
+
+
+class _Finished:
+    pid = 1234
+    returncode = 0
+
+    def communicate(self, timeout=None):
+        return "", ""
+
+
+@pytest.fixture
+def children(tmp_path, monkeypatch):
+    """What each started child inherits, on a host that uses the local model switch."""
+    root = tmp_path / ".mcs-llm-switch"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(llm_operation, "ROOT", root)
+    monkeypatch.setattr(update_runtime_migration, "_install_options_snapshot", lambda: ("empty", None))
+    monkeypatch.setattr(mcs_util, "load_config", dict)
+    monkeypatch.setattr(mcs_update.journal_store, "load_state", lambda path: {"applying": {}, "stages": [{"stage": "done"}]})
+    started = []
+
+    def start(*_args, **kwargs):
+        raw = kwargs["env"].get(llm_operation.FD_ENV)
+        if raw is not None:
+            assert int(raw) in kwargs["pass_fds"]
+            # Another open of the file loses, so what the child inherits is the held lock.
+            assert os.path.samestat(os.fstat(int(raw)), os.stat(root / "operation"))
+            assert llm_operation.update_refusal() == "llm_operation_busy"
+        started.append((raw is not None, len(kwargs["pass_fds"])))
+        return _Finished()
+    monkeypatch.setattr(mcs_update.subprocess, "Popen", start)
+    return started
+
+
+def test_the_model_lock_goes_to_the_post_merge_child(children, monkeypatch):
+    monkeypatch.setenv(llm_operation.FD_ENV, "99")          # never passed on from this process's own environment
+    mcs_update._run_post_merge("a" * 40, run_lock_fd=None)
+    fd = llm_operation.hold_for_update()
+    token = update_lifecycle_context._POST_MERGE_LLM_FD.set(fd)
+    try:
+        mcs_update._run_post_merge("a" * 40, run_lock_fd=None)
+    finally:
+        update_lifecycle_context._POST_MERGE_LLM_FD.reset(token)
+        os.close(fd)
+    assert children == [(False, 0), (True, 1)]
+
+
+@pytest.mark.parametrize("parent", ["current", "earlier"])
+def test_the_model_lock_goes_to_the_installer(children, held_update_lock, monkeypatch, parent):
+    """An earlier updater hands no lock to the merged child, which then takes it itself."""
+    fd = llm_operation.hold_for_update() if parent == "current" else None
+    if fd is not None:
+        monkeypatch.setenv(llm_operation.FD_ENV, str(fd))
+    try:
+        mcs_update._reinstall({"reinstall": True, "install_options_base": "empty"})
+        assert (llm_operation.update_refusal() is None) is (parent == "earlier")
+    finally:
+        if fd is not None:
+            os.close(fd)
+    assert children == [(True, 2)]
+
+
+@pytest.mark.parametrize("handed", ["none", "text", "unlocked", "readable", "closed"])
+def test_an_installer_without_a_proven_model_lock_is_not_started(children, held_update_lock, monkeypatch, handed):
+    path = llm_operation.ROOT / "operation"
+    fd = llm_operation.hold()
+    if handed == "unlocked":
+        os.close(fd)
+        fd = os.open(path, os.O_WRONLY)
+    elif handed == "readable":
+        path.chmod(0o644)
+    values = {"text": "x", "closed": "987654"}
+    if handed != "none":                                    # "none": someone else holds it
+        monkeypatch.setenv(llm_operation.FD_ENV, values.get(handed, str(fd)))
+    try:
+        with pytest.raises(mcs_update.UpdateError, match="install_failed"):
+            mcs_update._reinstall({"reinstall": True, "install_options_base": "empty"})
+    finally:
+        os.close(fd)
+    assert children == []
+
+
+def test_a_host_without_the_model_switch_hands_nothing_over(children, held_update_lock, tmp_path, monkeypatch):
+    absent = tmp_path / "absent"
+    monkeypatch.setattr(llm_operation, "ROOT", absent)
+    mcs_update._reinstall({"reinstall": True, "install_options_base": "empty"})
+    assert children == [(False, 1)] and not absent.exists()

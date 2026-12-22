@@ -12,6 +12,7 @@ import lifecycle_io
 import run_log_install
 import safe_io
 import update_launch
+from writer_lock import UPDATE_MARKER_NAME
 
 if TYPE_CHECKING:
     from service_management import ServicePaths
@@ -88,7 +89,8 @@ def bootout_confirmed(label: str, *, paths: ServicePaths) -> bool:
 # drains for minutes) after bootout returns, so wait for "not found" (113) before a
 # bootstrap that would otherwise fail against the dying job. 750 x 5 s outlasts the
 # host's ExitTimeOut (3660 s).
-AWAIT_RELOAD_SCRIPT = ('i=0; while launchctl print "$2" >/dev/null 2>&1 || [ $? -ne 113 ]; do '
+# "$5" is the update marker, and waiting for it is not counted: an update that stopped this job meanwhile starts it again itself.
+AWAIT_RELOAD_SCRIPT = ('i=0; while [ -e "$5" ] && i=0 || launchctl print "$2" >/dev/null 2>&1 || [ $? -ne 113 ]; do '
                        'i=$((i+1)); [ "$i" -ge 750 ] && exit 1; sleep 5; done; '
                        'i=0; until launchctl bootstrap "$3" "$4"; do '
                        'i=$((i+1)); [ "$i" -ge 3 ] && exit 1; sleep 1; done')
@@ -106,7 +108,8 @@ def _defer_reload(script: str, label: str, dst: str, *, paths: ServicePaths) -> 
     env = update_launch.without_job_identity(os.environ)
     waiter = os.environ.get('MCS_JOB_PID') or str(os.getpid())
     helper = run_log_install.helper_path(paths.root, paths.recovery_dir, require_installed=True)
-    subprocess.Popen([sys.executable, '-I', helper, 'exec', '--data-dir', os.path.join(paths.root, 'data'), '--', '/bin/sh', '-c', script, 'mcs-reload', waiter, f'gui/{uid}/{label}', f'gui/{uid}', dst], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, close_fds=True, start_new_session=True)
+    subprocess.Popen([sys.executable, '-I', helper, 'exec', '--data-dir', os.path.join(paths.root, 'data'), '--', '/bin/sh', '-c', script, 'mcs-reload', waiter, f'gui/{uid}/{label}', f'gui/{uid}', dst,
+                      os.path.join(paths.root, 'data', UPDATE_MARKER_NAME)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, close_fds=True, start_new_session=True)
 
 
 def agent_reconcile(label: str, dst: str, note, dry: bool, *, paths: ServicePaths) -> bool | None:

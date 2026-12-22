@@ -184,7 +184,9 @@ function routeConfirmation(plan, request, substitute, reload) {
   const actions = recordActions("訪問予定に反映", reload);
   const omitted = excluded.length ? "今回追加しない候補 " + excluded.length + "件" : "";
   const review = () => ({
-    op: "route.apply", body: {...request, confirmed: true, review: plan.review},
+    // The proposal's own time and departure: the clock moves on while the change is being checked.
+    op: "route.apply", body: {...request, options: {...request.options, depart_time: plan.departure}, confirmed: true,
+      review: plan.review, as_of: plan.as_of},
     verify: data => data.ok === true && data.count === count && Number.isSafeInteger(data.batch_id),
     review: {
       title: "訪問予定に" + count + "件の変更を反映しますか",
@@ -199,14 +201,29 @@ function routeConfirmation(plan, request, substitute, reload) {
     saved: "訪問予定に" + count + "件の変更を反映しました。自動提案の反映履歴から元に戻せます。",
     staleNotice: "確認中に予定・担当・位置・時刻などが変わりました。再計算してください。"
   });
-  actions.controls.append(mapAction("変更を確認して反映", () => actions.submit(review()), "button button-primary"));
+  let pending = false, concealed = false;
+  actions.controls.append(mapAction("変更を確認して反映", async () => {
+    pending = true;
+    try {await actions.submit(review());}
+    finally {
+      pending = false;
+      // A cancelled review leaves nothing to report, so an erased proposal does not come back.
+      if (concealed && !actions.message.textContent) box.remove();
+    }
+  }, "button button-primary"));
+  // An open review or a write in flight still needs this control to report its outcome. Drop only the proposal.
+  box.conceal = () => {
+    if (!pending) return false;
+    concealed = true; box.replaceChildren(actions.box);
+    return true;
+  };
   box.append(el("h4", "変更する予定　" + count + "件"), routeChangeList(plan));
   if (omitted) box.append(el("p", omitted, "state-note"));
   box.append(actions.box);
   return box;
 }
 
-function pharmacyRouteSuggestions(box, {date, staff, current}) {
+function pharmacyRouteSuggestions(box, {date, staff, current, restarted}) {
   const people = hc.staff.filter(p => p.active && p.qualifications?.includes("pharmacy.pharmacist"));
   if (!people.length) {
     box.append(el("p", "在籍中の薬剤師がいません。職員の資格と在籍状況を確認してください。", "state-note"));
@@ -226,7 +243,7 @@ function pharmacyRouteSuggestions(box, {date, staff, current}) {
   const progress = el("p", null, "map-status", {role: "status"});
   const output = el("div", null, "suggest-output", {tabIndex: -1}), editor = el("div");
   box.append(top, status, inputs, progress, output, editor, history);
-  let generation = 0, calculation = 0, drawing = null, lastPlan = null, substitute = null;
+  let generation = 0, calculation = 0, drawing = null, lastPlan = null, substitute = null, make = null, concealPlan = null;
   const fields = [person, day, lead, minutes, buffer];
   let applied;
   const reload = () => changeScheduleDay(day.value);
@@ -240,13 +257,20 @@ function pharmacyRouteSuggestions(box, {date, staff, current}) {
     bad_request: "日付、稼働時間、出発・帰着時刻、休憩の開始と終了を確認してください。"
   }[error.code] || error.message);
   function clearResult(keepOrder = false) {
-    calculation++; drawing?.clear(); drawing = null; output.replaceChildren(); editor.hidden = false;
+    calculation++; drawing?.clear(); drawing = concealPlan = null; output.replaceChildren(); editor.hidden = editor.inert = false;
+    if (make) make.disabled = false;
     if (!keepOrder) {editor.replaceChildren(); lastPlan = null;}
     if (keepOrder) progress.textContent = "順番または対象を変更しました。再計算してください。";
     else progress.textContent = "";
   }
   function reset() {
     generation++; clearResult(); inputs.replaceChildren(); history.replaceChildren(); status.textContent = "";
+  }
+  // The page is hidden: erase the map and the proposal, keep every input. A read in flight is answered to nobody.
+  function conceal() {
+    if (!concealPlan?.()) clearResult(editor.children.length > 0);
+    progress.textContent = "";
+    if (!inputs.children.length) {generation++; status.textContent = "「候補を更新」を押して読み直してください。";}
   }
   function selectDay(value, id, alternate = null) {
     return leaveEditors(inputs, () => {
@@ -267,6 +291,7 @@ function pharmacyRouteSuggestions(box, {date, staff, current}) {
     applied = fields.map(field => field.value);
     reset();
     if (!current() || !top.reportValidity()) return;
+    restarted();
     const token = generation, active = () => current() && token === generation;
     const params = {module: "pharmacy", date: day.value, staff: Number(person.value), ...patientFilter(),
       minutes: minutes.valueAsNumber, buffer: buffer.valueAsNumber, lead_days: lead.valueAsNumber};
@@ -291,9 +316,9 @@ function pharmacyRouteSuggestions(box, {date, staff, current}) {
       "直線距離を時速30km、別の地点への移動は最短5分で概算します。実際の道路や渋滞は反映しません。" :
       "道路の種類から移動時間を見積もります。渋滞や一時的な通行止めは反映しません。";};
     updateTravel(); mode.onchange = updateTravel;
-    const make = el("button", "ルートを提案", "button button-primary", {type: "submit"});
+    make = el("button", "ルートを提案", "button button-primary", {type: "submit"});
     let urgent = 0;
-    const invalidate = () => {make.disabled = false; clearResult();};
+    const invalidate = () => clearResult();
     const activities = routeActivityPicker(data, invalidate);
     const picker = !substitute && routeUrgentPicker(patient => {
       prioritizeRouteVisit(list.checks, patient, urgent);
@@ -331,6 +356,22 @@ function pharmacyRouteSuggestions(box, {date, staff, current}) {
       routeTable(result, plan, highlight, previous);
       drawing = visitDrawing(map, plan.map, highlight);
       drawing.draw("", null, plan);
+      let erased = false;
+      const erase = () => {
+        drawing?.clear(); drawing = null; erased = true;
+        map.replaceChildren(); result.replaceChildren();
+      };
+      concealPlan = () => {
+        // An unsaved place, or a review in progress, keeps its own controls and loses the plan around them.
+        const placing = detail.querySelector("form"), reporting = confirmation.conceal?.();
+        if (!placing && !reporting) return false;
+        erase();
+        // No map comes back for this editor, so it stops offering to point at one. Coordinates can still be typed.
+        [...placing?.children || []].find(node => node.type === "button" && !node.classList.contains("map-candidate"))?.remove();
+        if (!reporting) confirmation.replaceChildren();
+        if (!placing) output.replaceChildren(confirmation);
+        return true;
+      };
       async function highlight(key) {
         if (!live() || result.hidden) return;
         const item = plan.map.items.find(item => item.key === key);
@@ -342,11 +383,14 @@ function pharmacyRouteSuggestions(box, {date, staff, current}) {
         const opener = document.activeElement;
         result.hidden = confirmation.hidden = editor.hidden = make.disabled = true;
         const close = () => {
+          restarted();
+          if (erased) {clearResult(true); progress.textContent = "もう一度ルートを計算してください。"; make.focus(); return;}
           drawing.edit(null); drawing.draw("", null, plan); detail.replaceChildren();
           result.hidden = confirmation.hidden = editor.hidden = make.disabled = false;
           (result.contains(opener) ? opener : output).focus();
         };
         const failed = error => {
+          restarted();
           if (["project_not_allowed", "not_qualified", "actor_required"].includes(error.code)) reset();
           else if (["version_conflict", "outcome_unknown"].includes(error.code)) {invalidate(); make.focus();}
           else close();
@@ -357,9 +401,10 @@ function pharmacyRouteSuggestions(box, {date, staff, current}) {
         try {
           await openVisitLocation(detail, query, {
             current: live, close, failed,
-            preview: point => drawing.draw(key, point, plan),
-            picking: fn => {drawing.edit(fn); if (fn) map.scrollIntoView?.({block: "nearest"});},
+            preview: point => drawing?.draw(key, point, plan),
+            picking: fn => {drawing?.edit(fn); if (fn) map.scrollIntoView?.({block: "nearest"});},
             saved: message => {
+              restarted();
               invalidate();
               progress.textContent = message + "入力した条件で再計算してください。";
               make.focus();
@@ -387,6 +432,7 @@ function pharmacyRouteSuggestions(box, {date, staff, current}) {
       const previous = lastPlan;
       clearResult(Boolean(extra.order));
       const token = calculation, live = () => active() && token === calculation;
+      restarted();
       make.disabled = true; editor.inert = true;
       progress.textContent = "訪問順、移動と待ち時間を計算しています…";
       try {
@@ -413,5 +459,5 @@ function pharmacyRouteSuggestions(box, {date, staff, current}) {
   top.oninput = () => {if (!editingControls(inputs).length) reset();};
   top.onchange = refreshCriteria;
   load();
-  return reset;
+  return {dispose: reset, conceal};
 }
