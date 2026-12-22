@@ -1,7 +1,7 @@
 """#931 D の受入試験: 訪問前の根拠と失敗時の挙動 — 完全合成。
 
 台帳側の責務に絞る。MCS 側の変化・未回答との突合・片側失敗の隔離・共有部屋・閲覧権限失効の
-既存検証は tests/views/test_patient_channels.py・tests/views/local_chat_dom_checks.js（checkParallelSheetBrief
+既存検証は tests/views/test_patient_channels.py・tests/views/local_chat_dom/suites/patient_board.js（checkParallelSheetBrief
 ほか）にあり、issue #931 の分類記録で対応付ける。"""
 import pytest
 
