@@ -1115,9 +1115,16 @@ def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     assert resident_request(server, "GET", "/", login="stranger@example.invalid", cookie=cookie)[1] == chat.UNREGISTERED
     assert resident_request(server, "POST", "/api/hc/staff.create", BODY,
                             login="stranger@example.invalid", cookie=cookie)[0] == 403
-    # The actor is the authenticated staff member, not the one the body names.
-    status, data = resident_request(server, "POST", "/api/hc/patient.create", {
-        "values": {"name": "合成 花子", "phone": "000-0000-0000"}, "actor": 12345}, cookie=cookie)
+    # A body naming someone else is refused before any write (#452).
+    values = {"name": "合成 花子", "phone": "000-0000-0000"}
+    assert resident_request(server, "POST", "/api/hc/patient.create", {"values": values, "actor": 12345},
+                            cookie=cookie) == (403, b'{"error": "actor_mismatch"}')
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    assert db.execute("SELECT COUNT(*) FROM patients").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='patient.create'").fetchone()[0] == 0
+    db.close()
+    # Without an actor, the authenticated staff member is filled in.
+    status, data = resident_request(server, "POST", "/api/hc/patient.create", {"values": values}, cookie=cookie)
     assert status == 200, data
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     assert db.execute("SELECT actor_staff_id FROM audit_events WHERE kind='patient.create'").fetchone()[0] == first["staff_id"]

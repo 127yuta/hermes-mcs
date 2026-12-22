@@ -1558,6 +1558,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._send(403)
         else:
             if self.server.tailnet_host and isinstance(body, dict):
+                # A write naming someone other than the signed-in member is refused, not re-attributed (#452).
+                if body.get("actor") is not None and body["actor"] != (self.user and self.user["staff_id"]):
+                    self._error(403, "actor_mismatch")
+                    return
                 # Who writes is the authenticated staff member, never what the page says.
                 body = {**body, "actor": self.user and self.user["staff_id"]}
                 if route == "api/hc/session.signout":

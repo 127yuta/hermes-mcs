@@ -217,9 +217,9 @@ def test_direct_writes_need_the_owners_device_a_staff_session_and_the_csrf_heade
     written = []
     monkeypatch.setattr(chat.hc, "handle", lambda handler, method, route, query=None, body=None:
                         written.append((method, route, body)) or handler._send(200))
-    body = json.dumps({"actor": 99, "note": "合成"}).encode()
+    body = json.dumps({"note": "合成"}).encode()
 
-    def post(**options):
+    def post(body=body, **options):
         return _direct_post(writable, "/api/hc/visit.create", body, **options)
 
     assert post(login=None) == 403             # refused by Host: the pinned authority needs a verified peer
@@ -231,6 +231,8 @@ def test_direct_writes_need_the_owners_device_a_staff_session_and_the_csrf_heade
     assert post(csrf=None) == 403 and post(csrf="other") == 403
     assert post(csrf=writable.csrf) == 403
     assert post(origin=None) == 403 and post(origin="https://" + HOST) == 403
+    # A body naming another member is refused (#452).
+    assert post(body=json.dumps({"actor": 99, "note": "合成"}).encode()) == 403
     assert written == []
     assert post() == 200
     # Who writes is the session's staff member, never what the page sends.

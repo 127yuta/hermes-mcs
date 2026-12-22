@@ -27,6 +27,8 @@ import find_unused_code  # noqa: E402
 PRODUCTION = find_unused_code.PRODUCTION
 TEST_ROOTS = ("tests", "integration")
 DURATIONS_FILE = Path("ci/pytest_durations.linux.json")
+HOTSPOT_DAYS = 30
+HOTSPOT_MIN_LINES = 1000
 # The Makefile is the single source of the lint lanes and the pinned ruff
 # version; both are read from it at runtime so the baseline lints exactly what
 # `make lint` lints. A format change makes the parse fail loudly instead of
@@ -186,6 +188,49 @@ def largest_files(top, rel_paths=None):
     return [{"file": rel, "lines": lines} for rel, lines in sizes[:top]]
 
 
+def test_hotspots(top, files=None, log=None):
+    """Large test files many hands edit: lines x authors x commits of the last 30 days.
+
+    The order in which splitting a file pays off, for files of HOTSPOT_MIN_LINES or more.
+    Authors are git author names, so one agent may appear under several names. A shallow
+    or missing history gives fewer commits, never an error."""
+    if files is None:
+        files = _test_files()
+    if log is None:
+        try:
+            run = subprocess.run(["git", "log", f"--since={HOTSPOT_DAYS} days ago", "--no-merges", "--no-renames",
+                                  "--format=%x00%an", "--name-only", "--", *TEST_ROOTS],
+                                 cwd=ROOT, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            return {"recorded": False}
+        if run.returncode:
+            return {"recorded": False}
+        log = run.stdout
+    commits, authors, author = {}, {}, None
+    for line in log.splitlines():
+        if line.startswith("\0"):
+            author = line[1:]
+        elif line:
+            commits[line] = commits.get(line, 0) + 1
+            authors.setdefault(line, set()).add(author)
+    rows = []
+    for path in files:
+        if not path.name.startswith("test_"):
+            continue   # fixtures and helpers hold no tests to split
+        rel = path.relative_to(ROOT).as_posix()
+        try:
+            lines = len(path.read_text(encoding="utf-8").splitlines())
+        except UnicodeDecodeError:
+            continue
+        if lines >= HOTSPOT_MIN_LINES:
+            hands, count = len(authors.get(rel, ())), commits.get(rel, 0)
+            rows.append({"file": rel, "lines": lines, "authors": hands, "commits": count,
+                         "score": lines * hands * count})
+    rows.sort(key=lambda row: (-row["score"], -row["lines"], row["file"]))
+    return {"recorded": True, "days": HOTSPOT_DAYS, "min_lines": HOTSPOT_MIN_LINES,
+            "large_files": len(rows), "top": rows[:top]}
+
+
 def _run(cmd, timeout):
     try:
         run = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
@@ -241,7 +286,8 @@ def collect(top, with_checks):
     report = {"unused_candidates": unused_candidates(),
               "tests": test_inventory(files),
               "durations": durations(top, files),
-              "largest_files": largest_files(top)}
+              "largest_files": largest_files(top),
+              "test_hotspots": test_hotspots(top, files)}
     if with_checks:
         report["checks"] = checks()
     return report
@@ -271,6 +317,14 @@ def print_text(report):
     print("largest production files:")
     for entry in report["largest_files"]:
         print(f"  {entry['lines']:>7}  {entry['file']}")
+    hot = report["test_hotspots"]
+    if hot["recorded"]:
+        print(f"test files of {hot['min_lines']}+ lines: {hot['large_files']}, by lines x authors x commits "
+              f"over {hot['days']} days:")
+        for entry in hot["top"]:
+            print(f"  {entry['score']:>9}  {entry['lines']} x {entry['authors']} x {entry['commits']}  {entry['file']}")
+    else:
+        print("test file hotspots: no git history")
     for name, lane in report.get("checks", {}).items():
         version = f" [{lane['version']}]" if lane.get("version") else ""
         print(f"{name}: {lane['result']}{version}"
