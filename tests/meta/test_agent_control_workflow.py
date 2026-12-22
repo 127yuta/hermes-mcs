@@ -46,7 +46,10 @@ def test_ci_completion_is_head_bound_and_retry_is_not_review_triggered():
     control = (ROOT / ".github/workflows/agent-control.yml").read_text()
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
     controller = (ROOT / "ci/auto_merge.py").read_text()
-    assert "github.event.workflow_run.name == 'ci'" in control
+    # ci.yml sets run-name, which replaces workflow_run.name; matching that against "ci" never holds.
+    assert "\nrun-name:" in ci and "github.event.workflow_run.name" not in control
+    assert "github.event.workflow.name == 'ci'" in control
+    assert "RUN_WORKFLOW: ${{ github.event.workflow.name }}" in control
     assert "ALLOW_INFRA_RETRY:" in control
     assert "source_run_id" in control and "SOURCE_HEAD:" in control
     assert "github.event.pull_request.head.sha || github.sha" in ci
