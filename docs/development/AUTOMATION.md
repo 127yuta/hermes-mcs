@@ -301,6 +301,17 @@ PR が足したワークフローからは鍵を読めません。main-protect �
 
 止めるときは `gh workflow disable main-sync.yml --repo yusuketakuma/hermes-mcs` を実行します。
 
+## 統合後の main の検査（`main-check`）
+
+PR の CI は、最後に実行した時点の main と合わせて検査します。マージの前に最新の main を取り込むことは必須にしていないため、それぞれ合格した PR でも、組み合わせると main が壊れることがあります。
+`.github/workflows/main-check.yml` は、main への push のたびに `make gates` と `make lint` を実行します。テスト一式は実行しません。
+
+- 結果は main の commit に表示します。必須チェックではないので、失敗してもマージは止まりません。
+- 失敗したら、その push で入った PR の担当が直します。同じ修正の PR がすでにないかを、開いている PR で確かめてから作ります。
+- 実行の途中で次の push が来ても、始まった検査は最後まで続けます。待っている検査は新しい push の検査に置き換わるので、続けてマージしたときは最後の main が必ず検査されます。
+
+止めるときは `gh workflow disable main-check.yml --repo yusuketakuma/hermes-mcs` を実行します。
+
 ## Issue の進み具合（`issue-status`）
 
 `.github/workflows/issue-status.yml` は、AI 実装の進み具合を各 Issue に1件のコメントで表示します。
