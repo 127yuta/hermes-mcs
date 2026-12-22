@@ -144,16 +144,18 @@ _HOLD_STATES = ("held", "failed", "quality_held")
 
 
 def _held_or_failed(ev) -> bool:
-    """Whether the coverage names a hold or failure: its status, or a held or failed source count (a
-    status of higher precedence, such as a dependency gap, can stand in front of one). An unreadable
-    count is taken as held, so the waiting place is never shown on a guess."""
+    """Whether the coverage names a hold or failure: its status, a held or failed source count (a
+    status of higher precedence, such as a dependency gap, can stand in front of one), or a quality
+    check of a source or the overview whose verdict holds the worker back. An unreadable count is
+    taken as held, so the waiting place is never shown on a guess."""
     inference = ev["coverage"].get("inference") or {}
     if inference.get("status") in _HOLD_STATES:
         return True
-    sources = inference.get("sources")
-    if not isinstance(sources, dict):
-        return False
-    return any(type(sources.get(key, 0)) is not int or sources.get(key, 0) != 0 for key in ("held", "failed"))
+    sources, quality = inference.get("sources"), inference.get("quality")
+    if isinstance(quality, dict) and quality.get("summary") is not None:
+        return True
+    return any(type(counts.get(key, 0)) is not int or counts.get(key, 0) != 0
+               for counts in (sources, quality) if isinstance(counts, dict) for key in ("held", "failed"))
 
 
 def _paused(db, project_id) -> bool:
@@ -186,7 +188,8 @@ def _record_lines(db, project_id, ev, upcoming, now) -> list[str]:
         lines.append("直近の作成より後に取り込んだ投稿があります")
     # Waiting: the limits allow an overview now, posts or analysis are not reflected yet, and nothing is
     # held or failed — a hold stays until its input, code or model changes or a person rechecks it, so
-    # the turn alone would not move it (the analysis lines already name the hold). A patient paused by
+    # the turn alone would not move it (the analysis lines name a hold or a failure, but count a source
+    # whose quality check failed as not analysed yet). A patient paused by
     # ``control pause`` is not selected until ``resume`` (``mcs_queries.paused``, which fails closed).
     if (upcoming is not None and upcoming["state"] == "open" and (newer or analysis_incomplete(ev))
             and not _held_or_failed(ev) and not _paused(db, project_id)):

@@ -181,7 +181,69 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
             db.rollback()
 
 
+def _summary_quality_hold(db, pid, cfg, progress, whole, scans, *, read=None):
+    """``failed`` or ``held`` while the stored overview check keeps lane A from running now, else None.
+
+    ``whole`` is the patient's whole snapshot. The check may have run on part of it, so its wait is
+    judged on the sources it recorded, by the worker's own rule (``_summary_quality_wait``,
+    ``_ready``): a changed input, an elapsed wait or a person's recheck leaves the verdict stored but
+    no longer holds the overview. Nor does it while the worker can serve a source outside that part:
+    that source is scanned next and gives the overview another input. An unknown verdict waits like
+    a hold and counts as one."""
+    verdict = progress.get("quality_state")
+    if not patient_context_refresh_state.quality_unsettled(verdict):
+        return None
+    scope = patient_context_refresh_sources._source_scope(progress.get("source_scope"))
+    checked = whole if scope is None else patient_context_refresh_sources._snapshot(
+        db, pid, cfg, hydrate=False, route=whole["route"], source_keys=scope, read=read)
+    if not _bound_signature_matches(db, pid, cfg, progress, checked, {scope: checked}, read=read):
+        return None
+    now = patient_context_refresh_state.time.time()
+    overview = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+    if _ready(_summary_quality_wait(progress, cfg, checked, scans, overview, now), now, cfg):
+        return None
+    if len(checked["sources"]) < len(whole["sources"]):
+        from types import SimpleNamespace
+        # No deadline: an unread source would count as one the worker cannot serve.
+        if not set(_eligible_source_keys(SimpleNamespace(db=db), pid, cfg, whole, deadline=math.inf)) <= set(scope):
+            return None
+    return "failed" if verdict == "failed" else "held"
+
+
+def _jev_share_left(scfg, purpose, used):
+    """Whether today's Jev share of one patient-context check still allows a request.
+
+    The local judge has no external-request budget, so ``used`` is not read for it."""
+    import semantic_policy
+    return bool(semantic_policy.local_judge(scfg)
+                or semantic_policy.patient_context_jev_cap(scfg["daily_request_budget"], purpose) > used)
+
+
+def _source_reask_blocked(db, pid, cfg):
+    """Whether no source check of this patient can be asked now, as far as it shows without a key:
+    the settings, the judge's patient scope and today's share. An unreadable answer counts as
+    blocked, so no waiting place is shown on a guess."""
+    from types import SimpleNamespace
+    import semantic_policy
+    from semantic_store import jev_usage_today
+    try:
+        scfg, errs = semantic_policy.jev_scope_policy(cfg)
+        if (errs or not semantic_policy.judge_available(scfg, True)
+                or semantic_policy.jev_scope_excludes(scfg, pid)):
+            return True
+        used = None if semantic_policy.local_judge(scfg) else jev_usage_today(SimpleNamespace(db=db))
+        return not _jev_share_left(scfg, "source", used)
+    except (ValueError, TypeError, KeyError, sqlite3.Error):
+        return True
+
+
 def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None):
+    """The patient's analysis state on one snapshot.
+
+    ``sources`` puts every source in one bucket; one whose audit failed is ``pending`` there, for
+    the audit is still due (a held one is ``held``). ``quality`` names beside it the audits
+    (``held``, ``failed``: source counts) and, for the whole patient, the overview check
+    (``summary``) whose verdict holds the worker back now."""
     sources = snapshot["sources"]
     scans = patient_context_refresh_sources._scans_from_read(db, pid, sources, snapshot["route"], cfg, read_proof)
     cloud_scanned = (not snapshot["route"]["provider"] or all(
@@ -189,6 +251,8 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         for source in sources if context_plan.source_usable(source)))
     counts = dict.fromkeys(("total", "eligible", "scanned", "audited", "skipped", "pending", "held", "failed",
                            "incomplete", "excluded", "observed_empty"), 0)
+    quality = {"held": 0, "failed": 0, "summary": None}
+    reask_blocked = None
     usable = 0
     publishable = 0
     gaps = 0
@@ -215,6 +279,15 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             if not audited and not skipped:
                 counts["held" if scan.get("held") or scan.get("quality_state") == "held"
                        else "failed" if scan.get("failure") else "pending"] += 1
+                # ``_quality_held``, not the stored verdict: a released one only waits for its turn.
+                waits = scan.get("_quality_held")
+                # A question due to be asked again still waits while the worker cannot ask it.
+                if not waits and patient_context_refresh_sources._reask_due(scan):
+                    if reask_blocked is None:
+                        reask_blocked = _source_reask_blocked(db, pid, cfg)
+                    waits = reask_blocked
+                if waits:
+                    quality["failed" if scan.get("quality_state") == "failed" else "held"] += 1
     # The overview the display reads (``_shown_row``): a newer one that waits for its quality check is not it.
     doc, meta = patient_context_refresh_state._shown(db, pid)
     progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
@@ -240,6 +313,9 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         except (ValueError, TypeError):
             pass
     progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read)
+    if source_keys is None and "publication_cutoff" not in snapshot:
+        # Not ``progress_current``: a check of part of the sources holds the overview as well.
+        quality["summary"] = _summary_quality_hold(db, pid, cfg, progress, snapshot, scans, read=read)
     # A display reader that pinned this snapshot to the overview's own earlier scan generation
     # judges that overview on its route; the runtime route never accepts it as current.
     prior = (snapshot["contract"] != patient_context_refresh_state._contract()
@@ -327,7 +403,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
               else "summary_pending" if not complete
               else "excluded" if counts["eligible"] == 0 and counts["excluded"] else "empty" if counts["eligible"] == 0 else "complete")
     return {VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION, "complete": bool(complete), "publication_eligible": eligible,
-            "status": status, "sources": counts, "summary": {"current": bool(current),
+            "status": status, "sources": counts, "quality": quality, "summary": {"current": bool(current),
             "published": bool(meta.get("published") and eligible)},
             "attachments": snapshot["attachment_coverage"],
             "dependencies": {key: snapshot["dependencies"][key] for key in ("complete", "gaps", "signature", "coverage")
@@ -879,8 +955,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             used = jev_usage_today(view) if available and not local else None
             # Each external check is retried against its own share of the day; the local
             # judge has no external-request budget to compare.
-            recheck = {purpose: bool(available and (local or semantic_policy.patient_context_jev_cap(
-                scfg["daily_request_budget"], purpose) > used)) for purpose in recheck}
+            recheck = {purpose: bool(available and _jev_share_left(scfg, purpose, used)) for purpose in recheck}
         except (ValueError, TypeError, sqlite3.Error, semantic_jev.JevError):
             recheck = {"summary": False, "source": False}
     snapshot["source_failures"] = sum(bool(scan.get("failure")) for scan in scans)
