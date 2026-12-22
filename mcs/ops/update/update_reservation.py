@@ -85,11 +85,11 @@ def launches_updater(receipt) -> bool:
         or receipt.get("cmd") in (SCHEDULE, UNDO) and receipt.get("start") == NOW
 
 
-def _recent(db, now):
-    """(command_id, receipt, committed_at) of recent care-board receipts, newest first."""
+def _recent(db, now, lookback=LOOKBACK_S):
+    """(command_id, receipt, committed_at) of care-board receipts taken in within ``lookback`` seconds, newest first."""
     for cid, raw, at in db.execute("SELECT command_id,receipt_json,processed_at FROM command_receipts"
                                    " WHERE outcome='applied' ORDER BY rowid DESC"):
-        if type(at) in (int, float) and at < now - LOOKBACK_S:
+        if type(at) in (int, float) and at < now - lookback:
             return
         if not isinstance(raw, str) or not any(command in raw for command in (SCHEDULE, CANCEL, UNDO)):
             continue
@@ -113,14 +113,14 @@ def _status(cid, receipt, at, cancelled, state, now) -> tuple[str, str | None]:
     return ("waiting" if now < receipt["not_before"] else "starting"), None
 
 
-def latest(db, state, *, now=None) -> dict | None:
+def latest(db, state, *, now=None, lookback=LOOKBACK_S) -> dict | None:
     """The newest update or undo approved from the care board, with its ``status`` against the update journal.
 
     ``UNFINISHED`` statuses still hold the place; the others are the journal's result, or
     ``cancelled``/``expired`` before the updater recorded it."""
     now = time.time() if now is None else now
     cancelled = set()
-    for cid, receipt, at in _recent(db, now):
+    for cid, receipt, at in _recent(db, now, lookback):
         if receipt["cmd"] == CANCEL:
             cancelled.add(receipt["reservation_id"])
             continue
@@ -132,10 +132,12 @@ def latest(db, state, *, now=None) -> dict | None:
     return None
 
 
-def read(path, state, *, now=None) -> dict | None:
-    """``latest`` from the ledger file over a read-only connection. Raises sqlite3.Error when unreadable."""
+def read(path, state, *, now=None, lookback=LOOKBACK_S) -> dict | None:
+    """``latest`` from the ledger file over a read-only connection. Raises sqlite3.Error when unreadable.
+
+    Only telling how an approval ended needs a longer ``lookback``; nothing that old can still run."""
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
-        return latest(db, state, now=now)
+        return latest(db, state, now=now, lookback=lookback)
 
 
 def returned_at(attempt):

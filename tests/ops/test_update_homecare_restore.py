@@ -278,6 +278,17 @@ def test_opening_the_older_copy_is_no_entry_and_the_care_board_waits_for_the_ret
     assert interrupted.recover() == "" and _count(interrupted.ledger) == 3
 
 
+def test_an_unreadable_journal_holds_the_care_board_only_when_a_replaced_ledger_is_kept(world, updater, interrupted):
+    import mcs_local_chat
+    (world.data / "update_state.json").write_text("{")
+    assert update_homecare.return_unfinished() and not update_homecare.return_unfinished(world.data / "elsewhere.db")
+    with pytest.raises(SystemExit, match="自動では復旧しません"):
+        mcs_local_chat.main(["--resident"])
+    for kept in _set_aside(world):
+        kept.unlink()
+    assert not update_homecare.return_unfinished()
+
+
 def test_a_care_board_started_by_hand_waits_for_the_return_but_a_copy_elsewhere_opens(
         interrupted, updater, monkeypatch, tmp_path):
     import mcs_local_chat

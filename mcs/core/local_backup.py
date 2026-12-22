@@ -1415,6 +1415,11 @@ def set_aside_homecare(db_path: str) -> str:
     return path
 
 
+def homecare_set_aside_kept() -> bool:
+    """Whether a home-care ledger that a rollback replaced, or was about to, is kept."""
+    return bool(_homecare_copies("rollback"))
+
+
 def missing_homecare_files(db_path: str) -> int:
     """How many content files of the ledger's live rows neither store holds at their size: set_aside_homecare
     would refuse. Contents are proven only when they are copied."""
