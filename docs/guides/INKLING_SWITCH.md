@@ -226,3 +226,66 @@ Qwen上で「切替先に設定」を押し、事前確認後に切り替える�
 変化でずれる。スワップ増加512 MiB以上、メモリ警告・重大、直近時間枠10件以上で失敗等10%以上、
 過去7日の30件以上の基準に対し直近時間枠10件以上で速度35%超低下を注意表示する。
 これらは運用上の初期目安。警告によるモデル自動変更はしない。
+
+## 比較する候補の登録と識別
+
+複数のモデルを比べるための登録と検査です。いまは候補の一覧と識別情報の計算だけを行い、切替や比較の画面からはまだ使いません。正本は `mcs/llm/transport/llm_candidates.py` です。
+
+- 既存の `profile.json`（`inkling` と `profiles`）は、書き換えずにそのまま候補になります。
+- 新しいモデルは `~/.mcs-llm-switch/candidates.json` に登録します。旧版はこのファイルを読みません。
+- 登録は `profiles` と合わせて16件までです。上限を超えた分や、既存と同じIDの分は、新しい登録の側を使えない候補として表示します。
+
+```json
+{
+  "version": 1,
+  "candidates": [
+    {
+      "id": "example-sq6",
+      "name": "例のモデル SQ-6",
+      "model": "Example-Model",
+      "launch": "strata-serve-v1",
+      "engine_builds": ["fingerprint が表示した値"],
+      "config": "/Volumes/Models/example-sq6.json",
+      "weights": [
+        "/Volumes/Models/example-00001-of-00002.strata",
+        "/Volumes/Models/example-00002-of-00002.strata"
+      ],
+      "context": 16384,
+      "quantization": "SQ-6",
+      "revision": "2026-12",
+      "aux": [{"role": "ple", "path": "/Volumes/Models/example.ple", "required": true}],
+      "structured_output": "post_validated",
+      "metrics": ["server_timings"]
+    }
+  ]
+}
+```
+
+- ファイルの所有者は本人とし、`chmod 600` にします。ほかの人が書き込める場合や、リンクの場合は読みません。
+- `quantization` から下は任意です。ここに無い項目を書いた登録は使えません。コマンドや環境変数は書けません。
+- `weights` は入口のファイルを先頭にします。分割した重みは全部を並べます。`draft` などの補助ファイルは `aux` に書きます。
+- `config` はパスで重みを指している必要があります。登録していないモデルファイルや、この Mac 以外の接続先を指す設定は使えません。設定が読むファイルは、重み以外も `aux` に登録します。名前が `.log` で終わるファイルは、動いている間に変わるので登録も識別もしません。既存の `profiles` には `aux` の欄が無いので、設定が指すほかのファイルを自動で識別に含めます。
+- `engine_builds` には、動作を確かめた Strata の識別子を書きます。実行ファイルと、それが読み込むシステム以外のライブラリの中身から決まります。次の `fingerprint` の出力の `engine_builds` に、いまの値が出ます。Strata を更新したら、確かめ直してから書き換えます。
+
+初めて候補を確かめるときと、登録や差し替えの後に、識別情報を計算します。既存の `profile.json` のモデルだけを使う場合も、最初の1回は必要です。
+
+```sh
+python3 mcs/llm/transport/llm_candidates.py fingerprint
+python3 mcs/llm/transport/llm_candidates.py list
+```
+
+`fingerprint` はファイルを1つずつ小さく区切って読み、ハッシュを保存します。モデルは読み込みません。数GBを読むので時間がかかります。変わっていないファイルは計算し直しません。
+
+`list` の `status` は次の4つです。
+
+| 値 | 意味 |
+|---|---|
+| `ready` | 比較に使える |
+| `recheck` | 識別情報が無いか古い。`fingerprint` を実行する |
+| `missing` | ファイルか空き容量が足りない |
+| `unsupported` | この版では使えない登録。`reasons` に理由が出る |
+
+計画を作るときは、動いているモデルも照合します。起動時の引数、起動後のファイルの変更、サーバーが開いているファイルのどれかが登録と合わなければ、計画を作りません。その場合は元のモデルを起動し直してから、もう一度確かめます。
+`notes` の `running_files_unobserved` は、サーバーが重みを開いたままにしない構成で、開いているファイルを照合できなかったことを示します。`engine_library_unresolved` は、識別に含められなかった部品があることを示します。Strata が起動用のスクリプトの場合や、実行中に部品を読み込む場合が当たります。実行中に読み込む部品は、そのモデルが動いているときだけ見つけられます。
+
+同じ名前のモデルでも、重みや設定が違えば別の候補として扱います。中身がすべて同じ候補は1回だけ測ります。`ready` は、メモリに収まることやモデルの品質を示しません。切り替える前の `check`（Strata の起動計画の確認）も引き続き必要です。
