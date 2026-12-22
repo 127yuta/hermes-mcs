@@ -144,16 +144,18 @@ _HOLD_STATES = ("held", "failed", "quality_held")
 
 
 def _held_or_failed(ev) -> bool:
-    """Whether the coverage names a hold or failure: its status, or a held or failed source count (a
-    status of higher precedence, such as a dependency gap, can stand in front of one). An unreadable
-    count is taken as held, so the waiting place is never shown on a guess."""
+    """Whether the coverage names a hold or failure: its status, a held or failed source count (a
+    status of higher precedence, such as a dependency gap, can stand in front of one), or a quality
+    check of a source or the overview whose verdict holds the worker back. An unreadable count is
+    taken as held, so the waiting place is never shown on a guess."""
     inference = ev["coverage"].get("inference") or {}
     if inference.get("status") in _HOLD_STATES:
         return True
-    sources = inference.get("sources")
-    if not isinstance(sources, dict):
-        return False
-    return any(type(sources.get(key, 0)) is not int or sources.get(key, 0) != 0 for key in ("held", "failed"))
+    sources, quality = inference.get("sources"), inference.get("quality")
+    if isinstance(quality, dict) and quality.get("summary") is not None:
+        return True
+    return any(type(counts.get(key, 0)) is not int or counts.get(key, 0) != 0
+               for counts in (sources, quality) if isinstance(counts, dict) for key in ("held", "failed"))
 
 
 def _paused(db, project_id) -> bool:

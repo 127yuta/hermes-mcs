@@ -181,7 +181,28 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
             db.rollback()
 
 
+def _summary_quality_hold(db, pid, cfg, progress, snapshot, scans):
+    """``failed`` or ``held`` while the stored overview check keeps lane A from running now, else None.
+
+    The answer is the worker's own (``_summary_quality_wait``, ``_ready``): a changed input, an
+    elapsed wait or a person's recheck leaves the verdict stored but no longer holds the overview.
+    An unknown verdict waits like a hold and counts as one."""
+    verdict = progress.get("quality_state")
+    if not patient_context_refresh_state.quality_unsettled(verdict):
+        return None
+    now = patient_context_refresh_state.time.time()
+    overview = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+    if _ready(_summary_quality_wait(progress, cfg, snapshot, scans, overview, now), now, cfg):
+        return None
+    return "failed" if verdict == "failed" else "held"
+
+
 def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None):
+    """The patient's analysis state on one snapshot.
+
+    ``sources`` puts every source in one bucket; one waiting on its audit is ``pending`` there
+    whatever the audit answered. ``quality`` names beside it the audits (``held``, ``failed``: source
+    counts) and the overview check (``summary``) whose verdict holds the worker back now."""
     sources = snapshot["sources"]
     scans = patient_context_refresh_sources._scans_from_read(db, pid, sources, snapshot["route"], cfg, read_proof)
     cloud_scanned = (not snapshot["route"]["provider"] or all(
@@ -189,6 +210,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         for source in sources if context_plan.source_usable(source)))
     counts = dict.fromkeys(("total", "eligible", "scanned", "audited", "skipped", "pending", "held", "failed",
                            "incomplete", "excluded", "observed_empty"), 0)
+    quality = {"held": 0, "failed": 0, "summary": None}
     usable = 0
     publishable = 0
     gaps = 0
@@ -215,6 +237,9 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             if not audited and not skipped:
                 counts["held" if scan.get("held") or scan.get("quality_state") == "held"
                        else "failed" if scan.get("failure") else "pending"] += 1
+                # ``_quality_held``, not the stored verdict: a released one only waits for its turn.
+                if scan.get("_quality_held"):
+                    quality["failed" if scan.get("quality_state") == "failed" else "held"] += 1
     # The overview the display reads (``_shown_row``): a newer one that waits for its quality check is not it.
     doc, meta = patient_context_refresh_state._shown(db, pid)
     progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
@@ -240,6 +265,10 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         except (ValueError, TypeError):
             pass
     progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read)
+    if progress_current:
+        # The wait is bound to the source signature of the scope the check ran on.
+        checked = snapshots.get(patient_context_refresh_sources._source_scope(progress.get('source_scope')), snapshot)
+        quality["summary"] = _summary_quality_hold(db, pid, cfg, progress, checked, scans)
     # A display reader that pinned this snapshot to the overview's own earlier scan generation
     # judges that overview on its route; the runtime route never accepts it as current.
     prior = (snapshot["contract"] != patient_context_refresh_state._contract()
@@ -327,7 +356,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
               else "summary_pending" if not complete
               else "excluded" if counts["eligible"] == 0 and counts["excluded"] else "empty" if counts["eligible"] == 0 else "complete")
     return {VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION, "complete": bool(complete), "publication_eligible": eligible,
-            "status": status, "sources": counts, "summary": {"current": bool(current),
+            "status": status, "sources": counts, "quality": quality, "summary": {"current": bool(current),
             "published": bool(meta.get("published") and eligible)},
             "attachments": snapshot["attachment_coverage"],
             "dependencies": {key: snapshot["dependencies"][key] for key in ("complete", "gaps", "signature", "coverage")

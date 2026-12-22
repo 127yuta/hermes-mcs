@@ -183,6 +183,12 @@ def test_posts_an_overview_cannot_read_neither_count_as_new_nor_put_the_patient_
     ({"status": "scan_pending", "complete": False, "sources": {"held": 0, "failed": "?"}}, False),
     ({"status": "scan_pending", "complete": False, "sources": {"held": 0, "failed": 0}}, True),
     ({"status": "scan_pending", "complete": False}, True),
+    # a quality check that holds the worker back is in neither source count
+    ({"status": "audit_pending", "complete": False, "quality": {"held": 0, "failed": 1, "summary": None}}, False),
+    ({"status": "audit_pending", "complete": False, "quality": {"held": 1, "failed": 0, "summary": None}}, False),
+    ({"status": "summary_pending", "complete": False, "quality": {"held": 0, "failed": 0, "summary": "failed"}}, False),
+    ({"status": "audit_pending", "complete": False, "quality": {"held": "?", "failed": 0, "summary": None}}, False),
+    ({"status": "audit_pending", "complete": False, "quality": {"held": 0, "failed": 0, "summary": None}}, True),
 ])
 def test_a_held_or_failed_patient_is_not_shown_as_waiting_for_its_turn(db, inference, waiting):
     bookmarks(db, patient_scan=fair(1, 5), patient_scan_local=fair(1, 5))
