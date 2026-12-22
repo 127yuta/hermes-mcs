@@ -29,18 +29,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CANDIDATE = "mcs/semantic/semantic_candidate.py"
 DECLARATIONS = {"unchanged", "constants_changed"}
+# The defaults, and an approved installation that also sets the keys _fingerprint omits or
+# normalizes: a change to that handling moves only the second one.
+_CONFIGS = [{}, {
+    "semantic": {"fact_source": "canonical", "mode": "on", "summary_mode": "on", "loop_mode": "on",
+                 "project_ids": ["synthetic"], "until": "2099-01-01T00:00:00+09:00", "daily_request_budget": 1,
+                 "attempt_timeout_seconds": 1, "job_budget_seconds": 1, "max_attempts_per_try": 1,
+                 "max_questions_per_request": 1, "delayed_notice_seconds": 1},
+    "extract": {"upgrade_scope": "synthetic", "patient_context": True, "patient_context_nightly": True,
+                "thin_cue_coverage": False, "fewshot_select": False}}]
 # Runs in its own process per tree: the flat import path can hold only one copy.
+# The constants only name the cause, so a tree whose helpers differ reports none.
 _PROBE = """
 import importlib, json, sys
 sys.path[:0] = [sys.argv[1], sys.argv[1] + "/mcs"]
 import _mcs_path
 import semantic_candidate as candidate
+fingerprints = [candidate.candidate_fingerprint(cfg) for cfg in json.loads(sys.argv[2])]
 constants = {}
-for name in candidate._MODULES:
-    for key, value in vars(importlib.import_module(name)).items():
-        if key.isupper() and key not in candidate._RUNTIME_STATE.get(name, ()):
-            constants[name + "." + key] = candidate.payload_hash(candidate._constant(value, meaning=True))
-print(json.dumps({"fingerprint": candidate.candidate_fingerprint({}), "constants": constants}))
+try:
+    for name in candidate._MODULES:
+        for key, value in vars(importlib.import_module(name)).items():
+            if key.isupper() and key not in candidate._RUNTIME_STATE.get(name, ()):
+                constants[name + "." + key] = candidate.payload_hash(candidate._constant(value, meaning=True))
+except (AttributeError, TypeError, ValueError):
+    constants = None
+print(json.dumps({"fingerprints": fingerprints, "constants": constants}))
 """
 
 
@@ -77,7 +91,7 @@ def _version(source):
 
 
 def _approval_identity(revision, workspace):
-    """Return the default-config fingerprint of one committed tree, computed away from any real data.
+    """Return the fingerprints of one committed tree for ``_CONFIGS``, computed away from any real data.
 
     Some constants are paths under the code or data root, so every revision is
     computed at the same place in ``workspace``."""
@@ -91,7 +105,7 @@ def _approval_identity(revision, workspace):
         files.extractall(tree, filter="data")
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "MCS_ROOT": str(home),
            "PYTHONDONTWRITEBYTECODE": "1"}
-    result = subprocess.run([sys.executable, "-c", _PROBE, str(tree)], cwd=home, env=env,
+    result = subprocess.run([sys.executable, "-c", _PROBE, str(tree), json.dumps(_CONFIGS)], cwd=home, env=env,
                             capture_output=True, text=True, timeout=120)
     if result.returncode:
         raise RuntimeError(f"cannot compute the candidate fingerprint of {revision}:\n{result.stderr[-2000:]}")
@@ -125,26 +139,44 @@ def _declarations(base):
         yield path, value
 
 
-def _approval_lapses(base):
-    """Report a fingerprint that neither the merge base nor the latest release has."""
+def _moved(base):
+    """Name what moved the fingerprint away from both the merge base and the latest release."""
     with tempfile.TemporaryDirectory() as workspace:
         head, before = (_approval_identity(revision, workspace) for revision in ("HEAD", base))
-        if head["fingerprint"] == before["fingerprint"]:
-            return False
+        if head["fingerprints"] == before["fingerprints"]:
+            return []
         release = _latest_release(base)
-        if release and head["fingerprint"] == _approval_identity(release, workspace)["fingerprint"]:
+        if release and head["fingerprints"] == _approval_identity(release, workspace)["fingerprints"]:
             print(f"meaning-contract gate: candidate fingerprint is back to {release}")
-            return False
+            return []
     old, new = before["constants"], head["constants"]
-    moved = sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
+    if old is None or new is None:
+        return ["unknown: the constants of the two trees cannot be compared"]
+    return (sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
+            or ["a prompt, schema, version, default or configuration rule"])
+
+
+def _report_declared_move(base):
+    """List what an accepted decision covers, so an unrelated constant in the same change is visible."""
+    try:
+        moved = _moved(base)
+    except RuntimeError as error:  # the decision stands even when an old base cannot be computed
+        print(f"::warning::meaning-contract gate: {error}")
+        return
+    if moved:
+        print("::notice::meaning-contract gate: approved installations must approve again; moved: "
+              + ", ".join(moved))
+
+
+def _refuse(moved):
     print("::error::meaning-contract gate: this change makes approved (fact_source=canonical) "
           "installations stop semantic analysis until they approve again:")
-    for key in moved or ["a prompt, schema, version or default setting"]:
+    for key in moved:
         print(f"  - {key}")
     print("Keep unrelated values out of the pipeline modules' constants. If the change is intended, "
           'declare "meaning_contract": "constants_changed" in a changes/*.json fragment and describe '
           "the re-approval in its upgrade text.")
-    return True
+    return 1
 
 
 def main(argv):
@@ -165,10 +197,13 @@ def main(argv):
     touched = sorted(path for path in changed if path in paths)
     if current > previous:
         print(f"meaning-contract gate: contract bumped with {len(touched)} module change(s)")
+        _report_declared_move(base)
         return 0
     declared = dict(_declarations(base))
-    if "constants_changed" not in declared.values() and _approval_lapses(base):
-        return 1
+    if "constants_changed" in declared.values():
+        _report_declared_move(base)
+    elif moved := _moved(base):
+        return _refuse(moved)
     if not touched:
         print("meaning-contract gate: no pipeline module changed")
         return 0

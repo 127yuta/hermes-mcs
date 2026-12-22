@@ -18,12 +18,13 @@ _MODULES = ("shared",)
 _RUNTIME_STATE = {{"shared": frozenset({{"CACHE"}})}}
 def payload_hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-def _constant(value, *, meaning=False):
+def _constant(value, *, {keyword}=False):
     return value
 def candidate_fingerprint(cfg):
     constants = {{key: value for key, value in vars(shared).items()
                  if key.isupper() and key not in _RUNTIME_STATE["shared"]}}
-    return payload_hash([MEANING_CONTRACT_VERSION, constants, {prompt!r}])
+    return payload_hash([MEANING_CONTRACT_VERSION, constants, {prompt!r},
+                         {{key: value for key, value in cfg.get("extract", {{}}).items() if key != {omitted!r}}}])
 """
 
 
@@ -39,13 +40,15 @@ def repo(tmp_path, monkeypatch):
                                "-c", "commit.gpgsign=false", *args],
                               check=True, capture_output=True, text=True).stdout.strip()
 
-    def commit(codes=("a",), *, version=1, prompt="p", cache=1, note=None, body="pass"):
+    def commit(codes=("a",), *, version=1, prompt="p", cache=1, note=None, body="pass",
+               keyword="meaning", omitted="patient_context"):
         files = {
             "mcs/_mcs_path.py": "import os, sys\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), 'semantic'))\n",
             "mcs/semantic/codes.py": f"CODES = {list(codes)!r}\n",
             "mcs/semantic/shared.py": ("import os\nfrom codes import CODES\nHOME = os.environ['MCS_ROOT']\n"
                                        f"CACHE = {cache}\ndef work():\n    {body}\n"),
-            gate.CANDIDATE: CANDIDATE.format(version=version, prompt=prompt)}
+            gate.CANDIDATE: CANDIDATE.format(version=version, prompt=prompt, keyword=keyword,
+                                             omitted=omitted)}
         for path, text in files.items():
             (root / path).write_text(text)
         if note is not None:
@@ -75,8 +78,19 @@ def test_unchanged_does_not_cover_a_moved_fingerprint(repo):
 
 
 @pytest.mark.parametrize("change", [{"note": "constants_changed"}, {"version": 2}])
-def test_an_explicit_decision_lets_the_fingerprint_move(repo, change):
+def test_an_explicit_decision_lets_the_fingerprint_move_and_lists_it(repo, change, capsys):
     repo(("a", "b"), **change)
+    assert gate.main(["gate", repo.base]) == 0
+    assert "moved: shared.CODES" in capsys.readouterr().out
+
+
+def test_a_change_that_only_moves_a_configured_installation_fails(repo):
+    repo(omitted="upgrade_scope", note="unchanged")
+    assert gate.main(["gate", repo.base]) == 1
+
+
+def test_a_different_diagnostic_helper_does_not_fail_an_unmoved_fingerprint(repo):
+    repo(keyword="renamed", note="unchanged")
     assert gate.main(["gate", repo.base]) == 0
 
 
