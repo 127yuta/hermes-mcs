@@ -1330,10 +1330,10 @@ async function withRoutePanel(date, answers, check) {
 
 async function checkRouteKeepsInputsWhileAway() {
   const choices = [21, 22].map(id => ({id, patient_id: id, patient_name: "合成候補" + id, service_seconds: 1200}));
-  let answerPlan = null, answerSave = null;
+  let answerPlan = null, answerSave = null, refusePlan = null;
   const plan = {stops: [], mode: "manual", choices, version: "v1", unscheduled: [], unlocated: []};
   await withRoutePanel("2099-04-01", {
-    "route.plan": () => answerPlan ? new Promise(resolve => answerPlan.push(resolve)) : plan,
+    "route.plan": () => refusePlan ? Promise.reject(Object.assign(new Error("合成の失敗"), {code: refusePlan})) : answerPlan ? new Promise(resolve => answerPlan.push(resolve)) : plan,
     "route.location.save": () => new Promise(resolve => {answerSave = resolve;}),
   }, async ({home, panel, requests, turn, pens, body, notice}) => {
     const form = panel.querySelector(".route-form"), result = panel.querySelector(".route-result");
@@ -1425,6 +1425,28 @@ async function checkRouteKeepsInputsWhileAway() {
 
     // Another operator finds nothing of the previous one.
     answerPlan = null;
+    await form.onsubmit({preventDefault() {}});
+    assert.ok(panel.querySelector(".route-order-box"));
+
+    // A trial changes nothing, so a lost or failed answer keeps the typed minutes and the map for another try.
+    const typed = times();
+    typed.forEach(input => {input.valueAsNumber = 7;});
+    reads = maps();
+    for (const code of ["outcome_unknown", "synthetic_failure"]) {
+      refusePlan = code;
+      await submit();
+      assert.ok(times().length && times().every((input, i) => input === typed[i] && input.valueAsNumber === 7));
+      assert.equal(pens.open, 1);
+      assert.equal(form.querySelector(".button-primary").disabled, false);
+      assert.match(content(result), code === "outcome_unknown" ? /計算結果を受け取れませんでした。もう一度計算してください/ : /合成の失敗/);
+    }
+    assert.equal(maps(), reads);
+    refusePlan = "version_conflict";
+    await submit();
+    assert.equal(panel.querySelector(".route-order-box"), null, "places that changed are never recalculated from old inputs");
+    assert.equal(pens.open, 0);
+    refusePlan = null;
+    await panel.ontoggle();
     await form.onsubmit({preventDefault() {}});
     assert.ok(panel.querySelector(".route-order-box"));
     await turn(true);
