@@ -393,6 +393,56 @@ def test_children_of_a_start_that_was_never_noted_count_as_loaded(mac, monkeypat
     back(mac, returns)
 
 
+@pytest.mark.parametrize("damaged", [False, True])
+@pytest.mark.parametrize("options, returns", [({}, "a"), (HUMAN, "Q")])
+@pytest.mark.parametrize("noted", [False, True])
+def test_children_of_a_qwen_whose_resuming_was_interrupted_count_as_loaded(
+        mac, monkeypatch, noted, options, returns, damaged):
+    """The record names the model from before; what resuming started is noted beside it and also waited for."""
+    if damaged and not options:
+        return                                      # only a person can go on without a usable record
+    moves.advance(begin(mac, "a", "b"), 0)
+    if damaged:
+        (mac.root / "restore.json").write_text("not json")
+    before = (mac.root / "restore.json").read_text()
+    load = sw.load
+
+    def killed(path):
+        load(path)
+        raise Killed
+    with monkeypatch.context() as patch:
+        if noted:
+            patch.setattr(sw, "serving", lambda *_args: (_ for _ in ()).throw(Killed()) if mac.loaded == "Q" else False)
+        else:
+            patch.setattr(sw, "load", killed)
+        with pytest.raises(Killed):
+            moves.recover(**HUMAN)
+    assert mac.starts() == ["b", "Q"] and (mac.root / "restore.json").read_text() == before
+    left = mac.job[2]
+    mac.crash(children=True)
+    for _ in range(2):
+        assert reason(moves.recover, **options) == "llm_release_timeout"
+    assert mac.starts() == ["b", "Q"] and held(mac)
+    left.ends = mac.now
+    moves.recover(**options)
+    assert mac.starts() == ["b", "Q", returns] and not (mac.root / "restore.started.json").exists()
+    back(mac, returns)
+
+
+def test_a_return_after_qwen_replaced_an_original_nothing_had_stopped(mac, monkeypatch):
+    """The run ended before its first stop, resuming on Qwen after its own: the original is loaded again."""
+    record = begin(mac, "a", "b")
+    record["phase"] = "reserved"
+    (mac.root / "restore.json").write_text(json.dumps(record))
+    with monkeypatch.context() as patch:
+        patch.setattr(sw, "load", lambda _path: (_ for _ in ()).throw(Killed()))
+        with pytest.raises(Killed):
+            moves.recover(**HUMAN)
+    moves.recover()
+    assert mac.starts() == ["a"]
+    back(mac, "a")
+
+
 @pytest.mark.parametrize("leader", [True, False])
 @pytest.mark.parametrize("killed", [True, False])
 def test_a_server_of_another_program_does_not_hold_the_next_model(mac, monkeypatch, leader, killed):

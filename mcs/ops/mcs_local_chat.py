@@ -1417,7 +1417,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             project, patients, searched = read_subject(route, query, result)
         except ValueError:
             return False
-        return self._audit("view", route, outcome=outcome, query=searched,
+        # The access log keeps only [a-z0-9_.] kinds: facility-board is spelled facility_board, not "invalid".
+        return self._audit("view", route.replace("-", "_"), outcome=outcome, query=searched,
                            **local_chat_access.fields(route, query, project, patients))
 
     def _read_scope(self, route, query, allowed):

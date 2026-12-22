@@ -18,6 +18,7 @@ const SUITES = [
 ];
 // What a suite needs from an earlier one when --suite runs it without the rest (page state its checks start from).
 const NEEDS = {
+  visits: ["patient_selection"],
   chat_workflow: ["patient_selection"], chat_channels: ["patient_selection"], chat_defects: ["patient_selection"],
   chat_units: ["patient_selection"], chat_periods: ["patient_selection"], chat_focus: ["patient_selection"],
   stamps_requests: ["patient_selection", "facilities"], patient_board: ["patient_selection"],

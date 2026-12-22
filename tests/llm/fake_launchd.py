@@ -40,6 +40,7 @@ class FakeMac:
             path.mkdir(parents=True)
         self.now = time.time() + 100            # later than every file the test writes
         self.pressure, self.headroom, self.swap = 1, 4 * GIB, 0
+        self.hardware = ["Mac99,1", "Imaginary M9", "10", str(16 * GIB)]
         self.unreadable = set()                 # names of readings that fail
         self.on_sleep = lambda: None
         self.job = None                         # [label, plist, process or None]
@@ -200,7 +201,7 @@ class FakeMac:
         elif command[0] == "/usr/sbin/sysctl":
             if "sysctl" in self.unreadable:
                 return SimpleNamespace(returncode=1, stdout="", stderr="")
-            text = f"{self.pressure}\nvfs total = 9999.00M  used = {self.swap / 1024**2:.2f}M  free = 1.00M\n"
+            text = "\n".join(self.hardware) + "\n" if "hw.model" in command else f"{self.pressure}\nvfs total = 9999.00M  used = {self.swap / 1024**2:.2f}M  free = 1.00M\n"
         elif command[0] == "/bin/ps" and "pgid=,rss=" in command:
             if "rss" in self.unreadable:
                 raise subprocess.TimeoutExpired("ps", 20)

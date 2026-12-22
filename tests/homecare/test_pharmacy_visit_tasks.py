@@ -382,6 +382,70 @@ class VisitTasksTest(VisitMapCase):
         self.assertFalse(status(DAY)["no_claim"])
         self.assertFalse(status("2026-05-31")["no_claim"])
 
+    def test_a_day_under_medical_insurance_needs_no_care_card_but_keeps_an_open_application(self):
+        def held(day):
+            billing = self.read("pharmacy/coverage-on", patient=self.a, date=day)["billing"]
+            self.assertEqual(billing["no_claim"], billing["collection_hold"])
+            return billing["reason"]
+        care = self.proof("2026-01-01", "2026-05-31")
+        self.review("verified", coverage_id=care["coverage_id"], coverage_version=1, confirmed=True)
+        self.assertEqual(held("2026-06-01"), "outside_period")  # nothing registered is never assumed to be medical
+        periods.create(self.db, {"patient_id": self.a, "kind": "medical", "started_on": "2026-06-01",
+                                 "ended_on": "2026-08-31", "confirmed_on": DAY, "confirmed_method": "card"}, actor=self.actor)
+        self.assertEqual([held(day) for day in ("2026-05-31", "2026-06-01", "2026-08-31", "2026-09-01")],
+                         [None, None, None, "outside_period"])
+        vid = self.appointment(tasks={"service_on": "2026-07-15", "method": "cash"})["visit_id"]
+        self.assertFalse(self.check(vid)["visit_tasks"]["billing"]["collection_hold"])
+        self.task(vid, collection="collected")
+        again = self.proof("2026-09-01")
+        self.assertEqual(held("2026-09-01"), "outside_period")  # the next care period still needs its own card
+        self.review("changing", reviewed_on="2026-08-01")
+        self.assertEqual(held("2026-07-15"), "changing")
+        # Checking the card that ended before the application does not answer it.
+        self.review("verified", coverage_id=care["coverage_id"], coverage_version=1, confirmed=True)
+        self.assertEqual([held(day) for day in ("2026-07-31", "2026-08-01")], [None, "changing"])
+        late = self.appointment(tasks={"service_on": "2026-08-01", "method": "cash"})["visit_id"]
+        with self.assertRaisesRegex(ValueError, "billing_on_hold"):
+            self.task(late, collection="collected")
+        self.review("verified", coverage_id=again["coverage_id"], coverage_version=1, confirmed=True)
+        self.assertEqual([held(day) for day in ("2026-05-31", "2026-08-01", "2026-09-01")], [None, None, None])
+        self.task(late, collection="collected")
+        # A newer check of the same card replaces the older one, also after its copy is withdrawn.
+        copy = self.document("写し")
+        self.review("verified", coverage_id=again["coverage_id"], coverage_version=1, confirmed=True, certificate_id=copy)
+        self.assertEqual([held(day) for day in ("2026-08-01", "2026-09-01")], [None, None])
+        files.withdraw(self.db, copy, actor=self.clerk)
+        self.assertEqual([held(day) for day in ("2026-07-15", "2026-08-01", "2026-09-01")],
+                         [None, "changing", "document_withdrawn"])
+        late = self.appointment(tasks={"service_on": "2026-08-01", "method": "cash"})["visit_id"]
+        with self.assertRaisesRegex(ValueError, "billing_on_hold"):
+            self.task(late, collection="collected")
+
+    def test_days_freed_by_a_corrected_care_period_follow_the_medical_insurance_registered_for_them(self):
+        def reason(day):
+            return self.read("pharmacy/coverage-on", patient=self.a, date=day)["billing"]["reason"]
+        care = self.proof("2026-07-01")
+        self.review("verified", coverage_id=care["coverage_id"], coverage_version=1, confirmed=True)
+        periods.update(self.db, care["coverage_id"], {"started_on": "2026-08-01"}, expected_version=1, actor=self.actor)
+        self.assertEqual([reason(day) for day in ("2026-07-15", "2026-08-01")], ["coverage_changed"] * 2)
+        periods.create(self.db, {"patient_id": self.a, "kind": "medical", "started_on": "2026-07-01",
+                                 "ended_on": "2026-07-31", "confirmed_on": DAY, "confirmed_method": "card"}, actor=self.actor)
+        self.assertEqual([reason(day) for day in ("2026-07-15", "2026-08-01")], [None, "coverage_changed"])
+        vid = self.appointment(tasks={"service_on": "2026-07-15", "method": "cash"})["visit_id"]
+        self.task(vid, collection="collected")
+
+    def test_a_checked_period_corrected_to_medical_insurance_needs_no_care_card(self):
+        def held(day):
+            return self.read("pharmacy/coverage-on", patient=self.a, date=day)["billing"]["reason"]
+        period = self.proof("2026-06-01")
+        self.review("verified", coverage_id=period["coverage_id"], coverage_version=1, confirmed=True)
+        periods.update(self.db, period["coverage_id"], {"kind": "medical", "care_level": ""}, expected_version=1,
+                       actor=self.clerk)
+        self.assertEqual([held(day) for day in ("2026-06-01", "2026-07-15")], [None, None])
+        self.task(self.appointment(tasks={"service_on": "2026-07-15", "method": "cash"})["visit_id"], collection="collected")
+        self.review("changing", reviewed_on="2026-08-01")
+        self.assertEqual(held("2026-08-01"), "changing")
+
     def test_appointment_and_marks_are_atomic_and_do_not_bypass_scope_or_clinical_status(self):
         with self.assertRaises(records.InvalidFields):
             self.appointment(tasks={"method": "bad"})

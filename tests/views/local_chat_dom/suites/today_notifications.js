@@ -258,6 +258,14 @@ async function checkSummaryScreen() {
     assert.match(find(brief, cls("summary-who")).getAttribute("aria-label"), /MCS ID 1 \/ 3/);
     await find(brief, cls("summary-who")).onclick(); assert.deepEqual(opened, [[2, 11], [1]]);
 
+    // New data may redraw the first tab but not another one, wherever the focus is.
+    const mode = name => find(panel, node => node.className.split(" ").includes("tab") && node.textContent === name).onclick();
+    const held = () => Boolean(find(panel, node => node.dataset?.keepSnapshot === "1"));
+    assert.equal(held(), false);
+    mode("薬剤辞書検索");
+    assert.equal(held(), true);
+    mode("まとめ配信");
+    assert.equal(held(), false);
     find(panel, node => node.className.split(" ").includes("tab") && node.textContent === "全患者MCS検索").onclick();
     const searchBox = find(panel, cls("summary-search-all"));
     searchBox.querySelector("input").value = "合成";

@@ -70,8 +70,16 @@ def upcoming(db, patients, first, last):
     """Even an unassigned or differently staffed appointment requires review before adding a duplicate."""
     clause, args = links.patients_clause(patients, "patient_id")
     return dict(db.execute(
-        f"SELECT patient_id, MIN(visit_date) FROM {visits.CARE_VISITS} WHERE status!='cancelled' AND visit_date BETWEEN ? AND ?"
+        f"SELECT patient_id, MIN(visit_date) FROM {visits.CARE_VISITS} WHERE status='planned' AND visit_date BETWEEN ? AND ?"
         + clause + " GROUP BY patient_id", (first, last, *args)))
+
+
+def visited(db, patients, first, last):
+    """A completed visit is not the next appointment. It only rules out a second visit on its own day."""
+    clause, args = links.patients_clause(patients, "patient_id")
+    return {tuple(row) for row in db.execute(
+        f"SELECT patient_id, visit_date FROM {visits.CARE_VISITS} WHERE status='done' AND visit_date BETWEEN ? AND ?"
+        + clause, (first, last, *args))}
 
 
 def unassigned(db, patients, day, registry):
@@ -107,9 +115,11 @@ def _by_day(windows):
 def _calendar(db, body, ctx, days, patients):
     """Resolve the display scope again on each date, e.g. when a residency ends during the week."""
     scope = body.get("patient_scope", "all")
+    done = visited(db, patients, days[0], days[-1])
     allowed = {}
     for day in days:
-        available = set(patients) - absences.active_on(db, day, list(patients)).keys()
+        available = {pid for pid in patients if (pid, day) not in done}
+        available -= absences.active_on(db, day, list(patients)).keys()
         if scope != "all" and day != days[0]:
             available &= visit_map.patient_ids(db, body["actor"], day, scope, ctx.allowed)
         allowed[day] = available

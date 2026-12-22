@@ -231,8 +231,8 @@ async function openVisitLocation(detail, query, {current, close, preview, pickin
 }
 
 function routeCard(date) {
-  const card = el("section", null, "card");
-  if (!hc.visitMap && !hc.routes) return {card, pick() {}};
+  if (!hc.visitMap && !hc.routes) return {card: el("section", null, "card"), pick() {}};
+  const card = el("section", null, "card actor-restricted");
   const panel = el("details", null, "visit-map-panel"), summary = el("summary", "訪問マップ・ルート");
   const form = el("form", null, "route-form"), staffPick = field(["staff", "担当職員", "staff"], null, "route");
   const select = staffPick.querySelector("select"), make = el("button", "ルートを試算", "button button-primary", {type: "submit"});
@@ -346,8 +346,10 @@ function routeCard(date) {
     proposal?.dispose(); proposal = null; suggestions.replaceChildren(); switchView(false);
     returning = null; content.hidden = false; notice.textContent = ""; clearRoute();
   }
+  // Erase only when the reader or the plotted places are no longer valid. Any other failure can be retried as typed.
+  const outdated = error => ["project_not_allowed", "not_qualified", "actor_required", "version_conflict"].includes(error.code);
   function showError(error) {
-    if (["project_not_allowed", "not_qualified", "actor_required", "version_conflict"].includes(error.code)) clear();
+    if (outdated(error)) clear();
     status.textContent = fail(error);
   }
   function renderList() {
@@ -431,8 +433,10 @@ function routeCard(date) {
       if (plan.choices?.length) order.append(routeOrderEditor(plan, options, calculate, invalidatePlan));
     } catch (error) {
       if (!current()) return;
-      if (!["bad_request", "route_failed", "route_unavailable"].includes(error.code)) clear();
-      result.replaceChildren(el("p", fail(error), "state-note"));
+      if (outdated(error)) clear();
+      // A trial stores nothing, so a lost answer needs no check of what was saved.
+      result.replaceChildren(el("p", error.code === "outcome_unknown"
+        ? "計算結果を受け取れませんでした。もう一度計算してください。" : fail(error), "state-note"));
     } finally {
       // Only the owner of this pending request can unlock it. Never leave a stale map on an actor change.
       if (calculating === id) {
@@ -520,6 +524,7 @@ function routeCard(date) {
     return load();
   };
   sync();
+  card.refreshActor = () => load();
   return {card, panel, pick(key) {
     const value = key === "all" ? "" : String(key);
     requestedStaff = key === "all" ? null : key;

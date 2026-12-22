@@ -25,6 +25,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: E402,F401
 
+import clinical_chunking  # noqa: E402
 import extract_bench  # noqa: E402
 import extract_bench_absolute as absolute  # noqa: E402
 import extract_llm  # noqa: E402
@@ -298,6 +299,16 @@ def observed():
 
 # ---- the run ----
 
+def match():
+    """What the older comparison of two requires to be equal (``MATCH``), beyond the cases themselves. It is
+    stored with every condition, so that a later version does not judge it as its own."""
+    return {"prompt_sha256": hashlib.sha256((extract_llm._PROMPT_HEAD + extract_llm._CTX_HEAD).encode()).hexdigest(),
+            "generations": {"llm_extract": extract_llm.EXTRACT_VERSION,
+                            "patient_context": extract_llm.PATIENT_CONTEXT_VERSION},
+            "chunk_plan_version": clinical_chunking.PLAN_VERSION, "requested_chunk_size": extract_llm._CHUNK_SIZE,
+            "patient_state_mode": "off"}
+
+
 class Series:
     def __init__(self, run, order, suite):
         self.run, self.order, self.suite = run, order, suite
@@ -309,7 +320,7 @@ class Series:
         self.record = None
         self.monitor = Monitor(lambda: llm_runs.cancelled(run), self.deadline)
         self.state = llm_runs.read_state(run)
-        self.state.update(candidates=len(order), planned=len(owed) * len(order))
+        self.state.update(candidates=len(order), planned=len(owed) * len(order), machine=llm_runs.machine())
         self.rows = [{
             "candidate": item.public(), "identity": item.identity, "weights_identity": item.weights_identity,
             "engine_build": item.engine_build, "config_sha256": item.config_sha256,
@@ -475,7 +486,7 @@ class Series:
             if results:                             # the answers leave memory with this list
                 self.store(position, condition, {
                     "condition": condition, "planned": len(owed), "suite": self.suite.fingerprint,
-                    "attempts": results})
+                    "match": match(), "attempts": results})
 
     def store(self, position, name, data):
         try:

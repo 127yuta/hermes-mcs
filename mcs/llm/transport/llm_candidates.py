@@ -92,7 +92,7 @@ class Candidate:
     """登録1件の検査結果。files は (役割, 実パス, ハッシュ)、paths は登録に
     書かれたままのパス、identity は実体の識別子で、確かめられなければ空。
 
-    stamps は files と同じ並びの、検査した時点のファイルの状態。argv と cwd は登録に書かれたパスでの起動方法、
+    stamps は files と同じ並びの、検査した時点のファイルの状態。targets は paths と同じ並びの、リンクの向き先。argv と cwd は登録に書かれたパスでの起動方法、
     config_sha256 は設定ファイル（qwen では LaunchAgent）の内容。verify と running_matches はこの1件だけを見る。"""
     key: str
     slot: str
@@ -110,6 +110,7 @@ class Candidate:
     files: tuple = ()
     stamps: tuple = ()
     paths: tuple = ()
+    targets: tuple = ()
     argv: tuple = ()
     cwd: str = ""
     weights_identity: str = ""
@@ -534,6 +535,7 @@ def _checked(item, check):
     item["model"] = item["model"] if _text(item.get("model")) else ""
     item["notes"] = tuple(dict.fromkeys(item.get("notes", ())))
     item["paths"] = tuple(item.get("paths", ()))
+    item["targets"] = tuple(map(os.path.realpath, item["paths"]))
     if status == UNSUPPORTED:
         item.update(identity="", weights_identity="")
     return Candidate(**item, status=status, reasons=reasons)
@@ -848,8 +850,10 @@ def verify(item, *, rehash=False):
         # 設定は小さいので毎回読む。内容と参照先が同じなら、ファイルと合わせて識別子も同じになる。
         if hashlib.sha256(_read(item.config)).hexdigest() != item.config_sha256:
             return CHANGED
+        # リンクは1本ずつ比べる。向き先を互いに入れ替えると、ファイルの集まりは同じでも役割や倍率の対応が変わる。
         real = {item.config, *(row[1] for row in item.files)}
-        if any(os.path.realpath(path, strict=True) not in real for path in item.paths):
+        if any(os.path.realpath(path, strict=True) != target or target not in real
+               for path, target in zip(item.paths, item.targets, strict=True)):
             return CHANGED
         for (_role, path, value), stamp in zip(item.files, item.stamps, strict=True):
             info = os.stat(path)
