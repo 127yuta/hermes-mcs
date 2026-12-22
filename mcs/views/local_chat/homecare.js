@@ -2133,6 +2133,7 @@ function extraScreenMenu(extras) {
   const other = el("details", null, "nav-other"), summary = el("summary", "その他");
   summary.prepend(icon("more"));
   const list = el("div", null, "nav-other-list");
+  let currentGroup = null;
   for (const [key, screens] of groups) {
     const current = screens.some(screen => screen.key === hc.mode);
     if (current) summary.setAttribute("aria-current", "page");
@@ -2144,13 +2145,20 @@ function extraScreenMenu(extras) {
     const toggle = el("summary", null, "", icon(symbol), el("span", label), icon("chevron"));
     const group = el("details", null, "nav-group", {name: "hc-nav-group", open: current}, toggle,
       el("div", null, "nav-group-items", screens.map(navButton)));
+    if (current) currentGroup = group;
     bindDisclosureEscape(group);
     list.append(group);
   }
   other.append(summary, list);
-  // On a short screen the previous group's collapse can leave the new title above the menu.
-  other.addEventListener("toggle", () => {
-    if (!other.open || list.scrollHeight <= list.clientHeight) return;
+  other.addEventListener("toggle", event => {
+    if (!other.open) return;
+    if (event.target === other) {
+      // Browsing another group without navigating must not hide the current page on re-open.
+      for (const group of list.querySelectorAll(".nav-group")) group.open = group === currentGroup;
+      list.scrollTop = 0;
+    }
+    // On a short screen the previous group's collapse can leave the new title above the menu.
+    if (list.scrollHeight <= list.clientHeight) return;
     const group = list.querySelector(".nav-group[open]");
     if (group) list.scrollTop = group.offsetTop - list.firstElementChild.offsetTop;
   }, true);

@@ -1329,6 +1329,14 @@ async function checkScreenRegistryAndHash() {
       assert.equal(selectedGroup.open, false);
       assert.equal(open.open, true, "Escape leaves the other groups reachable");
       assert.equal(document.activeElement, selectedGroup.querySelector("summary"));
+      const another = open.querySelectorAll(".nav-group").find(group => group !== selectedGroup);
+      if (another) another.open = true;
+      open.listeners.toggle({target: another || selectedGroup});
+      assert.equal(selectedGroup.open, false, "browsing another group does not immediately reveal the current screen");
+      open.open = false; open.listeners.toggle({target: open});
+      open.open = true; open.listeners.toggle({target: open});
+      assert.equal(selectedGroup.open, true, "opening the menu again reveals the current screen");
+      if (another) assert.equal(another.open, false);
     }
     run(`hc.mode = "${selected}"`);
     const one = menu([destinations[0], {key: "sample", label: "追加画面"}]);
