@@ -360,6 +360,8 @@ def test_a_recommendation_ends_with_the_models_it_was_about():
     assert now(("c", "qwen"), ("b", "x")) == ["baseline_changed"]
     assert llm_runs.outdated(report, SimpleNamespace(candidates=[], baseline=None), "other", None) == list(
         ("machine_changed", "scoring_changed", "baseline_changed", "model_changed"))
+    assert llm_runs.outdated(report, SimpleNamespace(candidates=[], baseline=None), None, kit.HERE) == [
+        "scoring_changed", "baseline_changed", "model_changed"]
 
 
 @pytest.mark.parametrize("declared", [

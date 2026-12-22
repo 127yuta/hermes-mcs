@@ -111,9 +111,9 @@ STANDINGS = {
 }
 OUTDATED = {
     "machine_changed": "測定した Mac と、いまの Mac が同じ構成だと確認できません",
+    "scoring_changed": "採点の版か測定の条件が変わりました",
     "baseline_changed": "現行のモデルか、その設定が変わりました",
     "model_changed": "測定した候補が変更されたか、登録から外れました",
-    "scoring_changed": "採点の版か測定の条件が変わりました",
 }
 
 
