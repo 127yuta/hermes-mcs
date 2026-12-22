@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: "Pull request number for a main-sync branch run"
+        description: "Pull request number for a full-ci or main-sync branch run"
         required: false
         type: number
 
@@ -242,10 +242,14 @@ jobs:
   hygiene:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read   # identify the actual base of a dispatched PR
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          fetch-depth: 0   # the generated-docs step compares with the merge base
+          fetch-depth: 0
+          persist-credentials: false
       - name: offline label migration regression
         run: python3 scripts/development/check_labels_sync.py
       - name: no secrets or data dirs tracked
@@ -282,36 +286,39 @@ jobs:
           grep -q "register" hermes_plugin/__init__.py
       # Keep the existing Python version and commands, but do not wait for the
       # long Linux suite (or let its failure hide documentation drift).
-      # workflow_dispatch is how main-sync re-runs CI after merging main into a PR.
+      # full-ci and main-sync dispatch on the PR branch, without github.base_ref.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
         with:
           python-version: "3.14"
+      - name: resolve hygiene merge base
+        id: comparison
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ inputs.pr_number || '' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ inputs.pr_number && github.token || '' }}
+        run: python3 ci/hygiene_base.py >> "$GITHUB_OUTPUT"
       # README.md must be regenerated in the PR; DEVELOPMENT.md's generated
       # tables must be left as the base has them (main-sync rewrites them on main).
       - name: check generated docs on PR
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && steps.comparison.outcome == 'success' }}
         env:
-          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
-        run: |
-          base=$(git merge-base HEAD "origin/$BASE_REF")
-          python3 scripts/development/update_readme.py --check --base "$base"
+          base: ${{ steps.comparison.outputs.base }}
+        run: python3 scripts/development/update_readme.py --check --base "$base"
       - name: require runtime change records on PR
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && steps.comparison.outcome == 'success' }}
         env:
-          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
-        run: |
-          base=$(git merge-base HEAD "origin/$BASE_REF")
-          python3 scripts/development/release_notes.py check --base "$base"
+          base: ${{ steps.comparison.outputs.base }}
+        run: python3 scripts/development/release_notes.py check --base "$base"
       # the candidate fingerprint ignores module code bytes: force an explicit
       # meaning-contract decision whenever the fingerprinted modules change
       - name: meaning-contract gate on PR
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && steps.comparison.outcome == 'success' }}
         env:
-          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
-        run: |
-          base=$(git merge-base HEAD "origin/$BASE_REF")
-          python3 ci/meaning_contract_gate.py "$base"
+          base: ${{ steps.comparison.outputs.base }}
+        run: python3 ci/meaning_contract_gate.py "$base"
 
   standalone-sdk:
     # runtime_mode=standalone against the exact SDK pins install.sh puts in

@@ -3,6 +3,7 @@ and a macOS lane."""
 import os
 import re
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -141,35 +142,35 @@ def test_documentation_drift_is_checked_in_independent_fast_lane():
     assert setup.startswith("6d4fd22b20465ccc0f7354476588e8df7c9ca0e0")
     assert 'python-version: "3.14"' in setup
     # workflow_dispatch: main-sync re-runs CI that way after updating a PR branch
-    for block in (setup, drift):
-        assert DOCS_EVENTS in block
-    assert "BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}" in drift
+    assert DOCS_EVENTS in setup.split("      - name: resolve hygiene merge base\n", 1)[0]
+    assert "contents: read" in hygiene and "pull-requests: read" in hygiene
+    assert "persist-credentials: false" in hygiene and ": write" not in hygiene
+    resolver = setup.split("      - name: resolve hygiene merge base\n", 1)[1]
+    assert "id: comparison" in resolver and DOCS_EVENTS in resolver
+    assert "PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}" in resolver
+    assert "PR_NUMBER: ${{ inputs.pr_number || '' }}" in resolver
+    assert "DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}" in resolver
+    assert "GH_TOKEN: ${{ inputs.pr_number && github.token || '' }}" in resolver
+    assert 'run: python3 ci/hygiene_base.py >> "$GITHUB_OUTPUT"' in resolver
+    assert "GH_TOKEN:" not in drift
     assert 'python3 scripts/development/update_readme.py --check --base "$base"' in drift
     assert "git diff --exit-code" not in drift  # DEVELOPMENT.md is not regenerated in PRs
 
 
-@pytest.mark.parametrize("step_name,script,command", [
-    ("check generated docs on PR", "update_readme.py", "--check"),
-    ("require runtime change records on PR", "release_notes.py", "check"),
+@pytest.mark.parametrize("step_name,script,arguments", [
+    ("check generated docs on PR", "scripts/development/update_readme.py", ["--check", "--base"]),
+    ("require runtime change records on PR", "scripts/development/release_notes.py", ["check", "--base"]),
+    ("meaning-contract gate on PR", "ci/meaning_contract_gate.py", []),
 ])
 @pytest.mark.parametrize("generator_exit", [0, 1])
-def test_fast_documentation_step_checks_against_the_merge_base(tmp_path, generator_exit, step_name, script, command):
+def test_fast_hygiene_step_checks_against_the_merge_base(tmp_path, generator_exit, step_name, script, arguments):
     # Execute the unchanged workflow shell against a synthetic generator/repo.
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     step = _jobs(workflow)["hygiene"].split(f"      - name: {step_name}\n", 1)[1].split("\n      - ", 1)[0]
-    assert DOCS_EVENTS in step and "continue-on-error" not in step
-    assert "BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}" in step
-    lines = step.split("        run: |\n", 1)[1].splitlines()
-    shell = []
-    for line in lines:
-        if line.startswith("          "):
-            shell.append(line[10:])
-        elif not line.strip():
-            shell.append("")
-        else:
-            break
-    block = "\n".join(shell) + "\n"
-    generator = tmp_path / "scripts/development" / script
+    assert "if: ${{ !cancelled() && steps.comparison.outcome == 'success' }}" in step
+    assert "base: ${{ steps.comparison.outputs.base }}" in step
+    block = step.split("        run: ", 1)[1].splitlines()[0]
+    generator = tmp_path / script
     generator.parent.mkdir(parents=True)
     generator.write_text("import sys\nfrom pathlib import Path\n"
                          "Path('args').write_text(' '.join(sys.argv[1:]))\n"
@@ -183,14 +184,18 @@ def test_fast_documentation_step_checks_against_the_merge_base(tmp_path, generat
     git("add", ".")
     git("commit", "-q", "-m", "base")
     base = git("rev-parse", "HEAD")
-    git("update-ref", "refs/remotes/origin/main", base)
     git("checkout", "-q", "-b", "pr")
     git("commit", "-q", "--allow-empty", "-m", "pr")
-    result = subprocess.run(["bash", "-eu", "-c", textwrap.dedent(block)], cwd=tmp_path,
-                            env={"PATH": os.environ["PATH"], "BASE_REF": "main"},
+    env = {"PATH": os.environ["PATH"], "PR_BASE_SHA": base, "GITHUB_EVENT_NAME": "pull_request",
+           "GITHUB_SHA": git("rev-parse", "HEAD")}
+    output = subprocess.check_output([sys.executable, str(ROOT / "ci/hygiene_base.py")],
+                                     cwd=tmp_path, env=env, text=True)
+    assert output == f"base={base}\n"
+    result = subprocess.run(["bash", "-eu", "-c", block], cwd=tmp_path,
+                            env={"PATH": env["PATH"], "base": base},
                             capture_output=True, text=True)
     assert result.returncode == generator_exit, result.stdout + result.stderr
-    assert (tmp_path / "args").read_text() == f"{command} --base {base}"
+    assert (tmp_path / "args").read_text().split() == [*arguments, base]
 
 
 def test_main_sync_keeps_its_push_key_on_main_and_never_runs_pr_code():

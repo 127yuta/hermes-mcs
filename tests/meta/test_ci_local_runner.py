@@ -12,12 +12,14 @@ WORKFLOW = ROOT / ".github/workflows/ci.yml"
 
 # Setup lines replaced by prerequisite checks and CI-only decisions:
 # ci_scope.py classifies pull requests (a local run is always
-# full) and ci_gate.py judges the needed jobs' results, for which the local
+# full), hygiene_base.py resolves GitHub PRs (offline uses origin/main),
+# and ci_gate.py judges the needed jobs' results, for which the local
 # runner's own pass/fail per job is the verdict, and the merge-gate request
 # (GitHub-only: it dispatches agent-control.yml for the head under test)
 SETUP = re.compile(
     r"^(pip install|python3? -m pip install|python -m pip install|uv |cd hermes-agent$|#"
     r"|python3 ci/ci_scope\.py$|python3 ci/ci_gate\.py (lint-test|macos)$"
+    r'|python3 ci/hygiene_base\.py >> "\$GITHUB_OUTPUT"$'
     r"|gh workflow run agent-control\.yml )")
 
 
@@ -66,6 +68,8 @@ def test_runner_lists_ci_jobs_in_order():
 
 def test_runner_contains_every_ci_run_line():
     runner = RUNNER.read_text()
+    hygiene = runner.split("job_hygiene() {\n", 1)[1].split("\n}\n", 1)[0]
+    assert 'BASE_REF=main\n    base=$(git merge-base HEAD "origin/$BASE_REF")' in hygiene
     github_only = re.search(r'^GITHUB_ONLY="([^"]*)"$', runner, re.MULTILINE).group(1).split()
     for job, lines in _ci_jobs().items():
         if job in github_only:
