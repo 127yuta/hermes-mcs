@@ -16,6 +16,8 @@ import _mcs_path  # noqa: E402, F401
 import access_log  # noqa: E402
 from cli_args import JapaneseArgumentParser  # noqa: E402
 import external_transfer  # noqa: E402
+import homecare_output_chain  # noqa: E402
+import homecare_store  # noqa: E402
 from site_time import JST  # noqa: E402
 import mcs_util  # noqa: E402
 from mcs_util import safe_error_code  # noqa: E402
@@ -159,6 +161,30 @@ def review(entries, *, max_patients: int) -> list[dict]:
     return result
 
 
+def _checkpoint(value):
+    if not value:
+        return None
+    records, _, head = value.partition(":")
+    if not records.isdigit() or len(head) != 64:
+        raise ValueError("checkpoint_invalid")
+    return int(records), head
+
+
+def verify_outputs(root, *, checkpoint=None):
+    """The home-care output records, read only. A site without the ledger or the chain yet has nothing to check."""
+    path = homecare_store.default_path(root)
+    if not path.exists():
+        return {"ok": checkpoint is None or checkpoint[0] == 0, "records": 0, "state": "no_homecare_ledger"}
+    db = homecare_store.connect_readonly(path)
+    try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='output_event_chain'").fetchone():
+            return {"ok": checkpoint is None or checkpoint[0] == 0, "records": 0, "state": "not_migrated"}
+        db.execute("BEGIN")  # one snapshot for both tables while the resident keeps writing
+        return homecare_output_chain.verify(db, checkpoint=checkpoint)
+    finally:
+        db.close()
+
+
 def main(argv=None) -> int:
     parser = JapaneseArgumentParser(prog="mcs_compliance.py", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -175,6 +201,9 @@ def main(argv=None) -> int:
     log.add_argument("--days", type=int, default=30, help="対象期間（日、既定30）")
     log.add_argument("--project", type=int, help="show: 患者（project）IDで絞る")
     log.add_argument("--checkpoint", help="verify: 前回の点検記録に書いた 件数:head（末尾の削除・改変の検出）")
+    outputs = sub.add_parser("output-log", help="在宅台帳の出力記録（印刷・CSV）の改ざんを検査する")
+    outputs.add_argument("action", choices=("verify",))
+    outputs.add_argument("--checkpoint", help="前回の点検記録に書いた 件数:head（末尾の削除・記録全体の消去の検出）")
     log.add_argument("--max-patients", type=int, default=20,
                      help="review: この人数を超えて閲覧した利用者に印を付ける")
     args = parser.parse_args(argv)
@@ -186,14 +215,12 @@ def main(argv=None) -> int:
             return 0
         if args.command == "acknowledge":
             return acknowledge(args)
+        if args.command == "output-log":
+            result = verify_outputs(mcs_util.HOME, checkpoint=_checkpoint(args.checkpoint))
+            _print(result)
+            return 0 if result["ok"] else 1
         if args.action == "verify":
-            checkpoint = None
-            if args.checkpoint:
-                records, _, head = args.checkpoint.partition(":")
-                if not records.isdigit() or len(head) != 64:
-                    raise ValueError("checkpoint_invalid")
-                checkpoint = (int(records), head)
-            result = access_log.verify(data_dir, checkpoint=checkpoint)
+            result = access_log.verify(data_dir, checkpoint=_checkpoint(args.checkpoint))
             _print(result)
             return 0 if result["ok"] else 1
         since = time.time() - max(args.days, 0) * 86400

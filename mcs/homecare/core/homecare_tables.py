@@ -59,6 +59,7 @@ TABLES = {
     "homecare_settings": Table(MUTABLE_ROOT, audit="audited as settings.update"),
     # Written once; immutable or constrained by triggers.
     "output_events": Table(APPEND_ONLY),
+    "output_event_chain": Table(APPEND_ONLY),
     "patient_mcs_links": Table(APPEND_ONLY),
     "patient_mcs_link_sources": Table(APPEND_ONLY),
     "schedule_handovers": Table(APPEND_ONLY),
@@ -138,7 +139,8 @@ BACKUP_TABLES = {
 BACKUP_UNCOUNTED = frozenset({
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
-    "notification_sync_state", "organization_contacts", "organizations", "output_events",
+    "notification_sync_state", "organization_contacts", "organizations", "output_event_chain",
+    "output_events",
     "patient_allergies", "patient_allergy_none", "patient_conditions", "patient_files",
     "patient_keypersons", "patient_mcs_link_sources", "patient_meeting_staff", "patient_meetings",
     "patient_organizations", "patient_preferences", "patient_professionals", "patient_profiles",
