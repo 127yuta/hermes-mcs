@@ -26,7 +26,7 @@ POST_LIMIT = 200
 
 ROOM_READ = "read"                       # 投稿を読んだ
 ROOM_SHARED = "patient_unconfirmed"      # 施設の共有の部屋。投稿だけでは誰の話か決まらない
-ROOM_UNAVAILABLE = "unavailable"         # 結びつきの確認待ち・保管済み・閲覧できない
+ROOM_UNAVAILABLE = "unavailable"         # 結びつきの確認待ち・保管済み・閲覧できない・ほかの患者の部屋
 ROOM_UNLINKED_PAIR = "unlinked_pair"     # 同じカルテのもう一方の部屋で、まだ患者に結びついていない
 
 ORIGIN_OWN = "own"
@@ -35,6 +35,11 @@ ORIGIN_UNKNOWN = "unknown"
 
 _ATTACHMENTS = ("(SELECT json_group_array(json_array(a.attachment_id,a.file_id,a.state)) FROM attachments a "
                 "WHERE a.message_id=m.message_id AND a.state IS NOT 'withdrawn')")
+# history_head の通常の待ちは定期の確認で、欠けではない。止まったもの、既読化や停止の後に届いた投稿を追うもの
+# （notify）、見えた投稿1件を取りに行くもの（message_id）だけが、手元に無い投稿があり得る記録になる。
+_OPEN_HEAD = ("SELECT 1 FROM fetch_jobs WHERE project_id=? AND kind='history_head' AND state IS NOT 'done' "
+              "AND (state='failed' OR message_id<>0 "
+              "OR json_extract(CASE WHEN json_valid(payload) THEN payload END,'$.notify')) LIMIT 1")
 _REVISION = "(SELECT COALESCE(MAX(r.seq),1) FROM message_revisions r WHERE r.message_id=m.message_id)"
 
 
@@ -168,6 +173,7 @@ def _has_gap(mcs_db, project, verified_until, end):
     newest = mcs_db.execute("SELECT COALESCE(MAX(posted_at_ts),0) FROM messages WHERE project_id=?",
                             (project,)).fetchone()[0]
     return bool(verified_until < min(newest, end)
+                or mcs_db.execute(_OPEN_HEAD, (project,)).fetchone()
                 or not initial_import_state.acquisition_status(mcs_db, project)["complete"]
                 or mcs_queries.incomplete_reply_roots(mcs_db, project))
 
@@ -197,7 +203,8 @@ def _room_states(db, source, patient_id, end, allowed):
         if allowed is not None and project not in allowed:
             hidden += 1
         else:
-            states.append(RoomState(project, ROOM_UNLINKED_PAIR))
+            taken = links.reserved_rows(db, project=project)
+            states.append(RoomState(project, ROOM_UNAVAILABLE if taken else ROOM_UNLINKED_PAIR))
     return tuple(states), hidden
 
 

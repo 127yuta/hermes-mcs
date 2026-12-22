@@ -121,6 +121,20 @@ def test_a_recorded_gap_in_the_acquisition_is_always_shown(world, change):
     assert world.read().has_gaps
 
 
+@pytest.mark.parametrize("message_id,state,payload,gap", [
+    (0, "pending", '{"page":1}', False),  # 定期の確認の順番待ち
+    (0, "done", '{"notify":true}', False),
+    (0, "pending", '{"notify":true}', True),  # 既読化の後に届いた投稿の追いかけ取得
+    (0, "failed", None, True),
+    (99, "pending", '{"page":1}', True)])  # 見えたのに手元に無い投稿
+def test_a_newest_side_walk_is_a_gap_only_when_posts_may_be_missing(world, message_id, state, payload, gap):
+    world.post(1)
+    with world.store.db:
+        world.store.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,payload) "
+                               "VALUES('history_head',11,?,?,?)", (message_id, state, payload))
+    assert world.read().has_gaps is gap
+
+
 def test_posts_without_a_time_are_counted_not_listed(world):
     world.post(1)
     with world.store.db:
@@ -197,6 +211,17 @@ def test_the_other_room_of_the_chart_is_shown_until_it_is_linked(world):
     assert found.rooms[1:] == (rooms.RoomState(14, "unlinked_pair"),)
     narrow = world.read(allowed=frozenset({11}))
     assert [room.project_id for room in narrow.rooms] == [11] and narrow.hidden_rooms == 1 and narrow.has_gaps
+
+
+def test_a_room_of_the_same_chart_linked_to_another_patient_is_not_offered_for_linking(world):
+    with world.store.db:
+        world.store.db.execute("UPDATE patients SET karte_id=7,is_archived=0 WHERE project_id=11")
+        world.store.db.execute("UPDATE patients SET karte_id=7,is_archived=0,project_type='medical' WHERE project_id=12")
+    world.post(1)
+    world.post(2, project=12)
+    found = world.read()
+    assert 2 not in [post.message_id for post in found.posts] and found.has_gaps
+    assert {room.project_id: room.state for room in found.rooms}[12] == "unavailable"
 
 
 def test_attachments_are_counted_and_a_replacement_is_noticed(world):
