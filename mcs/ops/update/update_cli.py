@@ -8,6 +8,7 @@ import time
 import uuid
 from contextlib import suppress
 from cli_args import JapaneseArgumentParser as _JapaneseParser  # noqa: E402
+import mcs_config  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_developers  # noqa: E402
@@ -196,7 +197,7 @@ def cmd_check() -> int:
         return 2
     cfg = mcs_util.load_config()
     upd = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
-    board = update_offer.board_writable(cfg)
+    board = mcs_config.board_writable(cfg)
     mode = "off" if mcs_util.config_unreadable() else update_policy.update_mode(cfg)
     # --- lock-free detection -----------------------------------------
     tag = sha = None
