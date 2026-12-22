@@ -99,9 +99,9 @@ def test_interval_without_end_excludes_only_its_own_pair_from_trends(desk):
     db, actor, pid = desk
     for day, interval in (("01", 1), ("04", 2), ("11", 1), ("14", 1)):
         rx.create(db, _values(pid, line(days=3, interval_days=interval), day="2026-12-" + day), actor=actor)
-    stats = expected.variance(db, pid)
-    assert stats["pairs"] == 2 and stats["median_gap"] == 0
-    assert expected.expected_with_width(db, pid)["adjusted"] == "2026-12-17"
+    reading = expected.expected_with_width(db, pid)
+    assert reading["pairs"] == 2 and reading["median_gap"] == 0
+    assert reading["adjusted"] == "2026-12-17"
 
 
 def test_uncomputable_source_cannot_borrow_a_period_for_its_correction(desk):

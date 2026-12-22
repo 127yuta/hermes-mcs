@@ -8,6 +8,7 @@ import pharmacy_prescriptions as prescriptions
 from rx_testkit import historical, line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
+WIDTH_KEYS = {"pairs", "median_gap", "label", "adjusted"}
 
 
 @pytest.fixture
@@ -43,9 +44,8 @@ def test_variance_from_history(world):
     _prescription(db, actor, pid, "2026-01-01", 14)
     _prescription(db, actor, pid, "2026-01-13", 14)  # 見込み 01-15 に対して2日早い
     _prescription(db, actor, pid, "2026-01-25", 14)  # 見込み 01-27 に対して2日早い
-    stats = expected.variance(db, pid)
-    assert stats["median_gap"] == -2 and stats["pairs"] == 2
     width = expected.expected_with_width(db, pid)
+    assert width["median_gap"] == -2 and width["pairs"] == 2
     assert width["expected"] == "2026-02-08" and width["adjusted"] == "2026-02-06"
 
 
@@ -55,10 +55,11 @@ def test_variance_pairs_distinct_days_using_the_longest_daily_line(world, durati
     for days in durations:
         _prescription(db, actor, pid, "2026-01-01", days)
     _prescription(db, actor, pid, "2026-01-15", 14)
-    assert expected.variance(db, pid) is None  # two issue days only
+    reading = expected.expected_with_width(db, pid)
+    assert reading["expected"] == "2026-01-29" and not WIDTH_KEYS & reading.keys()  # two issue days only
     _prescription(db, actor, pid, "2026-01-29", 14)
-    stats = expected.variance(db, pid)
-    assert stats["pairs"] == 2 and stats["median_gap"] == 0
+    reading = expected.expected_with_width(db, pid)
+    assert reading["pairs"] == 2 and reading["median_gap"] == 0
 
 
 @pytest.mark.parametrize("days", [1, 14])
@@ -84,7 +85,7 @@ def test_unrepresentable_width_keeps_the_calculated_expectation(world):
 def test_no_lines_no_expectation(world):
     db, actor, pid = world
     assert expected.expected_next(db, pid) is None
-    assert expected.variance(db, pid) is None
+    assert expected.expected_with_width(db, pid) is None
 
 
 def test_only_daily_lines_set_the_expectation(world):

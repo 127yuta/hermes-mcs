@@ -297,15 +297,6 @@ def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
     require_same_version(row, expected_version, optional=True)
 
 
-def staff_for_login(db, login):
-    """The active staff member a Tailscale login belongs to: ``{"staff_id", "name", "admin"}``, or None."""
-    if not isinstance(login, str) or not login.strip():
-        return None
-    row = db.execute("SELECT staff_id, name, admin FROM staff WHERE tailscale_login=? AND active=1",
-                     (login.strip().lower(),)).fetchone()
-    return None if row is None else {**dict(row), "admin": bool(row["admin"])}
-
-
 def get(db, kind, record_id):
     table, key = ("staff", "staff_id") if kind == "staff" else ("patients", "patient_id")
     row = db.execute(f"SELECT * FROM {table} WHERE {key}=?", (record_id,)).fetchone()

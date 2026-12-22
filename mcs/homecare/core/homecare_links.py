@@ -255,11 +255,6 @@ def channel_projects(db, project):
         (project,))] or [project]
 
 
-def project_of(db, patient_id):
-    row = link_of(db, patient_id)
-    return row["project_id"] if row else None
-
-
 def patients_of(db, project_id, *, kind=None, mcs_db=None):
     """Ledger patients currently linked to one MCS room; a facility group room may have several."""
     if type(project_id) is not int or project_id <= 0:
