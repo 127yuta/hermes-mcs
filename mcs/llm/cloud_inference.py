@@ -871,7 +871,7 @@ class CloudInferenceUnit:
     def effect_started(self):
         return self._effect_started or any(child.effect_started for child in self._children)
 
-    def supersede_local(self, local_admits=None):
+    def supersede_local(self, local_admits=None, restart_member=False):
         """Record the request this unit's last call was refused for as replaced by local work.
 
         For semantic and reextract units after a ``history`` refusal, or a pre-send refusal
@@ -887,7 +887,9 @@ class CloudInferenceUnit:
         replacement (written now or earlier); empty when nothing proves it ended. Raises, writing nothing, when any row may still be answered or sent:
         then the unit keeps its hold. Never sends, reserves or changes a total; on success
         no paid request of that prompt is left unresolved; the caller decides what else of the
-        unit (other prompts, ``possibly_sent``) still holds before it takes its local path."""
+        unit (other prompts, ``possibly_sent``) still holds before it takes its local path.
+        ``restart_member`` (semantic) also ends the member's other facts requests with it, all
+        or none, for a caller that redoes the member's facts from the first chunk."""
         if self.route not in ("semantic_backlog", "reextract") or (
                 self.route == "semantic_backlog" and self.message_id is None):
             raise ValueError("cloud_supersede_route_invalid")
@@ -914,7 +916,7 @@ class CloudInferenceUnit:
                 cloud_request_guard.supersede_local_tx(self.ledger, route=self.route,
                     project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
                     request_factory=request, ended=ended, local_admits=local_admits,
-                    cloud_lost=terminal_loss is not None)
+                    cloud_lost=terminal_loss is not None, restart_member=restart_member)
             return ended
         return self.dispatch(write, result=True)
 
@@ -1119,13 +1121,14 @@ def _terminal_loss_refusal(refusal):
             and refusal[1] in cloud_request_guard.TERMINAL_LOSS_CODES)
 
 
-def supersede_refused(unit, local_admits=None):
+def supersede_refused(unit, local_admits=None, restart_member=False):
     """Whether the request ``unit``'s last call was refused for is now ended by local replacement.
 
     Only a ``history`` refusal (the unit's own paid history stopped the send), an account
     stop or a matching terminal cloud-loss refusal is judged; the write is
     :meth:`CloudInferenceUnit.supersede_local`, which applies the
-    account stop only where ``local_admits`` confirms local work takes the member over. Any
+    account stop only where ``local_admits`` confirms local work takes the member over and,
+    with ``restart_member``, ends the member's other facts requests too. Any
     refusal or read failure is False: the unit keeps its hold. A lost run lock propagates."""
     refusal = getattr(unit, "refusal", None)
     terminal_loss = _terminal_loss(unit)
@@ -1134,7 +1137,8 @@ def supersede_refused(unit, local_admits=None):
                  or (_terminal_loss_refusal(refusal) and terminal_loss == refusal[1]))):
         return False
     try:
-        ended = unit.supersede_local(local_admits=local_admits)
+        ended = unit.supersede_local(local_admits=local_admits,
+                                     **({'restart_member': True} if restart_member else {}))
     except (cloud_client.CloudError, CloudFallback, ValueError, TypeError, KeyError,
             RuntimeError, sqlite3.Error, OSError, RecursionError, ArithmeticError):
         return False

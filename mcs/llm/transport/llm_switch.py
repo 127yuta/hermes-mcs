@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 import fcntl
 import hashlib
@@ -25,6 +25,8 @@ DOMAIN = f"gui/{os.getuid()}"
 RESERVE = 5 * 1024**3
 MIN_SLOT_CONTEXT = 16384
 ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
+RECOVERY_WAIT_S = 2
+RECOVERY_POLL_S = 0.1
 
 
 evaluation_owner = ContextVar("evaluation_owner", default=False)
@@ -188,7 +190,31 @@ def wire(endpoint, body):
             adapted = dict(body, reasoning_effort="low")
             adapted.pop("id_slot", None)
             adapted.pop("chat_template_kwargs", None)
-            yield adapted
+            try:
+                yield adapted
+            except OSError as error:
+                # The server may still be generating the answer nobody reads any more.
+                _await_idle(error, body["model"])
+                raise
+
+
+def _await_idle(error, model):
+    """Hold the serial lock a moment longer after a sent request broke off, so that the next
+    request or a switch does not meet a server that is still working. Never raises: the
+    caller re-raises ``error``. A request that was never sent leaves nothing to wait for."""
+    with suppress(Exception):
+        from bounded_http import NotSentTimeout
+        if (isinstance(error, (SwitchBusy, NotSentTimeout))
+                or isinstance(getattr(error, "reason", error), ConnectionRefusedError)):
+            return
+    deadline = time.monotonic() + RECOVERY_WAIT_S
+    while True:
+        with suppress(Exception):
+            if idle(model):
+                return
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(RECOVERY_POLL_S)
 
 
 def probe(path):
