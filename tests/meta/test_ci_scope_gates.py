@@ -465,6 +465,10 @@ def test_perf_tests_are_collected_in_a_full_run_and_deselected_on_request():
     everything, perf, rest = collect(), collect("-m", "perf"), collect("-m", "not perf")
     assert perf and rest and perf | rest == everything and not perf & rest
     assert all("test_perf_" in nodeid for nodeid in perf)
+    cross = "tests/views/test_perf_cross_patient.py::"
+    assert cross + "test_patient_list_bounds_query_count_and_vm_work" in rest
+    assert cross + "test_followups_first_page_read_scales_with_the_page_not_the_patient_count" in rest
+    assert cross + "test_patient_list_read_scales_without_superlinear_growth" in perf
 
 
 def test_perf_is_deselected_from_the_shard_pool_on_every_event():

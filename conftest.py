@@ -132,6 +132,7 @@ def _configure_shard(config):
     _shard = {"module": shards, "index": index, "count": count,
               "durations": config.getoption("--mcs-shard-durations"),
               "path": config.getoption("--mcs-shard-report"),
+              "explicit": {arg for arg in config.args if "::" in arg}, "passed": set(),
               "collect_not_passed": 0, "ran": set(), "report": None}
 
 
@@ -171,10 +172,22 @@ def pytest_runtest_logfinish(nodeid, location):
         _shard["ran"].add(nodeid)
 
 
+def pytest_runtest_logreport(report):
+    # logfinish also fires for skips. Only a successful, non-xfail call
+    # counts as evidence for a specific node requested by the lane.
+    if _shard is None or report.nodeid not in _shard["explicit"]:
+        return
+    if not report.passed or hasattr(report, "wasxfail"):
+        _shard["passed"].discard(report.nodeid)
+    elif report.when == "call":
+        _shard["passed"].add(report.nodeid)
+
+
 def pytest_sessionfinish(session, exitstatus):
     if _shard is not None and _shard["report"] is not None:
         _shard["report"].update(finished=True, exitstatus=int(exitstatus),
                                 ran=len(_shard["ran"] & _shard["selected"]),
+                                passed_explicit=sorted(_shard["passed"] & _shard["selected"]),
                                 collect_not_passed=_shard["collect_not_passed"])
         _write_shard_report(_shard)
 

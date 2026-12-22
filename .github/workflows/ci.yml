@@ -89,8 +89,8 @@ jobs:
         run: python3 ci/ci_scope.py
 
   lint:
-    # ruff, the medicine-master bundle and the generated docs in every mode,
-    # beside the tests so a lint failure reports within minutes
+    # ruff and the medicine-master bundle in every mode. The PR-only checks
+    # that need a merge base run in hygiene, alongside this job.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -296,6 +296,13 @@ jobs:
         run: |
           base=$(git merge-base HEAD "origin/$BASE_REF")
           python3 scripts/development/update_readme.py --check --base "$base"
+      - name: require runtime change records on PR
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+        env:
+          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
+        run: |
+          base=$(git merge-base HEAD "origin/$BASE_REF")
+          python3 scripts/development/release_notes.py check --base "$base"
       # the candidate fingerprint ignores module code bytes: force an explicit
       # meaning-contract decision whenever the fingerprinted modules change
       - name: meaning-contract gate on PR
@@ -352,8 +359,8 @@ jobs:
     # production runs on macOS: launchd/LaunchAgent plists, plutil, BSD
     # script(1) and /usr/bin/perl timeouts are only exercised here (their
     # tests skip on Linux). meta/ and ops/ hold the installer, updater,
-    # setup and service tests; -r fEs lists every skip so a macOS-only test
-    # that silently skipped is visible in the log. 2 slices x 4 shards = 8
+    # setup and service tests. Two explicit native OCR sandbox tests must
+    # pass across the matrix, even if they skip on Linux. 2 slices x 4 shards = 8
     # (subprocesses share a runner within each slice), full mode only.
     needs: scope
     if: needs.scope.outputs.mode == 'full'
@@ -381,7 +388,7 @@ jobs:
             Makefile
             .github/workflows/ci.yml
             deployment/requirements-standalone.txt
-      - name: pytest (installer, updater, setup and launchd)
+      - name: pytest (installer, updater, setup, launchd and OCR sandbox)
         run: |
           # python.org's macOS build can link an unpatched SQLite release.
           uv venv --python 3.14 --managed-python .venv

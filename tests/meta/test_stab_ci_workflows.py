@@ -126,11 +126,17 @@ def test_documentation_drift_is_checked_in_independent_fast_lane():
     assert "git diff --exit-code" not in drift  # DEVELOPMENT.md is not regenerated in PRs
 
 
+@pytest.mark.parametrize("step_name,script,command", [
+    ("check generated docs on PR", "update_readme.py", "--check"),
+    ("require runtime change records on PR", "release_notes.py", "check"),
+])
 @pytest.mark.parametrize("generator_exit", [0, 1])
-def test_fast_documentation_step_checks_against_the_merge_base(tmp_path, generator_exit):
+def test_fast_documentation_step_checks_against_the_merge_base(tmp_path, generator_exit, step_name, script, command):
     # Execute the unchanged workflow shell against a synthetic generator/repo.
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-    step = workflow.split("      - name: check generated docs on PR\n", 1)[1]
+    step = _jobs(workflow)["hygiene"].split(f"      - name: {step_name}\n", 1)[1].split("\n      - ", 1)[0]
+    assert DOCS_EVENTS in step and "continue-on-error" not in step
+    assert "BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}" in step
     lines = step.split("        run: |\n", 1)[1].splitlines()
     shell = []
     for line in lines:
@@ -141,7 +147,7 @@ def test_fast_documentation_step_checks_against_the_merge_base(tmp_path, generat
         else:
             break
     block = "\n".join(shell) + "\n"
-    generator = tmp_path / "scripts/development/update_readme.py"
+    generator = tmp_path / "scripts/development" / script
     generator.parent.mkdir(parents=True)
     generator.write_text("import sys\nfrom pathlib import Path\n"
                          "Path('args').write_text(' '.join(sys.argv[1:]))\n"
@@ -162,7 +168,7 @@ def test_fast_documentation_step_checks_against_the_merge_base(tmp_path, generat
                             env={"PATH": os.environ["PATH"], "BASE_REF": "main"},
                             capture_output=True, text=True)
     assert result.returncode == generator_exit, result.stdout + result.stderr
-    assert (tmp_path / "args").read_text() == f"--check --base {base}"
+    assert (tmp_path / "args").read_text() == f"{command} --base {base}"
 
 
 def test_main_sync_keeps_its_push_key_on_main_and_never_runs_pr_code():
@@ -226,7 +232,7 @@ def test_perf_budgets_run_serially_after_the_shards_on_slice_one_only():
     assert "if: always()" in record
     assert "PERF_OUTCOME: ${{ steps.perf.outcome }}" in record
     assert "perf-result.txt" in record
-    # the macOS lane holds meta/ops tests only — no perf step there
+    # Native macOS checks have no perf step.
     assert "pytest perf" not in jobs["pytest-macos"]
 
 

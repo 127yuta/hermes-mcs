@@ -70,6 +70,10 @@ def test_every_lane_file_is_selected_by_exactly_one_shard(lane):
 
 def test_lanes_run_the_ci_targets():
     assert groups.LANES == {"linux": ("tests", "integration"), "macos": ("tests/meta", "tests/ops")}
+    assert groups.REQUIRED_TESTS == {"macos": (
+        "tests/extract/test_attachment_ocr.py::test_actual_sandbox_boots_python_through_alias_and_confines_source_and_cache",
+        "tests/extract/test_bugsweep_ocr_sandbox_profile.py::test_sandbox_reads_synthetic_file_under_non_ascii_hub",
+    )}
 
 
 @pytest.mark.parametrize("lane", ["linux", "macos"])
@@ -181,6 +185,24 @@ def _synthetic_tests(tmp_path, files):
         "import pytest\npytest.skip('synthetic module skip', allow_module_level=True)\n")
 
 
+def test_only_a_passing_explicit_call_counts_as_evidence(tmp_path):
+    (tmp_path / "test_native.py").write_text(
+        "import pytest\n"
+        "def test_pass(): pass\n"
+        "def test_skip(): pytest.skip('runtime unavailable')\n"
+        "@pytest.mark.skip(reason='not on this platform')\ndef test_absent(): pass\n"
+        "@pytest.mark.xfail\ndef test_xpass(): pass\n")
+    nodes = [f"test_native.py::test_{name}" for name in ("pass", "skip", "absent", "xpass")]
+    report = tmp_path / "report.json"
+    result = _nested(tmp_path, *nodes, "--mcs-shard=1/1", f"--mcs-shard-report={report}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(report.read_text())
+    assert data["ran"] == len(nodes)
+    assert data["passed_explicit"] == [nodes[0]]
+    assert groups.union_problems({1: data}, 1, nodes)
+    assert not groups.union_problems({1: data}, 1, [nodes[0]])
+
+
 @pytest.mark.parametrize("count", [2, 6])
 def test_conftest_shards_select_each_collected_test_once(tmp_path, count):
     _synthetic_tests(tmp_path, 4)
@@ -263,6 +285,7 @@ if name == os.environ.get("SYNTHETIC_DUPLICATE"):
     mine = ["t1"]
 id_sum = lambda items: sum(int.from_bytes(hashlib.sha256(i.encode()).digest(), "big") for i in items) % (1 << 256)
 data = {"index": index, "count": count, "total": len(ids), "total_digest": "d", "total_sum": format(id_sum(ids), "064x"),
+        "passed_explicit": [arg for arg in args if "::" in arg] if index == 1 else [],
         "selected": len(mine), "selected_sum": format(id_sum(mine), "064x"),
         "files_total": int(os.environ.get("SYNTHETIC_FILES") or count), "files_selected": len(mine),
         "collect_not_passed": 0, "unit": "tests", "planned": float(len(mine)), "target": 1.0,
@@ -404,7 +427,9 @@ def test_default_reports_use_runner_temp_outside_the_checkout(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     output, = tmp_path.glob("mcs-pytest-macos-*")
     assert {path.name for path in output.glob("*.xml")} == {"shard-1.xml", "shard-2.xml"}
-    assert json.loads((output / "shard-1.args.json").read_text())[:2] == ["tests/meta", "tests/ops"]
+    for index in (1, 2):
+        args = json.loads((output / f"shard-{index}.args.json").read_text())
+        assert args[:4] == ["tests/meta", "tests/ops", *groups.REQUIRED_TESTS["macos"]]
 
 
 def test_existing_reports_and_checkout_paths_are_never_overwritten(tmp_path):
@@ -549,6 +574,25 @@ def test_slices_partition_the_shards_and_their_reports_prove_the_union(tmp_path,
     _write(tmp_path / "ok", _reports(nodeids, total), per_slice)
     problems, loaded = groups.verify_reports(tmp_path / "ok", slices, per_slice)
     assert problems == [] and sorted(loaded) == indexes
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "duplicate", "skipped", "invalid"])
+def test_macos_gate_requires_both_native_tests_across_slices(tmp_path, fault):
+    nodes = groups.REQUIRED_TESTS["macos"]
+    reports = _reports(nodes, 2)
+    for index, node in enumerate(nodes, 1):
+        reports[index]["passed_explicit"] = [node]
+    if fault == "missing":
+        del reports[1]["passed_explicit"]
+    elif fault == "duplicate":
+        reports[2]["passed_explicit"].append(nodes[0])
+    elif fault == "skipped":
+        reports[1]["passed_explicit"] = []
+    elif fault == "invalid":
+        reports[1]["passed_explicit"] = nodes[0]
+    _write(tmp_path, reports, 1)
+    result = groups.main(["macos", "--verify-reports", str(tmp_path), "--slices", "2", "--per-slice", "1"])
+    assert result == (0 if fault is None else 1)
 
 
 @pytest.mark.parametrize("fault,message", [

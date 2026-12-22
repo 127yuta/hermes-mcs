@@ -218,7 +218,7 @@ job_lint() {
 }
 job_pytest_linux() {
     # ci.yml runs each slice as its own matrix job; here they run one after
-    # another (2 shard processes at a time) and keep their reports for lint-test
+    # another (4 shard processes at a time) and keep their reports for lint-test
     export RUNNER_TEMP="$out/pytest-linux"
     mkdir -p "$RUNNER_TEMP"
     MCS_CI_SLICES=9 MCS_CI_PER_SLICE=4 failed=0
@@ -268,6 +268,7 @@ job_hygiene() {
     grep -q "register" hermes_plugin/__init__.py
     BASE_REF=main
     base=$(git merge-base HEAD "origin/$BASE_REF")
+    python3 scripts/development/release_notes.py check --base "$base"
     python3 ci/meaning_contract_gate.py "$base"
 }
 job_standalone_sdk() {
