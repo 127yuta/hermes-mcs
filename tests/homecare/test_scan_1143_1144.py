@@ -11,6 +11,7 @@ import pytest
 import homecare_notifications
 import homecare_tasks
 import ledger
+import local_chat_homecare as hc
 import local_chat_notifications
 
 import homecare_testkit as kit
@@ -29,12 +30,21 @@ def _tenant(db):
     return admin, member
 
 
-def _alert_server(data_dir, live_ledger):
+def _alert_server(data_dir, live_ledger, snapshot=None):
     return SimpleNamespace(
         live_ledger=live_ledger,
+        snapshot=snapshot,
         homecare=data_dir / "homecare.db",
         status_path=data_dir / "local_chat_status.json",
     )
+
+
+def _published_snapshot(data_dir):
+    """The snapshot path of an installation that has published before; the copy itself is gone."""
+    views = data_dir / "views"
+    views.mkdir()
+    (views / hc.PUBLISH_MARKER).write_text(json.dumps({"sig": {}, "published_at": 1_797_000_000.0}), encoding="utf-8")
+    return views / "ledger.db"
 
 
 def _empty_data_dir(tmp_path):
@@ -105,7 +115,7 @@ def _live_ledger(tmp_path):
 def test_holds_unreadable_alert_when_the_live_ledger_cannot_be_opened(db, tmp_path):
     """#1144: a configured but unreachable live ledger is not 'no holds' — exactly one distinct alert."""
     data_dir = _empty_data_dir(tmp_path)
-    server = _alert_server(data_dir, data_dir / "missing" / "ledger.db")
+    server = _alert_server(data_dir, data_dir / "missing" / "ledger.db", _published_snapshot(data_dir))
     alerts = local_chat_notifications.collect_system_alerts(server)
     codes = [alert["code"] for alert in alerts]
     assert codes == ["notification_holds_unreadable"]
@@ -115,6 +125,22 @@ def test_holds_unreadable_alert_when_the_live_ledger_cannot_be_opened(db, tmp_pa
     # No path, exception text or count leaks into the alert.
     assert str(data_dir) not in alert["title"] + alert["summary"]
     assert "ledger.db" not in alert["title"] + alert["summary"]
+
+
+def test_only_the_time_before_the_first_collection_has_no_holds_to_check(tmp_path):
+    """No ledger and no publish yet is a new installation; the same missing ledger after a publish,
+    or a dangling link in its place, is a fault."""
+    data_dir = _empty_data_dir(tmp_path)
+    live = data_dir / "ledger.db"
+    server = _alert_server(data_dir, live, data_dir / "views" / "ledger.db")
+    assert local_chat_notifications.collect_system_alerts(server) == []
+    live.symlink_to(data_dir / "gone.db")
+    assert [alert["code"] for alert in local_chat_notifications.collect_system_alerts(server)] == [
+        "notification_holds_unreadable"]
+    live.unlink()
+    assert _published_snapshot(data_dir) == server.snapshot
+    assert [alert["code"] for alert in local_chat_notifications.collect_system_alerts(server)] == [
+        "notification_holds_unreadable"]
 
 
 def test_holds_unreadable_alert_when_the_live_ledger_read_fails(db, tmp_path):
@@ -165,7 +191,7 @@ def test_unreadable_alert_dedupes_and_never_supersedes_a_holds_alert(db, tmp_pat
     previous holds or unreadable notification resolved — they stay listed until a person acts."""
     admin, member = _tenant(db)
     data_dir = _empty_data_dir(tmp_path)
-    server = _alert_server(data_dir, data_dir / "missing" / "ledger.db")
+    server = _alert_server(data_dir, data_dir / "missing" / "ledger.db", _published_snapshot(data_dir))
     now = 1_800_000_100.0
     assert local_chat_notifications.sync_system_alerts(db, server, now=now) == 1
     assert local_chat_notifications.sync_system_alerts(db, server, now=now + 60) == 0

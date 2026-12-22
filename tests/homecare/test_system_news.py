@@ -1,10 +1,13 @@
 """Synthetic announcements about updates: who sees which type, one bell per event, and nothing read about patients."""
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
 
 import homecare_notifications
+import ledger
+import local_chat_homecare
 import local_chat_news
 import mcs_util
 import update_journal
@@ -33,7 +36,7 @@ def data(tmp_path, monkeypatch):
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git/HEAD").write_text(HEAD)
     (tmp_path / "CHANGELOG.md").write_text(CHANGELOG)
-    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    monkeypatch.setattr(mcs_util, "_load_config", lambda *_a, **_k: {})
     return root
 
 
@@ -71,6 +74,38 @@ def test_each_type_reaches_its_readers_once(db, data):
     everyone = ["v1.5.2 に更新しました", "v1.5.9 から元の版へ戻しました"]
     assert _titles(db, member) == sorted(everyone)
     assert _titles(db, admin) == sorted([*everyone, "v1.5.8 への更新を行えませんでした", "新しい版 v1.6.0 があります"])
+
+
+def _unreadable_provider_settings(monkeypatch):
+    def refuse(*_a, **_k):
+        raise mcs_util.ProviderSettingsUnreadable("provider_settings_unreadable")
+    monkeypatch.setattr(mcs_util, "_load_config", refuse)
+    monkeypatch.setattr(mcs_util, "load_config", refuse)
+
+
+def test_unreadable_provider_settings_stop_neither_the_news_nor_the_posts_after_it(db, data, tmp_path, monkeypatch):
+    _admin, member, _other, _patient = _setup_tenant(db)
+    _journal(data, applied=[{"tag": "v1.5.2", "at": time.time() - 50}])
+    store = ledger.Ledger(str(tmp_path / "posts.db"))
+    try:
+        store.ensure_patient(101)
+        with store.db:
+            store.db.execute(
+                "INSERT INTO messages(message_id,project_id,sender_id,sender_name,profession,organization,"
+                "posted_at_ts,first_seen,body_text,body_state,content_hash,reply_count) "
+                "VALUES(10,101,71,'合成投稿者','','',100,200.0,'合成投稿','full',?,0)", ("a" * 64,))
+        snapshot = ledger.publish_snapshot(str(tmp_path / "posts.db"), str(tmp_path / "snaps"))
+    finally:
+        store.close()
+    _unreadable_provider_settings(monkeypatch)
+    monkeypatch.setattr(local_chat_homecare, "_SYNC_MEMO", {})
+    # A fresh runner's uptime can be below the system-alert interval, so the clock is pinned above it.
+    monkeypatch.setattr(time, "monotonic", lambda: 100_000.0)
+    local_chat_homecare.sync_notifications(db, snapshot, None, homecare_path=data / "homecare.db", server=_server(data))
+    assert _titles(db, member) == ["v1.5.2 に更新しました"]
+    [memo] = local_chat_homecare._SYNC_MEMO.values()
+    assert memo["sysalert_at"] == 100_000.0
+    assert homecare_notifications.project_sync_cursors(db) == {101: (200.0, 10)}
 
 
 def test_a_room_restricted_launch_rings_no_bell_it_cannot_open(db, data):
@@ -186,6 +221,14 @@ def test_the_page_shows_a_member_only_what_concerns_everyone(data, monkeypatch):
     first = all_of_it["items"][0]
     assert first["rolled_back"] is True and first["versions"][0]["summary"] == "合成の要約3。"
     assert first["url"] == "https://github.com/yusuketakuma/hermes-mcs/releases/tag/v1.6.0"
+
+
+def test_the_page_answers_without_developer_rights_while_provider_settings_are_unreadable(data, monkeypatch):
+    _offer(data)
+    _unreadable_provider_settings(monkeypatch)
+    status, seen = _read(data, {"staff_id": 1, "admin": 1}, monkeypatch)
+    assert status == 200 and [(item["kind"], item["manage"]) for item in seen["items"]] == [("available", False)]
+    assert _read(data, {"staff_id": 2, "admin": 0}, monkeypatch)[0] == 200
 
 
 def test_the_page_refuses_restricted_and_unidentified_readers(data, monkeypatch):
