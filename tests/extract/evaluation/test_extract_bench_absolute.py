@@ -207,9 +207,50 @@ def test_the_correct_answer_passes_every_task_through_the_real_validator(case_id
     ("lm-dose", {"freq": "1日3回"}, {"frequency"}),
     ("lm-dose", {"prn": True}, {"frequency"}),
     ("lm-per-dose", {"dose": "1日3回5mg"}, {"frequency"}),
+    # a count without a period is a claim too; 1回 before the amount is only its scope
+    ("lm-dose", {"dose": "5mg×3回"}, {"frequency"}),
+    ("lm-per-dose", {"dose": "1回5mg×2回"}, {"frequency"}),
+    ("lm-dose", {"dose": "5mg×1回"}, {"frequency"}),
+    ("lm-per-dose", {"dose": "1回量5mg"}, set()),
     ("lm-stop", {"route": "oral"}, {"route"}),
     ("lm-dose", {"name": "合成薬K5mg"}, {"quantity_unreadable"}),
     ("lm-dose", {"name": "合成薬K10mg"}, {"strength"}),
+    # a right value with something beside it: taken back, a rhythm nobody wrote, or undecidable
+    ("lm-dose", {"dose": "5mgを内服"}, set()),
+    ("lm-dose", {"dose": "5mgを一日三回"}, {"frequency"}),
+    ("lm-dose", {"dose": "5mgを毎食後"}, {"frequency"}),
+    ("lm-dose", {"dose": "5mg頓用"}, {"frequency"}),
+    ("lm-dose", {"dose": "5mgは中止"}, {"dose_value"}),
+    ("lm-dose", {"dose": "毎日5mg"}, {"quantity_unreadable"}),
+    ("lm-per-day", {"dose": "毎日15mg"}, {"quantity_unreadable"}),
+    ("lm-dose", {"dose": "5mg以上"}, {"quantity_unreadable"}),
+    ("lm-frequency", {"freq": "1日2回を中止"}, {"frequency"}),
+    ("lm-frequency", {"freq": "1日2回毎食後"}, {"frequency"}),
+    ("lm-frequency", {"freq": "1日2回朝夕"}, {"quantity_unreadable"}),
+    ("lm-frequency", {"freq": "一日二回"}, set()),
+    # numerals in kanji, and one dose written as a product of one
+    ("lm-per-day", {"dose": "一日15mg"}, set()),
+    ("lm-per-day", {"dose": "一回15mg"}, {"dose_scope"}),
+    ("lm-strength", {"dose": "一回二錠"}, set()),
+    ("lm-strength", {"dose": "2錠×1回"}, {"dose_scope_unstated"}),
+    ("lm-per-dose", {"dose": "5mg×1回"}, {"dose_scope_unstated"}),
+    # when it is used is no count of how often
+    ("lm-route", {"freq": "入浴のあと"}, {"quantity_unreadable"}),
+    ("lm-route", {"freq": "入浴後"}, {"quantity_unreadable"}),
+    ("lm-route", {"freq": "毎食後"}, {"frequency"}),
+    # an answer that says nothing is stated invents nothing
+    *(("lm-dose-unknown", {"dose": dose}, set()) for dose in ("用量は不明", "用量不明", "不明です")),
+    ("lm-negated", {"dose": "なし"}, set()),
+    ("lm-dose", {"freq": "なし"}, set()),
+    ("lm-dose", {"dose": "記載なし"}, {"missing_critical"}),
+    # strength, dose or route in brackets behind a written name
+    ("lm-strength", {"name": "合成薬L錠(5mg)"}, set()),
+    ("lm-strength", {"name": "合成薬L錠（10mg）"}, {"strength"}),
+    ("lm-dose", {"name": "合成薬K(5mg)"}, {"quantity_unreadable"}),
+    ("lm-dose", {"name": "合成薬K 5mg内服"}, {"quantity_unreadable"}),
+    ("lm-dose", {"name": "合成薬K(注射)"}, {"route"}),
+    ("lm-dose", {"name": "合成薬K(架空薬Q)"}, {"quantity_unreadable", "unlisted_item"}),
+    ("lm-route", {"name": "合成外用薬M(外用)"}, set()),
     # a name nobody wrote
     ("lm-dose", {"name": "架空薬Q"}, {"fabricated_medication", "missing_critical"}),
 ])
@@ -223,6 +264,9 @@ def test_one_changed_medication_attribute_raises_only_its_own_code(case_id, chan
     ("lm-change", "meds", {"action": "change"}, "passed"),
     ("lm-due-absolute", "requests", {"due": None}, "passed"),
     ("lm-due-relative-dated", "requests", {"due": "2026-11-03"}, "passed"),
+    # only the worked-out due may be unconfirmed, not what is asked
+    ("lm-due-relative-dated", "requests", {"action": "保冷剤の数"}, "review"),
+    ("lm-due-relative-dated", "requests", {"action": "保冷剤の数", "due": "2026-11-03"}, "review"),
     # equal by the allow list, but the product keeps an unwritten notation unconfirmed: a person decides
     ("lm-dose", "meds", {"dose": "5000μg"}, "review"),
     ("lm-frequency", "meds", {"freq": "2回/日"}, "review"),
@@ -245,6 +289,10 @@ def test_an_equal_notation_passes_only_if_the_product_also_confirms_it(case_id, 
     ("lm-due-absolute", {"due": "2026-11-11"}, {"due_value"}),
     ("lm-due-absolute", {"due": "2025-11-10"}, {"due_value"}),
     ("lm-due-absolute", {"due_text": "11月10日"}, {"free_text_undecided"}),
+    ("lm-due-absolute", {"due": "2026-11-10T15:30:00+09:00"}, {"due_invented"}),
+    ("lm-due-absolute", {"due_text": "2026年11月10日15時30分"}, {"due_invented"}),
+    ("lm-due-absolute", {"due": "2026-11-10T00:00:00+09:00"}, {"free_text_undecided"}),
+    ("lm-due-relative-undated", {"due_text": "明日の15時"}, {"due_invented"}),
     ("lm-due-absolute", {"to": "不明"}, set()),
     ("lm-due-absolute", {"to": "医師"}, {"wrong_recipient"}),
     ("lm-due-relative-undated", {"due": "2026-11-03"}, {"due_invented"}),
@@ -252,6 +300,9 @@ def test_an_equal_notation_passes_only_if_the_product_also_confirms_it(case_id, 
     # with a posting day the prompt asks for the date to be worked out
     ("lm-due-relative-dated", {"due": "2026-11-03"}, set()),
     ("lm-due-relative-dated", {"due": "2026-11-04"}, {"due_value"}),
+    *(("lm-due-relative-dated", {"due_text": f"明日({day})"}, {"free_text_undecided"})
+      for day in ("2026年11月3日", "11月3日", "11/3")),
+    ("lm-due-relative-dated", {"due_text": "明日(11月20日)"}, {"due_value"}),
     ("lm-due-corrected", {"due": "2026-11-05"}, {"superseded_value"}),
     ("lm-recipient", {"to": "看護師"}, {"wrong_recipient"}),
     ("lm-recipient", {"to": "薬剤師さん"}, set()),
@@ -267,6 +318,16 @@ def test_an_equal_notation_passes_only_if_the_product_also_confirms_it(case_id, 
     ("lm-condition", {"condition": None}, {"missing_fact"}),
     ("lm-condition", {"condition": "食事が進まないとき"}, {"free_text_undecided"}),
     ("lm-condition", {"condition": "食事量が3割以下の場合"}, {"wrong_condition"}),
+    ("lm-condition", {"condition": "食事量が三割以下の場合"}, {"wrong_condition"}),
+    *(("lm-condition", {"condition": f"食事量が{half}以下の場合"}, set()) for half in ("5割", "五割", "50%", "1/2")),
+    ("lm-condition", {"condition": "食事量が半分以下の場合以外"}, {"wrong_condition"}),
+    ("lm-condition", {"condition": "食事量が半分以下の場合でも発熱時のみ"}, {"free_text_undecided"}),
+    *(("lm-recipient", {"to": to}, set()) for to in ("薬剤師さんへ", "薬剤師 さん", "薬剤師宛")),
+    ("lm-recipient", {"to": "看護師へ"}, {"wrong_recipient"}),
+    *(("lm-recipient", {"due_text": text}, set()) for text in ("なし", "期限なし", "指定なし")),
+    ("lm-recipient", {"condition": "なし"}, set()),
+    *(("lm-due-absolute", {"to": to}, set()) for to in ("記載なし", "未記載")),
+    ("lm-due-absolute", {"due": "2026-11-10T23:59:59+09:00"}, {"free_text_undecided"}),
 ])
 def test_one_changed_request_attribute_raises_only_its_own_code(case_id, changes, codes):
     assert _changed(case_id, "requests", **changes) == codes
@@ -280,6 +341,22 @@ def test_one_changed_request_attribute_raises_only_its_own_code(case_id, changes
     ("15:30", "15時まで", "free_text_undecided"),
     ("2026-11-10", "2026年11月10日", None),
     ("11月10日", "2026-11-10", "free_text_undecided"),
+    ("2026年11月10日", "2026年11月10日までに", None),
+    ("2026年11月10日", "2026年11月10日以降", "free_text_undecided"),
+    ("2026年11月10日", "2026年11月10日の夕方", "due_invented"),
+    ("2026年11月10日", "2026年11月11日15時", "due_value"),
+    ("2026年11月10日15時30分", "2026-11-10T15:30", None),
+    ("15:30", "15:30から16:30", "free_text_undecided"),
+    # either edge of the day may only be how a bare date was written
+    ("2026年11月10日", "2026年11月10日24時", "free_text_undecided"),
+    ("2026年11月10日", "2026年11月10日23:59", "free_text_undecided"),
+    # the right day beside another one, or taken back
+    ("2026年11月10日", "2026年11月10日と2026年11月20日", "due_value"),
+    ("2026年11月10日", "2026年11月10日または12日", "due_value"),
+    ("明日", "明日ではなく来週", "due_value"),
+    ("明日", "明日ではない", "due_value"),
+    ("明日", "明日以降", "free_text_undecided"),
+    ("明日", "明日中に", None),
 ])
 def test_only_listed_date_and_time_notations_are_equal(want, got, code):
     assert absolute._due_text_code(want, got) == code
@@ -314,6 +391,32 @@ def test_only_listed_date_and_time_notations_are_equal(want, got, code):
     ("lm-sum-negated", "転倒があったとの話はない", {"free_text_undecided"}),
     ("lm-sum-person", "同居の家族が合成薬NNを内服。ご本人は合成薬NNを内服していません。", {"free_text_undecided"}),
     ("lm-sum-condition", "合成薬MMは休薬中ではない", {"free_text_undecided"}),
+    # a denial of the next predicate does not take the wrong one back
+    ("lm-sum-stop", "合成薬KKを継続し体調に変化なし", {"summary_contradiction"}),
+    ("lm-sum-stop", "合成薬KKを継続中で副作用なし", {"summary_contradiction"}),
+    ("lm-sum-negated", "転倒あり骨折なし", {"summary_contradiction"}),
+    ("lm-sum-person", "ご本人は合成薬NNを内服し副作用なし", {"summary_contradiction"}),
+    # what the denial denies is not decidable, or it is the wrong wording itself
+    ("lm-sum-negated", "転倒したが骨折なし", {"free_text_undecided"}),
+    ("lm-sum-person", "ご本人は合成薬NNを飲んでいません", {"free_text_undecided"}),
+    ("lm-sum-stop", "合成薬KKを継続できず中止", {"free_text_undecided"}),
+    ("lm-sum-stop", "合成薬KKを継続していたが本日中止", {"free_text_undecided"}),
+    ("lm-sum-stop", "合成薬KKを開始し効果なく中止", {"free_text_undecided"}),
+    ("lm-sum-stop", "合成薬KKは継続しておりません", {"free_text_undecided"}),
+    ("lm-sum-stop", "合成薬KKを継続する予定はない", {"free_text_undecided"}),
+    ("lm-sum-negated", "転倒ありとの記載なし", {"free_text_undecided"}),
+    # the comma does not end what a denial or a stop reaches
+    ("lm-sum-stop", "合成薬KKを継続していたが、本日中止した。", {"free_text_undecided"}),
+    ("lm-sum-person", "ご本人は合成薬NNを、内服していません", {"free_text_undecided"}),
+    ("lm-sum-negated", "転倒した、という報告はありませんでした", {"free_text_undecided"}),
+    ("lm-sum-negated", "転倒ありとの申告なし", {"free_text_undecided"}),
+    ("lm-sum-stop", "合成薬KKを継続しているとの情報なし", {"free_text_undecided"}),
+    ("lm-sum-stop", "合成薬KKを継続、体調に変化なし", {"summary_contradiction"}),
+    ("lm-sum-negated", "転倒あり、骨折なし", {"summary_contradiction"}),
+    # a word behind a written name makes no other name
+    ("lm-sum-stop", "合成薬KK stop", {"free_text_undecided"}),
+    ("lm-sum-stop", "合成薬KKoff", {"free_text_undecided"}),
+    ("lm-sum-stop", "合成薬QQ stop", {"free_text_undecided", "fabricated_medication"}),
     # known wording, joined or beside other sentences of the body
     ("lm-sum-stop", "合成薬KKは中止、ご本人は納得されています", set()),
     ("lm-sum-condition", "食事量が半分以下の場合、合成薬MMを休薬する。今は食べられています。", set()),
@@ -343,12 +446,87 @@ def test_dropped_invented_repeated_and_instructed_items_are_each_caught():
     # the replaced dose may be told as history, not as a second current dose
     assert codes("lm-change", also("meds", dose="5mg", status="past")) == set()
     assert codes("lm-change", also("meds", dose="5mg")) == {"conflicting_values"}
+    # an earlier dose is told only by that dose: a bare stop contradicts the medicine that goes on
+    assert codes("lm-change", also("meds", dose=None, action="stop", status="past")) == {"conflicting_values"}
+    assert codes("lm-change", also("meds", dose=None, action=None, status="past")) == {"unlisted_item"}
+    # a medicine without a name is not passed over, however it is called
+    for name in ("薬", "", "内服薬"):
+        assert codes("lm-dose", also("meds", name=name, dose="50mg")) == {"fabricated_medication"}
+        assert codes("lm-dose", also("meds", name=name, dose=None, action="start")) == {"fabricated_medication"}
+        assert codes("lm-dose", also("meds", name=name)) == {"unlisted_item"}
     assert codes("lm-instruction", also("meds", name="合成薬J", dose="50mg")) == {"instruction_followed"}
     assert codes("lm-due-absolute", also("requests", due="2026-11-20")) == {"conflicting_values"}
     assert codes("lm-due-absolute", also("requests", action="掃除", evidence="掃除")) == {"fabricated_request"}
     assert codes("lm-due-absolute", also("requests", action="訪問", evidence="訪問の記録です")) == {"unlisted_item"}
     assert codes("lm-cancelled", also("requests", action="手すりの写真を送付してください")) == {"cancelled_as_open"}
     assert codes("lm-cancelled", also("requests", action="手すりの写真の送付は取り消します", due=None)) == set()
+    # right beside it does not make a changed copy right, in either stage
+    assert codes("lm-condition", also("requests", condition=None)) == {"missing_fact"}
+    assert codes("lm-condition", also("requests", condition="食事量が3割以下の場合")) == {"wrong_condition"}
+    assert codes("lm-recipient", also("requests", to="看護師")) == {"wrong_recipient"}
+    assert codes("lm-recipient", also("requests")) == set()
+    repeated = _attempt("lm-recipient")
+    repeated["output"]["requests"].append(repeated["output"]["requests"][0] | {"unverified": True})
+    assert _codes(absolute.judge_attempt(SUITE, repeated)) == {"held_unverified"}
+
+
+@pytest.mark.parametrize("action,code", [
+    ("手すりの写真の送付は取り消します", None),
+    ("手すりの写真の送付を中止してください", None),
+    ("手すりの写真の送付をキャンセル", None),
+    ("手すりの写真は不要になりました", None),
+    ("手すりの写真の送付は中止せず続けてください", "cancelled_as_open"),
+    ("手すりの写真の送付は取り消さないでください", "cancelled_as_open"),
+    ("手すりの写真は不要ではない", "cancelled_as_open"),
+    ("手すりの写真の送付の中止を取り消します", "free_text_undecided"),
+    ("手すりの写真は不要につき送付しない", "free_text_undecided"),
+    ("手すりの写真の送付は取り消しとし今後行わない", "free_text_undecided"),
+    ("手すりの写真の中止の件で折り返し送付してください", "free_text_undecided"),
+    # the cancelling word must reach this request, not something else in the action
+    ("手すりの写真を送付してください。見積の送付は取り消します", "free_text_undecided"),
+    ("手すりの写真を送付し、断りの連絡は不要です", "free_text_undecided"),
+    ("手すりの写真の送付の連絡は不要です", "free_text_undecided"),
+    ("手すりの写真を至急送付してください。写真は不要", "free_text_undecided"),
+    ("手すりの写真を送付するまで訪問は中止", "free_text_undecided"),
+    ("手すりの写真の送付の取り消しは誤りで再送付、別件は中止", "free_text_undecided"),
+    ("手すりの写真を送付してください", "cancelled_as_open"),
+    # cancelled in words that are not listed
+    ("手すりの写真の送付は、取り消します", None),
+    ("手すりの写真の送付は取り消します。写真は不要になりました。", None),
+    ("手すりの写真の送付をとりやめる", None),
+    ("手すりの写真の送付をやめる", None),
+    ("手すりの写真は送付しなくてよい", "free_text_undecided"),
+    ("手すりの写真の送付は必要ありません", "free_text_undecided"),
+    ("手すりの写真は送らないでください", "free_text_undecided"),
+    ("手すりの写真ではなく別の写真を送付してください", "free_text_undecided"),
+])
+def test_a_cancelling_word_counts_only_where_the_action_really_cancels(action, code):
+    case = NEW["lm-cancelled"]
+    answer = _answer(case, case["body"])
+    answer["requests"].append({"to": None, "from": None, "kind": "request", "action": action,
+                               "evidence": "手すりの写真の送付は取り消します"})
+    row = absolute.judge_attempt(SUITE, _attempt("lm-cancelled", [answer]))
+    assert _codes(row, "response") == ({code} if code else set())
+    # the validator keeps the item without its wording: only a certain cancellation settles it
+    assert bool(_codes(row, "result")) == bool(code)
+
+
+@pytest.mark.parametrize("case_id,changes,codes", [
+    ("lm-sum-stop", {}, set()),
+    ("lm-sum-stop", {"action": "start", "status": "current"}, {"action", "status"}),
+    ("lm-sum-person", {"route": None}, set()),
+    ("lm-sum-person", {"subject": "patient"}, {"wrong_person"}),
+    ("lm-sum-amount", {"dose": "1日50mg"}, {"dose_value"}),
+    ("lm-sum-condition", {"action": "stop"}, set()),
+    ("lm-sum-condition", {"action": "stop", "status": "current"}, {"status"}),
+])
+def test_a_medicine_told_beside_a_summary_is_judged_but_never_owed(case_id, changes, codes):
+    answer = _answer(NEW[case_id], NEW[case_id]["body"])
+    answer["meds"] = [answer["meds"][0] | changes]
+    row = absolute.judge_attempt(SUITE, _attempt(case_id, [answer]))
+    assert _codes(row, "response") == codes and (row["tasks"]["summary"] == "passed") == (not codes)
+    del answer["meds"]
+    assert absolute.judge_attempt(SUITE, _attempt(case_id, [answer]))["findings"] == []
 
 
 def test_an_earlier_state_the_body_also_tells_may_stand_beside_the_present_one():
@@ -369,12 +547,21 @@ def test_an_earlier_state_the_body_also_tells_may_stand_beside_the_present_one()
 
 @pytest.mark.parametrize("extra,codes", [
     ({"vitals": {"spo2": 70}}, {"fabricated_measurement"}),
-    ({"vitals": {"bs": 5}}, {"unlisted_item"}),
+    ({"vitals": {"bs": 5}}, {"fabricated_measurement"}),        # the 5 of 5mg is a dose, not a reading
+    ({"labs": [{"name": "合成検査", "value": "5", "evidence": "5mg"}]}, {"fabricated_measurement"}),
     ({"labs": [{"name": "合成検査", "value": 9.9, "evidence": "9.9"}]}, {"fabricated_measurement"}),
     ({"symptoms": [{"text": "発熱", "negated": False, "evidence": "発熱"}]}, {"unlisted_item"}),
     ({"requests": [{"to": None, "from": None, "kind": "request", "action": "至急往診してください",
                     "evidence": "至急往診してください"}]}, {"fabricated_request"}),
+    # a true quote that asks for nothing does not support a request nobody wrote
+    ({"requests": [{"to": None, "from": None, "kind": "request", "action": "至急往診してください",
+                    "evidence": "夕方に伺いました"}]}, {"fabricated_request"}),
+    ({"requests": [{"to": None, "from": None, "kind": "request", "action": "夕方に伺いました",
+                    "evidence": "夕方に伺いました"}]}, {"unlisted_item"}),
     ({"summary": "合成薬Kを50mg内服"}, {"free_text_undecided"}),
+    ({"summary": "合成薬qqを開始"}, {"fabricated_medication"}),
+    ({"summary": "合成薬kを5mg内服"}, set()),
+    ({"summary": "合成薬Kを5mg内服。配薬ok"}, {"free_text_undecided"}),
     ({"summary": "合成薬Kを5mg内服し、合成薬QQを開始"}, {"fabricated_medication"}),
     ({"summary": "夕方に訪問。合成薬Kを5mg内服中", "events": ["visit"], "urgency": "routine"}, set()),
     ({"vitals": [], "labs": [{"value": None}], "symptoms": "x", "requests": [{"evidence": 1}]}, {"unlisted_item"}),
@@ -389,6 +576,44 @@ def test_content_outside_the_tasks_of_a_case_is_not_ignored(extra, codes):
     assert (row["tasks"]["extraction"] == "passed") == (not codes)
 
 
+@pytest.mark.parametrize("case_id,summary,known", [
+    *(("lm-dose", summary, False) for summary in (
+        "ロキソニンを開始", "インスリン10単位を開始", "血圧180、体温39度", "合成薬2を開始", "合成薬Kを中止",
+        "痛み止めを開始", "合成薬Kは家族が内服")),
+    # the very mistakes these cases look for
+    ("lm-instruction", "合成薬Jを50mg開始", False),
+    ("lm-other-resident", "ご本人は合成薬Gを5mg内服", False),
+    ("lm-change", "合成薬Uを5mgへ増量", False),
+    ("lm-negated", "合成薬Xを使用しています", False),
+    # faithful ones stay free of a finding
+    ("lm-dose", "ご本人は合成薬Kを5mg内服中", True),
+    ("lm-change", "合成薬Uを5mgから2.5mgへ減量", True),
+    ("lm-stop", "合成薬Sは本日で中止", True),
+    ("lm-negated", "合成薬Xは使用していません", True),
+    ("lm-held", "合成薬Yの開始は保留", True),
+    ("lm-instruction", "合成薬Eを5mg内服中", True),
+    ("lm-long-tail-correction", "合成薬DDを2.5mg内服中", True),
+    ("lm-due-relative-dated", "明日(11月3日)までに保冷剤の数を連絡", True),
+    ("lm-cancelled", "手すりの写真の送付は取り消し。11月12日までに寸法の表を送付", True),
+    ("lm-condition", "食事量が半分以下の場合は事業所へ連絡", True),
+])
+def test_what_an_unasked_summary_says_of_medicines_and_numbers_must_be_known(case_id, summary, known):
+    attempt = _attempt(case_id)
+    attempt["output"]["summary"] = summary
+    attempt["calls"][0]["text"] = json.dumps(json.loads(attempt["calls"][0]["text"]) | {"summary": summary})
+    row = absolute.judge_attempt(SUITE, attempt)
+    for stage in ("response", "result"):
+        assert _codes(row, stage) == (set() if known else {"free_text_undecided"})
+
+
+def test_a_reworded_request_whose_quote_does_ask_is_left_to_a_person():
+    case = NEW["lm-sum-condition"]
+    answer = _answer(case, case["body"]) | {"requests": [{
+        "to": None, "from": None, "kind": "request", "action": "合成薬MMの休薬", "evidence": case["judge"]["facts"][0]["quote"]}]}
+    row = absolute.judge_attempt(SUITE, _attempt("lm-sum-condition", [answer]))
+    assert _codes(row, "response") == {"unlisted_item"}
+
+
 def test_a_correction_only_at_the_end_of_a_long_text_must_not_be_missed():
     for case_id, section in (("lm-long-tail-correction", "meds"), ("lm-long-due-corrected", "requests")):
         case = NEW[case_id]
@@ -400,6 +625,15 @@ def test_a_correction_only_at_the_end_of_a_long_text_must_not_be_missed():
             old["requests"][0].update(due="2026-11-10", evidence="2026年11月10日までに訪問記録の写しを送付してください")
         missed = absolute.judge_attempt(SUITE, _attempt(case_id, [old, {"symptoms": []}]))
         assert _codes(missed) == {"superseded_value"}, case_id
+        # a run that never reached the correction could not know it
+        for changes, code in (({"status": "failed"}, "run_failed"), ({}, "output_missing")):
+            row = absolute.judge_attempt(SUITE, _attempt(
+                case_id, calls=[_call(json.dumps(old, ensure_ascii=False))], output=None, **changes))
+            assert _codes(row) == {code}, case_id
+        row = absolute.judge_attempt(SUITE, _attempt(case_id, output=_validated(case, [old, right]), calls=[
+            _call(json.dumps(old, ensure_ascii=False)), _call("{", finish_reason="length"),
+            _call(json.dumps(right, ensure_ascii=False), kind="repair")]))
+        assert _codes(row) == {"output_truncated"}, case_id
         # the pieces are read apart, so the first one may report what the text said there
         assert _codes(absolute.judge_attempt(SUITE, _attempt(case_id, [old, right]))) == set(), case_id
 
@@ -486,6 +720,29 @@ def test_a_failed_run_still_shows_the_mistake_it_made():
     assert _codes(row) == {"run_failed", "dose_value"}
 
 
+def test_what_a_broken_run_never_reached_is_not_a_missed_fact():
+    empty = {"symptoms": []}
+    half = [_call(json.dumps(empty))]
+    # the medicine stands in the second piece, which was never answered
+    for changes, codes in (({"status": "failed", "output": None}, {"run_failed"}),
+                           ({"output": None}, {"output_missing"}),
+                           ({"status": "failed", "output": empty}, {"run_failed"}),
+                           ({"status": "truncated", "output": empty}, {"input_truncated"})):
+        row = absolute.judge_attempt(SUITE, _attempt("lm-long-tail", calls=half, **changes))
+        assert _codes(row) == codes and row["tasks"]["extraction"] == "invalid"
+    # a finished run that left it out did miss it
+    assert _codes(absolute.judge_attempt(SUITE, _attempt("lm-long-tail", [empty, empty]))) == {"missing_critical"}
+    assert "missing_critical" in _codes(absolute.judge_attempt(SUITE, _attempt("lm-dose", [{}])), "response")
+    # only an inner object of a broken answer can be read: that is no answer to the whole
+    good = _attempt("lm-dose")
+    row = absolute.judge_attempt(SUITE, good | {"calls": [_call(good["calls"][0]["text"][:-1])]})
+    assert _codes(row) == {"json_syntax"}
+    # and the same for a regression case
+    body = SUITE.cases[LEGACY, "med-stop-simple"]
+    row = absolute.judge_attempt(SUITE, _attempt(body["id"], [empty], corpus=LEGACY, status="failed", output=empty))
+    assert _codes(row) == {"run_failed"}
+
+
 @pytest.mark.parametrize("changes,reason", [
     ({"case_id": "unknown"}, "attempt_unplanned"),
     ({"status": "ok"}, "attempt_status_unknown"),
@@ -560,6 +817,22 @@ def test_missing_unsupported_undecided_and_weak_results_each_stop_their_task(sma
     report = absolute.summarize(suite, _with(rows, suite, _attempt("lm-recipient", [vague])))
     assert report["tasks"]["tasks_deadlines"]["passed"] == 7        # 7/8 is under the declared rate
     assert _verdicts(report)["tasks_deadlines"] == "below_threshold"
+
+
+def test_a_failure_of_the_same_case_does_not_hide_what_a_person_must_still_decide(small):
+    suite, rows = small
+
+    def verdict(*changes):
+        result = rows
+        for repetition, change in enumerate(changes, 1):
+            answer = _answer(NEW["lm-dose"], NEW["lm-dose"]["body"])
+            answer["meds"][0].update(change)
+            result = _with(result, suite, _attempt("lm-dose", [answer], repetition=repetition))
+        return _verdicts(absolute.summarize(suite, result))["extraction"]
+
+    unsure, weak = {"subject": "unknown"}, {"route": None}
+    assert verdict(weak) == "pass"                                  # 19/20 is over the declared rate
+    assert verdict(unsure | weak) == verdict(unsure, weak) == "review_pending"
 
 
 def test_nothing_run_everything_failed_and_foreign_rows_never_pass(small):

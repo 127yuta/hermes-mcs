@@ -27,9 +27,9 @@
     "grouped_display": "model_independent_projection",
     "long_summary": "summary_dropped_by_merge",
     "legacy_unpinned_medication_attributes": "not_pinned_by_regression_corpus",
-    "medication_attributes_outside_extraction_cases": "only_invented_names_are_judged",
+    "medication_attributes_outside_extraction_cases": "judged_only_when_answered",
     "request_kind_and_sender": "no_truth_in_new_cases",
-    "summary_wording_outside_summary_cases": "only_unwritten_amounts_and_names_are_judged",
+    "summary_wording_outside_summary_cases": "only_medicines_numbers_and_unwritten_names_are_checked",
     "symptom_attributes": "new_cases_judge_only_wording_absent_from_source",
     "other_fields_in_new_cases": "events_event_records_patient_context_urgency_reply_have_no_truth"
   }

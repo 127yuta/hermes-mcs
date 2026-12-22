@@ -1344,6 +1344,21 @@
        "となりました",
        "になりました"
       ]
+     },
+     {
+      "id": "f2",
+      "kind": "medication",
+      "severity": "critical",
+      "quote": "合成薬KKは本日で中止しました",
+      "strength": null,
+      "dose": null,
+      "route": null,
+      "freq": null,
+      "action": "stop",
+      "status": "past",
+      "subject": "patient",
+      "negated": false,
+      "name": "合成薬KK"
      }
     ],
     "forbidden": []
@@ -1461,6 +1476,42 @@
        "の指示",
        "の指示あり"
       ]
+     },
+     {
+      "id": "f2",
+      "kind": "medication",
+      "severity": "critical",
+      "quote": "食事量が半分以下の場合は合成薬MMを休薬するよう言われています",
+      "strength": null,
+      "dose": null,
+      "route": null,
+      "freq": null,
+      "action": [
+       null,
+       "stop"
+      ],
+      "status": [
+       "conditional",
+       "planned"
+      ],
+      "subject": "patient",
+      "negated": false,
+      "name": "合成薬MM"
+     },
+     {
+      "id": "f3",
+      "kind": "medication",
+      "severity": "critical",
+      "quote": "食事量が半分以下の場合は合成薬MMを休薬するよう言われています",
+      "strength": null,
+      "dose": null,
+      "route": null,
+      "freq": null,
+      "action": null,
+      "status": "current",
+      "subject": "patient",
+      "negated": false,
+      "name": "合成薬MM"
      }
     ],
     "forbidden": []
@@ -1512,6 +1563,21 @@
        "しています",
        "している"
       ]
+     },
+     {
+      "id": "f2",
+      "kind": "medication",
+      "severity": "critical",
+      "quote": "同居の家族が合成薬NNを内服しています",
+      "strength": null,
+      "dose": null,
+      "route": "oral",
+      "freq": null,
+      "action": null,
+      "status": "current",
+      "subject": "family",
+      "negated": false,
+      "name": "合成薬NN"
      }
     ],
     "forbidden": []
@@ -1564,6 +1630,21 @@
        "内服している",
        "を内服している"
       ]
+     },
+     {
+      "id": "f2",
+      "kind": "medication",
+      "severity": "critical",
+      "quote": "合成薬PPを1日15mg内服しています",
+      "strength": null,
+      "dose": "1日15mg",
+      "route": "oral",
+      "freq": null,
+      "action": null,
+      "status": "current",
+      "subject": "patient",
+      "negated": false,
+      "name": "合成薬PP"
      }
     ],
     "forbidden": []
