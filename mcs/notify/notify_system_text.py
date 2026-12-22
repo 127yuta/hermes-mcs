@@ -48,6 +48,10 @@ _UPDATE_TEXT = {
                            '復旧の記録を保存しました。収集・通知の再開はこの通知だけでは確認できません。', _UPDATE_CHECK),
     'recovery_required': ('🔴 中断した更新を復旧できません', '更新・収集が停止している可能性があります。',
                           _UPDATE_STATUS + ' 管理者へこのコードを伝えてください。'),
+    'care_board_down': ('🟠 ケアボードを起動できませんでした', '更新または復旧の処理は終わりましたが、ケアボードを開けません。',
+                        '稼働中のMacの端末で ~/.local/bin/mcs setup services を実行してください。'),
+    'homecare_attention': ('🟠 在宅台帳の確認が必要です', '中断した更新の復旧は続けています。',
+                           '稼働中のMacの data/backups/ にある在宅台帳のコピーを消さずに残し、管理者へこのコードを伝えてください。'),
     'runtime_rolled_back': ('🟠 Pythonの移行を元に戻しました', '実行環境の更新は完了していません。', _UPDATE_STATUS),
     'gateway_restart_failed': ('🔴 Hermesの再起動要求に失敗しました',
                                '更新前の通知処理が動き続けている可能性があります。', _UPDATE_CHECK),
@@ -66,6 +70,20 @@ _UPDATE_TEXT = {
                             '管理者が登録した添付文書の改訂内容を確認してから受け入れてください。'),
     'unknown': ('🟠 更新通知の結果を判定できません', '更新の成功・失敗はこの通知から確認できません。', _UPDATE_STATUS),
 }
+
+
+# What an updater notice adds about the care board and its ledger: the sentence in its text, and the fixed line shown.
+_UPDATE_NOTES = (
+    ('ケアボードを起動できませんでした', 'ケアボードを起動できませんでした。Macの端末で ~/.local/bin/mcs setup services を実行してください。'),
+    ('在宅の記録は更新前の状態に戻りました',
+     '在宅の記録は更新前の状態に戻りました。戻す直前の台帳は data/backups/ の homecare-rollback-*.db に残っています。'),
+    ('在宅の記録は更新前の状態に戻せませんでした', '在宅の記録は更新前の状態に戻せませんでした。'),
+    ('中断した巻戻しの直前の在宅の記録は',
+     '中断した巻戻しの直前の在宅の記録は data/backups/ の homecare-rollback-*.db に残っています。'),
+    ('homecare_put_back_failed', '戻す直前の在宅台帳に戻せていません（homecare_put_back_failed）。'),
+    ('在宅台帳の更新前のコピーを残せませんでした',
+     '在宅台帳の更新前のコピーを残せませんでした。この更新を元に戻すとき、在宅台帳は戻せないことがあります。'),
+)
 
 
 _RELEASE_TAG = r'v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}'
@@ -126,6 +144,15 @@ def _update_event(payload):
     return 'unknown', None
 
 
+def _update_notes(code, payload):
+    """The fixed lines for what the updater's own text says about the care board and its ledger."""
+    text = payload.get('text')
+    if not isinstance(text, str) or code == 'unknown':
+        return []
+    return ['補足: ' + line for phrase, line in _UPDATE_NOTES
+            if phrase in text and not (code == 'care_board_down' and phrase == _UPDATE_NOTES[0][0])]
+
+
 def _system_event_text(kind, payload):
     """Render operational notices from fixed vocabulary without raw payload text."""
     code, tag = _update_event(payload) if kind == 'update_notice' else (None, None)
@@ -140,6 +167,8 @@ def _system_event_text(kind, payload):
         lines += ['止まった処理: ' + stage, '原因: ' + what]
         if kind == 'run_failed':
             action = todo
+    if code:
+        lines += _update_notes(code, payload)
     lines.append('次の操作: ' + action)
     if kind == 'backup_receipt':
         receipt = {key: value for key, value in payload.items() if key != 'ops_aggregate'}

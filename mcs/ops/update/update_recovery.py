@@ -291,7 +291,7 @@ def _put_back_records(applying) -> None:
     applying.pop("homecare_set_aside", None)
     applying.pop("restore_staging", None)
     if kept:
-        _enqueue_notice("[MCS] " + kept, notice_code="recovery_required")
+        _enqueue_notice("[MCS] " + kept, notice_code="homecare_attention")
 
 
 @_legacy_entry
@@ -689,7 +689,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                             journal_store.save_state(STATE_PATH, state)
                             _enqueue_notice("[MCS] 中断した更新の復旧は続けていますが、在宅台帳の更新前のコピーを残せませんでした。"
                                             f"この更新を元に戻すとき、在宅台帳は戻せないことがあります（{str(error)[:120]}）",
-                                            notice_code="recovery_required")
+                                            notice_code="homecare_attention")
                 _services_reconcile()
                 if not _provider_recovery_ready():
                     return 1
@@ -702,7 +702,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                                     + ",".join(problems + errors))
                 _enable_log_rotation()
                 if board_down:
-                    _enqueue_notice("[MCS] 中断した更新の復旧は続けています。" + board_down, notice_code="recovery_required")
+                    _enqueue_notice("[MCS] 中断した更新の復旧は続けています。" + board_down, notice_code="care_board_down")
                 return _finish_resumed(state, applying)
             except UpdateError as e:
                 return escalate("resume failed: " + str(e))
@@ -880,5 +880,6 @@ def _finish_recovery(state: dict, result: str, removed: list) -> int:
     state.pop("restore_consent", None)
     journal_store.save_state(STATE_PATH, state)
     _report(result, "removed locks: " + ",".join(removed))
-    _enqueue_notice(f"[MCS] 更新が中断され復旧しました: {result}{board_down}", notice_code="recovery_completed")
+    _enqueue_notice(f"[MCS] 更新が中断され復旧しました: {result}{board_down}",
+                    notice_code="care_board_down" if board_down else "recovery_completed")
     return 0

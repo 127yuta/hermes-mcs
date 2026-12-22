@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from contextlib import closing
 
 import mcs_config
@@ -93,6 +94,9 @@ def _add(cfg, actor) -> int:
             return 1
         if member:
             entry["staff_id"] = member["staff_id"]
+    held = update_developers.registration(cfg, actor)
+    # A new registration starts now: what the same person approved before a removal stays ended.
+    entry = held if held and held.get("staff_id") == entry.get("staff_id") else {**entry, "registered_at": time.time()}
     kept = [item for item in update_developers.entries(cfg) if item["actor"] != actor]
     if not _save(cfg, [*kept, entry]):
         return 1

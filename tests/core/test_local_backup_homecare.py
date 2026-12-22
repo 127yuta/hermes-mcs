@@ -822,6 +822,12 @@ def test_a_ledger_set_aside_keeps_its_files_or_is_not_made(world):
     result = mcs_local_backup.restore(os.path.basename(aside), destination=str(parent / "restored"))
     assert result["files_restored"] == 1 and result["files_missing"] == 0
     os.unlink(aside)
+    # Only the backup store still has the content: it returns to the live store, which that cleanup leaves alone.
+    os.rename(live / sha, os.path.join(local_backup.FILES_BACKUP_DIR, sha))
+    aside = local_backup.set_aside_homecare(str(homecare))
+    os.unlink(os.path.join(local_backup.FILES_BACKUP_DIR, sha))
+    assert (live / sha).stat().st_size == size
+    os.unlink(aside)
     (live / sha).unlink()
     with pytest.raises(local_backup.MaintenanceError, match="backup_files_failed"):
         local_backup.set_aside_homecare(str(homecare))

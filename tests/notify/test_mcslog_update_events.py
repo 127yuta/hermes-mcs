@@ -18,6 +18,7 @@ _CODES = (
     'gateway_restart_failed', 'lineworks_restart_failed',
     'standalone_restart_failed', 'delivery_reconcile_held',
     'drug_master_changed', 'drug_insert_changed', 'unknown',
+    'care_board_down', 'homecare_attention',
 )
 _HEADERS = {
     'available': 'ℹ️ 新しいバージョンがあります',
@@ -35,6 +36,8 @@ _HEADERS = {
     'drug_master_changed': 'ℹ️ 医薬品マスターの確認が必要です',
     'drug_insert_changed': 'ℹ️ 添付文書の改訂を検出しました',
     'unknown': '🟠 更新通知の結果を判定できません',
+    'care_board_down': '🟠 ケアボードを起動できませんでした',
+    'homecare_attention': '🟠 在宅台帳の確認が必要です',
 }
 _PRIVATE = 'SYNTHETIC_PRIVATE_TOKEN_DO_NOT_TRANSMIT'
 _URL = 'https://synthetic.invalid/private?token=' + _PRIVATE
@@ -53,6 +56,17 @@ def _render(payload):
     assert sum(line.startswith('影響: ') for line in text.splitlines()) == 1
     assert sum(line.startswith('次の操作: ') for line in text.splitlines()) == 1
     return text
+
+
+def test_what_the_updater_says_about_the_care_board_reaches_the_reader_in_fixed_words():
+    from update_services import CARE_BOARD_DOWN
+    text = _render({'notice_code': 'rolled_back', 'text': _PRIVATE + CARE_BOARD_DOWN})
+    assert 'mcs setup services' in text and _PRIVATE not in text
+    assert text.count('ケアボードを起動できませんでした') == 1
+    alone = _render({'notice_code': 'care_board_down', 'text': CARE_BOARD_DOWN})
+    assert alone.count('ケアボードを起動できませんでした') == 1 and '補足: ' not in alone
+    lost = _render({'notice_code': 'aborted', 'text': f'在宅の記録は更新前の状態に戻せませんでした（{_PRIVATE}）'})
+    assert '補足: 在宅の記録は更新前の状態に戻せませんでした。' in lost and _PRIVATE not in lost
 
 
 def _queued(led, payload):

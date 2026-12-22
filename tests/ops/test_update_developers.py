@@ -118,6 +118,13 @@ def test_a_removed_developers_approvals_are_spent_and_affect_nobody_elses(tmp_pa
     monkeypatch.setattr(mcs_util, "load_config", lambda *_a: _cfg())
     candidates, consumed = mcs_update.scan_pending_approvals({"executed": {}})
     assert candidates == [] and set(dict(consumed)) == {"mine", "newer", "undo"}
+    # Removed and registered again before anything looked: the earlier approval (at 1) stays ended.
+    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: _cfg({"actor": DEV, "registered_at": 1.5}))
+    assert "mine" in dict(mcs_update.scan_pending_approvals({"executed": {}})[1])
+    assert update_execution.approval_refused("mine") == "developer_not_registered"
+    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: _cfg({"actor": DEV, "registered_at": 0.5}))
+    assert [row["command_id"] for row in mcs_update.scan_pending_approvals({"executed": {}})[0]] == ["mine"]
+    assert update_execution.approval_refused("mine") is None
 
 
 @pytest.fixture
@@ -179,17 +186,35 @@ def terminal(monkeypatch):
     return cfg
 
 
+def _registered(cfg):
+    """The list without the registration times, which every new entry has."""
+    return [{key: value for key, value in entry.items() if key != "registered_at"} for entry in cfg["update"]["developers"]]
+
+
+def test_registering_again_keeps_the_time_only_while_the_registration_stands(terminal, monkeypatch):
+    clock = iter((10.0, 20.0, 30.0))
+    monkeypatch.setattr(developer_cli.time, "time", lambda: next(clock))
+    for step in ("add", "add", "remove", "add"):
+        assert developer_cli.main([step, "--chat", DEV]) == 0
+        if step == "add":
+            seen = terminal["update"]["developers"]
+            assert seen in ([{"actor": DEV, "registered_at": 10.0}], [{"actor": DEV, "registered_at": 20.0}])
+    assert seen == [{"actor": DEV, "registered_at": 20.0}] and not update_developers.problems(seen)
+    for bad in (True, "1", -1, float("inf")):
+        assert update_developers.problems([{"actor": DEV, "registered_at": bad}])
+
+
 def test_the_terminal_adds_lists_and_removes(terminal, capsys):
     assert developer_cli.main([]) == 0 and "登録された開発者はいません" in capsys.readouterr().out
     assert developer_cli.main(["add", "--login", " Dev@Example.invalid "]) == 0
     assert developer_cli.main(["add", "--chat", DEV]) == 0
     assert developer_cli.main(["add", "--chat", DEV]) == 0
-    assert terminal["update"]["developers"] == [{"actor": f"tailscale:{LOGIN}"}, {"actor": DEV}]
+    assert _registered(terminal) == [{"actor": f"tailscale:{LOGIN}"}, {"actor": DEV}]
     assert developer_cli.main(["add", "--chat", f"tailscale:{LOGIN}"]) == 1
     assert developer_cli.main(["add", "--chat", "U0DEV"]) == 1
     assert developer_cli.main(["remove", "--chat", DEV]) == 0
     assert developer_cli.main(["remove", "--chat", DEV]) == 1
-    assert terminal["update"]["developers"] == [{"actor": f"tailscale:{LOGIN}"}]
+    assert _registered(terminal) == [{"actor": f"tailscale:{LOGIN}"}]
 
 
 def test_a_removal_that_could_not_end_the_sessions_can_be_finished_later(terminal, monkeypatch, capsys, tmp_path):
@@ -206,7 +231,7 @@ def test_a_removal_that_could_not_end_the_sessions_can_be_finished_later(termina
 def test_registering_a_staff_login_pins_the_staff_id(terminal, monkeypatch, capsys):
     monkeypatch.setattr(developer_cli, "_staff_with", lambda login: {"staff_id": 3, "name": "合成 開発", "active": 1})
     assert developer_cli.main(["add", "--login", LOGIN]) == 0
-    assert terminal["update"]["developers"] == [{"actor": f"tailscale:{LOGIN}", "staff_id": 3}]
+    assert _registered(terminal) == [{"actor": f"tailscale:{LOGIN}", "staff_id": 3}]
 
 
 def test_a_retired_staff_login_is_not_registered_and_later_staff_are_named_in_the_list(
@@ -231,7 +256,7 @@ def test_a_retired_staff_login_is_not_registered_and_later_staff_are_named_in_th
     assert developer_cli.main([]) == 0
     assert "在籍中の職員ID 1" in capsys.readouterr().out
     assert developer_cli.main(["add", "--login", LOGIN]) == 0
-    assert terminal["update"]["developers"] == [{"actor": DEV}, {"actor": f"tailscale:{LOGIN}", "staff_id": 1}]
+    assert _registered(terminal) == [{"actor": DEV}, {"actor": f"tailscale:{LOGIN}", "staff_id": 1}]
 
 
 def test_the_list_is_shown_when_the_staff_ledger_is_unreadable_or_absent(terminal, monkeypatch, capsys, tmp_path):
