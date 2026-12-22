@@ -231,10 +231,10 @@ def test_news_only_managers_see_takes_no_place_from_everyones(db, data, monkeypa
     _status, seen = _read(data, {"staff_id": 2, "admin": 0}, monkeypatch)
     assert [item["kind"] for item in seen["items"]] == ["updated"]
     _status, managed = _read(data, {"staff_id": 1, "admin": 1}, monkeypatch)
-    assert [item["kind"] for item in managed["items"]] == ["failed"] * local_chat_news.HISTORY
+    assert [item["kind"] for item in managed["items"]] == ["failed"] * local_chat_news.HISTORY + ["updated"]
     local_chat_news.sync(db, _server(data), now=NOW)
     assert _titles(db, member) == ["v1.5.2 に更新しました"]
-    assert len(_titles(db, admin)) == local_chat_news.HISTORY + 1
+    assert sorted(_titles(db, admin)) == sorted(item["title"] for item in managed["items"])
 
 
 def test_the_page_answers_without_developer_rights_while_provider_settings_are_unreadable(data, monkeypatch):

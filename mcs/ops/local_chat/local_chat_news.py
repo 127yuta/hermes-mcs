@@ -119,8 +119,10 @@ def _announcements(data_dir, now) -> dict:
 
 
 def _listed(found, everyone) -> list[dict]:
-    """The announcements one page lists: what the reader may not see takes no place in it."""
-    return [item for item in found if item["everyone"] or not everyone][:HISTORY]
+    """The announcements one page lists. A run of failures only managers see takes no place from an update
+    everybody is told about: the managers' page keeps those as well."""
+    shared = [item for item in found if item["everyone"]][:HISTORY]
+    return shared if everyone else [item for place, item in enumerate(found) if place < HISTORY or item in shared]
 
 
 def items(data_dir, *, now=None, everyone=False) -> dict:
@@ -165,10 +167,7 @@ def sync(db, server, *, now=None) -> int:
     if data_dir is None or server.allowed is not None:
         return 0
     now = time.time() if now is None else now
-    found = _announcements(data_dir, now)["items"]
-    # Both pages' lists: a run of failures only managers see must not keep an update from everyone's bell.
-    listed = {item["key"]: item for everyone in (False, True) for item in _listed(found, everyone)}
-    fresh = [item for item in listed.values()
+    fresh = [item for item in items(data_dir, now=now)["items"]
              if item.get("latest", True) and now - item["at"] <= NOTIFY_WITHIN_S]
     if not fresh:
         return 0
