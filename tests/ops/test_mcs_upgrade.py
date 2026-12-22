@@ -1443,7 +1443,7 @@ def test_extracted_current_updater_imports_with_recovery_helper(tmp_path, monkey
 
     def git(repo, *args, binary=False):
         if args[0] == "ls-tree":
-            assert args[4:] == ("mcs", "mcs_standalone", "deployment/recovery", *update_policy.CANDIDATE_RUNTIME_ASSETS)
+            assert args[4:] == (*launcher.STAGED_SOURCES, *update_policy.CANDIDATE_RUNTIME_ASSETS)
             return "".join(f"100644 blob {name}\t{name}\0" for name in files)
         assert args[:2] == ("cat-file", "blob") and binary
         return files[args[2]]
@@ -1473,10 +1473,10 @@ def test_extracted_current_updater_imports_with_recovery_helper(tmp_path, monkey
     assert probe.returncode == 0, probe.stderr
 
 
-def test_extracted_updater_reads_the_standalone_host_from_its_own_copy(tmp_path):
-    """The updater stops and restarts the standalone host through mcs_standalone, wherever it runs."""
+def test_extracted_updater_runs_the_standalone_and_restore_paths_from_its_own_copy(tmp_path):
+    """Stopping the standalone host and reconciling a restored DB work wherever the updater runs."""
     repo, staged, home = tmp_path / 'repo', tmp_path / 'staged', tmp_path / 'home'
-    for name in ('mcs', 'mcs_standalone', 'deployment/recovery', 'evaluation'):
+    for name in ('mcs', 'mcs_standalone', 'adapters', 'deployment/recovery', 'evaluation'):
         shutil.copytree(ROOT / name, repo / name, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
     _git(repo, 'init', '-q')
     _git(repo, 'add', '-A')
@@ -1495,11 +1495,16 @@ def test_extracted_updater_reads_the_standalone_host_from_its_own_copy(tmp_path)
          "path.touch(mode=0o600); "
          "path.write_text(json.dumps({'pid': os.getpid(), 'generation': 'a' * 32, 'children': {}, "
          "'updated_at': time.time()})); "
-         "assert update_services._standalone_status()['pid'] == os.getpid()",
+         "assert update_services._standalone_status()['pid'] == os.getpid(); "
+         "import ledger, notify_reconcile; led = ledger.Ledger(update_services.LEDGER); "
+         "assert notify_reconcile._beyond_horizon_parts(led.db) == ([], []); led.close(); "
+         "import adapters.common as common; "
+         "assert pathlib.Path(common.__file__).resolve().is_relative_to(pathlib.Path(sys.argv[2]).resolve())",
          str(staged / 'mcs'), str(staged)],
         env={**os.environ, 'MCS_ROOT': str(home), 'MCS_UPDATE_REPO': str(repo), 'PYTHONPATH': ''},
         cwd=home, capture_output=True, text=True)
     assert probe.returncode == 0, probe.stderr
+    assert {p.name for p in (staged / 'adapters').iterdir() if p.name != '__pycache__'} == {'__init__.py', 'common'}
 
 
 def test_candidate_helper_survives_reinstall_sync_and_requests_native_restart(tmp_path, monkeypatch):
@@ -1518,7 +1523,7 @@ def test_candidate_helper_survives_reinstall_sync_and_requests_native_restart(tm
 
     def git(_repo, *args, binary=False):
         if args[0] == 'ls-tree':
-            assert args[4:] == ('mcs', 'mcs_standalone', 'deployment/recovery', *update_policy.CANDIDATE_RUNTIME_ASSETS)
+            assert args[4:] == (*launcher.STAGED_SOURCES, *update_policy.CANDIDATE_RUNTIME_ASSETS)
             return ''.join(f'100644 blob {name}\t{name}\0' for name in files)
         assert args[:2] == ('cat-file', 'blob') and binary
         return files[args[2]]
