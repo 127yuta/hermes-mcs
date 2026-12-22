@@ -6,6 +6,7 @@ import urllib.error
 
 import pytest
 
+import local_chat_update
 import mcs_update
 import mcs_util
 import update_cli
@@ -199,6 +200,21 @@ def test_reader_returns_a_usable_offer_and_names_every_other_state(tmp_path, che
     update_offer.clear(tmp_path)
     update_offer.clear(tmp_path)
     assert not path.exists()
+
+
+def test_a_plan_that_could_not_finish_still_shows_why(tmp_path, checkout, monkeypatch):
+    """The reasons reach the page; what the plan never found out is not shown as settled."""
+    monkeypatch.setattr(update_cli, "STATE_PATH", str(tmp_path / "update_state.json"))
+    monkeypatch.setattr(update_cli, "_tag_fetched", lambda *_a: True)
+    monkeypatch.setattr(update_cli, "release_notes", lambda *_a: [])
+    monkeypatch.setattr(update_cli, "_rollback_reach", lambda *_a: pytest.fail("nothing is known about going back"))
+    monkeypatch.setattr(update_cli, "plan", lambda _tag: {
+        "route": "blocked", "current": {}, "target": {}, "blockers": ["plan_failed: synthetic"]})
+    update_cli._publish_offer("v1.3.0", "b" * 40, "v1.0.0", "a" * 40, True, {})
+    offer = update_offer.read(tmp_path, checkout)
+    assert offer["state"] == "available" and offer["impact"]["blockers"] == ["plan_failed: synthetic"]
+    assert (offer["impact"]["rollback"], offer["impact"]["restarts"]) == ("unverified", ["未確認"])
+    assert local_chat_update._blocked(offer, {"free_bytes": 1, "need_bytes": 0}) == "blockers"
 
 
 @pytest.mark.parametrize("changes", [

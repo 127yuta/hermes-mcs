@@ -338,24 +338,35 @@ const roundActualKey = round => `${hc.actor}:${round.round_id}`;
 function keepRoundActuals(round, times, key = roundActualKey(round)) {
   const draft = roundActualDrafts.get(key) || new Map();
   draft.clear();
-  for (const [visitId, values] of times) draft.set(visitId, values);
+  for (const [visitId, held] of times) draft.set(visitId, held);
   if (draft.size) roundActualDrafts.set(key, draft);
   else roundActualDrafts.delete(key);
   trackPageDraft(draft, draft.size > 0, `${roundPlace(round)}の巡回の実際の時刻`);
 }
 // One resident's optional actual times, folded so that a long round stays a short list on a phone.
 function roundActualEntry(visit, name, held) {
-  const group = visitActualGroup(VISIT_ACTUAL_SPEC.map(item => field(item, held?.[item[0]], "round-actual")));
+  const group = visitActualGroup(VISIT_ACTUAL_SPEC.map(item => {
+    const wrap = field(item, held?.values[item[0]], "round-actual"), partial = held?.partial.find(input => input.name === item[0]);
+    if (partial) {
+      // No script can read or set a half-typed time: only the control itself carries it into the next review.
+      const fresh = wrap.querySelector(`[name="${item[0]}"]`);
+      partial.id = fresh.id; partial.setAttribute("aria-labelledby", fresh.getAttribute("aria-labelledby"));
+      for (const mark of ["aria-invalid", "aria-describedby"]) partial.removeAttribute(mark);
+      fresh.before(partial); fresh.remove();
+    }
+    return wrap;
+  }));
   group.setAttribute("aria-label", `${name}の実際の時刻`);
   const summary = el("summary"), node = el("details", null, "round-actual", summary, group);
   const read = () => {
-    const values = visitActualRead(group), problems = visitActualProblems(values, group);
+    const values = visitActualRead(group), problems = visitActualProblems(values, group), partial = [];
     for (const [key] of VISIT_ACTUAL_SPEC) {
       const input = group.querySelector(`[name="${key}"]`);
+      if (input.validity?.badInput) partial.push(input);
       input.setCustomValidity?.(problems.includes(key) ? `${name}：${visitActualIssue(key, values, input)}` : "");
     }
     summary.textContent = problems.length ? "実際の時刻を確かめてください" : visitActualText(values) || "実際の時刻を入れる（任意）";
-    return {visit_id: visit.visit_id, values, problems};
+    return {visit_id: visit.visit_id, values, partial, problems};
   };
   read();
   return {node, group, read};
@@ -364,8 +375,9 @@ function roundActualEditor(round, planned, named) {
   const held = roundActualDrafts.get(roundActualKey(round));
   const entries = new Map(planned.map(visit => [visit.visit_id, roundActualEntry(visit, named(visit), held?.get(visit.visit_id))]));
   const read = () => [...entries.values()].map(entry => entry.read());
-  const keep = () => keepRoundActuals(round, read().filter(({values}) => Object.values(values).some(Boolean))
-    .map(({visit_id, values}) => [visit_id, values]));
+  const keep = () => keepRoundActuals(round, read()
+    .filter(({values, partial}) => partial.length || Object.values(values).some(Boolean))
+    .map(({visit_id, values, partial}) => [visit_id, {values, partial}]));
   // A half-typed time may raise no input event, so leaving the field checks it as well.
   for (const {group} of entries.values()) for (const type of ["input", "change", "focusout"]) group.addEventListener(type, keep);
   return {

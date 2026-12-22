@@ -65,6 +65,20 @@ def error(req) -> str | None:
     return None if usable else "bad_window"
 
 
+def _too_far(req, at) -> bool:
+    """Whether the window starts later than an approval taken in at ``at`` can ask for: an hour from
+    now or the next morning. A later one would outlive ``LOOKBACK_S`` and could not be seen or cancelled."""
+    return req["not_before"] > window(req["start"], at)[0]
+
+
+def receipt_error(receipt, at) -> str | None:
+    """``error`` of a committed receipt, whose window must also fit the time it was taken in."""
+    refused = error(receipt)
+    if refused or receipt["cmd"] == CANCEL:
+        return refused
+    return "bad_window" if type(at) not in (int, float) or _too_far(receipt, at) else None
+
+
 def launches_updater(receipt) -> bool:
     """Whether a committed receipt starts the updater at once; a morning start waits for the daily check."""
     return receipt.get("cmd") in ("ops.update_apply", "ops.update_rollback", "ops.restore_approve", CANCEL) \
@@ -80,7 +94,7 @@ def _recent(db, now):
         if not isinstance(raw, str) or not any(command in raw for command in (SCHEDULE, CANCEL, UNDO)):
             continue
         receipt = read_scheduled_receipt(raw, cid)
-        if receipt is not None and receipt.get("cmd") in (SCHEDULE, CANCEL, UNDO) and error(receipt) is None:
+        if receipt is not None and receipt.get("cmd") in (SCHEDULE, CANCEL, UNDO) and receipt_error(receipt, at) is None:
             yield cid, receipt, at
 
 
@@ -161,6 +175,8 @@ def refusal(db, req, state, *, now=None) -> str | None:
         return "update_already_reserved"
     if req["cmd"] == UNDO and undone_from(state) != (req["base_sha"], req["target_sha"]):
         return "undo_not_available"
+    if _too_far(req, now):
+        return "bad_window"
     return "reservation_window_passed" if now > req["not_after"] else None
 
 
@@ -180,4 +196,4 @@ def approved(path, command_id) -> dict:
 
 
 __all__ = ["CANCEL", "MORNING", "NOW", "SCHEDULE", "UNDO", "UNFINISHED", "approved", "cancelled", "error", "latest",
-           "launches_updater", "read", "refusal", "returned_at", "undone_from", "window"]
+           "launches_updater", "read", "receipt_error", "refusal", "returned_at", "undone_from", "window"]

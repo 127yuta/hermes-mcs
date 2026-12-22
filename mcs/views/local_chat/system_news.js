@@ -70,6 +70,7 @@ function newsEntry(item) {
     newsBody(item));
 }
 
+// True once every notice is on the screen; false when they or the update records could not be read, or the screen was left.
 async function loadSystemNews(box, current) {
   box.replaceChildren(el("h3", "システムのお知らせ"), el("p", "お知らせを読み込んでいます…", "hc-quiet", {role: "status"}));
   let data;
@@ -77,9 +78,9 @@ async function loadSystemNews(box, current) {
   catch (error) {
     if (current()) box.replaceChildren(el("h3", "システムのお知らせ"),
       readProblem("お知らせを読み込めませんでした。", error, () => loadSystemNews(box, current)));
-    return;
+    return false;
   }
-  if (!current()) return;
+  if (!current()) return false;
   const [first, ...rest] = data.items;
   const nodes = [el("h3", "システムのお知らせ")];
   if (data.offer === "current") nodes.push(el("p", `使用中の版は最新です（${postTime(data.checked_at)}に確認）。`, "hc-quiet"));
@@ -89,13 +90,15 @@ async function loadSystemNews(box, current) {
   else if (data.readable) nodes.push(el("p", "お知らせはありません。", "hc-quiet"));
   if (rest.length) nodes.push(el("details", null, "news-older", el("summary", `以前のお知らせ（${rest.length}件）`), rest.map(newsEntry)));
   box.replaceChildren(...nodes);
+  return data.readable === true;
 }
 
+// Whether the notices were shown: the notification that led here is marked read only then.
 async function openSystemNews() {
   await setScreen("office", {section: "system"});
   const box = $("system-news");
   if (!box) return false;
   box.focus({preventScroll: true});
   box.scrollIntoView({block: "start"});
-  return true;
+  return await box.newsShown === true;
 }

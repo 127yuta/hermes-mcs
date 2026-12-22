@@ -163,15 +163,15 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
 <a id="homecare-rollback-read"></a>
 #### 元の版へ戻した後に、更新後の入力を確かめる
 
-`v1.5.2` は、戻す前に使っていた版に置き換えてください。`$WORK` には、まだないフォルダーを、所有者だけが読める（0700）フォルダーの中に指定します。
+`v1.5.2` は、戻す前に使っていた版に置き換えてください。`$WORK` には、まだないフォルダーを、所有者だけが読める（0700）フォルダーの中に指定します。`$REPO` はプログラムのフォルダーです。台帳のコピーは、データの保存先（`MCS_ROOT`。指定がなければ `~/.mcs`）から読みます。
 
 ```bash
 mkdir -m 700 "$WORK"
 git clone --depth 1 --branch v1.5.2 "file://$REPO" "$WORK/code"
-MCS_ROOT="$REPO" "$PY" "$WORK/code/mcs/ops/mcs_local_backup.py" restore \
+"$PY" "$WORK/code/mcs/ops/mcs_local_backup.py" restore \
   --backup homecare-rollback-YYYYMMDD-HHMMSS-XXXX.db --destination "$WORK/restored"
 "$PY" "$WORK/code/mcs/ops/mcs_local_chat.py" \
-  --snapshot "$REPO/data/snapshots/ledger-snapshot.db" --all-patients \
+  --snapshot "${MCS_ROOT:-$HOME/.mcs}/data/snapshots/ledger-snapshot.db" --all-patients \
   --homecare-db "$WORK/restored/homecare.db"
 ```
 

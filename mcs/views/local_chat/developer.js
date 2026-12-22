@@ -91,8 +91,12 @@ async function call(path, body) {
     options.body = JSON.stringify(body);
   }
   const response = await fetch(path, options);
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(Error("refused"), {code: data.error, status: response.status});
+  const text = await response.text().catch(() => "");
+  let data = {};
+  try {
+    data = JSON.parse(text);
+  } catch { /* an empty answer or a plain sentence */ }
+  if (!response.ok) throw Object.assign(Error("refused"), {code: data.error, status: response.status, sentence: Boolean(text) && !data.error});
   return data;
 }
 
@@ -235,6 +239,11 @@ function render(data) {
 // While the board restarts, the relay in front of it answers 502 or 504, or nothing does.
 const waiting = error => !error.status || [502, 503, 504].includes(error.status);
 
+// How a version without this page answers its reads: it asks for a staff login in a sentence, or, to a signed-in
+// staff member, does not know the route. This page's own server refuses with a code or with nothing at all.
+const olderVersion = error => error.status === 404 || error.status === 400 && error.code === "bad_request"
+  || error.status === 403 && error.sentence;
+
 function reached() {
   if (lost) $("notice").hidden = true;
   lost = false;
@@ -242,15 +251,8 @@ function reached() {
 
 // 定期確認の失敗。待てば戻るものは入力の邪魔をせずに確かめ続け、それ以外はここで止まる。
 async function unread(error, asked) {
-  if (waiting(error)) {
-    const text = error.code ? "いまは更新の状態を確認できません。自動で確かめ直しています。"
-      : "接続を待っています。更新中はケアボードが数分間止まります。";
-    if ($("notice").textContent !== text) $("notice").textContent = text;     // said once, not every retry
-    $("notice").hidden = false;
-    lost = true;
-    timer = setTimeout(refresh, 5000);
-  } else if (leaving && !leaving.gate) {
-    // The version before this page existed answers something else here: that is the expected end.
+  const ending = leaving && !leaving.gate;      // the version it returns to has no update page
+  if (ending && olderVersion(error)) {
     lost = false;
     $("notice").textContent = `元の版（${leaving.to_name}）に戻りました。この版には更新の画面がありません。ケアボードはこれまでどおり使えます。`;
     $("notice").hidden = false;
@@ -266,6 +268,15 @@ async function unread(error, asked) {
     }
     reread = true;
     if (asked === turn) show(session);
+  } else if (waiting(error) || ending) {
+    // An undo under way ends whatever this version refuses meanwhile, so its end is still watched for.
+    const text = !waiting(error) ? explain(error)
+      : error.code ? "いまは更新の状態を確認できません。自動で確かめ直しています。"
+        : "接続を待っています。更新中はケアボードが数分間止まります。";
+    if ($("notice").textContent !== text) $("notice").textContent = text;     // said once, not every retry
+    $("notice").hidden = false;
+    lost = true;
+    timer = setTimeout(refresh, 5000);
   } else {
     reached();
     problem(explain(error));
@@ -327,13 +338,14 @@ function askConfirmation(title, pairs, accept) {
 $("plan").addEventListener("submit", event => {
   event.preventDefault();
   act($("review"), async () => {
-    draft = await call("api/developer/update/preview", {tag: situation.offer.tag,
+    const offer = situation.offer;      // a read during the preview can bring another one
+    draft = await call("api/developer/update/preview", {tag: offer.tag,
       start: $("plan").elements.start.value, agreed_with: $("agreed-with").value, agreed_on: $("agreed-on").value});
     const now = draft.payload.start === "now";
     askConfirmation("この内容で更新しますか", [["更新する版", `${$("version").textContent} → ${draft.payload.tag}`],
       ["始める時刻", now ? `今すぐ（${clock(draft.payload.not_after)}までに始められなければ、更新しません）`
         : `${clock(draft.payload.not_before)}以降、7時まで`],
-      ["了承", draft.payload.reason.replace(/^導入先の了承: /, "")], ["戻すとき", ROLLBACK[situation.offer.impact.rollback]]],
+      ["了承", draft.payload.reason.replace(/^導入先の了承: /, "")], ["戻すとき", ROLLBACK[offer.impact.rollback]]],
     now ? "今すぐ更新する" : "この時刻に更新する");
   });
 });
