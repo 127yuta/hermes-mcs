@@ -1,6 +1,7 @@
 """Synthetic checks for the care-board script manifest gate."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,13 @@ def _tree(root, scripts, *, server=None, page=None):
         (views / name).write_text(source, encoding="utf-8")
     assets = root / gate.ASSETS
     assets.parent.mkdir(parents=True, exist_ok=True)
-    assets.write_text(f"_SCRIPTS = {tuple(server or scripts)!r}\n", encoding="utf-8")
+    # the real server module, so its own bundling rule judges the synthetic page
+    source, count = re.subn(r"^_SCRIPTS = \(.*?^\)", lambda _: f"_SCRIPTS = {tuple(server or scripts)!r}",
+                            (gate.ROOT / gate.ASSETS).read_text(encoding="utf-8"), flags=re.S | re.M)
+    assert count == 1
+    assets.write_text(source, encoding="utf-8")
+    if not (root / gate.MANIFEST).exists():
+        (root / gate.MANIFEST).write_text('{"environment": ["document"], "scripts": []}', encoding="utf-8")
     (views / "index.html").write_text("".join(
         f'  <script src="{name}" defer></script>\n' for name in page or server or scripts), encoding="utf-8")
     return root
@@ -112,8 +119,119 @@ def test_write_refuses_what_a_manifest_cannot_declare_away(tree):
     assert (tree / gate.MANIFEST).read_bytes() == before
 
 
-def test_missing_manifest_fails(tmp_path):
-    assert gate.main([], _tree(tmp_path, {"kit.js": KIT})) == 1
+@pytest.mark.parametrize("arguments", [[], ["--write"]])
+def test_missing_manifest_fails(tree, arguments):
+    (tree / gate.MANIFEST).unlink()
+    assert gate.main(arguments, tree) == 1
+    assert not (tree / gate.MANIFEST).exists()
+
+
+def test_write_never_admits_an_undefined_name_as_a_browser_name(tree, capsys):
+    before = (tree / gate.MANIFEST).read_bytes()
+    _write(tree, "kit.js", KIT.replace("function make", "function build"))   # view.js still calls make
+    assert gate.main(["--write"], tree) == 1
+    assert "view.js:2: make is defined by no script" in capsys.readouterr().out
+    assert (tree / gate.MANIFEST).read_bytes() == before
+    # a browser name is admitted only by editing the allowlist, and --write keeps the edit
+    _write(tree, "kit.js", KIT + "function wide() {return innerWidth;}\n")
+    assert gate.main(["--write"], tree) == 1
+    manifest = json.loads(before)
+    manifest["environment"].append("innerWidth")
+    (tree / gate.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    assert gate.main(["--write"], tree) == 0
+    assert json.loads((tree / gate.MANIFEST).read_text(encoding="utf-8"))["environment"] == ["document", "innerWidth"]
+    assert gate.main([], tree) == 0
+
+
+def test_script_listed_twice_everywhere_fails(tree, capsys):
+    _tree(tree, {}, server=["kit.js", "view.js", "view.js"])
+    assert gate.main([], tree) == 1
+    out = capsys.readouterr().out
+    assert "view.js: listed twice in _SCRIPTS" in out
+    assert "the server cannot bundle these script tags" in out
+
+
+@pytest.mark.parametrize("before, after", [
+    ("</script>\n  <script", "</script>\n\n  <script"),
+    ("</script>\n  <script", "</script>\n  <!-- views -->\n  <script"),
+    ("</script>\n  <script", "</script><script"),
+    ('"view.js" defer', '"view.js" async'),
+])
+def test_script_tags_the_server_cannot_bundle_fail(tree, capsys, before, after):
+    page = tree / gate.VIEWS / "index.html"
+    text = page.read_text(encoding="utf-8")
+    assert before in text
+    page.write_text(text.replace(before, after), encoding="utf-8")
+    assert gate.main([], tree) == 1
+    out = capsys.readouterr().out
+    assert "the server cannot bundle these script tags" in out
+    assert "different scripts or orders" not in out
+
+
+KIT_TAG = '  <script src="kit.js" defer></script>\n'
+VIEW_TAG = '  <script src="view.js" defer></script>\n'
+
+
+@pytest.mark.parametrize("page, missing", [
+    ("  <!-- " + KIT_TAG.strip() + " -->\n" + VIEW_TAG, "1 script(s) of _SCRIPTS: kit.js"),
+    ("  <!--\n" + KIT_TAG + "  -->\n" + VIEW_TAG, "1 script(s) of _SCRIPTS: kit.js"),
+    (KIT_TAG + "  <!--\n" + VIEW_TAG + "  -->\n", "1 script(s) of _SCRIPTS: view.js"),
+    # the lines stay one intact block, so the server's own rule accepts them
+    ("  <!--\n" + KIT_TAG + VIEW_TAG + "  -->\n", "2 script(s) of _SCRIPTS: kit.js, view.js"),
+])
+def test_commented_out_script_tags_are_reported_as_missing(tree, capsys, page, missing):
+    (tree / gate.VIEWS / "index.html").write_text(page, encoding="utf-8")
+    assert gate.main([], tree) == 1
+    assert "index.html does not load " + missing in capsys.readouterr().out
+
+
+def test_an_old_tag_left_in_a_comment_is_not_a_loaded_script(tree):
+    (tree / gate.VIEWS / "index.html").write_text(
+        '  <!-- <script src="old.js" defer></script> -->\n' + KIT_TAG + VIEW_TAG, encoding="utf-8")
+    assert gate.main([], tree) == 0
+
+
+@pytest.mark.parametrize("declaration", ["const late = 1;", "let late;", "class late {}", "const {late} = {};"])
+def test_load_time_typeof_of_a_later_lexical_global_fails(tmp_path, capsys, declaration):
+    _tree(tmp_path, {"first.js": 'if (typeof late !== "undefined") {}\n', "last.js": declaration + "\n"})
+    assert gate.main(["--write"], tmp_path) == 1
+    assert "first.js:1: typeof late throws while loading: last.js" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("first, last", [
+    ('if (typeof late === "function") {}', "function late() {}"),       # hoisted in the bundle
+    ('if (typeof late !== "undefined") {}', "var late = 1;"),
+    ('if (typeof document !== "undefined") {}', "const late = 1;"),     # declared by no script
+    ('function f() {return typeof late;}', "const late = 1;"),          # runs after loading
+])
+def test_safe_typeof_probes_pass(tmp_path, first, last):
+    _tree(tmp_path, {"first.js": first + "\n", "last.js": last + "\n"})
+    assert gate.main(["--write"], tmp_path) == 0
+    assert gate.main([], tmp_path) == 0
+
+
+def test_typeof_a_property_reads_the_object(tmp_path, capsys):
+    _tree(tmp_path, {"first.js": "typeof late.key;\n", "last.js": "var late = {};\n"})
+    assert gate.main(["--write"], tmp_path) == 1
+    assert "first.js:1: uses late while loading, but last.js loads later" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("declaration, exists", [
+    ("const shared = 1;", False), ("let shared = 1;", False), ("class shared {}", False),
+    ("var shared = 1;", True), ("function shared() {}", True), ("window.shared = 1;", True),
+    ("const shared = 1; window.shared = shared;", True),
+])
+def test_global_object_access_needs_a_real_property(tmp_path, capsys, declaration, exists):
+    _tree(tmp_path, {"kit.js": declaration + "\n", "view.js": "function f() {return shared;}\n"})
+    (tmp_path / gate.MANIFEST).write_text('{"environment": ["globalThis", "window"], "scripts": []}', encoding="utf-8")
+    assert gate.main(["--write"], tmp_path) == 0                       # the bare name always works
+    _write(tmp_path, "view.js", "function f() {return globalThis.shared;}\n")
+    assert gate.main([], tmp_path) == (0 if exists else 1)
+    assert ("globalThis.shared does not exist" in capsys.readouterr().out) is not exists
+
+
+def test_a_local_named_self_is_not_the_global_object():
+    assert gate.scan("function f() {const self = this; return self.make;}").references == {}
 
 
 @pytest.mark.parametrize("source", [
