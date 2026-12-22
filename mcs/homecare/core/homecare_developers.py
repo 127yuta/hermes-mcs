@@ -41,13 +41,13 @@ def _device_refused(db, peer) -> bool:
     return row is not None and row["mode"] in ("shared", "revoked")
 
 
-def redeem(db, raw, login, *, peer=None, now=None) -> str:
+def redeem(db, raw, login, *, peer=None, registered_at=0, now=None) -> str:
     """Exchange a link for a session on this device, atomically. Every refusal leaves the link as it was."""
     now = time.time() if now is None else now
     login = _login(login)
     with transaction(db):
         row = db.execute("SELECT * FROM developer_links WHERE token_hash=?", (_digest(raw),)).fetchone()
-        if row is None or row["used_at"] is not None or row["revoked_at"] is not None:
+        if row is None or row["used_at"] is not None or row["revoked_at"] is not None or row["created_at"] < registered_at:
             raise ValueError("enrollment_invalid")
         if row["expires_at"] <= now:
             raise ValueError("enrollment_expired")
@@ -62,12 +62,13 @@ def redeem(db, raw, login, *, peer=None, now=None) -> str:
     return session
 
 
-def active(db, raw, login, *, peer=None, now=None) -> bool:
+def active(db, raw, login, *, peer=None, registered_at=0, now=None) -> bool:
     """Whether this browser session belongs to ``login`` on this exact device."""
     now = time.time() if now is None else now
     row = db.execute("SELECT * FROM developer_sessions WHERE session_hash=? AND revoked_at IS NULL AND expires_at>?",
                      (_digest(raw), now)).fetchone()
-    return (row is not None and isinstance(login, str) and row["tailscale_login"] == login.strip().lower()
+    return (row is not None and row["created_at"] >= registered_at
+            and isinstance(login, str) and row["tailscale_login"] == login.strip().lower()
             and row["device_key"] == (peer.key if peer else None)
             and (peer is None or peer.login == row["tailscale_login"])
             and not _device_refused(db, peer))

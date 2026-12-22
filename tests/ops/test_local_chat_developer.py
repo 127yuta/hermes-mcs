@@ -98,6 +98,22 @@ def test_every_developer_route_reads_the_registration_again(board):
     assert board.request("api/developer/enroll", {"token": board.link()})[0] == 403
 
 
+def test_a_new_registration_does_not_resume_an_earlier_sign_in_or_link(board, monkeypatch):
+    # Removal committed in the configuration, but clearing the ledger was interrupted.
+    now = 1000.0
+    monkeypatch.setattr(homecare_developers, "time", SimpleNamespace(time=lambda: now))
+    cookie, token = _enter(board), board.link()
+    board.cfg["update"]["developers"] = []
+    assert board.request("api/developer/session", cookie=cookie)[0] == 403
+    now += 5
+    board.cfg["update"]["developers"] = [{"actor": f"tailscale:{DEV}", "registered_at": now}]
+    assert json.loads(board.request("api/developer/session", cookie=cookie)[1])["signed_in"] is False
+    status, data, _ = board.request("api/developer/enroll", {"token": token})
+    assert status == 403 and json.loads(data)["error"] == "enrollment_invalid"
+    fresh = _enter(board)
+    assert json.loads(board.request("api/developer/session", cookie=fresh)[1])["signed_in"] is True
+
+
 def test_a_link_serves_only_its_login_device_and_lifetime(board):
     raw = board.link("someone@example.invalid")
     status, data, _ = board.request("api/developer/enroll", {"token": raw})

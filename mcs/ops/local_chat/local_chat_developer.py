@@ -52,7 +52,10 @@ def _session(handler, entry):
     if entry.get("staff_id") is None:
         raw = _cookie(handler)
         with _ledger(server) as db:
-            return raw if raw and homecare_developers.active(db, raw, handler.login, peer=peer) else None
+            if raw and homecare_developers.active(db, raw, handler.login, peer=peer,
+                                                  registered_at=entry.get("registered_at", 0)):
+                return raw
+            return None
     header = handler._cookie_header()
     raw = hc.session_cookie(header)
     if peer:
@@ -77,13 +80,14 @@ def _csrf_ok(handler, session):
     return len(values) == 1 and hmac.compare_digest(values[0].encode(), _csrf(handler, session).encode())
 
 
-def _enroll(handler, body):
+def _enroll(handler, body, entry):
     if not isinstance(body, dict) or not isinstance(body.get("token"), str):
         handler._error(400, "bad_request")
         return
     try:
         with _ledger(handler.server) as db:
-            session = homecare_developers.redeem(db, body["token"], handler.login, peer=handler.verified_peer)
+            session = homecare_developers.redeem(db, body["token"], handler.login, peer=handler.verified_peer,
+                                                 registered_at=entry.get("registered_at", 0))
     except ValueError as error:
         handler._denied(handler.login, "enrollment_failed")
         handler._error(403, str(error))
@@ -152,7 +156,7 @@ def handle(handler, route, *, write):
             if entry.get("staff_id") is not None:
                 handler._error(403, "enrollment_invalid")
             else:
-                _enroll(handler, body)
+                _enroll(handler, body, entry)
         else:
             session = _session(handler, entry)
             if session is None or entry.get("staff_id") is not None or not _csrf_ok(handler, session):
