@@ -361,11 +361,9 @@ def test_children_that_outlive_the_server_count_as_loaded(mac):
     back(mac, "Q")
 
 
-@pytest.mark.parametrize("options, returns", [({}, "a"), (HUMAN, "Q")])
-@pytest.mark.parametrize("children", [True, False])
-def test_children_of_a_start_that_was_never_noted_count_as_loaded(mac, monkeypatch, options, returns, children):
-    """The run ends right after launchd started the next model, so the record has no group to wait for."""
-    record, load = begin(mac, "a", "b"), sw.load
+def _killed_right_after_the_start(record, monkeypatch):
+    """The run ends as soon as launchd started the next model, so the record has no group to wait for."""
+    load = sw.load
 
     def killed(path):
         load(path)
@@ -374,11 +372,18 @@ def test_children_of_a_start_that_was_never_noted_count_as_loaded(mac, monkeypat
         patch.setattr(sw, "load", killed)
         with pytest.raises(Killed):
             moves.advance(record, 0)
+
+
+@pytest.mark.parametrize("options, returns", [({}, "a"), (HUMAN, "Q")])
+@pytest.mark.parametrize("children", [True, False])
+def test_children_of_a_start_that_was_never_noted_count_as_loaded(mac, monkeypatch, options, returns, children):
+    _killed_right_after_the_start(begin(mac, "a", "b"), monkeypatch)
     assert mac.record()["phase"] == "starting" and mac.record()["group"] is None
     left = mac.job[2]
     mac.crash(children=children)
     if children:
         assert reason(moves.recover, **options) == "llm_release_timeout"
+        assert reason(moves.recover, **options) == "llm_release_timeout"        # it is not forgotten either
         assert mac.starts() == ["b"] and held(mac)
         left.ends = mac.now
     moves.recover(**options)
@@ -386,14 +391,22 @@ def test_children_of_a_start_that_was_never_noted_count_as_loaded(mac, monkeypat
     back(mac, returns)
 
 
-def test_a_server_of_another_program_does_not_hold_the_next_model(mac):
-    """The same executable under its own first process is not a rest of this run."""
-    record = begin(mac, "Q", "b")
+@pytest.mark.parametrize("leader", [True, False])
+@pytest.mark.parametrize("killed", [True, False])
+def test_a_server_of_another_program_does_not_hold_the_next_model(mac, monkeypatch, leader, killed):
+    """The same executable on another port, also as the rest of a shell pipeline whose first command ended."""
+    record = begin(mac, "a", "b")
     mac.reuse(9000)
     mac.groups[9000].argv = [mac.engine, "serve", "--port", "9999"]
-    moves.advance(record, 0)
-    moves.restore(record)
-    back(mac, "Q")
+    mac.groups[9000].leader = leader
+    if killed:
+        _killed_right_after_the_start(record, monkeypatch)
+        mac.crash()
+    else:
+        moves.advance(record, 0)
+    moves.recover()
+    assert mac.starts() == ["b", "a"] and mac.alive(9000)
+    back(mac, "a")
 
 
 def test_a_reused_process_number_is_not_the_old_server(mac):
