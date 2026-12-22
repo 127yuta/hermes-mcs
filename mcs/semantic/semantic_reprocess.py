@@ -216,8 +216,8 @@ def _retired(job):
     return job['state'] == 'failed' and job['reason_code'] == 'semantic_retired'
 
 
-# Target states the bulk pass may replay; current/current_skipped and
-# every unlisted judgment are never re-seeded by repair.
+# Target states whose results a replay redoes. The bulk pass never re-seeds any
+# other state; reprocess_job re-binds a pending job without one only to finish it.
 _REPAIR_REPLAY_STATES = frozenset({'pending', 'repair_required', 'held', 'failed', 'legacy_passed', 'legacy_skipped'})
 
 
@@ -1150,7 +1150,8 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
     reservations. Only a pending contract=1 job whose stored execution
     generation is certainly outdated is re-seeded — classified per target
     through the same reprocess_target_state the bulk pass uses — through
-    the same fenced adoption. cfg_path, when given, is re-read inside the
+    the same fenced adoption. A job whose targets need no redo is re-bound
+    too: its stored results are reused. cfg_path, when given, is re-read inside the
     adoption transaction so a mid-run config flip is honoured. Every other
     outcome returns a fixed status; the caller re-reads the fresh row.
     """
@@ -1270,9 +1271,10 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
                 ledger, trow, live_scfg, cfg=live_cfg, **extra)
             if tstate in _REPAIR_REPLAY_STATES:
                 replay.append(mid)
-        if not replay:
-            return {'status': 'targets_current', 'complete': False,
-                    'generation': live_generation}
+        # Nothing to redo (the host returned to an earlier model, or the bodies
+        # are gone): still re-bind the job, so the drain reuses the stored
+        # results and finishes it instead of holding it due for good.
+        replay = replay or targets
         if deadline is not None and time.monotonic() >= deadline:
             return {'status': 'deadline', 'complete': False,
                     'generation': live_generation}
