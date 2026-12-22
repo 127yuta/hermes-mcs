@@ -154,7 +154,7 @@ SHARED_ERROR_CODES = frozenset({
     "summary_repair_reference_missing", "summary_repair_reference_stale", "synthetic_cases_required", "synthetic_corpus_required", "text_budget", "text_delivery_progress_present", "text_unavailable", "time_budget_exceeded",
     "timeout_invalid", "too_large", "tracking_ack_auto_confirmation_invalid", "tracking_ack_observation_incomplete", "tracking_ack_receipt_unverified", "unkeyed_candidate_timezone", "unknown_field", "unknown_preset", "unknown_project",
     "unknown_stat", "unknown_view", "unknown_view_action", "unreadable", "unrepresentable_wire_character", "unsafe_data_path", "unsafe_spec_path", "unsupported_event",
-    "unsupported_transport", "until_invalid", "until_needs_offset", "update_busy", "update_in_progress", "update_journal_unverified", "update_lock_missing", "wait_fn_invalid",
+    "unsupported_transport", "until_invalid", "until_needs_offset", "update_busy", "update_in_progress", "update_journal_unverified", "update_lock_missing", "update_offer_too_large", "wait_fn_invalid",
     "wait_s_invalid", "watchdog_grace_config_invalid", "witness_columns", "witness_inconsistent", "witness_limit", "witness_params", "witness_row", "witness_sql",
     "witness_value", "worker_not_stopped", "worker_reason_invalid", "worker_status_path_invalid", "worker_stop_unverified", "worker_transport_invalid",
     # Raised literals found by tests/core/test_error_code_registry.py (2026-11-23).

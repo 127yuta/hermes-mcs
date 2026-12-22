@@ -891,6 +891,7 @@ def test_a_parent_from_before_the_stop_gets_its_copy_from_the_new_code(
         del state["applying"]["homecare_backup"]
         updater.journal_store.save_state(updater.STATE_PATH, state)
         monkeypatch.setattr(update_homecare, "take_copy", lambda: events.append("copy") or _copy("quiet"))
+        monkeypatch.setattr(update_homecare, "copy_error", lambda *_a: None)     # the stand-in has no file
         return post_merge(expected, **kwargs)
     monkeypatch.setattr(update_apply, "_run_post_merge", older_parent)
     monkeypatch.setattr(update_runtime_migration, "stop_care_board", lambda: events.append("stop"))

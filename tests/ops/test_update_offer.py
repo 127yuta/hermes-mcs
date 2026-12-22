@@ -228,6 +228,8 @@ def test_reader_refuses_unreadable_bytes_and_links(tmp_path, checkout):
 
 def test_an_oversized_offer_drops_descriptions_but_no_operator_step(tmp_path, checkout, monkeypatch):
     offer = _offer("a" * 40)
+    for item in offer["versions"]:
+        item["features"] = "- 合成の説明" * 100
     monkeypatch.setattr(update_offer, "LIMIT", len(json.dumps(offer, ensure_ascii=False).encode()) - 1)
     update_offer.write(tmp_path, offer)
     monkeypatch.setattr(update_offer, "LIMIT", 100)

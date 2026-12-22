@@ -370,7 +370,8 @@ def board_down(updater, world, monkeypatch):
     monkeypatch.setattr(owned_process, "run_owned", run)
     failure = ["bootstrap_failed:ai.mcs.local-chat"]
     for name, value in (("_services_reconcile", SERVICES_RECONCILE), ("_prepare_run_log", lambda: None),
-                        ("_care_board_plist", lambda: "synthetic.plist"), ("start_care_board", lambda: list(failure)),
+                        ("_care_board_plist", lambda: "synthetic.plist"), ("stop_care_board", lambda: None),
+                        ("start_care_board", lambda: list(failure)),
                         ("restart_agents", lambda **_k: list(failure))):
         patch_updater(monkeypatch, name, value)
     return runs
