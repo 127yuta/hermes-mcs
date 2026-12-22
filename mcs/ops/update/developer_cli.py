@@ -57,7 +57,7 @@ def _save(cfg, entries) -> bool:
 
 
 def _list(cfg) -> int:
-    value = (cfg.get("update") or {}).get("developers", [])
+    value = cfg.get("update", {}).get("developers", [])
     problems = update_developers.problems(value)
     if problems:
         print("\n".join(problems))
@@ -79,6 +79,12 @@ def _list(cfg) -> int:
 
 
 def _add(cfg, actor) -> int:
+    current = cfg.get("update", {}).get("developers", [])
+    if problems := update_developers.problems(current):
+        # entries() would return an empty list, discarding every other registration on save.
+        print("\n".join(problems))
+        print("現在の開発者の一覧を変更せず、登録を中止しました。")
+        return 1
     entry = {"actor": actor}
     if actor.startswith("tailscale:"):
         try:
@@ -97,7 +103,7 @@ def _add(cfg, actor) -> int:
     held = update_developers.registration(cfg, actor)
     # A new registration starts now: what the same person approved before a removal stays ended.
     entry = held if held and held.get("staff_id") == entry.get("staff_id") else {**entry, "registered_at": time.time()}
-    kept = [item for item in update_developers.entries(cfg) if item["actor"] != actor]
+    kept = [item for item in current if item["actor"] != actor]
     if not _save(cfg, [*kept, entry]):
         return 1
     print(f"開発者を登録しました: {actor}")
@@ -206,11 +212,14 @@ def main(argv) -> int:
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         print("設定を読めません。mcs setup check で確認してください。")
         return 1
+    if args.action != "remove" and not isinstance(cfg.get("update", {}), dict):
+        print("更新の設定を読めません。mcs setup check で update を確認してください。")
+        return 1
     if args.action in (None, "list"):
         return _list(cfg)
     chat = getattr(args, "chat", None)
-    actor = chat.strip() if chat else "tailscale:" + args.login.strip().lower()
-    if not update_developers.valid_actor(actor) or chat and actor.startswith("tailscale:"):
+    actor = chat.strip() if chat is not None else "tailscale:" + args.login.strip().lower()
+    if not update_developers.valid_actor(actor) or chat is not None and actor.startswith("tailscale:"):
         print("指定の形式が正しくありません。mcs update developers --help で例を確認してください。")
         return 1
     return {"add": _add, "remove": _remove, "link": _link}[args.action](cfg, actor)

@@ -270,6 +270,23 @@ def test_the_terminal_adds_lists_and_removes(terminal, capsys):
     assert _registered(terminal) == [{"actor": f"tailscale:{LOGIN}"}]
 
 
+def test_the_terminal_keeps_other_registrations_when_the_list_is_invalid(terminal, capsys):
+    terminal["update"]["developers"] = [{"actor": DEV}, {"actor": ""}]
+    assert developer_cli.main(["add", "--login", LOGIN]) == 1
+    out = capsys.readouterr().out
+    assert "update.developers" in out and "登録を中止" in out
+    assert "登録し直してください" not in out
+    assert terminal["update"]["developers"] == [{"actor": DEV}, {"actor": ""}]
+
+
+def test_the_terminal_explains_empty_chat_ids_and_an_invalid_update_block(terminal, capsys):
+    assert developer_cli.main(["add", "--chat", ""]) == 1
+    assert "形式" in capsys.readouterr().out and "developers" not in terminal["update"]
+    terminal["update"] = "broken"
+    assert developer_cli.main(["list"]) == 1
+    assert "mcs setup check" in capsys.readouterr().out
+
+
 def test_a_removal_that_could_not_end_the_sessions_can_be_finished_later(terminal, monkeypatch, capsys, tmp_path):
     ledger, revoked, opens = tmp_path / "homecare.db", [], [None, (None, {})]
     ledger.write_bytes(b"")

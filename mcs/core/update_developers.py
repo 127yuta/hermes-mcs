@@ -39,13 +39,13 @@ def problems(value) -> list[str]:
     for entry in value:
         if not isinstance(entry, dict) or not {"actor"} <= entry.keys() <= {"actor", "staff_id", "registered_at"} \
                 or not valid_actor(entry["actor"]):
-            return [f"{SETTING}: 登録の形式が正しくありません。mcs update developers で登録し直してください"]
+            return [f"{SETTING}: 登録の形式が正しくありません。設定に残っている登録の内容を確認してください"]
         if "staff_id" in entry and (type(entry["staff_id"]) is not int or entry["staff_id"] < 1
                                     or not entry["actor"].startswith("tailscale:")):
-            return [f"{SETTING}: 職員との結び付けが正しくありません。mcs update developers で登録し直してください"]
+            return [f"{SETTING}: 職員との結び付けが正しくありません。登録した職員IDとログイン名を確認してください"]
         if "registered_at" in entry and (type(entry["registered_at"]) not in (int, float)
                                          or not 0 <= entry["registered_at"] < math.inf):
-            return [f"{SETTING}: 登録日時が正しくありません。mcs update developers で登録し直してください"]
+            return [f"{SETTING}: 登録日時が正しくありません。登録時の設定と照合してください"]
         if entry["actor"] in seen:
             return [f"{SETTING}: 同じ開発者が重複しています"]
         seen.add(entry["actor"])
