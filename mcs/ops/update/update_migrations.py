@@ -5,6 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import install_options
+import mcs_util
 
 
 class MigrationError(ValueError):
@@ -36,6 +37,8 @@ def apply(config_path, legacy_path, expected_base, before_publication):
     except (OSError, ValueError, TypeError, RecursionError) as exc:
         if isinstance(exc, MigrationError):
             raise
+        if mcs_util.provider_read_interrupted(exc):
+            raise MigrationError(str(exc)) from None
         raise MigrationError('settings_unverified') from None
 
 

@@ -23,6 +23,7 @@ import update_execution
 import update_homecare
 import update_journal
 import update_launch
+import update_preflight
 import update_reservation as reservation
 from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 from ledger import Ledger
@@ -582,6 +583,65 @@ def test_a_chat_approval_waits_while_it_cannot_run(world, updater, monkeypatch, 
     state = journal()
     assert state["executed"] == {} and state["attempts"] == {} and not state["applying"] and not state["stages"]
     assert notices == [] and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+@pytest.mark.parametrize("problem, wait", [
+    ("pending", True), ("changed", True), ("invalid", False), ("missing", False), ("board", False)])
+def test_only_a_provider_save_in_progress_holds_a_chat_approval(world, monkeypatch, request, rollback, problem, wait):
+    from types import SimpleNamespace
+
+    repo, picked, notices, journal = request.getfixturevalue("installed") if rollback else world
+    if problem != "board":
+        picked.pop("not_after")
+    monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
+
+    def read(*_a, **_kw):
+        raise ValueError({"changed": "provider_settings_changed", "invalid": "provider_json_invalid",
+                          "missing": "provider_file_missing"}.get(problem, "provider_settings_pending"))
+
+    state = "pending" if problem in ("pending", "board") else "requires_checked_read"
+    monkeypatch.setattr(update_preflight, "provider_settings", SimpleNamespace(probe=lambda _root: {"state": state}, read=read))
+    monkeypatch.setattr(update_apply, "_provider_rollback_preflight", update_preflight._provider_rollback_preflight)
+    monkeypatch.setattr(update_apply, "_provider_migration_needed", update_preflight._provider_migration_needed)
+    assert mcs_update.cmd_check() == (2 if wait else 1)
+    saved = journal()
+    assert not saved["applying"] and not saved["stages"]
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+    if wait:
+        assert not saved["executed"] and not saved["attempts"] and not notices
+    else:
+        assert saved["executed"]["reserved"]["result"] == ("rollback_failed" if rollback else "failed")
+        assert len(notices) == 1
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_a_provider_interruption_under_lock_only_waits_before_settings_publication(world, monkeypatch, published):
+    repo, picked, notices, journal = world
+    picked.pop("not_after")
+    monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
+    reads = []
+
+    def migration_needed():
+        reads.append(True)
+        if len(reads) == 1:
+            return False
+        raise ValueError("provider_settings_pending")
+
+    def migrate(run):
+        if published:
+            update_apply.journal(run.state, "settings_migration")
+
+    monkeypatch.setattr(update_apply, "_provider_migration_needed", migration_needed)
+    monkeypatch.setattr(update_apply._ApplyRun, "_migrate_settings", migrate)
+    assert mcs_update.cmd_check() == (1 if published else 2)
+    saved = journal()
+    assert len(reads) == 2 and not saved["applying"] and not saved["stages"]
+    if published:
+        assert saved["executed"]["reserved"]["result"] == "failed" and len(notices) == 1
+    else:
+        assert not saved["executed"] and not saved["attempts"] and not notices
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
 
 
 def test_a_cancelled_undo_ends_quietly(installed, monkeypatch):

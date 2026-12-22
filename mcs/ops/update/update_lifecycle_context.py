@@ -214,6 +214,10 @@ class UpdateError(Exception):
 class ProviderRollbackUnverified(UpdateError):
     """Keep quiesced workers stopped until provider rollback evidence is verified."""
 
+    def __init__(self, reason, *, changing=False):
+        super().__init__(reason)
+        self.changing = changing
+
 
 class RestoreConsentPending(UpdateError):
     """The schema-bump DB replace is durably held: no ops.restore_approve

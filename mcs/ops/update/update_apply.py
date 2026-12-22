@@ -17,6 +17,7 @@ import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
+import update_developers  # noqa: E402
 import update_reservation  # noqa: E402
 import update_homecare  # noqa: E402
 import local_backup  # noqa: E402
@@ -243,7 +244,11 @@ def _apply_pre_lock_checks(tag, sha, command_id, base_sha, reinstall,
             return 2
         tag = "candidate:" + candidate_sha
         sha = candidate_sha
-    cfg = mcs_util.load_config()
+    try:
+        cfg = mcs_util.load_config()
+    except mcs_util.ProviderSettingsUnreadable:
+        print("提供元の設定を確認できないため、更新を開始しません。設定を確認してください。")
+        return 2
     expected_runtime = os.environ.get('MCS_UPDATE_RUNTIME_EXPECTED')
     if expected_runtime is not None and (
             expected_runtime != 'standalone' or cfg.get('runtime_mode') != expected_runtime):
@@ -270,7 +275,10 @@ def _apply_pre_lock_checks(tag, sha, command_id, base_sha, reinstall,
             if (expected_options is not None and not install_options_contract.valid(expected_options)) \
                     or current_options != (sorted(set(expected_options)) if expected_options is not None else None):
                 raise ValueError("install_options_changed")
-    except (OSError, ValueError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        if command_id and mcs_util.provider_read_interrupted(error):
+            print("提供元の設定が保存中か、保存が中断したため、更新を開始しません。")
+            return 2
         if reinstall or os.environ.get("MCS_UPDATE_OPTIONS_EXPECTED") is not None:
             print("導入設定が変更されたか確認できないため更新を開始しません。設定を確認してください。")
             return 1
@@ -427,6 +435,14 @@ class _ApplyRun:
         self.base_sha = borrowed.spent['preconditions']['current_commit']
         self.tag = 'release:' + str(borrowed.reference['target_code_seq'])
 
+    def _wait_for_settings(self, error) -> bool:
+        """Only a chat approval before the first settings publication or tree change may wait."""
+        return bool(self.command_id and self.not_after is None and self.borrowed is None
+                    and mcs_util.provider_read_interrupted(error)
+                    and not self.state.get("applying") and not self.quiesced
+                    and {row["stage"] for row in self.state["stages"]}
+                    <= _PRE_CHANGE_STAGES | {"tag_checks", "backup", "lock"})
+
     def _run_steps(self) -> int:
         try:
             for step in (self._lock_update, self._local_checks, self._verify_target,
@@ -442,6 +458,8 @@ class _ApplyRun:
                 raise
             if self.borrowed is not None and isinstance(e, self.release_owner.ReleaseApplyError):
                 return self.bail(e.code)
+            if self._wait_for_settings(e):
+                return self.bail(update_developers.UNVERIFIED)
             if isinstance(e, UpdateError):
                 return self.bail(str(e))
             return self.bail(f"unexpected:{type(e).__name__}")
@@ -562,6 +580,15 @@ class _ApplyRun:
             # The live factory binds actual TTY change consent to this exact Core, including its schema.
         return None
 
+    def _needs_provider_migration(self):
+        """Use the same refusal before backup and under run.lock."""
+        try:
+            return _provider_migration_needed()
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError) as error:
+            if self._wait_for_settings(error):
+                raise UpdateError(update_developers.UNVERIFIED) from None
+            raise UpdateError("provider_settings_unverified") from None
+
     def _refuse_unsafe_source(self):
         if self.borrowed is not None and _release_migration_probe(self.borrowed.prequiesce_deadline) != 'none':
             return self.bail('settings_migration_requires_manual_update')
@@ -569,10 +596,7 @@ class _ApplyRun:
         # Both refusals run before the backup and the settings migration so
         # their "nothing changed" text holds; an already-applied target exits below.
         if self.borrowed is None and _head_sha() != self.sha:
-            try:
-                bridge_needed = _provider_migration_needed()
-            except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
-                return self.bail("provider_settings_unverified")
+            bridge_needed = self._needs_provider_migration()
             # Check the migration source before stopping writers, using the
             # same evidence required of the post-merge child.
             if bridge_needed and not _provider_bridge_verified(_head_sha(), self.sha):
@@ -659,7 +683,9 @@ class _ApplyRun:
             self.options_base, self.options_before_merge = _install_options_snapshot()
             if receipt is not None:
                 receipt.finish()
-        except (update_migrations.MigrationError, OSError, ValueError, TypeError, RecursionError):
+        except (update_migrations.MigrationError, OSError, ValueError, TypeError, RecursionError) as error:
+            if receipt is None and self._wait_for_settings(error):
+                return self.bail(update_developers.UNVERIFIED)
             if receipt is not None:
                 try:
                     receipt._parent()
@@ -685,10 +711,7 @@ class _ApplyRun:
         return None
 
     def _journal_applying(self):
-        try:
-            self.provider_migration_needed = _provider_migration_needed()  # re-read under run.lock
-        except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
-            return self.bail("provider_settings_unverified")
+        self.provider_migration_needed = self._needs_provider_migration()  # re-read under run.lock
         borrowed = self.borrowed
         plugin_target = (self.target_ref if borrowed is not None
                          else self.candidate_sha if self.candidate else self.tag)
@@ -1202,8 +1225,14 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                     raise UpdateError("undo_needs_terminal")
             if not _tree_clean():
                 raise UpdateError("tree_dirty_before_rollback")
-            _provider_rollback_preflight(prev)
-            refused = approval_refused(command_id)
+            try:
+                _provider_rollback_preflight(prev)
+            except ProviderRollbackUnverified as error:
+                if not (error.changing and command_id and undo is None):
+                    raise
+                refused = update_developers.UNVERIFIED
+            else:
+                refused = approval_refused(command_id)
             if refused in _TRANSIENT_BAIL and undo is None:
                 print(f"{_TRANSIENT_BAIL[refused]}、巻戻しは開始していません。承認は保留のまま、次の確認で再試行します。")
                 return 2                # transient — receipt stays

@@ -145,9 +145,17 @@ class ProviderSettingsUnreadable(RuntimeError):
 
 # Read failures that can occur inside a commit's write window: bounded retry
 # absorbs the blip; anything else (or a persistent failure) stays fail-closed.
-_TRANSIENT_PROVIDER_READ = frozenset({
+_PROVIDER_CHANGE = frozenset({
     "provider_settings_changed", "provider_settings_pending",
-    "provider_file_changed", "provider_file_missing", "provider_snapshot_changed"})
+    "provider_file_changed", "provider_snapshot_changed"})
+_TRANSIENT_PROVIDER_READ = _PROVIDER_CHANGE | {"provider_file_missing"}
+
+
+def provider_read_interrupted(error) -> bool:
+    """Positive evidence of a pending save or change during a read. A missing file alone is insufficient."""
+    if isinstance(error, ProviderSettingsUnreadable) and error.__cause__ is not None:
+        error = error.__cause__
+    return isinstance(error, (ValueError, ProviderSettingsUnreadable)) and str(error) in _PROVIDER_CHANGE
 
 
 def _paid_routes_closed(common: dict) -> dict:
