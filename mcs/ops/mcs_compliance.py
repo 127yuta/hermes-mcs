@@ -170,15 +170,19 @@ def _checkpoint(value):
     return int(records), head
 
 
-def verify_outputs(root, *, checkpoint=None):
-    """The home-care output records, read only. A site without the ledger or the chain yet has nothing to check."""
+def verify_outputs(root, *, checkpoint=None, ledger=None):
+    """The home-care output records, read only. A site without the ledger or the chain yet has nothing to check.
+
+    ``ledger`` is the file the care board was started with (``--homecare-db``); a named file that is missing fails."""
     def nothing(state):
         if checkpoint is None or checkpoint[0] == 0:
             return {"ok": True, "records": 0, "state": state}
         return {"ok": False, "records": 0, "state": state, "problem": "records_missing"}
 
-    path = homecare_store.default_path(root)
+    path = homecare_store.default_path(root) if ledger is None else Path(ledger)
     if not path.exists():
+        if ledger is not None:
+            return {"ok": False, "records": 0, "problem": "ledger_not_found"}
         return nothing("no_homecare_ledger")
     db = homecare_store.connect_readonly(path)
     try:
@@ -211,6 +215,8 @@ def main(argv=None) -> int:
     outputs = sub.add_parser("output-log", help="在宅台帳の出力記録（印刷・CSV）の改ざんを検査する")
     outputs.add_argument("action", choices=("verify",))
     outputs.add_argument("--checkpoint", help="前回の点検記録に書いた 件数:head（末尾の削除・記録全体の消去の検出）")
+    outputs.add_argument("--homecare-db", type=Path,
+                         help="ケアボードを --homecare-db で起動している場合の台帳の場所（省略時は data/homecare.db）")
     log.add_argument("--max-patients", type=int, default=20,
                      help="review: この人数を超えて閲覧した利用者に印を付ける")
     args = parser.parse_args(argv)
@@ -223,7 +229,8 @@ def main(argv=None) -> int:
         if args.command == "acknowledge":
             return acknowledge(args)
         if args.command == "output-log":
-            result = verify_outputs(mcs_util.HOME, checkpoint=_checkpoint(args.checkpoint))
+            result = verify_outputs(mcs_util.HOME, checkpoint=_checkpoint(args.checkpoint),
+                                    ledger=args.homecare_db)
             _print(result)
             return 0 if result["ok"] else 1
         if args.action == "verify":

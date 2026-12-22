@@ -88,6 +88,16 @@ def test_command_reads_the_ledger_under_the_root(db, tmp_path, monkeypatch, caps
     assert mcs_compliance.main(["output-log", "verify"]) == 1
 
 
+def test_command_checks_the_ledger_named_on_the_command_line(db, tmp_path, monkeypatch, capsys):
+    _record(db)
+    monkeypatch.setattr(mcs_compliance.mcs_util, "HOME", str(tmp_path / "elsewhere"))
+    named = str(homecare_store.default_path(tmp_path))
+    assert mcs_compliance.main(["output-log", "verify", "--homecare-db", named]) == 0
+    assert '"records": 1' in capsys.readouterr().out
+    assert mcs_compliance.main(["output-log", "verify", "--homecare-db", str(tmp_path / "missing.db")]) == 1
+    assert "ledger_not_found" in capsys.readouterr().out
+
+
 def test_a_site_without_the_ledger_has_nothing_to_check(tmp_path):
     assert mcs_compliance.verify_outputs(tmp_path) == {"ok": True, "records": 0, "state": "no_homecare_ledger"}
     assert not mcs_compliance.verify_outputs(tmp_path, checkpoint=(1, "a" * 64))["ok"]

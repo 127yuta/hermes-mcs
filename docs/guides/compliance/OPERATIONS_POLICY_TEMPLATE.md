@@ -83,6 +83,7 @@ hermes-mcs（以下「本システム」）で保存・整理・通知するに�
 
 在宅台帳を使う場合は、出力記録も同じ日に次で点検する。`records`・`head`・`unchained` を点検記録に書き、
 `unchained` が前回より増えていないことを確かめる。初回は `--checkpoint` を付けない。
+ケアボードを `--homecare-db` で起動している場合は、同じ指定をこのコマンドにも付ける。
 
 ```bash
 "$PY" mcs/ops/mcs_compliance.py output-log verify --checkpoint 【前回の件数】:【前回のhead】
