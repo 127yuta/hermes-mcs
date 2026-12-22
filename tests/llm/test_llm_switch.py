@@ -6,6 +6,9 @@ import plistlib
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+import urllib.error
+
+import bounded_http
 
 SPEC = importlib.util.spec_from_file_location(
     "switch_under_test", Path(__file__).resolve().parents[2] / "mcs/llm/transport/llm_switch.py")
@@ -172,6 +175,89 @@ class SwitchTests(unittest.TestCase):
             with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, body):
                 self.fail()
         self.assertEqual(body["id_slot"], 2)
+
+    def _break_off(self, error, recovering):
+        """One admitted Inkling request that ends with ``error``. ``recovering()`` answers every
+        idle check after the admission one. A clock that only sleeping moves replaces real time."""
+        now, checks, waits = [100.0], [], []
+
+        def idle(model):
+            if not checks:
+                checks.append("admission")
+                return True
+            checks.append(model)
+            return recovering()
+
+        def sleep(seconds):
+            waits.append(seconds)
+            now[0] += seconds
+
+        sw.idle.side_effect = idle
+        with patch.object(sw.time, "monotonic", lambda: now[0]), patch.object(sw.time, "sleep", sleep), \
+                self.assertRaises(type(error)) as raised, sw.wire(sw.ENDPOINT, {"model": "Inkling"}):
+            raise error
+        self.assertIs(raised.exception, error)
+        sw.idle.side_effect = None
+        return checks[1:], waits
+
+    def _assert_lock_released(self):
+        with sw.wire(sw.ENDPOINT, {"model": "Inkling"}) as out:
+            self.assertEqual(out["model"], "Inkling")
+
+    def test_recovery_wait_refuses_other_requests_and_the_switch(self):
+        self.change("inkling")
+        # Recorded, not asserted, inside the check: the wait swallows whatever a check raises.
+        refused = []
+
+        def recovering():
+            for attempt in (lambda: self.change("qwen"), self._assert_lock_released):
+                try:
+                    attempt()
+                except sw.SwitchBusy:
+                    refused.append(True)
+                else:
+                    refused.append(False)
+            return len(refused) > 2
+
+        checks, waits = self._break_off(TimeoutError("synthetic"), recovering)
+        self.assertEqual(checks, ["Inkling"] * 2)
+        self.assertEqual(refused, [True] * 4)
+        self.assertEqual(len(waits), 1)
+        self._assert_lock_released()
+        self.change("qwen")
+
+    def test_recovery_wait_is_bounded_and_keeps_the_original_error(self):
+        self.change("inkling")
+
+        def broken():
+            raise sw.Refused("probe failed")
+
+        for recovering in (lambda: False, broken):
+            with self.subTest(recovering=recovering):
+                checks, waits = self._break_off(ConnectionResetError("synthetic"), recovering)
+                self.assertGreater(len(checks), 1)
+                self.assertGreaterEqual(sum(waits), sw.RECOVERY_WAIT_S)
+                self.assertLess(sum(waits), sw.RECOVERY_WAIT_S + 2 * sw.RECOVERY_POLL_S)
+                self._assert_lock_released()
+
+    def test_unsent_or_answered_requests_do_not_wait(self):
+        self.change("inkling")
+        for error in (ConnectionRefusedError("synthetic"), bounded_http.NotSentTimeout("synthetic"),
+                      urllib.error.URLError(ConnectionRefusedError("synthetic")),
+                      sw.SwitchBusy("synthetic"), ValueError("synthetic")):
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(self._break_off(error, lambda: False), ([], []))
+                self._assert_lock_released()
+
+    def test_qwen_never_checks_for_recovery(self):
+        sw.idle.reset_mock()
+        for root in (sw.ROOT, sw.ROOT / "absent"):
+            with self.subTest(root=root), patch.object(sw, "ROOT", root), \
+                    self.assertRaises(TimeoutError), sw.wire(sw.ENDPOINT, {"model": "Qwen"}):
+                raise TimeoutError("synthetic")
+        with self.assertRaises(TimeoutError), sw.wire("http://localhost:9090/v1", {"model": "Qwen"}):
+            raise TimeoutError("synthetic")
+        sw.idle.assert_not_called()
 
     def test_every_loopback_spelling_is_the_switched_server(self):
         path = "/v1/chat/completions"
