@@ -1488,8 +1488,10 @@ function sheetStamp(patientId, current) {
   return stamp;
 }
 // The same guard as a reconnect re-read, plus an open review: redrawing under it would drop its decision.
+// A later page of the MCS records counts too, as in chatReadingHistory: the redraw would return it to the first.
 const sheetInUse = () => Boolean(hasEditors(document.body) || pageDrafts.size ||
-  document.querySelector('dialog[open], [aria-modal="true"]'));
+  document.querySelector('dialog[open], [aria-modal="true"]') ||
+  [...(hc.page?.querySelectorAll(".brief-item") || [])].some(item => item.dataset.page > 0));
 document.addEventListener?.("visibilitychange", () => {
   if (document.hidden) return;
   const stamp = hc.page?.querySelector(".sheet-stamp");
@@ -1639,11 +1641,13 @@ async function sheetBrief(box, link, current, patientId, pending) {
   for (const section of data.sections) {
     // Later pages come from the same snapshot route, counted from the same last visit.
     const show = (target, view) => target.replaceChildren(renderPanel(unlinked(view), async page => {
+      target.dataset.page = page;
       const next = await readSheetBrief(patientId, link.project_id, section.key, page);
       if (!current() || !target.isConnected) return;
       if (!matches(next) || next.data?.section !== section.key ||
           !data.snapshot?.generation_id || next.data.snapshot?.generation_id !== data.snapshot.generation_id ||
           next.data.panel?.page !== page || !validPanel(next.data.panel)) {
+        delete target.dataset.page;
         target.replaceChildren(readProblem("MCS の記録の続きを確認できませんでした。", null,
           () => current() && openPatientTab(patientId, "sheet")));
         return;
