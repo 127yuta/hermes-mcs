@@ -550,6 +550,17 @@ class VisitMapTest(VisitMapCase):
         stop, = self.plan()["stops"]
         self.assertEqual((stop["visit_ids"], stop["service_seconds"]), ([waiting], 70 * 60))
 
+    def test_completed_resident_without_an_end_adds_its_whole_assumed_time(self):
+        c = records.create(self.db, "patient", {"name": "合成 <患者> 3", "phone": "000"}, actor=self.actor,
+                           registry=self.registry)["patient_id"]
+        self.facility(self.a, self.b, c)
+        for pid, start, end in ((self.a, "10:00", "10:30"), (self.b, "10:10", None)):
+            visits.update(self.db, self.registry, self.visit(pid, "10:00", minutes=30), {
+                "status": "done", "actual_start_time": start, "actual_end_time": end}, actor=self.actor, expected_version=1)
+        self.visit(c, "10:00", minutes=30)
+        stop, = self.plan()["stops"]
+        self.assertEqual(stop["service_seconds"], 90 * 60)
+
     def test_shared_stop_is_not_left_before_the_completed_resident_was_finished(self):
         self.facility(self.a, self.b)
         done, waiting = self.visit(self.a, "10:00", minutes=30), self.visit(self.b, "10:00", minutes=5)

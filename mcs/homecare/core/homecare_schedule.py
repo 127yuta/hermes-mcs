@@ -268,7 +268,7 @@ def stop_companions(db, registry, staff_id, day, stops, *, selected, tolerance, 
     They lengthen that stop instead of blocking its start. Completed work belongs to it only when it began
     within ``tolerance`` minutes of the booking and ends after ``since``, the minute a draft starts from.
     Work past midnight or at another destination stays separate. ``span`` is the recorded (start, end) of
-    completed work, which may overlap another's, and None for a booking."""
+    completed work, which may overlap another's, and None for a booking or work without a recorded end."""
     companions = {}
     for row in _timed_bookings(db, staff_id, day, include_done=True):
         key = stop_key(row, row["facility_id"])
@@ -278,11 +278,13 @@ def stop_companions(db, registry, staff_id, day, stops, *, selected, tolerance, 
         minutes, span = duration(row), None
         estimated = row["planned_minutes"] is None and not row["actual_end_time"]
         if row["actual_start_time"]:
-            span = start, end = _actual_span(row)
+            start, end = _actual_span(row)
             if (row["actual_end_next_day"] or end <= since
                     or abs(start - _minutes_of(row["start_time"])) > tolerance):
                 continue
             minutes = end - start
+            if row["actual_end_time"]:      # an assumed end proves neither an overlap nor when the work was over
+                span = start, end
         companions[row["visit_id"]] = key, minutes, estimated, span
     return companions
 
