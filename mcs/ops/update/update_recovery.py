@@ -682,7 +682,14 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                     except update_migrations.MigrationError as error:
                         return escalate("resume cloud budget migration: " + str(error))
                     if "homecare_backup" not in applying:   # died before the child could: the board starts below
-                        record_homecare_copy(state)
+                        try:
+                            record_homecare_copy(state)
+                        except UpdateError as error:        # never keeps the update, and the collection, unfinished
+                            applying["homecare_backup"] = None
+                            journal_store.save_state(STATE_PATH, state)
+                            _enqueue_notice("[MCS] 中断した更新の復旧は続けていますが、在宅台帳の更新前のコピーを残せませんでした。"
+                                            f"この更新を元に戻すとき、在宅台帳は戻せないことがあります（{str(error)[:120]}）",
+                                            notice_code="recovery_required")
                 _services_reconcile()
                 if not _provider_recovery_ready():
                     return 1

@@ -89,8 +89,8 @@ def bootout_confirmed(label: str, *, paths: ServicePaths) -> bool:
 # drains for minutes) after bootout returns, so wait for "not found" (113) before a
 # bootstrap that would otherwise fail against the dying job. 750 x 5 s outlasts the
 # host's ExitTimeOut (3660 s).
-# "$5" is the update marker: an update that stopped this job meanwhile starts it again itself.
-AWAIT_RELOAD_SCRIPT = ('i=0; while [ -e "$5" ] || launchctl print "$2" >/dev/null 2>&1 || [ $? -ne 113 ]; do '
+# "$5" is the update marker, and waiting for it is not counted: an update that stopped this job meanwhile starts it again itself.
+AWAIT_RELOAD_SCRIPT = ('i=0; while [ -e "$5" ] && i=0 || launchctl print "$2" >/dev/null 2>&1 || [ $? -ne 113 ]; do '
                        'i=$((i+1)); [ "$i" -ge 750 ] && exit 1; sleep 5; done; '
                        'i=0; until launchctl bootstrap "$3" "$4"; do '
                        'i=$((i+1)); [ "$i" -ge 3 ] && exit 1; sleep 1; done')

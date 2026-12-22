@@ -311,6 +311,7 @@ def _restore_homecare(entry: dict, required: bool) -> str:
         if required:
             put_back_homecare()
             raise
+        put_back_homecare()                 # a copy already in place never meets the older program half-restored
         return f"在宅の記録は更新前の状態に戻せませんでした（{str(error)[:120]}）"
 
 

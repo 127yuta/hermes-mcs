@@ -43,7 +43,10 @@ def copy_for(prev) -> dict | None:
     """``take_copy`` for an update whose own copy was never recorded. None also when the ledger
     has moved past what the code at ``prev`` reads: that is no copy from before the update."""
     copy = take_copy()
-    return copy if copy is None or copy_error(copy, prev) is None else None
+    if copy is not None and copy_error(copy, prev) is not None:
+        local_backup.discard_homecare_preupdate(copy["path"])
+        return None
+    return copy
 
 
 def _static(path) -> sqlite3.Connection:
@@ -126,6 +129,8 @@ def plan_restore(entry: dict) -> dict:
         unusable = copy_error(entry.get("homecare_backup"), entry["prev_sha"])
         if unusable is None:
             try:
+                if local_backup.missing_homecare_files(str(_ledger())):
+                    return {"needed": True, "error": f"homecare_backup_files_failed: {error}", "lost": None}
                 return {"needed": True, "error": None,
                         "lost": local_backup.homecare_entries_since(entry["homecare_backup"]["path"], str(_ledger()))}
             except (sqlite3.Error, OSError):

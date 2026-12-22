@@ -1402,6 +1402,19 @@ def set_aside_homecare(db_path: str) -> str:
     return _homecare_copy_with_files(db_path, "homecare-rollback", None)
 
 
+def missing_homecare_files(db_path: str) -> int:
+    """How many content files of the ledger's live rows neither store holds at their size: set_aside_homecare
+    would refuse. Contents are proven only when they are copied."""
+    def held(store, sha, size):
+        try:
+            found = os.lstat(os.path.join(store, sha))
+        except OSError:
+            return False
+        return stat.S_ISREG(found.st_mode) and found.st_size == size
+    return sum(not (held(HOMECARE_FILES_DIR, sha, size) or held(FILES_BACKUP_DIR, sha, size))
+               for sha, size in set(homecare_file_rows(Path(db_path), active_only=True)))
+
+
 def restore_homecare_files(copy: str) -> int:
     """Return the content files ``copy`` names to the live store when they are gone; how many could not be found."""
     missing = 0

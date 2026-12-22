@@ -467,3 +467,57 @@ def test_the_care_board_waits_while_an_unknown_program_is_checked_out(interrupte
     _git(interrupted.repo, "commit", "-qm", "somebody else's version")
     assert update_homecare.return_unfinished()
     assert not update_homecare.newer_program_runs(interrupted.state()["applying"])
+
+
+def _staff(path, *rows):
+    with closing(homecare_store.connect(path, NEW)) as db, homecare_store.transaction(db):
+        db.executemany("INSERT INTO staff(staff_id,name,active,admin,tailscale_login,created_at,updated_at)"
+                       " VALUES(?,'合成',?,?,?,1,1)", rows)
+
+
+def _roles(path):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT staff_id,active,admin,tailscale_login FROM staff ORDER BY staff_id").fetchall()
+
+
+def test_staff_who_left_or_lost_a_role_since_the_update_do_not_get_it_back(tmp_path):
+    newer, older = tmp_path / "newer.db", tmp_path / "older.db"
+    before = [(1, 1, 1, "a@example.invalid"), (2, 1, 1, "b@example.invalid"), (3, 1, 0, "c@example.invalid")]
+    after = [(1, 1, 1, "b@example.invalid"), (2, 1, 0, "a@example.invalid"), (3, 0, 0, None), (4, 1, 0, "c@example.invalid")]
+    _staff(older, *before)
+    _staff(newer, *after)
+    last = local_backup.last_homecare_entry(str(older))
+    update_homecare._carry_access_ends(str(older), str(newer))
+    assert _roles(older) == after[:3]                       # the one who joined since is an entry, and is lost
+    assert local_backup.last_homecare_entry(str(older)) == last     # the copy still counts as untouched
+
+
+def test_a_copy_that_would_leave_no_administrator_is_not_used(tmp_path):
+    newer, older = tmp_path / "newer.db", tmp_path / "older.db"
+    _staff(older, (1, 1, 1, None))
+    _staff(newer, (1, 1, 0, None), (2, 1, 1, None))
+    with pytest.raises(RuntimeError, match="homecare_no_administrator_left"):
+        update_homecare._carry_access_ends(str(older), str(newer))
+    assert _roles(older) == [(1, 1, 1, None)]
+
+
+def test_a_resumed_update_finishes_without_a_copy_it_cannot_take(world, updater, monkeypatch):
+    def full():
+        raise local_backup.MaintenanceError("backup_disk_low")
+    monkeypatch.setattr(local_backup, "preupdate_homecare_backup", full)
+    updater.journal_store.save_state(updater.STATE_PATH, {
+        **updater.journal_store.default_state(), "stages": [{"stage": "post_merge", "at": 1.0}],
+        "applying": {"tag": "v1.1.0", "sha": world.head, "prev_sha": world.prev, "at": 1.0}})
+    patch_updater(monkeypatch, "_postcheck", lambda *_a: [])
+    assert updater.recover_interrupted() == 0
+    assert world.state()["applied"][-1]["homecare_backup"] is None and world.state()["applying"] is None
+    assert any("在宅台帳の更新前のコピーを残せませんでした" in text for text in world.notices)
+
+
+def test_a_missing_attachment_refuses_the_rollback_before_anything_stops(world, monkeypatch):
+    monkeypatch.setattr(local_backup, "homecare_file_rows", lambda *_a, **_k: [("0" * 64, 3)])
+    assert update_homecare.plan_restore(world.entry)["error"].startswith("homecare_backup_files_failed")
+    store = world.data / "homecare_files"
+    store.mkdir(mode=0o700)
+    (store / ("0" * 64)).write_bytes(b"abc")
+    assert update_homecare.plan_restore(world.entry)["error"] is None
