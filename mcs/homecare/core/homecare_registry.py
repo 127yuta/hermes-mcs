@@ -33,17 +33,19 @@ def read(handler, *, actor="none", subject):
             "subject": subject}
 
 
-def write(handler, *, actor="required", transactional=True, idempotent=False):
+def write(handler, *, actor="required", transactional=True, idempotent=False, level="nonclinical_write"):
     """One write op's entry: the handler takes ``(db, body, op, ctx)``.
 
     ``transactional`` records that the op's writes happen inside one transaction (the handler or its
     domain functions open it; the dispatcher opens one only to keep a restricted launch's scope check
     and the write atomic). An op that does file or network work outside its transaction is marked False,
     so the dispatcher never holds the write lock across that work. ``idempotent`` records that repeating
-    the same request cannot double-apply.
+    the same request cannot double-apply. ``level`` is what a launch without a sign-in must be allowed to run
+    the op (#452). A qualified confirmation is checked where it happens; a change to a confirmed record that asks
+    for no qualification declares ``clinical_confirm`` here.
     """
     return {"handler": handler, "actor": actor, "transactional": transactional,
-            "idempotent": idempotent, "kind": "write"}
+            "idempotent": idempotent, "kind": "write", "level": level}
 
 
 def context(**values):
