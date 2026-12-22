@@ -33,3 +33,17 @@ def test_zero_byte_ledger_is_not_adopted(monkeypatch, tmp_path):
     errors = update_execution._postcheck({}, "x")
     assert "ledger_invalid" in errors
     assert target.stat().st_size == size_before == 0
+
+
+def test_a_held_admission_epoch_does_not_fail_an_update(monkeypatch, tmp_path):
+    import environment_diagnostics
+    held = sorted(environment_diagnostics.ADMISSION_HELD_ERRORS)
+    monkeypatch.setattr(update_execution, "LEDGER", str(tmp_path / "missing.db"))
+    monkeypatch.setattr(update_execution, "_head_sha", lambda: "x")
+    monkeypatch.setattr(update_execution, "_tree_clean", lambda: True)
+    monkeypatch.setattr(update_execution, "_check_environment",
+                        lambda cfg: ([*held, "synthetic defect"], []))
+    monkeypatch.setattr(update_execution, "_agent_pid", lambda label: 1)
+    monkeypatch.setattr("mcs_util.load_config", lambda: {})
+    errors = update_execution._postcheck({}, "x")
+    assert [e for e in errors if e.startswith("new_env_error")] == ["new_env_error: synthetic defect"]

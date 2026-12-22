@@ -249,3 +249,76 @@ def test_a_table_rejects_an_unknown_kind_or_rule_or_a_reasonless_exemption():
 
 def test_projection_and_child_tables_need_no_audit_policy():
     assert Table(PROJECTION).audit == "" and Table(CHILD).audit == ""
+
+
+# The audit policy strings name real audit ops: a declared ``audited as <family>`` must be backed
+# by at least one audit() call in the module's own code, so the registry cannot drift stale again.
+
+def _audit_ops_in_homecare():
+    """Audit op names written anywhere under mcs/homecare: literal ops, same-file constant
+    references, and the constant prefix of f-string ops like ``f"visit_round.{status}"``."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "mcs" / "homecare"
+    ops = set()
+    prefixes = set()
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        constants = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                    and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                constants[node.targets[0].id] = node.value.value
+
+        def resolve(node):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                ops.add(node.value)
+            elif isinstance(node, ast.Name) and node.id in constants:
+                ops.add(constants[node.id])
+            elif isinstance(node, ast.JoinedStr) and node.values and isinstance(node.values[0], ast.Constant) \
+                    and isinstance(node.values[0].value, str) and node.values[0].value:
+                prefixes.add(node.values[0].value)
+            elif isinstance(node, ast.IfExp):
+                resolve(node.body)
+                resolve(node.orelse)
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else "")
+            if name == "audit" and len(node.args) >= 3:
+                resolve(node.args[2])
+    return ops, prefixes
+
+
+def _audit_op_evidence():
+    ops, prefixes = _audit_ops_in_homecare()
+
+    def covered(family):
+        if family.endswith(".*"):
+            stem = family[:-1]
+            return any(op.startswith(stem) for op in ops) or any(pre.startswith(stem) for pre in prefixes)
+        return family in ops
+
+    return covered
+
+
+def test_declared_audit_families_are_backed_by_real_audit_calls():
+    import re
+
+    import homecare_tables
+    import pharmacy_tables
+
+    pattern = re.compile(r"^audited as ([a-z0-9_\-]+(?:\.[a-z0-9_\-]+)*(?:\.\*)?)(?=\s|$)")
+    covered = _audit_op_evidence()
+    problems = []
+    for source, tables in (("homecare_tables", homecare_tables.TABLES), ("pharmacy_tables", pharmacy_tables.TABLES)):
+        for name, table in sorted(tables.items()):
+            if table.kind != MUTABLE_ROOT:
+                continue
+            match = pattern.match(table.audit)
+            if match and not covered(match.group(1)):
+                problems.append(f"{source}: {name} declares {match.group(1)!r} but no such audit op exists")
+    assert problems == []

@@ -289,6 +289,35 @@ def test_total_difference_survives_six_significant_digits():
     assert copying._line_text({**line, "total_quantity": 10.0}).endswith("10g")
 
 
+@pytest.mark.parametrize("quantity, shown", [
+    (123456.5, "123456.5"), (1234567, "1234567"), (1234567.0, "1234567"), (998999999.99001, "998999999.99001"),
+    (0.00001, "0.00001"), (1.5e-10, "0.00000000015"), (3, "3"), (0, "0"), (2.50, "2.5"), (10.0, "10"),
+])
+def test_copied_quantity_reads_as_the_number_that_was_entered(quantity, shown):
+    """#1131: neither six significant digits nor an exponent may change the copied amount."""
+    assert copying._quantity(quantity, "g") == f"{shown}g"
+
+
+@pytest.mark.parametrize("amount, times, total", [
+    ("999999.99999", 999, "998999999.99001"),  # the largest dose and count the entry accepts
+    ("123456.5", 3, "370369.5"), ("0.00001", 3, "0.00003"),
+])
+def test_the_largest_and_smallest_entered_totals_are_copied_exactly(db, amount, times, total):
+    actor = _staff(db)
+    made = _rx(db, _patient(db, actor), actor, lines=[rx_line("合成頓用薬", form="2", amount=amount,
+                                                                usage="合成疼痛時", times=times)])
+    assert f"{times}回分（{total}錠）" in copying.full_text(made)
+
+
+@pytest.mark.parametrize("amount", ["1234567", "0.000001"])
+def test_a_dose_beyond_the_entry_digits_is_refused_before_any_copy(db, amount):
+    actor = _staff(db)
+    with pytest.raises(records.InvalidFields) as exc:
+        _rx(db, _patient(db, actor), actor, lines=[rx_line("合成頓用薬", form="2", amount=amount,
+                                                          usage="合成疼痛時", times=2)])
+    assert "lines.1.dosage.amount" in exc.value.fields
+
+
 def test_reordered_identical_lines_are_no_difference(db):
     actor = _staff(db)
     patient = _patient(db, actor)

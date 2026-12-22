@@ -52,6 +52,7 @@ def test_extracted_shared_contracts_do_not_reintroduce_forbidden_imports():
         ROOT / 'mcs/ops/diagnostics/attachment_audit.py': 'mcs_repair',
         ROOT / 'mcs/semantic/eval/semantic_snapshot_blind.py': 'semantic_snapshot',
         ROOT / 'mcs/llm/cloud_backlog_codes.py': 'patient_context_schedule',
+        ROOT / 'mcs/homecare/core/homecare_visits.py': 'homecare_absences',
     }
     for path, forbidden in pairs.items():
         tree = ast.parse(path.read_text())

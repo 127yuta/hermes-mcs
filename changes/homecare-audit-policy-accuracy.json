@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "在宅台帳の構成契約が示す監査の記述を実装に合わせる",
+  "summary": "動作は変わりません。台帳の構成契約に書かれた監査の説明が実装とずれていたため、実際の監査操作に合わせて訂正し、説明と実装のずれを検査する試験を加えました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "監査の記録が既にあった表（連携先の担当者・患者と連携先の結びつき・患者の希望・事業所の設定・処方元の統合・枚数の例外・訪問記録）の説明を、実際の監査操作に合わせました。",
+    "巡回（round.*→visit_round.*）・事業所内の連絡（message.*→tenant_message.*）・作業（task.*→tenant_task.*）・処方（prescription.*→pharmacy.prescription.*）・給付（coverage.*→pharmacy.coverage.*）の説明を実際の操作名に訂正しました。",
+    "端末の状態は audit_events ではなく追記専用の staff_device_events で追っていることを明記しました。",
+    "構成契約の監査の説明が audited as で始まるとき、対応する監査操作がコード内に存在することを確かめる試験を追加しました。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_tables.py",
+    "mcs/homecare/pharmacy/pharmacy_tables.py",
+    "tests/homecare/test_homecare_schema_contract.py"
+  ]
+}

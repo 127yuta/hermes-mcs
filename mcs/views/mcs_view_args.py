@@ -27,6 +27,7 @@ _CONTROLS = {
     "card_part_tracking_ack": "長さ制限で拒否された過去の送信の確認を記録します",
     "attachment_identity_confirm": "保留中の添付の同一性を確認した記録を残します",
     "patient_notify_level_set": "患者ごとの通知レベルの変更を依頼します",
+    "patient_context_recheck": "患者1人の患者コンテキストの解析保留を解き、再確認を依頼します。結果は消しません",
 }
 _REQUESTS = {
     "list": "依頼を一覧で確認します", "show": "指定した依頼を確認します",
@@ -191,4 +192,7 @@ def build_parser(description):
             sub.add_argument("--command-id", required=True, help="申請時のコマンドID")
             sub.add_argument("--payload-hash", required=kind == "receipt", help="申請した内容を照合するハッシュ値")
     _recovery_queries(subs)
+    title = "患者1人の解析保留を解く前に、対象の件数と種類を確認します。変更はしません"
+    plan = subs.add_parser("patient_context_recheck_plan", help=title, description=title)
+    plan.add_argument("--project", type=int, required=True, help="対象のMCSプロジェクトID")
     return parser

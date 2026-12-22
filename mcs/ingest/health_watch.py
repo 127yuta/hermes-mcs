@@ -1595,6 +1595,14 @@ def _watch(args, cfg, *, config_blocked: bool = False) -> int:
         except Exception:
             report["auto_repair"] = {"enabled": False, "actions": [],
                                      "reason": "repair_error"}
+        try:
+            # health_watch.lock makes this pass the only opener of the admission epoch
+            from llm_admission_opener import run as reopen_admission
+            admission = reopen_admission(cfg)
+            if admission is not None:
+                report["llm_admission"] = admission
+        except Exception:
+            report["llm_admission"] = {"state": "unknown", "reason": "opener_error"}
     if "auto_recovery" in report or "auto_repair" in report:
         if not _publish_json(os.path.join(args.home, STATUS_REL), report):
             report["delivery_error"] = "status_persist_failed"

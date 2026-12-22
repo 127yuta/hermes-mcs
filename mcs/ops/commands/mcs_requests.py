@@ -312,7 +312,8 @@ def apply_command(ledger, req, *, cfg=None, data_dir=None):
                                    filesystem_changes=filesystem_changes,
                                    **({"cfg": cfg, "data_dir": data_dir}
                                       if req["cmd"] in ("ops.mcs_reaction", "ops.mcs_reaction_local",
-                                                        "ops.retry", "ops.extract_feedback") else {}))
+                                                        "ops.retry", "ops.extract_feedback",
+                                                        "ops.patient_context_recheck") else {}))
         elif not error:
             error, rid, before, after = _apply_request_tx(
                 db, req, pid, now)

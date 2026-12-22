@@ -714,6 +714,11 @@ def _v_patient_context_reset(req, base):
     return validate_operation(req, base)
 
 
+def _v_patient_context_recheck(req, base):
+    from patient_context_recheck import validate_operation
+    return validate_operation(req, base)
+
+
 def _v_drug_alias(req, base):
     from drug_alias import validate_operation
     return validate_operation(req, base)
@@ -742,6 +747,7 @@ _OPS_VALIDATORS = {
     "ops.cloud_resume": _v_cloud_control,
     "ops.cloud_local_rebuild_approve": _v_local_rebuild,
     "ops.patient_context_reset": _v_patient_context_reset,
+    "ops.patient_context_recheck": _v_patient_context_recheck,
     "ops.slack_setup_discard": _v_slack_setup_discard,
     "ops.provider_pending_finalize": _v_provider_pending_finalize,
     "ops.jev_model_set": _v_jev_model,

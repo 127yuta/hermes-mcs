@@ -1,0 +1,546 @@
+#!/usr/bin/env python3
+"""Gate the implicit global contract between the care-board scripts.
+
+The files in mcs/views/local_chat/ have no import/export: they share one global
+scope and depend on their load order. ci/local_chat_scripts.json records, in load
+order, what each script provides and which symbols of which other script it needs.
+
+  python3 ci/local_chat_script_manifest.py           # check (exit 1 on a violation)
+  python3 ci/local_chat_script_manifest.py --write   # record the current scripts
+
+The check fails on: a script missing from the manifest, the server's allowlist or
+index.html, or in a different order; a cross-file reference the manifest does not
+declare; a global defined by two scripts; a load-time reference to a later script;
+and a free name that neither a script nor the declared browser environment has.
+Entries that merely became unnecessary, and new globals no other script uses, are
+printed as notices: --write brings the manifest up to date.
+
+This is a tokenizer with bracket-based scopes, not a JavaScript parser. Known
+limits: names reached through strings, eval or computed access are invisible;
+object properties are not checked; and code inside any function counts as running
+after load, even when a top-level statement calls that function immediately.
+Standard library only, offline; the scripts are read, never executed.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import bisect
+import json
+import re
+import sys
+from collections import namedtuple
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+VIEWS = "mcs/views/local_chat"
+ASSETS = "mcs/ops/local_chat/local_chat_assets.py"
+MANIFEST = "ci/local_chat_scripts.json"
+
+Token = namedtuple("Token", "kind text line")
+Script = namedtuple("Script", "provides duplicates references load_references")
+
+_IDENT = re.compile(r"[^\W\d][\w$]*|\$[\w$]*")
+_NUMBER = re.compile(r"0[xXbBoO][\da-fA-F_]+n?|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d+)?n?")
+_PUNCT = re.compile(r"\.\.\.|=>|\?\.(?!\d)|\?\?=?|&&=?|\|\|=?|[=!]==?|\*\*=?|\+\+|--|<<=?|>>>?=?"
+                    r"|[-+*/%&|^<>]=|[-+*/%&|^<>=!~?:;,.(){}\[\]#@]")
+_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/[a-z]*")
+_KEYWORDS = frozenset(
+    "await async break case catch class const continue debugger default delete do else export extends false finally "
+    "for function if import in instanceof let new null of return static super switch this throw true try typeof var "
+    "void while with yield arguments undefined NaN Infinity".split())
+# After these words a "/" starts a regular expression, not a division.
+_OPERAND_NEXT = frozenset("return typeof case in of delete void throw new else do instanceof await yield".split())
+_PAREN_HEADS = frozenset("if for while switch with catch".split())
+_OPEN = {"(": ")", "[": "]", "{": "}"}
+_GLOBAL_OBJECTS = frozenset({"window", "globalThis", "self"})
+
+
+class ScanError(ValueError):
+    """The scanner cannot read this script reliably, so the check must fail."""
+
+
+def tokenize(source: str) -> list[Token]:
+    """Tokens without comments; template text is one token and its ${} parts are code."""
+    tokens: list[Token] = []
+    starts = [0] + [m.end() for m in re.finditer("\n", source)]
+    parens: list[bool] = []       # per open "(": is it the head of if/for/while?
+    braces: list[bool] = []       # per open "{": is it a template's "${"?
+    after_head = False            # the last ")" closed such a head
+    pos = 0
+
+    def add(kind, text, at):
+        tokens.append(Token(kind, text, bisect.bisect_right(starts, at)))
+
+    def template(at):
+        """Consume template text from `at`; return the position after it."""
+        i = at
+        while i < len(source):
+            if source[i] == "\\":
+                i += 2
+            elif source[i] == "`":
+                add("string", "`", at)
+                return i + 1
+            elif source.startswith("${", i):
+                add("string", "`", at)
+                # An operator keeps the parts one expression for the scope rules.
+                add("punct", "+", i)
+                add("punct", "(", i)
+                braces.append(True)
+                return i + 2
+            else:
+                i += 1
+        raise ScanError(f"line {bisect.bisect_right(starts, at)}: unterminated template")
+
+    while pos < len(source):
+        char = source[pos]
+        if char.isspace() or char == "\ufeff":
+            pos += 1
+            continue
+        if source.startswith("//", pos):
+            end = source.find("\n", pos)
+            pos = len(source) if end < 0 else end
+            continue
+        if source.startswith("/*", pos):
+            end = source.find("*/", pos + 2)
+            if end < 0:
+                raise ScanError("unterminated comment")
+            pos = end + 2
+            continue
+        if char in "'\"":
+            end = pos + 1
+            while end < len(source) and source[end] != char and source[end] != "\n":
+                end += 2 if source[end] == "\\" else 1
+            if end >= len(source) or source[end] != char:
+                raise ScanError(f"line {bisect.bisect_right(starts, pos)}: unterminated string")
+            add("string", source[pos:end + 1], pos)
+            pos = end + 1
+            continue
+        if char == "`":
+            pos = template(pos + 1)
+            continue
+        last = tokens[-1] if tokens else None
+        if char == "/":
+            operand = last is None or (
+                last.kind == "ident" and last.text in _OPERAND_NEXT
+                or last.kind == "punct" and last.text not in (")", "]", "}", "++", "--")
+                or last.text == ")" and after_head)
+            match = _REGEX.match(source, pos) if operand else None
+            if operand and not match:
+                raise ScanError(f"line {bisect.bisect_right(starts, pos)}: unreadable regular expression")
+            if match:
+                add("string", match.group(), pos)
+                pos = match.end()
+                continue
+        match = _IDENT.match(source, pos)
+        if match:
+            add("ident", match.group(), pos)
+            pos = match.end()
+            continue
+        if char.isdigit() or char == "." and source[pos + 1:pos + 2].isdigit():
+            match = _NUMBER.match(source, pos)
+            add("number", match.group(), pos)
+            pos = match.end()
+            continue
+        match = _PUNCT.match(source, pos)
+        if not match:
+            raise ScanError(f"line {bisect.bisect_right(starts, pos)}: unexpected character {char!r}")
+        text = match.group()
+        if text == "(":
+            parens.append(last is not None and last.kind == "ident" and last.text in _PAREN_HEADS)
+        elif text == ")":
+            after_head = bool(parens) and parens.pop()
+        elif text == "{":
+            braces.append(False)
+        elif text == "}" and braces and braces.pop():
+            add("punct", ")", pos)
+            add("punct", "+", pos)
+            pos = template(pos + 1)
+            continue
+        add("punct", text, pos)
+        pos = match.end()
+    return tokens
+
+
+class _Scan:
+    """Declarations and references of one script, with block and function scopes."""
+
+    def __init__(self, source):
+        self.tokens = tokenize(source)
+        self.close, self.parent = self._brackets()
+        self.open = {end: start for start, end in self.close.items()}
+        self.blocks = []       # (start, end, names, is_function): names visible in tokens[start:end]
+        self.functions = []    # (start, end): token ranges that do not run while loading
+        self.declared = set()  # token indexes that are binding names, not references
+        self.globals = {}
+        self.duplicates = set()
+        self._functions()
+        self._declarations()
+
+    def text(self, i):
+        return self.tokens[i].text if 0 <= i < len(self.tokens) and self.tokens[i].kind != "string" else ""
+
+    def is_name(self, i):
+        return (0 <= i < len(self.tokens) and self.tokens[i].kind == "ident"
+                and self.tokens[i].text not in _KEYWORDS)
+
+    def _brackets(self):
+        close, parent, stack = {}, [], []
+        for i, token in enumerate(self.tokens):
+            if token.kind == "punct" and token.text in ")]}":
+                if not stack or _OPEN[self.tokens[stack[-1]].text] != token.text:
+                    raise ScanError(f"line {token.line}: unbalanced {token.text!r}")
+                close[stack.pop()] = i
+            parent.append(stack[-1] if stack else None)
+            if token.kind == "punct" and token.text in _OPEN:
+                stack.append(i)
+        if stack:
+            raise ScanError(f"line {self.tokens[stack[-1]].line}: unclosed bracket")
+        return close, parent
+
+    def _expression_end(self, i, stops=(",", ";")):
+        """Index after the expression starting at i (stops at an outer bracket or separator)."""
+        ternaries = 0
+        while i < len(self.tokens):
+            text = self.text(i)
+            if text in _OPEN:
+                i = self.close[i] + 1
+                continue
+            if text in (")", "]", "}") or text in stops:
+                return i
+            if text == "?":
+                ternaries += 1
+            elif text == ":":
+                if not ternaries:
+                    return i
+                ternaries -= 1
+            i += 1
+        return i
+
+    def _statement_end(self, i):
+        """Index after the statement starting at i."""
+        text = self.text(i)
+        if text == "{":
+            return self.close[i] + 1
+        if text in ("if", "for", "while", "with", "switch"):
+            head = i + 1 + (self.text(i + 1) == "await")
+            end = self._statement_end(self.close[head] + 1)
+            while text == "if" and self.text(end) == "else":
+                end = self._statement_end(end + 1)
+            return end
+        if text == "try":
+            end = self._statement_end(i + 1)
+            while self.text(end) in ("catch", "finally"):
+                end += 1
+                if self.text(end) == "(":
+                    end = self.close[end] + 1
+                end = self._statement_end(end)
+            return end
+        return self._expression_end(i, stops=(";",)) + 1
+
+    def _pattern(self, i, names):
+        """Collect the names bound by the pattern at i; return the index after it."""
+        if self.text(i) == "...":
+            i += 1
+        text = self.text(i)
+        if text not in ("{", "["):
+            if self.is_name(i):
+                names.append(i)
+            return i + 1
+        end, item = self.close[i], i + 1
+        while item < end:
+            if self.text(item) == ",":
+                item += 1
+                continue
+            if text == "{" and self.text(item) != "...":
+                key_end = self.close[item] + 1 if self.text(item) == "[" else item + 1
+                if self.text(key_end) == ":":
+                    item = key_end + 1
+            item = self._pattern(item, names)
+            if self.text(item) == "=":
+                item = self._expression_end(item + 1)
+            if item < end and self.text(item) != ",":
+                raise ScanError(f"line {self.tokens[item].line}: unreadable binding pattern")
+        return end + 1
+
+    def _bind(self, start, end, indexes, function=False):
+        self.blocks.append((start, end, {self.tokens[i].text for i in indexes}, function))
+        self.declared.update(indexes)
+
+    def _parameters(self, opening):
+        names, i, end = [], opening + 1, self.close[opening]
+        while i < end:
+            i = self._pattern(i, names)
+            if self.text(i) == "=":
+                i = self._expression_end(i + 1)
+            if i < end and self.text(i) != ",":
+                raise ScanError(f"line {self.tokens[i].line}: unreadable parameter list")
+            i += 1
+        return names
+
+    def _functions(self):
+        for i in range(len(self.tokens)):
+            text = self.text(i)
+            if text == "=>":
+                if self.text(i - 1) == ")":
+                    start = self.open[i - 1]
+                    names = self._parameters(start)
+                else:
+                    start, names = i - 1, [i - 1]
+                body = i + 1
+                end = self.close[body] + 1 if self.text(body) == "{" else self._expression_end(body)
+            elif text == "{" and self.text(i - 1) == ")":
+                start = self.open[i - 1]
+                if self.text(start - 1) in _PAREN_HEADS or self.text(start - 1) == "await":
+                    if self.text(start - 1) == "catch":
+                        self._bind(start, self.close[i] + 1, self._parameters(start))
+                    continue
+                names, end = self._parameters(start), self.close[i] + 1
+                name = start - 1
+                before = name - 1
+                if self.text(before) == "*":
+                    before -= 1
+                if self.text(name) in ("function", "*"):
+                    pass                              # anonymous function
+                elif self.text(before) == "function":
+                    statement = before - (self.text(before - 1) == "async")
+                    if self._starts_statement(statement):
+                        self.declared.add(name)       # bound in the enclosing scope below
+                    else:
+                        self._bind(name, end, [name])
+                else:
+                    self.declared.add(name)           # method: a property, not a binding
+            else:
+                continue
+            self._bind(start, end, names, True)
+            self.functions.append((start, end))
+
+    def _starts_statement(self, i):
+        return i == 0 or self.text(i - 1) in ("{", "}", ";", ")", "else") or (
+            self.text(i - 1) == ":" or self.tokens[i - 1].kind == "string" and i == 1)
+
+    def _declarations(self):
+        for i in range(len(self.tokens)):
+            text = self.text(i)
+            if self.text(i - 1) in (".", "?.") or self.text(i + 1) == ":":
+                continue
+            if text in ("const", "let", "var"):
+                names, item = [], i + 1
+                while True:
+                    item = self._pattern(item, names)
+                    if self.text(item) == "=":
+                        item = self._expression_end(item + 1)
+                    if self.text(item) != ",":
+                        break
+                    item += 1
+                self._declare(i, names, text == "var")
+            elif text == "function":
+                name = i + 1 + (self.text(i + 1) == "*")
+                if name in self.declared and self.is_name(name) and self._starts_statement(
+                        i - (self.text(i - 1) == "async")):
+                    self._declare(i, [name])
+            elif text == "class" and self.is_name(i + 1):
+                self._declare(i, [i + 1])
+
+    def _declare(self, i, names, var=False):
+        block = self.parent[i]
+        if var:
+            for start, end, _, is_function in sorted(self.blocks, reverse=True, key=lambda b: b[0]):
+                if is_function and start <= i < end:
+                    self._bind(start, end, names)
+                    return
+            block = None
+        if block is None:
+            self.declared.update(names)
+            for name in names:
+                text = self.tokens[name].text
+                if text in self.globals and not var:
+                    self.duplicates.add(text)
+                self.globals.setdefault(text, self.tokens[name].line)
+        elif self.text(block) == "(":                 # for (const x of rows) body
+            self._bind(block, self._statement_end(self.close[block] + 1), names)
+        else:
+            self._bind(block, self.close[block] + 1, names)
+
+    def _is_reference(self, i):
+        if not self.is_name(i) or i in self.declared:
+            return False
+        before, after = self.text(i - 1), self.text(i + 1)
+        if self.text(i) in ("get", "set", "static") and self.is_name(i + 1):
+            return False                              # accessor keyword
+        if before in (".", "?."):
+            return self.text(i - 2) in _GLOBAL_OBJECTS and self.text(i - 3) not in (".", "?.")
+        if after == ":" and before in ("{", ",", ";", "}"):
+            opening = self.parent[i]
+            return not (opening is None or self.text(opening) == "{")   # property key or label
+        return before not in ("break", "continue", "#")
+
+    def result(self):
+        visible = {}
+        for start, end, names, _ in self.blocks:
+            for name in names:
+                visible.setdefault(name, []).append((start, end))
+        deferred = bytearray(len(self.tokens))
+        for start, end in self.functions:
+            deferred[start:end] = b"\1" * (end - start)
+        references, load = {}, {}
+        for i, token in enumerate(self.tokens):
+            if not self._is_reference(i):
+                continue
+            through_global = self.text(i - 1) in (".", "?.")
+            if through_global and self.text(i + 1) == "=":
+                self.globals.setdefault(token.text, token.line)      # window.name = ...
+                continue
+            if not through_global and (token.text in self.globals or any(
+                    start <= i < end for start, end in visible.get(token.text, ()))):
+                continue
+            key = (token.text, through_global)
+            references.setdefault(key, token.line)
+            if not deferred[i] and self.text(i - 1) != "typeof":
+                load.setdefault(token.text, token.line)
+        return Script(self.globals, self.duplicates, references, load)
+
+
+def scan(source: str) -> Script:
+    return _Scan(source).result()
+
+
+def server_order(root: Path) -> list[str]:
+    """The _SCRIPTS literal of the asset server, read without importing it."""
+    for node in ast.parse((root / ASSETS).read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "_SCRIPTS" for t in node.targets):
+            return list(ast.literal_eval(node.value))
+    raise ScanError(f"{ASSETS}: no _SCRIPTS literal")
+
+
+def page_order(root: Path) -> list[str]:
+    page = (root / VIEWS / "index.html").read_text(encoding="utf-8")
+    return re.findall(r'<script src="([^"]+)" defer></script>', page)
+
+
+def inventory(root: Path):
+    """(manifest for the current scripts, violations no manifest can declare away)."""
+    order, errors = server_order(root), []
+    files = {path.name for path in (root / VIEWS).glob("*.js")}
+    for name in sorted(files - set(order)):
+        errors.append(f"{name}: not in _SCRIPTS of {ASSETS}")
+    for name in sorted(set(order) - files):
+        errors.append(f"{name}: in _SCRIPTS but the file is gone")
+    if page_order(root) != order:
+        errors.append(f"index.html and _SCRIPTS of {ASSETS} load different scripts or orders")
+    scripts = {}
+    for name in order:
+        if name in files:
+            try:
+                scripts[name] = scan((root / VIEWS / name).read_text(encoding="utf-8"))
+            except ScanError as error:
+                errors.append(f"{name}: cannot analyze: {error}")
+    owner = {}
+    for name, script in scripts.items():
+        for symbol in sorted(script.duplicates):
+            errors.append(f"{name}: global {symbol} is declared twice")
+        for symbol, line in script.provides.items():
+            if symbol in owner:
+                errors.append(f"{name}:{line}: global {symbol} is already defined by {owner[symbol]}")
+            owner.setdefault(symbol, name)
+    rows, environment, position = [], set(), {name: i for i, name in enumerate(order)}
+    for name, script in scripts.items():
+        needs = {}
+        for symbol, through_global in script.references:
+            if symbol in owner:
+                if owner[symbol] != name:
+                    needs.setdefault(owner[symbol], set()).add(symbol)
+            elif not through_global:
+                environment.add(symbol)
+        at_load = {}
+        for symbol, line in script.load_references.items():
+            provider = owner.get(symbol, name)
+            if provider != name:
+                at_load.setdefault(provider, set()).add(symbol)
+                if position[provider] > position[name]:
+                    errors.append(f"{name}:{line}: uses {symbol} while loading, but {provider} loads later")
+        rows.append({"name": name, "provides": sorted(script.provides),
+                     "needs": _ordered(needs, position), "needs_at_load": _ordered(at_load, position)})
+    return {"environment": sorted(environment), "scripts": rows}, errors, scripts
+
+
+def _ordered(needs, position):
+    return {name: sorted(needs[name]) for name in sorted(needs, key=position.get)}
+
+
+def compare(recorded: dict, current: dict, scripts: dict):
+    """(violations, notices) of the current scripts against the recorded manifest."""
+    errors, notices = [], []
+    old = {row["name"]: row for row in recorded["scripts"]}
+    new = {row["name"]: row for row in current["scripts"]}
+    for name in new.keys() - old.keys():
+        errors.append(f"{name}: not in the manifest")
+    for name in old.keys() - new.keys():
+        errors.append(f"{name}: in the manifest but not loaded")
+    if len(old) != len(recorded["scripts"]):
+        errors.append("the manifest lists a script twice")
+    if old.keys() == new.keys() and list(old) != list(new):
+        errors.append("the manifest order differs from the load order")
+    known = set(recorded["environment"])
+    for name, script in scripts.items():
+        for (symbol, _), line in script.references.items():
+            if symbol in current["environment"] and symbol not in known:
+                errors.append(f"{name}:{line}: {symbol} is defined by no script and is not a declared browser name")
+    for symbol in sorted(known - set(current["environment"])):
+        notices.append(f"environment name {symbol} is no longer used")
+    for name in [name for name in new if name in old]:
+        for field, why in (("needs", "undeclared reference to"), ("needs_at_load", "undeclared load-time use of")):
+            before, after = _pairs(old[name][field]), _pairs(new[name][field])
+            lines = scripts[name].load_references if field == "needs_at_load" else {
+                symbol: line for (symbol, _), line in scripts[name].references.items()}
+            for provider, symbol in sorted(after - before):
+                errors.append(f"{name}:{lines[symbol]}: {why} {symbol} ({provider})")
+            for provider, symbol in sorted(before - after):
+                notices.append(f"{name}: {field} {symbol} ({provider}) is no longer used")
+        before, after = set(old[name]["provides"]), set(new[name]["provides"])
+        notices += [f"{name}: new global {symbol} is not recorded" for symbol in sorted(after - before)]
+        notices += [f"{name}: recorded global {symbol} is gone" for symbol in sorted(before - after)]
+    return sorted(errors), notices
+
+
+def _pairs(needs):
+    return {(provider, symbol) for provider, symbols in needs.items() for symbol in symbols}
+
+
+def main(argv=None, root: Path = ROOT) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--write", action="store_true", help="record the current scripts in the manifest")
+    args = parser.parse_args(argv)
+    path = root / MANIFEST
+    try:
+        current, errors, scripts = inventory(root)
+        found, notices = [], []
+        if args.write and not errors:
+            path.write_text(json.dumps(current, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        elif not args.write:
+            found, notices = compare(json.loads(path.read_text(encoding="utf-8")), current, scripts)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"FAIL local_chat_script_manifest: {type(error).__name__}: {error}")
+        return 1
+    for notice in notices:
+        print(f"notice: {notice}")
+    if errors or found:
+        print(f"FAIL local_chat_script_manifest ({len(errors) + len(found)} violations)")
+        for error in errors + found:
+            print(f"  - {error}")
+        if errors:
+            print("The first violations cannot be recorded away: fix the scripts or their load order."
+                  if found else "These cannot be recorded away: fix the scripts or their load order.")
+        if found:
+            print("Prefer an existing dependency. If the new one is intended, record it with: "
+                  "python3 ci/local_chat_script_manifest.py --write")
+        return 1
+    rows = current["scripts"]
+    print(f"pass local_chat_script_manifest: {len(rows)} scripts, "
+          f"{sum(len(row['provides']) for row in rows)} globals, "
+          f"{sum(len(_pairs(row['needs'])) for row in rows)} cross-file needs")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

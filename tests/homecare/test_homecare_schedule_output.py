@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import homecare_absences
 import homecare_api
 import homecare_catalog
 import homecare_links
@@ -67,6 +68,24 @@ def test_for_day_lists_visits_and_events_and_events_sort_all_day_first(db):
     assert set(day) == {"visits", "events"}
     assert [row["event_id"] for row in day["events"]] == [leave["event_id"], morning["event_id"], timed["event_id"]]
     assert [row["visit_id"] for row in day["visits"]] == [early["visit_id"], late["visit_id"], untimed["visit_id"]]
+
+
+def test_the_day_schedule_and_the_morning_brief_mark_visits_of_absent_patients(db, monkeypatch):
+    import notify_homecare
+    import notify_morning_brief
+    actor = _staff(db)
+    away, home = _patient(db, actor), _patient(db, actor, name="合成 太郎")
+    _visit(db, actor, away, "09:00")
+    _visit(db, actor, home, "10:00")
+    homecare_absences.create(db, {"patient_id": away, "kind": "hospital", "started_on": DAY}, actor=actor)
+    day = homecare_api.read(db, "schedule", {"date": DAY}, registry=REGISTRY)["visits"]
+    assert [(row["patient_id"], row["absence_kind"]) for row in day] == [(away, "hospital"), (home, None)]
+    monkeypatch.setattr(homecare_links, "current_rows", lambda hc, **_kw: [
+        {"patient_id": away, "project_id": 1, "kind": "patient_room"},
+        {"patient_id": home, "project_id": 2, "kind": "patient_room"}])
+    monkeypatch.setattr(notify_homecare, "read_with_state", lambda query, default: (query(db), "ok"))
+    rows, _state = notify_morning_brief._visit_rows(DAY)
+    assert [(row["patient_id"], row["absence_kind"]) for row in rows] == [(away, "hospital"), (home, None)]
 
 
 def test_an_event_saved_over_planned_visits_warns_with_the_same_overlap_rule(db):

@@ -277,7 +277,7 @@ def test_recovery_parts_summary_is_read_only_and_page_independent(led, tmp_path,
     assert actions == _control_actions() == {
         'scan', 'retry', 'pause', 'resume', 'adopt_summary', 'signal_dismiss', 'signal_policy',
         'refstat_approve', 'card_resolve', 'card_part_resolve', 'card_part_tracking_ack',
-        'attachment_identity_confirm', 'patient_notify_level_set'}
+        'attachment_identity_confirm', 'patient_notify_level_set', 'patient_context_recheck'}
 
 
 def test_recovery_parts_summary_is_unknown_when_tracking_receipts_overflow(led, tmp_path, monkeypatch, capsys):

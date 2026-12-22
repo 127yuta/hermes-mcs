@@ -176,3 +176,11 @@ def active_on(db, day, patient_ids):
         f"SELECT * FROM patient_absences WHERE patient_id IN ({marks}) AND started_on<=? "
         "AND (ended_on IS NULL OR ended_on>=?)", (*args, day, day))
     return {row["patient_id"]: dict(row) for row in rows}
+
+
+def mark_visits(db, day, visits):
+    """Add ``absence_kind`` to each visit of ``day``: the kind of its patient's absence, or None."""
+    absences = active_on(db, day, [visit["patient_id"] for visit in visits])
+    for visit in visits:
+        visit["absence_kind"] = absences.get(visit["patient_id"], {}).get("kind")
+    return visits

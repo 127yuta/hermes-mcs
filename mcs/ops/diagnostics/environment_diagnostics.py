@@ -411,6 +411,20 @@ def multi_user_cdp_warnings(*, platform: str) -> list[str]:
     ]
 
 
+_ADMISSION_ON = "AIの受付制御（local_llm.admission または MCS_LLM_ADMISSION）が有効ですが、"
+_ADMISSION_REOPEN = (
+    "ヘルス監視が5分ごとに確認し、AIサーバーが受付を閉じた後に起動し直され、全枠が空いていれば自動で開けます。"
+    "毎日4時の再起動を待つか、AIサーバーを再起動してください。"
+    "前の処理が残っている可能性がある間（有効にした直後など）は、閉じてから30分以上たった後の再起動が必要です。"
+    "開かない理由はdata/health_watch_status.jsonのllm_admissionで確認できます。"
+    "使わない場合はlocal_llm.admissionをfalseにし、環境変数MCS_LLM_ADMISSIONを外してください")
+ADMISSION_CLOSED = _ADMISSION_ON + "受付が閉じているため、ローカルAIの処理は待機しています。" + _ADMISSION_REOPEN
+ADMISSION_UNRECORDED = (_ADMISSION_ON + "受付の記録がまだないか、読み取れません。受付が開くまでローカルAIの処理は待機します。"
+                        + _ADMISSION_REOPEN)
+# The state of a running system, not a defect of an updated checkout.
+ADMISSION_HELD_ERRORS = frozenset({ADMISSION_CLOSED, ADMISSION_UNRECORDED})
+
+
 def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                       chrome_bin: str, credential_paths: tuple[str, ...],
                       agents_dir: str, deadline=None) -> tuple[list[str], list[str]]:
@@ -604,19 +618,14 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                             d + "/" for d in LINEWORKS_SOURCE_DIRS)
                         + "）が稼働中のアダプターより新しくなっています。"
                         f"`launchctl kickstart -k gui/{paths.uid}/{lw}`で再起動してください")
-    # T20 / O6: no production caller opens the admission epoch yet
-    # (llm_admission.Broker.open_epoch), so an enabled boundary holds every
-    # inference in epoch_closed forever. Until an owner of that reopen step
-    # exists, the opt-in is a setup error rather than a silent stall. Unlike the
-    # LINE WORKS warning above, this deliberately surfaces as a new error to an
-    # updater baseline from older code (owner decision O6): such an update fails
-    # its postcheck, so the change record tells the owner to turn it off first.
+    # A held boundary defers every local inference, so it is an error until the
+    # opener (llm_admission_opener, run by the health watch) proves the backend empty.
+    import llm_admission
     import local_llm
     if local_llm.admission_enabled():   # config local_llm.admission first, then the env
-        errors.append(
-            "AIの受付制御（local_llm.admission または MCS_LLM_ADMISSION）が有効です。"
-            "この版には受付を再開する処理がないため、有効な間はAI処理がすべて待機したままになります。"
-            "config.jsonのlocal_llm.admissionをfalseにし、環境変数MCS_LLM_ADMISSIONを外してください")
+        state = llm_admission.recorded_state(local_llm._admission_db_path())
+        if state != "open":
+            errors.append(ADMISSION_UNRECORDED if state is None else ADMISSION_CLOSED)
     return errors, warnings
 
 

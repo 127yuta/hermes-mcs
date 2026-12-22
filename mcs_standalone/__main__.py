@@ -78,6 +78,7 @@ async def _serve(root: str, cfg: dict, transport: str, *, restart_provision=None
 
 
 def run(root: str) -> int:
+    import cloud_profile_contract  # noqa: F401  held from the start: an update on disk must not reach a running service
     try:
         cfg = config.load(root)
     except config.ConfigError as exc:

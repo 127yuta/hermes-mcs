@@ -744,10 +744,9 @@ def test_waiting_rt_promotion_respects_slot_limit(tmp_path):
 
 
 @pytest.mark.parametrize("opened", [False, True])
-def test_setup_gate_rejects_enabled_admission(tmp_path, monkeypatch, opened):
-    """O6: no production caller reopens the epoch (open_epoch), so an
-    enabled boundary would hold every inference forever. check_environment
-    reports it as an ERROR whatever the broker state, not a warning."""
+def test_setup_gate_reports_the_recorded_epoch_state(tmp_path, monkeypatch, opened):
+    """An enabled boundary is an ERROR exactly while its epoch is not open:
+    every inference then waits for the health watch to reopen it (#1192)."""
     import local_llm
     import mcs_setup
     import environment_diagnostics
@@ -769,7 +768,9 @@ def test_setup_gate_rejects_enabled_admission(tmp_path, monkeypatch, opened):
     errors, warnings = mcs_setup.check_environment({})
     assert local_llm._BROKERS.pop(path, None) is None
     hits = [e for e in errors if "local_llm.admission" in e]
-    assert len(hits) == 1 and "MCS_LLM_ADMISSION" in hits[0]
+    assert len(hits) == (0 if opened else 1)
+    assert all("MCS_LLM_ADMISSION" in hit for hit in hits)
+    assert adm.recorded_state(path) == ("open" if opened else "closed")
     assert not any("local_llm.admission" in w for w in warnings)
 
     monkeypatch.setenv("MCS_LLM_ADMISSION", "0")

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from homecare_schema_contract import APPEND_ONLY, AUDIT, CHILD, MUTABLE_ROOT, PROJECTION, Table
 
-_NO_AUDIT_KIND = "no dedicated audit kind in the write paths; audit coverage is a hardening candidate"
 _PREDATES_TIMESTAMPS = "predates the created_at/updated_at convention; recorded as a deviation, not rewritten"
 _NO_UPDATED_AT = "predates the updated_at convention; recorded as a deviation, not rewritten"
 
@@ -23,29 +22,29 @@ TABLES = {
     "patients": Table(MUTABLE_ROOT, audit="audited as patient.*"),
     "staff": Table(MUTABLE_ROOT, audit="audited as staff.*"),
     "visits": Table(MUTABLE_ROOT, audit="audited as visit.*"),
-    "visit_rounds": Table(MUTABLE_ROOT, audit="audited as round.*"),
+    "visit_rounds": Table(MUTABLE_ROOT, audit="audited as visit_round.*"),
     "visit_series": Table(MUTABLE_ROOT, audit="audited as series.*",
                           allow=("mutable_root.updated_at",), note=_NO_UPDATED_AT),
     "facilities": Table(MUTABLE_ROOT, audit="audited as facility.*"),
     "facility_contacts": Table(MUTABLE_ROOT, audit="audited as facility_contact.*"),
     "organizations": Table(MUTABLE_ROOT, audit="audited as organization.*"),
-    "organization_contacts": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    "organization_contacts": Table(MUTABLE_ROOT, audit="audited as organization_contact.*"),
     "patient_absences": Table(MUTABLE_ROOT, audit="audited as absence.*"),
     "patient_allergies": Table(MUTABLE_ROOT, audit="audited as allergy.*"),
     "patient_conditions": Table(MUTABLE_ROOT, audit="audited as condition.*"),
     "patient_keypersons": Table(MUTABLE_ROOT, audit="audited as keyperson.*"),
     "patient_meetings": Table(MUTABLE_ROOT, audit="audited as meeting.*"),
-    "patient_organizations": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    "patient_organizations": Table(MUTABLE_ROOT, audit="audited as patient_organization.*"),
     "patient_residencies": Table(MUTABLE_ROOT, audit="audited as residency.*",
                                  allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                  note=_PREDATES_TIMESTAMPS),
-    "patient_preferences": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND,
+    "patient_preferences": Table(MUTABLE_ROOT, audit="audited as preferences.update",
                                  allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                  note=_PREDATES_TIMESTAMPS),
     "staff_availability": Table(MUTABLE_ROOT, audit="audited as availability.update",
                                 allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                 note=_PREDATES_TIMESTAMPS),
-    "staff_devices": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND,
+    "staff_devices": Table(MUTABLE_ROOT, audit="tracked through the append-only staff_device_events log rather than audit_events",
                            allow=("mutable_root.version", "mutable_root.created_at", "mutable_root.updated_at"),
                            note="carries revision/changed_at instead of the standard version/created_at/updated_at"),
     "staff_events": Table(MUTABLE_ROOT, audit="audited as staff_event.*"),
@@ -53,11 +52,11 @@ TABLES = {
                          allow=("mutable_root.updated_at",),
                          note="content is immutable once written (trigger-guarded); status transitions carry "
                               "version but the table predates the updated_at convention"),
-    "tenant_messages": Table(MUTABLE_ROOT, audit="audited as message.*"),
-    "tenant_tasks": Table(MUTABLE_ROOT, audit="audited as task.*"),
+    "tenant_messages": Table(MUTABLE_ROOT, audit="audited as tenant_message.*"),
+    "tenant_tasks": Table(MUTABLE_ROOT, audit="audited as tenant_task.*"),
     "external_visits": Table(MUTABLE_ROOT, audit="audited as external_visit.*",
                              allow=("mutable_root.updated_at",), note=_NO_UPDATED_AT),
-    "homecare_settings": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    "homecare_settings": Table(MUTABLE_ROOT, audit="audited as settings.update"),
     # Written once; immutable or constrained by triggers.
     "output_events": Table(APPEND_ONLY),
     "patient_mcs_links": Table(APPEND_ONLY),
