@@ -35,7 +35,7 @@ v1.5.1は、訪問の予定をこのMacの中で組み立てられるように�
 > - **`cloud_llm.provider` が `auto`（未設定を含む）で、`cloud_llm.model` か `cloud_llm.profiles` に片方の会社のモデルだけを書いていた事業所**では、止まっていたもう片方の会社への送信が始まることがあります。患者名を含む本文が対象です。1社だけを使う場合は、更新前に `cloud_llm.provider` でその会社を指定してください。
 > - **部屋を指定してケアボードを起動している事業所**では、範囲外の患者への書き込みや、範囲外の入居者を含む巡回の操作がエラーになります。新しく登録した患者も、範囲内の部屋と対応付けるまでは編集できません。これらの操作には、全患者を対象に起動したケアボードを使ってください。
 
-[変更ごとの説明と更新時の注意](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.1/docs/releases/v1.5.1/changes-1.5.1.md)に、111件の変更をすべて収録しています。
+[変更ごとの説明と更新時の注意](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.1/docs/releases/v1.5.1/changes-1.5.1.md)に、112件の変更をすべて収録しています。
 
 ### 新機能
 
@@ -123,6 +123,9 @@ v1.5.1は、訪問の予定をこのMacの中で組み立てられるように�
 
 - **独立モードの更新が切替前に止まる問題**
   更新先の版から取り出した更新ツールに `--target-standalone` を付けて適用すると、常駐処理を止める段階で必ず失敗していました。この手順で止まった環境では、`~/.mcs/venv/bin/python3 "$REPO/mcs/ops/mcs_update.py" recover`（`REPO` は `--repo` に指定した導入先。通常は `~/.mcs`） を実行してから計画をやり直してください。通常の `mcs update` の手順は変わりません。
+
+- **添付のOCR中に独立モードを更新できない問題**
+  添付のOCRなどが動いていると、更新が切替前に中止されていました。実行中の処理が終わるまで、最大10分待つようにしました。その分、更新中に収集や通知が止まる時間が長くなることがあります。
 
 - **患者情報と繰り返しの予定**
   既往歴にした病名を現在の病名に戻せます。電話番号と郵便番号は全角数字でも入力できます。繰り返しの予定で、内容が同じ訪問まで更新する問題も直しました。
@@ -926,6 +929,12 @@ v1.5.1は、訪問の予定をこのMacの中で組み立てられるように�
 
 - scripts/mcs_upgrade.py が取り出す対象に mcs_standalone を加えた。通常のファイル以外と、対象外のパスを拒む検査は変わらない。
 - 根拠: scripts/mcs_upgrade.py、tests/ops/test_mcs_upgrade.py
+
+#### 添付のOCR中に独立モードを更新すると、切替前に中止される問題を修正
+
+- update_services._drain_standalone が、常駐プロセスが更新の開始を確認した後の待ち時間を、再起動時の待ち時間（DRAIN_CAP_S、600秒）にそろえる。
+- 常駐プロセスが更新の開始を確認できない場合は、従来どおり20秒で standalone_quiesce_unverifiable として中止する。待ち時間を超えた場合の記録は standalone_drain_timeout。
+- 根拠: mcs/ops/update/update_services.py、tests/ops/test_mcs_update_services.py
 
 </details>
 
