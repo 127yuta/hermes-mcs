@@ -1489,8 +1489,9 @@ function sheetStamp(patientId, current) {
 }
 // The same guard as a reconnect re-read, plus an open review: redrawing under it would drop its decision.
 // A later page of the MCS records counts too, as in chatReadingHistory: the redraw would return it to the first.
+// So does an open visit history, which the redraw would close.
 const sheetInUse = () => Boolean(hasEditors(document.body) || pageDrafts.size ||
-  document.querySelector('dialog[open], [aria-modal="true"]') ||
+  document.querySelector('dialog[open], [aria-modal="true"]') || hc.page?.querySelector(".visit-changes") ||
   [...(hc.page?.querySelectorAll(".brief-item") || [])].some(item => item.dataset.page > 0));
 document.addEventListener?.("visibilitychange", () => {
   if (document.hidden) return;

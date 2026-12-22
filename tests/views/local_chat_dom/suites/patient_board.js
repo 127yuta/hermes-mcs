@@ -870,10 +870,20 @@ async function checkSheetReread(base) {
     known = true;
     await run("sheetBrief")(brief, link, () => true, 1, {project: 11, result: Promise.resolve(
       {patient_id: 1, mcs: link, data: {...rendered, sections: [paged]}})});
-    await button(brief, "次のページ").onclick();
     await button(stamp(), "読み直す").onclick(); await settle();
     assert.equal(reads, 1);
     assert.match(content(panel), /手動で読み直した注意/);
+    // So does an open visit history, until the reader's own re-read closes it.
+    reads = 0;
+    sandbox.api = async (kind, params) => kind === "hc/history/patient" ? {items: [{id: 1, kind_label: "訪問予定の追加",
+      entity_id: 5, at: 1, actor: "合成職員", fields: []}], more: false, through: 1} : sheetApi(kind);
+    await home.page.querySelectorAll("button").find(node => /履歴を読む/.test(content(node))).onclick(); await settle();
+    assert.equal(run("sheetInUse()"), true);
+    await automatic(); await settle();
+    assert.equal(reads, 0, "the history being read stays");
+    assert.ok(home.page.querySelector(".visit-changes"));
+    await button(stamp(), "読み直す").onclick(); await settle();
+    assert.equal(reads > 0 && home.page.querySelector(".visit-changes"), null);
     answer = failWith({code: "project_not_allowed", status: 403});
     await automatic(); await settle();
     assert.equal(home.patient, null);

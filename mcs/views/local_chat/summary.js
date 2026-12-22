@@ -347,6 +347,8 @@ async function showSummaries() {
     digestSection.box.hidden = mode !== "digest";
     searchSection.box.hidden = mode !== "search";
     drugSection.box.hidden = mode !== "drugs";
+    // New data redraws the screen on its first tab: hold it while another one is open.
+    if (mode === "summaries") delete modeBar.dataset.keepSnapshot; else modeBar.dataset.keepSnapshot = "1";
     if (mode === "digest") digestSection.ensureLoaded();
     drawModeBar();
   }
