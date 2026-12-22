@@ -34,7 +34,7 @@ _FILE_RE = re.compile(r"access-(\d{4})-(\d{2})\.jsonl")
 _TEXT_LIMIT = 200
 _CODE_RE = re.compile(r"[a-z][a-z0-9_.]{0,63}")
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
-PATIENT_LIMIT = 200  # ids an answer returned; more are counted, not listed
+PATIENT_LIMIT = 200  # ids an answer returned; more are counted in patients_more, not listed
 FIELDS = ("v", "at", "ts", "via", "actor", "channel", "op", "kind",
           "project_id", "patients", "patients_more", "outcome", "query", "prev")
 
@@ -186,16 +186,18 @@ def _digest(line: bytes) -> str:
 
 
 def record(data_dir, *, via, actor, op, channel=None, kind=None, project_id=None,
-           patients=(), outcome="ok", query=False, now=None) -> dict:
+           patients=(), shown=None, outcome="ok", query=False, now=None) -> dict:
     """Durably append one record; raise AccessLogError when that is not certain.
 
     ``patients`` are the ids an answer actually contained, so a list view
     is attributed to every patient it showed, not only to the request.
+    A cross-patient screen passes ``shown`` instead, how many it showed, and
+    the range it was opened with as ``channel``; its ids are not listed.
     A failure leaves a content-free note (:func:`failure`) for the health
     report until a later record succeeds.
     """
     now = time.time() if now is None else now
-    listed, more = _patients(patients)
+    listed, more = _patients(patients) if shown is None else ([], shown)
     stamp = datetime.fromtimestamp(now, timezone.utc)
     entry = {"v": 1, "at": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"), "ts": round(now, 3),
              "via": _code(via), "actor": _text(actor), "channel": _text(channel),
