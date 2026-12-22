@@ -231,6 +231,20 @@ def test_a_later_success_replaces_the_failure_of_the_same_version(data):
     assert [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]] == ["updated"]
 
 
+def test_a_failed_retry_keeps_the_rollback_until_the_version_is_applied_again(db, data):
+    admin, member, _other, _patient = _setup_tenant(db)
+    server = _server(data)
+    attempts = {"v1.5.2": {"result": "failed", "at": NOW - 10, "returned_at": NOW - 20}}
+    _journal(data, attempts=attempts)
+    local_chat_news.sync(db, server, now=NOW)
+    returned = "v1.5.2 から元の版へ戻しました"
+    assert _titles(db, member) == [returned]
+    assert _titles(db, admin) == sorted([returned, "v1.5.2 への更新を行えませんでした"])
+    assert local_chat_news.sync(db, server, now=NOW + 10) == 0
+    _journal(data, applied=[{"tag": "v1.5.2", "at": NOW}], attempts=attempts)
+    assert [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]] == ["updated"]
+
+
 def test_an_unreadable_journal_is_not_reported_as_no_news(data):
     (data / "update_state.json").write_text("not json")
     assert local_chat_news.items(data, now=NOW) == {"offer": "none", "checked_at": None, "readable": False, "items": []}

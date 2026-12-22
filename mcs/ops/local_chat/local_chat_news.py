@@ -120,11 +120,15 @@ def _announcements(data_dir, now) -> dict:
             found.append(_item("updated", row["tag"], row["at"], latest=index == len(applied) - 1,
                                since=applied[index - 1]["tag"] if index else None))
         for tag, attempt in state["attempts"].items():
-            result = attempt.get("result") if isinstance(attempt, dict) else None
-            kind = "failed" if result in RECOVERED else result
-            if (update_policy.release_tag(tag) and kind in ("failed", "rolled_back")
+            if not update_policy.release_tag(tag) or not isinstance(attempt, dict):
+                continue
+            # A failed retry replaces the attempt, but not the rollback everyone should hear about.
+            returned = update_reservation.returned_at(attempt)
+            if type(returned) in (int, float) and returned > done.get(tag, 0):
+                found.append(_item("rolled_back", tag, returned))
+            if (attempt.get("result") in ("failed", *RECOVERED)
                     and type(attempt.get("at")) in (int, float) and attempt["at"] > done.get(tag, 0)):
-                found.append(_item(kind, tag, attempt["at"]))
+                found.append(_item("failed", tag, attempt["at"]))
     # What can be done next stays first; the rest is history.
     found.sort(key=lambda item: (item["kind"] not in ("scheduled", "returning", "available"), item["kind"] == "available", -item["at"]))
     return {"offer": offer["state"], "checked_at": offer.get("checked_at"), "readable": readable, "items": found}
