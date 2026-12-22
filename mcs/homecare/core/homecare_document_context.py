@@ -3,7 +3,7 @@
 文書を生成するときに読む台帳の行（根拠）を、患者・目的・期間・訪問・提供先の検証に通したうえで、
 原本ID・版・観測時点・確認状態を持つ根拠ピンとして固定する語彙と仕組み。生成セッションは actor・
 対象・目的・入力/出力 digest・期限に束縛し、確定の経路（B04）が「生成時と同じ入力か」を確かめられる
-ようにする。統合ルーム越しのコンテキスト取得は #1068 の後に足す（所有者の決定 2026-12-20）。
+ようにする。MCS の部屋の投稿を根拠にする読み手は homecare_document_rooms が持つ。
 
 このモジュールは A02 の文書契約の上に乗るが、DB・API・画面は持たない。セッションの永続化と生成の
 配線は B02（共通文書生成パイプライン）が行う。ここで決めるのは検証と束縛の規則で、規則はコードが
@@ -71,7 +71,26 @@ class ContextRequest:
 
 
 @dataclass(frozen=True)
-class EvidenceSource:
+class Observation:
+    """根拠1件の現在の姿。patient_id は持ち主の患者、day は期間の検査に使う ISO 日付で、
+    日付が分からなければ空、日付を持たない種類の根拠なら None（期間の検査を受けない）。"""
+    patient_id: int
+    version: int
+    status: str = ""
+    day: str | None = None
+
+
+class EvidenceReader:
+    """根拠の読み手。code の符号で区別し、observe が現在の姿を返す（無ければ None）。
+
+    allowed は起動の範囲。患者より細かい範囲（部屋）を持つ読み手は、ここで自分の範囲も確かめる。"""
+
+    def observe(self, db, row_id, *, allowed=None):
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class EvidenceSource(EvidenceReader):
     """根拠の表の記述子。職種モジュールのパイプラインが自分の表について渡し、core は core の表だけを持つ。
 
     code は `<module>.<name>` の符号。table・key・patient・version・status・date は列の名で、
@@ -85,6 +104,14 @@ class EvidenceSource:
     version: str = "version"
     status: str = ""
     date: str = ""
+
+    def observe(self, db, row_id, *, allowed=None):
+        columns = ",".join(filter(None, (self.patient, self.version, self.status, self.date)))
+        row = db.execute(f"SELECT {columns} FROM {self.table} WHERE {self.key}=?", (row_id,)).fetchone()
+        if row is None:
+            return None
+        return Observation(row[self.patient], row[self.version], str(row[self.status]) if self.status else "",
+                           (row[self.date] or "") if self.date else None)
 
 
 # core が保証できる根拠: この事業所の訪問。他の事業所の訪問（external_visits）は患者を持たない
@@ -130,10 +157,13 @@ class GenerationSession:
 
 
 def _check_source(source):
-    if not isinstance(source, EvidenceSource):
+    if not isinstance(source, EvidenceReader):
         raise ContextError("invalid_evidence_source", type(source).__name__)
-    if not isinstance(source.code, str) or not _NAMESPACED.fullmatch(source.code):
-        raise ContextError("invalid_evidence_source", repr(source.code))
+    code = getattr(source, "code", None)
+    if not isinstance(code, str) or not _NAMESPACED.fullmatch(code):
+        raise ContextError("invalid_evidence_source", repr(code))
+    if not isinstance(source, EvidenceSource):
+        return
     for column in (source.table, source.key, source.patient, source.version, source.status, source.date):
         if column and (not isinstance(column, str) or not _SQL_IDENT.fullmatch(column)):
             raise ContextError("invalid_evidence_source", f"{source.code}: {column!r}")
@@ -146,15 +176,6 @@ def _check_date(text):
         return datetime.date.fromisoformat(text).isoformat() == text
     except ValueError:
         return False
-
-
-def _row(db, source, row_id):
-    columns = f"{source.patient},{source.version}"
-    if source.status:
-        columns += f",{source.status}"
-    if source.date:
-        columns += f",{source.date}"
-    return db.execute(f"SELECT {columns} FROM {source.table} WHERE {source.key}=?", (row_id,)).fetchone()
 
 
 def validate_request(db, contract, request, *, actor, allowed=None, today=None):
@@ -285,37 +306,36 @@ def pin_evidence(db, session, source, row_id, *, allowed=None, now=None):
     if type(row_id) is not int or row_id < 1:
         raise ContextError("invalid_context", "row_id")
     now = time.time() if now is None else now
-    row = _row(db, source, row_id)
-    if row is None:
+    seen = source.observe(db, row_id, allowed=allowed)
+    if seen is None:
         raise ContextError("evidence_missing")
-    if row[source.patient] != session.patient_id:
+    if seen.patient_id != session.patient_id:
         raise ContextError("evidence_other_patient")
-    if not links.patient_in_scope(db, row[source.patient], allowed):
+    if not links.patient_in_scope(db, seen.patient_id, allowed):
         raise ContextError("project_not_allowed")
-    if session.period is not None and source.date:
-        day = row[source.date]
-        if not isinstance(day, str) or not session.period[0] <= day <= session.period[1]:
+    if session.period is not None and seen.day is not None:
+        if not isinstance(seen.day, str) or not session.period[0] <= seen.day <= session.period[1]:
             raise ContextError("evidence_outside_period")
-    pin = EvidencePin(source=source.code, row_id=row_id, version=row[source.version],
-                      status=str(row[source.status]) if source.status else "",
+    pin = EvidencePin(source=source.code, row_id=row_id, version=seen.version, status=seen.status,
                       observed_at=now, ledger_version=scope.ledger_version(db))
     pins = tuple(old for old in session.pins if not (old.source == pin.source and old.row_id == pin.row_id))
     session = replace(session, pins=pins + (pin,))
     return replace(session, input_digest=input_digest(session))
 
 
-def revalidate_pin(db, source, pin):
-    """根拠ピンの再検証: 現在の行と見比べ、unchanged・corrected（訂正済み）・missing を返す。"""
+def revalidate_pin(db, source, pin, *, allowed=None):
+    """根拠ピンの再検証: 現在の行と見比べ、unchanged・corrected（訂正済み）・missing を返す。
+    部屋の結びつきや範囲が変わって読めなくなった根拠は、読み手の符号のまま拒む。"""
     _check_source(source)
     if not isinstance(pin, EvidencePin) or pin.source != source.code:
         raise ContextError("invalid_context", "pin")
-    row = _row(db, source, pin.row_id)
-    if row is None:
+    return _pin_state(source.observe(db, pin.row_id, allowed=allowed), pin)
+
+
+def _pin_state(seen, pin):
+    if seen is None:
         return PIN_MISSING
-    status = str(row[source.status]) if source.status else ""
-    if row[source.version] == pin.version and status == pin.status:
-        return PIN_UNCHANGED
-    return PIN_CORRECTED
+    return PIN_UNCHANGED if (seen.version, seen.status) == (pin.version, pin.status) else PIN_CORRECTED
 
 
 def inspect_session(db, session, sources, *, now=None, allowed=None, today=None):
@@ -348,7 +368,16 @@ def inspect_session(db, session, sources, *, now=None, allowed=None, today=None)
         if source is None:
             problems.append("unknown_evidence_source")
             continue
-        state = revalidate_pin(db, source, pin)
+        _check_source(source)
+        try:
+            seen = source.observe(db, pin.row_id, allowed=allowed)
+        except ContextError as problem:  # 部屋の結びつきや範囲が変わり、もう根拠として読めない
+            problems.append(problem.code)
+            continue
+        if seen is not None and seen.patient_id != session.patient_id:
+            problems.append("evidence_other_patient")
+            continue
+        state = _pin_state(seen, pin)
         if state == PIN_MISSING:
             problems.append("evidence_missing")
         elif state == PIN_CORRECTED:
