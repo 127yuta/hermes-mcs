@@ -1,9 +1,13 @@
 """Staff-session and enrollment lifecycle for the resident screen, fully synthetic."""
 import time
 
+from types import SimpleNamespace
+
 import pytest
 
 import homecare_catalog
+import homecare_developers
+import homecare_devices
 import homecare_records
 import homecare_sessions
 import homecare_store
@@ -181,7 +185,6 @@ def test_individual_revocation_refuses_sessions_past_their_validity(db):
 def test_shared_activity_extends_deadline_and_reports_the_stored_value(db):
     conn, registry = db
     _, (session, staff) = _first_admin(conn, registry)
-    from types import SimpleNamespace
 
     import homecare_devices as devices
     peer = SimpleNamespace(key="d" * 64, owner="o" * 64, label="共有PC",
@@ -300,3 +303,27 @@ def test_revoke_on_staff_change_revokes_sessions_when_admin_changes(db):
     homecare_sessions.revoke_on_staff_change(
         conn, staff["staff_id"], active=True, login_changed=False, admin_changed=True, actor=staff["staff_id"])
     assert homecare_sessions.resolve(conn, session, "admin@example.invalid") is None
+
+
+@pytest.mark.parametrize("ended_by", ["revoked", "shared", "new owner"])
+def test_a_device_approved_again_does_not_bring_a_developer_session_back(db, ended_by):
+    conn, registry = db
+    login = "admin@example.invalid"
+    _first_admin(conn, registry, login)
+    peer = SimpleNamespace(key="d" * 64, owner="a" * 64, label="synthetic", login=login, personal_owner=True)
+    other = SimpleNamespace(**{**vars(peer), "key": "e" * 64})
+    sessions = {}
+    for one in (peer, other):
+        homecare_devices.approve(conn, one, shared=False)
+        sessions[one.key] = homecare_developers.redeem(
+            conn, homecare_developers.issue_link(conn, login), login, peer=one)
+        assert homecare_developers.active(conn, sessions[one.key], login, peer=one)
+    if ended_by == "revoked":
+        homecare_devices.revoke(conn, peer.key)
+    elif ended_by == "shared":
+        homecare_devices.approve(conn, peer, shared=True)
+    else:
+        homecare_devices.approve(conn, SimpleNamespace(**{**vars(peer), "owner": "b" * 64}), shared=False)
+    homecare_devices.approve(conn, peer, shared=False)
+    assert not homecare_developers.active(conn, sessions[peer.key], login, peer=peer)
+    assert homecare_developers.active(conn, sessions[other.key], login, peer=other)      # only that device's

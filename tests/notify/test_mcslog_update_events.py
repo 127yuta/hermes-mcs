@@ -1,6 +1,5 @@
 """Update notices use bounded facts and never replay private queued text."""
 from copy import deepcopy
-import json
 
 import pytest
 
@@ -19,6 +18,7 @@ _CODES = (
     'gateway_restart_failed', 'lineworks_restart_failed',
     'standalone_restart_failed', 'delivery_reconcile_held',
     'drug_master_changed', 'drug_insert_changed', 'unknown',
+    'care_board_down', 'homecare_attention',
 )
 _HEADERS = {
     'available': 'ℹ️ 新しいバージョンがあります',
@@ -36,6 +36,8 @@ _HEADERS = {
     'drug_master_changed': 'ℹ️ 医薬品マスターの確認が必要です',
     'drug_insert_changed': 'ℹ️ 添付文書の改訂を検出しました',
     'unknown': '🟠 更新通知の結果を判定できません',
+    'care_board_down': '🟠 ケアボードを起動できませんでした',
+    'homecare_attention': '🟠 在宅台帳の確認が必要です',
 }
 _PRIVATE = 'SYNTHETIC_PRIVATE_TOKEN_DO_NOT_TRANSMIT'
 _URL = 'https://synthetic.invalid/private?token=' + _PRIVATE
@@ -43,9 +45,7 @@ _LEGACY_APPLIED = (
     '[MCS] 更新を適用しました: v1.1.2\n'
     'prev: 0123456789ab → abcdef012345'
 )
-_PREVIEW_PREFIX = (
-    '/mcsの操作を許可したチャンネルで実行（適用前の確認）: /mcs '
-)
+_PREVIEW_PREFIX = '/mcs {'      # a notice never carries an executable command
 
 
 def _render(payload):
@@ -56,6 +56,17 @@ def _render(payload):
     assert sum(line.startswith('影響: ') for line in text.splitlines()) == 1
     assert sum(line.startswith('次の操作: ') for line in text.splitlines()) == 1
     return text
+
+
+def test_what_the_updater_says_about_the_care_board_reaches_the_reader_in_fixed_words():
+    from update_services import CARE_BOARD_DOWN
+    text = _render({'notice_code': 'rolled_back', 'text': _PRIVATE + CARE_BOARD_DOWN})
+    assert 'mcs setup services' in text and _PRIVATE not in text
+    assert text.count('ケアボードを起動できませんでした') == 1
+    alone = _render({'notice_code': 'care_board_down', 'text': CARE_BOARD_DOWN})
+    assert alone.count('ケアボードを起動できませんでした') == 1 and '補足: ' not in alone
+    lost = _render({'notice_code': 'aborted', 'text': f'在宅の記録は更新前の状態に戻せませんでした（{_PRIVATE}）'})
+    assert '補足: 在宅の記録は更新前の状態に戻せませんでした。' in lost and _PRIVATE not in lost
 
 
 def _queued(led, payload):
@@ -76,13 +87,6 @@ def _assert_unknown(text):
     assert '~/.local/bin/mcs update status' in text and 'update plan' not in text
     assert text.splitlines()[0] == '[MCSLOG] ' + _HEADERS['unknown']
     assert _PREVIEW_PREFIX not in text
-
-
-def _preview(text):
-    commands = [line.removeprefix(_PREVIEW_PREFIX)
-                for line in text.splitlines() if line.startswith(_PREVIEW_PREFIX)]
-    assert len(commands) == 1
-    return json.loads(commands[0])
 
 
 @pytest.mark.parametrize('code', _CODES)
@@ -106,14 +110,8 @@ def test_each_typed_update_notice_ignores_all_private_free_fields(code):
     assert _PRIVATE not in text and _URL not in text
     assert 'RuntimeError' not in text
     if code == 'available':
-        assert text.count('~/.local/bin/mcs update plan --to v1.1.2') == 1
-        assert 'mcs update apply' not in text
-        assert _preview(text) == {
-            'op': 'control', 'phase': 'preview', 'action': 'update_apply',
-            'tag': 'v1.1.2', 'reason': '<理由>',
-        }
-    else:
-        assert _PREVIEW_PREFIX not in text
+        assert text.count('~/.local/bin/mcs update を実行') == 1
+    assert _PREVIEW_PREFIX not in text
 
 
 @pytest.mark.parametrize('code', _CODES)
@@ -164,7 +162,6 @@ def test_available_keeps_only_bounded_ascii_release_tags(tag):
     text = _render({'notice_code': 'available', 'tag': tag})
     _assert_code(text, 'available')
     assert '候補版: ' + tag in text.splitlines()
-    assert _preview(text)['tag'] == tag
 
 
 @pytest.mark.parametrize('tag', [
@@ -235,7 +232,7 @@ def test_unproven_legacy_success_is_unknown_without_echoing_input(source):
     assert _PRIVATE not in text and 'prev:' not in text
 
 
-def test_legacy_available_reconstructs_preview_without_replaying_queued_body():
+def test_legacy_available_names_the_version_without_replaying_queued_body():
     payload = {
         'text': '[MCS] 新しいバージョン v1.2.3 を検出しました（現在 v1.0.0）\n'
                 + _PRIVATE + '\n/mcs {"action":"unsafe"}\n' + _URL,
@@ -243,10 +240,7 @@ def test_legacy_available_reconstructs_preview_without_replaying_queued_body():
     text = _render(payload)
     _assert_code(text, 'available')
     assert '候補版: v1.2.3' in text.splitlines()
-    assert _preview(text) == {
-        'op': 'control', 'phase': 'preview', 'action': 'update_apply',
-        'tag': 'v1.2.3', 'reason': '<理由>',
-    }
+    assert _PREVIEW_PREFIX not in text
     assert _PRIVATE not in text and _URL not in text and 'unsafe' not in text
 
 
@@ -280,3 +274,20 @@ def test_legacy_recovery_requires_a_known_complete_result(result):
     else:
         _assert_unknown(text)
     assert _PRIVATE not in text
+
+
+def test_available_points_at_the_care_board_only_where_it_is_resident():
+    board = _render({'notice_code': 'available', 'tag': 'v1.2.3', 'care_board': True})
+    assert 'システムのお知らせを開いて' in board and 'mcs update' not in board
+    for value in (None, False, 'yes', 1):
+        assert 'mcs update を実行' in _render({'notice_code': 'available', 'tag': 'v1.2.3', 'care_board': value})
+
+
+def test_available_shows_one_bounded_inert_summary_line():
+    text = _render({'notice_code': 'available', 'tag': 'v1.2.3',
+                    'summary': '合成 @everyone <@123> [link](' + _URL + ')\nコード: 偽\x07 ' + 'あ' * 400})
+    [line] = [line for line in text.splitlines() if line.startswith('変わること: ')]
+    assert not set(line) & set('@<>[]') and _PRIVATE not in text and '\x07' not in text
+    assert len(line) <= len('変わること: ') + 200 and line.endswith('…')
+    assert sum(row.startswith('コード: ') for row in text.splitlines()) == 1
+    assert '変わること' not in _render({'notice_code': 'applied', 'summary': '合成'})

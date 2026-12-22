@@ -141,6 +141,48 @@ def test_board_marks_planned_homecare_visits_for_linked_patients(tmp_path):
         store.close()
 
 
+def test_board_leaves_errands_out_of_the_visit_marks_and_the_next_visit(tmp_path):
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+
+    store = _store(tmp_path)
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    admin = homecare_records.create(hc, "staff", {"name": "合成 管理者"}, actor=None, registry=registry)["staff_id"]
+    patient = homecare_records.create(hc, "patient", {"name": "合成 両方", "phone": "000"}, actor=admin,
+                                      registry=registry)["patient_id"]
+
+    def plan(kind, day):
+        with hc:
+            hc.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
+                       "VALUES(?,?,?,'planned','',1000.0,1000.0)", (patient, kind, day))
+
+    try:
+        with hc:
+            hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,kind,actor_staff_id,at) "
+                       "VALUES(?,1,'link','patient_room',?,1000.0)", (patient, admin))
+        plan("pharmacy.task.collection", "2026-11-03")
+        plan("pharmacy.task.contract", "2026-11-05")
+        view = mcs_view.View(ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots")))
+        try:
+            def shown():
+                found, upcoming, _ = patient_board.board_and_visits(
+                    view, None, homecare_db=hc, now=JST_DAY + 7200, patient_ids=None)
+                row = found["items"][0]
+                return row["next_visit"], upcoming, [mark["kind"] for cell in row["days"] for mark in cell["marks"]
+                                                     if mark["kind"] == "visit"]
+
+            assert shown() == (None, {}, [])
+            plan("pharmacy.home_visit", "2026-11-09")
+            assert shown() == ("2026-11-09", {patient: "2026-11-09"}, [])
+        finally:
+            view.close()
+    finally:
+        hc.close()
+        store.close()
+
+
 def test_board_merges_same_day_visits_into_one_counted_mark(tmp_path):
     import homecare_catalog
     import homecare_records

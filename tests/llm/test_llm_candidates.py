@@ -1,4 +1,5 @@
 """登録済みモデルの識別と比較計画（#1323）。完全合成。実サーバー・launchctl・実モデルには触れない。"""
+from dataclasses import asdict
 import json
 import os
 import plistlib
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import error_codes
 import llm_candidates as lc
 import llm_switch as sw
 
@@ -126,7 +128,7 @@ def outcome(key):
 def refused(code, call, *args, **values):
     with pytest.raises(lc.PlanRefused) as error:
         call(*args, **values)
-    assert error.value.code == code
+    assert error.value.code == code and code in error_codes.KNOWN_ERROR_CODES
     return error.value
 
 
@@ -707,3 +709,168 @@ def test_swapping_the_contents_of_scaled_adapters_is_a_different_entity(host):
     lc.fingerprint()
     assert (before.status, item("qwen").status) == ("ready", "ready")
     assert item("qwen").identity != before.identity
+
+
+def _saved(row):
+    """復旧の記録のように、JSON に書いて別のプロセスで読み戻した1件。"""
+    return lc.Candidate(**json.loads(json.dumps(asdict(row))))
+
+
+def _break_everything_else(host):
+    (host.root / "profile.json").write_text("{")
+    (host.root / lc.DEFINITIONS).write_text("{")
+
+
+def test_the_launch_is_kept_as_it_was_checked_and_without_the_logging_wrapper(host):
+    link = host.models / "cur.json"
+    row = host.register("alpha")
+    link.symlink_to(row["config"])
+    row["config"] = str(link)
+    host.save()
+    old, qwen = item("alpha"), item("qwen")  # ハッシュを計算する前でも、2者比較の起動方法は分かる
+    _break_everything_else(host)
+    host.plist.write_text("damaged")
+    assert old.status == "recheck" and lc.launch_spec(_saved(old)) == {
+        "argv": [host.engine, "serve", "--profile", str(link), "--port", "8080"], "cwd": str(host.models)}
+    assert lc.launch_spec(qwen) == {"argv": host.command, "cwd": "/"}
+
+
+@pytest.mark.parametrize("change", [{"launch": "future-v9"}, {"argv": ()}, {"stamps": ()}, {"config_sha256": ""},
+                                    {"status": "unsupported"}, {"status": "missing"}])
+def test_an_entity_this_version_cannot_start_is_never_launched_or_confirmed(host, change):
+    host.register("alpha")
+    lc.fingerprint()
+    row = lc.replace(item("alpha"), **change)
+    refused("llm_entity_unverified", lc.launch_spec, row)
+    assert lc.verify(row, rehash=True) == "llm_entity_unverified"
+    assert lc.running_matches(row, 42) == ("llm_entity_unverified", ()) and not host.calls
+
+
+def test_one_entity_is_checked_even_when_every_other_registration_is_broken(host, monkeypatch):
+    host.register("alpha")
+    lc.fingerprint()
+    rows = [_saved(item(key)) for key in ("alpha", "qwen", "inkling")]
+    _break_everything_else(host)
+    monkeypatch.setattr(lc, "_digest", lambda path: pytest.fail("状態が同じファイルは計算し直さない"))
+    assert [lc.verify(row, rehash=rehash) for row in rows for rehash in (False, True)] == [None] * 6
+
+
+def _rewrite(host, name, body):
+    os.unlink(host.models / name)
+    host.file(name, body)
+    os.utime(host.models / name, (1, 1))
+
+
+def test_a_file_put_back_is_accepted_only_after_its_content_is_read_again(host):
+    host.register("alpha")
+    unhashed = item("alpha")
+    lc.fingerprint()
+    old, digests = item("alpha"), (host.root / lc.DIGESTS).read_bytes()
+    _rewrite(host, "alpha.strata", "synthetic alpha.strata")
+    assert item("alpha").status == "recheck"
+    assert lc.verify(_saved(old)) == "llm_entity_changed" and lc.verify(_saved(old), rehash=True) is None
+    assert lc.verify(unhashed, rehash=True) == "llm_entity_unverified"
+    _rewrite(host, "alpha.strata", "synthetic ALPHA.strata")
+    assert lc.verify(old, rehash=True) == "llm_entity_changed"
+    assert (host.root / lc.DIGESTS).read_bytes() == digests
+    os.unlink(host.models / "alpha.strata")
+    assert lc.verify(old, rehash=True) == "llm_entity_unverified"
+
+
+def test_a_file_that_moves_during_the_check_is_unverified_not_an_exception(host, monkeypatch):
+    host.register("alpha")
+    lc.fingerprint()
+    old = item("alpha")
+    _rewrite(host, "alpha.strata", "synthetic alpha.strata")
+
+    def moving(path):
+        raise lc._Unfit(lc.RECHECK, "file_changed")
+    monkeypatch.setattr(lc, "_digest", moving)
+    assert lc.verify(old, rehash=True) == "llm_entity_unverified"
+
+
+def test_an_edited_configuration_is_another_entity_although_no_model_file_changed(host):
+    row = host.register("alpha")
+    lc.fingerprint()
+    alpha, qwen = item("alpha"), item("qwen")
+    host.config("alpha.json", row["weights"][0], temperature=0)
+    host.launch_agent([*host.command, "--threads", "2"])
+    assert item("alpha").files == alpha.files and item("alpha").identity != alpha.identity
+    assert [lc.verify(old, rehash=True) for old in (alpha, qwen)] == ["llm_entity_changed"] * 2
+
+
+def test_a_link_that_now_names_other_weights_is_another_entity(host):
+    first, second, link = host.file("a.strata"), host.file("b.strata"), host.models / "cur.strata"
+    link.symlink_to(first)
+    host.register("alpha", [str(link)])
+    lc.fingerprint()
+    old = item("alpha")
+    assert lc.verify(old) is None
+    link.unlink()
+    link.symlink_to(second)
+    assert lc.verify(old, rehash=True) == "llm_entity_changed"
+
+
+def test_links_that_exchanged_their_adapters_are_another_entity(host):
+    """No file and no written argument changed, but each adapter now gets the other one's scale."""
+    links = [host.models / "one.adapter", host.models / "two.adapter"]
+    files = [host.file("a.adapter"), host.file("b.adapter")]
+    for link, file in zip(links, files, strict=True):
+        link.symlink_to(file)
+    host.launch_agent([*host.command, "--lora-scaled", f"{links[0]}:0.5,{links[1]}:1"])
+    lc.fingerprint()
+    old = _saved(item("qwen"))
+    assert old.status == "ready" and lc.verify(old, rehash=True) is None
+    for link, file in zip(links, reversed(files), strict=True):
+        link.unlink()
+        link.symlink_to(file)
+    assert item("qwen").identity != old.identity
+    assert [lc.verify(old), lc.verify(old, rehash=True)] == ["llm_entity_changed"] * 2
+
+
+def test_a_running_process_is_matched_without_the_saved_selection(host):
+    row = host.register("alpha")
+    lc.fingerprint()
+    alpha, qwen = _saved(item("alpha")), item("qwen")
+    _break_everything_else(host)
+    host.args = " ".join(lc.launch_spec(alpha)["argv"])
+    host.opened = row["weights"]
+    assert not (host.root / "active").exists() and lc.running_matches(alpha, 42) == (None, ())
+    assert lc.running_matches(qwen, 42) == ("llm_entity_unverified", ())
+    host.opened = []  # 食い違いは無いが、重みを開いているところは見えていない
+    assert lc.running_matches(alpha, 42) == (None, ("running_files_unobserved",))
+    host.opened = [*row["weights"], host.file("hidden.gguf")]
+    assert lc.running_matches(alpha, 42) == ("llm_entity_changed", ())
+
+
+def test_a_large_undeclared_file_is_found_by_its_size(host, monkeypatch):
+    lc.fingerprint()
+    host.opened = [host.command[2], host.file("blob")]
+    assert lc.running_matches(item("qwen"), 42) == (None, ())
+    monkeypatch.setattr(lc, "_LARGE", 1)
+    assert lc.running_matches(item("qwen"), 42) == ("llm_entity_changed", ())
+
+
+def test_a_process_that_cannot_be_read_is_unverified_not_an_exception(host, monkeypatch):
+    lc.fingerprint()
+    row = item("qwen")
+
+    def slow(*args):
+        raise lc.subprocess.TimeoutExpired(args, 20)
+    monkeypatch.setattr(sw, "run", slow)
+    assert lc.running_matches(row, 42) == ("llm_entity_unverified", ())
+    monkeypatch.setattr(sw, "run", lambda *args: SimpleNamespace(returncode=1, stdout=""))
+    assert lc.running_matches(row, 42) == ("llm_entity_unverified", ())
+
+
+def test_the_remaining_reasons_a_plan_stops_are_registered_codes(host, monkeypatch):
+    host.register("alpha")
+    lc.fingerprint()
+    chosen = pick("alpha")
+    monkeypatch.setattr(lc.shutil, "disk_usage",
+                        lambda path: SimpleNamespace(free=0 if path == host.root else 100 * GIB))
+    refused("volume_space", lc.plan, chosen)
+    os.unlink(host.command[2])
+    refused("baseline_missing", lc.plan, chosen)
+    (host.root / "profile.json").write_text("{")
+    refused("profile_unreadable", lc.plan, chosen)

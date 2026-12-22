@@ -42,6 +42,7 @@
 - 同じ施設・ユニット・日付・開始時刻の予定済みの巡回があれば `round_already_planned` で断る（応答が分からなかった再送で二重にしないため）。同じ日にほかの訪問がある入居者と担当の予定は `warnings` で返す。
 - 担当は作成時には任意。予定の巡回は `round.update` で担当・開始時刻・メモを変え、予定のままの子も同じ担当・時刻に変わる。`round.add` で遅れて加わる入居者を子として足す。
 - 実施（`round.complete`）には担当が要る（なければ `invalid_fields` の `staff_id`）。中止でない子が1つもなければ `round_has_no_visits`。子のうち1つでも実施の資格がなければ巡回全体を実施にせず、`visit_not_qualified` と該当する入居者（`fields` の `patient:<id>`）を返す。
+- 実施には子ごとの実際の時刻を `actuals`（`visit_id` と、訪問と同じ `actual_start_time`・`actual_end_time`・`actual_end_next_day` の配列）で添えられる。省略した場合と、配列に入れなかった子の時刻は未入力になる。時刻は訪問の保存と同じ規則で調べ、1件でも誤りがあれば巡回全体を実施にせず、`invalid_fields` で誤りのある欄と該当する入居者（`patient:<id>`）を返す。この巡回の予定の子でない `visit_id`、重複した `visit_id`、`round.cancel` への指定は `invalid_fields` の `actuals` で断る。
 - 取り消し（`round.cancel`）は予定の子を中止にする。実施済みの子があれば `round_has_done_visits`。
 - 中止になった子は中止のままで、巡回の実施でも実施にならない。子の日付を別の日へ変えると、その子は巡回から外れる。
 - 巡回の変更・追加・実施・取り消しは、画面が見た版（`expected_version`）を確かめる。

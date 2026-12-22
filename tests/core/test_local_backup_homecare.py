@@ -224,7 +224,9 @@ def test_home_care_copies_are_not_ledger_restore_points():
     assert backup_names.backup_class("homecare-20261101.db") == "homecare_daily"
     assert backup_names.backup_class("homecare-20261101.db.ok") == "homecare_daily_ok"
     assert backup_names.backup_class("homecare-preupdate-20261101-000000-x.db") == "homecare_preupdate"
+    assert backup_names.backup_class("homecare-rollback-20261101-000000-x.db") == "homecare_rollback"
     assert not backup_names.restorable("homecare-20261101.db")
+    assert not backup_names.restorable("homecare-rollback-20261101-000000-x.db")
     assert not backup_names.restorable("homecare-preupdate-20261101-000000-x.db")
     assert backup_names.restorable("ledger-20261101.db") and backup_names.restorable("hand-made.db")
 
@@ -742,9 +744,18 @@ def test_restore_rejects_same_size_damage_and_link(world, monkeypatch):
     (store / linked).unlink()
     (store / linked).symlink_to(live / linked)
     target = parent / "restored"
-    result = mcs_local_backup.restore("homecare-20261101.db", destination=str(target))
+    with monkeypatch.context() as gone:         # the live store no longer holds them either
+        gone.setattr(local_backup, "HOMECARE_FILES_DIR", str(parent / "no-live-files"))
+        result = mcs_local_backup.restore("homecare-20261101.db", destination=str(target))
     assert result["files_restored"] == 1 and result["files_missing"] == 2
     assert list((target / "homecare_files").iterdir()) == [target / "homecare_files" / good]
+    # the live store fills in what the backup store cannot prove, and is itself proven the same way
+    (live / linked).write_bytes(b"bad")
+    target = parent / "restored-with-live"
+    result = mcs_local_backup.restore("homecare-20261101.db", destination=str(target))
+    assert result["files_restored"] == 2 and result["files_missing"] == 1
+    assert {path.name: path.read_bytes() for path in (target / "homecare_files").iterdir()} == {
+        damaged: b"one", good: b"three"}
 
 
 def test_damaged_source_is_reported_and_retried(world, monkeypatch):
@@ -798,3 +809,26 @@ def test_unstored_files_precede_full_hash_rechecks(world, monkeypatch):
     counts = local_backup.daily_homecare_files_backup()
     assert counts["copied"] == 1 and counts["present"] == 2
     assert (store / broken).read_bytes() == (live / broken).read_bytes()
+
+
+def test_a_ledger_set_aside_keeps_its_files_or_is_not_made(world):
+    homecare, backups, parent = world
+    _records(homecare, "合成").close()
+    live = homecare.parent / "homecare_files"
+    sha, size = _content(live, "x")
+    _file_row(homecare, sha, size)
+    aside = local_backup.set_aside_homecare(str(homecare))
+    os.unlink(os.path.join(local_backup.FILES_BACKUP_DIR, sha))       # an older version's daily cleanup
+    result = mcs_local_backup.restore(os.path.basename(aside), destination=str(parent / "restored"))
+    assert result["files_restored"] == 1 and result["files_missing"] == 0
+    os.unlink(aside)
+    # Only the backup store still has the content: it returns to the live store, which that cleanup leaves alone.
+    os.rename(live / sha, os.path.join(local_backup.FILES_BACKUP_DIR, sha))
+    aside = local_backup.set_aside_homecare(str(homecare))
+    os.unlink(os.path.join(local_backup.FILES_BACKUP_DIR, sha))
+    assert (live / sha).stat().st_size == size
+    os.unlink(aside)
+    (live / sha).unlink()
+    with pytest.raises(local_backup.MaintenanceError, match="backup_files_failed"):
+        local_backup.set_aside_homecare(str(homecare))
+    assert not list(backups.glob("homecare-rollback-*.db"))

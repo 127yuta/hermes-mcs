@@ -3,6 +3,7 @@ and a macOS lane."""
 import os
 import re
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -10,7 +11,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = [ROOT / ".github/workflows" / name
-             for name in ("ci.yml", "release-notes.yml", "main-sync.yml", "main-check.yml", "pr-review-signal.yml")]
+             for name in ("ci.yml", "fresh-install.yml", "release-notes.yml", "main-sync.yml",
+                          "main-check.yml", "pr-review-signal.yml")]
 
 
 def _jobs(text):
@@ -48,6 +50,27 @@ def test_ci_has_a_macos_lane_with_the_pinned_actions():
         assert pin in jobs["pytest-macos"]
     assert 'python-version: "3.14"' in jobs["pytest-macos"]
     assert "python3 ci/run_pytest_groups.py macos" in jobs["pytest-macos"]
+
+
+def test_fresh_install_bounds_pr_concurrency_but_preserves_both_modes_and_runtime_paths():
+    text = (ROOT / ".github/workflows/fresh-install.yml").read_text()
+    events = text.split("\npermissions:", 1)[0]
+    assert "tags: ['v*']" in events and "  schedule:" in events and "  workflow_dispatch:" in events
+    assert events.count("    paths:") == 1
+    paths = events.split("\n  pull_request:\n", 1)[1].split("\n  schedule:", 1)[0].split("    paths:\n", 1)[1]
+    patterns = [line.strip().removeprefix("- ").strip("'") for line in paths.splitlines()]
+    assert {"install.sh", "deployment/**", "scripts/**", "mcs/**", "mcs_standalone/**", "adapters/**",
+            "hermes_plugin/**", "lineworks_adapter/**", "pyproject.toml", ".github/workflows/fresh-install.yml"} <= set(patterns)
+    exclusions = {pattern for pattern in patterns if pattern.startswith("!")}
+    assert exclusions == {"!scripts/development/**", "!scripts/diagnostics/**", "!scripts/evaluation/**",
+                          "!mcs/views/local_chat/**/*.js", "!mcs/views/local_chat/**/*.css",
+                          "!mcs/views/local_chat/**/*.html"}
+    for pattern in exclusions:
+        assert patterns.index(pattern.split("/")[0][1:] + "/**") < patterns.index(pattern)
+    install = _jobs(text)["install"]
+    assert "mode: [standalone, hermes]" in install and "fail-fast: false" in install
+    assert "max-parallel: ${{ github.event_name == 'pull_request' && 1 || 2 }}" in install
+    assert install.index("- name: block real services") < install.index("- name: preflight")
 
 
 def test_parallel_test_lanes_keep_diagnostics_and_pinned_dependency_caches():
@@ -119,29 +142,35 @@ def test_documentation_drift_is_checked_in_independent_fast_lane():
     assert setup.startswith("6d4fd22b20465ccc0f7354476588e8df7c9ca0e0")
     assert 'python-version: "3.14"' in setup
     # workflow_dispatch: main-sync re-runs CI that way after updating a PR branch
-    for block in (setup, drift):
-        assert DOCS_EVENTS in block
-    assert "BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}" in drift
+    assert DOCS_EVENTS in setup.split("      - name: resolve hygiene merge base\n", 1)[0]
+    assert "contents: read" in hygiene and "pull-requests: read" in hygiene
+    assert "persist-credentials: false" in hygiene and ": write" not in hygiene
+    resolver = setup.split("      - name: resolve hygiene merge base\n", 1)[1]
+    assert "id: comparison" in resolver and DOCS_EVENTS in resolver
+    assert "PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}" in resolver
+    assert "PR_NUMBER: ${{ inputs.pr_number || '' }}" in resolver
+    assert "DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}" in resolver
+    assert "GH_TOKEN: ${{ inputs.pr_number && github.token || '' }}" in resolver
+    assert 'run: python3 ci/hygiene_base.py >> "$GITHUB_OUTPUT"' in resolver
+    assert "GH_TOKEN:" not in drift
     assert 'python3 scripts/development/update_readme.py --check --base "$base"' in drift
     assert "git diff --exit-code" not in drift  # DEVELOPMENT.md is not regenerated in PRs
 
 
+@pytest.mark.parametrize("step_name,script,arguments", [
+    ("check generated docs on PR", "scripts/development/update_readme.py", ["--check", "--base"]),
+    ("require runtime change records on PR", "scripts/development/release_notes.py", ["check", "--base"]),
+    ("meaning-contract gate on PR", "ci/meaning_contract_gate.py", []),
+])
 @pytest.mark.parametrize("generator_exit", [0, 1])
-def test_fast_documentation_step_checks_against_the_merge_base(tmp_path, generator_exit):
+def test_fast_hygiene_step_checks_against_the_merge_base(tmp_path, generator_exit, step_name, script, arguments):
     # Execute the unchanged workflow shell against a synthetic generator/repo.
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-    step = workflow.split("      - name: check generated docs on PR\n", 1)[1]
-    lines = step.split("        run: |\n", 1)[1].splitlines()
-    shell = []
-    for line in lines:
-        if line.startswith("          "):
-            shell.append(line[10:])
-        elif not line.strip():
-            shell.append("")
-        else:
-            break
-    block = "\n".join(shell) + "\n"
-    generator = tmp_path / "scripts/development/update_readme.py"
+    step = _jobs(workflow)["hygiene"].split(f"      - name: {step_name}\n", 1)[1].split("\n      - ", 1)[0]
+    assert "if: ${{ !cancelled() && steps.comparison.outcome == 'success' }}" in step
+    assert "base: ${{ steps.comparison.outputs.base }}" in step
+    block = step.split("        run: ", 1)[1].splitlines()[0]
+    generator = tmp_path / script
     generator.parent.mkdir(parents=True)
     generator.write_text("import sys\nfrom pathlib import Path\n"
                          "Path('args').write_text(' '.join(sys.argv[1:]))\n"
@@ -155,14 +184,18 @@ def test_fast_documentation_step_checks_against_the_merge_base(tmp_path, generat
     git("add", ".")
     git("commit", "-q", "-m", "base")
     base = git("rev-parse", "HEAD")
-    git("update-ref", "refs/remotes/origin/main", base)
     git("checkout", "-q", "-b", "pr")
     git("commit", "-q", "--allow-empty", "-m", "pr")
-    result = subprocess.run(["bash", "-eu", "-c", textwrap.dedent(block)], cwd=tmp_path,
-                            env={"PATH": os.environ["PATH"], "BASE_REF": "main"},
+    env = {"PATH": os.environ["PATH"], "PR_BASE_SHA": base, "GITHUB_EVENT_NAME": "pull_request",
+           "GITHUB_SHA": git("rev-parse", "HEAD")}
+    output = subprocess.check_output([sys.executable, str(ROOT / "ci/hygiene_base.py")],
+                                     cwd=tmp_path, env=env, text=True)
+    assert output == f"base={base}\n"
+    result = subprocess.run(["bash", "-eu", "-c", block], cwd=tmp_path,
+                            env={"PATH": env["PATH"], "base": base},
                             capture_output=True, text=True)
     assert result.returncode == generator_exit, result.stdout + result.stderr
-    assert (tmp_path / "args").read_text() == f"--check --base {base}"
+    assert (tmp_path / "args").read_text().split() == [*arguments, base]
 
 
 def test_main_sync_keeps_its_push_key_on_main_and_never_runs_pr_code():
@@ -226,7 +259,7 @@ def test_perf_budgets_run_serially_after_the_shards_on_slice_one_only():
     assert "if: always()" in record
     assert "PERF_OUTCOME: ${{ steps.perf.outcome }}" in record
     assert "perf-result.txt" in record
-    # the macOS lane holds meta/ops tests only — no perf step there
+    # Native macOS checks have no perf step.
     assert "pytest perf" not in jobs["pytest-macos"]
 
 

@@ -2,6 +2,7 @@
 # Daily restart only after a valid, idle /slots observation within 15 minutes.
 exec __PYTHON__ - __DATA__ __RUN_LOG_HELPER__ <<'PY'
 import datetime
+import fcntl
 import json
 import os
 import plistlib
@@ -28,6 +29,10 @@ MODEL_NAME_MAX = 512
 # once launchd finishes. launchd SIGKILLs after ExitTimeOut (20 s by default),
 # but releasing a large mmapped model can hold the teardown well past that.
 UNLOAD_WAIT = 300
+# The model-operation lock of mcs/llm/transport/llm_operation.py, repeated here because this script
+# runs without the checkout's import paths.
+MODEL_DIR = os.path.expanduser("~/.mcs-llm-switch")
+OPERATION_WAIT = 5
 
 
 def log(message):
@@ -241,6 +246,44 @@ def reload_definition(label, model):
     return load_definition(label, model)
 
 
+def own_lock_file(fd, path):
+    held, named = os.fstat(fd), os.stat(path, follow_symlinks=False)
+    if (not stat.S_ISREG(held.st_mode) or held.st_uid != os.getuid() or held.st_nlink != 1
+            or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino)):
+        raise OSError("model_operation_lock_unverifiable")
+
+
+def model_operation():
+    """Keep model comparisons, switches and updates out until the descriptor is closed or this process ends.
+
+    Returns the descriptor (None on a host without the model switch) and why the restart is skipped
+    this time, or None. The commands started here do not get the descriptor."""
+    if not os.path.lexists(MODEL_DIR):
+        return None, None
+    path = os.path.join(MODEL_DIR, "operation")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        own_lock_file(fd, path)
+        for attempt in range(OPERATION_WAIT + 1):
+            if attempt:
+                time.sleep(1)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                pass
+        else:
+            return fd, "a model comparison, a model switch or an update is running"
+        os.fchmod(fd, 0o600)
+        own_lock_file(fd, path)
+    except OSError:
+        return None, "the model-operation lock cannot be verified"
+    for name in ("restore.json", "pending"):
+        if os.path.lexists(os.path.join(MODEL_DIR, name)):
+            return fd, "a model comparison or switch was left unfinished"
+    return fd, None
+
+
 def main():
     log("checking loaded llamacpp agent before idle wait")
     # Preserve loaded-label precedence; --no-llm needs no slot probe.
@@ -255,6 +298,12 @@ def main():
         if reload_pending() and os.path.isfile(LLAMA_PLIST) and not os.path.exists(HERMES_PLIST):
             model = recorded_model()
             if model is not None:
+                held, skipped = model_operation()
+                if held is not None and not skipped and (loaded("ai.hermes.llamacpp") or loaded("ai.mcs.llamaserver")):
+                    skipped = "the AI server was started meanwhile"
+                if skipped:
+                    log(f"{skipped} — not loaded this time")
+                    return 0
                 return load_definition("ai.mcs.llamaserver", model)
             # install.sh's own record: no running server confirmed that model.
             log("no llamacpp launchd agent loaded; the pending definition's model was never "
@@ -279,6 +328,27 @@ def main():
     while time.monotonic() < deadline:
         busy = busy_slots(deadline)
         if busy == 0 and time.monotonic() < deadline:
+            # Taken only now: the wait above may last 15 minutes and must not block anyone.
+            held, skipped = model_operation()
+            # An operation that ended while this job waited may have changed the server or left it working.
+            again = False
+            if held is not None and not skipped:
+                if not loaded(label):
+                    skipped = "the AI server changed meanwhile"
+                elif reload and same_model_after_reload(deadline) != model:
+                    if published_model_name() == model:   # no usable answer this time: ask again
+                        again = True
+                    else:
+                        skipped = "the published AI server definition changed meanwhile"
+                elif busy_slots(deadline) != 0:     # asked last: a request may start during the checks above
+                    again = True
+            if skipped:
+                log(f"{skipped} — restart skipped")
+                return 0
+            if again:                   # busy or unknown again: let others have the lock and keep waiting
+                os.close(held)
+                time.sleep(max(0, min(10, deadline - time.monotonic())))
+                continue
             # The server has no atomic idle-and-restart API; keep this check next to kickstart.
             if reload and reload_pending():
                 if published_model_name() == model:

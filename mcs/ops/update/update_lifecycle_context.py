@@ -12,8 +12,10 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from contextlib import ExitStack, contextmanager, suppress
 import service_management  # noqa: E402
+import update_developers  # noqa: E402
 import install_options_contract  # noqa: E402
 import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
@@ -168,6 +170,7 @@ UPDATE_LOCK_FD_ENV = "MCS_UPDATE_LOCK_FD"
 
 
 _POST_MERGE_UPDATE_FD = ContextVar('mcs_post_merge_update_fd', default=None)
+_POST_MERGE_LLM_FD = ContextVar('mcs_post_merge_llm_fd', default=None)      # llm_operation.hold_for_update()
 
 
 RUNTIME_BACKUP_ENV = "MCS_UPDATE_RUNTIME_BACKUP"
@@ -193,7 +196,11 @@ HERMES_PREVIOUS_PINS = frozenset({"b7758d8555931846f4b8f798d4ea9715f65077ca",
                                   "16390dc80d248b7b49554c0cde52caf22e1fc3d8"})
 
 
-_TRANSIENT_BAIL = frozenset({"run_lock_timeout"})
+_TRANSIENT_BAIL = {
+    "run_lock_timeout": "実行ロックを取得できないため",
+    update_developers.UNVERIFIED: "承認した人の開発者登録を確認できないため",
+    "update_disabled": "設定で更新を止めているため",
+}
 # Network failures of the remote tag lookup, before any local change: the tag
 # did not fail, the check could not reach origin (IA-116).
 _NETWORK_BAIL = frozenset({"git_timeout", "git_spawn_failed", "git_failed: ls-remote"})
@@ -207,6 +214,10 @@ class UpdateError(Exception):
 class ProviderRollbackUnverified(UpdateError):
     """Keep quiesced workers stopped until provider rollback evidence is verified."""
 
+    def __init__(self, reason, *, changing=False):
+        super().__init__(reason)
+        self.changing = changing
+
 
 class RestoreConsentPending(UpdateError):
     """The schema-bump DB replace is durably held: no ops.restore_approve
@@ -215,9 +226,10 @@ class RestoreConsentPending(UpdateError):
     a failure, so callers must NOT consume the receipt or restart
     drainers."""
 
-    def __init__(self, report: dict):
+    def __init__(self, report: dict, *, unverified=False):
         super().__init__("restore_consent_pending:" + report["report_id"])
         self.report = report
+        self.unverified = unverified
 
 
 def journal(state: dict, stage: str) -> None:
@@ -518,7 +530,7 @@ _NOTICE_CHILD = (
 
 
 def _enqueue_notice(text: str, use_run_lock: bool = False, *, notice_code=None, tag=None,
-                    notice_id=None) -> bool:
+                    notice_id=None, summary="", care_board=False) -> bool:
     """Freeze sanitized text into an update_notice outbox event.
     use_run_lock=True for the daily check (NB acquire — a busy tick
     defers the notify to the next check); the apply child skips it
@@ -538,6 +550,10 @@ def _enqueue_notice(text: str, use_run_lock: bool = False, *, notice_code=None, 
             payload["tag"] = tag
         if notice_id is not None:
             payload["notice_id"] = notice_id
+        if summary:
+            payload["summary"] = summary
+        if care_board:
+            payload["care_board"] = True
         live = os.path.join(REPO, "mcs")
         here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         stored = restore_evidence.database_version(LEDGER)
@@ -610,11 +626,6 @@ def _free_sibling(path: str, suffix: str) -> str:
     return candidate
 
 
-def _update_mode(cfg: dict) -> str:
-    upd = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
-    return upd.get("mode", "off")
-
-
 _CARD_LAYOUT_RE = re.compile(r"^CARD_LAYOUT\s*=\s*(\d+)", re.M)
 
 
@@ -622,6 +633,18 @@ _STAGING_NAME = re.compile(r"\.restore\.[A-Za-z0-9_]{8}\.db")
 
 
 _STAGING_KEYS = ("dev", "ino", "uid")
+
+
+def _notify_or_defer(enqueue, state: dict, text: str, *, notice_code, tag, use_run_lock: bool) -> bool:
+    """Announce through ``enqueue`` an outcome whose approval is already consumed. True when a tick held run.lock and
+    the notice now waits in ``state`` for the next daily check: the caller saves the journal."""
+    notice_id = uuid.uuid4().hex
+    if enqueue(text, use_run_lock=use_run_lock, notice_code=notice_code, tag=tag,
+               notice_id=notice_id) or not use_run_lock:
+        return False
+    state["pending_notices"] = [*(state.get("pending_notices") or []),
+                                {"text": text, "notice_code": notice_code, "tag": tag, "notice_id": notice_id}][-10:]
+    return True
 
 
 def _report(result: str, detail: str, **extra) -> None:

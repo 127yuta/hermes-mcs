@@ -103,13 +103,19 @@ def _new_acquired_sql(numeric):
             f"WHEN {numeric('m.first_seen')} AND m.first_seen<=:now THEN m.first_seen END)")
 
 
-def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
-    """Return at most four cohorts by four states, never retained source rows."""
+def _queue_counts(db, projects, now, checkpoint, payload_checkpoint, count_done=True):
+    """Return at most four cohorts by four states, never retained source rows.
+
+    ``count_done=False`` leaves finished rows unread, so they are neither classified nor charged
+    against the size bounds, and reports ``done`` as None (not counted) instead of 0."""
     params = {"semantic": JOB_KIND, "qc": QC_JOB_KIND, "now": now,
               "projects": None if projects is None else json.dumps(projects),
               "max_payload": _MAX_JOB_PAYLOAD}
     scope = ("fetch_jobs.kind IN (:semantic,:qc) AND (:projects IS NULL OR fetch_jobs.project_id IN "
              "(SELECT value FROM json_each(:projects)))")
+    if not count_done:
+        # Only finished rows are left out: a NULL or unrecognised state still counts as unknown.
+        scope += " AND fetch_jobs.state IS NOT 'done'"
     # Preserve the observer's per-cell limit before a Python callback parses
     # payloads. The bounded offending sample is never included in the report.
     if db.execute(f"SELECT substr(payload,1,:max_payload+1) FROM fetch_jobs "
@@ -143,7 +149,7 @@ def _queue_counts(db, projects, now, checkpoint, payload_checkpoint):
         return (f"typeof({column}) IN ('integer','real') AND {column}>=0 "
                 f"AND {column}<=1.7976931348623157e308")
 
-    queues = {stage: _queue() for stage in _STAGES}
+    queues = {stage: _queue() if count_done else {**_queue(), "done": None} for stage in _STAGES}
     db.create_function("_mcs_progress_cohort", 2, classify, deterministic=True)
     # A retired job carries reason_code; a supported older snapshot (v8) has no such column and
     # no retired jobs, so its count is 0 there instead of losing the whole queue read.
@@ -263,8 +269,10 @@ def progress_reason_label(reason):
     return f'{label}（{reason}）' if label else '理由を確認できません'
 
 def pipeline_progress(db, cfg, *, now, allowed=None, checkpoint=lambda: None,
-                      payload_checkpoint=lambda raw: None):
-    """Read within the caller's bounded snapshot; scheduled due is not admission."""
+                      payload_checkpoint=lambda raw: None, count_done=True):
+    """Read within the caller's bounded snapshot; scheduled due is not admission.
+
+    ``count_done=False`` is for a reader of the unfinished work only: each queue's ``done`` is None."""
     if _time(now) is None:
         raise ValueError("observation_time_invalid")
     if not isinstance(cfg, dict):
@@ -275,7 +283,7 @@ def pipeline_progress(db, cfg, *, now, allowed=None, checkpoint=lambda: None,
     projects = policy["project_ids"]
     if allowed is not None:
         projects = sorted(allowed if projects is None else set(projects).intersection(allowed))
-    queues = _queue_counts(db, projects, now, checkpoint, payload_checkpoint)
+    queues = _queue_counts(db, projects, now, checkpoint, payload_checkpoint, count_done)
     if queues is None:
         return {"status": "unavailable", "reason": "observation_size_exceeded", "observed_at": now}
     rates = _rates(db, cfg, projects, now, checkpoint)

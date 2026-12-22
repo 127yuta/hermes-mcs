@@ -12,7 +12,8 @@ import os
 import re
 
 BACKUP_CLASSES = ("daily", "daily_ok", "preupdate", "patient_context_reset", "operation",
-                  "homecare_daily", "homecare_daily_ok", "homecare_preupdate", "staging", "manual")
+                  "homecare_daily", "homecare_daily_ok", "homecare_preupdate", "homecare_rollback",
+                  "staging", "manual")
 # Classes holding a whole copy of the ledger; the home-care records database is a separate file.
 _LEDGER_COPIES = ("daily", "preupdate", "patient_context_reset", "operation", "manual")
 
@@ -28,6 +29,8 @@ _BACKUP_CLASS_PATTERNS = (("daily", re.compile(r"ledger-\d{8}\.db(\.xz)?")),
                           ("homecare_daily_ok", re.compile(r"homecare-\d{8}\.db(\.xz)?\.ok")),
                           # only the generated <time>-<random> form: a hand-named copy stays manual
                           ("homecare_preupdate", re.compile(r"homecare-preupdate-\d{8}-\d{6}-[0-9A-Za-z_]+\.db")),
+                          # the ledger a rollback replaced: kept by the owner, never rotated
+                          ("homecare_rollback", re.compile(r"homecare-rollback-\d{8}-\d{6}-[0-9A-Za-z_]+\.db")),
                           ("staging", re.compile(r".*\.tmp(-journal|-wal|-shm)?")))
 
 # Settled journal rows are kept back to the oldest restorable backup, but

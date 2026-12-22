@@ -29,6 +29,7 @@ import mcs_util
 from ops_testkit import patch_updater
 from ops_testkit import _git, _make_repo, _mk_schema, _receipts_db, _seed_consent
 from mcs_update_testkit import _HANG_EXCS as _HANG_EXCS, _HungLaunchd as _HungLaunchd, _assert_old_schema_restore_held as _assert_old_schema_restore_held, _cron_listing as _cron_listing, _hang_git as _hang_git, _hold_condition as _hold_condition, _journal_kept as _journal_kept, _live_version as _live_version, _rollback_journal as _rollback_journal, _schema_bump_world as _schema_bump_world, prepared_run_log as prepared_run_log, updater as updater
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def test_restore_does_not_replace_unreadable_consent_marker(updater, tmp_path):

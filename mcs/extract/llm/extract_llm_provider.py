@@ -111,7 +111,7 @@ def _cached_format(key):
 
 
 def _probe_format(deadline: float | None = None,
-                  error_out: dict | None = None) -> str | None:
+                  error_out: dict | None = None, *, timeout: float = 10) -> str | None:
     """Detect the best response_format the server accepts, via the
     shared loopback adapter.  Fallback order: json_schema -> json_object
     -> plain; acceptance requires a parseable JSON object reply — a 200
@@ -128,7 +128,7 @@ def _probe_format(deadline: float | None = None,
         _FMT_CACHE[key] = seeded
     mode = local_llm.probe_format_cached(
         endpoint, model, extract_schema.SCHEMA, memory=_FMT_CACHE,
-        client_route="mcs.extract", timeout=10, deadline=deadline,
+        client_route="mcs.extract", timeout=timeout, deadline=deadline,
         request_fn=_opener_request, slot=_choose_slot(), error_out=error_out,
         verify=lambda text: json_object(text) is not None)
     if mode is None:

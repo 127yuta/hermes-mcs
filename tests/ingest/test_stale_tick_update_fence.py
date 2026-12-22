@@ -17,6 +17,7 @@ import run_check
 from run_check_stage_testkit import _patch_run_check
 import writer_lock
 from semantic_testkit import _ledger, _message, _patient
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def test_tick_with_changed_code_stamp_does_not_run_fetch(tmp_path, monkeypatch):
@@ -225,7 +226,7 @@ def test_update_hold_processes_only_approval_with_current_code(tmp_path, monkeyp
     for req in (
         {'cmd': 'ops.pause', 'project_id': 1, 'feature': 'semantic'},
         {'cmd': 'ops.restore_approve', 'project_id': None, 'report_id': rid,
-         'backup_sha256': 'b' * 64, 'backup_schema': 7, 'reason': 'synthetic'},
+         'backup_sha256': 'b' * 64, 'backup_schema': 7, 'reason': 'synthetic', 'origin': 'terminal'},
     ):
         req.update(version=1, command_id=str(uuid.uuid4()), actor='synthetic', human_confirmed=True)
         mcs_requests.enqueue(req, str(cmd))
@@ -321,7 +322,7 @@ def test_consent_hold_records_approval_on_newer_schema_db(tmp_path, monkeypatch,
     for req in (
         {'cmd': 'ops.pause', 'project_id': 1, 'feature': 'semantic'},
         {'cmd': 'ops.restore_approve', 'project_id': None, 'report_id': rid,
-         'backup_sha256': 'd' * 64, 'backup_schema': 7, 'reason': 'synthetic'},
+         'backup_sha256': 'd' * 64, 'backup_schema': 7, 'reason': 'synthetic', 'origin': 'terminal'},
     ):
         req.update(version=1, command_id=str(uuid.uuid4()), actor='synthetic', human_confirmed=True)
         mcs_requests.enqueue(req, str(cmd))

@@ -100,6 +100,8 @@ WORK_CLASS_ENV = "MCS_LLM_WORK_CLASS"
 _OWNED_TURN = ContextVar('local_llm_owned_turn', default=None)
 _BACKGROUND_SCOPE = ContextVar('local_llm_background_scope', default=None)
 _CALL_ROUTE = ContextVar('local_llm_call_route', default=None)
+# The synthetic evaluation sees each generation request as it was sent and answered. Production never sets it.
+call_observer = ContextVar('local_llm_call_observer', default=None)
 TURN_LOCK_POLL_S = 0.2
 # A probe turn won with less than this left is reported busy, not sent:
 # a reaped probe would be cached as "plain" for the whole cooldown.
@@ -959,6 +961,13 @@ def _wire_failure_kind(error: BaseException) -> str:
     return "transport"
 
 
+def _observe_call(started: float, body, deadline, *, status=None, raw=None, error=None) -> None:
+    observer = call_observer.get()
+    if observer is not None:
+        observer({"started": started, "ended": time.monotonic(), "deadline": deadline, "route": _metric_route(),
+                  "body": body, "status": status, "raw": raw, "error": error})
+
+
 def bounded_request(endpoint: str, method: str, body, timeout: float,
                     deadline: float | None = None):
     """Pre-wired ``bounded_http.bounded_http_request`` for
@@ -970,10 +979,12 @@ def bounded_request(endpoint: str, method: str, body, timeout: float,
             endpoint, method, body, timeout, api_key=None, deadline=deadline)
     except Exception as error:
         if method == "POST":
+            _observe_call(start, body, deadline, error=_wire_failure_kind(error))
             with suppress(Exception):
                 _record_wire_call(start, body, endpoint=endpoint, error=_wire_failure_kind(error))
         raise
     if method == "POST":
+        _observe_call(start, body, deadline, status=status, raw=raw)
         with suppress(Exception):
             _record_wire_call(start, body, endpoint=endpoint, status=status, raw=raw)
     elif status == 200 and endpoint.endswith("/slots"):

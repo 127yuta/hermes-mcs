@@ -106,16 +106,6 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
 
-def _scope_clause(db, allowed, column):
-    """The launch scope's SQL fragment, shared with the core in ``homecare_links.scope_clause``."""
-    return homecare_links.scope_clause(db, allowed, column)
-
-
-def _drop_out_of_scope(db, allowed, *row_lists):
-    """Row filtering by the launch scope, shared with the core in ``homecare_links.drop_out_of_scope``."""
-    homecare_links.drop_out_of_scope(db, allowed, *row_lists)
-
-
 def _read_requirements(db, params, ctx):
     office = homecare_locations.optional_coordinates(params.get("office_lat"), params.get("office_lon"))
     return {"requirements": requirements.check(db, ctx.registry, _id(params.get("patient")),
@@ -180,13 +170,13 @@ def _read_holiday_prep(db, params, ctx):
     if not calendar_date(start) or not calendar_date(end) or start > end:
         raise ValueError("bad_request")
     prep = pharmacy_holiday_prep.due_during(db, start, end)
-    _drop_out_of_scope(db, ctx.allowed, prep["patients"], prep["uncomputable"])
+    homecare_links.drop_out_of_scope(db, ctx.allowed, prep["patients"], prep["uncomputable"])
     return {"prep": prep}
 
 
 def _read_expected_overdue(db, params, ctx):
     overdue = pharmacy_holiday_prep.overdue(db, visits.site_today())
-    _drop_out_of_scope(db, ctx.allowed, overdue["patients"], overdue["uncomputable"])
+    homecare_links.drop_out_of_scope(db, ctx.allowed, overdue["patients"], overdue["uncomputable"])
     return {"overdue": overdue}
 
 
@@ -327,7 +317,7 @@ def _office_list(rows):
 
 
 def _read_missing_starts(db, params, ctx):
-    clause, values = _scope_clause(db, ctx.allowed, "p.patient_id")
+    clause, values = homecare_links.scope_clause(db, ctx.allowed, "p.patient_id")
     items, truncated = _office_list(db.execute(
         "SELECT p.patient_id, pa.name, p.prescription_id, p.issued_on, p.institution FROM pharmacy_prescriptions p "
         "JOIN patients pa ON pa.patient_id=p.patient_id "
@@ -339,7 +329,7 @@ def _read_missing_starts(db, params, ctx):
 
 def _read_pending_periods(db, params, ctx):
     # Prescriptions a pharmacist has not confirmed yet; ``missing_start`` tells the ones that need a start first.
-    clause, values = _scope_clause(db, ctx.allowed, "p.patient_id")
+    clause, values = homecare_links.scope_clause(db, ctx.allowed, "p.patient_id")
     items, truncated = _office_list(db.execute(
         "SELECT p.patient_id, pa.name, p.prescription_id, p.issued_on, p.institution, "
         "EXISTS (SELECT 1 FROM pharmacy_prescription_lines l WHERE l.prescription_id=p.prescription_id "
@@ -354,7 +344,7 @@ def _read_pending_periods(db, params, ctx):
 
 def _read_usage_review(db, params, ctx):
     # Historical rows with no kind: keep the original wording and never derive a proposed prescription.
-    clause, values = _scope_clause(db, ctx.allowed, "p.patient_id")
+    clause, values = homecare_links.scope_clause(db, ctx.allowed, "p.patient_id")
     rows, truncated = _office_list(db.execute(
         "SELECT l.prescription_id, l.position, l.drug_name, l.dose, l.usage, p.patient_id, pa.name, p.issued_on, p.institution "
         "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
@@ -466,7 +456,7 @@ def _read_cooperation_enrollment(db, params, ctx):
 
 def _read_cooperation_enrollments(db, params, ctx):
     items = cooperation.list_enrollments(db, status=params.get("status") or None)
-    _drop_out_of_scope(db, ctx.allowed, items)
+    homecare_links.drop_out_of_scope(db, ctx.allowed, items)
     return {"items": items}
 
 
@@ -533,8 +523,16 @@ def _read_cooperation_settlement(db, params, ctx):
 
 def _read_cooperation_performance(db, params, ctx):
     month = params.get("month") or ""
-    report = cooperation.performance_report(db, month, months=_months(params.get("months")))
-    return {"record": report, "text": cooperation.performance_text(report)}
+    report = cooperation.performance_report(db, month, months=_months(params.get("months")),
+                                            patient_ids=homecare_links.in_scope_patient_ids(db, ctx.allowed))
+    # The draft is the office-wide document the template route refuses in a restricted launch (#1206).
+    return {"record": report, "text": cooperation.performance_text(report) if ctx.allowed is None else None}
+
+
+def _require_incident_patient(db, incident_id, allowed):
+    """Refuse an incident without a patient in a restricted launch, as its list already leaves it out (#1206)."""
+    if allowed is not None and incident_id is not None and cooperation.incident(db, incident_id)["patient_id"] is None:
+        raise ValueError("project_not_allowed")
 
 
 def _read_cooperation_template(db, params, ctx):
@@ -549,6 +547,7 @@ def _read_cooperation_template(db, params, ctx):
                               ("pharmacy_cooperation_direct_contacts", "contact_id", "contact"),
                               ("pharmacy_cooperation_incidents", "incident_id", "incident")):
         homecare_links.require_row_patient_scope(db, table, key, _optional_id(params.get(param)), ctx.allowed)
+    _require_incident_patient(db, _optional_id(params.get("incident")), ctx.allowed)
     if kind == "incident_report" and ("patient" in params or "version" in params):
         patient = _id(params.get("patient"))
         incident = _id(params.get("incident"))
@@ -1233,6 +1232,7 @@ def _write_cooperation_incident_create(db, body, op, ctx):
 
 
 def _write_cooperation_incident_update(db, body, op, ctx):
+    _require_incident_patient(db, _id(body.get("id")), ctx.allowed)
     return {"record": cooperation.save_incident(db, body.get("values"), actor=ctx.actor,
                                                 expected_version=body.get("expected_version"),
                                                 incident_id=_id(body.get("id")))}

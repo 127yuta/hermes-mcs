@@ -92,7 +92,7 @@ def test_intake_change_invalidates_previous_receipt(tmp_path, monkeypatch, mutat
         _insert_evidence(db, table, kind, 1)
         db.execute('CREATE TABLE command_receipts(command_id TEXT, receipt_json TEXT, outcome TEXT, processed_at REAL)')
     report, watchdog = _reports(tmp_path, monkeypatch, live, backup)
-    receipt = {'cmd': 'ops.restore_approve', 'scheduled': True, 'command_id': 'test',
+    receipt = {'cmd': 'ops.restore_approve', 'scheduled': True, "actor": "synthetic-operator", "origin": "terminal", 'command_id': 'test',
                **{k: report[k] for k in ('report_id', 'backup_sha256', 'backup_schema')}}
     with closing(sqlite3.connect(live)) as db, db:
         db.execute("INSERT INTO command_receipts VALUES('test',?,'applied',1)", (json.dumps(receipt),))

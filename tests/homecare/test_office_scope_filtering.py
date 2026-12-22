@@ -578,8 +578,9 @@ def test_batch_history_and_counts_share_the_visit_scope(world):
     assert len(_read(db, "visit-batches", {}, None)["items"]) == 2
     assert _read(db, "visit-batches", {}, set())["items"] == []
     assert not _read(db, "history/batch", {"id": str(hidden["batch_id"])}, {11})["entries"]
-    with pytest.raises(ValueError, match="not_found"):
-        _read(db, "visit-batch", {"id": str(hidden["batch_id"])}, {11})
+    for batch_id in (hidden["batch_id"], 999999):  # 範囲外と不存在は同じ応答
+        with pytest.raises(ValueError, match="not_found"):
+            _read(db, "visit-batch", {"id": str(batch_id)}, {11})
     plan = _read(db, "visit-batch", {**params, "plan": "1"}, {11})
     assert plan["digest"] is None and plan["batch"]["source_json"] is None
     assert plan["items"][0]["item_order"] == plan["batch"]["items"][0]["item_order"] == 1

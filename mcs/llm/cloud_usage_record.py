@@ -31,7 +31,8 @@ _ENDED_DISPOSITIONS = _INLINE_DISPOSITIONS | {SUPERSEDED_LOCAL}
 # Routes whose paid requests local work may replace. Patient context replaces every verified
 # same request; the others only a request the send path will never send again, or on semantic
 # one an account stop or terminal cloud loss holds (see _guard_repeated_request), and each such row names why in
-# ``supersede_reason``.
+# ``supersede_reason``. The other facts requests of a semantic member ended with it, so that
+# local work redoes the member from its first chunk, name a reason only when their result is missing.
 SUPERSEDE_ROUTES = frozenset({"patient_context", "semantic_backlog", "reextract"})
 SUPERSEDE_REASONS = frozenset({
     "result_missing_stale",   # no result past RESULT_STALE_MARGIN_S

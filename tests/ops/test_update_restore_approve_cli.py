@@ -22,6 +22,7 @@ def test_restore_approve_queues_the_bound_command(tmp_path, monkeypatch):
     assert len(queued) == 1
     req = json.loads(queued[0].read_text())
     assert req["cmd"] == "ops.restore_approve" and req["backup_schema"] == 12
+    assert req["origin"] == "terminal"
     assert mcs_requests.validate(req) is None
 
 

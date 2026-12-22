@@ -89,8 +89,10 @@ def local_fallback_allowed(db, project_id, message_id, fingerprint) -> bool:
     prefix, or to a chunk whose producer cannot be proven — decided per
     actual target, so one member's cloud chunks never forbid another's
     local. A readable row of another local model is reused by neither
-    side, so only a proven cloud row or an unproven row of the configured
-    local model (or an unreadable one) forbids the fallback."""
+    side, nor is a cloud chunk whose own request local work already replaced
+    (semantic_chunk_cache.ended_cloud_chunk): the member is then redone from
+    its first chunk. So only a live cloud row or an unproven row of the
+    configured local model (or an unreadable one) forbids the fallback."""
     import semantic_chunk_cache
     import semantic_extraction
     rows = db.execute("SELECT * FROM artifacts WHERE project_id=? AND kind IN (?,?) "
@@ -98,8 +100,9 @@ def local_fallback_allowed(db, project_id, message_id, fingerprint) -> bool:
         (project_id, semantic_extraction.KIND_CHUNK,
          semantic_extraction.KIND_CHUNK_V2, message_id, fingerprint)).fetchall()
     model = semantic_transport.scoped_local_model()
-    return all(provider == 'local' or provider is None and row['model'] != model
-               and loads_dict(row['meta']) is not None
+    return all(provider == 'local' or provider is None and (
+                   row['model'] != model and loads_dict(row['meta']) is not None
+                   or semantic_chunk_cache.ended_cloud_chunk(db, row))
                for row, provider in ((row, semantic_chunk_cache._cached_provider(db, row))
                                      for row in rows))
 
@@ -164,7 +167,7 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                     ledger, load_config() if cfg_path is None else load_config(cfg_path),
                     job, runtime.job_deadline(scfg, deadline), current, cloud_transport,
                     local_fallback=local_llm_fn if not cloud_only else None,
-                    fallback_current=fallback_current))
+                    fallback_current=fallback_current, restart_facts=True))
                 if cloud_only and cloud is None:
                     raise runtime.LLMNotSent("cloud_scope_or_budget")
                 if cloud is not None:
@@ -180,7 +183,9 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                         except runtime.LLMNotSent as error:
                             unsent = (getattr(error, "stage", None) in UNSENT_HOLD_STAGES
                                       or getattr(error, "unsent", False) is True)
-                            if unsent:
+                            if getattr(error, "restart_local", False) is True:
+                                pass   # the same pass redoes the member locally: no hold to judge
+                            elif unsent:
                                 # The long wait needs every such refusal of
                                 # this pass proven a settled repeat, a parked
                                 # hand-over or a send only another process

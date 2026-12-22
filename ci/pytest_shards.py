@@ -6,8 +6,8 @@ longest-processing-time-first assignment; files missing from the table weigh
 the table's median, every file weighs at least MIN_SECONDS so no shard is left
 empty while there are files for it, and an empty table weighs each file by its
 test count.
-Files listed under "split" are cut into contiguous chunks of their sorted
-node ids so one heavy file cannot bound the whole run. The digests let the
+For oversized files listed under "split", spread adjacent sorted node ids
+across chunks so expensive parameter groups are shared. The digests let the
 runner prove that the shards together selected every collected test once.
 Standard library only; loaded by path from the root conftest.py.
 """
@@ -116,7 +116,8 @@ def plan(nodeids, count, durations=None, split=()):
     for name, ids in by_file.items():
         ordered = sorted(ids)
         for position, nodeid in enumerate(ordered):
-            assignment[nodeid] = owner[(name, position * pieces[name] // len(ordered))]
+            # Assignment only. The collection hook preserves pytest order within each shard.
+            assignment[nodeid] = owner[(name, position % pieces[name])]
     heaviest = max(units, key=lambda u: (u[0], u[1]), default=None)
     info = {
         "unit": unit,

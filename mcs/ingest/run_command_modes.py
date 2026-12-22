@@ -160,8 +160,8 @@ def _drain_consent(ledger, _lock, commands_only):
         marker = notify_spool.restore_awaiting_consent(
             os.path.join(HOME, "data"))
         if marker and marker.get("backup_path") and (result["commands"] or not commands_only):
+            import restore_evidence
             try:
-                import restore_evidence
                 report = restore_evidence.create_loss_report(
                     live_path=DB, backup_path=marker["backup_path"],
                     report_path=os.path.join(HOME, "data", "restore_report.json"))
@@ -171,6 +171,8 @@ def _drain_consent(ledger, _lock, commands_only):
                         root=HOME, data_dir=os.path.join(HOME, "data"),
                         hermes_wrapper=update_launch.HERMES_WRAPPER,
                         environment=os.environ)
+            except restore_evidence.RestoreApproverUnverified:
+                result["errors"].append("developer_unverified")
             except Exception:
                 result["errors"].append("consent_respawn_failed")
     except Exception as e:

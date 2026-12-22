@@ -301,6 +301,9 @@ def test_recover_holds_at_restore_consent(rec, tmp_path, monkeypatch):
     rep = json.loads(Path(rec.mcs_recovery_core.REPORT_PATH).read_text())
     assert rep["result"] == "restore_consent_pending"
     assert rep["detail"].startswith("restore_consent_pending:")
+    for required in ("人の承認待ち", "登録の確認待ち", "mcs_update.py restore-approve", "/mcs",
+                     "ホストが再起動", "v2", "v3", "mcs_update.py recover"):
+        assert required in rep["detail"]
     import restore_evidence
     assert rec.mcs_recovery_database.RESTORE_LOSS_NOTICE == restore_evidence.RESTORE_LOSS_NOTICE
     assert rec.mcs_recovery_database.RESTORE_LOSS_NOTICE in rep["detail"]

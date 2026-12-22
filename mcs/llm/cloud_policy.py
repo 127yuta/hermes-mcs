@@ -467,6 +467,14 @@ def select_settings(cfg, key_present, transfer_status, *, pinned=None):
     return c, errors, held
 
 
+def provider_permitted(settings, name, key_present, review):
+    """The key, review and cap membership required for both new and continuing requests."""
+    import external_transfer
+    budgets = settings["provider_budgets"]
+    return (key_present(name) and external_transfer.service_allowed(review, name)
+            and (not budgets or name in budgets))
+
+
 def offered_providers(cfg, key_present, transfer_status):
     """Every provider new work may go to now, in order: the named one, or under ``auto`` each
     in ``provider_order``, that has a key, the facility's approval and, once per-provider
@@ -474,11 +482,9 @@ def offered_providers(cfg, key_present, transfer_status):
     c, errors = cloud_config(cfg)
     if errors:
         return ()
-    import external_transfer
     names = c["provider_order"] if c["provider"] == "auto" else [c["provider"]]
-    review, budgets = transfer_status(), c["provider_budgets"]
-    return tuple(name for name in names if key_present(name) and external_transfer.service_allowed(review, name)
-                 and (not budgets or name in budgets))
+    review = transfer_status()
+    return tuple(name for name in names if provider_permitted(c, name, key_present, review))
 
 
 def _profile_map_valid(module, mapping):

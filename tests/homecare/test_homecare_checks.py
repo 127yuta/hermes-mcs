@@ -293,6 +293,51 @@ def test_separate_conflicts_are_restorable_and_verify_the_decision_in_view(db, w
     assert len(overlaps("findings")) == len(overlaps("dismissed")) == 1
 
 
+def test_room_limited_launch_refuses_decisions_without_a_reviewed_period(db, world):
+    """部屋を限った起動は旧形式を対象の有無によらず同じ応答で拒否し、期間付きの照合だけを受け付ける。"""
+    import homecare_api
+    import homecare_links
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 乙", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    day = "2027-01-13"
+    params = {"start": day, "end": day}
+    keys = []
+    for patient, time_ in ((pid, "10:00"), (other, "15:00")):
+        visit = homecare_visits.create(db, REGISTRY, {"patient_id": patient, "kind": "pharmacy.home_visit", "visit_date": day,
+                                                      "start_time": time_, "status": "planned"}, actor=actor)
+        keys.append(f"unassigned:{visit['visit_id']}")
+    found = {f["target_key"]: f for f in _checks(db, params)["check"]["findings"]}
+    inside, outside = (found[key] for key in keys)
+    rooms = lambda: [{"project_id": 11, "patient_name": "合成 患者"}]  # noqa: E731
+
+    def write(op, item, allowed, **extra):
+        return homecare_api.write(db, op, {"rule": item["rule"], "target_key": item["target_key"],
+                                           "fingerprint": item["fingerprint"], "note": "", "actor": actor, **extra},
+                                  registry=REGISTRY, allowed=allowed, mcs_patients=rooms)
+
+    def saved():
+        return [tuple(row) for row in db.execute("SELECT * FROM schedule_check_dismissals ORDER BY target_key")]
+
+    # The whole-office launch still accepts the earlier form.
+    assert write("check.dismiss", outside, None)["done"]
+    before = saved()
+    missing = {**outside, "target_key": "unassigned:999999"}
+    for op in ("check.dismiss", "check.restore"):
+        for item in (outside, missing, inside):
+            with pytest.raises(ValueError, match="^project_not_allowed$"):
+                write(op, item, {11})
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            write(op, outside, {11}, review_version=outside["review_version"], **params)
+    assert saved() == before
+    assert write("check.dismiss", inside, {11}, review_version=inside["review_version"], **params)["done"]
+    done, = [f for f in _checks(db, params)["check"]["dismissed"] if f["target_key"] == inside["target_key"]]
+    assert write("check.restore", done, {11}, review_version=done["review_version"], **params)["done"]
+    assert write("check.restore", outside, None)["done"]
+    assert not saved()
+
+
 def test_no_visit_is_local_to_the_period_and_future_series_still_count(db, world):
     actor, pid = world
     jan = {"start": "2027-01-01", "end": "2027-01-31"}
@@ -377,3 +422,28 @@ def test_exception_and_hospital_cancellation_are_not_pending(db, world, monkeypa
     for day in (first, excluded):
         result = homecare_checks.run(db, REGISTRY, day, day)
         assert any(f["rule"] == "no_visits_in_period" for f in result["findings"])
+
+
+def test_errands_do_not_stand_in_for_a_planned_visit_but_still_occupy_the_staff(db, world, monkeypatch):
+    actor, errand_only = world
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2027-01-01")
+    errand_series, visited = (homecare_records.create(db, "patient", {"name": name, "phone": "0"}, actor=actor,
+                                                      registry=REGISTRY)["patient_id"] for name in ("合成 乙", "合成 丙"))
+    day = "2027-01-04"
+    errand = homecare_visits.create(db, REGISTRY, {
+        "patient_id": errand_only, "staff_id": actor, "kind": "pharmacy.task.collection", "visit_date": day,
+        "start_time": "10:00", "status": "planned"}, actor=actor)
+    visit = _visit(db, actor, visited, day, "10:15")
+    homecare_series.create(db, REGISTRY, {"patient_id": errand_series, "kind": "pharmacy.task.collection", "staff_id": actor,
+                                          "rule": "weekly", "weekday": 0, "start_date": day}, actor=actor)
+
+    def missing(start, end):
+        findings = homecare_checks.run(db, REGISTRY, start, end)["findings"]
+        return findings, {f["detail"]["patient_id"] for f in findings if f["rule"] == "no_visits_in_period"}
+
+    findings, patients = missing(day, day)
+    assert patients == {errand_only, errand_series}
+    overlap = next(f for f in findings if f["rule"] == "staff_time_overlap")
+    assert {errand["visit_id"], visit["visit_id"]} <= set(overlap["visits"])
+    # Beyond the generated appointments only the series itself remains, and it is an errand too.
+    assert errand_series in missing("2032-02-02", "2032-02-02")[1]

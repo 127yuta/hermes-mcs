@@ -57,6 +57,24 @@ def test_stub_scan_reads_only_its_partial_index(store, analyzed):
                    for plan in plans), plans
 
 
+@pytest.mark.parametrize('analyzed', [False, True])
+def test_stub_scan_checks_for_a_later_summary_through_the_lookup_index(store, analyzed):
+    """The later-summary check reads index keys only, never the row's content pages."""
+    for mid in range(1, 21):
+        _save(store, mid)
+    with store.db:
+        store.db.executemany(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+            "VALUES('semantic_summary',1,?,'{}',?,0)",
+            [(mid, '{"output_overlong":1}' if mid % 10 == 0 else '{}') for mid in range(1, 21)])
+    if analyzed:
+        store.db.execute('ANALYZE')
+        store.db.commit()
+    plans = _stub_plan(store)
+    assert any(plan.startswith('SEARCH later ') and 'COVERING INDEX idx_artifacts_lookup' in plan
+               for plan in plans), plans
+
+
 class _Clock:
     def __init__(self):
         self.now = time.monotonic()
@@ -258,6 +276,45 @@ def test_legacy_quiet_jobs_the_drain_never_selects_do_not_fill_the_backlog(store
     assert 'cap_backlog' not in resumed and resumed['processed'] > 0
 
 
+@pytest.mark.parametrize('body_state', ['full', 'deleted'])
+def test_returning_to_an_earlier_model_finishes_the_waiting_jobs(store, monkeypatch, body_state):
+    """Model A -> B -> A: the jobs seeded for B were held due for good, and a
+    backlog's worth of them stopped the bulk walk."""
+    import semantic_transport
+    from semantic_testkit import _FakeJev, _llm
+    model, calls, judge = ['synthetic-a'], [], _FakeJev()
+    monkeypatch.setattr(semantic_transport, 'llm_conf',
+                        lambda cfg=None: ('http://127.0.0.1:9/v1/chat/completions', model[0]))
+
+    def llm(prompt, *args, **kwargs):
+        calls.append(prompt)
+        return _llm(prompt)
+
+    def drained():
+        result = {'errors': []}
+        drain.run_due(store, UNCAPPED, result, time.monotonic() + 900, jev_client=judge, llm_fn=llm)
+        assert result['errors'] == []
+        return {_job(store, mid)['state'] for mid in range(1, 5)}
+
+    store.save_messages([_message(mid) for mid in range(1, 5)], project_id=1)  # _llm quotes this body
+    drain.reprocess_step(store, UNCAPPED, limit=8)
+    assert drained() == {'done'} and calls
+    used = len(calls), len(judge.calls)
+    model[0] = 'synthetic-b'
+    for _ in range(3):
+        drain.reprocess_step(store, UNCAPPED, limit=8)
+    assert {_job(store, mid)['state'] for mid in range(1, 5)} == {'pending'}
+    model[0] = 'synthetic-a'
+    with store.db:
+        store.db.execute('UPDATE messages SET body_state=?', (body_state,))
+    monkeypatch.setattr(semantic_reprocess_limits, 'REPROCESS_BACKLOG_MAX', 2)
+    assert drained() == {'done'}
+    # model A's stored results are reused, not generated again
+    assert (len(calls), len(judge.calls)) == used
+    assert semantic_reprocess._reprocess_backlog(store.db, time.time() + 1) == 0
+    assert 'cap_backlog' not in drain.reprocess_step(store, UNCAPPED, limit=2)
+
+
 def test_only_a_real_legacy_arrival_remains_selectable_before_its_upgrade(store):
     from inference_version import LEGACY_VERSION, VERSION_KEY
     from semantic_due_selection import selectable_version_sql
@@ -287,6 +344,27 @@ def _stale_done(store, mid):
     with store.db:
         store.db.execute("UPDATE fetch_jobs SET payload=?,state='done' WHERE job_id=?",
                          (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
+
+
+@pytest.mark.parametrize('more', [False, True])
+def test_priority_adoption_using_the_last_slot_is_not_deferred_a_second_time(store, more):
+    _save(store, 1)
+    drain.reprocess_step(store, UNCAPPED, limit=8)
+    _stale_done(store, 1)
+    if more:
+        _save(store, 2)
+    with drain._sched_update(store) as sched:
+        sched.pop('inference_reprocess')
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
+    report = drain.reprocess_step(store, cfg, limit=8)
+    assert report['priority_processed'] == report['cap_total'] == 1
+    assert _job(store, 1)['state'] == 'pending'
+    if more:
+        assert report['cap_resume_filter'] == {'1': 2} and report['status'] == 'cap_waiting'
+        assert _job(store, 2) is None
+    else:
+        assert 'cap_resume_filter' not in report and report['cap_wait_until'] is None
+        assert report['phase'] == report['status'] == 'verify'
 
 
 def test_a_full_backlog_holds_only_the_bulk_walk(store, monkeypatch):
@@ -445,9 +523,9 @@ def test_a_pass_leaves_patients_at_their_cap_out_of_the_priority_read(store, mon
     excluded = []
     sql = semantic_reprocess._priority_reprocess_sql
 
-    def spy(db, limit, generation, *, exclude=(), now=None):
+    def spy(db, limit, generation, *, exclude=(), now=None, project_ids=None):
         excluded.append(list(exclude))
-        return sql(db, limit, generation, exclude=exclude, now=now)
+        return sql(db, limit, generation, exclude=exclude, now=now, project_ids=project_ids)
 
     monkeypatch.setattr(semantic_reprocess, '_priority_reprocess_sql', spy)
     first = drain.reprocess_step(store, cfg, limit=4)
@@ -456,6 +534,38 @@ def test_a_pass_leaves_patients_at_their_cap_out_of_the_priority_read(store, mon
     second = drain.reprocess_step(store, cfg, limit=4)
     assert excluded[-1] == [1] and second['priority_processed'] == 1
     assert json.loads(_job(store, 3, 2)['payload'])['execution_generation'] == _generation()
+
+
+@pytest.mark.parametrize('block', ['permission', 'scope', 'paused', 'invalid_control'])
+def test_unavailable_project_cannot_keep_the_only_priority_slot(store, monkeypatch, block):
+    _patient(store, 2)
+    _save(store, 3)
+    for mid in (1, 2):
+        _save(store, mid, 2)
+    drain.reprocess_step(store, UNCAPPED, limit=8)
+    _make_stale(store, 3)
+    _make_stale(store, 1, 2)
+    with store.db:
+        if block == 'permission':
+            store.db.execute("UPDATE patients SET fetch_reason='access_revoked' WHERE project_id=1")
+        elif block in ('paused', 'invalid_control'):
+            store.db.execute("INSERT INTO artifacts(kind,project_id,content,created_at) VALUES('semantic_control',1,?,0)",
+                             ('paused' if block == 'paused' else 'broken',))
+        for mid, pid in ((3, 1), (1, 2)):
+            store.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                             "VALUES('semantic_summary',?,?,'{}',?,0)", (pid, mid, '{"output_overlong":1}'))
+    scope = [2] if block == 'scope' else None
+    for query in (semantic_reprocess._priority_reprocess_sql, semantic_reprocess._stub_reprocess_sql):
+        assert [row['message_id'] for row in query(store.db, 1, _generation(), project_ids=scope)] == [1]
+        assert not query(store.db, 1, _generation(), project_ids=[])
+    monkeypatch.setattr(semantic_reprocess_limits, 'REPROCESS_BACKLOG_MAX', 1)
+    cfg = _cfg(loop_mode='off', project_ids=scope, reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    blocked = tuple(_job(store, 3))
+    report = drain.reprocess_step(store, cfg, limit=2)
+    assert report['cap_backlog'] == 1 and report['priority_processed'] == 1
+    assert tuple(_job(store, 3)) == blocked
+    assert json.loads(_job(store, 1, 2)['payload'])['execution_generation'] == semantic_runtime.execution_generation(
+        semantic_policy.runtime_config(cfg)[0])
 
 
 def test_priority_read_finds_thread_jobs_through_the_thread_index(store):

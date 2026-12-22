@@ -13,6 +13,8 @@ _NO_UPDATED_AT = "predates the updated_at convention; recorded as a deviation, n
 
 # Migrations 0042 and 0045 were applied to deployed ledgers before the index naming rule; renaming
 # an index needs a new migration, so the original names stay recorded here.
+_DEVELOPER_LOGIN = ("the parent is the update.developers entry of config.json, matched by tailscale_login: "
+                    "an outside developer has no staff row to reference")
 _APPLIED_INDEX_NAMES = "index names predate the naming rule and are already applied to deployed ledgers"
 
 TABLES = {
@@ -78,6 +80,8 @@ TABLES = {
     "mcs_patient_channels": Table(CHILD, allow=("naming.index",), note=_APPLIED_INDEX_NAMES),
     "patient_professionals": Table(CHILD, allow=("naming.index",), note=_APPLIED_INDEX_NAMES),
     "care_team": Table(CHILD),
+    "developer_links": Table(CHILD, allow=("child.foreign_key",), note=_DEVELOPER_LOGIN),
+    "developer_sessions": Table(CHILD, allow=("child.foreign_key",), note=_DEVELOPER_LOGIN),
     "facility_units": Table(CHILD),
     "followup_item_marks": Table(CHILD,
                                  allow=("naming.index",),
@@ -137,6 +141,7 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
+    "developer_links", "developer_sessions",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
     "notification_sync_state", "organization_contacts", "organizations", "output_event_chain",

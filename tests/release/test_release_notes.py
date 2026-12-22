@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 import subprocess
@@ -269,6 +270,70 @@ class ReleaseNotesTest(unittest.TestCase):
             git("add", ".")
             git("commit", "-m", "document deletion")
             notes.require_fragment(root, base)
+
+    def test_full_ci_dispatch_requires_a_record_from_the_pr_not_its_group(self):
+        resolver = Path(__file__).resolve().parents[2] / "ci/hygiene_base.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                    cwd=root, text=True).strip()
+
+            def commit(path, content):
+                (root / path).parent.mkdir(exist_ok=True)
+                (root / path).write_text(content)
+                git("add", path)
+                git("commit", "-qm", "synthetic")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q", "-b", "main")
+            main = commit("README.md", "synthetic")
+            git("update-ref", "refs/remotes/origin/main", main)
+            git("checkout", "-qb", "group/example")
+            group = commit("changes/previous.json", json.dumps(self.item()))
+            git("checkout", "-qb", "work")
+            head = commit("mcs/example.py", "VALUE = 1\n")
+
+            # Only git and this read-only fake gh are reachable by the resolver.
+            (root / "git").symlink_to(shutil.which("git"))
+            stub = root / "gh"
+            stub.write_text('#!/bin/sh\n[ "$*" = "api repos/example/repo/pulls/7" ] || exit 1\n'
+                            'printf "%s" "$RESPONSE"\n')
+            stub.chmod(0o700)
+            repo = {"full_name": "example/repo"}
+            pr = {"number": 7, "state": "open", "head": {"ref": "work", "repo": repo, "sha": head},
+                  "base": {"repo": repo, "sha": group}}
+            env = {"PATH": tmp, "GITHUB_REPOSITORY": repo["full_name"], "GITHUB_EVENT_NAME": "workflow_dispatch",
+                   "GITHUB_SHA": head, "GITHUB_REF": "refs/heads/work", "DEFAULT_BRANCH": "main", "PR_NUMBER": "7"}
+
+            def resolve(response, **overrides):
+                return subprocess.run([sys.executable, str(resolver)], cwd=root, text=True,
+                                      env={**env, "RESPONSE": json.dumps(response), **overrides},
+                                      capture_output=True, timeout=20)
+
+            unscoped = resolve(None, PR_NUMBER="")
+            self.assertEqual(unscoped.stdout, f"base={main}\n", unscoped.stderr)
+            notes.require_fragment(root, main)  # the old false positive
+            scoped = resolve(pr)
+            self.assertEqual(scoped.returncode, 0, scoped.stderr)
+            self.assertEqual(scoped.stdout, f"base={group}\n")
+            with self.assertRaisesRegex(ValueError, r"changes/\*\.json"):
+                notes.require_fragment(root, scoped.stdout.strip().removeprefix("base="))
+            for response in (None, {**pr, "state": "closed"}, {**pr, "number": 8},
+                             {**pr, "head": {**pr["head"], "sha": main}},
+                             {**pr, "head": {**pr["head"], "ref": "other"}},
+                             {**pr, "head": {**pr["head"], "repo": {"full_name": "fork/repo"}}},
+                             {**pr, "base": {"repo": repo, "sha": "main"}}):
+                with self.subTest(response=response):
+                    rejected = resolve(response)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertEqual(rejected.stdout, "")
+            self.assertNotEqual(resolve(pr, PR_NUMBER="8").returncode, 0)  # API refused
+            commit("changes/current.json", json.dumps(self.item()))
+            self.assertNotEqual(resolve(pr).returncode, 0)  # stale checkout
+            notes.require_fragment(root, group)
 
     def test_release_body_stays_identical_within_the_limit(self):
         item = dict(category="fixed", title="合成の修正", summary="通知を更新します。",

@@ -378,18 +378,23 @@ def test_a_fault_only_inside_cloud_settings_closes_paid_routes_and_keeps_local_w
         mcs_util._load_config(str(config))
 
 
+@pytest.mark.parametrize("by_order", [False, True])
 @pytest.mark.parametrize("own,named,files", [
     ("openai", "anthropic", {"profiles": {"patient_context": "luna-medium"}}),
     ("openai", "anthropic", {"model": openai_client.MODEL}),
     ("anthropic", "openai", {"model": cloud_policy.PROVIDERS["anthropic"]}),
 ])
 def test_split_settings_naming_another_provider_keep_a_started_contract_readable(
-        tmp_path, monkeypatch, own, named, files):
+        tmp_path, monkeypatch, own, named, files, by_order):
     import cloud_profile_contract as contract
+    import external_transfer
     common = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": named,
                             "daily_cost_limit_usd": 5, "monthly_cost_limit_usd": 50}, "semantic": {"mode": "off"}}
+    if by_order:
+        common["cloud_llm"].update(provider="auto", provider_order=[named])
     config, _, _ = _split_root(tmp_path, monkeypatch, common, {own: files}, ("openai", "anthropic"))
     cfg, root = mcs_util.load_config(str(config)), str(tmp_path)
+    assert list(contract.offered_profiles(cfg, root)) == [named]
     pins = {route: contract.route_contract(cfg, {"provider": own}, route=route, purpose=purpose, root=root)
             for route, purpose in (("patient_context", "patient_context"), ("reextract", "backlog"))}
     pin = pins["patient_context"]
@@ -400,6 +405,21 @@ def test_split_settings_naming_another_provider_keep_a_started_contract_readable
     # other work is still not offered to the provider the settings no longer name
     state = contract.resolve_contract(cfg, pins["reextract"], route="reextract", purpose="backlog", root=root)
     assert (state.state, state.reason) == ("gone", "provider_not_offered")
+    external_transfer.require(root)
+    external_transfer.acknowledge(by="synthetic", reason="synthetic", services=[named],
+                                  confirm_human=True, root=root)
+    state = contract.resolve_contract(cfg, pin, route="patient_context", purpose="patient_context", root=root)
+    assert (state.state, state.reason) == ("gone", "provider_not_approved")
+
+
+def test_a_single_config_with_a_model_outside_auto_order_stays_invalid(tmp_path, monkeypatch):
+    import cloud_profile_contract as contract
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic")
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider_order": ["anthropic"],
+                         "model": openai_client.MODEL}}
+    _private_json(tmp_path / "config.json", cfg)
+    assert contract.route_contract(cfg, {"provider": "openai"}, route="patient_context",
+                                   purpose="patient_context", root=str(tmp_path)) is None
 
 
 def test_a_single_config_naming_another_provider_beside_profiles_stays_an_error(tmp_path, monkeypatch):

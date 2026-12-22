@@ -30,18 +30,21 @@ def test_backup_bytes_are_classified_by_their_owner(backups, tmp_path):
     (backups / "homecare-20260101.db").write_bytes(b"h" * 6)
     (backups / "homecare-20260101.db.ok").write_bytes(b"o" * 1)
     (backups / "homecare-preupdate-20260101-000000-ab12.db").write_bytes(b"u" * 8)
+    (backups / "homecare-rollback-20260101-000000-ab12.db").write_bytes(b"b" * 9)
     (backups / "subdir").mkdir()
     outside = tmp_path / "outside.db"
     outside.write_bytes(b"x" * 100)
     (backups / "linked.db").symlink_to(outside)
     assert local_backup.backup_bytes_by_class() == {
         "daily": 10, "daily_ok": 2, "preupdate": 5, "patient_context_reset": 4, "operation": 0,
-        "homecare_daily": 6, "homecare_daily_ok": 1, "homecare_preupdate": 8, "staging": 7, "manual": 7}
+        "homecare_daily": 6, "homecare_daily_ok": 1, "homecare_preupdate": 8, "homecare_rollback": 9,
+        "staging": 7, "manual": 7}
     assert local_backup.manual_backup_bytes() == 7
     assert sorted(os.listdir(backups)) == sorted([      # observation never deletes
         "ledger-20260101.db", "ledger-20260101.db.ok", "preupdate-1.0.28-20260101.db",
         "patient-context-reset-20261115-120000-ab12.db",
         "homecare-20260101.db", "homecare-20260101.db.ok", "homecare-preupdate-20260101-000000-ab12.db",
+        "homecare-rollback-20260101-000000-ab12.db",
         "ledger-20260102.db.tmp-wal", "ledger-20260102-ab.staged.db.tmp",
         "hand-copy.db", "subdir", "linked.db"])
 
@@ -159,7 +162,7 @@ def test_preupdate_backups_large_boundary(tmp_path, monkeypatch):
     monkeypatch.setattr(health_report, "prev_health", lambda: {})
     classes = {key: 0 for key in ("daily", "daily_ok", "preupdate", "patient_context_reset",
                                   "operation", "homecare_daily", "homecare_daily_ok",
-                                  "homecare_preupdate", "staging", "manual")}
+                                  "homecare_preupdate", "homecare_rollback", "staging", "manual")}
 
     def totals(preupdate_bytes):
         return {**classes, "preupdate": preupdate_bytes}

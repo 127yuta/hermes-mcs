@@ -1,4 +1,5 @@
 """CI shards select every test once, complete failures, and own their children."""
+import ast
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -70,6 +72,69 @@ def test_every_lane_file_is_selected_by_exactly_one_shard(lane):
 
 def test_lanes_run_the_ci_targets():
     assert groups.LANES == {"linux": ("tests", "integration"), "macos": ("tests/meta", "tests/ops")}
+    assert groups.REQUIRED_TESTS == {"macos": (
+        "tests/extract/test_attachment_ocr.py::test_actual_sandbox_boots_python_through_alias_and_confines_source_and_cache",
+        "tests/extract/test_bugsweep_ocr_sandbox_profile.py::test_sandbox_reads_synthetic_file_under_non_ascii_hub",
+    )}
+
+
+def _platform_sensitive(source):
+    """Conservative check for OS branches and conditional skips in Linux-only PR tests."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(alias.name == "platform" for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom):
+            if node.module == "platform" or any(alias.name in {"platform", "uname", "skip", "skipif", "importorskip"}
+                                                for alias in node.names):
+                return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.casefold() == "darwin":
+            return True
+        if isinstance(node, ast.Attribute):
+            if (node.attr in {"platform", "uname", "skipif", "importorskip"}
+                    or isinstance(node.value, ast.Name) and node.value.id == "platform"
+                    or isinstance(node.value, ast.Name) and node.value.id == "os" and node.attr == "name"
+                    or node.attr == "skip" and getattr(node.value, "attr", "") == "mark"):
+                return True
+        if isinstance(node, ast.Call):
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if name in {"skip", "skipif", "importorskip"}:
+                return True
+    return False
+
+
+def _platform_sensitive_files(root, names):
+    paths = {Path(name) for name in names}
+    configs = {parent / "conftest.py" for path in paths for parent in path.parents}
+    return {str(path) for path in paths | configs if (root / path).is_file()
+            and _platform_sensitive((root / path).read_text())}
+
+
+def test_pr_exclusions_are_portable_meta_checks_covered_by_linux():
+    linux = set(_test_files(groups.LANES["linux"]))
+    macos = set(_test_files(groups.LANES["macos"]))
+    assert groups.LINUX_ONLY_ON_PR and set(groups.LINUX_ONLY_ON_PR) <= linux & macos
+    assert all(name.startswith("tests/meta/") for name in groups.LINUX_ONLY_ON_PR)
+    assert not _platform_sensitive_files(ROOT, groups.LINUX_ONLY_ON_PR)
+
+
+@pytest.mark.parametrize("source", [
+    "sys.platform", "platform.machine()", "os.uname()", "os.name", "system() == 'Darwin'",
+    "from platform import system as current", "from pytest import importorskip as optional",
+    "pytest.mark.skip", "pytest.skip('unavailable')", "skipif(condition)", "pytest.importorskip('module')",
+])
+def test_platform_guard_detects_os_checks_and_skips(source):
+    assert _platform_sensitive(source)
+
+
+def test_platform_guard_includes_ancestor_conftests_but_not_marker_names_or_comments(tmp_path):
+    name = "tests/meta/test_repo.py"
+    (tmp_path / name).parent.mkdir(parents=True)
+    (tmp_path / name).write_text("markers = {'skipif', 'skip'}  # pytest.skip()\nexc = pytest.skip.Exception\n")
+    assert not _platform_sensitive_files(tmp_path, [name])
+    configs = {"conftest.py", "tests/conftest.py", "tests/meta/conftest.py"}
+    for path in configs:
+        (tmp_path / path).write_text("if sys.platform == 'darwin': pass\n")
+    assert _platform_sensitive_files(tmp_path, [name]) == configs
 
 
 @pytest.mark.parametrize("lane", ["linux", "macos"])
@@ -104,13 +169,15 @@ def test_unknown_files_weigh_the_median_and_an_empty_table_weighs_test_counts():
     assert info["unit"] == "tests" and info["planned"] == [4.0]
 
 
-def test_split_file_is_cut_into_contiguous_sorted_chunks():
+def test_split_file_spreads_adjacent_expensive_parameters_across_shards():
     nodeids = [f"big.py::t{i:02d}" for i in range(12)] + ["small.py::t"]
     assignment, info = shards.plan(nodeids, 3, {"big.py": 30.0, "small.py": 1.0}, {"big.py"})
     assert info["heaviest"]["chunks"] == 3
     owners = [assignment[f"big.py::t{i:02d}"] for i in range(12)]
     assert len(set(owners)) == 3
-    assert owners == sorted(owners, key=owners.index)   # each chunk is one run of sorted ids
+    assert owners == owners[:3] * 4
+    assert set(owners[:3]) == {0, 1, 2}
+    assert shards.plan(list(reversed(nodeids)), 3, {"big.py": 30.0, "small.py": 1.0}, {"big.py"})[0] == assignment
     assert sorted(assignment) == sorted(nodeids)
 
 
@@ -179,6 +246,24 @@ def _synthetic_tests(tmp_path, files):
             "import pytest\n\n@pytest.mark.parametrize('n', range(3))\ndef test_case(n):\n    pass\n")
     (tmp_path / "tests/test_skipped_module.py").write_text(
         "import pytest\npytest.skip('synthetic module skip', allow_module_level=True)\n")
+
+
+def test_only_a_passing_explicit_call_counts_as_evidence(tmp_path):
+    (tmp_path / "test_native.py").write_text(
+        "import pytest\n"
+        "def test_pass(): pass\n"
+        "def test_skip(): pytest.skip('runtime unavailable')\n"
+        "@pytest.mark.skip(reason='not on this platform')\ndef test_absent(): pass\n"
+        "@pytest.mark.xfail\ndef test_xpass(): pass\n")
+    nodes = [f"test_native.py::test_{name}" for name in ("pass", "skip", "absent", "xpass")]
+    report = tmp_path / "report.json"
+    result = _nested(tmp_path, *nodes, "--mcs-shard=1/1", f"--mcs-shard-report={report}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(report.read_text())
+    assert data["ran"] == len(nodes)
+    assert data["passed_explicit"] == [nodes[0]]
+    assert groups.union_problems({1: data}, 1, nodes)
+    assert not groups.union_problems({1: data}, 1, [nodes[0]])
 
 
 @pytest.mark.parametrize("count", [2, 6])
@@ -263,6 +348,7 @@ if name == os.environ.get("SYNTHETIC_DUPLICATE"):
     mine = ["t1"]
 id_sum = lambda items: sum(int.from_bytes(hashlib.sha256(i.encode()).digest(), "big") for i in items) % (1 << 256)
 data = {"index": index, "count": count, "total": len(ids), "total_digest": "d", "total_sum": format(id_sum(ids), "064x"),
+        "passed_explicit": [arg for arg in args if "::" in arg] if index == 1 else [],
         "selected": len(mine), "selected_sum": format(id_sum(mine), "064x"),
         "files_total": int(os.environ.get("SYNTHETIC_FILES") or count), "files_selected": len(mine),
         "collect_not_passed": 0, "unit": "tests", "planned": float(len(mine)), "target": 1.0,
@@ -337,6 +423,22 @@ def test_every_shard_finishes_and_every_exit_is_checked(tmp_path, failed, expect
     assert "incomplete run" not in result.stderr
 
 
+def test_elapsed_time_does_not_include_waiting_for_an_earlier_worker(monkeypatch):
+    class Worker:
+        def __init__(self, *states):
+            self.states = iter(states)
+
+        def poll(self):
+            return next(self.states)
+
+    clock = iter((12.0, 17.0))
+    monkeypatch.setattr(groups, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda delay: None))
+    workers = {"slow": Worker(None, 0), "fast": Worker(1)}
+    assert list(groups._completed(workers, {"slow": 9.0, "fast": 10.0})) == [
+        ("fast", 1, 2.0), ("slow", 0, 8.0)]
+    assert set(workers) == {"slow", "fast"}  # cleanup still owns both process groups
+
+
 @pytest.mark.parametrize("args,env,expected", [
     (["--shards", "4"], {}, 4),
     ([], {"MCS_TEST_SHARDS": "3"}, 3),
@@ -396,15 +498,26 @@ def test_junit_count_mismatch_is_a_warning_when_every_selected_test_ran(tmp_path
     assert "incomplete run" not in result.stderr
 
 
-def test_default_reports_use_runner_temp_outside_the_checkout(tmp_path):
+@pytest.mark.parametrize("scope", ["", "full", "macos-pr"])
+def test_default_reports_use_runner_temp_outside_the_checkout(tmp_path, scope):
     script, _ = _synthetic_repo(tmp_path)
     result = subprocess.run([sys.executable, str(script), "macos", "--shards", "2"],
-                            env=dict(ENV, RUNNER_TEMP=str(tmp_path)),
+                            env=dict(ENV, RUNNER_TEMP=str(tmp_path), MCS_CI_TEST_SCOPE=scope),
                             text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     output, = tmp_path.glob("mcs-pytest-macos-*")
     assert {path.name for path in output.glob("*.xml")} == {"shard-1.xml", "shard-2.xml"}
-    assert json.loads((output / "shard-1.args.json").read_text())[:2] == ["tests/meta", "tests/ops"]
+    for index in (1, 2):
+        args = json.loads((output / f"shard-{index}.args.json").read_text())
+        assert args[:4] == ["tests/meta", "tests/ops", *groups.REQUIRED_TESTS["macos"]]
+        excluded = [arg.removeprefix("--ignore=") for arg in args if arg.startswith("--ignore=")]
+        assert excluded == (list(groups.LINUX_ONLY_ON_PR) if scope == "macos-pr" else [])
+
+
+def test_macos_pr_exclusions_cannot_affect_linux(tmp_path):
+    script, output = _synthetic_repo(tmp_path)
+    assert _runner(script, output, "--shards", "1", MCS_CI_TEST_SCOPE="macos-pr").returncode == 2
+    assert not output.exists()
 
 
 def test_existing_reports_and_checkout_paths_are_never_overwritten(tmp_path):
@@ -551,6 +664,25 @@ def test_slices_partition_the_shards_and_their_reports_prove_the_union(tmp_path,
     assert problems == [] and sorted(loaded) == indexes
 
 
+@pytest.mark.parametrize("fault", [None, "missing", "duplicate", "skipped", "invalid"])
+def test_macos_gate_requires_both_native_tests_across_slices(tmp_path, fault):
+    nodes = groups.REQUIRED_TESTS["macos"]
+    reports = _reports(nodes, 2)
+    for index, node in enumerate(nodes, 1):
+        reports[index]["passed_explicit"] = [node]
+    if fault == "missing":
+        del reports[1]["passed_explicit"]
+    elif fault == "duplicate":
+        reports[2]["passed_explicit"].append(nodes[0])
+    elif fault == "skipped":
+        reports[1]["passed_explicit"] = []
+    elif fault == "invalid":
+        reports[1]["passed_explicit"] = nodes[0]
+    _write(tmp_path, reports, 1)
+    result = groups.main(["macos", "--verify-reports", str(tmp_path), "--slices", "2", "--per-slice", "1"])
+    assert result == (0 if fault is None else 1)
+
+
 @pytest.mark.parametrize("fault,message", [
     ("missing", "shard-2: 0 reports"),
     ("duplicate", "shard-1: 2 reports"),
@@ -694,6 +826,23 @@ def test_durations_refuse_a_failing_run_unless_asked(tmp_path, capsys):
     assert not output.exists() and "1 testcases failed" in capsys.readouterr().err
     assert durations_tool.main(["--allow-failures", "--output", str(output), str(xml)]) == 0
     assert json.loads(output.read_text())["files"] == {"tests/test_a.py": 0.2}
+
+
+def test_durations_average_complete_runs_without_reintroducing_missing_or_skipped_files(tmp_path):
+    current = _junit(tmp_path / "current.xml", [
+        ("a.py", "x", "1.0", None), ("a.py", "y", "2.0", None), ("new.py", "x", "2.0", None),
+        ("native.py", "x", "4.0", None), ("skipped.py", "x", "0.0", "skipped")])
+    prior = _junit(tmp_path / "prior.xml", [
+        ("a.py", "x", "7.0", None), ("old.py", "x", "1.0", None),
+        ("native.py", "x", "0.0", "skipped"), ("skipped.py", "x", "6.0", None)])
+    output = tmp_path / "durations.json"
+    args = ["--output", str(output), str(current), "--also-run", str(prior)]
+    assert durations_tool.main(args) == 0
+    assert json.loads(output.read_text())["files"] == {"a.py": 5, "new.py": 2, "native.py": 4}
+    original = output.read_bytes()
+    _junit(prior, [("a.py", "x", "0.2", "failure")])
+    assert durations_tool.main(args) == 2
+    assert output.read_bytes() == original
 
 
 def test_durations_resolve_a_file_from_the_classname_without_a_file_attribute(tmp_path):
