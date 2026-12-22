@@ -1398,8 +1398,15 @@ def holds_homecare_entries(ledger: str, copy: str) -> bool:
 
 
 def set_aside_homecare(db_path: str) -> str:
-    """Verified copy of the home-care ledger a rollback is about to replace, with its content files; never rotated."""
-    return _homecare_copy_with_files(db_path, "homecare-rollback", None)
+    """Verified copy of the home-care ledger a rollback is about to replace, with its content files; never rotated.
+
+    The content also goes back to the live store: v1.5.1, which runs next, does not know these copies and
+    prunes from the backup store what only they name."""
+    path = _homecare_copy_with_files(db_path, "homecare-rollback", None)
+    if restore_homecare_files(path):
+        _remove_homecare_copy(path)
+        raise MaintenanceError("backup_files_failed")
+    return path
 
 
 def missing_homecare_files(db_path: str) -> int:

@@ -223,15 +223,10 @@ def handle(db, body, op, ctx):
         raise ValueError("bad_request")
     if saving and (body.get("confirmed") is not True or not isinstance(body.get("review"), str)):
         raise ValueError("bad_request")
-    if not planner._CALCULATIONS.acquire(blocking=False):
-        raise ValueError("route_failed")
-    try:
-        with visit_map.routing(db, ctx, body.get("actor")) as (settings, background):
-            if settings is not None and not getattr(settings, "local", False):
-                raise ValueError("route_unavailable")
-            return _run(db, body, op, ctx, settings, background, saving)
-    finally:
-        planner._CALCULATIONS.release()
+    with planner.calculating(), visit_map.routing(db, ctx, body.get("actor")) as (settings, background):
+        if settings is not None and not getattr(settings, "local", False):
+            raise ValueError("route_unavailable")
+        return _run(db, body, op, ctx, settings, background, saving)
 
 
 def _run(db, body, op, ctx, settings, background, saving):

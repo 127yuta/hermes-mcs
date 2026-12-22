@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import homecare_absences as absences
 import homecare_availability as availability
+import homecare_links as links
 import homecare_local_route
 import homecare_meetings as meetings
 import homecare_notices as notices
@@ -301,6 +302,48 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(visits.visit(self.db, old)["status"], "done")
         self.assertEqual(visits.visit(self.db, later)["start_time"], result["changes"][1]["after"])
         self.assertEqual(visits.for_patient(self.db, self.b)[0]["kind"], "pharmacy.emergency_visit")
+
+    def urgent_patient(self):
+        pid = records.create(self.db, "patient", {"name": "合成 臨時", "address": "合成住所3", "phone": "000"},
+                             actor=self.actor, registry=self.registry)["patient_id"]
+        links.link(self.db, pid, 13, actor=self.actor)
+        self.save(pid, NORTH)
+        return pid
+
+    def test_shared_stop_does_not_move_away_from_a_hidden_booking(self):
+        fid = self.facility(self.a, self.b)
+        urgent = self.urgent_patient()
+        vid = self.visit(self.a, "10:00", minutes=20)
+        self.visit(self.b, "10:00", minutes=30)
+        plan = self.preview(allowed={11, 13}, urgent_patient_id=urgent, urgent_minutes=60)
+        stop, = [s for s in plan["stops"] if s["facility_id"] == fid]
+        self.assertEqual((stop["visit_ids"], stop["arrival"], stop["locked"]), ([vid], "10:00", True))
+        self.assertEqual(stop["service_seconds"], 50 * 60)
+        self.assertNotIn("合成 <患者> 2", str(plan))
+
+    def test_resident_finished_before_now_neither_locks_nor_lengthens_the_shared_stop(self):
+        fid = self.facility(self.a, self.b)
+        urgent = self.urgent_patient()
+        done = self.visit(self.a, "10:00", minutes=20)
+        vid = self.visit(self.b, "10:00", minutes=20)
+        self.now = datetime.fromisoformat(DAY + "T09:50:00+09:00")
+        for version, (end, locked, minutes) in enumerate((("09:50", False, 20), ("09:55", True, 29)), 1):
+            visits.update(self.db, self.registry, done, {"status": "done", "actual_start_time": "09:46",
+                                                         "actual_end_time": end}, actor=self.actor,
+                          expected_version=version)
+            plan = self.preview(urgent_patient_id=urgent, urgent_minutes=30)
+            stop, = [s for s in plan["stops"] if s["facility_id"] == fid]
+            self.assertEqual((stop["visit_ids"], stop["locked"], stop["service_seconds"]), ([vid], locked, minutes * 60))
+            self.assertEqual(plan["stops"][0]["urgent"], not locked)
+
+    def test_suggestion_waits_for_the_same_single_calculation(self):
+        self.save(self.a, EAST)
+        with patch.object(homecare_local_route, "_WAIT_SECONDS", .01):
+            with homecare_local_route.calculating(), self.assertRaisesRegex(ValueError, "route_failed"):
+                self.preview(urgent_patient_id=self.a)
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                self.preview(urgent_patient_id=self.a, options={"mode": "unknown"})
+            self.assertEqual(self.preview(urgent_patient_id=self.a)["placed"], 1)
 
     def test_unassigned_manual_destinations_stay_off_the_automatic_route(self):
         self.assign(self.a)

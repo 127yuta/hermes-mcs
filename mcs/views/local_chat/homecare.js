@@ -1929,10 +1929,6 @@ const hcScreens = {
       .sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
   }
 };
-function showMissingScreen(place) {
-  shell.heading(place);
-  hcMain(el("p", "この場所はまだ使えません。機能が入った版で表示されます。", "empty"));
-}
 hcScreens.register("today", {label: "今日", order: 20, show: options => showToday(options), available: () => true, listKind: "none"});
 
 async function openLinkedPatient(projectId) {

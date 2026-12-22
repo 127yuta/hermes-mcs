@@ -3,6 +3,7 @@ import functools
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -82,6 +83,14 @@ def snapshot_unpublished(snapshot):
         return False
     published = marker.get("published_at") if isinstance(marker, dict) else None
     return type(published) not in (int, float)
+
+
+def before_first_collection(server):
+    """True before the first collection: no live ledger was created and no snapshot was ever published.
+    An unreadable or vanished ledger after that is a fault, not the first day."""
+    live_path = getattr(server, "live_ledger", None)
+    return (live_path is not None and not os.path.lexists(live_path)
+            and snapshot_unpublished(getattr(server, "snapshot", None)))
 
 
 _PATIENTS_CACHE_LOCK = threading.Lock()

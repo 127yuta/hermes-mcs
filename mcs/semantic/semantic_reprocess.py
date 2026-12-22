@@ -501,6 +501,9 @@ def _stub_reprocess_sql(db, limit, generation, *, exclude=()):
     stale job. Once adopted, the job's payload names the current generation
     and the post leaves this shape. The summary condition is the partial
     index's own text, so only stub rows are read, never every summary.
+    A post with any later summary is left to the bulk walk: its stub is not what
+    readers see, and a kept summary is never adopted, so it would hold a slot
+    on every pass. The later row's meta stays unread for the same reason.
     ``exclude`` names patients already at their daily cap."""
     return db.execute(
         'SELECT DISTINCT ' + _limits.PLAN_ROW_COLUMNS + ' FROM artifacts a '
@@ -509,6 +512,9 @@ def _stub_reprocess_sql(db, limit, generation, *, exclude=()):
         'AND j.message_id=COALESCE(m.parent_id,m.message_id) '
         'LEFT JOIN patients p ON p.project_id=m.project_id '
         f'WHERE {ledger_schema.summary_stub_where("a.")} '
+        "AND NOT EXISTS (SELECT 1 FROM artifacts later WHERE later.kind='semantic_summary' "
+        "AND later.project_id=a.project_id AND later.message_id=a.message_id "
+        "AND later.artifact_id>a.artifact_id) "
         "AND j.state IN ('pending','done','failed') " + _limits.NOT_RETIRED_SQL +
         "AND m.project_id NOT IN (SELECT value FROM json_each(?)) "
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN "

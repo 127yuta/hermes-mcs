@@ -90,8 +90,8 @@ def _planned(data_dir, state, now) -> list[dict]:
     return []
 
 
-def items(data_dir, *, now=None) -> dict:
-    """{"offer": state, "checked_at", "readable", "items"} from the saved check and update journal."""
+def _announcements(data_dir, now) -> dict:
+    """``items`` for every reader and before the list is cut to its length."""
     checkout = os.path.dirname(os.path.abspath(data_dir))
     offer = update_offer.read(data_dir, checkout, now=now)
     state = update_journal.load_state(os.path.join(data_dir, "update_state.json"))
@@ -115,7 +115,19 @@ def items(data_dir, *, now=None) -> dict:
                 found.append(_item(kind, tag, attempt["at"]))
     # What can be done next stays first; the rest is history.
     found.sort(key=lambda item: (item["kind"] not in ("scheduled", "returning", "available"), item["kind"] == "available", -item["at"]))
-    return {"offer": offer["state"], "checked_at": offer.get("checked_at"), "readable": readable, "items": found[:HISTORY]}
+    return {"offer": offer["state"], "checked_at": offer.get("checked_at"), "readable": readable, "items": found}
+
+
+def _listed(found, everyone) -> list[dict]:
+    """The announcements one page lists: what the reader may not see takes no place in it."""
+    return [item for item in found if item["everyone"] or not everyone][:HISTORY]
+
+
+def items(data_dir, *, now=None, everyone=False) -> dict:
+    """{"offer": state, "checked_at", "readable", "items"} from the saved check and update journal.
+    ``everyone`` keeps what all staff may see; otherwise the list is the one for those who decide."""
+    answer = _announcements(data_dir, now)
+    return {**answer, "items": _listed(answer["items"], everyone)}
 
 
 @lru_cache(maxsize=16)
@@ -153,12 +165,16 @@ def sync(db, server, *, now=None) -> int:
     if data_dir is None or server.allowed is not None:
         return 0
     now = time.time() if now is None else now
-    fresh = [item for item in items(data_dir, now=now)["items"]
+    found = _announcements(data_dir, now)["items"]
+    # Both pages' lists: a run of failures only managers see must not keep an update from everyone's bell.
+    listed = {item["key"]: item for everyone in (False, True) for item in _listed(found, everyone)}
+    fresh = [item for item in listed.values()
              if item.get("latest", True) and now - item["at"] <= NOTIFY_WITHIN_S]
     if not fresh:
         return 0
+    # Unreadable settings mean no known developers: announcements go on, developer rights stay closed.
     return homecare_notifications.sync_system_notices(
-        db, fresh, managers=developer_staff(mcs_util.load_config(), getattr(server, "homecare", None)), now=now)
+        db, fresh, managers=developer_staff(mcs_util.config_read_state()[0], getattr(server, "homecare", None)), now=now)
 
 
 def read(handler, query):
@@ -175,16 +191,16 @@ def read(handler, query):
         handler._json(200, {"offer": "none", "checked_at": None, "readable": False, "items": []})
         return
     try:
-        developer = user is not None and user["staff_id"] in developer_staff(mcs_util.load_config(), server.homecare)
+        developer = user is not None and user["staff_id"] in developer_staff(mcs_util.config_read_state()[0], server.homecare)
         manager = user is None or bool(user.get("admin")) or developer
-        answer = items(data_dir)
+        answer = items(data_dir, everyone=not manager)
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "status_unavailable")
         return
     shown = [{**{key: item[key] for key in ("key", "kind", "label", "tone", "tag", "at", "title", "summary", "url")},
               "versions": _versions(item, data_dir), "rolled_back": item.get("offer", {}).get("rolled_back", False),
               "manage": developer and item["kind"] in ("available", "scheduled", "returning", "undo_failed")}
-             for item in answer["items"] if manager or item["everyone"]]
+             for item in answer["items"]]
     answer = {**answer, "items": shown}
     if not manager:                     # what is on offer is for the people who decide
         answer.update(offer=None, checked_at=None)

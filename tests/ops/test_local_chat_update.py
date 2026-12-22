@@ -161,6 +161,52 @@ def test_a_waiting_approval_is_shown_and_can_be_withdrawn(screen):
     assert screen.ask(CANCEL, {"reservation_id": held["command_id"]}) == (409, {"error": "update_already_started"})
 
 
+def _held(screen):
+    held = {key: value for key, value in screen.ask(PREVIEW, _plan())[1]["payload"].items()
+            if key not in ("version", "human_confirmed")}
+    _stored(screen, held)
+    return {"reservation_id": held["command_id"]}
+
+
+def _withdraw(screen, held):
+    status, answer = screen.ask(CANCEL, held)
+    assert status == 200
+    return answer["receipt"]["command_id"]
+
+
+def test_a_refused_withdrawal_can_be_pressed_again(screen):
+    held, sent = _held(screen), []
+    for refusals in range(3):
+        sent.append(_withdraw(screen, held))
+        assert _withdraw(screen, held) == sent[-1]          # still waiting: two presses are one command
+        assert {row["outcome"] for row in screen.take_in()} == {"rejected"}
+        assert len(set(sent)) == refusals + 1
+    with sqlite3.connect(screen.server.live_ledger) as db:
+        kept = {row[0] for row in db.execute("SELECT command_id FROM command_receipts WHERE outcome='rejected'")}
+    db.close()
+    assert kept == set(sent)
+
+
+def test_a_withdrawal_that_was_taken_in_keeps_its_id(screen):
+    held = _held(screen)
+    first = _withdraw(screen, held)
+    with sqlite3.connect(screen.server.live_ledger) as db:      # a bare row: the approval itself still reads as waiting
+        db.execute("INSERT INTO command_receipts(command_id,payload_hash,receipt_json,outcome,processed_at)"
+                   " VALUES(?,?,'{}','applied',?)", (first, "0" * 64, time.time()))
+    db.close()
+    assert _withdraw(screen, held) == first
+
+
+def test_a_withdrawal_is_not_queued_while_the_receipts_cannot_be_read(screen, monkeypatch):
+    held = _held(screen)
+
+    def unreadable(_handler):
+        raise sqlite3.OperationalError("synthetic")
+    monkeypatch.setattr(local_chat_update, "_receipts", unreadable)
+    assert screen.ask(CANCEL, held) == (503, {"error": "status_unavailable"})
+    assert not list(screen.inbox.iterdir())
+
+
 def test_the_page_learns_why_the_intake_refused(screen):
     shown = screen.ask(PREVIEW, _plan())[1]
     assert screen.ask(CONFIRM, shown)[0] == 200

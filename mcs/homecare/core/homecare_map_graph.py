@@ -70,7 +70,7 @@ class Graph:
         self.turns = None
         self.targets = None
         self.splits = {}
-        self.edges = lru_cache(maxsize=75000)(self._edges)
+        self.edges = lru_cache(maxsize=150_000)(self._edges)
 
     def _edges(self, node):
         edges = self.db.execute("SELECT b,way,seconds,metres FROM arcs WHERE a=?", (node,)).fetchall()
@@ -106,17 +106,27 @@ class Graph:
 
     def snap(self, location):
         key = cell([round(n * SCALE) for n in location])
-        nearby = []
+        nearby, segments = [], {}
         for x in (-10000, 0, 10000):
             for y in (-1, 0, 1):
-                for node, a, b in self.db.execute("SELECT id,x,y FROM nodes WHERE cell=?", (key + x + y,)):
+                for node, a, b, *segment in self.db.execute(
+                        "SELECT id,x,y,source,target,way FROM nodes WHERE cell=?", (key + x + y,)):
                     distance = roads._metres(_point(a, b), location)
                     if distance <= roads.MAX_SNAP_METRES:
                         nearby.append((distance, node))
-        nearby.sort()
-        if not nearby or len(nearby) > 1 and nearby[1][0] - nearby[0][0] < 2:
-            return None
-        return nearby[0][1]
+                        segments[node] = segment
+
+        def connected(a, b):
+            # Interpolated points have no arcs of their own. On a straight segment every point between
+            # two equally close ones is as close, so sharing the segment means being neighbours.
+            if a < 0 and b < 0:
+                return segments[a] == segments[b]
+            if a < 0 or b < 0:
+                return max(a, b) in segments[min(a, b)][:2]
+            return self.db.execute("SELECT 1 FROM arcs WHERE a=? AND b=? UNION ALL SELECT 1 FROM arcs WHERE a=? AND b=?",
+                                   (a, b, b, a)).fetchone() is not None
+
+        return roads.nearest(nearby, connected)
 
     def _allowed(self, state, next_node, way):
         node, source, prior = state
@@ -132,7 +142,9 @@ class Graph:
                 return False
         return not only or permit
 
-    def paths(self, origin, targets, deadline):
+    def paths(self, origin, targets, deadline, *, goals=None):
+        """``targets`` fix how the roads are split. ``goals`` only decide when the search can end."""
+        goals = targets if goals is None else goals
         if self.targets != targets:
             self.targets = frozenset(targets)
             self.splits.clear()
@@ -148,13 +160,13 @@ class Graph:
         costs = {origin: (0, 0)}
         previous, result = {}, {}
         heap = [(0, 0, origin, origin)]
-        while heap and len(result) < len(targets):
+        while heap and len(result) < len(goals):
             seconds, metres, node, state = heappop(heap)
             if costs[state] != (seconds, metres):
                 continue
             if time.monotonic() > deadline or len(costs) > 750000:
                 raise ValueError("route_failed")
-            if node in targets and node not in result:
+            if node in goals and node not in result:
                 result[node] = costs[state]
                 if state != node:
                     previous[node] = previous[state]

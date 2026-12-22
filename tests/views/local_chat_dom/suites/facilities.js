@@ -311,6 +311,7 @@ async function checkSettingsHistory() {
   } finally {sandbox.api = api;}
   await checkOfficeReloads();
   await checkMapDownloadSettings();
+  await checkMapDownloadPolling();
   await checkMapViewport();
 }
 
@@ -406,6 +407,59 @@ async function checkMapDownloadSettings() {
     await submit();
     assert.equal(posts.length, 1, "approval after changing screens must not submit the previous request");
   } finally {Object.assign(sandbox, saved); Object.assign(home, savedHome);}
+}
+
+// The status is read every 1.6 s during a download. Older rows stay open and only the stage is announced.
+async function checkMapDownloadPolling() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home};
+  const saved = {api: sandbox.api, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
+  const focused = document.activeElement, entry = id => ({update_id: id, status: "ready", started: 1766000000, finished: 1766000100,
+    radius: id, edition: "2026-12-18", bytes: 100});
+  const page = {revision: "v1", center: [135, 34], default_radius: 25, history: [entry(9), entry(8)], more: true,
+    job: {update_id: 10, status: "running", radius: 25, progress: {stage: "downloading", done: 10, size: 100}}};
+  const controls = new Map(["lat", "lon"].map(key => ["core.office." + key, {control: document.createElement("input")}]));
+  let poll = null, answerOlder = null;
+  const asked = [];
+  try {
+    Object.assign(home, {actor: 31, view: 1, resident: false});
+    sandbox.setTimeout = fn => {poll = fn; return 1;};
+    sandbox.clearTimeout = () => {};
+    sandbox.api = async (_route, params) => {
+      if (!params.before) return JSON.parse(JSON.stringify(page));
+      asked.push(params.before);
+      return new Promise(resolve => {answerOlder = resolve;});
+    };
+    const {box} = run("mapDownloadSettings")(() => true, controls);
+    await settle();
+    const rows = box.querySelector(".map-history-rows"), more = button(box, "さらに前の履歴を表示");
+    const status = box.querySelector(".map-download-state").querySelector("p");
+    const step = async () => {await poll(); await settle();};
+    assert.equal(status.textContent, "地域データをダウンロード中。");
+    assert.match(content(box), /25 km 10%/);
+    const reading = more.onclick();
+    page.job.progress.done = 40;
+    await step();
+    answerOlder({history: [entry(7)], more: true});
+    await reading;
+    assert.equal(rows.children.length, 3, "a poll that overtakes the older page does not discard it");
+    const older = rows.children[2];
+    assert.equal(document.activeElement, older);
+    page.job.progress.done = 50;
+    await step();
+    assert.equal(rows.children[2], older);
+    assert.equal(status.textContent, "地域データをダウンロード中。", "the share is not announced");
+    assert.match(content(box), /25 km 50%/);
+    const next = more.onclick();
+    assert.deepEqual(asked, [8, 7], "the next page continues after the last row shown");
+    page.history = [{...entry(9), status: "restored"}, entry(8)];
+    page.job.progress = {stage: "building", done: 0, size: 0};
+    await step();
+    answerOlder({history: [entry(6)], more: false});
+    await next;
+    assert.equal(rows.children.length, 2, "a changed first page starts over and refuses the earlier answer");
+    assert.equal(more.hidden, false);
+    assert.equal(status.textContent, "地図と道路を作成中。");
+  } finally {Object.assign(sandbox, saved); Object.assign(home, savedHome); document.activeElement = focused;}
 }
 
 async function checkOfficeReloads() {
@@ -891,6 +945,35 @@ async function checkRoundActualTimes() {
     assert.deepEqual(shown(review.first), ["", "", false]);
     review.submit(); await review.answered;
     assert.equal(Object.hasOwn(sent.at(-1).body, "actuals"), false);
+    // A half-typed time reads as "" and no script can set it: going back keeps the control itself, still refused.
+    const half = run("roundCard")(round), blanks = sent.length;
+    review = open(half);
+    const typed = review.first.end;
+    let partial = true;
+    Object.defineProperty(typed, "validity", {configurable: true, set() {},
+      get() {return {badInput: partial, customError: Boolean(typed.validationMessage)};}});
+    type(review.first.start, "10:02");
+    typed.dispatchEvent(new StubEvent("focusout", {bubbles: true}));
+    review.submit();
+    assert.equal(typed.getAttribute("aria-invalid"), "true");
+    button(review.dialog, "戻る").onclick(); await review.answered;
+    assert.equal(kept(half), true);
+    review = open(half);
+    assert.ok(review.first.end === typed, "the half-typed control is shown again");
+    assert.deepEqual(shown(review.first), ["10:02", "", false]);
+    assert.deepEqual([typed.getAttribute("aria-invalid"), typed.closest(".hc-field").querySelector(".field-problem")], [null, null]);
+    assert.match(content(review.first.node), /実際の時刻を確かめてください/);
+    review.submit();
+    assert.equal(review.dialog.open, true);
+    assert.equal(sent.length, blanks, "a start alone is not sent in its place");
+    // Alone it is a draft as well, and once completed it is an ordinary time.
+    type(review.first.start, "");
+    assert.equal(run("roundActualDrafts.size"), 1);
+    partial = false;
+    type(review.first.start, "10:02"); type(typed, "10:20");
+    review.submit(); await review.answered;
+    assert.deepEqual(sent.at(-1).body.actuals, [{visit_id: 1, actual_start_time: "10:02", actual_end_time: "10:20", actual_end_next_day: 0}]);
+    assert.equal(run("roundActualDrafts.size"), 0);
     // A round someone else completed meanwhile drops the entries that can no longer be sent.
     review = open(run("roundCard")(round));
     type(review.first.start, "10:02");

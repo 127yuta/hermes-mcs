@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from contextlib import closing
 
+import mcs_config
 import mcs_util
 import update_developers
-import update_offer
 from cli_args import JapaneseArgumentParser
 
 _FAILED = "登録一覧を保存できませんでした。ほかの設定作業が終わってから、もう一度実行してください。"
@@ -17,14 +18,30 @@ _VIEW_ONLY = ("このMacのケアボードは、固定URLが未設定か閲覧�
 
 
 def _staff_with(login):
-    """The active staff member who signs in with ``login``. A ledger that cannot be read raises."""
+    """The staff member, working or retired, whose login is ``login``. A ledger that cannot be read raises."""
     import homecare_store
     import local_backup
     if not os.path.exists(local_backup.HOMECARE_DB):
         return None
     with closing(homecare_store.connect_readonly(local_backup.HOMECARE_DB)) as db:
-        return db.execute("SELECT staff_id,name FROM staff WHERE active=1 AND tailscale_login=?",
+        return db.execute("SELECT staff_id,name,active FROM staff WHERE tailscale_login=? ORDER BY active DESC",
                           (login,)).fetchone()
+
+
+def _unlinked_state(actor) -> str:
+    """How an entry tied to no staff member reads in the list. Somebody registered as staff since is named."""
+    if not actor.startswith("tailscale:"):
+        return "チャット"
+    state = "更新だけできる登録"
+    try:
+        member = _staff_with(actor.partition(":")[2])
+    except (OSError, sqlite3.Error):
+        return f"{state}（職員との照合ができません）"
+    if member is None:
+        return state
+    if member["active"]:
+        return f"{state}（在籍中の職員ID {member['staff_id']} と同じログイン名です。登録し直すか解除してください）"
+    return f"{state}（退職済みの職員ID {member['staff_id']} と同じログイン名です。解除してください）"
 
 
 def _save(cfg, entries) -> bool:
@@ -52,7 +69,7 @@ def _list(cfg) -> int:
         return 0
     for entry in value:
         if entry.get("staff_id") is None:
-            state = "更新だけできる登録" if entry["actor"].startswith("tailscale:") else "チャット"
+            state = _unlinked_state(entry["actor"])
         elif update_developers.registration(cfg, entry["actor"]):
             state = f"職員ID {entry['staff_id']}"
         else:
@@ -69,13 +86,22 @@ def _add(cfg, actor) -> int:
         except (OSError, sqlite3.Error):
             print("ケアボードの台帳を確認できないため、登録していません。mcs setup check で確認してください。")
             return 1
+        if member and not member["active"]:
+            print(f"退職済みの職員（職員ID {member['staff_id']}）と同じログイン名のため、登録していません。")
+            if any(item["actor"] == actor for item in update_developers.entries(cfg)):
+                print("以前の登録が残っています。解除してください: "
+                      f"mcs update developers remove --login {actor.partition(':')[2]}")
+            return 1
         if member:
             entry["staff_id"] = member["staff_id"]
+    held = update_developers.registration(cfg, actor)
+    # A new registration starts now: what the same person approved before a removal stays ended.
+    entry = held if held and held.get("staff_id") == entry.get("staff_id") else {**entry, "registered_at": time.time()}
     kept = [item for item in update_developers.entries(cfg) if item["actor"] != actor]
     if not _save(cfg, [*kept, entry]):
         return 1
     print(f"開発者を登録しました: {actor}")
-    board = update_offer.board_writable(cfg)
+    board = mcs_config.board_writable(cfg)
     if "staff_id" in entry:
         print(f"職員「{member['name']}」（職員ID {entry['staff_id']}）と結び付けました。"
               + ("ふだんのログインのまま使えます。" if board else ""))
@@ -138,7 +164,7 @@ def _link(cfg, actor) -> int:
     if entry is None:
         print("先に登録してください: mcs update developers add --login <Tailscaleのログイン名>")
         return 1
-    if not update_offer.board_writable(cfg):
+    if not mcs_config.board_writable(cfg):
         print(_VIEW_ONLY)
         return 1
     if entry.get("staff_id") is not None:
@@ -150,6 +176,8 @@ def _link(cfg, actor) -> int:
     token, remote = issued
     host = remote.get("tailnet_host")
     print("登録リンクは30分以内に1回だけ使えます。本人以外に渡さないでください。")
+    if not remote.get("https_identity"):
+        print("本人専用の端末で開いてください。この接続方式では共用PCかどうかを確認できません。")
     if host:
         print(f"URL: {remote_access_setup._bookmark(host, remote.get('https_identity'))}developer#t={token}")
     print(f"登録コード: {token}")

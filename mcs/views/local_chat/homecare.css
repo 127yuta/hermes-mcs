@@ -1419,7 +1419,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-source-picker:not([hidden]) { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: end; }
 .rx-source-picker .review-reason { flex: 1 1 14em; }
 .rx-person { font-weight: 650; margin: 0 0 6px; color: var(--accent-ink); }
-.rx-code:empty, .rx-unread:empty, .rx-period-note:empty, .rx-choices:empty, .rx-form .state-note:empty { display: none; }
+.rx-code:empty, .rx-period-note:empty, .rx-choices:empty, .rx-form .state-note:empty { display: none; }
 .rx-choices { display: grid; gap: 2px; max-height: 15rem; overflow-y: auto; overscroll-behavior: contain; }
 .rx-choices .text-button { min-height: 44px; color: var(--accent-ink); text-align: start; overflow-wrap: anywhere; justify-content: start; }
 .rx-choices [aria-selected="true"] { background: var(--accent-soft); outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -1610,7 +1610,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-conversion { display: grid; grid-template-columns: repeat(2, minmax(0, 13rem)); gap: 8px; }
 .rx-timing { min-height: 34px; display: inline-flex; align-items: center; gap: 4px; padding: 0 4px; font-size: var(--fs-sm); }
 .rx-timing:has(:checked) { background: var(--accent-soft); border-radius: var(--radius-sm); }
-.rx-unread, .rx-period-note { margin: 2px 0 0; font-size: var(--fs-xs); }
+.rx-period-note { margin: 2px 0 0; font-size: var(--fs-xs); }
 /* Menus: the row's, the rp's, 前回Do's and the screen's. */
 .rx-popup { position: absolute; right: 4px; top: calc(100% - 2px); z-index: 8; width: 19em; display: grid; gap: 1px; padding: 4px; background: var(--bg);
   border: 1px solid var(--line-strong); border-radius: var(--radius-sm); box-shadow: 0 8px 22px rgb(16 47 60 / .16); font-size: var(--fs-sm); }
@@ -2651,16 +2651,6 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 }
 
 .is-leaving { opacity: 0 !important; transform: translateY(-4px) scale(0.99); pointer-events: none; }
-.is-entering { animation: mcs-card-enter 200ms cubic-bezier(0.16, 1, 0.3, 1); }
-.is-updated { animation: mcs-card-updated 420ms cubic-bezier(0.16, 1, 0.3, 1); }
-@keyframes mcs-card-enter {
-  from { opacity: 0; transform: translateY(-6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes mcs-card-updated {
-  0% { box-shadow: 0 0 0 2px var(--accent); }
-  100% { box-shadow: 0 0 0 0 transparent; }
-}
 
 /* Collaboration screen */
 .collab-body { display: grid; gap: 8px; align-content: start; min-width: 0; }
@@ -2689,7 +2679,6 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   gap: 6px 12px; padding: 4px 10px; border-radius: var(--radius-sm);
   background: var(--bg-soft); border: 1px solid var(--line);
 }
-.collab-summary-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .collab-inline-select select { min-height: 36px; font-size: var(--fs-sm); }
 
 /* 共通の一覧。広い画面では左を見比べながら右の1件を操作する。 */
@@ -3184,7 +3173,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   .notif-bell, .notif-toast, .notif-item, .collab-msg-card, .collab-task-card,
   .collab-reaction-btn { transition: none; }
   .skel-pill::after, .skel-meta::after, .skel-line::after, .skel-btn::after,
-  .is-loading:not(:empty)::before, .collab-progress-track, .btn-spinner, .is-entering, .is-updated { animation: none; }
+  .is-loading:not(:empty)::before, .collab-progress-track, .btn-spinner { animation: none; }
   .collab-progress-track { width: 100%; transform: none; opacity: 0.45; }
 }
 

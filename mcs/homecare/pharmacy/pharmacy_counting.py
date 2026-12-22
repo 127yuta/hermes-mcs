@@ -1,6 +1,7 @@
 """訪問の回数を種類ごとに数える読取り。#646・#441・#442 が共有する1つの関数。種類は算定の可否を決めない。"""
 from __future__ import annotations
 
+import homecare_visits
 from mcs_util import positive
 
 
@@ -11,7 +12,7 @@ def month_counts(db, module_decl, patient_id, year_month):
     totals come next to the per-kind counts. Counts are facts about the ledger, not a billing decision."""
     if not positive(patient_id) or not isinstance(year_month, str) or len(year_month) != 7:
         raise ValueError("invalid_fields")
-    kinds = tuple(kind for kind in module_decl.visit_kinds if ".task." not in kind)
+    kinds = tuple(kind for kind in module_decl.visit_kinds if not homecare_visits.is_errand(kind))
     counts = {kind: 0 for kind in kinds}
     start, end = f"{year_month}-01", f"{year_month}-32"
     for row in db.execute(

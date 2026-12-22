@@ -1112,6 +1112,24 @@ def test_local_summary_repair_is_not_repeated_after_its_candidate_fails(repair):
     assert not sent and not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR)
 
 
+@pytest.mark.parametrize('route,error', [('saved', TypeError), ('local', ValueError), ('cloud', KeyError)])
+def test_a_repair_whose_sources_no_longer_capture_is_held_without_a_transaction(repair, monkeypatch, route, error):
+    led, run, _, _, sent, enabled, _ = repair
+    if route == 'saved':
+        assert run()[0] == 'candidate'
+    enabled[0] = route != 'local'
+    captures = []
+
+    def capture(db, *_args, **_kwargs):
+        captures.append(db.in_transaction)
+        raise error('synthetic')
+    monkeypatch.setattr(patient_context_refresh_sources, '_quality_capture', capture)
+    assert run() == ('held', None)
+    assert captures == [True] and not led.db.in_transaction
+    assert len(sent) == (0 if route == 'local' else 1)
+    assert len(led.artifacts(patient_context_refresh_state.QUALITY_REPAIR_CANDIDATE)) == (1 if route == 'saved' else 0)
+
+
 @pytest.mark.parametrize('named_by', ['estimate', 'refusal'])
 def test_a_definitive_stop_with_the_cloud_on_repairs_the_summary_locally(repair, monkeypatch, named_by):
     """The local repair is taken where the unit names a definitive stop, before the send or by the

@@ -13,18 +13,34 @@ import homecare_visits as visits
 from mcs_util import payload_hash
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{24}")
+# What a confirmation of the month covers. Not the version: recording a payment or a claim also raises it.
+_CONFIRMED = ("visit_id", "patient_id", "visit_date", "kind", "status", "staff_id", "start_time",
+              *visits.ACTUAL_FIELDS, "note")
+
+
+def _fingerprint(care):
+    return payload_hash([[row[field] for field in _CONFIRMED]
+                         for row in sorted(care, key=lambda row: row["visit_id"])])[:24]
+
+
+def _legacy_fingerprint(rows):
+    """The form marks were saved in up to v1.5.1: every row, errands included, by version."""
+    return hashlib.sha256(
+        ";;".join(f"{row['visit_id']}|{row['status']}|{row['version']}" for row in rows).encode()).hexdigest()[:24]
 
 
 def review(db, registry, year_month):
     """One month's visits: per-patient rows, anomalies first, the tallies, and home/facility split.
 
-    All fact, no billing judgment."""
+    All fact, no billing judgment. Counts cover care visits; the checks and each patient's list keep errands too."""
     start, end = records.month_bounds(year_month)
     rows = [dict(row) for row in db.execute(
         "SELECT v.*,p.name AS patient_name,s.name AS staff_name FROM visits v "
         "JOIN patients p USING(patient_id) LEFT JOIN staff s ON s.staff_id=v.staff_id "
         "WHERE v.visit_date>=? AND v.visit_date<=? ORDER BY v.visit_date,v.start_time IS NULL,v.start_time",
         (start, end))]
+    care = [row for row in rows if not visits.is_errand(row["kind"])]
+    done = [row for row in care if row["status"] == "done"]
     today = visits.site_today()
 
     anomalies = []
@@ -56,18 +72,17 @@ def review(db, registry, year_month):
     for row in rows:
         entry = patients.setdefault(row["patient_id"], {"patient_id": row["patient_id"], "name": row["patient_name"],
                                                         "planned": 0, "done": 0, "cancelled": 0, "visits": []})
-        entry[row["status"]] += 1
         entry["visits"].append({"visit_id": row["visit_id"], "date": row["visit_date"], "status": row["status"],
                                 "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
                                 "staff": row["staff_name"] or "未定", "staff_id": row["staff_id"],
                                 "start_time": row["start_time"],
                                 **{field: row[field] for field in visits.ACTUAL_FIELDS}})
+    for row in care:
+        patients[row["patient_id"]][row["status"]] += 1
 
     staff_counts, staff_names = {}, {}
     by_week, by_kind = {}, {}
-    for row in rows:
-        if row["status"] != "done":
-            continue
+    for row in done:
         staff_key = row["staff_id"]
         staff_counts[staff_key] = staff_counts.get(staff_key, 0) + 1
         staff_names[staff_key] = row["staff_name"] or "未定"
@@ -104,24 +119,22 @@ def review(db, registry, year_month):
                            (end, start)):
         stays.setdefault(stay["patient_id"], []).append((stay["started_on"], stay["ended_on"]))
     home, facility = 0, 0
-    for row in rows:
-        if row["status"] != "done":
-            continue
+    for row in done:
         if any(first <= row["visit_date"] <= last for first, last in stays.get(row["patient_id"], ())):
             facility += 1
         else:
             home += 1
 
-    fingerprint = hashlib.sha256(
-        ";;".join(f"{row['visit_id']}|{row['status']}|{row['version']}" for row in rows).encode()).hexdigest()[:24]
+    fingerprint = _fingerprint(care)
     mark = db.execute("SELECT hash,created_at FROM monthly_review_marks WHERE month=?", (year_month,)).fetchone()
+    reviewed = bool(mark and mark["hash"] in (fingerprint, _legacy_fingerprint(rows)))
     report = {"month": year_month, "patients": sorted(patients.values(), key=lambda entry: (entry["name"], entry["patient_id"])),
             "anomalies": anomalies,
             "tallies": {"by_staff": by_staff, "by_staff_detail": by_staff_detail, "by_week": by_week, "by_kind": by_kind},
             "ledger_split": {"home": home, "facility": facility, "note": "台帳の区分"},
             "hash": fingerprint,
-            "reviewed": bool(mark and mark["hash"] == fingerprint),
-            "changed_since_review": bool(mark and mark["hash"] != fingerprint),
+            "reviewed": reviewed,
+            "changed_since_review": bool(mark and not reviewed),
             "last_review_at": mark["created_at"] if mark else None}
     report["revision"] = payload_hash(report)
     return report

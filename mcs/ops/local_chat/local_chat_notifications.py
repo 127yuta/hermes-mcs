@@ -615,10 +615,12 @@ def collect_system_alerts(server, *, now=None):
                     "summary": "ケアボードの TLS 証明書更新でエラーが続いています。Tailscale と証明書の状態を確認してください。",
                 })
 
-    # A server without a live ledger has no notification outbox at all, so there is nothing
-    # to check. With one configured, an unreadable or too-slow read is never the same as
-    # "no holds": unknown send outcomes could be waiting, so the admins get one distinct alert.
-    if getattr(server, "live_ledger", None) is not None:
+    import local_chat_homecare
+    # A server without a live ledger has no notification outbox at all, and before the first
+    # collection none was ever created, so there is nothing to check. Otherwise an unreadable
+    # or too-slow read is never the same as "no holds": unknown send outcomes could be waiting,
+    # so the admins get one distinct alert.
+    if getattr(server, "live_ledger", None) is not None and not local_chat_homecare.before_first_collection(server):
         holds_unreadable = False
         live_db = _live_db(server)
         if live_db is None:

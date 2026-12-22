@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 from cli_args import JapaneseArgumentParser
-from mcs_config import TAILNET_HOST, remote_access, remote_authority
+from mcs_config import TAILNET_HOST, board_writable, remote_access, remote_authority
 from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import cloud_profile_contract  # noqa: F401  held from the start: an update on disk must not reach a running service
@@ -1656,15 +1656,13 @@ def resident_argv(cfg, root):
             "--homecare-db", str(homecare_store.default_path(root)),
             "--socket", str(resident_socket_path(root)), "--tailnet-host", remote["tailnet_host"],
             "--access-log-dir", str(Path(root) / "data")]
-    viewer = remote.get("viewer")
-    # Direct TLS verifies the node and staff member independently. The personal Serve viewer stays read-only.
-    if viewer and not (viewer == "personal" and remote.get("https_identity")):
+    if not board_writable(cfg):
         argv.append("--read-only")
     else:
         argv += ["--cmd-int", str(Path(root) / "data" / "cmd_int"),
                  "--command-inbox", str(Path(root) / "data" / "cmd"),
                  "--live-ledger", str(Path(root) / "data" / "ledger.db")]
-    if viewer == "personal":
+    if remote.get("viewer") == "personal":
         argv.append("--my-devices")
     for module in homecare_catalog.configured(cfg):
         argv += ["--homecare-module", module]
@@ -1683,15 +1681,21 @@ def configured_modules():
         sys.exit(homecare_catalog.refusal(cfg) + "サーバーは起動していません。")
 
 
+def _refuse_unfinished_return(ledger=None):
+    """Exit while an interrupted rollback has the older home-care copy in place (``ledger`` None: the resident's)."""
+    import update_homecare
+    if update_homecare.return_unfinished(ledger):       # launchd asks the resident again until recovery is done
+        sys.exit("元の版へ戻す処理が途中で止まっているため、ケアボードを起動していません。"
+                 "自動の復旧が終わると、常駐のケアボードは起動します。端末で開いたものは、もう一度起動してください。")
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     https_identity = None
     if argv == ["--resident"]:
         # The LaunchAgent form: every setting comes from config.json, so the agent's plist stays fixed.
         import mcs_util
-        import update_homecare
-        if update_homecare.return_unfinished():     # launchd asks again until recovery is done
-            sys.exit("元の版へ戻す処理が途中で止まっているため、ケアボードを起動していません。自動の復旧が終わると起動します。")
+        _refuse_unfinished_return()
         cfg = mcs_util.load_config_checked()
         try:
             argv = resident_argv(cfg or {}, mcs_util.HOME)
@@ -1781,6 +1785,8 @@ def main(argv=None):
         print("外部サービス用の設定は無効です。端末内計算用の設定を別に作成してください。", file=sys.stderr)
     # Without a home-care ledger no module is used, so an unusable config.json does not stop the chat viewer.
     modules = args.homecare_module or (configured_modules() if args.homecare_db else None)
+    if args.homecare_db:
+        _refuse_unfinished_return(args.homecare_db)     # last, right before the ledger is opened and migrated
     try:
         server = ChatServer(args.snapshot, args.project, args.port, homecare=args.homecare_db,
                             modules=modules, route_settings=routes,

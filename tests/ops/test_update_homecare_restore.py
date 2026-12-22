@@ -15,6 +15,7 @@ import pytest
 
 import homecare_catalog
 import homecare_devices
+import homecare_sessions
 import homecare_store
 import local_backup
 import mcs_update
@@ -277,6 +278,38 @@ def test_opening_the_older_copy_is_no_entry_and_the_care_board_waits_for_the_ret
     assert interrupted.recover() == "" and _count(interrupted.ledger) == 3
 
 
+def test_a_care_board_started_by_hand_waits_for_the_return_but_a_copy_elsewhere_opens(
+        interrupted, updater, monkeypatch, tmp_path):
+    import mcs_local_chat
+    opened = []
+
+    def server(*_args, homecare=None, **_options):
+        opened.append(homecare)
+        raise ValueError("synthetic stop")
+    monkeypatch.setattr(mcs_local_chat, "View", lambda _path: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(mcs_local_chat, "ChatServer", server)
+    kept = tmp_path / "restored.db"
+    shutil.copy(_set_aside(interrupted)[0], kept)
+    alias = tmp_path / "alias.db"
+    alias.symlink_to(interrupted.ledger)
+
+    def start(ledger):
+        with pytest.raises(SystemExit) as stopped:
+            mcs_local_chat.main(["--snapshot", str(tmp_path / "snapshot.db"), "--all-patients",
+                                 "--homecare-db", str(ledger), "--homecare-module", "pharmacy"])
+        return str(stopped.value)
+    for ledger in (interrupted.ledger, alias):
+        assert "ケアボードを起動していません" in start(ledger)
+    assert opened == [] and _core(interrupted.ledger) < NEWEST          # neither opened nor migrated
+    start(kept)
+    assert opened == [kept]
+    state = interrupted.state()                                         # recovery is done
+    state["applying"] = None
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    start(interrupted.ledger)
+    assert opened == [kept, interrupted.ledger]
+
+
 def test_recovery_never_replaces_a_ledger_somebody_has_used_since(interrupted):
     _enter(interrupted.ledger, 400.0)
     before = hashlib.sha256(interrupted.ledger.read_bytes()).hexdigest()
@@ -527,8 +560,43 @@ def test_staff_who_left_or_lost_a_role_since_the_update_do_not_get_it_back(tmp_p
     _staff(newer, *after)
     last = local_backup.last_homecare_entry(str(older))
     update_homecare._carry_access_ends(str(older), str(newer))
-    assert _roles(older) == after[:3]                       # the one who joined since is an entry, and is lost
+    assert _roles(older) == [*after[:3], (4, 0, 0, None)]           # the one who joined since only keeps the number
     assert local_backup.last_homecare_entry(str(older)) == last     # the copy still counts as untouched
+
+
+def test_a_number_used_since_the_update_never_goes_to_another_person(tmp_path):
+    newer, older = tmp_path / "newer.db", tmp_path / "older.db"
+    _staff(older, (1, 1, 1, "a@example.invalid"), (2, 1, 0, "b@example.invalid"))
+    with closing(homecare_store.connect(older, NEW)) as db, homecare_store.transaction(db):
+        db.executemany("INSERT INTO staff_devices(device_key,owner_key,label,mode,staff_id,changed_at)"
+                       " VALUES(?,?,'synthetic','personal',?,1)", [("a" * 64, "f" * 64, 1), ("b" * 64, "f" * 64, 2)])
+    _enter(older, 100.0)
+    shutil.copy(older, newer)
+    _staff(newer, (3, 1, 1, "c@example.invalid"))
+    with closing(homecare_store.connect(newer, NEW)) as db, homecare_store.transaction(db):
+        db.execute("UPDATE staff SET name='合成の新人' WHERE staff_id=3")
+        db.execute("UPDATE staff SET active=0 WHERE staff_id=2")
+        db.execute("UPDATE staff_devices SET staff_id=3,changed_at=2 WHERE device_key=?", ("a" * 64,))
+        db.execute("UPDATE staff_devices SET owner_key=?,changed_at=2 WHERE device_key=?", ("e" * 64, "b" * 64))
+    last = local_backup.last_homecare_entry(str(older))
+    update_homecare._carry_access_ends(str(older), str(newer))
+    assert _roles(older) == [(1, 1, 1, "a@example.invalid"), (2, 0, 0, "b@example.invalid"), (3, 0, 0, None)]
+    assert local_backup.last_homecare_entry(str(older)) == last
+    with closing(homecare_store.connect(older, NEW)) as db, homecare_store.transaction(db):
+        assert db.execute("SELECT name FROM staff WHERE staff_id=3").fetchone()[0] == "合成の新人"
+        assert [tuple(row) for row in db.execute("SELECT mode,staff_id FROM staff_devices")] == [("revoked", None)] * 2
+        assert db.execute("INSERT INTO staff(name,tailscale_login,created_at,updated_at)"
+                          " VALUES('合成の別人','c@example.invalid',3,3)").lastrowid == 4
+
+
+def test_a_copy_without_any_staff_still_accepts_its_first_administrator(tmp_path):
+    newer, older = tmp_path / "newer.db", tmp_path / "older.db"
+    _staff(older)
+    _staff(newer, (1, 1, 1, "a@example.invalid"))
+    update_homecare._carry_access_ends(str(older), str(newer))
+    assert _roles(older) == []
+    with closing(homecare_store.connect(older, NEW)) as db:
+        assert homecare_sessions.issue_enrollment(db, first_admin=True)
 
 
 def test_what_is_entered_until_the_care_board_stops_is_part_of_the_agreement(world, updater, monkeypatch):

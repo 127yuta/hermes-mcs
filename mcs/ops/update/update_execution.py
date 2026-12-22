@@ -81,10 +81,10 @@ def approval_refused(command_id) -> str | None:
     with closing(sqlite3.connect(Path(LEDGER).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='command_receipts'").fetchone() is None:
             return None
-        row = db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=? AND outcome='applied'",
+        row = db.execute("SELECT receipt_json,processed_at FROM command_receipts WHERE command_id=? AND outcome='applied'",
                          (command_id,)).fetchone()
     receipt = read_scheduled_receipt(row[0], command_id) if row else None
-    return update_developers.refusal(receipt, mcs_util.load_config()) if receipt else None
+    return update_developers.approval_refusal(receipt, mcs_util.load_config(), row[1]) if receipt else None
 
 
 def _spend(applies, consumed, result, matches) -> None:
@@ -104,20 +104,20 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
         return
     cmd = rec.get("cmd")
     if cmd in ("ops.update_apply", update_reservation.SCHEDULE, update_reservation.UNDO,
-               "ops.update_rollback") and update_developers.refusal(rec, cfg):
+               "ops.update_rollback") and update_developers.approval_refusal(rec, cfg, at):
         # approved by someone who is not (or no longer) a developer: spent, so a later
         # registration or an older version cannot start it
         consumed.append((cid, update_developers.NOT_REGISTERED))
         return
     if cmd == update_reservation.CANCEL:
         # Honored whoever sent it: the intake checked the sender, and stopping is the safe side.
-        if update_reservation.error(rec) is None:
+        if update_reservation.receipt_error(rec, at) is None:
             for pending in (applies, rollbacks):
                 _spend(pending, consumed, "cancelled", lambda p: p["command_id"] == rec["reservation_id"])
             consumed.append((cid, "cancelled"))
         return
     if cmd == update_reservation.UNDO:
-        if update_reservation.error(rec) is not None:
+        if update_reservation.receipt_error(rec, at) is not None:
             return
         if now > rec["not_after"]:
             consumed.append((cid, "expired"))
@@ -127,7 +127,7 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
                           **{key: rec[key] for key in ("tag", "target_sha", "base_sha", "not_after")},
                           "homecare_loss": rec.get("homecare_loss") is True})
     elif cmd == update_reservation.SCHEDULE:
-        if update_reservation.error(rec) is None:
+        if update_reservation.receipt_error(rec, at) is None:
             _spend(applies, consumed, "superseded", lambda p: p.get("not_before", 0) > now)
             applies.append({"command_id": cid, "at": at, "rowid": rowid,
                             **{key: rec[key] for key in ("tag", "target_sha", "base_sha", "not_before", "not_after")}})

@@ -8,6 +8,7 @@ import time
 import uuid
 from contextlib import suppress
 from cli_args import JapaneseArgumentParser as _JapaneseParser  # noqa: E402
+import mcs_config  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_developers  # noqa: E402
@@ -128,9 +129,11 @@ def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
         elif _tag_fetched(tag, sha):
             attempt = (state.get("attempts") or {}).get(tag)
             planned = plan(tag)
+            if "reinstall" in planned:          # a plan that could not finish knows nothing about going back
+                planned["rollback"] = _rollback_reach(sha, planned.get("schema_bump"))
             offer = update_offer.build(
                 current, target={"tag": tag, "sha": sha},
-                plan={**planned, "rollback": _rollback_reach(sha, planned.get("schema_bump"))}, versions=release_notes(tag, cur_tag),
+                plan=planned, versions=release_notes(tag, cur_tag),
                 rolled_back=update_reservation.returned_at(attempt) is not None)
         else:
             return                      # nothing verified to describe yet
@@ -196,7 +199,7 @@ def cmd_check() -> int:
         return 2
     cfg = mcs_util.load_config()
     upd = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
-    board = update_offer.board_writable(cfg)
+    board = mcs_config.board_writable(cfg)
     mode = "off" if mcs_util.config_unreadable() else update_policy.update_mode(cfg)
     # --- lock-free detection -----------------------------------------
     tag = sha = None

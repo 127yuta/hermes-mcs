@@ -1,6 +1,7 @@
 """更新・ロールバック・復元を承認できる開発者の登録一覧（``update.developers``）を読み、承認者を照合する。"""
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 from contextlib import closing
@@ -31,12 +32,15 @@ def problems(value) -> list[str]:
         return [f"{SETTING}: 開発者を{MAX_DEVELOPERS}人以内の一覧で指定してください"]
     seen = set()
     for entry in value:
-        if not isinstance(entry, dict) or not {"actor"} <= entry.keys() <= {"actor", "staff_id"} \
+        if not isinstance(entry, dict) or not {"actor"} <= entry.keys() <= {"actor", "staff_id", "registered_at"} \
                 or not valid_actor(entry["actor"]):
             return [f"{SETTING}: 登録の形式が正しくありません。mcs update developers で登録し直してください"]
         if "staff_id" in entry and (type(entry["staff_id"]) is not int or entry["staff_id"] < 1
                                     or not entry["actor"].startswith("tailscale:")):
             return [f"{SETTING}: 職員との結び付けが正しくありません。mcs update developers で登録し直してください"]
+        if "registered_at" in entry and (type(entry["registered_at"]) not in (int, float)
+                                         or not math.isfinite(entry["registered_at"]) or entry["registered_at"] < 0):
+            return [f"{SETTING}: 登録日時が正しくありません。mcs update developers で登録し直してください"]
         if entry["actor"] in seen:
             return [f"{SETTING}: 同じ開発者が重複しています"]
         seen.add(entry["actor"])
@@ -74,8 +78,21 @@ def registration(cfg, actor, *, login_of=staff_login) -> dict | None:
     return None
 
 
+def approval_refusal(receipt, cfg, approved_at) -> str | None:
+    """Why this stored approval may not run any more, or None.
+
+    Registering somebody again never revives what they approved before: the removal ended it for good."""
+    refused = refusal(receipt, cfg)
+    if refused or receipt.get("cmd") not in GATED_COMMANDS:
+        return refused
+    since = next((entry.get("registered_at") for entry in entries(cfg) if entry["actor"] == receipt.get("actor")), None)
+    if since is None:
+        return None
+    return None if type(approved_at) in (int, float) and approved_at >= since else NOT_REGISTERED
+
+
 def refusal(req, cfg) -> str | None:
-    """Why this lifecycle command (or its stored receipt) may not be approved, or None.
+    """Why this lifecycle command may not be approved now, or None.
 
     The terminal stays usable with nobody registered: it is the recovery entry of the install."""
     if req.get("cmd") not in GATED_COMMANDS:
@@ -87,5 +104,5 @@ def refusal(req, cfg) -> str | None:
     return None if registration(cfg, actor) else NOT_REGISTERED
 
 
-__all__ = ["GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "entries", "problems",
+__all__ = ["GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "approval_refusal", "entries", "problems",
            "refusal", "registration", "staff_login", "valid_actor"]

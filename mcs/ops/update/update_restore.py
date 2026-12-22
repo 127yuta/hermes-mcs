@@ -313,7 +313,12 @@ def _restore_homecare(entry: dict, required: bool) -> str:
 
 
 def put_back_homecare() -> str:
-    """After a rollback that stopped before the program returned: see update_homecare.put_back."""
+    """After a rollback that stopped before the program returned: see update_homecare.put_back.
+
+    Without a journaled attempt no copy was staged or put in place, so there is nothing to undo."""
+    state = journal_store.load_state(STATE_PATH)
+    if not state.get("_corrupt") and state.get("applying") is None:
+        return ""
     try:
         _settle_staging(os.path.dirname(LEDGER))
         return update_homecare.put_back(_replace_database)

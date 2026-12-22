@@ -92,7 +92,6 @@
     "hideConnectionBand",
     "holdFocus",
     "icon",
-    "itemDetail",
     "itemRow",
     "jstDayStart",
     "jstYear",
@@ -344,6 +343,7 @@
     "viewedReasons",
     "visibleChannel",
     "warningLabels",
+    "withCollection",
     "writeHashParams"
    ],
    "needs": {
@@ -2146,6 +2146,7 @@
      "card",
      "chip",
      "el",
+     "holdFocus",
      "plainRow",
      "postTime",
      "readProblem",
@@ -2403,6 +2404,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "chip",
      "el",
      "kv",
@@ -2495,7 +2497,8 @@
    "needs": {
     "ui_kit.js": [
      "chip",
-     "el"
+     "el",
+     "holdFocus"
     ],
     "record_forms.js": [
      "editingControls",
@@ -2954,7 +2957,6 @@
     "showLinkReview",
     "showLinkedPharmacyPatient",
     "showLocalAI",
-    "showMissingScreen",
     "showNotice",
     "showOffice",
     "showOutsideUrgent",
@@ -3562,7 +3564,6 @@
     "rxDoSourceKey",
     "rxEqual",
     "rxForm",
-    "rxLines",
     "rxMatchesReview",
     "rxPatient",
     "rxPatientHeading",
