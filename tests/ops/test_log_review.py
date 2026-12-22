@@ -154,9 +154,9 @@ def test_more_records_outside_the_chain_than_last_time_are_reported(site):
 def test_reviews_before_and_after_the_chain_was_added_count_the_same_records(site):
     _outputs(site, 2)
     path = homecare_store.default_path(site)
-    with closing(sqlite3.connect(path)) as db:  # the ledger as an earlier version left it
+    with closing(sqlite3.connect(path)) as db:  # a ledger without the chain; later migrations stay applied
         db.execute("DROP TABLE output_event_chain")
-        db.execute("DELETE FROM schema_migrations WHERE module='core' AND number>=56")
+        db.execute("DELETE FROM schema_migrations WHERE module='core' AND number=56")
         db.commit()
     before = _apply(site)["logs"]["output_log"]
     assert before["ok"] and (before["state"], before["unchained"]) == ("not_migrated", 2)
