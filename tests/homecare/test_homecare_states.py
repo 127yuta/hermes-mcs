@@ -10,13 +10,17 @@ import homecare_states as states
 import homecare_store
 import homecare_suggestions as suggestions
 import homecare_visits as visits
+import pharmacy_care_plans as plans
+import pharmacy_records_reports as reports
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 ALLOWED = {("core.suggestion", "pending", "adopted"), ("core.suggestion", "pending", "rejected"),
            ("core.visit", "planned", "done"), ("core.visit", "planned", "cancelled"),
            ("core.visit", "done", "planned"), ("core.visit", "done", "cancelled"),
            ("core.visit", "cancelled", "planned"), ("core.visit", "cancelled", "done"),
-           ("pharmacy.prescription", "effective", "voided"), ("pharmacy.prescription", "voided", "effective")}
+           ("pharmacy.prescription", "effective", "voided"), ("pharmacy.prescription", "voided", "effective"),
+           ("pharmacy.visit_record", "draft", "confirmed"), ("pharmacy.report", "draft", "confirmed"),
+           ("pharmacy.care_plan", "draft", "confirmed"), ("pharmacy.care_plan", "confirmed", "draft")}
 
 
 def test_only_the_listed_changes_are_allowed():
@@ -84,3 +88,38 @@ def test_a_change_the_visit_table_does_not_list_writes_nothing(db, planned, monk
     # An edit that leaves the state alone is not a change between states.
     assert visits.update(db, REGISTRY, row["visit_id"], {"note": "合成の予定"}, expected_version=row["version"],
                          actor=actor)["status"] == "planned"
+
+
+def test_confirming_and_revising_pharmacy_records_ask_their_table(db, planned, monkeypatch):
+    """Without its entry in the table, each change is refused with the code the screen already knows and writes nothing."""
+    clerk, _ = planned
+    pharmacist = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                                         actor=clerk, registry=REGISTRY)["staff_id"]
+    patient = homecare_records.create(db, "patient", {"name": "合成 患者2", "phone": "0"}, actor=clerk,
+                                      registry=REGISTRY)["patient_id"]
+    visit = visits.create(db, REGISTRY, {"patient_id": patient, "visit_date": "2026-06-01", "staff_id": pharmacist,
+                                         "kind": "pharmacy.home_visit"}, actor=clerk)["visit_id"]
+
+    def run(change, *args, **values):
+        with homecare_store.transaction(db):
+            return change(db, *args, actor=pharmacist, **values)
+
+    def refused(module, code, table, change, *args, **values):
+        before = "\n".join(db.iterdump())
+        with monkeypatch.context() as patch:
+            patch.setattr(module, "TRANSITIONS", {state: frozenset() for state in module.TRANSITIONS})
+            with pytest.raises(homecare_store.Conflict, match=code):
+                run(change, *args, **values)
+        assert "\n".join(db.iterdump()) == before, table
+
+    record = run(reports.create_tx, {"visit_id": visit, "patient_id": patient, "patient_specific": "合成の確認"})["record_id"]
+    refused(reports, "already_confirmed", "visit_record", reports.confirm_tx, REGISTRY, record, expected_version=1)
+    run(reports.confirm_tx, REGISTRY, record, expected_version=1)
+    report = run(reports.draft_report_tx, REGISTRY, record, "physician")["report_id"]
+    refused(reports, "already_confirmed", "report", reports.confirm_report_tx, REGISTRY, report, expected_version=1)
+    assert run(reports.confirm_report_tx, REGISTRY, report, expected_version=1)["status"] == "confirmed"
+    plan = run(plans.create_tx, {"patient_id": patient})["plan_id"]
+    refused(plans, "already_confirmed", "care_plan", plans.confirm_tx, REGISTRY, plan, expected_version=1)
+    assert run(plans.confirm_tx, REGISTRY, plan, expected_version=1)["status"] == "confirmed"
+    refused(plans, "not_confirmed", "care_plan", plans.revise_tx, plan, {}, expected_version=2)
+    assert run(plans.revise_tx, plan, {}, expected_version=2)["status"] == "draft"
