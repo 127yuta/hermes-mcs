@@ -258,7 +258,7 @@
 | `mcs/homecare/core/homecare_series.py` | 繰り返しの訪問の系列: 規則の展開・生成・例外日・停止。過去の実績は書き換えない。 |
 | `mcs/homecare/core/homecare_sessions.py` | Server-side staff sessions and single-use enrollment tokens for the resident screen. |
 | `mcs/homecare/core/homecare_settings.py` | システム設定の保存・検証・監査: スキーマはコード側の宣言、書込みは複数キーを1つの取引で版つきに。 |
-| `mcs/homecare/core/homecare_states.py` | 在宅ケアの記録の状態と、許す遷移の一覧（#934）。 |
+| `mcs/homecare/core/homecare_states.py` | 在宅ケアの記録の状態遷移（#934）。遷移表の形と判定、共通部分が持つ記録の表。 |
 | `mcs/homecare/core/homecare_statistics.py` | Aggregate the office counts the shipped modules contribute, without returning identities (#1025). |
 | `mcs/homecare/core/homecare_stats.py` | 統計（#905 系の画面）: 台帳が把握している数字を1面に集めた読取り。書込みは一切しない。 |
 | `mcs/homecare/core/homecare_store.py` | Open the home-care database and apply the core's and each enabled module's forward-only migrations. |
