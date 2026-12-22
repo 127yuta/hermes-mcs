@@ -161,6 +161,9 @@ v1.5.2は、更新とロールバックを安全に行えるようにした版�
 - **患者コンテキストの再確認で、確認した資料と解除する保留を照合**
   再確認の承認後に資料が差し替わった場合は、保留の内容が同じでも操作を止めます。記録を読み取れない行は件数を示して対象から外すので、ほかの操作は引き続き処理できます。
 
+- **訪問や更新の機能を追加しても、意味解析の承認を維持**
+  v1.5.1で承認した意味解析（`fact_source=canonical`）は、解析条件が同じなら更新後も続きます。訪問や更新のエラー表示、処理状況の集計方法が変わっても、承認をやり直す必要はありません。
+
 ### 更新時の注意
 
 - 共通の操作：反映には Hermes gateway と worker（standalone では常駐処理）、ケアボードの常駐プロセスの再起動が必要です。LINE WORKS をHermes連携で使う場合は、独立アダプターも再起動してください。更新後はケアボードを読み直してください。v1.5.1以前からこの版への更新は、これまでと同じ方法で行います。ケアボードからの更新は、この版を適用した後、次の版への更新から使えます。
@@ -200,6 +203,8 @@ v1.5.2は、更新とロールバックを安全に行えるようにした版�
 - 追加操作は不要です。再処理の上限や解析の内容は変わりません。
 
 - 更新前に再確認を依頼して preview_changed と表示された場合は、対象をもう一度確認し、新しい preview_hash と command_id で依頼してください。すでに受領記録がある操作をやり直す必要はありません。
+
+- v1.5.1からの更新では、解析条件が同じなら意味解析の再承認は不要です。v1.5.0から直接更新する場合は、v1.5.1で解析条件が変わったため、`fact_source=canonical` では再評価と再承認が済むまで意味解析が止まります。`shadow` ではv1.5.0の解析結果と品質確認の合格記録を現行のものとして再利用しません。
 
 - 版番号について：新機能を含むため、採番の規則では機能版の番号に当たります。この版は更新とロールバックの安全対策が中心なので、例外としてv1.5.2で公開します。不具合の修正だけの版ではないため、適用する前に「更新前にご確認ください」を読んでください。
 
@@ -639,5 +644,11 @@ v1.5.2は、更新とロールバックを安全に行えるようにした版�
 - ケアボードで巡回の位置や直近の作成時刻、公開の記録を確かめられないときは「不明」と表示する。以前の公開時刻から新着の有無を推定しない。
 - 最終取込時刻を表示するときに投稿の全文を並べ替えず、時刻だけを集計する。空白だけの投稿や本文を取得できていない投稿は、引き続き解析対象の新着に数えない。
 - 根拠: mcs/patients/patient_context_recheck.py、mcs/patients/patient_context_status.py、mcs/patients/patient_context_refresh_state.py、mcs/core/mcs_util.py、mcs/notify/notify_delivery_health.py、mcs/notify/notify_views.py、tests/patients/test_patient_context_recheck.py、tests/patients/test_context_record_lines.py
+
+#### 訪問や更新の機能を追加しても、意味解析の承認を維持
+
+- 訪問と更新のエラーは、引き続きログに記録できる。患者要約の品質を示す診断には含めない。
+- 設定の保存中を見分ける条件と、空白だけの投稿を集計から外す条件は、解析候補の照合に使わない。
+- 根拠: mcs/core/error_codes.py、mcs/core/mcs_util.py、mcs/notify/notify_delivery_health.py、mcs/patients/patient_context_status.py、tests/core/test_error_code_registry.py、tests/semantic/test_candidate_scope_exclusion.py
 
 </details>

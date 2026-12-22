@@ -426,13 +426,13 @@ def recorded_times(db, pid):
     stored after the newest overview, since an empty or incomplete post never changes one. Any SQL
     error propagates."""
     import patient_context_refresh_state as state
-    from mcs_util import SQL_TRIM_WHITESPACE
+    from mcs_util import sql_trim_whitespace
     # Only timestamps leave SQLite. Ordering first_seen with body_text in the
     # result used to sort every post's full text just to find one timestamp.
     row = db.execute(
         "SELECT MAX(first_seen),MAX(CASE WHEN (body_state IS NULL OR body_state='full') "
         "AND typeof(body_text)='text' AND trim(body_text,?)<>'' THEN first_seen END) "
-        "FROM messages WHERE project_id=?", (SQL_TRIM_WHITESPACE, pid)).fetchone()
+        "FROM messages WHERE project_id=?", (sql_trim_whitespace(), pid)).fetchone()
     times = {"ingested": _stored_time(row[0]), "analysis_ingested": _stored_time(row[1]),
              "generated": None, "published": None}
     for created_at, published in db.execute(

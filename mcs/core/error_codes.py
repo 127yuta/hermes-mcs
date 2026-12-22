@@ -15,7 +15,7 @@ the type name, matching the previous code-shape contract.
 """
 
 # The shared set is also the vocabulary for patient-summary quality reports.
-# New codes specific to the home-care ledger belong to the separate set below.
+# Codes used only by other domains belong to the separate sets below.
 SHARED_ERROR_CODES = frozenset({
     "RELEASE_REGISTRATION_INVALID", "SDC_BODY_TOO_LARGE", "SDC_CONFIRM_UNCERTAIN", "SDC_CONSENT_REQUIRED", "SDC_CONSENT_UNSAVED", "SDC_CREDENTIAL_APPROVAL_INVALID", "SDC_CREDENTIAL_APPROVAL_REQUIRED", "SDC_CREDENTIAL_APPROVAL_STALE",
     "SDC_CREDENTIAL_DEADLINE", "SDC_CREDENTIAL_DEADLINE_INVALID", "SDC_CREDENTIAL_IDENTITY_MISMATCH", "SDC_CREDENTIAL_LOCK_REENTRY", "SDC_CREDENTIAL_LOCK_REQUIRED", "SDC_CREDENTIAL_MUTATION_HELD", "SDC_CREDENTIAL_MUTATION_MISMATCH", "SDC_CREDENTIAL_MUTATION_UNRESOLVED",
@@ -51,7 +51,7 @@ SHARED_ERROR_CODES = frozenset({
     "bad_publication", "bad_query", "bad_value", "bad_receipt_identity", "bad_render_rev", "bad_request_id", "bad_route_epoch", "bad_schema", "bad_search_filter",
     "bad_search_scope", "bad_section_divider_version", "bad_services", "bad_slack_file_group", "bad_slack_response", "bad_slack_schema", "bad_slack_scope", "bad_slack_thread_policy", "bad_source_thread",
     "bad_spec", "bad_status", "bad_thread_body_parts", "bad_thread_drug_actions", "bad_thread_name", "bad_thread_notice", "bad_thread_part", "bad_time_arg",
-    "bad_time_range", "bad_transition", "bad_transport", "bad_transport_parts", "bad_wait_seconds", "baseline_malformed", "body_part_count", "body_part_sha256", "body_part_too_long",
+    "bad_time_range", "bad_transport", "bad_transport_parts", "bad_wait_seconds", "baseline_malformed", "body_part_count", "body_part_sha256", "body_part_too_long",
     "borrowed_run_lock_requires_serial_local", "bot", "bundle_csv_integrity", "bundle_manifest", "bundle_member_duplicate", "bundle_member_invalid", "bundle_member_source_invalid", "bundle_members_invalid",
     "by_and_reason_required", "cache_prefix_invalid", "cached_evidence_invalid", "callback_bind_must_be_loopback", "candidate_artifact_mismatch", "candidate_malformed", "card_part_sha256", "card_result_timestamp_invalid",
     "care_event_scope_invalid", "changed", "checkpoint_invalid", "chunk_coverage_incomplete", "chunk_limit_must_be_positive", "chunk_size_exceeded", "chunk_size_invalid", "chunk_size_must_be_positive_integer",
@@ -72,7 +72,7 @@ SHARED_ERROR_CODES = frozenset({
     "drug_map_empty_alias", "drug_map_entry", "drug_map_file", "drug_map_impact_argument", "drug_map_json", "drug_map_lookup_name", "drug_map_path_or_pin", "drug_map_private_or_size",
     "drug_map_product_metadata", "drug_map_provenance_or_entries", "drug_map_related_argument", "drug_map_schema", "drug_map_search_argument", "drug_map_sha256", "drug_map_size", "drug_map_source_dates",
     "drug_map_source_identity", "drug_map_terms_date", "drug_master_compare_dictionary", "drug_master_compare_limit", "drug_surface_argument", "dryrun_invalid", "dryrun_observation_invalid", "duplicate_journal_key",
-    "duplicate_json_key", "duplicate_key", "duplicate_part_id", "duplicate_risk_acknowledgement_required", "empty_repair_prior_invalid", "episode_closed", "episode_exists", "endpoint_not_allowed", "engine_version", "enrollment_expired", "enrollment_invalid", "enrollment_login_mismatch", "enrollment_login_unset", "enrollment_not_first", "enrollment_staff_invalid", "env_changed",
+    "duplicate_json_key", "duplicate_key", "duplicate_part_id", "duplicate_risk_acknowledgement_required", "empty_repair_prior_invalid", "episode_exists", "endpoint_not_allowed", "engine_version", "enrollment_expired", "enrollment_invalid", "enrollment_login_mismatch", "enrollment_login_unset", "enrollment_not_first", "enrollment_staff_invalid", "env_changed",
     "env_parent_changed", "env_parent_untrusted", "env_save_unverified", "env_too_large", "env_unreadable", "evaluation_input_too_large", "existing_applied_receipt_required", "export_directory_unsafe",
     "external_transfer_io_error", "external_transfer_no_data_dir", "external_transfer_not_required", "external_transfer_record_invalid", "external_transfer_superseded", "extract_budget_invalid", "extract_checkpoint_path_invalid", "extract_chunk_size_invalid", "extract_gc_cursor_invalid", "extract_limit_invalid", "extract_proof_checkpoint_changed",
     "extract_proof_checkpoint_missing", "extract_proof_origin_missing", "extract_proof_qc_changed", "extract_proof_qc_invalid", "extract_repair_origin_invalid", "extract_transaction_owned", "extract_version_invalid", "extraction_changed", "extraction_input_invalid", "extraction_progress_invalid",
@@ -95,7 +95,7 @@ SHARED_ERROR_CODES = frozenset({
     "measurement_cursor_hash_unavailable", "measurement_cursor_invalid", "measurement_cursor_revision_unavailable", "measurement_database_changed", "measurement_snapshot_required", "measurement_time_invalid", "medication_batch_scope_invalid", "medication_reference_input_invalid",
     "medication_reference_snapshot_invalid", "medication_reference_source_changed", "medications_shape", "member_source_invalid", "message_id_invalid", "message_not_found", "message_project_mismatch", "metadata_invalid",
     "metric_observation_limit", "migration_data_changed", "migration_data_unverified", "migration_evidence_changed", "migration_evidence_invalid", "migration_evidence_unreadable", "migration_lock_unverified", "migration_receipt_changed",
-    "migration_receipt_missing", "model_lock_missing", "model_not_allowed", "new_messages_render_transaction_active", "next_boundary_on", "nightly_audit_mismatch", "nightly_cloud_failed", "nightly_cloud_receipt_changed", "nightly_cloud_source_changed",
+    "migration_receipt_missing", "model_not_allowed", "new_messages_render_transaction_active", "next_boundary_on", "nightly_audit_mismatch", "nightly_cloud_failed", "nightly_cloud_receipt_changed", "nightly_cloud_source_changed",
     "nightly_cloud_source_unverified", "nightly_incomplete_response", "nightly_invalid_items", "nightly_invalid_response", "nightly_length_stop", "nightly_original_unit_unverified", "nightly_prompt_capacity", "nightly_scan_capacity",
     "nightly_source_adoption_changed", "nightly_source_adoption_epoch", "nightly_source_changed", "nightly_source_repair_changed", "nightly_source_repair_invalid", "nightly_source_repair_protected", "nightly_source_repair_spent", "nightly_source_repair_unresolved",
     "nightly_summary_capacity", "nightly_unsplittable_assertion", "nightly_unsupported_items", "nightly_unsupported_summary", "nonce_invalid", "nonfinite_candidate_constant", "nonfinite_json_number", "notice_delivery_not_proven_unsent",
@@ -154,7 +154,7 @@ SHARED_ERROR_CODES = frozenset({
     "summary_repair_reference_missing", "summary_repair_reference_stale", "synthetic_cases_required", "synthetic_corpus_required", "text_budget", "text_delivery_progress_present", "text_unavailable", "time_budget_exceeded",
     "timeout_invalid", "too_large", "tracking_ack_auto_confirmation_invalid", "tracking_ack_observation_incomplete", "tracking_ack_receipt_unverified", "unkeyed_candidate_timezone", "unknown_field", "unknown_preset", "unknown_project",
     "unknown_stat", "unknown_view", "unknown_view_action", "unreadable", "unrepresentable_wire_character", "unsafe_data_path", "unsafe_spec_path", "unsupported_event",
-    "unsupported_transport", "until_invalid", "until_needs_offset", "update_busy", "update_in_progress", "update_journal_unverified", "update_lock_missing", "update_offer_too_large", "wait_fn_invalid",
+    "unsupported_transport", "until_invalid", "until_needs_offset", "update_busy", "update_in_progress", "update_journal_unverified", "update_lock_missing", "wait_fn_invalid",
     "wait_s_invalid", "watchdog_grace_config_invalid", "witness_columns", "witness_inconsistent", "witness_limit", "witness_params", "witness_row", "witness_sql",
     "witness_value", "worker_not_stopped", "worker_reason_invalid", "worker_status_path_invalid", "worker_stop_unverified", "worker_transport_invalid",
     # Raised literals found by tests/core/test_error_code_registry.py (2026-11-23).
@@ -177,7 +177,6 @@ SHARED_ERROR_CODES = frozenset({
     "prompt_examples_split", "prompt_example_ids", "invalid_address", "not_tailnet",
     "certificate_unavailable", "unavailable_personal_https", "invalid_tunnel", "tunnel_unavailable",
     "staff_id", "worker_start_unverified",
-    "agreed_on_required", "agreed_with_required", "developer_login_invalid",
     "activity_invalid", "der_length", "der_truncated", "device_not_approved", "symlink_rejected", "unknown_device",
     "passkey_busy", "passkey_expired", "passkey_external", "passkey_invalid", "passkey_limit", "passkey_recent_login",
     "passkey_required",
@@ -186,7 +185,13 @@ SHARED_ERROR_CODES = frozenset({
 })
 
 
-HOMECARE_ERROR_CODES = frozenset({"bad_route_data", "billing_on_hold", "visit_settled"})
+HOMECARE_ERROR_CODES = frozenset({
+    "bad_route_data", "bad_transition", "billing_on_hold", "episode_closed", "visit_settled",
+})
+UPDATE_ERROR_CODES = frozenset({
+    "agreed_on_required", "agreed_with_required", "developer_login_invalid", "model_lock_missing",
+    "update_offer_too_large",
+})
 # Why a model comparison, a model switch or an update did not start (llm_operation.MESSAGES).
 LLM_OPERATION_CODES = frozenset({
     "llm_ocr_running", "llm_operation_busy", "llm_operation_unverifiable", "llm_recovery_required",
@@ -210,8 +215,8 @@ LLM_RUN_CODES = frozenset({
     "llm_run_no_response", "llm_run_not_ready", "llm_run_not_started", "llm_run_plan_failed",
     "llm_run_publish_failed", "llm_run_scoring_changed", "llm_run_write_failed",
 })
-KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | LLM_OPERATION_CODES | LLM_PLAN_CODES
-                     | LLM_TRANSITION_CODES | LLM_RUN_CODES)
+KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | UPDATE_ERROR_CODES | LLM_OPERATION_CODES
+                     | LLM_PLAN_CODES | LLM_TRANSITION_CODES | LLM_RUN_CODES)
 
-__all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "LLM_OPERATION_CODES",
-           "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES"]
+__all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "UPDATE_ERROR_CODES",
+           "LLM_OPERATION_CODES", "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES"]

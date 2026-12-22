@@ -6,7 +6,7 @@ import time
 from health_policy import HUMAN_WAIT_S
 from notify_card_state import PARTS_IN_FLIGHT_SQL
 from notify_values import age_seconds, finite_time
-from mcs_util import SQL_TRIM_WHITESPACE, valid_hash
+from mcs_util import sql_trim_whitespace, valid_hash
 from notify_scope import SUPPORTED_TRANSPORTS, retired_transports, scope_fields, stored_scope
 from notify_body_coverage import _LENGTH_ERRORS, _body_delivery_coverage, _discord_group_covered
 
@@ -163,7 +163,7 @@ def _incomplete_part_rows(db, cfg=None, *, delivery_ids=None, proof_state=None):
             f"(typeof(r.{field})='text' AND length(trim(r.{field},?))>0)"
             for field in scope_fields(transport)) + ')'
         for transport in SUPPORTED_TRANSPORTS)
-    proof_params = tuple(SQL_TRIM_WHITESPACE for transport in SUPPORTED_TRANSPORTS
+    proof_params = tuple(sql_trim_whitespace() for transport in SUPPORTED_TRANSPORTS
                          for _ in scope_fields(transport))
     selected = (f" AND r.delivery_id IN ({','.join('?' * len(delivery_ids))})"
                 if delivery_ids is not None else "")

@@ -145,17 +145,19 @@ class ProviderSettingsUnreadable(RuntimeError):
 
 # Read failures that can occur inside a commit's write window: bounded retry
 # absorbs the blip; anything else (or a persistent failure) stays fail-closed.
-_PROVIDER_CHANGE = frozenset({
+_TRANSIENT_PROVIDER_READ = frozenset({
     "provider_settings_changed", "provider_settings_pending",
-    "provider_file_changed", "provider_snapshot_changed"})
-_TRANSIENT_PROVIDER_READ = _PROVIDER_CHANGE | {"provider_file_missing"}
+    "provider_file_changed", "provider_file_missing", "provider_snapshot_changed"})
 
 
 def provider_read_interrupted(error) -> bool:
     """Positive evidence of a pending save or change during a read. A missing file alone is insufficient."""
     if isinstance(error, ProviderSettingsUnreadable) and error.__cause__ is not None:
         error = error.__cause__
-    return isinstance(error, (ValueError, ProviderSettingsUnreadable)) and str(error) in _PROVIDER_CHANGE
+    if not isinstance(error, (ValueError, ProviderSettingsUnreadable)):
+        return False
+    reason = str(error)
+    return reason in _TRANSIENT_PROVIDER_READ and reason != "provider_file_missing"
 
 
 def _paid_routes_closed(common: dict) -> dict:
@@ -483,10 +485,11 @@ def positive(value) -> bool:
     return type(value) is int and 0 < value < 2**63
 
 
-# Second argument to SQLite trim() when matching Python's str.strip().
-SQL_TRIM_WHITESPACE = (' \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680'
-                       '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
-                       '\u2028\u2029\u202f\u205f\u3000')
+def sql_trim_whitespace() -> str:
+    """Second argument to SQLite trim() when matching Python's str.strip()."""
+    return (' \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680'
+            '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
+            '\u2028\u2029\u202f\u205f\u3000')
 
 
 def valid_text(value, size, nullable=False):
