@@ -330,7 +330,7 @@ def test_services_never_reloads_the_job_it_runs_inside(monkeypatch, tmp_path):
     assert argv[:7] == [service_management.sys.executable, "-I", helper, "exec", "--data-dir", str(tmp_path / "data"), "--"]
     assert argv[7:9] == ["/bin/sh", "-c"]
     assert argv[11:] == [str(mcs_setup.os.getpid()), f"gui/{mcs_setup.os.getuid()}/ai.mcs.cron.mcs-update",
-                        f"gui/{mcs_setup.os.getuid()}", str(plist)]
+                        f"gui/{mcs_setup.os.getuid()}", str(plist), str(tmp_path / "data/update_in_progress.marker")]
     assert kw["start_new_session"] and "XPC_SERVICE_NAME" not in kw["env"]
 
 
