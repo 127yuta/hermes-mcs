@@ -86,7 +86,11 @@ class Watch:
         count = None if record is None else servers(record)
         data["samples"] += 1
         data["unread"] += record is not None and count is None
-        data["longest_gap"] = max(data["longest_gap"], round(now - (data["until"] or now), 1))
+        if data["until"] is not None:
+            gap = now - data["until"]
+            if gap < 0:
+                data["clock_changed"] = True
+            data["longest_gap"] = max(data["longest_gap"], gap)
         data["until"] = now
         data["started"] = record["started"] if record else data["started"]
         row = {"phase": record and record["phase"], "current": record and record["current"], "servers": count}
@@ -117,7 +121,7 @@ def stored(run):
 
 # ---- evidence ----
 
-def transitions(rows, restored):
+def transitions(rows, restored, *, clock_changed=False):
     """Each change of model between two steady phases, in seconds from the moment its stop was seen."""
     found, before, during = [], None, []
     for row in rows:
@@ -127,8 +131,11 @@ def transitions(rows, restored):
         if during and before:
             began = during[0]["at"]
 
-            def first(wanted, began=began, steps=(*during, row)):
-                return next((round(step["at"] - began, 1) for step in steps if wanted(step)), missing("not_observed"))
+            def seconds(step, began=began):
+                return missing("clock_changed") if clock_changed else round(step["at"] - began, 1)
+
+            def first(wanted, steps=(*during, row)):
+                return next((seconds(step) for step in steps if wanted(step)), missing("not_observed"))
             back = row["phase"] is None
             counts = [step["servers"] for step in (before, *during, row) if step["servers"] is not None]
             found.append({
@@ -137,13 +144,13 @@ def transitions(rows, restored):
                 "phases": list(dict.fromkeys(step["phase"] for step in during)),
                 "seconds": {"processes_gone": first(lambda step: step["servers"] == 0),
                             "released": first(lambda step: step["phase"] in LOADING),
-                            "ready": round(row["at"] - began, 1)},
+                            "ready": seconds(row)},
                 "most_servers": max(counts, default=missing("unreadable"))})
         before, during = row, []
     return found
 
 
-def watched(data):
+def watched(data, models=()):
     """How complete the watch was, and whether it proves that one model at most was loaded: True, False or None.
 
     A gap longer than a release would need, a failed reading or a model that was not seen while it answered
@@ -151,13 +158,18 @@ def watched(data):
     rows = data["rows"]
     counts = [row["servers"] for row in rows if row["servers"] is not None]
     whole = rows[0]["phase"] in ("reserved", "measuring") and rows[0]["current"] == -1 and rows[-1]["phase"] is None
-    seen = all(row["servers"] for row in rows if row["phase"] in ("reserved", "measuring"))
+    steady = [row for row in rows if row["phase"] in ("reserved", "measuring")]
+    observed = {row["current"] + 1 for row in steady if row["servers"]}
+    needed = {model["position"] for model in models if model["status"] in ("measured", "failed")}
+    seen = needed <= observed and all(row["servers"] for row in steady)
     most = max(counts, default=0)
+    changed = data.get("clock_changed", False)
     return {**{name: data[name] for name in ("interval", "samples", "unread", "longest_gap")},
             "whole_run": whole, "most_servers": most,
-            "held_seconds": missing("not_finished") if rows[-1]["phase"] else round(rows[-1]["at"] - data["started"], 1),
+            "held_seconds": missing("clock_changed") if changed else
+            missing("not_finished") if rows[-1]["phase"] else round(rows[-1]["at"] - data["started"], 1),
             "one_at_a_time": False if most > 1 else
-            True if whole and seen and not data["unread"] and data["longest_gap"] <= 5 * INTERVAL_S else None}
+            True if whole and seen and not changed and not data["unread"] and data["longest_gap"] <= 5 * INTERVAL_S else None}
 
 
 def _named(text):
@@ -179,8 +191,9 @@ def evidence(run):
         "models": [{**{name: model[name] for name in SHOWN},
                     **{name: _named(model[name]) for name in ("model", "quantization")}} for model in report["models"]],
         "decisions": report["decisions"],
-        "watch": watched(data) if data else missing("not_watched"),
-        "transitions": transitions(data["rows"], report["restored"]) if data else missing("not_watched")}
+        "watch": watched(data, report["models"]) if data else missing("not_watched"),
+        "transitions": transitions(data["rows"], report["restored"], clock_changed=data.get("clock_changed", False))
+        if data else missing("not_watched")}
 
 
 def main():

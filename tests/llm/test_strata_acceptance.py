@@ -343,6 +343,34 @@ def test_an_incomplete_watch_does_not_prove_that_one_model_was_loaded(mac, engin
         trouble == "unread", trouble != "late", trouble == "gap")
 
 
+@pytest.mark.parametrize("gap, verdict", [(5, True), (5.01, None), (-1, None)])
+def test_the_watch_checks_the_unrounded_gap_and_the_direction_of_time(mac, engine, gap, verdict):
+    run = runs.planned(mac, "Q", "b")
+    record = moves.reserve(run, moves.registered("qwen"), [moves.registered("b")])
+    watch = proof.Watch(run)
+    assert not watch.sample()
+    mac.now += gap
+    assert not watch.sample()
+    moves.restore(record)
+    assert watch.sample()
+    found = proof.watched(proof.stored(run))
+    assert found["one_at_a_time"] is verdict
+    if gap < 0:
+        assert found["held_seconds"] == {"missing": "clock_changed"}
+
+
+def test_every_measured_model_must_have_been_seen(mac, engine, call):
+    run = runs.planned(mac, "Q", "b")
+    watch = watching(mac, engine, run)
+    assert call(bench, "series", run)[0] == 0
+    watch.follow()
+    assert proof.evidence(run)["watch"]["one_at_a_time"] is True
+    watch.data["rows"] = [row for row in watch.data["rows"]
+                         if not (row["phase"] == "measuring" and row["current"] == 0)]
+    watch.save()
+    assert proof.evidence(run)["watch"]["one_at_a_time"] is None
+
+
 def test_evidence_without_a_watch_says_so_and_without_a_result_there_is_none(mac, engine, call):
     run = runs.planned(mac, "Q", "b")
     assert call(proof, "export", run) == ("この比較の結果はまだ保存されていません", "")
