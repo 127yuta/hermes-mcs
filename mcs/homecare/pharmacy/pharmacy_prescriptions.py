@@ -7,6 +7,7 @@ import json
 import time
 
 import homecare_conditions
+import homecare_states
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, require_actor, require_same_version,
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
@@ -256,9 +257,11 @@ def _reviewed_prescription(db, prescription_id, expected_version, expected_patie
                            *, restoring=False, expected_allergies_digest=UNREVIEWED):
     """Check the prescription and the patient reviewed on screen under the same write lock."""
     before = prescription(db, prescription_id)
-    if restoring and before["voided_at"] is None:
+    state = "effective" if before["voided_at"] is None else "voided"
+    if restoring and not homecare_states.allows("prescription", state, "effective"):
         raise Conflict("not_voided")
-    if not restoring and before["voided_at"] is not None:
+    # Every other checked write (void, edit, period confirmation) needs a record that can still be voided.
+    if not restoring and not homecare_states.allows("prescription", state, "voided"):
         raise ValueError("prescription_voided")
     require_same_version(before, expected_version)
     if expected_patient_id is not None and (not positive(expected_patient_id) or before["patient_id"] != expected_patient_id):
