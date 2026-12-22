@@ -40,7 +40,9 @@ def test_cloud_stop_uses_the_passed_provider_snapshot(db, monkeypatch, provider,
     assert backlog_health.cloud_stop_reason(db.db, cfg) == reason
     expected_reasons = [] if reason is None else ["cloud_llm_" + reason]
     assert health_report.backlog_stalls(db.db, cfg, time.time()) == expected_reasons
-    assert models == [cloud_policy.PROVIDERS[selected]] * 2
+    # A free route also asks about each provider new work may go to, to name a stopped one.
+    offered = [name for name in (order if provider == "auto" else [provider]) if keys[name]] if reason is None else []
+    assert models == [cloud_policy.PROVIDERS[name] for name in [selected, selected, *offered]]
     assert db.db.total_changes == before
 
 

@@ -1283,8 +1283,9 @@ def test_c1_completed_patient_work_is_rebuilt_once_under_sonnet(tmp_path, monkey
     the rebuilt unit then blocks any further resend as a repeat success."""
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     selected = _anthropic_profile('patient_context', purpose, profiles={'patient_context': 'sonnet-high'})
-    assert (selected['model'], selected['effort'], selected['profile']) == (
-        anthropic_client.SONNET_MODEL, 'high', 'sonnet-high')
+    expected = ((anthropic_client.SONNET56_MODEL, 'high', 'sonnet56-high') if purpose == 'quality_repair'
+                else (anthropic_client.SONNET_MODEL, 'high', 'sonnet-high'))
+    assert (selected['model'], selected['effort'], selected['profile']) == expected
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', 'anthropic', route='patient_context',
                             unit='old', owner={'workday_id': 'old', 'source_sig': 'old'})
@@ -1294,7 +1295,7 @@ def test_c1_completed_patient_work_is_rebuilt_once_under_sonnet(tmp_path, monkey
         rebuilt = _reserve(ledger, 'synthetic prompt', 'anthropic', route='patient_context',
                            unit='new', owner={'workday_id': 'new', 'source_sig': 'new'},
                            max_tokens=selected['max_tokens'], selection=selected)
-        assert rebuilt['model'] == anthropic_client.SONNET_MODEL
+        assert rebuilt['model'] == selected['model']
         cloud_usage_record.record_result(ledger, rebuilt, {
             **_result(rebuilt, 'http_200', None),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
