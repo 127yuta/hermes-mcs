@@ -626,7 +626,7 @@
 | `mcs/ops/update/update_lifecycle_context.py` | Own updater paths, lifetime guards, frozen recovery callbacks and low-level receipts. |
 | `mcs/ops/update/update_migrations.py` | 同じ保存先の旧導入記録を版に応じて安全に引き継ぐ。 |
 | `mcs/ops/update/update_planning.py` | Plan bounded version changes from current release and settings evidence. |
-| `mcs/ops/update/update_policy.py` | Compute update ordering, upgrade impact and preflight decisions from observed facts. |
+| `mcs/ops/update/update_policy.py` | Compute update ordering, upgrade notes and preflight decisions from observed facts. |
 | `mcs/ops/update/update_preflight.py` | Inspect runtime and backup readiness before approved update effects. |
 | `mcs/ops/update/update_recovery.py` | Recover interrupted update stages from retained journals and explicit readiness. |
 | `mcs/ops/update/update_repository.py` | Verify source trees and repository state before an update changes the checkout. |
