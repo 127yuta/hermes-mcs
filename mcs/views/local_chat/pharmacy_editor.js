@@ -1043,7 +1043,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const removed = removedInstructions(rows, input);
       details.push(...removed);
       // A pharmacist registering a new prescription with every start entered confirms it in the same approval.
-      const confirmable = !current && rxProfession() && input.lines.length > 0 && input.lines.every(line => line.started_on);
+      // Without a staff sign-in the server refuses the confirmation, and with it the registration (#452).
+      const confirmable = !current && hc.resident && rxProfession() && input.lines.length > 0 && input.lines.every(line => line.started_on);
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
       const accept = () => {
         if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";

@@ -1,6 +1,7 @@
 """薬局の確定操作で使う「薬剤師か」と、採用薬などの共有の一覧を直せる人の判定を1か所にまとめる。"""
 from __future__ import annotations
 
+from homecare_auth import require_level
 from homecare_records import actor_is_admin, qualifications, require_actor
 
 PHARMACIST = "pharmacy.pharmacist"
@@ -9,7 +10,10 @@ MASTER_EDITORS = (PHARMACIST, "core.clerk")
 
 
 def require_pharmacist(db, actor, registry):
-    """The actor must be active staff holding the qualification the module declares for a pharmacist's visit."""
+    """The actor must be active staff holding the qualification the module declares for a pharmacist's visit.
+
+    A pharmacist's confirmation also needs a signed-in session (#452)."""
+    require_level("clinical_confirm")
     require_actor(db, actor)
     needed = registry.done_requires.get("pharmacy.home_visit") or (PHARMACIST,)
     if not set(qualifications(db, actor)) & set(needed):
