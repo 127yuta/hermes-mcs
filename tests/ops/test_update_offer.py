@@ -202,11 +202,18 @@ def test_reader_returns_a_usable_offer_and_names_every_other_state(tmp_path, che
 
 
 @pytest.mark.parametrize("changes", [
-    {"v": 2}, {"checked_at": "now"}, {"target": {"tag": "v1.3.0; rm", "sha": "b" * 40}},
+    {"v": 2}, {"checked_at": "now"}, {"checked_at": 10 ** 400}, {"checked_at": float("nan")}, {"target": {"tag": "v1.3.0; rm", "sha": "b" * 40}},
     {"versions": [{"version": "1.3.0"}]}, {"impact": None}, {"rolled_back": "yes"},
 ])
 def test_reader_refuses_a_malformed_offer(tmp_path, checkout, changes):
     update_offer.write(tmp_path, _offer("a" * 40, **changes))
+    assert update_offer.read(tmp_path, checkout, now=NOW) == {"state": "broken"}
+
+
+def test_reader_refuses_an_offer_without_its_target_field(tmp_path, checkout):
+    offer = _offer("a" * 40)
+    offer.pop("target")
+    update_offer.write(tmp_path, offer)
     assert update_offer.read(tmp_path, checkout, now=NOW) == {"state": "broken"}
 
 
@@ -223,9 +230,13 @@ def test_an_oversized_offer_drops_descriptions_but_no_operator_step(tmp_path, ch
     offer = _offer("a" * 40)
     monkeypatch.setattr(update_offer, "LIMIT", len(json.dumps(offer, ensure_ascii=False).encode()) - 1)
     update_offer.write(tmp_path, offer)
+    monkeypatch.setattr(update_offer, "LIMIT", 100)
+    with pytest.raises(ValueError, match="update_offer_too_large"):
+        update_offer.write(tmp_path, offer)
     monkeypatch.setattr(update_offer, "LIMIT", 1 << 20)
     versions = update_offer.read(tmp_path, checkout, now=NOW)["versions"]
     assert [item["notes"] for item in versions] == ["- 合成の注意1", "", "- 合成の注意3"]
+    assert [item["before"] for item in versions] == [item["before"] for item in offer["versions"]]
     assert not any(item["features"] or item["fixes"] for item in versions)
     assert all({"features", "fixes"} <= set(item["cut"]) for item in versions)
 

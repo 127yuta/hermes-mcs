@@ -1012,7 +1012,9 @@ def _end_member_facts_tx(ledger, candidate, *, terminal, now):
     redo the whole member instead of joining its answers to a paid prefix. A settled answer
     is given up (its receipt and cost stay); a request without one only past the stale
     threshold. Returns ``(reservation ids, artifact ids)``, or None, with nothing written,
-    when one row is still live, unverifiable, or belongs to another job or generation."""
+    when one row is still live, unverifiable, or belongs to another job. The same job's
+    answers of an earlier runtime generation end too: local work redoes the whole member, and
+    nothing joins them to it later."""
     identity = _semantic_financial_identity(candidate)
     if identity is None or identity[2] != 'facts':
         return None

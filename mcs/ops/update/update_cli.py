@@ -132,7 +132,7 @@ def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
             offer = update_offer.build(
                 current, target={"tag": tag, "sha": sha},
                 plan={**planned, "rollback": _rollback_reach(sha, planned.get("schema_bump"))}, versions=release_notes(tag, cur_tag),
-                rolled_back=isinstance(attempt, dict) and attempt.get("result") == "rolled_back")
+                rolled_back=update_reservation.returned_at(attempt) is not None)
         else:
             return                      # nothing verified to describe yet
         update_offer.write(os.path.dirname(STATE_PATH), offer)
@@ -148,7 +148,7 @@ def _give_up(state, tag, reason, *, undo=False) -> None:
     _notify_or_defer(_enqueue_notice, state, text, notice_code=code, tag=tag, use_run_lock=True)
 
 
-def _settle_unstarted(picked) -> None:
+def _settle_unstarted(picked, reason="開始前の確認で止まりました。mcs update status で確認してください") -> None:
     """End a care-board approval whose apply or rollback was refused before its own journal existed."""
     upd_fd = acquire_update_lock()
     if upd_fd is None:
@@ -160,10 +160,21 @@ def _settle_unstarted(picked) -> None:
             return
         undo = bool(picked.get("rollback"))
         _record_executed(state, picked["command_id"], "rollback_failed" if undo else "failed", "not_started")
-        _give_up(state, picked["tag"], "開始前の確認で止まりました。mcs update status で確認してください", undo=undo)
+        _give_up(state, picked["tag"], reason, undo=undo)
         journal_store.save_state(STATE_PATH, state)
     finally:
         os.close(upd_fd)
+
+
+def _unpublished(tag, include_prerelease) -> str | None:
+    """Why the version approved on the care board is no longer one to install, or None. It may have been
+    withdrawn since the approval, and nothing after this asks whether its Release is still public."""
+    try:
+        if update_discovery.still_published(tag, include_prerelease, checkout=REPO, environment=os.environ):
+            return None
+        return "この版の公開が取り下げられています"
+    except update_discovery.DiscoveryError:
+        return "この版が公開中か確認できませんでした。通信を確かめて、もう一度予約してください"
 
 
 @_legacy_entry
@@ -291,6 +302,10 @@ def cmd_check() -> int:
             _settle_unstarted(picked)
         return rc
     if picked and "not_after" in picked:
+        withdrawn = None if picked["tag"] == tag else _unpublished(picked["tag"], bool(upd.get("include_prerelease")))
+        if withdrawn:
+            _settle_unstarted(picked, withdrawn)
+            return 1
         rc = apply(picked["tag"], picked["target_sha"], picked["command_id"], picked["base_sha"],
                    not_after=picked["not_after"])
         if rc:

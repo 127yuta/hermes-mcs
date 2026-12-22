@@ -73,6 +73,14 @@ def test_each_type_reaches_its_readers_once(db, data):
     assert _titles(db, admin) == sorted([*everyone, "v1.5.8 への更新を行えませんでした", "新しい版 v1.6.0 があります"])
 
 
+def test_a_room_restricted_launch_rings_no_bell_it_cannot_open(db, data):
+    _setup_tenant(db)
+    _offer(data)
+    server = _server(data)
+    server.allowed = {101}
+    assert local_chat_news.sync(db, server, now=NOW) == 0
+
+
 def test_a_staff_developer_is_told_what_an_administrator_is(db, data, monkeypatch):
     _admin, member, other, _patient = _setup_tenant(db)
     monkeypatch.setattr(local_chat_news, "developer_staff", lambda _cfg, _path: [member])

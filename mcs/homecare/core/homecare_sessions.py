@@ -295,3 +295,25 @@ def revoke_on_staff_change(db, staff_id: int, *, active: bool, login_changed: bo
     count = revoke_staff(db, staff_id, now)
     if count:
         audit(db, actor, "session.revoke_staff", staff_id, None, {"revoked": count})
+
+
+_ENDED = (("staff_sessions", "session_hash", False), ("staff_passkeys", "credential_hash", False),
+          ("staff_enrollments", "token_hash", True), ("developer_sessions", "session_hash", False),
+          ("developer_links", "token_hash", True))
+
+
+def carry_access_ends(db, newer) -> None:
+    """End in ``db``, an older copy of this ledger, every access that ``newer`` had ended since.
+
+    Going back to a copy must never hand a removed device, a revoked passkey or session, or a spent link its
+    access back. Entries are not carried, and ``db`` may be of an older form without some of the tables."""
+    present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    with transaction(db):
+        for table, key, single_use in _ENDED:
+            if table not in present:
+                continue
+            for column in ("revoked_at", "used_at") if single_use else ("revoked_at",):
+                db.executemany(f"UPDATE {table} SET {column}=? WHERE {key}=? AND {column} IS NULL", newer.execute(
+                    f"SELECT {column},{key} FROM {table} WHERE {column} IS NOT NULL").fetchall())
+        if "staff_devices" in present:
+            devices.carry_changes(db, newer)

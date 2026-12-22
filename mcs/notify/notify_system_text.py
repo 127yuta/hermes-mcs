@@ -156,8 +156,9 @@ def _system_event_text(kind, payload):
         lines.append('処理: ' + collection_diagnostics.STAGES[step])
     if tag:
         lines.append(('候補版: ' if code == 'available' else '対象版: ') + tag)
-    if code == 'available' and _release_summary(payload):
-        lines.append('変わること: ' + _release_summary(payload))
+    summary = _release_summary(payload) if code == 'available' else None
+    if summary:
+        lines.append('変わること: ' + summary)
     aggregate = payload.get('ops_aggregate') if isinstance(payload, dict) else None
     if isinstance(aggregate, dict) and type(aggregate.get('count')) is int and aggregate['count'] >= 2:
         lines.append(f"重複整理: 同じ種類の通知は今日すでに{aggregate['count']}件記録され、2件目以降をこの1通にまとめました")

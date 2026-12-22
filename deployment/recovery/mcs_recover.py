@@ -1418,8 +1418,12 @@ def _finish(state, result, removed):
         state.setdefault("executed", {})[cid] = {
             "result": "interrupted_recovered", "at": time.time()}
     if applying.get("tag"):
-        state.setdefault("attempts", {})[applying["tag"]] = {
-            "result": result, "at": time.time()}
+        attempts = state.setdefault("attempts", {})
+        earlier = attempts.get(applying["tag"]) or {}
+        # = update_reservation.returned_at: a version left by a rollback stays known as one
+        returned = earlier.get("at") if earlier.get("result") == "rolled_back" else earlier.get("returned_at")
+        attempts[applying["tag"]] = {"result": result, "at": time.time(),
+                                     **({"returned_at": returned} if returned is not None else {})}
     state["applying"] = None
     state["stages"] = []
     state.pop("restore_consent", None)

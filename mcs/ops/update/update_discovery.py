@@ -124,6 +124,11 @@ def release_published(repository: str, tag: str, include_prerelease: bool = Fals
         raise DiscoveryError("release_unconfirmed: " + type(error).__name__) from None
 
 
+def still_published(tag, include_prerelease=False, *, checkout, environment) -> bool:
+    """``release_published`` for the repository this checkout updates from."""
+    return release_published(github_repository(checkout=checkout, environment=environment), tag, include_prerelease)
+
+
 def detect_latest(include_prerelease: bool = False, *, checkout,
                   environment) -> tuple[str | None, str | None]:
     """(tag, peeled commit sha) of the semver-max tag at origin that has a published Release.

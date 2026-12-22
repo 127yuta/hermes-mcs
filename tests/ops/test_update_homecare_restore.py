@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import homecare_catalog
+import homecare_devices
 import homecare_store
 import local_backup
 import mcs_update
@@ -398,3 +399,71 @@ def test_a_resumed_update_is_finished_while_the_care_board_stays_down(world, upd
     updater.recover_interrupted()
     assert board_down == [False, True] and world.state()["applying"] is None
     assert any("ケアボードを起動できませんでした" in text for text in world.notices)
+
+
+def _access(path):
+    with closing(sqlite3.connect(path)) as db:
+        return (dict(db.execute("SELECT substr(device_key,1,1),mode FROM staff_devices")),
+                *(db.execute(f"SELECT {column} FROM {table}").fetchone()[0] for table, column in (
+                    ("staff_passkeys", "revoked_at"), ("staff_sessions", "revoked_at"), ("staff_enrollments", "used_at"))))
+
+
+def test_access_ended_after_the_update_stays_ended_in_the_older_ledger(tmp_path):
+    newer, older = tmp_path / "newer.db", tmp_path / "older.db"
+    with closing(homecare_store.connect(newer, NEW)) as db, homecare_store.transaction(db):
+        db.execute("INSERT INTO staff(staff_id,name,created_at,updated_at) VALUES(1,'合成',1,1)")
+        for key in "ab":
+            db.execute("INSERT INTO staff_devices(device_key,owner_key,label,mode,staff_id,changed_at)"
+                       " VALUES(?,?,'synthetic','personal',1,1)", (key * 64, "f" * 64))
+        db.execute("INSERT INTO staff_passkeys(credential_hash,staff_id,rp_id,user_handle,public_key,sign_count,"
+                   "backup_eligible,created_at) VALUES(?,1,'rp','handle',?,0,0,1)", ("c" * 64, b"k" * 65))
+        db.execute("INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at,device_key)"
+                   " VALUES(?,1,'a@example.invalid',1,9e9,?)", ("d" * 64, "a" * 64))
+        db.execute("INSERT INTO staff_enrollments(token_hash,staff_id,created_at,expires_at) VALUES(?,1,1,9e9)", ("e" * 64,))
+    shutil.copy(newer, older)
+    with closing(homecare_store.connect(newer, NEW)) as db:
+        homecare_devices.revoke(db, "a" * 64)
+        with homecare_store.transaction(db):
+            db.execute("UPDATE staff_passkeys SET revoked_at=5")
+            db.execute("UPDATE staff_enrollments SET used_at=6")
+            db.execute("INSERT INTO staff_devices VALUES(?,?,'synthetic','revoked',NULL,2,7)", ("9" * 64, "f" * 64))
+    assert _access(older) == ({"a": "personal", "b": "personal"}, None, None, None)
+    update_homecare._carry_access_ends(str(older), str(newer))
+    devices, passkey, session, code = _access(older)
+    assert devices == {"a": "revoked", "b": "personal", "9": "revoked"}
+    assert passkey == 5 and session and code == 6
+
+
+def test_a_ledger_that_cannot_keep_access_ended_is_not_put_back(world, updater, monkeypatch):
+    def fails(*_a):
+        raise sqlite3.OperationalError("synthetic")
+    monkeypatch.setattr(update_homecare, "_carry_access_ends", fails)
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    assert world.at() == world.head and _count(world.ledger) == 3
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_a_resumed_update_records_the_copy_its_older_updater_did_not(world, updater, monkeypatch, opened):
+    """The updater before this version died after moving the program; recovery finishes that update."""
+    os.unlink(world.ledger)
+    shutil.copy(world.copy["path"], world.ledger)
+    if opened:                                  # the care board of the new version was started by hand meanwhile
+        homecare_store.connect(world.ledger, NEW).close()
+    updater.journal_store.save_state(updater.STATE_PATH, {
+        **updater.journal_store.default_state(), "stages": [{"stage": "post_merge", "at": 1.0}],
+        "applying": {"tag": "v1.1.0", "sha": world.head, "prev_sha": world.prev, "at": 1.0}})
+    patch_updater(monkeypatch, "_postcheck", lambda *_a: [])
+    assert updater.recover_interrupted() == 0
+    [applied] = world.state()["applied"]
+    if opened:
+        assert applied["homecare_backup"] is None
+    else:
+        assert update_homecare.copy_error(applied["homecare_backup"], world.prev) is None
+
+
+def test_the_care_board_waits_while_an_unknown_program_is_checked_out(interrupted):
+    (interrupted.repo / "synthetic.txt").write_text("synthetic")
+    _git(interrupted.repo, "add", "-A")
+    _git(interrupted.repo, "commit", "-qm", "somebody else's version")
+    assert update_homecare.return_unfinished()
+    assert not update_homecare.newer_program_runs(interrupted.state()["applying"])

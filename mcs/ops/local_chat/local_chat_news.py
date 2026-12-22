@@ -139,9 +139,10 @@ def developer_staff(cfg, homecare) -> list[int]:
 
 
 def sync(db, server, *, now=None) -> int:
-    """Tell each reader once about recent announcements through the existing bell."""
+    """Tell each reader once about recent announcements through the existing bell. A room-restricted
+    launch tells nobody: it has no page that could open them."""
     data_dir = local_chat_notifications._data_dir(server)
-    if data_dir is None:
+    if data_dir is None or server.allowed is not None:
         return 0
     now = time.time() if now is None else now
     fresh = [item for item in items(data_dir, now=now)["items"]

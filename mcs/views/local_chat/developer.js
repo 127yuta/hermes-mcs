@@ -254,19 +254,26 @@ async function refresh() {
   csrf = data.csrf;
   if (lost) {lost = false; $("notice").hidden = true;}
   if (pending && data.receipt.outcome !== "not_processed" && data.receipt.outcome !== "result_unavailable") {
-    if (data.receipt.outcome !== "applied") problem(PROBLEMS[data.receipt.error] || "受け付けられませんでした。画面の状態を確かめてください。");
+    if (data.receipt.outcome !== "applied") {
+      leaving = null;
+      problem(PROBLEMS[data.receipt.error] || "受け付けられませんでした。画面の状態を確かめてください。");
+    }
     pending = null;
   }
   // The same answer again must not rebuild the page under the reader's cursor.
   const shown = JSON.stringify([data.offer, data.reservation, data.blocked, data.undo, Boolean(pending)]);
   if (shown !== situation?.shown) render(data);
   situation = {...data, shown};
+  if (!pending && data.reservation?.undo && ["rollback_failed", "failed", "expired", "cancelled"].includes(data.reservation.status)) leaving = null;
   const active = pending || data.blocked === "in_progress" || ["starting", "running"].includes(data.reservation?.status);
   timer = setTimeout(refresh, active ? 4000 : 60000);
 }
 
 async function send(path, body) {
-  const {receipt} = await call(path, body);
+  const {receipt} = await call(path, body).catch(error => {
+    leaving = null;
+    throw error;
+  });
   pending = receipt;
   draft = null;
   await refresh();
@@ -303,13 +310,13 @@ $("undo-form").addEventListener("submit", event => {
       understood: $("undo-understood").checked, loss_understood: $("undo-loss-understood").checked});
     askConfirmation("この内容で元に戻しますか", [["戻す版", `${undo.tag} → ${undo.to_name}`],
       ["始める時刻", `今すぐ（${clock(draft.payload.not_after)}までに始められなければ、戻しません）`],
-      ...(undo.reach === "homecare" ? [["失われる記録", lossText(undo.lost)]] : []),
+      ...(undo.reach === "homecare" ? [["失われる記録", lossText(draft.lost)]] : []),
       ["理由", draft.payload.reason]], "今すぐ元に戻す");
   });
 });
 $("accept").addEventListener("click", () => act($("accept"), async () => {
   leaving = draft.payload.cmd === "ops.update_undo" ? situation.undo : null;
-  await send("api/developer/update/confirm", draft);
+  await send("api/developer/update/confirm", {payload: draft.payload, payload_hash: draft.payload_hash});
 }));
 $("back").addEventListener("click", () => {
   const from = draft?.payload.cmd === "ops.update_undo" ? "undo-review" : "review";

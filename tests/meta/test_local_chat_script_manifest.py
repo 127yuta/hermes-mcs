@@ -302,6 +302,9 @@ def test_a_separate_page_is_checked_against_its_own_scripts_only(tree, capsys):
     out = capsys.readouterr().out
     assert "own.js:1: global kit is already defined by kit.js on own.html" in out
     assert "own.js:1: showView is defined by no script of own.html" in out
+    _write(tree, "own.js", 'const draft = make("p");\nfunction once() {}\nfunction once() {}\n')
+    assert gate.main([], tree) == 1
+    assert "own.js: global once is declared twice" in capsys.readouterr().out
     _write(tree, "own.js", 'const draft = make("p");\n')
     page.write_text('<script src="own.js" defer></script>\n', encoding="utf-8")
     assert gate.main([], tree) == 1

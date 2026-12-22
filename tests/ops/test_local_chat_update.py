@@ -254,6 +254,7 @@ def test_an_undo_that_gives_up_records_shows_how_many_and_needs_its_own_acknowle
     assert updated.ask(UNDO, _why()) == (400, {"error": "undo_loss_not_understood"})
     status, shown = updated.ask(UNDO, _why(loss_understood=True))
     assert status == 200 and shown["payload"]["homecare_loss"] is True
+    assert shown.pop("lost") == lost            # the number on the page that asks for the last word
     updated.undo("program")                     # what was agreed to is no longer what would happen
     assert updated.ask(CONFIRM, shown) == (409, {"error": "undo_not_available"})
     updated.undo("homecare")

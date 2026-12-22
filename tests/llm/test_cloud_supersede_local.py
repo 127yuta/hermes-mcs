@@ -1127,6 +1127,15 @@ def test_a_restarted_member_ends_all_its_facts_requests_and_keeps_every_cost(led
     assert _ended_at(ledger) is not None
 
 
+def test_a_restart_also_ends_the_same_jobs_answers_of_an_earlier_generation(ledger, strict):
+    older = _facts_request(ledger, "synthetic earlier generation", semantic_generation="synthetic-earlier")
+    paid, missing = _paid_prefix(ledger)
+    before = _financial(ledger)
+    _written, ended = _restart(ledger)
+    assert set(ended) == {row["reservation_id"] for row in (older, *paid, missing)} == _ended_ids(ledger)
+    assert _financial(ledger) == before
+
+
 def test_a_request_ended_earlier_still_ends_the_rest_of_its_member(ledger, strict):
     """The hold recorded before this rule existed: only the failed request carries a receipt."""
     paid, missing = _paid_prefix(ledger)

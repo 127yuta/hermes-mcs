@@ -28,6 +28,7 @@ from mcs_util import HOME, REPO
 from update_execution import (
     _migrate_log_tail,
     _postcheck,
+    _record_attempt,
 )
 from update_lifecycle_context import (
     DATA,
@@ -88,6 +89,7 @@ from update_runtime_migration import (
     _restore_runtime,
     _services_reconcile,
     _use_migrated_runtime,
+    record_homecare_copy,
 )
 from update_services import (
     _clean_stale_git_locks,
@@ -283,7 +285,7 @@ def _put_back_records(applying) -> None:
     """A rollback put the older home-care copy in place and died before the program returned:
     the newer program goes on, with the records it had."""
     if not isinstance(applying, dict) or not applying.get("homecare_set_aside") \
-            or not update_homecare.return_unfinished():
+            or not update_homecare.newer_program_runs(applying):
         return
     kept = put_back_homecare()
     applying.pop("homecare_set_aside", None)
@@ -679,6 +681,8 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                         update_migrations.migrate_cloud_budget_defaults(HOME)
                     except update_migrations.MigrationError as error:
                         return escalate("resume cloud budget migration: " + str(error))
+                    if "homecare_backup" not in applying:   # died before the child could: the board starts below
+                        record_homecare_copy(state)
                 _services_reconcile()
                 if not _provider_recovery_ready():
                     return 1
@@ -863,9 +867,7 @@ def _finish_recovery(state: dict, result: str, removed: list) -> int:
         # consume the receipt — without this the next check would
         # re-apply the tag and loop crash→recover→apply (S9 followup)
         _record_executed(state, cid, "interrupted_recovered")
-    if applying.get("tag"):
-        state.setdefault("attempts", {})[applying["tag"]] = {
-            "result": result, "at": time.time()}
+    _record_attempt(state, applying.get("tag"), result)
     state["applying"] = None
     state["stages"] = []
     state.pop("restore_consent", None)

@@ -38,6 +38,8 @@ def write(directory, offer) -> None:
         body = json.dumps({**offer, "versions": [
             {**item, "features": "", "fixes": "", "cut": sorted({*item["cut"], "features", "fixes"})}
             for item in offer["versions"]]}, ensure_ascii=False)
+        if len(body.encode()) > LIMIT:
+            raise ValueError("update_offer_too_large")      # the reader would refuse it
     safe_io.atomic_write(os.path.join(directory, FILENAME), lambda stream: stream.write(body), mode=0o600)
 
 
@@ -105,6 +107,7 @@ def _strings(value) -> bool:
 
 def _valid(offer) -> bool:
     if (not isinstance(offer, dict) or offer.get("v") != 1 or type(offer.get("checked_at")) not in (int, float)
+            or not 0 <= offer["checked_at"] < 1e11 or "target" not in offer
             or not _commit(offer.get("current"), tagless=True) or type(offer.get("rolled_back")) is not bool):
         return False
     target, versions, impact = (offer.get(key) for key in ("target", "versions", "impact"))

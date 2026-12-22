@@ -659,7 +659,8 @@ def test_agent_reconcile_never_bootstraps_over_a_job_still_stopping(monkeypatch)
     assert any("終了後に自動で読み込み直します" in n for n in notes)
     (argv, kw), = spawned
     assert argv[7:10] == ["/bin/sh", "-c", service_launchd.AWAIT_RELOAD_SCRIPT]
-    assert argv[12:] == [f"gui/{paths.uid}/ai.mcs.x", f"gui/{paths.uid}", "/p.plist"]
+    assert argv[12:15] == [f"gui/{paths.uid}/ai.mcs.x", f"gui/{paths.uid}", "/p.plist"]
+    assert argv[15].endswith("/data/update_in_progress.marker")
     assert kw["start_new_session"]
     # the waiter never boots out again: a host loaded meanwhile must survive
     assert "bootout" not in service_launchd.AWAIT_RELOAD_SCRIPT
@@ -859,6 +860,24 @@ def test_deferred_reload_waits_for_the_job_to_leave_and_retries_bootstrap(tmp_pa
     assert log.read_text().splitlines() == [
         "bootout gui/501/ai.mcs.x", *["print gui/501/ai.mcs.x"] * 3,
         *["bootstrap gui/501 /synthetic/x.plist"] * 2]
+
+
+def test_deferred_reload_starts_nothing_while_an_update_runs(tmp_path):
+    import subprocess
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    log, marker = tmp_path / "launchctl.log", tmp_path / "update_in_progress.marker"
+    marker.touch()
+    (stubs / "launchctl").write_text(
+        '#!/bin/sh\n[ -e "$SYNTHETIC_MARKER" ] && echo early >> "$SYNTHETIC_LOG"\n'
+        'echo "$1" >> "$SYNTHETIC_LOG"\n[ "$1" = print ] && exit 113\nexit 0\n')
+    (stubs / "sleep").write_text('#!/bin/sh\nrm -f "$SYNTHETIC_MARKER"\n')
+    for stub in stubs.iterdir():
+        stub.chmod(0o755)
+    env = {"PATH": f"{stubs}:/usr/bin:/bin", "SYNTHETIC_LOG": str(log), "SYNTHETIC_MARKER": str(marker)}
+    result = subprocess.run(["/bin/sh", "-c", service_launchd.AWAIT_RELOAD_SCRIPT, "mcs-reload", "1",
+                             "gui/501/ai.mcs.x", "gui/501", "/synthetic/x.plist", str(marker)], env=env, timeout=30)
+    assert result.returncode == 0 and log.read_text().splitlines() == ["print", "bootstrap"]
 
 
 def test_services_refuses_missing_interpreter(monkeypatch, tmp_path,

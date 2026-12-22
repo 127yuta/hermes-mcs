@@ -533,6 +533,7 @@ def separate_pages(root: Path, environment) -> list[str]:
         owner, own = {}, listed[-1][1]
         for _, name in listed:
             script = scan((root / VIEWS / name).read_text(encoding="utf-8"))
+            errors += [f"{name}: global {symbol} is declared twice" for symbol in sorted(script.duplicates)]
             for symbol, line in script.provides.items():
                 if symbol in owner:
                     errors.append(f"{name}:{line}: global {symbol} is already defined by {owner[symbol]} on {page}")

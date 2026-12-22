@@ -122,6 +122,13 @@ def read(path, state, *, now=None) -> dict | None:
         return latest(db, state, now=now)
 
 
+def returned_at(attempt):
+    """When this version was last left by a rollback, or None. A later failed try keeps it as ``returned_at``."""
+    if not isinstance(attempt, dict):
+        return None
+    return attempt.get("at") if attempt.get("result") == "rolled_back" else attempt.get("returned_at")
+
+
 def undone_from(state) -> tuple | None:
     """(installed, previous) commits when the last thing the updater finished is an update, so it can be
     undone once. After any rollback there is nothing here: a second one would reach the version before."""
@@ -130,8 +137,8 @@ def undone_from(state) -> tuple | None:
     at = last.get("at")
     if type(at) not in (int, float) or not last.get("sha") or not last.get("prev_sha"):
         return None
-    returned = [attempt.get("at") for attempt in (state.get("attempts") or {}).values()
-                if isinstance(attempt, dict) and attempt.get("result") == "rolled_back"]
+    returned = [returned_at(attempt) for attempt in (state.get("attempts") or {}).values()
+                if isinstance(attempt, dict) and (attempt.get("result") == "rolled_back" or "returned_at" in attempt)]
     if any(type(when) not in (int, float) or when >= at for when in returned):
         return None
     return last["sha"], last["prev_sha"]
@@ -173,4 +180,4 @@ def approved(path, command_id) -> dict:
 
 
 __all__ = ["CANCEL", "MORNING", "NOW", "SCHEDULE", "UNDO", "UNFINISHED", "approved", "cancelled", "error", "latest",
-           "launches_updater", "read", "refusal", "undone_from", "window"]
+           "launches_updater", "read", "refusal", "returned_at", "undone_from", "window"]

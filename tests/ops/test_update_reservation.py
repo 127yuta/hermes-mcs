@@ -221,6 +221,7 @@ def world(updater, monkeypatch):
     sha = _git(repo, "rev-list", "-n1", "v1.1.0").stdout.strip()
     monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda _tag, **_paths: sha)
     monkeypatch.setattr(update_discovery, "detect_latest", lambda *_a, **_k: (None, None))
+    monkeypatch.setattr(update_discovery, "still_published", lambda *_a, **_k: True)
     monkeypatch.setattr(update_cli, "_drug_info_notices", lambda _cfg: None)
     notices = []
     patch_updater(monkeypatch, "_enqueue_notice", lambda text, **_k: notices.append(text) or True)
@@ -234,7 +235,8 @@ def world(updater, monkeypatch):
     return repo, picked, notices, journal
 
 
-@pytest.mark.parametrize("trouble", ["lock", "unreachable", "expired", "refused", "ledger", "unregistered"])
+@pytest.mark.parametrize("trouble", ["lock", "unreachable", "expired", "refused", "ledger", "unregistered",
+                                     "withdrawn", "unconfirmed"])
 def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkeypatch, trouble):
     repo, picked, notices, journal = world
     if trouble == "lock":
@@ -243,6 +245,12 @@ def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkey
         def unreachable(*_a, **_k):
             raise update_discovery.DiscoveryError("git_timeout: ls-remote")
         monkeypatch.setattr(update_discovery, "remote_tag_sha", unreachable)
+    elif trouble == "withdrawn":
+        monkeypatch.setattr(update_discovery, "still_published", lambda *_a, **_k: False)
+    elif trouble == "unconfirmed":
+        def unconfirmed(*_a, **_k):
+            raise update_discovery.DiscoveryError("release_unconfirmed: URLError")
+        monkeypatch.setattr(update_discovery, "still_published", unconfirmed)
     elif trouble == "expired":
         picked["not_after"] = int(time.time()) - 1
     elif trouble == "refused":
@@ -296,6 +304,11 @@ def test_an_undo_is_accepted_once_for_the_update_that_is_installed(intake):
     assert intake(_undo(target_sha="c" * 40))["error"] == "undo_not_available"
     journal(_applied(attempts={"v1.2.4": {"result": "rolled_back", "at": 200.0}}))
     assert intake(_undo())["error"] == "undo_not_available"             # a second step back
+    again = _applied(attempts={"v1.2.4": {"result": "rolled_back", "at": 200.0}})
+    update_execution._record_attempt(again, "v1.2.4", "failed", "synthetic")
+    update_execution._record_attempt(again, "v1.2.4", "failed", "synthetic")
+    journal(again)                                                      # trying that version again forgets nothing
+    assert intake(_undo())["error"] == "undo_not_available"
     journal(_applied(at=300.0, attempts={"v1.2.3": {"result": "rolled_back", "at": 200.0}}))
     held = _undo()
     assert intake(held)["outcome"] == "applied" and intake(_schedule())["error"] == "update_already_reserved"

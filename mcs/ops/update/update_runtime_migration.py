@@ -489,6 +489,17 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
     return done
 
 
+def record_homecare_copy(state: dict) -> None:
+    """Stop the care board and journal the copy an older updater left unrecorded."""
+    stop_care_board()
+    applying = state["applying"]
+    try:
+        applying["homecare_backup"] = update_homecare.copy_for(applying["prev_sha"])
+    except local_backup.MaintenanceError as error:
+        raise UpdateError(f"homecare_{error}") from error
+    journal_store.save_state(STATE_PATH, state)
+
+
 def _post_merge_stages(state: dict, *, native_provider_migration: bool, legacy_provider_migration: bool) -> int:
     applying = state["applying"]
     try:
@@ -509,12 +520,7 @@ def _post_merge_stages(state: dict, *, native_provider_migration: bool, legacy_p
             if "homecare_backup" not in applying:
                 # The parent is an updater that copied the ledger while the care board still ran and
                 # recorded no copy: take one now that nothing can enter a record any more.
-                stop_care_board()
-                try:
-                    applying["homecare_backup"] = update_homecare.take_copy()
-                except local_backup.MaintenanceError as error:
-                    raise UpdateError(f"homecare_{error}") from error
-                journal_store.save_state(STATE_PATH, state)
+                record_homecare_copy(state)
             if applying.get("reinstall") and not applying.get("reinstall_done"):
                 # durable before install.sh may change the venv: an abort reads it
                 applying["reinstall_started"] = True

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import homecare_sessions  # noqa: E402
 import homecare_store  # noqa: E402
 import local_backup  # noqa: E402
 import update_journal as journal_store  # noqa: E402
@@ -36,6 +37,13 @@ def take_copy() -> dict | None:
     with closing(_static(path)) as db:
         return {"path": path, "sha256": _file_sha256(path),
                 "migrations": dict(db.execute("SELECT module,MAX(number) FROM schema_migrations GROUP BY module"))}
+
+
+def copy_for(prev) -> dict | None:
+    """``take_copy`` for an update whose own copy was never recorded. None also when the ledger
+    has moved past what the code at ``prev`` reads: that is no copy from before the update."""
+    copy = take_copy()
+    return copy if copy is None or copy_error(copy, prev) is None else None
 
 
 def _static(path) -> sqlite3.Connection:
@@ -147,31 +155,51 @@ def restore(entry: dict, replace) -> str:
         record = {"path": aside, "sha256": _file_sha256(aside), "restored_last": local_backup.last_homecare_entry(copy["path"], finished=True)}
         _journal_set_aside(record)
         replace(copy["path"], copy["sha256"], lambda: None, database=path)
+        try:
+            _carry_access_ends(path, aside)
+        except (sqlite3.Error, OSError, RuntimeError):
+            replace(aside, record["sha256"], lambda: None, database=path)     # never the copy with its old access
+            raise
         missing = local_backup.restore_homecare_files(copy["path"])
     except local_backup.MaintenanceError as error:
         raise UpdateError(f"homecare_{error}") from error
-    except (sqlite3.Error, OSError) as error:
+    except (sqlite3.Error, OSError, RuntimeError) as error:
         raise UpdateError(f"homecare_restore_failed: {error}") from error
     return (f"在宅の記録は更新前の状態に戻りました（更新後の操作{plan['lost']['events']}件は含まれません）。"
             f"戻す直前の台帳: data/backups/{os.path.basename(aside)}"
             + (f"。見つからない添付ファイル: {missing}件" if missing else ""))
 
 
-def _newer_program(applying) -> str | None:
-    """The version with the newer ledger in this journal: a rollback leaves it, an update moves to it."""
-    return applying.get("prev_sha" if applying.get("rollback") else "sha")
+def _carry_access_ends(path, aside) -> None:
+    """Sign-ins, passkeys and devices ended since the update stay ended in the ledger just put back."""
+    with closing(homecare_store.connect(path, (), migrate=False)) as db, closing(_static(aside)) as newer:
+        homecare_sessions.carry_access_ends(db, newer)
+
+
+def _older_program(applying) -> str | None:
+    """The version the older ledger belongs to in this journal: a rollback moves to it, an update leaves it."""
+    return applying.get("sha" if applying.get("rollback") else "prev_sha")
+
+
+def newer_program_runs(applying) -> bool:
+    """Whether the version with the newer ledger in this journal is checked out: a rollback leaves it, an
+    update moves to it. False when the checkout cannot be read."""
+    try:
+        return _head_sha() == applying.get("prev_sha" if applying.get("rollback") else "sha")
+    except UpdateError:
+        return False
 
 
 def return_unfinished() -> bool:
-    """Whether the older ledger is in place while the newer program is still checked out.
+    """Whether the older ledger is in place without the older program that belongs to it.
 
     A care board started now would migrate that copy and take entries into it, so it stays down
-    until recovery has put the records back. An unreadable checkout counts as unfinished."""
+    until recovery has put the records back. An unreadable or unknown checkout counts as unfinished."""
     applying = journal_store.load_state(STATE_PATH).get("applying") or {}
     if not applying.get("homecare_set_aside"):
         return False
     try:
-        return _head_sha() == _newer_program(applying)
+        return _head_sha() != _older_program(applying)
     except UpdateError:
         return True
 

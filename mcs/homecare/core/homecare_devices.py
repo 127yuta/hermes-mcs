@@ -91,6 +91,26 @@ def revoke(db, key):
         _record(db, key, "revoked", None, "local", now)
 
 
+def carry_changes(db, newer):
+    """Give an older copy of this ledger the approval each device had in ``newer``. The caller owns the transaction.
+
+    A device revoked since stays revoked, also one the copy never knew. One paired since with a staff member
+    the copy does not have is revoked: its earlier approval no longer holds."""
+    query = "SELECT device_key,owner_key,label,mode,staff_id,changed_at FROM staff_devices"
+    earlier = {row[0]: (row[1], row[3], row[4]) for row in db.execute(query)}
+    staff = {row[0] for row in db.execute("SELECT staff_id FROM staff")}
+    for key, owner, label, mode, staff_id, changed_at in newer.execute(query).fetchall():
+        if earlier.get(key) == (owner, mode, staff_id) or key not in earlier and mode != "revoked":
+            continue
+        if staff_id is not None and staff_id not in staff:
+            mode, staff_id = "revoked", None
+        db.execute("INSERT INTO staff_devices(device_key,owner_key,label,mode,staff_id,changed_at) VALUES(?,?,?,?,?,?) "
+                   "ON CONFLICT(device_key) DO UPDATE SET owner_key=excluded.owner_key,label=excluded.label,"
+                   "mode=excluded.mode,staff_id=excluded.staff_id,revision=revision+1,changed_at=excluded.changed_at",
+                   (key, owner, label, mode, staff_id, changed_at))
+        _record(db, key, mode, staff_id, "local", changed_at)
+
+
 def bind_personal(db, peer, staff_id, now, *, legacy=False):
     """Auto-approve only an owner presenting the old trusted session or a valid personal code."""
     current = policy(db, peer)

@@ -223,8 +223,10 @@ def scan_pending_approvals(state: dict
 def _record_attempt(state: dict, tag: str | None, result: str,
                     detail: str = "") -> None:
     if tag:
-        state.setdefault("attempts", {})[tag] = {
-            "result": result, "at": time.time(), "detail": detail}
+        attempts = state.setdefault("attempts", {})
+        returned = update_reservation.returned_at(attempts.get(tag))
+        attempts[tag] = {"result": result, "at": time.time(), "detail": detail,
+                         **({"returned_at": returned} if returned is not None else {})}
 
 
 def _migrate_log_tail() -> None:

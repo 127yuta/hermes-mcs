@@ -216,11 +216,11 @@ def preview(handler, body):
     _shown(handler, payload)
 
 
-def _shown(handler, payload):
+def _shown(handler, payload, **shown):
     if not handler._audit("view", "update_preview", outcome="ok"):
         handler._error(503, "access_log_unavailable")
         return
-    handler._json(200, {"payload": payload, "payload_hash": mcs_util.payload_hash(payload)})
+    handler._json(200, {"payload": payload, "payload_hash": mcs_util.payload_hash(payload), **shown})
 
 
 def undo_preview(handler, body):
@@ -255,7 +255,7 @@ def undo_preview(handler, body):
     except ValueError as error:
         handler._error(400, local_chat_requests.fixed_code(error))
         return
-    _shown(handler, payload)
+    _shown(handler, payload, **({"lost": undo["lost"]} if loses else {}))
 
 
 def _enqueue(handler, payload):
