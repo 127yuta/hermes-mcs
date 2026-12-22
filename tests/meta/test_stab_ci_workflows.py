@@ -230,25 +230,27 @@ def test_perf_budgets_run_serially_after_the_shards_on_slice_one_only():
     assert "pytest perf" not in jobs["pytest-macos"]
 
 
-@pytest.mark.parametrize('result,open_issues,latest_run,expected', [
-    ('failure', '', '20', 'create'),
-    ('failure', '7', '20', None),      # one issue for as long as main fails
-    ('success', '7', '20', 'close 7'),
-    ('success', '', '20', None),
-    ('failure', '', '21', None),       # an old check run again says nothing about main now
-    ('success', '7', '21', None),
+@pytest.mark.parametrize('result,open_issues,newer_run,expected', [
+    ('failure', '', '', 'create'),
+    ('failure', '7', '', None),        # one issue for as long as main fails
+    ('success', '7', '', 'close 7'),
+    ('success', '', '', None),
+    ('failure', '', '100 success', None),  # an old check run again says nothing about main now
+    ('success', '7', '100 failure', None),
+    ('failure', '', '100 null', 'create'),       # a newer run that waits or was cancelled has no result
+    ('success', '7', '100 cancelled', 'close 7'),
 ])
-def test_main_check_keeps_one_issue_while_main_fails(tmp_path, result, open_issues, latest_run, expected):
+def test_main_check_keeps_one_issue_while_main_fails(tmp_path, result, open_issues, newer_run, expected):
     block = _jobs((ROOT / '.github/workflows/main-check.yml').read_text())['report']
     script = textwrap.dedent(re.search(r'^        run: \|\n(.*)\Z', block, re.M | re.S)[1])
     gh = tmp_path / 'gh'
-    gh.write_text('#!/bin/sh\ncase "$*" in *main-check.yml/runs*) echo "$LATEST"; exit;; esac\n'
+    gh.write_text('#!/bin/sh\ncase "$*" in *main-check.yml/runs*) printf "%s\\n" "$NEWER" "99 null" "98 failure"; exit;; esac\n'
                   'if [ "$1" = api ]; then printf %s "$OPEN"; else echo "$2 $3" >> "$CALLS"; '
                   'printf "%s\\n" "$@" > "$CALLS.args"; fi\n')
     gh.chmod(0o755)
     calls = tmp_path / 'calls'
     subprocess.run(['bash', '-c', script], check=True, env={
-        'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'OPEN': open_issues, 'LATEST': latest_run, 'RUN_ID': '20',
+        'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'OPEN': open_issues, 'NEWER': newer_run, 'RUN_ID': '99',
         'CALLS': str(calls), 'GH_REPO': 'o/r',
         'RESULT': result, 'SHA': 'a' * 40, 'RUN_URL': 'https://example.invalid/run'})
     if expected is None:

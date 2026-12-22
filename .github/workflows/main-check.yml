@@ -65,10 +65,13 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          # Running an old check again reports its old commit. Only the latest run of main speaks for main.
-          latest=$(gh api "repos/$GH_REPO/actions/workflows/main-check.yml/runs?branch=main&per_page=1" --jq '.workflow_runs[0].id')
-          if [[ "$latest" != "$RUN_ID" ]]; then
-            echo "main has a newer check ($latest); its result decides."
+          # Running an old check again reports its old commit. A newer run
+          # speaks for main once it has a result: one that waits may still be cancelled and report nothing.
+          newer=$(gh api "repos/$GH_REPO/actions/workflows/main-check.yml/runs?branch=main&per_page=100" \
+            --jq '.workflow_runs[] | "\(.id) \(.conclusion)"' |
+            awk -v run="$RUN_ID" '$1 > run && ($2 == "success" || $2 == "failure") { id = $1 } END { print id }')
+          if [[ -n "$newer" ]]; then
+            echo "main has a newer result (run $newer)."
             exit 0
           fi
           marker='<!-- main-check -->'
