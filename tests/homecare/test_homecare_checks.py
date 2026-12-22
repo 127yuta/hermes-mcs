@@ -208,6 +208,18 @@ def test_staff_weekly_limit_counts_sunday_to_saturday(db, world):
     assert found["target_key"] == f"week:{actor}:2027-01-03" and found["detail"]["count"] == 41
 
 
+def test_a_weekly_review_of_sunday_visits_alone_is_kept_from_the_monday_before(db, world):
+    actor, pid = world
+    for _ in range(41):
+        _visit(db, actor, pid, "2027-01-10", "10:00")
+    (found,), _ = _weekly(db)
+    assert found["target_key"] == f"week:{actor}:2027-01-10"
+    monday = f"week:{actor}:2027-01-04"  # 月曜始まりでは、日曜は前の月曜の週
+    homecare_checks.dismiss(db, found["rule"], monday, found["fingerprint"], note="合成の確認", actor=actor)
+    pending, (kept,) = _weekly(db)
+    assert pending == [] and kept["target_key"] == monday
+
+
 def test_a_weekly_review_saved_under_the_monday_is_kept_while_its_visits_are_the_same(db, world):
     actor, pid = world
     for _ in range(41):

@@ -44,8 +44,9 @@ def run(db, registry, start, end):
             by_staff_week.setdefault((row["staff_id"], week), []).append(row)
     for (staff_id, week), rows in sorted(by_staff_week.items()):
         if len(rows) > LIMIT_WEEK:
-            # v1.5 までは月曜の日付で確認済みを残した。同じ訪問の並びなら、その確認を引き継ぐ
-            monday = (datetime.date.fromisoformat(week) + datetime.timedelta(days=1)).isoformat()
+            # v1.5 までは月曜の日付で確認済みを残した。同じ訪問の並びなら、その確認を引き継ぐ。
+            # 日曜だけの並びは前の月曜の週だったので、数えた最初の訪問の日から求める
+            monday = records.week_start(datetime.date.fromisoformat(rows[0]["visit_date"]))
             findings.append({"rule": "pharmacy_weekly_limit", "target_key": f"week:{staff_id}:{week}",
                              "legacy_key": f"week:{staff_id}:{monday}",
                              "visits": [row["visit_id"] for row in rows],
