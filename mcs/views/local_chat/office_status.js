@@ -311,6 +311,8 @@ async function loadModelPanel(panel, current) {
   const names = {qwen: modelName(data.models?.qwen) || "Qwen", inkling: otherPreset || inklingName, profile: "プロファイル"};
   // Another process is comparing or recovering: this server can neither follow nor stop it, and would refuse the rest.
   const running = job.state === "running", busy = !running && data.busy;
+  if (panel.jobRunning && !running) panel.jobEnded?.();
+  panel.jobRunning = running;
   const stages = {...names, compare: "集計中", restore: "開始時のモデルに復帰中"};
   const cohort = job.corpus === "extract_cases_safety_history.json" ? "安全履歴" : "通常";
   const progress = job.total ? "・" + cohort + " " + job.done + " / " + job.total + "件完了" : "";

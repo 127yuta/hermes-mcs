@@ -459,6 +459,37 @@ def test_a_changed_office_in_the_profile_does_not_hide_the_way_back(mac, monkeyp
     assert get(mac)[0] == 403
 
 
+@pytest.mark.parametrize("home", ["~no-such-user-synthetic/.mcs", "/synthetic/\0", 5])
+def test_an_unusable_office_in_the_profile_does_not_hide_the_way_back(mac, monkeypatch, home):
+    record = reserved(mac, planned(mac)["run"])
+    mac.profile["tenant_home"] = home
+    mac.save()
+    monkeypatch.setattr(panel, "host_metrics", lambda _settings: {})
+    h = handler(mac)
+    assert now_state(mac) == "recovery"
+    panel.status(h)
+    shown = h._json.call_args.args[1]
+    assert shown["recovery"] is True and not shown["enabled"]
+    record["tenant_home"] = "/synthetic/other"                      # it opens nobody else's record
+    moves._save(record)
+    assert get(mac)[0] == 403
+    (mac.root / "restore.json").unlink()
+    assert get(mac)[0] == 403
+    h._send.reset_mock()
+    panel.status(h)
+    h._send.assert_called_once_with(403)
+
+
+def test_a_switch_of_the_model_is_seen_in_the_state(mac):
+    first = get(mac)[1]["selected"]
+    assert first and get(mac)[1]["selected"] == first
+    (mac.root / "active").write_text("/synthetic/models/other")
+    other = get(mac)[1]["selected"]
+    assert other and other != first and "/" not in other
+    (mac.root / "active").unlink()
+    assert get(mac)[1]["selected"] == first
+
+
 def test_measured_restored_and_kept_are_told_apart(mac, monkeypatch):
     run = started(mac)["run"]
     finish(run)

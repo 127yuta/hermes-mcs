@@ -7,6 +7,7 @@ its lock (``llm_runs``) and from the recovery record alone. Nothing here loads, 
 The answers carry registered names, identifiers, codes and numbers: no path, command, case or model response.
 """
 from contextlib import suppress
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -157,6 +158,13 @@ def shown(plan, state):
                 models=[picked(row, ("name", "quantization", "revision")) for row in plan["plan"]["order"]])
 
 
+def _selected():
+    """An opaque mark of the selected model. A result is checked against the registrations again when it changes."""
+    with suppress(sw.Refused, OSError, ValueError):
+        return hashlib.sha256((sw.selected_model(sw.ENDPOINT, None) or "").encode()).hexdigest()[:12]
+    return None
+
+
 def situation(server):
     """``state`` of the whole, with the run. ``idle`` alone allows a comparison to be started.
 
@@ -177,7 +185,7 @@ def situation(server):
                 and job.get("run") == panel.recovery_record().get("run")):
             recovery = {"failed": True, "reason": known(job["reason"]) if job.get("reason") else None}
     return {"state": state, "run": run, "recovery": recovery,
-            "blocked": llm_operation.leftover(sw.ROOT) if state == "idle" else None}
+            "blocked": llm_operation.leftover(sw.ROOT) if state == "idle" else None, "selected": _selected()}
 
 
 def _brief(report):

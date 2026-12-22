@@ -151,8 +151,11 @@ def recent_operations():
 def tenant(server, settings):
     import llm_monitor
     directory = getattr(server, "access_log_dir", None)
-    return llm_monitor.owner(settings) and (not server.tailnet_host or
-        (directory is not None and Path(directory).resolve() == llm_monitor.home() / "data"))
+    try:
+        return llm_monitor.owner(settings) and (not server.tailnet_host or
+            (directory is not None and Path(directory).resolve() == llm_monitor.home() / "data"))
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False                    # a tenant_home that names no folder is nobody's
 
 
 def recovery_record():

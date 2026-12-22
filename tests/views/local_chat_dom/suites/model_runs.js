@@ -165,6 +165,39 @@ const checkUncheckedResult = () => screen(async ({server, page, text, press}) =>
   assert.match(band().textContent, /候補が変更されました/);
 }, idle({run: run(DONE), result: RESULT}));
 
+const checkSwitchedModel = () => screen(async ({server, page, text, choose, press, sent}) => {
+  const band = () => page.host.querySelector(".stale-band");
+  assert.equal(band().hidden, true);
+  choose(B.candidate);
+  await press("内容を確認する");
+  await runTimers();
+  assert.ok(button(page.host, "比較を開始"), "the same model leaves the confirmation open");
+  // The panel saw its switch end between two questions for the state, so both answers say idle.
+  const asked = sent("inspect").length;
+  let answer;
+  server.wait = new Promise(resolve => {answer = resolve;});
+  server.state = {...server.state, selected: "inkling"};
+  server.found = {...server.found, outdated: ["model_changed"]};
+  page.host.children[1].jobEnded();
+  await settle();
+  assert.equal(band().hidden, false, "unconfirmed until it is checked again");
+  assert.match(band().textContent, /確認していません/);
+  answer();
+  server.wait = null;
+  await settle();
+  assert.equal(sent("inspect").length, asked + 1);
+  assert.match(band().textContent, /いまの推薦としては使えません/);
+  assert.equal(find(page.host, node => node.dataset?.candidate === B.candidate).checked, true, "the choice is kept");
+  // A switch from the terminal or another tab is seen with the next question.
+  server.state = {...server.state, selected: "qwen"};
+  server.found = {...server.found, outdated: []};
+  await runTimers();
+  assert.equal(sent("inspect").length, asked + 2);
+  assert.equal(band().hidden, true);
+  await runTimers();
+  assert.equal(sent("inspect").length, asked + 2, "once for each switch");
+}, idle({run: run(DONE), result: RESULT, selected: "qwen"}));
+
 // The harness clicks disabled buttons too, so the attribute is what is checked.
 const checkOneRequestAtATime = () => screen(async ({server, page, choose}) => {
   const box = () => find(page.host, node => node.dataset?.candidate === B.candidate);
@@ -330,6 +363,7 @@ module.exports = [
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
   collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),
   collected("ローカルAI: 確認できなかった結果", checkUncheckedResult),
+  collected("ローカルAI: 切替後の結果の再照合", checkSwitchedModel),
   collected("ローカルAI: 再検査と計画を重ねない", checkOneRequestAtATime),
   collected("ローカルAI: 推薦の一文", checkWhatADecisionSays),
   collected("ローカルAI: 開始の拒否と通信不明", checkRefusedAndUnknownStart),

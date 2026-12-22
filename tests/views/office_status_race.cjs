@@ -124,5 +124,15 @@ async function check() {
   const own = await screen({busy: true, job: {state: "running", target: "auto", id: "1", stage: "qwen", done: 1, total: 2}});
   assert.match(own.note, /比較中.*1 \/ 2件完了/);
   assert.deepEqual(own.controls, ["更新", "比較を中止して元に戻す"]);
+  // The end of an operation is told once, however often the panel is read afterwards.
+  const followed = el("div");
+  let ended = 0;
+  followed.jobEnded = () => {ended++;};
+  for (const [state, times] of [["idle", 0], ["running", 0], ["running", 0], ["ready", 1], ["ready", 1]]) {
+    const done = load(followed);
+    requests.at(-1).resolve({...status("inkling"), job: {state, target: "inkling"}});
+    await done;
+    assert.equal(ended, times, state);
+  }
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

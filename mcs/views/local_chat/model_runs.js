@@ -37,6 +37,8 @@ async function mountLocalAI(host, current) {
   view.runs.append(el("p", "モデルの比較の状態を読み込んでいます…", "state-note", {role: "status"}));
   view.panel.append(el("p", "稼働状況を読み込んでいます…", "state-note"));
   host.append(view.runs, view.panel);
+  // A switch made in the panel may have changed the model that the result was measured against.
+  view.panel.jobEnded = () => refreshModelRuns(view);
   await Promise.all([loadModelPanel(view.panel, current), refreshModelRuns(view)]);
 }
 
@@ -85,7 +87,7 @@ async function refreshModelRuns(view, {focus = false} = {}) {
     if (before !== mode) (mode === "running" ? buildModelRunProgress : buildModelRunRecovery)(view, data, focus);
     (mode === "running" ? updateModelRunProgress : updateModelRunRecovery)(view, data);
   } else {
-    const mark = JSON.stringify([data.state, data.blocked, data.enabled, data.run, data.result?.run]);
+    const mark = JSON.stringify([data.state, data.blocked, data.enabled, data.run, data.result?.run, data.selected]);
     if (view.mode !== "idle" && view.mode !== "choosing" || mark !== view.mark) {
       view.mark = mark;
       showModelRunIdle(view, data, focus);
