@@ -104,20 +104,22 @@ def _checked(verify, baseline, restart, **place):
             return {"ok": False, "records": 0, "problem": code}
         if against is None or found.get("problem") == "ledger_not_found":
             return found
-        if any(against.get(key) != value for key, value in place.items()):
-            return {**found, "ok": False, "problem": "ledger_changed"}
         if found["ok"] and found.get("unchained", 0) != against["unchained"]:  # append-only: neither more nor fewer
-            return {**found, "ok": False, "problem": "unchained_changed"}
+            found = {**found, "ok": False, "problem": "unchained_changed"}
+        if any(against.get(key) != value for key, value in place.items()):
+            # A moved ledger must still show what no longer matches in it.
+            return {**found, "ok": False, "problem": "ledger_changed", "content_problem": found.get("problem")}
         return found
 
     found, entry = run(baseline), {"compared": baseline is not None, **place}
     if not found["ok"] and restart and baseline is not None:
-        again = run(None)
-        if again["ok"]:
-            entry = {"compared": False, **place, "restarted": {"problem": found["problem"], "baseline": baseline}}
-            found = again
+        why = {key: found[key] for key in ("problem", "content_problem") if found.get(key) is not None}
+        found = run(None)
+        entry = {"compared": False, **place}
+        if found["ok"]:
+            entry["restarted"] = {**why, "baseline": baseline}
     entry.update({key: found[key] for key in ("ok", "records", "head", "unchained", "state", "problem",
-                                              "output_id", "broken_at") if found.get(key) is not None})
+                                              "content_problem", "output_id", "broken_at") if found.get(key) is not None})
     if found["ok"]:
         baseline = {"records": found["records"], "head": found.get("head", access_log.GENESIS),
                     "unchained": found.get("unchained", 0), **place}

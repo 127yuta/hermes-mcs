@@ -196,6 +196,32 @@ def test_a_copy_of_the_ledger_does_not_pass_for_the_one_reviewed_before(site):
     assert (entry["ok"], entry["problem"], entry["ledger"]) == (False, "ledger_changed", str(copy))
     moved = _apply(site, homecare_db=str(copy), restart=["output_log"])["logs"]["output_log"]
     assert moved["ok"] and moved["restarted"]["problem"] == "ledger_changed"
+    assert "content_problem" not in entry and "content_problem" not in moved["restarted"]
+
+
+@pytest.mark.parametrize("damage, problem", [("newest", "records_missing"), ("edited", "record_changed")])
+def test_moving_the_ledger_does_not_hide_what_changed_in_it(site, damage, problem):
+    _outputs(site, 3)
+    good = _apply(site)["logs"]["output_log"]["baseline"]
+    moved = site / "moved.db"
+    os.rename(homecare_store.default_path(site), moved)
+    with closing(sqlite3.connect(moved)) as db:
+        for trigger in ("output_event_chain_append_only_delete", "output_events_append_only_delete",
+                        "output_events_append_only_update"):
+            db.execute(f"DROP TRIGGER {trigger}")
+        if damage == "newest":
+            db.execute("DELETE FROM output_event_chain WHERE output_id=3")
+            db.execute("DELETE FROM output_events WHERE output_id=3")
+        else:
+            db.execute("UPDATE output_events SET row_count=99 WHERE output_id=2")
+        db.commit()
+    entry = _apply(site, homecare_db=str(moved))["logs"]["output_log"]
+    assert (entry["problem"], entry["content_problem"], entry["baseline"]) == ("ledger_changed", problem, good)
+    again = _apply(site, homecare_db=str(moved), restart=["output_log"])["logs"]["output_log"]
+    if damage == "newest":
+        assert again["ok"] and again["restarted"]["content_problem"] == problem
+    else:
+        assert (again["ok"], again["problem"], again["baseline"]) == (False, problem, good)
 
 
 def test_a_linked_data_directory_still_finds_the_ledger(site):
