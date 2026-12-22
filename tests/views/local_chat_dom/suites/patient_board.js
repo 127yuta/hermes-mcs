@@ -855,6 +855,7 @@ async function checkSheetReread(base) {
       {patient_id: 1, mcs: link, data: {...rendered, sections: [paged]}})});
     assert.equal(run("sheetInUse()"), false, "the first page does not hold it");
     reads = 0;
+    answer = sheet("手動で読み直した注意");
     await button(brief, "次のページ").onclick();
     assert.match(content(brief), /2 \/ 2/);
     await automatic(); await settle();
@@ -870,7 +871,6 @@ async function checkSheetReread(base) {
     await run("sheetBrief")(brief, link, () => true, 1, {project: 11, result: Promise.resolve(
       {patient_id: 1, mcs: link, data: {...rendered, sections: [paged]}})});
     await button(brief, "次のページ").onclick();
-    answer = sheet("手動で読み直した注意");
     await button(stamp(), "読み直す").onclick(); await settle();
     assert.equal(reads, 1);
     assert.match(content(panel), /手動で読み直した注意/);
