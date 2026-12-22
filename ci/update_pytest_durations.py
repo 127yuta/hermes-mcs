@@ -9,6 +9,9 @@ use shard-*.xml, not perf.xml. For example:
 
     python3 ci/update_pytest_durations.py --output ci/pytest_durations.linux.json */shard-*.xml
 
+Append --also-run OLD/*/shard-*.xml to average per-file times with another
+complete run of the same lane. The first run determines the current files.
+
 The XML must come from the runner (junit_family=xunit1 writes each test's
 file). A run with failures or errors is refused, because a test that stops
 early would be recorded as cheap. Files whose tests mostly skipped and took
@@ -19,6 +22,7 @@ existing output file is kept. Never run from tests or the periodic jobs.
 import argparse
 import json
 from pathlib import Path
+import statistics
 import sys
 import xml.etree.ElementTree as ET
 
@@ -77,6 +81,8 @@ def table(files, min_seconds):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("junit", nargs="+", type=Path)
+    parser.add_argument("--also-run", nargs="+", type=Path, action="append", default=[],
+                        help="another complete run of the same lane, averaged by file")
     parser.add_argument("--output", type=Path, required=True,
                         help="durations file to write, e.g. ci/pytest_durations.linux.json")
     parser.add_argument("--min-seconds", type=float, default=0.5,
@@ -85,17 +91,20 @@ def main(argv=None):
                         help="record a run with failures or errors anyway")
     args = parser.parse_args(argv)
     try:
-        files = collect(args.junit)
+        runs = [collect(paths) for paths in [args.junit, *args.also_run]]
     except (OSError, ET.ParseError) as error:
         parser.error(f"unreadable junit XML: {error}")
-    if not files:
+    if not all(runs):
         parser.error("the junit XML has no testcases with a file")
-    failed = sum(row["failed"] for row in files.values())
+    failed = sum(row["failed"] for files in runs for row in files.values())
     if failed and not args.allow_failures:
         print(f"refusing: {failed} testcases failed or errored; record a complete passing run",
               file=sys.stderr)
         return 2
-    kept, dropped = table(files, args.min_seconds)
+    kept, dropped = table(runs[0], args.min_seconds)
+    if args.also_run:
+        tables = [kept, *(table(files, args.min_seconds)[0] for files in runs[1:])]
+        kept = {name: round(statistics.mean(t[name] for t in tables if name in t), 1) for name in kept}
     split = []
     try:
         previous = json.loads(args.output.read_text())

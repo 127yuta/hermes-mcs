@@ -115,8 +115,9 @@ def _mentions(path):
 def doc_test_files(root, targets):
     """Repository-relative test files a documentation change can affect.
 
-    tests/meta, every test file that names a document path, and every test
-    file whose conftest.py chain or (transitively) imported test helper does."""
+    Include the repository checks in tests/meta by default. Synthetic
+    installer tests follow the same reference rules as other suites:
+    keep direct references, conftests and transitively imported helpers."""
     root = Path(root)
     helpers = {}
     for target in targets:
@@ -139,7 +140,8 @@ def doc_test_files(root, targets):
         name = path.relative_to(root).as_posix()
         top = root / name.split("/", 1)[0]
         conftests = [parent / "conftest.py" for parent in path.parents if parent == top or top in parent.parents]
-        if (name.startswith("tests/meta/") or _mentions(path)
+        repository_check = name.startswith("tests/meta/") and not name.startswith("tests/meta/test_install_")
+        if (repository_check or _mentions(path)
                 or any(conftest.is_file() and _mentions(conftest) for conftest in conftests)
                 or any(helper_mentions(module) for module in _imports(path) if module in helpers)):
             selected.append(name)

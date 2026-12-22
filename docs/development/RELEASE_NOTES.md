@@ -91,8 +91,12 @@ version見出しは `## [X.Y.Z] — YYYY-MM-DD`、新しい順に並べる。
 形式は`changes/README.md`。実装エージェントが日本語の説明を作り、生成器が集約する。
 categoryは`added/changed/fixed/breaking/security`。
 securityは「不具合修正」に分類し、冒頭に更新前の注意を出す。
-PRのCIは挙動が変わったかを見ず、`mcs/`・`hermes_plugin/`・`adapters/`・`lineworks_adapter/`・`mcs_standalone/`・`deployment/` の `.md` 以外のファイルか、`install.sh`・`scripts/mcs`・`scripts/install_local.py`・`scripts/mcs_upgrade.py`・`scripts/keychain_to_env.py` を変えるPRに変更記録を要求する（コメントだけの変更も含む）。
-文書のみ・テストのみの作業には記録を強制しない。
+PR と手動実行では、必須の `hygiene` が `release_notes.py check --base` で変更記録を検査する。
+`release-notes.yml` でも PR と手動の `pr_check` で同じ検査を行う。
+対象は `mcs/`・`hermes_plugin/`・`adapters/`・`lineworks_adapter/`・`mcs_standalone/`・`deployment/` 配下の `.md` 以外のファイルと、
+`install.sh`・`scripts/mcs`・`scripts/install_local.py`・`scripts/mcs_upgrade.py`・`scripts/keychain_to_env.py`。
+パスで判定するため、対象ファイルではコメントだけの変更にも記録が要る。`docs/` や `tests/` だけの変更には要求しない。
+リリース準備で記録をすでに取り込んだ場合は、`require_fragment` が新しい版や未タグの候補版の記録と CHANGELOG を照合する。
 
 ## リリース準備
 
@@ -134,10 +138,12 @@ python3 scripts/development/release_notes.py export --version X.Y.Z \
 ユーザー指示（2026-10-31）により、テストで失敗した項目は原因を修正し、その項目を再実行します。再検証がすべて通れば、既存結果と合わせて全体を合格扱いとし、全体suiteや同一SHAでの全6ジョブの再実行は必須にしません。変更の影響がある関連項目は確認します。
 
 「全6ジョブ」は必須チェックとリリース受入の6 lane（`lint-test`・`hygiene`・`standalone-sdk`・`incident-gates`・`macos`・`hermes-integration`）を指します。
-`ci.yml`の job はテストの matrix と判定用 gate を含めて12個ですが、6 lane の名前は変わりません。`lint-test`と`macos`は
-`pytest-linux`・`pytest-macos`の全 slice と shard 報告の照合を判定する gate で、受入ではその gate job と`ci-gate-<lane>` artifact を証拠にできます。
-リリースのタグ run は常に full mode（`perf`テストを含む全テスト）です。draft・docs mode の pull request run の成功はテストを実行していない成功で、
-受入の実測には使いません（[CIの構成と実行範囲](DEVELOPMENT.md#ciの構成と実行範囲)）。
+`ci.yml` にはテストの分割と結果の判定を含めて12個の job 定義があります。
+`lint-test` と `macos` は各 OS の全分割の結果を照合します。`macos` は OCR サンドボックスの2件が各1回成功したことも確認します。
+受入では、この判定を行う job と `ci-gate-<lane>` の成果物を参照できます。
+リリースタグでは常に `perf` を含む全範囲を検証します。PR イベントでは full でも `perf` を実行しません。
+draft では pytest を実行せず、docs では Linux で文書関連テストだけを実行します。docs は実行した範囲を記録し、
+どちらも全体の受入実績には数えません（[CIの構成と実行範囲](DEVELOPMENT.md#ciの構成と実行範囲)）。
 slice の shard 報告 artifact の保存・取得に失敗して gate が止まった場合は、インフラ要因の失敗として下記の代替確認の対象です。
 
 受入票には、対象SHA、元の実行範囲と成功・失敗・中断、失敗項目の再実行結果、再利用した結果、未実行の項目を記録します。合格扱いはユーザーが承認した受入判断として記載し、未実行を実測成功にしたり、ローカル検証をGitHub CIの成功と記載したりしません。CIが開始できない場合、またはartifact保存などインフラ要因のみが失敗理由の場合は、理由と同等のローカル確認（`scripts/development/ci_local.sh` 等の既存経路）の結果を記録し、製品・test失敗を未修正のまま免除しません。認証、予算、人承認、独立レビュー、実機受入の条件は維持します。

@@ -7,6 +7,7 @@ process runs only slice K's P shards, so M matrix jobs together run every
 shard once; --verify-reports then checks the M jobs' shard reports together.
 MCS_CI_SKIP_PERF=1 deselects tests marked perf, and MCS_CI_TEST_SCOPE=docs
 runs only the tests a documentation change can affect (ci/ci_scope.py).
+On ordinary PRs macos-pr leaves portable repository checks to Linux.
 """
 import argparse
 from collections import deque
@@ -30,6 +31,29 @@ LANES = {
     "linux": ("tests", "integration"),
     "macos": ("tests/meta", "tests/ops"),
 }
+# These are outside the macOS directories. Select only the native checks,
+# then require a passing call for each one across the entire matrix.
+REQUIRED_TESTS = {
+    "macos": (
+        "tests/extract/test_attachment_ocr.py::test_actual_sandbox_boots_python_through_alias_and_confines_source_and_cache",
+        "tests/extract/test_bugsweep_ocr_sandbox_profile.py::test_sandbox_reads_synthetic_file_under_non_ascii_hub",
+    ),
+}
+# An explicit list, so new tests run on both platforms by default. Keep
+# process, filesystem, shell, installer, updater and service tests on macOS.
+LINUX_ONLY_ON_PR = (
+    "tests/meta/test_agent_control.py",
+    "tests/meta/test_agent_control_workflow.py",
+    "tests/meta/test_auto_merge.py",
+    "tests/meta/test_ci_scope_gates.py",
+    "tests/meta/test_ci_scripts.py",
+    "tests/meta/test_import_graph.py",
+    "tests/meta/test_merge_gate.py",
+    "tests/meta/test_module_layout.py",
+    "tests/meta/test_pr_branch_sync.py",
+    "tests/meta/test_release_source_inventory_gate.py",
+    "tests/meta/test_sdk_ci_lanes.py",
+)
 MAX_SHARDS = 64
 TAIL_LINES = 20
 REPORT_NAME = re.compile(r"shard-([0-9]+)\.report\.json")
@@ -42,6 +66,19 @@ def _relay(name, stream, log, tail):
             log.flush()
             tail.append(line)
             print(f"[{name}] {line}", end="", flush=True)
+
+
+def _completed(processes, started):
+    """Time each shell's exit independently of launch order and open pipes."""
+    pending = processes.copy()
+    while pending:
+        for name, process in list(pending.items()):
+            code = process.poll()
+            if code is not None:
+                del pending[name]
+                yield name, code, time.monotonic() - started[name]
+        if pending:
+            time.sleep(0.05)
 
 
 def _stop_children(processes):
@@ -142,7 +179,7 @@ def _junit_cases(path):
             for case in root.iter("testcase")}
 
 
-def union_problems(loaded, total):
+def union_problems(loaded, total, required=()):
     """Problems that keep the reports of shards 1..total from proving one exact run.
 
     Every shard must have collected the same tests, and the selections must add
@@ -160,6 +197,12 @@ def union_problems(loaded, total):
         return ["shards did not select every collected test exactly once"]
     if first["total"] == 0:
         return ["no tests were collected"]
+    if required:
+        evidence = [report.get("passed_explicit") for report in loaded.values()]
+        if not all(isinstance(ids, list) and all(isinstance(node, str) for node in ids) for ids in evidence):
+            return ["missing or invalid explicit test evidence"]
+        if sorted(node for ids in evidence for node in ids) != sorted(required):
+            return [f"explicit tests must each pass exactly once: {', '.join(required)}"]
     return []
 
 
@@ -168,7 +211,7 @@ def _empty(report, total):
     return report["selected"] == 0 and report["files_selected"] == 0 and report["files_total"] < total
 
 
-def _check(results, reports, xmls, indexes, total):
+def _check(results, reports, xmls, indexes, total, required=()):
     """Return (problems, warnings, reports): problems make the run incomplete even when every shard exited 0."""
     problems, warnings, loaded = [], [], {}
     for index in indexes:
@@ -205,7 +248,7 @@ def _check(results, reports, xmls, indexes, total):
                 f" + {report['collect_not_passed']} collection reports")
     if len(loaded) == len(indexes):
         if len(indexes) == total:
-            problems += union_problems(loaded, total)
+            problems += union_problems(loaded, total, required)
         else:
             # A slice sees only its own shards: they must agree on the collection,
             # and --verify-reports later proves the union of every slice.
@@ -218,7 +261,7 @@ def _check(results, reports, xmls, indexes, total):
     return problems, warnings, loaded
 
 
-def verify_reports(directory, slices, per_slice):
+def verify_reports(directory, slices, per_slice, required=()):
     """Problems with the shard reports that M slice jobs left under `directory` (searched recursively)."""
     total = slices * per_slice
     found = {}
@@ -261,7 +304,7 @@ def verify_reports(directory, slices, per_slice):
             continue
         loaded[index] = report
     if not problems:
-        problems = union_problems(loaded, total)
+        problems = union_problems(loaded, total, required)
     return problems, loaded
 
 
@@ -272,12 +315,15 @@ def _verify_main(parser, args):
     if slices is None or per_slice is None:
         parser.error("--verify-reports needs --slices M and --per-slice P with M, P >= 1")
     total = _total(parser, slices, per_slice)
-    problems, loaded = verify_reports(args.verify_reports, slices, per_slice)
+    required = REQUIRED_TESTS.get(args.lane, ())
+    problems, loaded = verify_reports(args.verify_reports, slices, per_slice, required)
     for problem in problems:
         print(f"incomplete run: {problem}", file=sys.stderr, flush=True)
     if problems:
         return 1
     first = loaded[1]
+    for node in required:
+        print(f"required test passed: {node}", flush=True)
     print(f"{args.lane}: {slices} slices x {per_slice} shards = {total} shard reports;"
           f" {first['total']} collected tests, each selected and run exactly once"
           f" (collection sha256 {first['total_digest']})", flush=True)
@@ -302,7 +348,8 @@ def main(argv=None):
         parser.error("--slices needs --verify-reports (a test run takes --slice K/M)")
     indexes, total, label = _partition(parser, args)
     skip_perf = _env_choice(parser, "MCS_CI_SKIP_PERF", {"", "0", "1"}) == "1"
-    scope = _env_choice(parser, "MCS_CI_TEST_SCOPE", {"", "full", "docs"})
+    scope = _env_choice(parser, "MCS_CI_TEST_SCOPE",
+                        {"", "full", "macos-pr" if args.lane == "macos" else "docs"})
     if args.output_dir is None:
         parent = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())).resolve()
         if parent == ROOT or ROOT in parent.parents:
@@ -336,7 +383,11 @@ def main(argv=None):
         for name in files:
             print(f"  {name}", flush=True)
         extra.append(f"--mcs-only-files={only}")
+    elif scope == "macos-pr":
+        print(f"test scope: macos-pr, {len(LINUX_ONLY_ON_PR)} portable files run on Linux", flush=True)
+        extra.extend(f"--ignore={name}" for name in LINUX_ONLY_ON_PR)
     durations = ROOT / f"ci/pytest_durations.{args.lane}.json"
+    required = REQUIRED_TESTS.get(args.lane, ())
     xmls = {i: output / f"shard-{i}.xml" for i in indexes}
     reports = {i: output / f"shard-{i}.report.json" for i in indexes}
     processes, threads, results, tails, started, elapsed = {}, [], {}, {}, {}, {}
@@ -344,7 +395,7 @@ def main(argv=None):
     try:
         for index in indexes:
             name = f"shard-{index}"
-            command = ["sh", str(ROOT / "scripts/run_tests.sh"), *LANES[args.lane],
+            command = ["sh", str(ROOT / "scripts/run_tests.sh"), *LANES[args.lane], *required,
                        f"--mcs-shard={index}/{total}", f"--mcs-shard-durations={durations}",
                        f"--mcs-shard-report={reports[index]}", *extra,
                        "-p", "no:cacheprovider", "-o", "junit_family=xunit1",
@@ -369,9 +420,8 @@ def main(argv=None):
             thread.start()
             threads.append(thread)
         # A failed shard must not cancel the other shards' remaining tests.
-        for name, process in processes.items():
-            results[name] = process.wait()
-            elapsed[name] = time.monotonic() - started[name]
+        for name, code, seconds in _completed(processes, started):
+            results[name], elapsed[name] = code, seconds
     except KeyboardInterrupt:
         return 130
     finally:
@@ -384,7 +434,7 @@ def main(argv=None):
             print("a worker output stream did not close", file=sys.stderr, flush=True)
             results["output"] = 1
         signal.signal(signal.SIGTERM, previous_term)
-    problems, warnings, loaded = _check(results, reports, xmls, indexes, total)
+    problems, warnings, loaded = _check(results, reports, xmls, indexes, total, required)
     if loaded:
         report = next(iter(loaded.values()))
         if report["unit"] != "seconds":

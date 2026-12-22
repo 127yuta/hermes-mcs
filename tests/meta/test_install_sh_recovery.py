@@ -4,6 +4,7 @@ import plistlib
 import shutil
 import sys
 import pytest
+from install_sh_testkit import _installed_world_snapshot as _installed_world_snapshot, installed_world as installed_world
 from install_sh_testkit import INSTALL as INSTALL, ROOT as ROOT, SAVED_FLAGS as SAVED_FLAGS, STOPPED as STOPPED, _bootstraps as _bootstraps, _calls as _calls, _real_config_writer as _real_config_writer, _run as _run, _run_reinstall as _run_reinstall, _without_supported_python as _without_supported_python, _world as _world
 
 
@@ -242,18 +243,15 @@ def test_interrupted_install_journal_names_stage_and_resume_notice(tmp_path):
     assert done["run_id"] != progress["run_id"]
 
 
-def test_successful_install_records_done_journal(tmp_path):
-    home, hermes_home, _stub, env = _world(tmp_path)
-    r = _run(env, hermes_home)
-    assert r.returncode == 0, r.stderr
+def test_successful_install_records_done_journal(installed_world):
+    home, _, _, _ = installed_world
     progress = json.loads((home / ".mcs/data/install_progress.json").read_text())
     assert progress["status"] == "complete" and progress["stage"] == "done"
     assert progress["invocation"] == "install"
 
 
-def test_updater_reinstall_journal_marks_update_invocation(tmp_path):
-    home, hermes_home, _stub, env = _world(tmp_path)
-    assert _run(env, hermes_home).returncode == 0
+def test_updater_reinstall_journal_marks_update_invocation(installed_world):
+    home, hermes_home, _stub, env = installed_world
     r = _run_reinstall(env, hermes_home, "--no-llm", "--no-plugin", "--no-services")
     assert r.returncode == 0, r.stderr
     progress = json.loads((home / ".mcs/data/install_progress.json").read_text())
@@ -261,11 +259,10 @@ def test_updater_reinstall_journal_marks_update_invocation(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["dir", "link_dir", "link_file"])
-def test_unwritable_journal_never_stops_install(tmp_path, kind):
+def test_unwritable_journal_never_stops_install(installed_world, kind):
     """A journal path that cannot be safely replaced is skipped, not fatal:
     mv must never move the tmp into a directory or through a symlink."""
-    home, hermes_home, _stub, env = _world(tmp_path)
-    assert _run(env, hermes_home).returncode == 0
+    home, hermes_home, _stub, env = installed_world
     data = home / ".mcs/data"
     journal = data / "install_progress.json"
     journal.unlink()
@@ -290,10 +287,9 @@ def test_unwritable_journal_never_stops_install(tmp_path, kind):
             assert target.read_bytes() == b"sentinel journal target"
 
 
-def test_exit_names_stage_from_memory_when_journal_unwritable(tmp_path):
+def test_exit_names_stage_from_memory_when_journal_unwritable(installed_world):
     """The EXIT trap reports this run's stage even with no journal record."""
-    home, hermes_home, _stub, env = _world(tmp_path)
-    assert _run(env, hermes_home).returncode == 0
+    home, hermes_home, _stub, env = installed_world
     journal = home / ".mcs/data/install_progress.json"
     journal.unlink()
     journal.mkdir()
@@ -304,13 +300,12 @@ def test_exit_names_stage_from_memory_when_journal_unwritable(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["symlink", "garbage", "unknown_stage", "complete_stage", "bad_version"])
-def test_prior_run_journal_rejects_untrusted_records(tmp_path, kind):
+def test_prior_run_journal_rejects_untrusted_records(installed_world, kind):
     """A foreign or malformed journal is no record — never a crash or echo.
     JSON fixtures use the writer's compact separators so the shell reader's
     fixed-format check actually parses them (default dumps spacing would
     never match and make every negative vacuous)."""
-    home, hermes_home, _stub, env = _world(tmp_path)
-    assert _run(env, hermes_home).returncode == 0
+    home, hermes_home, _stub, env = installed_world
     journal = home / ".mcs/data/install_progress.json"
     journal.unlink()
     if kind == "symlink":
@@ -339,11 +334,10 @@ def test_prior_run_journal_rejects_untrusted_records(tmp_path, kind):
     assert "bogus_stage" not in r.stdout + r.stderr
 
 
-def test_prior_run_journal_compact_record_shows_stage_notice(tmp_path):
+def test_prior_run_journal_compact_record_shows_stage_notice(installed_world):
     """Positive control: a writer-shaped compact running record is parsed
     and its stage is named in the rerun notice."""
-    home, hermes_home, _stub, env = _world(tmp_path)
-    assert _run(env, hermes_home).returncode == 0
+    home, hermes_home, _stub, env = installed_world
     journal = home / ".mcs/data/install_progress.json"
     journal.write_text(json.dumps({
         "version": 1, "status": "running", "stage": "services",
