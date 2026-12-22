@@ -24,8 +24,6 @@ from postinstall_watch import REPOSITORY_URL
 
 READ = "api/developer/update"
 _JST = timezone(timedelta(hours=9))
-# The daily check's own floor (update_preflight.precheck_local): twice the ledger and 64 MiB.
-_SPACE_MARGIN = 64 * 1024 * 1024
 _CLOSED = ("commands_unavailable", "state_unreadable", "reserved", "in_progress", "update_off")
 _IMPACT = ("schema_bump", "restarts", "rollback", "recovery_tool_changed", "blockers", "reinstall")
 _AGREED = re.compile(r"導入先の了承: (.+)（(\d{4}-\d{2}-\d{2})）")
@@ -45,9 +43,9 @@ def _size(path) -> int:
 
 
 def _storage(server, data_dir) -> dict:
-    ledger = _size(server.live_ledger)
+    """The free space, and what the updater's own check asks for plus the home-care copy."""
     return {"free_bytes": shutil.disk_usage(data_dir).free,
-            "need_bytes": ledger * 2 + _size(server.homecare) + _SPACE_MARGIN}
+            "need_bytes": local_backup.update_need_bytes(server.live_ledger) + _size(server.homecare)}
 
 
 def _closed(handler, state, reservation) -> str | None:

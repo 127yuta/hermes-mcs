@@ -10,6 +10,7 @@ import uuid
 import pytest
 
 import homecare_store
+import local_backup
 import local_chat_update
 import mcs_requests
 import mcs_util
@@ -141,6 +142,19 @@ def test_a_version_that_cannot_be_applied_here_has_no_way_in(screen, monkeypatch
         screen.server.command_inbox = None
     assert screen.ask("api/developer/update")[1]["blocked"] == why
     assert screen.ask(PREVIEW, _plan()) == (409, {"error": why})
+
+
+@pytest.mark.parametrize("floor", [0, 512, 20480])
+def test_the_space_asked_for_is_what_the_updater_will_ask_for(screen, monkeypatch, floor):
+    mib = 1024 * 1024
+    monkeypatch.setattr(local_backup, "disk_floor_mb", lambda: float(floor))
+    copies = screen.server.live_ledger.stat().st_size * 2 + Path(screen.server.homecare).stat().st_size
+    need = copies + max(floor, 64) * mib
+    for free, blocked in ((need - 1, "insufficient_disk"), (need, None)):
+        monkeypatch.setattr(local_chat_update.shutil, "disk_usage",
+                            lambda _path, free=free: shutil._ntuple_diskusage(need, 0, free))
+        page = screen.ask("api/developer/update")[1]
+        assert (page["storage"], page["blocked"]) == ({"free_bytes": free, "need_bytes": need}, blocked)
 
 
 def test_a_waiting_approval_is_shown_and_can_be_withdrawn(screen):
