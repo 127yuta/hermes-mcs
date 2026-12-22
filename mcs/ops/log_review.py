@@ -102,7 +102,7 @@ def _checked(verify, baseline, restart, **place):
             found = verify(None if against is None else (against["records"], against["head"]))
         except (OSError, ValueError, sqlite3.Error, access_log.AccessLogError) as error:
             code = str(error) if isinstance(error, access_log.AccessLogError) else safe_error_code(error)
-            return {"ok": False, "records": 0, "problem": code}
+            found = {"ok": False, "records": 0, "problem": code}
         if against is None or found.get("problem") == "ledger_not_found":
             return found
         if found["ok"] and found.get("unchained", 0) != against["unchained"]:  # append-only: neither more nor fewer

@@ -90,11 +90,14 @@ hermes-mcs（以下「本システム」）で保存・整理・通知するに�
 "$PY" mcs/ops/mcs_compliance.py output-log verify --checkpoint 【前回の件数】:【前回のhead】
 ```
 
-点検を終えたら、次で点検した人と結果を記録する。表示された `records`・`head`・`unchained` が、端末の外の点検記録に書いた値と同じことを確かめる。
+点検を終えたら、次で点検した人と結果を記録する。ケアボードを `--homecare-db` で起動している場合は、同じ指定をこのコマンドにも付ける。
 
 ```bash
 "$PY" mcs/ops/mcs_compliance.py log-review record --by "【氏名・役職】" --reason "【確認の結果】" --confirm-human
 ```
+
+表示された `records`・`head`・`unchained` を、次回の照合に使う値として端末の外の点検記録に書く。
+上の `verify` の後に閲覧や出力があれば `records` と `head` は変わるため、`verify` の値と同じでなくてよい。
 
 `many_patients`・`denied`・`off_hours` の印がある利用者は、業務上の理由を確認する。
 `verify` が失敗した場合は第18条の事故として扱う。

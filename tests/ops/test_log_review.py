@@ -236,6 +236,19 @@ def test_moving_the_ledger_does_not_hide_what_changed_in_it(site, damage, proble
         assert again["restart_failed"]["problem"] == "ledger_changed"
 
 
+def test_another_ledger_that_cannot_be_read_is_still_reported_as_another_ledger(site):
+    _outputs(site, 1)
+    good = _apply(site)["logs"]["output_log"]["baseline"]
+    broken = site / "broken.db"
+    broken.write_bytes(b"not a database" * 100)
+    other = _apply(site, homecare_db=str(broken))["logs"]["output_log"]
+    assert (other["ok"], other["problem"], other["baseline"]) == (False, "ledger_changed", good)
+    shutil.copy(broken, homecare_store.default_path(site))
+    same = _apply(site)["logs"]["output_log"]
+    assert (same["ok"], same["problem"]) == (False, other["content_problem"])
+    assert "content_problem" not in same
+
+
 def test_a_linked_data_directory_still_finds_the_ledger(site):
     _outputs(site, 2)
     os.rename(site / "data", site / "volume")
