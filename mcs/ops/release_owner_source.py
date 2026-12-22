@@ -65,7 +65,9 @@ def rendered(value):
     """
     header = dict(value)
     rows = [canonical(row).decode('ascii') for row in header.pop('files')]
-    return '{"files":[\n' + ',\n'.join(rows) + '\n],' + canonical(header).decode('ascii')[1:] + '\n'
+    text = '{"files":[\n' + ',\n'.join(rows) + '\n],' + canonical(header).decode('ascii')[1:] + '\n'
+    check(len(text) <= MAX_BYTES)
+    return text
 
 
 def validate_manifest(value):
