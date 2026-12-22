@@ -994,7 +994,8 @@ class _PageReads:
         self.summaries = {}
         self._progress_ids = []
         for mid in visible:
-            lines, urgency, zones = (tiered_summary(db, mid, drug_candidates=False, clarity=True, source=sources[mid])
+            lines, urgency, zones = (tiered_summary(db, mid, drug_candidates=False, clarity=True, concise=True,
+                                                     source=sources[mid])
                                      if mid in candidates else ([], None, ()))
             parts = [part for line in lines for part in line.splitlines()]
             self.summaries[mid] = parts, urgency, zones
@@ -1039,7 +1040,13 @@ def _summary_zones(zones, body):
                 merged.append([start, end])
         return [[len(body[:start].encode("utf-16-le")) // 2, len(body[:end].encode("utf-16-le")) // 2]
                 for start, end in merged]
-    return [{"key": zone.key, "label": zone.label, "more": zone.more,
+    def supporting(zone):
+        # Keep carried warnings (e.g. threshold crossings), requests, medication and
+        # uncertain subjects visible. Do not infer a row's role from its Japanese text.
+        return zone.key in {"measurements", "condition", "services", "life"} and all(
+            item.rows and all(row.subject == "patient" for row in item.rows) for item in zone.items)
+
+    return [{"key": zone.key, "label": zone.label, "more": zone.more, "supporting": supporting(zone),
              "total": zone.total if zone.total is not None else len(zone.items) + zone.more,
              "items": [{"text": item.text, "inline": item.inline, "spans": spans(item)} for item in zone.items]}
             for zone in zones]

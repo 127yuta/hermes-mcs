@@ -243,8 +243,8 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 :is(.chat-save, .chat-reviewed-toggle)[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); }
 :is(.chat-save, .chat-reviewed-toggle) .icon { inline-size: 16px; block-size: 16px; }
 .chat-save[aria-pressed="true"] .icon { fill: currentColor; }
-@container post (max-width: 21rem) {
-  .chat-quick-tools .chat-reviewed-toggle .chat-action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@container post (max-width: 32rem) {
+  .chat-quick-tools .chat-action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 .chat-reviewed-strip { flex: 0 0 100%; margin-block: -4px 2px; padding: 2px 8px; border-radius: 5px; background: var(--accent-soft); color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 700; letter-spacing: 0.02em; }
 .post.chat-reviewed { flex-wrap: wrap; }
@@ -992,14 +992,29 @@ summary.chat-reply-quote-head time { margin-inline-start: 8px; }
   color: var(--muted);
 }
 
-/* Card tiers: hoisted request lines, compact folding, same-sender grouping. */
-.chat-request-line {
-  border-inline-start: 3px solid var(--accent, #17635a);
-  background: var(--accent-bg, #eef6f4);
-  border-radius: 6px;
-  padding: 4px 8px;
-  margin-block: 4px;
+/* Let the lead sentence read as prose. Quoted values remain keyboard and touch targets. */
+.chat-col-posts .post-heading > .post-role::before { content: none; }
+.chat-col-posts .post-organization { overflow-wrap: anywhere; }
+.chat-col-posts .post-summary { display: flex; flex-wrap: wrap; column-gap: 16px; margin-block: 5px; }
+.chat-col-posts .post-summary > :is(.zone, p, details[open]) { flex: 0 0 100%; min-width: 0; }
+.chat-col-posts .zone-head .zone-item { padding: 0; font-weight: 550; line-height: var(--lh); }
+.chat-col-posts .zone-act .zone-label { color: var(--accent-ink); font-weight: 650; }
+.chat-col-posts .zone-item { padding-inline: 0; }
+.chat-col-posts .zone-items { column-gap: 12px; }
+.chat-col-posts .zone-source:not([aria-pressed="true"]) {
+  background: transparent; box-shadow: none; border-radius: 0;
+  text-decoration: underline dotted var(--line-strong); text-underline-offset: 4px;
 }
+.chat-col-posts .zone-source:not([aria-pressed="true"]):hover {
+  color: var(--accent-ink); text-decoration: underline; background: var(--accent-soft);
+}
+.chat-col-posts .post-summary summary {
+  cursor: pointer; width: fit-content; padding-block: 5px; min-height: 32px;
+  font-size: var(--fs-sm); color: var(--muted); font-weight: 550;
+}
+.chat-col-posts .zone-fold > summary { color: var(--warn-ink); }
+.chat-col-posts .post-summary summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.summary-support[open] { border-inline-start: 2px solid var(--line); padding-inline-start: 10px; margin-block: 3px; }
 .chat-tiers { min-width: 0; max-width: 100%; font-size: var(--fs-sm); color: var(--ink); }
 .chat-tiers[open] { flex: 0 0 100%; }
 .chat-tiers > summary {
@@ -1010,7 +1025,7 @@ summary.chat-reply-quote-head time { margin-inline-start: 8px; }
 .chat-tiers:not([open]) .chat-tiers-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .chat-tiers > summary:hover { color: var(--accent-ink); background: var(--accent-soft); }
 @media (any-pointer: coarse) {
-  .chat-tiers > summary, :is(.chat-save, .chat-reviewed-toggle),
+  .chat-tiers > summary, .chat-col-posts .post-summary summary, :is(.chat-save, .chat-reviewed-toggle),
   .chat-footer-keep :is(.reply-link, .post-original > summary, .chat-inline-replies-toggle) {
     min-width: 44px; min-height: 44px;
   }

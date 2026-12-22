@@ -431,7 +431,7 @@ function snapshotEditing() {
 // decision. The small generation check can still run without requesting any rows.
 function readingSnapshot() {
   if (snapshotEditing() || $("detail").classList.contains("open") || document.body.classList.contains("list-open")) return true;
-  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .stamp-picker:focus-within, .today-history[open], .hc-acked-notices:not([hidden]), [data-keep-snapshot]")) return true;
+  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .zone-fold[open], .stamp-actors[open], .stamp-picker:focus-within, .today-history[open], .hc-acked-notices:not([hidden]), [data-keep-snapshot]")) return true;
   if (globalThis.getSelection?.()?.isCollapsed === false) return true;
   const active = document.activeElement;
   if (active && active !== $("patient-name") && [$("workspace"), $("sidebar")].some(area => area.contains(active))) return true;
@@ -1463,7 +1463,7 @@ function postOriginal(row, body, summarized, expandOriginal = false) {
   }
   return original;
 }
-function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null, searchResult = false, inlineThread = false} = {}) {
+function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null, searchResult = false, inlineThread = false, chatCard = false} = {}) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
   const avatar = el("span", Array.from(name)[0], "avatar");
@@ -1471,7 +1471,8 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   article.append(avatar);
   const content = el("div", null, "post-content"), heading = el("div", null, "post-heading");
   heading.append(el("span", row.sender_self ? `${name}（自分）` : name, "sender"));
-  if (row.profession || row.organization) heading.append(el("span", [row.profession, row.organization].filter(Boolean).join(" · "), "post-role"));
+  const role = [row.profession, !chatCard && row.organization].filter(Boolean).join(" · ");
+  if (role) heading.append(el("span", role, "post-role"));
   heading.append(el("time", postTime(row.posted_at_ts), "timestamp"));
   const reasons = !detailed && row.urgency?.label ? el("div", null, "urgency-reasons") : null;
   if (reasons) {reasons.hidden = true; reasons.append(...urgencyDetail(row.urgency));}
@@ -1484,11 +1485,12 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   const summarized = postHasSummary(row);
   const original = postOriginal(row, body, summarized, expandOriginal);
   const waiting = postAwaitingSummary(row);
-  if (summarized) content.append(postSummary(row, body, original));
+  if (summarized) content.append(postSummary(row, body, original, chatCard));
   else if (waiting) content.append(postPreview(row));
   // The closed original and reply actions can share a line. In a detail,
   // keep the original above the urgency reasons and status chips.
   const footer = el("div", null, "post-footer");
+  if (chatCard && row.organization) footer.append(el("span", "所属　" + row.organization, "post-organization"));
   if (original && !detailed) footer.append(original);
   else content.append(original || body);
   if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
@@ -1677,13 +1679,19 @@ const ZONE_TONE = {urgent: "urgent", headline: "head", action: "act", conditiona
 // The two request zones are a bare mark in the chat card's lines; the screen has room to name them.
 const ZONE_NAME = {action: "依頼", conditional: "条件つき"};
 // The same summary leads the room, the linked patient timeline, and the post detail.
-function postSummary(row, body, original) {
+function postSummary(row, body, original, chatCard = false) {
   const box = el("div", null, "post-summary", {role: "group", "aria-label": "要約"});
   const zones = row.summary_zones || [];
   if (!zones.some(zone => zone.items?.some(item => item.text?.trim()))) {
     for (const line of row.summary_lines) box.append(el("p", line));
     return box;
   }
+  // Only a real lead sentence can stand in for supporting observations.
+  // Earlier servers do not mark them: in that case the whole summary stays visible.
+  const hasLead = chatCard && zones.some(zone => zone.key === "headline" && zone.items?.some(item => item.text?.trim()));
+  const support = hasLead ? zones.filter(zone => zone.supporting && zone.items?.length) : [];
+  const extra = support.length ? el("details", null, "summary-support",
+    el("summary", "補足　" + support.map(zone => zone.label.replace(/^\S+\s+/u, "")).join("・"))) : null;
   let picked = null;
   if (original) original.ontoggle = () => {
     if (original.open || !picked) return;
@@ -1692,7 +1700,9 @@ function postSummary(row, body, original) {
     markBody(body, row.body_text, []);
   };
   for (const zone of zones) {
-    if (zone.key === "unverified" && box.children.length) box.append(el("hr", null, "summary-rule"));
+    // The heading already gives the urgency, the review warning and a control for the full reasons.
+    if (chatCard && zone.key === "urgent" && (row.urgency?.label || row.urgency?.review_label)) continue;
+    if (zone.key === "unverified" && box.children.length && !chatCard) box.append(el("hr", null, "summary-rule"));
     const tone = ZONE_TONE[zone.key] || "change", line = el("div", null, `zone zone-${tone}`), items = el("span", null, "zone-items");
     // What the reader must check in the post itself is folded: its heading and count stay in view.
     const fold = zone.key === "unverified";
@@ -1721,9 +1731,17 @@ function postSummary(row, body, original) {
     line.append(items);
     if (fold) {
       const count = zone.total ?? zone.items.length + (zone.more || 0);
+      const label = zone.label || "原文で確かめる";
       box.append(el("details", null, `zone-fold zone-${tone}`,
-        el("summary", `${zone.label || "原文で確かめる"}（${count}件）`, "zone-label"), line));
+        el("summary", label.includes(`${count}件`) ? label : `${label}（${count}件）`, "zone-label"), line));
+    } else if (support.includes(zone)) {
+      extra.append(line);
     } else box.append(line);
+  }
+  if (extra) {
+    const check = box.querySelector(".zone-fold");
+    if (check) check.before(extra);
+    else box.append(extra);
   }
   return box;
 }

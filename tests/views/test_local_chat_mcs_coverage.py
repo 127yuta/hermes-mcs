@@ -511,6 +511,7 @@ def test_summary_lines_and_urgency_come_from_one_reading(snapshot, monkeypatch):
     message = _message(snapshot, 30, project=2)
     assert len(calls) == 1 and calls[0][0] == 30
     assert calls[0][1]["drug_candidates"] is False and calls[0][1]["clarity"] is True
+    assert calls[0][1]["concise"] is True
     assert "source" in calls[0][1]
     assert message["summary_lines"] == ["合成要約"] and message["urgency"] == local_chat_view._urgency(details)
     assert not hasattr(local_chat_view, "message_urgency_details")

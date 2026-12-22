@@ -1321,31 +1321,63 @@ async function checkChatColumnNavigation() {
 async function checkChatCardTiers() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.mode = "chats"; state.project = null');
-  // A card with an explicit request zone: the request line leaves the summary and sits
-  // right under the heading; warnings never fold in compact density.
+  // A lead sentence precedes the request, as on the Slack card. Supporting observations
+  // remain linked to the original without making every post a wall of controls.
   sandbox.row = {project_id: 101, message_id: 50, sender_name: "合成 職員", posted_at_ts: 1793491200,
     body_state: "full", body_complete: true, body_text: "合成の長めの本文".repeat(20),
-    summary_lines: ["記録"], summary_zones: [
+    organization: "合成事業所", profession: "看護師", summary_lines: ["記録"], summary_zones: [
+      {key: "headline", label: "", items: [{text: "合成の概要"}]},
       {key: "action", label: "📌", total: 1, items: [{text: "合成の依頼"}]},
-      {key: "condition", label: "🩺", total: 1, items: [{text: "合成の状態"}]}],
+      {key: "medication", label: "💊 薬", items: [{text: "合成薬の変更"}]},
+      {key: "measurements", label: "🌡 測定", supporting: true, items: [{text: "合成の測定", spans: [[0, 2]]}]},
+      {key: "condition", label: "🩺 状態", supporting: true, items: [{text: "合成の状態"}]},
+      {key: "unverified", label: "🔎 要確認 2件（対象未確認）", total: 2, items: [{text: "合成の候補"}]}],
     summary_state: "done", stamp_line: "", confirmations: [], attachments: [], metadata_flags: [],
     stamps: null, flags: null, urgency: null, patient_context: []};
   run('chatWorkspace.density = "standard"');
   const standard = run('chatPost(row, chatColumn("feed"), {feed: false})');
-  const heading = standard.querySelector(".post-heading");
-  const requestLine = heading.nextElementSibling;
-  assert.ok(requestLine && content(requestLine).includes("合成の依頼"), "the request zone is hoisted directly under the heading");
-  assert.equal(content(standard).split("合成の依頼").length - 1, 1, "no duplicated request line in the summary");
-  const summaryText = content(standard.querySelector(".post-summary"));
-  assert.ok(!summaryText.includes("合成の依頼"), "the summary no longer carries the request line");
-  assert.match(summaryText, /合成の状態/, "other zones stay in the summary");
+  for (const card of [standard, run('chatInlineReply({...row, parent_id: 3})')]) {
+    const heading = card.querySelector(".post-heading"), summary = card.querySelector(".post-summary");
+    assert.equal(heading.nextElementSibling, summary);
+    assert.match(content(heading), /看護師/);
+    assert.doesNotMatch(content(heading), /合成事業所/);
+    assert.match(content(card.querySelector(".chat-tiers")), /合成事業所/);
+    assert.match(content(summary.firstElementChild), /合成の概要/);
+    assert.match(content(summary.children[1]), /合成の依頼/);
+    assert.equal(content(card).split("合成の依頼").length - 1, 1);
+    const support = summary.querySelector(".summary-support");
+    assert.ok(!support.open);
+    assert.match(content(support.firstElementChild), /補足.*測定・状態/);
+    assert.match(content(support), /合成の測定.*合成の状態/s);
+    assert.doesNotMatch(content(support), /合成の依頼|合成薬|要確認/);
+    assert.match(content(summary.children[2]), /合成薬の変更/);
+    assert.equal(content(summary.querySelector(".zone-fold").firstElementChild), "🔎 要確認 2件（対象未確認）");
+    support.open = true;
+    support.querySelector(".zone-source").click();
+    const original = card.querySelector(".post-original");
+    assert.equal(original.open, true);
+    assert.equal(original.querySelector("mark").textContent, "合成");
+  }
+  const noLead = run('chatPost({...row, summary_zones: row.summary_zones.slice(1)}, chatColumn("feed"))');
+  assert.ok(!noLead.querySelector(".summary-support"));
+  assert.match(content(noLead.querySelector(".post-summary")), /合成の測定/);
+  const detail = run('post(row, true)');
+  assert.ok(!detail.querySelector(".summary-support"));
+  assert.match(content(detail.querySelector(".post-heading")), /合成事業所/);
+  const urgent = run('chatPost({...row, urgency: {label:"至急", reasons:["合成の根拠"]}, summary_zones: [{key:"urgent", items:[{text:"至急"}]}, ...row.summary_zones]}, chatColumn("feed"))');
+  assert.equal(content(urgent).split("至急").length - 1, 1);
+  urgent.querySelector(".chip-urgent").click();
+  assert.equal(urgent.querySelector(".urgency-reasons").hidden, false);
+  assert.match(content(urgent.querySelector(".urgency-reasons")), /合成の根拠/);
 
   run('chatWorkspace.density = "compact"');
-  sandbox.rowWarn = {...sandbox.row, message_id: 51, body_text: "x", reply_count: 3, stored_replies: 1,
+  sandbox.rowWarn = {...sandbox.row, message_id: 51, organization: null, body_text: "x", reply_count: 3, stored_replies: 1,
     stamp_line: "既読 2/5", summary_state_label: "要約の対象外"};
   const compact = run('chatPost(rowWarn, chatColumn("feed"), {feed: false})');
   const fold = compact.querySelector(".chat-tiers");
   assert.ok(fold, "compact folds tier-2/3");
+  assert.ok(!compact.querySelector(".summary-support").open);
+  assert.doesNotMatch(content(fold), /合成の依頼|合成薬の変更|要確認 2件/);
   assert.match(content(fold), /状態・確認・操作/);
   assert.match(content(fold), /既読 2\/5/, "the stamp state folds into tier-2/3");
   assert.match(content(fold), /要約の対象外/, "the summary state folds into tier-2/3");
@@ -1426,10 +1458,11 @@ async function checkChatCardDensity() {
     assert.match(kept, /ご家族の状態/, "the family qualifier stays");
     assert.match(kept, /本人が希望した場合のみ連絡/, "a conditional request stays");
     assert.match(kept, /食べられない/);
-    // The request line stays tier-1 above a short post's text.
+    // A request-only summary stays visible even on a short post.
     const request = card(row(92, "合成の依頼です", {summary_zones: [{key: "action", label: "📌", total: 1, items: [{text: "合成の依頼"}]}]}));
-    assert.match(content(request), /合成の依頼/, "the hoisted request survives the trim");
-    assert.ok(!request.querySelector(".post-summary"), "and nothing else restates the short text");
+    assert.match(content(request.querySelector(".post-summary").firstElementChild), /合成の依頼/);
+    assert.equal(request.querySelectorAll(".zone").length, 1, "nothing else restates the short text");
+    assert.equal(request.querySelector(".zone-act").closest("details"), null);
     // The shared card is unchanged outside the chat deck.
     const plain = run("post")(row(93, text(20)), false);
     assert.ok(plain.querySelector(".post-summary"), "post() keeps its summary for short posts");

@@ -310,6 +310,7 @@ def test_screen_zones_point_at_the_source_in_utf16_offsets():
     frame = _frame({'symptoms': [{'text': '咳', 'evidence': '咳がある'}], 'vitals': {'bt': 37.1}}, body)
     _, zones = post_summary_tiers.render_tiered(frame, carried={'measurements': ['閾値超過の測定値: 合成']})
     records = local_chat_view._summary_zones(zones, body)
+    assert [zone['supporting'] for zone in records] == [False, True]  # a threshold crossing cannot fold
     assert [(zone['key'], zone['label'], zone['more']) for zone in records] == [
         ('measurements', '🌡 測定', 0), ('condition', '🩺 状態', 0)]
     cough = records[1]['items'][0]
@@ -319,6 +320,17 @@ def test_screen_zones_point_at_the_source_in_utf16_offsets():
     assert [item['spans'] for item in records[0]['items']][-1] == []      # a carried line quotes nothing
     # a body that no longer holds the quote at that place gets no highlight
     assert local_chat_view._summary_zones(zones, '別の本文')[1]['items'][0]['spans'] == []
+
+
+def test_screen_preserves_subjects_and_actionable_rows_outside_supporting_details():
+    import local_chat_view
+    frame = _frame(_POST, _BODY)
+    _, zones = post_summary_tiers.render_tiered(frame, clarity=True, concise=True)
+    shown = {zone['key'] for zone in local_chat_view._summary_zones(zones, _BODY) if not zone['supporting']}
+    assert {'medication', 'conditional', 'others', 'hearsay', 'unverified'} <= shown
+    uncertain = _frame({'symptoms': [{'text': '咳', 'subject': 'unknown', 'evidence': '咳がある'}]}, '咳がある。')
+    _, zones = post_summary_tiers.render_tiered(uncertain, clarity=True, concise=True)
+    assert zones and all(not zone['supporting'] for zone in local_chat_view._summary_zones(zones, '咳がある。'))
 
 
 def test_screen_zones_use_the_filtered_point_headline(tmp_path):

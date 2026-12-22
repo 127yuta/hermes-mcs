@@ -832,9 +832,11 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
                 return _concise_lines(lines) if concise else lines, details, ()
             shown_headline = (post_summary_tiers._filtered_point_headline(headline, zones, point_items)
                               if clarity and not has_summary else headline)
+            if concise:
+                urgent = _concise_lines(urgent)
             lead = tuple(post_summary_tiers.TierZone(key, '', tuple(post_summary_tiers.TierItem(line, ()) for line in found))
                          for key, found in (('urgent', urgent), ('headline', shown_headline)) if found)
-            return ((_concise_lines(urgent) if concise else urgent) + tiered_lines), details, lead + zones
+            return urgent + tiered_lines, details, lead + zones
         unsupported = unsupported or any(
             group.key == 'requests' and any(row.state.get('verification') == 'candidate' for row in group.rows)
             for group in frame.groups)

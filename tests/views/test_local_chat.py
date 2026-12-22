@@ -606,6 +606,8 @@ def test_local_summary_flattens_embedded_group_lines(snapshot, monkeypatch):
 
 
 def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(snapshot):
+    import notify_render
+
     row = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]
     assert row["body_text"].endswith("体温は37.1℃。看護師へ連絡。")
     tiered = row["summary_lines"]
@@ -613,9 +615,20 @@ def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(s
     zones = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_zones"]
     assert [(zone["key"], [item["text"] for item in zone["items"]]) for zone in zones] == [
         ("headline", ["自由文概要"]), ("action", ["看護師へ連絡"]), ("measurements", ["体温 37.1℃"])]
-    carried = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]["summary_lines"]
-    assert any("閾値超過の測定値" in line for line in carried)
+    assert [zone["key"] for zone in zones if zone["supporting"]] == ["measurements"]
+    flagged = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]
+    carried = flagged["summary_lines"]
+    assert any("閾値超過: SpO2 85" in line for line in carried)
+    assert not any(zone["supporting"] for zone in flagged["summary_zones"])
     assert not any(line.startswith("バイタル・測定:") for line in carried)
+    view = mcs_view.View(snapshot)
+    try:
+        for message in (row, flagged):
+            block = notify_render._summary_block(view.db, message["message_id"], progress_by_mid={}, label=False,
+                                                 request_first=True, tiered=True, clarity=True, concise=True)
+            assert message["summary_lines"] == block["text"].splitlines()
+    finally:
+        view.close()
 
 
 def test_cursor_binds_query_patient_and_generation(snapshot):

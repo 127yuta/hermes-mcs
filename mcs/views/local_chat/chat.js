@@ -299,21 +299,6 @@ function chatPatientChip(row) {
   return jump;
 }
 
-// An explicit request is tier-1 reading, not one line inside the summary: the action
-// zone's line moves out of the summary box to just under the heading, so it stays visible
-// in every density. Moving (never copying) keeps the original-passage links working.
-function chatHoistRequests(card, content) {
-  const summaryBox = content.querySelector(".post-summary");
-  if (!summaryBox) return;
-  for (const line of summaryBox.querySelectorAll(".zone-act")) {
-    const label = line.querySelector(".zone-label");
-    if (!label || !label.textContent.startsWith("📌")) continue;
-    line.classList.add("chat-request-line");
-    content.querySelector(".post-heading").after(line);
-    if (!summaryBox.querySelector(".zone")) summaryBox.remove();
-    return;
-  }
-}
 // Fold secondary states and follow-up actions, including bookmarks in compact mode, into one
 // disclosure. What decides care — urgency, missing bodies, missing replies, uncertainty —
 // is a warning and never folds; neither does an observed edit or deletion of the post.
@@ -336,7 +321,9 @@ function chatFoldTiers(content, compact = false) {
     footer.remove();
     if (states.children.length) details.append(states);
   }
-  const labels = states.children.length ? ["状態・確認"] : [];
+  const organization = states.querySelector(".post-organization");
+  const labels = states.children.length > (organization ? 1 : 0) ? ["状態・確認"] : [];
+  if (organization) labels.push("所属");
   if (commands) {
     // One direct path to stamps at every density, including replies.
     if (!compact) {
@@ -406,7 +393,7 @@ function chatOriginalDensity(content, cs, key, density) {
 // same section instead of reading it again, and a new snapshot generation reads it afresh.
 function chatInlineReply(reply, root = null, cs = chatColumn("feed")) {
   const density = chatDensity(cs);
-  const card = post(namedPost(reply, root), false, null, {inlineThread: true});
+  const card = post(namedPost(reply, root), false, null, {inlineThread: true, chatCard: true});
   card.className += " chat-inline-reply";
   // A reply opened in the card is saved like any card: a reference to the reply and its post (#1071).
   // The thread's rows name no unit; the post they answer was read in the same room by the same column
@@ -511,12 +498,20 @@ function chatReviewedButton(cs, card) {
 function chatPost(row, cs, {feed = false, cont = false} = {}) {
   const density = chatDensity(cs);
   const inlineThread = !row.parent_id && row.stored_replies > 0;
-  const card = post(row, false, null, {inlineThread});
+  const card = post(row, false, null, {inlineThread, chatCard: true});
   card.dataset.message = `${row.project_id}:${row.message_id}`;
   if (cont) card.classList.add("chat-post-cont");
   if (density !== "standard") card.dataset.density = density;
   const content = card.querySelector(".post-content");
   if (!content) return card;
+  // The sticky day heading already names the date on a chronological column.
+  // The grouped view and inline replies have no such heading.
+  if (!cs.feed || cs.feedView === "time") {
+    const time = content.querySelector(".timestamp");
+    time.title = time.textContent;
+    time.setAttribute("aria-label", time.title);
+    time.textContent = fmt(row.posted_at_ts, {hour: "2-digit", minute: "2-digit"});
+  }
   // A feed reply card leads with its root's opening lines, so a late answer to an old
   // post reads in context without opening the detail. Activating the card's detail
   // button lands on this reply inside the thread.
@@ -551,7 +546,6 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
     const patient = chatPatientChip(row);
     if (patient) content.querySelector(".post-heading").prepend(patient);
   }
-  chatHoistRequests(card, content);
   // A root with stored replies opens them in place; the toggle sits beside the detail link.
   const key = card.dataset.message;
   const replyToggle = inlineThread ? chatInlineToggle(row, cs, key, content) : null;
@@ -1861,13 +1855,14 @@ function settleChatStamp(box, target) {
   if (active === box && target.attempt.state === "confirmed") stampRefreshTargets.set(box, target);
   if (stampRefreshTargets.has(active) && !hasPendingStamps()) pollSnapshotGeneration();
 }
+const CHAT_OPEN_DETAILS = ".post-original[open]:not([data-density-open]), .summary-support[open], .zone-fold[open], .stamp-actors[open]";
 // The reader is into the column's history when any of these hold. An automatic refresh then
 // waits: it would restart the window and search for the post under the reader's eyes.
 function chatReadingHistory() {
   return chatWorkspace.columns.some(key => {
     const cs = chatColumnState.get(key);
     return cs && chatColumnShown(cs) && (cs.postsEl?.scrollTop > 80 || cs.seek || cs.loading || cs.queued ||
-      cs.postsEl?.querySelector(".post-original[open]:not([data-density-open]), .chat-tiers[open], .chat-inline-thread"));
+      cs.postsEl?.querySelector(CHAT_OPEN_DETAILS + ", .chat-tiers[open], .chat-inline-thread"));
   });
 }
 let publishedChatRefreshing = false;
@@ -1890,7 +1885,7 @@ async function refreshPublishedChat() {
     (target ? box.isConnected && document.activeElement === box && hc.user === target.user &&
       hc.stamps === true && stampAttempts.get(box.dataset.stampKey) === target.attempt &&
       box.closest(".chat-col-posts")?.scrollTop === target.top &&
-      !document.querySelector?.(".post-original[open]:not([data-density-open])") :
+      !document.querySelector?.(CHAT_OPEN_DETAILS) :
       !document.activeElement?.closest?.(".chat-col-posts, #patients, input, textarea, select, [contenteditable]") &&
       !chatReadingHistory());
   if (!ready()) return;
