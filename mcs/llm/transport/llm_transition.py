@@ -230,6 +230,8 @@ def _save(record):
     path, row = (_path(), record) if ours else (_beside(), {name: record.get(name) for name in ("group", "unnoted")})
     try:
         safe_io.atomic_write(str(path), lambda stream: json.dump(row, stream), 0o600, makedirs=False)
+        if ours:
+            _beside().unlink(missing_ok=True)       # the record tells more now
     except OSError:
         raise TransitionRefused(RECORD_INVALID) from None
 
@@ -452,7 +454,7 @@ def _release(record, *, relative=False):
 def _unload(service, group):
     """Unload a job whose group the disk names, so that a later run still waits for it to end."""
     with suppress(ValueError, KeyError, TypeError, RecursionError):
-        if json.loads(_read() or "")["group"] == group:
+        if json.loads(_read(_beside()) or _read() or "")["group"] == group:     # the one a later run goes by
             return sw.unload(service, recorded=True)
     return sw.unload(service)
 
@@ -578,10 +580,8 @@ def restore(record):
         if _started_since(record):
             if record["phase"] == "reserved":
                 record["phase"] = "restoring"       # resuming on Qwen stopped the original meanwhile
-            if record["version"] == VERSION:        # the note moves into the record
-                with suppress(TransitionRefused):
-                    _save(record)
-                    _beside().unlink()
+            if record["version"] == VERSION:
+                _note(record)                       # it moves into the record, or stays while the disk is full
         if record["phase"] == "reserved":           # nothing was stopped yet
             _forget(record)
             return {}
