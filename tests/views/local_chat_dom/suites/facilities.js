@@ -862,12 +862,16 @@ async function checkFacilityBoard() {
   // A failed aggregate never turns into zero. Retry that read alone without dropping text or edits.
   {
     const before = sandbox.api;
-    let attempts = 0, directoryReads = 0;
+    const requests = [];
+    let directoryReads = 0, finishPrevious;
+    run('hc.scope = "unit:5"; hc.actor = 1');
     sandbox.api = async (kind, params) => {
       if (kind === "hc/facilities") directoryReads++;
       if (kind !== "facility-board" || params?.facility) return before(kind, params);
-      if (++attempts === 1) throw new Error("合成の失敗");
-      if (attempts === 2) return {items: [null]};
+      requests.push({...params});
+      if (requests.length === 1) throw new Error("合成の失敗");
+      if (requests.length === 2) return {items: [null]};
+      if (requests.length === 3) return new Promise(resolve => {finishPrevious = resolve;});
       return counted;
     };
     await run("showFacilities()"); await tick();
@@ -881,13 +885,22 @@ async function checkFacilityBoard() {
     sandbox.trackEditor(editor, true, "合成の編集");
     run('hc.scope = "mine"');
     await retry.onclick();
-    assert.equal(attempts, 1, "the old directory cannot issue a read under a new scope");
-    run('hc.scope = "all"');
+    assert.deepEqual(requests, [{scope: "unit:5", actor: 1}], "the old directory cannot issue a read under a new scope");
+    run('hc.scope = "unit:5"; hc.actor = 2');
     retry.focus(); await retry.onclick();
+    assert.deepEqual(requests.at(-1), {scope: "unit:5", actor: 2}, "retry uses the current operator");
     assert.equal(problem.querySelector("button"), retry, "an invalid response can be retried");
+    const stale = retry.onclick();
+    assert.equal(typeof finishPrevious, "function");
+    run("hc.actor = 3");
+    finishPrevious({items: [{facility_id: 2, residents: 3, waiting: 99, waiting_people: 1, uncounted: 0}]});
+    await stale;
+    assert.equal(problem.querySelector("button"), retry, "a previous operator's response cannot clear the error");
+    assert.doesNotMatch(content(page), /99件/);
     await retry.onclick();
     assert.equal(directoryReads, 1);
-    assert.equal(attempts, 3);
+    assert.equal(requests.length, 4);
+    assert.deepEqual(requests.at(-1), {scope: "unit:5", actor: 3});
     assert.equal(problem.children.length, 0);
     assert.equal(document.activeElement, page.querySelector(".facility-results").firstElementChild);
     assert.equal(search.value, "見本");
@@ -896,6 +909,7 @@ async function checkFacilityBoard() {
     assert.match(content(page.querySelector(".facility-heading")), /確認項目あり 2人（5件）/);
     sandbox.trackEditor(editor, false);
     sandbox.api = before;
+    run('hc.scope = "all"; hc.actor = 1');
   }
   await run('showFacilities(2, "people")');
   await tick();
