@@ -116,6 +116,7 @@ CORE_UPWARD_IMPORTS = {
     'provider_settings_write': {'cloud_policy'},
     'quarantine_bootstrap': {'release_quarantine'},
     'scheduled_jobs': {'backup_config'},
+    'update_developers': {'homecare_store'},
     'writer_lock': {'environment_diagnostics', 'notify_spool'},
 }
 

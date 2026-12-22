@@ -177,6 +177,7 @@ SHARED_ERROR_CODES = frozenset({
     "prompt_examples_split", "prompt_example_ids", "invalid_address", "not_tailnet",
     "certificate_unavailable", "unavailable_personal_https", "invalid_tunnel", "tunnel_unavailable",
     "staff_id", "worker_start_unverified",
+    "agreed_on_required", "agreed_with_required", "developer_login_invalid",
     "activity_invalid", "der_length", "der_truncated", "device_not_approved", "symlink_rejected", "unknown_device",
     "passkey_busy", "passkey_expired", "passkey_external", "passkey_invalid", "passkey_limit", "passkey_recent_login",
     "passkey_required",

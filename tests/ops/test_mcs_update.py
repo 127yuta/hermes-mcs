@@ -834,7 +834,7 @@ def test_invalid_runtime_mode_is_reported_not_raised(updater, tmp_path, monkeypa
     monkeypatch.setattr(update_discovery, 'current_version', lambda**_lif05_paths: ("v1.0.0", "b" * 40))
     monkeypatch.setattr(updater, "scan_pending_approvals", lambda state: ([], []))
     monkeypatch.setattr(update_cli, 'scan_pending_approvals', updater.scan_pending_approvals)
-    patch_updater(monkeypatch, "_git", lambda args, **kw: subprocess.CompletedProcess(args, 1, "", ""))
+    patch_updater(monkeypatch, "_git", lambda args, *_a, **kw: subprocess.CompletedProcess(args, 1, "", ""))
     notices = []
     monkeypatch.setattr(updater, "_enqueue_notice", lambda text, **kw: notices.append(text) or True)
     monkeypatch.setattr(update_apply, '_enqueue_notice', updater._enqueue_notice)

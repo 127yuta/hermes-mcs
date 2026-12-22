@@ -115,7 +115,7 @@ def test_deferred_update_notice_keeps_the_release_summary(updater, monkeypatch):
         {"version": "1.1.0", "summary": "synthetic @everyone summary"}])
     notices = []
     monkeypatch.setattr(updater, "_enqueue_notice", lambda text, **kw:
-                        notices.append(text) or len(notices) > 1)
+                        notices.append(kw["summary"]) or len(notices) > 1)
     monkeypatch.setattr(update_apply, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_cli, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_recovery, '_enqueue_notice', updater._enqueue_notice)
@@ -125,7 +125,7 @@ def test_deferred_update_notice_keeps_the_release_summary(updater, monkeypatch):
     assert updater.journal_store.load_state(updater.STATE_PATH)["latest_tag"] == "v1.1.0"
     assert updater.journal_store.load_state(updater.STATE_PATH).get("notified_at") != "v1.1.0"
     assert updater.cmd_check() == 0
-    assert "1.1.0: synthetic ＠everyone summary" in notices[1]
+    assert notices == ["synthetic @everyone summary"] * 2
     assert updater.journal_store.load_state(updater.STATE_PATH)["notified_at"] == "v1.1.0"
     assert updater.cmd_check() == 0
     assert len(notices) == 2

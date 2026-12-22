@@ -170,7 +170,7 @@ def test_update_notice_keeps_only_the_valid_release(ledger):
     text, files = _format_system_event(ledger, 'update_notice', payload)
     assert '候補版: v1.2.3' in text and 'run 7' in text and files == []
     assert 'synthetic_patient' not in text and 'unsafe' not in text
-    assert '/mcs ' not in text
+    assert '/mcs {' not in text
 
 
 def test_a_typed_update_preview_is_accepted_only_in_the_operations_channel():

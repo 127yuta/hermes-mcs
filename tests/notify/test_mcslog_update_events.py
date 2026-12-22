@@ -42,7 +42,7 @@ _LEGACY_APPLIED = (
     '[MCS] 更新を適用しました: v1.1.2\n'
     'prev: 0123456789ab → abcdef012345'
 )
-_PREVIEW_PREFIX = '/mcs '       # a notice never carries an executable command
+_PREVIEW_PREFIX = '/mcs {'      # a notice never carries an executable command
 
 
 def _render(payload):

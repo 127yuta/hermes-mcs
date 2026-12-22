@@ -19,6 +19,7 @@ from adapters.slack.actions import Actions as SlackActions
 from adapters.lineworks.actions import Actions as LineWorksActions
 from adapters.lineworks.delivery import Sender as LineWorksSender
 from adapters.discord.standalone import _native_context
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 from ops_testkit import _source
 
 

@@ -259,7 +259,7 @@ def test_daily_check_writes_the_offer_and_turning_it_off_removes_it(updater, tmp
     patch_updater(monkeypatch, "scan_pending_approvals", lambda state: ([], []))
     monkeypatch.setattr(update_cli, "_drug_info_notices", lambda cfg: None)
     notices = []
-    patch_updater(monkeypatch, "_enqueue_notice", lambda text, **kw: notices.append(text) or True)
+    patch_updater(monkeypatch, "_enqueue_notice", lambda text, **kw: notices.append(kw["summary"]) or True)
     monkeypatch.setattr(update_cli, "plan", lambda tag: {
         "route": "reinstall", "blockers": [], "reinstall": ["install_sh_changed"], "restarts": []})
     state = mcs_update.journal_store.default_state()

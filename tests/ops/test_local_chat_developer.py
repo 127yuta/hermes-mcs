@@ -21,7 +21,7 @@ AUTHORITY = f"{HOST}:8443"
 OWNER, DEV = "owner@example.invalid", "dev@example.invalid"
 LOCAL = client.Device(HOST, OWNER, 17, "node-a", ("100.99.7.1", "fd7a:115c:a1e0::1"), 12)
 OWNER_PEER = LOCAL.identify(LOCAL.self_node)
-DEV_PEER = replace(OWNER_PEER, key="synthetic-dev-node", owner="synthetic-dev-owner", login=DEV, personal_owner=False)
+DEV_PEER = replace(OWNER_PEER, key="d" * 64, owner="e" * 64, login=DEV, personal_owner=False)
 
 
 @pytest.fixture

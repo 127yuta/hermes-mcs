@@ -1,5 +1,5 @@
 -- Allow care-board announcements ('system_notice' category) in staff_notifications.
-CREATE TABLE staff_notifications_next (
+CREATE TABLE staff_notifications_v58 (
   notification_id INTEGER PRIMARY KEY,
   recipient_staff_id INTEGER NOT NULL REFERENCES staff(staff_id),
   category TEXT NOT NULL CHECK (category IN (
@@ -26,7 +26,7 @@ CREATE TABLE staff_notifications_next (
   UNIQUE (recipient_staff_id, dedupe_key)
 );
 
-INSERT INTO staff_notifications_next(
+INSERT INTO staff_notifications_v58(
   notification_id, recipient_staff_id, category, severity, title, summary, os_title,
   entity_type, entity_id, patient_id, project_id, mcs_message_id, actor_staff_id,
   dedupe_key, snoozed_until, snooze_alerted_at, created_at, read_at, dismissed_at
@@ -38,7 +38,7 @@ SELECT
 FROM staff_notifications;
 
 DROP TABLE staff_notifications;
-ALTER TABLE staff_notifications_next RENAME TO staff_notifications;
+ALTER TABLE staff_notifications_v58 RENAME TO staff_notifications;
 
 CREATE INDEX staff_notifications_inbox
   ON staff_notifications(recipient_staff_id, dismissed_at, notification_id DESC);
