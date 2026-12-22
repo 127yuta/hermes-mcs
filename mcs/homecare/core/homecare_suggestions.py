@@ -118,9 +118,9 @@ def decide_tx(db, suggestion_id, status, *, expected_version, actor, reason="", 
     row = _row(db, suggestion_id)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
-    if not homecare_states.TRANSITIONS["suggestion"][row["status"]]:
+    if not homecare_states.SUGGESTION[row["status"]]:
         raise Conflict("already_decided")
-    if not homecare_states.allows("suggestion", row["status"], status):
+    if not homecare_states.allows(homecare_states.SUGGESTION, row["status"], status):
         raise records.InvalidFields(["status"])
     if status == "rejected" and reason not in REJECT_REASONS:
         raise records.InvalidFields(["reason"])

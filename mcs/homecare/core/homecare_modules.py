@@ -8,6 +8,7 @@ import re
 import homecare_document_contract as document_contract
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
+import homecare_states
 from homecare_tables import TABLES as CORE_TABLES
 
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
@@ -79,6 +80,8 @@ class Module:
     system_actors: dict[str, SystemActor] = field(default_factory=dict)
     # The module's tables and their schema-contract classification (#935); the lint is in homecare_schema_contract.
     tables: dict[str, Table] = field(default_factory=dict)
+    # The states of the module's records and the changes allowed between them (#934): "<name>.<record>" -> table.
+    transitions: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)
     # The module's system settings (#1017): key -> declaration in the shape homecare_settings documents.
     settings: dict[str, dict] = field(default_factory=dict)
     # Fixed error codes the module's routes raise that the browser may see (#1025). These keep their historical
@@ -102,7 +105,7 @@ class Module:
         declared = (self.qualifications, self.roles, self.visit_kinds, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
-                    self.settings)
+                    self.settings, self.transitions)
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -121,6 +124,8 @@ class Module:
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
                for spec in self.settings.values()):
             raise ValueError(f"{self.name} declares a setting without label, type and default")
+        if not all(homecare_states.well_formed(table) for table in self.transitions.values()):
+            raise ValueError(f"{self.name} declares a malformed state table")
         if any(not rule.startswith(self.name + "_") for rule in self.check_rules):
             raise ValueError(f"{self.name} declares a schedule-check kind outside its namespace")
         if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
@@ -147,7 +152,7 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               unavailable_events=("core.leave", "core.meeting", "core.training", *CONFERENCES),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
                              "core.suggestions": SystemActor("候補の作成", ("suggestion.",))},
-              tables=CORE_TABLES, settings=CORE_SCHEMA)
+              tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA)
 
 
 class Registry:
@@ -176,7 +181,8 @@ class Registry:
         self.manual_destinations = {kind for module in self.bundled for kind in module.manual_destinations}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
-                     "event_kinds", "meeting_kinds", "system_actors", "check_rules"):
+                     "event_kinds", "meeting_kinds", "system_actors", "check_rules",
+                     "transitions"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
         # Stage 1 of #1019: an enabled module's importers run through its api, and only one may be enabled.
         if any(module.importers and not callable(getattr(module.api, "run_importer", None)) for module in self.modules):

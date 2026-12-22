@@ -1,15 +1,23 @@
-"""在宅ケアの記録の状態と、許す遷移の一覧（#934）。
+"""在宅ケアの記録の状態遷移（#934）。遷移表の形と判定、共通部分が持つ記録の表。
 
-状態を変える処理はここに尋ねる。何を理由にどのエラーを返すかは、各処理が決める。
+職種モジュールの記録の表は、そのモジュールが ``Module.transitions`` で宣言する。状態を変える処理は
+``allows`` に尋ねる。何を理由にどのエラーを返すかは、各処理が決める。
 """
 
-TRANSITIONS = {
-    "suggestion": {"pending": frozenset({"adopted", "rejected"}), "adopted": frozenset(), "rejected": frozenset()},
-    # 状態の列は持たず、voided_at が空なら effective。取消は戻せる。
-    "prescription": {"effective": frozenset({"voided"}), "voided": frozenset({"effective"})},
-}
+# 訪問はどの状態からも変えられる: 実施・中止の取消し（予定へ戻す）、実施した訪問の中止、中止した訪問の実施。
+# ここを狭めるときは、まとめ操作の取消し（homecare_visit_batches.revert）が元の状態へ戻せるかを先に決める。
+VISIT = {"planned": frozenset({"done", "cancelled"}), "done": frozenset({"planned", "cancelled"}),
+         "cancelled": frozenset({"planned", "done"})}
+SUGGESTION = {"pending": frozenset({"adopted", "rejected"}), "adopted": frozenset(), "rejected": frozenset()}
+CORE = {"core.visit": VISIT, "core.suggestion": SUGGESTION}
 
 
-def allows(entity, current, target) -> bool:
-    """``current`` から ``target`` へ変えてよいか。知らない状態からはどこへも変えない。"""
-    return target in TRANSITIONS[entity].get(current, ())
+def well_formed(table) -> bool:
+    """遷移表の形: 状態 -> 変えてよい先の集合。先もすべて表にある状態で、自分自身は含まない。"""
+    return bool(table) and all(isinstance(targets, frozenset) and targets <= set(table) - {state}
+                               for state, targets in table.items())
+
+
+def allows(table, current, target) -> bool:
+    """``table`` で ``current`` から ``target`` へ変えてよいか。知らない状態からはどこへも変えない。"""
+    return target in table.get(current, ())

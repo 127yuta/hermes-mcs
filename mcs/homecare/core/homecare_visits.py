@@ -9,6 +9,7 @@ from homecare_records import (InvalidFields, calendar_date, clock_minutes, clock
                               require_write_target, text_field, unknown_fields)
 from site_time import JST
 from homecare_auth import require_level
+import homecare_states
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
 
@@ -16,7 +17,7 @@ from mcs_util import positive
 ACTUAL_FIELDS = ("actual_start_time", "actual_end_time", "actual_end_next_day")
 FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id",
           "planned_minutes", "time_confirmed", *ACTUAL_FIELDS)
-STATUSES = ("planned", "done", "cancelled")
+STATUSES = tuple(homecare_states.VISIT)
 # A <module>.task.* appointment uses the same scheduling, scope, history and undo as a visit.
 # Keep these errands out of care follow-up and clinical counts, including when a module is disabled.
 CARE_VISITS = "(SELECT * FROM visits WHERE kind NOT GLOB '*.task.*')"
@@ -233,6 +234,9 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     if "time_confirmed" not in values and any(before[k] != merged[k] for k in ("visit_date", "start_time")):
         merged["time_confirmed"] = 0
     row = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values)
+    if row["status"] != before["status"] and not homecare_states.allows(
+            homecare_states.VISIT, before["status"], row["status"]):
+        raise InvalidFields(["status"])
     _require_clinical(db, registry, row, actor, before)
     # A payment already on file remains bound to its visit even if the editor was disabled.
     for module in registry.bundled:
