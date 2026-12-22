@@ -19,6 +19,7 @@ from mcs_util import positive
 
 _CALCULATIONS = threading.BoundedSemaphore(1)
 _WAIT_SECONDS = 5
+_CONFIRM_SECONDS = 300  # the least time a same-day proposal leaves to check it before its departure
 _FIELDS = {"mode", "order", "version", "travel_minutes", "depart_time", "return_by", "break_start", "break_end",
            "lunch_return", "hold", "map_version"}
 _LOCATION_REASONS = {"missing_address", "missing", "stale", "unconnected"}
@@ -202,10 +203,13 @@ def _controls(data, settings, options):
     work = data["work"]
     begin, end = _seconds(work["start_time"]), _seconds(work["end_time"])
     start = _timing(options.get("depart_time"), max(getattr(settings, "depart", begin), begin))
-    if draft:
-        start = max(start, draft["cutoff"])
-        if "depart_time" not in options and start == draft["cutoff"]:
-            start = min((start + 299) // 300 * 300, end - 60) if start < end else start
+    if draft and draft["cutoff"]:
+        # A departure already past, or an open one about to pass, leaves time to check the proposal first.
+        # A later one is kept, so confirming with the proposed departure plans the same day until it passes.
+        cutoff = draft["cutoff"]
+        soonest = cutoff + _CONFIRM_SECONDS
+        if start < (soonest if options.get("depart_time") is None else cutoff):
+            start = max(cutoff, min((soonest + 299) // 300 * 300, end - 60))
     close = _timing(options.get("return_by"), end)
     if not begin <= start < close <= end:
         raise ValueError("bad_request")

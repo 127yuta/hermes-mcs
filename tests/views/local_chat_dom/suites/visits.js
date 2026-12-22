@@ -1502,6 +1502,11 @@ async function checkSuggestionKeepsInputsWhileAway() {
       decide(approved);
       await sent;
       assert.equal(requests.some(([op]) => op === "route.apply"), approved);
+      if (approved) {
+        const [asked, applied] = ["route.suggest", "route.apply"].map(name => requests.findLast(([op]) => op === name)[1]);
+        assert.deepEqual({...applied.options}, {...asked.options, depart_time: plan.departure},
+          "the proposal is confirmed with the departure it showed");
+      }
       if (!approved) assert.equal(panel.querySelector(".suggest-confirm"), null);
     }
     assert.equal(moved, 1);
