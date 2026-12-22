@@ -148,6 +148,8 @@ def test_everyone_learns_of_a_planned_update_and_of_its_withdrawal(db, data, mon
     assert _titles(db, member) == ["v1.6.0 への更新を予定しています"]
     [item] = local_chat_news.items(data, now=NOW)["items"]
     assert when in item["summary"]
+    if start == "now":
+        assert item["summary"].startswith("まもなく、")
     _approve(data, "cancelled", monkeypatch, start)
     kinds = [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]]
     assert kinds == (["cancelled"] if start == "morning" else [])
@@ -210,6 +212,18 @@ def test_everyone_learns_that_a_removed_developers_planned_update_is_off(db, dat
     _approve(data, "developer_not_registered", monkeypatch)
     local_chat_news.sync(db, _server(data), now=NOW)
     assert _titles(db, member) == ["v1.6.0 への更新の予定を取り消しました"]
+
+
+@pytest.mark.parametrize("reason", ["developer_not_registered", "developer_not_registered restart:x", "update_disabled"])
+def test_withdrawal_at_the_last_check_still_reaches_everyone(db, data, monkeypatch, reason):
+    admin, member, _other, _patient = _setup_tenant(db)
+    _journal(data, attempts={"v1.6.0": {"result": "failed", "at": NOW, "detail": reason}})
+    monkeypatch.setattr(update_reservation, "read", lambda *_a, **_k: {
+        "tag": "v1.6.0", "status": "failed", "detail": reason, "start": "morning", "at": NOW - 5, "undo": False})
+    local_chat_news.sync(db, _server(data), now=NOW)
+    withdrawn = "v1.6.0 への更新の予定を取り消しました"
+    assert _titles(db, member) == [withdrawn]
+    assert _titles(db, admin) == sorted([withdrawn, "v1.6.0 への更新を行えませんでした"])
 
 
 def test_a_later_success_replaces_the_failure_of_the_same_version(data):

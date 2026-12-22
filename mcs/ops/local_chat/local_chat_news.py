@@ -44,7 +44,7 @@ KINDS = {
     "available": Kind("新しい版", "planned", "新しい版 {tag} があります",
                       "変更点と更新前の確認事項を読んでください。まだ更新していません。", everyone=False),
     "scheduled": Kind("予定", "planned", "{tag} への更新を予定しています",
-                      "{when}に、ケアボードが数分間使えなくなります。予定が変わったときは、もう一度お知らせします。",
+                      "{when}、ケアボードが数分間使えなくなります。予定が変わったときは、もう一度お知らせします。",
                       everyone=True),
     "cancelled": Kind("取り消し", "", "{tag} への更新の予定を取り消しました",
                       "いまの版をそのまま使えます。", everyone=True),
@@ -85,15 +85,16 @@ def _planned(data_dir, state, now) -> list[dict]:
             return [_item("undo_failed", row["tag"], row["at"])] if row["status"] in UNDO_FAILED else []
         if row and row["status"] in update_reservation.UNFINISHED:
             begin = datetime.fromtimestamp(row["not_before"], timezone(timedelta(hours=9)))
-            when = "まもなく" if row["start"] == update_reservation.NOW else f"{begin.month}月{begin.day}日の朝5時から7時の間"
+            when = "まもなく" if row["start"] == update_reservation.NOW else f"{begin.month}月{begin.day}日の朝5時から7時の間に"
             return [_item("scheduled", row["tag"], row["at"], when=when)]
         # Everyone was told of a morning plan, so its end is told too. A removed developer's approval is withdrawn.
         if row and row["start"] == update_reservation.MORNING:
-            if row["status"] in ("cancelled", update_developers.NOT_REGISTERED):
+            # A withdrawal at the last check is recorded as the reason for a failed start.
+            reason = str(row.get("detail")).partition(" ")[0] if row["status"] == "failed" else row["status"]
+            if reason in ("cancelled", update_developers.NOT_REGISTERED, "update_disabled"):
                 return [_item("cancelled", row["tag"], row["at"])]
             # The window may also close while the updater prepares; the event is its end, not the approval.
-            late = row["status"] == "failed" and str(row.get("detail")).startswith("reservation_expired")
-            if late or row["status"] == "expired":
+            if reason in ("reservation_expired", "expired"):
                 return [_item("missed", row["tag"], row["not_after"])]
     return []
 
