@@ -305,6 +305,9 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual(answer, page)
         for target in (125, 126, 999):
             self.assertEqual(read(focus=target), {**page, "focused": None})
+            # 125 and 126 are on the first page already; 999 was never shown and must not be named.
+            self.assertEqual(server.read_subject("patients", f"focus={target}", read(focus=target))[0],
+                             None if target == 999 else target)
         restricted = read(set(range(2, 127)), focus=2)
         self.assertEqual(restricted["focused"]["project_id"], 2)
         self.assertNotIn("project_ids", restricted["focused"])

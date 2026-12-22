@@ -608,7 +608,9 @@ def read_subject(route, query, result=None):
             rows.append(result["focused"])
         projects = [pid for row in rows for pid in row.get("project_ids", [row["project_id"]]) if pid is not None]
         focus = params.get("focus", [""])[0]   # digits, as response() already required
-        return int(focus) if result and focus else None, list(dict.fromkeys(projects)), searched
+        target = int(focus) if focus else None
+        # A room the answer does not hold was not shown, so the record must not name it.
+        return target if target in projects else None, list(dict.fromkeys(projects)), searched
     if route == "item":
         project = (result or {}).get("project_id") or (result or {}).get("item", {}).get("project_id")
         return project, [] if project is None else [project], searched

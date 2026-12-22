@@ -21,6 +21,12 @@ import mcs_compliance
     ("homecare.patients", "status=yamada_hanako&unread=yamada", "scope=all"),
     ("homecare.pharmacy.cooperation.events.unlinked", "offset=50", "scope=all;next_page"),
     ("requests_all", "status=active&assignee=sato", "scope=all;status=active;assignee"),
+    # Arguments the read ignores, or values it does not check, never reach the record.
+    ("homecare.link_candidates", "scope=facility:3&unread=1&station=x&cursor=1", "scope=all"),
+    ("requests_all", "scope=mine&unread=1&before=2&mine=1", "scope=all;mine"),
+    ("board", "scope=yamada_hanako&cursor=1", "scope=other"),
+    ("homecare.suggestions", "scope=home&kind=yamada_hanako&before=5", "scope=home;kind;next_page"),
+    ("homecare.patients", "link=unlinked&scope=unit:2", "scope=unit:2;link=unlinked"),
 ])
 def test_a_cross_patient_screen_leaves_its_range_and_count(kind, query, channel):
     assert access.fields(kind, query, None, [4, 9, 4]) == {"project_id": None, "shown": 2, "channel": channel}
