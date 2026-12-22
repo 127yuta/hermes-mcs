@@ -140,6 +140,9 @@ def test_collect_shape_flows_through_text_and_json(monkeypatch):
         "recorded": True, "source": "ci/pytest_durations.linux.json", "files": 2, "total_seconds": 5.0,
         "unrecorded_files": 1, "top": [{"file": "tests/a/test_a.py", "seconds": 5.0}]})
     monkeypatch.setattr(baseline, "largest_files", lambda top, rel_paths=None: [{"file": "mcs/big.py", "lines": 100}])
+    monkeypatch.setattr(baseline, "test_hotspots", lambda top, files=None: {
+        "recorded": True, "days": 30, "min_lines": 1000, "large_files": 1,
+        "top": [{"file": "tests/a/test_hot.py", "lines": 1200, "authors": 3, "commits": 4, "score": 14400}]})
     monkeypatch.setattr(baseline, "checks", lambda: {"ruff": {"result": "pass", "detail": "", "version": "ruff 0.17.6 (uv offline)"}})
     report = baseline.collect(20, True)
     assert report["tests"]["module_marked_files"] == 1
@@ -150,8 +153,29 @@ def test_collect_shape_flows_through_text_and_json(monkeypatch):
     text = out.getvalue()
     assert "total 3" in text and "items 9" in text and "mcs/big.py" in text
     assert "pytestmark files 1" in text and "unrecorded test files 1" in text
+    assert "14400  1200 x 3 x 4  tests/a/test_hot.py" in text
     assert "ruff: pass [ruff 0.17.6 (uv offline)]" in text
     json.dumps(report)  # the same shape must stay JSON-serialisable for --json
+
+
+def test_hotspots_rank_large_test_files_by_lines_authors_and_commits(monkeypatch, tmp_path):
+    monkeypatch.setattr(baseline, "ROOT", tmp_path)
+    files = []
+    for name, lines in (("test_quiet.py", 3000), ("test_busy.py", 1000), ("test_small.py", 999),
+                        ("synthetic_generator.py", 5000)):
+        path = tmp_path / "tests" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("x\n" * lines, encoding="utf-8")
+        files.append(path)
+    log = ("\0one\n\ntests/test_busy.py\ntests/test_small.py\n"
+           "\0two\n\ntests/test_busy.py\ntests/test_gone.py\n\0one\n\ntests/test_quiet.py\n")
+    found = baseline.test_hotspots(20, files, log)
+    assert found["large_files"] == 2
+    assert [(row["file"], row["score"]) for row in found["top"]] == [
+        ("tests/test_busy.py", 1000 * 2 * 2), ("tests/test_quiet.py", 3000)]
+    assert baseline.test_hotspots(1, files, log)["top"] == found["top"][:1]
+    # a tree without history still lists its large files
+    assert [row["score"] for row in baseline.test_hotspots(20, files, "")["top"]] == [0, 0]
 
 
 def test_lint_config_is_parsed_from_the_makefile():

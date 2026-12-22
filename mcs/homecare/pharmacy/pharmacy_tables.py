@@ -57,3 +57,33 @@ TABLES = {
     "pharmacy_episode_events": Table(APPEND_ONLY),
     "pharmacy_work_items": Table(MUTABLE_ROOT, audit="audited as pharmacy.work_item.*"),
 }
+
+# The module's part of the backup inventory: table -> the pharmacy migration that introduced it.
+# homecare_backup_tables explains what listing a table here means.
+BACKUP_TABLES = {
+    "pharmacy_prescriptions": 1,
+    "pharmacy_prescription_lines": 1,
+    "pharmacy_prescription_prep_groups": 20,
+    "pharmacy_prescription_prep_members": 20,
+    "pharmacy_prescription_mixes": 20,
+    "pharmacy_adopted_drugs": 21,
+    "pharmacy_supply_adjustments": 22,
+    "pharmacy_visit_episodes": 24,
+    "pharmacy_episode_events": 24,
+    "pharmacy_work_items": 24,
+    "pharmacy_usage_presets": 25,
+}
+
+# Not counted: the inventory was fixed before these were considered for it, and adding one changes the
+# saved format. A new table goes here or into BACKUP_TABLES; the tests refuse one that is in neither.
+# Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
+# table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
+BACKUP_UNCOUNTED = frozenset({
+    "pharmacy_building_confirmations", "pharmacy_care_plan_revisions", "pharmacy_care_plans",
+    "pharmacy_care_reviews", "pharmacy_cooperation_cases", "pharmacy_cooperation_direct_contacts",
+    "pharmacy_cooperation_enrollments", "pharmacy_cooperation_events", "pharmacy_cooperation_import_state",
+    "pharmacy_cooperation_incidents", "pharmacy_cooperation_patient_profiles",
+    "pharmacy_cooperation_pending_messages", "pharmacy_count_exceptions", "pharmacy_patient_coverages",
+    "pharmacy_reports", "pharmacy_rx_sources", "pharmacy_visit_record_revisions", "pharmacy_visit_records",
+    "pharmacy_visit_tasks",
+})
