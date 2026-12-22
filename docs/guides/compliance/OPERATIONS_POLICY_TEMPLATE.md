@@ -96,8 +96,8 @@ hermes-mcs（以下「本システム」）で保存・整理・通知するに�
 "$PY" mcs/ops/mcs_compliance.py log-review record --by "【氏名・役職】" --reason "【確認の結果】" --confirm-human
 ```
 
-結果はログごとに表示される。`ok` が `true` のログだけ、`records`・`head`・`unchained` を、次回の照合に使う値として端末の外の点検記録に書く。
-`ok` が `false` のログは、表示された値を次回の照合に使わず、前回の値を残したまま原因を確かめる。
+結果はログごとに表示される。先の `verify` が成功し、この表示でも `ok` が `true` のログだけ、`records`・`head`・`unchained` を、
+次回の照合に使う値として端末の外の点検記録に書く。どちらかが失敗したログは、表示された値を次回の照合に使わず、前回の値を残したまま原因を確かめる。
 上の `verify` の後に閲覧や出力があれば `records` と `head` は変わるため、`verify` の値と同じでなくてよい。
 
 `many_patients`・`denied`・`off_hours` の印がある利用者は、業務上の理由を確認する。
