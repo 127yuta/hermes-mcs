@@ -258,6 +258,15 @@ def condition_of(case):
     return "long" if len(case["body"]) > extract_llm._CHUNK_SIZE else "short"
 
 
+def planned_conditions(suite):
+    """The same order for sending, accounting for lost answers and checking the stored results."""
+    groups = {name: [] for name in llm_runs.CONDITIONS}
+    for item in absolute.plan(suite):
+        name = condition_of(suite.cases[item["corpus"], item["case_id"]])
+        groups[name].append(dict(item, condition=name))
+    return groups
+
+
 def measured(given, calls, seconds, *, condition, order, repetition, phase, began):
     """The numbers of one attempt (contract item 7), each with a value or the reason it has none."""
     answered = [call for call in calls if call["status"] == 200]
@@ -324,23 +333,22 @@ def match():
 class Series:
     def __init__(self, run, order, suite):
         self.run, self.order, self.suite = run, order, suite
-        owed = [dict(item, condition=condition_of(suite.cases[item["corpus"], item["case_id"]]))
-                for item in absolute.plan(suite)]
-        self.owed = {name: [item for item in owed if item["condition"] == name] for name in llm_runs.CONDITIONS}
+        self.owed = planned_conditions(suite)
+        planned = sum(map(len, self.owed.values()))
         self.began = time.monotonic()
         self.deadline = self.began + LIMIT_S - RESTORE_S
         self.record = None
         self.monitor = Monitor(lambda: llm_runs.cancelled(run), self.deadline)
         self.state = llm_runs.read_state(run)
-        self.state.update(candidates=len(order), planned=len(owed) * len(order), machine=llm_runs.machine())
+        self.state.update(candidates=len(order), planned=planned * len(order), machine=llm_runs.machine())
         self.rows = [{
             "candidate": item.public(), "identity": item.identity, "weights_identity": item.weights_identity,
             "engine_build": item.engine_build, "config_sha256": item.config_sha256,
             "quantization": item.quantization or missing("not_declared"),
             "speculative": {"draft_file": any(role == "draft" for role, _path, _value in item.files)},
-            "started_by_run": bool(index), "status": "not_started", "reasons": [], "planned": len(owed),
+            "started_by_run": bool(index), "status": "not_started", "reasons": [], "planned": planned,
             "conditions": {name: {"planned": len(rows), "attempted": 0} for name, rows in self.owed.items()},
-            "counts": dict.fromkeys(llm_runs.COUNTS, 0) | {"not_run": len(owed)},
+            "counts": dict.fromkeys(llm_runs.COUNTS, 0) | {"not_run": planned},
             "context": {"declared": item.context or missing("not_declared"), "observed": missing("not_started")},
             "structured_output": {"declared": item.structured_output or missing("not_declared"),
                                   "observed": missing("not_started")},

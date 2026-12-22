@@ -257,16 +257,13 @@ def exclusive(sw, *, recovering=False):
             yield
 
 
-def unsaved(suite, state, position, parts):
+def unsaved(schedule, state, position, parts):
     """The attempts of a model that the progress counts and no file holds: the process ended before it stored
     their condition. They were sent in the order of the plan."""
-    import extract_bench_absolute
-    import local_backend_run
     if position != state["position"] or state["condition"] is None or parts[state["condition"]] is not None:
         return []
-    keys = [(item["corpus"], item["case_id"], item["repetition"]) for item in extract_bench_absolute.plan(suite)]
-    return [key for key in keys if local_backend_run.condition_of(suite.cases[key[:2]]) == state["condition"]
-            ][:state["condition_done"]]
+    return [(item["corpus"], item["case_id"], item["repetition"])
+            for item in schedule[state["condition"]][:state["condition_done"]]]
 
 
 def publish_run(run):
@@ -290,6 +287,7 @@ def publish_run(run):
             if report is None:
                 formal = (state["phase"], state["outcome"], state["restored"]) == ("finished", "completed", True)
                 suite, match = extract_bench_absolute.load_suite(), local_backend_run.match()
+                schedule = local_backend_run.planned_conditions(suite)
                 models, restored, complete = [], None, True
                 for position, listed in enumerate(plan["plan"]["order"]):
                     row = llm_runs.read_result(run, position, "candidate")
@@ -298,8 +296,8 @@ def publish_run(run):
                     # The progress adds up all models; the later ones were not measured when answers are lost.
                     ended = results.remaining_counts(state.get("counts"), [model["public"]["counts"] for model in models])
                     models.append(results.judge(suite, match, position, listed, row, parts,
-                                                unsaved(suite, state, position, parts), ended))
-                    if formal and not results.complete(listed, row, parts, models[-1]):
+                                                unsaved(schedule, state, position, parts), ended))
+                    if formal and not results.complete(listed, row, parts, models[-1], schedule):
                         complete = False
                 if any("scoring_differs" in model["public"]["reasons"] for model in models):
                     raise llm_runs.RunRefused("llm_run_scoring_changed")

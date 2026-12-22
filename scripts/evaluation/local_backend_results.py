@@ -276,20 +276,46 @@ def judge(suite, match, position, listed, row, parts, lost=(), ended=None):
     return {"public": public, "records": records, "judged": report is not None}
 
 
-def complete(listed, row, parts, model):
+def _same_count(value, expected):
+    return type(value) is int and value == expected
+
+
+def _matches_schedule(row, parts, schedule):
+    """A capability failure may end the series early, but may not skip or reorder attempts."""
+    order = 0
+    for name, planned in schedule.items():
+        part, summary = parts[name], row["conditions"][name]
+        attempts = part["attempts"] if part is not None else []
+        if (not _same_count(summary["planned"], len(planned)) or not _same_count(summary["attempted"], len(attempts))
+                or len(attempts) > len(planned)):
+            return False
+        if part is not None and (part["condition"] != name or not _same_count(part["planned"], len(planned))):
+            return False
+        for item, stored in zip(planned, attempts, strict=False):
+            attempt, measure = stored["attempt"], stored["measure"]
+            if (any(attempt[key] != item[key] for key in ("corpus", "case_id", "repetition"))
+                    or measure["condition"] != name or not _same_count(measure["order"], order)
+                    or not _same_count(measure["repeat"], item["repetition"])
+                    or measure["phase"] != ("first" if item["repetition"] == 1 else "repeat")):
+                return False
+            order += 1
+        if len(attempts) < len(planned) and order != row["planned"] - row["counts"]["not_run"]:
+            return False
+    return True
+
+
+def complete(listed, row, parts, model, schedule):
     """A finished run must account for every file the candidate recorded, including early capability failures."""
     public = model["public"]
     if (not row or not model["judged"] or not public["identity"] or public["status"] not in ("measured", "failed")
             or public["candidate"] != listed["candidate"] or public["key"] != listed["key"]
             or llm_candidates.candidate_id(public["key"], public["slot"], public["identity"]) != listed["candidate"]):
         return False
-    for name, part in parts.items():
-        expected = row["conditions"][name]["attempted"]
-        if expected != (len(part["attempts"]) if part else 0) or part and part.get("condition") != name:
-            return False
     counts = public["counts"]
-    return (counts["planned"] == row["planned"] and (not counts["not_run"] or public["status"] == "failed")
-            and not counts["lost"] and all(counts[key] == row["counts"][key] for key in llm_runs.COUNTS))
+    return (_same_count(row["planned"], counts["planned"])
+            and (not counts["not_run"] or public["status"] == "failed") and not counts["lost"]
+            and all(_same_count(row["counts"][key], counts[key]) for key in llm_runs.COUNTS)
+            and _matches_schedule(row, parts, schedule))
 
 
 # ---- models against the current one ----

@@ -658,14 +658,18 @@ def test_a_declared_capability_failure_is_still_accounted_for(mac, engine, comma
     assert report["models"][1]["counts"]["not_run"] == 3
 
 
-@pytest.mark.parametrize("damage", ["answers_gone", "summary_gone", "incomplete", "other_model", "unexpected_identity"])
+@pytest.mark.parametrize("damage", [
+    "answers_gone", "summary_gone", "incomplete", "other_model", "unexpected_identity",
+    "reordered", "condition", "phase", "order", "repeat", "planned", "attempted", "not_run",
+])
 def test_a_damaged_measurement_keeps_the_previous_result_and_the_remaining_answers(mac, engine, command, damage):
     first = runs.planned(mac, "Q", "a")
     assert command(first)[0] == 0
     run = again(mac)
     runs.runner.run(run, suite=kit.absolute.load_suite())
     folder = llm_runs.folder(run) / "results/1"
-    path = folder / ("short.json" if damage in ("answers_gone", "incomplete") else "candidate.json")
+    in_part = damage in ("answers_gone", "incomplete", "reordered", "condition", "phase", "order", "repeat", "planned")
+    path = folder / ("short.json" if in_part else "candidate.json")
     kept = path.read_bytes()
     if damage.endswith("_gone"):
         path.unlink()
@@ -673,6 +677,17 @@ def test_a_damaged_measurement_keeps_the_previous_result_and_the_remaining_answe
         data = json.loads(kept)
         if damage == "incomplete":
             data["attempts"].pop()
+        elif damage == "reordered":
+            data["attempts"].reverse()
+        elif damage in ("condition", "phase", "order", "repeat"):
+            data["attempts"][0]["measure"][damage] = {
+                "condition": "long", "phase": "repeat", "order": False, "repeat": True}[damage]
+        elif damage == "planned":
+            data["planned"] += 1
+        elif damage == "attempted":
+            data["conditions"]["long"]["attempted"] = False
+        elif damage == "not_run":
+            data["counts"]["not_run"] = False
         elif damage == "unexpected_identity":
             data["identity"] = "a" * 64
         else:
