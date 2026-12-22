@@ -145,6 +145,11 @@ def returned_at(attempt):
     return attempt.get("at") if attempt.get("result") == "rolled_back" else attempt.get("returned_at")
 
 
+def went_back(state, tag) -> bool:
+    """Whether a rollback has left this version, so offering it again needs a warning."""
+    return returned_at((state.get("attempts") or {}).get(tag)) is not None
+
+
 def _returns(state) -> list:
     """When each version was last left by a rollback, over every way to roll back."""
     return [returned_at(attempt) for attempt in (state.get("attempts") or {}).values()
@@ -209,4 +214,4 @@ def approved(path, command_id) -> dict:
 
 
 __all__ = ["CANCEL", "MORNING", "NOW", "SCHEDULE", "UNDO", "UNFINISHED", "approved", "cancelled", "error", "latest",
-           "launches_updater", "read", "receipt_error", "refusal", "returned_at", "returned_since", "undone_from", "window"]
+           "launches_updater", "read", "receipt_error", "refusal", "returned_at", "returned_since", "undone_from", "went_back", "window"]

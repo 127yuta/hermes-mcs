@@ -1463,7 +1463,7 @@ async function checkSuggestionKeepsInputsWhileAway() {
   let answerPlan = null, moved = 0;
   const plan = {date, staff_id: 2, mode: "estimate", placed: 1, stops: [], choices: [{id: 12, ...row, service_seconds: 1200}],
     changes: [{...row, before: "10:00", after: "10:30", assigned: true}], unscheduled: [], unlocated: [], excluded: [],
-    map: {items: []}, can_apply: true, review: "r1", departure: "09:00", return_at: "12:00"};
+    map: {items: []}, can_apply: true, review: "r1", as_of: "08:50", departure: "09:00", return_at: "12:00"};
   await withRoutePanel(date, {
     "route.candidates": params => ({date: params.date, staff_id: 2, activities: ["pharmacy.task.collection"], history: [],
       commitments: [], items: [], missing: [], unassigned: [row]}),
@@ -1528,6 +1528,7 @@ async function checkSuggestionKeepsInputsWhileAway() {
         const [asked, applied] = ["route.suggest", "route.apply"].map(name => requests.findLast(([op]) => op === name)[1]);
         assert.deepEqual({...applied.options}, {...asked.options, depart_time: plan.departure},
           "the proposal is confirmed with the departure it showed");
+        assert.equal(applied.as_of, plan.as_of, "and with the time it was made");
       }
       if (!approved) assert.equal(panel.querySelector(".suggest-confirm"), null);
     }

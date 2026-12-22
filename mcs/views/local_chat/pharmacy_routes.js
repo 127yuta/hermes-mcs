@@ -184,8 +184,9 @@ function routeConfirmation(plan, request, substitute, reload) {
   const actions = recordActions("訪問予定に反映", reload);
   const omitted = excluded.length ? "今回追加しない候補 " + excluded.length + "件" : "";
   const review = () => ({
-    // The proposal's own departure: the clock moves on while the change is being checked.
-    op: "route.apply", body: {...request, options: {...request.options, depart_time: plan.departure}, confirmed: true, review: plan.review},
+    // The proposal's own time and departure: the clock moves on while the change is being checked.
+    op: "route.apply", body: {...request, options: {...request.options, depart_time: plan.departure}, confirmed: true,
+      review: plan.review, as_of: plan.as_of},
     verify: data => data.ok === true && data.count === count && Number.isSafeInteger(data.batch_id),
     review: {
       title: "訪問予定に" + count + "件の変更を反映しますか",

@@ -332,6 +332,17 @@ def test_a_window_that_passed_unused_is_recorded_and_announced(world, monkeypatc
     assert len(notices) == 1 and "v1.1.0" in notices[0]
 
 
+def test_a_window_that_passed_after_the_version_was_applied_is_no_failure(world, monkeypatch):
+    repo, _picked, notices, journal = world
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    patch_updater(monkeypatch, "scan_pending_approvals", lambda _state: ([], [("reserved", "expired")]))
+    monkeypatch.setattr(update_cli.update_reservation, "approved", lambda *_a: {"tag": "v1.1.0", "target_sha": head})
+    assert mcs_update.cmd_check() == 0
+    state = journal()
+    assert state["executed"]["reserved"]["result"] == "already_applied"
+    assert not state["attempts"] and notices == []
+
+
 def _undo(**fields):
     return {**_schedule(), "cmd": reservation.UNDO, "reason": "合成の理由", **fields}
 

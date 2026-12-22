@@ -405,6 +405,46 @@ def test_a_generation_only_replay_redoes_the_recent_replies_and_keeps_the_older_
     assert _job(store)["state"] == "done"
 
 
+@pytest.mark.parametrize("redone_before", [True, False])
+def test_returning_to_an_earlier_model_keeps_the_older_parents_summary(store, monkeypatch, redone_before):
+    """Model A -> B -> A: re-binding the waiting job redoes what the bulk pass would, not the older parent."""
+    import semantic_transport
+    from semantic_testkit import _FakeJev, _llm
+    model, calls = ["synthetic-a"], []
+    monkeypatch.setattr(semantic_transport, "llm_conf",
+                        lambda cfg=None: ("http://127.0.0.1:9/v1/chat/completions", model[0]))
+
+    def llm(prompt, *args, **kwargs):
+        calls.append(prompt)
+        return _llm(prompt)
+
+    def drained():
+        import time
+        for _ in range(3):
+            drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300, jev_client=_FakeJev(), llm_fn=llm)
+        assert _job(store)["state"] == "done"
+
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _thread_with_an_older_parent(store, cfg)
+    parent_pair = _pair_rows(store, 1)
+    _bump_with_a_two_hour_window(monkeypatch)
+    _settle(store, cfg)
+    if redone_before:
+        drained()
+        calls.clear()
+    model[0] = "synthetic-b"
+    _settle(store, cfg)
+    assert _job(store)["state"] == "pending" and json.loads(_job(store)["payload"])["summary_redo_targets"] == [1, 2, 3]
+    model[0] = "synthetic-a"
+    if not redone_before:
+        _settle(store, cfg)     # the bulk pass meets the waiting job first
+    drained()
+    assert json.loads(_job(store)["payload"])["summary_redo_targets"] == [2, 3]
+    assert _pair_rows(store, 1) == parent_pair
+    assert bool(calls) is not redone_before
+
+
 def test_a_skipped_parent_whose_receipt_no_longer_verifies_is_regenerated(store, monkeypatch):
     """#1246: a recorded skip alone cannot authorize keeping the pair."""
     cfg = _cfg(loop_mode="off")
