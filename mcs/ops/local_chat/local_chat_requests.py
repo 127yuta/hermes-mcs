@@ -2,6 +2,7 @@
 import sqlite3
 from urllib.parse import parse_qs
 
+import local_chat_access
 import local_chat_homecare
 import mcs_requests
 import patient_channels
@@ -546,7 +547,8 @@ def read_all(handler, query):
         handler._error(503, "snapshot_unavailable")
         return
     patients = list(dict.fromkeys(row["project_id"] for row in items))
-    if not handler._audit("view", "requests_all", project_id=None, patients=patients, outcome="ok"):
+    if not handler._audit("view", "requests_all", outcome="ok",
+                          **local_chat_access.fields("requests_all", query, None, patients)):
         handler._error(503, "access_log_unavailable")
         return
     handler._json(200, {"snapshot": snapshot, "items": items, "truncated": truncated})

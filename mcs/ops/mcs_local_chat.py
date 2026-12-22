@@ -604,11 +604,11 @@ def read_subject(route, query, result=None):
     if route in ("patients", "followups", "board", "facility-board", "people"):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
-        focused = result.get("focused") if route == "patients" else None
-        if focused:
-            rows.append(focused)
+        if route == "patients" and result.get("focused"):
+            rows.append(result["focused"])
         projects = [pid for row in rows for pid in row.get("project_ids", [row["project_id"]]) if pid is not None]
-        return focused["project_id"] if focused else None, list(dict.fromkeys(projects)), searched
+        focus = params.get("focus", [""])[0]   # digits, as response() already required
+        return int(focus) if result and focus else None, list(dict.fromkeys(projects)), searched
     if route == "item":
         project = (result or {}).get("project_id") or (result or {}).get("item", {}).get("project_id")
         return project, [] if project is None else [project], searched

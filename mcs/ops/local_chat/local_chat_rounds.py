@@ -318,11 +318,11 @@ def _receipt_confirmations(db, ids, since):
             [value for key, value in sorted(withdrawn.items()) if key[0] in ids])
 
 
-def _audit_marks(handler, projects):
+def _audit_marks(handler, projects, posts):
+    """One patient's posts are recorded under that patient; a cross-patient list as how many it covered (#602)."""
     projects = sorted({project for project in projects if type(project) is int})
-    batch_size = 100
-    return all(handler._audit("view", "round_marks", patients=projects[start:start + batch_size], outcome="ok")
-               for start in range(0, len(projects) or 1, batch_size))
+    read = {"patients": projects} if len(projects) < 2 else {"shown": len(projects), "channel": f"posts={posts}"}
+    return handler._audit("view", "round_marks", outcome="ok", **read)
 
 
 def marks(handler, query):
@@ -374,7 +374,7 @@ def marks(handler, query):
         handler._error(403, "project_not_allowed")
         return
     projects = (*owners.values(), *(row["project_id"] for row in (*rows, *withdrawn)))
-    if not _audit_marks(handler, projects):
+    if not _audit_marks(handler, projects, len(ids)):
         handler._error(503, "access_log_unavailable")
         return
     grouped = {mid: [] for mid in ids}
