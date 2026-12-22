@@ -21,11 +21,13 @@ import plistlib
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.parse
+from xml.parsers.expat import ExpatError
 
 import llm_switch as sw
 
@@ -60,6 +62,11 @@ _OPTIONAL = {"quantization", "revision", "aux", "structured_output", "metrics"}
 _HOST_KEYS = {"host", "bind", "listen"}
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 _FORBIDDEN = ("api_monitor", "open_browser", "lazy_load")
+_LLAMA_FILES = {"-m": "weights", "--model": "weights", "-mm": "vision", "--mmproj": "vision",
+                "-md": "draft", "--model-draft": "draft"}
+_LLAMA_IGNORED = {"--log-file", "--api-key-file"}  # モデルの動作に関わらず、変わり得るファイル
+_SYSTEM_LIBRARIES = ("/usr/lib/", "/System/")
+_LARGE = 1024**3
 
 
 class PlanRefused(sw.Refused):
@@ -77,7 +84,8 @@ class _Unfit(Exception):
 
 @dataclass(frozen=True)
 class Candidate:
-    """登録1件の検査結果。files は (役割, 実パス, ハッシュ)、identity は実体の識別子で、確かめられなければ空。"""
+    """登録1件の検査結果。files は (役割, 実パス, ハッシュ)、paths は登録に
+    書かれたままのパス、identity は実体の識別子で、確かめられなければ空。"""
     key: str
     slot: str
     launch: str
@@ -88,9 +96,10 @@ class Candidate:
     context: int | None = None
     structured_output: str | None = None
     metrics: tuple = ()
-    engine: str = ""
+    engine_build: str = ""
     config: str = ""
     files: tuple = ()
+    paths: tuple = ()
     weights_identity: str = ""
     identity: str = ""
     status: str = UNSUPPORTED
@@ -239,7 +248,8 @@ def fingerprint(keys=None):
 
 # ---- 設定とファイルの検査 ----
 
-def _file(value, reason):
+def _file(item, value, reason):
+    """登録に書かれたパスを実ファイルに解決する。書かれたパスは、稼働中の照合のために残す。"""
     if not isinstance(value, str) or not value or not os.path.isabs(value):
         raise _Unfit(UNSUPPORTED, "path_invalid")
     try:
@@ -249,28 +259,100 @@ def _file(value, reason):
             raise _Unfit(MISSING, reason)
     except (OSError, ValueError):
         raise _Unfit(MISSING, reason) from None
-    return real, info
-
-
-def _engine(value):
-    real, info = _file(value, "engine_missing")
-    if not os.access(real, os.X_OK):
-        raise _Unfit(MISSING, "engine_missing")
-    if info.st_mode & stat.S_IWOTH:
-        raise _Unfit(UNSUPPORTED, "engine_permission")
+    item.setdefault("paths", []).append(value)
     return real
 
 
-def _walk(value, key=""):
+def _load_commands(path):
+    """Mach-O が読み込むライブラリと検索先。ほかの形式なら空。ファイルの先頭だけを読む。"""
+    with open(path, "rb") as stream:
+        magic = stream.read(4)
+        if magic == b"\xca\xfe\xba\xbe":  # 複数の CPU 向け。この Mac の CPU の分だけを見る
+            wanted = 0x0100000C if os.uname().machine == "arm64" else 0x01000007
+            for _ in range(min(struct.unpack(">I", stream.read(4))[0], 16)):
+                cpu, _sub, offset, _size, _align = struct.unpack(">5I", stream.read(20))
+                if cpu == wanted:
+                    stream.seek(offset)
+                    magic = stream.read(4)
+                    break
+        if magic != b"\xcf\xfa\xed\xfe":
+            return [], []
+        header = stream.read(28)
+        count, size = struct.unpack("<2I", header[12:20])
+        data = stream.read(min(size, BLOCK))
+    libraries, search, offset = [], [], 0
+    for _ in range(count):
+        command, length = struct.unpack_from("<2I", data, offset)
+        if length < 8:
+            break
+        rows = (libraries if command in (0xC, 0x80000018, 0x8000001F) else
+                search if command == 0x8000001C else None)
+        if rows is not None:
+            start = struct.unpack_from("<I", data, offset + 8)[0]
+            rows.append(data[offset + start:offset + length].split(b"\0")[0].decode())
+        offset += length
+    return libraries, search
+
+
+def _engine(item, value):
+    """実行ファイルと、それが読み込むシステム以外のライブラリ。本体の処理がライブラリ側にある構成もある。"""
+    main = _file(item, value, "engine_missing")
+    if not os.access(main, os.X_OK):
+        raise _Unfit(MISSING, "engine_missing")
+    if os.stat(main).st_mode & stat.S_IWOTH:
+        raise _Unfit(UNSUPPORTED, "engine_permission")
+    found, queue, search = [main], [main], []
+    while queue:
+        path = queue.pop(0)
+        try:
+            libraries, paths = _load_commands(path)
+        except (OSError, ValueError, struct.error):
+            raise _Unfit(UNSUPPORTED, "engine_unreadable") from None
+
+        def expand(text, folder=os.path.dirname(path)):
+            return text.replace("@loader_path", folder).replace("@executable_path", os.path.dirname(main))
+        search += [expand(text) for text in paths]
+        for library in libraries:
+            if library.startswith(_SYSTEM_LIBRARIES):
+                continue
+            places = ([library.replace("@rpath", folder, 1) for folder in search] if library.startswith("@rpath")
+                      else [expand(library)])
+            place = next((row for row in places if os.path.isfile(row)), None)
+            if place is None:
+                if not all(row.startswith(_SYSTEM_LIBRARIES) for row in places) or not places:
+                    item.setdefault("notes", []).append("engine_library_unresolved")
+                continue
+            real = _file(item, place, "engine_missing")
+            if real not in found:
+                if len(found) >= 64:
+                    raise _Unfit(UNSUPPORTED, "engine_unreadable")
+                found.append(real)
+                queue.append(real)
+    return found
+
+
+def _walk(value, keys=()):
+    """文字列の値と、そこまでのキー。監視・ブラウザ・遅延ロードは、どの階層で有効でも拒む。"""
     if isinstance(value, dict):
         for name, item in value.items():
+            if name in _FORBIDDEN and item:
+                raise _Unfit(UNSUPPORTED, "config_unsafe")
             if name != "$schema":
-                yield from _walk(item, name)
+                yield from _walk(item, (*keys, name))
     elif isinstance(value, list):
         for item in value:
-            yield from _walk(item, key)
-    else:
-        yield key, value
+            yield from _walk(item, keys)
+    elif isinstance(value, str):
+        yield keys, value
+
+
+def _replaced(value, names):
+    """ファイルを指す値を中身の識別子に置き換える。置き場所だけが違う同じ構成を同じ実体にするため。"""
+    if isinstance(value, dict):
+        return {key: _replaced(item, names) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_replaced(item, names) for item in value]
+    return ["file", names[value]] if isinstance(value, str) and value in names else value
 
 
 def _host(value):
@@ -280,22 +362,20 @@ def _host(value):
     return text.rsplit(":", 1)[0] if text.count(":") == 1 else text
 
 
-def _settings(path, declared, engine):
-    """起動設定を構造として読み、(正規化した値のハッシュ, 参照している宣言済みのパス, 文字列の値) を返す。
+def _settings(item, path, declared, engine):
+    """起動設定を構造として読み、(設定, {値: 参照している宣言済みのパス}) を返す。
 
-    Strata の設定の項目名は仮定しない。値がパスとして指すファイルと、宣言されたファイルを照合する。"""
+    Strata の設定の項目名は仮定しない。値がパスとして指すファイルと、宣言されたファイルを照合する。
+    設定にフォルダの値があれば、ファイル名だけの値はそのフォルダからも探す。"""
     try:
         data = _load(path)
         leaves = list(_walk(data))
     except (OSError, ValueError, RecursionError):
         raise _Unfit(UNSUPPORTED, "config_invalid") from None
-    used, names = set(), {os.path.basename(item) for item in declared}
-    for key, value in leaves:
-        if key in _FORBIDDEN and value:
-            raise _Unfit(UNSUPPORTED, "config_unsafe")
-        if not isinstance(value, str):
-            continue
-        if key in _HOST_KEYS and _host(value) not in _LOOPBACK:
+    used, names, home = {}, {os.path.basename(row) for row in declared}, os.path.dirname(path)
+    texts = []
+    for keys, value in leaves:
+        if _HOST_KEYS & set(keys) and _host(value) not in _LOOPBACK:
             raise _Unfit(UNSUPPORTED, "remote_endpoint")
         if "://" in value:
             try:
@@ -304,41 +384,71 @@ def _settings(path, declared, engine):
                 host = None
             if host not in _LOOPBACK:
                 raise _Unfit(UNSUPPORTED, "remote_endpoint")
-            continue
-        target = os.path.realpath(os.path.join(os.path.dirname(path), value)) if "\0" not in value else ""
-        if target in declared:
-            used.add(target)
-        elif target != engine and (value.lower().endswith(_MODEL_SUFFIX) or os.path.basename(value) in names):
-            # 同じ名前の別の場所のファイルや、宣言していないモデルを読む設定。
+        elif value and "\0" not in value and len(value) < 1024:
+            texts.append(value)
+    folders = [value for value in texts if os.path.isabs(value) and os.path.isdir(value)]
+    if folders:
+        item.setdefault("notes", []).append("config_folder_reference")
+    for value in texts:
+        found = {os.path.realpath(os.path.join(folder, value)) for folder in (home, *folders)}
+        files = {row for row in found if os.path.isfile(row)}
+        if files and files <= declared and len(files) == 1:
+            used[value] = files.pop()
+        elif (files - set(engine)) or (not files and (value.lower().endswith(_MODEL_SUFFIX)
+                                                      or os.path.basename(value) in names)):
+            # 宣言していないファイルや、同じ名前の別の場所のファイルを読む設定。
             raise _Unfit(UNSUPPORTED, "config_undeclared_file")
-    return _hash(data), used, [value for _key, value in leaves if isinstance(value, str)]
+    return data, used
+
+
+def _parts(paths):
+    return [_SHARD.fullmatch(os.path.basename(path)) for path in paths]
 
 
 def _shards(paths):
-    """分割した重みが全部そろっているか。"""
-    parts = [_SHARD.fullmatch(os.path.basename(path)) for path in paths]
+    """分割した重みが全部そろっているか。名前はリンク先ではなく登録に書かれたもので見る。"""
+    parts = _parts(paths)
     if not any(parts):
-        if len(set(paths)) != len(paths):
-            raise _Unfit(UNSUPPORTED, "weights_duplicate")
+        parts = _parts([os.path.realpath(path) for path in paths])
+    if not any(parts):
         return
     if (not all(parts) or len({(part[1], part[3], part[4]) for part in parts}) != 1
             or sorted(int(part[2]) for part in parts) != list(range(1, int(parts[0][3]) + 1))):
         raise _Unfit(MISSING, "shards_incomplete")
 
 
-def _bind(item, store, *, engine, config_digest, files):
-    """ファイルの保存済みハッシュから実体の識別子を作る。1つでも無ければ recheck にする。"""
+def _siblings(value):
+    """重みを1つしか書けない登録で、残りの分割を同じフォルダから挙げる。"""
+    if not isinstance(value, str):
+        return [value]
+    if not _parts([value])[0]:
+        value = os.path.realpath(value) if _parts([os.path.realpath(value)])[0] else value
+    part = _parts([value])[0]
+    if not part or not 0 < int(part[3]) <= 64:
+        return [value]
+    folder = os.path.dirname(value)
+    return [os.path.join(folder, f"{part[1]}-{number:05d}-of-{part[3]}{part[4]}")
+            for number in range(1, int(part[3]) + 1)]
+
+
+def _bind(item, store, *, engine, settings, used, files):
+    """ファイルの保存済みハッシュから実体の識別子を作る。1つでも無ければ recheck にする。
+
+    settings は起動設定か引数、used はその中でファイルを指す値と実パスの対応。"""
     rows, size = [], 0
-    for role, path in [("engine", engine), *files]:
+    for role, path in [*(("engine", path) for path in engine), *files]:
         info = os.stat(path)
         rows.append((role, path, _known(store, path, info)))
         size += info.st_size if role != "engine" else 0
-    item.update(files=tuple(rows), size=size, engine=engine)
+    item.update(files=tuple(rows), size=size)
     if not all(row[2] for row in rows):
         raise _Unfit(RECHECK, "fingerprint_needed")
-    weights = _hash([[role, value] for role, _path, value in rows[1:]])
-    item.update(weights_identity=weights,
-                identity=_hash([item["launch"], rows[0][2], config_digest, weights]))
+    values = {path: value for _role, path, value in rows}
+    build = _hash([[os.path.basename(path), value] for role, path, value in rows if role == "engine"])
+    weights = _hash([[role, value] for role, _path, value in rows if role != "engine"])
+    config = _hash(_replaced(settings, {text: values[path] for text, path in used.items()}))
+    item.update(engine_build=build, weights_identity=weights,
+                identity=_hash([item["launch"], build, config, weights]))
 
 
 def _space(files):
@@ -360,7 +470,8 @@ def _checked(item, check):
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         status, reasons = UNSUPPORTED, ("definition_invalid",)
     item["model"] = item["model"] if _text(item.get("model")) else ""
-    item["notes"] = tuple(item.get("notes", ()))
+    item["notes"] = tuple(dict.fromkeys(item.get("notes", ())))
+    item["paths"] = tuple(item.get("paths", ()))
     if status == UNSUPPORTED:
         item.update(identity="", weights_identity="")
     return Candidate(**item, status=status, reasons=reasons)
@@ -373,30 +484,35 @@ def _llama(settings, store):
     item = {"key": "qwen", "slot": "qwen", "launch": LAUNCH_LLAMA, "model": settings.get("qwen")}
 
     def check(item):
-        command = _original_command(settings)
-        files, index = [], 1
-        roles = {"-m": "weights", "--model": "weights", "-mm": "vision", "--mmproj": "vision",
-                 "-md": "draft", "--model-draft": "draft"}
+        command, folder = _original_command(settings)
+        item["config"] = str(_original(settings))
+        files, used, index = [], {}, 1
         while index < len(command):
             option, joined, value = command[index].partition("=")
-            role = roles.get(option)
+            role = _LLAMA_FILES.get(option)
             if role and not joined:
                 index += 1
                 value = command[index] if index < len(command) else ""
-            if role:
-                files.append((role, _file(value, f"{role}_missing")[0]))
+            if role == "weights":
+                paths = [_file(item, row, "weights_missing") for row in _siblings(value)]
+                files += [(role, path) for path in paths]
+                used[value] = paths[0]
+            elif role:
+                files.append((role, _file(item, value, f"{role}_missing")))
+                used[value] = files[-1][1]
+            elif option in _LLAMA_IGNORED:
+                index += not joined
+            else:
+                # ほかの引数が指すファイル（LoRA やひな形など）も中身で識別する。
+                value = value if joined else option
+                path = os.path.join(folder, value)
+                if value and os.path.isfile(path):
+                    files.append(("extra", _file(item, path, "extra_missing")))
+                    used[value] = files[-1][1]
             index += 1
-        weights = [path for role, path in files if role == "weights"]
-        if len(weights) != 1:
+        if sum(_LLAMA_FILES.get(part.partition("=")[0]) == "weights" for part in command[1:]) != 1:
             raise _Unfit(UNSUPPORTED, "launch_agent_unsupported")
-        part = _SHARD.fullmatch(os.path.basename(weights[0]))
-        if part:
-            folder = os.path.dirname(weights[0])
-            files = [row for row in files if row[0] != "weights"] + [
-                ("weights", _file(f"{folder}/{part[1]}-{number:05d}-of-{part[3]}{part[4]}", "shards_incomplete")[0])
-                for number in range(1, int(part[3]) + 1)]
-        item["config"] = str(_original(settings))
-        _bind(item, store, engine=_engine(command[0]), config_digest=_hash(command[1:]), files=files)
+        _bind(item, store, engine=_engine(item, command[0]), settings=command[1:], used=used, files=files)
         _space(files)
     return _checked(item, check)
 
@@ -409,30 +525,32 @@ def _original(settings):
 
 
 def _original_command(settings):
-    """記録用の外側のコマンド（run_log exec … --）を除いた、常駐サーバー自身の引数。"""
+    """記録用の外側のコマンド（run_log exec … --）を除いた、常駐サーバー自身の引数と作業フォルダ。"""
     try:
         with open(_original(settings), "rb") as stream:
-            command = plistlib.load(stream)["ProgramArguments"]
-    except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
+            data = plistlib.load(stream)
+        command, folder = data["ProgramArguments"], data.get("WorkingDirectory", "/")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ExpatError):
         raise _Unfit(UNSUPPORTED, "launch_agent_unsupported") from None
+    if not isinstance(command, list) or not isinstance(folder, str):
+        raise _Unfit(UNSUPPORTED, "launch_agent_unsupported")
     if "--" in command and "exec" in command[:command.index("--")]:
         command = command[command.index("--") + 1:]
     if not command or not all(isinstance(part, str) for part in command):
         raise _Unfit(UNSUPPORTED, "launch_agent_unsupported")
-    return command
+    return command, folder
 
 
 def _strata(item, store, *, engine, config, weights, aux, default=False):
     """strata serve で起動する構成の共通の検査。weights の先頭が入口のファイル。"""
-    engine = _engine(engine)
-    config = _file(config, "config_missing")[0]
-    item["config"] = config
-    paths = [_file(value, "weights_missing")[0] for value in weights]
-    _shards(paths)
+    engine = _engine(item, engine)
+    config = item["config"] = _file(item, config, "config_missing")
+    paths = [_file(item, value, "weights_missing") for value in weights]
+    _shards(weights)
     files = [("weights", path) for path in paths]
     for role, value, required in aux:
         try:
-            files.append((role, _file(value, f"{role}_missing")[0]))
+            files.append((role, _file(item, value, f"{role}_missing")))
         except _Unfit as exc:
             if required or exc.status != MISSING:
                 raise
@@ -440,35 +558,39 @@ def _strata(item, store, *, engine, config, weights, aux, default=False):
     declared = {path for _role, path in files}
     if len(declared) != len(files):
         raise _Unfit(UNSUPPORTED, "file_role_conflict")
-    digest, used, strings = _settings(config, declared, engine)
+    data, used = _settings(item, config, declared, engine)
     if default:
-        text = "\n".join(strings).lower()
+        text = json.dumps(data, ensure_ascii=False).lower()
         if "inkling" not in text or "sq-10" not in text:
             raise _Unfit(UNSUPPORTED, "expected_sq10")
         for role, path in files:
             if os.stat(path).st_size < SQ10_MINIMUM[role]:
                 raise _Unfit(MISSING, f"{role}_missing")
-    if paths[0] not in used and (used or not default):
+    referenced = set(used.values())
+    if paths[0] not in referenced and (used or not default):
         raise _Unfit(UNSUPPORTED, "config_weights_mismatch")
     if not used:
         item.setdefault("notes", []).append("config_binding_unverified")
     item.setdefault("notes", []).extend(f"{role}_unreferenced" for role, path in files
-                                        if used and role != "weights" and path not in used)
-    _bind(item, store, engine=engine, config_digest=digest, files=files)
+                                        if used and role != "weights" and path not in referenced)
+    _bind(item, store, engine=engine, settings=data, used=used, files=files)
     _space(files)
 
 
 def _legacy(settings, key, store):
     """profile.json の inkling と profiles。登録の規則は llm_switch.read_profile が正本。"""
-    item = {"key": key, "slot": "inkling", "launch": LAUNCH_STRATA}
+    valid = isinstance(key, str) and _ID.fullmatch(key) is not None
+    item = {"key": key if valid else "", "slot": "inkling", "launch": LAUNCH_STRATA}
 
     def check(item):
+        if not valid:
+            raise _Unfit(UNSUPPORTED, "id_invalid" if key else "catalog_invalid")
         try:
             entry = sw.read_profile(key)
         except sw.Refused:
             raise _Unfit(UNSUPPORTED, "catalog_invalid") from None
         item["model"] = entry["inkling"]
-        _strata(item, store, engine=entry["strata"], config=entry["config"], weights=[entry["weights"]],
+        _strata(item, store, engine=entry["strata"], config=entry["config"], weights=_siblings(entry["weights"]),
                 aux=[("draft", entry["draft"], True)], default=key == "inkling")
     return _checked(item, check)
 
@@ -542,7 +664,7 @@ def _registered(settings, row, store, *, taken, room):
         item.update(structured_output=structured, metrics=tuple(sorted(set(metrics))))
         _strata(item, store, engine=settings.get("strata"), config=row["config"], weights=weights,
                 aux=[(part["role"], part["path"], part["required"]) for part in aux])
-        if item["files"][0][2] not in builds:
+        if item["engine_build"] not in builds:
             raise _Unfit(UNSUPPORTED, "engine_unverified")
     return _checked(item, check)
 
@@ -580,16 +702,59 @@ def _running(settings, candidates):
     item = next((row for row in candidates if row.key == key), None)
     if item is None or item.status != READY:
         raise _Unfit(RECHECK, "baseline_" + (item.status if item else "unverified"))
-    result = sw.run("/bin/ps", "-ww", "-o", "etime=,args=", "-p", str(service[2]))
+    # 言語の指定が無い常駐では ps が日本語のパスを崩すため、文字コードを決めて呼ぶ。
+    result = sw.run("/usr/bin/env", "LC_ALL=en_US.UTF-8", "/bin/ps", "-ww", "-o", "etime=,args=",
+                    "-p", str(service[2]))
     elapsed, _gap, args = result.stdout.strip().partition(" ")
-    command = _original_command(settings) if not inkling else [
+    command = _original_command(settings)[0] if not inkling else [
         settings["strata"], "serve", "--profile", sw.read_profile()["config"], "--port", "8080"]
     if result.returncode or args.strip() != " ".join(command):
         raise _Unfit(RECHECK, "baseline_unverified")
     started = time.time() - _seconds(elapsed)
-    if any(os.stat(path).st_ctime > started + 2 for path in (item.config, *(row[1] for row in item.files))):
+    changed = [os.stat(path).st_ctime for path in (item.config, *(row[1] for row in item.files))]
+    changed += [os.lstat(link).st_ctime for path in item.paths for link in _links(path)]
+    if any(stamp > started + 2 for stamp in changed):
         raise _Unfit(RECHECK, "baseline_changed")
-    return item
+    opened = _opened(service[2])
+    declared = {tuple(_place(os.stat(row[1]))) for row in item.files}
+    weights = {tuple(_place(os.stat(path))) for role, path, _value in item.files if role == "weights"}
+    held = {place for place, _model in opened}
+    if any(model and place not in declared for place, model in opened) or held & weights and not weights <= held:
+        raise _Unfit(RECHECK, "baseline_changed")
+    # 重みを読み終えて閉じるサーバーでは照合できない。起動後の変更の検査だけに頼ることを示す。
+    return item if held & weights else replace(item, notes=(*item.notes, "running_files_unobserved"))
+
+
+def _place(info):
+    return info.st_dev, info.st_ino
+
+
+def _links(path):
+    """パスの途中を含むリンク。"""
+    result, pending, current = [], list(Path(path).parts), ""
+    while pending and len(result) < 40:
+        current = os.path.join(current, pending.pop(0))
+        if os.path.islink(current):
+            result.append(current)
+            target = os.path.join(os.path.dirname(current), os.readlink(current))
+            pending, current = [*Path(os.path.normpath(target)).parts, *pending], ""
+    return result
+
+
+def _opened(group):
+    """稼働中のプロセス群が開いているか割り当てているファイルの (場所, モデルらしいか)。"""
+    result = sw.run("/usr/sbin/lsof", "-nP", "-a", "-g", str(group), "-FtDisn")
+    rows, row = [], {}
+    for line in [*result.stdout.splitlines(), "f"]:
+        if line[:1] in ("f", "p"):
+            if row.get("t") == "REG" and row.get("D", "").startswith("0x") and row.get("i", "").isdecimal():
+                size = int(row["s"]) if row.get("s", "").isdecimal() else 0
+                rows.append(((int(row["D"], 16), int(row["i"])),
+                             size >= _LARGE or row.get("n", "").lower().endswith(_MODEL_SUFFIX)))
+            row = {}
+        elif line:
+            row[line[0]] = line[1:]
+    return rows
 
 
 def inventory(*, baseline=True):
@@ -600,12 +765,12 @@ def inventory(*, baseline=True):
         raise PlanRefused("profile_unreadable") from None
     store = _digests()
     catalog = settings.get("profiles", {})
-    legacy = [key for key in catalog if _ID.fullmatch(key)] if isinstance(catalog, dict) else []
+    legacy = list(catalog) if isinstance(catalog, dict) else [""]
     items = [_llama(settings, store)]
     items += [_legacy(settings, key, store) for key in ("inkling", *(k for k in legacy if k not in SLOTS))]
     rows = _definitions()
     keys = [row.get("id") for row in rows or () if isinstance(row, dict)]
-    reserved = {item.key for item in items}
+    reserved = {item.key for item in items if item.key}
     for index, row in enumerate(rows or ()):
         key = row.get("id") if isinstance(row, dict) else None
         items.append(_registered(settings, row, store, taken=isinstance(key, str) and (key in reserved or keys.count(key) > 1),
@@ -661,7 +826,7 @@ def plan(selection, *, memory=None):
     order, excluded = [found.baseline], []
     for opaque in dict.fromkeys(selection):
         item = known[opaque]
-        if item is found.baseline:
+        if opaque == found.baseline.opaque:
             continue
         reason = (item.reasons[0] if item.status != READY else
                   "same_entity" if any(item.identity == other.identity for other in order) else "")
@@ -705,9 +870,9 @@ def main():
     if args.action == "fingerprint":
         print("計算したファイル:", fingerprint(args.keys or None))
     found = inventory(baseline=False)
-    # エンジンのハッシュは candidates.json の engine_builds に書く値。
-    engines = sorted({row[2] for item in found.candidates for row in item.files if row[0] == "engine" and row[2]
-                      and item.launch == LAUNCH_STRATA})
+    # エンジンの識別子は candidates.json の engine_builds に書く値。
+    engines = sorted({item.engine_build for item in found.candidates
+                      if item.engine_build and item.launch == LAUNCH_STRATA})
     print(json.dumps(dict(found.public(), engine_builds=engines), ensure_ascii=False, indent=2))
 
 

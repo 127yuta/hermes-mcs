@@ -2,6 +2,7 @@
 import json
 import os
 import plistlib
+import struct
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,7 @@ def host(tmp_path, monkeypatch):
     for folder in (root, home / "Library/LaunchAgents", models):
         folder.mkdir(parents=True)
     state = SimpleNamespace(root=root, models=models, model="Qwen", elapsed="00:00", args=None,
-                            free=100 * GIB, calls=[], profile={}, rows=[])
+                            free=100 * GIB, calls=[], opened=[], profile={}, rows=[])
 
     def file(name, body=None):
         path = models / name
@@ -50,7 +51,7 @@ def host(tmp_path, monkeypatch):
     def register(key, weights=None, **values):
         weights = weights or [file(f"{key}.strata")]
         row = {"id": key, "name": f"架空 {key}", "model": f"Imaginary-{key}", "launch": lc.LAUNCH_STRATA,
-               "engine_builds": [lc._digest(engine)[-1]], "config": config(f"{key}.json", weights[0]),
+               "engine_builds": [lc._hash([["strata", lc._digest(engine)[-1]]])], "config": config(f"{key}.json", weights[0]),
                "weights": weights, "context": 16384, **values}
         state.rows.append(row)
         save()
@@ -66,7 +67,11 @@ def host(tmp_path, monkeypatch):
 
     def run(*args):
         state.calls.append(args)
-        assert args[0] == "/bin/ps", "停止・起動のコマンドを呼ばない"
+        if args[0] == "/usr/sbin/lsof":
+            rows = [(os.stat(path), path) for path in state.opened]
+            return SimpleNamespace(returncode=0, stdout="p42\nfcwd\ntDIR\nD0x1\ni2\nn/\n" + "".join(
+                f"ftxt\ntREG\nD{hex(info.st_dev)}\ns{info.st_size}\ni{info.st_ino}\nn{path}\n" for info, path in rows))
+        assert args[:3] == ("/usr/bin/env", "LC_ALL=en_US.UTF-8", "/bin/ps"), "停止・起動のコマンドを呼ばない"
         return SimpleNamespace(returncode=0, stdout=f" {state.elapsed} {state.args or ' '.join(state.command)}\n")
 
     launch_agent(state.command)
@@ -132,7 +137,7 @@ def test_planning_changes_nothing_and_returns_no_paths_or_commands(host):
     text = json.dumps([lc.plan(pick("alpha", "old", "inkling")).public(), lc.inventory().public()])
     assert str(host.models) not in text and str(host.root) not in text and "--profile" not in text
     assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in host.root.iterdir()} == before
-    assert host.plist.read_bytes() == plist and {call[0] for call in host.calls} == {"/bin/ps"}
+    assert host.plist.read_bytes() == plist and {call[0] for call in host.calls} == {"/usr/bin/env", "/usr/sbin/lsof"}
 
 
 def test_without_fingerprints_a_candidate_waits_and_nothing_is_hashed(host, monkeypatch):
@@ -311,6 +316,9 @@ def _config(**values):
     (lambda h, row: row.update(id="Bad ID"), None),
     (lambda h, row: row.update(weights=[h.file("x-00001-of-00002.strata")]), ("missing", "shards_incomplete")),
     (lambda h, row: row.update(weights=[str(h.models / "absent.strata")]), ("missing", "weights_missing")),
+    (_config(api_monitor={"enabled": True}), ("unsupported", "config_unsafe")),
+    (_config(host={"address": "0.0.0.0"}), ("unsupported", "remote_endpoint")),
+    (lambda h, row: _config(table=h.file("alpha.ple"))(h, row), ("unsupported", "config_undeclared_file")),
     (lambda h, row: h.file("alpha.strata", " ") and open(h.models / "alpha.strata", "w").close(),
      ("missing", "weights_missing")),
     (lambda h, row: row.update(aux=[{"role": "draft", "path": str(h.models / "no"), "required": True}]),
@@ -435,3 +443,138 @@ def test_a_file_that_changes_while_it_is_read_gets_no_fingerprint(host, monkeypa
         st_ino=1, st_size=2, st_mtime_ns=3, st_ctime_ns=4) if a[0] == path else real(*a, **k))
     with pytest.raises(lc._Unfit):
         lc._digest(path)
+
+
+def test_a_link_moved_after_the_start_is_not_taken_for_the_running_model(host, monkeypatch):
+    first, second, link = host.file("a.gguf"), host.file("b.gguf"), host.models / "cur.gguf"
+    link.symlink_to(first)
+    host.command[2] = str(link)
+    host.launch_agent(host.command)
+    lc.fingerprint()
+    assert lc.inventory().baseline.key == "qwen"
+    link.unlink()
+    link.symlink_to(second)
+    lc.fingerprint()
+    real = os.lstat  # 差し替えた先のファイルは起動より古く、新しいのはリンクだけ
+    monkeypatch.setattr(lc.os, "lstat", lambda path, **k: SimpleNamespace(
+        st_mode=real(path).st_mode, st_ctime=real(path).st_ctime + 60) if str(path) == str(link) else real(path, **k))
+    assert lc.inventory().baseline_reason == "baseline_changed"
+
+
+def test_the_files_the_server_holds_open_decide_which_model_is_running(host):
+    folder = host.models / "a"
+    host.command[2] = host.file("a/model.gguf", "running")
+    host.launch_agent(host.command)
+    host.file("b/model.gguf", "other")
+    lc.fingerprint()
+    host.opened = [host.command[2]]
+    assert lc.inventory().baseline.notes == ()
+    folder.rename(host.models / "old")
+    (host.models / "b").rename(folder)
+    lc.fingerprint()
+    host.opened = [str(host.models / "old/model.gguf")]
+    assert item("qwen").status == "ready" and lc.inventory().baseline_reason == "baseline_changed"
+    host.opened = []
+    assert lc.inventory().baseline.notes == ("running_files_unobserved",)
+
+
+def _mach_o(libraries, search=()):
+    def command(kind, text, head):
+        body = struct.pack("<I", head) + bytes(head - 12) + text.encode() + b"\0"
+        body += bytes(-len(body) % 8)
+        return struct.pack("<2I", kind, len(body) + 8) + body
+    rows = [command(0xC, text, 24) for text in libraries] + [command(0x8000001C, text, 12) for text in search]
+    data = b"".join(rows)
+    return b"\xcf\xfa\xed\xfe" + struct.pack("<7I", 0x0100000C, 0, 2, len(rows), len(data), 0, 0) + data
+
+
+def test_an_updated_library_makes_a_different_engine(host):
+    library, deeper = host.file("lib/libmodel.dylib"), host.file("lib/libmath.dylib")
+    with open(library, "wb") as stream:
+        stream.write(_mach_o(["@loader_path/libmath.dylib", "/usr/lib/libSystem.B.dylib"]))
+    with open(host.command[0], "wb") as stream:
+        stream.write(_mach_o(["@rpath/libmodel.dylib", "/usr/lib/libc++.1.dylib"], ["@executable_path/../lib"]))
+    lc.fingerprint()
+    old = item("qwen")
+    assert [os.path.basename(path) for role, path, _sha in old.files if role == "engine"] == [
+        "llama-server", "libmodel.dylib", "libmath.dylib"] and old.notes == ()
+    with open(deeper, "w") as stream:
+        stream.write("updated")
+    assert outcome("qwen") == ("recheck", "fingerprint_needed")
+    lc.fingerprint()
+    assert item("qwen").engine_build != old.engine_build and item("qwen").identity != old.identity
+    os.unlink(deeper)
+    assert "engine_library_unresolved" in item("qwen").notes
+
+
+def test_split_weights_are_recognised_by_their_link_names(host):
+    names = [f"z-0000{n}-of-00003.gguf" for n in (1, 2, 3)]
+    for name in names:
+        (host.models / name).symlink_to(host.file(f"blobs/{name[:7]}"))
+    host.command[2] = str(host.models / names[0])
+    host.launch_agent(host.command)
+    lc.fingerprint()
+    old = item("qwen")
+    assert old.status == "ready" and [row[0] for row in old.files].count("weights") == 3
+    host.file("blobs/z-00002", "replaced")
+    lc.fingerprint()
+    assert item("qwen").identity != old.identity
+    host.register("alpha", [host.command[2]])
+    assert outcome("alpha") == ("missing", "shards_incomplete")
+    os.unlink(host.models / names[2])
+    assert outcome("qwen") == ("missing", "weights_missing")
+
+
+def test_a_damaged_launch_agent_only_disables_its_own_candidate(host):
+    host.register("alpha")
+    lc.fingerprint()
+    host.plist.write_text("<?xml version='1.0'?><plist><dict>")
+    found = lc.inventory()
+    assert found.baseline_reason == "baseline_unsupported"
+    assert outcome("qwen") == ("unsupported", "launch_agent_unsupported") and outcome("alpha") == ("ready",)
+
+
+@pytest.mark.parametrize("joined", [True, False])
+def test_other_files_named_in_the_arguments_are_part_of_the_entity(host, joined):
+    lora = host.file("style.lora")
+    host.command += [f"--lora={lora}"] if joined else ["--lora", lora]
+    host.command += ["--log-file", host.file("server.log")]
+    host.launch_agent(host.command)
+    lc.fingerprint()
+    old = item("qwen")
+    host.file("server.log", "grown")
+    assert item("qwen").identity == old.identity
+    host.file("style.lora", "replaced")
+    lc.fingerprint()
+    assert item("qwen").identity != old.identity
+
+
+def test_a_copy_in_another_folder_is_measured_once(host):
+    host.register("alpha", [host.file("one/m.strata", "same bytes")])
+    host.register("copy", [host.file("two/m.strata", "same bytes")])
+    lc.fingerprint()
+    plan = lc.plan(pick("alpha", "copy"))
+    assert [row["reason"] for row in plan.excluded] == ["same_entity"]
+
+
+def test_existing_presets_may_name_a_folder_or_split_weights(host):
+    shard = host.file("set/m-00001-of-00002.strata")
+    host.file("set/m-00002-of-00002.strata")
+    draft = host.file("set/d.strata")
+    host.preset("old", weights=shard, draft=draft, config=host.config(
+        "cfg/run.json", os.path.basename(shard), os.path.basename(draft), model_dir=str(host.models / "set")))
+    host.profile["config"] = host.config("keys.json", host.profile["weights"], **{"Inkling": {"SQ-10": 1}})
+    host.save()
+    lc.fingerprint()
+    assert outcome("old") == ("ready",) and outcome("inkling") == ("ready",)
+    assert item("old").notes == ("config_folder_reference",)
+
+
+def test_an_existing_entry_with_a_bad_name_stays_visible(host):
+    host.preset("old")
+    host.profile["profiles"]["Bad ID"] = {}
+    host.save()
+    assert [row.reasons for row in lc.inventory(baseline=False).candidates[2:]] == [("catalog_invalid",), ("id_invalid",)]
+    host.profile["profiles"] = []
+    host.save()
+    assert lc.inventory(baseline=False).candidates[2].reasons == ("catalog_invalid",)
