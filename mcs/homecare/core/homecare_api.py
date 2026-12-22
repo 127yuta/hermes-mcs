@@ -391,8 +391,8 @@ def _read_visit_move_preview(db, params, ctx):
         row = {"patient_id": patient_id, "visit_id": None, "version": None, "round_id": None,
                "status": "planned", "visit_date": None, "start_time": None, "staff_id": None}
     else:
+        links.require_row_patient_scope(db, "visits", "visit_id", _id(params["id"]), ctx.allowed)
         row = visits.visit(db, _id(params["id"]))
-        links.require_patient_scope(db, row["patient_id"], ctx.allowed)
     day = params.get("visit_date") or row["visit_date"]
     if not records.calendar_date(day):
         raise ValueError("bad_request")
@@ -1880,6 +1880,8 @@ def _write_handover_reverse(db, body, op, ctx):
     with transaction(db):
         row = db.execute("SELECT recipient_type,recipient_id,month FROM schedule_handovers WHERE handover_id=?",
                          (_id(body.get("id")),)).fetchone()
+        if row is None and ctx.allowed is not None:
+            raise ValueError("project_not_allowed")  # the same answer as a schedule outside the scope (#1206)
         if row is not None:
             _require_full_recipient_view(db, ctx, row["recipient_type"], row["recipient_id"], row["month"])
         return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor, registry=ctx.registry,
@@ -2208,9 +2210,9 @@ def _write_notice_ack(db, body, op, ctx):
     body["values"] = {**(body.get("values") or {}), "_registry": ctx.registry,
                       "today": body.get("today") or visits.site_today()}
     with transaction(db):
-        record = homecare_notices.ack(db, body["values"], actor=actor)
-        # The notice names its patient only inside its key; check the acknowledged row's patient (#1206).
-        links.require_row_patient_scope(db, "notice_acks", "ack_id", record["ack_id"], ctx.allowed)
+        # The notice names its patient only inside its key, so the scope limits the notices it can match (#1206).
+        record = homecare_notices.ack(db, body["values"], actor=actor,
+                                      patients=links.in_scope_patient_ids(db, ctx.allowed))
     return {"record": record}
 
 

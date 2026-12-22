@@ -508,6 +508,7 @@ async function checkCooperationScreens() {
   assert.match(screen, /合計 1件・精算額 7,800円（交通費 300円を含む）・未確認 1件/);
   assert.ok(!/範囲内だけの集計/.test(screen), "an unrestricted launch states no partial tally");
   assert.match(screen, /登録患者 1人（医療1・介護0・不明0）[\s\S]*合成の実績報告/);
+  assert.equal(main.querySelector("pre")?.textContent, "合成の実績報告");
   assert.deepEqual(main.querySelectorAll(".tab").map(node => node.textContent), ["対応", "利用患者", "精算・報告"]);
   // Each update reads the live actor. Stop the remaining writes on any change of context.
   const stored = {api: sandbox.api, hcPost: sandbox.hcPost}, session = run("hc");
@@ -562,12 +563,20 @@ async function checkCooperationScreens() {
   assert.ok(button(main, "実績報告の下書きを写す"), "display filtering keeps the working report copy");
   // A restricted launch never offers the buttons the scope guard would refuse, even with the display on 全体.
   run('hc.scope = "all"; hc.scopeResolved = null; hc.officeWide = false');
+  const officeApi = sandbox.api;
+  sandbox.api = async (kind, params) => {
+    const data = await officeApi(kind, params);
+    return kind.endsWith("/performance") ? {...data, text: null} : data;
+  };
   await run('showCooperationScreen({month: "2026-11"})'); await settle();
+  sandbox.api = officeApi;
   assert.equal(button(main, "確認文を写す"), null);
   assert.equal(button(main, "実績報告の下書きを写す"), null);
   assert.match(content(main), /精算の確認文は事業所全体の文書のため、範囲を限定した起動では写せません/);
   assert.match(content(main), /実績報告の下書きは事業所全体の文書のため、範囲を限定した起動では写せません/);
   assert.match(content(main), /未確認 1件（この起動の範囲内だけの集計です）/, "a restricted launch marks the partial tally");
+  assert.match(content(main), /（この起動の範囲内だけの集計です）\s*登録患者 1人/, "the report counts carry the same mark");
+  assert.equal(main.querySelector("pre"), null, "no empty draft box without a draft text");
   run('hc.officeWide = true');
   sandbox.setScreen = savedSetScreen;
   await checkCoopCopySafety();

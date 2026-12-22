@@ -846,21 +846,30 @@ def _text_in_period(value, start_text, end_month):
     return start_text <= month <= end_month
 
 
-def performance_report(db, end_month, *, months=3):
-    """A management-number-only operating summary for the periodic report; manual-only fields stay outside it."""
+def performance_report(db, end_month, *, months=3, patient_ids=None):
+    """A management-number-only operating summary for the periodic report; manual-only fields stay outside it.
+
+    ``patient_ids`` bounds every count and amount like in ``list_cases`` (#1206); incidents without a patient
+    are then left out."""
     start_ts, end_ts, start_month, end_month = _month_bounds(end_month, months)
-    enrollments = [dict(row) for row in db.execute("SELECT * FROM pharmacy_cooperation_enrollments")]
-    profiles = {row["patient_id"]: dict(row) for row in db.execute("SELECT * FROM pharmacy_cooperation_patient_profiles")}
-    all_cases = [dict(row) for row in db.execute("SELECT * FROM pharmacy_cooperation_cases")]
+    scope, scope_values = homecare_links.patients_clause(patient_ids, "patient_id")
+    enrollments = [dict(row) for row in db.execute(
+        "SELECT * FROM pharmacy_cooperation_enrollments WHERE 1" + scope, scope_values)]
+    profiles = {row["patient_id"]: dict(row) for row in db.execute(
+        "SELECT * FROM pharmacy_cooperation_patient_profiles WHERE 1" + scope, scope_values)}
+    all_cases = [dict(row) for row in db.execute(
+        "SELECT * FROM pharmacy_cooperation_cases WHERE 1" + scope, scope_values)]
     cases = []
     for row in all_cases:
         service_month = row["settlement_month"] or (row["reported_at"] or row["requested_at"] or "")[:7]
         if _text_in_period(service_month, start_month, end_month):
             cases.append(row)
-    contacts = [dict(row) for row in db.execute("SELECT * FROM pharmacy_cooperation_direct_contacts WHERE created_at>=? AND created_at<?",
-                                                (start_ts, end_ts))]
-    incidents = [dict(row) for row in db.execute("SELECT * FROM pharmacy_cooperation_incidents WHERE created_at>=? AND created_at<?",
-                                                 (start_ts, end_ts))]
+    contacts = [dict(row) for row in db.execute(
+        "SELECT * FROM pharmacy_cooperation_direct_contacts WHERE created_at>=? AND created_at<?" + scope,
+        (start_ts, end_ts, *scope_values))]
+    incidents = [dict(row) for row in db.execute(
+        "SELECT * FROM pharmacy_cooperation_incidents WHERE created_at>=? AND created_at<?" + scope,
+        (start_ts, end_ts, *scope_values))]
     new_count = sum(start_ts <= row["created_at"] < end_ts for row in enrollments)
     end_count = sum(row["status"] == "ended" and _text_in_period(row["ended_on"], start_month, end_month) for row in enrollments)
     end_exclusive_day = datetime.fromtimestamp(end_ts, JST).date().isoformat()

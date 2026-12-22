@@ -523,7 +523,7 @@ def require_params_in_scope(db, allowed, mapping):
 
     The central guard the read dispatches apply by the route's declared subject: an out-of-scope
     ``patient``/``patient_id`` answers ``project_not_allowed`` before the handler's own validation runs,
-    however the rest of the request is shaped. Ids that are missing or malformed are skipped — the
+    however the rest of the request is shaped. Ids that are absent or malformed are skipped — the
     endpoint's own validation answers those. Endpoints that name their patient indirectly (a prescription
     or visit id) resolve and check in their handler with ``require_row_patient_scope``."""
     if allowed is None or not isinstance(mapping, dict):
@@ -538,12 +538,16 @@ def require_params_in_scope(db, allowed, mapping):
 
 def require_row_patient_scope(db, table, key, row_id, allowed):
     """The scope guard for an endpoint that names its patient indirectly (#1147): resolve the row's patient
-    and refuse it when out of scope. A missing row is left to the endpoint's own ``not_found``. ``table`` and
-    ``key`` are fixed literals at the call sites, never request input."""
+    and refuse it when out of scope. A missing row gets the same refusal, so a restricted launch cannot tell
+    which ids exist outside its scope (#1206); the whole office keeps the endpoint's own ``not_found``.
+    ``table`` and ``key`` are fixed literals at the call sites, never request input."""
     if allowed is None or not positive(row_id):
         return
     # Every matching row: a key that groups rows (a round's visits) is in scope only when all of them are.
-    for row in db.execute(f"SELECT patient_id FROM {table} WHERE {key}=?", (row_id,)).fetchall():
+    rows = db.execute(f"SELECT patient_id FROM {table} WHERE {key}=?", (row_id,)).fetchall()
+    if not rows:
+        raise ValueError("project_not_allowed")
+    for row in rows:
         require_patient_scope(db, row["patient_id"], allowed)
 
 
@@ -562,7 +566,7 @@ def require_write_scope(db, allowed, body, row_refs=()):
     Direct keys (``patient``/``patient_id`` and a ``patient_ids`` list, in the body or its ``values``)
     are checked in one scan; ``row_refs`` are the op's record-id references ``(key, table, column,
     nested)`` — ``nested`` reads the key from ``values`` — resolved through ``require_row_patient_scope``.
-    Ids that are missing or malformed are skipped; the endpoint's own validation answers those. Call it
+    Ids that are absent or malformed are skipped; the endpoint's own validation answers those. Call it
     inside the write's own transaction so an unlink cannot slip between the check and the write. The
     whole office (``allowed`` None) is never refused."""
     if allowed is None or not isinstance(body, dict):
