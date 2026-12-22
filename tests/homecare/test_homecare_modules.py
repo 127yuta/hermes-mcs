@@ -325,7 +325,7 @@ def test_the_pharmacy_error_codes_reach_the_browser_unchanged_from_the_modules_d
     with pytest.raises(ValueError) as read_refusal:
         homecare_api.read(db, "pharmacy/anything", {}, registry=REGISTRY)
     with pytest.raises(ValueError) as write_refusal:
-        homecare_api.write(db, "pharmacy/anything", {}, registry=REGISTRY, allowed=None)
+        homecare_api.write(db, "pharmacy/prescription.create", {}, registry=REGISTRY, allowed=None)
     assert homecare_api.error_body(read_refusal.value) == homecare_api.error_body(write_refusal.value) == {"error": code}
 
 

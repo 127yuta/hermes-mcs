@@ -4,9 +4,12 @@ from __future__ import annotations
 import pytest
 
 import homecare_api
+import homecare_auth
+import homecare_registry
 import homecare_settings
 import homecare_store
 import homecare_testkit
+import pharmacy_api
 from homecare_testkit import REGISTRY
 
 NORMAL = {"staff_id": None, "resident": False, "auth_method": "none"}
@@ -96,3 +99,52 @@ def test_the_launch_level_never_reaches_confirmation_without_a_session(world):
     assert homecare_api.launch_level(db, REGISTRY, session(actor)) == "clinical_confirm"
     level(db, actor, "read_only")
     assert homecare_api.launch_level(db, REGISTRY, NORMAL) == "read_only"
+
+
+# The permission table (#457): every write not named here is non-clinical. A new or moved op changes this pin.
+CLINICAL_DRAFT = {"pharmacy/visit-record.create", "pharmacy/visit-record.update", "pharmacy/report.draft",
+                  "pharmacy/care-plan.create", "pharmacy/care-plan.update"}
+CLINICAL_CONFIRM = {"pharmacy/visit-record.confirm", "pharmacy/visit-record.correct", "pharmacy/report.confirm",
+                    "pharmacy/care-plan.confirm", "pharmacy/care-plan.revise", "pharmacy/prescription.confirm-periods",
+                    "pharmacy/supply.adjust", "pharmacy/supply.clear"}
+
+
+def declared_writes():
+    return {**{op: spec["level"] for op, spec in homecare_api.WRITES.items()},
+            **{f"pharmacy/{op}": spec["level"] for op, spec in pharmacy_api.WRITES.items()}}
+
+
+def test_every_write_declares_the_level_in_the_permission_table():
+    table = declared_writes()
+    assert {op for op, value in table.items() if value == "clinical_draft"} == CLINICAL_DRAFT
+    assert {op for op, value in table.items() if value == "clinical_confirm"} == CLINICAL_CONFIRM
+    assert {value for op, value in table.items()
+            if op not in CLINICAL_DRAFT | CLINICAL_CONFIRM} == {"nonclinical_write"}
+
+
+@pytest.mark.parametrize("bound", ["read_only", "nonclinical_write", "clinical_draft"])
+def test_every_write_above_the_launch_bound_is_refused_without_writing(world, bound):
+    db, actor, _pid = world
+    level(db, actor, bound)
+    before = db.total_changes
+    above = [op for op, value in declared_writes().items()
+             if homecare_auth.LEVELS.index(value) > homecare_auth.LEVELS.index(bound)]
+    assert above
+    for op in above:
+        with pytest.raises(ValueError, match="^auth_required$"):
+            write(db, actor, op, {}, NORMAL)
+    assert db.total_changes == before
+
+
+def test_a_write_cannot_be_registered_without_a_known_level():
+    with pytest.raises(TypeError):
+        homecare_registry.write(print)
+    with pytest.raises(ValueError):
+        homecare_registry.write(print, level="clinical")
+
+
+def test_a_module_op_without_a_declaration_never_reaches_the_module(world, monkeypatch):
+    db, actor, _pid = world
+    monkeypatch.setattr(pharmacy_api, "write", lambda *args, **kwargs: pytest.fail("the module was reached"))
+    with pytest.raises(ValueError, match="^bad_request$"):
+        write(db, actor, "pharmacy/undeclared.op", {}, session(actor))

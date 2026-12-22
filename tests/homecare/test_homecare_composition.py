@@ -13,6 +13,7 @@ import homecare_api
 import homecare_catalog
 import homecare_modules
 import homecare_records as records
+import homecare_registry
 import homecare_schema_contract as contract
 import homecare_settings
 import homecare_store
@@ -50,7 +51,8 @@ def nursing_module(folder=None):
     def sheet(db, patient_id):
         return {"synthetic": True}
 
-    api = SimpleNamespace(read=read, write=write, sheet=sheet)
+    api = SimpleNamespace(read=read, write=write, sheet=sheet,
+                          WRITES={"ping": homecare_registry.write(write, level="nonclinical_write")})
 
     return homecare_modules.Module(
         "nursing", "合成職種",

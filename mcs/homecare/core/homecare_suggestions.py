@@ -7,6 +7,7 @@ import time
 
 import homecare_links
 import homecare_records as records
+import homecare_states
 from homecare_store import Conflict, audit
 from mcs_util import positive
 
@@ -117,8 +118,10 @@ def decide_tx(db, suggestion_id, status, *, expected_version, actor, reason="", 
     row = _row(db, suggestion_id)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
-    if row["status"] != "pending":
+    if not homecare_states.TRANSITIONS["suggestion"][row["status"]]:
         raise Conflict("already_decided")
+    if not homecare_states.allows("suggestion", row["status"], status):
+        raise records.InvalidFields(["status"])
     if status == "rejected" and reason not in REJECT_REASONS:
         raise records.InvalidFields(["reason"])
     if len(note) > 200:
