@@ -1,0 +1,140 @@
+"""Synthetic announcements about updates: who sees which type, one bell per event, and nothing read about patients."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_notifications
+import local_chat_news
+import mcs_util
+import update_journal
+import update_offer
+from homecare_notification_testkit import _setup_tenant
+from homecare_notification_testkit import db as db  # noqa: F401
+
+NOW = 1_800_000_000.0
+HEAD = "a" * 40
+CHANGELOG = """## [1.5.2]
+**合成の要約2。**
+### 新機能
+- 合成の機能2
+
+## [1.5.1]
+### 更新時の注意
+- 合成の注意1
+"""
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    root.mkdir()
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git/HEAD").write_text(HEAD)
+    (tmp_path / "CHANGELOG.md").write_text(CHANGELOG)
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    return root
+
+
+def _offer(data, tag="v1.6.0", **changes):
+    update_offer.write(data, update_offer.build(
+        {"tag": "v1.5.2", "sha": HEAD}, target={"tag": tag, "sha": "b" * 40},
+        plan={"route": "apply", "blockers": [], "reinstall": [], "restarts": []},
+        versions=[{"version": "1.6.0", "summary": "合成の要約3。", "before": "", "features": "", "fixes": "",
+                   "notes": "", "cut": []}], now=NOW, **changes))
+
+
+def _journal(data, applied=(), attempts=None):
+    update_journal.save_state(str(data / "update_state.json"), {
+        **update_journal.default_state(), "applied": list(applied), "attempts": attempts or {}})
+
+
+def _server(data):
+    return SimpleNamespace(live_ledger=None, homecare=data / "homecare.db", status_path=data / "status.json",
+                           allowed=None, tailnet_host="synthetic.invalid")
+
+
+def _titles(db, staff):
+    return sorted(item["title"] for item in homecare_notifications.listing(db, actor=staff, category="system_notice")["items"])
+
+
+def test_each_type_reaches_its_readers_once(db, data):
+    admin, member, _other, _patient = _setup_tenant(db)
+    _offer(data)
+    _journal(data, applied=[{"tag": "v1.5.1", "at": NOW - 60}, {"tag": "v1.5.2", "at": NOW - 50}],
+             attempts={"v1.5.8": {"result": "failed", "at": NOW - 40},
+                       "v1.5.9": {"result": "rolled_back", "at": NOW - 30}})
+    server = _server(data)
+    assert local_chat_news.sync(db, server, now=NOW) > 0
+    assert local_chat_news.sync(db, server, now=NOW + 60) == 0
+    everyone = ["v1.5.2 に更新しました", "v1.5.9 から元の版へ戻しました"]
+    assert _titles(db, member) == sorted(everyone)
+    assert _titles(db, admin) == sorted([*everyone, "v1.5.8 への更新を行えませんでした", "新しい版 v1.6.0 があります"])
+
+
+def test_a_staff_developer_is_told_what_an_administrator_is(db, data, monkeypatch):
+    _admin, member, other, _patient = _setup_tenant(db)
+    monkeypatch.setattr(local_chat_news, "developer_staff", lambda _cfg, _path: [member])
+    _offer(data)
+    local_chat_news.sync(db, _server(data), now=NOW)
+    assert _titles(db, member) == ["新しい版 v1.6.0 があります"] and _titles(db, other) == []
+
+
+def test_old_events_stay_history_without_a_bell(db, data):
+    _admin, member, _other, _patient = _setup_tenant(db)
+    _journal(data, applied=[{"tag": "v1.5.2", "at": NOW - local_chat_news.NOTIFY_WITHIN_S - 1}])
+    assert local_chat_news.sync(db, _server(data), now=NOW) == 0 and _titles(db, member) == []
+    assert [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]] == ["updated"]
+
+
+def test_a_later_success_replaces_the_failure_of_the_same_version(data):
+    _journal(data, applied=[{"tag": "v1.5.2", "at": NOW}], attempts={"v1.5.2": {"result": "failed", "at": NOW - 10}})
+    assert [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]] == ["updated"]
+
+
+def test_an_unreadable_journal_is_not_reported_as_no_news(data):
+    (data / "update_state.json").write_text("not json")
+    assert local_chat_news.items(data, now=NOW) == {"offer": "none", "checked_at": None, "readable": False, "items": []}
+
+
+def _read(data, user, monkeypatch, query="", allowed=None):
+    monkeypatch.setattr(update_offer.time, "time", lambda: NOW)
+    server, sent = _server(data), []
+    server.allowed = allowed
+    handler = SimpleNamespace(server=server, user=user, _audit=lambda *a, **k: True,
+                              _json=lambda status, body: sent.append((status, json.loads(json.dumps(body)))),
+                              _send=lambda status: sent.append((status, None)),
+                              _error=lambda status, code: sent.append((status, code)))
+    local_chat_news.read(handler, query)
+    [answer] = sent
+    return answer
+
+
+def test_the_page_shows_a_member_only_what_concerns_everyone(data, monkeypatch):
+    _offer(data, rolled_back=True)
+    _journal(data, applied=[{"tag": "v1.5.1", "at": NOW - 60}, {"tag": "v1.5.2", "at": NOW - 50}],
+             attempts={"v1.5.8": {"result": "failed", "at": NOW - 40}})
+    status, seen = _read(data, {"staff_id": 2, "admin": 0}, monkeypatch)
+    assert status == 200 and seen["offer"] is None
+    assert [item["kind"] for item in seen["items"]] == ["updated", "updated"]
+    assert [version["features"] for version in seen["items"][0]["versions"]] == ["- 合成の機能2"]
+    assert [version["notes"] for version in seen["items"][1]["versions"]] == ["- 合成の注意1"]
+    _status, all_of_it = _read(data, {"staff_id": 1, "admin": 1}, monkeypatch)
+    assert [item["kind"] for item in all_of_it["items"]] == ["available", "failed", "updated", "updated"]
+    first = all_of_it["items"][0]
+    assert first["rolled_back"] is True and first["versions"][0]["summary"] == "合成の要約3。"
+    assert first["url"] == "https://github.com/yusuketakuma/hermes-mcs/releases/tag/v1.6.0"
+
+
+def test_the_page_refuses_restricted_and_unidentified_readers(data, monkeypatch):
+    assert _read(data, None, monkeypatch)[0] == 403
+    assert _read(data, {"staff_id": 1, "admin": 1}, monkeypatch, allowed={1})[0] == 403
+    assert _read(data, {"staff_id": 1, "admin": 1}, monkeypatch, query="x=1") == (400, "bad_request")
+
+
+def test_a_missing_changelog_leaves_the_link_and_the_fixed_summary(data, monkeypatch):
+    (data.parent / "CHANGELOG.md").unlink()
+    _journal(data, applied=[{"tag": "v1.5.2", "at": NOW}])
+    _status, seen = _read(data, {"staff_id": 2, "admin": 0}, monkeypatch)
+    [item] = seen["items"]
+    assert item["versions"] == [] and item["summary"] and item["url"].endswith("/v1.5.2")

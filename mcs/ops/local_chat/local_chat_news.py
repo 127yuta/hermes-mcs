@@ -1,0 +1,152 @@
+"""「システムのお知らせ」: 種類・見える人・文面をここだけで決め、更新の記録と変更履歴から組み立てる。患者の情報は読まない。"""
+from dataclasses import dataclass
+from functools import lru_cache
+import os
+import sqlite3
+import time
+
+import homecare_notifications
+import local_chat_notifications
+import mcs_util
+import safe_io
+import update_developers
+import update_journal
+import update_offer
+import update_policy
+from postinstall_watch import REPOSITORY_URL
+
+HISTORY = 10                    # announcements listed, newest first
+NOTIFY_WITHIN_S = 7 * 86400     # an older event is history, not news for the bell
+CHANGELOG_LIMIT = 64 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Kind:
+    """One announcement type. Adding a type needs an entry here and a source in ``items``."""
+
+    label: str
+    tone: str
+    title: str
+    summary: str
+    everyone: bool
+    severity: str = "normal"
+
+
+KINDS = {
+    "available": Kind("新しい版", "planned", "新しい版 {tag} があります",
+                      "変更点と更新前の確認事項を読んでください。まだ更新していません。", everyone=False),
+    "updated": Kind("更新済み", "done", "{tag} に更新しました",
+                    "変わったことを「システムのお知らせ」で確認できます。", everyone=True),
+    "failed": Kind("更新できず", "warn", "{tag} への更新を行えませんでした",
+                   "ケアボードを動かしているMacの端末で mcs update status を実行し、状況を確認してください。",
+                   everyone=False, severity="important"),
+    "rolled_back": Kind("元に戻した", "warn", "{tag} から元の版へ戻しました",
+                        "この更新で増えた機能は使えなくなっています。", everyone=True),
+}
+
+
+def _item(kind, tag, at, **extra):
+    meta = KINDS[kind]
+    return {"key": f"sysnotice:{kind}:{tag}" + ("" if kind == "available" else f":{int(at)}"),
+            "kind": kind, "label": meta.label, "tone": meta.tone, "tag": tag, "at": at,
+            "title": meta.title.format(tag=tag), "summary": meta.summary, "everyone": meta.everyone,
+            "severity": meta.severity, "url": f"{REPOSITORY_URL}/releases/tag/{tag}", **extra}
+
+
+def items(data_dir, *, now=None) -> dict:
+    """{"offer": state, "checked_at", "readable", "items"} from the saved check and update journal."""
+    checkout = os.path.dirname(os.path.abspath(data_dir))
+    offer = update_offer.read(data_dir, checkout, now=now)
+    state = update_journal.load_state(os.path.join(data_dir, "update_state.json"))
+    found = []
+    if offer["state"] == "available":
+        found.append(_item("available", offer["target"]["tag"], offer["checked_at"], offer=offer))
+    readable = not state.get("_corrupt")
+    if readable:
+        done = {}                       # tag -> when it was last applied
+        applied = [row for row in state["applied"] if update_policy.release_tag(row.get("tag")) and row.get("at")]
+        for index, row in enumerate(applied):
+            done[row["tag"]] = row["at"]
+            found.append(_item("updated", row["tag"], row["at"], latest=index == len(applied) - 1,
+                               since=applied[index - 1]["tag"] if index else None))
+        for tag, attempt in state["attempts"].items():
+            if (update_policy.release_tag(tag) and isinstance(attempt, dict) and attempt.get("result") in ("failed", "rolled_back")
+                    and type(attempt.get("at")) in (int, float) and attempt["at"] > done.get(tag, 0)):
+                found.append(_item(attempt["result"], tag, attempt["at"]))
+    # What can be done next stays first; the rest is history.
+    found.sort(key=lambda item: (item["kind"] != "available", -item["at"]))
+    return {"offer": offer["state"], "checked_at": offer.get("checked_at"), "readable": readable, "items": found[:HISTORY]}
+
+
+@lru_cache(maxsize=16)
+def _released(path, _signature, tag, since):
+    text = safe_io.read_regular_nofollow(path, CHANGELOG_LIMIT, ValueError).decode("utf-8")
+    versions = update_policy.parse_release_notes(text, tag, since)
+    return versions if since else versions[-1:]
+
+
+def _versions(item, data_dir):
+    """Version sections of one announcement, or [] when the changelog cannot be read."""
+    if item["kind"] == "available":
+        return item["offer"]["versions"]
+    if item["kind"] != "updated":
+        return []
+    path = os.path.join(os.path.dirname(os.path.abspath(data_dir)), "CHANGELOG.md")
+    try:
+        stat = os.stat(path)
+        return _released(path, (stat.st_mtime_ns, stat.st_size), item["tag"], item["since"])
+    except (OSError, ValueError):
+        return []
+
+
+def developer_staff(cfg, homecare) -> list[int]:
+    """Active staff members whose developer registration is valid now."""
+    return [entry["staff_id"] for entry in update_developers.entries(cfg)
+            if entry.get("staff_id") is not None and update_developers.registration(
+                cfg, entry["actor"], login_of=lambda staff_id: update_developers.staff_login(staff_id, homecare))]
+
+
+def sync(db, server, *, now=None) -> int:
+    """Tell each reader once about recent announcements through the existing bell."""
+    data_dir = local_chat_notifications._data_dir(server)
+    if data_dir is None:
+        return 0
+    now = time.time() if now is None else now
+    fresh = [item for item in items(data_dir, now=now)["items"]
+             if item.get("latest", True) and now - item["at"] <= NOTIFY_WITHIN_S]
+    if not fresh:
+        return 0
+    return homecare_notifications.sync_system_notices(
+        db, fresh, managers=developer_staff(mcs_util.load_config(), getattr(server, "homecare", None)), now=now)
+
+
+def read(handler, query):
+    """Announcements this reader may see. Room-restricted sessions have no office-wide pages."""
+    server, user = handler.server, handler.user
+    if server.allowed is not None or (server.tailnet_host and user is None):
+        handler._send(403)
+        return
+    if query:
+        handler._error(400, "bad_request")
+        return
+    data_dir = local_chat_notifications._data_dir(server)
+    if data_dir is None:
+        handler._json(200, {"offer": "none", "checked_at": None, "readable": False, "items": []})
+        return
+    try:
+        manager = user is None or bool(user.get("admin")) \
+            or user["staff_id"] in developer_staff(mcs_util.load_config(), server.homecare)
+        answer = items(data_dir)
+    except (OSError, sqlite3.Error, ValueError):
+        handler._error(503, "status_unavailable")
+        return
+    shown = [{**{key: item[key] for key in ("key", "kind", "label", "tone", "tag", "at", "title", "summary", "url")},
+              "versions": _versions(item, data_dir), "rolled_back": item.get("offer", {}).get("rolled_back", False)}
+             for item in answer["items"] if manager or item["everyone"]]
+    answer = {**answer, "items": shown}
+    if not manager:                     # what is on offer is for the people who decide
+        answer.update(offer=None, checked_at=None)
+    if server.tailnet_host and not handler._audit("view", "system_news", outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
+    handler._json(200, answer)

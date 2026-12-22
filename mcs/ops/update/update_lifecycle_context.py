@@ -518,7 +518,7 @@ _NOTICE_CHILD = (
 
 
 def _enqueue_notice(text: str, use_run_lock: bool = False, *, notice_code=None, tag=None,
-                    notice_id=None) -> bool:
+                    notice_id=None, summary="", care_board=False) -> bool:
     """Freeze sanitized text into an update_notice outbox event.
     use_run_lock=True for the daily check (NB acquire — a busy tick
     defers the notify to the next check); the apply child skips it
@@ -538,6 +538,10 @@ def _enqueue_notice(text: str, use_run_lock: bool = False, *, notice_code=None, 
             payload["tag"] = tag
         if notice_id is not None:
             payload["notice_id"] = notice_id
+        if summary:
+            payload["summary"] = summary
+        if care_board:
+            payload["care_board"] = True
         live = os.path.join(REPO, "mcs")
         here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         stored = restore_evidence.database_version(LEDGER)

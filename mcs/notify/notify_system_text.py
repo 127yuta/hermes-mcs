@@ -1,7 +1,6 @@
 """運用アラートと更新通知のシステム文面を組み立てる。"""
 
 from datetime import datetime
-import json
 import re
 import backup_receipt_notice
 import collection_diagnostics
@@ -27,12 +26,18 @@ _SYSTEM_TEXT = {
 _UPDATE_STATUS = '~/.local/bin/mcs update status で更新記録を確認してください。'
 
 
+_CARE_BOARD_NEWS = 'ケアボードの「事業所」の「システムの状態」で、システムのお知らせを開いてください。'
+
+
+_SUMMARY_LIMIT = 200
+
+
 _UPDATE_CHECK = '~/.local/bin/mcs setup check で稼働状況を確認してください。'
 
 
 _UPDATE_TEXT = {
     'available': ('ℹ️ 新しいバージョンがあります', 'この通知ではプログラムを切り替えていません。',
-                  '変更点を読み、次のどちらかの方法で更新内容を確認してください。'),
+                  '稼働中のMacの端末で ~/.local/bin/mcs update を実行し、更新内容を確認してください。'),
     'applied': ('✅ 更新を適用しました', 'プログラムの切り替えと更新記録の保存を完了しました。',
                 'この通知への対応は不要です。'),
     'aborted': ('🟠 更新を中止しました', '今回の更新は完了していません。', _UPDATE_STATUS),
@@ -81,6 +86,16 @@ _LEGACY_UPDATE_HEADERS = (
 )
 
 
+def _release_summary(payload):
+    """The release's one-line summary as inert text: one line, bounded, without links or mentions."""
+    summary = payload.get('summary')
+    if not isinstance(summary, str):
+        return ''
+    line = ' '.join(re.sub(r'https?://\S+', '', summary).split())
+    line = ''.join(ch for ch in line if ch.isprintable()).translate(str.maketrans('@<>`*_~|[]', '＠＜＞｀＊＿～｜［］'))
+    return line if len(line) <= _SUMMARY_LIMIT else line[:_SUMMARY_LIMIT - 1] + '…'
+
+
 def _update_event(payload):
     """Classify fixed updater outcomes; read old queued headers without relaying their bodies."""
     tag = payload.get('tag')
@@ -115,6 +130,8 @@ def _system_event_text(kind, payload):
     """Render operational notices from fixed vocabulary without raw payload text."""
     code, tag = _update_event(payload) if kind == 'update_notice' else (None, None)
     title, impact, action = _UPDATE_TEXT[code] if code else _SYSTEM_TEXT[kind]
+    if code == 'available' and payload.get('care_board') is True:
+        action = _CARE_BOARD_NEWS
     stop = (collection_diagnostics.stop_explanation(payload.get('stop'))
             if kind in ('run_failed', 'session_expired') else None)
     lines = [f'[MCSLOG] {title}', '影響: ' + impact]
@@ -139,11 +156,8 @@ def _system_event_text(kind, payload):
         lines.append('処理: ' + collection_diagnostics.STAGES[step])
     if tag:
         lines.append(('候補版: ' if code == 'available' else '対象版: ') + tag)
-    if code == 'available':
-        lines.append("稼働中のMacで確認（適用しません）: ~/.local/bin/mcs update plan --to " + tag)
-        command = {'op': 'control', 'phase': 'preview', 'action': 'update_apply',
-                   'tag': tag, 'reason': '<理由>'}
-        lines.append('/mcsの操作を許可したチャンネルで実行（適用前の確認）: /mcs ' + json.dumps(command, ensure_ascii=False, separators=(',', ':')))
+    if code == 'available' and _release_summary(payload):
+        lines.append('変わること: ' + _release_summary(payload))
     aggregate = payload.get('ops_aggregate') if isinstance(payload, dict) else None
     if isinstance(aggregate, dict) and type(aggregate.get('count')) is int and aggregate['count'] >= 2:
         lines.append(f"重複整理: 同じ種類の通知は今日すでに{aggregate['count']}件記録され、2件目以降をこの1通にまとめました")

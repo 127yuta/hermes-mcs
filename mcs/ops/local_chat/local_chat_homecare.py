@@ -782,10 +782,12 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None, server=None
                     memo["overdue_at"] = now_mono
 
         if server is not None and (memo is None or now_mono - memo.get("sysalert_at", 0.0) >= _SYSTEM_ALERT_INTERVAL_S):
+            import local_chat_news
             import local_chat_notifications
             alert_ok = True
             try:
                 local_chat_notifications.sync_system_alerts(db, server, now=now_wall)
+                local_chat_news.sync(db, server, now=now_wall)
             except (OSError, sqlite3.Error, ValueError) as err:
                 alert_ok = False
                 _sync_error_log(memo, "system_alerts", err, now_mono)

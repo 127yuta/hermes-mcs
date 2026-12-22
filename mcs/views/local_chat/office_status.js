@@ -255,13 +255,14 @@ function systemDetails(data) {
 
 async function showOfficeSystem() {
   const current = hcScreen(); closeDetail(); markPatient(null);
-  shell.heading("システムの状態", "データの取得・処理待ち・バックアップを確認する");
+  shell.heading("システムの状態", "お知らせ・データの取得・処理待ち・バックアップを確認する");
   officeLoading("system");
   try {
     const data = await api("ops/system.status");
     if (current()) {
-      const panel = el("div");
-      hcMain(officePage("system", ...systemDetails(data), panel));
+      const panel = el("div"), news = el("section", null, "card system-news", {id: "system-news", tabindex: "-1"});
+      hcMain(officePage("system", news, ...systemDetails(data), panel));
+      loadSystemNews(news, current);
       if (localAIAllowed()) loadModelPanel(panel, current);
     }
   } catch {if (current()) officeReadProblem("system");}

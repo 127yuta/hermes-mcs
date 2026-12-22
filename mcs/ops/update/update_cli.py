@@ -8,6 +8,7 @@ import time
 import uuid
 from contextlib import suppress
 from cli_args import JapaneseArgumentParser as _JapaneseParser  # noqa: E402
+import mcs_config  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_developers  # noqa: E402
@@ -101,16 +102,14 @@ def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
     """Write what the care board shows about this check. Best effort: a failure
     leaves the previous offer, which its reader rejects once it is old or moved."""
     current = {"tag": cur_tag, "sha": cur_sha}
-    with suppress(UpdateError, update_discovery.DiscoveryError, OSError, ValueError):
+    with suppress(UpdateError, OSError, ValueError):
         if not newer:
             offer = update_offer.build(current)
         elif _tag_fetched(tag, sha):
             attempt = (state.get("attempts") or {}).get(tag)
-            repository = update_discovery.github_repository(checkout=REPO, environment=os.environ)
             offer = update_offer.build(
                 current, target={"tag": tag, "sha": sha}, plan=plan(tag), versions=release_notes(tag, cur_tag),
-                rolled_back=isinstance(attempt, dict) and attempt.get("result") == "rolled_back",
-                url=f"https://github.com/{repository}/releases/tag/{tag}")
+                rolled_back=isinstance(attempt, dict) and attempt.get("result") == "rolled_back")
         else:
             return                      # nothing verified to describe yet
         update_offer.write(os.path.dirname(STATE_PATH), offer)
@@ -178,15 +177,11 @@ def cmd_check() -> int:
             need_notify = cur_sha and newer \
                 and state.get("notified_at") != tag
             if need_notify:
-                lines = [f"[MCS] 新しいバージョン {tag} を検出しました"
-                         f"（現在 {cur_tag or cur_sha[:12]}）",
-                         "", *(update_policy.defuse_mentions(f"{item['version']}: {item['summary']}")
-                               for item in release_notes(tag, cur_tag)[-10:] if item["summary"])]
-                lines += ["", "適用: /mcs "
-                          '{"op":"control","phase":"preview",'
-                          f'"action":"update_apply","tag":"{tag}",'
-                          '"reason":"<理由>"}']
-                if _enqueue_notice("\n".join(lines), use_run_lock=True, notice_code="available", tag=tag):
+                notes = release_notes(tag, cur_tag)
+                if _enqueue_notice(f"[MCS] 新しいバージョン {tag} を検出しました（現在 {cur_tag or cur_sha[:12]}）",
+                                   use_run_lock=True, notice_code="available", tag=tag,
+                                   summary=notes[-1]["summary"] if notes else "",
+                                   care_board=bool(mcs_config.remote_access(cfg))):
                     state["notified_at"] = tag
         if not (held or restore_held):
             if state.get("pending_notices"):

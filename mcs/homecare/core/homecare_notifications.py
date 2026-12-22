@@ -17,7 +17,7 @@ from homecare_visits import SITE_TIME
 CATEGORIES = (
     "mcs_post", "mcs_urgent", "message", "mention",
     "task_assigned", "task_updated", "task_overdue", "task_completed",
-    "system_alert",
+    "system_alert", "system_notice",
 )
 SEVERITIES = ("info", "normal", "important", "urgent")
 SORT_MODES = ("newest", "oldest", "severity")
@@ -50,6 +50,7 @@ OS_TITLES = {
     "task_overdue": "期限を過ぎたタスクがあります",
     "task_completed": "依頼したタスクが完了しました",
     "system_alert": "システムの運用状況を確認してください",
+    "system_notice": "システムのお知らせがあります",
 }
 
 CATEGORY_PREF_MAP = {
@@ -62,6 +63,7 @@ CATEGORY_PREF_MAP = {
     "task_completed": "tasks",
     "task_overdue": "task_overdue",
     "system_alert": None,
+    "system_notice": None,
 }
 
 DEFAULT_PREFS = {
@@ -1624,6 +1626,23 @@ def sync_system_alerts(db, alerts, *, now=None):
                 created_at=now,
             )
             emitted += len(created)
+    return emitted
+
+
+def sync_system_notices(db, notices, *, managers=(), now=None):
+    """Deliver each announcement once per reader: to every active member, or to administrators and ``managers``."""
+    if not notices:
+        return 0
+    now = time.time() if now is None else float(now)
+    emitted = 0
+    with transaction(db):
+        everyone = [row["staff_id"] for row in db.execute("SELECT staff_id FROM staff WHERE active=1 ORDER BY staff_id")]
+        restricted = [*admin_staff_ids(db), *managers]
+        for notice in notices:
+            emitted += len(emit_tx(
+                db, recipients=everyone if notice["everyone"] else restricted, category="system_notice",
+                severity=notice["severity"], title=notice["title"], summary=notice["summary"],
+                entity_type="system", entity_id=0, dedupe_key=notice["key"], respect_prefs=False, created_at=now))
     return emitted
 
 

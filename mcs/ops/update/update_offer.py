@@ -14,7 +14,6 @@ FILENAME = "update_offer.json"
 LIMIT = 4 * 1024 * 1024
 STALE_S = 3 * 86400          # the check runs daily; three missed days mean "unknown", not "up to date"
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
-_URL_RE = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/tag/([^/?#\s]+)")
 _REF_RE = re.compile(r"refs/heads/[A-Za-z0-9_./-]+")
 # Only what the existing plan decided; nothing here is judged a second time.
 _IMPACT = ("route", "blockers", "reinstall", "schema_bump", "restarts", "recovery_tool_changed",
@@ -23,10 +22,10 @@ _IMPACT_LISTS = ("blockers", "reinstall", "restarts")
 _TEXTS = ("version", "summary", "before", *update_policy.RELEASE_SECTIONS)
 
 
-def build(current, *, target=None, plan=None, versions=(), rolled_back=False, url=None, now=None) -> dict:
+def build(current, *, target=None, plan=None, versions=(), rolled_back=False, now=None) -> dict:
     """The document for one finished check; ``target`` None means nothing newer is published."""
     return {"v": 1, "checked_at": time.time() if now is None else now, "current": current, "target": target,
-            "rolled_back": rolled_back, "versions": list(versions), "url": url,
+            "rolled_back": rolled_back, "versions": list(versions),
             "impact": {key: plan.get(key) for key in _IMPACT} if plan else None}
 
 
@@ -86,11 +85,10 @@ def _valid(offer) -> bool:
     if (not isinstance(offer, dict) or offer.get("v") != 1 or type(offer.get("checked_at")) not in (int, float)
             or not _commit(offer.get("current"), tagless=True) or type(offer.get("rolled_back")) is not bool):
         return False
-    target, versions, impact, url = (offer.get(key) for key in ("target", "versions", "impact", "url"))
+    target, versions, impact = (offer.get(key) for key in ("target", "versions", "impact"))
     if target is None:
         return True
-    link = _URL_RE.fullmatch(url) if isinstance(url, str) else None
-    return bool(_commit(target) and link and link.group(1) == target["tag"]
+    return bool(_commit(target)
                 and isinstance(impact, dict) and isinstance(impact.get("route"), str)
                 and all(_strings(impact.get(key)) for key in _IMPACT_LISTS)
                 and isinstance(versions, list)
