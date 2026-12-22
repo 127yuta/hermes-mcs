@@ -1,6 +1,6 @@
 # schema_upgrade fixture
 
-公開版の台帳 DDL と更新経路を、完全な合成データだけで検証するための fixture です。`shape-N.sql` は空の in-memory SQLite DB を公開 tag の schema 初期化だけで作った監査用 DDL で、患者データ・実投稿・秘密値を含みません。`core-seed.sql`・`metadata-seed.sql`・`notification-seed.sql` も合成データだけです。
+公開版の台帳 DDL と更新経路を、完全な合成データだけで検証するための fixture です。`shape-N.sql` は空の in-memory SQLite DB を公開 tag の schema 初期化だけで作った監査用 DDL で、患者データ・実投稿・秘密値を含みません。`core-seed.sql`・`metadata-seed.sql`・`notification-seed.sql`・`outbox-seed.sql` も合成データだけです。
 
 ## 公開版を追加する手順
 

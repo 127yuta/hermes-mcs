@@ -1064,6 +1064,10 @@
     {
      "source": "mcs/core/mcs_util.py",
      "source_sha256": "97991fdaba6a94bac8356d7b8d5c98c1fdcb636830e2c94369df6e23090e7e17"
+    },
+    {
+     "source": "mcs/core/notify_outbox_contract.py",
+     "source_sha256": "10b6de6b60d568b9d1242ede48b14d4f4771cc8dabe1b2094998086623400dd7"
     }
    ],
    "schema_version": 13,

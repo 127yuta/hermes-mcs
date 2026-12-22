@@ -106,6 +106,7 @@ def test_a_v150_ledger_upgrades_to_the_fresh_schema_or_not_at_all(tmp_path):
     db = homecare_store.connect(path, released)
     try:
         released_shape = contract.schema_dump(db)
+        released_rows = db.execute("SELECT count(*) FROM schema_migrations").fetchone()[0]
     finally:
         db.close()
 
@@ -119,6 +120,7 @@ def test_a_v150_ledger_upgrades_to_the_fresh_schema_or_not_at_all(tmp_path):
     db = homecare_store.connect(path, released, migrate=False)
     try:
         assert contract.schema_dump(db) == released_shape
+        assert db.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == released_rows
     finally:
         db.close()
 

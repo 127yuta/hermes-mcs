@@ -86,12 +86,17 @@ def _historical(root: Path, origin: Origin, *, runtime_sql: str = "") -> Path:
     with closing(sqlite3.connect(path)) as db:
         db.executescript("BEGIN;\n" + ddl.decode() + "\n" + runtime_sql + "\nCOMMIT;")
         db.execute("PRAGMA foreign_keys=ON")
+        tables = {r[0] for r in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        # A released ledger records its acquisition boundary while still empty, before any message.
+        if "message_acquisition_state" in tables:
+            db.execute("INSERT INTO message_acquisition_state VALUES(1,0)")
         db.executescript("BEGIN;\n" + (FIXTURES / "core-seed.sql").read_text() + "\nCOMMIT;")
+        if "notification_outbox_idempotency" in tables:
+            db.executescript((FIXTURES / "outbox-seed.sql").read_text())
         if origin["schema_version"] >= 7:
             db.execute("UPDATE patients SET is_archived=1 WHERE project_id=102")
             db.execute("UPDATE messages SET notified_at=111 WHERE message_id=201")
-        tables = {r[0] for r in db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
         if "notification_cards" in tables:
             db.executescript((FIXTURES / "notification-seed.sql").read_text())
         if "message_metadata" in tables:
@@ -169,6 +174,20 @@ def test_v130_enforced_relations_survive_upgrade(tmp_path):
             with pytest.raises(sqlite3.IntegrityError, match=f"g1: {relation} message relation"):
                 upgraded.db.execute(f"INSERT INTO {relation}(message_id) VALUES(999)")
     _preserved(path, before)
+
+
+def _schema(path: Path):
+    with closing(_connect(path)) as db:
+        return sorted(tuple(r) for r in db.execute(
+            "SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL"))
+
+
+def test_the_latest_release_upgrades_to_the_fresh_ledger_schema(tmp_path):
+    upgraded = _historical(tmp_path / "released", RELEASES[-1])
+    ledger.Ledger(str(upgraded)).close()
+    fresh = tmp_path / "fresh.db"
+    ledger.Ledger(str(fresh)).close()
+    assert _schema(upgraded) == _schema(fresh)
 
 
 @pytest.mark.parametrize("origin", HISTORICAL, ids=lambda o: o["release"])
