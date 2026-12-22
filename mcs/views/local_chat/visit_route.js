@@ -555,7 +555,8 @@ function routeCard(date) {
     if (!hc.actor) return places.say(HC_ERRORS.actor_required);
     if (normal.hidden) return;
     return places.leave(() => {
-      const shown = places.overview(), roads = shown ? routeReady(shown) : hc.routeState === "ready";
+      // A map that has not loaded yet says nothing about its roads, so they stay the choice.
+      const shown = places.overview(), roads = shown ? routeReady(shown) : true;
       clear();
       switchView(true);
       dispose = pharmacyRouteSuggestions(suggestions, {date, staff, roads, current: snapshot()});

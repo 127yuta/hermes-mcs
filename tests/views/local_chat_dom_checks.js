@@ -28799,10 +28799,10 @@ async function checkRouteDraftFailures() {
     routeVisit(3), routeVisit(-4), routeVisit(-5, {start_time: "10:00"}), routeVisit(6, {patient_id: 60, reason: "started"}),
     routeVisit(-60, {patient_id: 60, kind: "pharmacy.task.collection"})];
   const request = {urgent_patient_id: 60, unassigned_ids: []}, kinds = ["pharmacy.task.collection"];
-  const fixes = run("routeFixes")(routePlan({blocked: true, excluded}), request, kinds);
+  const fixes = run("routeFixes")(routePlan({blocked: true, excluded, urgent_visit_id: -60}), request);
   assert.equal(fixes.urgent.visit_id, 6);
   assert.deepEqual([...fixes.rows].map(row => row.visit_id), [6, 3, -5]);
-  assert.equal(run("routeFixes")(routePlan({excluded}), request, kinds).rows.length, 0);
+  assert.equal(run("routeFixes")(routePlan({excluded}), request).rows.length, 0);
 }
 
 async function checkRouteDraftApply() {
@@ -29146,6 +29146,17 @@ async function checkUnreadPatientSuggestion() {
     assert.equal(writes.length, 1);
     assert.equal(writes[0].patient_id, undefined);
     assert.equal(writes[0].project_id, 101);
+    // The same holds when the failure is already known before the first press.
+    dialog.remove(); writes.length = 0;
+    sandbox.openQuickTaskDialog({projectId: 101, mcsMessageId: 10, suggestedPatientId: 7, dueDate: "2027-01-05", defaultTitle: "合成の依頼"});
+    dialog = document.body.querySelector(".compose-dialog");
+    settle(new Error("合成の読取り失敗"));
+    await tick();
+    await dialog.querySelector("form").onsubmit({preventDefault() {}}); await tick();
+    assert.equal(writes.length, 0);
+    assert.match(content(dialog), /候補を確認できなかったため、外しました/);
+    await dialog.querySelector("form").onsubmit({preventDefault() {}}); await tick();
+    assert.equal(writes.length, 1);
   } finally {
     dialog?.remove(); stack.replaceChildren(); run("hc.notice = null");
     Object.assign(sandbox, saved); Object.assign(home, before);

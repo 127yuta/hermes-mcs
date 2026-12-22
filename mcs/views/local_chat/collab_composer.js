@@ -97,7 +97,7 @@ function validComposerPatient(row) {
 // A suggested patient was not the reader's choice, so one that cannot be read is taken out instead of blocking the send.
 function composerPatient(value, changed, {suggested = false} = {}) {
   const actor = hc.actor, scope = hc.scope;
-  let id = value ? Number(value) : null, verified = !id, request = 0, restoring = null;
+  let id = value ? Number(value) : null, verified = !id, request = 0, restoring = null, takenOut = false;
   const label = el("span", "関連患者"), text = el("span");
   const pick = el("button", null, "button compose-pick", {type: "button", "aria-haspopup": "dialog"}, icon("search"), text);
   const clear = el("button", null, "text-button", {type: "button", "aria-label": "関連患者を外す"}, icon("close"));
@@ -111,7 +111,7 @@ function composerPatient(value, changed, {suggested = false} = {}) {
   }
   function update(row) {
     if (!active()) return;
-    ++request; display(row); changed(id); pick.focus();
+    takenOut = false; ++request; display(row); changed(id); pick.focus();
   }
   pick.onclick = () => openComposerPatients(node, id, update);
   clear.onclick = () => update(null);
@@ -129,14 +129,16 @@ function composerPatient(value, changed, {suggested = false} = {}) {
       if (validComposerPatient(row) && row.patient_id === id) {display(row); return;}
     } catch {if (!current()) return;}
     if (suggested) {
-      display(null); text.textContent = "患者を選ぶ（候補を確認できませんでした）"; changed(null, true);
+      takenOut = true; display(null); text.textContent = "患者を選ぶ（候補を確認できませんでした）"; changed(null, true);
       return;
     }
     text.textContent = "患者ID " + id + " を確認できません。選び直す";
   }
   if (id) text.textContent = "患者ID " + id + " を確認中…";
   else display(null);
-  return {node, pick, restore, suggested, reset() {++request; display(null);},
+  // True once after a suggestion was taken out, so the reader hears of it before anything is sent.
+  const unannounced = () => {const was = takenOut; takenOut = false; return was;};
+  return {node, pick, restore, suggested, unannounced, reset() {takenOut = false; ++request; display(null);},
     get value() {return id;}, get ready() {return verified && (!id || active());},
     require(required) {
       const heading = required ? "関連患者（必須）" : "関連患者";
@@ -545,12 +547,15 @@ function buildComposer(kind, {onCreated, preset = null}) {
   form.onsubmit = async event => {
     event.preventDefault();
     if (!active() || draft.pending || submit.disabled || !notifEnabled()) return;
-    if (patient?.suggested && !patient.ready) {
-      status.textContent = "関連患者を確認しています…";
-      await patient.restore();
-      if (!active()) return;
-      if (!patient.value) {
-        status.textContent = "関連患者の候補を確認できなかったため、外しました。患者を付けずに進めるには、もう一度押してください。";
+    if (patient?.suggested) {
+      if (!patient.ready) {
+        status.textContent = "関連患者を確認しています…";
+        await patient.restore();
+        if (!active()) return;
+      }
+      if (patient.unannounced()) {
+        status.textContent = "関連患者の候補を確認できなかったため、外しました。" +
+          (raw().channel === "patient" ? "関連患者を選び直すか、共有先を変えてください。" : "患者を付けずに進めるには、もう一度押してください。");
         status.focus(); return;
       }
     }

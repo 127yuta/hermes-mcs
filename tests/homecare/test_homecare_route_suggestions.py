@@ -81,6 +81,7 @@ class SuggestionTest(VisitMapCase):
         self.assertFalse(schedule.blocked_minutes(self.db, self.registry, self.clerk, DAY))
         plan = self.preview(allowed={11}, urgent_patient_id=self.a, urgent_minutes=15)
         self.assertEqual(plan["stops"][0]["arrival"], "12:05")
+        self.assertEqual(plan["urgent_visit_id"], -self.a)
         self.assertNotIn("合成会場", str(plan))
         self.assertEqual(plan["totals"]["blocked_seconds"], 3 * 3600)
         with self.assertRaisesRegex(ValueError, "project_not_allowed"):

@@ -547,6 +547,18 @@ class VisitMapTest(VisitMapCase):
         # Both bookings drop out of the plan, so each is named by its booked time and not by a trial's.
         self.assertEqual((rows[lost]["start_time"], rows[kept]["start_time"]), ("09:30", "10:00"))
 
+    def test_a_clash_with_an_untimed_visit_that_also_dropped_out_is_not_named(self):
+        early = self.visit(self.a, minutes=60)
+        self.save(self.a, EAST)
+        booked = self.visit(self.b, "09:30", minutes=60)
+        self.save(self.b, NORTH)
+        self.db.execute("INSERT INTO patient_preferences(patient_id,preferred_start,preferred_end) VALUES(?,?,?)",
+                        (self.a, "09:00", "09:30"))
+        version = self.plan()["version"]
+        plan = self.plan(order=[early, booked], version=version)
+        rows = {row["visit_id"]: row["conflict"] for row in plan["excluded"]}
+        self.assertIsNone(rows[booked])
+
     def test_a_promised_time_outside_the_wish_is_kept_and_pointed_out(self):
         vid = self.visit(self.a, "09:40", minutes=20)
         self.save(self.a, EAST)

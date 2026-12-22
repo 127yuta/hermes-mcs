@@ -174,10 +174,9 @@ function routeChangeList(plan) {
 }
 
 // The visits that keep this draft from being saved, as the server decides it. The urgent one leads.
-function routeFixes(plan, request, activities) {
+function routeFixes(plan, request) {
   if (!plan.blocked) return {urgent: null, rows: []};
-  const isUrgent = row => row.patient_id === request.urgent_patient_id && !activities.includes(row.kind);
-  const urgent = plan.excluded.find(isUrgent) || null;
+  const urgent = plan.excluded.find(row => row.visit_id === plan.urgent_visit_id) || null;
   const rows = plan.excluded.filter(row => row !== urgent && (request.unassigned_ids.includes(row.visit_id) ||
     (row.visit_id > 0 ? !["started", "manual_destination"].includes(row.reason) : Boolean(row.start_time))));
   return {urgent, rows: urgent ? [urgent, ...rows] : rows};

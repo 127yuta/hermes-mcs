@@ -973,7 +973,7 @@ function dayBoard(date, data, roundsData) {
   let who = dayStaffStart(staff);
   const filters = new Map();
   const selectStaff = key => {
-    if (who === key) return;
+    if (who === key) {hc.dayStaff = {actor: hc.actor, key}; return;}
     return leaveEditors(entriesBox, () => {
       who = key; hc.dayStaff = {actor: hc.actor, key}; route.pick(key); draw();
     }, {also: route.panel});
@@ -1031,7 +1031,9 @@ function dayBoard(date, data, roundsData) {
       for (const id of joining) staff.set(id, assignedName(id));
       drawPeople();
       const chosen = hc.dayStaff ? dayStaffStart(staff) : who;
-      if (chosen !== who) {who = chosen; route.pick(who); draw(); return;}
+      // Redrawing the day would throw away a form being typed in, so the choice then waits.
+      const typing = editingControls(entriesBox).length || editingControls(route.panel).length;
+      if (chosen !== who && !typing) {who = chosen; route.pick(who); draw(); return;}
     }
     if (joining.size) markStaff();
     if (rows.length && !placed.length) {drawEntries(); return;}

@@ -399,7 +399,9 @@ def calculate(data, settings, options, deadline):
             for row in excluded:
                 clash = row["conflict"]
                 if clash and "id" in clash:
-                    row["conflict"] = {"type": "visit", "name": clash["name"], "start_time": shown.get(clash["id"], clash["start_time"])}
+                    # An untimed visit that dropped out has no time to show, so it is not named.
+                    start = shown.get(clash["id"], clash["start_time"])
+                    row["conflict"] = {"type": "visit", "name": clash["name"], "start_time": start} if start else None
             return _report(data, options, matrix, trip, busy, excluded)
         jobs = [job for job in jobs if job["id"] not in missed or not job["start_time"]]
 
