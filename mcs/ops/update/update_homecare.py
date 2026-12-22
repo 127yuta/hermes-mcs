@@ -211,14 +211,22 @@ def _is_ledger(path) -> bool:
         return os.path.realpath(path) == os.path.realpath(_ledger())
 
 
+def journal_unreadable() -> bool:
+    """Whether nothing can be read from the update journal, so no recovery runs by itself."""
+    return bool(journal_store.load_state(STATE_PATH).get("_corrupt"))
+
+
 def return_unfinished(ledger=None) -> bool:
     """Whether the older ledger is in place without the older program that belongs to it.
 
     A care board started now would migrate that copy and take entries into it, so it stays down
-    until recovery has put the records back. An unreadable or unknown checkout counts as unfinished.
+    until recovery has put the records back. An unreadable or unknown checkout counts as unfinished, and so does
+    an unreadable journal once a replaced ledger is kept: only the journal tells whether that return finished.
     ``ledger`` is the file about to be opened: one kept elsewhere, such as a restored copy, is never held."""
     if ledger is not None and not _is_ledger(ledger):
         return False
+    if journal_unreadable():
+        return local_backup.homecare_set_aside_kept()
     applying = journal_store.load_state(STATE_PATH).get("applying") or {}
     if not applying.get("homecare_set_aside"):
         return False
