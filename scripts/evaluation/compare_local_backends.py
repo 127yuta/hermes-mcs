@@ -295,8 +295,11 @@ def publish_run(run):
                     row = llm_runs.read_result(run, position, "candidate")
                     restored = row and row.get("restore_seconds")
                     parts = {name: llm_runs.read_result(run, position, name) for name in llm_runs.CONDITIONS}
+                    # The progress adds up all models; the later ones were not measured when answers are lost.
+                    ended = {name: count - sum(model["public"]["counts"][name] for model in models)
+                             for name, count in state["counts"].items()} if "counts" in state else None
                     models.append(results.judge(suite, match, position, listed, row, parts,
-                                                unsaved(suite, state, position, parts)))
+                                                unsaved(suite, state, position, parts), ended))
                 if any("scoring_differs" in model["public"]["reasons"] for model in models):
                     raise llm_runs.RunRefused("llm_run_scoring_changed")
                 report = llm_runs.publish(run, results.report(
@@ -343,20 +346,35 @@ def scoring_key():
     return local_backend_results.key_of(extract_bench_absolute.load_suite().fingerprint, local_backend_run.match())
 
 
+UNCLEAR = ("測定した候補に、いまの中身を確認できないものがあります。登録とファイルを確認し、"
+           "llm_candidates.py fingerprint を実行してください")
+
+
 def outdated(report):
     """Why the decisions of an earlier result are no advice for the models as they are now, in sentences. What
-    cannot be compared is no reason to trust them, and no failure of the report, which is kept already."""
+    cannot be compared is no reason to trust them, and no failure of the report, which is kept already. Nor is it
+    a change: a registration or file that cannot be read now may still be the same."""
     import llm_candidates
     import llm_runs
     if report["kind"] != "result":
         return []
     try:
         found = llm_candidates.inventory()
-        reasons = llm_runs.outdated(report, found, scoring_key(), llm_runs.machine())
+        scoring, here = scoring_key(), llm_runs.machine()
+        first, *others = report["models"]
+        reasons = llm_runs.outdated(dict(report, models=[first]), found, scoring, here)
+        moved = [model["key"] for model in others if "model_changed" in llm_runs.outdated(
+            dict(report, models=[first, model]), found, scoring, here)]
     except Exception:                               # its text could quote a path
         return ["いまのモデルの構成を確認できません"]
     unknown = {} if found.baseline else {"baseline_changed": "現行のモデルを確認できません"}
-    return [unknown.get(reason, llm_runs.OUTDATED[reason]) for reason in reasons]
+    listed = {item.key: item.identity for item in found.candidates}
+    unread = found.definitions_broken or "" in listed       # a registration without a readable id
+    unclear = [key for key in moved if not listed.get(key, "" if unread else "gone")]
+    told_so = [unknown.get(reason, llm_runs.OUTDATED[reason]) for reason in reasons]
+    if len(unclear) < len(moved):
+        told_so.append(llm_runs.OUTDATED["model_changed"])
+    return [*told_so, UNCLEAR] if unclear else told_so
 
 
 def told(report, stale=()):

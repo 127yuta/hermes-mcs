@@ -105,14 +105,29 @@ def _rates(records, name):
     return _spread(known, len(values) - len(known))["median"]
 
 
-def _counts(owed, records, lost):
-    """``lost``: attempts that ended and left no answer to judge. How they ended is unknown, so no rate has them."""
+def _statuses(records):
+    return {status: sum(record["status"] == status for record in records)
+            for status in llm_runs.COUNTS if status != "not_run"}
+
+
+def _lost_statuses(records, lost, ended):
+    """How the attempts without an answer ended, or None. ``ended``: how all attempts of the model did, by the
+    progress. It holds numbers only, so they count when they explain exactly the lost ones."""
+    if not lost or ended is None:
+        return None
+    left = {status: ended[status] - count for status, count in _statuses(records).items()}
+    return left if min(left.values()) >= 0 and sum(left.values()) == len(lost) else None
+
+
+def _counts(owed, records, lost, among=None):
+    """``lost``: attempts that ended and left no answer to judge. ``among``: their number by status, which is then
+    part of the counts. Without it there is no failure rate: one of the other attempts alone would mislead."""
     counts = {"planned": len(owed), "attempted": len(records) + len(lost), "lost": len(lost)}
-    counts.update((status, sum(record["status"] == status for record in records))
-                  for status in llm_runs.COUNTS if status != "not_run")
+    counts.update((status, count + (among[status] if among else 0)) for status, count in _statuses(records).items())
     counts["not_run"] = counts["planned"] - counts["attempted"]
-    return dict(counts, failure_rate=(len(records) - counts["completed"]) / len(records)
-                if records else missing("no_answer" if lost else "not_attempted"))
+    if lost and among is None or not counts["attempted"]:
+        return dict(counts, failure_rate=missing("no_answer" if lost else "not_attempted"))
+    return dict(counts, failure_rate=(counts["attempted"] - counts["completed"]) / counts["attempted"])
 
 
 def _field_counts(case, attempt):
@@ -172,12 +187,13 @@ def _observed(row):
             "metrics_missing": [name for name in metrics.get("missing", ()) if token(name)]}
 
 
-def judge(suite, match, position, listed, row, parts, lost=()):
+def judge(suite, match, position, listed, row, parts, lost=(), ended=None):
     """One model's own part of the result, and what a comparison with another needs of each attempt.
 
     ``listed`` is its entry in the plan, ``row`` its ``candidate.json`` or None, ``parts`` its stored
-    conditions, ``lost`` the attempts (corpus, case, repetition) whose answers were never stored. The answers
-    are not kept, so the caller can go through the models one at a time."""
+    conditions, ``lost`` the attempts (corpus, case, repetition) whose answers were never stored and
+    ``ended`` the number of its attempts by status, as the progress has it. The answers are not kept, so
+    the caller can go through the models one at a time."""
     recorded, problems, records, rows, scores = row or {}, [], {}, [], {}
     owed = {(item["corpus"], item["case_id"], item["repetition"]): item for item in absolute.plan(suite)}
     calls = conforming = 0
@@ -217,14 +233,19 @@ def judge(suite, match, position, listed, row, parts, lost=()):
 
     def of(**wanted):
         return [record for record in found if all(record["measure"][name] == value for name, value in wanted.items())]
+    among = _lost_statuses(found, lost, ended)
+
+    def counted(corpus):
+        """The progress does not tell the corpora apart: its numbers fit one only when that lost all of them."""
+        own = [key for key in lost if key[0] == corpus]
+        return _counts([key for key in owed if key[0] == corpus],
+                       [record for key, record in records.items() if key[0] == corpus],
+                       own, among if len(own) == len(lost) else None)
     formats = {token(record["measure"]["format"]) for record in found} - {None}
     public.update(
         status=status, status_reasons=[reason for reason in recorded.get("reasons", ()) if token(reason)],
-        formats=sorted(formats), counts=_counts(owed, found, lost),
-        corpora={corpus: dict(_counts([key for key in owed if key[0] == corpus],
-                                      [record for key, record in records.items() if key[0] == corpus],
-                                      [key for key in lost if key[0] == corpus]),
-                              fields=_fields(scores.get(corpus, [])))
+        formats=sorted(formats), counts=_counts(owed, found, lost, among),
+        corpora={corpus: dict(counted(corpus), fields=_fields(scores.get(corpus, [])))
                  for corpus in dict.fromkeys(key[0] for key in owed)},
         times={"all": _times(found),
                **{name: dict(_times(of(condition=name)), first=_times(of(condition=name, phase="first")),
