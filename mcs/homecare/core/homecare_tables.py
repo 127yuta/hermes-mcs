@@ -130,3 +130,22 @@ BACKUP_TABLES = {
     "patient_locations": 3,
     "facilities": 5,
 }
+
+# Not counted: the inventory was fixed before these were considered for it, and adding one changes the
+# saved format. A new table goes here or into BACKUP_TABLES; the tests refuse one that is in neither.
+BACKUP_UNCOUNTED = frozenset({
+    "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
+    "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
+    "notification_sync_state", "organization_contacts", "organizations", "output_events",
+    "patient_allergies", "patient_allergy_none", "patient_conditions", "patient_files",
+    "patient_keypersons", "patient_mcs_link_sources", "patient_meeting_staff", "patient_meetings",
+    "patient_organizations", "patient_preferences", "patient_professionals", "patient_profiles",
+    "patient_residencies", "report_favorites", "schedule_check_dismissals", "schedule_handovers",
+    "schedule_output_summaries", "staff_availability", "staff_bookmarks", "staff_device_events",
+    "staff_devices", "staff_duties", "staff_enrollments", "staff_events", "staff_identities",
+    "staff_notification_prefs", "staff_notifications", "staff_passkeys", "staff_sessions", "suggestions",
+    "tenant_message_acks", "tenant_message_mentions", "tenant_message_reactions", "tenant_messages",
+    "tenant_task_comments", "tenant_tasks", "visit_batch_items", "visit_batches", "visit_map_updates",
+    "visit_memos", "visit_points", "visit_rounds", "visit_series", "visit_series_exceptions",
+    "write_requests",
+})

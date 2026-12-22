@@ -9,7 +9,9 @@ import backup_evidence
 import homecare_backup_tables
 import homecare_catalog
 import homecare_store
+import homecare_tables
 import local_backup
+import pharmacy_tables
 from homecare_modules import CORE
 from homecare_schema_contract import META_TABLES
 
@@ -32,6 +34,13 @@ def test_a_listed_table_belongs_to_its_module_and_names_the_migration_that_creat
     created = [number for number, _name, sql in homecare_store.migrations(MODULES[owner].migrations)
                if creates.search(sql)]
     assert created and created[0] == introduced
+
+
+@pytest.mark.parametrize("owner", [homecare_tables, pharmacy_tables])
+def test_every_table_is_either_counted_or_named_as_uncounted(owner):
+    counted = set(owner.BACKUP_TABLES) - META_TABLES
+    assert not counted & owner.BACKUP_UNCOUNTED
+    assert counted | owner.BACKUP_UNCOUNTED == set(owner.TABLES)
 
 
 def test_a_table_declared_twice_is_refused():

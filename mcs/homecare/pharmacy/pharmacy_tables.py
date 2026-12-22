@@ -73,3 +73,15 @@ BACKUP_TABLES = {
     "pharmacy_work_items": 24,
     "pharmacy_usage_presets": 25,
 }
+
+# Not counted: the inventory was fixed before these were considered for it, and adding one changes the
+# saved format. A new table goes here or into BACKUP_TABLES; the tests refuse one that is in neither.
+BACKUP_UNCOUNTED = frozenset({
+    "pharmacy_building_confirmations", "pharmacy_care_plan_revisions", "pharmacy_care_plans",
+    "pharmacy_care_reviews", "pharmacy_cooperation_cases", "pharmacy_cooperation_direct_contacts",
+    "pharmacy_cooperation_enrollments", "pharmacy_cooperation_events", "pharmacy_cooperation_import_state",
+    "pharmacy_cooperation_incidents", "pharmacy_cooperation_patient_profiles",
+    "pharmacy_cooperation_pending_messages", "pharmacy_count_exceptions", "pharmacy_patient_coverages",
+    "pharmacy_reports", "pharmacy_rx_sources", "pharmacy_visit_record_revisions", "pharmacy_visit_records",
+    "pharmacy_visit_tasks",
+})
