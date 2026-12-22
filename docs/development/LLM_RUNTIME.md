@@ -51,7 +51,7 @@
 | 作る | 最初にbrokerを開いたプロセスが、epoch 1を`closed`で作る | `llm_admission.Broker` |
 | 開ける | 下の条件をすべて確かめてから`open`にする | [llm_admission_opener](../../mcs/llm/admission/llm_admission_opener.py)だけ |
 | 引き継ぐ | ほかのプロセスがbrokerを開いている間に起動したプロセスは、同じepochに加わる。誰も開いておらず、未完了のpermitもなければ、`open`のまま次の起動へ引き継ぐ | `llm_admission.Broker` |
-| 引き継がない | `open`でも、開けた後にpermitなしの送信があったとき、または最後に開けたのが別の受付DBだったときは、epochを1つ進めて`closed`にする | `llm_admission.Broker` |
+| 引き継がない | `open`でも、開けた後にpermitなしの送信があったとき、または開けた後に別の受付DBへ切り替えたとき（元に戻した場合を含む）は、epochを1つ進めて`closed`にする | `llm_admission.Broker` |
 | 閉じる | 誰も開いていない状態からの起動で未完了のpermitが見つかったとき、または送信していない証拠のない`owner_dead`の記録が見つかったときに、epochを1つ進めて`closed`にする。古いepochのpermitは無効になる | `llm_admission.Broker` |
 
 開ける主体はヘルス監視（`health_watch.py --send`、5分ごと）の1つだけです。Hermesのcronとlaunchdの両方から起動されますが、`data/health_watch.lock`を取れた1つだけが実行します。受付がすでに開いていれば何もしません。
@@ -65,14 +65,16 @@
 
 `lsof`がない環境では3を確かめられないため、受付は開きません（理由は`server_not_observed`）。
 
-閉じた後も、以前の送信元が遅れて送る可能性がある場合は、3の比較に使う時刻を`LEASE_S`（1800秒）遅らせます。対象は無効にしたpermitの持ち主が動いている可能性がある場合と、admissionを有効にした直後（無効から戻した場合を含む）です。有効にする前にpermitを取らずに行った送信が残っていることがあります。以前のバージョンが作った記録も、有効にした直後と同じに扱います。
+閉じた後も、以前の送信元が遅れて送る可能性がある場合は、3の比較に使う時刻を`LEASE_S`（1800秒）遅らせます。対象は無効にしたpermitの持ち主が動いている可能性がある場合と、admissionを有効にした直後（無効から戻した場合を含む）、受付DBを切り替えた直後です。有効にする前にpermitを取らずに行った送信が残っていることがあります。以前のバージョンが作った記録も、有効にした直後と同じに扱います。
 
 無効だった間の送信は、受付DBではなく`data/`の固定のファイルで判断します。ヘルス監視が無効の期間を観測していなくても、独自の受付DB（`MCS_LLM_ADMISSION`のパス）が設定から見えなくなっていても使えます。
 
 - `llm_direct_send.marker`: permitを取らない生成要求の直前に、`local_llm.chat`が更新時刻を記録します。admissionが無効でも記録します。
-- `llm_admission_store.json`: openerが最後に開けた受付DBのパスです。`open`にする前に書きます。
+- `llm_admission_store.json`: 使用中の受付DBのパスと、使い始めた時刻です。openerが受付を確かめる前に、対象が変わったときだけ書き換えます。
 
-brokerは枠を渡す前に毎回この2つを確かめます。`llm_admission_store.json`があるのに`llm_direct_send.marker`がない場合と、どちらかを読み取れない場合も引き継ぎません。
+brokerは枠を渡す前に毎回この2つを確かめます。どちらかがない場合と読み取れない場合も引き継ぎません。openerが2つを作り直しますが、使い始めた時刻も新しくなるため、以前の`open`は引き継がれません。
+
+受付DBを切り替えると、以前の受付DBはその時点で枠を渡さなくなります。以前の受付DBが渡したpermitの要求が残っている可能性があるので、新しい受付DBがすでに`closed`でも、使い始めた時刻から`LEASE_S`が過ぎた後にAIサーバーが起動し直されるまで開けません。
 
 | 起きたこと | 扱い |
 |---|---|

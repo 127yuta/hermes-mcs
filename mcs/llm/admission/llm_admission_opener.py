@@ -81,6 +81,9 @@ def run(cfg: dict) -> dict | None:
     if llm_admission.recorded_state(path, state_dir) == "open":
         return {"state": "open"}
     endpoint, _model = local_llm.resolve(cfg)
+    # Before the broker joins: a switch closes the previous store at once and
+    # counts the requests it admitted against this one.
+    llm_admission.claim_store(state_dir, path)
     broker = llm_admission.Broker(path, slots=local_llm.SLOT_COUNT, state_dir=state_dir)
     try:
         if broker.is_open():
@@ -90,9 +93,6 @@ def run(cfg: dict) -> dict | None:
         def verify_empty() -> bool:
             nonlocal reason
             reason = _unproven(broker, endpoint)
-            if reason is None:
-                # Before the epoch opens: a crash in between leaves every store closed.
-                llm_admission.claim_store(state_dir, path)
             return reason is None
 
         if broker.open_epoch(verify_empty):

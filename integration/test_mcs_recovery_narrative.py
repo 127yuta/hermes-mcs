@@ -370,6 +370,9 @@ class _Narrative:
         three — admission is capped by the chosen SLOT_COUNT, not by
         the wire advertisement) + fake Qwen HTTP transport."""
         self.adm_path = str(self.data / "adm.db")
+        self._real_state_dir = local_llm.admission_state_dir
+        local_llm.admission_state_dir = lambda: str(self.data)
+        adm.claim_store(str(self.data), self.adm_path)   # as the health watch does
         b = adm.Broker(self.adm_path, slots=local_llm.SLOT_COUNT)
         b.open_epoch(lambda: True)
         b.close()
@@ -395,6 +398,7 @@ class _Narrative:
 
     def close_admission(self):
         local_llm.bounded_request = self._real_bounded
+        local_llm.admission_state_dir = self._real_state_dir
         os.environ.pop("MCS_LLM_ADMISSION", None)
         for b in local_llm._BROKERS.values():
             b.close()

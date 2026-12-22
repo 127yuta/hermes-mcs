@@ -8,11 +8,13 @@ import pytest
 
 import llm_admission
 import local_llm
+from llm_testkit import claim_store
 
 
 def test_cached_broker_supports_parallel_calls_without_serializing_transport(tmp_path, monkeypatch):
     path = str(tmp_path / 'admission.db')
     monkeypatch.setattr(local_llm, '_BROKERS', {})
+    claim_store(monkeypatch, tmp_path, path)
     broker = local_llm._broker(path)
     assert broker.open_epoch(lambda: True)
     barrier = threading.Barrier(2)

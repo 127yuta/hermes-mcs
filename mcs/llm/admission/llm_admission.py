@@ -65,8 +65,9 @@ import os
 import re
 import sqlite3
 import subprocess
+import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import wraps
 from pathlib import Path
 from threading import RLock
@@ -229,59 +230,76 @@ def _connect(path: str) -> sqlite3.Connection:
 # Both files live in the fixed data directory, not beside the store: turning
 # admission off hides a custom store path, but never these.
 DIRECT_SEND_MARKER = "llm_direct_send.marker"     # mtime = last send without a permit
-ACTIVE_STORE_RECORD = "llm_admission_store.json"  # the store the opener last opened
-
-
-def _touch_marker(state_dir: str, stamp_ns: int, *, create_only: bool = False) -> None:
-    path = os.path.join(state_dir, DIRECT_SEND_MARKER)
-    flags = os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW
-    try:
-        fd = os.open(path, flags | os.O_EXCL if create_only else flags, 0o600)
-    except FileExistsError:
-        return
-    try:
-        os.utime(fd, ns=(stamp_ns, stamp_ns))
-    finally:
-        os.close(fd)
+ACTIVE_STORE_RECORD = "llm_admission_store.json"  # the one store in use, and since when
 
 
 def note_direct_send(state_dir: str) -> None:
     """Record that a request without a permit is about to reach the backend."""
-    _touch_marker(state_dir, time.time_ns())
+    fd = os.open(os.path.join(state_dir, DIRECT_SEND_MARKER),
+                 os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    try:
+        now = time.time_ns()
+        os.utime(fd, ns=(now, now))
+    finally:
+        os.close(fd)
+
+
+def _place_marker(state_dir: str) -> None:
+    """Create the marker as "never sent" unless one exists. Linking a finished
+    file cannot overwrite the time a concurrent direct send records."""
+    fd, tmp = tempfile.mkstemp(dir=state_dir, prefix=DIRECT_SEND_MARKER)
+    try:
+        os.utime(fd, ns=(0, 0))
+        with suppress(FileExistsError):
+            os.link(tmp, os.path.join(state_dir, DIRECT_SEND_MARKER))
+    finally:
+        os.close(fd)
+        os.unlink(tmp)
 
 
 def _direct_sent_at(state_dir: str) -> float | None:
-    """When a request last went out without a permit; None without a marker."""
+    """When a request last went out without a permit; None when unknown."""
     try:
         return os.stat(os.path.join(state_dir, DIRECT_SEND_MARKER)).st_mtime
-    except FileNotFoundError:
+    except OSError:
         return None
 
 
+def _claimed_at(state_dir: str, path: str) -> float | None:
+    """Since when ``path`` is the one store in use; None when it is not, or
+    when the record is lost or unreadable."""
+    try:
+        with open(os.path.join(state_dir, ACTIVE_STORE_RECORD), encoding="utf-8") as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("path") != os.path.realpath(path):
+        return None
+    claimed_at = record.get("claimed_at")
+    return claimed_at if isinstance(claimed_at, float) else None
+
+
 def claim_store(state_dir: str, path: str) -> None:
-    """Name ``path`` the one store whose open epoch may be continued."""
-    # The marker must exist from here on, so that a lost one is noticed.
-    _touch_marker(state_dir, 0, create_only=True)
+    """Make ``path`` the one store in use. Requests admitted by the store used
+    before, or while evidence was lost, may still be sent for a job budget."""
+    if _claimed_at(state_dir, path) is not None and _direct_sent_at(state_dir) is not None:
+        return
+    record = {"path": os.path.realpath(path), "claimed_at": time.time()}
     safe_io.atomic_write(os.path.join(state_dir, ACTIVE_STORE_RECORD),
-                         lambda f: f.write(json.dumps(os.path.realpath(path))), 0o600)
+                         lambda f: f.write(json.dumps(record)), 0o600)
+    # Last: until the marker is back, a crash here still leaves nothing continuable.
+    _place_marker(state_dir)
 
 
 def _continuable(path: str, opened_at, state_dir: str | None) -> bool:
-    """False when requests this store never recorded may have been sent since it
-    opened: directly while admission was off, or through another store."""
+    """False unless it is proven that no request this store never recorded was
+    sent since it opened: directly while admission was off, or through another
+    store."""
     if state_dir is None:
         return True
-    try:
-        sent_at = _direct_sent_at(state_dir)
-        try:
-            with open(os.path.join(state_dir, ACTIVE_STORE_RECORD), encoding="utf-8") as f:
-                if json.load(f) != os.path.realpath(path) or sent_at is None:
-                    return False
-        except FileNotFoundError:
-            pass   # the opener has not opened any store yet
-    except (OSError, ValueError):
-        return False
-    return opened_at is not None and (sent_at is None or sent_at < opened_at)
+    claimed_at, sent_at = _claimed_at(state_dir, path), _direct_sent_at(state_dir)
+    return None not in (opened_at, claimed_at, sent_at) \
+        and max(claimed_at, sent_at) < opened_at
 
 
 def recorded_state(path: str, state_dir: str | None = None) -> str | None:
@@ -539,12 +557,13 @@ class Broker:
     @_serialized
     def fenced_until(self) -> float | None:
         """Wall-clock time after which no request from before this epoch can
-        still reach the backend, or None when the closure time is unknown.
+        still reach the backend, or None when that cannot be known.
 
         That is the closure itself once every fenced owner is gone. A fenced
         owner that may still run can post until its job budget ends (LEASE_S).
-        ``direct_until`` and the direct-send marker give the same budget to
-        callers that sent without a permit in this store."""
+        ``direct_until``, the direct-send marker and the claim give the same
+        budget to callers without a permit in this store: direct ones, and
+        those another store admitted before this one was claimed."""
         epoch, closed_at, direct_until = self.db.execute(
             "SELECT epoch,rotated_at,direct_until FROM admission_meta"
             " WHERE singleton=1").fetchone()
@@ -559,10 +578,14 @@ class Broker:
         may_post = any(
             _pid_alive(pid) and not self._replaced(pid, started, probes, budget)
             for pid, started in owners)
-        sent_at = _direct_sent_at(self.state_dir) if self.state_dir else None
+        outside = []
+        if self.state_dir is not None:
+            outside = [_claimed_at(self.state_dir, self.path), _direct_sent_at(self.state_dir)]
+            if None in outside:
+                return None
         return max(closed_at + LEASE_S if may_post else closed_at,
                    direct_until if direct_until is not None else closed_at,
-                   sent_at + LEASE_S if sent_at is not None else closed_at)
+                   *(at + LEASE_S for at in outside))
 
     @_serialized
     def epoch(self) -> int:

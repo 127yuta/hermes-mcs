@@ -45,9 +45,18 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setattr(environment_diagnostics, "process_started_at",
                         lambda pid, **kw: state.started)
     monkeypatch.setattr(local_llm, "bounded_request", request)
+    _claimed_long_ago(state.path)
     yield state
     for broker in local_llm._BROKERS.values():
         broker.close()
+
+
+def _claimed_long_ago(path):
+    """The store has been the one in use for longer than any job budget."""
+    state_dir = local_llm.admission_state_dir()
+    adm.claim_store(state_dir, path)
+    record = Path(state_dir, adm.ACTIVE_STORE_RECORD)
+    record.write_text(json.dumps({**json.loads(record.read_text()), "claimed_at": 0.0}))
 
 
 def _closed_at(path, value, direct_until=None):
@@ -176,27 +185,64 @@ def test_an_off_period_without_any_send_keeps_the_epoch(server):
     assert opener.run(CFG) == {"state": "open"}
 
 
-def test_another_store_opened_in_between_is_not_continued(server, tmp_path, monkeypatch):
-    _open(server)
+def test_a_switched_store_waits_out_the_permits_of_the_previous_one(server, tmp_path, monkeypatch):
+    """A closed store must not open beside requests the previous store admitted."""
     first, second = server.path, str(tmp_path / "second.db")
-    monkeypatch.setenv("MCS_LLM_ADMISSION", second)
-    server.path = second
+    _closed_at(second, time.time() - 7200)        # closed long before the running server
     _open(server)
+    previous = local_llm._broker(first)
+    sent, admitted = (previous.acquire("mcs.extract", "BACKLOG")["permit_id"] for _ in range(2))
+    assert previous.sent(sent)["sent"]
+    monkeypatch.setenv("MCS_LLM_ADMISSION", second)
+    for _ in range(2):                            # a repeated watch neither opens nor restarts the wait
+        assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
+    assert not previous.sent(admitted)["sent"]    # the previous store stops at the switch
+    assert previous.acquire("mcs.extract", "BACKLOG")["reason"] == "epoch_closed"
+    _claimed_long_ago(second)                     # the budget passed and the server restarted
+    assert opener.run(CFG) == {"state": "open", "reason": "reopened"}
+    # Back again: the first store does not continue either.
     monkeypatch.setenv("MCS_LLM_ADMISSION", first)
-    broker = local_llm._broker(first)
-    assert broker.acquire("mcs.extract", "BACKLOG")["reason"] == "epoch_closed"
     assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
 
 
-@pytest.mark.parametrize("damage", ["marker_lost", "record_corrupt"])
+def test_an_open_store_is_not_continued_after_another_was_in_use(server, tmp_path, monkeypatch):
+    """Away and back while the first store itself was never touched."""
+    _open(server)
+    state_dir = local_llm.admission_state_dir()
+    adm.claim_store(state_dir, str(tmp_path / "second.db"))
+    adm.claim_store(state_dir, server.path)
+    assert adm.recorded_state(server.path) == "open"
+    assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
+
+
+@pytest.mark.parametrize("damage", ["marker_lost", "record_lost", "record_corrupt"])
 def test_lost_evidence_closes_the_epoch(server, damage):
     _open(server)
     state = Path(local_llm.admission_state_dir())
     if damage == "marker_lost":
         (state / adm.DIRECT_SEND_MARKER).unlink()
+    elif damage == "record_lost":
+        (state / adm.ACTIVE_STORE_RECORD).unlink()
     else:
         (state / adm.ACTIVE_STORE_RECORD).write_text("{")
-    assert opener.run(CFG)["state"] == "closed"
+    assert adm.recorded_state(server.path, str(state)) == "closed"
+    for _ in range(2):                            # restored evidence proves nothing earlier
+        assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
+
+
+def test_a_direct_send_during_marker_creation_keeps_its_time(tmp_path, monkeypatch):
+    link = adm.os.link
+
+    def send_first(src, dst):
+        adm.note_direct_send(str(tmp_path))
+        link(src, dst)
+
+    monkeypatch.setattr(adm.os, "link", send_first)
+    before = time.time() - 1
+    adm.claim_store(str(tmp_path), str(tmp_path / "adm.db"))
+    assert adm._direct_sent_at(str(tmp_path)) >= before
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        adm.ACTIVE_STORE_RECORD, adm.DIRECT_SEND_MARKER]
 
 
 def test_an_admitted_send_leaves_the_epoch_open(server, monkeypatch):

@@ -7,6 +7,7 @@ import pytest
 
 import llm_admission as adm
 import local_llm
+from llm_testkit import claim_store
 
 
 @pytest.fixture(autouse=True)
@@ -59,6 +60,7 @@ def _slots(monkeypatch, payloads):
 def test_admitted_chat_holds_queued_work_until_confirmed_retirement(tmp_path, monkeypatch):
     path = str(tmp_path / "adm2.db")
     monkeypatch.setenv("MCS_LLM_ADMISSION", path)
+    claim_store(monkeypatch, tmp_path, path)
     broker = local_llm._broker(path)
     broker.open_epoch(lambda: True)
     queued = [_unknown(broker, adm.UNKNOWN_HOLD_S + 5) for _ in range(broker.slots)]
