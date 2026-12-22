@@ -191,20 +191,22 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
 - **ケアボードからの承認**（#1309）: `ops.update_schedule` と `ops.update_cancel`。`ops.update_apply` に
   時刻を足さないのは、旧版が未知の項目を無視し、ロールバック後に予約をすぐ実行するため。
   未知の命令なら旧版は何もしない。承認は `{tag,target_sha,base_sha,start,not_before,not_after}` を
-  固定し、`start=now` は受付から1時間、`start=morning` は次の5:00〜7:00（JST）だけ実行対象になる。
+  確認画面を作るときに固定する。`start=now` はその時点から1時間、`start=morning` は次の5:00〜7:00（JST）だけ実行対象になる。
   morning は毎朝5:10の確認が拾う。取消しの受付は run.lock 下で行われ、更新は run.lock を取った後に
   取消しと期限をもう一度読むため、その後に取消しが成立することはない。期限切れ・取消し・開始前の拒否は
   `executed` に記録し、`run_lock_timeout` や origin への接続失敗でも承認を持ち越さない。
   未完了の承認があるときは次の予約を受け付けない。
   ロールバックが完了すると、それより前に受け付けた更新の承認は、どの経路で戻しても `vetoed` で終わる
   （端末の `rollback()` は承認記録を残さないため、`attempts` の `rolled_back`・`returned_at` の時刻で判定する）。
-  config.json か職員の台帳を読めず承認者の登録を確かめられない間は、承認を実行も消費もしない。
-  実行の直前に確かめられなければ `developer_unverified` で止め、ケアボードの承認はそこで終わり、
-  チャットの承認は次の確認まで残る
+  承認の一覧を読むときに、`config.json` や提供元の設定、職員の台帳を読めず承認者の登録を確かめられなければ、承認は保留する。
+  実行直前に登録を確かめられない場合は `developer_unverified`、`update.mode` が `off` なら `update_disabled` で止める。
+  どちらの場合もケアボードの承認はそこで終わり、チャットの承認は次の確認まで残る。`off` でも取消しは受け付ける。
 - **ケアボードからのロールバック**（#1310）: `ops.update_undo`。`ops.update_rollback` と分けるのは、
   残った承認を旧版が実行して2つ前の版へ戻るのを防ぐため。項目は `ops.update_schedule` と同じで、
   `base_sha` は使用中の版、`target_sha` は `applied` の最後の `prev_sha`、`start` は `now` だけ。
   受付時と run.lock 取得後の両方で固定値を照合し、最後に完了した操作がロールバックなら受け付けない。
+  更新もロールバックも、update.lock を取り直した後に `executed` を読み直し、処理済みの承認を再実行しない。
+  原本DBの復元で書き込みを止めている間は、端末を含むどの経路でも、新しい更新やロールバックを始めない。
   `schema_bump` のある更新は対象外（損失報告と `ops.restore_approve` が要るため）。戻せるかどうかは
   `rollback()` と同じ検査で調べ、更新完了時と毎朝の確認で `data/update_undo.json` に書く。復旧ツールの一致だけは、入れ直した結果がすぐ反映されるよう画面を読むたびに調べる。画面は
   ジャーナルと HEAD が一致するときだけ使う。どの経路の `rollback()` でも、停止を始める前に
