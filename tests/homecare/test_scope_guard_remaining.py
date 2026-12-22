@@ -360,6 +360,46 @@ def test_incidents_without_a_patient_are_refused_by_id_in_a_restricted_launch(wo
     assert _write(db, "cooperation/incident.update", change, None)["record"]["response"] == "合成の対応"
 
 
+def test_performance_counts_only_the_launch_scope_and_withholds_the_draft(world):
+    db, actor, inside, outside, _ = world
+    month = visits.site_today()[:7]
+
+    def add(patient_id, amount):
+        cooperation.save_enrollment(db, {"patient_id": patient_id, "status": "active"}, actor=actor)
+        cooperation.save_profile(db, {"patient_id": patient_id, "insurance_type": "medical"}, actor=actor)
+        cooperation.create_case(db, {"patient_id": patient_id, "status": "reported",
+                                     "requested_at": f"{month}-04T09:00:00+09:00",
+                                     "reported_at": f"{month}-04T11:00:00+09:00", "service_category": "emergency_1",
+                                     "time_band": "night", "physician_requested": True, "physician_name": "合成",
+                                     "base_amount": amount, "transport_amount": 300}, actor=actor)
+        cooperation.save_contact(db, {"patient_id": patient_id, "received_at": "合成の時刻", "caller_kind": "patient",
+                                      "subject": "合成相談", "response_kind": "advice"}, actor=actor)
+        cooperation.save_incident(db, {"patient_id": patient_id, "incident_kind": "near_miss", "scene": "mcs",
+                                       "summary": "合成の文面"}, actor=actor)
+
+    def report(allowed):
+        return _read(db, "pharmacy/cooperation/performance", {"month": month, "months": "1"}, allowed)
+
+    add(inside, 5000)
+    alone = report(None)["record"]
+    assert alone["request_count"] == alone["direct_contact_count"] == alone["medical_patients"] == 1
+    add(outside, 2000)
+    cooperation.save_incident(db, {"incident_kind": "near_miss", "scene": "other", "summary": "合成の患者なし報告"},
+                              actor=actor)
+    # 範囲外の患者と患者なしの事故報告を足しても、範囲内だけの件数・金額は変わらず、下書きの本文は返さない
+    assert report({11}) == {"record": alone, "text": None}
+    office = report(None)
+    assert office["record"]["request_count"] == office["record"]["active_patients"] == 2
+    assert office["record"]["transport_total"] == 600
+    assert office["record"]["settlement_total"] > alone["settlement_total"]
+    assert office["record"]["incident_counts"]["near_miss"] == 3
+    assert "代行依頼件数: 2" in office["text"]
+    empty = report({13})
+    assert empty["text"] is None
+    assert empty["record"]["active_patients"] == empty["record"]["request_count"] == 0
+    assert empty["record"]["settlement_total"] == empty["record"]["incident_counts"]["near_miss"] == 0
+
+
 def test_in_scope_writes_still_work(world, rows):
     db, actor, inside, outside, _ = world
     created = _write(db, "prescription.create",

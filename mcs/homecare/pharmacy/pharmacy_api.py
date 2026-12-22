@@ -533,8 +533,10 @@ def _read_cooperation_settlement(db, params, ctx):
 
 def _read_cooperation_performance(db, params, ctx):
     month = params.get("month") or ""
-    report = cooperation.performance_report(db, month, months=_months(params.get("months")))
-    return {"record": report, "text": cooperation.performance_text(report)}
+    report = cooperation.performance_report(db, month, months=_months(params.get("months")),
+                                            patient_ids=homecare_links.in_scope_patient_ids(db, ctx.allowed))
+    # The draft is the office-wide document the template route refuses in a restricted launch (#1206).
+    return {"record": report, "text": cooperation.performance_text(report) if ctx.allowed is None else None}
 
 
 def _require_incident_patient(db, incident_id, allowed):
