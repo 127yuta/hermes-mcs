@@ -311,6 +311,7 @@ async function checkSettingsHistory() {
   } finally {sandbox.api = api;}
   await checkOfficeReloads();
   await checkMapDownloadSettings();
+  await checkMapDownloadPolling();
   await checkMapViewport();
 }
 
@@ -406,6 +407,59 @@ async function checkMapDownloadSettings() {
     await submit();
     assert.equal(posts.length, 1, "approval after changing screens must not submit the previous request");
   } finally {Object.assign(sandbox, saved); Object.assign(home, savedHome);}
+}
+
+// The status is read every 1.6 s during a download. Older rows stay open and only the stage is announced.
+async function checkMapDownloadPolling() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home};
+  const saved = {api: sandbox.api, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
+  const focused = document.activeElement, entry = id => ({update_id: id, status: "ready", started: 1766000000, finished: 1766000100,
+    radius: id, edition: "2026-12-18", bytes: 100});
+  const page = {revision: "v1", center: [135, 34], default_radius: 25, history: [entry(9), entry(8)], more: true,
+    job: {update_id: 10, status: "running", radius: 25, progress: {stage: "downloading", done: 10, size: 100}}};
+  const controls = new Map(["lat", "lon"].map(key => ["core.office." + key, {control: document.createElement("input")}]));
+  let poll = null, answerOlder = null;
+  const asked = [];
+  try {
+    Object.assign(home, {actor: 31, view: 1, resident: false});
+    sandbox.setTimeout = fn => {poll = fn; return 1;};
+    sandbox.clearTimeout = () => {};
+    sandbox.api = async (_route, params) => {
+      if (!params.before) return JSON.parse(JSON.stringify(page));
+      asked.push(params.before);
+      return new Promise(resolve => {answerOlder = resolve;});
+    };
+    const {box} = run("mapDownloadSettings")(() => true, controls);
+    await settle();
+    const rows = box.querySelector(".map-history-rows"), more = button(box, "さらに前の履歴を表示");
+    const status = box.querySelector(".map-download-state").querySelector("p");
+    const step = async () => {await poll(); await settle();};
+    assert.equal(status.textContent, "地域データをダウンロード中。");
+    assert.match(content(box), /25 km 10%/);
+    const reading = more.onclick();
+    page.job.progress.done = 40;
+    await step();
+    answerOlder({history: [entry(7)], more: true});
+    await reading;
+    assert.equal(rows.children.length, 3, "a poll that overtakes the older page does not discard it");
+    const older = rows.children[2];
+    assert.equal(document.activeElement, older);
+    page.job.progress.done = 50;
+    await step();
+    assert.equal(rows.children[2], older);
+    assert.equal(status.textContent, "地域データをダウンロード中。", "the share is not announced");
+    assert.match(content(box), /25 km 50%/);
+    const next = more.onclick();
+    assert.deepEqual(asked, [8, 7], "the next page continues after the last row shown");
+    page.history = [{...entry(9), status: "restored"}, entry(8)];
+    page.job.progress = {stage: "building", done: 0, size: 0};
+    await step();
+    answerOlder({history: [entry(6)], more: false});
+    await next;
+    assert.equal(rows.children.length, 2, "a changed first page starts over and refuses the earlier answer");
+    assert.equal(more.hidden, false);
+    assert.equal(status.textContent, "地図と道路を作成中。");
+  } finally {Object.assign(sandbox, saved); Object.assign(home, savedHome); document.activeElement = focused;}
 }
 
 async function checkOfficeReloads() {

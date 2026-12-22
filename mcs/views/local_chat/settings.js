@@ -366,7 +366,7 @@ let pendingStampSave = null;
 function stampOperatorSettings(current) {
   const user = hc.user;
   const valid = () => current() && user === hc.user && canManageStampOperators();
-  const status = el("p", "", "state-note", {role: "status"});
+  const status = el("p", "", "state-note", {role: "status", tabIndex: -1});
   const list = el("div");
   const panel = el("details", null, "stamp-operators",
     el("summary", "スタンプ送信者の設定"),
@@ -407,11 +407,12 @@ function stampOperatorSettings(current) {
         const action = person.allowed ? "解除" : "登録";
         const button = el("button", action, "button", {type: "button"});
         button.disabled = full && !person.allowed;
+        button.dataset.staff = String(person.staff_id);
         button.setAttribute("aria-label", title + "のスタンプ送信を" + action);
         button.onclick = async () => {
           if (!valid() || busy || button.disabled || !list.contains(button)) return;
           busy = true;
-          let message = "";
+          let message = "", restore, from;
           try {
             const reason = await reviewAction({
               title: "スタンプ送信者を" + action,
@@ -422,6 +423,7 @@ function stampOperatorSettings(current) {
             if (!valid() || typeof reason !== "string" || !reason.trim()) return;
             const command_id = newRequestKey();
             if (!command_id) {status.textContent = "操作番号を作成できないため変更できません。"; return;}
+            restore = holdFocus(list); from = document.activeElement;
             list.replaceChildren();
             status.textContent = "変更を保存しています。";
             try {
@@ -450,6 +452,8 @@ function stampOperatorSettings(current) {
             if (!await checkResidentSession({fresh: true})) message += "送信権限を再確認できません。画面を読み直してください。";
           } finally {busy = false;}
           await load(message);
+          if (!valid() || ![from, document.body, null].includes(document.activeElement)) return;
+          restore([...list.querySelectorAll("button")].find(b => b.dataset.staff === button.dataset.staff && !b.disabled) || status);
         };
         row.append(button);
       }
