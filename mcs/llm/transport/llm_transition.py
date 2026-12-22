@@ -378,8 +378,10 @@ def _stamps(entity):
     rows = []
     for path in (entity.plist, entity.item.config, *(row[1] for row in entity.item.files)):
         info = os.stat(path)
-        rows.append((info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
-    return rows
+        rows.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    # The launch command uses the registered paths. Their targets may move while
+    # the old files themselves remain unchanged.
+    return rows, tuple(os.path.realpath(path, strict=True) for path in entity.item.paths)
 
 
 def _unchanged(entity, *, rehash=False):
@@ -459,13 +461,21 @@ def _unload(service, group):
     return sw.unload(service)
 
 
-def _load(record, entity, save):
+def _load(record, entity, stamps, save):
     """Start one entity after ``_release`` and return the process that serves it."""
     if sw.current() is not None or not sw.vacant():
         raise TransitionRefused(UNMANAGED)
     record.update(phase="starting", group=None,
                   unnoted={"server": llm_candidates.launch_spec(entity.item)["argv"][0], "at": int(time.time())})
     save(record)
+    try:
+        # Releasing the previous model can take minutes. Check again before
+        # launchd reads these files, including on the way back.
+        unchanged = _stamps(entity) == stamps
+    except OSError:
+        raise TransitionRefused(ENTITY_UNVERIFIED) from None
+    if not unchanged:
+        raise TransitionRefused(ORIGIN_CHANGED if record.get("next") == ORIGIN else ENTITY_CHANGED)
     try:
         sw.load(Path(entity.plist))
     except (sw.Refused, subprocess.SubprocessError):
@@ -579,7 +589,7 @@ def advance(record, index, *, stop=lambda _release_seconds: False):
         seen["release_seconds"] = round(started - stopped, 1)       # from the stop itself
         if stop(seen["release_seconds"]):
             return None
-        pid = _load(record, target, _save)
+        pid = _load(record, target, stamps, _save)
         seen["start_seconds"] = round(time.monotonic() - started, 1)
         notes = _confirm(target, pid, stamps)
         record.update(phase="measuring", current=index, next=None)
@@ -631,7 +641,7 @@ def restore(record):
             seen = _release(record)
             started = time.monotonic()
             seen["release_seconds"] = round(started - stopped, 1)
-            pid = _load(record, origin, _note)
+            pid = _load(record, origin, stamps, _note)
             seen["start_seconds"] = round(time.monotonic() - started, 1)
         seen["notes"] = _confirm(origin, pid, stamps)
         _settle(record["origin"]["slot"], origin.model)
@@ -721,7 +731,7 @@ def _resume_on_qwen(reason):
             _note(state)
             _unload(service, state["group"])
         _release(state)
-        pid = _load(state, qwen, _note)
+        pid = _load(state, qwen, stamps, _note)
     _confirm(qwen, pid, stamps)
     sw.publish("qwen", qwen.model)
     folder = sw.ROOT / "abandoned"

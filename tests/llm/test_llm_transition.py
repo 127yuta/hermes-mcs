@@ -295,6 +295,32 @@ def test_a_slow_release_is_waited_for(mac):
     mac.assert_one_at_a_time()
 
 
+@pytest.mark.parametrize("changed", ["target", "plist", "origin", "qwen"])
+def test_files_changed_while_waiting_are_not_launched(mac, changed):
+    record = begin(mac, "a", "b")
+    if changed in ("origin", "qwen"):
+        moves.advance(record, 0)
+    previous = mac.starts()
+
+    def change_after_stop():
+        if mac.job is None:
+            mac.on_sleep = lambda: None
+            if changed == "plist":
+                (mac.root / "runs/run-1/0.plist").write_bytes(mac.qwen.read_bytes())
+            else:
+                name = {"target": "b.strata", "origin": "a.strata", "qwen": "qwen.gguf"}[changed]
+                mac.file(name, "synthetic replacement while waiting")
+
+    mac.on_sleep = change_after_stop
+    if changed == "origin":
+        assert reason(moves.restore, record) == "llm_origin_changed"
+    elif changed == "qwen":
+        assert reason(moves.recover, **HUMAN) == "llm_entity_changed"
+    else:
+        assert reason(moves.advance, record, 0) == "llm_entity_changed"
+    assert mac.loaded is None and mac.starts() == previous and held(mac)
+
+
 def test_swap_that_stays_high_does_not_lock_the_original_out(mac):
     record = begin(mac, "Q", "b")
     moves.advance(record, 0)
