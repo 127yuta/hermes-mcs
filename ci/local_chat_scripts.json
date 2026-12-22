@@ -92,7 +92,6 @@
     "hideConnectionBand",
     "holdFocus",
     "icon",
-    "itemDetail",
     "itemRow",
     "jstDayStart",
     "jstYear",
@@ -344,6 +343,7 @@
     "viewedReasons",
     "visibleChannel",
     "warningLabels",
+    "withCollection",
     "writeHashParams"
    ],
    "needs": {
@@ -2954,7 +2954,6 @@
     "showLinkReview",
     "showLinkedPharmacyPatient",
     "showLocalAI",
-    "showMissingScreen",
     "showNotice",
     "showOffice",
     "showOutsideUrgent",
@@ -3562,7 +3561,6 @@
     "rxDoSourceKey",
     "rxEqual",
     "rxForm",
-    "rxLines",
     "rxMatchesReview",
     "rxPatient",
     "rxPatientHeading",
