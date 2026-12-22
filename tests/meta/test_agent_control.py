@@ -333,7 +333,7 @@ def test_labels_and_workflows_agree_with_the_module():
     assert "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)" in control
     assert "group: agent-control-" in control and "cancel-in-progress: false" in control
     assert "SOURCE_RUN_ID:" in control and "SOURCE_HEAD:" in control
-    assert "ALLOW_INFRA_RETRY:" in control and "github.event.workflow_run.name == 'ci'" in control
+    assert "ALLOW_INFRA_RETRY:" in control and "github.event.workflow.name == 'ci'" in control
     assert "github.event.workflow_run.head_sha || inputs.sha }}" in control
     assert "run: python3 ci/merge_gate.py" in control
     claude = (ROOT / ".github/workflows/agent-claude.yml").read_text()

@@ -60,7 +60,7 @@ class GateAPI:
 
 
 def publish(api, **kwargs):
-    return merge_gate.publish_gates(api, REPO, "main", automation_enabled=True, **kwargs)
+    return merge_gate.publish_gates(api, REPO, "main", **{"automation_enabled": True, **kwargs})
 
 
 @pytest.mark.parametrize("run_workflow", ["ci", "PR review signal"])
@@ -153,6 +153,7 @@ def test_gate_status_error_does_not_skip_source_ci_attempt_counting():
     {"control_attempt": 2},
     {"source_prs": []},
     {"run_sha": "9" * 40},
+    {"automation_enabled": False},
 ])
 def test_non_source_events_and_stale_heads_do_not_count_attempts(overrides):
     api = GateAPI([pr(1)])
