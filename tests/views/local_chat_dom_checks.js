@@ -22496,11 +22496,12 @@ function rxChecked({values}, fields = {}) {
 function rxWorkspaceHarness({pharmacist = false} = {}) {
   const run = code => vm.runInContext(code, sandbox);
   const model = run("hc");
-  const keys = ["enabled", "actor", "csrf", "staff", "meta", "scope", "scopeResolved", "patient", "patientIdentity", "patients", "people", "mode"];
+  const keys = ["enabled", "actor", "csrf", "staff", "meta", "scope", "scopeResolved", "patient", "patientIdentity", "patients", "people", "mode", "resident"];
   const before = {sandbox: {api: sandbox.api, csrfPost: sandbox.csrfPost, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction,
     setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout, Event: sandbox.Event, AbortController: sandbox.AbortController,
     TextDecoder: sandbox.TextDecoder, TextEncoder: sandbox.TextEncoder}, model: Object.fromEntries(keys.map(key => [key, model[key]]))};
-  Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", scope: "all", scopeResolved: null, patient: 1,
+  // A signed-in launch: confirming a dosing period is only offered there (#452).
+  Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", scope: "all", scopeResolved: null, patient: 1, resident: true,
     patientIdentity: {patient_id: 1, name: "合成 花子"}, patients: [], people: [],
     staff: [{staff_id: 1, name: "合成 一郎", active: true, qualifications: [pharmacist ? "pharmacy.pharmacist" : "core.clerk"]}],
     meta: {qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}]}});
@@ -23460,8 +23461,9 @@ async function checkPrescriptionDoPrevious() {
 
 // Design 2.9: a pharmacist registering a new prescription with every start entered confirms it in the same approval.
 async function checkPrescriptionConfirmOnRegister() {
-  for (const pharmacist of [true, false]) {
+  for (const [pharmacist, signedIn] of [[true, true], [false, true], [true, false]]) {
     const h = rxWorkspaceHarness({pharmacist});
+    h.model.resident = signedIn;
     try {
       const form = h.run("rxForm")(1, null, () => {});
       await settle();
@@ -23480,7 +23482,7 @@ async function checkPrescriptionConfirmOnRegister() {
       assert.equal(line.dosage.amount, "1");
       assert.equal(line.days, 28);
       const box = review.controls.map(node => find(node, child => child.name === "confirm_periods")).find(Boolean);
-      if (pharmacist) {
+      if (pharmacist && signedIn) {
         assert.equal(review.accept, "登録して服用期間を確定", "a pharmacist registers and confirms in one approval");
         assert.ok(box && box.checked, "「服用期間も確定する」 starts on");
         assert.ok(review.controls.some(node => content(node).includes("12/18")), "the review shows the periods it confirms");
@@ -23489,7 +23491,7 @@ async function checkPrescriptionConfirmOnRegister() {
         assert.equal(body.values.lines[0].started_on, "2026-12-18");
       } else {
         assert.equal(review.accept, "処方を登録");
-        assert.equal(box, undefined, "a clerk is not offered the confirmation");
+        assert.equal(box, undefined, "neither a clerk nor a launch without a sign-in is offered the confirmation");
         assert.equal(Object.hasOwn(h.created()[0][1], "confirm_periods"), false);
       }
     } finally {h.restore();}

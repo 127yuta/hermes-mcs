@@ -1410,7 +1410,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     """
     if not isinstance(body, dict):
         raise ValueError("bad_request")
-    level = _launch_level(db, registry, actor_context)
+    level = launch_level(db, registry, actor_context)
     spec = WRITES.get(op)
     if spec is not None:
         ctx = homecare_registry.context(registry=registry, allowed=allowed, mcs_patients=mcs_patients,
@@ -1458,7 +1458,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     raise ValueError("bad_request")
 
 
-def _launch_level(db, registry, actor_context):
+def launch_level(db, registry, actor_context):
     """A signed-in session, and a caller that is no browser launch, may go as far as its qualification allows.
     Any other launch stops at the office's setting and never reaches a confirmation (#452)."""
     if actor_context is None or actor_context.get("auth_method") == "session":

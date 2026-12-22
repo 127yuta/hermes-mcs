@@ -88,3 +88,11 @@ def test_read_only_stops_every_write_of_a_launch_without_a_session(world):
         write(db, actor, "patient.create", body, NORMAL)
     write(db, actor, "patient.create", body, session(actor))
     assert db.execute("SELECT COUNT(*) FROM patients").fetchone()[0] == 2
+
+
+def test_the_launch_level_never_reaches_confirmation_without_a_session(world):
+    db, actor, _pid = world
+    assert homecare_api.launch_level(db, REGISTRY, NORMAL) == "nonclinical_write"
+    assert homecare_api.launch_level(db, REGISTRY, session(actor)) == "clinical_confirm"
+    level(db, actor, "read_only")
+    assert homecare_api.launch_level(db, REGISTRY, NORMAL) == "read_only"
