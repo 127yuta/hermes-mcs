@@ -83,7 +83,7 @@ def publish_gates(api, repo, default_branch, *, automation_enabled, event="",
             result["published"].append(number)
         except Exception as exc:
             result["errors"].append({"pr": number, "reason": str(exc)})
-    if (event == "workflow_run" and run_workflow == "ci"
+    if (automation_enabled and event == "workflow_run" and run_workflow == "ci"
             and run_conclusion == "failure" and control_attempt == 1):
         for number in sorted({source["number"] for source in source_prs}):
             try:
