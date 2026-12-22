@@ -26,6 +26,7 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -1442,7 +1443,7 @@ def test_extracted_current_updater_imports_with_recovery_helper(tmp_path, monkey
 
     def git(repo, *args, binary=False):
         if args[0] == "ls-tree":
-            assert args[4:] == ("mcs", "deployment/recovery", *update_policy.CANDIDATE_RUNTIME_ASSETS)
+            assert args[4:] == ("mcs", "mcs_standalone", "deployment/recovery", *update_policy.CANDIDATE_RUNTIME_ASSETS)
             return "".join(f"100644 blob {name}\t{name}\0" for name in files)
         assert args[:2] == ("cat-file", "blob") and binary
         return files[args[2]]
@@ -1472,6 +1473,35 @@ def test_extracted_current_updater_imports_with_recovery_helper(tmp_path, monkey
     assert probe.returncode == 0, probe.stderr
 
 
+def test_extracted_updater_reads_the_standalone_host_from_its_own_copy(tmp_path):
+    """The updater stops and restarts the standalone host through mcs_standalone, wherever it runs."""
+    repo, staged, home = tmp_path / 'repo', tmp_path / 'staged', tmp_path / 'home'
+    for name in ('mcs', 'mcs_standalone', 'deployment/recovery', 'evaluation'):
+        shutil.copytree(ROOT / name, repo / name, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    _git(repo, 'init', '-q')
+    _git(repo, 'add', '-A')
+    _git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'synthetic candidate')
+    staged.mkdir()
+    _launcher().extract(str(repo), _git(repo, 'rev-parse', 'HEAD').stdout.strip(), str(staged),
+                        local_candidate=True)
+    (home / 'data').mkdir(parents=True)
+    probe = subprocess.run(
+        [sys.executable, '-c',
+         "import json, os, pathlib, sys, time; sys.path.insert(0, sys.argv[1]); import _mcs_path; "
+         "import update_services; from mcs_standalone import service; "
+         "assert pathlib.Path(service.__file__).resolve().is_relative_to(pathlib.Path(sys.argv[2]).resolve()); "
+         "assert update_services._standalone_status() is None; "
+         "path = pathlib.Path(update_services.DATA) / service.STATUS_FILE; "
+         "path.touch(mode=0o600); "
+         "path.write_text(json.dumps({'pid': os.getpid(), 'generation': 'a' * 32, 'children': {}, "
+         "'updated_at': time.time()})); "
+         "assert update_services._standalone_status()['pid'] == os.getpid()",
+         str(staged / 'mcs'), str(staged)],
+        env={**os.environ, 'MCS_ROOT': str(home), 'MCS_UPDATE_REPO': str(repo), 'PYTHONPATH': ''},
+        cwd=home, capture_output=True, text=True)
+    assert probe.returncode == 0, probe.stderr
+
+
 def test_candidate_helper_survives_reinstall_sync_and_requests_native_restart(tmp_path, monkeypatch):
     import plistlib
     import test_install_sh
@@ -1488,7 +1518,7 @@ def test_candidate_helper_survives_reinstall_sync_and_requests_native_restart(tm
 
     def git(_repo, *args, binary=False):
         if args[0] == 'ls-tree':
-            assert args[4:] == ('mcs', 'deployment/recovery', *update_policy.CANDIDATE_RUNTIME_ASSETS)
+            assert args[4:] == ('mcs', 'mcs_standalone', 'deployment/recovery', *update_policy.CANDIDATE_RUNTIME_ASSETS)
             return ''.join(f'100644 blob {name}\t{name}\0' for name in files)
         assert args[:2] == ('cat-file', 'blob') and binary
         return files[args[2]]

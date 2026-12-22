@@ -195,10 +195,11 @@ def latest_tag(repo: str, published=None) -> str:
 
 
 def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) -> None:
-    """Exact updater/runtime blobs, including its independent recovery helper."""
+    """Exact updater/runtime blobs, including its independent recovery helper and the
+    standalone service contract the updater stops and restarts that runtime through."""
     ref = tag if local_candidate or COMMIT_SHA_RE.fullmatch(tag) else "refs/tags/" + tag
     for rec in _git(repo, "ls-tree", "-rz", ref, "--", "mcs",
-                    "deployment/recovery", *CANDIDATE_RUNTIME_ASSETS).split("\0"):
+                    "mcs_standalone", "deployment/recovery", *CANDIDATE_RUNTIME_ASSETS).split("\0"):
         if not rec:
             continue
         meta, _, path = rec.partition("\t")
@@ -208,7 +209,7 @@ def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) ->
         parts = path.split("/")
         if path.startswith("/") or any(p in ("", ".", "..") for p in parts):
             raise SystemExit(f"更新先 {tag} に安全でないファイルパスがあります: {path!r}")
-        if not (path.startswith(("mcs/", "deployment/recovery/"))
+        if not (path.startswith(("mcs/", "mcs_standalone/", "deployment/recovery/"))
                 or path in CANDIDATE_RUNTIME_ASSETS):
             raise SystemExit(f"更新先 {tag} に対象外のファイルがあります: {path!r}")
         out = os.path.join(dest, path)
