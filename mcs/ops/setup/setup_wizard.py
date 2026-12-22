@@ -126,20 +126,16 @@ def _reply_cards_apply(cfg):
     return _discord_on(cfg) and get_key(cfg, "notify.card_thread") is True
 
 
-def _stamp_board_writable(remote):
-    return bool(remote and (not remote.get("viewer") or remote.get("https_identity")))
-
-
 def _stamp_operators_set(cfg):
     """Offer the switch even when sending is off, so a registered operator can be enabled again."""
     import stamp_contract
-    from mcs_config import remote_access
+    from mcs_config import board_writable
 
     stamps = cfg.get("stamps")
     operators = stamp_contract.operator_set(stamps)
     if _cards_on(cfg):
         return bool(operators)
-    return (_stamp_board_writable(remote_access(cfg)) and not stamp_contract.config_error(stamps)
+    return (board_writable(cfg) and not stamp_contract.config_error(stamps)
             and any(actor.startswith("homecare:") for actor in operators))
 
 
@@ -1060,7 +1056,7 @@ def _stamp_summary(cfg):
     import mcs_account
     import stamp_contract
     import stamp_write
-    from mcs_config import remote_access
+    from mcs_config import board_writable, remote_access
 
     stamps = cfg.get("stamps", {})
     if stamp_contract.config_error(stamps):
@@ -1068,12 +1064,11 @@ def _stamp_summary(cfg):
     if stamps.get("enabled") is False:
         return "  MCSスタンプ送信: 現在の設定では無効（ケアボード・通知カード共通）。"
 
-    remote = remote_access(cfg)
     ready = "設定上は利用可能。操作者の個別操作と承認記録が必要です。"
     account = mcs_account.account_user_id(cfg)
-    if not remote:
+    if not remote_access(cfg):
         board = "書き込み可能な固定URLの設定が必要です。"
-    elif not _stamp_board_writable(remote):
+    elif not board_writable(cfg):
         board = "閲覧専用のため送信できません。"
     elif account is None:
         board = "共有MCSアカウントの確認が必要です。"
