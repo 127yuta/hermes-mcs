@@ -204,6 +204,51 @@ def test_separate_conflicts_are_restorable_and_verify_the_decision_in_view(db, w
     assert len(overlaps("findings")) == len(overlaps("dismissed")) == 1
 
 
+def test_room_limited_launch_refuses_decisions_without_a_reviewed_period(db, world):
+    """部屋を限った起動は旧形式を対象の有無によらず同じ応答で拒否し、期間付きの照合だけを受け付ける。"""
+    import homecare_api
+    import homecare_links
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 乙", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    day = "2027-01-13"
+    params = {"start": day, "end": day}
+    keys = []
+    for patient, time_ in ((pid, "10:00"), (other, "15:00")):
+        visit = homecare_visits.create(db, REGISTRY, {"patient_id": patient, "kind": "pharmacy.home_visit", "visit_date": day,
+                                                      "start_time": time_, "status": "planned"}, actor=actor)
+        keys.append(f"unassigned:{visit['visit_id']}")
+    found = {f["target_key"]: f for f in _checks(db, params)["check"]["findings"]}
+    inside, outside = (found[key] for key in keys)
+    rooms = lambda: [{"project_id": 11, "patient_name": "合成 患者"}]  # noqa: E731
+
+    def write(op, item, allowed, **extra):
+        return homecare_api.write(db, op, {"rule": item["rule"], "target_key": item["target_key"],
+                                           "fingerprint": item["fingerprint"], "note": "", "actor": actor, **extra},
+                                  registry=REGISTRY, allowed=allowed, mcs_patients=rooms)
+
+    def saved():
+        return [tuple(row) for row in db.execute("SELECT * FROM schedule_check_dismissals ORDER BY target_key")]
+
+    # The whole-office launch still accepts the earlier form.
+    assert write("check.dismiss", outside, None)["done"]
+    before = saved()
+    missing = {**outside, "target_key": "unassigned:999999"}
+    for op in ("check.dismiss", "check.restore"):
+        for item in (outside, missing, inside):
+            with pytest.raises(ValueError, match="^project_not_allowed$"):
+                write(op, item, {11})
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            write(op, outside, {11}, review_version=outside["review_version"], **params)
+    assert saved() == before
+    assert write("check.dismiss", inside, {11}, review_version=inside["review_version"], **params)["done"]
+    done, = [f for f in _checks(db, params)["check"]["dismissed"] if f["target_key"] == inside["target_key"]]
+    assert write("check.restore", done, {11}, review_version=done["review_version"], **params)["done"]
+    assert write("check.restore", outside, None)["done"]
+    assert not saved()
+
+
 def test_no_visit_is_local_to_the_period_and_future_series_still_count(db, world):
     actor, pid = world
     jan = {"start": "2027-01-01", "end": "2027-01-31"}

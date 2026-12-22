@@ -129,6 +129,31 @@ def test_apply_unreachable_origin_keeps_receipt_and_attempts(updater, tmp_path, 
     assert after["stages"] == []
 
 
+@pytest.mark.parametrize("head", ["target", "other"])
+def test_a_reserved_version_somebody_applied_meanwhile_is_no_failed_update(updater, monkeypatch, head):
+    repo, notices = _apply_env(updater, monkeypatch), []
+    patch_updater(monkeypatch, "_enqueue_notice", lambda text, **_k: notices.append(text) or True)
+    patch_updater(monkeypatch, "quiesce", lambda: pytest.fail("nothing may stop"))
+    base, sha = (_git(repo, "rev-list", "-n1", tag).stdout.strip() for tag in ("v1.0.0", "v1.1.0"))
+    _git(repo, "reset", "-q", "--hard", base)
+    monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda t, **_lif05_paths: sha)
+    if head == "target":
+        _git(repo, "merge", "-q", "--ff-only", sha)
+    else:
+        _git(repo, "commit", "--allow-empty", "-qm", "another version")
+    applied = {"result": "applied", "at": 1.0}
+    updater.journal_store.save_state(updater.STATE_PATH, {
+        **updater.journal_store.default_state(), "attempts": {"v1.1.0": applied}})
+    assert updater.apply("v1.1.0", sha, "cid-morning", base, not_after=int(time.time()) + 600) == (0 if head == "target" else 1)
+    after = updater.journal_store.load_state(updater.STATE_PATH)
+    assert after["stages"] == [] and not after["applying"]
+    if head == "target":
+        assert after["executed"]["cid-morning"]["result"] == "already_applied"
+        assert after["attempts"]["v1.1.0"] == applied and notices == []
+    else:
+        assert "base_sha_mismatch" in after["attempts"]["v1.1.0"]["detail"] and len(notices) == 1
+
+
 def test_apply_update_lock_busy_returns_cleanly(updater, tmp_path,
                                                monkeypatch, capsys):
     """A live updater holds update.lock — a second apply must exit

@@ -13,6 +13,7 @@ import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import restore_evidence  # noqa: E402
 import homecare_store  # noqa: E402
+import update_offer  # noqa: E402
 import update_homecare  # noqa: E402
 import ledger  # noqa: E402
 import notify_spool  # noqa: E402
@@ -265,20 +266,16 @@ def _recovery_tool_error() -> str | None:
     """Why the installed watchdog could not put the home-care records back after a rollback that died.
 
     An older one drops the journal that says where they are. Without a watchdog only this program recovers."""
-    try:
-        installed = Path(_service_paths().recovery_dir, "mcs_recover.py").read_bytes()
-    except FileNotFoundError:
+    if not update_offer.recovery_tool_outdated(REPO, _service_paths().recovery_dir):
         return None
-    except OSError:
-        installed = None
-    with suppress(OSError):
-        if installed == Path(REPO, "deployment/recovery/mcs_recover.py").read_bytes():
-            return None
-    return "recovery_tool_outdated: 復旧ツールがこの版と異なります。./install.sh --no-services を再実行してから、もう一度戻してください"
+    return ("recovery_tool_outdated: 復旧ツールがこの版と異なります。./install.sh --no-services を再実行してから、もう一度戻してください。"
+            "導入時に --no-llm や --no-plugin などの省略指定を付けていた場合は、同じ指定も付けてください")
 
 
 def rollback_outlook(entry: dict) -> dict:
-    """What undoing ``entry`` needs, judged by rollback()'s own checks before anything stops."""
+    """What undoing ``entry`` needs, judged by rollback()'s own checks before anything stops.
+
+    The recovery tool is left to the reader: reinstalling it changes the answer without a new check."""
     prev = entry["prev_sha"]
     outlook = {"to_name": prev[:12], "gate": False, "reason": None, "homecare_copy": None}
     try:
@@ -292,7 +289,7 @@ def rollback_outlook(entry: dict) -> dict:
         reach = _rollback_reach(entry["sha"], None, prev)
         if refused is None and reach == "homecare":
             # The ledger may not have been opened by the new version yet, so ask about the copy itself.
-            refused = update_homecare.copy_error(entry.get("homecare_backup"), prev) or _recovery_tool_error()
+            refused = update_homecare.copy_error(entry.get("homecare_backup"), prev)
         if refused:
             raise UpdateError(refused)
     except (UpdateError, OSError, ValueError) as error:
@@ -364,7 +361,8 @@ def _rollback_tree(entry: dict, on_hold=None, *, expected_rollback=None, homecar
         # A closed or full stdout must not cut the rollback short before the DB restore.
         with suppress(OSError, ValueError):
             print("再導入で入れ替えたローカルAIの起動設定と復旧ツールは元に戻していません。"
-                  "更新前の版で ./install.sh --no-services を再実行してください")
+                  "更新前の版で ./install.sh --no-services を再実行してください"
+                  "（導入時に付けた --no-llm などの省略指定も付けてください）")
     if entry.get("schema_bump") and entry.get("backup_path"):
         expected = expected_rollback
         _restore_db(entry["backup_path"], on_hold=on_hold)

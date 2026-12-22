@@ -115,7 +115,7 @@ core（`homecare_api`）と職種モジュール（`pharmacy_api`）の経路は
 - 職員の予定と負担を見る次の経路は、制限起動でも全患者の訪問から計算し、範囲外の訪問を含む件数を返す。範囲内だけで数えると、空いていない職員を空きと示し、週の件数の上限も誤るためである。返すのは職員ごとの空き時間と件数だけで、患者名や患者の id は返さない。対象は緊急の人員の提案（`urgent-staffing` の `visits_that_day`）と、薬局の職員別の週の件数（`staff-week-counts`）である。
 - 次の経路は別の応答を返すが、存在しない行と範囲外の行を区別しない点は同じである。まとめ操作の明細（`visit-batch`）と、id で指す連絡・タスク・通知は `not_found`、まとめ操作の履歴（`history/batch`）は空の結果を返す。患者ファイルの閲覧と取下げ（`file`・`file.withdraw`）は、HTTP の応答で `not_found` に置き換える。
 - 患者のない事故報告は、一覧・集計・id 指定（写しと更新）のどれでも範囲外として扱う。登録は拒まない。
-- `check.dismiss`・`check.restore` では範囲を検査しない場合がある。`start`・`end`・`scope`・`review_version` のどれも送らない旧形式の要求は、`rule` と `target_key` だけで対象を決め、患者の範囲を調べない。どれかを送る要求は、範囲内の予定チェックの結果と照合する。
+- `check.dismiss`・`check.restore` の旧形式（`start`・`end`・`scope`・`review_version` のどれも送らない要求）は、`rule` と `target_key` だけでは患者の範囲を調べられない。範囲を限った起動では、対象の有無を調べる前に `project_not_allowed` で拒否する。事業所全体の起動では受け付ける。どれかを送る要求は、範囲内の予定チェックの結果と照合する。
 
 write の op は、患者の見つけ方で分類する。分類の表はコードにあり、新しい op をどれかに入れるまでテスト（`test_core_write_scope.py`・`test_scope_guard_remaining.py`）が通らない。
 

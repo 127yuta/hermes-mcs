@@ -12,6 +12,7 @@ const PROBLEMS = {
   reservation_not_found: "取り消せる予約がありません。画面の状態を確かめてください。",
   update_already_started: "更新がすでに始まっているため、取り消せません。",
   update_already_reserved: "ほかの更新がすでに受け付けられています。",
+  reserved: "ほかの更新がすでに受け付けられています。",
   update_in_progress: "ほかの更新か復旧が進行中です。終わってからやり直してください。",
   enqueue_failed: "受付に登録できませんでした。もう一度押してください。",
   access_log_unavailable: "操作の記録を残せないため、中止しました。Macの空き容量を確認してください。",
@@ -122,6 +123,7 @@ async function act(button, work) {
   } catch (error) {
     $("notice").hidden = true;
     problem(explain(error));
+    if (error.status === 409) await refresh();      // the page was showing an older state
   } finally {
     button.disabled = false;
   }

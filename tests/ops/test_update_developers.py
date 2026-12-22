@@ -207,6 +207,38 @@ def test_registering_a_staff_login_pins_the_staff_id(terminal, monkeypatch, caps
     assert terminal["update"]["developers"] == [{"actor": f"tailscale:{LOGIN}", "staff_id": 3}]
 
 
+HOST = "synthetic.example-tailnet.ts.net"
+BOARDS = [(None, False), ({"tailnet_host": HOST}, True), ({"tailnet_host": HOST, "viewer": "staff"}, False),
+          ({"tailnet_host": HOST, "viewer": "personal"}, False),
+          ({"tailnet_host": HOST, "viewer": "personal", "https_identity": "a" * 64}, True)]
+
+
+@pytest.mark.parametrize("remote, writable", BOARDS)
+def test_the_writable_board_is_the_one_the_resident_starts_with(tmp_path, remote, writable):
+    import mcs_local_chat
+    import update_offer
+    cfg = {"remote_access": remote} if remote else {}
+    assert update_offer.board_writable(cfg) is writable
+    if remote:
+        assert ("--read-only" not in mcs_local_chat.resident_argv(cfg, tmp_path)) is writable
+
+
+@pytest.mark.parametrize("remote, writable", BOARDS)
+@pytest.mark.parametrize("member", [None, {"staff_id": 3, "name": "合成 開発"}])
+def test_only_a_board_that_opens_the_page_is_offered_and_gets_a_link(terminal, monkeypatch, capsys, remote, writable, member):
+    if remote:
+        terminal["remote_access"] = remote
+    issued = []
+    monkeypatch.setattr(developer_cli, "_staff_with", lambda login: member)
+    monkeypatch.setattr(developer_cli, "_ledger_call", lambda _action: issued.append(1) or ("synthetic", remote))
+    monkeypatch.setattr(update_developers, "registration", lambda _cfg, actor: {"actor": actor, **({"staff_id": 3} if member else {})})
+    assert developer_cli.main(["add", "--login", LOGIN]) == 0
+    assert ("mcs setup remote" in capsys.readouterr().out) is not writable
+    assert developer_cli.main(["link", "--login", LOGIN]) == (0 if writable else 1)
+    assert ("mcs setup remote" in capsys.readouterr().out) is not writable
+    assert len(issued) == (1 if writable and not member else 0)
+
+
 def test_a_stored_auto_mode_only_notifies():
     from update_policy import update_mode
     assert update_mode({"update": {"mode": "auto"}}) == "notify"

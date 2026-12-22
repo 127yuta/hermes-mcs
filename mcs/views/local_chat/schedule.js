@@ -335,8 +335,8 @@ function roundNotes(data) {
 // refusal can redraw the whole day, so they are kept here until the round is saved or no longer planned.
 const roundActualDrafts = new Map();
 const roundActualKey = round => `${hc.actor}:${round.round_id}`;
-function keepRoundActuals(round, times) {
-  const key = roundActualKey(round), draft = roundActualDrafts.get(key) || new Map();
+function keepRoundActuals(round, times, key = roundActualKey(round)) {
+  const draft = roundActualDrafts.get(key) || new Map();
   draft.clear();
   for (const [visitId, values] of times) draft.set(visitId, values);
   if (draft.size) roundActualDrafts.set(key, draft);
@@ -462,10 +462,11 @@ function roundCard(round) {
     if (op === "round.add") body.expected_candidates = candidates;
     const saved = {"round.complete": "巡回を実施済みにしました。", "round.cancel": "巡回を取り消しました。",
       "round.update": "巡回を変更しました。", "round.add": "巡回に追加しました。"}[op];
-    const completing = op === "round.complete";
+    // The operator can change before the answer; only the sender's times are cleared.
+    const completing = op === "round.complete", sentKey = roundActualKey(round);
     return actions.submit({op, review: roundDecision(round, op, values, candidate), saved,
       body: completing ? times => times.length ? {...body, actuals: times} : body : body,
-      clearDraft: completing ? () => keepRoundActuals(round, []) : null,
+      clearPageDraft: completing ? () => keepRoundActuals(round, [], sentKey) : null,
       warning: roundNotes, failure: error => roundFailure(error, names)});
   };
   const complete = el("button", "巡回を実施済みにする", "button", {type: "button", "aria-haspopup": "dialog"});

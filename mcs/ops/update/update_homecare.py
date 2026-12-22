@@ -139,6 +139,15 @@ def plan_restore(entry: dict) -> dict:
     return {"needed": True, "error": error, "lost": None}
 
 
+def count_loss(entry: dict) -> int:
+    """How many operations returning ``entry``'s copy gives up as the ledger is now. The caller holds a
+    person's agreement and has stopped the care board, so ``restore`` finds no more than this."""
+    plan = plan_restore(entry)
+    if plan["error"]:
+        raise UpdateError(plan["error"])
+    return plan["lost"]["events"] if plan["needed"] else 0
+
+
 def restore(entry: dict, replace) -> str:
     """Put the copy from before the update back when the previous version needs it; the sentence to tell people.
 
@@ -146,7 +155,7 @@ def restore(entry: dict, replace) -> str:
     later step is interrupted with the older program checked out, its ledger is already in place.
     The ledger being replaced is kept under its own name, which no rotation removes. A person
     agrees to give up everything entered until the rollback starts; ``homecare_loss`` in the entry is that
-    number, counted right before anything stops. Without a person it is 0 and nothing is given up."""
+    number, counted right after the care board stopped. Without a person it is 0 and nothing is given up."""
     plan = plan_restore(entry)
     if not plan["needed"]:
         return ""
@@ -233,8 +242,10 @@ def keep_set_aside(state) -> None:
 def put_back(replace) -> str:
     """Undo ``restore`` when the rollback stopped while the newer program is still checked out.
 
-    Only a copy nobody has entered anything into is replaced; opening it (a migration) is no entry. A ledger somebody has used since stays, and the returned
-    sentence says where the other one is kept."""
+    Only a copy nobody has entered anything into is replaced; opening it (a migration) is no entry. A ledger
+    whose newest operation is the copy's gets the kept one even when that has no newer operation either: devices
+    and developer sessions leave none. A ledger somebody has used since stays, and the returned sentence says
+    where the other one is kept, also when no operation tells the two apart."""
     record = (journal_store.load_state(STATE_PATH).get("applying") or {}).get("homecare_set_aside")
     if not record:
         return ""
@@ -243,11 +254,11 @@ def put_back(replace) -> str:
         raise UpdateError("homecare_set_aside_invalid")
     path, kept = str(_ledger()), ""
     try:
-        if not local_backup.holds_homecare_entries(path, record["path"]):
-            if local_backup.last_homecare_entry(path) == record["restored_last"]:
-                replace(record["path"], record["sha256"], lambda: None, database=path)
-            else:
-                kept = f"中断した巻戻しの直前の在宅の記録は data/backups/{os.path.basename(record['path'])} に残っています"
+        alike = local_backup.last_homecare_entry(record["path"], finished=True) == record["restored_last"]
+        if local_backup.last_homecare_entry(path) == record["restored_last"]:
+            replace(record["path"], record["sha256"], lambda: None, database=path)
+        elif alike or not local_backup.holds_homecare_entries(path, record["path"]):
+            kept = f"中断した巻戻しの直前の在宅の記録は data/backups/{os.path.basename(record['path'])} に残っています"
     except (sqlite3.Error, OSError) as error:
         where = "に残っています" if os.path.isfile(record["path"]) else "にありません（消えたか移動されています）"
         raise UpdateError(f"homecare_put_back_failed: 戻す直前の台帳は data/backups/"

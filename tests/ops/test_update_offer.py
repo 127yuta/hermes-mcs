@@ -295,3 +295,26 @@ def test_daily_check_writes_the_offer_and_turning_it_off_removes_it(updater, tmp
     mode["mode"] = "off"
     assert updater.cmd_check() == 0
     assert update_offer.read(data, str(repo)) == {"state": "none"}
+
+
+@pytest.mark.parametrize("remote, told", [
+    (None, [False]), ({"tailnet_host": "synthetic.example-tailnet.ts.net", "viewer": "staff"}, [False]),
+    ({"tailnet_host": "synthetic.example-tailnet.ts.net"}, [])])
+def test_a_version_the_board_cannot_show_yet_is_announced_only_where_the_terminal_is_named(
+        updater, tmp_path, monkeypatch, remote, told):
+    repo, _bare = _make_repo(tmp_path)
+    _git(repo, "checkout", "-q", "--detach", "v1.0.0")
+    patch_updater(monkeypatch, "REPO", str(repo))
+    monkeypatch.setattr(update_discovery, "detect_latest", lambda *_a, **_k: ("v1.9.0", "b" * 40))     # not fetched
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {
+        "update": {"mode": "notify"}, **({"remote_access": remote} if remote else {})})
+    patch_updater(monkeypatch, "scan_pending_approvals", lambda state: ([], []))
+    monkeypatch.setattr(update_cli, "_drug_info_notices", lambda cfg: None)
+    monkeypatch.setattr(update_cli, "_publish_offer", lambda *_a: None)
+    notices = []
+    patch_updater(monkeypatch, "_enqueue_notice", lambda text, **kw: notices.append(kw["care_board"]) or True)
+    assert updater.cmd_check() == 0 and notices == told
+    assert mcs_update.journal_store.load_state(updater.STATE_PATH).get("notified_at") == ("v1.9.0" if told else None)
+    if not told:
+        monkeypatch.setattr(update_cli, "_tag_fetched", lambda *_a: True)       # the next day's check got it
+        assert updater.cmd_check() == 0 and notices == [True]

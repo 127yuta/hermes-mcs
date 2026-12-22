@@ -100,6 +100,8 @@ def _undo(server, data_dir, pair) -> dict | None:
     if server.homecare and os.path.realpath(server.homecare) != os.path.realpath(homecare_store.default_path(checkout)):
         return {**undo, "reach": "unverified"}  # the checks read only the standard home-care ledger
     if undo["reach"] == "homecare":
+        if update_offer.recovery_tool_outdated(checkout):       # asked now: reinstalling it is the remedy
+            return {**undo, "reach": "none", "reason": "recovery_tool_outdated"}
         try:                            # counted now: people keep working until it starts
             return {**undo, "lost": local_backup.homecare_entries_since(undo["homecare_copy"], str(server.homecare))}
         except (OSError, sqlite3.Error):

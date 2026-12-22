@@ -1913,6 +1913,9 @@ def _write_check_decision(db, body, op, ctx):
         if any(field in body for field in ("start", "end", "scope", "review_version")):
             current = _read_schedule_checks(db, body, ctx)["check"]
             homecare_check_results.require_current(current, body, restore=restore)
+        elif ctx.allowed is not None:
+            # The key alone cannot show whose finding it is, so a room-limited launch refuses it before any lookup.
+            raise ValueError("project_not_allowed")
         if restore:
             homecare_checks.restore(db, rule, key, actor=actor)
         else:
