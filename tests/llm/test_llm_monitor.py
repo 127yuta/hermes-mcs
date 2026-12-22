@@ -126,3 +126,31 @@ class MonitorTests(unittest.TestCase):
         row = dict(n=112, errors=0, forbidden=0, recall=.9, precision=.8, p95=82)
         mon.quality(dict(self.settings, preset="extra"), dict(qwen=row, inkling=row, recorded=self.now))
         self.assertEqual({r[1] for r in mon.snapshot("qwen", self.now)["scores"]}, {"qwen", "extra"})
+
+    def test_comparisons_have_their_own_file_with_a_limit_in_number_and_days(self):
+        now = int(mon.time.time())
+
+        def add(run, recorded):
+            mon.comparison(dict(run=run, recorded=recorded, models=[]))
+        (self.home / "data/llm-monitor").mkdir(mode=0o700)
+        with mon.edit("comparisons", 0) as rows:
+            rows.append([now - 91 * mon.DAY, "expired", {"run": "expired"}])
+        self.assertEqual(mon.comparisons(), [])
+        for index in range(mon.COMPARISONS + 2):
+            add(f"run-{index}", now - 1000 + index)
+        add("run-9", now)
+        add("late", now - 500)
+        rows = mon._read("comparisons")
+        self.assertEqual((len(rows), rows[-1][1]), (mon.COMPARISONS, "late"))
+        self.assertEqual(sum(row[1] == "run-9" for row in rows), 1)
+        self.assertEqual(rows, sorted(rows))
+        self.assertEqual(mon.comparisons()[0]["run"], "late")
+        self.assertEqual((mon._read("quality"), mon.snapshot("qwen")["scores"]), ([], []))
+        path = self.home / "data/llm-monitor/comparisons.json"
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_a_write_that_ends_early_keeps_the_earlier_comparisons(self):
+        mon.comparison(dict(run="kept", recorded=int(mon.time.time())))
+        with patch.object(Path, "replace", side_effect=OSError("full")), self.assertRaises(OSError):
+            mon.comparison(dict(run="lost", recorded=int(mon.time.time())))
+        self.assertEqual([row["run"] for row in mon.comparisons()], ["kept"])

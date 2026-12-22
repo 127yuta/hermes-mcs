@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
@@ -257,6 +257,93 @@ def exclusive(sw, *, recovering=False):
             yield
 
 
+def publish_run(run):
+    """Judge a finished run and keep the report, then the history, then clean up. Repeating it changes nothing.
+
+    Runs inside ``exclusive``: the original model is back and no recovery record is left. A run that ended
+    early gets a diagnosis, which replaces no result. Raises ``llm_run_publish_failed`` with the answers kept,
+    so that it can be tried again, and ``llm_run_scoring_changed``, also with the answers kept, when they were
+    measured for another scoring or prompt: nothing could be judged, and a report is written only once. A history that cannot be written is told by the state alone."""
+    import extract_bench_absolute
+    import llm_runs
+    import local_backend_results as results
+    import local_backend_run
+    with llm_runs.held(run):
+        plan, state = llm_runs.read_plan(run), llm_runs.read_state(run)
+        if state["phase"] == "planned":
+            raise llm_runs.RunRefused("llm_run_not_started")
+        state["measured"] = state.get("measured") or state["updated"]
+        try:
+            report = llm_runs.read_report(run)
+            if report is None:
+                formal = (state["phase"], state["outcome"], state["restored"]) == ("finished", "completed", True)
+                suite, match = extract_bench_absolute.load_suite(), local_backend_run.match()
+                models, restored = [], None
+                for position, listed in enumerate(plan["plan"]["order"]):
+                    row = llm_runs.read_result(run, position, "candidate")
+                    restored = row and row.get("restore_seconds")
+                    models.append(results.judge(suite, match, position, listed, row, {
+                        name: llm_runs.read_result(run, position, name) for name in llm_runs.CONDITIONS}))
+                if any("scoring_differs" in model["public"]["reasons"] for model in models):
+                    raise llm_runs.RunRefused("llm_run_scoring_changed")
+                report = llm_runs.publish(run, results.report(
+                    "result" if formal else "diagnosis", suite, match, plan, dict(state, updated=state["measured"]),
+                    models, restored))
+        except Exception as error:                  # its text could quote a case or a path
+            changed = getattr(error, "code", None) == "llm_run_scoring_changed"
+            state["publish_code"] = "llm_run_scoring_changed" if changed else "llm_run_publish_failed"
+            with suppress(OSError):
+                llm_runs.write_state(run, state)
+            refusal = llm_runs.RunRefused(state["publish_code"])
+            refusal.untouched = False
+            raise refusal from error
+        llm_runs.drop_answers(run)
+        state.update(publish_code=None)
+        if report["kind"] == "result" and state.get("history") != "saved":
+            state["history"] = record_comparison(plan, results.history(report))
+        with suppress(OSError):
+            llm_runs.write_state(run, state)
+    llm_runs.tidy(run)
+    return dict(report, history=state.get("history"))
+
+
+def record_comparison(plan, entry):
+    """Whether the monitoring history has it: ``saved``, ``off`` (not monitored here) or ``failed``."""
+    import llm_monitor
+    import llm_switch as sw
+    try:
+        settings = sw.read_profile()
+        if (settings.get("monitor") is not True or not llm_monitor.owner(settings)
+                or Path(plan["tenant_home"]).resolve() != llm_monitor.home()):
+            return "off"
+        llm_monitor.comparison(entry)
+        return "saved"
+    except Exception:
+        return "failed"
+
+
+def told(report):
+    """What the terminal shows of a report."""
+    import llm_runs
+    if report["kind"] == "diagnosis":
+        print("測定が最後まで終わっていないため、診断用の集計だけを保存しました。前回の結果は変わりません")
+        return
+    labels = {"extraction": "情報抽出", "tasks_deadlines": "対応タスク・期限", "summary": "要約",
+              "structured_output": "JSON形式"}
+
+    def named(positions):
+        return "、".join(f"{model['name']}（{model['short']}）" for model in report["models"]
+                        if model["position"] in positions)
+    for task, row in report["decisions"].items():
+        names = named(row["positions"])
+        waiting = f"。人の確認が残る候補: {named(row['pending'])}" if row["pending"] else ""
+        print(f"{labels.get(task, task)}: {llm_runs.DECISIONS[row['decision']]}{' ' + names if names else ''}"
+              f" - {llm_runs.DECISION_REASONS[row['reason']]}{waiting}")
+    print("結果は参考です。使うモデルは変わりません")
+    if report["history"] == "failed":
+        print(llm_runs.MESSAGES["llm_run_history_failed"], file=sys.stderr)
+
+
 def refuse(refusal):
     """Nothing was changed: tell the reason alone and end with the status that stands for it."""
     print(refusal, file=sys.stderr)
@@ -273,6 +360,8 @@ def series(arguments):
     parser = argparse.ArgumentParser(prog="compare_local_backends.py series", description=series.__doc__)
     chosen = parser.add_mutually_exclusive_group(required=True)
     chosen.add_argument("run", nargs="?", help="作成済みの計画の実行名")
+    chosen.add_argument("--publish", metavar="RUN", help="測定が終わった実行の結果を、もう一度まとめて保存する")
+    chosen.add_argument("--scoring", action="store_true", help="いまの採点の版と測定条件の識別子を表示する")
     chosen.add_argument("--select", nargs="+", metavar="CANDIDATE",
                         help="llm_candidates.py list が表示した candidate の値。計画を作って続けて実行する")
     args = parser.parse_args(arguments)
@@ -282,14 +371,31 @@ def series(arguments):
     import llm_runs
     import llm_switch as sw
     import local_backend_run
+    if args.scoring:
+        import extract_bench_absolute
+        import local_backend_results
+        print(local_backend_results.key_of(extract_bench_absolute.load_suite().fingerprint, local_backend_run.match()))
+        return
     run = args.run
     try:
         with exclusive(sw):
+            if args.publish is not None:
+                told(publish_run(args.publish))
+                return
             if run is None:
                 run = llm_runs.create(llm_candidates.plan(args.select), args.select)
             print("run:", run)
             left_out(row for row in llm_runs.read_plan(run)["plan"]["excluded"] if row["reason"] == "same_entity")
-            local_backend_run.run(run)
+            try:
+                local_backend_run.run(run)
+            except BaseException as error:
+                # Stopped, and the original model is back. Otherwise recovery comes first, then --publish.
+                if getattr(error, "untouched", True) is False and not os.path.lexists(sw.ROOT / "restore.json"):
+                    with suppress(Exception):       # the state tells; the reason for the stop is what is shown
+                        publish_run(run)
+                raise
+            print("測定が終わり、元のモデルに戻りました")
+            told(publish_run(run))
     except sw.Refused as refusal:
         left_out(getattr(refusal, "excluded", ()))
         if getattr(refusal, "code", None) == "llm_run_cancelled":
@@ -300,7 +406,6 @@ def series(arguments):
         sys.exit(str(refusal))
     except Exception as error:                      # its text could quote a case or a path
         sys.exit(f"{llm_runs.RunRefused('llm_run_failed')} ({type(error).__name__})")
-    print("測定が終わり、元のモデルに戻りました。結果の判定はまだ行っていません")
 
 
 def main():

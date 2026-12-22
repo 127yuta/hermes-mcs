@@ -1,6 +1,7 @@
-"""What a comparison keeps on disk, and what the screen can tell from it (#1327). Synthetic only."""
+"""What a comparison keeps on disk, and what the screen can tell from it (#1327, #1328). Synthetic only."""
 import json
 import os
+import time
 
 import pytest
 
@@ -112,3 +113,129 @@ def test_results_are_kept_by_position(mac, run):
 def test_every_reason_is_registered_and_has_a_text():
     assert set(llm_runs.MESSAGES) == error_codes.LLM_RUN_CODES
     assert error_codes.LLM_RUN_CODES.isdisjoint(llm_operation.MESSAGES)
+
+
+def test_a_mac_that_cannot_be_read_is_none(mac):
+    assert llm_runs.machine() == {"model": "Mac99,1", "chip": "Imaginary M9", "cores": 10, "memory_bytes": 16 * 1024 ** 3}
+    mac.unreadable.add("sysctl")
+    assert llm_runs.machine() is None
+    mac.unreadable.clear()
+    mac.hardware = ["Mac99,1", "", "x", "1"]
+    assert llm_runs.machine() is None
+
+
+# ---- reports ----
+
+def report(kind="result", recorded=1, **changes):
+    return {"kind": kind, "outcome": "completed", "restored": True, "recorded": recorded, "models": [],
+            "scoring": {"key": "k"}} | changes
+
+
+def test_the_first_report_of_a_run_stands(mac, run):
+    assert llm_runs.read_report(run) is None and llm_runs.status(run)["published"] is None
+    kept = llm_runs.publish(run, report())
+    assert llm_runs.publish(run, report("diagnosis", 2)) == kept == llm_runs.read_report(run)
+    assert llm_runs.status(run)["published"] == "result"
+    assert not (mac.root / "runs" / run / "diagnosis.json").exists()
+
+
+@pytest.mark.parametrize("changes", [{"restored": False}, {"restored": None}, {"outcome": "stopped"}])
+def test_a_result_needs_the_whole_run_and_the_way_back(run, changes):
+    with pytest.raises(ValueError):
+        llm_runs.publish(run, report(**changes))
+    assert llm_runs.read_report(run) is None
+
+
+def test_no_report_is_written_beside_a_recovery_record_or_over_the_size_limit(mac, run):
+    (mac.root / "restore.json").write_text("{")
+    assert refused(llm_runs.publish, run, report()) == "llm_recovery_required"
+    (mac.root / "restore.json").unlink()
+    assert refused(llm_runs.publish, run, report(models=["x" * llm_runs.LIMIT])) == "llm_run_publish_failed"
+    mac.full = True
+    assert refused(llm_runs.publish, run, report()) == "llm_run_publish_failed"
+    assert llm_runs.read_report(run) is None
+
+
+def test_a_state_of_the_earlier_version_can_be_read(mac, run):
+    path = mac.root / "runs" / run / "state.json"
+    state = json.loads(path.read_text())
+    for name in ("measured", "history", "publish_code"):
+        del state[name]
+    path.write_text(json.dumps(state))
+    assert (llm_runs.status(run)["history"], llm_runs.status(run)["publish_code"]) == (None, None)
+
+
+def another(mac, *, kind=None, days=0, recorded=1, tenant=None):
+    """One more run of this Mac, last written some days ago."""
+    selection = [item.opaque for item in lc.inventory(baseline=False).candidates if item.key == "a"]
+    run = llm_runs.create(lc.plan(selection), selection)
+    folder = mac.root / "runs" / run
+    if tenant:
+        (folder / "plan.json").write_text(json.dumps(dict(llm_runs.read_plan(run), tenant_home=tenant)))
+    if kind:
+        llm_runs.publish(run, report(kind, recorded))
+    for path in [*folder.glob("*.json"), folder]:
+        os.utime(path, (time.time() - days * llm_runs.DAY,) * 2)
+    return run
+
+
+def left(mac):
+    return {path.name for path in (mac.root / "runs").iterdir()}
+
+
+def test_only_this_tenants_readable_reports_are_listed(mac, run):
+    older, newer = another(mac, kind="result", recorded=5), another(mac, kind="diagnosis", recorded=9)
+    another(mac, kind="result", recorded=7, tenant=str(mac.home / "other"))
+    broken = another(mac, kind="result", recorded=8)
+    (mac.root / "runs" / broken / "result.json").write_text("{")
+    assert [row["run"] for row in llm_runs.reports()] == [newer, older]
+
+
+def test_old_runs_are_removed_and_the_newest_result_is_not(mac, run):
+    result = another(mac, kind="result", days=400, recorded=3)
+    older = another(mac, kind="result", days=500, recorded=2)
+    fresh = [another(mac), another(mac, kind="diagnosis", days=10), another(mac, days=5)]
+    old = [another(mac, days=8), another(mac, kind="diagnosis", days=91)]
+    foreign = another(mac, days=400, tenant=str(mac.home / "other"))
+    running = another(mac, days=400)
+    with llm_runs.held(running):
+        os.utime(mac.root / "runs" / running, (1, 1))
+        llm_runs.tidy(run)
+    assert left(mac) == {run, result, *fresh, foreign, running} and not {older, *old} & left(mac)
+    llm_runs.tidy(run)
+    assert running not in left(mac)
+
+
+def test_the_number_of_runs_is_limited(mac, run, monkeypatch):
+    monkeypatch.setattr(llm_runs, "KEEP", 2)
+    result = another(mac, kind="result", days=9)
+    diagnoses = [another(mac, kind="diagnosis", days=days) for days in (1, 2, 3)]
+    llm_runs.tidy(run)
+    assert left(mac) == {run, result, *diagnoses[:2]}
+
+
+def test_nothing_is_removed_while_a_recovery_record_is_left_or_through_a_link(mac, run, tmp_path):
+    old = another(mac, days=400)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file").write_text("x")
+    os.symlink(outside, mac.root / "runs" / "link")
+    os.utime(outside, (1, 1))
+    (mac.root / "restore.json").write_text("not a record")
+    llm_runs.tidy(run)
+    assert old in left(mac)
+    (mac.root / "restore.json").unlink()
+    llm_runs.tidy(run)
+    assert old not in left(mac) and (outside / "file").exists()
+
+
+def test_answers_left_by_an_interrupted_clean_up_go_with_the_next_one(mac, run):
+    done, waiting = another(mac, kind="result"), another(mac)
+    llm_runs.tidy(run)
+    assert not (mac.root / "runs" / done / "results").exists() and (mac.root / "runs" / waiting / "results").exists()
+
+
+def test_a_run_without_a_report_keeps_its_answers(mac, run):
+    llm_runs.write_result(run, 0, "short", {"attempts": []})
+    llm_runs.drop_answers(run)
+    assert llm_runs.read_result(run, 0, "short") is not None

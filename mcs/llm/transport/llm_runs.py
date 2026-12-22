@@ -6,15 +6,20 @@ the models and the measurements belong to ``scripts/evaluation/local_backend_run
 starting a model to ``llm_transition``.
 
 The plan, the state and ``status`` carry identifiers, codes and counts only. ``results/`` holds synthetic
-inputs' answers and stays inside the folder.
+inputs' answers and stays inside the folder until the run is published; then only ``result.json`` or
+``diagnosis.json`` is left. Those two are made by ``scripts/evaluation/local_backend_results.py`` and are
+written once: the last successful result survives whatever a later run does.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 import json
 import os
+from pathlib import Path
 import re
 import secrets
+import shutil
+import subprocess
 import time
 
 import llm_candidates
@@ -26,6 +31,12 @@ import safe_io
 VERSION = 1
 LIMIT = 1024 * 1024
 LOCK_WAIT_S = 2                 # ``alive`` holds the lock for an instant
+DAY = 86400
+KEEP = 20                       # runs of this tenant, counted apart for published and unpublished ones
+KEEP_DAYS = 90
+UNPUBLISHED_DAYS = 7            # a plan nobody started, or answers that could not be published
+REPORTS = {"result": "result.json", "diagnosis": "diagnosis.json"}
+HISTORY = ("saved", "off", "failed")
 CONDITIONS = ("short", "long")
 PHASES = ("planned", "preparing", "measuring", "switching", "restoring", "finished")
 OUTCOMES = ("completed", "stopped", "unrestored")
@@ -39,14 +50,70 @@ MESSAGES = {
     "llm_run_disabled": "モデルの比較が許可されていません。profile.json の web_switch と web_benchmark を確認してください",
     "llm_run_disk_low": "ディスクの空きが少ないため、残りを測らずに終えました",
     "llm_run_failed": "比較を続けられない問題が起きたため、残りを測らずに終えました",
+    "llm_run_history_failed": "比較の結果は保存しましたが、履歴に追加できませんでした",
     "llm_run_finished": "この比較はすでに実行されています。新しい計画を作ってください",
     "llm_run_invalid": "比較の計画を読み取れません。新しい計画を作ってください",
     "llm_run_memory_pressure": "メモリの圧迫が続いたため、残りを測らずに終えました",
     "llm_run_no_response": "モデルが応答しないか、要求を送れなかったため、残りを測らずに終えました",
     "llm_run_not_ready": "選んだ候補に測れないものがあります。登録とファイルを確認し、"
                          "llm_candidates.py fingerprint を実行してから、新しい計画を作ってください",
+    "llm_run_not_started": "この比較はまだ実行されていないので、結果がありません",
     "llm_run_plan_failed": "モデルの起動計画を確認できません。登録と Strata の設定を確認してください",
+    "llm_run_publish_failed": "測定は終わりましたが、結果をまとめて保存できませんでした。前回の結果は変わりません",
+    "llm_run_scoring_changed": "測定した後に採点の版か測定の条件が変わったため、結果を判定できません。"
+                               "前回の結果は変わりません。新しい計画を作って測り直してください",
     "llm_run_write_failed": "測定の結果を保存できないため、残りを測らずに終えました",
+}
+
+# What a result says about one task, and why.
+DECISIONS = {
+    "keep": "現行維持",
+    "equal": "同等",
+    "recommend": "推薦",
+    "none": "推薦なし",
+    "review": "要確認",
+}
+DECISION_REASONS = {
+    "baseline_not_eligible": "現行のモデルが基準を満たさないため、差を出していません",
+    "baseline_review_pending": "現行のモデルに、人が確認する項目が残っています",
+    "baseline_time_missing": "現行のモデルの処理時間に欠測があり、順位を付けられません",
+    "candidate_review_pending": "候補に、人が確認する項目が残っています",
+    "candidate_unranked": "基準を満たした候補はありますが、測定の条件がそろわず、順位を付けられません",
+    "current_fastest": "基準を満たした候補より、現行のモデルの処理時間が短いためです",
+    "faster_with_quality": "基準を満たし、同じ入力の処理時間が現行のモデルより短いためです",
+    "no_eligible_candidate": "基準を満たした候補がありません",
+    "no_eligible_model": "現行のモデルも候補も、基準を満たしていません",
+    "within_margin": "基準を満たし、同じ入力の処理時間の差が5%以内です",
+}
+# Why a model is not recommended, or not ranked, for a task.
+MODEL_REASONS = {
+    "attempts_unpaired": "現行のモデルと測定した件数がそろっていません",
+    "below_threshold": "合格率が基準に届きません",
+    "condition_differs": "現行のモデルと測定の条件が違います",
+    "condition_missing": "照合に必要な測定の条件が記録されていません",
+    "critical_mistake": "重大な誤りがあります",
+    "declaration_unmet": "登録した文脈長か応答形式に届きません",
+    "identity_duplicated": "同じ中身のモデルを2回測っています",
+    "identity_missing": "モデルの中身を識別できません",
+    "incomplete": "未実施か無効の測定があり、必要な件数に足りません",
+    "not_measured": "最後まで測定していません",
+    "record_invalid": "測定の記録が壊れているか、重複しています",
+    "review_pending": "人が確認する項目が残っています",
+    "scoring_differs": "測定したときと採点の版か条件が違います",
+    "time_missing": "処理時間に欠測があります",
+}
+# Whether a registered model has a result that still counts (``standing``), and why one no longer does.
+STANDINGS = {
+    "measured": "測定済み",
+    "changed": "要再評価",
+    "unmeasured": "未測定",
+    "unverified": "識別情報を確認できません",
+}
+OUTDATED = {
+    "machine_changed": "測定した Mac と、いまの Mac が同じ構成だと確認できません",
+    "baseline_changed": "現行のモデルか、その設定が変わりました",
+    "model_changed": "測定した候補が変更されたか、登録から外れました",
+    "scoring_changed": "採点の版か測定の条件が変わりました",
 }
 
 
@@ -81,6 +148,18 @@ def _read(path):
     return data
 
 
+def machine():
+    """What the times depend on besides the model: the kind of Mac, without anything that names this one.
+    None when it cannot be read, which matches no other reading."""
+    try:
+        result = sw.run("/usr/sbin/sysctl", "-n", "hw.model", "machdep.cpu.brand_string", "hw.ncpu", "hw.memsize")
+        model, chip, cores, memory = result.stdout.strip().split("\n")
+        return {"model": sw.model_label(model), "chip": sw.model_label(chip),
+                "cores": int(cores), "memory_bytes": int(memory)} if not result.returncode else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 # ---- plan and state ----
 
 def create(plan, selection):
@@ -96,8 +175,8 @@ def create(plan, selection):
     write_state(run, {
         "phase": "planned", "outcome": None, "code": None, "restored": None, "waiting": None,
         "position": None, "candidates": len(plan.order), "condition": None,
-        "condition_done": 0, "condition_planned": 0, "done": 0, "planned": None,
-        "counts": dict.fromkeys(COUNTS, 0)})
+        "condition_done": 0, "condition_planned": 0, "done": 0, "planned": None, "machine": None,
+        "counts": dict.fromkeys(COUNTS, 0), "measured": None, "history": None, "publish_code": None})
     return run
 
 
@@ -162,10 +241,12 @@ def status(run):
     """The state as the files and the lock show it now, also after a restart of the screen's server.
 
     ``interrupted``: the process ended without its last write. ``recovery_required``: this run's recovery
-    record is left and nobody is working on it. ``transition``: the step of the change of model."""
+    record is left and nobody is working on it. ``transition``: the step of the change of model.
+    ``published``: which report there is. ``history`` and ``publish_code`` tell what became of it, apart from
+    ``code`` and ``restored``, which are about the measurement and the way back."""
     running, state = alive(run), read_state(run)    # in this order: a run that ends in between has written its state
     record = _recovery(run)
-    return dict(state, alive=running, cancel_requested=cancelled(run), transition=record,
+    return dict({"history": None, "publish_code": None}, **state, published=_published(folder(run)), alive=running, cancel_requested=cancelled(run), transition=record,
                 interrupted=not running and state["phase"] not in ("planned", "finished"),
                 recovery_required=not running and record is not None)
 
@@ -204,3 +285,155 @@ def read_result(run, position, name):
     if not isinstance(data, dict) or data.get("version") != VERSION or data.get("run") != run:
         raise RunRefused("llm_run_invalid")
     return data
+
+
+# ---- reports ----
+
+def _published(place):
+    return next((kind for kind, name in REPORTS.items() if (place / name).is_file()), None)
+
+
+def read_report(run):
+    """The published result or diagnosis of a run, or None. Its ``kind`` tells which."""
+    kind = _published(folder(run))
+    if kind is None:
+        return None
+    data = _read(folder(run) / REPORTS[kind])
+    if data.get("run") != run or data.get("kind") != kind or not isinstance(data.get("models"), list):
+        raise RunRefused("llm_run_invalid")
+    return data
+
+
+def publish(run, report):
+    """Keep a report. The first one stands: publishing again changes nothing and returns it.
+
+    A result exists only once the original model is confirmed, so never beside a recovery record."""
+    if (kept := read_report(run)) is not None:
+        return kept
+    if os.path.lexists(sw.ROOT / "restore.json"):
+        raise llm_operation.OperationRefused("llm_recovery_required")
+    if report["kind"] == "result" and not (report["outcome"] == "completed" and report["restored"] is True):
+        raise ValueError("llm_run_invalid")
+    data = dict(report, version=VERSION, run=run)
+    if len(json.dumps(data, ensure_ascii=False).encode()) > LIMIT:
+        raise RunRefused("llm_run_publish_failed")
+    try:
+        _write(folder(run) / REPORTS[report["kind"]], data)
+    except OSError:
+        raise RunRefused("llm_run_publish_failed") from None
+    return data
+
+
+def reports():
+    """This tenant's reports, newest first. One that cannot be read is left out."""
+    found = []
+    for run in _names():
+        with suppress(RunRefused):
+            if _own(read_plan(run)) and (report := read_report(run)):
+                found.append(report)
+    return sorted(found, key=lambda report: (report["recorded"], report["run"]), reverse=True)
+
+
+def _same_machine(report, here):
+    return here is not None and report.get("machine") == here
+
+
+def _registered(item):
+    """What ties a registered model to its measurement: the contents, and what the registration promises, because
+    a model that falls short of that is not eligible. The same shape as ``_measured``."""
+    absent = {"missing": "not_declared"}
+    return [item.identity, item.context or absent, item.structured_output or absent]
+
+
+def _measured(model):
+    return [model["identity"], model["context"]["declared"], model["structured_output"]["declared"]]
+
+
+def standing(item, known, scoring, here):
+    """What the results in ``known`` (``reports()``) say about a registered model as it is now: a key of
+    ``STANDINGS`` and the run. Only the identity of the contents, the declared context length and response format,
+    the scoring key and the Mac (``here``, from ``machine()``) count. A new name keeps a result; new contents or
+    declarations under an old id, another way of scoring or another Mac do not. Neither does a model whose
+    measurement could not be judged (``critical`` is then a reason and not a number)."""
+    seen = False
+    for report in known:
+        for model in report["models"] if report["kind"] == "result" else ():
+            same = bool(item.identity) and model["identity"] == item.identity
+            if (same and _measured(model) == _registered(item) and report["scoring"]["key"] == scoring and _same_machine(report, here)
+                    and model["status"] in ("measured", "failed") and type(model["critical"]) is int):
+                return {"state": "measured", "run": report["run"], "recorded": report["recorded"]}
+            seen = seen or same or model["key"] == item.key
+    return {"state": "unverified" if not item.identity else "changed" if seen else "unmeasured",
+            "run": None, "recorded": None}
+
+
+def outdated(report, inventory, scoring, here):
+    """Why the decisions of a result no longer hold for the models registered now on this Mac (``here``, from
+    ``machine()``): keys of ``OUTDATED``."""
+    now = [_registered(item) for item in inventory.candidates if item.identity]
+    current = inventory.baseline
+    first, *others = report["models"]
+    return [reason for reason, changed in (
+        ("machine_changed", not _same_machine(report, here)),
+        ("scoring_changed", report["scoring"]["key"] != scoring),
+        ("baseline_changed", not (current and current.identity) or _measured(first) != _registered(current)),
+        ("model_changed", any(_measured(model) not in now for model in others))) if changed]
+
+
+# ---- cleaning up ----
+
+def _names():
+    """The runs on disk. A link is not one."""
+    with suppress(OSError):
+        return [entry.name for entry in os.scandir(sw.ROOT / "runs")
+                if _RUN.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False)]
+    return []
+
+
+def _own(plan):
+    home = plan.get("tenant_home")
+    return isinstance(home, str) and Path(home).resolve() == Path(mcs_util.HOME).resolve()
+
+
+def drop_answers(run):
+    """Remove the answers and what an interrupted write left. Only for a run with a report, by its holder."""
+    place = folder(run)
+    if _published(place) is None:
+        return
+    with suppress(OSError):
+        shutil.rmtree(place / "results")
+    for left in place.glob(safe_io.ATOMIC_TMP_PREFIX + "*" + safe_io.STAGING_SUFFIX):
+        with suppress(OSError):
+            left.unlink()
+
+
+def tidy(keep):
+    """Remove this tenant's old runs, except ``keep`` and the newest result. The caller holds the operation lock.
+
+    A recovery record may name a run or be unreadable, so while one is left nothing is removed. A run that is
+    being carried out holds its lock."""
+    if os.path.lexists(sw.ROOT / "restore.json"):
+        return
+    now, groups = time.time(), {True: [], False: []}
+    for run in _names():
+        place = folder(run)
+        with suppress(OSError):
+            try:
+                if not _own(read_plan(run)):
+                    continue
+            except RunRefused:
+                pass                            # no plan can be read: left while it was made or removed
+            kind = _published(place)
+            path = place / REPORTS[kind] if kind else place
+            groups[kind is not None].append((path.stat().st_mtime, run))
+    kept = {keep, next((report["run"] for report in reports() if report["kind"] == "result"), None)}
+    for published, days in ((True, KEEP_DAYS), (False, UNPUBLISHED_DAYS)):
+        for index, (at, run) in enumerate(sorted(groups[published], reverse=True)):
+            with suppress(OSError, sw.SwitchBusy):
+                if run in kept or index < KEEP and at >= now - days * DAY:
+                    if published and run != keep and (folder(run) / "results").is_dir():
+                        with sw.guard(folder(run) / "lock"):
+                            drop_answers(run)
+                    continue
+                with sw.guard(folder(run) / "lock"):
+                    shutil.rmtree(folder(run))
