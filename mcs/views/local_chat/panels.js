@@ -44,7 +44,7 @@ function viewTabs() {
   if (state.query) sections.splice(1, 0, [searchTab, "検索結果"]);
   const current = state.panel || (state.query ? searchTab : "");
   const strip = tabs(sections, current, showView, {label: "患者の記録", controls: "view-content"});
-  const hadFocus = $("view-tabs").contains(document.activeElement);
+  const restore = holdFocus($("view-tabs"));
   strip.addEventListener("focusin", event => revealTab(strip, event.target));
   if (state.project) {
     const section = sections.find(([key]) => key === current);
@@ -71,7 +71,7 @@ function viewTabs() {
   const selected = strip.children[sections.findIndex(([key]) => key === current)];
   if (selected) revealTab(strip, selected);
   tabFades();
-  if (hadFocus) selected?.focus({preventScroll: true});
+  restore(selected);
 }
 const tabFadeWidth = 40;
 function shiftTabs(strip, direction) {
@@ -254,19 +254,18 @@ function openPostButton(message, hit = null, room = "") {
 const sideViews = [["signals", "未解消のシグナル"], ["replies", "連絡・返答の確認"]], sideLimit = 5;
 const wideRail = globalThis.matchMedia?.("(min-width: 1200px)");
 function loadSideStatus(previews = null) {
-  const request = ++state.sideRequest, project = state.project, rail = $("side-status"), signal = replaceRead("side");
+  const project = state.project, rail = $("side-status"), reading = sectionReads.side.begin(() => project === state.project);
   if (!project || (wideRail && !wideRail.matches)) {state.sideProject = null; rail.replaceChildren(); return Promise.resolve();}
   state.sideProject = project;
-  const cards = sideViews.map(([key, title]) => sideCard(key, title, request, project, previews, signal));
+  const cards = sideViews.map(([key, title]) => sideCard(key, title, project, reading, previews));
   rail.replaceChildren(el("h2", "いまの状況"), ...cards.map(([box]) => box));
   return Promise.all(cards.map(([, loaded]) => loaded));
 }
-function sideCard(key, title, request, project, previews = null, signal = null) {
+function sideCard(key, title, project, {signal, current}, previews = null) {
   const all = el("button", "すべて見る", "text-button"), body = el("div", null, "side-body");
   all.setAttribute("aria-label", `${title}をすべて見る`);
   all.onclick = () => showView(key);
   body.append(el("p", "読込中…", "side-note"));
-  const current = () => request === state.sideRequest && project === state.project;
   async function readCard() {
     if (previews) {
       const cards = await previews;
@@ -324,9 +323,9 @@ function startRecordPage(target, label, follow) {
 }
 async function loadPanel(follow = false) {
   if (!state.project) return;
-  const request = ++state.mainRequest, project = state.project, section = state.panel, signal = replaceRead("main");
+  const project = state.project, section = state.panel;
   const registered = section === "registered";
-  const current = () => request === state.mainRequest && project === state.project;
+  const {signal, current} = sectionReads.main.begin(() => project === state.project);
   clearPageError();
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
@@ -411,7 +410,9 @@ function addSourceResults(search, data) {
 }
 async function loadSearch(live = false) {
   if (!state.project) return;
-  const request = ++state.mainRequest, project = state.project, query = state.query, signal = replaceRead("main");
+  const project = state.project, query = state.query;
+  const {signal, current} = sectionReads.main.begin(() => project === state.project &&
+    state.search === search && search.box.isConnected && !closingSession);
   clearPageError();
   clearSearchError();
   const search = state.search = searchResults(query);
@@ -419,8 +420,6 @@ async function loadSearch(live = false) {
   search.live = live;
   if (globalThis.AbortController) search.controller = new AbortController();
   const readSignal = combineSignals(signal, search.controller?.signal).signal;
-  const current = () => request === state.mainRequest && project === state.project &&
-    state.search === search && search.box.isConnected && !closingSession;
   showPanelStart();
   async function read(kind, cursor) {
     const page = await patientApi(kind, {project, q: query, cursor}, readSignal);

@@ -2927,7 +2927,7 @@ async function showPatientsScreen(options = {}) {
     if (options.item) shell.heading("通知の投稿を確認しています…");
     else if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
     else shell.heading("患者を選んでください");
-    ++state.contextRequest; abortRead("context"); clearTimeline();
+    sectionReads.context.cancel(); clearTimeline();
     $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;

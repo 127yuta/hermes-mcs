@@ -4338,7 +4338,7 @@ function chatDeckInvite(deck) {
 
 // ---------- screen ----------
 async function showChats(options = {}) {
-  ++state.contextRequest; abortRead("context"); clearTimeline();
+  sectionReads.context.cancel(); clearTimeline();
   $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
   $("panel-view").hidden = true; $("timeline").hidden = false; $("timeline-status").hidden = true;
   $("timeline-tools").hidden = true;
