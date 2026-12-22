@@ -773,8 +773,14 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .stamp-value { display: inline-flex; gap: 3px; align-items: center; vertical-align: middle; }
 .post-footer .stamp-actors { min-width: 0; max-width: 100%; }
 .post-footer .stamp-actors[open] { flex-basis: 100%; }
-.stamp-actors > summary { min-height: 24px; cursor: pointer; }
+.stamp-actors > summary { min-height: 24px; cursor: pointer; width: fit-content; max-width: 100%; }
+.stamp-people-label { color: var(--accent-ink); font-weight: 600; }
+.stamp-actors > summary:hover .stamp-people-label { text-decoration: underline; }
 .stamp-actors > summary .stamp-value { margin-inline-start: 6px; }
+.stamp-people-preview { display: inline-flex; vertical-align: middle; gap: 5px; max-width: calc(100% - 8px); margin-inline-start: 8px; }
+.stamp-people-preview > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12em; }
+.stamp-people-preview > :nth-child(2) { flex: none; color: var(--muted); }
+.stamp-actors[open] > summary .stamp-people-preview { display: none; }
 .stamp-names { display: grid; gap: 3px; }
 .stamp-person { display: flex; align-items: baseline; gap: 8px; }
 .stamp-person .stamp-value { flex: none; }

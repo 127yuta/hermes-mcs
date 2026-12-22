@@ -37,11 +37,30 @@ async function checkMcsData() {
   const names = complete.querySelector(".stamp-actors");
   assert.ok(!names.open);
   assert.match(content(names), /押した人[\s\S]*いいね[\s\S]*合成 医師/);
+  assert.equal(content(names.querySelector(".stamp-people-label")), "押した人");
+  assert.equal(content(names.querySelector(".stamp-people-preview")), "合成 医師");
+  const withPeople = (items, own = false, extra = {}) => run("post")({...row, sender_self: own,
+    stamps: {...row.stamps, counts: [{emoji: "👍", count: items.filter(item => !own || !item.self).length}],
+      actors: {...row.stamps.actors, state: "complete", items}, ...extra}}).querySelector(".stamp-actors");
+  const me = {emoji: "👍", name: "合成 本人", self: true}, person = row.stamps.actors.items[0];
+  const together = withPeople([me, person]);
+  assert.match(content(together.querySelector(".stamp-people-preview")), /合成 医師[\s\S]*ほか1件/);
+  assert.doesNotMatch(content(withPeople([me, person], true)), /本人|ほか1件/);
+  assert.equal(content(withPeople([me]).querySelector(".stamp-people-preview")), "自分");
+  assert.equal(content(withPeople([{...person, name: null}]).querySelector(".stamp-people-preview")), "氏名不明");
+  assert.equal(withPeople([person], false, {refresh_failed: true}).querySelector(".stamp-people-preview"), null);
+  const many = withPeople(Array.from({length: 16}, (_, i) => ({...person, name: "合成 " + i})));
+  assert.ok(!many.open && !many.querySelector(".stamp-names"));
+  many.open = true;
+  many.ontoggle();
+  assert.equal(many.querySelectorAll(".stamp-person").length, 16);
+  assert.equal(many.ontoggle, null);
   for (const detail of [true, false]) {
     const stale = run("post")({...row, stamp_line: "スタンプ 👍1 合成 医師 · 押した人 古い情報",
       stamps: {...row.stamps, refresh_failed: true}}, detail);
     const people = stale.querySelector(".stamp-actors"), status = content(stale.querySelector(".post-footer"));
     assert.ok(people && !people.open);
+    assert.equal(people.querySelector(".stamp-people-preview"), null);
     assert.match(content(people), /合成 医師/);
     assert.doesNotMatch(status, /合成 医師/);
     assert.match(status, /押した人 古い情報/);
@@ -56,6 +75,7 @@ async function checkMcsData() {
         actors: {...row.stamps.actors, observed_at: 1793498400, state: "complete", count_mismatch: true}}}, detailed);
       const list = mixed.querySelector(".stamp-actors");
       assert.ok(list && !list.open);
+      assert.equal(list.querySelector(".stamp-people-preview"), null);
       assert.match(content(mixed.querySelector(".post-footer")), /内訳と記録が一致しません/);
       assert.match(content(list), /件数の取得[\s\S]*09:00[\s\S]*押した人[\s\S]*11:00[\s\S]*合成 医師/);
       assert.equal(list.querySelector("summary").querySelectorAll(".stamp-image").length, counts.length);
@@ -66,6 +86,7 @@ async function checkMcsData() {
     const footer = missing.querySelector(".post-footer");
     assert.ok(footer.querySelector(".stamp-good"));
     const countsOnly = footer.querySelector(".stamp-actors");
+    assert.equal(countsOnly.querySelector(".stamp-people-preview"), null);
     assert.ok(!countsOnly.open && countsOnly.classList.contains("post-primary"));
     assert.doesNotMatch(content(countsOnly.querySelector("summary")), /09:00/);
     assert.match(content(countsOnly.querySelector("summary")), /スタンプの取得時刻[\s\S]*いいね/);
