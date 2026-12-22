@@ -146,9 +146,10 @@ def quiesce() -> list[str]:
 def _drain_standalone() -> list[str]:
     """Wait for the host's jobs to end; it starts none and stops the drainers under the marker.
 
-    A core job in flight (an attachment page can take minutes) finishes its item and
-    leaves by itself, so it gets the drain a host restart gives it. A host that does
-    not confirm the marker, or stops confirming it, fails within STANDALONE_ACK_S."""
+    A core job in flight (an attachment page can take minutes) is never killed: it leaves
+    after its current item, whose result is redone later, so it gets the drain a host
+    restart gives it. A host that does not confirm the marker, or stops confirming it,
+    fails within STANDALONE_ACK_S."""
     start = time.monotonic()
     confirm_by, told = start + STANDALONE_ACK_S, False
     while True:
