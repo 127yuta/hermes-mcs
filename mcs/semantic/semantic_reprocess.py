@@ -244,9 +244,8 @@ def _reprocess_adopt(ledger, project_id, message_ids, generation, arrival,
                      source_generation, reasons, summary_redo=None):
     """Single adoption path shared by the bulk pass and one-job repair.
 
-    ``summary_redo`` (generation-only replays of a finished job, see
-    _summary_redo_targets) names the posts whose summaries are redone; the
-    seed keeps it only while nothing but the generation moved."""
+    ``summary_redo`` (generation-only replays, see _summary_redo_targets)
+    names the posts whose summaries are redone; the seed keeps it only while nothing but the generation moved."""
     ledger.semantic_seed_tx(project_id, message_ids,
                             _reprocess_seed_origin(generation, arrival),
                             _source_generation=source_generation,
@@ -314,24 +313,27 @@ def _summary_redo_due(row, recent_since):
     return not row['patient_archived'] and posted is not None and posted >= recent_since
 
 
-def _summary_redo_targets(db, row, old, reasons, recent_since):
+def _summary_redo_targets(db, row, old, pl, reasons, recent_since, redo):
     """Posts of this thread whose summaries a generation-only replay redoes, or None for all.
 
-    A finished job re-bound only because the generation moved redoes this
-    post and every post _summary_redo_due names in its thread (an active
+    A finished job re-bound only because the generation moved redoes the posts
+    in ``redo`` and every post _summary_redo_due names in its thread (an active
     patient's posts inside the semantic QC window), listed once for the whole
     thread: a sibling met later finds the job already bound and is not
     adopted again. The other targets keep their audited earlier-generation
     pairs (the executor's choice; size stubs are always redone). New posts,
-    changed input and every other reason redo the whole thread, as before."""
-    if (old is None or old['state'] != 'done' or not reasons
+    changed input and every other reason redo the whole thread, as before. A
+    waiting job counts as finished while it still carries such a list: any
+    other seed since then would have dropped it."""
+    if (old is None or not reasons
+            or old['state'] != 'done' and not isinstance(pl.get('summary_redo_targets'), list)
             or not set(reasons) <= _limits.GENERATION_ONLY_REASONS):
         return None
     root = row['parent_id'] or row['message_id']
     recent = [] if row['patient_archived'] else [mid for (mid,) in db.execute(
         'SELECT message_id FROM messages WHERE project_id=? AND (message_id=? OR parent_id=?) '
         'AND posted_at_ts>=?', (row['project_id'], root, root, recent_since))]
-    return sorted({row['message_id'], *recent})
+    return sorted({*redo, *recent})
 
 
 def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, deadline, recent_since):
@@ -374,7 +376,7 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
                 ledger.db, row['project_id'], [row['message_id']],
                 old['state'] if old is not None else None, pl)
             replay = (sources[key], arrival, reasons,
-                      _summary_redo_targets(ledger.db, row, old, reasons, recent_since))
+                      _summary_redo_targets(ledger.db, row, old, pl, reasons, recent_since, [row['message_id']]))
     return state, replay, reasons
 
 
@@ -1149,8 +1151,8 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
     The drain calls this under the per-job lock before token, model or paid
     reservations. Only a pending contract=1 job whose stored execution
     generation is certainly outdated is re-seeded — classified per target
-    through the same reprocess_target_state the bulk pass uses — through
-    the same fenced adoption. A job whose targets need no redo is re-bound
+    through the same reprocess_target_state and summary window the bulk pass
+    uses — through the same fenced adoption. A job whose targets need no redo is re-bound
     too: its stored results are reused. cfg_path, when given, is re-read inside the
     adoption transaction so a mid-run config flip is honoured. Every other
     outcome returns a fixed status; the caller re-reads the fresh row.
@@ -1254,13 +1256,14 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
         extra = ({'deadline': deadline}
                  if live_scfg['summary_mode'] == 'off'
                  and live_scfg['loop_mode'] != 'off' else {})
+        reasons = ['stale_execution_generation']
+        if pl.get('source_generation') != source_generation:
+            reasons.append('stale_source_generation')
+        import semantic_qc
+        recent_since = time.time() - semantic_qc.QC_REALTIME_MAX_AGE_S
         replay = []
         for mid in targets:
-            trow = ledger.db.execute(
-                'SELECT m.message_id,m.project_id,m.parent_id,m.body_state,'
-                'm.body_text,p.project_id AS patient_id,p.fetch_reason '
-                'FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id '
-                'WHERE m.project_id=? AND m.message_id=?', (pid, mid)).fetchone()
+            trow = _plan_row(ledger.db, pid, mid)
             if trow is None:
                 return {'status': 'unverified', 'complete': False,
                         'generation': live_generation}
@@ -1268,9 +1271,11 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
                 return {'status': 'deadline', 'complete': False,
                         'generation': live_generation}
             tstate = semantic_store.reprocess_target_state(
-                ledger, trow, live_scfg, cfg=live_cfg, **extra)
+                ledger, trow, live_scfg, cfg=live_cfg,
+                keep_earlier_summary=not _summary_redo_due(trow, recent_since), **extra)
             if tstate in _REPAIR_REPLAY_STATES:
                 replay.append(mid)
+        summary_redo = _summary_redo_targets(ledger.db, trow, row, pl, reasons, recent_since, replay)
         # Nothing to redo (the host returned to an earlier model, or the bodies
         # are gone): still re-bind the job, so the drain reuses the stored
         # results and finishes it instead of holding it due for good.
@@ -1288,11 +1293,8 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
                         'generation': live_generation}
             arrival = _reprocess_arrival_event(ledger.db, pid, [mid],
                                                'pending', pl)
-            reasons = ['stale_execution_generation']
-            if pl.get('source_generation') != source_generation:
-                reasons.append('stale_source_generation')
             _reprocess_adopt(ledger, pid, [mid], live_generation, arrival,
-                             source_generation, reasons)
+                             source_generation, reasons, summary_redo)
         after = ledger.db.execute(
             'SELECT substr(payload,1,?) AS payload,state FROM fetch_jobs WHERE job_id=?',
             (_REPROCESS_JOB_MAX_BYTES + 1, job_id)).fetchone()
