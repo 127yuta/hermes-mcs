@@ -222,6 +222,7 @@ def test_moving_the_ledger_does_not_hide_what_changed_in_it(site, damage, proble
         assert again["ok"] and again["restarted"]["content_problem"] == problem
     else:
         assert (again["ok"], again["problem"], again["baseline"]) == (False, problem, good)
+        assert again["restart_failed"]["problem"] == "ledger_changed"
 
 
 def test_a_linked_data_directory_still_finds_the_ledger(site):

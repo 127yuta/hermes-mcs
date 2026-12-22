@@ -115,9 +115,8 @@ def _checked(verify, baseline, restart, **place):
     if not found["ok"] and restart and baseline is not None:
         why = {key: found[key] for key in ("problem", "content_problem") if found.get(key) is not None}
         found = run(None)
-        entry = {"compared": False, **place}
-        if found["ok"]:
-            entry["restarted"] = {**why, "baseline": baseline}
+        entry = {"compared": False, **place,
+                 "restarted" if found["ok"] else "restart_failed": {**why, "baseline": baseline}}
     entry.update({key: found[key] for key in ("ok", "records", "head", "unchained", "state", "problem",
                                               "content_problem", "output_id", "broken_at") if found.get(key) is not None})
     if found["ok"]:
