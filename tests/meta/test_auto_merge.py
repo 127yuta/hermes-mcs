@@ -352,14 +352,20 @@ def test_a_refused_dispatch_is_reported_and_does_not_keep_the_other_from_startin
         assert f"{name} の起動に失敗しました" in comment and f"{name}: {name}.yml refused" in result["reason"]
 
 
-def test_a_failing_comment_does_not_keep_main_check_from_starting(monkeypatch):
+def test_failing_comments_keep_the_merge_and_every_refusal_in_the_result(monkeypatch):
     api = StubAPI()
     add_merge_evidence(api, make_pr())
-    api.refused_dispatches = {"main-sync.yml"}
-    monkeypatch.setattr("ci.auto_merge._actionable_notification", lambda *_: (_ for _ in ()).throw(GitHubAPIError("down")))
-    with pytest.raises(GitHubAPIError):
-        merge_pr(api, REPO, DEFAULT_BRANCH, 1)
-    assert [name for name, _ in _dispatches(api)] == ["main-sync.yml", "main-check.yml"]
+    api.refused_dispatches = {"main-sync.yml", "main-check.yml"}
+
+    def down(*_args):
+        raise GitHubAPIError("comments down")
+
+    monkeypatch.setattr("ci.auto_merge._actionable_notification", down)
+    result = merge_pr(api, REPO, DEFAULT_BRANCH, 1)
+    assert (result["action"], result["dispatched"]) == ("merged", [])
+    assert result["reason"] == (
+        "main-sync: main-sync.yml refused (comment failed: comments down); "
+        "main-check: main-check.yml refused (comment failed: comments down)")
 
 
 def test_inherited_auto_merge_reservation_is_withdrawn_before_direct_merge():

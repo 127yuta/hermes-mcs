@@ -410,7 +410,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 - 必須の CI ジョブと `merge-gate` が、現在の head で成功していること。
 - GitHub の判定が clean であること（main の最新を取り込み済みで、branch protection を満たしている）。
 
-マージは merge commit で、現在の head を指定して行います（head が変わっていればしません）。マージ後は `main-sync` と `main-check` を起動します。片方の起動に失敗しても、もう片方は起動し、失敗は PR のコメントで知らせます。
+マージは merge commit で、現在の head を指定して行います（head が変わっていればしません）。マージ後は `main-sync` と `main-check` を起動します。片方の起動に失敗しても、もう片方は起動し、失敗は PR のコメントで知らせます。`.github/labels.json` を変えた PR が自動マージされたときは、`labels-sync` は始まらないので手動で実行します。
 この直接マージは、パスや PR の種類では絞りません（`merge-ready` の判定とは別の経路です）。
 
 有効にする前に、次の8項目を完全合成の Issue・PR で確かめます。実データ・実機は使いません。

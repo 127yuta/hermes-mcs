@@ -476,7 +476,7 @@ def merge_pr(api, repo: str, default_branch: str, number: int, target_head: str 
         return {"pr": number, "action": "error", "reason": str(exc)}
     if not isinstance(response, dict) or response.get("merged") is not True:
         return {"pr": number, "action": "skip", "reason": "GitHub did not confirm the merge"}
-    # A merge made with GITHUB_TOKEN raises no push event, so the workflows that follow main are started here.
+    # A merge made with GITHUB_TOKEN raises no push event, so these push workflows are started here.
     # Both are tried before anything is reported: one that fails must not keep the other from starting.
     errors = {}
     for workflow in POST_MERGE_WORKFLOWS:
@@ -485,10 +485,13 @@ def merge_pr(api, repo: str, default_branch: str, number: int, target_head: str 
         except Exception as exc:
             errors[workflow] = str(exc)
     for workflow, error in errors.items():
-        _actionable_notification(
-            api, repo, number, head_sha, f"{workflow}-dispatch",
-            f"PR #{number} は merge 済みですが、{workflow} の起動に失敗しました: {error}",
-        )
+        try:
+            _actionable_notification(
+                api, repo, number, head_sha, f"{workflow}-dispatch",
+                f"PR #{number} は merge 済みですが、{workflow} の起動に失敗しました: {error}",
+            )
+        except Exception as exc:  # the log still has to say that the PR was merged and what did not start
+            errors[workflow] = f"{error} (comment failed: {exc})"
     result = {"pr": number, "action": "merged", "sha": head_sha,
               "dispatched": [workflow for workflow in POST_MERGE_WORKFLOWS if workflow not in errors]}
     if errors:
