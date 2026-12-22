@@ -7,7 +7,6 @@ import os
 import re
 import time
 
-import mcs_config
 import safe_io
 import update_policy
 
@@ -24,13 +23,6 @@ _IMPACT = ("route", "blockers", "reinstall", "schema_bump", "restarts", "recover
 ROLLBACKS = ("program", "homecare", "none", "unverified")
 _IMPACT_LISTS = ("blockers", "reinstall", "restarts")
 _TEXTS = ("version", "summary", "before", *update_policy.RELEASE_SECTIONS)
-
-
-def board_writable(cfg) -> bool:
-    """Whether the resident care board takes operations. The view-only one (mcs_local_chat.resident_argv)
-    opens neither the developer page nor the system news."""
-    remote = mcs_config.remote_access(cfg)
-    return bool(remote and (not remote.get("viewer") or remote.get("https_identity")))
 
 
 def recovery_tool_outdated(checkout, folder=None) -> bool:

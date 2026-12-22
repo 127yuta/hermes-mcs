@@ -52,7 +52,6 @@
 
   --radius: 12px;
   --radius-sm: 7px;
-  --side-w: min(31vw, clamp(17rem, 22vw, 21rem));
   --head-h: 50px;
   /* Measured at run time (boot.js on the root, app.js on the patient list); these hold until then. */
   --site-height: 52px;
@@ -825,8 +824,6 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 .item-reason { margin: 8px 0 0; line-height: 1.55; }
 .item-meta { margin: 5px 0 0; color: var(--muted); font-size: var(--fs-xs); }
 .item-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
-.item-detail h2 { margin-top: 0; }
-.item-detail-reason { padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 
 /* Patient-scoped notify-level setting and the cross-patient operations/pharmacy lists. */
 .notify-level { margin: 6px 0 10px; }

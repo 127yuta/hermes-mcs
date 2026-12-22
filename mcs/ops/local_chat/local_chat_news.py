@@ -157,8 +157,9 @@ def sync(db, server, *, now=None) -> int:
              if item.get("latest", True) and now - item["at"] <= NOTIFY_WITHIN_S]
     if not fresh:
         return 0
+    # Unreadable settings mean no known developers: announcements go on, developer rights stay closed.
     return homecare_notifications.sync_system_notices(
-        db, fresh, managers=developer_staff(mcs_util.load_config(), getattr(server, "homecare", None)), now=now)
+        db, fresh, managers=developer_staff(mcs_util.config_read_state()[0], getattr(server, "homecare", None)), now=now)
 
 
 def read(handler, query):
@@ -175,7 +176,7 @@ def read(handler, query):
         handler._json(200, {"offer": "none", "checked_at": None, "readable": False, "items": []})
         return
     try:
-        developer = user is not None and user["staff_id"] in developer_staff(mcs_util.load_config(), server.homecare)
+        developer = user is not None and user["staff_id"] in developer_staff(mcs_util.config_read_state()[0], server.homecare)
         manager = user is None or bool(user.get("admin")) or developer
         answer = items(data_dir)
     except (OSError, sqlite3.Error, ValueError):

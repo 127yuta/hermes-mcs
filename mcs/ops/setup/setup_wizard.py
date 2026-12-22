@@ -683,6 +683,8 @@ _CHOICE_LABELS = {
     "notify.interactive=off": "カードを使わない（文字だけの通知）",
     "update.mode=off": "新しい版を確認しない",
     "update.mode=notify": "新しい版が出たら知らせる（適用は手動）",
+    # No longer offered, but a saved value stays valid and works as notify.
+    "update.mode=auto": "新しい版が出たら知らせる（以前の「自動」の設定。自動では適用しません）",
     "urgency_escalation.mode=shadow": "記録だけ（通知は送らない）",
     "urgency_escalation.mode=on": "再確認の通知を送る",
     "off": "使わない", "slack": "Slack のカード通知（通知を使う場合の推奨）",

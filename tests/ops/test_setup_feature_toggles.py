@@ -118,6 +118,12 @@ def test_summary_before_saving_lists_features_by_section_with_the_recommended_va
     assert "返信ごとのカード（Discord）" not in "".join(lines)  # Slack always uses reply cards
 
 
+def test_a_saved_automatic_update_setting_is_described_as_a_notice_only():
+    line = next(line for line in setup_wizard.feature_summary({"update": {"mode": "auto"}}) if "新しい版の扱い" in line)
+    current = line.split("（推奨")[0]
+    assert "知らせる" in current and "自動では適用しません" in current and "追加解析" not in line
+
+
 def test_recheck_notice_is_refused_where_it_could_not_be_delivered():
     cfg = {"notify": {"interactive": "slack", "card_thread": False}}
     problem = setup_wizard.item_problem(cfg, "urgency_escalation.mode", "on")

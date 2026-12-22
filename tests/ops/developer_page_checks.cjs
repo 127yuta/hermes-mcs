@@ -1,0 +1,180 @@
+// developer.js against a fake page, fetch and clock. Another copy of the script can be named as the argument.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const source = fs.readFileSync(process.argv[2] || "mcs/views/local_chat/developer.js", "utf8");
+const UPDATE = "api/developer/update", SESSION = "api/developer/session";
+const SIGNED_IN = {signed_in: true, staff: false, csrf: "c", login: "synthetic", version: "v1.5.2"};
+const SIGNED_OUT = {signed_in: false, staff: false, login: "synthetic"};
+const UNDO = {tag: "v1.5.2", to_name: "v1.5.1", reach: "program", reason: null, gate: false, lost: null};
+const state = extra => ({csrf: "c", blocked: null, reservation: null, undo: null, storage: {free_bytes: 1, need_bytes: 1},
+  offer: {state: "available", tag: "v1.6.0", versions: [], impact: {rollback: "program"}}, ...extra});
+const running = extra => state({blocked: "in_progress", reservation: {command_id: "r", status: "running", tag: "v1.6.0", ...extra}});
+const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+
+async function open({session = SIGNED_IN, update = [200, state()]} = {}) {
+  const page = {nodes: {}, reads: [], timers: new Map(), now: 0, focused: null,
+    answers: {[SESSION]: [200, session], [UPDATE]: update}};
+  const node = () => ({children: [], listeners: {}, elements: {start: {value: "now"}}, value: "",
+    focus() { page.focused = this; }, append() {}, addEventListener(name, run) { this.listeners[name] = run; },
+    replaceChildren(...items) { this.children = items; }});
+  const $ = id => page.nodes[id] ||= node();
+  const el = (tag, text, cls, ...rest) => Object.assign(node(), {tag, text, children: rest.flat(9)});
+  // An answer is [status, body], null for no connection, or a promise of one.
+  const fetch = async path => {
+    const route = path.split("?")[0];
+    page.reads.push(route);
+    const answer = await page.answers[route];
+    if (!answer) throw new TypeError("no connection");
+    return {ok: answer[0] === 200, status: answer[0], json: async () => {
+      if (answer[1] === undefined) throw new SyntaxError("empty");
+      return answer[1];
+    }};
+  };
+  let last = 0;
+  vm.runInNewContext(source, {$, el, fetch, AbortSignal, fmt: String, newsSection: () => null, location: {hash: ""},
+    setTimeout: (run, delay) => { page.timers.set(++last, {run, at: page.now + delay}); return last; },
+    clearTimeout: id => page.timers.delete(id)});
+  page.$ = $;
+  page.count = route => page.reads.filter(path => path === route).length;
+  page.pass = async seconds => {
+    for (const end = page.now + seconds * 1000; ;) {
+      const next = [...page.timers].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      page.now = next ? next[1].at : end;
+      if (!next) return;
+      page.timers.delete(next[0]);
+      next[1].run();
+      await flush();
+    }
+  };
+  page.answer = async (answer, seconds = 5) => { page.answers[UPDATE] = answer; await page.pass(seconds); };
+  page.press = async (id, event = "click") => { $(id).listeners[event]({preventDefault() {}}); await flush(); };
+  page.said = () => $("notice").hidden ? "" : $("notice").textContent;
+  page.failed = () => $("problem").hidden ? "" : $("problem").textContent;
+  page.situation = () => $("situation").children.flatMap(box => box.children).map(item => item.text).join("|");
+  await flush();
+  return page;
+}
+
+// The undo of the last update is accepted, and the version it returns to has no update page.
+async function leave() {
+  const page = await open({update: [200, state({undo: UNDO})]});
+  page.answers[`${UPDATE}/undo`] = [200, {payload: {cmd: "ops.update_undo", not_after: 1, reason: "synthetic"}, payload_hash: "h"}];
+  page.answers[`${UPDATE}/confirm`] = [200, {receipt: {command_id: "r", payload_hash: "h", outcome: "queued"}}];
+  await page.press("undo-form", "submit");
+  page.answers[UPDATE] = [200, {...running({undo: true}), receipt: {outcome: "applied"}}];
+  await page.press("accept");
+  assert.match(page.situation(), /戻しています/);
+  return page;
+}
+
+const checks = {
+  async "a restart behind the relay is waited out and the result appears"() {
+    const page = await open({update: [200, running()]});
+    for (const down of [[502], [502], [504], null]) {
+      const before = page.count(UPDATE);
+      await page.answer(down);
+      assert.equal(page.count(UPDATE), before + 1);
+      assert.match(page.said(), /接続を待っています/);
+      assert.equal(page.failed(), "");
+    }
+    await page.answer([200, state({reservation: {command_id: "r", status: "applied", tag: "v1.6.0"}})]);
+    assert.match(page.situation(), /v1\.6\.0 に更新しました/);
+    assert.equal(page.said(), "");
+  },
+  async "only an answer of the older version itself ends an undo"() {
+    for (const end of [[404], [403], [403, {error: "developer_not_registered"}]]) {
+      const page = await leave();
+      for (const down of [[502], [504], [503, {error: "storage_unavailable"}], null]) {
+        await page.answer(down);
+        assert.doesNotMatch(page.said(), /戻りました/);
+        assert.equal(page.timers.size, 1);
+      }
+      await page.answer(end);
+      assert.match(page.said(), /元の版（v1\.5\.1）に戻りました/);
+      assert.equal(page.failed(), "");
+      assert.equal(page.timers.size, 0);
+      assert.equal(page.count(SESSION), 1);
+    }
+  },
+  async "a failed undo is still reported after the relay's 502"() {
+    const page = await leave();
+    await page.answer([502]);
+    await page.answer([200, state({reservation: {command_id: "r", status: "rollback_failed", tag: "v1.5.2", undo: true}})]);
+    assert.match(page.situation(), /元に戻せませんでした/);
+  },
+  async "a passing 503 leaves the reader's cursor alone and clears itself"() {
+    const page = await open();
+    page.$("agreed-with").focus();
+    await page.answer([503, {error: "status_unavailable"}], 60);
+    await page.pass(10);
+    assert.match(page.said(), /確認できません/);
+    assert.equal(page.failed(), "");
+    await page.answer([200, state()]);
+    assert.equal(page.said(), "");
+    assert.equal(page.focused, page.$("agreed-with"));
+  },
+  async "a failed operation stays on screen when the next read succeeds"() {
+    const page = await open();
+    page.answers[`${UPDATE}/preview`] = [400, {error: "agreed_with_required"}];
+    await page.press("plan", "submit");
+    await page.answer([503, {error: "status_unavailable"}], 60);
+    await page.answer([200, state()]);
+    assert.match(page.failed(), /了承した方の名前/);
+  },
+  async "signing out ends the reads, also one still under way"() {
+    const page = await open();
+    let late;
+    await page.answer(new Promise(done => { late = done; }), 60);
+    page.answers["api/developer/signout"] = [200, {ok: true}];
+    page.answers[SESSION] = [200, SIGNED_OUT];
+    await page.press("signout");
+    const reads = page.reads.length;
+    late([403]);
+    await flush();
+    await page.pass(120);
+    assert.equal(page.reads.length, reads);
+    assert.equal(page.failed(), "");
+    assert.equal(page.$("enroll").hidden, false);
+    assert.equal(page.$("work").hidden, true);
+  },
+  async "an ended session shows the registration"() {
+    const page = await open();
+    page.answers[SESSION] = [200, SIGNED_OUT];
+    await page.answer([403], 60);
+    assert.equal(page.$("enroll").hidden, false);
+    assert.equal(page.$("work").hidden, true);
+    assert.equal(page.failed(), "");
+    assert.equal(page.timers.size, 0);
+  },
+  async "a refusal that a new session does not explain is asked about once"() {
+    const page = await open();
+    await page.answer([403], 60);
+    await page.pass(120);
+    assert.equal(page.count(SESSION), 2);
+    assert.equal(page.count(UPDATE), 3);
+    assert.match(page.failed(), /確認できませんでした/);
+    assert.equal(page.timers.size, 0);
+  },
+  async "a session that cannot be read during the restart is asked for again"() {
+    const page = await open();
+    page.answers[SESSION] = [502];
+    await page.answer([403], 60);
+    assert.match(page.said(), /接続を待っています/);
+    page.answers[SESSION] = [200, SIGNED_OUT];
+    await page.pass(5);
+    assert.equal(page.$("enroll").hidden, false);
+    assert.equal(page.said(), "");
+  },
+};
+
+(async () => {
+  for (const [name, check] of Object.entries(checks)) {
+    try {
+      await check();
+    } catch (error) {
+      console.error(`FAILED: ${name}\n`, error);
+      process.exitCode = 1;
+    }
+  }
+})();

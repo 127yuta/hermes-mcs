@@ -153,6 +153,13 @@ def remote_access(cfg):
     return value if isinstance(value, dict) and value and remote_access_problem(value) is None else None
 
 
+def board_writable(cfg) -> bool:
+    """Whether the resident care board takes operations. The view-only one opens neither the developer page
+    nor the system news. Only direct HTTPS verifies the node, so a personal Serve viewer stays view-only."""
+    remote = remote_access(cfg)
+    return bool(remote and (not remote.get("viewer") or remote.get("https_identity")))
+
+
 def remote_access_stopped(cfg) -> bool:
     """Stopping the workspace saves an empty block. A first installation has no block yet."""
     return isinstance(cfg, dict) and cfg.get("remote_access") == {}

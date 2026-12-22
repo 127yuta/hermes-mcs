@@ -65,6 +65,9 @@ def device_login(host):
     return owner_login(response(_run(cli, "status", "--json", "--peers=false")), host) if cli else None
 
 
+_LEGACY_ROUTES = "外部サービス用の設定は使えません。端末内計算用の設定を別に作成してください。"
+
+
 def _route_settings(path):
     if path is None:
         return None, None
@@ -77,10 +80,10 @@ def _route_settings(path):
         return None, f"訪問ルートの設定ファイルは所有者だけが読めるようにしてください（chmod 600 {path}）"
     import homecare_route
     try:
-        # The same check the resident server makes at start, so a bad file never stops the whole workspace.
+        # The same check the resident server makes at start. It starts without routes when this fails.
         settings = homecare_route.RouteSettings(path, server=True)
         if not settings.local:
-            return None, "外部サービス用の設定は使えません。端末内計算用の設定を別に作成してください。"
+            return None, _LEGACY_ROUTES
         if settings.state == "invalid_region":
             return None, "訪問ルートの地域データと設定の組み合わせを確認してください。"
     except (OSError, SystemExit) as exc:
@@ -517,11 +520,15 @@ def command(args, *, services) -> int:
         state = publication_state(cli, host, target, legacy)
         if state not in ("free", "ready", "legacy"):
             return _publication_problem(state)
-    # Check the saved route file too: the restarted workspace reads it again.
+    # Only a newly given file must be usable: the workspace starts without routes when the saved one is not.
     route, problem = _route_settings(args.route_settings or current.get("route_settings"))
     if problem:
         print(problem)
-        return 1
+        if args.route_settings:
+            return 1
+    drop_routes = problem == _LEGACY_ROUTES
+    if problem and not drop_routes:
+        print("保存済みの指定を残して続けます。直すまで、移動時間は手入力してください。")
     changes = {"remote_access.tailnet_host": host, "remote_access.port": None}
     if viewer:
         changes["remote_access.viewer"] = viewer
@@ -532,9 +539,13 @@ def command(args, *, services) -> int:
                   "\n公開の証明書台帳に記録されます。", flush=True)
     if route is not None:
         changes["remote_access.route_settings"] = route
+    elif drop_routes:
+        changes["remote_access.route_settings"] = None
     if not _save(config_edit, changes):
         print("設定を保存できませんでした。mcs setup check で接続設定を確認してください。")
         return 1
+    if drop_routes:
+        print("訪問ルートの設定ファイルの指定を外しました。ファイルは残しています。")
     status = services(args)
     if status != 0:
         return status

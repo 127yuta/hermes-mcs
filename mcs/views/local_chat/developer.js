@@ -68,6 +68,8 @@ const ROLLBACK = {
 };
 const RESTARTS = {gateway: "チャットの窓口", lineworks_adapter: "LINE WORKS の接続", local_chat: "ケアボード"};
 let csrf = "", situation = null, draft = null, pending = null, timer = null, lost = false, leaving = null;
+// turn: only the newest read may change the page. reread: the session was asked again after a bare 403.
+let turn = 0, reread = false;
 
 const canUndo = undo => ["program", "homecare"].includes(undo?.reach);
 // 患者名と内容は出さず、件数と期間だけを示す。
@@ -97,7 +99,10 @@ async function call(path, body) {
 const explain = error => BLOCKED[error.code]?.filter(Boolean).join("。") || PROBLEMS[error.code] || "確認できませんでした。Tailscaleの接続を確かめて、画面を開き直してください。";
 
 function show(session) {
+  clearTimeout(timer);
+  turn += 1;
   csrf = session.csrf || "";
+  lost = false;
   $("notice").hidden = true;
   $("enroll").hidden = session.signed_in || session.staff;
   $("work").hidden = !session.signed_in;
@@ -227,34 +232,62 @@ function render(data) {
   }
 }
 
+// While the board restarts, the relay in front of it answers 502 or 504, or nothing does.
+const waiting = error => !error.status || [502, 503, 504].includes(error.status);
+
+function reached() {
+  if (lost) $("notice").hidden = true;
+  lost = false;
+}
+
+// 定期確認の失敗。待てば戻るものは入力の邪魔をせずに確かめ続け、それ以外はここで止まる。
+async function unread(error, asked) {
+  if (waiting(error)) {
+    const text = error.code ? "いまは更新の状態を確認できません。自動で確かめ直しています。"
+      : "接続を待っています。更新中はケアボードが数分間止まります。";
+    if ($("notice").textContent !== text) $("notice").textContent = text;     // said once, not every retry
+    $("notice").hidden = false;
+    lost = true;
+    timer = setTimeout(refresh, 5000);
+  } else if (leaving && !leaving.gate) {
+    // The version before this page existed answers something else here: that is the expected end.
+    lost = false;
+    $("notice").textContent = `元の版（${leaving.to_name}）に戻りました。この版には更新の画面がありません。ケアボードはこれまでどおり使えます。`;
+    $("notice").hidden = false;
+    for (const id of ["situation", "release", "undo", "signout"]) $(id).hidden = true;
+  } else if (error.status === 403 && !error.code && !reread) {
+    let session;
+    try {
+      session = await call("api/developer/session");
+    } catch (failure) {
+      reread = !waiting(failure);
+      if (asked === turn) await unread(failure, asked);
+      return;
+    }
+    reread = true;
+    if (asked === turn) show(session);
+  } else {
+    reached();
+    problem(explain(error));
+  }
+}
+
 // 登録した操作の結果が出るまで、同じ操作の番号で確かめ続ける。
 async function refresh() {
   clearTimeout(timer);
+  const asked = turn += 1;
   const query = pending ? `?command_id=${pending.command_id}&payload_hash=${pending.payload_hash}` : "";
   let data;
   try {
     data = await call(`api/developer/update${query}`);
   } catch (error) {
-    // The version before this page existed answers something else here: that is the expected end.
-    if (error.status && error.status !== 503 && leaving && !leaving.gate) {
-      $("notice").textContent = `元の版（${leaving.to_name}）に戻りました。この版には更新の画面がありません。ケアボードはこれまでどおり使えます。`;
-      $("notice").hidden = false;
-      for (const id of ["situation", "release", "undo", "signout"]) $(id).hidden = true;
-      return;
-    }
-    if (error.code || error.status) {
-      problem(explain(error));
-      if (error.status !== 503) return;
-    } else if (!lost) {
-      lost = true;
-      $("notice").textContent = "接続を待っています。更新中はケアボードが数分間止まります。";
-      $("notice").hidden = false;
-    }
-    timer = setTimeout(refresh, 5000);
+    if (asked === turn) await unread(error, asked);
     return;
   }
+  if (asked !== turn) return;
+  reread = false;
+  reached();
   csrf = data.csrf;
-  if (lost) {lost = false; $("notice").hidden = true;}
   if (pending && data.receipt.outcome !== "not_processed" && data.receipt.outcome !== "result_unavailable") {
     if (data.receipt.outcome !== "applied") {
       leaving = null;

@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 from cli_args import JapaneseArgumentParser
-from mcs_config import TAILNET_HOST, remote_access, remote_authority
+from mcs_config import TAILNET_HOST, board_writable, remote_access, remote_authority
 from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import cloud_profile_contract  # noqa: F401  held from the start: an update on disk must not reach a running service
@@ -1656,15 +1656,13 @@ def resident_argv(cfg, root):
             "--homecare-db", str(homecare_store.default_path(root)),
             "--socket", str(resident_socket_path(root)), "--tailnet-host", remote["tailnet_host"],
             "--access-log-dir", str(Path(root) / "data")]
-    viewer = remote.get("viewer")
-    # Direct TLS verifies the node and staff member independently. The personal Serve viewer stays read-only.
-    if viewer and not (viewer == "personal" and remote.get("https_identity")):
+    if not board_writable(cfg):
         argv.append("--read-only")
     else:
         argv += ["--cmd-int", str(Path(root) / "data" / "cmd_int"),
                  "--command-inbox", str(Path(root) / "data" / "cmd"),
                  "--live-ledger", str(Path(root) / "data" / "ledger.db")]
-    if viewer == "personal":
+    if remote.get("viewer") == "personal":
         argv.append("--my-devices")
     for module in homecare_catalog.configured(cfg):
         argv += ["--homecare-module", module]

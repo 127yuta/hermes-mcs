@@ -45,9 +45,11 @@ def _record(db, key, mode, staff_id, source, now):
 
 
 def _retire(db, key, now):
+    """End every sign-in and invitation on this device: approving it again must not bring one back."""
     db.execute("UPDATE staff_sessions SET revoked_at=? WHERE device_key=? AND revoked_at IS NULL", (now, key))
     db.execute("UPDATE staff_enrollments SET revoked_at=? WHERE device_key=? AND used_at IS NULL AND revoked_at IS NULL",
                (now, key))
+    db.execute("UPDATE developer_sessions SET revoked_at=? WHERE device_key=? AND revoked_at IS NULL", (now, key))
 
 
 def _set(db, peer, mode, staff_id, source, now):
@@ -92,13 +94,14 @@ def revoke(db, key):
 
 
 def carry_changes(db, newer):
-    """Give an older copy of this ledger the approval each device had in ``newer``. The caller owns the transaction.
+    """Give an older copy of this ledger the approval each device had in ``newer``. The caller owns the transaction
+    and has already carried the staff.
 
     A device revoked since stays revoked, also one the copy never knew. One paired since with a staff member
-    the copy does not have is revoked: its earlier approval no longer holds."""
+    who is not active in the copy is revoked: its earlier approval no longer holds."""
     query = "SELECT device_key,owner_key,label,mode,staff_id,changed_at FROM staff_devices"
     earlier = {row[0]: (row[1], row[3], row[4]) for row in db.execute(query)}
-    staff = {row[0] for row in db.execute("SELECT staff_id FROM staff")}
+    staff = {row[0] for row in db.execute("SELECT staff_id FROM staff WHERE active=1")}
     for key, owner, label, mode, staff_id, changed_at in newer.execute(query).fetchall():
         if earlier.get(key) == (owner, mode, staff_id) or key not in earlier and mode != "revoked":
             continue

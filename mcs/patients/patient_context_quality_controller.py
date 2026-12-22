@@ -129,6 +129,18 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
             return "held", None
         # No derived candidate may mean the paid response committed before a crash.
         # The existing reservation hook still forbids spending this repair again.
+    def capture_identity(repaired):
+        """Bind a repaired selection to its current sources; None when they no longer capture it."""
+        ledger.db.execute("BEGIN")
+        try:
+            captured = patient_context_refresh_sources._quality_capture(
+                ledger.db, pid, extract_llm.load_config(), workday_id, repaired, assessment,
+                display_projection, route=quality_route, source_keys=source_keys)
+        except (TypeError, ValueError, KeyError):
+            return None
+        finally:
+            ledger.db.rollback()
+        return captured["identity"]
     if spent and rows:
         artifact_id, raw_content, raw_meta = rows[0]
         saved, meta = loads_dict(raw_content), loads_dict(raw_meta)
@@ -142,15 +154,9 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
         repaired = [{"text": context_selection.summary_text(by_id[fid]), "fact_ids": [fid]} for fid in ids]
         if not current():
             return "held", None
-        ledger.db.execute("BEGIN")
-        try:
-            captured = patient_context_refresh_sources._quality_capture(ledger.db, pid, extract_llm.load_config(), workday_id,
-                                        repaired, assessment, display_projection, route=quality_route, source_keys=source_keys)
-        except (TypeError, ValueError, KeyError):
+        next_identity = capture_identity(repaired)
+        if next_identity is None:
             return "held", None
-        finally:
-            ledger.db.rollback()
-        next_identity = captured["identity"]
         if (next_identity["input_key"] != identity["input_key"]
                 or meta.get("candidate_key") != next_identity["candidate_key"]
                 or meta.get("audit_key") != next_identity["audit_key"]
@@ -174,16 +180,9 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
         repaired = [{"text": context_selection.summary_text(by_id[fid]), "fact_ids": [fid]} for fid in ids]
         if not current():
             return "deferred", None
-        ledger.db.execute("BEGIN")
-        try:
-            captured = patient_context_refresh_sources._quality_capture(
-                ledger.db, pid, extract_llm.load_config(), workday_id, repaired, assessment,
-                display_projection, route=quality_route, source_keys=source_keys)
-        except (TypeError, ValueError, KeyError):
+        next_identity = capture_identity(repaired)
+        if next_identity is None:
             return "held", None
-        finally:
-            ledger.db.rollback()
-        next_identity = captured["identity"]
         if next_identity["input_key"] != identity["input_key"] or not current():
             return "held", None
         if patient_context_quality_receipts._quality_failed(ledger.db, pid, next_identity):
@@ -281,15 +280,9 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
         return "held", None
     if not current():
         return "held", None
-    ledger.db.execute("BEGIN")
-    try:
-        captured = patient_context_refresh_sources._quality_capture(ledger.db, pid, extract_llm.load_config(), workday_id,
-                                    repaired, assessment, display_projection, route=quality_route, source_keys=source_keys)
-    except (TypeError, ValueError, KeyError):
+    next_identity = capture_identity(repaired)
+    if next_identity is None:
         return "held", None
-    finally:
-        ledger.db.rollback()
-    next_identity = captured["identity"]
     if next_identity["input_key"] != identity["input_key"] or not current():
         return "held", None
     proof = None

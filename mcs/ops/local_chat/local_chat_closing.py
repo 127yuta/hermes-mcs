@@ -1,6 +1,5 @@
 """ケアボードの1日締め操作と締め履歴を、原本DBの記録から提供する。"""
 import json
-import os
 import sqlite3
 from urllib.parse import parse_qs
 import time
@@ -21,14 +20,6 @@ def _scope(handler):
 
 def _live(handler):
     return local_chat_rounds.open_readonly_sqlite(getattr(handler.server, "live_ledger", None))
-
-
-def _first_day(handler):
-    """True before the first collection: no live ledger was created and no snapshot was ever published.
-    An unreadable or vanished ledger after that is a fault (closing_unavailable), not the first day."""
-    live_path = getattr(handler.server, "live_ledger", None)
-    return (live_path is not None and not os.path.lexists(live_path)
-            and local_chat_homecare.snapshot_unpublished(getattr(handler.server, "snapshot", None)))
 
 
 def _stored_ids(value):
@@ -174,7 +165,7 @@ def carryover(handler, query):
         return
     today = datetime.fromtimestamp(time.time(), closing_view.JST).date()
     close_date = (today - timedelta(days=1)).isoformat()
-    if _first_day(handler):
+    if local_chat_homecare.before_first_collection(handler.server):
         if not _audit_read(handler, "closing_carryover", ()):
             handler._error(503, "access_log_unavailable")
             return
@@ -243,7 +234,7 @@ def history(handler, query):
     if getattr(handler.server, "live_ledger", None) is None:
         handler._send(404)
         return
-    if _first_day(handler):
+    if local_chat_homecare.before_first_collection(handler.server):
         handler._error(503, "closing_not_ready")
         return
     db = None
