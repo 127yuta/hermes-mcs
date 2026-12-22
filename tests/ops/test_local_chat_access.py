@@ -27,6 +27,11 @@ import mcs_compliance
     ("board", "scope=yamada_hanako&cursor=1", "scope=other"),
     ("homecare.suggestions", "scope=home&kind=yamada_hanako&before=5", "scope=home;kind;next_page"),
     ("homecare.patients", "link=unlinked&scope=unit:2", "scope=unit:2;link=unlinked"),
+    ("homecare.patients", "link=yamada_hanako", "scope=all"),
+    ("homecare.handover", "hours=168", "scope=all;hours=168"),
+    ("homecare.handover", "hours=9999", "scope=all;hours=other"),
+    ("homecare.notifications", "dismissed=1&unread=1&snoozed=1", "scope=all;dismissed"),
+    ("homecare.notifications", "snoozed=1&unread=1", "scope=all;snoozed"),
 ])
 def test_a_cross_patient_screen_leaves_its_range_and_count(kind, query, channel):
     assert access.fields(kind, query, None, [4, 9, 4]) == {"project_id": None, "shown": 2, "channel": channel}

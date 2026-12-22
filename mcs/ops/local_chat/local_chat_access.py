@@ -21,12 +21,16 @@ CROSS_PATIENT = {
                        "before"),
     "homecare.handover": ("hours", "overview"), "homecare.pharmacy.cooperation.events.unlinked": ("offset",),
     "requests_all": ("status", "assignee", "mine")}
-_FLAGS = {"overview", "unread", "snoozed", "bookmarked", "dismissed", "mentions", "mine", "unacked", "unresolved"}
+# Switches count only at the one value their read acts on; any other value leaves the list whole.
+_FLAGS = {**dict.fromkeys(("overview", "unread", "snoozed", "bookmarked", "dismissed", "mentions", "mine", "unacked",
+                           "unresolved"), "1"), "link": "unlinked"}
+_OVERRIDES = {"dismissed": ("snoozed", "unread"), "snoozed": ("unread",)}  # as the notification list applies them
 # Free text its read does not check against a fixed list: only that the list was narrowed by one.
 _NAMED = {("patients", "station"), ("people", "station"), ("requests_all", "assignee"), ("homecare.suggestions", "kind")}
 _NEXT_PAGE = {"cursor", "replies_cursor", "before", "offset"}
 _SCOPE = re.compile(r"all|mine|home|(?:facility|unit):[0-9]{1,19}")
 _CODES = re.compile(r"[a-z0-9_:,.\-]{1,60}")
+_HOURS = re.compile(r"[1-9]|[1-9][0-9]|1[0-5][0-9]|16[0-8]")  # the handover read cuts anything longer to 168
 
 
 def fields(kind, query, project, patients) -> dict:
@@ -40,16 +44,19 @@ def fields(kind, query, project, patients) -> dict:
         return {"project_id": project, "patients": patients}
     if kind == "homecare.tasks":
         asked.setdefault("view", "mine")  # what the list shows when no view is named
-    used = [name for name in CROSS_PATIENT[kind] if name in asked]
+    ignored = {name for winner, losers in _OVERRIDES.items() if asked.get(winner) == "1" for name in losers}
+    used = [name for name in CROSS_PATIENT[kind] if name in asked and name not in ignored]
     scope = asked["scope"] if "scope" in used else "all"
     parts = ["scope=" + (scope if _SCOPE.fullmatch(scope) else "other")]
     for name in used:
         if name in _FLAGS:
-            parts += [name] if asked[name] == "1" else []
+            if asked[name] == _FLAGS[name]:
+                parts.append(name if asked[name] == "1" else f"{name}={asked[name]}")
         elif (kind, name) in _NAMED:
             parts.append(name)
         elif name != "scope" and name not in _NEXT_PAGE:
-            parts.append(f"{name}={asked[name] if _CODES.fullmatch(asked[name]) else 'other'}")
+            known = _HOURS if name == "hours" else _CODES
+            parts.append(f"{name}={asked[name] if known.fullmatch(asked[name]) else 'other'}")
     if _NEXT_PAGE.intersection(used):
         parts.append("next_page")
     return {"project_id": project, "shown": len(set(patients)), "channel": ";".join(parts)}

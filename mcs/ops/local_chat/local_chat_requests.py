@@ -1,6 +1,6 @@
 """ケアボードの依頼操作（人承認の preview・confirm・受領確認）と依頼一覧の閲覧を、認証済み職員だけに提供する。"""
 import sqlite3
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 import local_chat_access
 import local_chat_homecare
@@ -547,8 +547,10 @@ def read_all(handler, query):
         handler._error(503, "snapshot_unavailable")
         return
     patients = list(dict.fromkeys(row["project_id"] for row in items))
+    # The filters this read settled on, not the raw query: it trims values and lets "mine" replace the assignee.
+    applied = urlencode({"status": status or "", "mine" if mine == "1" else "assignee": "1" if assignee else ""})
     if not handler._audit("view", "requests_all", outcome="ok",
-                          **local_chat_access.fields("requests_all", query, None, patients)):
+                          **local_chat_access.fields("requests_all", applied, None, patients)):
         handler._error(503, "access_log_unavailable")
         return
     handler._json(200, {"snapshot": snapshot, "items": items, "truncated": truncated})
