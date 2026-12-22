@@ -58,7 +58,7 @@
 .visit-map-panel .map-status { margin-block: 10px; font-size: var(--fs-sm); color: var(--ink-2); }
 .map-split { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(17rem, 1fr); gap: 14px; align-items: start; }
 .map-drawing, .map-side, .map-targets, .map-place, .map-place-form { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
-.map-drawing:empty, .map-place-wrap:empty, .map-status:empty, .map-targets:empty, .map-side:empty { display: none; }
+.map-drawing:empty, .map-place-wrap:empty, .map-status:empty, .map-targets:empty { display: none; }
 .map-drawing { position: sticky; top: calc(var(--head-h) + 8px); }
 .map-buttons, .map-place-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .map-place-head { justify-content: space-between; }
@@ -67,15 +67,22 @@
   display: block;
   width: 100%;
   height: clamp(16rem, 44dvh, 28rem);
-  touch-action: none;
+  touch-action: pan-y;
   cursor: grab;
   border-radius: var(--radius-sm);
   outline: 1px solid var(--line);
 }
+/* A finger passing over the map scrolls the page. Once the map is tapped, or a position is being chosen, it moves the map. */
+.visit-map-canvas:is(:focus, .picking) { touch-action: none; }
+.map-touch-hint { display: none; }
+@media (pointer: coarse) { .map-touch-hint { display: block; } }
+.visit-map-canvas:is(:focus, .picking) + .map-touch-hint { display: none; }
 .visit-map-canvas:active { cursor: grabbing; }
 .visit-map-canvas.picking { cursor: crosshair; outline: 2px solid var(--warn-ink); }
+.visit-map-canvas:focus-visible { outline: 3px solid var(--focus); }
 .map-edit-hint { color: var(--warn-ink); font-size: var(--fs-sm); }
-.map-targets { gap: 0; overflow-y: auto; max-height: min(48dvh, 26rem); padding: 3px; }
+/* Rows keep the height of their text: the default tracks shrink to the button minimum once the list is taller than the box. */
+.map-targets { gap: 0; grid-auto-rows: max-content; overflow-y: auto; max-height: min(48dvh, 26rem); padding: 3px; }
 .map-targets > select { position: sticky; top: 0; margin-bottom: 4px; }
 .map-target {
   display: grid;
@@ -128,7 +135,17 @@
 .visit-map-panel .route-list li { padding-block: 10px; }
 .visit-map-panel .map-link { color: var(--accent-ink); background: transparent; padding: 3px 0; border: 0; text-decoration: underline; text-underline-offset: .18em; text-align: left; }
 .route-return { font-weight: 600; }
-.map-unplaced { margin: 0; padding-inline-start: 1.25em; }
+.map-unplaced { margin: 0; padding: 0; list-style: none; }
+.map-unplaced li { display: grid; justify-items: start; gap: 2px; padding-block: 8px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.map-unplaced li > :is(span, p) { font-size: var(--fs-sm); color: var(--ink-2); }
+.route-guide:not(:empty), .route-setup { display: grid; justify-items: start; gap: 8px; }
+.route-guide:not(:empty) { margin-bottom: 12px; }
+.route-setup ol { margin: 0; padding-inline-start: 1.5em; }
+.route-setup li { padding-block: 3px; }
+.route-setup .chip { margin-inline-start: 8px; }
+.route-more > summary { width: fit-content; padding-block: 6px; color: var(--accent-ink); font-size: var(--fs-sm); cursor: pointer; }
+.route-onward { display: grid; justify-items: start; gap: 8px; padding-block: 10px; border-top: 1px solid var(--line); }
+.route-result { scroll-margin-top: calc(var(--head-h) + 12px); }
 .route-tabs { margin-bottom: 14px; }
 .route-tabs .button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent-ink); }
 .route-auto { overflow-wrap: anywhere; }
@@ -161,7 +178,7 @@ label.suggest-item { cursor: pointer; min-height: 44px; }
   .map-split, .suggest-output .map-split { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .map-drawing { position: static; }
   .visit-map-canvas { height: clamp(13rem, 36dvh, 22rem); }
-  .map-targets { max-height: 18rem; }
+  .map-targets { max-height: 60dvh; }
   .map-tools > label:first-child { flex-basis: 100%; }
   .map-tools > label { flex-basis: 10rem; }
   .visit-map-panel .route-form > label { max-width: none; }

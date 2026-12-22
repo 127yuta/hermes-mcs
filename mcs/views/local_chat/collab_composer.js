@@ -94,9 +94,10 @@ function validComposerPatient(row) {
     && typeof row.kana === "string" && Object.hasOwn(PATIENT_STATUS, row.status);
 }
 
-function composerPatient(value, changed) {
+// A suggested patient was not the reader's choice, so one that cannot be read is taken out instead of blocking the send.
+function composerPatient(value, changed, {suggested = false} = {}) {
   const actor = hc.actor, scope = hc.scope;
-  let id = value ? Number(value) : null, verified = !id, request = 0, restoring = false;
+  let id = value ? Number(value) : null, verified = !id, request = 0, restoring = null;
   const label = el("span", "関連患者"), text = el("span");
   const pick = el("button", null, "button compose-pick", {type: "button", "aria-haspopup": "dialog"}, icon("search"), text);
   const clear = el("button", null, "text-button", {type: "button", "aria-label": "関連患者を外す"}, icon("close"));
@@ -114,9 +115,11 @@ function composerPatient(value, changed) {
   }
   pick.onclick = () => openComposerPatients(node, id, update);
   clear.onclick = () => update(null);
-  async function restore() {
-    if (!id || verified || restoring) return;
-    restoring = true;
+  function restore() {
+    if (!id || verified) return;
+    return restoring ||= verify().finally(() => {restoring = null;});
+  }
+  async function verify() {
     const number = ++request;
     const current = () => active() && number === request;
     try {
@@ -125,12 +128,15 @@ function composerPatient(value, changed) {
       const row = page?.items?.[0];
       if (validComposerPatient(row) && row.patient_id === id) {display(row); return;}
     } catch {if (!current()) return;}
-    finally {restoring = false;}
+    if (suggested) {
+      display(null); text.textContent = "患者を選ぶ（候補を確認できませんでした）"; changed(null, true);
+      return;
+    }
     text.textContent = "患者ID " + id + " を確認できません。選び直す";
   }
   if (id) text.textContent = "患者ID " + id + " を確認中…";
   else display(null);
-  return {node, pick, restore, reset() {++request; display(null);},
+  return {node, pick, restore, suggested, reset() {++request; display(null);},
     get value() {return id;}, get ready() {return verified && (!id || active());},
     require(required) {
       const heading = required ? "関連患者（必須）" : "関連患者";
@@ -377,7 +383,10 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const resend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
   const badge = chip("下書きあり", "info");
   const discard = el("button", quick ? "キャンセル" : "下書きを破棄", quick ? "button" : "text-button", {type: "button"});
-  const patient = preset?.patientId ? null : composerPatient(draft.patientId, id => {editor.assign?.(id); changed();});
+  const patient = preset?.patientId ? null : composerPatient(draft.patientId, (id, dropped = false) => {
+    if (dropped) initial.patientId = null;
+    editor.assign?.(id); changed();
+  }, {suggested: Boolean(initial.patientId)});
   const editor = (task ? taskEditor : messageEditor)(draft, patient, changed);
   let dueRead = null, reviewingDue = false;
   const raw = () => ({...editor.read(), patientId: patient?.value || null});
@@ -536,6 +545,15 @@ function buildComposer(kind, {onCreated, preset = null}) {
   form.onsubmit = async event => {
     event.preventDefault();
     if (!active() || draft.pending || submit.disabled || !notifEnabled()) return;
+    if (patient?.suggested && !patient.ready) {
+      status.textContent = "関連患者を確認しています…";
+      await patient.restore();
+      if (!active()) return;
+      if (!patient.value) {
+        status.textContent = "関連患者の候補を確認できなかったため、外しました。患者を付けずに進めるには、もう一度押してください。";
+        status.focus(); return;
+      }
+    }
     const displayed = raw();
     if (task && !dueRead && !draft.dueState) loadDueDate();
     const waiting = !draft.dueState && dueRead;

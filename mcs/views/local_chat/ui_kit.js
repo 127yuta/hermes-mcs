@@ -107,7 +107,7 @@ function icon(name) {
 
 // Keep optional controls in place. Reopening must preserve input, focus targets and listeners.
 function boardTools(label, ...controls) {
-  const toggle = el("summary", null, "button", icon("filter"), el("span", label),
+  const toggle = el("summary", null, "button", icon("filter"), el("span", label, "board-tools-label"),
     el("span", "適用中", "board-tools-state", {hidden: true}), icon("chevron"));
   const tools = el("details", null, "board-options", toggle, el("div", null, "board-tools-content", controls));
   tools.addEventListener("keydown", event => {

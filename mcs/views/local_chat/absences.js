@@ -49,6 +49,16 @@ function completeVisitPreview(visits, count) {
   return Array.isArray(visits) && visits.length === count &&
     visits.every(visit => Number.isSafeInteger(visit?.visit_id) && visit.visit_id > 0);
 }
+// Undoing a batch touches only the visits that are still as the batch left them. The preview names both groups.
+async function visitRevertPlan(batchId, count) {
+  const plan = await api("hc/visit-batch", {id: batchId, plan: 1});
+  if (!completeVisitPreview(plan.items, count) || plan.items.some(item => typeof item.revertible !== "boolean") ||
+      plan.batch && plan.batch.batch_id !== batchId) throw new Error("preview");
+  const restore = plan.items.filter(item => item.revertible);
+  if (restore.length && !plan.digest) throw new Error("preview");
+  return {plan, restore, skipped: plan.items.filter(item => !item.revertible),
+    write: {op: "visit-batch.revert", body: {id: batchId, expected_digest: plan.digest}}};
+}
 async function cancelAbsenceVisits(patient, row) {
   const preview = await api("hc/absence-visits", {absence: row.absence_id});
   if (!samePeriod(row, preview.absence)) return changedPeriod();
@@ -70,22 +80,18 @@ async function cancelAbsenceVisits(patient, row) {
   };
 }
 async function restoreAbsenceVisits(patient, row, batch) {
-  const plan = await api("hc/visit-batch", {id: batch.batch_id, plan: 1});
+  const {plan, restore, skipped, write} = await visitRevertPlan(batch.batch_id, batch.item_count);
   if (!samePeriod(row, plan.absence)) return changedPeriod();
-  if (!completeVisitPreview(plan.items, batch.item_count) || plan.items.some(item => typeof item.revertible !== "boolean") ||
-      (plan.batch && plan.batch.batch_id !== batch.batch_id)) throw new Error("preview");
-  const restore = plan.items.filter(item => item.revertible), skipped = plan.items.filter(item => !item.revertible);
   const reason = item => [visitWhen(item), `訪問番号 ${item.visit_id}`, BATCH_SKIPS[item.skip_reason] || "戻せない状態です",
     visitActualText(item)].filter(Boolean).join("　");
   if (!restore.length) return {notice: ["元に戻せる訪問予定はありません。", ...skipped.map(reason)].join("\n")};
-  if (!plan.digest) throw new Error("preview");
   const controls = [visitReviewList(restore, "元に戻す訪問予定")];
   if (skipped.length) controls.push(el("h3", `元に戻さない予定　${skipped.length}件`),
     el("ul", null, "visit-review-list", ...skipped.map(item => el("li", reason(item)))));
   const fields = [...absenceDetails(patient, row), ["取り消した日時", postTime(batch.at)]];
   const remaining = skipped.length ? `${skipped.length}件は戻していません。` : "";
   return {
-    op: "visit-batch.revert", body: {id: batch.batch_id, expected_digest: plan.digest},
+    ...write,
     review: {
       title: `訪問予定を${restore.length}件元に戻しますか`, fields, controls,
       description: "不在期間は変わりません。訪問を再開できる日を確認してください。", accept: `${restore.length}件を元に戻す`,

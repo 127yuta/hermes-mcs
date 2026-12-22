@@ -971,35 +971,40 @@ function dayBoard(date, data, roundsData) {
     ...(roundsData?.items || []).map(round => [round.staff_id ?? "none", round.staff_name || "未定"]),
     ...events.map(event => [event.staff_id, event.staff_name])]);
   let who = dayStaffStart(staff);
-  const filters = new Map(), options = [["all", "全員"], ...staff];
+  const filters = new Map();
   const selectStaff = key => {
     if (who === key) return;
     return leaveEditors(entriesBox, () => {
       who = key; hc.dayStaff = {actor: hc.actor, key}; route.pick(key); draw();
     }, {also: route.panel});
   };
-  if (staff.size > 3) {
-    const select = el("select", null, null, {"aria-label": "この日の担当"});
-    for (const [key, name] of options) select.append(new Option(name, String(key)));
-    select.value = String(who);
-    select.onchange = () => {
-      const prev = String(who);
-      Promise.resolve(selectStaff(options[select.selectedIndex][0])).then(moved => {
-        if (moved === false) select.value = prev;
-      });
-    };
-    people.append(el("label", "担当", null, select));
-  } else if (staff.size > 1 || who === "none") {
-    for (const [key, name] of options) {
-      const pick = el("button", name, "chip chip-filter", {type: "button"});
-      pick.onclick = () => selectStaff(key);
-      people.append(pick);
-      filters.set(key, pick);
+  const controls = boardTools("時間表・予定追加", people, tools.box);
+  const drawPeople = () => {
+    const options = [["all", "全員"], ...staff];
+    people.replaceChildren(); filters.clear();
+    if (staff.size > 3) {
+      const select = el("select", null, null, {"aria-label": "この日の担当"});
+      for (const [key, name] of options) select.append(new Option(name, String(key)));
+      select.onchange = () => {
+        const prev = String(who);
+        Promise.resolve(selectStaff(options[select.selectedIndex][0])).then(moved => {
+          if (moved === false) select.value = prev;
+        });
+      };
+      people.append(el("label", "担当", null, select));
+    } else if (staff.size > 1 || who === "none") {
+      for (const [key, name] of options) {
+        const pick = el("button", name, "chip chip-filter", {type: "button"});
+        pick.onclick = () => selectStaff(key);
+        people.append(pick);
+        filters.set(key, pick);
+      }
     }
-  }
-  const controls = people.children.length ? boardTools("担当・時間表・予定追加", people, tools.box) : boardTools("時間表・予定追加", tools.box);
-  if (data.items.length || events.length || staff.size) bar.append(counts);
-  bar.append(controls);
+    people.hidden = !people.children.length;
+    controls.querySelector(".board-tools-label").textContent = people.hidden ? "時間表・予定追加" : "担当・時間表・予定追加";
+  };
+  drawPeople();
+  bar.append(counts, controls);
   // Closing the filters must not conceal an active form, a pending save or its result.
   list.append(bar, ...roundNote, tools.grid, tools.form, ...tools.extra, entriesBox);
   // One order for everything on the day: all-day first (""), then by time, untimed last.
@@ -1011,6 +1016,7 @@ function dayBoard(date, data, roundsData) {
   const meetingEntries = () => shownMeetings().map(row => ({time: row.start_time || null, card: meetingCard(row)}));
   const drawMeetingTotals = () => {
     const rows = shownMeetings();
+    counts.hidden = !(data.items.length || events.length || staff.size || meetings?.length);
     meetingCount.hidden = !rows.length;
     meetingCount.textContent = `会議 ${rows.length}`;
     tools.grid.replaceChildren(timeGrid(date, ...gridRows, meetings &&
@@ -1019,7 +1025,16 @@ function dayBoard(date, data, roundsData) {
   // The visits may already be in use when the meetings arrive. Their cards, open forms and focus stay mounted.
   board.showMeetings = rows => {
     meetings = rows;
-    if (rows.length && !placed.length) {draw(); return;}
+    // Someone may have nothing but a meeting that day. They can be chosen too, and an earlier choice of them applies.
+    const joining = new Set(rows.flatMap(row => row.staff_ids || []).filter(id => !staff.has(id)));
+    if (joining.size) {
+      for (const id of joining) staff.set(id, assignedName(id));
+      drawPeople();
+      const chosen = hc.dayStaff ? dayStaffStart(staff) : who;
+      if (chosen !== who) {who = chosen; route.pick(who); draw(); return;}
+    }
+    if (joining.size) markStaff();
+    if (rows.length && !placed.length) {drawEntries(); return;}
     for (const entry of meetingEntries()) {
       const at = placed.findIndex(other => orderOf(other) > orderOf(entry));
       if (at < 0) {entriesBox.append(entry.card); placed.push(entry);}
@@ -1027,14 +1042,15 @@ function dayBoard(date, data, roundsData) {
     }
     drawMeetingTotals();
   };
-  const draw = () => {
-    const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
+  const shownVisits = () => data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
+  const markStaff = () => {
     setBoardToolsActive(controls, who !== "all");
-    output.pick(who, staff.get(who) || "全員", shown);
-    outstanding?.pick(who, staff.get(who) || "全員");
     const staffSelect = people.querySelector("select");
     if (staffSelect) staffSelect.value = String(who);
     for (const [key, pick] of filters) pick.setAttribute("aria-pressed", String(who === key));
+  };
+  const drawEntries = () => {
+    const shown = shownVisits();
     counts.replaceChildren(el("span", `${longDay(date)}、${staff.get(who) || "全員"}の訪問`, "sr-only"));
     if (who !== "all") counts.append(chip(staff.get(who)));
     for (const status of Object.keys(VISIT_STATUS)) {
@@ -1063,6 +1079,13 @@ function dayBoard(date, data, roundsData) {
     drawMeetingTotals();
     const split = partial ? [el("p", "一部の患者だけが該当する巡回は、訪問ごとに表示します。一括操作には全員が見える範囲を選んでください。", "state-note")] : [];
     entriesBox.replaceChildren(...split, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問と予定は登録されていません。" : "この日の訪問と職員の予定は登録されていません。", "empty")]));
+  };
+  // The output and the uncollected list follow the staff filter. Meetings arriving later leave them as the reader set them.
+  const draw = () => {
+    markStaff();
+    output.pick(who, staff.get(who) || "全員", shownVisits());
+    outstanding?.pick(who, staff.get(who) || "全員");
+    drawEntries();
   };
   if (who !== "all") route.pick(who);
   draw();

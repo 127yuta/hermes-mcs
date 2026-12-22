@@ -151,7 +151,8 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   // Called once this screen is in the page: an unsaved mark on a detached form is dropped.
   const restore = () => {
     const draft = urgentDraft;
-    if (!draft || draft.scope !== hc.scope) return;
+    // Discarding the page's drafts drops this one from the register, even where the page itself is not reloaded.
+    if (!pageDrafts.has(draft) || draft.scope !== hc.scope) return;
     [day, time, minutes, kind, staff].forEach((input, index) => {input.value = draft.values[index];});
     sequence.push(...draft.rows);
     box.open = true;
