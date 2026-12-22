@@ -157,7 +157,9 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
 
 戻した時点から後の入力は台帳にありません。新しい版で作られた世代は、古い版のコードでは開けません
 （古い版の世代は、開いたときに今の版へ進みます）。更新を戻したときは、その更新の前の
-`homecare-preupdate-*.db` を使います。
+`homecare-preupdate-*.db` を使います。`rollback` が `rollback_blocked_homecare_schema` で拒否されたときは、
+更新を戻す前に台帳を戻します。チャット表示を起動する時期が上の手順3と異なるため、
+[更新の手引き](UPGRADE_AGENT.md)の §7 に従ってください。
 
 原本 DB の日次 backup が1件も公開されていない状態が2日を超えて続くとき、または最新の検証済み backup が2日を超えて古いとき、健康状態は `backup_local_overdue` で要確認になります。検証待ちの写し（staged）がある間は、収集の制限時間による見送りを `backup_deferred_deadline` の理由で要確認にせず、`backup.local.staged` で検証が進行中と分かるようにします。台帳の日次 backup はこれらの判定に含みません。
 台帳のコピーの失敗は収集の実行記録のエラー（`homecare_backup: …`）、見送りは `homecare_backup_skipped` に残るので、
