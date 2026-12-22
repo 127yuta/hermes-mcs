@@ -11,6 +11,7 @@ from itertools import islice
 import json
 import sqlite3
 
+import homecare_auth
 import homecare_locations
 import homecare_registry
 import patient_channels
@@ -85,7 +86,7 @@ ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "upload_floor_invalid", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
-                    "already_decided", "no_open_absence", "organization_inactive", "stale_client"})
+                    "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
 
@@ -1409,6 +1410,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     """
     if not isinstance(body, dict):
         raise ValueError("bad_request")
+    level = _launch_level(db, registry, actor_context)
     spec = WRITES.get(op)
     if spec is not None:
         ctx = homecare_registry.context(registry=registry, allowed=allowed, mcs_patients=mcs_patients,
@@ -1432,22 +1434,37 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
                                                     staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
             return handle(body)
 
-        if not scoped or not spec["transactional"]:
-            return run()
-        # A restricted launch checks the scope in the write's own transaction; the handler's transaction joins
-        # it, so an unlink committed between the check and the write cannot let the write reach that patient.
-        # The saved record's own patients are checked last, in the same transaction.
-        with transaction(db):
-            answer = run()
-            if op not in _NEW_PATIENT_WRITES:
-                _require_answer_scope(db, answer, allowed)
-            return answer
+        with homecare_auth.bounded(level):
+            homecare_auth.require_level(spec["level"])
+            if not scoped or not spec["transactional"]:
+                return run()
+            # A restricted launch checks the scope in the write's own transaction; the handler's transaction
+            # joins it, so an unlink committed between the check and the write cannot let the write reach that
+            # patient. The saved record's own patients are checked last, in the same transaction.
+            with transaction(db):
+                answer = run()
+                if op not in _NEW_PATIENT_WRITES:
+                    _require_answer_scope(db, answer, allowed)
+                return answer
     module, _, sub_op = op.partition("/")
     if sub_op:
         api = registry.module(module).api
-        return api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
-                         staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
+        with homecare_auth.bounded(level):
+            entry = getattr(api, "WRITES", {}).get(sub_op)
+            if entry is not None:
+                homecare_auth.require_level(entry["level"])
+            return api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
+                             staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
     raise ValueError("bad_request")
+
+
+def _launch_level(db, registry, actor_context):
+    """A signed-in session, and a caller that is no browser launch, may go as far as its qualification allows.
+    Any other launch stops at the office's setting and never reaches a confirmation (#452)."""
+    if actor_context is None or actor_context.get("auth_method") == "session":
+        return "clinical_confirm"
+    level = homecare_settings.value(db, registry, "core.security.normal_mode_write_level")
+    return level if level in homecare_auth.LEVELS[:-1] else "nonclinical_write"
 
 
 # ---- write-side launch scope (#1206): no core write reaches a patient outside the launch scope ----

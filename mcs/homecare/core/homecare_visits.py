@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from homecare_records import (InvalidFields, calendar_date, clock_minutes, clock_time, get, qualifications, require_actor,
                               require_write_target, text_field, unknown_fields)
 from site_time import JST
+from homecare_auth import require_level
 import homecare_absences
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
@@ -145,7 +146,10 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
 
 def _require_clinical(db, registry, row, actor, before=None):
     """A done visit of a restricted kind is written by, and names, staff holding the kind's qualification;
-    once done, only such staff may change it (cancelling it included)."""
+    once done, only such staff may change it (cancelling it included). Both need a signed-in session (#452)."""
+    if any(record["status"] == "done" and registry.done_requires.get(record["kind"]) for record in (row, before) if record):
+        require_level("clinical_confirm")
+
     def holds(staff, kind):
         needed = registry.done_requires.get(kind)
         return not needed or bool(set(qualifications(db, staff)) & set(needed))
