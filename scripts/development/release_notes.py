@@ -90,8 +90,8 @@ def validate(item):
     if (not isinstance(item, dict)
             or not required <= set(item) <= required | {"meaning_contract"}):
         raise ValueError("変更記録の項目が不正です")
-    if "meaning_contract" in item and item["meaning_contract"] != "unchanged":
-        raise ValueError("meaning_contract は unchanged だけを記録できます")
+    if "meaning_contract" in item and item["meaning_contract"] not in ("unchanged", "constants_changed"):
+        raise ValueError("meaning_contract は unchanged か constants_changed だけを記録できます")
     if not isinstance(item["category"], str) or item["category"] not in {*GROUPS, "security"}:
         raise ValueError("category が不正です")
     for name, limit in (("title", 70), ("summary", 280), ("upgrade", 500)):

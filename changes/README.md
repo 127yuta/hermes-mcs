@@ -24,6 +24,12 @@ schema・運用手順・著名リポジトリとの比較は`docs/development/RE
 性能向上・精度向上の数値は実測がある場合だけ書く。
 `semantic_candidate.py` 自体、同ファイルの `_MODULES`、または `extract_llm_source_contract.py` の `_LOADED_SOURCE_PATHS` に入るファイルを変えるときは、意味の解釈を変える変更かどうかを必ず判断する（ci/meaning_contract_gate.py が強制する）。解釈を変える場合は `MEANING_CONTRACT_VERSION` を上げ、upgrade に候補指紋が変わることと、承認済み（`fact_source=canonical`）の環境では承認を更新するまで意味解析が止まることを書く。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなることも書く。解釈を変えない場合はバージョンを上げず、今回の変更記録に `"meaning_contract": "unchanged"` を新たに書く。モジュールの宣言的な定数（ルール・閾値・パターン）を変える場合は定数そのものが指紋を動かすため、同じく upgrade に無効化の影響を書く。
 
+定数・プロンプト・スキーマ・既定値の変更で候補指紋が動くと、ci/meaning_contract_gate.py は不合格になる。`"meaning_contract": "unchanged"` を書いても合格しない。`mcs_util` のような共通モジュールに定数を足した場合や、他のモジュールから定数を import した場合も対象になる。
+
+- 解析と関係のない値なら、`_MODULES` のモジュールの定数に入らない形に直す。
+- 解釈を変えずに定数を変える必要があるなら、今回の変更記録に `"meaning_contract": "constants_changed"` を新たに書き、承認を更新するまで意味解析が止まることを upgrade に書く。
+- 直近の公開版と同じ指紋に戻す変更は、そのまま合格する。
+
 `build`は記録をversion別の`archive/`へ移動する。archiveは履歴根拠として保持する。
 
 採番は[バージョン番号の方針](../docs/development/RELEASE_NOTES.md#バージョン番号の方針2026-10-23から)に従う。
