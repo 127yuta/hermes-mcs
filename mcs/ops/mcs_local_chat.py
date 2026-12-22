@@ -45,6 +45,7 @@ import local_chat_stamp_operators as stamp_operators
 import local_chat_stamps
 import local_chat_news
 import local_chat_system
+import local_chat_model_runs
 import local_chat_models
 import local_chat_view
 import local_chat_vocabulary
@@ -92,6 +93,7 @@ ENROLL_STYLE_HASH = _enrollment_hash("style")
 MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allowed", "bad_search_filter",
                         "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required", "item_not_found"})
 REQUEST_OPS = {"api/ops/model.switch": local_chat_models.change,
+               "api/ops/model.runs": local_chat_model_runs.change,
                "api/ops/request.preview": local_chat_requests.preview,
                "api/ops/request.confirm": local_chat_requests.confirm,
                "api/ops/round.preview": local_chat_rounds.preview,
@@ -1378,6 +1380,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_system.statistics(self, query)
         elif route == "api/ops/model.status":
             local_chat_models.status(self)
+        elif route == "api/ops/model.runs":
+            local_chat_model_runs.status(self)
         elif route == "api/ops/system.status":
             local_chat_system.status(self, query)
         elif route == "api/ops/system.news":
@@ -1413,7 +1417,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             project, patients, searched = read_subject(route, query, result)
         except ValueError:
             return False
-        return self._audit("view", route, outcome=outcome, query=searched,
+        # The access log keeps only [a-z0-9_.] kinds: facility-board is spelled facility_board, not "invalid".
+        return self._audit("view", route.replace("-", "_"), outcome=outcome, query=searched,
                            **local_chat_access.fields(route, query, project, patients))
 
     def _read_scope(self, route, query, allowed):
@@ -1685,6 +1690,9 @@ def _refuse_unfinished_return(ledger=None):
     """Exit while an interrupted rollback has the older home-care copy in place (``ledger`` None: the resident's)."""
     import update_homecare
     if update_homecare.return_unfinished(ledger):       # launchd asks the resident again until recovery is done
+        if update_homecare.journal_unreadable():
+            sys.exit("更新記録（data/update_state.json）を読めず、在宅の記録を戻す処理が終わったか確かめられないため、"
+                     "ケアボードを起動していません。自動では復旧しません。data/ の中は変えずに、管理担当者に確認してください。")
         sys.exit("元の版へ戻す処理が途中で止まっているため、ケアボードを起動していません。"
                  "自動の復旧が終わると、常駐のケアボードは起動します。端末で開いたものは、もう一度起動してください。")
 

@@ -20,7 +20,7 @@ import sys
 import time
 import urllib.parse
 
-from llm_operation import ROOT, Refused, operation
+from llm_operation import RECOVER_WAIT_S, ROOT, Refused, operation
 
 LABELS = ("ai.mcs.llamaserver", "ai.hermes.llamacpp")
 DOMAIN = f"gui/{os.getuid()}"
@@ -569,7 +569,7 @@ def main():
         preflight(read_profile())
         print("local files ready")
         return
-    with operation(ROOT):
+    with operation(ROOT, wait_s=RECOVER_WAIT_S if action == "recover" else 0):
         if action == "recover":
             recover_model(args.use_qwen, args.reason.strip())
         else:

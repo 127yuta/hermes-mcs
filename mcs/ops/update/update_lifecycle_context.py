@@ -15,6 +15,7 @@ import time
 import uuid
 from contextlib import ExitStack, contextmanager, suppress
 import service_management  # noqa: E402
+import update_developers  # noqa: E402
 import install_options_contract  # noqa: E402
 import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
@@ -195,7 +196,7 @@ HERMES_PREVIOUS_PINS = frozenset({"b7758d8555931846f4b8f798d4ea9715f65077ca",
                                   "16390dc80d248b7b49554c0cde52caf22e1fc3d8"})
 
 
-_TRANSIENT_BAIL = frozenset({"run_lock_timeout"})
+_TRANSIENT_BAIL = frozenset({"run_lock_timeout", update_developers.UNVERIFIED})
 # Network failures of the remote tag lookup, before any local change: the tag
 # did not fail, the check could not reach origin (IA-116).
 _NETWORK_BAIL = frozenset({"git_timeout", "git_spawn_failed", "git_failed: ls-remote"})

@@ -111,20 +111,40 @@ def test_a_removed_developers_approvals_are_spent_and_affect_nobody_elses(tmp_pa
     _receipts(path, ("mine", mine), ("newer", {**mine, "tag": "v1.3.0", "actor": "discord:42"}),
               ("undo", {"cmd": "ops.update_rollback", "actor": "discord:42"}))
     monkeypatch.setattr(update_execution, "LEDGER", str(path))
-    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: _cfg({"actor": DEV}))
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: _cfg({"actor": DEV}))
     candidates, consumed = mcs_update.scan_pending_approvals({"executed": {}})
     assert [row["command_id"] for row in candidates] == ["mine"]
     assert dict(consumed) == {"newer": "developer_not_registered", "undo": "developer_not_registered"}
-    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: _cfg())
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: _cfg())
     candidates, consumed = mcs_update.scan_pending_approvals({"executed": {}})
     assert candidates == [] and set(dict(consumed)) == {"mine", "newer", "undo"}
     # Removed and registered again before anything looked: the earlier approval (at 1) stays ended.
-    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: _cfg({"actor": DEV, "registered_at": 1.5}))
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: _cfg({"actor": DEV, "registered_at": 1.5}))
     assert "mine" in dict(mcs_update.scan_pending_approvals({"executed": {}})[1])
     assert update_execution.approval_refused("mine") == "developer_not_registered"
-    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: _cfg({"actor": DEV, "registered_at": 0.5}))
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: _cfg({"actor": DEV, "registered_at": 0.5}))
     assert [row["command_id"] for row in mcs_update.scan_pending_approvals({"executed": {}})[0]] == ["mine"]
     assert update_execution.approval_refused("mine") is None
+
+
+def test_settings_that_cannot_be_read_end_no_approval(tmp_path, monkeypatch):
+    path, config = tmp_path / "ledger.db", tmp_path / "config.json"
+    begin, end = update_reservation.window("morning", 1)
+    _receipts(path, ("chat", {"cmd": "ops.update_apply", "tag": "v1.2.0", "target_sha": "a" * 40, "actor": DEV}),
+              ("board", {"cmd": "ops.update_schedule", "tag": "v1.3.0", "target_sha": "a" * 40, "base_sha": "b" * 40,
+                         "actor": DEV, "start": "morning", "not_before": begin, "not_after": end}))
+    monkeypatch.setattr(update_execution, "LEDGER", str(path))
+    real = mcs_util.load_config_marked
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda: real(str(config)))
+    config.write_text(json.dumps(_cfg({"actor": DEV}))[:-1] + ",}")
+    assert mcs_util.config_unreadable()
+    assert mcs_update.scan_pending_approvals({"executed": {}}) == ([], [])
+    assert update_execution.approval_refused("chat") == "developer_unverified"
+    config.write_text(json.dumps(_cfg({"actor": DEV})))
+    candidates, consumed = mcs_update.scan_pending_approvals({"executed": {}})
+    assert [row["command_id"] for row in candidates] == ["chat"] and dict(consumed) == {"board": "expired"}
+    path.write_bytes(b"synthetic: no database")
+    assert update_execution.approval_refused("chat") == "developer_unverified"
 
 
 @pytest.fixture
@@ -155,6 +175,20 @@ def test_an_edited_staff_record_neither_keeps_nor_moves_the_permission(staff):
     db.execute("UPDATE staff SET tailscale_login=NULL WHERE staff_id=2")
     db.execute("UPDATE staff SET tailscale_login=?,active=0 WHERE staff_id=1", (LOGIN,))
     assert not allowed(LOGIN)
+
+
+def test_an_unreadable_staff_ledger_ends_no_approval_and_takes_no_new_one(staff, tmp_path, monkeypatch):
+    import local_backup
+    _db, _registry, path = staff
+    actor = f"tailscale:{LOGIN}"
+    cfg, receipt = _cfg({"actor": actor, "staff_id": 1}), _req("ops.update_apply", actor)
+    monkeypatch.setattr(local_backup, "HOMECARE_DB", str(path))
+    assert update_developers.approval_refusal(receipt, cfg, 1.0) is None
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"synthetic, not a database" * 100)
+    monkeypatch.setattr(local_backup, "HOMECARE_DB", str(broken))
+    assert update_developers.approval_refusal(receipt, cfg, 1.0) == "developer_unverified"
+    assert update_developers.refusal(receipt, cfg) == "developer_not_registered"
 
 
 @pytest.mark.parametrize("changes", [

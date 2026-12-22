@@ -90,6 +90,30 @@ class PanelTests(unittest.TestCase):
         panel.change(self.h, self.body)
         self.h._send.assert_called_once_with(403)
 
+    def test_the_way_back_needs_no_permission_to_switch(self):
+        record = self.root / "restore.json"
+        for settings in ('{"web_switch":false}', '{'):
+            (self.root / "profile.json").write_text(settings)
+            record.write_text("{}")
+            with self.subTest(settings=settings), patch.object(panel, "_JOB", {"state": "idle"}), \
+                    patch.object(panel.threading, "Thread") as thread:
+                self.h._json.reset_mock()
+                panel.change(self.h, {"target": "recover", "confirm": True})
+                self.h._json.assert_called_once_with(202, {"ok": True})
+                thread.assert_called_once()
+                record.unlink()
+                panel.change(self.h, dict(self.body, target="qwen"))       # nothing else gets through
+                self.h._send.assert_called_with(403)
+                thread.assert_called_once()
+
+    def test_the_way_back_belongs_to_the_office_in_the_record(self):
+        (self.root / "restore.json").write_text(json.dumps({"tenant_home": "/synthetic/other"}))
+        with patch.object(panel, "tenant", side_effect=lambda _server, settings: "tenant_home" not in settings), \
+                patch.object(panel.threading, "Thread") as thread:
+            panel.change(self.h, {"target": "recover", "confirm": True})
+        self.h._send.assert_called_once_with(403)
+        thread.assert_not_called()
+
     def test_unconfirmed_or_unknown(self):
         for body in ({"target": "qwen"}, dict(self.body, target="unknown"), dict(self.body, confirm=1)):
             panel.change(self.h, body)

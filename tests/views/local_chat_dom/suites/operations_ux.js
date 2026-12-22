@@ -585,6 +585,25 @@ async function checkElementAttributes() {
     assert.ok(run("periodConflict([{started_on:'2026-12-10',ended_on:'2026-12-12'}],null,'2026-12-12','')"));
     assert.equal(run("periodConflict([{started_on:'2026-12-10',ended_on:'2026-12-12'}],null,'2026-12-13','')"), undefined);
     assert.deepEqual(coverage.querySelector('[name="kind"]').options.map(option => option.value), ["", "medical", "care"]);
+    // Only a period still under care insurance can be checked again, so only its correction asks for that.
+    const submit = sandbox.recordActions;
+    try {
+      for (const [change, asked] of [[{care_level: "要介護2"}, /訂正後に証を再確認/], [{kind: "medical"}, /介護保険証を確認しなくても/]]) {
+        let review = null;
+        sandbox.recordActions = (...args) => {
+          const actions = submit(...args);
+          actions.submit = async request => {review = request.review;};
+          return actions;
+        };
+        const fixing = run(`periodEditor(1, () => {}, {kinds: {medical: "医療保険", care: "介護保険"},
+          care_levels: ["", "要介護1", "要介護2"], methods: {card: "被保険者証"}, items: []}, {insurance: true, row: {coverage_id: 1,
+          version: 1, kind: "care", care_level: "要介護1", started_on: "2026-10-01", ended_on: "", cert_valid_until: "",
+          confirmed_on: "2026-10-01", confirmed_method: "card", note: ""}})`);
+        for (const [key, value] of Object.entries(change)) fixing.querySelector(`[name="${key}"]`).value = value;
+        await fixing.onsubmit({preventDefault() {}});
+        assert.match(String(review.fields.find(([name]) => name === "請求・集金")[1]), asked);
+      }
+    } finally {sandbox.recordActions = submit;}
     assert.equal(coverage.querySelector('[name="started_on"]').type, "date");
   }
 }

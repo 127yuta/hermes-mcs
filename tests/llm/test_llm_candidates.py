@@ -811,6 +811,23 @@ def test_a_link_that_now_names_other_weights_is_another_entity(host):
     assert lc.verify(old, rehash=True) == "llm_entity_changed"
 
 
+def test_links_that_exchanged_their_adapters_are_another_entity(host):
+    """No file and no written argument changed, but each adapter now gets the other one's scale."""
+    links = [host.models / "one.adapter", host.models / "two.adapter"]
+    files = [host.file("a.adapter"), host.file("b.adapter")]
+    for link, file in zip(links, files, strict=True):
+        link.symlink_to(file)
+    host.launch_agent([*host.command, "--lora-scaled", f"{links[0]}:0.5,{links[1]}:1"])
+    lc.fingerprint()
+    old = _saved(item("qwen"))
+    assert old.status == "ready" and lc.verify(old, rehash=True) is None
+    for link, file in zip(links, reversed(files), strict=True):
+        link.unlink()
+        link.symlink_to(file)
+    assert item("qwen").identity != old.identity
+    assert [lc.verify(old), lc.verify(old, rehash=True)] == ["llm_entity_changed"] * 2
+
+
 def test_a_running_process_is_matched_without_the_saved_selection(host):
     row = host.register("alpha")
     lc.fingerprint()

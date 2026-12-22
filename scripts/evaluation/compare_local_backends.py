@@ -247,7 +247,7 @@ def exclusive(sw, *, recovering=False):
     Recovery passes an unfinished update, because the update side waits for it in turn, and a running
     OCR turn: that job starts every minute for up to 15, and recovery is the only way out of the record."""
     import llm_operation
-    with llm_operation.operation(sw.ROOT):
+    with llm_operation.operation(sw.ROOT, wait_s=llm_operation.RECOVER_WAIT_S if recovering else 0):
         if not recovering:
             code = llm_operation.leftover(sw.ROOT)
             if code is not None:
@@ -255,6 +255,18 @@ def exclusive(sw, *, recovering=False):
             llm_operation.require_no_update()
         with llm_operation.ocr_paused(required=not recovering):
             yield
+
+
+def unsaved(suite, state, position, parts):
+    """The attempts of a model that the progress counts and no file holds: the process ended before it stored
+    their condition. They were sent in the order of the plan."""
+    import extract_bench_absolute
+    import local_backend_run
+    if position != state["position"] or state["condition"] is None or parts[state["condition"]] is not None:
+        return []
+    keys = [(item["corpus"], item["case_id"], item["repetition"]) for item in extract_bench_absolute.plan(suite)]
+    return [key for key in keys if local_backend_run.condition_of(suite.cases[key[:2]]) == state["condition"]
+            ][:state["condition_done"]]
 
 
 def publish_run(run):
@@ -282,8 +294,12 @@ def publish_run(run):
                 for position, listed in enumerate(plan["plan"]["order"]):
                     row = llm_runs.read_result(run, position, "candidate")
                     restored = row and row.get("restore_seconds")
-                    models.append(results.judge(suite, match, position, listed, row, {
-                        name: llm_runs.read_result(run, position, name) for name in llm_runs.CONDITIONS}))
+                    parts = {name: llm_runs.read_result(run, position, name) for name in llm_runs.CONDITIONS}
+                    # The progress adds up all models; the later ones were not measured when answers are lost.
+                    ended = {name: count - sum(model["public"]["counts"][name] for model in models)
+                             for name, count in state["counts"].items()} if "counts" in state else None
+                    models.append(results.judge(suite, match, position, listed, row, parts,
+                                                unsaved(suite, state, position, parts), ended))
                 if any("scoring_differs" in model["public"]["reasons"] for model in models):
                     raise llm_runs.RunRefused("llm_run_scoring_changed")
                 report = llm_runs.publish(run, results.report(
@@ -322,8 +338,47 @@ def record_comparison(plan, entry):
         return "failed"
 
 
-def told(report):
-    """What the terminal shows of a report."""
+def scoring_key():
+    """Names the present way of measuring and judging."""
+    import extract_bench_absolute
+    import local_backend_results
+    import local_backend_run
+    return local_backend_results.key_of(extract_bench_absolute.load_suite().fingerprint, local_backend_run.match())
+
+
+UNCLEAR = ("測定した候補に、いまの中身を確認できないものがあります。登録とファイルを確認し、"
+           "llm_candidates.py fingerprint を実行してください")
+
+
+def outdated(report):
+    """Why the decisions of an earlier result are no advice for the models as they are now, in sentences. What
+    cannot be compared is no reason to trust them, and no failure of the report, which is kept already. Nor is it
+    a change: a registration or file that cannot be read now may still be the same."""
+    import llm_candidates
+    import llm_runs
+    if report["kind"] != "result":
+        return []
+    try:
+        found = llm_candidates.inventory()
+        scoring, here = scoring_key(), llm_runs.machine()
+        first, *others = report["models"]
+        reasons = llm_runs.outdated(dict(report, models=[first]), found, scoring, here)
+        moved = [model["key"] for model in others if "model_changed" in llm_runs.outdated(
+            dict(report, models=[first, model]), found, scoring, here)]
+    except Exception:                               # its text could quote a path
+        return ["いまのモデルの構成を確認できません"]
+    unknown = {} if found.baseline else {"baseline_changed": "現行のモデルを確認できません"}
+    listed = {item.key: item.identity for item in found.candidates}
+    unread = found.definitions_broken or "" in listed       # a registration without a readable id
+    unclear = [key for key in moved if not listed.get(key, "" if unread else "gone")]
+    told_so = [unknown.get(reason, llm_runs.OUTDATED[reason]) for reason in reasons]
+    if len(unclear) < len(moved):
+        told_so.append(llm_runs.OUTDATED["model_changed"])
+    return [*told_so, UNCLEAR] if unclear else told_so
+
+
+def told(report, stale=()):
+    """What the terminal shows of a report. ``stale``: why its decisions no longer hold; they are then left out."""
     import llm_runs
     if report["kind"] == "diagnosis":
         print("測定が最後まで終わっていないため、診断用の集計だけを保存しました。前回の結果は変わりません")
@@ -334,7 +389,11 @@ def told(report):
     def named(positions):
         return "、".join(f"{model['name']}（{model['short']}）" for model in report["models"]
                         if model["position"] in positions)
-    for task, row in report["decisions"].items():
+    if stale:
+        print("要再評価: 保存した結論を、いまの構成での推薦としては使えません")
+        for reason in stale:
+            print(f"- {reason}")
+    for task, row in () if stale else report["decisions"].items():
         names = named(row["positions"])
         waiting = f"。人の確認が残る候補: {named(row['pending'])}" if row["pending"] else ""
         print(f"{labels.get(task, task)}: {llm_runs.DECISIONS[row['decision']]}{' ' + names if names else ''}"
@@ -372,15 +431,14 @@ def series(arguments):
     import llm_switch as sw
     import local_backend_run
     if args.scoring:
-        import extract_bench_absolute
-        import local_backend_results
-        print(local_backend_results.key_of(extract_bench_absolute.load_suite().fingerprint, local_backend_run.match()))
+        print(scoring_key())
         return
     run = args.run
     try:
         with exclusive(sw):
             if args.publish is not None:
-                told(publish_run(args.publish))
+                report = publish_run(args.publish)
+                told(report, outdated(report))
                 return
             if run is None:
                 run = llm_runs.create(llm_candidates.plan(args.select), args.select)

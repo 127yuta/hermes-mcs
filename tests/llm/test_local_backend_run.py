@@ -47,6 +47,13 @@ def stopped(run, *cases):
     return caught.value.code
 
 
+def needs_repair(answer):
+    """The same answer with a quote that is not in the body, which the extraction asks to correct."""
+    return json.dumps(dict(json.loads(answer), symptoms=[{
+        "text": "合成", "negated": False, "status": "new", "subject": "patient", "severity": None,
+        "evidence": "本文に無い合成の引用"}]), ensure_ascii=False)
+
+
 def back(mac, run, original="Q"):
     """The original is loaded, ordinary requests pass again, and never were two models loaded."""
     assert mac.loaded == original and mac.record() is None
@@ -163,6 +170,36 @@ def test_counters_are_read_only_where_the_server_gives_them(mac, engine):
     for measure in (known, absent, zero, other):    # the whole time is the main measure, for every tokenizer
         assert measure["seconds"]["total"] == 2
         assert measure["seconds"]["first_token"] == {"missing": "not_streamed"}
+
+
+@pytest.mark.parametrize("usage, timings, prompt, generation", [
+    ({}, {}, "usage_absent", "usage_absent"),
+    ({"prompt_tokens": 100}, {}, 60, "usage_absent"),
+    ({"completion_tokens": 40}, {}, "usage_absent", 40),
+    ({"prompt_tokens": 100, "completion_tokens": 40}, {"cache_n": None}, "not_reported", 40),
+    ({"prompt_tokens": 99, "completion_tokens": 40}, {}, "token_count_mismatch", 40),
+])
+def test_a_speed_needs_both_counts_of_its_own_tokens(mac, engine, usage, timings, prompt, generation):
+    engine.usage["Model-A"] = lambda _count: usage
+    engine.timings["Model-A"] = lambda _count: {
+        "prompt_n": 30, "cache_n": 70, "prompt_ms": 500, "predicted_n": 40, "predicted_ms": 1000} | timings
+    run = planned(mac, "Q", "a")
+    runner.run(run, suite=small_suite(kit.SHORT))
+    measure = results(run, 2)[1][1][0]["measure"]
+    assert measure["tokens_per_second"] == {
+        name: {"missing": value} if isinstance(value, str) else value
+        for name, value in (("prompt", prompt), ("generation", generation))}
+    assert measure["seconds"]["generation"] == 1    # the interval itself was reported
+
+
+def test_a_speed_over_several_answers_needs_both_counts_in_each():
+    answers = [{"usage": {"completion_tokens": 40}, "timings": {"predicted_n": 40}},
+               {"usage": {}, "timings": {"predicted_n": 40}}]
+
+    def read(call):
+        return runner._confirmed(call, "predicted_n")
+    assert runner.total(answers[:1], read) == 40
+    assert runner.total(answers, read) == {"missing": "usage_absent"}
 
 
 def test_a_sum_with_one_unknown_part_is_unknown():
@@ -307,6 +344,40 @@ def test_a_model_that_refuses_only_the_real_schema_shows_what_it_really_accepts(
     assert rows[2]["status"] == "measured" and back(mac, run)["outcome"] == "completed"
 
 
+@pytest.mark.parametrize("declared, text, finish, below", [
+    ("native", "合成の文章だけの応答です", "stop", True),
+    ("native", '```json\n{"summary": "合成"}\n```', "stop", True),
+    ("native", '{"summary": "合成', "length", False),       # cut by the output limit
+    ("native", "", "stop", False),
+    ("native", '{"summary": "合成"}', "stop", False),       # JSON with fields missing is for the judge
+    ("post_validated", "合成の文章だけの応答です", "stop", False),
+    (None, "合成の文章だけの応答です", "stop", False),
+])
+def test_an_answer_that_is_no_json_disproves_only_an_enforced_format(mac, engine, declared, text, finish, below):
+    """The small schema of the first check is followed, the extraction schema is accepted and ignored."""
+    respond = engine.respond
+
+    def ignore(body):
+        wanted = body.get("response_format") or {}
+        if engine.model == "Imaginary-B" and wanted["json_schema"]["name"] != "mcs_format_probe":
+            return 200, {}, json.dumps({"choices": [{
+                "message": {"content": text}, "finish_reason": finish}]}).encode()
+        return respond(body)
+    engine.respond = ignore
+    if declared:
+        mac.rows[0]["structured_output"] = declared
+        mac.save()
+    run = planned(mac, "Q", "b", "c")
+    runner.run(run, suite=small_suite(kit.SHORT))
+    rows, attempts = results(run, 3)
+    assert rows[1]["reasons"] == (["structured_output_below_declared"] if below else [])
+    assert rows[1]["structured_output"]["observed"] == ("plain" if below else "schema")
+    assert rows[1]["counts"]["not_run"] == (2 if below else 0) and len(attempts[1]) == (1 if below else 3)
+    first = attempts[1][0]
+    assert first["attempt"]["calls"][0]["text"] == text and first["measure"]["format"] == "schema"
+    assert rows[2]["status"] == "measured" and back(mac, run)["outcome"] == "completed"
+
+
 def test_the_format_of_a_model_with_the_same_name_is_checked_again(mac, engine):
     run = planned(mac, "a", "a2")
     engine.before = lambda _count: engine.formats.update(
@@ -383,6 +454,29 @@ def test_a_model_that_does_not_answer_ends_the_run(mac, engine, number):
     counts = back(mac, run)["counts"]
     assert (counts["completed"], counts["failed"]) == ((3, 0) if number == 5 else (4, 1))
     assert results(run, 2)[0][1]["seconds"]["first_response"] == ({"missing": "no_answer"} if number == 5 else 2)
+
+
+@pytest.mark.parametrize("case", [kit.SHORT, kit.LONG])
+@pytest.mark.parametrize("dropped", [False, True])
+def test_a_model_that_is_gone_at_a_repair_ends_the_run(mac, engine, case, dropped):
+    """The extraction keeps the first answer. In the long case a later piece is answered again."""
+    run, respond, good = planned(mac, "Q", "a"), engine.respond, engine.answer
+
+    def gone(body):
+        engine.answer = needs_repair(good) if len(engine.sent) == 2 else good
+        if len(engine.sent) == 3:                   # after the check of the format and the first answer
+            if dropped:
+                raise ConnectionResetError
+            return 503, {}, b'{"error": {"message": "Loading model"}}'
+        return respond(body)
+    engine.respond = gone
+    assert stopped(run, case) == "llm_run_no_response"
+    assert mac.starts() == []
+    assert back(mac, run)["counts"] == dict.fromkeys(llm_runs.COUNTS, 0) | {"failed": 1, "not_run": 5}
+    (row,) = results(run, 1)[1][0]
+    assert (row["attempt"]["status"], row["attempt"]["status_reason"]) == ("failed", "repair_unanswered")
+    assert row["attempt"]["output"] and row["attempt"]["calls"][0]["kind"] == "first"
+    assert row["measure"]["repairs"] == 1
 
 
 def test_a_model_that_never_gets_ready_keeps_its_own_record(mac, engine):
@@ -498,13 +592,10 @@ def test_a_request_the_time_limit_cut_off_or_held_back_is_no_failure_of_the_mode
         mac, engine, cut, left, case, sent):
     """A long case needs a repair of its first piece, and its second piece is still answered in time."""
     run, respond, good = planned(mac, "Q", "a"), engine.respond, engine.answer
-    broken = json.dumps(dict(json.loads(good), symptoms=[{
-        "text": "合成", "negated": False, "status": "new", "subject": "patient", "severity": None,
-        "evidence": "本文に無い合成の引用"}]), ensure_ascii=False)
 
     def late(body):
         count = len(engine.sent)
-        engine.answer = broken if case == kit.LONG and count == 2 else good
+        engine.answer = needs_repair(good) if case == kit.LONG and count == 2 else good
         if count == (3 if cut == "a repair" else 2):
             mac.now = engine.monitor.deadline - left
             if cut:

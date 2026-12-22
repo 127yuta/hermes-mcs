@@ -219,11 +219,19 @@ def _path():
     return sw.ROOT / "restore.json"
 
 
+def _beside():
+    return sw.ROOT / "restore.started.json"
+
+
 def _save(record):
-    if record["version"] != VERSION:
-        return                                      # an earlier version's record is read, never rewritten
+    """Write the record. One of an earlier version, or one given up for Qwen, is read but never rewritten:
+    what the way back started is noted beside it."""
+    ours = record["version"] == VERSION
+    path, row = (_path(), record) if ours else (_beside(), {name: record.get(name) for name in ("group", "unnoted")})
     try:
-        safe_io.atomic_write(str(_path()), lambda stream: json.dump(record, stream), 0o600, makedirs=False)
+        safe_io.atomic_write(str(path), lambda stream: json.dump(row, stream), 0o600, makedirs=False)
+        if ours:
+            _beside().unlink(missing_ok=True)       # the record tells more now
     except OSError:
         raise TransitionRefused(RECORD_INVALID) from None
 
@@ -235,8 +243,21 @@ def _note(record, **values):
         _save(record)
 
 
+def _started_since(record):
+    """Take over what an interrupted way back noted beside the record. False when there is no such note."""
+    try:
+        noted = json.loads(_read(_beside()) or "")
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(noted, dict):
+        return False
+    record.update(group=_recorded_group(noted), unnoted=_recorded_start(noted))
+    return True
+
+
 def _forget(record):
     """Remove the record, which lets ordinary requests through again, and then this run's job definitions."""
+    _beside().unlink(missing_ok=True)               # first: it must never be read beside a later record
     _path().unlink(missing_ok=True)
     with suppress(OSError):
         safe_io.fsync_dir(sw.ROOT)
@@ -258,10 +279,10 @@ def loaded(record):
     return _entity(record, record["current"])
 
 
-def _read():
-    """The record as text, or None when it cannot be read."""
+def _read(path=None):
+    """The record, or the note beside it, as text; None when it cannot be read."""
     try:
-        with os.fdopen(os.open(_path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        with os.fdopen(os.open(path or _path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
             data = stream.read(LIMIT + 1)
         return data.decode() if len(data) <= LIMIT else None
     except (OSError, ValueError):
@@ -433,7 +454,7 @@ def _release(record, *, relative=False):
 def _unload(service, group):
     """Unload a job whose group the disk names, so that a later run still waits for it to end."""
     with suppress(ValueError, KeyError, TypeError, RecursionError):
-        if json.loads(_read() or "")["group"] == group:
+        if json.loads(_read(_beside()) or _read() or "")["group"] == group:     # the one a later run goes by
             return sw.unload(service, recorded=True)
     return sw.unload(service)
 
@@ -461,6 +482,8 @@ def _load(record, entity, save):
     if not _until(lambda: sw.serving(*entity.place, entity.model), sw.START_WAIT_S):
         raise TransitionRefused(START_FAILED)
     now = group()
+    if not now:                                     # it ended just now: its children may still be there
+        raise TransitionRefused(START_FAILED)
     if now != record["group"]:                      # launchd started it a second time meanwhile
         record["group"] = now
         save(record)
@@ -519,7 +542,7 @@ def _reserve(run, origin, targets):
             _confirm(first, service[2], _unchanged(first))
             record.update(phase="measuring", group=_group(service[2]))
             _save(record)
-    except Exception:
+    except (Exception, KeyboardInterrupt):          # nothing was stopped yet, so nothing needs recovery
         _forget(record)
         raise
     return record
@@ -580,6 +603,11 @@ def restore(record):
 
     It goes by what is loaded now, not by the recorded phase, so it may run any number of times."""
     with _coded(record), sw.guard(sw.ROOT / "lock", wait_s=LOCK_WAIT_S):
+        if _started_since(record):
+            if record["phase"] == "reserved":
+                record["phase"] = "restoring"       # resuming on Qwen stopped the original meanwhile
+            if record["version"] == VERSION:
+                _note(record)                       # it moves into the record, or stays while the disk is full
         if record["phase"] == "reserved":           # nothing was stopped yet
             _forget(record)
             return {}
@@ -675,6 +703,7 @@ def _resume_on_qwen(reason):
     qwen = _current_qwen(record if isinstance(record, dict) else {})
     stamps = _unchanged(qwen)
     state = {"version": None, "group": _recorded_group(record), "unnoted": _recorded_start(record), "entities": []}
+    _started_since(state)
     service, pid = sw.current(), None
     if service and service[:2] == qwen.place and service[2] \
             and _until(lambda: sw.serving(*qwen.place, qwen.model), sw.START_WAIT_S):
@@ -689,6 +718,7 @@ def _resume_on_qwen(reason):
             if service[2]:
                 _until(lambda: not _generating(), IDLE_WAIT_S)
                 state["group"] = _group(service[2])
+            _note(state)
             _unload(service, state["group"])
         _release(state)
         pid = _load(state, qwen, _note)

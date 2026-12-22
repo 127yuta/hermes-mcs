@@ -151,8 +151,64 @@ def recent_operations():
 def tenant(server, settings):
     import llm_monitor
     directory = getattr(server, "access_log_dir", None)
-    return llm_monitor.owner(settings) and (not server.tailnet_host or
-        (directory is not None and Path(directory).resolve() == llm_monitor.home() / "data"))
+    try:
+        return llm_monitor.owner(settings) and (not server.tailnet_host or
+            (directory is not None and Path(directory).resolve() == llm_monitor.home() / "data"))
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False                    # a tenant_home that names no folder is nobody's
+
+
+def recovery_record():
+    """What the recovery record says about whose it is, or {} without a readable one."""
+    try:
+        with (sw.ROOT / "restore.json").open("rb") as stream:
+            data = json.loads(stream.read(4 * 1024 * 1024))
+        return {key: data[key] for key in ("run", "tenant_home") if isinstance(data.get(key), str)}
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return {}
+
+
+def recovery_tenant(server, settings):
+    """``tenant`` for stopping and for the way back. The record names its own office, so a damaged or
+    changed profile.json neither closes the way back nor opens another office's."""
+    home = recovery_record().get("tenant_home")
+    return tenant(server, {"tenant_home": home} if home else settings)
+
+
+def viewer(server, settings):
+    """Whether the state may be shown: also with a damaged or changed profile.json while this office owes a
+    recovery."""
+    return bool(settings) and tenant(server, settings) or recovery_tenant(server, settings)
+
+
+def interrupted():
+    """Whether a recovery record was left behind. Every comparison and recovery, also of the terminal or of an
+    earlier server, holds the operation lock until its record is gone."""
+    record = sw.ROOT / "restore.json"
+    return os.path.lexists(record) and not llm_operation.busy(sw.ROOT) and os.path.lexists(record)
+
+
+def unfinished(server, settings):
+    """None without a recovery record, ``recovery`` where this office may take the way back, or ``busy`` while
+    somebody is at work on it or it is another office's. Both parts of the screen decide by this."""
+    if interrupted():
+        return "recovery" if recovery_tenant(server, settings) else "busy"
+    return "busy" if os.path.lexists(sw.ROOT / "restore.json") else None
+
+
+def record_operation(entry):
+    """Append who did what to the host's log of model operations. The screen never shows the staff ID."""
+    try:
+        fd = os.open(sw.ROOT / "switch.jsonl", os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a") as audit:
+            audit.write(json.dumps(entry) + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def actor_of(handler):
+    return handler.user["staff_id"] if handler.server.tailnet_host else "local"
 
 
 def sample_host(server):
@@ -187,8 +243,10 @@ def status(handler):
     if not allowed(handler):
         return handler._send(403)
     settings = profile()
-    if not tenant(handler.server, settings):
+    if not viewer(handler.server, settings):
         return handler._send(403)
+    if not tenant(handler.server, settings):
+        settings = {}                   # only the way back is this office's, not what the profile says
     if handler.server.tailnet_host and not handler._audit("view", "system_status", outcome="ok"):
         return handler._send(503)
     active = "unknown"
@@ -211,7 +269,7 @@ def status(handler):
             active = next((key for key in _TARGETS if settings.get(key) == model), "unknown")
         except Exception:
             pass  # no process paths, probe bodies or exceptions on the wire
-    recovery = (sw.ROOT / "restore.json").exists()
+    left = unfinished(handler.server, settings)
     preset = settings.get("preset", "inkling")
     monitoring = None
     if settings.get("monitor") is True:
@@ -222,7 +280,8 @@ def status(handler):
         except Exception:
             monitoring = {"unavailable": True}
     handler._json(200, {"active": active, "monitor": monitoring, "preset": preset,
-                        "models": model_names(settings), "profiles": presets(settings), "recovery": recovery,
+                        "models": model_names(settings), "profiles": presets(settings),
+                        "recovery": left == "recovery", "busy": left == "busy",
                         "benchmark": settings.get("web_benchmark") is True and _SCRIPT.is_file(), "pending": pending, "job": job,
                         "enabled": sys.platform == "darwin" and settings.get("web_switch") is True,
                         "metrics": host_metrics(settings), "results": summary(settings), "recent": recent_operations()})
@@ -311,19 +370,19 @@ def worker(target, actor, preset=None):
     finally:
         with _MUTEX:
             _JOB.update(state=state, finished=int(time.time()))
-            try:
-                fd = os.open(sw.ROOT / "switch.jsonl", os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "a") as audit:
-                    audit.write(json.dumps(dict(_JOB, actor=actor)) + "\n")
-            except OSError:
+            if not record_operation(dict(_JOB, actor=actor)):
                 _JOB["audit_failed"] = True
 
 
 def change(handler, body):
-    if (not allowed(handler) or not handler._csrf_ok() or sys.platform != "darwin"
-            or profile().get("web_switch") is not True):
+    if not allowed(handler) or not handler._csrf_ok() or sys.platform != "darwin":
         return handler._send(403)
-    if not tenant(handler.server, profile()):
+    settings = profile()
+    # Taking the permission to switch away must not close the way back to the original model.
+    if isinstance(body, dict) and (set(body) == {"cancel"} or body.get("target") == "recover"):
+        if not recovery_tenant(handler.server, settings):
+            return handler._send(403)
+    elif settings.get("web_switch") is not True or not tenant(handler.server, settings):
         return handler._send(403)
     if isinstance(body, dict) and set(body) == {"cancel"}:
         with _MUTEX:
@@ -354,7 +413,7 @@ def change(handler, body):
         return handler._send(403)
     if (target == "recover") != os.path.lexists(sw.ROOT / "restore.json"):
         return handler._json(409, {"error": "recovery_state"})
-    actor = handler.user["staff_id"] if handler.server.tailnet_host else "local"
+    actor = actor_of(handler)
     with _MUTEX:
         if _JOB["state"] == "running":
             return handler._json(409, {"error": "busy"})
@@ -362,6 +421,8 @@ def change(handler, body):
         _JOB.update(state="running", id=secrets.token_hex(12), target=target, started=int(time.time()))
         if preset:
             _JOB["preset"] = preset
+        if target == "recover":
+            _JOB["run"] = recovery_record().get("run")      # a later record is not the one that was tried
         try:
             threading.Thread(target=worker, args=(target, actor, preset), daemon=False).start()
         except RuntimeError:

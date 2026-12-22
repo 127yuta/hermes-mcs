@@ -20,6 +20,7 @@ import time
 ROOT = Path.home() / ".mcs-llm-switch"
 FD_ENV = "MCS_LLM_OPERATION_FD"         # the updater's held descriptor, for its post-merge child and install.sh
 UPDATE_WAIT_S = 5                       # a reception-time try may hold the lock for a moment
+RECOVER_WAIT_S = 2                      # so may a screen that asks whether somebody is at work (``busy``)
 POLL_S = 0.1
 
 MESSAGES = {
@@ -87,6 +88,18 @@ def hold(root=None, wait_s=0) -> int | None:
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def busy(root=None) -> bool:
+    """Whether another operation is at work now. Taken for an instant and released, so ask only where
+    whoever takes it next waits for a moment: with a recovery record left, that is the recovery."""
+    try:
+        fd = hold(root)
+    except OperationRefused as refusal:
+        return refusal.code == "llm_operation_busy"
+    if fd is not None:
+        os.close(fd)
+    return False
 
 
 def _own_lock_file(fd, path) -> None:

@@ -85,11 +85,11 @@ def launches_updater(receipt) -> bool:
         or receipt.get("cmd") in (SCHEDULE, UNDO) and receipt.get("start") == NOW
 
 
-def _recent(db, now):
-    """(command_id, receipt, committed_at) of recent care-board receipts, newest first."""
+def _recent(db, now, lookback=LOOKBACK_S):
+    """(command_id, receipt, committed_at) of care-board receipts taken in within ``lookback`` seconds, newest first."""
     for cid, raw, at in db.execute("SELECT command_id,receipt_json,processed_at FROM command_receipts"
                                    " WHERE outcome='applied' ORDER BY rowid DESC"):
-        if type(at) in (int, float) and at < now - LOOKBACK_S:
+        if type(at) in (int, float) and at < now - lookback:
             return
         if not isinstance(raw, str) or not any(command in raw for command in (SCHEDULE, CANCEL, UNDO)):
             continue
@@ -98,7 +98,7 @@ def _recent(db, now):
             yield cid, receipt, at
 
 
-def _status(cid, receipt, cancelled, state, now) -> tuple[str, str | None]:
+def _status(cid, receipt, at, cancelled, state, now) -> tuple[str, str | None]:
     applying, done = state.get("applying") or {}, (state.get("executed") or {}).get(cid)
     if applying.get("command_id") == cid:
         return "running", None
@@ -106,23 +106,25 @@ def _status(cid, receipt, cancelled, state, now) -> tuple[str, str | None]:
         return str(done.get("result")), done.get("detail")
     if cid in cancelled:
         return "cancelled", None
+    if receipt["cmd"] == SCHEDULE and returned_since(state, at):
+        return "vetoed", None
     if now > receipt["not_after"]:
         return "expired", None
     return ("waiting" if now < receipt["not_before"] else "starting"), None
 
 
-def latest(db, state, *, now=None) -> dict | None:
+def latest(db, state, *, now=None, lookback=LOOKBACK_S) -> dict | None:
     """The newest update or undo approved from the care board, with its ``status`` against the update journal.
 
     ``UNFINISHED`` statuses still hold the place; the others are the journal's result, or
     ``cancelled``/``expired`` before the updater recorded it."""
     now = time.time() if now is None else now
     cancelled = set()
-    for cid, receipt, at in _recent(db, now):
+    for cid, receipt, at in _recent(db, now, lookback):
         if receipt["cmd"] == CANCEL:
             cancelled.add(receipt["reservation_id"])
             continue
-        status, detail = _status(cid, receipt, cancelled, state, now)
+        status, detail = _status(cid, receipt, at, cancelled, state, now)
         return {"command_id": cid, "status": status, "detail": detail, "at": at,
                 "undo": receipt["cmd"] == UNDO,
                 **{key: receipt.get(key) for key in ("tag", "target_sha", "base_sha", "start", "not_before",
@@ -130,10 +132,12 @@ def latest(db, state, *, now=None) -> dict | None:
     return None
 
 
-def read(path, state, *, now=None) -> dict | None:
-    """``latest`` from the ledger file over a read-only connection. Raises sqlite3.Error when unreadable."""
+def read(path, state, *, now=None, lookback=LOOKBACK_S) -> dict | None:
+    """``latest`` from the ledger file over a read-only connection. Raises sqlite3.Error when unreadable.
+
+    Only telling how an approval ended needs a longer ``lookback``; nothing that old can still run."""
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
-        return latest(db, state, now=now)
+        return latest(db, state, now=now, lookback=lookback)
 
 
 def returned_at(attempt):
@@ -141,6 +145,24 @@ def returned_at(attempt):
     if not isinstance(attempt, dict):
         return None
     return attempt.get("at") if attempt.get("result") == "rolled_back" else attempt.get("returned_at")
+
+
+def went_back(state, tag) -> bool:
+    """Whether a rollback has left this version, so offering it again needs a warning."""
+    return returned_at((state.get("attempts") or {}).get(tag)) is not None
+
+
+def _returns(state) -> list:
+    """When each version was last left by a rollback, over every way to roll back."""
+    return [returned_at(attempt) for attempt in (state.get("attempts") or {}).values()
+            if isinstance(attempt, dict) and (attempt.get("result") == "rolled_back" or "returned_at" in attempt)]
+
+
+def returned_since(state, approved_at) -> bool:
+    """Whether a rollback finished after this update was approved. It ends the approval, whoever rolled back and
+    from where: the installed version is again the one approved from, so nothing else would stop it."""
+    return type(approved_at) in (int, float) and any(
+        type(when) in (int, float) and when >= approved_at for when in _returns(state))
 
 
 def undone_from(state) -> tuple | None:
@@ -151,9 +173,7 @@ def undone_from(state) -> tuple | None:
     at = last.get("at")
     if type(at) not in (int, float) or not last.get("sha") or not last.get("prev_sha"):
         return None
-    returned = [returned_at(attempt) for attempt in (state.get("attempts") or {}).values()
-                if isinstance(attempt, dict) and (attempt.get("result") == "rolled_back" or "returned_at" in attempt)]
-    if any(type(when) not in (int, float) or when >= at for when in returned):
+    if any(type(when) not in (int, float) or when >= at for when in _returns(state)):
         return None
     return last["sha"], last["prev_sha"]
 
@@ -196,4 +216,4 @@ def approved(path, command_id) -> dict:
 
 
 __all__ = ["CANCEL", "MORNING", "NOW", "SCHEDULE", "UNDO", "UNFINISHED", "approved", "cancelled", "error", "latest",
-           "launches_updater", "read", "receipt_error", "refusal", "returned_at", "undone_from", "window"]
+           "launches_updater", "read", "receipt_error", "refusal", "returned_at", "returned_since", "undone_from", "went_back", "window"]

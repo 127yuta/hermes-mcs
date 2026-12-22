@@ -75,18 +75,26 @@ def _commit_order(op: dict) -> tuple:
 
 
 def approval_refused(command_id) -> str | None:
-    """Whether the person behind a stored approval lost the registration since it was read, or None.
+    """Whether the person behind a stored approval lost the registration since it was read (or whether that
+    cannot be read now), or None.
 
     Asked again right before anything stops: waiting for the locks and the backup takes minutes."""
     if not command_id or not os.path.isfile(LEDGER):
         return None
-    with closing(sqlite3.connect(Path(LEDGER).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='command_receipts'").fetchone() is None:
-            return None
-        row = db.execute("SELECT receipt_json,processed_at FROM command_receipts WHERE command_id=? AND outcome='applied'",
-                         (command_id,)).fetchone()
+    try:
+        with closing(sqlite3.connect(Path(LEDGER).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='command_receipts'").fetchone() is None:
+                return None
+            row = db.execute("SELECT receipt_json,processed_at FROM command_receipts WHERE command_id=? AND outcome='applied'",
+                             (command_id,)).fetchone()
+    except sqlite3.Error:                       # not known is no removal
+        return update_developers.UNVERIFIED
     receipt = read_scheduled_receipt(row[0], command_id) if row else None
-    return update_developers.approval_refusal(receipt, mcs_util.load_config(), row[1]) if receipt else None
+    return update_developers.approval_refusal(receipt, mcs_util.load_config_marked(), row[1]) if receipt else None
+
+
+class _ApproverUnverified(Exception):
+    """Nobody can say now whether the person behind an approval is still registered."""
 
 
 def _spend(applies, consumed, result, matches) -> None:
@@ -105,11 +113,14 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
     if rec is None:
         return
     cmd = rec.get("cmd")
-    if cmd in ("ops.update_apply", update_reservation.SCHEDULE, update_reservation.UNDO,
-               "ops.update_rollback") and update_developers.approval_refusal(rec, cfg, at):
+    refused = update_developers.approval_refusal(rec, cfg, at) if cmd in (
+        "ops.update_apply", update_reservation.SCHEDULE, update_reservation.UNDO, "ops.update_rollback") else None
+    if refused == update_developers.UNVERIFIED:
+        raise _ApproverUnverified
+    if refused:
         # approved by someone who is not (or no longer) a developer: spent, so a later
         # registration or an older version cannot start it
-        consumed.append((cid, update_developers.NOT_REGISTERED))
+        consumed.append((cid, refused))
         return
     if cmd == update_reservation.CANCEL:
         # Honored whoever sent it: the intake checked the sender, and stopping is the safe side.
@@ -161,7 +172,8 @@ def scan_pending_approvals(state: dict
       candidates — unexecuted ops in receipt commit order: among pending
         applies only the newest tag is eligible (older ones are
         superseded); each ops.update_rollback is its own op AND vetoes
-        every apply receipt that arrived before it. A care-board approval
+        every apply receipt that arrived before it, as does a finished
+        rollback the journal knows without a receipt (the terminal's). A care-board approval
         is eligible only inside its window; before it the receipt stays
         pending and unrecorded.
       "Before" and "newest" are _commit_order, the rowid of
@@ -171,7 +183,9 @@ def scan_pending_approvals(state: dict
       later rollback's veto.
       consumed — (command_id, result) pairs to record as executed
         without running (superseded / vetoed / cancelled / expired applies,
-        or an approver who is no longer a registered developer)."""
+        or an approver who is no longer a registered developer).
+    While an approver cannot be verified the whole scan stays dormant: another
+    approval must not run past a rollback or a cancellation still unread."""
     try:
         con = sqlite3.connect(
             Path(LEDGER).resolve().as_uri() + "?mode=ro", uri=True)
@@ -179,7 +193,7 @@ def scan_pending_approvals(state: dict
         return [], []
     executed = state.get("executed", {})
     now = time.time()
-    cfg = mcs_util.load_config()
+    cfg = mcs_util.load_config_marked()
     applies: list[dict] = []
     rollbacks: list[dict] = []
     consumed: list[tuple[str, str]] = []
@@ -193,10 +207,11 @@ def scan_pending_approvals(state: dict
         for cid, rj, at, rowid in rows:
             _scan_receipt(executed, applies, rollbacks, consumed,
                           cid, rj, at, rowid, cfg, now)
-    except sqlite3.Error:
+    except (sqlite3.Error, _ApproverUnverified):
         return [], []
     finally:
         con.close()
+    _spend(applies, consumed, "vetoed", lambda p: update_reservation.returned_since(state, p["at"]))
     _spend(applies, consumed, "expired", lambda p: now > p.get("not_after", now))
     applies = [p for p in applies if p.get("not_before", now) <= now]
     # same-tag duplicates: the NEWEST receipt wins (it carries the

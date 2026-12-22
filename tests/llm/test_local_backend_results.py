@@ -17,7 +17,7 @@ import llm_switch as sw
 import llm_transition as moves
 import local_results_testkit as kit
 import local_run_testkit as runs
-from fake_launchd import FakeMac
+from fake_launchd import FakeMac, Killed
 from local_results_testkit import Model, at, conclude, results
 
 SPEC = importlib.util.spec_from_file_location(
@@ -25,6 +25,7 @@ SPEC = importlib.util.spec_from_file_location(
 bench = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bench)
 DAMAGED = ["record_invalid"]
+BOTH = runs.small_suite()       # a short and a long case; the engine below replaces the loader
 
 
 def decision(report, task="extraction"):
@@ -232,7 +233,7 @@ def test_a_known_series_has_the_nearest_rank_and_its_denominators():
     report = conclude(Model("a", change=timed), Model("b"))
     row = report["models"][0]
     assert row["times"]["all"] == {"n": 70, "unmeasured": 0, "median": 35, "p95": 67}
-    assert row["counts"] == {"planned": 75, "attempted": 75, "completed": 70, "failed": 5, "truncated": 0,
+    assert row["counts"] == {"planned": 75, "attempted": 75, "lost": 0, "completed": 70, "failed": 5, "truncated": 0,
                              "unsupported": 0, "not_run": 0, "failure_rate": 5 / 75}
     values = [float(number) for number in range(1, 71)]
     assert extract_bench._duration_percentiles(values) == {"p50_s": 35, "p95_s": 67}
@@ -510,6 +511,52 @@ def test_the_history_has_a_run_once_and_the_older_files_stay_as_they_are(mac, co
     assert llm_monitor.comparisons()[0]["run"] == run
 
 
+def replaced(mac):
+    """Other weights under the same id, registered with their new contents."""
+    (mac.models / "a.strata").write_text("other weights")
+    runs.lc.fingerprint()
+
+
+@pytest.mark.parametrize("change, reason", [
+    (lambda mac, patch: None, None),
+    (lambda mac, patch: setattr(mac, "hardware", ["Mac99,2", "Imaginary M8", "8", "1024"]), llm_runs.OUTDATED["machine_changed"]),
+    (lambda mac, patch: replaced(mac), llm_runs.OUTDATED["model_changed"]),
+    (lambda mac, patch: patch.setitem(results.RULES, "equal_margin", .1), llm_runs.OUTDATED["scoring_changed"]),
+    (lambda mac, patch: mac.crash(), "現行のモデルを確認できません"),
+    (lambda mac, patch: (mac.root / "profile.json").write_text("{broken"), "いまのモデルの構成を確認できません")])
+def test_an_earlier_recommendation_is_not_shown_for_another_configuration(mac, command, monkeypatch, change, reason):
+    run = runs.planned(mac, "Q", "a")
+    assert command(run)[0] == 0
+    path = mac.root / "runs" / run / "result.json"
+    kept = path.read_bytes()
+    change(mac, monkeypatch)
+    code, shown = command("--publish", run)
+    assert code == 0 and path.read_bytes() == kept
+    assert ("情報抽出: " in shown, "要再評価: " in shown) == (reason is None, reason is not None)
+    assert reason is None or f"- {reason}\n" in shown
+
+
+CHANGED, UNCLEAR = llm_runs.OUTDATED["model_changed"], bench.UNCLEAR
+
+
+@pytest.mark.parametrize("change, reasons", [
+    (lambda mac: (mac.root / runs.lc.DEFINITIONS).write_text("{broken"), [UNCLEAR]),
+    (lambda mac: (mac.root / runs.lc.DEFINITIONS).chmod(0o666), [UNCLEAR]),
+    (lambda mac: (mac.models / "b.strata").unlink(), [UNCLEAR]),
+    (lambda mac: os.utime(mac.models / "b.strata", (1, 1)), [UNCLEAR]),
+    (lambda mac: (mac.rows.clear(), mac.save()), [CHANGED]),
+    (lambda mac: (replaced(mac), os.utime(mac.models / "b.strata", (1, 1))), [CHANGED, UNCLEAR])],
+    ids=["unreadable", "permission", "disk_removed", "touched", "unregistered", "one_of_each"])
+def test_a_candidate_that_cannot_be_read_now_is_not_told_as_changed(mac, command, change, reasons):
+    """``a`` is registered in profile.json, ``b`` in candidates.json."""
+    run = runs.planned(mac, "Q", "a", "b")
+    assert command(run)[0] == 0
+    change(mac)
+    code, shown = command("--publish", run)
+    assert code == 0 and "情報抽出: " not in shown
+    assert [line[2:] for line in shown.splitlines() if line.startswith("- ")] == reasons
+
+
 def test_the_history_of_another_tenant_is_not_written(mac, command):
     monitored(mac, tenant_home=str(mac.home / "other"))
     run = runs.planned(mac, "Q", "a")
@@ -561,7 +608,7 @@ def test_a_full_disk_keeps_the_answers_for_another_try_and_the_last_result(mac, 
     assert not (mac.root / "runs" / second / ".atomic.cut.tmp").exists()
 
 
-@pytest.mark.parametrize("changed", ["prompt", "scorer"])
+@pytest.mark.parametrize("changed", ["prompt", "max_tokens", "scorer"])
 def test_answers_of_an_earlier_scoring_are_kept_and_not_published(mac, engine, command, monkeypatch, changed):
     monitored(mac)
     first = runs.planned(mac, "Q", "a")
@@ -572,6 +619,8 @@ def test_answers_of_an_earlier_scoring_are_kept_and_not_published(mac, engine, c
     with monkeypatch.context() as updated:
         if changed == "prompt":
             updated.setattr(runs.runner, "match", lambda: dict(match, prompt_sha256="another"))
+        elif changed == "max_tokens":
+            updated.setattr(runs.runner.extract_llm, "MAX_TOKENS", runs.runner.extract_llm.MAX_TOKENS + 1)
         else:
             other = replace(suite, fingerprint=dict(suite.fingerprint, scorer_sha256="another"))
             updated.setattr(kit.absolute, "load_suite", lambda: other)
@@ -624,6 +673,93 @@ def test_a_stopped_run_leaves_a_diagnosis_beside_the_last_result(mac, engine, co
     assert not (mac.root / "runs" / second / "results").exists()
     assert [row[1] for row in history(mac)] == [first]
     assert [report["kind"] for report in llm_runs.reports()] == ["diagnosis", "result"]
+
+
+def test_attempts_whose_answers_were_lost_are_not_told_as_not_run(mac, engine, command):
+    """Killed during the second case of the candidate, before its answers were stored."""
+    run = runs.planned(mac, "Q", "a")
+
+    def kill(*_args):
+        raise Killed
+
+    with pytest.MonkeyPatch.context() as dead:
+        def before(_count):
+            state = llm_runs.read_state(run)
+            if state["position"] == 1 and state["condition_done"] == 1:
+                dead.setattr(llm_runs, "_write", kill)          # nothing after this reaches the disk
+                kill()
+        engine.before = before
+        with pytest.raises(Killed):
+            runs.runner.run(run, suite=kit.absolute.load_suite())
+    assert llm_runs.status(run)["interrupted"] and llm_runs.read_result(run, 1, "short") is None
+    engine.before = lambda count: None
+    moves.recover()
+    assert command("--publish", run)[0] == 0
+    report = llm_runs.read_report(run)
+    first, second = report["models"]
+    assert (report["kind"], first["counts"]["completed"], first["counts"]["lost"]) == ("diagnosis", 3, 0)
+    for counts in (second["counts"], *second["corpora"].values()):
+        assert [counts[name] for name in ("planned", "attempted", "lost", "completed", "not_run")] == [3, 1, 1, 1, 2]
+        assert counts["failure_rate"] == 0             # the progress tells that it was completed
+    assert "not_run" not in second["codes"]
+
+
+def test_lost_attempts_that_failed_are_in_the_failure_rate(mac, engine, command, monkeypatch):
+    """The short condition of the candidate is stored; two long cases fail and the third is cut off by a kill."""
+    monkeypatch.setattr(kit.absolute, "load_suite", lambda: BOTH)
+    run, answered = runs.planned(mac, "Q", "a"), extract_bench.run_case
+
+    def failing(*args, **values):
+        output, meta, seconds = answered(*args, **values)
+        state = llm_runs.read_state(run)
+        failed = (state["position"], state["condition"]) == (1, "long")
+        return (None, dict(meta, failure_reason="validation"), seconds) if failed else (output, meta, seconds)
+    monkeypatch.setattr(extract_bench, "run_case", failing)
+
+    def kill(*_args):
+        raise Killed
+
+    with pytest.MonkeyPatch.context() as dead:
+        def before(_count):
+            state = llm_runs.read_state(run)
+            if (state["position"], state["condition"], state["condition_done"]) == (1, "long", 2):
+                dead.setattr(llm_runs, "_write", kill)
+                kill()
+        engine.before = before
+        with pytest.raises(Killed):
+            runs.runner.run(run, suite=BOTH)
+    engine.before = lambda count: None
+    moves.recover()
+    assert command("--publish", run)[0] == 0
+    counts = llm_runs.read_report(run)["models"][1]["counts"]
+    assert counts == {"planned": 6, "attempted": 5, "lost": 2, "completed": 3, "failed": 2, "truncated": 0,
+                      "unsupported": 0, "not_run": 1, "failure_rate": 2 / 5}
+    assert llm_runs.read_state(run)["counts"]["failed"] == counts["failed"]
+
+
+@pytest.mark.parametrize("ended", [None, {"completed": 40, "failed": 0, "truncated": 0, "unsupported": 0}])
+def test_lost_attempts_of_unknown_outcome_leave_no_failure_rate(ended):
+    """Without the progress, or with one that does not add up, the stored attempts alone give no rate."""
+    model = Model("b")
+    lost = [(row["attempt"]["corpus"], row["attempt"]["case_id"], row["attempt"]["repetition"])
+            for row in model.parts["short"]["attempts"][-2:]]
+    model.parts["short"]["attempts"] = model.parts["short"]["attempts"][:-2]
+    judged = results.judge(kit.SUITE, kit.MATCH, 1, model.listed, model.row, model.parts, lost, ended)
+    counts = judged["public"]["counts"]
+    assert (counts["lost"], counts["completed"], counts["not_run"]) == (2, kit.ATTEMPTS - 2, 0)
+    assert counts["failure_rate"] == {"missing": "no_answer"}
+
+
+def test_lost_attempts_of_two_corpora_are_not_shared_out_by_guess():
+    suite, model, first = kit.absolute.load_suite(), Model("b"), {}
+    for item in kit.absolute.plan(suite):
+        first.setdefault(item["corpus"], (item["corpus"], item["case_id"], item["repetition"]))
+    lost = list(first.values())[:2]
+    ended = {"completed": 1, "failed": 1, "truncated": 0, "unsupported": 0}
+    public = results.judge(suite, kit.MATCH, 1, model.listed, model.row, {}, lost, ended)["public"]
+    assert (public["counts"]["lost"], public["counts"]["failed"], public["counts"]["failure_rate"]) == (2, 1, 1 / 2)
+    for corpus, _case, _repetition in lost:
+        assert public["corpora"][corpus]["failure_rate"] == {"missing": "no_answer"}
 
 
 def test_nothing_is_published_before_the_original_model_is_back(mac, engine, command):
