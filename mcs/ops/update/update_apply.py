@@ -194,6 +194,20 @@ def _recover_first() -> int:
     return recover_interrupted()
 
 
+def _stop_before_change(state, command_id) -> int | None:
+    """Recheck the fresh journal under update.lock, before writing even the first stage."""
+    # Another check may have spent the receipt since we picked it. A second
+    # chat rollback would take the next entry and undo one more version.
+    if command_id and command_id in state.get("executed", {}):
+        return 0
+    if _restore_hold_active():
+        # No writer may join a pending restore's loss report.
+        print("DBの復元が承認待ちまたは未完了のため、更新・巻戻しを開始しません（変更はありません）。"
+              "復元を完了してから再実行してください。")
+        return 2
+    return None
+
+
 def apply(tag: str | None, sha: str | None, command_id: str | None,
           base_sha: str | None = None, reinstall: bool = False,
           install_args: tuple = (), *, candidate_sha: str | None = None,
@@ -473,15 +487,8 @@ class _ApplyRun:
             # _rollback_tree it unlocked, then overwrite it
             self.delegated = True
             return _recover_first()
-        # check releases update.lock after picking the receipt. Another run
-        # may have spent it before we took the lock back. Keep its result.
-        if self.command_id and self.command_id in self.state.get("executed", {}):
-            return 0
-        if _restore_hold_active():
-            # Same restore gate as plan and recover: writes now would join its loss report.
-            print("DBの復元が承認待ちまたは未完了のため、更新を開始しません（変更はありません）。"
-                  "復元を完了してから再実行してください。")
-            return 2
+        if (rc := _stop_before_change(self.state, self.command_id)) is not None:
+            return rc
         try:
             self.llm_fd = llm_operation.hold_for_update()
         except llm_operation.OperationRefused as refusal:
@@ -1160,10 +1167,8 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             os.close(upd_fd)
             upd_fd = None
             return _recover_first()
-        # A second check can have picked the same receipt before this lock.
-        # A chat rollback takes the latest entry, which may now be one older.
-        if command_id and command_id in state.get("executed", {}):
-            return 0
+        if (rc := _stop_before_change(state, command_id)) is not None:
+            return rc
         applied = state.get("applied") or []
         entry = applied[-1] if applied else None
         if not entry or not entry.get("prev_sha"):

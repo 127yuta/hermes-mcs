@@ -479,6 +479,24 @@ def test_a_second_check_cannot_reuse_an_approval_spent_before_relocking(
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == before
 
 
+@pytest.mark.parametrize("source", ["terminal", "chat", "undo"])
+def test_a_rollback_leaves_a_restore_hold_and_its_approval_untouched(installed, updater, monkeypatch, source, capsys):
+    repo, picked, notices, journal = installed
+    monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
+    marker = Path(updater.DATA, "restore_pending.json")
+    raw = json.dumps({"v": 1, "by": "mcs_update", "phase": "awaiting_consent", "report_id": "a" * 64})
+    before = journal()
+    marker.write_text(raw)
+    marker.chmod(0o600)
+    cid = None if source == "terminal" else picked["command_id"]
+    assert updater.rollback(cid, undo=picked if source == "undo" else None) == 2
+    assert "DBの復元" in capsys.readouterr().out
+    if source == "undo":
+        update_cli._settle_unstarted(picked)   # cmd_check also tries to spend an unstarted undo
+    assert marker.read_text() == raw and journal() == before and notices == []
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
+
 def test_an_approved_undo_returns_to_the_version_before(installed, monkeypatch):
     repo, picked, notices, journal = installed
     changed = []

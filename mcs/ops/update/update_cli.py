@@ -157,7 +157,7 @@ def _settle_unstarted(picked, reason="開始前の確認で止まりました。
     try:
         state = journal_store.load_state(STATE_PATH)
         if (state.get("_corrupt") or state.get("applying") or state.get("stages")
-                or picked["command_id"] in state.get("executed", {})):
+                or picked["command_id"] in state.get("executed", {}) or _restore_hold_active()):
             return
         undo = bool(picked.get("rollback"))
         _record_executed(state, picked["command_id"], "rollback_failed" if undo else "failed", "not_started")
