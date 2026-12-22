@@ -312,6 +312,23 @@ def test_llama_restart_asks_again_when_the_model_name_is_unanswered(tmp_path):
     assert not marker.exists()
 
 
+def test_llama_restart_spares_a_request_that_starts_during_the_model_check(tmp_path):
+    """The idle check is the last question before the server is unloaded."""
+    (tmp_path / ".mcs-llm-switch").mkdir(mode=0o700)
+    _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    models, busy = tmp_path / "models", tmp_path / "busy"
+    curl = (f"case \"$*\" in */v1/models) echo x >> '{models}'\n"
+            f"[ $(wc -l < '{models}') -eq 2 ] && touch '{busy}';;\n"
+            f"*) if [ -f '{busy}' ]; then rm '{busy}'; echo x >> '{busy}.seen'\n"
+            "printf '[{\"is_processing\":true}]\\n'; exit 0; fi;; esac\n" + _SERVING)
+    proc, log = _llama_restart(tmp_path, _launchd(), curl_body=curl, clock_step=10)
+    assert proc.returncode == 0, proc.stdout
+    assert (tmp_path / "busy.seen").exists() and not busy.exists()      # noticed before the unload
+    assert len(models.read_text().splitlines()) == 3                    # and waited for another turn
+    assert "reloaded ai.mcs.llamaserver" in log and "skipped" not in log
+
+
 def test_llama_restart_keeps_the_pending_marker_when_bootstrap_fails(tmp_path):
     """A failed bootstrap leaves the job unloaded; the next daily run loads it."""
     marker = _reload_marker(tmp_path)
