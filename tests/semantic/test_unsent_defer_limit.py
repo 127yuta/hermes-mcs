@@ -74,6 +74,55 @@ def test_another_outcome_ends_the_run(tmp_path, status):
         db.close()
 
 
+@pytest.mark.parametrize("replaced", [False, True])
+def test_an_exception_interrupts_the_series_only_on_the_job_that_failed(jobs_db, monkeypatch, replaced):
+    held = _job(jobs_db, 100)
+    _processor(monkeypatch, code="cloud_unit_unresolved", extra=SETTLED)
+    _run(jobs_db)
+    assert _drain_count(jobs_db, held) == 1
+    with jobs_db.db:
+        jobs_db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE job_id=?", (held,))
+
+    def interrupted(*args, **kwargs):
+        if replaced:
+            with jobs_db.db:
+                jobs_db.db.execute("UPDATE fetch_jobs SET attempts=attempts+1 WHERE job_id=?", (held,))
+        raise ValueError("synthetic")
+
+    monkeypatch.setattr(semantic_drain, "_process_job", interrupted)
+    result = _run(jobs_db)
+    row = _row(jobs_db, held)
+    assert row["attempts"] == 1 and row["state"] == "pending"
+    assert result["job_metrics"][0]["status"] == "error"
+    assert (result["failed"], result["deferred"]) == ((0, 1) if replaced else (1, 0))
+    assert _drain_count(jobs_db, held) == (1 if replaced else 0)
+    if not replaced:
+        with jobs_db.db:
+            jobs_db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE job_id=?", (held,))
+        _processor(monkeypatch, code="cloud_unit_unresolved", extra=SETTLED)
+        _run(jobs_db)
+        assert _drain_count(jobs_db, held) == 1
+
+
+def test_a_rejected_congestion_defer_never_spends_a_free_retry(tmp_path):
+    db = _seeded_job(tmp_path)
+    try:
+        _apply(db, "deferred", True)
+        token = runtime.JobToken.from_row(_row_of(db))
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET attempts=attempts+1 WHERE job_id=?", (token.job_id,))
+        out = {"done": 0, "deferred": 0, "failed": 0}
+        semantic_drain_accounting._apply_job_status(db, token, 6, "retry", False, out, congestion=True)
+        assert _count(_row_of(db)) == 1
+        assert semantic_drain_accounting._congestion_exemptions(db, token) == 0
+        current = runtime.JobToken.from_row(_row_of(db))
+        semantic_drain_accounting._apply_job_status(db, current, 6, "retry", False, out, congestion=True)
+        assert _count(_row_of(db)) == 0
+        assert semantic_drain_accounting._congestion_exemptions(db, current) == 1
+    finally:
+        db.close()
+
+
 def test_an_unrelated_defer_leaves_the_payload_untouched(tmp_path):
     db = _seeded_job(tmp_path)
     try:
