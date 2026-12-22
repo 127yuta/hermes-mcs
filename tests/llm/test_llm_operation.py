@@ -423,6 +423,18 @@ def test_a_short_look_does_not_stop_a_waiting_comparison(host):
     reader.join(timeout=20)
 
 
+def test_the_way_back_passes_a_screen_that_only_asks(host):
+    assert not llm_operation.busy()
+    holder = llm_operation.hold()
+    assert llm_operation.busy()
+    asking = threading.Timer(0.3, os.close, [holder])
+    asking.start()
+    with bench.exclusive(sw, recovering=True):
+        assert llm_operation.busy()
+    asking.join(timeout=10)
+    assert not llm_operation.busy()
+
+
 @pytest.mark.parametrize("action", ["auto", "recover", "qwen"])
 def test_the_comparison_command_reports_why_it_did_not_start(host, tmp_path, monkeypatch, capsys, action):
     monkeypatch.setattr(sys, "argv", ["compare", action, str(tmp_path)])

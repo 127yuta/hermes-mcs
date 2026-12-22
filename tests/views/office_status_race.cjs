@@ -91,5 +91,38 @@ async function check() {
   }
   assert.match(await noted("llm_reload_pending", {}), /install\.sh/);
   assert.equal(await noted(undefined, {}, "inkling"), "処理中のため切替を見送りました。");
+  // Without the permission to switch, the way back alone is offered.
+  const offered = async extra => {
+    const shown = el("div"), done = load(shown);
+    requests.at(-1).resolve({...status("qwen"), job: {state: "idle"}, enabled: false, benchmark: false, ...extra});
+    await done;
+    return shown.children[0].children.find(c => c.tag === "div").children.filter(c => c.tag === "button").map(c => c.text);
+  };
+  assert.equal((await offered({recovery: false})).length, 1);
+  const back = await offered({recovery: true});
+  assert.equal(back.length, 2);
+  assert.match(back[1], /復旧|復帰/);
+  // Another process is at work: say so and offer nothing that would be refused, also with every permission.
+  const every = {enabled: true, benchmark: true, profiles: ["inkling", "strata"], preset: "inkling",
+    metrics: {disk: 6e9, models: 6e9}};
+  const screen = async extra => {
+    const shown = el("div"), waiting = timers.length, done = load(shown);
+    requests.at(-1).resolve({...status("qwen"), job: {state: "idle"}, ...every, ...extra});
+    await done;
+    const nodes = shown.children[0].children, all = node => [node, ...node.children.filter(c => c?.tag).flatMap(all)];
+    return {note: nodes[0].text, asksAgain: timers.length > waiting,
+      controls: nodes.flatMap(all).filter(c => ["button", "select"].includes(c.tag)).map(c => c.text || c.tag)};
+  };
+  assert.ok((await screen({busy: false})).controls.length > 5);
+  for (const extra of [{}, {pending: true}, {job: {state: "failed", target: "auto", reason: "llm_start_failed"}}]) {
+    const other = await screen({busy: true, recovery: false, ...extra});
+    assert.match(other.note, /ほかのモデル操作が進行中です。通常のAI処理は保留中/);
+    assert.deepEqual(other.controls, ["更新"]);
+    assert.ok(other.asksAgain, "the end of the other operation is noticed");
+  }
+  // This server's own comparison keeps its progress and the way to stop it.
+  const own = await screen({busy: true, job: {state: "running", target: "auto", id: "1", stage: "qwen", done: 1, total: 2}});
+  assert.match(own.note, /比較中.*1 \/ 2件完了/);
+  assert.deepEqual(own.controls, ["更新", "比較を中止して元に戻す"]);
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

@@ -45,6 +45,7 @@ import local_chat_stamp_operators as stamp_operators
 import local_chat_stamps
 import local_chat_news
 import local_chat_system
+import local_chat_model_runs
 import local_chat_models
 import local_chat_view
 import local_chat_vocabulary
@@ -92,6 +93,7 @@ ENROLL_STYLE_HASH = _enrollment_hash("style")
 MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allowed", "bad_search_filter",
                         "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required", "item_not_found"})
 REQUEST_OPS = {"api/ops/model.switch": local_chat_models.change,
+               "api/ops/model.runs": local_chat_model_runs.change,
                "api/ops/request.preview": local_chat_requests.preview,
                "api/ops/request.confirm": local_chat_requests.confirm,
                "api/ops/round.preview": local_chat_rounds.preview,
@@ -1378,6 +1380,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_system.statistics(self, query)
         elif route == "api/ops/model.status":
             local_chat_models.status(self)
+        elif route == "api/ops/model.runs":
+            local_chat_model_runs.status(self)
         elif route == "api/ops/system.status":
             local_chat_system.status(self, query)
         elif route == "api/ops/system.news":

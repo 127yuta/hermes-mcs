@@ -83,7 +83,7 @@ def test_a_developer_signs_in_once_per_link_and_sees_only_the_version(board):
 
 @pytest.mark.parametrize("route", [
     "", "api/patients", "api/search-all?q=x", "api/hc/patients", "api/hc/notifications", "api/ops/system.status",
-    "api/ops/requests-all", "api/mcs-attachment?id=1", "app.js", "workspace.js", "api/hc/file?id=1"])
+    "api/ops/model.runs", "api/ops/requests-all", "api/mcs-attachment?id=1", "app.js", "workspace.js", "api/hc/file?id=1"])
 def test_a_developer_session_opens_no_patient_screen_search_or_notification(board, route):
     cookie = _enter(board)
     for name in (cookie, cookie.replace("__Host-mcs_developer_session", chat.hc.SESSION_COOKIE)):

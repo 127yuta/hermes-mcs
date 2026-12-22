@@ -260,14 +260,32 @@ async function showOfficeSystem() {
   try {
     const data = await api("ops/system.status");
     if (current()) {
-      const panel = el("div"), news = el("section", null, "card system-news", {id: "system-news", tabindex: "-1"});
-      hcMain(officePage("system", news, ...systemDetails(data), panel));
+      const models = el("div"), news = el("section", null, "card system-news", {id: "system-news", tabindex: "-1"});
+      hcMain(officePage("system", news, ...systemDetails(data), models));
       news.newsShown = loadSystemNews(news, current);
-      if (localAIAllowed()) loadModelPanel(panel, current);
+      if (localAIAllowed()) mountLocalAI(models, current);
     }
   } catch {if (current()) officeReadProblem("system");}
 }
 
+// Why an operation did not start, or why the way back did not finish. The two unfinished records have their own state in data.
+const LOCAL_AI_REASONS = {
+  llm_operation_busy: "ローカルAIの比較・切替か、プログラムの更新・導入が進行中のため、始めませんでした。終わってからやり直してください。",
+  llm_update_pending: "プログラムの更新か復元が終わっていないため、始めませんでした。Macの端末で mcs update status を実行して確認してください。",
+  llm_ocr_running: "添付ファイルの読み取り中のため、始めませんでした。終わってからやり直してください。",
+  llm_operation_unverifiable: "ほかの操作と重なっていないか確認できないため、始めませんでした。Macで ~/.mcs-llm-switch の所有者と更新の状態を確認してください。",
+  llm_requests_active: "AIサーバーが処理中です。終わってからやり直してください。",
+  llm_reload_pending: "AIサーバーの新しい起動設定がまだ反映されていません。Macの端末で ./install.sh を実行して反映してください。",
+  llm_memory_unobservable: "メモリの状態を読み取れないため、モデルを切り替えません。時間を置いてやり直してください。",
+  llm_entity_changed: "モデルのファイルか起動設定が、確認した時点から変わっています。元に戻すか、登録を確認してください。",
+  llm_entity_unverified: "モデルのファイルか起動設定を確認できません。保存先の接続とファイルを確認してください。",
+  llm_origin_changed: "元のモデルのファイルか起動設定が、開始時から変わっています。元に戻してから、もう一度復旧してください。",
+  llm_service_unmanaged: "管理していないAIサーバーか、ポート8080を使う別のプログラムがあります。確認して終了してください。",
+  llm_release_timeout: "前のモデルの終了かメモリの解放が、時間内に終わりませんでした。時間を置いて復旧してください。続くときは、Macを再起動してから復旧してください。",
+  llm_release_unverified: "前のモデルが終わったことを確認できません。時間を置いて、もう一度復旧してください。",
+  llm_start_failed: "モデルの起動を確認できません。時間を置いて、もう一度復旧してください。",
+  llm_record_invalid: "復旧の記録を読み書きできません。Macの空き容量と ~/.mcs-llm-switch の内容を確認してください。",
+};
 const modelPanelRequests = new WeakMap();
 
 async function loadModelPanel(panel, current) {
@@ -291,29 +309,14 @@ async function loadModelPanel(panel, current) {
   // While another profile is selected, the configured id is that profile's model.
   const inklingName = !otherPreset && modelName(data.models?.inkling) || "Inkling";
   const names = {qwen: modelName(data.models?.qwen) || "Qwen", inkling: otherPreset || inklingName, profile: "プロファイル"};
-  const running = job.state === "running";
+  // Another process is comparing or recovering: this server can neither follow nor stop it, and would refuse the rest.
+  const running = job.state === "running", busy = !running && data.busy;
   const stages = {...names, compare: "集計中", restore: "開始時のモデルに復帰中"};
   const cohort = job.corpus === "extract_cases_safety_history.json" ? "安全履歴" : "通常";
   const progress = job.total ? "・" + cohort + " " + job.done + " / " + job.total + "件完了" : "";
-  // Why the last operation did not start, or why the way back did not finish. The two unfinished records have their own state in data.
-  const reason = !running && {
-    llm_operation_busy: "ローカルAIの比較・切替か、プログラムの更新・導入が進行中のため、始めませんでした。終わってからやり直してください。",
-    llm_update_pending: "プログラムの更新か復元が終わっていないため、始めませんでした。Macの端末で mcs update status を実行して確認してください。",
-    llm_ocr_running: "添付ファイルの読み取り中のため、始めませんでした。終わってからやり直してください。",
-    llm_operation_unverifiable: "ほかの操作と重なっていないか確認できないため、始めませんでした。Macで ~/.mcs-llm-switch の所有者と更新の状態を確認してください。",
-    llm_requests_active: "AIサーバーが処理中です。終わってからやり直してください。",
-    llm_reload_pending: "AIサーバーの新しい起動設定がまだ反映されていません。Macの端末で ./install.sh を実行して反映してください。",
-    llm_memory_unobservable: "メモリの状態を読み取れないため、モデルを切り替えません。時間を置いてやり直してください。",
-    llm_entity_changed: "モデルのファイルか起動設定が、確認した時点から変わっています。元に戻すか、登録を確認してください。",
-    llm_entity_unverified: "モデルのファイルか起動設定を確認できません。保存先の接続とファイルを確認してください。",
-    llm_origin_changed: "元のモデルのファイルか起動設定が、開始時から変わっています。元に戻してから、もう一度復旧してください。",
-    llm_service_unmanaged: "管理していないAIサーバーか、ポート8080を使う別のプログラムがあります。確認して終了してください。",
-    llm_release_timeout: "前のモデルの終了かメモリの解放が、時間内に終わりませんでした。時間を置いて復旧してください。続くときは、Macを再起動してから復旧してください。",
-    llm_release_unverified: "前のモデルが終わったことを確認できません。時間を置いて、もう一度復旧してください。",
-    llm_start_failed: "モデルの起動を確認できません。時間を置いて、もう一度復旧してください。",
-    llm_record_invalid: "復旧の記録を読み書きできません。Macの空き容量と ~/.mcs-llm-switch の内容を確認してください。",
-  }[job.reason] || "";
-  const message = !running && data.recovery ? "元のモデルへの復帰を確認できません。通常のAI処理は保留中です。" + reason :
+  const reason = !running && LOCAL_AI_REASONS[job.reason] || "";
+  const message = busy ? "ほかのモデル操作が進行中です。通常のAI処理は保留中です。" :
+    !running && data.recovery ? "元のモデルへの復帰を確認できません。通常のAI処理は保留中です。" + reason :
     !running && data.pending ? "切替中断。Qwenへの復旧を確認してください。" + reason :
     reason ? reason :
     job.target === "check" ?
@@ -354,7 +357,8 @@ async function loadModelPanel(panel, current) {
     {qwen: names.qwen + " に切替", inkling: names.inkling + " に切替"};
   if (!data.recovery) actions.check = "事前確認";
   if (data.benchmark && !data.recovery) actions.auto = "両モデルを自動比較";
-  if (data.enabled && !running) for (const target of Object.keys(actions)) {
+  // The way back stays open when switching from the screen is not permitted.
+  if ((data.enabled || data.recovery) && !running && !busy) for (const target of Object.keys(actions)) {
     const button = el("button", actions[target], "text-button");
     button.type = "button";
     button.disabled = running || target === active || (target === "inkling" &&
@@ -419,7 +423,7 @@ async function loadModelPanel(panel, current) {
     blocks.push(trend, quality);
   } else if (mon) blocks.push(el("p", "監視記録を確認できません。"));
   blocks.push(kv(rows), controls);
-  if (data.enabled && !running && !data.recovery && data.profiles?.length > 1) {
+  if (data.enabled && !running && !busy && !data.recovery && data.profiles?.length > 1) {
     const picker = el("select");
     picker.setAttribute("aria-label", "比較・切替先のプロファイル");
     for (const id of data.profiles) {
@@ -475,7 +479,7 @@ async function loadModelPanel(panel, current) {
     blocks.push(history);
   }
   panel.replaceChildren(card("ローカルAI", blocks));
-  if (running || mon) {
+  if (running || busy || mon) {
     const poll = () => {
       if (!latest() || !panel.isConnected || !panel.contains(note)) return;
       if (!running && (panel.contains(document.activeElement) || panel.querySelector("details[open]") ||
@@ -485,6 +489,6 @@ async function loadModelPanel(panel, current) {
       }
       reload();
     };
-    setTimeout(poll, running ? 3000 : 60000);
+    setTimeout(poll, running ? 3000 : busy ? 10000 : 60000);
   }
 }

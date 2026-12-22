@@ -247,7 +247,7 @@ def exclusive(sw, *, recovering=False):
     Recovery passes an unfinished update, because the update side waits for it in turn, and a running
     OCR turn: that job starts every minute for up to 15, and recovery is the only way out of the record."""
     import llm_operation
-    with llm_operation.operation(sw.ROOT):
+    with llm_operation.operation(sw.ROOT, wait_s=llm_operation.RECOVER_WAIT_S if recovering else 0):
         if not recovering:
             code = llm_operation.leftover(sw.ROOT)
             if code is not None:
