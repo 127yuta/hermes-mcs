@@ -417,7 +417,8 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
             def repair_llm(prompt):
                 previous_requests = set(semantic_transport.inference_requests())
                 try:
-                    value = llm_fn(prompt)
+                    with semantic_transport.trace_inference() as observed:
+                        value = llm_fn(prompt)
                 except runtime.RuntimeGuardError as e:
                     if runtime.llm_request_was_dispatched(e):
                         sent.append(True)
@@ -426,7 +427,8 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
                     sent.append(True)
                     raise
                 sent.append(True)
-                record = semantic_transport.repair_answer_record(prompt, value, previous_requests)
+                record = (semantic_transport.local_repair_answer_record(prompt, value) if observed == ['local']
+                          else semantic_transport.repair_answer_record(prompt, value, previous_requests))
                 if record is not None:
                     answers.append(record)
                 return value

@@ -578,6 +578,150 @@ def test_repair_evidence_damage_never_projects(tmp_path, monkeypatch):
         db.close()
 
 
+def _drain_repaired_care_events(tmp_path, answered_by, *, filler="", settle=None):
+    """Drain a message whose first extraction misses its last event, through the real QC repair.
+
+    ``answered_by`` names what answered each repair call: ``"local"`` or a cloud provider,
+    whose paid answer ``settle(db, prompt, value)`` books."""
+    import semantic_testkit as st
+    import semantic_transport
+
+    first, last = "本人は2026年9月1日に退院しました。", "本人は2026年9月5日に入院しました。"
+    # a long message is split in two chunks, and each has an event the first extraction finds
+    middle = filler and "本人は2026年9月3日に退院しました。"
+    repair_calls = []
+
+    def fact(quote, statement):
+        return {"statement": statement, "kind": "care_event", "subject_role": "patient",
+                "polarity": "affirmed", "epistemic": "asserted", "workflow_status": "performed",
+                "importance": "T1", "evidence_quote": quote}
+
+    def llm(prompt):
+        if "要約器" in prompt:
+            return st._summary_from_facts(prompt)
+        repair = semantic_transport._inference_purpose.get() == "quality_repair"
+        chunk = prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]  # the text after it is only context
+        facts = [fact(quote, "退院") for quote in (first, middle) if quote and quote in chunk]
+        if repair and last in chunk:
+            facts.append(fact(last, "入院"))
+        value = json.dumps({"facts": facts, "category_presence": dict(
+            st.NO_FACTS, **({"care_event": "one"} if facts else {}))}, ensure_ascii=False)
+        provider = answered_by[len(repair_calls)] if repair else "local"
+        semantic_transport._record_inference(provider)
+        if repair:
+            repair_calls.append(prompt)
+        if provider != "local" and settle is not None:
+            settle(db, prompt, value)
+        return value
+
+    class CoverageJev(st._FakeJev):
+        def evaluate(self, state, questions, deadline):
+            if "source_fact_coverage" in questions:
+                found = any(last in row["text"] or row["text"] == "入院" for row in state["context"])
+                self.choice_map["source_fact_coverage"] = "complete" if found else "missing"
+            return super().evaluate(state, questions, deadline)
+
+    db = st._ledger(tmp_path)
+    patient = st._patient(db)
+    patient.messages = [st._message(1, body=first + filler + middle + last)]
+    db.save_patient(patient, notify={"source": "unread"}, semantic=True)
+    choice_map = {f"has_{c}": "present" if c == "care_event" else "absent" for c in st.sf.MANDATORY_CATEGORIES}
+    st._drain(db, llm=llm, jev=CoverageJev(choice_map=choice_map))
+    return db, repair_calls
+
+
+def _canonical_collect(db):
+    db.db.execute("BEGIN")
+    try:
+        return care_event_sources.collect(db.db, 1, cfg=__import__("semantic_testkit")._canonical_cfg())
+    finally:
+        db.db.rollback()
+
+
+def _stored_repair(db):
+    from semantic_policy import KIND_FACT_REPAIR
+    row = db.db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=? "
+                        "ORDER BY artifact_id DESC LIMIT 1", (KIND_FACT_REPAIR,)).fetchone()
+    return row["artifact_id"], json.loads(row["content"])
+
+
+def test_locally_repaired_care_events_reach_the_timeline(tmp_path):
+    db, repair_calls = _drain_repaired_care_events(tmp_path, ["local"])
+    try:
+        assert len(repair_calls) == 1
+        result = _canonical_collect(db)
+        assert [event["kind"] for event in result["events"]] == ["discharge", "admission"]
+        assert all(event["unverified"] is False for event in result["events"])
+        assert result["coverage"]["canonical_unconfirmed"] == 0
+        repair_id, stored = _stored_repair(db)
+        answer, = stored["__mcs_internal_proof_v1"]["answers"]
+        assert set(answer) == {"backend", "text", "text_sha256", "prompt_sha256", "model"} and answer["backend"] == "local"
+
+        changes = [("text", answer["text"] + " "), ("text_sha256", "0" * 64), ("prompt_sha256", "0" * 64),
+                   ("model", "another-local-model"),
+                   ("backend", "openai"), ("reservation_id", "b" * 32)]
+        damaged = [("answers", [{**answer, key: value}]) for key, value in changes]
+        damaged += [("answers", [{k: v for k, v in answer.items() if k != "backend"}]), ("answers", []),
+                    ("target_revision", "other"), ("repaired_doc_hash", "0" * 64), ("source_binding", "other")]
+        for key, value in damaged:
+            proof = {**stored["__mcs_internal_proof_v1"], key: value}
+            with db.db:
+                db.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                              (json.dumps({**stored, "__mcs_internal_proof_v1": proof}), repair_id))
+            result = _canonical_collect(db)
+            assert result["events"] == [], (key, value)
+            assert result["coverage"]["canonical_unconfirmed"] == 1
+    finally:
+        db.close()
+
+
+def test_cloud_repair_without_a_receipt_is_never_recorded_as_local(tmp_path):
+    db, repair_calls = _drain_repaired_care_events(tmp_path, ["openai"])
+    try:
+        assert len(repair_calls) == 1
+        _, stored = _stored_repair(db)
+        assert stored["repaired"] is True and "__mcs_internal_proof_v1" not in stored
+        result = _canonical_collect(db)
+        assert result["events"] == [] and result["coverage"]["canonical_unconfirmed"] == 1
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("answered_by,projected", [(["openai", "openai"], True), (["openai", "local"], False)])
+def test_a_repair_answered_by_both_cloud_and_local_stays_unproven(tmp_path, monkeypatch, answered_by, projected):
+    """Two chunks are repaired; the cloud receipts are valid, so only the mixture decides."""
+    import hashlib
+    import cloud_inference
+    import mcs_util
+    import semantic_transport
+
+    records = {}
+
+    def settle(db, prompt, value):
+        rid = f"{len(records):032x}"
+        db.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=1, meta={"reservation_id": rid})
+        binding = inference_dependency_loss.source_binding(db.db, 1, 1)
+        records[prompt] = {
+            "text": value, "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "reservation_id": rid,
+            "contract": {"backend": "openai", "model": "synthetic-sol", "prompt": "synthetic-contract"},
+            "unit_key": "semantic:synthetic",
+            "owner": {"semantic_target_id": 1, "semantic_thread_root": 1, "semantic_phase": "facts",
+                      "semantic_source": mcs_util.payload_hash([(1, binding)]), "semantic_generation": "synthetic"}}
+
+    monkeypatch.setattr(semantic_transport, "repair_answer_record", lambda prompt, *_: records.get(prompt))
+    monkeypatch.setattr(cloud_inference, "verify_cloud_repair_evidence", lambda *_a, **_k: {})
+    db, repair_calls = _drain_repaired_care_events(
+        tmp_path, answered_by, filler="体調に変わりはありません。" * 400, settle=settle)
+    try:
+        assert len(repair_calls) == 2 and len(records) == answered_by.count("openai")
+        assert len(_stored_repair(db)[1]["__mcs_internal_proof_v1"]["answers"]) == 2
+        result = _canonical_collect(db)
+        assert bool(result["events"]) is projected
+        assert result["coverage"]["canonical_unconfirmed"] == (0 if projected else 1)
+    finally:
+        db.close()
+
+
 def test_canonical_aba_revision_never_reads_stale_events(tmp_path, monkeypatch):
     """A real A->B->A save_messages cycle must not revive the old canonical
     generation even though the restored body hash is identical."""
