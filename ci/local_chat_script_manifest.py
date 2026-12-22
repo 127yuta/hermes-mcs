@@ -36,6 +36,7 @@ import re
 import runpy
 import sys
 from collections import namedtuple
+from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -424,6 +425,21 @@ def scan(source: str) -> Script:
     return _Scan(source).result()
 
 
+class _PageScripts(HTMLParser):
+    """The src of every script element in document order; a commented-out tag is not an element."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.sources = []
+        self.feed(page)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        source = dict(attrs).get("src")
+        if tag == "script" and source:
+            self.sources.append(source)
+
+
 def _load_order(root: Path, files: set[str], errors: list[str]) -> list[str]:
     """The scripts in load order, each once; what the server could not bundle goes to errors."""
     server = runpy.run_path(str(root / ASSETS))      # its allowlist and its own bundling rule
@@ -437,7 +453,12 @@ def _load_order(root: Path, files: set[str], errors: list[str]) -> list[str]:
         errors.append(f"{name}: not in _SCRIPTS of {ASSETS}")
     for name in sorted(set(order) - files):
         errors.append(f"{name}: in _SCRIPTS but the file is gone")
-    if re.findall(r"""<script\b[^>]*?\bsrc\s*=\s*["']?([^"'\s>]+)""", page) != listed:
+    loaded = _PageScripts(page).sources
+    missing = [name for name in order if name not in loaded]
+    if missing:
+        errors.append(f"index.html does not load {len(missing)} script(s) of _SCRIPTS: {', '.join(missing[:5])}"
+                      + (", ..." if len(missing) > 5 else ""))
+    elif loaded != listed:
         errors.append(f"index.html and _SCRIPTS of {ASSETS} load different scripts or orders")
     if files.issuperset(order):
         try:

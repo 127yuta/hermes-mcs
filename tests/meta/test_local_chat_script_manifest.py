@@ -168,6 +168,29 @@ def test_script_tags_the_server_cannot_bundle_fail(tree, capsys, before, after):
     assert "different scripts or orders" not in out
 
 
+KIT_TAG = '  <script src="kit.js" defer></script>\n'
+VIEW_TAG = '  <script src="view.js" defer></script>\n'
+
+
+@pytest.mark.parametrize("page, missing", [
+    ("  <!-- " + KIT_TAG.strip() + " -->\n" + VIEW_TAG, "1 script(s) of _SCRIPTS: kit.js"),
+    ("  <!--\n" + KIT_TAG + "  -->\n" + VIEW_TAG, "1 script(s) of _SCRIPTS: kit.js"),
+    (KIT_TAG + "  <!--\n" + VIEW_TAG + "  -->\n", "1 script(s) of _SCRIPTS: view.js"),
+    # the lines stay one intact block, so the server's own rule accepts them
+    ("  <!--\n" + KIT_TAG + VIEW_TAG + "  -->\n", "2 script(s) of _SCRIPTS: kit.js, view.js"),
+])
+def test_commented_out_script_tags_are_reported_as_missing(tree, capsys, page, missing):
+    (tree / gate.VIEWS / "index.html").write_text(page, encoding="utf-8")
+    assert gate.main([], tree) == 1
+    assert "index.html does not load " + missing in capsys.readouterr().out
+
+
+def test_an_old_tag_left_in_a_comment_is_not_a_loaded_script(tree):
+    (tree / gate.VIEWS / "index.html").write_text(
+        '  <!-- <script src="old.js" defer></script> -->\n' + KIT_TAG + VIEW_TAG, encoding="utf-8")
+    assert gate.main([], tree) == 0
+
+
 @pytest.mark.parametrize("declaration", ["const late = 1;", "let late;", "class late {}", "const {late} = {};"])
 def test_load_time_typeof_of_a_later_lexical_global_fails(tmp_path, capsys, declaration):
     _tree(tmp_path, {"first.js": 'if (typeof late !== "undefined") {}\n', "last.js": declaration + "\n"})
