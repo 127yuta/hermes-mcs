@@ -16,8 +16,8 @@ import _mcs_path  # noqa: E402, F401
 import access_log  # noqa: E402
 from cli_args import JapaneseArgumentParser  # noqa: E402
 import external_transfer  # noqa: E402
-import homecare_output_chain  # noqa: E402
-import homecare_store  # noqa: E402
+import log_review  # noqa: E402
+from log_review import verify_outputs  # noqa: E402
 from site_time import JST  # noqa: E402
 import mcs_util  # noqa: E402
 from mcs_util import safe_error_code  # noqa: E402
@@ -79,34 +79,63 @@ def transfer_status() -> dict:
             else external_transfer.receipt_state(stored)}
 
 
-def acknowledge(args) -> int:
-    """Record the review through the receipted human command; replays print the stored outcome."""
+def _apply_human(req, *, no_ledger=""):
+    """(the receipt, 0), or (None, the exit code) after telling the operator why there is none."""
     import locked_command
     import mcs_requests
+    error = mcs_requests.validate(req)
+    if error:
+        _print({"command_id": req["command_id"], "outcome": "rejected", "error": error})
+        return None, 1
+    try:
+        receipt = locked_command.apply_locked(req)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as failure:
+        if str(failure) == "ledger_unavailable":
+            print("保存記録（data/ledger.db）がまだありません。セットアップと初回収集（run_check）を終えてから、"
+                  "同じ確認を記録してください。" + no_ledger)
+            return None, 1
+        # The receipt may or may not have been kept: the same command id replays it safely.
+        _print({"command_id": req["command_id"], "outcome": "unknown", "error": safe_error_code(failure)})
+        return None, 1
+    if receipt is None:
+        _print({"command_id": req["command_id"], "outcome": "busy", "error": None})
+        print("ほかの保存処理が終わってから、同じ --command-id で再実行してください。")
+        return None, 3
+    return receipt, 0
+
+
+def record_review(args) -> int:
+    """Record a review of both logs; it fails while either log does not match the last recorded review."""
+    receipt, code = _apply_human({
+        "version": 1, "cmd": log_review.CMD, "command_id": args.command_id or str(uuid.uuid4()),
+        "actor": args.by.strip(), "human_confirmed": args.confirm_human is True, "project_id": None,
+        "reason": args.reason.strip(), "days": args.days, "restart": sorted(set(args.restart)),
+        **({} if args.homecare_db is None else {"homecare_db": str(args.homecare_db.absolute())})})
+    if receipt is None:
+        return code
+    _print(log_review.shown(receipt))
+    return 0 if receipt.get("outcome") == "applied" and receipt["ok"] else 1
+
+
+def show_reviews(limit) -> int:
+    import cloud_cli
+    with cloud_cli._reader() as (db, _deadline):
+        for entry in log_review.history(db, limit):
+            _print(entry)
+    return 0
+
+
+def acknowledge(args) -> int:
+    """Record the review through the receipted human command; replays print the stored outcome."""
     req = {"version": 1, "cmd": external_transfer.CMD,
            "command_id": args.command_id or str(uuid.uuid4()), "actor": args.by.strip(),
            "human_confirmed": args.confirm_human is True, "project_id": None,
            "reason": args.reason.strip(),
            # one canonical spelling, so a retry with the same command id replays instead of conflicting
            "services": sorted({name.strip() for name in args.services.split(",") if name.strip()})}
-    error = mcs_requests.validate(req)
-    if error:
-        _print({"command_id": req["command_id"], "outcome": "rejected", "error": error})
-        return 1
-    try:
-        receipt = locked_command.apply_locked(req)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error) as failure:
-        if str(failure) == "ledger_unavailable":
-            print("保存記録（data/ledger.db）がまだありません。セットアップと初回収集（run_check）を終えてから、"
-                  "同じ確認を記録してください。確認待ちの間は外部AIへ自動送信しません。")
-            return 1
-        # The receipt may or may not have been kept: the same command id replays it safely.
-        _print({"command_id": req["command_id"], "outcome": "unknown", "error": safe_error_code(failure)})
-        return 1
+    receipt, code = _apply_human(req, no_ledger="確認待ちの間は外部AIへ自動送信しません。")
     if receipt is None:
-        _print({"command_id": req["command_id"], "outcome": "busy", "error": None})
-        print("ほかの保存処理が終わってから、同じ --command-id で再実行してください。")
-        return 3
+        return code
     result = {key: receipt.get(key) for key in ("command_id", "outcome", "error", "actor", "reason",
                                                  "services", "acknowledged_at") if key in receipt}
     if receipt.get("outcome") != "applied":
@@ -170,32 +199,6 @@ def _checkpoint(value):
     return int(records), head
 
 
-def verify_outputs(root, *, checkpoint=None, ledger=None):
-    """The home-care output records, read only. A site without the ledger or the chain yet has nothing to check.
-
-    ``ledger`` is the file the care board was started with (``--homecare-db``); a named file that is missing fails."""
-    def nothing(state):
-        if checkpoint is None or checkpoint[0] == 0:
-            return {"ok": True, "records": 0, "state": state}
-        return {"ok": False, "records": 0, "state": state, "problem": "records_missing"}
-
-    path = homecare_store.default_path(root) if ledger is None else Path(ledger)
-    if not path.exists():
-        if ledger is not None:
-            return {"ok": False, "records": 0, "problem": "ledger_not_found"}
-        return nothing("no_homecare_ledger")
-    db = homecare_store.connect_readonly(path)
-    try:
-        db.execute("BEGIN")  # one snapshot for the schema and both tables while the resident keeps writing
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='output_event_chain'").fetchone():
-            if db.execute("SELECT 1 FROM schema_migrations WHERE module='core' AND number=56").fetchone():
-                return {"ok": False, "records": 0, "problem": "chain_table_missing"}
-            return nothing("not_migrated")
-        return homecare_output_chain.verify(db, checkpoint=checkpoint)
-    finally:
-        db.close()
-
-
 def main(argv=None) -> int:
     parser = JapaneseArgumentParser(prog="mcs_compliance.py", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -219,6 +222,21 @@ def main(argv=None) -> int:
                          help="ケアボードを --homecare-db で起動している場合の台帳の場所（省略時は data/homecare.db）")
     log.add_argument("--max-patients", type=int, default=20,
                      help="review: この人数を超えて閲覧した利用者に印を付ける")
+    reviews = sub.add_parser("log-review", help="閲覧記録と出力記録を点検したことを記録する・表示する")
+    actions = reviews.add_subparsers(dest="action", required=True)
+    done = actions.add_parser("record", help="両方の記録を前回の点検と照合し、結果と確認者を残す")
+    done.add_argument("--by", required=True, help="点検した責任者の氏名・役職（120文字まで）")
+    done.add_argument("--reason", required=True,
+                      help="点検の結果（印のある利用者の確認結果など、500文字まで）。患者の氏名や記録の内容は書かない")
+    done.add_argument("--days", type=int, default=31, help=f"点検した期間（日、1〜{log_review.MAX_DAYS}、既定31）")
+    done.add_argument("--restart", action="append", default=[], choices=log_review.LOGS,
+                      help="台帳の復元など、照合できない理由が分かっている記録を今の値から数え直す（理由は --reason に書く）")
+    done.add_argument("--homecare-db", type=Path,
+                      help="ケアボードを --homecare-db で起動している場合の台帳の場所（省略時は data/homecare.db）")
+    done.add_argument("--confirm-human", action="store_true", required=True)
+    done.add_argument("--command-id", help="同じ点検を再実行するときは、前回表示された command_id（UUID）を指定")
+    past = actions.add_parser("show", help="これまでの点検の記録を新しい順に表示する")
+    past.add_argument("--limit", type=int, default=12, help="表示する件数（既定12）")
     args = parser.parse_args(argv)
     data_dir = os.path.join(mcs_util.HOME, "data")
     try:
@@ -228,6 +246,8 @@ def main(argv=None) -> int:
             return 0
         if args.command == "acknowledge":
             return acknowledge(args)
+        if args.command == "log-review":
+            return record_review(args) if args.action == "record" else show_reviews(max(args.limit, 1))
         if args.command == "output-log":
             result = verify_outputs(mcs_util.HOME, checkpoint=_checkpoint(args.checkpoint),
                                     ledger=args.homecare_db)
