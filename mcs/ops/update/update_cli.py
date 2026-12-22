@@ -127,14 +127,13 @@ def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
         if not newer:
             offer = update_offer.build(current)
         elif _tag_fetched(tag, sha):
-            attempt = (state.get("attempts") or {}).get(tag)
             planned = plan(tag)
             if "reinstall" in planned:          # a plan that could not finish knows nothing about going back
                 planned["rollback"] = _rollback_reach(sha, planned.get("schema_bump"))
             offer = update_offer.build(
                 current, target={"tag": tag, "sha": sha},
                 plan=planned, versions=release_notes(tag, cur_tag),
-                rolled_back=update_reservation.returned_at(attempt) is not None)
+                rolled_back=update_reservation.went_back(state, tag))
         else:
             return                      # nothing verified to describe yet
         update_offer.write(os.path.dirname(STATE_PATH), offer)
@@ -276,11 +275,13 @@ def cmd_check() -> int:
                     state.pop("pending_notices")
             pendings, consumed = scan_pending_approvals(state)
             for cid, result in consumed:
+                approval = update_reservation.approved(LEDGER, cid) if result == "expired" else {}
+                undo = approval.get("cmd") == update_reservation.UNDO
+                if approval and not undo and approval.get("target_sha") == cur_sha:
+                    result = "already_applied"      # somebody applied this very version since the approval
                 _record_executed(state, cid, result)
                 if result == "expired":
-                    approval = update_reservation.approved(LEDGER, cid)
-                    _give_up(state, approval.get("tag"), "受け付けた時間内に開始できませんでした",
-                             undo=approval.get("cmd") == update_reservation.UNDO)
+                    _give_up(state, approval.get("tag"), "受け付けた時間内に開始できませんでした", undo=undo)
             picked = pendings[0] if pendings else None
             journal_store.save_state(STATE_PATH, state)
     finally:

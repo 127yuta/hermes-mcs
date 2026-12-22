@@ -93,6 +93,13 @@ def test_the_confirmed_approval_is_the_one_that_was_shown(screen):
     assert kinds.count("update_preview") == 1 and kinds.count(reservation.SCHEDULE) == 2
 
 
+def test_a_version_left_since_the_last_check_is_offered_with_its_warning(screen):
+    assert screen.ask("api/developer/update")[1]["offer"]["rolled_back"] is False
+    update_journal.save_state(str(screen.data / "update_state.json"), {
+        **update_journal.default_state(), "attempts": {"v1.6.0": {"result": "rolled_back", "at": 200.0}}})
+    assert screen.ask("api/developer/update")[1]["offer"]["rolled_back"] is True
+
+
 def test_a_changed_or_stale_confirmation_is_refused(screen):
     shown = screen.ask(PREVIEW, _plan(start="now"))[1]
     changed = {**shown, "payload": {**shown["payload"], "target_sha": "c" * 40}}

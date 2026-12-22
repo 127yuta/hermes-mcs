@@ -86,6 +86,8 @@ def _situation(handler) -> dict:
     reservation = update_reservation.read(server.live_ledger, state)
     storage, closed = _storage(server, data_dir), _closed(handler, state, reservation)
     pair = None if closed else update_reservation.undone_from(state)
+    if offer["state"] == "available":    # the saved check does not know of a rollback made after it
+        offer = {**offer, "rolled_back": offer["rolled_back"] or update_reservation.went_back(state, offer["target"]["tag"])}
     return {"offer": offer, "reservation": reservation, "storage": storage,
             "blocked": closed or _blocked(offer, storage), "undo": pair and _undo(server, data_dir, pair)}
 

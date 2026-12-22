@@ -223,6 +223,14 @@ def test_the_page_shows_a_member_only_what_concerns_everyone(data, monkeypatch):
     assert first["url"] == "https://github.com/yusuketakuma/hermes-mcs/releases/tag/v1.6.0"
 
 
+def test_a_version_left_since_the_last_check_is_offered_with_its_warning(data, monkeypatch):
+    _offer(data)
+    for attempts, warned in (({}, False), ({"v1.6.0": {"result": "failed", "at": NOW - 10, "returned_at": NOW - 40}}, True)):
+        _journal(data, attempts=attempts)
+        _status, seen = _read(data, {"staff_id": 1, "admin": 1}, monkeypatch)
+        assert [item["rolled_back"] for item in seen["items"] if item["kind"] == "available"] == [warned]
+
+
 def test_news_only_managers_see_takes_no_place_from_everyones(db, data, monkeypatch):
     admin, member, _other, _patient = _setup_tenant(db)
     many = local_chat_news.HISTORY + 2
