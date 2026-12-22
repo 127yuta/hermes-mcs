@@ -2,6 +2,8 @@
 from contextlib import closing
 import json
 import os
+import shutil
+import sqlite3
 import uuid
 
 import pytest
@@ -140,11 +142,28 @@ def test_more_records_outside_the_chain_than_last_time_are_reported(site):
 
     drop_links()
     assert _apply(site)["logs"]["output_log"]["baseline"] == {
-        "records": 0, "head": access_log.GENESIS, "unchained": 2}
+        "records": 0, "head": access_log.GENESIS, "unchained": 2, "ledger": str(homecare_store.default_path(site))}
     _outputs(site, 1)
     drop_links()
     entry = _apply(site)["logs"]["output_log"]
-    assert (entry["ok"], entry["problem"], entry["unchained"]) == (False, "unchained_increased", 3)
+    assert (entry["ok"], entry["problem"], entry["unchained"]) == (False, "unchained_changed", 3)
+    os.unlink(homecare_store.default_path(site))  # none of them was chained, but they were counted
+    assert _apply(site)["logs"]["output_log"]["problem"] == "unchained_changed"
+
+
+def test_reviews_before_and_after_the_chain_was_added_count_the_same_records(site):
+    _outputs(site, 2)
+    path = homecare_store.default_path(site)
+    with closing(sqlite3.connect(path)) as db:  # the ledger as an earlier version left it
+        db.execute("DROP TABLE output_event_chain")
+        db.execute("DELETE FROM schema_migrations WHERE module='core' AND number>=56")
+        db.commit()
+    before = _apply(site)["logs"]["output_log"]
+    assert before["ok"] and (before["state"], before["unchained"]) == ("not_migrated", 2)
+    with closing(homecare_store.connect(path, REGISTRY.modules)):
+        pass  # the update adds the chain
+    after = _apply(site)["logs"]["output_log"]
+    assert after["ok"] and after["compared"] and after["unchained"] == 2 and "state" not in after
 
 
 def test_a_log_that_cannot_be_read_is_recorded_as_failed(site):
@@ -160,8 +179,30 @@ def test_the_named_ledger_is_the_one_checked(site):
     named.parent.mkdir()
     _outputs(site, 3, path=named)
     assert _apply(site, homecare_db=str(named))["logs"]["output_log"]["records"] == 3
+    assert _apply(site, homecare_db=str(named))["ok"]
+    forgotten = _apply(site)["logs"]["output_log"]
+    assert (forgotten["ok"], forgotten["problem"]) == (False, "ledger_changed")
+    assert forgotten["baseline"]["ledger"] == str(named)
     missing = _apply(site, homecare_db=str(site / "absent.db"))["logs"]["output_log"]
     assert missing["problem"] == "ledger_not_found"
+
+
+def test_a_copy_of_the_ledger_does_not_pass_for_the_one_reviewed_before(site):
+    _outputs(site, 2)
+    _apply(site)
+    copy = site / "copy.db"
+    shutil.copy(homecare_store.default_path(site), copy)
+    entry = _apply(site, homecare_db=str(copy))["logs"]["output_log"]
+    assert (entry["ok"], entry["problem"], entry["ledger"]) == (False, "ledger_changed", str(copy))
+    moved = _apply(site, homecare_db=str(copy), restart=["output_log"])["logs"]["output_log"]
+    assert moved["ok"] and moved["restarted"]["problem"] == "ledger_changed"
+
+
+def test_a_linked_data_directory_still_finds_the_ledger(site):
+    _outputs(site, 2)
+    os.rename(site / "data", site / "volume")
+    os.symlink(site / "volume", site / "data")
+    assert _apply(site)["logs"]["output_log"]["records"] == 2
 
 
 def test_the_same_command_id_returns_the_stored_review(site):
@@ -211,3 +252,9 @@ def test_nothing_is_recorded_without_the_ledger_or_the_confirmation(tmp_path, mo
     assert "保存記録" in out and "外部AI" not in out
     with pytest.raises(SystemExit):
         mcs_compliance.main(["log-review", "record", "--by", "合成", "--reason", "点検"])
+
+
+def test_chat_operations_cannot_record_a_review():
+    from adapters.common import human_commands
+    assert log_review.CMD not in human_commands._PROJECTLESS_OPS
+    assert log_review.CMD.removeprefix("ops.") not in human_commands.CONTROL_FIELDS
