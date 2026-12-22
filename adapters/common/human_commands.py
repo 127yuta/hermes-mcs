@@ -67,7 +67,7 @@ CONTROL_FIELDS = {
         "level", "reason", "review_after_days"},
 }
 # Lifecycle ops are system-wide — they carry no project_id and get the
-# user/chat allowlist only (project check would always deny them).
+# user/chat allowlist and developer check (project check would always deny them).
 _PROJECTLESS_OPS = frozenset({"ops.update_apply", "ops.update_rollback",
                               "ops.restore_approve"})
 # Project ops whose payload names a stored record (signal, extraction,
@@ -375,11 +375,12 @@ def _preview(identity: dict[str, str | None], operation: str,
 
 
 def _developer_refusal(command: str, identity: dict[str, str | None]) -> str | None:
-    """The denial for anyone but a registered developer. It names the asker's own ID so that the
-    person at the Mac can register exactly that one (``mcs update developers add --chat``)."""
-    import mcs_util
+    """Only a confirmed non-member needs their ID for registration on the Mac.
+    If the list is unreadable, refuse without suggesting another registration."""
     import update_developers
-    error = update_developers.refusal({"cmd": command, "actor": actor(identity)}, mcs_util.load_config())
+    error = update_developers.refusal({"cmd": command, "actor": actor(identity)}, update_developers.approval_config())
+    if error == update_developers.UNVERIFIED:
+        return deny(error)
     return encode_reply({"ok": False, "error": error, "actor": actor(identity)}) if error else None
 
 
@@ -405,7 +406,7 @@ def build_control_preview(data: dict, settings: dict[str, Any],
             return deny(error or "invalid_command")
         return _preview(identity, "control", payload)
     if f"ops.{action}" in _PROJECTLESS_OPS:
-        # Projectless lifecycle ops — user/chat allowlist only; no view
+        # Projectless lifecycle ops — user/chat allowlist and developer check; no view
         # needed (there is no project scope to resolve against).
         error = authorize_system(settings, identity)
         if error:

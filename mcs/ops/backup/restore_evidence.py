@@ -30,7 +30,7 @@ class RestoreEvidenceError(Exception):
 
 
 class RestoreApproverUnverified(RestoreEvidenceError):
-    """A matching receipt may still be valid. Keep the hold and retry the check."""
+    """A queued or recorded approval may still be valid. Keep it for another check."""
 
 
 _STORED_TABLES = ("messages", "attachments")

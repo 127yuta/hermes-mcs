@@ -51,17 +51,20 @@ def restore(tmp_path, monkeypatch):
 
     save()
 
+    def request(actor=DEV, **fields):
+        return {"version": 1, "cmd": "ops.restore_approve", "command_id": str(uuid.uuid4()), "actor": actor,
+                "human_confirmed": True, "project_id": None, "reason": "synthetic",
+                **{k: report[k] for k in ("report_id", "backup_sha256", "backup_schema")}, **fields}
+
     def approve(actor=DEV, **fields):
-        req = {"version": 1, "cmd": "ops.restore_approve", "command_id": str(uuid.uuid4()), "actor": actor,
-               "human_confirmed": True, "project_id": None, "reason": "synthetic",
-               **{k: report[k] for k in ("report_id", "backup_sha256", "backup_schema")}, **fields}
+        req = request(actor, **fields)
         with closing(sqlite3.connect(live)) as db:
             db.row_factory = sqlite3.Row
             receipt = mcs_requests.apply_command(SimpleNamespace(db=db), req)
         assert receipt["outcome"] == "applied"
         return receipt
 
-    return SimpleNamespace(approve=approve, developers=developers, report=report, live=live, backup=str(backup),
+    return SimpleNamespace(request=request, approve=approve, developers=developers, report=report, live=live, backup=str(backup),
                            scan=lambda: restore_evidence.find_restore_consent(report, live_path=str(live)),
                            watchdog=watchdog.mcs_recovery_database, save=save, config=config, cfg=cfg)
 
@@ -114,6 +117,45 @@ def test_unreadable_registration_keeps_the_receipt_and_the_hold(restore, monkeyp
     restore.developers[0].pop("staff_id", None)
     restore.save()
     assert restore.scan() == restore.watchdog._consent_for(restore.report) == receipt["command_id"]
+
+
+@pytest.mark.parametrize("problem", ["settings", "providers"])
+def test_unverified_chat_command_does_not_block_a_later_terminal_consent(restore, monkeypatch, problem):
+    def unreadable():
+        if problem == "providers":
+            raise mcs_util.ProviderSettingsUnreadable("synthetic")
+        return mcs_util.UnreadableConfig()
+
+    data = restore.live.parent
+    inbox = data / "cmd"
+    inbox.mkdir(mode=0o700)
+    notify_spool.mark_restored(str(data), backup_path=restore.backup, phase="awaiting_consent")
+    chat = restore.request()
+    terminal = restore.request("synthetic operator", origin="terminal")
+    mcs_requests.enqueue(chat, str(inbox))
+    mcs_requests.enqueue(terminal, str(inbox))
+    spawned = []
+    monkeypatch.setattr(update_launch, "spawn_detached", lambda **_kw: spawned.append(True))
+    with closing(sqlite3.connect(restore.live)) as db:
+        db.row_factory = sqlite3.Row
+        ledger = SimpleNamespace(db=db)
+        with monkeypatch.context() as patch:
+            patch.setattr(mcs_util, "load_config_marked", unreadable)
+            patch.setattr(mcs_util, "load_config", unreadable if problem == "providers" else lambda: {})
+            result = {"errors": []}
+            run_command_modes.command_drain.drain_commands(ledger, result, str(inbox))
+            assert not db.in_transaction and result["errors"] == ["developer_unverified"]
+            assert result["command_commands"] == 1 and spawned == [True]
+            assert [mcs_requests.read_command(path) for path in inbox.glob("*.json")] == [chat]
+            assert [r[0] for r in db.execute("SELECT command_id FROM command_receipts")] == [terminal["command_id"]]
+            assert restore.scan() == terminal["command_id"]
+        # The earlier approval has no receipt. Recheck it against the current registration.
+        restore.developers.clear()
+        result = {"errors": []}
+        run_command_modes.command_drain.drain_commands(ledger, result, str(inbox))
+        assert result["errors"] == ["cmd_invalid: developer_not_registered"]
+        assert not list(inbox.glob("*.json")) and spawned == [True]
+        assert restore.scan() == terminal["command_id"]
 
 
 def test_the_consent_tick_does_not_respawn_on_unverified_consent(restore, monkeypatch):
@@ -236,6 +278,7 @@ def test_terminal_consent_and_post_swap_recovery_need_no_registration(restore, m
 
     with monkeypatch.context() as patch:
         patch.setattr(mcs_util, "load_config", unavailable)
+        patch.setattr(mcs_util, "load_config_marked", unavailable)
         terminal = restore.approve("synthetic operator", origin="terminal")
     assert terminal["origin"] == "terminal"
     restore.approve()  # A more recent but unverifiable chat approval cannot mask the terminal.

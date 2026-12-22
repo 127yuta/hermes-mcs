@@ -12,6 +12,8 @@ import mcs_requests
 from job_ops import _valid_history_payload
 from mcs_requests import QUEUED_REQUEST_RE
 from mcs_util import HOME, loads_dict, payload_hash, positive, valid_uuid
+from restore_evidence import RestoreApproverUnverified
+from update_developers import UNVERIFIED
 
 CMD_DIR = os.path.join(HOME, "data", "cmd")
 CMD_TORN_S = 3600
@@ -151,6 +153,14 @@ def drain_commands(ledger, result, cmd_dir: str = CMD_DIR, *, consent_only=False
                     receipt = notify_card_resolve.apply_card_resolve(ledger, req)
                 else:
                     receipt = mcs_requests.apply_command(ledger, req)
+            except RestoreApproverUnverified:
+                # No receipt: keep this approval queued. A separate terminal
+                # consent can still be checked against the same loss report.
+                if ledger.db.in_transaction:
+                    raise
+                if UNVERIFIED not in result["errors"]:
+                    result["errors"].append(UNVERIFIED)
+                continue
             except mcs_requests.AliasCommitUnknown:
                 # Keep the command for receipt-first reconciliation; other
                 # commands can run only if the database has closed its TX.

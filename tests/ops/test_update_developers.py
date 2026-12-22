@@ -55,6 +55,7 @@ def intake(tmp_path, monkeypatch):
 
     def apply(req, cfg):
         monkeypatch.setattr(mcs_util, "load_config", lambda *_a: cfg)
+        monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: cfg)
         db = Ledger(str(tmp_path / "ledger.db"))
         try:
             return mcs_requests.apply_command(db, req)

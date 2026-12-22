@@ -123,8 +123,6 @@ def approval_refusal(receipt, cfg, approved_at) -> str | None:
             return None
         if origin != DEVELOPER or type(approved_at) not in (int, float) or not 0 <= approved_at < 1e12:
             return NOT_REGISTERED
-    if receipt.get("cmd") in GATED_COMMANDS and isinstance(cfg, mcs_util.UnreadableConfig):
-        return UNVERIFIED
     try:
         refused = refusal(receipt, cfg, login_of=_read_login)
     except (OSError, sqlite3.Error, ValueError):
@@ -146,6 +144,8 @@ def refusal(req, cfg, **reading) -> str | None:
     actor = req.get("actor")
     if terminal_restore(req):
         return None
+    if isinstance(cfg, mcs_util.UnreadableConfig):
+        return UNVERIFIED
     return None if registration(cfg, actor, **reading) else NOT_REGISTERED
 
 

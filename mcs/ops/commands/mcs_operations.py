@@ -17,7 +17,6 @@ import stat
 import tempfile
 import time
 
-import mcs_util
 import update_developers
 from mcs_util import valid_text
 from mcs_util import canonical, payload_hash
@@ -1003,7 +1002,10 @@ def _apply_restore_op_tx(db, req, current) -> tuple[str | None, dict]:
     job_ops spawn the updater so a held rollback converges at once."""
     terminal = update_developers.terminal_restore(req)
     if not terminal:
-        refused = update_developers.refusal(req, mcs_util.load_config())
+        refused = update_developers.refusal(req, update_developers.approval_config())
+        if refused == update_developers.UNVERIFIED:
+            from restore_evidence import RestoreApproverUnverified
+            raise RestoreApproverUnverified(refused)
         if refused:
             return refused, {}
     extra = {"cmd": req["cmd"], "scheduled": True,

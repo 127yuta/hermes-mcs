@@ -12,7 +12,7 @@ ASKER = _context(user_id=USER)
 
 
 def _actor(handler, monkeypatch):
-    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: {})
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: {})
     denied = _call(handler, APPLY, ASKER)
     assert denied["ok"] is False and denied["error"] == "developer_not_registered"
     return denied["actor"]
@@ -21,11 +21,11 @@ def _actor(handler, monkeypatch):
 def test_the_denial_names_the_id_to_register_and_registering_it_opens_the_preview(tmp_path, monkeypatch):
     handler = _handler(tmp_path, USER)
     actor = _actor(handler, monkeypatch)
-    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: {"update": {"developers": [{"actor": actor}]}})
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: {"update": {"developers": [{"actor": actor}]}})
     preview = _call(handler, APPLY, ASKER)
     assert preview["ok"] is True and preview["payload"]["actor"] == actor
     # removed between the preview and the confirmation
-    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: {})
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: {})
     denied = _call(handler, {"op": "control", "phase": "confirm", "payload": preview["payload"],
                              "payload_hash": preview["payload_hash"], "origin": preview["origin"]}, ASKER)
     assert denied["error"] == "developer_not_registered" and not list((tmp_path / "cmd").iterdir())
@@ -39,11 +39,29 @@ def test_a_handmade_terminal_restore_approval_is_refused(tmp_path, monkeypatch):
                "actor": actor, "human_confirmed": True, "project_id": None, "report_id": "a" * 64,
                "backup_sha256": "b" * 64, "backup_schema": 1, "reason": "x", "origin": "terminal"}
     assert mcs_requests.validate(payload) is None
-    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: {"update": {"developers": [{"actor": actor}]}})
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: {"update": {"developers": [{"actor": actor}]}})
     origin = _call(handler, APPLY, ASKER)["origin"]
-    monkeypatch.setattr(mcs_util, "load_config", lambda *_a: {})
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: {})
     denied = json.loads(handler(json.dumps({
         "op": "control", "phase": "confirm", "payload": payload, "origin": origin,
         "payload_hash": mcs_requests.payload_hash({"payload": payload, "origin": origin})}),
         command_context=ASKER))
     assert denied["error"] == "developer_not_registered" and not list((tmp_path / "cmd").iterdir())
+
+
+def test_an_unreadable_registration_is_distinct_from_refusing_an_unknown_actor(tmp_path, monkeypatch):
+    handler = _handler(tmp_path, USER)
+    actor = _actor(handler, monkeypatch)
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda: {"update": {"developers": [{"actor": actor}]}})
+    preview = _call(handler, APPLY, ASKER)
+
+    def unavailable():
+        raise mcs_util.ProviderSettingsUnreadable("synthetic")
+
+    for reader in (mcs_util.UnreadableConfig, unavailable):
+        monkeypatch.setattr(mcs_util, "load_config_marked", reader)
+        assert _call(handler, APPLY, ASKER) == {"ok": False, "error": "developer_unverified"}
+        denied = _call(handler, {"op": "control", "phase": "confirm", "payload": preview["payload"],
+                                 "payload_hash": preview["payload_hash"], "origin": preview["origin"]}, ASKER)
+        assert denied == {"ok": False, "error": "developer_unverified"}
+    assert not list((tmp_path / "cmd").iterdir())
