@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "モデル比較の画面のスクリプトの依存を一方向に整理",
+  "summary": "ケアボードの「ローカルAI」と「システムの状態」の表示・文言・操作と、モデルの比較・切替・復旧の動作は変わりません。モデル比較の画面が、呼び出し元の画面のスクリプトを参照しないように内部を整理しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "model_runs.js は、稼働状況のパネルの読み込み・理由の文言・送信時のトークンを、開くときの引数で受け取る。トークンはこれまでどおり送信する時点の値を使う。",
+    "2つの画面からの呼び出しを office_status.js の1か所にまとめ、model_runs.js と homecare.js、model_runs.js と office_status.js の相互依存をなくした。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/model_runs.js",
+    "mcs/views/local_chat/office_status.js",
+    "mcs/views/local_chat/homecare.js",
+    "ci/local_chat_scripts.json"
+  ]
+}

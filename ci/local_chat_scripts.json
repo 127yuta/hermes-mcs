@@ -2013,6 +2013,7 @@
     "observedCount",
     "previousClosings",
     "showClosingHistory",
+    "showModelPanels",
     "showOfficeSystem",
     "stampSystemStatus",
     "systemDetails",
@@ -2121,13 +2122,6 @@
     ],
     "app.js": [
      "api"
-    ],
-    "office_status.js": [
-     "LOCAL_AI_REASONS",
-     "loadModelPanel"
-    ],
-    "homecare.js": [
-     "hc"
     ]
    },
    "needs_at_load": {}
@@ -3229,10 +3223,8 @@
     ],
     "office_status.js": [
      "showClosingHistory",
+     "showModelPanels",
      "showOfficeSystem"
-    ],
-    "model_runs.js": [
-     "mountLocalAI"
     ],
     "settings.js": [
      "showOfficeSettings"

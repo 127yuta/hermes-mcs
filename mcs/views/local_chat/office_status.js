@@ -263,7 +263,7 @@ async function showOfficeSystem() {
       const models = el("div"), news = el("section", null, "card system-news", {id: "system-news", tabindex: "-1"});
       hcMain(officePage("system", news, ...systemDetails(data), models));
       news.newsShown = loadSystemNews(news, current);
-      if (localAIAllowed()) mountLocalAI(models, current);
+      if (localAIAllowed()) showModelPanels(models, current);
     }
   } catch {if (current()) officeReadProblem("system");}
 }
@@ -286,6 +286,10 @@ const LOCAL_AI_REASONS = {
   llm_start_failed: "モデルの起動を確認できません。時間を置いて、もう一度復旧してください。",
   llm_record_invalid: "復旧の記録を読み書きできません。Macの空き容量と ~/.mcs-llm-switch の内容を確認してください。",
 };
+// The comparison and the model panel, for both office screens that show them. The token is read when a request is sent.
+function showModelPanels(host, current) {
+  return mountLocalAI(host, current, {loadPanel: loadModelPanel, reasons: LOCAL_AI_REASONS, csrf: () => hc.csrf});
+}
 const modelPanelRequests = new WeakMap();
 
 async function loadModelPanel(panel, current) {

@@ -462,7 +462,7 @@ async function showLocalAI() {
   shell.heading("ローカルAI", "稼働状況・モデルの切替と比較");
   const models = el("div");
   hcMain(officePage("local-ai", models));
-  await mountLocalAI(models, current);
+  await showModelPanels(models, current);
 }
 
 function officeSection(key) {

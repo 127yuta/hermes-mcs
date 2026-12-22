@@ -38,11 +38,14 @@ const RESULT = {run: "1-run", recorded: 1800000000, models: [measured(ORIGIN, 0,
     summary: {decision: "review", reason: "candidate_review_pending", positions: [], pending: [2]}}};
 const DONE = {phase: "finished", outcome: "completed", restored: true, published: "result", history: "saved"};
 
+// residentSession() signs in with the token "synthetic"; every screen starts with it.
+const renewToken = () => vm.runInContext('hc.csrf = "renewed"', sandbox);
+
 // One open screen. ``server`` is what the next requests are answered with; every sent body is kept.
 async function screen(check, state = idle()) {
   const prior = {api: sandbox.api, fetch: sandbox.fetch, panel: sandbox.loadModelPanel}, active = document.activeElement;
   const server = {state, found: {candidates: [ORIGIN, B], baseline_reason: null, definitions_broken: false, outdated: [], unchecked: []},
-    plan, answer: () => reply({ok: true}, true, 202), posted: [], panels: 0};
+    plan, answer: () => reply({ok: true}, true, 202), posted: [], tokens: [], panels: 0};
   residentSession();
   sandbox.api = async path => {
     assert.equal(path, "ops/model.runs");
@@ -52,6 +55,7 @@ async function screen(check, state = idle()) {
   sandbox.fetch = async (url, options) => {
     const body = JSON.parse(options.body);
     server.posted.push([url, body]);
+    server.tokens.push(options.headers["X-MCS-CSRF"]);
     if (server.wait) await server.wait;
     if (body.action === "inspect") {
       if (server.found instanceof Error) throw server.found;
@@ -65,7 +69,7 @@ async function screen(check, state = idle()) {
     page.host = new Element("div");
     document.activeElement = null;
     timers.splice(0);
-    await vm.runInContext("mountLocalAI", sandbox)(page.host, () => page.current);
+    await vm.runInContext("showModelPanels", sandbox)(page.host, () => page.current);
     await settle();
   };
   try {
@@ -79,6 +83,7 @@ async function screen(check, state = idle()) {
     timers.splice(0);
     Object.assign(sandbox, {api: prior.api, fetch: prior.fetch, loadModelPanel: prior.panel});
     document.activeElement = active;
+    vm.runInContext('hc.csrf = "synthetic"', sandbox);
   }
 }
 
@@ -97,7 +102,9 @@ const checkChooseConfirmFollowRead = () => screen(async ({server, page, open, te
   assert.equal(find(page.host, node => node.dataset?.candidate === B.candidate).checked, true, "an unchanged choice is kept");
   choose(NEW.candidate);
   assert.equal(sent("start").length + sent("plan").length, 0, "choosing starts nothing");
+  renewToken();
   await press("内容を確認する");
+  assert.deepEqual([server.tokens[0], server.tokens.at(-1)], ["synthetic", "renewed"], "the token is read when a request is sent");
   assert.deepEqual(sent("plan"), [{action: "plan", candidates: [B.candidate, NEW.candidate]}]);
   assert.equal(document.activeElement.textContent, "内容を確認する");
   assert.equal(document.activeElement.tagName, "h4");
@@ -288,8 +295,10 @@ const checkStopWhileReleasing = () => screen(async ({server, page, text, sent}) 
   assert.equal(button(page.host, "元のモデルに復旧"), null, "a change of model is not a failed way back");
   server.answer = () => {server.state = running({phase: "switching", transition: "releasing", cancel_requested: true}); return reply({ok: true}, true, 202);};
   const stop = button(page.host, "中止して元のモデルに戻す");
+  renewToken();
   stop.click(); stop.click();
   await settle();
+  assert.deepEqual(server.tokens, ["renewed"]);
   stop.click();
   await settle();
   assert.deepEqual(sent("cancel"), [{action: "cancel", run: "1-run"}]);
@@ -303,8 +312,10 @@ const checkStopWhileReleasing = () => screen(async ({server, page, text, sent}) 
 const checkRecoveryAgain = () => screen(async ({server, page, text, press, heading}) => {
   assert.equal(heading().textContent, "元のモデルへの復旧が必要です");
   assert.equal(button(page.host, "比較を開始"), null);
+  renewToken();
   await press("元のモデルに復旧");
   assert.deepEqual(server.posted, [["api/ops/model.switch", {target: "recover", confirm: true}]]);
+  assert.deepEqual(server.tokens, ["renewed"]);
   server.state = {...server.state, state: "recovering"};
   await runTimers();
   assert.equal(heading().textContent, "元のモデルに復旧しています");
