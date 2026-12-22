@@ -1,5 +1,4 @@
 """What a comparison concludes: same conditions, then quality, then the time on the same input (#1328)."""
-import copy
 from dataclasses import replace
 import importlib.util
 import json
@@ -594,11 +593,8 @@ def test_answers_of_an_earlier_scoring_are_kept_and_not_published(mac, engine, c
 
 
 def test_a_real_measurement_meets_the_conditions_and_is_ranked(mac, engine, command, monkeypatch):
-    suite = kit.absolute.load_suite()
-    rules = copy.deepcopy(suite.rules)
-    for gate in rules["tasks"].values():
-        gate["min_cases"] = 1
-    monkeypatch.setattr(kit.absolute, "load_suite", lambda: replace(suite, rules=rules))
+    suite = runs.judgeable(kit.absolute.load_suite())
+    monkeypatch.setattr(kit.absolute, "load_suite", lambda: suite)
     (case,) = suite.cases.values()
     engine.answer = json.dumps(kit.answer(case), ensure_ascii=False)
     engine.before = lambda count: setattr(engine, "seconds", 1 if engine.model == "Model-A" else 2)

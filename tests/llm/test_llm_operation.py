@@ -27,9 +27,16 @@ from fake_launchd import FakeMac
 from release_apply_checks import ReleaseApplyError, _verify_inherited_lock
 
 REPO = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("compare_under_test", REPO / "scripts/evaluation/compare_local_backends.py")
-bench = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(bench)
+
+
+def _script(name):
+    spec = importlib.util.spec_from_file_location(name + "_under_test", REPO / f"scripts/evaluation/{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+bench, ordinary = _script("compare_local_backends"), _script("local_backend_requests")
 
 # One contender: waits for the starting signal, tries, tells the outcome and keeps what it won until released.
 CONTENDER = r'''
@@ -333,20 +340,26 @@ def test_recovery_starts_beside_a_running_ocr_turn(host, tmp_path, monkeypatch, 
     os.close(acquire_run_lock(path))
 
 
-@pytest.mark.parametrize("held_back", [False, True])
-def test_held_back_messages_are_read_once_in_their_order(host, tmp_path, monkeypatch, held_back):
-    """The same three messages with and without a comparison in between: none is lost, repeated or failed."""
+def _answering(monkeypatch, bodies):
+    """The ordinary extraction with a model that answers from memory: which of the bodies each request held."""
     sent = []
 
     def answer(_endpoint, _method, body, _timeout, _deadline=None):
         text = json.dumps(body, ensure_ascii=False)
-        sent.append([mid for mid in (1, 2, 3) if f"合成の本文{mid}番" in text])
+        sent.append([number for number, body in enumerate(bodies, 1) if body in text])
         reply = {"message": {"content": '{"symptoms": []}'}, "finish_reason": "stop"}
         return 200, {}, json.dumps({"choices": [reply]}).encode()
     for module in (extract_llm, extract_llm_errors, extract_llm_provider):
         monkeypatch.setattr(module, "_opener_request", answer)
     for module in (extract_llm, extract_llm_provider, extract_llm_runner):
         monkeypatch.setattr(module, "_probe_format", lambda **_kwargs: "plain")
+    return sent
+
+
+@pytest.mark.parametrize("held_back", [False, True])
+def test_held_back_messages_are_read_once_in_their_order(host, tmp_path, monkeypatch, held_back):
+    """The same three messages with and without a comparison in between: none is lost, repeated or failed."""
+    sent = _answering(monkeypatch, [f"合成の本文{mid}番" for mid in (1, 2, 3)])
     ledger = _ledger(tmp_path)
     try:
         ledger.ensure_patient(1)
@@ -367,6 +380,25 @@ def test_held_back_messages_are_read_once_in_their_order(host, tmp_path, monkeyp
         assert drain() == (0, 0, 0) and len(sent) == 3
     finally:
         ledger.close()
+
+
+def test_the_acceptance_requests_are_held_back_and_then_finished_once(host, tmp_path, monkeypatch, capsys):
+    """The command of docs/development/STRATA_ACCEPTANCE.md. It opens no ledger but its own."""
+    sent, folder = _answering(monkeypatch, ordinary.POSTS), tmp_path / "requests"
+
+    def command(path):
+        monkeypatch.setattr(sys, "argv", ["command", str(path)])
+        ordinary.main()
+        return tuple(json.loads(capsys.readouterr().out)[name] for name in ("done", "deferred", "failed", "saved"))
+    (host / "restore.json").write_text("{}")
+    assert command(folder) == (0, 3, 0, 0) and sent == []
+    (host / "restore.json").unlink()
+    assert command(folder) == (3, 0, 0, 3) and sorted(sent) == [[1], [2], [3]]
+    assert command(folder) == (0, 0, 0, 3) and len(sent) == 3
+    (tmp_path / "other").mkdir()
+    with pytest.raises(SystemExit, match="FileExistsError"):
+        command(tmp_path / "other")
+    assert not list((tmp_path / "other").iterdir())
 
 
 def test_requests_wait_while_a_comparison_owns_the_model(host):

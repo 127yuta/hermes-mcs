@@ -494,3 +494,117 @@ python3 scripts/evaluation/compare_local_backends.py series --publish 実行名
 | `llm_run_scoring_changed` | 測定した後に採点の版か測定の条件が変わり、結果を判定できない。新しい計画を作って測り直す |
 | `llm_run_history_failed` | 結果は保存したが、履歴に追加できなかった。`--publish` でやり直す |
 | `llm_run_not_started` | まだ実行していない計画なので、保存する結果がない |
+
+## 比較の準備から登録解除まで
+
+比較は既定で無効です。次の順に進めます。モデルの取得と、ファイルの配置・削除は管理者が行います。画面やコマンドは、モデルを自動で取得・削除・採用しません。
+
+`~/.mcs-llm-switch`（権限700）と `profile.json` がまだない Mac では、先に「一度だけ準備」に従って作ります。手順2の `fingerprint` は `profile.json` を読むので、`label`・`qwen`・`strata` はそれより前に書いておきます。`candidates.json` に登録したモデルだけを比べるなら、`inkling`・`config`・`weights`・`draft` は要りません。その場合、`list` には `inkling` が `unsupported` として残りますが、ほかの候補の比較には影響しません。
+
+1. 候補の重み・設定・補助ファイルを、この Mac の決まった場所に置く。
+2. `llm_candidates.py fingerprint` を1回実行し、表示された `engine_builds` の値を控える。`profile_unreadable` と表示されて終わったら、`profile.json` の有無と JSON の書き方を直す。`engine_builds` が空なら、`strata` のパスを直す。控えた値を使って `candidates.json` に登録する（書き方は「登録の例」）。
+3. 登録した後にもう一度 `llm_candidates.py fingerprint` を実行して候補の識別情報を計算し、`list` で `ready` になったことを確かめる。計算していないと、比較中にファイルを置き直したときに照合できず、`recover` で元のモデルに戻せない。
+4. `profile.json` の `web_switch` と `web_benchmark` を `true` にする。
+5. 長く止めてよい時間帯に比較する。通常のAI処理と添付ファイルの読み取りは、比較を始めてから元のモデルに戻るまで保留になる。上限は戻す時間を含めて6時間。朝の更新予約と重なると、更新は失敗として終わる。
+6. 途中でやめるときは中止する（「途中で終わる条件」）。元のモデルに戻るまで待つ。
+7. 終わったら、`~/.mcs-llm-switch/restore.json` が残っていないことを確かめる。残っていれば「比較が途中で止まったとき」の手順で復旧する。
+8. 使わなくなった候補は `candidates.json` からその1件を消す。以前の結果には、当時の表示名と識別子が残る。モデルのファイルは消えない。
+9. 比較を続けないなら、`web_switch` と `web_benchmark` を `false` に戻す。
+
+ファイルを差し替えた候補は `recheck` になります。`fingerprint` をもう一度実行すると別の候補として扱われるので、測り直してください。以前の結果は「要再評価」になります。
+
+### 登録の例
+
+どれも架空の名前です。`engine_builds` には、`fingerprint` が表示した値を書きます。実際の登録では、起動を確かめた設定とファイルの組合せだけを書いてください。
+
+必須の項目だけの最小の形です。draft を使わないモデルもこの形で登録します。`draft` の欄は要りません。
+
+```json
+{
+  "id": "example-min",
+  "name": "例のモデル",
+  "model": "Example-Model",
+  "launch": "strata-serve-v1",
+  "engine_builds": ["fingerprint が表示した値"],
+  "config": "/Volumes/Models/example-min.json",
+  "weights": ["/Volumes/Models/example-min.strata"],
+  "context": 16384
+}
+```
+
+同じ名前で量子化だけが違う2つを比べるときは、`id`・`config`・`weights` を分けます。`config` は、それぞれの重みを指すファイルを1つずつ用意します。
+
+```json
+{
+  "version": 1,
+  "candidates": [
+    {"id": "example-sq4", "name": "例のモデル SQ-4", "model": "Example-Model", "quantization": "SQ-4",
+     "launch": "strata-serve-v1", "engine_builds": ["fingerprint が表示した値"], "context": 16384,
+     "config": "/Volumes/Models/example-sq4.json", "weights": ["/Volumes/Models/example-sq4.strata"]},
+    {"id": "example-sq8", "name": "例のモデル SQ-8", "model": "Example-Model", "quantization": "SQ-8",
+     "launch": "strata-serve-v1", "engine_builds": ["fingerprint が表示した値"], "context": 16384,
+     "config": "/Volumes/Models/example-sq8.json", "weights": ["/Volumes/Models/example-sq8.strata"]}
+  ]
+}
+```
+
+分割した重みと補助ファイルがある形は、「比較する候補の登録と識別」の例を参照してください。draft を使うモデルでは `aux` に `{"role": "draft", "path": "…", "required": true}` を加えます。
+
+### 登録だけで足せる範囲
+
+登録だけで足せるのは、`strata serve` で起動し、`127.0.0.1:8080` で `/v1/models`・`/slots`・OpenAI 互換の chat completions に応答し、文脈長が16,384以上のモデルです。名前・量子化・分割数・補助ファイルの種類が新しくても、プログラム・画面・採点の変更は要りません。
+
+起動方法や応答の形が違うモデルは登録しても使えません。`list` が `unsupported` と理由を表示し、ほかの候補はそのまま使えます。
+
+| 理由 | することと必要な変更 |
+|---|---|
+| `launch_unsupported` | この版が知らない起動方法。`llm_candidates.py` に起動方法を追加し、起動・停止・照合の試験を加える |
+| `definition_fields`、`capability_unknown` | この版が知らない項目か値。登録を直す。新しい能力を扱うなら、登録の検査と測定側の照合の両方を変え、試験を加える |
+| `definition_invalid` | 項目の値の形が違う。`engine_builds` に例の文字列が残っている場合も当たる。`fingerprint` が表示した値に書き換え、もう一度 `fingerprint` を実行する |
+| `engine_unverified` | Strata が登録時と違う。起動を確かめてから `engine_builds` を書き換える |
+| `context_too_small` | 文脈長が16,384に足りない。設定を変えるか、別のモデルを使う |
+| `config_undeclared_file` | 設定が、登録していないファイルを読む。`aux` に加える |
+
+応答の形が違うエンジンを足すときは、送信側（`llm_switch.py` の `wire`）と、値を読む側（`local_backend_run.py` の `answer`）も変わります。
+
+## 旧版へ戻す前の確認
+
+比較の途中や、復旧が終わっていない状態で旧版へ戻さないでください。`mcs update rollback` は、比較中か次の記録が残っている間は始まりません。手で別の版を取り出す場合は、この確認が働かないので、先に次のことを確かめます。
+
+1. 比較が動いていない。動いていれば中止し、元のモデルに戻るまで待つ。
+2. `~/.mcs-llm-switch/restore.json` がない。あれば、いまの版で `recover` を実行する。v1.5.1 以前の版は、この版の比較が残した記録を処理できず、通常のAI処理は保留のままになる。
+3. `~/.mcs-llm-switch/pending` がない。あれば `llm_switch.py qwen` を実行する。
+4. Qwen が動いている。`llm_switch.py status` の `job` に LaunchAgent の plist が表示されることを確かめる。`inkling.plist` なら `llm_switch.py qwen` を実行する。番号だけの plist は比較先のモデルなので、`recover` で元のモデルに戻してから、もう一度確かめる。
+
+比較は `profile.json`・選択中のモデル・`inkling.plist`・LaunchAgent を書き換えません。旧版は `candidates.json` と `runs/` を読まないので、消さなくて構いません。もう一度この版に更新すると、登録と以前の結果を使えます。その間に現行のモデルを変えていれば、以前の結果は「要再評価」になります。
+
+毎日4時にAIサーバーを再起動するスクリプトは、導入時に別のフォルダーへ書き出したものが動きます。比較中に再起動を見送るのは、この版から書き出したスクリプトだけです。更新では自動で書き出し直します。`mcs_setup.py check` が定期処理の差分を表示したときは、比較の前に `mcs_setup.py services` で書き出し直してください。旧版へ戻した後は見送りが働かないので、旧版の比較は4時台を避けてください。
+
+## 切替の証跡を取る
+
+実機での受入など、同時に読み込んだモデルが1つだったことを比較とは別に確かめたいときに使います。普段の比較では要りません。
+
+比較を始めると `run: 実行名` が表示されます。最初のモデルを測っている間に、別のターミナルで次を実行します。
+
+```sh
+python3 scripts/evaluation/local_backend_evidence.py watch 実行名
+```
+
+復旧の記録とプロセスの一覧を1秒おきに読み、切替の段階とAIサーバーの数を `runs/実行名/transitions.json` に残します。モデルやサービスには触れません。元のモデルに戻ると終わります。比較が途中で止まったときは、`recover` が終わるまで動かしておきます。終わった実行でもう一度 `watch` を実行しても、保存した記録は変わりません。
+
+結果が保存された後に、匿名の証跡を書き出します。
+
+```sh
+python3 scripts/evaluation/local_backend_evidence.py export 実行名 > evidence.json
+```
+
+| 項目 | 意味 |
+|---|---|
+| `watch.one_at_a_time` | `true` は、全体を見張り、AIサーバーが常に1つ以下だった。`false` は2つ以上を見つけた。`null` は、途中から見張った、読めない回があった、5秒を超えて間が空いたなどで判断できない |
+| `watch.held_seconds` | 通常のAI処理を保留した秒数。復旧の記録を作った時刻から、記録が消えたと分かった時刻まで。`watch` を途中で止めて後から再開すると、実際より長くなることがある |
+| `transitions[].seconds` | 停止を始めたと分かった時点から、前のプロセスがなくなる（`processes_gone`）、解放を確かめて次を起動する（`released`）、準備ができる（`ready`）までの秒数。1秒おきに読むので、1秒ほどの誤差がある |
+| `models[]` | `position` 0 が現行、続きは測った順。モデル名と量子化、件数・時間・メモリ・判定 |
+
+数えるのは、比較するモデルと同じ実行ファイルで動くプロセス群です。別のアプリのサーバーも、同じ実行ファイルなら引数やポートが違っても数え、`one_at_a_time` は `false` になります。見張る前に終了してください。別の実行ファイルのAIサーバーは数えません。
+
+本文・応答・症例のID・パス・表示名・登録ID・実行名は入りません。モデル名か量子化に、この Mac の名前かユーザー名が含まれていれば `withheld` に置き換えます。それ以外の私的な語は見分けられないので、外へ出す前に `model` と `quantization` を読んで確かめてください。

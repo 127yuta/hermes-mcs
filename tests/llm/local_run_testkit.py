@@ -1,4 +1,5 @@
 """A comparison of several models on the fake Mac, with an engine that answers from memory (#1327)."""
+import copy
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -115,6 +116,14 @@ def small_suite(*names):
     """The real rules with a few of the real synthetic cases: three repetitions of each."""
     suite = absolute.load_suite()
     return replace(suite, cases={key: case for key, case in suite.cases.items() if key[1] in (names or (SHORT, LONG))})
+
+
+def judgeable(suite):
+    """A small suite whose few cases are enough for a verdict; every other rule stays the real one."""
+    rules = copy.deepcopy(suite.rules)
+    for gate in rules["tasks"].values():
+        gate["min_cases"] = 1
+    return replace(suite, rules=rules)
 
 
 def planned(mac, original, *targets):
