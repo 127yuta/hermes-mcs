@@ -340,7 +340,7 @@ const $ = id => nodes[id] ||= node();
 const el = (tag, text) => Object.assign(node(), {tag, text});
 const page = {csrf: "c", blocked: null, reservation: null, undo: null, storage: {free_bytes: 1, need_bytes: 1},
   offer: {state: "available", tag: "v1.6.0", versions: [], impact: {rollback: "program"}}};
-const reply = (status, data) => ({ok: status === 200, status, json: async () => data});
+const reply = (status, data) => ({ok: status === 200, status, text: async () => JSON.stringify(data)});
 const fetch = async path => {
   if (path === "api/developer/session") return reply(200, {signed_in: true, csrf: "c", login: "synthetic"});
   if (path === "api/developer/update/preview") {
