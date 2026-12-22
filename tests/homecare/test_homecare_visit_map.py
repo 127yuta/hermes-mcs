@@ -574,7 +574,7 @@ class VisitMapTest(VisitMapCase):
         self.assertNotIn("worked", stop)
 
     def test_work_recorded_at_one_stop_blocks_the_visits_elsewhere(self):
-        job = {"walk_seconds": 0, "lower": 0, "upper": 86400, "service_seconds": 600, "worked": []}
+        job = {"walk_seconds": 0, "lower": 0, "upper": 86400, "service_seconds": 900, "worked": []}
         span = (10 * 3600 + 900, 10 * 3600 + 2700)
         self.assertEqual(homecare_local_route._fit(10 * 3600, job, 300, [span])[0], span[1])
         self.assertEqual(homecare_local_route._fit(10 * 3600, {**job, "worked": [span]}, 300, [])[3], span[1])
