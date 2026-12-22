@@ -172,17 +172,20 @@ def test_cancelling_cancels_only_unfinished_work_and_takes_no_more(world):
     world.refused("episode_closed", world.item, row)
 
 
+@pytest.mark.parametrize("change,code", [({"status": "cancelled"}, "visit_cancelled"),
+                                         ({"kind": "pharmacy.delivery"}, "invalid_visit_kind")])
 @pytest.mark.parametrize("phases,forward,closing", [
     (("departed",), "onsite", ("cancelled",)), (("departed", "onsite"), "visit_finished", ("blocked", "cancelled")),
     (("departed", "blocked"), "planned", ("cancelled",))])
-def test_an_episode_whose_visit_was_cancelled_can_only_be_closed(world, phases, forward, closing):
+def test_an_episode_whose_visit_was_cancelled_or_became_another_kind_can_only_be_closed(
+        world, phases, forward, closing, change, code):
     row = world.episode(*phases)
     entry, = episodes.work_items(world.db, episode_id=row["episode_id"])
     visit = visits.visit(world.db, row["visit_id"])
-    visits.update(world.db, REGISTRY, visit["visit_id"], {"status": "cancelled"}, expected_version=visit["version"],
+    visits.update(world.db, REGISTRY, visit["visit_id"], change, expected_version=visit["version"],
                   actor=world.pharmacist)
-    world.refused("visit_cancelled", world.move, row, forward)
-    world.refused("visit_cancelled", world.turn, entry, "done")
+    world.refused(code, world.move, row, forward)
+    world.refused(code, world.turn, entry, "done")
     for phase in closing:
         row = world.move(row, phase)
     assert row["phase"] == "cancelled"
