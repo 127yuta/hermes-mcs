@@ -429,6 +429,20 @@ def test_children_of_a_qwen_whose_resuming_was_interrupted_count_as_loaded(
     back(mac, returns)
 
 
+def test_a_full_disk_does_not_keep_a_qwen_that_only_the_note_beside_the_record_names(mac, monkeypatch):
+    moves.advance(begin(mac, "a", "b"), 0)
+    with monkeypatch.context() as patch:
+        patch.setattr(moves, "_confirm", lambda *_args: (_ for _ in ()).throw(Killed()))
+        with pytest.raises(Killed):
+            moves.recover(**HUMAN)
+    assert mac.loaded == "Q" and (mac.root / "restore.started.json").exists()
+    mac.full = True
+    moves.recover()
+    assert mac.starts() == ["b", "Q", "a"]
+    mac.assert_one_at_a_time()
+    back(mac, "a")
+
+
 def test_a_return_after_qwen_replaced_an_original_nothing_had_stopped(mac, monkeypatch):
     """The run ended before its first stop, resuming on Qwen after its own: the original is loaded again."""
     record = begin(mac, "a", "b")
