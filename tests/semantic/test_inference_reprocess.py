@@ -775,7 +775,21 @@ def test_completion_contract_tracks_profiles_but_not_operating_budgets(store, mo
         assert drain._reprocess_proof_generation(store, changed, scfg) != base
         changed['cloud_llm']['profiles'][role] = 'unknown-profile'
         with pytest.raises(cloud_inference.CloudFallback):
-            drain._reprocess_proof_generation(store, changed, scfg)
+            cloud_inference.cloud_provider_contract(changed)
+        # unresolvable cloud settings take one fixed mark: neither valid contract, and stable
+        unresolved = drain._reprocess_proof_generation(store, changed, scfg)
+        assert unresolved != base and unresolved == drain._reprocess_proof_generation(store, changed, scfg)
+
+
+def test_unresolvable_cloud_settings_do_not_keep_local_completion_from_being_checked(store, monkeypatch):
+    broken = {'provider': 'openai', 'mode': 'off', 'profiles': {'backlog': 'unknown-profile'}}
+    cfg = _completed_source(store, monkeypatch, cfg={**_cfg(loop_mode='off'), 'cloud_llm': broken})
+    assert _waiting(store, cfg)['complete'] is True
+    # repairing the settings rechecks the completion once, then keeps it
+    repaired = {**cfg, 'cloud_llm': {'provider': 'openai', 'mode': 'off'}}
+    generations = {drain._reprocess_proof_generation(store, value, semantic_policy.runtime_config(value)[0])
+                   for value in (cfg, repaired)}
+    assert len(generations) == 2
 
 
 def test_completion_contract_keeps_patient_context_dependency_coverage(store, monkeypatch):

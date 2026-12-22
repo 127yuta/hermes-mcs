@@ -743,6 +743,10 @@ def test_unanswered_source_question_is_asked_once_more_after_six_hours(runtime, 
                     else real_usage(ledger))
         monkeypatch.setattr(semantic_store, 'jev_usage_today', usage)
         run(lambda: False, steps=3)
+        if spent_for == 'every reader':
+            # The care board reads the same share: no place in the turn for a question nobody can ask.
+            quality = patient_context_refresh_readiness.context_view_read(led.db, 1, cfg=CFG)[1]['quality']
+            assert quality['held'] == 1, quality
         waiting = scan()
         assert len(sent) == asked, spent_for
         assert waiting.get('quality_state') == 'unknown' and not waiting.get('audited'), (spent_for, waiting)
@@ -751,6 +755,12 @@ def test_unanswered_source_question_is_asked_once_more_after_six_hours(runtime, 
         clock.wall += patient_context_refresh_state.SUMMARY_QUALITY_WAIT_MAX_S
         assert patient_context_refresh_readiness.pending_estimate(led.db, 1, CFG, now=clock.wall)['targets'] == 1
     monkeypatch.setattr(semantic_store, 'jev_usage_today', real_usage)
+    assert patient_context_refresh_readiness.context_view_read(led.db, 1, cfg=CFG)[1]['quality']['held'] == 0
+    # Settings the worker cannot ask under keep the question waiting whatever is left of the share.
+    for change in ({'mode': 'off'}, {'project_ids': [2]}):
+        closed = dict(CFG, semantic=dict(CFG['semantic'], **change))
+        assert patient_context_refresh_readiness._source_reask_blocked(led.db, 1, closed), change
+    assert not patient_context_refresh_readiness._source_reask_blocked(led.db, 1, CFG)
     # With the share back it is asked once more, and the request that got no answer is sealed.
     run(lambda: len(sent) > asked)
     assert len(sent) == asked + 1

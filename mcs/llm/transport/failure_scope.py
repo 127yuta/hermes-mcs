@@ -30,7 +30,7 @@ RECORD_KEYS = ("failure_status", "failure_type", "failure_code", "failure_scope"
 # OpenAI codes that name an exhausted quota or a spend limit, not a pause.
 OPENAI_QUOTA_CODES = frozenset({"insufficient_quota", "credit_balance_exhausted",
                                 "organization_spend_limit_exceeded", "project_spend_limit_exceeded",
-                                "organization_usage_limit_exceeded"})
+                                "organization_usage_limit_exceeded", "api_key_spend_limit_exceeded"})
 
 # First match wins: (provider, status, type, code, hint) -> (scope, cause, kind, retryable).
 # ``status`` is an int or a class ("4xx", "5xx"); a frozenset matches its members, ``ANY``
@@ -48,6 +48,8 @@ _RULES = (
     ("openai", 429, "insufficient_quota", OPENAI_QUOTA_CODES, ANY, "account", "quota", "payment_required", False),
     ("openai", 429, "insufficient_quota", None, ANY, "account", "quota", "payment_required", False),
     ("openai", 400, ANY, "context_length_exceeded", ANY, "unit", "request_too_large", "contract_error", False),
+    # The provider refused this request's content, not the key: other requests go on.
+    ("openai", 403, ANY, "misalignment_policy_violation", ANY, "unit", "policy_violation", "contract_error", False),
     (ANY, 401, ANY, ANY, ANY, "account", "auth", "auth_error", False),
     (ANY, 403, ANY, ANY, ANY, "account", "permission", "auth_error", False),
     (ANY, 402, ANY, ANY, ANY, "account", "billing", "payment_required", False),

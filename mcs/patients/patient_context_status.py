@@ -401,3 +401,82 @@ def recorded_work_counts(db, now):
     age = max(0, int(now - computed_at))
     return {"state": "stale" if age > WORK_COUNTS_STALE_S else "fresh", "computed_at": computed_at,
             "age_s": age, "patients": patients, "counts": counts, "archived": archived}
+
+
+def _stored_time(value):
+    return value if finite_number(value) and value > 0 else None
+
+
+def recorded_times(db, pid):
+    """One patient's last ingest and newest stored overview and publication, as epoch seconds or None.
+
+    Read-only and from stored rows only: ``ingested`` is the newest time the collector first stored a
+    post of the patient (``first_seen``; ``updated_seen`` moves on every re-observation, so it is not
+    an ingest), ``generated`` the newest stored overview row (published or not) and ``published`` the
+    newest one marked published. ``analysis_ingested`` is the newest ``first_seen`` of a post an
+    overview can read: a full (or legacy unmarked) body that is not blank, the condition of
+    ``patient_context_plan.source_usable`` and ``_source_current``; only it tells whether posts were
+    stored after the newest overview, since an empty or incomplete post never changes one. Any SQL
+    error propagates."""
+    import patient_context_refresh_state as state
+    row = db.execute("SELECT MAX(first_seen) FROM messages WHERE project_id=?", (pid,)).fetchone()
+    times = {"ingested": _stored_time(row[0] if row else None), "analysis_ingested": None,
+             "generated": None, "published": None}
+    for first_seen, body in db.execute(
+            "SELECT first_seen, body_text FROM messages WHERE project_id=? AND (body_state IS NULL OR body_state='full') "
+            "AND length(body_text)>0 AND first_seen IS NOT NULL ORDER BY first_seen DESC", (pid,)):
+        if isinstance(body, str) and body.strip():  # the same blank test as source_usable
+            times["analysis_ingested"] = _stored_time(first_seen)
+            break
+    for created_at, published in db.execute(
+            "SELECT created_at, " + _field("meta", "published") + " FROM artifacts WHERE kind IN (?,?) "
+            "AND project_id=? AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+            + " ORDER BY artifact_id DESC LIMIT 2", (state.KIND, state.LEGACY_KIND, pid)):
+        if times["generated"] is None:
+            times["generated"] = _stored_time(created_at)
+        if published == 1 and times["published"] is None:
+            times["published"] = _stored_time(created_at)
+    return times
+
+
+# The scan bookmarks of the two worker role families (patient_context_refresh_selection._scan_key).
+_SCAN_BOOKMARKS = ("patient_scan", "patient_scan_local")
+
+
+def _fair_ahead(db, bookmark, pid):
+    """Active patients the fair turn visits before ``pid`` from ``bookmark`` (its walk is by project ID)."""
+    after, upper = bookmark["fair_after"], bookmark["fair_upper"]
+
+    def active(low, high):  # active patients with low < project_id <= high
+        return db.execute("SELECT COUNT(*) FROM patients WHERE project_id>? AND project_id<=? "
+                          "AND COALESCE(is_archived,0)=0", (low, high)).fetchone()[0]
+    if upper is not None and after < pid <= upper:
+        return active(after, pid - 1)
+    # The walk ends its open cycle, if one is open, then starts again from the first patient.
+    return (active(after, upper) if upper is not None else 0) + active(0, pid - 1)
+
+
+def queue_position(db, pid):
+    """At most how many active patients the fair turn reaches before this one, from the stored bookmarks.
+
+    ``{"state": "known", "ahead_max": n}`` or ``{"state": "unknown", "ahead_max": None}``. Read-only:
+    each worker role family's bookmark (turn/fair_after/fair_upper, patient_context_schedule) is only
+    read, never moved. A patient is served by one family, which this read cannot tell, so the larger
+    of the families' counts is given; every active patient the walk reaches first is counted, so it
+    is an upper bound of the patients that can progress before it. It is the fair turn's order only:
+    the activity turns may reach the patient sooner, so it is an order, not a time. A family without a
+    stored bookmark walks from its default (the first patient), so it is always counted too. Unknown
+    when the patient is not active or a stored bookmark cannot be read."""
+    import patient_context_refresh_state as state
+    import patient_context_schedule as schedule
+    unknown = {"state": "unknown", "ahead_max": None}
+    try:
+        if type(pid) is not int or not 0 < pid < 2**63 or db.execute(
+                "SELECT 1 FROM patients WHERE project_id=? AND COALESCE(is_archived,0)=0", (pid,)).fetchone() is None:
+            return unknown
+        content, _ = state._latest(db, state.PROGRESS, 0)
+        # None (not stored) is the default bookmark: an upper bound must count that family's walk too.
+        ahead = max(_fair_ahead(db, schedule._bookmark(content.get(key)), pid) for key in _SCAN_BOOKMARKS)
+    except (sqlite3.Error, ValueError, TypeError):
+        return unknown
+    return {"state": "known", "ahead_max": ahead}

@@ -780,7 +780,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 continue
             if (local_fallback and isinstance(http_class, str)
                     and re.fullmatch(r'http_[45][0-9]{2}', http_class)
-                    and result.get('error_kind') == http_error(int(http_class[5:]))[0]
+                    and (result.get('error_kind') == http_error(int(http_class[5:]))[0]
+                         or result.get('failure_scope') == 'unit')
                     and result.get('usage') is None):
                 continue  # The failed HTTP result stays charged; this grants no new cloud send.
             if cloud_usage_record._confirmed_rejection(result, settled, previous['model']):

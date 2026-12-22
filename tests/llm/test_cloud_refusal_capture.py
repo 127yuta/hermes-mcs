@@ -83,7 +83,7 @@ def test_daily_cap_before_send_is_a_pre_send_refusal(priced):
     cfg["cloud_llm"]["daily_request_budget"] = 0
     unit = _unit(ledger, cfg)
     _refused(unit, cloud_inference.CloudFallback, "cloud_send_blocked")
-    assert unit.refusal == ("pre_send", "daily_cap") and not calls
+    assert unit.refusal == ("pre_send", "daily_cap_unreachable") and not calls
 
 
 def test_a_cap_reached_at_reservation_is_a_pre_send_refusal(priced, monkeypatch):

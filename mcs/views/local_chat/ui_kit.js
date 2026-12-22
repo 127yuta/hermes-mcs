@@ -368,6 +368,38 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     };
   });
 }
+// Section runtime: the one place that decides whether an answer still belongs to the section that asked for it.
+// The generation stays a plain number at owner[key], so a screen can keep the value it was drawn with and compare
+// it later. A read passes its own condition (the patient, the box) to `valid`; it is asked only while the
+// generation still matches.
+function sectionRuntime(owner, key) {
+  let controller = null;
+  // Follow what is shown now without starting a read of its own.
+  function follow(valid = () => true) {
+    const generation = owner[key];
+    return () => generation === owner[key] && valid();
+  }
+  // Drop what is shown. The generation moves together with the abort: an aborted read is always a stale one and is
+  // never shown as an error, and an answer that wins the abort race is dropped all the same.
+  function cancel() {
+    ++owner[key];
+    try {controller?.abort();} catch {}
+    controller = null;
+  }
+  // A newer read supersedes the one in flight, so the server is not left building an answer the page will drop.
+  function begin(valid) {
+    cancel();
+    controller = globalThis.AbortController ? new AbortController() : null;
+    return {signal: controller?.signal || null, current: follow(valid)};
+  }
+  return {begin, cancel, follow};
+}
+// A redraw discards the control that held keyboard focus. Capture whether focus is inside before the swap; the
+// returned function puts it on the replacement, and does nothing when the reader was elsewhere.
+function holdFocus(container) {
+  const held = Boolean(container?.contains(document.activeElement));
+  return target => {if (held) target?.focus({preventScroll: true});};
+}
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
 function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
@@ -465,8 +497,8 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
 // inside the strip before the swap; the returned function puts it on the replacement's selected
 // tab, so manual-activation arrow keys keep working (WAI-ARIA). The first draw holds nothing.
 function captureTabStripFocus(container) {
-  const held = Boolean(container?.querySelector(".tabs")?.contains(document.activeElement));
-  return strip => {if (held) strip?.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});};
+  const restore = holdFocus(container?.querySelector(".tabs"));
+  return strip => restore(strip?.querySelector('[aria-selected="true"]'));
 }
 // Peer groups of related content. Panels stay in the DOM when hidden, so an unfinished form is not discarded by switching tabs.
 let panelSequence = 0;

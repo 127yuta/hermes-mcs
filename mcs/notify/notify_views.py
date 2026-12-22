@@ -17,6 +17,7 @@ from datetime import datetime
 from patient_context import DETAIL_LABELS, LABELS
 import patient_context_status
 from mcs_contract import project_url
+import mcs_queries
 from mcs_queries import JST
 import notify_card_identity
 from notify_card_identity import inline_text, patient_label
@@ -110,13 +111,8 @@ _NEXT_RUN_REASONS = {
 }
 
 
-def _next_run_line(db, project_id, now) -> str:
+def _next_run_line(upcoming, now) -> str:
     """When the generation limits next allow this patient's overview; an unreadable record says so."""
-    import time
-
-    import patient_context_quota
-    now = time.time() if now is None else now
-    upcoming = patient_context_quota.next_generation(db, project_id, now=now)
     state = upcoming["state"]
     if state == "active":
         return "次の作成予定: 作成中"
@@ -135,6 +131,74 @@ def _next_run_line(db, project_id, now) -> str:
     return "次の作成予定: 不明"
 
 
+def _record_stamp(at, now) -> str:
+    if at is None:
+        return "記録なし"
+    try:
+        return _stamp_time(datetime.fromtimestamp(at, JST), now)
+    except (OverflowError, OSError, ValueError):
+        return "不明"
+
+
+_HOLD_STATES = ("held", "failed", "quality_held")
+
+
+def _held_or_failed(ev) -> bool:
+    """Whether the coverage names a hold or failure: its status, a held or failed source count (a
+    status of higher precedence, such as a dependency gap, can stand in front of one), or a quality
+    check of a source or the overview whose verdict holds the worker back. An unreadable count is
+    taken as held, so the waiting place is never shown on a guess."""
+    inference = ev["coverage"].get("inference") or {}
+    if inference.get("status") in _HOLD_STATES:
+        return True
+    sources, quality = inference.get("sources"), inference.get("quality")
+    if isinstance(quality, dict) and quality.get("summary") is not None:
+        return True
+    return any(type(counts.get(key, 0)) is not int or counts.get(key, 0) != 0
+               for counts in (sources, quality) if isinstance(counts, dict) for key in ("held", "failed"))
+
+
+def _paused(db, project_id) -> bool:
+    """Whether the patient is paused; an unreadable control state reads as paused (no place on a guess).
+
+    ``mcs_queries.paused`` reads its row by column name: a connection without ``sqlite3.Row`` rows
+    raises TypeError, and a Row without the column IndexError. The care board's snapshot reader
+    (``LedgerReader``) sets Row; any other reader fails closed here instead of losing the status."""
+    try:
+        return mcs_queries.paused(db, project_id)
+    except (sqlite3.Error, TypeError, IndexError):
+        return True
+
+
+def _record_lines(db, project_id, ev, upcoming, now) -> list[str]:
+    """The selected patient's last ingest, newest stored overview and publication, and its place in the
+    fair turn while it waits (``upcoming`` is None once generation is stopped). Stored times only:
+    no time is promised for the next overview, and what cannot be read is shown as unknown."""
+    try:
+        times = patient_context_status.recorded_times(db, project_id)
+    except sqlite3.Error:
+        return ["直近の記録: 不明"]
+    lines = [f"最終取込: {_record_stamp(times['ingested'], now)}"
+             f" / 直近の作成: {_record_stamp(times['generated'], now)}"
+             f" / 直近の公開: {_record_stamp(times['published'], now)}"]
+    # Only posts an overview can read count: an empty or incomplete post never changes one.
+    newer = times["analysis_ingested"] is not None and (
+        times["generated"] is None or times["analysis_ingested"] > times["generated"])
+    if newer:
+        lines.append("直近の作成より後に取り込んだ投稿があります")
+    # Waiting: the limits allow an overview now, posts or analysis are not reflected yet, and nothing is
+    # held or failed — a hold stays until its input, code or model changes or a person rechecks it, so
+    # the turn alone would not move it (the analysis lines name a hold or a failure, but count a source
+    # whose quality check failed as not analysed yet). A patient paused by
+    # ``control pause`` is not selected until ``resume`` (``mcs_queries.paused``, which fails closed).
+    if (upcoming is not None and upcoming["state"] == "open" and (newer or analysis_incomplete(ev))
+            and not _held_or_failed(ev) and not _paused(db, project_id)):
+        place = patient_context_status.queue_position(db, project_id)
+        lines.append("順番待ち: 巡回順で前に最大 " + str(place["ahead_max"]) + "人（ほかの順番で早まることがあります）"
+                     if place["state"] == "known" else "順番待ち: 不明")
+    return lines
+
+
 def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run=False) -> list[str]:
     """How complete a patient-context reading is: reflection time, the next generation the limits allow
     (``next_run``, the care board only), history acquisition (``history``), analysis and source
@@ -145,8 +209,14 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run
     if ev.get("as_of"):
         status.append("患者コンテキストの反映時点: " + _stamp_time(datetime.fromtimestamp(ev["as_of"], JST), now))
     if next_run:
+        import time
+
+        import patient_context_quota
+        clock = time.time() if now is None else now
         stopped = inference.get("status") in ("off", "out_of_scope")
-        status.append("次の作成予定: なし" if stopped else _next_run_line(db, project_id, now))
+        upcoming = None if stopped else patient_context_quota.next_generation(db, project_id, now=clock)
+        status.append("次の作成予定: なし" if stopped else _next_run_line(upcoming, clock))
+        status.extend(_record_lines(db, project_id, ev, upcoming, clock))
     if history:
         status.append(_coverage_line(db, project_id))
     if analysis_incomplete(ev):

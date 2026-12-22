@@ -1,0 +1,2045 @@
+"use strict";
+// Tenant collaboration, its composer, feed and search, and notifications.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {Element, StubEvent, listeners, document, timers, sandbox, content, button, tick, settle
+} = require("../runtime");
+const {direct} = require("../registry");
+
+async function checkTaskDueSettings(run) {
+  const home = run("hc"), state = run("collabState"), build = run("buildComposer");
+  const saved = {page: home.page, mode: home.mode, resident: home.resident, staff: home.staff, view: home.view};
+  const handlers = {hcMain: sandbox.hcMain, api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const oldShow = Element.prototype.showModal, host = document.createElement("div");
+  const key = "core.tasks.default_due_days", today = run("siteToday()"), after = n => run("shiftDay")(today, n);
+  const meta = {module: "core", label: "作業の既定の期限(日)", type: "int", value: 7, default: 7, version: 0, min: 1, max: 90};
+  const snapshot = () => ({settings: {[key]: {...meta}}});
+  const reviews = [], posts = [];
+  let read = snapshot, accepted = true;
+  const field = (task, name) => task.querySelector('[name="' + name + '"]');
+  const enter = (node, value) => {node.value = value; node.dispatchEvent(new StubEvent("input", {bubbles: true}));};
+  const toggle = (node, open) => {node.open = open; node.dispatchEvent(new StubEvent("toggle"));};
+  const submit = node => node.querySelector("form").onsubmit({preventDefault() {}});
+  try {
+    document.body.append(host);
+    Object.assign(home, {page: host, resident: false, mode: "office", staff: [{staff_id: 1, active: true, name: "合成", admin: true}]});
+    sandbox.hcMain = (...nodes) => host.replaceChildren(...nodes);
+    let finishHistory;
+    sandbox.api = async kind => kind === "hc/settings" ? read() :
+      new Promise(resolve => {finishHistory = () => resolve({items: [{key, before: 7, after: 7, before_version: 0}], more: false});});
+    sandbox.reviewAction = async review => {reviews.push(review); return accepted && "合成理由";};
+    sandbox.hcPost = async (op, body) => {posts.push({op, body}); throw Error("合成の保存失敗");};
+    await run("showOfficeSettings()");
+    const settings = host.querySelector(".settings-form"), days = field(settings, key);
+    assert.equal(days.value, "");
+    assert.ok(!days.required);
+    assert.match(content(settings), /未設定の場合は作成日/);
+    assert.ok(host.querySelector(".settings-history").querySelector(".is-loading"));
+    enter(days, "7");
+    days.focus();
+    finishHistory(); await settle();
+    assert.match(content(host.querySelector(".settings-history")), /未設定（当日）/);
+    assert.equal(host.querySelector(".settings-form"), settings);
+    assert.equal(days.value, "7");
+    assert.equal(document.activeElement, days);
+    assert.equal(button(settings, "変更を確認して保存").disabled, false);
+    button(settings, "入力を元に戻す").onclick();
+    assert.equal(days.value, "");
+    enter(days, "7");
+    await settings.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(reviews.at(-1).fields[0][1], "未設定 → 7");
+    assert.equal(posts[0].op, "settings.update");
+    assert.equal(posts[0].body.reason, "合成理由");
+    assert.deepEqual({...posts[0].body.changes[0]}, {key, value: 7, expected_version: 0});
+    const task = build("task", {}), date = field(task, "due_date"), title = field(task, "title");
+    host.append(task);
+    toggle(task, true); await settle();
+    assert.equal(date.value, today);
+    toggle(task, false);
+    Object.assign(meta, {version: 1, value: 4});
+    toggle(task, true); await settle();
+    assert.equal(date.value, after(4), "reopening gets a change made on another screen");
+    enter(title, "合成");
+    const discard = () => button(task, "下書きを破棄").onclick();
+    let release;
+    read = () => new Promise(resolve => {release = resolve;});
+    await discard();
+    enter(title, "合成再作成");
+    const pending = submit(task);
+    assert.equal(posts.length, 1, "creation waits for the read started by discard");
+    accepted = false;
+    release(snapshot()); await pending;
+    assert.equal(date.value, after(4));
+    assert.equal(reviews.at(-1).fields[1][1], after(4));
+    assert.equal(posts.length, 1, "a late date change can be declined");
+    accepted = true;
+    await submit(task);
+    assert.equal(posts.at(-1).body.values.due_date, after(4));
+    await discard();
+    enter(date, after(1)); enter(date, today);
+    release(snapshot()); await settle();
+    assert.equal(date.value, today, "an explicit choice of today wins over the late default");
+    await discard();
+    enter(date, ""); release(snapshot()); await settle();
+    assert.equal(date.value, "", "no deadline is valid");
+    read = () => {throw Error("合成障害");};
+    await discard(); await settle();
+    assert.match(content(task), /期限設定を取得できません/);
+    enter(title, "確認失敗");
+    accepted = false;
+    await submit(task);
+    assert.equal(posts.length, 2);
+    assert.equal(reviews.at(-1).fields[1][1], today);
+    accepted = true;
+    await submit(task);
+    assert.equal(posts.at(-1).body.values.due_date, today);
+    Element.prototype.showModal = function() {this.open = true;};
+    const quick = build("task", {preset: {dueDate: after(3), dueTime: "15:30"}});
+    await settle();
+    assert.equal(field(quick, "due_date").value, after(3));
+    assert.doesNotMatch(content(quick), /期限設定を取得できません/);
+    quick.remove();
+  } finally {
+    run("trackEditor(hc.page.querySelector('.settings-form'), false); pageDrafts.delete(collabState.taskDraftsByActor.get(hc.actor))");
+    state.taskDraftsByActor.clear();
+    host.remove();
+    Object.assign(home, saved);
+    Object.assign(sandbox, handlers);
+    Element.prototype.showModal = oldShow;
+  }
+}
+
+async function checkVisitTaskNotices(run) {
+  const api = sandbox.api, post = sandbox.hcPost, oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const visit = {visit_id: 41, patient_id: 13, patient_name: "合成 同名", status: "cancelled",
+    visit_date: run("shiftDay(siteToday(), 3)"), start_time: "10:00"};
+  const item = {recipient_staff_id: 1, notification_id: 8, category: "task_updated", entity_type: "tenant_task",
+    entity_id: 4, title: "合成の依頼", summary: "合成の担当変更", visit, patient_id: 13,
+    quick_task: {task_id: 4, version: 2, status: "open", assignee_staff_id: 2, checklist_total: 0}};
+  const actions = attrs => content(sandbox.buildNotificationCard({...item, ...attrs}).querySelector(".notif-item-actions"));
+  assert.match(actions({dedupe_key: "task_unassigned:4:v1"}), /着手[\s\S]*完了/);
+  assert.doesNotMatch(actions({dedupe_key: "task_unassign:4:v2:1"}), /着手|完了/);
+  assert.doesNotMatch(actions({dismissed_at: 1}), /着手|完了/);
+  assert.doesNotMatch(actions({entity_type: "tenant_message", dismissed_at: 1, can_ack: true}), /確認/);
+  assert.match(content(sandbox.buildNotificationCard(item)), /訪問番号 41[\s\S]*中止/);
+  const task = {...item.quick_task, title: "合成の確認", status: "cancelled", visit, comments: [], checklist: [], priority: "normal"};
+  const card = sandbox.buildTaskCard(task, {staffName: () => "合成職員"});
+  assert.match(content(card.querySelector(".chips")), /取消[\s\S]*訪問番号 41[\s\S]*中止/);
+  const lines = sandbox.feedRowContent(task, true, () => "合成職員");
+  assert.match(lines.map(line => content(line)).join(" "), /取消[\s\S]*訪問番号 41[\s\S]*中止/);
+  const writes = [];
+  let dialog;
+  try {
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.api = async () => ({settings: {}});
+    sandbox.hcPost = async (op, data) => {
+      writes.push({op, ...data.values});
+      throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
+    };
+    for (const [id, status, label] of [[41, "cancelled", "中止"], [42, "planned", "予定"]]) {
+      sandbox.openVisitTaskDialog({...visit, visit_id: id, status});
+      dialog = document.body.querySelector(".compose-dialog");
+      const header = content(dialog.querySelector(".review-header"));
+      assert.ok(header.includes("訪問番号 " + id) && header.includes(label) && header.includes("10:00"));
+      const title = dialog.querySelector('[name="title"]');
+      title.value = "合成の依頼"; title.listeners.input({});
+      await dialog.querySelector("form").onsubmit({preventDefault() {}});
+      const write = writes.at(-1);
+      assert.deepEqual([write.op, write.visit_id, write.patient_id, write.due_date], ["task.create", id, 13, visit.visit_date]);
+      dialog.close(); dialog.remove();
+    }
+    assert.equal(writes.length, 2);
+  } finally {
+    dialog?.remove();
+    sandbox.api = api; sandbox.hcPost = post;
+    Element.prototype.showModal = oldShow; Element.prototype.close = oldClose;
+  }
+}
+
+async function checkCollabComposer(run) {
+  const api = sandbox.api, post = sandbox.hcPost, oldScope = run("hc.scope");
+  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const input = (composer, name) => composer.querySelector('[name="' + name + '"]');
+  const fill = (node, value) => {node.value = value; node.listeners.input({});};
+  const submit = composer => composer.querySelector("form").onsubmit({preventDefault() {}});
+  const build = run("buildComposer");
+  const searches = [], sends = [];
+  const row = id => ({name: "合成 同名", kana: "ゴウセイ ドウメイ", patient_id: id, status: "active"});
+  try {
+    run('hc.scope = "mine"');
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.api = async (route, params) => {
+      if (route === "hc/settings") return {settings: {"core.tasks.default_due_days": {value: 7, version: 0}}};
+      assert.equal(route, "hc/patients");
+      searches.push({...params});
+      if (params.id) return {items: [row(12)], more: false};
+      if (params.offset) return {items: [row(13)], more: false};
+      return {items: [row(12)], more: true};
+    };
+    sandbox.hcPost = async (op, data, options) => {
+      sends.push({op, ...data});
+      assert.equal(options.verify({ok: true}), false, "a missing record is not a receipt");
+      assert.equal(options.verify({record: {task_id: 91}}), true);
+      throw Object.assign(new Error(), {code: "outcome_unknown"});
+    };
+    run('collabState.taskDraftsByActor.set(hc.actor, {...freshTaskDraft(), dueDate: "2000-01-01"})');
+    const message = build("message", {}), task = build("task", {});
+    assert.equal(input(task, "due_date").value, run("siteToday()"));
+    assert.equal(searches.length, 0, "opening either form never fetches a patient roster");
+    message.open = true;
+    const channel = input(message, "channel");
+    channel.value = "patient"; channel.onchange();
+    fill(input(message, "body"), "合成の連絡");
+    await submit(message);
+    assert.match(content(message), /関連患者を選んでください/);
+    assert.equal(sends.length, 0);
+    task.open = true;
+    fill(input(task, "title"), "合成の手順");
+    assert.equal(run("pageDrafts.has(collabState.taskDraftsByActor.get(hc.actor))"), true);
+    assert.equal(run("pageDrafts.has(collabState.msgDraftsByActor.get(hc.actor))"), true);
+    let prevented = false;
+    run("guardPageLeave")({preventDefault() {prevented = true;}});
+    assert.ok(prevented);
+    fill(input(task, "checklist"), "先に書いた手順");
+    const template = task.querySelector(".compose-templates");
+    template.value = "0"; template.onchange();
+    assert.match(input(task, "checklist").value, /^先に書いた手順\n./);
+    task.querySelector(".compose-pick").click(); await tick();
+    const list = task.querySelector(".lookup-list");
+    list.lastElementChild.click(); await tick();
+    assert.deepEqual(searches.map(p => [p.choices, p.scope, p.actor, p.offset]), [[1, "mine", 1, 0], [1, "mine", 1, 1]]);
+    list.lastElementChild.click();
+    assert.match(content(task.querySelector(".compose-pick")), /患者ID 13/);
+    await submit(task);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].values.patient_id, 13);
+    assert.equal(sends[0].values.checklist[0], "先に書いた手順");
+    assert.match(content(task), /作成結果を確認できません/);
+    fill(input(task, "title"), "合成の手順  ");
+    await submit(task);
+    assert.equal(sends.length, 1, "trailing spaces do not permit an unknown write to be replayed");
+    // A keyed uncertain send owns the draft until the same key resolves it (covered in
+    // checkCollabWriteSafety); the patient verification below is independent of that state.
+    run(`const d = collabState.taskDraftsByActor.get(hc.actor);
+      d.uncertain = null; d.uncertainKey = null; d.uncertainAt = null;`);
+    fill(input(task, "title"), "合成の手順  ");
+    run("hc.actor = 2");
+    assert.equal(input(build("task", {}), "title").value, "");
+    assert.equal(input(build("message", {}), "body").value, "");
+    run("hc.actor = 1");
+    const back = build("task", {});
+    await tick();
+    assert.equal(input(back, "title").value, "合成の手順  ");
+    assert.equal(searches.length, 3);
+    assert.equal(searches[2].id, 13);
+    assert.match(content(back.querySelector(".compose-pick")), /患者ID 13 を確認できません/);
+    fill(input(back, "title"), "別件");
+    await submit(back);
+    assert.match(content(back), /関連患者を確認してください/);
+    assert.equal(sends.length, 1, "a mismatch must block submission");
+  } finally {
+    sandbox.api = api; sandbox.hcPost = post;
+    Element.prototype.showModal = oldShow; Element.prototype.close = oldClose;
+    run("hc").scope = oldScope;
+    run("hc.actor = 1; pageDrafts.clear(); collabState.taskDraftsByActor.clear(); collabState.msgDraftsByActor.clear(); getActorMessageDraft()");
+  }
+}
+
+async function checkCollabWriteSafety(run) {
+  const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged, review = sandbox.reviewAction;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const staffName = (id, name) => name || "合成職員";
+  try {
+    sandbox.collabChanged = () => {};
+    // Completing a write requests a badge refresh. Let it settle before the separate poll-cursor checks.
+    sandbox.api = async (path, ...args) => path === "hc/notifications.poll" ?
+      {latest_id: 0, new_items: [], unread_total: 0, unread_urgent: 0} : api(path, ...args);
+    // The harness context has no WebCrypto; keyed writes need a deterministic stand-in.
+    let keyCounter = 0;
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-" + String(++keyCounter).padStart(12, "0")};
+    run(`hc.meta = {...(hc.meta || {}), request_key_ops: ["message.create", "task.comment", "task.create"]}`);
+
+    // A confirmed retry sends the original exactly once and preserves a subsequent edit.
+    {
+      const composer = run("buildComposer")("message", {});
+      host.append(composer);
+      composer.open = true;
+      const body = composer.querySelector('[name="body"]'), sent = [];
+      sandbox.hcPost = async (op, data) => {
+        sent.push(data);
+        if (sent.length !== 2) throw Object.assign(new Error(), {code: "outcome_unknown"});
+        return {record: {message_id: 991}};
+      };
+      const submit = () => composer.querySelector("form").onsubmit({preventDefault() {}});
+      const retry = () => composer.querySelectorAll("button").find(b => content(b).trim() === "同じ内容で再送").onclick();
+      body.value = "合成の送信分";
+      body.listeners.input({});
+      await submit();
+      body.value = "続きの下書き";
+      body.listeners.input({});
+      await retry();
+      assert.equal(sent[1].values.body, "合成の送信分");
+      assert.equal(sent[1].request_key, sent[0].request_key);
+      assert.equal(body.value, "続きの下書き");
+      assert.equal(composer.open, true);
+      await submit();
+      run("getActorMessageDraft().uncertainAt = 1");
+      await retry();
+      composer.remove();
+      const restored = run("buildComposer")("message", {});
+      host.append(restored);
+      await restored.querySelector("form").onsubmit({preventDefault() {}});
+      assert.equal(sent.length, 3, "reopening cannot bypass the expired retry window");
+      assert.match(content(restored), /時間がたった/);
+      restored.remove();
+      run("pageDrafts.clear(); collabState.msgDraftsByActor.clear(); getActorMessageDraft()");
+    }
+
+    // ---- Reply form: no double submit in flight, keyed uncertain owns the form ----
+    const msg = {
+      message_id: 77, channel: "general", priority: "normal", body: "合成本文",
+      author_staff_id: 2, author_name: "合成花子", created_at: 1793491200, mentions: [], replies: [],
+    };
+    const msgCard = run("buildMessageCard")(msg, {staffName, onRefreshSingle: () => {}});
+    host.append(msgCard);
+    const replyInput = msgCard.querySelector("textarea");
+    const replyForm = msgCard.querySelector("form");
+    assert.ok(replyForm, "the reply form is reachable");
+    const buttons = msgCard.querySelectorAll("button");
+    const replySubmit = buttons.find(b => content(b).trim() === "返信を送信");
+    const replyResend = buttons.find(b => content(b).trim() === "同じ内容で再送");
+    assert.ok(replySubmit && replyResend, "reply form controls exist");
+    assert.equal(replyResend.hidden, true);
+
+    let rejectFirst, calls = [];
+    sandbox.hcPost = (op, body) => {
+      calls.push({op, body});
+      if (calls.length === 1) return new Promise((resolve, reject) => {rejectFirst = reject;});
+      return Promise.resolve({record: {message_id: 991}});
+    };
+    replyInput.value = "返信1";
+    replyInput.listeners.input({});
+    const firstSend = replyForm.onsubmit({preventDefault() {}});
+    await flush();
+    assert.equal(calls.length, 1, "the first reply is in flight");
+    assert.equal(replySubmit.disabled, true, "submit stays busy in flight");
+    replyInput.value = "返信1追記";
+    replyInput.listeners.input({});
+    assert.equal(replySubmit.disabled, true, "typing must not re-enable submit in flight");
+    await replyForm.onsubmit({preventDefault() {}});
+    assert.equal(calls.length, 1, "no second send while the first is unanswered");
+    rejectFirst(Object.assign(new Error("lost"), {code: "outcome_unknown"}));
+    await firstSend.catch(() => {});
+    await flush();
+    assert.equal(replySubmit.disabled, true, "a keyed uncertain send owns the form");
+    assert.equal(replyResend.hidden, false, "the resend stays visible for changed input");
+    replyInput.value = "別の返信";
+    replyInput.listeners.input({});
+    await replyForm.onsubmit({preventDefault() {}});
+    assert.equal(calls.length, 1, "different content cannot be sent before resolving");
+    assert.equal(replyResend.hidden, false, "resend remains offered even when input differs");
+    const firstKey = calls[0].body.request_key;
+    assert.ok(firstKey, "the first send carried a request key");
+    msgCard.remove();
+    const reopened = run("buildMessageCard")(msg, {staffName, preserveReplyDraft: "別の返信", onRefreshSingle: () => {}});
+    host.append(reopened);
+    const retry = reopened.querySelectorAll("button").find(b => content(b).trim() === "同じ内容で再送");
+    assert.equal(retry.hidden, false);
+    retry.onclick();
+    await flush();
+    assert.equal(reopened.querySelector("textarea").value, "別の返信");
+    reopened.remove();
+    assert.equal(calls.length, 2, "the resend goes out");
+    assert.equal(calls[1].body.request_key, firstKey, "the resend reuses the same key");
+    assert.equal(calls[1].body.values.body, "返信1", "the resend sends the original body, not the edited input");
+    await flush();
+    msgCard.remove();
+
+    // ---- Checklist: a clear rejection cancels only queued toggles; retry works ----
+    const task = {
+      task_id: 88, title: "合成タスク", version: 1, priority: "normal", status: "in_progress",
+      assignee_staff_id: 1, checklist: [
+        {id: 1, text: "手順A", done: true},
+        {id: 2, text: "手順B", done: true},
+      ], checklist_done: 2, checklist_total: 2, comments: [],
+    };
+    const patches = [];
+    const buildTask = run("buildTaskCard");
+    // The task note, like the reply above, owns a single request even across remounts.
+    {
+      const pending = run("collabState.pendingReplies"), notes = [], patched = [];
+      const lost = () => Object.assign(Error("interrupted"), {code: "outcome_unknown"});
+      let lose, firstAt;
+      sandbox.hcPost = async (op, body) => {
+        assert.equal(op, "task.comment");
+        notes.push(body);
+        if (notes.length === 1) return new Promise((_, reject) => {lose = reject;});
+        if (notes.length !== 3) throw lost();
+        return {ok: true};
+      };
+      const editor = (id, value) => {
+        const card = buildTask({...task, task_id: id}, {staffName, preserveCommentDraft: value,
+          onRecordPatched: (id, record, options) => patched.push([id, options.sentCommentText])});
+        host.append(card);
+        const form = card.querySelector(".collab-reply-form");
+        const control = text => form.querySelectorAll("button").find(b => content(b).trim() === text);
+        return {card, form, input: form.querySelector("textarea"), submit: () => form.onsubmit({preventDefault() {}}),
+          send: control("メモを追加"), retry: control("同じ内容で再送")};
+      };
+      const a = editor(88, "合成の追記");
+      const sending = a.submit();
+      await flush();
+      assert.equal(notes.length, 1);
+      a.card.remove();
+      const other = editor(89, "");
+      assert.equal(other.send.disabled, false);
+      other.card.remove();
+      const again = editor(88, "次の下書き");
+      assert.ok(again.send.disabled && again.retry.hidden);
+      await again.submit(); await again.retry.onclick();
+      assert.equal(notes.length, 1);
+      lose(lost());
+      await sending;
+      assert.equal(again.retry.hidden, false);
+      const slot = run("hc.actor") + "/task/88";
+      firstAt = pending.get(slot).at;
+      run("hc.actor = 2");
+      const another = editor(88, "");
+      assert.ok(!another.send.disabled && another.retry.hidden);
+      await again.retry.onclick();
+      assert.equal(notes.length, 1);
+      another.card.remove();
+      run("hc.actor = 1");
+      await again.retry.onclick();
+      assert.equal(notes.length, 2);
+      assert.equal(pending.get(slot).at, firstAt, "failed retry must not extend the retention window");
+      again.card.remove();
+      const restored = editor(88, "次の下書き");
+      await restored.retry.onclick();
+      assert.ok(notes[0].request_key);
+      assert.deepEqual(notes[1], notes[0]);
+      assert.deepEqual(notes[2], notes[0]);
+      assert.equal(restored.input.value, "次の下書き");
+      assert.ok(!restored.send.disabled && restored.retry.hidden);
+      assert.deepEqual(patched, [[88, "合成の追記"]]);
+      await restored.submit();
+      pending.get(slot).at = 1;
+      await restored.retry.onclick();
+      assert.match(content(restored.card.querySelector(".collab-reply-form")), /再送の期限が切れました/);
+      assert.equal(restored.send.hidden, true);
+      restored.card.remove();
+      const expired = editor(88, "次の下書き");
+      await expired.submit(); await expired.retry.onclick();
+      assert.ok(expired.send.disabled && expired.retry.hidden);
+      assert.equal(notes.length, 4, "reopening cannot bypass the expired key");
+      pending.delete(slot);
+      expired.card.remove();
+    }
+    const record = (version, aDone, bDone) => ({
+      ...task, version, checklist: [
+        {id: 1, text: "手順A", done: aDone},
+        {id: 2, text: "手順B", done: bDone},
+      ], checklist_done: (aDone ? 1 : 0) + (bDone ? 1 : 0), checklist_total: 2,
+    });
+    let plan = [];
+    sandbox.hcPost = (op, body) => {
+      calls.push({op, body});
+      const step = plan.shift();
+      if (!step) return Promise.resolve({record: null});
+      if (step instanceof Error) return Promise.reject(step);
+      return Promise.resolve(step);
+    };
+    const taskCard = buildTask(task, {staffName, onRecordPatched: (id, rec) => patches.push(rec)});
+    host.append(taskCard);
+    const rowsOf = node => node.querySelector(".collab-checklist").querySelectorAll(".collab-check-item").map(row => row.querySelector("input"));
+    const checkboxes = rowsOf(taskCard);
+    assert.equal(checkboxes.length, 2);
+    plan = [Object.assign(new Error("保存できませんでした"), {})];
+    checkboxes[0].checked = false;
+    checkboxes[0].onchange();
+    await flush(); await flush();
+    assert.equal(checkboxes[0].checked, true, "a rejected toggle reverts");
+    assert.equal(checkboxes[0].disabled, false, "a clearly rejected toggle is operable again");
+    plan = [{record: record(2, false, true)}];
+    checkboxes[0].checked = false;
+    checkboxes[0].onchange();
+    await flush(); await flush();
+    const toggles = calls.filter(c => c.op === "task.toggle-check");
+    assert.equal(toggles.length, 2, "a clear failure does not dead-end the checklist");
+    assert.equal(toggles[1].body.done, false);
+    assert.deepEqual(patches.map(r => r && r.version), [2], "the success record patches the card");
+    taskCard.remove();
+    patches.length = 0;
+
+    // ---- Checklist: an uncertain toggle re-fetches instead of rebuilding from a stale record ----
+    calls = [];
+    const task2 = {...task, version: 1};
+    const taskCard2 = buildTask(task2, {staffName, onRecordPatched: (id, rec) => patches.push(rec === null ? "refetch" : rec)});
+    host.append(taskCard2);
+    const boxes2 = rowsOf(taskCard2);
+    plan = [{record: record(2, false, true)}, Object.assign(new Error("lost"), {code: "outcome_unknown"})];
+    boxes2[0].checked = false;
+    boxes2[0].onchange();
+    boxes2[1].checked = false;
+    boxes2[1].onchange();
+    await flush(); await flush(); await flush();
+    assert.deepEqual(patches, ["refetch"], "an uncertain outcome re-fetches rather than reusing the pre-unknown record");
+    const posts2 = calls.filter(c => c.op === "task.toggle-check");
+    assert.equal(posts2.length, 2, "the second toggle was attempted before its answer was lost");
+    boxes2[0].checked = true;
+    boxes2[0].onchange();
+    await flush();
+    assert.equal(calls.filter(c => c.op === "task.toggle-check").length, 2, "a blocked section never sends again");
+
+    // ---- Completion waits for the checklist save and judges with the live state ----
+    calls = [];
+    patches.length = 0;
+    let reviewSeen = null;
+    sandbox.reviewAction = async options => {reviewSeen = options; return {note: ""};};
+    const task3 = {...task, version: 1};
+    const taskCard3 = buildTask(task3, {staffName, onRecordPatched: () => {}});
+    host.append(taskCard3);
+    const boxes3 = rowsOf(taskCard3);
+    let releaseToggle;
+    sandbox.hcPost = (op, body) => {
+      calls.push({op, body});
+      if (op === "task.toggle-check") return new Promise(resolve => {releaseToggle = resolve;});
+      return Promise.resolve({record: {...task3, version: body.values.version + 1, status: body.values.status || "in_progress"}});
+    };
+    boxes3[0].checked = false;
+    boxes3[0].onchange();
+    await flush();
+    const doneBtn = taskCard3.querySelectorAll("button").find(b => content(b).trim() === "完了にする");
+    const completion = doneBtn.onclick();
+    await flush();
+    assert.equal(calls.some(c => c.op === "task.update"), false, "completion waits for the toggle save");
+    assert.match(content(taskCard3), /手順の保存を確認しています/);
+    releaseToggle({record: record(2, false, true)});
+    await flush(); await flush(); await flush();
+    assert.ok(reviewSeen, "the confirmation appears once saving settles");
+    assert.match(JSON.stringify(reviewSeen.fields), /1件/, "the live unchecked count rules the confirmation");
+    await completion;
+    const doneWrites = calls.filter(c => c.op === "task.update" && c.body.values.status === "done");
+    assert.equal(doneWrites.length, 1, "completion is written after the checklist settles");
+    assert.equal(doneWrites[0].body.values.version, 2, "completion uses the version the toggle advanced");
+    taskCard3.remove();
+
+    // ---- Edit mode locks the checklist; cancel restores it ----
+    calls = [];
+    const task4 = {...task, version: 3};
+    const taskCard4 = buildTask(task4, {staffName, onRecordPatched: () => {}});
+    host.append(taskCard4);
+    const boxes4 = rowsOf(taskCard4);
+    const editBtn = taskCard4.querySelectorAll("button").find(b => content(b).trim() === "編集");
+    await editBtn.onclick();
+    await flush();
+    assert.ok(taskCard4.querySelector(".collab-edit-form"), "the edit form opens");
+    assert.equal(boxes4[0].disabled, true, "checklist is locked while editing");
+    boxes4[0].checked = false;
+    boxes4[0].onchange();
+    await flush();
+    assert.equal(calls.filter(c => c.op === "task.toggle-check").length, 0, "locked toggles never write");
+    const cancelBtn = taskCard4.querySelectorAll("button").find(b => content(b).trim() === "キャンセル");
+    if (cancelBtn) {
+      cancelBtn.onclick();
+      await flush();
+      assert.equal(boxes4[0].disabled, false, "cancelling the edit unlocks the checklist");
+    }
+    taskCard4.remove();
+  } finally {
+    host.remove();
+    sandbox.api = api;
+    sandbox.hcPost = post;
+    sandbox.collabChanged = changed;
+    delete sandbox.crypto;
+    if (review) sandbox.reviewAction = review;
+    else delete sandbox.reviewAction;
+  }
+}
+
+async function checkCollabSearchConsistency(run) {
+  const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged;
+  const state = run("collabState"), previous = {...state};
+  const model = run("hc"), previousScope = {scope: model.scope, scopeResolved: model.scopeResolved};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    sandbox.collabChanged = () => {};
+    run("resetTaskFilters(); resetMessageFilters()");
+    for (const section of ["tasks", "messages"]) {
+      Object.assign(state, {tab: section, focusId: null});
+      let complete = false;
+      sandbox.api = async () => complete ? {items: [], counts: {}} : {counts: {}};
+      await run("mountCollabFeed")(host, section);
+      assert.doesNotMatch(content(host), /該当する.+はありません/);
+      assert.match(content(host.querySelector(".feed-notice")), /再読み込み/);
+      complete = true;
+      await host.querySelector(".feed-notice").querySelector("button").onclick();
+      assert.match(content(host), /該当する.+はありません/);
+    }
+
+    const task = {task_id: 88, title: "合成", detail: "本文", patient_id: 12, status: "in_progress",
+      priority: "normal", assignee_staff_id: 1, version: 1, comments: [], checklist: []};
+    const fitsTask = run("taskMatchesActiveFilters"), fitsMessage = run("messageMatchesActiveFilters");
+    state.taskQuery = state.msgQuery = "合成 本文";
+    assert.equal(fitsMessage({title: "合成", body: "本文"}), false);
+    assert.equal(fitsTask(task), false);
+    assert.equal(fitsTask({...task, checklist: [{text: "合成"}, {text: "本文"}]}), false);
+    state.taskQuery = state.msgQuery = "a_50%\\";
+    assert.ok(fitsMessage({body: "合成 A_50%\\"}));
+    assert.ok(fitsTask({...task, checklist: [{text: "A_50%\\"}]}));
+    assert.equal(fitsTask({...task, title: "AX500"}), false);
+    assert.ok(fitsMessage({body: "合成", replies: [{body: "別件"}, {body: "合成 A_50%\\"}]}));
+    assert.equal(fitsMessage({body: "合成", replies: [{body: "AX500\\"}]}), false);
+    state.msgQuery = "Ä";
+    assert.equal(fitsMessage({title: "ä"}), false);
+
+    Object.assign(model, {scope: "person:12", scopeResolved: {patients: [12], projects: []}});
+    Object.assign(state, {tab: "tasks", focusId: null, taskScopeOnly: true, taskQuery: "合成"});
+    for (const [scoped, label] of [[false, "全体"], [true, "範囲内"]]) {
+      state.taskScopeOnly = scoped;
+      sandbox.api = async (path, params) => {
+        assert.equal(Boolean(params.scope), scoped);
+        return {items: [], counts: {overdue: 2}};
+      };
+      await run("mountCollabFeed")(host, "tasks");
+      assert.equal(host.querySelector(".feed-deadlines").textContent, label + "の未完了　期限超過 2");
+    }
+    const calls = [];
+    sandbox.api = async (path, params) => {
+      calls.push(params);
+      return params.overview ? {counts: {total_open: params.scope ? 0 : 9}} : {items: [task], counts: {total_open: 1, due_today: 1}};
+    };
+    sandbox.hcPost = async () => ({record: {...task, version: 2, status: "done"}});
+    await run("mountCollabFeed")(host, "tasks", {patient_id: 12, name: "合成患者"});
+    assert.equal(host.querySelector(".feed-deadlines").textContent, "この患者の未完了　本日締切 1");
+    const scope = host.querySelector(".feed-groups").querySelector(".feed-applied-scope");
+    assert.ok(scope && !scope.hidden && scope.textContent);
+    assert.equal(host.querySelector(".board-options").contains(host.querySelector(".feed-filters")), true);
+    assert.ok(host.querySelector(".feed-current-view").textContent);
+    await host.querySelectorAll("button").find(b => content(b).trim() === "完了にする").onclick();
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1].overview);
+    assert.ok(calls.every(params => params.scope === "person:12" && params.patient === 12));
+    assert.equal(host.querySelectorAll(".feed-count").at(-1).textContent, "0");
+  } finally {
+    host.remove();
+    sandbox.api = api; sandbox.hcPost = post; sandbox.collabChanged = changed;
+    Object.assign(state, previous);
+    Object.assign(model, previousScope);
+  }
+}
+
+async function checkFeedWriteOrder(run) {
+  const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged;
+  const state = run("collabState"), previous = {...state};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    sandbox.collabChanged = () => {};
+    for (const [section, reset] of [["tasks", false], ["tasks", true], ["messages", false]]) {
+      const task = section === "tasks";
+      const row = {title: "合成の記録", version: 1, priority: "normal", ...(task
+        ? {task_id: 88, status: "in_progress", assignee_staff_id: 1, checklist: [], comments: []}
+        : {message_id: 77, author_staff_id: 1, channel: "general", body: "合成本文", created_at: 1793491200})};
+      Object.assign(state, {tab: section, focusId: null, msgChannel: "", msgQuery: ""});
+      run("resetTaskFilters()");
+      if (!reset) {
+        const model = run("hc"), actor = model.actor;
+        const slot = actor + (task ? "/task/88" : "/message/77");
+        state.entryDrafts = new Map();
+        state.pendingReplies = new Map();
+        sandbox.api = async () => ({items: [row], counts: {}});
+        const form = () => host.querySelector(".collab-reply-form");
+        const field = () => form().querySelector("textarea");
+        const submit = () => form().onsubmit({preventDefault() {}});
+        const button = label => form().querySelectorAll("button").find(b => content(b).trim() === label);
+        for (const edited of [false, true]) {
+          await run("mountCollabFeed")(host, section);
+          let done;
+          sandbox.hcPost = () => new Promise(resolve => {done = resolve;});
+          field().value = "合成追記";
+          field().listeners.input({});
+          const writing = submit();
+          if (edited) {field().value = "編集中"; field().listeners.input({});}
+          model.actor = 2;
+          await run("mountCollabFeed")(host, section);
+          field().value = "合成追記"; field().listeners.input({});
+          done({ok: true}); await writing;
+          assert.equal(state.entryDrafts.get(slot.replace(/^1/, "2")), "合成追記");
+          model.actor = actor;
+          await run("mountCollabFeed")(host, section);
+          assert.equal(field().value, edited ? "編集中" : "");
+        }
+        for (const expired of [false, true]) {
+          let count = 0;
+          if (expired) sandbox.crypto = {randomUUID: () => "synthetic-request-key-0001"};
+          sandbox.hcPost = async (_, body) => {
+            count++;
+            assert.equal(Boolean(body.request_key), expired);
+            throw Object.assign(Error("lost"), {code: "outcome_unknown"});
+          };
+          await submit();
+          if (expired) {
+            state.pendingReplies.get(slot).at = 1;
+            await button("同じ内容で再送").onclick();
+            delete sandbox.crypto;
+          }
+          await state.reloadList({background: true});
+          await submit();
+          assert.equal(count, 1);
+          assert.ok(button("同じ内容で再送").hidden);
+          assert.ok(button(task ? "メモを追加" : "返信を送信").hidden);
+          assert.equal(button("記録を再読み込み").hidden, false);
+          assert.match(content(form().querySelector(".state-note")), expired ? /再送の期限/ : /結果が不明/);
+          await button("記録を再読み込み").onclick();
+          assert.equal(button(task ? "メモを追加" : "返信を送信").hidden, false);
+          assert.equal(field().value, "編集中");
+          assert.equal(button(task ? "メモを追加" : "返信を送信").disabled, false);
+          field().value = "新しい追記"; field().listeners.input({});
+          sandbox.hcPost = async (_, body) => {
+            assert.equal(task ? body.body : body.values.body, "新しい追記");
+            count++;
+            return {ok: true};
+          };
+          const saved = submit();
+          model.actor = 2;
+          await saved;
+          model.actor = actor;
+          assert.equal(count, 2);
+          field().value = "編集中"; field().listeners.input({});
+        }
+        state.entryDrafts.clear();
+      }
+      const views = [];
+      let saved = false, releaseWrite, releaseRead;
+      sandbox.hcPost = async (op, body, options) => {
+        assert.equal(op, task ? "task.update" : "message.archive");
+        await new Promise(resolve => {releaseWrite = resolve;});
+        saved = true;
+        const result = {record: {...row, version: 2, status: "done"}};
+        if (task) assert.ok(options.verify(result));
+        return result;
+      };
+      sandbox.api = async (path, params) => {
+        if (path !== "hc/" + section || params.overview) return {items: [], counts: {}};
+        views.push(params.view);
+        const items = saved ? [{...row, task_id: 89, title: "切り替え後の合成タスク"}] : [row];
+        // Resolve the pre-write snapshot last even if its signal has been aborted.
+        if (views.length === 2) await new Promise(resolve => {releaseRead = resolve;});
+        return {items, counts: {total_open: items.length}};
+      };
+      await run("mountCollabFeed")(host, section);
+      const label = task ? "完了にする" : "アーカイブ";
+      const write = host.querySelectorAll("button").find(b => content(b).trim() === label).onclick();
+      if (reset) {
+        const filters = host.querySelector(".feed-filters").querySelectorAll("button");
+        filters.find(b => content(b).trim().startsWith("すべて")).onclick();
+        assert.equal(host.querySelector(".feed-current-view").textContent, "すべて");
+      } else state.reloadList({background: true});
+      assert.equal(typeof releaseRead, "function");
+      releaseWrite();
+      await write;
+      if (!task) timers.pop()(); // archive exit animation
+      releaseRead();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.doesNotMatch(content(host), /合成の記録/, "a delayed read must not restore a completed or archived row");
+      if (reset) {
+        assert.deepEqual(views, ["mine", "all", "all"]);
+        assert.match(content(host), /切り替え後の合成タスク/);
+      } else {
+        assert.equal(views.length, 2, "an in-place update needs no extra list read");
+        assert.match(content(host), /該当する.+はありません/);
+      }
+    }
+  } finally {
+    host.remove();
+    sandbox.api = api; sandbox.hcPost = post; sandbox.collabChanged = changed;
+    Object.assign(state, previous);
+  }
+}
+
+async function checkTenantCollabAndNotifications() {
+  const run = code => vm.runInContext(code, sandbox);
+  const prevApi = sandbox.api, prevHcPost = sandbox.hcPost;
+  try {
+    run(`hc.enabled = true; hc.readOnly = false; hc.actor = 1;
+      hc.staff = [
+        {staff_id: 1, name: "合成太郎", kana: "ゴウセイタロウ", active: true},
+        {staff_id: 2, name: "合成花子", kana: "ゴウセイハナコ", active: true}
+      ];
+      collabState.taskDraftsByActor = new Map();`);
+
+    await checkTaskDueSettings(run);
+    await checkVisitTaskNotices(run);
+    await checkCollabComposer(run);
+    await checkCollabWriteSafety(run);
+    await checkFeedWriteOrder(run);
+    await checkCollabSearchConsistency(run);
+
+    // The notification count has its own poll. Do not wait for the task counters or reuse another actor's unread.
+    const saves = run("({page:hc.page, actor:notifState.actor, unread:notifState.unreadTotal})");
+    let finish;
+    sandbox.api = (route, params) => {
+      assert.equal(route, "hc/handover");
+      assert.equal(params.overview, 1);
+      return new Promise(resolve => {finish = resolve;});
+    };
+    const slot = run(`hc.page = el("div"); notifState.actor = 1; notifState.unreadTotal = 0;
+      attachTodayCollabStrip(hc.page); hc.page.querySelector(".today-collab-slot")`);
+    assert.equal(slot.hidden, true);
+    run("notifState.unreadTotal = 12; updateBellBadge()");
+    assert.equal(slot.hidden, false);
+    assert.match(content(slot), /未読通知\s*12件/);
+    assert.equal(run('navBadge("collab").dataset.count'), "12");
+    finish({counts: {open_tasks: 4, overdue_tasks: 1, unacked_messages: 2}});
+    await new Promise(setImmediate);
+    assert.match(content(slot), /期限超過タスク\s*1件[\s\S]*未完了タスク\s*4件[\s\S]*未確認の連絡\s*2件/);
+    run("notifState.unreadTotal = 0; updateBellBadge()");
+    assert.equal(slot.querySelector(".today-metric").hidden, true);
+    assert.equal(slot.hidden, false);
+    run("notifState.unreadTotal = 15; hc.actor = 2");
+    const stale = slot.refreshActor();
+    const late = finish;
+    assert.equal(run('navBadge("collab")'), null);
+    run("hc.actor = null");
+    await slot.refreshActor();
+    late({counts: {open_tasks: 99}});
+    await stale;
+    assert.equal(slot.children.length, 0);
+    Object.assign(run("notifState"), {actor: saves.actor, unreadTotal: saves.unread});
+    Object.assign(run("hc"), {page: saves.page, actor: 1});
+
+    // 1. Skeleton & rich message body (zero innerHTML, quote block + @mention pills)
+    const skel = run('buildLoadingSkeleton(2, {compact: true})');
+    assert.equal(skel.getAttribute("role"), "status");
+    assert.equal(skel.getAttribute("aria-busy"), "true");
+    assert.equal(skel.querySelectorAll(".skel-card").length, 2);
+
+    const rich = run('renderRichMessageBody("> 合成の引用\\n@当番 @合成花子 ご確認ください")');
+    const quote = rich.querySelector(".collab-quote-block");
+    assert.equal(quote?.tagName, "blockquote");
+    assert.match(content(quote), /合成の引用/);
+    const pills = rich.querySelectorAll(".collab-mention-pill");
+    assert.equal(pills.length, 2);
+    assert.equal(pills[0].textContent, "@当番");
+    assert.equal(pills[1].textContent, "@合成花子");
+
+    // A duplicate name in the roster or its compact spelling needs an explicit ID.
+    const staff = run("hc.staff");
+    staff.push({staff_id: 3, name: "合成 花子", active: true});
+    try {
+      const options = run('buildMentionCandidates("合成花子")');
+      assert.equal(options[0].token, "@合成花子（職員ID 2）");
+      assert.equal(options[1].token, "@合成 花子（職員ID 3）");
+      assert.match(content(run('mentionQuickBar(el("textarea"))')), /@合成 花子（職員ID 3）/);
+      const direct = run("buildMessageCard")({
+        message_id: 702, channel: "direct", body: "合成本文", author_staff_id: 1, author_name: "合成太郎",
+        mentions: [{staff_id: 2, name: "合成花子"}], created_at: 1793491200,
+        replies: [{message_id: 703, author_staff_id: 1, author_name: "合成太郎", body: "合成返信", created_at: 1793491201}],
+      }, {staffName: run("collabStaffNames()")});
+      const quick = direct.querySelector(".collab-quick-tokens");
+      assert.equal(quick.querySelectorAll("button").length, 1);
+      assert.match(content(quick), /職員ID 2/);
+      const edit = direct.querySelector(".collab-reply-actions").querySelectorAll("button").find(b => content(b) === "編集");
+      edit.onclick();
+      const editor = direct.querySelector(".collab-edit-form").querySelector("textarea");
+      editor.value = "編集中 @";
+      edit.onclick();
+      assert.equal(direct.querySelector(".collab-edit-form").querySelector("textarea"), editor);
+      assert.equal(editor.value, "編集中 @");
+      editor.selectionStart = editor.value.length;
+      editor.listeners.input({});
+      const suggestions = direct.querySelectorAll(".mention-suggest-item");
+      assert.equal(suggestions.length, 1);
+      const choice = suggestions[0];
+      choice.listeners.pointerdown({pointerType: "touch", preventDefault() {}});
+      assert.equal(editor.value, "編集中 @");
+      choice.onclick({preventDefault() {}});
+      assert.equal(editor.value, "編集中 @合成花子（職員ID 2） ");
+      assert.equal(run('buildMentionCandidates("", new Set()).length'), 0);
+      const examine = run("line => textMentions(line, buildMentionMatcher())");
+      assert.equal(examine("＠合成花子様。")[0].ambiguous, true);
+      assert.equal(examine("@合成花子（職員ID 2）")[0].ambiguous, false);
+      assert.equal(examine("@合成花子（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("@全員 旧名（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("@全員 旧名！（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("@合成花子 元。担当（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("＠合成 花子 旧名（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("@当番 に連絡。合成 花子（職員ID 3）を参照。")[0].ambiguous, false);
+      assert.equal(examine("  ＞ @全員 @当番").length, 0);
+      assert.equal(examine("user@all @alliance @全員で").length, 0);
+      assert.equal(examine("＠ALL、@合成花子（職員ID 2）")[0].all, true);
+      const message = run("renderRichMessageBody")("  > @当番\n@合成 花子（職員ID 3）さん、確認");
+      const recipients = message.querySelectorAll(".collab-mention-pill");
+      assert.equal(recipients.length, 1);
+      assert.equal(recipients[0].textContent, "@合成 花子（職員ID 3）");
+    } finally {staff.pop();}
+
+    // 2. @mention autocomplete popup on textarea
+    const ta = document.createElement("textarea");
+    const acWrap = run("attachMentionAutocomplete")(ta);
+    ta.value = "連絡 @当";
+    ta.selectionStart = ta.selectionEnd = ta.value.length;
+    ta.listeners.input({});
+    const popup = acWrap.querySelector(".mention-suggest");
+    assert.equal(popup.hidden, false);
+    assert.match(content(popup), /@当番/);
+    ta.listeners.keydown({key: "Enter", preventDefault() {}});
+    assert.equal(popup.hidden, true);
+    assert.match(ta.value, /@当番 /);
+
+    // 3. Messages tab: zero-GET reaction update, quote-reply, and single-card in-place ack refresh
+    let listCalls = 0, singleCalls = 0;
+    const baseMsg = {
+      message_id: 501, channel: "general", priority: "important", pinned: false,
+      needs_resolution: true, resolved: false, title: "合成の相談連絡",
+      body: "@合成花子 訪問時刻の調整をお願いします", author_staff_id: 2, author_name: "合成花子",
+      created_at: 1793491200, updated_at: 1793491200, version: 1,
+      mentions: [{staff_id: 2, name: "合成花子"}], acks: [], ack_count: 0,
+      acked_by_me: false, mentioned_me: false, bookmarked: false,
+      reactions: [], linked_tasks: [], replies: [],
+    };
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/messages") {
+        listCalls += 1;
+        return {items: [{...baseMsg}], next_before: 450, active_staff_count: 2};
+      }
+      if (kind === "hc/message") {
+        singleCalls += 1;
+        assert.equal(params.id, 501);
+        return {record: {...baseMsg, acked_by_me: true, ack_count: 1, acks: [{staff_id: 1, name: "合成太郎"}]}};
+      }
+      if (kind === "hc/notifications.poll") {
+        return {latest_id: 1, unread_total: 0, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+      }
+      return {items: []};
+    };
+    let stampCalls = 0;
+    sandbox.hcPost = async (op, body, options) => {
+      if (op === "message.react") {
+        stampCalls++;
+        assert.equal(body.message_id, 501);
+        assert.equal(body.version, 1);
+        assert.equal(body.reaction, "understood");
+        assert.equal(body.active, stampCalls === 1);
+        const receipt = {
+          message_id: 501, staff_id: 1, version: 1, reaction: "understood", added: body.active,
+          reactions: body.active ? [{kind: "understood", label: "承知", count: 1, mine: true, actors: ["合成太郎"]}] : [],
+        };
+        assert.equal(options.verify(receipt), true);
+        for (const mismatch of [{message_id: 502}, {staff_id: 2}, {version: 2}, {added: !body.active},
+          {reaction: "checked"}, {reactions: [null]}, {reactions: [{kind: "understood", count: 1, actors: []}]}]) {
+          assert.equal(options.verify({...receipt, ...mismatch}), false);
+        }
+        if (!body.active) throw Object.assign(new Error("timeout"), {code: "outcome_unknown"});
+        return receipt;
+      }
+      if (op === "message.ack") {
+        const record = {message_id: 501, staff_id: 1, acked_at: 1793491200};
+        assert.equal(options.verify({record}), true);
+        for (const mismatch of [{message_id: 502}, {staff_id: 2}, {acked_at: 0}, {acked_at: null}]) {
+          assert.equal(options.verify({record: {...record, ...mismatch}}), false);
+        }
+        return {record};
+      }
+      return {ok: true};
+    };
+
+    await run('setScreen("collab", {section: "messages"})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+
+    const panelView = document.getElementById("panel-view");
+    const findBtn = (root, label) => root.querySelectorAll("button").find(b => content(b).replace(/\s+/g, " ").trim() === label);
+    assert.equal(listCalls, 1);
+    assert.match(content(panelView), /合成の相談連絡/);
+    assert.ok(findBtn(panelView, "過去の連絡をさらに表示"));
+
+    // Preserve composer draft across single-card updates
+    const composerInputs = panelView.querySelector(".collab-composer").querySelectorAll("textarea");
+    composerInputs[0].value = "書きかけの下書き";
+    composerInputs[0].listeners.input({});
+
+    const messageCard = panelView.querySelector(".collab-msg-card");
+    const moreActions = findBtn(messageCard, "その他");
+    const extras = messageCard.querySelector(".collab-message-extras");
+    assert.doesNotMatch(content(messageCard), /確認済み 0名/);
+    assert.equal(moreActions.getAttribute("aria-controls"), extras.id);
+    assert.equal(moreActions.getAttribute("aria-expanded"), "false");
+    assert.equal(extras.hidden, true);
+    for (const label of ["引用返信", "タスク化", "確認しました"]) {
+      assert.ok(findBtn(messageCard, label));
+      assert.equal(findBtn(extras, label), undefined);
+    }
+    moreActions.onclick();
+    assert.equal(moreActions.getAttribute("aria-expanded"), "true");
+    assert.equal(extras.hidden, false);
+    assert.ok(findBtn(extras, "ピン留め"));
+    assert.ok(findBtn(extras, "しおり"));
+    assert.equal(findBtn(extras, "編集"), undefined);
+    moreActions.onclick();
+    assert.equal(extras.hidden, true);
+    assert.equal(moreActions.getAttribute("aria-expanded"), "false");
+    assert.equal(listCalls, 1);
+    assert.equal(singleCalls, 0);
+
+    // Zero-GET reaction stamp update
+    const stampBtn = findBtn(panelView, "承知");
+    await Promise.all([stampBtn.onclick(), stampBtn.onclick()]);
+    assert.equal(stampCalls, 1, "a busy reaction bar must ignore repeated clicks");
+    assert.equal(listCalls, 1, "reaction stamp must not refetch the full message list");
+    assert.equal(singleCalls, 0, "reaction stamp updates directly from POST receipt");
+    const stamped = findBtn(panelView, "承知 1");
+    assert.equal(stamped.getAttribute("aria-pressed"), "true");
+    assert.match(content(stamped.parentNode.querySelector(".help-bubble")), /承知.*合成太郎/);
+    await stamped.onclick();
+    assert.equal(stamped.disabled, true);
+    assert.ok(findBtn(stamped.parentNode, "再読み込み"));
+    await stamped.onclick();
+    assert.equal(stampCalls, 2, "never toggle an uncertain result again");
+
+    // Quote reply populates thread reply box
+    const quoteReplyBtn = findBtn(panelView, "引用返信");
+    quoteReplyBtn.onclick();
+    const cardNode = panelView.querySelector(".collab-msg-card");
+    const replyBox = cardNode.querySelector(".collab-reply-textarea");
+    assert.equal(cardNode.querySelector(".collab-thread").open, true);
+    assert.match(replyBox.value, /^> 合成花子:/);
+
+    // Single-card in-place ack preserves open thread, reply draft, and composer draft without full list reload
+    const ackBtn = findBtn(cardNode, "確認しました");
+    await ackBtn.onclick();
+    assert.equal(listCalls, 1, "acknowledging a card must patch in place without reloading all cards");
+    assert.equal(singleCalls, 1);
+    const patchedCard = panelView.querySelector(".collab-msg-card");
+    assert.match(content(patchedCard), /確認済み 1名（合成太郎）/);
+    assert.equal(patchedCard.querySelector(".collab-thread").open, true);
+    assert.match(patchedCard.querySelector(".collab-reply-textarea").value, /^> 合成花子:/);
+    assert.equal(collabState_draftBody(run), "書きかけの下書き");
+
+    // The index and detail operate on the same record even with matching patient names.
+    // A stale notification must never select another patient's first visible record.
+    const {api: messageAPI} = sandbox;
+    const previews = [
+      {...baseMsg, message_id: 510, title: "合成の連絡1", patient_name: "同名", patient_id: 31},
+      {...baseMsg, message_id: 511, title: "合成の連絡2", patient_name: "同名", patient_id: 32},
+    ];
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/messages") return {items: previews, active_staff_count: 2};
+      if (kind === "hc/message" && params.id === 599) throw new Error("not_found");
+      return messageAPI(kind, params);
+    };
+    // The quote put into the reply reaches the page as input, so the reply is an unsaved edit: leaving asks first.
+    const askLeave = sandbox.reviewAction, leaveAsked = [];
+    sandbox.reviewAction = async options => {leaveAsked.push(options.title); return true;};
+    try {await run('setScreen("collab", {section: "messages", id: 599})');} finally {sandbox.reviewAction = askLeave;}
+    assert.deepEqual(leaveAsked, ["未保存の入力があります"], "leaving with the quoted reply asks once");
+    await new Promise(r => setImmediate(r));
+    assert.match(content(panelView), /指定のメッセージを開けません/);
+    assert.equal(panelView.querySelector(".collab-msg-card"), null);
+    const indexRows = panelView.querySelectorAll(".feed-row");
+    assert.equal(indexRows.length, 2);
+    assert.match(content(indexRows[1]), /患者ID 32/);
+    indexRows[0].onclick();
+    assert.equal(panelView.querySelectorAll(".collab-msg-card").length, 1);
+    assert.match(content(panelView.querySelector(".feed-context")), /患者ID 31/);
+    {
+      const savedApi = sandbox.api, savedPost = sandbox.hcPost;
+      let finish, calls = 0;
+      sandbox.hcPost = () => {
+        calls++;
+        return new Promise(resolve => {finish = resolve;});
+      };
+      sandbox.api = async () => ({record: previews[0]});
+      const form = () => panelView.querySelector(".collab-reply-form");
+      const input = () => form().querySelector("textarea");
+      input().value = "合成返信";
+      input().listeners.input({});
+      const sending = form().onsubmit({preventDefault() {}});
+      indexRows[1].onclick();
+      indexRows[0].onclick();
+      assert.equal(findBtn(form(), "返信を送信").disabled, true);
+      await form().onsubmit({preventDefault() {}});
+      assert.equal(calls, 1);
+      finish({record: {message_id: 901}});
+      await sending;
+      assert.equal(input().value, "");
+      let complete;
+      sandbox.api = () => new Promise(resolve => {complete = resolve;});
+      const refreshing = run("collabState.reloadList({background: true})");
+      indexRows[1].onclick();
+      complete({items: [previews[0]]});
+      await refreshing;
+      assert.equal(panelView.querySelector(".collab-msg-card").dataset.messageId, "511");
+      assert.equal(run("collabState.focusId"), 511);
+      indexRows[0].onclick();
+      sandbox.api = savedApi;
+      sandbox.hcPost = savedPost;
+    }
+    const draftText = panelView.querySelector(".collab-reply-textarea");
+    draftText.value = "台帳31だけの返信下書き";
+    draftText.listeners.input({});
+    indexRows[0].onkeydown({key: "ArrowDown", preventDefault() {}});
+    assert.equal(document.activeElement, indexRows[1]);
+    indexRows[1].onclick();
+    assert.equal(panelView.querySelector(".collab-msg-card").dataset.messageId, "511");
+    assert.match(content(panelView.querySelector(".feed-context")), /患者ID 32/);
+    assert.equal(panelView.querySelector(".collab-reply-textarea").value, "");
+    panelView.querySelector(".feed-prev").onclick();
+    assert.equal(panelView.querySelector(".collab-reply-textarea").value, "台帳31だけの返信下書き");
+    panelView.querySelector(".feed-back").onclick();
+    assert.equal(document.activeElement, indexRows[0]);
+    assert.equal(run("collabState.focusId"), null);
+    assert.equal(singleCalls, 1, "selecting and navigating visible rows needs no extra GET");
+    sandbox.api = messageAPI;
+
+    // 4. Navigating to a targeted task excluded from active/mine filter still fetches and renders it via hc/task,
+    //    and adding a comment (which returns a comment record, not a task) re-fetches hc/task instead of dropping the card.
+    let targetedTaskFetched = false;
+    let taskComments = [];
+    sandbox.hcPost = async (op, body) => {
+      if (op === "task.comment") {
+        const rec = {comment_id: 77, task_id: body.task_id, author_staff_id: 1, author_name: "合成太郎", body: body.body, created_at: 1800000500};
+        taskComments = [rec];
+        return {record: rec};
+      }
+      if (op === "message.create") {
+        return {record: {message_id: 601, channel: "general", title: body.values.title, body: body.values.body}};
+      }
+      return {ok: true};
+    };
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/tasks") return {items: [], counts: {mine_open: 1, unassigned_open: 0, overdue: 0, due_today: 0}};
+      if (kind === "hc/task") {
+        targetedTaskFetched = true;
+        if (Number(params.id) === 888) {
+          return {
+            record: {
+              task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
+              assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+              checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
+            },
+          };
+        }
+        assert.equal(params.id, 999);
+        return {
+          record: {
+            task_id: 999, title: "他職員が完了した合成タスク", status: "done", priority: "normal",
+            assignee_staff_id: 2, assignee_name: "合成花子", created_by: 1, creator_name: "合成太郎",
+            checklist: [], checklist_done: 0, checklist_total: 0, comments: [], version: 2,
+          },
+        };
+      }
+      if (kind === "hc/notifications.poll") {
+        return {latest_id: 1, unread_total: 0, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+      }
+      if (kind === "hc/messages") {
+        return {items: [], active_staff_count: 2};
+      }
+      return {items: []};
+    };
+    await run('setScreen("collab", {section: "tasks", id: 999})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(targetedTaskFetched, true);
+    assert.match(content(panelView), /他職員が完了した合成タスク/);
+
+    // Commenting on an active mine task keeps the card mounted and renders the newly added comment
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/tasks") {
+        return {
+          items: [{
+            task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
+            assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+            checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
+          }],
+          counts: {mine_open: 1, unassigned_open: 0, overdue: 0, due_today: 0},
+        };
+      }
+      if (kind === "hc/task") {
+        return {
+          record: {
+            task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
+            assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+            checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
+          },
+        };
+      }
+      return {items: []};
+    };
+    await run('setScreen("collab", {section: "tasks"})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    const activeTaskCard = panelView.querySelector(".collab-task-card");
+    assert.ok(activeTaskCard, "active task card is rendered");
+    const commentForm = activeTaskCard.querySelector(".collab-reply-form");
+    const commentTextarea = commentForm.querySelector("textarea");
+    commentTextarea.value = "合成の経過メモ追記";
+    await commentForm.onsubmit({preventDefault() {}});
+    const updatedTaskCard = panelView.querySelector(".collab-task-card");
+    assert.ok(updatedTaskCard, "task card remains mounted after adding a comment");
+    assert.match(content(updatedTaskCard), /合成の経過メモ追記/);
+
+    // Task list pagination appends page 2 via next_before cursor, and cross-tab BroadcastChannel poll-sync refreshes open collab feed
+    let taskListCursorSeen = null;
+    let taskListLoads = 0;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/tasks") {
+        taskListLoads += 1;
+        taskListCursorSeen = params?.before || null;
+        if (params?.before) {
+          return {
+            items: [{
+              task_id: 777, title: "2ページ目の追加合成タスク", status: "open", priority: "normal",
+              assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+              checklist: [], checklist_done: 0, checklist_total: 0, comments: [], version: 1,
+            }],
+            next_before: null,
+            counts: {mine_open: 2, unassigned_open: 0, overdue: 0, due_today: 0},
+          };
+        }
+        return {
+          items: [{
+            task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
+            assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+            checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
+          }],
+          next_before: "4:9999-12-31:1800000000.0:888",
+          counts: {mine_open: 2, unassigned_open: 0, overdue: 0, due_today: 0},
+        };
+      }
+      if (kind === "hc/notifications.poll") {
+        return {latest_id: 10, unread_total: 0, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+      }
+      return {items: []};
+    };
+    await run('setScreen("collab", {section: "tasks"})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    const page1Card = panelView.querySelector(".collab-task-card");
+    const page1Details = page1Card.querySelector("details");
+    if (page1Details) page1Details.open = true;
+    const page1MemoBox = page1Card.querySelector(".collab-reply-form").querySelector("textarea");
+    page1MemoBox.value = "訪問先に再確認する";
+    const moreTasksBtn = findBtn(panelView, "残りのタスクをさらに表示");
+    assert.ok(moreTasksBtn, "task list renders load-more button when next_before is returned");
+    await moreTasksBtn.onclick();
+    await new Promise(r => setImmediate(r));
+    assert.equal(taskListCursorSeen, "4:9999-12-31:1800000000.0:888");
+    assert.match(content(panelView), /自分担当の進行中合成タスク/);
+    assert.match(content(panelView), /2ページ目の追加合成タスク/);
+    assert.equal(panelView.querySelector(".collab-task-card"), page1Card, "existing page-1 task card node is preserved on append");
+    if (page1Details) assert.equal(page1Details.open, true, "existing task card open state is preserved on append");
+    assert.equal(page1Card.querySelector(".collab-reply-form").querySelector("textarea").value, "訪問先に再確認する", "unsent progress memo is preserved on append");
+    assert.equal(findBtn(panelView, "残りのタスクをさらに表示"), undefined);
+
+    const prevBC = sandbox.BroadcastChannel;
+    try {
+      sandbox.BroadcastChannel = class {
+        constructor(name) { this.name = name; this.onmessage = null; }
+        postMessage() {}
+      };
+      run("notifState.channel = null; notifState.initialized = true; notifState.latestId = 10; startNotificationCenter();");
+      await new Promise(r => setImmediate(r));
+      const loadsBeforeBroadcast = taskListLoads;
+      run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, hasNewAlerts: false, summary: {latest_id: 11, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0}}})');
+      await new Promise(r => setImmediate(r));
+      assert.equal(taskListLoads, loadsBeforeBroadcast, "background cross-tab refresh defers while unsent memo draft is non-empty");
+      page1MemoBox.value = "";
+      run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, hasNewAlerts: false, summary: {latest_id: 12, unread_total: 2, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0}}})');
+      await new Promise(r => setImmediate(r));
+      assert.equal(taskListLoads, loadsBeforeBroadcast + 1, "visible collab tab refreshes automatically when sibling tab advances latest_id");
+    } finally {
+      sandbox.BroadcastChannel = prevBC;
+      run("notifState.channel = null;");
+    }
+
+    // Refreshing a filtered notifications tab must NOT advance the poll delivery cursor (`notifState.latestId`),
+    // so an unread alert excluded from that filter is still delivered on the next poll.
+    let pollAfterIdSeen = null;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/notifications") {
+        return {
+          items: [], next_before: null,
+          unread_total: 1, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0, latest_id: 55,
+        };
+      }
+      if (kind === "hc/notifications.poll") {
+        pollAfterIdSeen = Number(params.after_id);
+        return {
+          latest_id: 55, unread_total: 1, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0,
+          new_items: [{notification_id: 55, category: "mention", severity: "urgent", title: "未配信だった緊急メンション"}],
+        };
+      }
+      return {items: []};
+    };
+    run("notifState.initialized = true; notifState.latestId = 10; notifState.listLatestId = 10; collabState.notifCategory = 'task_assigned';");
+    await run('setScreen("collab", {section: "notifications"})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(run("notifState.latestId"), 10, "filtered notification list refresh preserves poll delivery cursor");
+    assert.equal(run("notifState.listLatestId"), 55, "listLatestId tracks list snapshot separately for bulk read-all");
+    await run("pollNotifications({force: true})");
+    assert.equal(pollAfterIdSeen, 10, "next poll still requests from the last delivered poll cursor");
+    assert.equal(run("notifState.latestId"), 55);
+
+    // 4+ new items deliver urgent OS notifications beyond the 3-toast cap,
+    // hidden polls mark pendingViewRefresh and refresh the open collab feed when visibility returns,
+    // and starting an unclaimed task from a notification card claims `assignee_staff_id = hc.actor`.
+    const osAlertsSeen = [];
+    let collabTaskRefreshes = 0;
+    let taskQuickPatch = null;
+    const prevHidden2 = document.hidden;
+    const prevNotif2 = sandbox.Notification;
+    try {
+      sandbox.Notification = class {
+        static permission = "granted";
+        constructor(title, opts) { osAlertsSeen.push({title, tag: opts?.tag}); }
+        close() {}
+      };
+      sandbox.api = async (kind, params) => {
+        if (kind === "hc/tasks") {
+          collabTaskRefreshes += 1;
+          return {items: [], next_before: null, counts: {mine_open: 0, unassigned_open: 0, overdue: 0, due_today: 0}};
+        }
+        if (kind === "hc/task") {
+          return {record: {task_id: 321, title: "未割当の高優先タスク", status: "open", assignee_staff_id: null, version: 1}};
+        }
+        if (kind === "hc/notifications.poll") {
+          if (Number(params?.after_id) >= 60) {
+            return {
+              latest_id: 60, unread_total: 4, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0,
+              browser_notify: true, new_items: [],
+            };
+          }
+          return {
+            latest_id: 60, unread_total: 4, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0,
+            browser_notify: true,
+            new_items: [
+              {notification_id: 56, category: "message", severity: "normal", title: "連絡1", os_title: "通常1"},
+              {notification_id: 57, category: "message", severity: "normal", title: "連絡2", os_title: "通常2"},
+              {notification_id: 58, category: "message", severity: "normal", title: "連絡3", os_title: "通常3"},
+              {notification_id: 59, category: "mcs_urgent", severity: "urgent", title: "緊急4", os_title: "緊急4"},
+            ],
+          };
+        }
+        return {items: []};
+      };
+      sandbox.hcPost = async (op, body, options) => {
+        if (op === "task.update") {
+          taskQuickPatch = body;
+          const record = {task_id: body.task_id, ...body.values, version: body.values.version + 1};
+          assert.ok(options.verify({record}));
+          for (const wrong of [{task_id: 999}, {status: "open"}, {version: 1}, {assignee_staff_id: 3}]) {
+            assert.equal(options.verify({record: {...record, ...wrong}}), false);
+          }
+          return {record};
+        }
+        return {ok: true};
+      };
+      await run('setScreen("collab", {section: "tasks"})');
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      const beforeHiddenRefreshes = collabTaskRefreshes;
+      document.hidden = true;
+      run("notifState.initialized = true; notifState.actor = 1; notifState.latestId = 55; notifState.browserNotify = true; notifState.lastSyncedAt = 0;");
+      await run("pollNotifications({force: true})");
+      assert.deepEqual(
+        osAlertsSeen.map(a => a.title),
+        ["緊急4", "通常1", "通常2", "通常3"],
+        "4th urgent item is never dropped from browser notifications",
+      );
+      assert.equal(collabTaskRefreshes, beforeHiddenRefreshes, "hidden poll defers collab DOM refresh");
+      assert.equal(run("notifState.pendingViewRefresh"), true);
+      document.hidden = false;
+      listeners.visibilitychange.forEach(fn => fn());
+      await new Promise(r => setImmediate(r));
+      assert.equal(collabTaskRefreshes, beforeHiddenRefreshes + 1, "returning to visible refreshes the open collab tab");
+
+      const quickCard = run(`buildNotificationCard({notification_id: 70, recipient_staff_id: 1,
+        category: "task_assigned", severity: "important", title: "未割当タスク", entity_type: "tenant_task",
+        entity_id: 321, quick_task: {task_id: 321, version: 1, status: "open", assignee_staff_id: null,
+        checklist_total: 0}, read: false})`);
+      panelView.append(quickCard);
+      const quickStartBtn = findBtn(quickCard, "着手");
+      run("hc.actor = 2");
+      await quickStartBtn.onclick();
+      assert.equal(taskQuickPatch, null, "an earlier operator's visible button is inert");
+      run("hc.actor = 1");
+      await quickStartBtn.onclick();
+      assert.equal(taskQuickPatch.values.status, "in_progress");
+      assert.equal(taskQuickPatch.notification_id, 70);
+      assert.equal(taskQuickPatch.values.version, 1);
+      assert.equal(taskQuickPatch.values.assignee_staff_id, 1, "starting an unclaimed task from notification assigns it to actor");
+
+      const checklistCard = run(`buildNotificationCard({notification_id: 71, recipient_staff_id: 1,
+        category: "task_assigned", title: "手順あり", entity_type: "tenant_task", entity_id: 322,
+        quick_task: {task_id: 322, version: 4, status: "in_progress", checklist_total: 1}})`);
+      assert.equal(findBtn(checklistCard, "完了"), undefined);
+      assert.ok(findBtn(checklistCard, "手順 1件"));
+      assert.throws(() => run('notificationRows({items:[{notification_id:1, recipient_staff_id:2}]}, 1)'), /宛先/);
+      let narrowed = false;
+      const bulk = run("notificationReadAllButton")(() => {}, () => narrowed);
+      panelView.append(bulk);
+      const ids = [];
+      sandbox.hcPost = async (op, body, options) => {
+        assert.equal(op, "notification.read-all");
+        ids.push(body.up_to_id);
+        assert.equal(body.category, "mention");
+        assert.ok(options.verify({updated: 0, read_at: 1800000000}));
+        assert.equal(options.verify({updated: 1}), false);
+        return {updated: 1, read_at: 1800000000};
+      };
+      bulk.bindPage("all", "mention", {latest_id: 90, unread_by_category: {mention: 1},
+        items: [{recipient_staff_id: 1, category: "mention", notification_id: 72}]});
+      run("notifState.latestId=95; notifState.listLatestId=99;");
+      narrowed = true;
+      await bulk.onclick();
+      assert.deepEqual(ids, [], "narrowing after binding disables read-all immediately");
+      narrowed = false;
+      await bulk.onclick();
+      assert.deepEqual(ids, [72], "a poll and a different inbox cannot advance this page's boundary");
+      bulk.bindPage("all", "mention", {unread_by_category: {mention: 3}, items: []});
+      await bulk.onclick();
+      assert.deepEqual(ids, [72], "an empty page cannot mark unshown notices read");
+      {
+        const summary = {latest_id: 60, unread_total: 2}, apply = run("applyPollSummary"), saved = {...run("notifState")};
+        apply(1, summary);
+        assert.equal(apply(1, {...summary, unread_urgent: 1}), true);
+        assert.equal(apply(1, {...summary, unread_urgent: 1, bookmarked_total: 1}), true);
+        assert.equal(apply(1, {...summary, unread_urgent: 1, bookmarked_total: 1}), false);
+        Object.assign(run("notifState"), saved);
+        run("updateBellBadge()");
+      }
+      run("notifState.latestId=60; notifState.listLatestId=55;");
+    } finally {
+      document.hidden = prevHidden2;
+      sandbox.Notification = prevNotif2;
+    }
+
+    // Bookmarking/patching a task card preserves an unsent comment draft,
+    // and switching operators refreshes `patientCollabCard` and drops previous operator's private titles.
+    let bmState = false;
+    sandbox.hcPost = async (op) => {
+      if (op === "bookmark.toggle") {
+        bmState = !bmState;
+        return {bookmarked: bmState};
+      }
+      return {ok: true};
+    };
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/tasks" || kind === "hc/task") {
+        const rec = {
+          task_id: 888, title: "しおり操作対象タスク", status: "in_progress", priority: "normal",
+          assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+          checklist: [], checklist_done: 0, checklist_total: 0, comments: [], bookmarked: bmState, version: 1,
+        };
+        return kind === "hc/task" ? {record: rec} : {items: [rec], next_before: null, counts: {mine_open: 1, unassigned_open: 0, overdue: 0, due_today: 0}};
+      }
+      if (kind === "hc/patient-collab") {
+        if (Number(params.actor) === 1) {
+          return {patient_id: 77, tasks: [], messages: [{patient_id: 77, message_id: 901, channel: "direct",
+            title: "職員1だけの秘密の個別連絡", body: "本文", author_name: "合成花子", author_staff_id: 2,
+            created_at: 1800000000, acked_by_me: false, reply_count: 0}]};
+        }
+        return {patient_id: 77, tasks: [], messages: []};
+      }
+      return {items: []};
+    };
+    await run('setScreen("collab", {section: "tasks"})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    const tCardBefore = panelView.querySelector(".collab-task-card");
+    tCardBefore.querySelector(".collab-reply-form").querySelector("textarea").value = "しおり前後で保持される経過メモ";
+    const bmBtn = findBtn(tCardBefore, "しおり");
+    await bmBtn.onclick();
+    await new Promise(r => setImmediate(r));
+    const tCardAfter = panelView.querySelector(".collab-task-card");
+    assert.equal(
+      tCardAfter.querySelector(".collab-reply-form").querySelector("textarea").value,
+      "しおり前後で保持される経過メモ",
+      "replacing a task card preserves unsent progress comment draft",
+    );
+
+    // Typing a second task comment draft while the first comment POST is still in-flight preserves the newer draft
+    let resolveCommentPost = null;
+    sandbox.hcPost = (op) => {
+      if (op === "task.comment") {
+        return new Promise(resolve => { resolveCommentPost = () => resolve({record: {comment_id: 91}}); });
+      }
+      return Promise.resolve({ok: true});
+    };
+    const pendingCommentForm = tCardAfter.querySelector(".collab-reply-form");
+    const pendingCommentTa = pendingCommentForm.querySelector("textarea");
+    pendingCommentTa.value = "送信する1件目のメモ";
+    const submitPromise = pendingCommentForm.onsubmit({preventDefault() {}});
+    pendingCommentTa.value = "送信待ち中に書き始めた2件目のメモ";
+    resolveCommentPost();
+    await submitPromise;
+    assert.equal(
+      panelView.querySelector(".collab-task-card").querySelector(".collab-reply-form").querySelector("textarea").value,
+      "送信待ち中に書き始めた2件目のメモ",
+      "newer draft typed while task.comment POST was pending is preserved",
+    );
+
+    // A bulk change is confirmed on the list of tasks it covers, with the tasks whose steps are not done counted and a
+    // required check for them (the server completes them regardless). Assignee and due date changes are confirmed too.
+    // After the change the list is read again and focus returns next to the last changed row.
+    {
+      const bulkTask = (task_id, title, done, total) => ({task_id, title, status: "open", priority: "normal",
+        assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+        checklist: [], checklist_done: done, checklist_total: total, comments: [], version: 1});
+      let bulkRows = [bulkTask(31, "合成の手順残りタスク", 1, 3), bulkTask(32, "合成の手順なしタスク", 0, 0),
+        bulkTask(33, "合成の次のタスク", 0, 0)];
+      const posted = [], reviews = [];
+      const savedReview = sandbox.reviewAction, savedPost = sandbox.hcPost, savedApi = sandbox.api;
+      sandbox.api = async kind => kind === "hc/tasks"
+        ? {items: bulkRows, next_before: null, counts: {mine_open: bulkRows.length, unassigned_open: 0, overdue: 0, due_today: 0}}
+        : {items: []};
+      sandbox.hcPost = async (op, body) => {posted.push([op, body]); return {ok: true};};
+      try {
+        await run('setScreen("collab", {section: "tasks"})');
+        await tick(); await tick();
+        const pick = title => {
+          const box = panelView.querySelectorAll(".feed-row-check").find(node => node["aria-label"] === `一括操作で選択: ${title}`);
+          box.checked = true; box.onchange();
+        };
+        pick("合成の手順残りタスク"); pick("合成の手順なしタスク");
+        sandbox.reviewAction = async options => {reviews.push(options); return false;};
+        await findBtn(panelView, "まとめて完了").onclick();
+        let review = reviews.at(-1);
+        assert.match(JSON.stringify(review.fields), /対象.*2件.*手順が未完了のタスク.*1件/);
+        assert.match(content(review.controls[0]), /合成の手順残りタスク　担当: 合成太郎[\s\S]*合成の手順なしタスク/);
+        const check = review.controls.at(-1);
+        assert.match(content(check), /手順が終わっていないタスクも完了にすること/);
+        assert.equal(check.children[0].required, true, "completing unfinished steps needs an explicit check");
+        assert.equal(posted.length, 0, "a cancelled review sends nothing");
+        const due = panelView.querySelectorAll("input").find(node => node["aria-label"] === "選択したタスクの期限日を一括変更");
+        due.value = "2026-12-24"; due.oninput();
+        await findBtn(panelView, "期限を変更").onclick();
+        review = reviews.at(-1);
+        assert.match(JSON.stringify(review.fields), /対象.*2件.*変更後の期限/);
+        assert.match(content(review.controls[0]), /合成の手順残りタスク/);
+        assert.equal(review.controls.length, 1, "a due date change has no step check");
+        const who = panelView.querySelectorAll("select").find(node => node["aria-label"] === "選択したタスクの担当を一括変更");
+        who.value = "none"; who.onchange();
+        await findBtn(panelView, "担当を適用").onclick();
+        assert.match(JSON.stringify(reviews.at(-1).fields), /変更後の担当.*未割当/);
+        assert.equal(posted.length, 0);
+        sandbox.reviewAction = async options => {reviews.push(options); return true;};
+        // the list read after the change no longer has the two completed tasks
+        sandbox.hcPost = async (op, body) => {posted.push([op, body]); bulkRows = [bulkRows[2]]; return {ok: true};};
+        await findBtn(panelView, "まとめて完了").onclick();
+        await tick(); await tick();
+        assert.deepEqual(JSON.parse(JSON.stringify(posted.at(-1))),
+          ["task.bulk-update", {items: [{task_id: 31, version: 1}, {task_id: 32, version: 1}], values: {status: "done"}}]);
+        assert.match(content(document.activeElement), /合成の次のタスク/, "focus returns to the row after the last changed one");
+      } finally {
+        sandbox.reviewAction = savedReview; sandbox.hcPost = savedPost; sandbox.api = savedApi;
+      }
+    }
+
+    const pWidget = run('patientCollabCard({patient_id: 77, name: "合成患者"}, () => true)');
+    await new Promise(r => setImmediate(r));
+    assert.ok(pWidget.classList.contains("actor-restricted"));
+    assert.match(content(pWidget), /職員1だけの秘密の個別連絡/);
+    run("hc.actor = 2");
+    pWidget.refreshActor();
+    assert.doesNotMatch(content(pWidget), /職員1だけの秘密の個別連絡/, "previous operator contents clear immediately on switch");
+    await new Promise(r => setImmediate(r));
+    assert.match(content(pWidget), /メッセージ・未完了タスクなし/);
+    run("hc.actor = 1");
+
+    // A mismatched patient must never appear in either summary or scoped feed.
+    const previousBriefAPI = sandbox.api;
+    const previousBriefPost = sandbox.hcPost;
+    let badPatient = true, posted = 0;
+    const sample = {...baseMsg, patient_id: 77, patient_name: "同名", author_staff_id: 2, message_id: 991};
+    const checked = {task_id: 497, patient_id: 77, title: "手順を確認", status: "open",
+      priority: "normal", version: 1, checklist_total: 2, assignee_staff_id: 1, assignee_name: "合成太郎"};
+    let listPatient;
+    sandbox.api = async (route, params) => {
+      if (route === "hc/patient-collab") return {patient_id: 77, more_tasks: true, tasks: [checked],
+        messages: [badPatient ? {...sample, patient_id: 78} : sample]};
+      if (route === "hc/messages") {
+        listPatient = params.patient;
+        return {items: [badPatient ? {...sample, patient_id: 78} : sample], active_staff_count: 2};
+      }
+      return previousBriefAPI(route, params);
+    };
+    sandbox.hcPost = async (op, body, options) => {
+      posted++;
+      assert.equal(op, "message.ack");
+      const record = {message_id: 991, staff_id: 1, acked_at: 1800000000};
+      assert.equal(body.message_id, record.message_id);
+      assert.ok(options.verify({record}));
+      for (const wrong of [{message_id: 992}, {staff_id: 2}, {acked_at: null}]) {
+        assert.equal(options.verify({record: {...record, ...wrong}}), false);
+      }
+      throw Object.assign(new Error("保存結果が不明です"), {code: "outcome_unknown"});
+    };
+    pWidget.refreshActor();
+    await new Promise(r => setImmediate(r));
+    assert.ok(pWidget.querySelector(".read-problem"));
+    assert.equal(pWidget.querySelector(".brief-row"), null);
+    badPatient = false;
+    pWidget.refreshActor();
+    await new Promise(r => setImmediate(r));
+    const summaryRows = pWidget.querySelectorAll(".brief-row");
+    assert.equal(summaryRows.length, 2);
+    assert.match(content(pWidget), /手順 2件/);
+    assert.doesNotMatch(content(pWidget), /undefined/);
+    assert.equal(summaryRows[1].querySelector(".brief-action"), null, "a checklist opens before completion");
+    const confirmBtn = summaryRows[0].querySelector(".brief-action");
+    await confirmBtn.onclick();
+    await confirmBtn.onclick();
+    assert.equal(posted, 1, "an unknown result requires a read instead of another write");
+    assert.equal(confirmBtn.disabled, true);
+    assert.match(content(summaryRows[0]), /保存結果が不明です[\s\S]*再読み込み/);
+    badPatient = true;
+    await summaryRows[0].querySelector(".feed-row").onclick();
+    await new Promise(r => setImmediate(r));
+    assert.equal(listPatient, 77);
+    assert.ok(panelView.querySelector(".feed-scope"));
+    assert.equal(panelView.querySelector(".feed-row"), null);
+    assert.match(content(panelView), /一覧の患者を照合できませんでした/);
+    badPatient = false;
+    await panelView.querySelector(".feed-notice").querySelector("button").onclick();
+    await new Promise(r => setImmediate(r));
+    assert.ok(panelView.querySelector(".feed-row"));
+    panelView.querySelector(".feed-scope").onclick();
+    await new Promise(r => setImmediate(r));
+    assert.equal(listPatient, undefined);
+    assert.equal(panelView.querySelector(".feed-scope"), null);
+    sandbox.api = previousBriefAPI;
+    sandbox.hcPost = previousBriefPost;
+
+    // An initial-load poll-sync from a newly opened sibling tab (`isInitial: true`) must NOT advance
+    // an already-initialized tab's delivery cursor, and instead triggers delivery from the existing cursor.
+    const prevBC2 = sandbox.BroadcastChannel;
+    let forcedAfterId = null;
+    try {
+      sandbox.BroadcastChannel = class {
+        constructor(name) { this.name = name; this.onmessage = null; }
+        postMessage() {}
+      };
+      sandbox.api = async (kind, params) => {
+        if (kind === "hc/notifications.poll") {
+          forcedAfterId = Number(params.after_id);
+          return {
+            latest_id: 75, unread_total: 1, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0,
+            new_items: forcedAfterId === 70
+              ? [{notification_id: 75, category: "mention", severity: "urgent", title: "新タブ起動中に届いた緊急通知"}]
+              : [],
+          };
+        }
+        return {items: []};
+      };
+      run("notifState.channel = null; notifState.initialized = true; notifState.actor = 1; notifState.latestId = 70; startNotificationCenter();");
+      await new Promise(r => setImmediate(r));
+      // Reset cursor back to 70 after startNotificationCenter's own initial force-poll, then simulate sibling's initial broadcast
+      run("notifState.latestId = 70;");
+      forcedAfterId = null;
+      run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, isInitial: true, hasNewAlerts: false, summary: {latest_id: 75, unread_total: 1, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0}}})');
+      await new Promise(r => setImmediate(r));
+      assert.equal(forcedAfterId, 70, "initialized tab keeps cursor 70 and delivers unseen notification 75");
+      assert.equal(run("notifState.latestId"), 75);
+
+      // 1) Newer composer text typed while message.create POST is pending is preserved,
+      // 2) Pinning/reordering messages preserves unsent reply drafts across list rebuilds,
+      // 3) Clearing the last visible unread notification card while `next_before` exists reloads the remaining unread page.
+      let resolveMsgCreate = null;
+      let pinnedFlag = false;
+      sandbox.hcPost = (op) => {
+        if (op === "message.create") {
+          return new Promise(resolve => {
+            resolveMsgCreate = () => resolve({record: {message_id: 702, channel: "general", title: "送信済み", body: "1通目"}});
+          });
+        }
+        if (op === "message.pin") {
+          pinnedFlag = true;
+          return Promise.resolve({message_id: 701, pinned: true});
+        }
+        if (op === "notification.read") {
+          return Promise.resolve({ok: true});
+        }
+        return Promise.resolve({ok: true});
+      };
+      let unreadPageCalls = 0;
+      sandbox.api = async (kind) => {
+        if (kind === "hc/messages") {
+          return {
+            items: [{
+              ...baseMsg, message_id: 701, pinned: pinnedFlag,
+              title: "ピン留め並び替え対象連絡", body: "本文",
+            }],
+            next_before: null, active_staff_count: 2,
+          };
+        }
+        if (kind === "hc/notifications") {
+          unreadPageCalls += 1;
+          if (unreadPageCalls === 1) {
+            return {
+              items: [{notification_id: 81, recipient_staff_id: 1, category: "message", severity: "normal", title: "1ページ目最後の未読", read: false}],
+              next_before: 80, unread_total: 2, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, latest_id: 81,
+            };
+          }
+          return {
+            items: [{notification_id: 79, recipient_staff_id: 1, category: "message", severity: "normal", title: "次ページから補充された未読", read: false}],
+            next_before: null, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, latest_id: 81,
+          };
+        }
+        if (kind === "hc/notifications.poll") {
+          return {latest_id: 81, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+        }
+        return {items: []};
+      };
+      await run('setScreen("collab", {section: "messages"})');
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      const msgComp = panelView.querySelector(".collab-composer");
+      msgComp.open = true;
+      const msgCompForm = msgComp.querySelector("form");
+      const msgCompBody = msgComp.querySelector("textarea");
+      msgCompBody.value = "送信中の1通目";
+      msgCompBody.listeners.input({});
+      const pendingMsgSend = msgCompForm.onsubmit({preventDefault() {}});
+      msgCompBody.value = "送信待ち中に書き始めた次の連絡";
+      msgCompBody.listeners.input({});
+      resolveMsgCreate();
+      await pendingMsgSend;
+      await new Promise(r => setImmediate(r));
+      assert.equal(msgCompBody.value, "送信待ち中に書き始めた次の連絡", "newer composer draft typed during pending POST is preserved");
+      assert.equal(collabState_draftBody(run), "送信待ち中に書き始めた次の連絡");
+
+      const msgCardForPin = panelView.querySelector(".collab-msg-card");
+      msgCardForPin.querySelector(".collab-reply-textarea").value = "ピン留め前後で保持される返信下書き";
+      const pinBtn = findBtn(msgCardForPin, "ピン留め");
+      await pinBtn.onclick();
+      await new Promise(r => setImmediate(r));
+      assert.equal(
+        panelView.querySelector(".collab-msg-card").querySelector(".collab-reply-textarea").value,
+        "ピン留め前後で保持される返信下書き",
+        "pin reorder reload preserves unsent reply draft",
+      );
+
+      run("collabState.notifFilter = 'unread'; collabState.notifCategory = '';");
+      await run('setScreen("collab", {section: "notifications"})');
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      assert.match(content(panelView), /1ページ目最後の未読/);
+      const markReadBtn = findBtn(panelView.querySelector(".notif-item"), "既読");
+      await markReadBtn.onclick();
+      timers.pop()?.();
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      assert.match(content(panelView), /次ページから補充された未読/, "clearing page 1 loads remaining unread page instead of empty state");
+
+      // Quick dialogs lock fields while submitting and keep newer edits if mutated before POST resolves
+      let resolveQuickMsg = null;
+      sandbox.hcPost = (op) => {
+        if (op === "message.create") {
+          return new Promise(resolve => { resolveQuickMsg = () => resolve({ok: true}); });
+        }
+        return Promise.resolve({ok: true});
+      };
+      const prevShowModal = Element.prototype.showModal;
+      const prevClose = Element.prototype.close;
+      Element.prototype.showModal = function() { this.open = true; };
+      Element.prototype.close = function() { this.closed = true; this.open = false; this.onclose?.(); };
+      try {
+        run("openQuickMessageDialog({channel: 'general'})");
+        const qDlg = document.body.querySelectorAll("dialog").slice(-1)[0];
+        assert.ok(qDlg, "quick message dialog opened");
+        const qForm = qDlg.querySelector("form");
+        const qBody = qDlg.querySelector("textarea");
+        qBody.value = "クイック連絡1通目";
+        const qSubmit = qForm.onsubmit({preventDefault() {}});
+        assert.equal(qBody.disabled, true, "quick dialog locks form fields while POST is pending");
+        qBody.value = "送信中に変更された2通目の下書き";
+        resolveQuickMsg();
+        await qSubmit;
+        assert.notEqual(qDlg.closed, true, "quick dialog stays open when newer edits exist");
+        assert.equal(qBody.disabled, false);
+        assert.equal(qBody.value, "送信中に変更された2通目の下書き");
+        qDlg.remove();
+      } finally {
+        Element.prototype.showModal = prevShowModal;
+        Element.prototype.close = prevClose;
+      }
+
+      // Same-ID initial sync that released a due snooze (`hasNewAlerts: true`, `latest_id === 75`) while this tab is hidden
+      // marks `pendingViewRefresh` so returning to this tab refreshes the open collaboration list.
+      let snoozeRefreshLoads = 0;
+      const prevHidden3 = document.hidden;
+      try {
+        sandbox.api = async (kind) => {
+          if (kind === "hc/notifications") {
+            snoozeRefreshLoads += 1;
+            return {items: [], next_before: null, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, latest_id: 75};
+          }
+          if (kind === "hc/notifications.poll") {
+            return {latest_id: 75, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+          }
+          return {items: []};
+        };
+        await run('setScreen("collab", {section: "notifications"})');
+        await new Promise(r => setImmediate(r));
+        await new Promise(r => setImmediate(r));
+        const beforeSnoozeSync = snoozeRefreshLoads;
+        document.hidden = true;
+        run("notifState.pendingViewRefresh = false; notifState.latestId = 75;");
+        run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, isInitial: true, hasNewAlerts: true, summary: {latest_id: 75, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0}}})');
+        assert.equal(run("notifState.pendingViewRefresh"), true);
+        document.hidden = false;
+        listeners.visibilitychange.forEach(fn => fn());
+        await new Promise(r => setImmediate(r));
+        assert.equal(snoozeRefreshLoads, beforeSnoozeSync + 1, "returning to tab refreshes open list after sibling initial snooze release");
+      } finally {
+        document.hidden = prevHidden3;
+      }
+    } finally {
+      sandbox.BroadcastChannel = prevBC2;
+      run("notifState.channel = null;");
+    }
+
+    // Composer stays bound to the active operator's draft after sending the first message, and isolates drafts across operators
+    await run('setScreen("collab", {section: "messages"})');
+    await new Promise(r => setImmediate(r));
+    sandbox.hcPost = async (op, {values}) => {
+      assert.equal(op, "message.create");
+      return {record: {message_id: 703, ...values}};
+    };
+    const comp2 = panelView.querySelector(".collab-composer");
+    comp2.open = true;
+    const compForm = comp2.querySelector("form");
+    const compBody = comp2.querySelector("textarea");
+    compBody.value = "1通目の連絡";
+    compBody.listeners.input({});
+    await compForm.onsubmit({preventDefault() {}});
+    assert.equal(compBody.value, "", "a successful send clears the first draft");
+    comp2.open = true;
+    compBody.value = "2通目の下書き";
+    compBody.listeners.input({});
+    assert.equal(collabState_draftBody(run), "2通目の下書き", "second draft after send stays bound to collabState.msgDraft");
+    run("hc.actor = 2");
+    await run('setScreen("collab", {section: "messages"})');
+    await new Promise(r => setImmediate(r));
+    assert.equal(collabState_draftBody(run), "", "switching operator does not leak previous operator's draft");
+    run("hc.actor = 1");
+    await run('setScreen("collab", {section: "messages"})');
+    await new Promise(r => setImmediate(r));
+    assert.equal(collabState_draftBody(run), "2通目の下書き", "returning to original operator restores their draft");
+
+    // 5. Background polling respects browserNotify + Notification.permission, and loopback mode still polls when navigator.onLine === false
+    let bgPolls = 0;
+    sandbox.api = async (kind) => {
+      if (kind === "hc/notifications.poll") {
+        bgPolls += 1;
+        return {latest_id: 1, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0,
+          browser_notify: true, new_items: []};
+      }
+      return {items: []};
+    };
+    const prevHidden = document.hidden;
+    const prevNotif = sandbox.Notification;
+    const prevNav = sandbox.navigator;
+    try {
+      document.hidden = true;
+      sandbox.Notification = {permission: "denied"};
+      run("notifState.initialized = true; notifState.actor = 1; notifState.lastSyncedAt = 0; notifState.browserNotify = false;");
+      await run("pollNotifications()");
+      assert.equal(bgPolls, 0, "hidden tab without OS notifications skips polling to save battery");
+      run("notifState.browserNotify = true; notifState.lastSyncedAt = 0;");
+      await run("pollNotifications()");
+      assert.equal(bgPolls, 0, "hidden tab with OS permission denied does not swallow due snoozes");
+      sandbox.Notification = {permission: "granted"};
+      await run("pollNotifications()");
+      assert.equal(bgPolls, 1, "hidden tab with OS notifications granted keeps polling");
+      document.hidden = false;
+      sandbox.navigator = {onLine: false};
+      run("hc.resident = false; notifState.lastSyncedAt = 0;");
+      await run("pollNotifications()");
+      assert.equal(bgPolls, 2, "local loopback mode continues polling even when browser reports offline");
+    } finally {
+      document.hidden = prevHidden;
+      sandbox.Notification = prevNotif;
+      sandbox.navigator = prevNav;
+    }
+
+    // The inbox must retire its page before the debounced search starts, including during IME input.
+    const queries = [], writes = [];
+    sandbox.hcPost = async op => {writes.push(op);};
+    sandbox.api = async (kind, params) => {
+      if (kind !== "hc/notifications") return {new_items: []};
+      queries.push([params.actor, params.q]);
+      return {items: [{notification_id: 85, recipient_staff_id: params.actor, category: "message",
+        severity: "normal", title: "合成の通知", read: false}], next_before: 84, unread_total: 2};
+    };
+    await run('setScreen("collab", {section: "notifications"})');
+    await tick();
+    const search = panelView.querySelector(".collab-search-form").querySelector("input");
+    const readAll = panelView.querySelector(".notif-bulk");
+    assert.equal(readAll.disabled, false);
+    search.value = "合成";
+    search.listeners.input({});
+    await readAll.onclick();
+    assert.deepEqual(writes, []);
+    assert.equal(readAll.disabled, true);
+    assert.equal(panelView.querySelector(".notif-item"), null);
+    assert.equal(panelView.querySelector(".load-more"), null);
+    run("collabState.reloadList()");
+    assert.equal(queries.length, 1);
+    search.value = "";
+    search.listeners.input({});
+    await tick();
+    assert.equal(readAll.disabled, false);
+    search.listeners.compositionstart();
+    search.value = "合成患者";
+    search.listeners.input({isComposing: true});
+    assert.equal(readAll.disabled, true);
+    search.listeners.compositionend();
+    search.closest("form").onsubmit({preventDefault() {}});
+    await tick();
+    assert.deepEqual(queries.at(-1), [1, "合成患者"]);
+    // A polling restart preserves the operator's choices. Their successor starts with visible notifications.
+    const noticeFilters = () => Array.from(run(`[collabState.notifFilter, collabState.notifCategory,
+      collabState.notifSeverity, collabState.notifQuery, collabState.notifSort, notifState.drawerFilter,
+      notifState.category, notifState.severity, notifState.query, notifState.sort, collabState.notifShowPrefs]`));
+    run(`Object.assign(collabState, {notifShowPrefs: true, notifFilter: "dismissed", notifCategory: "task_assigned",
+      notifSeverity: "urgent", notifSort: "oldest"});
+      Object.assign(notifState, {drawerFilter: "bookmarked", severity: "important", query: "合成", sort: "severity"});`);
+    const beforeRestart = noticeFilters();
+    run("hc.readOnly = true; startNotificationCenter(); hc.readOnly = false; startNotificationCenter()");
+    assert.deepEqual(noticeFilters(), beforeRestart);
+    run("hc.actor = 2; startNotificationCenter()");
+    assert.deepEqual(noticeFilters(), ["all", "", "", "", "newest", "unread", "", "", "", "newest", false]);
+    await run('setScreen("collab", {section: "notifications"})');
+    await tick();
+    assert.deepEqual(queries.at(-1), [2, undefined]);
+    assert.equal(panelView.querySelector(".collab-search-form").querySelector("input").value, "");
+
+    // A poll while the IME temporarily clears the search must not restore an unfiltered read-all.
+    {
+      const drawer = document.getElementById("notif-drawer");
+      run("notifState.open = true; notifState.query = '合成'; renderNotifDrawer()");
+      await tick();
+      const input = drawer.querySelector(".notif-drawer-search"), start = queries.length;
+      input.listeners.compositionstart?.();
+      input.value = "";
+      input.listeners.input({isComposing: true});
+      await run("loadNotifDrawer()");
+      assert.equal(queries.length, start, "a poll never reads unfinished text");
+      assert.equal(drawer.querySelector(".notif-bulk").disabled, true);
+      input.value = "合成確定";
+      input.listeners.compositionend();
+      timers.pop()?.(); await tick();
+      assert.deepEqual(queries.at(-1), [2, "合成確定"]);
+      run("closeNotifDrawer()");
+    }
+    // A refresh retires the old cursor immediately, even while keeping the cards visible.
+    {
+      const oldMore = panelView.querySelector(".load-more");
+      assert.ok(oldMore);
+      const updating = run("collabState.reloadList()");
+      assert.equal(panelView.querySelector(".load-more"), null);
+      await updating;
+      assert.ok(panelView.querySelector(".load-more"));
+    }
+    // A list response started before marking a notice read cannot revive that notice's controls.
+    {
+      const previousPost = sandbox.hcPost;
+      let done;
+      sandbox.hcPost = () => new Promise(resolve => {done = resolve;});
+      const refreshing = run("collabState.reloadList()");
+      const original = panelView.querySelector(".notif-item");
+      const writing = findBtn(original, "既読").onclick();
+      await refreshing;
+      assert.equal(panelView.querySelector(".notif-item") === original, true, "keep a pending action on its card");
+      done({updated: 1, read_at: 1800000000});
+      await writing;
+      sandbox.hcPost = previousPost;
+      await tick();
+    }
+    // Use the account menu's change handler. A late result and an old query belong to the first operator.
+    const choose = async id => {
+      const select = document.getElementById("hc-actor");
+      select.value = String(id);
+      await select.onchange();
+      await tick();
+      assert.equal(run("hc.actor"), id);
+    };
+    const feedSearchInput = () => panelView.querySelector(".collab-search-form").querySelector("input");
+    const lookups = [];
+    let release;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/messages" || kind === "hc/tasks") {
+        lookups.push([kind, params.actor, params.q, params.assignee]);
+        if (params.actor === 1 && params.q === "合成の連絡") return new Promise(resolve => {release = resolve;});
+      }
+      return {items: [], new_items: [], next_before: null};
+    };
+    await choose(1);
+    for (const [section, text] of [["tasks", "合成のタスク"], ["messages", "合成の連絡"]]) {
+      await run('setScreen("collab", {section: "' + section + '"})');
+      await tick();
+      const tools = panelView.querySelector(".board-options"), badge = tools.querySelector(".board-tools-state");
+      assert.equal(Boolean(tools.open), false);
+      assert.equal(badge.hidden, true);
+      tools.open = true;
+      if (section === "tasks") {
+        const assigned = panelView.querySelectorAll("select").find(node => node["aria-label"] === "担当者で絞り込む");
+        assigned.value = "1";
+        assigned.onchange();
+      }
+      const input = feedSearchInput();
+      input.value = text;
+      input.closest("form").onsubmit({preventDefault() {}});
+      await tick();
+      assert.equal(badge.hidden, false);
+      assert.equal(badge.textContent, "適用中");
+      tools.listeners.keydown({key: "Escape", isComposing: true});
+      assert.equal(tools.open, true);
+      let prevented = false, stopped = false;
+      tools.listeners.keydown({key: "Escape", preventDefault() {prevented = true;}, stopPropagation() {stopped = true;}});
+      assert.ok(prevented && stopped);
+      assert.equal(tools.open, false);
+      assert.equal(document.activeElement, tools.querySelector("summary"));
+      assert.equal(tools.querySelector("summary").contains(badge), true);
+      assert.equal(feedSearchInput().value, text);
+    }
+    assert.equal(typeof release, "function");
+    run('hc.readOnly = true; startNotificationCenter(); hc.readOnly = false; startNotificationCenter()');
+    assert.equal(run("collabState.msgQuery"), "合成の連絡");
+    assert.equal(run("collabState.taskQuery"), "合成のタスク");
+    assert.equal(run("collabState.taskAssignee"), "1");
+    run('showNotifToast({title:"合成の個別通知", severity:"urgent", category:"message", created_at:1800000000})');
+    const stack = document.getElementById("notif-toasts");
+    assert.match(content(stack), /合成の個別通知/);
+    await choose(2);
+    release({items: [{message_id: 951, channel: "direct", title: "合成の旧職員宛", body: "合成の本文",
+      author_staff_id: 1, author_name: "合成職員", replies: [], created_at: 1800000000}]});
+    await tick();
+    assert.doesNotMatch(content(panelView), /合成の旧職員宛/);
+    assert.equal(feedSearchInput().value, "");
+    assert.doesNotMatch(content(stack), /合成の個別通知/);
+    assert.equal(panelView.querySelector(".collab-composer").querySelector("textarea").value, "");
+    assert.deepEqual(lookups.at(-1), ["hc/messages", 2, "", undefined]);
+    await run('setScreen("collab", {section: "tasks"})');
+    await tick();
+    assert.equal(feedSearchInput().value, "");
+    assert.deepEqual(lookups.at(-1), ["hc/tasks", 2, "", null]);
+  } finally {
+    sandbox.api = prevApi;
+    sandbox.hcPost = prevHcPost;
+  }
+}
+function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
+
+module.exports = [
+  direct(checkTenantCollabAndNotifications),
+];

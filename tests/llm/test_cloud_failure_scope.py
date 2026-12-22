@@ -70,7 +70,12 @@ OPENAI_DECISIONS = [
     (403, _body({"type": "invalid_request_error", "code": "unsupported_country_region_territory"}), {},
      ("auth_error", False)),
     (429, _body(_QUOTA), {}, ("payment_required", False)),
+    (403, _body({"type": "invalid_request_error", "code": "misalignment_policy_violation"}), {},
+     ("contract_error", False)),
     (429, _body({"type": None, "code": "insufficient_quota"}), {}, ("payment_required", False)),
+    (429, _body({"type": None, "code": "api_key_spend_limit_exceeded"}), {}, ("payment_required", False)),
+    (429, _body({"type": "insufficient_quota", "code": "api_key_spend_limit_exceeded"}), {},
+     ("payment_required", False)),
     (429, _body({"type": "requests", "code": "rate_limit_exceeded", "message": "synthetic"}), {}, ("rate_limited", True)),
     (429, _body({"type": "insufficient_quota", "code": "rate_limit_exceeded"}), {}, ("rate_limited", True)),
     (429, b"not json", {}, ("rate_limited", True)),
@@ -120,6 +125,11 @@ RECORDS = [
      (400, "invalid_request_error", "context_length_exceeded", "unit", "request_too_large")),
     (openai_client.OpenAIClient, 400, _body({"type": "invalid_request_error", "code": "synthetic_new_code"}), {},
      (400, "invalid_request_error", "synthetic_new_code", "unknown", "invalid_request")),
+    (openai_client.OpenAIClient, 403,
+     _body({"type": "invalid_request_error", "code": "misalignment_policy_violation", "message": _MESSAGE}), {},
+     (403, "invalid_request_error", "misalignment_policy_violation", "unit", "policy_violation")),
+    (openai_client.OpenAIClient, 429, _body({"type": None, "code": "api_key_spend_limit_exceeded"}), {},
+     (429, None, "api_key_spend_limit_exceeded", "account", "quota")),
     (openai_client.OpenAIClient, 401, _body({"type": "invalid_request_error", "code": "invalid_api_key"}), {},
      (401, "invalid_request_error", "invalid_api_key", "account", "auth")),
 ]
@@ -388,3 +398,39 @@ def test_an_openai_403_settles_at_zero_only_when_it_names_its_type(error_type, f
             "failure_type": error_type, "failure_code": None, "failure_scope": "account",
             "failure_cause": "permission"}
     assert failure_scope.unbilled_refusal("openai", meta) is free
+
+
+def test_a_policy_refusal_ends_only_its_own_request(tmp_path, now, monkeypatch):
+    _priced(monkeypatch)
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        for n in range(cloud_circuit._CIRCUIT_FAILURE_LIMIT + 1):
+            reservation = _reserve(ledger, unit=f"u{n}")
+            cloud_usage_record.record_result(ledger, reservation, _failed(
+                reservation, http_class="http_403", failure_status=403,
+                failure_code="misalignment_policy_violation", failure_scope="unit", failure_cause="policy_violation"))
+        # neither the key nor the provider stops, and nothing is settled at zero
+        assert cloud_policy.global_block_reason(ledger, model=MODEL) is None
+        assert ledger.artifacts("cloud_circuit") == ledger.artifacts("cloud_provider_stop") == []
+        stored = json.loads(ledger.artifacts("cloud_usage_result")[0]["meta"])
+        assert stored["cost_usd"] == str(reservation["max_cost_usd"])
+        assert not failure_scope.unbilled_refusal("openai", stored)
+        assert not cloud_usage_accounting._confirmed_account_rejection(stored, openai_client.MODEL)
+        assert not cloud_usage_tally.usage_report(ledger)["pricing_unverified"]
+
+
+def test_a_key_spend_limit_recorded_as_a_rate_limit_keeps_its_maximum(tmp_path, now, monkeypatch):
+    """The code was read as an ordinary 429 before it was named a spend limit; that row stays as it was."""
+    _priced(monkeypatch)
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        reservation = cloud_policy.usage_reserver(
+            ledger, {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "openai"}},
+            route="patient_context", project_id=1, unit_key="u")(
+                openai_client.OpenAIClient("synthetic").body("synthetic", 100, None), 2)
+        old = {**_account_failure(reservation, 429, None, "api_key_spend_limit_exceeded", "rate_limit", "rate_limited"),
+               "failure_scope": "provider"}
+        cloud_usage_record.record_result(ledger, reservation, old)
+        stored = json.loads(ledger.artifacts("cloud_usage_result")[0]["meta"])
+        assert stored["cost_usd"] == str(reservation["max_cost_usd"])
+        report = cloud_usage_tally.usage_report(ledger)
+        assert not report["pricing_unverified"] and report["unresolved_requests"] == 1
+    assert failure_scope.unbilled_refusal("openai", {**old, "failure_scope": "account", "failure_cause": "quota"})

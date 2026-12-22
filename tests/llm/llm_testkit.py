@@ -9,6 +9,14 @@ import pytest
 import llm_admission as adm
 
 
+def claim_store(monkeypatch, directory, path):
+    """Make ``path`` the store in use, as the health watch does before it opens
+    one; the evidence lives in ``directory``, not in the shared test home."""
+    import local_llm
+    monkeypatch.setattr(local_llm, "admission_state_dir", lambda: str(directory))
+    adm.claim_store(str(directory), str(path))
+
+
 @pytest.fixture
 def broker(tmp_path):
     b = adm.Broker(str(tmp_path / "adm.db"))
@@ -21,6 +29,7 @@ def broker(tmp_path):
 def broker_path(tmp_path, monkeypatch):
     import local_llm
     path = str(tmp_path / "adm.db")
+    claim_store(monkeypatch, tmp_path, path)
     b = adm.Broker(path)
     b.open_epoch(lambda: True)
     b.close()

@@ -786,6 +786,14 @@ def main(argv=None):
             from notify_recovery import card_part_check
             result = card_part_check(view.db, str(args["data_dir"]),
                                      args["delivery_id"], args["part_id"])
+        elif args["kind"] == "patient_context_recheck_plan":
+            from mcs_util import load_config_checked
+            from patient_context_recheck import preview
+            try:
+                cfg = load_config_checked()
+            except (OSError, ValueError):
+                cfg = None  # None is shown as the refusal config_unreadable
+            result = preview(view.db, args["project"], cfg=cfg, now=time.time())
         elif action in ("create", "update") or args["kind"] == "control":
             req = requests.parse_command(sys.stdin.buffer.read(requests.MAX_COMMAND_BYTES + 1))
             if not isinstance(req, dict) or req.keys() & {"cmd", "version", "project_id", "human_confirmed"}:

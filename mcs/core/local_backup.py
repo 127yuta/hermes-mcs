@@ -140,34 +140,6 @@ def _valid(path: str, deadline: float | None) -> bool:
     return valid_mcs_db(path, deadline=deadline)
 
 
-# A null count is valid only before the migration that introduced the table.
-# Keep the inventory's fixed allowlist independent of the tables found in a supplied file.
-HOMECARE_TABLE_MIGRATIONS = {
-    "schema_migrations": ("core", 1),
-    "staff": ("core", 1),
-    "staff_qualifications": ("core", 1),
-    "patients": ("core", 1),
-    "care_team": ("core", 1),
-    "patient_mcs_links": ("core", 1),
-    "audit_events": ("core", 1),
-    "visits": ("core", 2),
-    "patient_absences": ("core", 8),
-    "patient_locations": ("core", 3),
-    "facilities": ("core", 5),
-    "pharmacy_prescriptions": ("pharmacy", 1),
-    "pharmacy_prescription_lines": ("pharmacy", 1),
-    "pharmacy_prescription_prep_groups": ("pharmacy", 20),
-    "pharmacy_prescription_prep_members": ("pharmacy", 20),
-    "pharmacy_prescription_mixes": ("pharmacy", 20),
-    "pharmacy_adopted_drugs": ("pharmacy", 21),
-    "pharmacy_supply_adjustments": ("pharmacy", 22),
-    "pharmacy_visit_episodes": ("pharmacy", 24),
-    "pharmacy_episode_events": ("pharmacy", 24),
-    "pharmacy_work_items": ("pharmacy", 24),
-    "pharmacy_usage_presets": ("pharmacy", 25),
-}
-
-
 # File references are part of the ledger schema, not an additional manifest count.
 PATIENT_FILES_VERSION = 20
 
@@ -180,9 +152,6 @@ def homecare_migrations(db: sqlite3.Connection) -> dict[str, int] | None:
     versions = verified_backup_versions(db)
     if versions is None:
         return None
-    for table, (module, introduced) in HOMECARE_TABLE_MIGRATIONS.items():
-        if (table in tables) != (versions.get(module, 0) >= introduced):
-            return None
     if ("patient_files" in tables) != (versions["core"] >= PATIENT_FILES_VERSION):
         return None
     if "patient_files" in tables:

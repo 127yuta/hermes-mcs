@@ -1177,6 +1177,8 @@ def test_legacy_baseline_matches_current_slot_probe(monkeypatch):
     assert len(errors) == 1
     original = "llama-server advertises 1 slots but the selected count is 3 — fix -np or lower SLOT_COUNT"
     assert mcs_update.update_policy.environment_error_identity(errors[0]) == mcs_update.update_policy.environment_error_identity(original)
+    previous = "AIサーバーの同時処理枠は1ですが、設定では3です。サーバーの-npを修正するか、SLOT_COUNTを減らしてください"
+    assert mcs_update.update_policy.environment_error_identity(previous) == mcs_update.update_policy.environment_error_identity(original)
     changed = original.replace("1 slots", "2 slots")
     assert mcs_update.update_policy.environment_error_identity(errors[0]) != mcs_update.update_policy.environment_error_identity(changed)
 

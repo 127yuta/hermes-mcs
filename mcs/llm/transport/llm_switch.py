@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 
 ROOT = Path.home() / ".mcs-llm-switch"
 LABELS = ("ai.mcs.llamaserver", "ai.hermes.llamacpp")
@@ -95,10 +96,44 @@ def choose_profile(key):
     staged.replace(ROOT / "preset")
 
 
+def manages(endpoint):
+    """Whether an endpoint names the switched server. It listens on 127.0.0.1 only
+    (``owns_port``), so ``::1`` is another server even on the same port."""
+    try:
+        parts = urllib.parse.urlsplit(endpoint)
+        return (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")
+                and parts.port == 8080 and parts.path == urllib.parse.urlsplit(ENDPOINT).path)
+    except ValueError:
+        return False
+
+
+def model_label(model):
+    """The model's own name in an id, GGUF file name or path, without the folders before it."""
+    tail = re.split(r"[/\\]", model.strip().rstrip("/\\"))[-1]
+    tail = re.sub(r"(?:-\d{5}-of-\d{5})?\.gguf$", "", tail, flags=re.I)
+    return "".join(c for c in tail if c.isprintable())[:80]
+
+
+_QUANT = r"I?Q[0-9]+(?:_[0-9A-Z]+)*|B?F16|F32|[0-9]+bit"
+_PACKAGING = re.compile(rf"(?:[-_.:](?:UD|GGUF|MLX|latest|{_QUANT}))+$", re.I)
+
+
+def same_model(configured, served):
+    """Whether a served id can mean the configured model: it contains that name. A quantization
+    only one side states is no difference: install.sh names some models without it."""
+    def split(model):
+        label = model_label(model).lower()
+        stem = _PACKAGING.sub("", label)
+        return stem, re.findall(_QUANT, label[len(stem):], re.I)
+    (stem, quant), (other, other_quant) = split(configured), split(served)
+    return (re.search(rf"(?<![0-9a-z]){re.escape(stem)}(?![0-9a-z])", other) is not None
+            and (not quant or not other_quant or quant == other_quant))
+
+
 def selected_model(endpoint, default):
     """Resolve the model for fingerprints, extraction and transport together."""
     marker = ROOT / "active"
-    if endpoint != ENDPOINT:
+    if not manages(endpoint):
         return default
     try:
         model = marker.read_text().strip()
@@ -128,7 +163,7 @@ def verified_backend(*, require_idle=True):
 @contextmanager
 def wire(endpoint, body):
     """Never silently retarget a request admitted for a different model."""
-    if endpoint != ENDPOINT or not ROOT.is_dir():
+    if not manages(endpoint) or not ROOT.is_dir():
         yield body
         return
     with guard(ROOT / "lock", False):

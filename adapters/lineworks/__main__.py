@@ -181,6 +181,7 @@ async def _handle_callbacks(inbox, actions, stopping):
 
 
 async def serve(root, port):
+    import cloud_profile_contract  # noqa: F401  held from the start: an update on disk must not reach a running service
     try:
         scope = settings(root)
         client, bot_secret = load_credentials(root, scope)

@@ -56,5 +56,15 @@ async function check() {
   context.csrfPost = async (_, body) => { posted = body; return {ok: false}; };
   await controls.children[1].onclick();
   assert.deepEqual({...posted}, {target: "inkling", confirm: true, preset: "strata"});
+  const labels = async extra => {
+    const shown = el("div"), done = load(shown);
+    requests.at(-1).resolve({...status("qwen"), job: {state: "idle"}, enabled: true, ...extra});
+    await done;
+    const [note, , buttons] = shown.children[0].children;
+    return [note.text, ...buttons.children.slice(1, 3).map(c => c.text)];
+  };
+  assert.deepEqual(await labels({models: {qwen: "Qwen3.6-35B-A3B", inkling: "Inkling-2-Mini"}}),
+    ["Qwen3.6 35B A3B", "Qwen3.6 35B A3B に切替", "Inkling 2 Mini に切替"]);
+  assert.deepEqual(await labels({}), ["Qwen", "Qwen に切替", "Inkling に切替"]);
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

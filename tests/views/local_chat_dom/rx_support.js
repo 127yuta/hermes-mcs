@@ -1,0 +1,164 @@
+"use strict";
+// Synthetic prescriptions and the prescription workspace harness.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {StubEvent, document, sandbox, content, settle} = require("./runtime");
+
+// Every reply is synthetic. The harness answers every read and write it is asked for, so no await is left pending.
+const rxShiftDay = (day, days) => {const date = new Date(day + "T00:00:00Z"); date.setUTCDate(date.getUTCDate() + days); return date.toISOString().slice(0, 10);};
+// The forms a check opened leave the page with it. The fake DOM keeps a detached node connected, so the returned
+// function marks the editors opened since as the browser would, and the page's own sweep drops their unsaved marks
+// (the leave guard is shared by the page).
+function leavingEditors() {
+  const run = code => vm.runInContext(code, sandbox);
+  const before = new Set(run("[...changedEditors.keys()]"));
+  return () => {
+    for (const control of run("[...changedEditors.keys()]")) if (!before.has(control)) control.isConnected = false;
+    run("editingControls")(document.body);
+  };
+}
+// Synthetic prescriptions use official usage codes with fully invented products.
+const RX_TEST_AM = {code: "1011000400000000", name: "１日１回朝食後　服用", forms: ["1", "4", "6", "9"], per_day: 1, site: 0};
+const RX_TEST_MEALS = {code: "1013044400000000", name: "１日３回朝昼夕食後　服用", forms: ["1", "4", "6", "9"], per_day: 3, site: 0};
+const RX_TEST_PRN = {code: "1050110000000000", name: "疼痛時　服用", forms: ["2", "4", "6", "9"], per_day: null, as_needed: true, site: 0};
+const RX_TEST_SKIN = {code: "2B72000000000000", name: "１日２回　塗布", forms: ["3", "6", "9"], per_day: 2, site: 3};
+function rxOfficial(items = [RX_TEST_AM], shortcuts = []) {
+  return {items: shortcuts, more: 0, master: {edition: "20251101", listed: false, items}};
+}
+function rxElectronicLine(drug_name = "合成錠", fields = {}) {
+  const {form = "1", entry = form === "1" ? RX_TEST_AM : form === "2" ? RX_TEST_PRN : form === "3" ? RX_TEST_SKIN :
+    {name: "合成指示", code: "0X0XXXXXXXXX0000"}, amount = "1", unit = "錠", potency = "1", portions = [], single = "",
+    supplements = form === "3" ? [{kind: "6", text: "合成部位"}] : [], ...extra} = fields;
+  return {rp_no: 1, drug_name, drug_code: form === "6" ? "790000001" : "690000001",
+    code_system: form === "6" ? "mhlw_material" : "mhlw_medicine", line_kind: ({"1": "regular", "2": "prn", "3": "topical", "5": "injection"})[form] || "other",
+    kind_source: "manual", usage: entry.name, per_day: entry.per_day ?? null, timings: [], interval_days: null,
+    direction: {code: entry.code, form, form_name: "", edition: "20251101", supplements},
+    dosage: {amount, unit, potency, standard_unit: "", conversion: "", portions, single},
+    days: form === "1" ? 7 : null, times: form === "2" ? 5 : null, started_on: null, ended_on: null,
+    route: "", administration: "", one_pack: null, mixing: null, mix_no: null, pack_exclusion: "", pack_exclusion_note: "",
+    comment: "", ...extra};
+}
+// Enter the required fields through the controls, including a deliberate click on the master result.
+async function rxFillLine(h, form, line = rxElectronicLine(), row = form.grid.rows()[0]) {
+  const rp = form.grid.rpOf(row);
+  for (const key of ["drug_name", "code_system", "drug_code"]) h.type(form, line[key], row.inputs[key]);
+  for (const key of ["amount", "unit", "potency"]) {
+    if (key === "unit" && row.masterUnitFilled) assert.equal(row.inputs.unit.value, line.dosage.unit);
+    else h.type(form, line.dosage[key], row.inputs[key]);
+  }
+  h.type(form, line.direction.form, rp.inputs.form);
+  const control = rp.inputs.usage;
+  h.type(form, line.usage, control);
+  h.flush();
+  await settle();
+  const hit = rp.querySelectorAll(".rx-usage-choice").find(item => content(item).includes(line.direction.code));
+  assert.ok(hit, "the official usage is a selectable candidate");
+  hit.onclick();
+  for (const key of ["days", "times"]) if (line[key] != null) h.type(form, String(line[key]), rp.inputs[key]);
+  return row;
+}
+function rxChecked({values}, fields = {}) {
+  const header = {patient_id: values.patient_id || 1};
+  for (const key of ["issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note"]) {
+    header[key] = values[key]?.trim() || (key === "received_at" ? null : "");
+  }
+  return {ok: true, data: {header, digest: "b".repeat(64), lines: values.lines.map(line => ({...line, timings: [...line.timings].sort()})),
+    prep_groups: values.prep_groups, mixes: values.mixes,
+    rp_numbers: values.lines.map(line => line.rp_no), unverified_products: [], expected_next: null,
+    comparison_state: "none", unchosen: [], previous: null, differences: [], ...fields}};
+}
+function rxWorkspaceHarness({pharmacist = false} = {}) {
+  const run = code => vm.runInContext(code, sandbox);
+  const model = run("hc");
+  const keys = ["enabled", "actor", "csrf", "staff", "meta", "scope", "scopeResolved", "patient", "patientIdentity", "patients", "people", "mode", "resident"];
+  const before = {sandbox: {api: sandbox.api, csrfPost: sandbox.csrfPost, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction,
+    setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout, Event: sandbox.Event, AbortController: sandbox.AbortController,
+    TextDecoder: sandbox.TextDecoder, TextEncoder: sandbox.TextEncoder}, model: Object.fromEntries(keys.map(key => [key, model[key]]))};
+  // A signed-in launch: confirming a dosing period is only offered there (#452).
+  Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", scope: "all", scopeResolved: null, patient: 1, resident: true,
+    patientIdentity: {patient_id: 1, name: "合成 花子"}, patients: [], people: [],
+    staff: [{staff_id: 1, name: "合成 一郎", active: true, qualifications: [pharmacist ? "pharmacy.pharmacist" : "core.clerk"]}],
+    meta: {qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}]}});
+  sandbox.Event = StubEvent;
+  sandbox.AbortController = AbortController;
+  sandbox.TextDecoder = TextDecoder;
+  sandbox.TextEncoder = TextEncoder;
+  const timers = new Map();
+  let serial = 0;
+  sandbox.setTimeout = callback => {timers.set(++serial, callback); return serial;};
+  sandbox.clearTimeout = id => {timers.delete(id);};
+  // Runs the waiting timers once (a debounce that has come due); timers they start wait for the next flush.
+  const flush = () => {const due = [...timers.values()]; timers.clear(); for (const callback of due) callback();};
+  const reads = [], posts = [], reviews = [], answers = {}, writes = {};
+  const patient = {patient_id: 1, name: "合成 花子", version: 2, allergies: {items: [], none: {}}, allergies_digest: "a".repeat(64)};
+  sandbox.api = async (kind, params = {}) => {
+    reads.push([kind, {...params}]);
+    if (Object.hasOwn(answers, kind)) return typeof answers[kind] === "function" ? answers[kind](params) : answers[kind];
+    if (kind === "hc/pharmacy/sources") return {items: [], patient_items: [], institutions: []};
+    if (kind === "hc/pharmacy/prescriptions") return {items: [], more: false, previous: []};
+    if (kind === "hc/patient") return {patient};
+    if (kind === "hc/pharmacy/period-end") return {ended_on: rxShiftDay(params.started_on, Number(params.days) - 1)};
+    if (kind === "hc/pharmacy/usage-candidates") return rxOfficial();
+    if (kind === "hc/pharmacy/drug-search") return {status: "active", items: [], more: 0};
+    if (kind === "hc/files") return {items: []};
+    throw new Error(`unexpected read ${kind}`);
+  };
+  sandbox.csrfPost = async (path, body) => {
+    const sent = JSON.parse(JSON.stringify(body));
+    posts.push([path, sent]);
+    const op = path.replace(/^api\/hc\//, "");
+    if (Object.hasOwn(writes, op)) return writes[op](sent);
+    if (op === "pharmacy/prescription.preview") return rxChecked(sent);
+    if (op === "pharmacy/prescription.create" || op === "pharmacy/prescription.update") {
+      const values = sent.values || {};
+      return {ok: true, data: {record: {...values, prescription_id: sent.id ?? 50, patient_id: 1, version: (sent.expected_version ?? 0) + 1,
+        lines: values.lines || [], prep_groups: values.prep_groups || [], mixes: values.mixes || [], rp_numbers: (values.lines || []).map(line => line.rp_no),
+        period_confirmed_by: sent.confirm_periods ? 1 : null,
+        period_confirmed_at: sent.confirm_periods ? 1797000000 : null, entry_method: values.copied_from ? "copy" : "manual"}}};
+    }
+    throw new Error(`unexpected write ${op}`);
+  };
+  let answer = options => options.collect ? options.collect() : true;
+  sandbox.reviewAction = async options => {reviews.push(options); return answer(options);};
+  // A key press reaches the focused control first and then the workspace, as a bubbling keydown would.
+  const press = (root, key, mods = {}) => {
+    const event = {key, target: document.activeElement, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, isComposing: false,
+      keyCode: 0, defaultPrevented: false, stopped: false, ...mods,
+      preventDefault() {this.defaultPrevented = true;}, stopPropagation() {this.stopped = true;}};
+    event.target?.listeners?.keydown?.(event);
+    if (!event.stopped) root.listeners?.keydown?.(event);
+    return event;
+  };
+  const type = (root, value, input = document.activeElement) => {
+    input.value = value;
+    const event = {target: input, isComposing: false};
+    input.listeners?.input?.(event);
+    root.listeners?.input?.(event);
+    return input;
+  };
+  const leave = leavingEditors();
+  const restore = () => {leave(); Object.assign(sandbox, before.sandbox); Object.assign(model, before.model);};
+  return {run, model, patient, reads, posts, reviews, answers, writes, flush, press, type, restore,
+    review: next => {answer = next;}, created: () => posts.filter(([path]) => path.endsWith("prescription.create")),
+    updated: () => posts.filter(([path]) => path.endsWith("prescription.update"))};
+}
+const rxRps = form => form.querySelectorAll(".rx-rp");
+
+function rxPreviousRecord(extra = {}) {
+  const first = {days: 28, timings: ["morning"], started_on: "2026-11-20", ended_on: "2026-12-17", one_pack: true,
+    single: "1", daily_quantity: 1, quantity_unit: "錠", dose: "1錠", total_quantity: null, total_unit: "", usage_read: "manual"};
+  const second = {rp_no: 2, form: "3", amount: "50", unit: "g", started_on: "2026-11-20", mix_no: 1, mixing: true,
+    daily_quantity: null, quantity_unit: "", dose: "", total_quantity: 50, total_unit: "g", usage_read: "manual"};
+  return {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-19", received_at: "2026-11-19T10:00", prescription_kind: "regular",
+    institution: "合成クリニック", department: "内科", prescriber: "合成 四郎", note: "合成のメモ", entry_method: "manual",
+    period_confirmed_at: 1796000000, period_confirmed_by: 4, voided_at: null,
+    lines: [rxElectronicLine("見本錠A 5mg", {...first, comment: "血圧が低いときは連絡"}),
+      rxElectronicLine("見本錠B 10mg", {...first, drug_code: "690000002"}),
+      rxElectronicLine("見本軟膏L 0.1%", {...second, drug_code: "690000003"}),
+      rxElectronicLine("見本クリームM", {...second, drug_code: "690000004"})],
+    rp_numbers: [1, 1, 2, 2],
+    prep_groups: [{group_no: 1, kind: "one_pack", label: "包A", timings: ["morning"], note: "", positions: [1, 2]}],
+    mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:1", note: ""}], ...extra};
+}
+
+module.exports = {leavingEditors, RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
+  rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord};

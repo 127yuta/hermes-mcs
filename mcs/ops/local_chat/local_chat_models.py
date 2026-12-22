@@ -49,6 +49,11 @@ def profile():
         return {}
 
 
+def model_names(settings):
+    """The configured model names for display; the folders of a path-like id stay on the host."""
+    return {key: sw.model_label(settings[key]) for key in _TARGETS if isinstance(settings.get(key), str)}
+
+
 def presets(settings):
     catalog = settings.get("profiles")
     result = ["inkling"]
@@ -213,7 +218,7 @@ def status(handler):
         except Exception:
             monitoring = {"unavailable": True}
     handler._json(200, {"active": active, "monitor": monitoring, "preset": preset,
-                        "profiles": presets(settings), "recovery": recovery,
+                        "models": model_names(settings), "profiles": presets(settings), "recovery": recovery,
                         "benchmark": settings.get("web_benchmark") is True and _SCRIPT.is_file(), "pending": pending, "job": job,
                         "enabled": sys.platform == "darwin" and settings.get("web_switch") is True,
                         "metrics": host_metrics(settings), "results": summary(settings), "recent": recent_operations()})

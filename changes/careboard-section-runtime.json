@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "ケアボードの患者画面で読取りの管理を共通化",
+  "summary": "画面の動作と見た目は変わりません。患者画面の本文・背景情報・見出しの件数・「いまの状況」で別々に書いていた、読取りの世代管理、古い読取りの中断、遅れて届いた応答の破棄を1つの共通処理にまとめました。描画し直したあとにキーボードのフォーカスを戻す処理も、背景情報とタブで共通にしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "取得範囲・閲覧範囲の確認・通知・既読化・承認条件・既定値は変えていません。",
+    "ほかの画面の読取り管理は従来のままです。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/ui_kit.js",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/panels.js",
+    "mcs/views/local_chat/chat.js",
+    "mcs/views/local_chat/homecare.js",
+    "tests/views/section_runtime_race.cjs"
+  ]
+}

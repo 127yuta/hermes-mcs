@@ -152,6 +152,7 @@ def _synthetic_repo(tmp_path, gates_exit, workflow=SYNTHETIC_WORKFLOW):
     (repo / "Makefile").write_text('RUFF = uv run --with "ruff==0.17.1" ruff\n')
     (repo / "ci/gates.py").write_text(f"raise SystemExit({gates_exit})\n")
     (repo / "ci/mine_gates.py").write_text("")
+    (repo / "ci/local_chat_script_manifest.py").write_text("")
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "synthetic")

@@ -183,8 +183,9 @@ def _after_send_code(metadata):
         return "unknown"
     if http_class == "http_200":
         # A 200 whose usage could not be priced (the client's pricing_unverified) or is
-        # absent is an unknown result, charged at its reserved maximum.
-        if kind == "pricing_unverified" or kind is None and metadata.get("usage") is None:
+        # absent (a failed generation too) is an unknown result, charged at its reserved maximum.
+        if (kind in ("pricing_unverified", cloud_client.RESPONSE_FAILED)
+                or kind is None and metadata.get("usage") is None):
             return "usage_unknown"
         if kind is not None:
             return kind if type(kind) is str else "unknown"

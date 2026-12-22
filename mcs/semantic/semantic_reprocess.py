@@ -95,6 +95,14 @@ def _reprocess_proof_generation(ledger, cfg, scfg):
         contract_cfg['cloud_llm'] = contract_cloud
     else:
         contract_cfg.pop('cloud_llm', None)
+
+    def cloud_contract(**use):
+        # Unresolvable cloud settings send nothing, so local work still completes under a
+        # fixed mark; the settings' repair then changes the generation and rechecks once.
+        try:
+            return cloud_inference.cloud_provider_contract(contract_cfg, **use)
+        except cloud_inference.CloudFallback:
+            return 'cloud_contract_unresolved'
     return mcs_util.payload_hash({
         'contract': _REPROCESS_PROOF_CONTRACT, 'target_classification': 'empty-body-v1',
         'execution': runtime.execution_generation(scfg),
@@ -107,9 +115,8 @@ def _reprocess_proof_generation(ledger, cfg, scfg):
                     'local_model': local_llm.resolve(cfg)[1]},
         'context_options': patient_context_refresh.options(cfg),
         'cloud': {key: cloud.get(key) for key in ('mode', 'routes', 'project_ids', 'exclude_project_ids', 'model')},
-        'cloud_contract': cloud_inference.cloud_provider_contract(contract_cfg),
-        'cloud_repair_contract': cloud_inference.cloud_provider_contract(
-            contract_cfg, route='semantic_backlog', purpose='quality_repair'),
+        'cloud_contract': cloud_contract(),
+        'cloud_repair_contract': cloud_contract(route='semantic_backlog', purpose='quality_repair'),
         'rollup': rollup_coverage.config_generation(cfg),
         'dictionary': rollup.generation_signature(ledger.db),
         'references': tuple(ledger.db.execute('SELECT COUNT(*),MAX(artifact_id) FROM artifacts WHERE kind=?',

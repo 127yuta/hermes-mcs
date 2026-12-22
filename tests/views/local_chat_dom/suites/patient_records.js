@@ -1,0 +1,538 @@
+"use strict";
+// Facility kind, contacts, problems, meetings, the profile, files, sheets, conditions and allergies.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {document, sandbox, content, button, settle, reply} = require("../runtime");
+const {direct} = require("../registry");
+
+async function checkFacilityKindForm() {
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.meta.facility_kinds = {group_home: "認知症対応型グループホーム", paid_home: "有料老人ホーム", other: "その他"};' +
+      'hc.meta.specified_labels = {yes: "あり", no: "なし", unknown: "不明"}; hc.meta.specified_kinds = ["paid_home", "serviced_housing"];');
+  const form = document.createElement("form");
+  const buildField = vm.runInContext("field", sandbox);
+  for (const item of run("facilitySpec()")) form.append(buildField(item, null, "facility-add"));
+  vm.runInContext("wireFacilityKind", sandbox)(form);
+  const code = form.querySelector('[name="kind_code"]'), detail = form.querySelector('[name="kind"]'), answer = form.querySelector('[name="specified"]');
+  const change = () => code.listeners.change();
+  assert.equal(code.options[0].value, "");
+  assert.equal(code.options[0].textContent, "（未登録）");
+  assert.equal(detail.closest(".hc-field").hidden, true, "the detail is hidden until その他 is chosen");
+  assert.equal(answer.closest(".hc-field").hidden, true, "the answer is hidden until a housing kind is chosen");
+  code.value = "other"; change();
+  assert.equal(detail.closest(".hc-field").hidden, false, "その他 shows the detail");
+  assert.equal(answer.closest(".hc-field").hidden, true);
+  code.value = "paid_home"; change();
+  assert.equal(detail.closest(".hc-field").hidden, true);
+  assert.equal(answer.closest(".hc-field").hidden, false, "有料老人ホーム shows the designated-facility answer");
+  detail.value = "合成の注"; answer.value = "yes";
+  code.value = "group_home"; change();
+  assert.equal(answer.closest(".hc-field").hidden, true);
+  assert.equal(answer.value, "", "a hidden answer is cleared");
+  assert.equal(detail.value, "", "a hidden detail is cleared");
+}
+
+async function checkKeypersonContacts() {
+  const run = code => vm.runInContext(code, sandbox);
+  // The first person is the contact of record; several people fold into a details that lists everyone in order.
+  const one = run(`contactPairs({preferred_contact: "keyperson", phone: "", contact_note: "", keypersons: [
+    {keyperson_id: 1, active: 1, contact_order: 1, name: "合成 一夫", relation: "夫", phone: "111-1111", roles: ["urgent"]},
+    {keyperson_id: 2, active: 1, contact_order: 2, name: "合成 長女", relation: "長女", phone: "222-2222", roles: []}]});`);
+  assert.equal(typeof one, "object");
+  const text = node => [node.textContent, ...node.children.map(text)].join("\n");
+  const pairs = one.filter(([, value]) => value);
+  const keyperson = pairs.find(([label]) => label === "優先連絡先");
+  assert.ok(keyperson, "the preferred contact row is present");
+  assert.match(keyperson[1].textContent + keyperson[1].children.map(text).join(""), /合成 一夫/);
+  const detail = keyperson[1].tagName === "details" ? keyperson[1] : keyperson[1].querySelector?.("details");
+  assert.ok(detail, "several key persons fold into a details");
+  const full = text(detail);
+  assert.ok(full.indexOf("合成 一夫") < full.indexOf("合成 長女"), "the contact order is kept");
+  assert.match(full, /急ぎの連絡先/);
+  const single = run(`contactPairs({preferred_contact: "patient", phone: "000", keypersons: [
+    {keyperson_id: 1, active: 1, contact_order: 1, name: "合成 一夫", relation: "夫", phone: "111", roles: []}]});`);
+  const row = single.find(([label]) => label === "キーパーソン");
+  assert.ok(row && !row[1].querySelector?.("details"), "one person needs no details");
+  const preview = run("contactChange"), patient = {name: "合成 花子", preferred_contact: "keyperson", patient_id: 2};
+  const people = [{keyperson_id: 10, version: 3, name: "合成 一夫", phone: "000"}, {keyperson_id: 11, version: 4, name: "合成 次郎", phone: ""}];
+  assert.match(preview(patient, people, 0, 0).notice, /電話番号/);
+  assert.match(preview(patient, people, 1, -1).notice, /電話番号/);
+  people[1].phone = "111";
+  const change = preview(patient, people, 1, -1);
+  assert.deepEqual([...change.body.keypersons], [11, 10]);
+  assert.deepEqual(JSON.parse(JSON.stringify(change.body.expected_contacts)), {preferred: "keyperson", order: [[10, 3], [11, 4]]});
+  assert.match(content(change.review.fields.find(([label]) => label === "変更後の1番")[1]), /合成 次郎[\s\S]*111/);
+  // The patient registration form carries the add-row keyperson editor.
+  const editor = run("keypersonsEditor()");
+  assert.ok(editor.collect, "the editor collects rows");
+  const form = document.createElement("form");
+  form.append(editor.node);
+  const values = {};
+  // Real HTMLCollection instances are iterable but have no Array.map method.
+  const grid = editor.node.querySelector("div");
+  grid.children.map = undefined;
+  editor.collect(form, values);
+  assert.equal(values.keypersons, undefined, "empty rows are not sent");
+  editor.node.querySelector("button").onclick();
+  editor.node.querySelectorAll('[name="kp-name"]')[0].value = "合成 一夫";
+  editor.node.querySelectorAll('[name="kp-phone"]')[0].value = "111";
+  editor.collect(form, values);
+  assert.deepEqual(values.keypersons.length, 1);
+  assert.deepEqual([values.keypersons[0].name, values.keypersons[0].phone], ["合成 一夫", "111"]);
+}
+
+function checkInitialConditions() {
+  const editor = vm.runInContext("patientConditionsEditor()", sandbox), form = document.createElement("form");
+  form.append(editor.node);
+  const add = editor.node.querySelector("button");
+  add.onclick(); add.onclick();
+  const values = {}, collect = () => editor.collect(form, values);
+  assert.equal(collect().length, 0);
+  assert.equal(values.initial_conditions, undefined, "an empty row is not a condition");
+  const [first, second] = editor.node.querySelectorAll('[name="condition-name"]');
+  second.value = "合成病名";
+  assert.equal(collect()[0].input.name, "condition-source");
+  const [source1, source2] = editor.node.querySelectorAll('[name="condition-source"]');
+  source2.value = "patient_family";
+  assert.equal(collect().length, 0);
+  assert.equal(editor.problems({code: "invalid_fields", batchIndex: 1, fields: ["initial_condition_name"]})[0].input, second);
+  first.value = second.value; source1.value = "other";
+  assert.equal(collect()[0].input, second);
+  first.value = "合成既往";
+  const [p1, p2] = editor.node.querySelectorAll('[name="condition-primary"]');
+  editor.node.querySelector('[name="condition-ended_on"]').value = "2026-12-01";
+  p1.checked = true; p1.onchange();
+  assert.equal(collect()[0].input, p1);
+  p2.checked = true; p2.onchange();
+  assert.equal(collect().length, 0);
+  assert.deepEqual(Array.from(values.initial_conditions, row => row.primary), [false, true]);
+  assert.equal(form.querySelector('[name="name"]'), null, "no duplicate patient fields");
+}
+
+async function checkPatientProfile() {
+  const run = code => vm.runInContext(code, sandbox);
+  const patient = {patient_id: 9, version: 1, name: "合成患者", birth_date: null, status: "active", preferred_contact: "patient",
+    conditions: [{patient_id: 9, condition_id: 5, version: 3, name: "合成病名", primary_flag: 1, source: "doctor_document"}],
+    profile: {course: "合成経過", preparations: ["sterile"]}};
+  for (const [key] of run("PATIENT_FORM")) if (!Object.hasOwn(patient, key)) patient[key] = "";
+  const conditions = run("patientConditionsEditor")(patient);
+  const original = conditions.node.querySelector('[name="condition-primary"]');
+  const previousEvent = sandbox.Event;
+  try {
+    sandbox.Event = Event;
+    conditions.node.dispatchEvent = event => {assert.equal(event.type, "change");};
+    const draft = () => {
+      conditions.node.querySelectorAll("button").find(button => content(button).includes("病名・疾患名を追加")).onclick();
+      const row = conditions.node.querySelector(".initial-condition-rows").lastElementChild;
+      const primary = row.querySelector('[name="condition-primary"]');
+      primary.checked = true;
+      primary.onchange();
+      return {primary, remove: () => row.lastElementChild.onclick()};
+    };
+    const first = draft(), second = draft();
+    assert.equal(original.checked, false);
+    second.remove();
+    assert.equal(first.primary.checked, true);
+    first.remove();
+    assert.equal(original.checked, true);
+    const values = {};
+    assert.equal(conditions.collect(null, values).length, 0);
+    assert.equal(values.condition_changes, undefined, "no implicit demotion on save");
+    const third = draft(), fourth = draft();
+    third.remove(); fourth.remove();
+    assert.equal(original.checked, true);
+    original.checked = false;
+    original.onchange();
+    draft().remove();
+    assert.equal(original.checked, false, "explicit clearing survives a discarded draft");
+    original.checked = true;
+    original.onchange();
+    const last = draft();
+    conditions.node.querySelector('[name="condition-ended_on"]').value = "2026-12-01";
+    last.remove();
+    assert.equal(original.checked, false, "a past condition cannot become primary");
+    const restored = run("patientConditionsEditor")({...patient, conditions: [
+      patient.conditions[0], {...patient.conditions[0], condition_id: 6, primary_flag: 0, name: "合成別名"},
+    ]});
+    restored.node.dispatchEvent = conditions.node.dispatchEvent;
+    const checked = () => restored.node.querySelectorAll('[name="condition-primary"]').map(control => control.checked);
+    const removeTemporary = () => {
+      restored.node.querySelectorAll("button").find(button => content(button).includes("病名・疾患名を追加")).onclick();
+      const row = restored.node.querySelector(".initial-condition-rows").lastElementChild;
+      const control = row.querySelector('[name="condition-primary"]');
+      control.checked = true; control.onchange(); row.lastElementChild.onclick();
+    };
+    for (const primary of [true, false]) {
+      restored.restore({"condition-5": {primary: false}, "condition-6": {primary}}, []);
+      removeTemporary();
+      assert.deepEqual(checked(), [false, primary], "keep the selection chosen during conflict review");
+    }
+  } finally {
+    sandbox.Event = previousEvent;
+  }
+  const site = run("hc"), prior = {enabled: site.enabled, readOnly: site.readOnly, patientIdentity: site.patientIdentity};
+  const oldApi = sandbox.api, open = sandbox.openPatientTab;
+  const pages = ["basic", "clinical", "medication", "living", "team", "request"].map(key => ({
+    key, title: key, groups: [{title: key, rows: [[{key, kind: "text", label: key, limit: 30}]]}],
+  }));
+  pages[1].groups[0].rows.push([{key: "course", label: "病状・経過", kind: "textarea", limit: 100}]);
+  pages[2].groups[0].rows.push([{key: "preparations", label: "特別な準備", kind: "multi",
+    options: {sterile: "無菌調剤", none: "なし", unknown: "不明"}, exclusive: ["none", "unknown"]}]);
+  const apiCalls = [];
+  let target;
+  try {
+    sandbox.api = async kind => {apiCalls.push(kind); return {pages};};
+    sandbox.openPatientTab = (...where) => {target = where;};
+    Object.assign(site, {enabled: true, readOnly: false});
+    const header = run("patientHeading"), edit = document.getElementById("patient-edit");
+    header(patient, "sheet");
+    assert.equal(edit.hidden, false);
+    edit.click();
+    assert.deepEqual(target, [patient.patient_id, "profile"]);
+    assert.doesNotMatch(content(document.getElementById("heading-actions")), /電話受付/);
+    header(patient, "visits");
+    assert.equal(edit.hidden, true); assert.equal(edit.onclick, null);
+    site.readOnly = true; header(patient, "sheet");
+    assert.equal(edit.hidden, true, "a read-only sheet has no edit action");
+    site.readOnly = false;
+    const schema = await run("loadProfileFields()");
+    assert.equal(await run("loadProfileFields()"), schema);
+    assert.deepEqual(apiCalls, ["hc/patient-profile-fields"], "only field definitions are cached");
+    assert.equal(run("profileMatches")(patient, schema), true);
+    assert.equal(run("profileMatches")({...patient, patient_id: 10}, schema), false);
+    assert.equal(run("profileMatches")({...patient, profile: {otherPatient: "unknown"}}, schema), false);
+    const editor = run("profileEditor")(schema, patient.profile);
+    const draft = {};
+    editor.collect(null, draft);
+    assert.deepEqual(draft, {}, "unmodified fields stay off the wire");
+    const course = editor.entries.get("course");
+    course.input.value = "";
+    const boxes = editor.entries.get("preparations").box.querySelectorAll("input");
+    boxes[1].checked = true; boxes[1].onchange();
+    assert.equal(boxes[0].checked, false);
+    editor.collect(null, draft);
+    assert.deepEqual(JSON.parse(JSON.stringify(draft.profile)), {course: "", preparations: ["none"]});
+    assert.equal(editor.problems({fields: ["profile_course"]})[0].input, course.input);
+    const condition = run("patientConditionsEditor")(patient), changes = {};
+    condition.collect(null, changes); assert.deepEqual(changes, {});
+    condition.node.querySelector('[name="condition-name"]').value = "合成病名の訂正";
+    condition.collect(null, changes);
+    assert.deepEqual(JSON.parse(JSON.stringify(changes.condition_changes)),
+      [{condition_id: 5, expected_version: 3, name: "合成病名の訂正"}]);
+    const alerts = run("patientAlerts")(patient, [{key: "clinical", items: [
+      {key: "allergy", code: "present", text: "あり"}, {key: "allergy_details", text: "合成申告"},
+      {key: "reaction", code: "none", text: "なし"},
+    ]}]);
+    assert.match(content(alerts), /合成病名/);
+    assert.match(content(alerts), /アレルギー（申告）/);
+    assert.match(content(alerts), /合成申告/);
+    assert.doesNotMatch(content(alerts), /副作用/);
+    const diff = run("patientDifferences")({care: ["a"]}, {care: ["b"]}, {care: []},
+      [["care", "選択項目", "multi", {a: "合成A", b: "合成B"}]]);
+    assert.equal(diff.choices.length, 2, "a conflicting clear needs an explicit choice");
+    assert.match(content(diff.node), /合成B/); assert.match(content(diff.node), /空欄/);
+  } finally {
+    run("profileSchema = null");
+    sandbox.api = oldApi; sandbox.openPatientTab = open; Object.assign(site, prior);
+  }
+}
+
+function checkPatientFiles() {
+  const run = code => vm.runInContext(code, sandbox), site = run("hc");
+  const prior = {resident: site.resident, user: site.user, enabled: site.enabled, device: site.device};
+  const patient = {patient_id: 78, name: "合成 一郎"}, rules = {limit: 20, kinds: {document: "書類", other: "その他"},
+    types: {jpeg: "image/jpeg", pdf: "application/pdf"}, max_bytes: 10485760};
+  const rows = [{file_id: 2, title: "合成の写真", kind: "other", format: "jpeg", size: 700, orientation: 6},
+    {file_id: 3, title: "合成の書類", kind: "document", format: "pdf", size: 620}];
+  const draw = () => run("filesCard")(patient, rows, rules, () => true);
+  try {
+    Object.assign(site, {enabled: true, resident: false, user: null});
+    let sheet = draw();
+    assert.match(content(sheet), /職員認証付きのケアボード/);
+    assert.equal(button(sheet, "写真・書類を登録"), null);
+    assert.equal(button(sheet, "写真を見る"), null);
+    assert.equal(sheet.querySelector("a"), null);
+    assert.ok(button(sheet, "取り下げる"));
+    site.resident = true;
+    assert.equal(button(draw(), "写真・書類を登録"), null);
+    site.user = {staff_id: 1};
+    sheet = draw();
+    assert.ok(button(sheet, "写真を見る"));
+    assert.equal(sheet.querySelector("img"), null);
+    const pdf = sheet.querySelector("a");
+    assert.equal(pdf.href, "api/hc/file?id=3");
+    assert.equal(pdf.rel, "noopener noreferrer");
+    assert.doesNotMatch(content(sheet), /交代前にPDF/);
+    site.device = {mode: "shared"};
+    assert.match(content(draw()), /交代前にPDFのタブを閉じてください/);
+    site.device = prior.device;
+    button(sheet, "写真・書類を登録").click();
+    const form = sheet.querySelector("form");
+    const issues = file => run("fileProblems")(file, form, rules).map(row => row.input.name).join(",");
+    assert.equal(issues(null), "content,kind,title");
+    form.querySelector('[name="title"]').value = "合成書類";
+    form.querySelector('[name="kind"]').value = "other";
+    const file = {type: "application/pdf", size: 400, name: "sample.pdf"};
+    assert.equal(issues(file), "kind");
+    form.querySelector('[name="kind"]').value = "document";
+    assert.equal(issues(file), "");
+    assert.equal(issues({...file, size: rules.max_bytes + 1}), "content");
+  } finally {
+    Object.assign(site, prior);
+  }
+}
+
+function checkSheetPrescriptions() {
+  const run = code => vm.runInContext(code, sandbox);
+  if (!run("Boolean(hc.modules.pharmacy)")) return;
+  const go = (key, label) => run("el")("button", label, key);
+  const sheet = prescriptions => run("hc.modules.pharmacy.sheet")({label: "最近の処方", coverage: null, prescriptions}, go);
+  assert.match(content(sheet([])), /保険: 未登録[\s\S]*処方の登録はありません/);
+  const row = {issued_on: "2026-10-02", lines: [{drug_name: "合成薬", line_kind: "daily", one_pack: true, mixing: true,
+    comment: "合成のコメント"}], note: "説明の補足", prescription_kind: "regular", entry_method: "copy", received_at: "2026-10-02T09:30"};
+  const view = sheet([{...row, prescription_id: 4}, {...row, prescription_id: 3},
+    {...row, prescription_id: 2, issued_on: "2026-10-01"}]);
+  const entries = view.querySelectorAll(".rx-record");
+  assert.deepEqual(entries.map(item => item.open), [true, true, false]);
+  assert.match(content(entries[0]), /10\/2[\s\S]*確定待ち[\s\S]*合成薬[\s\S]*説明の補足/);
+  // #629: the visit sheet shows the instructions, the comment, the kind and the entry method of each prescription.
+  assert.match(content(entries[0]), /指示　一包化・混合/);
+  assert.match(content(entries[0]), /コメント　合成のコメント/);
+  const schedule = {...row.lines[0], usage: "1日1回 朝食後", per_day: 1, timings: ["morning"]};
+  const schedules = sheet([{...row, lines: [schedule, {...schedule, per_day: 3, timings: ["evening"]},
+    {...schedule, usage: "朝食後 1日1回、夕食後 1日2回"}]}]).querySelector("tbody").querySelectorAll("tr").map(content);
+  assert.equal(schedules[0].match(/1日1回/g).length, 1);
+  assert.doesNotMatch(schedules[0], /内訳/);
+  assert.match(schedules[1], /1日1回 朝食後.*内訳　夕 ・ 1日3回/s);
+  assert.match(schedules[2], /内訳　朝 ・ 1日1回/);
+  const prepared = {...row, prescription_id: 6, lines: [
+    {drug_name: "合成錠", rp_no: 1, one_pack: true, days: 7},
+    {drug_name: "合成注", rp_no: 2, line_kind: "injection", route: "central_venous", administration: "持続 40mL/時",
+      total_quantity: 1, total_unit: "25mL瓶", pack_exclusion: "other", pack_exclusion_note: "合成理由"},
+    {drug_name: "合成軟膏A", rp_no: 3, mix_no: 1, mixing: true, total_quantity: 1e-7, total_unit: "g"},
+    {drug_name: "合成軟膏B", rp_no: 3, mix_no: 1, mixing: true}],
+    prep_groups: [{group_no: 1, kind: "one_pack", label: "包A", timings: ["evening", "morning"], note: "合成指示", positions: [1]},
+      {group_no: 2, kind: "crush", positions: [1]}],
+    mixes: [{mix_no: 1, rp_no: 3, ratio_text: "2:1", note: "合成混合指示"}]};
+  const rows = sheet([prepared]).querySelector("tbody").querySelectorAll("tr").map(content);
+  assert.match(rows[0], /剤1[\s\S]*合成錠[\s\S]*一包化1　包A　朝・夕　合成指示[\s\S]*粉砕2/);
+  assert.doesNotMatch(rows[0], /包外|混合|指示　一包化/);
+  assert.match(rows[1], /包外　その他　合成理由[\s\S]*総量 1 25mL瓶[\s\S]*経路 中心静脈[\s\S]*投与方法 持続 40mL\/時/);
+  assert.doesNotMatch(rows[1], /一包化|粉砕|混合/);
+  assert.match(rows[2], /総量 0\.0000001g/);
+  for (const item of rows.slice(2)) assert.match(item, /混合1　2:1　合成混合指示/);
+  assert.match(run("rxLineLabel")(prepared.lines[1], 1), /総量 1 25mL瓶.*中心静脈.*持続 40mL\/時/);
+  assert.match(content(entries[0]), /定期 ／ 複製/);
+  assert.doesNotMatch(content(entries[0]), /定期・臨時　定期/);
+  assert.match(content(entries[0]), /受付　2026-10-02 09:30（日本時間）/);
+  const unclassified = sheet([{...row, prescription_id: 5, prescription_kind: "", entry_method: "", received_at: null, lines: [{drug_name: "合成薬"}]}]);
+  assert.match(content(unclassified.querySelector(".rx-record")), /定期・臨時　未入力[\s\S]*登録方法　未入力/);
+  assert.doesNotMatch(content(unclassified.querySelector(".rx-record")), /受付　/);
+  assert.doesNotMatch(content(view), /処方ID/, "a prescription is named by its date and origin, not an internal number");
+  assert.equal(view.querySelectorAll("button").length, 1);
+  assert.equal(view.querySelector(".prescriptions").textContent, "処方歴を開く");
+}
+function checkRegisterNavigation() {
+  const run = code => vm.runInContext(code, sandbox);
+  const page = run('registerIndex([["本人", [card("基本情報", []), card("キーパーソン", [])]], ["その他", []]])');
+  const summary = page.querySelector("summary"), menu = page.querySelector("details");
+  const links = page.querySelectorAll(".ledger-link");
+  assert.equal(links.length, 2);
+  menu.open = true;
+  links[1].click();
+  assert.equal(menu.open, false);
+  assert.equal(document.activeElement.textContent, "キーパーソン");
+  page.querySelector(".ledger-back").click();
+  assert.equal(menu.open, true);
+  assert.equal(document.activeElement, summary);
+  menu.onkeydown({key: "Escape", preventDefault() {}, stopPropagation() {}});
+  assert.equal(menu.open, false);
+}
+
+async function checkRecordProblems() {
+  const run = code => vm.runInContext(code, sandbox), before = sandbox.fetch;
+  try {
+    const form = run('recordForm("patient", PATIENT_FORM, null, () => {}, {groups: PATIENT_GROUPS, keypersons: keypersonsEditor()})');
+    const post = () => form.onsubmit({preventDefault() {}});
+    const field = key => form.querySelector(`[name="${key}"]`);
+    field("preferred_contact").value = "patient"; field("preferred_contact").listeners.change();
+    assert.equal(field("phone").getAttribute("aria-required"), "true");
+    // A number typed in full width is shown as it will be saved before the review.
+    field("phone").value = "０９０ー１２３４－５６７８"; field("phone").listeners.change();
+    field("postal_code").value = "１２３−４５６７"; field("postal_code").listeners.change();
+    assert.equal(field("phone").value, "090-1234-5678");
+    assert.equal(field("postal_code").value, "123-4567");
+    field("phone").value = ""; field("postal_code").value = "";
+    const issue = (key, value, id = "") => run("recordIssueText")({code: "invalid_fields", fields: [key]}, key,
+      {value, id, maxLength: -1, type: key === "birth_date" ? "date" : "text", tagName: "INPUT"}, "項目");
+    assert.match(issue("birth_date", "2999-01-01"), /1900年1月1日から今日まで/);
+    assert.match(issue("cause", "合成の原因", "hc-allergy-cause-1"), /同じ原因の記録がすでにあります/);
+    assert.match(issue("cause", "あ".repeat(101), "hc-allergy-cause-1"), /長さと内容/);
+    assert.doesNotMatch(issue("cause", "合成の原因", "hc-incident-cause-1"), /同じ原因/);
+    assert.match(issue("name", "合成病名", "hc-condition-name-1"), /既往歴の病名は「現在の病名に戻す」/);
+    assert.doesNotMatch(issue("name", "合成 患者", "hc-patient-name-1"), /既往歴/);
+    // A review dialog's refused date is worded like the forms' problems, never left to the browser's bubble.
+    const ended = run("reviewDate")("終了日", "", {min: "2026-03-01"});
+    const said = validity => run("reviewIssueText")(Object.assign(ended.input, {validity}));
+    assert.equal(said({valueMissing: true}), "終了日を選んでください。");
+    assert.equal(said({rangeUnderflow: true}), "終了日は2026/03/01以降にしてください。");
+    // A choice group is named by its legend, and a select or radio is chosen, never "入力".
+    const group = run('el("fieldset", null, "patient-difference", el("legend", "生年月日（選択必須）"))');
+    const radio = run('el("input", null, "", {type: "radio", name: "compare-birth_date"})');
+    group.append(run('el("label")'));
+    group.lastChild.append(radio);
+    radio.validity = {valueMissing: true};
+    assert.equal(run("reviewIssueText")(radio), "生年月日を選んでください。");
+    const imported = run('recordForm("patient", PATIENT_FORM, {patient_id: 88, name: "合成 新規", preferred_contact: "patient", awaiting_phone: true}, () => {})');
+    assert.equal(imported.querySelector('[name="phone"]').getAttribute("aria-required"), "false");
+    const contact = imported.querySelector('[name="preferred_contact"]');
+    contact.value = "facility"; contact.listeners.change();
+    assert.equal(imported.querySelector('[name="contact_phone"]').getAttribute("aria-required"), "true");
+    field("preferred_contact").value = "keyperson"; field("preferred_contact").listeners.change();
+    assert.equal(field("kp-phone").getAttribute("aria-required"), "true");
+    assert.equal(field("phone").getAttribute("aria-required"), "false");
+    field("name").value = "合成 患者";
+    field("kp-name").value = "合成 太郎"; field("kp-phone").value = "000";
+    form.querySelector(".hc-keyperson-editor").querySelectorAll("button").at(-1).onclick();
+    const second = key => form.querySelectorAll(`[name="kp-${key}"]`)[1];
+    second("note").value = "合成 メモ";
+    let writes = 0;
+    sandbox.fetch = async (route, options) => {
+      writes += 1;
+      assert.equal(JSON.parse(options.body).values.keypersons[1].note, "合成 メモ");
+      return reply({error: "invalid_fields", batch_index: 2, fields: ["phone"]}, false);
+    };
+    const summary = form.querySelector(".form-problems");
+    await post();
+    assert.equal(writes, 0, "a note-only row cannot disappear from a successful creation");
+    assert.equal(document.activeElement, summary);
+    assert.equal(second("name").getAttribute("aria-invalid"), "true");
+    second("name").value = "合成 次郎"; second("phone").value = "abc";
+    await post();
+    assert.equal(writes, 1);
+    assert.equal(second("name").getAttribute("aria-invalid"), null);
+    assert.equal(field("phone").getAttribute("aria-invalid"), null);
+    assert.equal(second("phone").getAttribute("aria-invalid"), "true");
+    assert.ok(second("phone").getAttribute("aria-describedby"));
+    assert.match(content(summary), /キーパーソン2番/);
+    summary.querySelector("button").click();
+    assert.equal(document.activeElement, second("phone"));
+    second("phone").value = "111"; form.listeners.input({target: second("phone")});
+    assert.equal(summary.hidden, true);
+    assert.equal(second("phone").getAttribute("aria-describedby"), null);
+    let release;
+    sandbox.fetch = () => {writes += 1; return new Promise((_, reject) => {release = reject;});};
+    const sending = post();
+    await post(); release(new Error("lost answer")); await sending; await post();
+    assert.equal(writes, 2, "busy and unknown registration cannot be resubmitted");
+    assert.match(content(form), /二重に登録しない/);
+    assert.ok(form.dataset.unsaved, "the uncertain registration retains its draft");
+    form.isConnected = false;
+    run("editingControls(document.body)");
+  } finally {sandbox.fetch = before;}
+}
+
+async function checkMeetingForms() {
+  const run = code => vm.runInContext(code, sandbox), before = sandbox.api;
+  const prior = run("({staff: hc.staff, meta: hc.meta})");
+  try {
+    run('hc.staff = [{staff_id: 7, name: "合成", active: true}, {staff_id: 9, name: "合成", active: false}];' +
+        'hc.meta = {...hc.meta, meeting_kinds: {"core.care_team_meeting": "サービス担当者会議", "core.discharge_conference": "退院前カンファレンス"},' +
+        'meeting_attendance: {attend: "出席"}, meeting_reasons: {new: "新規"}, visit_kinds: {"core.other": "その他の訪問"}}');
+    sandbox.api = async () => {throw new Error("synthetic");};
+    const form = run('meetingForm(1, {staff_ids: [9], caremanager_organization_id: 2, kind: "core.care_team_meeting"}, () => {})');
+    await settle();
+    const field = name => form.querySelector(`[name="${name}"]`);
+    assert.equal(field("discharge_planned_on").closest(".hc-group").hidden, true);
+    assert.equal(field("attendance").closest(".hc-group").hidden, false);
+    assert.equal(field("caremanager_organization_id").value, "2");
+    assert.equal(field("caremanager_organization_id").disabled, true);
+    field("attendance").value = "attend";
+    field("kind").value = "core.discharge_conference"; field("kind").onchange();
+    assert.equal(field("discharge_planned_on").closest(".hc-group").hidden, false);
+    assert.equal(field("attendance").closest(".hc-group").hidden, false);
+    assert.match(content(form), /職員ID 7/);
+    field("attendee").checked = true;
+    const values = run("formValues")(form, [["staff_ids", "", "attendees"], ["caremanager_organization_id", "", "organization"]]);
+    assert.deepEqual([...values.staff_ids], [7, 9]);
+    assert.equal(values.caremanager_organization_id, 2);
+    const review = run('firstVisitReview([], "2026-01-10", [{staff_id: 7, start_time: "09:30", status: "planned", kind: "core.other"}])');
+    assert.equal(review.accept, "別の訪問を追加");
+    assert.match(review.fields[1][1], /09:30.*合成/);
+    assert.equal(review.collect().staff_id, null, "the first staff member is never chosen by default");
+    assert.equal(review.controls[0].querySelector('[name="kind"]').required, true);
+  } finally {
+    run("hc").staff = prior.staff; run("hc").meta = prior.meta;
+    sandbox.api = before;
+  }
+}
+async function checkConditionAllergyDisplay() {
+  const run = code => vm.runInContext(code, sandbox);
+  // Active rows show their causes; a checked-and-none kind says so with its day; an unchecked kind says it was never
+  // checked (never "なし"), and only an unread state says nothing.
+  const allergies = {items: [{kind: "allergy", cause: "合成ペニシリン", symptom: "発疹"}],
+                     none: {side_effect: {confirmed_on: "2026-01-15"}}};
+  sandbox.__a = allergies;
+  const lines = run("allergyLines(__a)");
+  assert.match(lines.join(" "), /合成ペニシリン/);
+  assert.match(lines.join(" "), /副作用：確認してなし/);
+  const empty = run("allergyLines({items: [], none: {}})");
+  assert.deepEqual([...empty], ["アレルギー：確認の記録なし", "副作用：確認の記録なし"], "unregistered never claims なし");
+  assert.equal(run("allergyLines(undefined)").length, 0, "an unread state is not shown as unchecked");
+  assert.equal(run("allergyNotice(undefined)"), null);
+  const unchecked = run('allergyNotice({items: [], none: {}}, "visit-caution", "visit-line")');
+  assert.equal(unchecked.className, "visit-line", "an unchecked state is stated quietly, not as a warning");
+  assert.equal(unchecked.textContent, "アレルギー・副作用：確認の記録なし", "both kinds unchecked take one line");
+  const half = run('allergyNotice({items: [], none: {allergy: {confirmed_on: "2026-01-15"}}}, "visit-caution", "visit-line")');
+  assert.match(half.textContent, /アレルギー：確認してなし.*／　副作用：確認の記録なし/);
+  assert.equal(run('allergyNotice(__a, "visit-caution", "visit-line")').className, "visit-caution");
+  const patient = {name: "合成 恵", patient_id: 12};
+  // An ended condition can come back: the history row offers to reopen it, the editor's read-only list does not.
+  const ended = {condition_id: 3, version: 2, name: "合成既往", source: "other", ended_on: "2026-03-01"};
+  const history = run("renderConditions")(patient, [ended], () => {});
+  const reopen = history.at(-1).querySelectorAll("button").find(node => node.textContent === "現在の病名に戻す");
+  assert.ok(reopen, "a history row has a way back to the current list");
+  assert.equal(run("conditionEntry")(patient, ended).querySelectorAll("button").length, 0);
+  const groups = run("renderAllergies")(patient, allergies, () => {});
+  assert.match(content(groups[0]), /合成ペニシリン/);
+  assert.doesNotMatch(content(groups[0]), /確認してなし/);
+  assert.match(content(groups[1]), /確認してなし/);
+  const prior = sandbox.api;
+  let resolve;
+  try {
+    sandbox.api = () => new Promise(done => {resolve = done;});
+    const notice = run("prescriptionAllergies(12)");
+    notice.updateFor(13, allergies);
+    assert.doesNotMatch(content(notice), /合成ペニシリン/, "copying to another patient never shares the original warning");
+    notice.updateFor(12, allergies);
+    resolve({patient: {allergies: {items: [], none: {}}}});
+    await settle();
+    assert.match(content(notice), /合成ペニシリン/, "a slower initial read cannot erase a saved cause");
+    notice.updateFor(12, undefined);
+    assert.match(content(notice), /読み込めません/);
+    assert.doesNotMatch(content(notice), /確認してなし/);
+    notice.updateFor(12, {items: [], none: {}});
+    assert.match(content(notice), /アレルギー：確認の記録なし/);
+    assert.doesNotMatch(content(notice), /合成ペニシリン/);
+  } finally {sandbox.api = prior;}
+  // The visit card carries the primary condition and the allergy causes where staff look first.
+  const card = run(`visitCard({patient_id: 1, patient_name: "合成 花子", kind: "pharmacy.home_visit", status: "planned",
+    staff_name: "", start_time: "10:00", primary_condition: "合成型糖尿病",
+    allergies: {items: [{kind: "allergy", cause: "合成ペニシリン", symptom: ""}], none: {}}})`);
+  const flat = node => [node.textContent, ...node.children.map(flat)].join("\n");
+  const text = flat(card);
+  assert.match(text, /主な病名 合成型糖尿病/);
+  assert.match(text, /合成ペニシリン/);
+}
+
+module.exports = [
+  direct(checkFacilityKindForm),
+  direct(checkKeypersonContacts),
+  direct(checkRecordProblems),
+  direct(checkMeetingForms),
+  direct(checkInitialConditions),
+  direct(checkPatientProfile),
+  direct(checkPatientFiles),
+  direct(checkSheetPrescriptions),
+  direct(checkRegisterNavigation),
+  direct(checkConditionAllergyDisplay),
+];

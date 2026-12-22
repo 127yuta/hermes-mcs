@@ -138,11 +138,21 @@ def migrations(folder) -> list[tuple[int, str, str]]:
 
 
 def verified_backup_versions(db) -> dict[str, int] | None:
-    """Check the backup against all installed module definitions, including inactive modules."""
+    """Check the backup against all installed module definitions, including inactive modules.
+
+    Every table a backup inventory counts must exist exactly when its introducing migration is applied."""
+    import homecare_backup_tables
     import homecare_catalog
     from homecare_modules import CORE
 
-    return verified_migration_versions(db, (CORE, *homecare_catalog.AVAILABLE.values()))
+    versions = verified_migration_versions(db, (CORE, *homecare_catalog.AVAILABLE.values()))
+    if versions is None:
+        return None
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if any((table in tables) != (versions.get(module, 0) >= introduced)
+           for table, (module, introduced) in homecare_backup_tables.TABLES.items()):
+        return None
+    return versions
 
 
 def verified_migration_versions(db, modules) -> dict[str, int] | None:

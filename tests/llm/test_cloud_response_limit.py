@@ -8,10 +8,12 @@ import pytest
 
 import anthropic_client
 import bounded_http
+import cloud_circuit
 import cloud_client
 import cloud_inference
 import cloud_policy as policy
 import cloud_request_guard
+import cloud_usage_accounting
 import cloud_usage_record
 import cloud_usage_tally
 import openai_client
@@ -280,3 +282,36 @@ def test_a_unit_whose_response_was_too_large_stays_held_like_an_unanswered_send(
     assert held.value.detail == "cloud_unit_unresolved" and len(calls) == 1
     refusal = _local_fallback_refusal(ledger, cfg, unit, calls[0])
     assert refusal.detail == "cloud_unit_unresolved" and refusal.history_refusal == "repeat_unsettled"
+
+
+def test_failed_generations_without_usage_pause_only_their_provider(tmp_path, monkeypatch):
+    monkeypatch.setattr(policy, "pricing_valid", lambda *args, **kwargs: True)
+    clock = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    other = anthropic_client.MODEL
+    with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
+        held = Decimal(0)
+        for n in range(cloud_circuit._CIRCUIT_FAILURE_LIMIT):
+            assert policy.global_block_reason(ledger, model=openai_client.MODEL) is None
+            reservation = _reserve(ledger, "openai", unit=f"synthetic-{n}", prompt=f"synthetic {n}")
+            cloud_usage_record.record_result(ledger, reservation, _result(reservation, error_kind="response_failed"))
+            held += Decimal(reservation["max_cost_usd"])
+        # the provider pauses for a bounded cooldown; the other one and the shared circuit stay open
+        assert policy.global_block_reason(ledger, model=openai_client.MODEL) == "contract_error"
+        assert policy.global_block_reason(ledger, model=other) is None
+        assert not cloud_circuit.circuit_open(ledger, kind="cloud_circuit")
+        assert _reserve(ledger, "anthropic")["reservation_id"]
+        row = ledger.artifacts("cloud_usage_result")[0]
+        meta = json.loads(row["meta"])
+        assert meta["error_kind"] == "response_failed" and meta["usage"] is None
+        assert cloud_usage_accounting.result_evidence_error(meta) is None
+        report = cloud_usage_tally.usage_report(ledger)
+        assert report["pricing_unverified"] is False
+        assert Decimal(report["monthly_cost_usd"]) >= held > 0
+        assert policy.budget_block_reason(ledger, {"cloud_llm": {"mode": "on", "provider": "openai"}}) is None
+        # a failed request is never bought again by itself
+        clock[0] += cloud_circuit.CLOUD_COOLDOWNS[0] + 1
+        assert policy.global_block_reason(ledger, model=openai_client.MODEL) is None
+        with pytest.raises(cloud_client.CloudError):
+            _reserve(ledger, "openai", unit="synthetic-0", prompt="synthetic 0")
+    assert cloud_inference._after_send_code(meta) == "usage_unknown"

@@ -60,6 +60,7 @@ python3 ci/mine_gates.py --check
 - Hermes 実SDKとの統合は CI の pinned Hermes 環境で別に検証される。ローカル pytest の成功と区別する。
 - PR は下書きにしない。「全6ジョブ」は `ci.yml` の6つの必須 lane を指す（構成の正本は ci.yml と `docs/development/DEVELOPMENT.md`「CIの構成と実行範囲」）。
 - `python3 mcs/ops/mcs_setup.py check` / `make setup-check` は実機診断。合成 fixture のテストの代わりに実行しない。
+- 版の実装を始める前の整備（リファクタリング・デッドコードの削除・不要なテストの削除）は `docs/development/VERSION_MAINTENANCE.md` の標準手順に従い、基準の数字は `python3 scripts/development/maintenance_baseline.py` で取る。
 
 ## 構成
 

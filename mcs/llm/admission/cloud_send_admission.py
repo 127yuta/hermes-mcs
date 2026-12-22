@@ -71,6 +71,8 @@ PRE_SEND_LOCAL = frozenset({
     # definitive: the period, the month, the owner's stop, mode off, scope, facility review, prices
     "expired", "monthly_cap", "provider_monthly_cap", "paused", "mode_off", "scope", "route_closed",
     "provider_not_approved", "window_cap", "price_expired", "window_history_aged",
+    # a day's cap too small for even one request: the next day refuses it the same way
+    "daily_cap_unreachable", "provider_daily_cap_unreachable",
     # a source that already continues locally after a verified replacement
     "local_pinned",
     # owner decision LP4: an absent key file or absent key does not return by itself,

@@ -40,8 +40,10 @@ def test_consent_matches_selected_provider_and_send_mode(monkeypatch, capsys, bl
     assert f'外部AI追加処理: {mode} /' in output
     assert ('患者名を含む投稿本文・参考文脈を匿名化せず' in output) is sending
     if sending:
-        label = 'OpenAI' if provider == 'openai' else 'Anthropic'
-        assert f'選択した{label}のAPIへ送信します' in output
+        # Under auto every provider with a key receives work, so the consent names them all.
+        order = block.get('provider_order', ['anthropic', 'openai']) if 'provider' not in block else [provider]
+        labels = '・'.join({'anthropic': 'Anthropic', 'openai': 'OpenAI'}[name] for name in order if presence.get(name))
+        assert f'選択した{labels}のAPIへ送信します' in output
         assert '患者コンテキストの作成・更新と同じコンテキストの品質修復' in output
     assert '対象の再抽出で' not in output
     assert 'OpenAI・Anthropicへの個別の投稿・添付OCR・意味解析の新規送信は行いません' in output

@@ -8,7 +8,7 @@ import pytest
 
 import homecare_store
 import mcs_util
-from test_local_chat_ops import call, env as env  # noqa: F401
+from local_chat_ops_testkit import call, env as env  # noqa: F401
 
 PATH = "/api/hc/stamp-operators"
 

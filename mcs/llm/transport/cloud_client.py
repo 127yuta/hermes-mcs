@@ -18,6 +18,12 @@ ATTEMPT_TIMEOUT_CEILING = 600.0
 # A 200 response the bounded reader could not take in whole. Unlike protocol_error it
 # says nothing about the price table: only that unit is held, at its reserved maximum.
 RESPONSE_TOO_LARGE = "response_too_large"
+# A 200 answer whose provider states that the generation failed and reports no usage. The
+# provider's own failure, not a failed price check: it stays at its reserved maximum and
+# counts toward that provider's circuit alone.
+RESPONSE_FAILED = "response_failed"
+# The 200 results without usage that say nothing about the price table.
+UNPRICED_RESPONSES = frozenset({RESPONSE_TOO_LARGE, RESPONSE_FAILED})
 # A 200 answer is read whole up to a bound sized from its own output limit, so a
 # long paid answer settles from its usage instead of stopping every cloud send.
 # 32 bytes covers one output token as JSON-escaped text plus its thinking share.
@@ -153,7 +159,8 @@ def not_sent_reason(error):
     if detail in {"deadline", "expired", "not_started"}:
         return "cloud_deadline"
     if detail in {"daily_cap", "daily_cost_cap", "monthly_cap", "provider_budget_missing",
-                  "provider_daily_cap", "provider_monthly_cap", "window_cap"}:
+                  "provider_daily_cap", "provider_monthly_cap", "window_cap",
+                  "daily_cap_unreachable", "provider_daily_cap_unreachable"}:
         return "cloud_budget_blocked"
     if detail in {"pricing_unverified", "window_history_unverified"} \
             or getattr(error, "kind", None) == "pricing_unverified":

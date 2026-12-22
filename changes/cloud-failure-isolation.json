@@ -1,0 +1,26 @@
+{
+  "category": "fixed",
+  "title": "外部AIの1件の失敗や設定の誤りで、ほかの処理まで止まる問題を修正",
+  "summary": "OpenAIの生成失敗やAPIキー別の支出上限、内容を理由にした1件の拒否が、別の提供元や無関係な送信を止めないようにします。1件分にも足りない1日の上限では、翌日を待ち続けずローカルのAIで処理します。外部AIの設定だけに誤りがあるときは、外部送信を止めたままローカルの抽出と意味解析を続けます。費用上限の値と、送信を許可する条件は変わりません。",
+  "upgrade": "追加操作は不要です。OpenAIのキー別の支出上限による拒否は、今後は0円の失敗として記録し、`cloud-llm resume` で再開するまでOpenAIへの新しい送信を止めます。この記録ができた後に旧版へ戻すと、旧版は記録を読めず、すべての提供元への送信を止めます。1日の上限を0または1件の見積額未満にしている環境では、待機していた患者コンテキストの処理をローカルのAIで始めます。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "HTTP 200 で status が failed、usage が無いOpenAIの応答を response_failed とし、予約の最大額を保持したままOpenAIの回路だけに数える。それ以外の usage の無い 200 は、これまでどおり全提供元を止める。",
+    "api_key_spend_limit_exceeded を利用枠の拒否に加え、misalignment_policy_violation の403をその要求だけの失敗とする。",
+    "分割設定で OpenAI の用途別モデルを設定し、提供元を Anthropic に固定しても、OpenAIで処理途中の患者コンテキストを元の契約で続ける。",
+    "理由コード daily_cap_unreachable・provider_daily_cap_unreachable を追加した。",
+    "auto で片方の提供元だけが止まっているとき、停滞ではなく縮退と表示する。認証と支払いの停止は専用の警報（cloud_llm_provider_auth_error・cloud_llm_provider_payment_required）で知らせ、自動で戻る一時停止は診断だけに示す。",
+    "外部AIの契約を解決できないときも、意味解析の再処理の完了確認を進める。",
+    "途中まで進んだ資料の修復は、既定モデルや設定を変えた後も、始めたときのモデルで続ける。"
+  ],
+  "refs": [
+    "mcs/llm/providers/openai_client.py",
+    "mcs/llm/transport/failure_scope.py",
+    "mcs/llm/cloud_policy.py",
+    "mcs/llm/cloud_profile_contract.py",
+    "mcs/core/mcs_util.py",
+    "mcs/ingest/backlog_health.py",
+    "mcs/semantic/semantic_reprocess.py",
+    "mcs/ingest/health_alert_text.py"
+  ]
+}

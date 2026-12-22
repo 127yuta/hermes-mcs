@@ -33,15 +33,66 @@
 ## レーンとadmissionは別の契約
 
 レーン1/2/3は`local_llm.LANES`のwire `id_slot` 0/1/2です。
-背景レーン2/3は1つのturn lockで交代します。処理順、plistとwrapperの正本は
+背景レーン2/3は枠ごとのロック（`llm_slot_<番号>.lock`）を持ち、並行して動きます。1つのturn lockで交代するのは、`MCS_LLM_SCHEDULE_DIR`を使わず`MCS_LLM_TURN_LOCK`を設定した従来の呼出元だけです。処理順、plistとwrapperの正本は
 [3レーン構成](../../deployment/launchagents/README.md#3レーン構成)を参照してください。
 
 共有brokerは `config.json` の `local_llm.admission: true`（または従来の環境変数 `MCS_LLM_ADMISSION`）によるopt-inです。
-受付を再開する`open_epoch`の呼出元が本番コードにまだないため、有効にすると全推論が待機したままになります。
-それまでは`mcs_setup check`が有効化をエラーとして報告します。
+既定は無効です。有効にした後の受付の開閉は[admissionの一生](#admissionの一生)のとおりです。
 [llm_admission.DEFAULT_ROUTES](../../mcs/llm/admission/llm_admission.py)では、MCSのextract・semantic・患者コンテキスト・QC・benchは
 `BACKLOG`、Hermes対話等は`RT`へ束縛されます。レーン1という名前からbrokerの`RT`や有効状態を推測しません。
 送信後のtimeoutや`unknown`はbackendの終了証拠と区別し、permitを無条件に再利用しません。
+
+### admissionの一生
+
+受付の状態は、専用のSQLite（既定は`data/llm_admission.db`）に世代番号（epoch）と`open`・`closed`で保存します。`open`以外の間、admissionを使う呼出しはローカルLLMへ送らず、`epoch_closed`で待機します。
+
+| 段階 | 起きること | 担当 |
+|---|---|---|
+| 作る | 最初にbrokerを開いたプロセスが、epoch 1を`closed`で作る | `llm_admission.Broker` |
+| 開ける | 下の条件をすべて確かめてから`open`にする | [llm_admission_opener](../../mcs/llm/admission/llm_admission_opener.py)だけ |
+| 引き継ぐ | ほかのプロセスがbrokerを開いている間に起動したプロセスは、同じepochに加わる。誰も開いておらず、未完了のpermitもなければ、`open`のまま次の起動へ引き継ぐ | `llm_admission.Broker` |
+| 引き継がない | `open`でも、開けた後にpermitなしの送信があったとき、または開けた後に別の受付DBへ切り替えたとき（元に戻した場合を含む）は、epochを1つ進めて`closed`にする | `llm_admission.Broker` |
+| 閉じる | 誰も開いていない状態からの起動で未完了のpermitが見つかったとき、または送信していない証拠のない`owner_dead`の記録が見つかったときに、epochを1つ進めて`closed`にする。古いepochのpermitは無効になる | `llm_admission.Broker` |
+
+開ける主体はヘルス監視（`health_watch.py --send`、5分ごと）の1つだけです。Hermesのcronとlaunchdの両方から起動されますが、`data/health_watch.lock`を取れた1つだけが実行します。受付がすでに開いていれば何もしません。
+
+`open_epoch`に渡す`verify_empty`は、次をすべて確かめます。1つでも確かめられなければ開けず、次の回に最初から確かめ直します。
+
+1. 受付を閉じた時刻が記録されている。
+2. 接続先がこの端末の中（loopback）にある。
+3. 接続先のポートで待ち受けているプロセスを`lsof`で特定でき、そのすべての起動時刻が、受付を閉じた時刻より後である。閉じる前に受け付けられた要求は、以前のサーバーのプロセスと一緒に終わっている。
+4. `/slots`で全枠が空いている。空きの観測だけでは、待ち行列に要求が残っていないことの証拠にならないため、3の代わりにはしない。
+
+`lsof`がない環境では3を確かめられないため、受付は開きません（理由は`server_not_observed`）。
+
+閉じた後も、以前の送信元が遅れて送る可能性がある場合は、3の比較に使う時刻を`LEASE_S`（1800秒）遅らせます。対象は無効にしたpermitの持ち主が動いている可能性がある場合と、admissionを有効にした直後（無効から戻した場合を含む）、受付DBを切り替えた直後です。有効にする前にpermitを取らずに行った送信が残っていることがあります。以前のバージョンが作った記録も、有効にした直後と同じに扱います。
+
+無効だった間の送信は、受付DBではなく`data/`の固定のファイルで判断します。ヘルス監視が無効の期間を観測していなくても、独自の受付DB（`MCS_LLM_ADMISSION`のパス）が設定から見えなくなっていても使えます。
+
+- `llm_direct_send.marker`: permitを取らない生成要求の直前に、`local_llm.chat`が更新時刻を記録します。admissionが無効でも記録します。時刻の読取りと書込みは、openerが確認の開始時刻を取る操作と同じファイルロックで順序を決めます。確認で見えなかった送信は、開始時刻より後の記録になります。
+- `llm_admission_store.json`: 使用中の受付DBのパスと、使い始めた時刻です。openerが受付を確かめる前に、対象が変わったときと、記録か送信の印が欠けたときに書き換えます。使い始めた時刻はヘルス監視が記録した時刻なので、設定の変更から最大で監視1回分遅れます。
+
+brokerは枠を渡す前に毎回この2つを確かめます。どちらかがない場合と読み取れない場合も引き継ぎません。openerが2つを作り直しますが、使い始めた時刻も新しくなるため、以前の`open`は引き継がれません。
+
+受付DBを切り替えると、以前の受付DBはその時点で枠を渡さなくなります。以前の受付DBが渡したpermitの要求が残っている可能性があるので、新しい受付DBがすでに`closed`でも、使い始めた時刻から`LEASE_S`が過ぎた後にAIサーバーが起動し直されるまで開けません。
+
+| 起きたこと | 扱い |
+|---|---|
+| 開け損ねた | `closed`のまま残り、理由のコードを`data/health_watch_status.json`の`llm_admission`へ記録する |
+| 二重に開けようとした | 開いていれば確認もせず終わる。`open_epoch`を重ねて呼んでもpermitは消えないため、枠は増えない |
+| 確認中にepochが変わった | 確認の結果を使わず、開けない |
+| 開ける主体が途中で落ちた | 開ける更新は1つのtransactionなので、`open`か`closed`のどちらかになる。`closed`なら次の回に確かめ直す |
+
+有効にした直後と、受付が閉じた後は、AIサーバーが起動し直されるまでローカルの推論が待機します。毎日4時の再起動（`llamacpp_restart_if_idle.sh`）が済めば、次のヘルス監視で開きます。openerはAIサーバーを再起動しません。`mcs_setup.py check`は、有効なのに受付が開いていないときだけエラーにします。この状態は稼働中に変わるため、更新後の確認では新しいエラーに数えません。
+
+次の点は確かめられません。
+
+- brokerを通さない呼出し（ほかのアプリなど）の要求。4で処理中のものは分かりますが、待ち行列は分かりません。
+- 無効の間に始まった呼出しが、有効に戻した後で送るまでの間。送った時点で受付は閉じますが、その前に渡した枠とは重なることがあります。
+- `llm_direct_send.marker`を書けなかった送信。記録の失敗では推論を止めません。
+- 端末の時計を戻した場合の前後関係。サーバーの起動時刻が現在より未来なら開けませんが、それ以外の戻りは検出できません。時計が未来にずれた状態で記録した使い始めの時刻は、時計を直した後も残るため、その時刻と`LEASE_S`が過ぎるまで開けません。
+
+環境変数`MCS_LLM_ADMISSION`だけで有効にする場合は、ヘルス監視のプロセスにも同じ値が必要です。`config.json`での設定なら全プロセスに効きます。
 
 ## 生成と再試行の上限
 
@@ -57,8 +108,10 @@
 `temperature=0`だけで実生成が完全に決定的になるとは扱いません。
 長文は全区間をchunkで処理し、参考contextを原文evidenceへ付け替えません。
 
-投稿抽出は`json_schema → json_object → plain`、semanticは`json_object → plain`の
-形式probe・降格経路を持ちます。probeのbusyを形式拒否として固定しません。
+投稿抽出と患者コンテキストの形式probe・降格経路は`json_schema → json_object → plain`です。semanticは`json_object → plain`ですが、
+要約の呼出しだけはprobeをせずに`json_schema`から始めます。形式を下げるのは、サーバーが形式を拒否したときだけです。
+文脈長の超過（`context_overflow`）では形式を下げず、再送もしません。probeのbusyは形式拒否として記憶せず、
+5xxを含むprobeの`plain`もその呼出しだけに使います。
 投稿抽出の`--batch`既定は0（単発）です。明示した`--batch K`では条件を満たす入力をまとめますが、
 各itemの原文照合を省かず、欠落や無効itemは既存の残予算内で単発処理します。
 schemaの正本は[extract_schema](../../mcs/extract/llm/extract_schema.py)です。
@@ -113,7 +166,7 @@ hashを固定して通す方法や、単なる再exportで変更検知から外�
 非streaming経路のTTFTや、取得していないtoken数を推定値で埋めません。
 
 `local_llm.bounded_request`は、ローカルLLMへの生成要求（`messages`を持つPOST）を受けるたびに、`event=local_llm_call`の1行JSONを`mcs.log`へ記録します。
-項目は`ts`・`route`（呼出し元の固定名）・`seconds`・`status`・`prompt_n`・`cache_n`・`predicted_n`・`prompt_ms`・`predicted_ms`・`finish_reason`と、失敗時の`error`だけで、本文・プロンプト・モデル出力は含みません。
+項目は`ts`・`route`（呼出し元の固定名）・`seconds`・`status`・`prompt_n`・`cache_n`・`predicted_n`・`prompt_ms`・`predicted_ms`・`finish_reason`、要求の形を表す`cap`（出力上限）・`fmt`（応答形式）・`schema`（schemaの固定名）・`prompt_chars`（入力の文字数）・`slot`・`slot_ctx`（1枠の文脈長）です。出力上限で止まった応答には`repeat_ratio`（繰返しの割合）、失敗時には`error`が加わります。本文・プロンプト・モデル出力は含みません。
 `error`は`not_sent`（期限切れで送っていない）・`unreachable`（接続の拒否）・`invalid`（送る前の検証で拒否）・`transport`（それ以外の通信の失敗）を区別し、失敗した呼出しのtoken数と`prompt_ms`・`predicted_ms`はnullです。
 `/slots`・`/models`の確認は生成ではないので記録しません。
 保存済みのログは`python3 mcs/ops/llm_call_report.py <ログ> [--json]`で集計できます。routeごとの件数・分位点・`cache_hit_ratio`と、抽出passの修復率を数値と固定コードだけで出し、固定名以外のrouteは`other`にまとめます。

@@ -1024,6 +1024,9 @@ def apply_tx(db, req: dict, now: float | None = None, *,
     if req["cmd"] == "ops.patient_context_reset":
         from patient_context_reset import apply_tx as reset_tx
         return reset_tx(db, req, current)
+    if req["cmd"] == "ops.patient_context_recheck":
+        from patient_context_recheck import apply_tx as recheck_tx
+        return recheck_tx(owner, req, current, cfg=cfg, filesystem_changes=filesystem_changes)
     if req["cmd"] == "ops.slack_setup_discard":
         from slack_channel_setup import discard_hold_tx
         return discard_hold_tx(db, req, filesystem_changes)

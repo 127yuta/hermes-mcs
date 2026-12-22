@@ -28,8 +28,15 @@ _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 IMPLICIT = {"main", "register", "setup", "teardown"}
 
 
-def _tracked():
-    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True).stdout
+def working_tree_files(*roots):
+    """Tracked and untracked (non-ignored) files under the given roots, as the working tree has them.
+
+    Removal candidates are a working-tree question: a reference written in a new
+    file that is not staged yet still keeps a definition alive. Without --others
+    the scan would report such definitions as unreferenced.
+    """
+    out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", *roots],
+                         cwd=ROOT, check=True, capture_output=True).stdout
     return [ROOT / p for p in out.decode().split("\0") if p]
 
 
@@ -100,7 +107,7 @@ def _python_words(tree):
 
 
 def scan(roots=None):
-    files = [p for p in _tracked() if p.is_file() and _area(p)
+    files = [p for p in working_tree_files() if p.is_file() and _area(p)
              and p.relative_to(ROOT).as_posix() not in INVENTORIES]
     modules = {}            # path -> (tree, area)
     usage = {"production": defaultdict(int), "test": defaultdict(int)}
