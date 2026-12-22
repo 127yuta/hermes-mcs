@@ -51,12 +51,12 @@ def server(tmp_path, monkeypatch):
         broker.close()
 
 
-def _claimed_long_ago(path):
-    """The store has been the one in use for longer than any job budget."""
+def _claimed_long_ago(path, at=0.0):
+    """The store has been the one in use since ``at``, by default longer than any job budget."""
     state_dir = local_llm.admission_state_dir()
     adm.claim_store(state_dir, path)
     record = Path(state_dir, adm.ACTIVE_STORE_RECORD)
-    record.write_text(json.dumps({**json.loads(record.read_text()), "claimed_at": 0.0}))
+    record.write_text(json.dumps({**json.loads(record.read_text()), "claimed_at": at}))
 
 
 def _closed_at(path, value, direct_until=None):
@@ -198,6 +198,9 @@ def test_a_switched_store_waits_out_the_permits_of_the_previous_one(server, tmp_
         assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
     assert not previous.sent(admitted)["sent"]    # the previous store stops at the switch
     assert previous.acquire("mcs.extract", "BACKLOG")["reason"] == "epoch_closed"
+    _claimed_long_ago(second, time.time() - 160)  # restarted after the switch, inside the budget
+    server.started = time.time() - 100
+    assert opener.run(CFG) == {"state": "closed", "reason": "server_not_restarted"}
     _claimed_long_ago(second)                     # the budget passed and the server restarted
     assert opener.run(CFG) == {"state": "open", "reason": "reopened"}
     # Back again: the first store does not continue either.
