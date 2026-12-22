@@ -1,94 +1,65 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "sections": {
     "features": {
-      "notes": "v1.5.0の変更記録1,079件を収録した変更履歴と機能表を照合しました。新規導入時に外部通知を送らないこと、まとめ配信を設定しても即時に送る依頼の範囲、在宅協力薬局の記録と患者の対応付けを修正しました。訪問の記録、処方入力、服用期間、個人端末からの台帳の編集も案内しています。",
+      "notes": "v1.5.1の変更記録を機能表と照合しました。訪問順の試算と地図を機能表に加え、予定が自動では変わらないことと、道路での試算に地図データの取得か独自の地域ファイルが要ることを書きました。臨床の確定に職員のログインが必要になったため、訪問の節に条件を加えました。通知の範囲と既定値の説明は変更不要と判断しました。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
-        "docs/guides/USER_GUIDE.md",
         "docs/guides/LOCAL_CHAT.md",
-        "mcs/core/mcs_config.py",
-        "mcs/homecare/homecare_catalog.py",
-        "mcs/ingest/run_derive.py",
-        "changes/archive/1.5.0/v150-homecare-cooperation-pharmacy.json",
-        "changes/archive/1.5.0/restore-coop-loop-ui-20261216.json",
-        "changes/archive/1.5.0/personal-https-ledger-edit.json",
-        "changes/archive/1.5.0/v160-round-closing-board.json",
-        "mcs/ops/setup/setup_wizard.py",
-        "mcs/notify/notify_levels.py",
-        "mcs/notify/notify_batch.py",
-        "mcs/homecare/pharmacy/pharmacy_cooperation_import.py",
-        "mcs/views/local_chat/pharmacy_lines.js",
-        "mcs/homecare/core/homecare_devices.py",
-        "docs/releases/v1.5.0/changes-1.5.0.md"
+        "docs/guides/USER_GUIDE.md",
+        "mcs/homecare/core/homecare_auth.py",
+        "mcs/homecare/core/homecare_api.py",
+        "mcs/views/local_chat/visit_route.js",
+        "changes/archive/1.5.1/452-clinical-confirm-session.json",
+        "docs/releases/v1.5.1/changes-1.5.1.md"
       ]
     },
     "demos": {
-      "notes": "新規導入の標準であるケアボードを先頭にしました。合成データでチャット、今日、患者・施設、処方、訪問、連絡・タスクを操作してPC幅とスマートフォン幅の計15画面を確認し、依頼を読んでから申し送るまでを図と表で案内しました。外部通知の例はサービス別に折りたたみ、本人に返す回答と人が確定する操作を確認しました。Slackの合成図14点とLINE WORKSの合成図3点は生成スクリプトで原稿と照合しました。",
+      "notes": "READMEで引用した画面の文言が現行のソースにあることを検索で確認しました。依頼文の例を除き、すべて残っていました。ケアボードの画面例は1.5.0で撮影したもので、今回は撮り直していません。Slackの合成図14点とLINE WORKSの合成図3点は、生成スクリプトの検査で一致しました。訪問マップの画面は合成データで操作し、リリースノートに載せました。",
       "sources": [
         "README.md",
+        "docs/screenshots/careboard/README.md",
         "docs/screenshots/slack-gallery/README.md",
         "docs/screenshots/lineworks-gallery/README.md",
-        "docs/screenshots/v150-homecare/README.md",
-        "docs/guides/HOMECARE_DEMO_SCREENS.md",
-        "docs/guides/USER_GUIDE.md",
         "scripts/development/generate_slack_gallery.py",
         "scripts/development/generate_lineworks_gallery.py",
-        "mcs/views/local_chat/today.js",
-        "docs/screenshots/careboard/README.md",
-        "docs/screenshots/careboard/careboard-day.svg",
-        "mcs/views/local_chat/chat.js",
-        "mcs/views/local_chat/homecare.js",
-        "mcs/views/local_chat/pharmacy_rp_table.js"
+        "docs/releases/v1.5.1/visual-source.json"
       ]
     },
     "quickstart": {
-      "notes": "macOSの要件、事前検査と単独運用での導入、固定URLの準備を後回しにする選択肢、最初の管理者の登録、導入後の確認を照合しました。初期設定の再開と外部通知の設定には、インストールしたコマンドの場所を明記しました。",
+      "notes": "v1.5.0からの差分を、初期設定、更新処理、導入ガイドで確認しました。必要環境、導入コマンド、固定URLの手順に変更はありません。導入ガイドで変わったのは、既定で無効の受付制御とAIサーバーの枠の説明だけで、READMEは変更不要と判断しました。",
       "sources": [
         "README.md",
-        "docs/guides/EASY_SETUP.md",
         "docs/guides/INSTALLATION.md",
+        "docs/guides/EASY_SETUP.md",
         "docs/guides/AGENT_START.md",
-        "mcs/ops/update/update_preflight.py",
-        "scripts/mcs",
         "mcs/ops/setup/setup_wizard.py",
-        "docs/guides/UPGRADE_AGENT.md"
+        "mcs/ops/update/update_execution.py",
+        "scripts/mcs"
       ]
     },
     "safety": {
-      "notes": "Macに保存する記録と添付、通知先やロック画面での表示、外部AIへ送る範囲と再処理の条件、既読化の前提、暫定集計の限界を照合しました。ケアボードで許可された職員がスタンプを押すと、確認画面を挟まずMCSへ送信・切替・取消を行うことを明記しました。共用PCの承認と本人確認、台帳を編集できる条件も確認しました。",
+      "notes": "地図の取得で接続する相手と、送らない情報を表に加えました。外部AIへ送る範囲、費用上限、既読化の条件、人の承認の説明をSECURITY.mdとクラウドLLM設定の差分と照合し、変更不要と判断しました。部屋を指定した起動の制限は、SECURITY.mdとケアボードの手引きに記載しています。",
       "sources": [
         "README.md",
         "SECURITY.md",
         "docs/guides/CLOUD_LLM.md",
-        "docs/guides/COMPLIANCE.md",
         "docs/guides/LOCAL_CHAT.md",
-        "changes/archive/1.5.0/cloud-backlog-default-on.json",
-        "changes/archive/1.5.0/cloud-provider-cap-failover.json",
-        "changes/archive/1.5.0/cloud-provider-circuit-failover.json",
-        "changes/archive/1.5.0/cloud-patient-provider-distribution.json",
-        "changes/archive/1.5.0/personal-https-ledger-edit.json",
-        "mcs/ops/cloud_cli.py",
-        "mcs/homecare/core/homecare_devices.py",
-        "mcs/homecare/core/homecare_links.py",
-        "docs/guides/USER_GUIDE.md"
+        "mcs/llm/providers/anthropic_client.py",
+        "changes/archive/1.5.1/anthropic-sonnet-56-default.json"
       ]
     },
     "docs": {
-      "notes": "導入・更新の分岐、利用者ガイド、ケアボード、画像の案内へのリンクを確認しました。リリース欄は変更履歴から生成し、公開版の説明から変更ごとの補足と技術詳細をたどれるようにしました。",
+      "notes": "リリース欄を変更履歴から生成し、1.5.1の変更ごとの説明へ進めることを確認しました。追加した訪問マップと常駐モードのリンク先を、ケアボードの手引きの見出しと照合しました。",
       "sources": [
         "README.md",
         "docs/README.md",
+        "docs/releases/README.md",
         "docs/guides/LOCAL_CHAT.md",
-        "docs/development/README_MAINTENANCE.md",
-        "docs/development/readme-review.json",
         "scripts/development/readme_release.py",
-        "docs/guides/AGENT_START.md",
-        "docs/guides/USER_GUIDE.md",
-        "docs/development/RELEASE_NOTES.md",
-        "docs/releases/v1.5.0/release-notes-1.5.0.md",
-        "docs/releases/v1.5.0/changelog-1.5.0.md"
+        "docs/releases/v1.5.1/changelog-1.5.1.md",
+        "docs/releases/v1.5.1/release-notes-1.5.1.md"
       ]
     }
   }

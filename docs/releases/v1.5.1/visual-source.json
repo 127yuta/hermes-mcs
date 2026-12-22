@@ -1,0 +1,22 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.5.1/visit-map-v151.png",
+      "sha256": "971f3df6b739c2b1cc04711ed7465a30ca38a0e7b1b31a0c7ca3cab7c91650e3"
+    },
+    {
+      "path": "docs/releases/v1.5.1/visit-route-v151.png",
+      "sha256": "34a3b627d7aabd7c4a5baa6d0e072e6a867d0552680e8248f6fbbf9e5f23bead"
+    }
+  ],
+  "kind": "synthetic application screenshot",
+  "source": "使い捨ての在宅台帳に架空の職員・患者5人・訪問5件・格子状の架空の道路データを登録し、ケアボードの「訪問マップ・ルート」で試算した画面",
+  "code": [
+    "mcs/views/local_chat/visit_route.js",
+    "mcs/views/local_chat/pharmacy_routes.js",
+    "changes/archive/1.5.1/"
+  ],
+  "renderer": "Chrome headless, 1196px幅で画面の該当部分を切り出し",
+  "visual_check": "切り出した2枚を原寸で開き、文字の欠けと重なりがないこと、地図の番号と一覧の時刻が読めることを確認した。390px幅の表示は確認していない。",
+  "publication": "リポジトリに保管し、GitHub Releaseに添付した画像をリリースノートから参照する。"
+}

@@ -172,8 +172,9 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
     observed = _ocr_originals(data, cfg, now, until)
     if observed is None:
         return detail
-    # One reason per observation: a warning, or an unconfirmed walk, replaces only
-    # 'ok'; under any other reason the result rides along in the detail and its text.
+    # One reason per observation: a warning, or an unconfirmed walk, replaces 'ok'.
+    # A warning also replaces a deferral that would not degrade the overall verdict;
+    # under any other reason the result rides along in the detail and its text.
     if observed == OCR_RETAINED_UNVERIFIED:
         detail = {**detail, "retained_originals": dict(OCR_RETAINED_UNVERIFIED)}
         state, reason = "unknown", "attachment_ocr_original_retained_unverified"
@@ -189,7 +190,10 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
             # failing original stayed due, ride along as a count only: one transient
             # failure must not alert for days.
             return detail
-    if detail["state"] == "ok":
+    # The progress carve-out in degrades_overall() would hide a stopped original that
+    # needs a person. A deferral that already degrades keeps its own reason and remedy.
+    if detail["state"] == "ok" or (
+            state == detail["state"] == "deferred" and not degrades_overall(detail)):
         detail.update(state=state, reason=reason)
     return detail
 

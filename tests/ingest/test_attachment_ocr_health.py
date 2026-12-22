@@ -200,6 +200,40 @@ def test_ocr_degrades_overall_only_for_unacknowledged_or_stopped_processing(deta
     assert ocr_health.degrades_overall(detail) is degrades
 
 
+def test_ocr_progressing_deferral_promotes_a_stopped_original_warning(tmp_path, monkeypatch):
+    monkeypatch.setattr(ocr_health, "_attachment_ocr_status", lambda *args: {
+        "state": "deferred", "reason": "attachment_ocr_local_inference_deferred", "local_done": 1,
+        "snapshot_publish": "waiting"})
+    monkeypatch.setattr(ocr_health, "_ocr_originals", lambda *args: {
+        "retained_originals": {"count": 1, "lower_bound": False, "oldest_days": 9, "warn_days": 7}})
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    assert report["state"] == "deferred"
+    assert report["reason"] == "attachment_ocr_original_retained"
+    assert report["local_done"] == 1
+    assert report["retained_originals"]["count"] == 1
+    assert ocr_health.degrades_overall(report)
+
+
+RETAINED = {"retained_originals": {"count": 1, "lower_bound": False, "oldest_days": 9, "warn_days": 7}}
+
+
+@pytest.mark.parametrize("status,observed,degrades", [
+    # already degrading: the publish failure and the missing progress keep their own reason
+    ({"reason": "attachment_ocr_processing_deferred", "complete": 1, "snapshot_publish": "failed"}, RETAINED, True),
+    ({"reason": "attachment_ocr_local_inference_deferred"}, RETAINED, True),
+    # one walk cut short does not turn a progressing deferral into a warning
+    ({"reason": "attachment_ocr_processing_deferred", "complete": 1}, ocr_health.OCR_RETAINED_UNVERIFIED, False),
+])
+def test_ocr_deferral_keeps_its_reason_when_nothing_would_be_hidden(
+        tmp_path, monkeypatch, status, observed, degrades):
+    monkeypatch.setattr(ocr_health, "_attachment_ocr_status", lambda *args: {"state": "deferred", **status})
+    monkeypatch.setattr(ocr_health, "_ocr_originals", lambda *args: observed)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    assert (report["state"], report["reason"]) == ("deferred", status["reason"])
+    assert report["retained_originals"]
+    assert ocr_health.degrades_overall(report) is degrades
+
+
 @pytest.mark.parametrize("extra,overall", [
     # the publish after the saved page waited for its window: the next pass publishes it
     ({"snapshot_publish": "waiting", "snapshot_failure": {"reason": "snapshot_lock_busy"}}, "ok"),
