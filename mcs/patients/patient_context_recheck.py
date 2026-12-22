@@ -46,6 +46,10 @@ REFUSALS = frozenset({
     "quality_claim_active", "nothing_to_release", "preview_changed", "patient_busy"})
 
 
+class _ModelUnreadable(Exception):
+    """The active-model marker could not be read where the comparison needed it (``_model_resolver``)."""
+
+
 def _model_resolver(cfg):
     """The lazy, memoized read of the local model the retry signal names (None when ``cfg`` is None).
 
@@ -54,12 +58,18 @@ def _model_resolver(cfg):
     written and counted the same set of rows. The read is lazy because only a failure row whose
     checks and generation are current can be excluded by the comparison: a recheck of quality
     waits, and one of failures already due for the worker's retry, never touches the marker, so a
-    broken marker (empty or unreadable) does not stop them."""
+    broken marker (empty or unreadable) does not stop them. The marker's own failures — an empty
+    one (``Refused``), one the read permissions refuse (``OSError``) or one that is not UTF-8
+    (``UnicodeError``) — are re-raised only as ``_ModelUnreadable``, so nothing else a target scan
+    does can ever be misreported as a broken marker."""
     saved = []
 
     def resolve():
         if not saved:
-            saved.append(None if cfg is None else readiness.local_llm.resolve(cfg)[1])
+            try:
+                saved.append(None if cfg is None else readiness.local_llm.resolve(cfg)[1])
+            except (OSError, UnicodeError, Refused) as error:
+                raise _ModelUnreadable() from error
         return saved[0]
 
     return resolve
@@ -118,8 +128,6 @@ def _targets(db, pid, resolve):
         if doc is None or meta is None:
             unreadable += 1
             continue
-        if not _category(doc, resolve):
-            continue
         key = meta.get("source_key", mid)
         try:
             live = type(key) in (int, str) and patient_context_status._source_current(
@@ -127,7 +135,9 @@ def _targets(db, pid, resolve):
         except (ValueError, TypeError, KeyError):
             unreadable += 1
             continue
-        if live:
+        # liveness first: a row nobody reads any more is skipped without the model comparison,
+        # so a stale failure cannot make an unrelated recheck read the marker
+        if live and _category(doc, resolve):
             found.append(("scan", artifact_id, content, doc, meta))
     return found, unreadable
 
@@ -175,7 +185,7 @@ def _plan(db, pid, cfg, now):
     released = {kind: dict.fromkeys(CATEGORIES, 0) for kind in ("progress", "scan")}
     try:
         targets, unreadable = _targets(db, pid, resolve)
-    except (OSError, Refused):
+    except _ModelUnreadable:
         refusal = _refusal(db, pid, cfg, now, ())
         if refusal in (None, "nothing_to_release"):
             refusal = "model_unreadable"

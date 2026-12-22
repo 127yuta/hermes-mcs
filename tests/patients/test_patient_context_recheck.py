@@ -26,6 +26,9 @@ import patient_context_status
 import patient_context_view
 from test_patient_context_refresh import CFG, _prepare_summary, document, runtime as runtime, seed, step
 
+# the real ``local_llm.resolve``, captured before the runtime fixture replaces the attribute
+_REAL_RESOLVE = readiness.local_llm.resolve
+
 COMMAND_ID = "00000000-0000-4000-8000-0000000000{:02d}"
 _SCAN_FAILURE = "cloud_result_discarded"
 
@@ -475,6 +478,8 @@ def test_a_model_switch_never_splits_what_is_approved_written_and_counted(runtim
         assert (receipt["outcome"], receipt["error"]) == ("rejected", "nothing_to_release"), receipt
         assert written == []
     assert _rows(led, exclude_pid=1) == others
+
+
 def _broken_resolve(monkeypatch, error):
     """Make every read of the active model fail with ``error``; return the list counting the calls."""
     calls = []
@@ -486,7 +491,8 @@ def _broken_resolve(monkeypatch, error):
     return calls
 
 
-@pytest.mark.parametrize("error", [Refused("empty model marker"), OSError("permission denied")])
+@pytest.mark.parametrize("error", [Refused("empty model marker"), OSError("permission denied"),
+                                   UnicodeError("not utf-8")])
 def test_an_unreadable_model_marker_refuses_a_recheck_that_needs_it_without_raising(runtime, monkeypatch, error):
     """A failure row whose checks and generation are current needs the model comparison. An empty or
     unreadable marker raises out of ``selected_model``; the recheck must refuse as ``model_unreadable``
@@ -560,4 +566,40 @@ def test_a_targetless_refusal_takes_precedence_over_an_unreadable_model(runtime,
     assert recheck.preview(led.db, 1, cfg=CFG, now=time.time())["refusal"] == "patient_out_of_scope"
     receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
     assert (receipt["outcome"], receipt["error"]) == ("rejected", "patient_out_of_scope"), receipt
+    assert _rows(led) == before
+def test_a_real_empty_marker_refuses_the_recheck_through_the_real_resolution(runtime, monkeypatch, tmp_path):
+    """Not a stubbed ``resolve``: the real ``selected_model`` reads a real empty marker file and the
+    recheck answers ``model_unreadable`` with a stored receipt instead of raising."""
+    import llm_switch
+    led, _, _ = runtime
+    seed(led)
+    _hold_scan(runtime, monkeypatch)
+    monkeypatch.setattr(readiness.local_llm, "resolve", _REAL_RESOLVE)
+    monkeypatch.setattr(llm_switch, "ROOT", tmp_path)
+    (tmp_path / "active").write_text("")
+    before = _rows(led)
+    assert recheck.preview(led.db, 1, cfg=CFG, now=time.time())["refusal"] == "model_unreadable"
+    receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
+    assert (receipt["outcome"], receipt["error"]) == ("rejected", "model_unreadable"), receipt
+    assert _rows(led) == before
+
+
+def test_a_failure_of_a_source_nobody_reads_never_reads_the_active_model(runtime, monkeypatch):
+    """A scan row of a source that no longer exists is skipped before the retry-signal comparison:
+    its failure cannot make an unrelated recheck read the marker, and the preview honestly answers
+    ``nothing_to_release`` while the marker is broken."""
+    led, _, _ = runtime
+    seed(led)
+    _hold_scan(runtime, monkeypatch)
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 "
+                         "ORDER BY artifact_id DESC LIMIT 1", (state.SCAN,)).fetchone()
+    meta = {**json.loads(row[1]), "source_key": "synthetic-gone-source"}
+    with led.db:
+        led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
+    calls = _broken_resolve(monkeypatch, Refused("empty model marker"))
+    before = _rows(led)
+    found = recheck.preview(led.db, 1, cfg=CFG, now=time.time())
+    assert found["refusal"] == "nothing_to_release" and calls == []
+    receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
+    assert (receipt["outcome"], receipt["error"]) == ("rejected", "nothing_to_release"), receipt
     assert _rows(led) == before
