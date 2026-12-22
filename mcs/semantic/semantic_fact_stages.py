@@ -36,10 +36,12 @@ def _fact_extraction_reason(reason):
 
 
 def _current_facts(db, kind, mid, fp, restarted_at):
-    """The stored facts of this input, except one from before local work replaced its paid requests.
+    """The stored facts (or repair receipt) of this input, except one from before local work
+    replaced its paid requests.
 
     ``restarted_at`` is semantic_transport.facts_restarted_at: an older document may hold cloud
-    answers local work must not continue from; every later one is local."""
+    answers local work must not continue from, and an older repair was spent on such a document;
+    every later one is local."""
     if restarted_at is not None:
         stored = semantic_store.current_row_id(db, kind, mid, fp)
         if stored is None or stored < restarted_at:
@@ -77,7 +79,7 @@ def _fact_stage(ledger, scfg, member, pid, mid, fp, policy,
         early, v2_doc, doc_hash = _fact_canonical_audit(
             ledger, scfg, member, pid, mid, fp, policy, fact_source,
             v2_doc, doc_build, jev_client, llm_fn, deadline, jev_skip=jev_skip,
-            activate_skip=activate_skip, skip_state=skip_state)
+            activate_skip=activate_skip, skip_state=skip_state, restarted_at=restarted_at)
         if early is not None:
             return early
         from semantic_projection import project_v2_facts
@@ -263,7 +265,8 @@ def _fact_v2_document(ledger, member, pid, mid, fp, policy, fact_source,
 
 def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
                           fact_source, v2_doc, doc_build, jev_client,
-                          llm_fn, deadline, *, jev_skip=None, activate_skip=None, skip_state=None):
+                          llm_fn, deadline, *, jev_skip=None, activate_skip=None, skip_state=None,
+                          restarted_at=None):
     """POST_JEV bidirectional fact audit with its one bounded repair.
 
     Returns (early, v2_doc, doc_hash): early is the _fact_stage result to
@@ -383,8 +386,7 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
         rejected, coverage_missing, repair_candidate = semantic_audit.fact_repair_plan(
             fact_audit["findings"], _attempt)
         if repair_candidate \
-                and current_artifact(ledger.db, KIND_FACT_REPAIR,
-                             mid, fp) is None:
+                and _current_facts(ledger.db, KIND_FACT_REPAIR, mid, fp, restarted_at) is None:
             if time.monotonic() > deadline - 5:
                 stop_reason = "fact_repair_deadline"
                 break      # repair still possible next pass
