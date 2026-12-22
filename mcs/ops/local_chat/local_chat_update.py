@@ -16,6 +16,7 @@ import local_chat_requests
 import mcs_requests
 import mcs_util
 import request_build
+import update_developers
 import update_journal
 import update_offer
 import update_policy
@@ -59,7 +60,7 @@ def _closed(handler, state, reservation) -> str | None:
         return "reserved"
     if state.get("applying") or state.get("stages"):
         return "in_progress"
-    if mcs_util.config_unreadable() or update_policy.update_mode(mcs_util.load_config()) == "off":
+    if update_policy.update_mode(update_developers.require_approval_config()) == "off":
         return "update_off"
     return None
 

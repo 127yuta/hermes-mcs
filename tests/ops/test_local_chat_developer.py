@@ -32,6 +32,7 @@ def board(tmp_path, monkeypatch):
     homecare_store.connect(path, registry.modules).close()
     cfg = {"update": {"mode": "notify", "developers": [{"actor": f"tailscale:{DEV}"}]}}
     monkeypatch.setattr(mcs_util, "load_config", lambda *_a: cfg)
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: cfg)
     monkeypatch.setattr(update_discovery, "current_version", lambda **_k: ("v1.5.2", "a" * 40))
     server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity, viewer_login=OWNER,
                              read_only=False, access_log_dir=None, csrf="synthetic-csrf", allowed=None,
@@ -96,6 +97,33 @@ def test_every_developer_route_reads_the_registration_again(board):
     for route in ("developer", "developer.js", "api/developer/session"):
         assert board.request(route, cookie=cookie)[0] == 403
     assert board.request("api/developer/enroll", {"token": board.link()})[0] == 403
+
+
+@pytest.mark.parametrize("problem", ["settings", "providers", "staff"])
+def test_unreadable_registration_denies_access_without_reporting_removal(board, monkeypatch, problem):
+    cookie = _enter(board)
+    session = json.loads(board.request("api/developer/session", cookie=cookie)[1])
+
+    def unavailable():
+        if problem == "providers":
+            raise mcs_util.ProviderSettingsUnreadable("synthetic")
+        return mcs_util.UnreadableConfig()
+
+    with monkeypatch.context() as patch:
+        if problem == "staff":
+            patch.setitem(board.cfg["update"]["developers"][0], "staff_id", 1)
+            patch.setattr(board.server, "homecare", board.path.with_name("missing.db"))
+        else:
+            patch.setattr(mcs_util, "load_config_marked", unavailable)
+            patch.setattr(mcs_util, "load_config", unavailable if problem == "providers" else lambda: {})
+        for route, body in [("developer", None), ("api/developer/session", None), ("api/developer/update", None),
+                            ("api/developer/update/confirm", {}), ("api/developer/signout", {})]:
+            status, data, _ = board.request(route, body, cookie=cookie, csrf=session["csrf"])
+            assert status == 503 and json.loads(data) == {"error": "developer_unverified"}
+    assert json.loads(board.request("api/developer/session", cookie=cookie)[1]) == session
+    board.cfg["update"]["developers"].clear()
+    status, data, _ = board.request("api/developer/session", cookie=cookie)
+    assert status == 403 and json.loads(data) == {"error": "developer_not_registered"}
 
 
 def test_a_new_registration_does_not_resume_an_earlier_sign_in_or_link(board, monkeypatch):

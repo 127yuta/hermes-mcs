@@ -40,10 +40,10 @@ def _ledger(server):
 
 
 def registration(handler):
-    """The current config.json entry for this verified login, or None."""
+    """None only for a known refusal. A failed read must not end the session."""
     return update_developers.registration(
-        mcs_util.load_config(), f"tailscale:{handler.login}",
-        login_of=lambda staff_id: update_developers.staff_login(staff_id, handler.server.homecare))
+        update_developers.require_approval_config(), f"tailscale:{handler.login}",
+        login_of=lambda staff_id: update_developers.verified_staff_login(staff_id, handler.server.homecare))
 
 
 def _session(handler, entry):
@@ -163,5 +163,7 @@ def handle(handler, route, *, write):
                 handler._send(403)
             else:
                 _sign_out(handler, session)
+    except update_developers.RegistrationUnverified:
+        handler._error(503, update_developers.UNVERIFIED)
     except (OSError, sqlite3.Error, RuntimeError):
         handler._error(503, "storage_unavailable")

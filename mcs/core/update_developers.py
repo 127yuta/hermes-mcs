@@ -67,11 +67,19 @@ def _read_login(staff_id, path=None) -> str | None:
     return row[0] if row else None
 
 
-def staff_login(staff_id, path=None) -> str | None:
-    """``_read_login``, with an unreadable ledger answered like nobody: a new approval is refused."""
+def verified_staff_login(staff_id, path=None) -> str | None:
+    """Distinguish an unavailable ledger from a removed member or login."""
     try:
         return _read_login(staff_id, path)
     except (OSError, sqlite3.Error, ValueError):
+        raise RegistrationUnverified(UNVERIFIED) from None
+
+
+def staff_login(staff_id, path=None) -> str | None:
+    """A new approval needs a known active member, including when the ledger is unreadable."""
+    try:
+        return verified_staff_login(staff_id, path)
+    except RegistrationUnverified:
         return None
 
 
@@ -136,8 +144,8 @@ def approval_refusal(receipt, cfg, approved_at) -> str | None:
         if origin != DEVELOPER or type(approved_at) not in (int, float) or not 0 <= approved_at < 1e12:
             return NOT_REGISTERED
     try:
-        refused = refusal(receipt, cfg, login_of=_read_login)
-    except (OSError, sqlite3.Error, ValueError):
+        refused = refusal(receipt, cfg, login_of=verified_staff_login)
+    except RegistrationUnverified:
         return UNVERIFIED
     if refused or receipt.get("cmd") not in GATED_COMMANDS:
         return refused
@@ -164,4 +172,4 @@ def refusal(req, cfg, **reading) -> str | None:
 __all__ = ["DEVELOPER", "GATED_COMMANDS", "NOT_REGISTERED", "RegistrationUnverified", "SETTING", "TERMINAL", "UNVERIFIED",
            "approval_config", "approval_refusal", "require_approval_config",
            "entries", "problems", "refusal", "registration", "restore_receipt_origin", "staff_login", "terminal_restore",
-           "valid_actor"]
+           "valid_actor", "verified_staff_login"]

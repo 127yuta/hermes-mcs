@@ -1,6 +1,7 @@
 "use strict";
 const PROBLEMS = {
   developer_not_registered: "このTailscaleアカウントは開発者として登録されていません。ケアボードを動かしているMacで登録してください。",
+  developer_unverified: "開発者の登録を確認できません。設定や職員の台帳が読めるようになってから、もう一度操作してください。",
   enrollment_invalid: "この登録コードは使えません。Macの端末で新しいコードを発行してください。",
   enrollment_expired: "登録コードの期限（30分）が過ぎました。Macの端末で新しいコードを発行してください。",
   enrollment_login_mismatch: "別のTailscaleアカウント用の登録コードです。接続中のアカウントを確認してください。",
@@ -306,6 +307,7 @@ async function unread(error, asked) {
   } else if (waiting(error) || ending) {
     // An undo under way ends whatever this version refuses meanwhile, so its end is still watched for.
     const text = !waiting(error) ? explain(error)
+      : error.code === "developer_unverified" ? "開発者の登録を確認できません。自動で確かめ直しています。"
       : error.code ? "いまは更新の状態を確認できません。自動で確かめ直しています。"
         : "接続を待っています。更新中はケアボードが数分間止まります。";
     if ($("notice").textContent !== text) $("notice").textContent = text;     // said once, not every retry

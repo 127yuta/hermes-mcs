@@ -13,7 +13,7 @@ const running = extra => state({blocked: "in_progress", reservation: {command_id
 const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 
 async function open({session = SIGNED_IN, update = [200, state()]} = {}) {
-  const page = {nodes: {}, reads: [], timers: new Map(), now: 0, focused: null,
+  const page = {nodes: {}, reads: [], paths: [], timers: new Map(), now: 0, focused: null,
     answers: {[SESSION]: [200, session], [UPDATE]: update}};
   const node = () => ({children: [], listeners: {}, elements: {start: {value: "now"}}, value: "",
     focus() { page.focused = this; }, append() {}, addEventListener(name, run) { this.listeners[name] = run; },
@@ -23,6 +23,7 @@ async function open({session = SIGNED_IN, update = [200, state()]} = {}) {
   // An answer is [status, body], null for no connection, or a promise of one. A string body is sent as it is.
   const fetch = async path => {
     const route = path.split("?")[0];
+    page.paths.push(path);
     page.reads.push(route);
     const answer = await page.answers[route];
     if (!answer) throw new TypeError("no connection");
@@ -243,6 +244,28 @@ const checks = {
     assert.equal(page.$("agreed-with").value, "");
     assert.match(page.failed(), /開発者として登録されていません/);
     assert.equal(page.timers.size, 0);
+  },
+  async "a registration read outage preserves input and keeps checking the same receipt"() {
+    const page = await open();
+    const unavailable = [503, {error: "developer_unverified"}];
+    page.$("agreed-with").value = "合成の担当者";
+    await page.answer(unavailable, 60);
+    assert.match(page.said(), /開発者の登録/);
+    assert.equal(page.$("work").hidden, false);
+    assert.equal(page.$("agreed-with").value, "合成の担当者");
+    await page.answer([200, state()]);
+    assert.equal(page.said(), "");
+    page.answers[`${UPDATE}/preview`] = [200, {payload: {cmd: "ops.update_schedule", tag: "v1.6.0",
+      start: "now", not_after: 1, reason: "導入先の了承: 合成の担当者"}, payload_hash: "h"}];
+    await page.press("plan", "submit");
+    page.answers[`${UPDATE}/confirm`] = [200, {receipt: {command_id: "r", payload_hash: "h", outcome: "queued"}}];
+    page.answers[UPDATE] = unavailable;
+    await page.press("accept");
+    assert.match(page.said(), /開発者の登録/);
+    await page.answer([200, {...running({}), receipt: {outcome: "applied"}}]);
+    assert.deepEqual(page.paths.slice(-2), Array(2).fill(`${UPDATE}?command_id=r&payload_hash=h`));
+    assert.equal(page.count(`${UPDATE}/confirm`), 1);
+    assert.equal(page.said(), "");
   },
   async "an ended session shows the registration"() {
     const page = await open();
