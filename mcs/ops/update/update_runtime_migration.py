@@ -13,6 +13,7 @@ import update_homecare  # noqa: E402
 import update_migrations  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import owned_process  # noqa: E402
+import service_contract  # noqa: E402 - care board hold
 import update_discovery  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
 import notify_digest  # noqa: E402,F401 - restored digest card reissue
@@ -77,6 +78,7 @@ from update_repository import (
     _tree_clean,
 )
 from update_services import (
+    _care_board_plist,
     _enable_log_rotation,
     _quiesce_for_mode,
     care_board_held,
@@ -101,6 +103,23 @@ def _install_path(path: str, dirs) -> str:
 
 
 def _services_reconcile() -> None:
+    """Render and load the services. A run that fails while an installed care board may start is asked once
+    more with the board held: everything else is then in place, and the caller's restart_agents() starts
+    the board or says that it is down (take_care_board_failure). A program before v1.5.2 ignores the hold."""
+    try:
+        _run_services()
+    except _ServicesFailed:
+        if _care_board_plist() is None or os.environ.get(service_contract.CARE_BOARD_HOLD_ENV):
+            raise
+        with care_board_held():
+            _run_services()
+
+
+class _ServicesFailed(UpdateError):
+    """The ``services`` child ran to its end and reported a problem."""
+
+
+def _run_services() -> None:
     _prepare_run_log()
     try:
         r = owned_process.run_owned(
@@ -109,7 +128,7 @@ def _services_reconcile() -> None:
     except (OSError, subprocess.TimeoutExpired):
         raise UpdateError("services_failed: unavailable_or_timeout") from None
     if r.returncode != 0:
-        raise UpdateError(f"services_failed: exit_{r.returncode}")
+        raise _ServicesFailed(f"services_failed: exit_{r.returncode}")
 
 
 def _verify_install_options_base(applying):

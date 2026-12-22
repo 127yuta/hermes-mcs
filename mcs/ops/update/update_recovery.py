@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 import service_management  # noqa: E402
 import mcs_util  # noqa: E402
@@ -95,6 +95,7 @@ from update_services import (
     _gateway_restart_if_needed,
     _quiesce_for_mode,
     _restart_runtime_mode,
+    care_board_held,
     quiesce,
     restart_agents,
     restart_services,
@@ -683,7 +684,8 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                     return 1
                 problems = drainers(_drainers_key(state, head))
                 board_down = take_care_board_failure(problems)
-                errors = _postcheck(state, target)
+                with care_board_held() if board_down else nullcontext():     # told below, no failed check
+                    errors = _postcheck(state, target)
                 if problems or errors:
                     return escalate("resume postcheck: "
                                     + ",".join(problems + errors))

@@ -1007,6 +1007,8 @@ class _ApplyRun:
             # keep remnants when the rollback itself failed — recovery
             # must still be able to see and escalate the wedged state
             state["applying"] = None
+        else:
+            update_homecare.keep_set_aside(state)       # the failed rollback may have journaled a place
         save_error = None
         if self.quiesced and not self.rollback_failed:
             # The update is unfinished until the drainers are restarted: save the journal with

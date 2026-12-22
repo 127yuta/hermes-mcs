@@ -967,7 +967,7 @@ def _recover_legacy(if_stale=False):
         stages = [s.get("stage") for s in state.get("stages", [])]
         if not (if_stale and _journal_fresh(state)):
             with suppress(OSError, ValueError, TypeError):
-                state = _put_back_records(state)    # first, whatever holds the rest; asked again below
+                state = _put_back_records(state)    # before the program and provider holds below
                 applying = state.get("applying")
 
         def provider_migration_hold(result="provider_migration_pending"):

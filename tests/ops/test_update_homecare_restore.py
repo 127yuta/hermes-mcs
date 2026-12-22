@@ -18,12 +18,16 @@ import homecare_store
 import local_backup
 import mcs_update
 import mcs_util
+import owned_process
+import service_contract
 import service_management
 import update_homecare
 import update_restore
+import update_runtime_migration
 from mcs_update_testkit import updater as updater
 from ops_testkit import _git, _load, _make_repo, patch_updater
 
+SERVICES_RECONCILE = update_runtime_migration._services_reconcile
 NEW = homecare_catalog.registry(["pharmacy"]).modules
 
 
@@ -349,3 +353,48 @@ def test_a_care_board_that_does_not_start_never_keeps_a_recovery_unfinished(worl
     assert updater.recover_interrupted() == 0
     assert world.state()["applying"] is None and world.state()["stages"] == []
     assert "ケアボードを起動できませんでした" in world.notices[-1]
+
+
+@pytest.fixture
+def board_down(updater, world, monkeypatch):
+    """The care board is installed but launchd never starts it: ``services`` fails unless it is held."""
+    runs, real = [], owned_process.run_owned
+
+    def run(argv, *args, **kwargs):
+        if argv[-1] != "services":
+            return real(argv, *args, **kwargs)
+        runs.append(bool(args[1].get(service_contract.CARE_BOARD_HOLD_ENV)))
+        return SimpleNamespace(returncode=0 if runs[-1] else 1)
+    monkeypatch.delenv(service_contract.CARE_BOARD_HOLD_ENV, raising=False)
+    monkeypatch.setattr(owned_process, "run_owned", run)
+    failure = ["bootstrap_failed:ai.mcs.local-chat"]
+    for name, value in (("_services_reconcile", SERVICES_RECONCILE), ("_prepare_run_log", lambda: None),
+                        ("_care_board_plist", lambda: "synthetic.plist"), ("start_care_board", lambda: list(failure)),
+                        ("restart_agents", lambda **_k: list(failure))):
+        patch_updater(monkeypatch, name, value)
+    return runs
+
+
+def test_services_that_fail_only_for_the_care_board_do_not_fail_the_rollback(world, updater, board_down):
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
+    assert board_down == [False, True] and world.at() == world.prev and _count(world.ledger) == 1
+    assert world.state()["applying"] is None and "ケアボードを起動できませんでした" in world.notices[-1]
+
+
+def test_services_that_fail_for_something_else_still_fail(world, monkeypatch, board_down):
+    monkeypatch.setattr(owned_process, "run_owned", lambda *_a, **_k: SimpleNamespace(returncode=1))
+    with pytest.raises(update_restore.UpdateError, match="services_failed: exit_1"):
+        SERVICES_RECONCILE()
+    assert service_contract.CARE_BOARD_HOLD_ENV not in os.environ
+
+
+def test_a_resumed_update_is_finished_while_the_care_board_stays_down(world, updater, monkeypatch, board_down):
+    state = {**world.state(), "applied": [],
+             "applying": {"tag": "v1.1.0", "sha": world.head, "prev_sha": world.prev, "at": 1.0},
+             "stages": [{"stage": name, "at": 1.0} for name in ("quiesce", "merge", "post_merge")]}
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    patch_updater(monkeypatch, "_postcheck", lambda *_a: (
+        [] if os.environ.get(service_contract.CARE_BOARD_HOLD_ENV) else ["new_env_error: ai.mcs.local-chat"]))
+    updater.recover_interrupted()
+    assert board_down == [False, True] and world.state()["applying"] is None
+    assert any("ケアボードを起動できませんでした" in text for text in world.notices)
