@@ -43,17 +43,20 @@
 - 1回に返すのは新しい順に200件（`POST_LIMIT`）までで、並びは古い順。残りがあるときは `truncated` で示す。
 - 同じ文の別の報告はまとめず、投稿IDごとに返す。
 - 投稿者の所属（`origin`）は、自事業所の名簿にある投稿者を `own`、名簿にない投稿者を `other` とする。名簿か投稿者のIDがなければ `unknown` とし、事業所名の文字列からは推測しない。
-- 部屋の状態（`rooms`）は次の3つ。投稿を返すのは `read` だけで、ほかは理由だけを返す。
-  - `read`: 今この患者1人に結びつく部屋。過去の投稿と返信の取得が終わった記録があるときだけ `complete` が真になる。
+- 部屋の状態（`rooms`）は次の4つ。投稿を返すのは `read` だけで、ほかは理由だけを返す。
+  - `read`: 今この患者1人に結びつく部屋。取得の欠けが記録に残っていれば `gap` が真になる。過去の投稿や返信の取得が終わっていないとき、確かめた範囲（`verified_until`）より後ろに投稿があるときが当たる。
   - `patient_unconfirmed`: 施設の共有の部屋。投稿だけでは誰の話か決まらない。
   - `unavailable`: 結びつきの確認待ち・保管済み・閲覧できない部屋。
+  - `unlinked_pair`: 同じカルテのもう一方の部屋で、まだ患者に結びついていないもの。
 - 閲覧範囲の外の部屋は、数（`hidden_rooms`）だけを返す。
 - 本文が未取得の投稿は `acquired` が偽で、本文は空。投稿日時の分からない投稿は一覧に入れず、数（`undated`）で返す。
-- 上のどれかで読めなかったものがあれば、全体の `complete` は偽になる。このとき、投稿に無いことを「無かった」と書いてはならない。
+- 添付は中身を読まず、件数（`attachments`）と、手元に無いものの件数（`attachments_missing`）を返す。
+- 上のどれかで読めていないものがあれば、全体の `has_gaps` が真になる。偽でも、全部読めた証明にはならない。投稿の無い期間を確かめ終えた記録が原本DBに無いためである。どちらの場合も、投稿に無いことを「無かった」と書いてはならない。
+- 改訂番号や取得の記録を持たない古い写しは読まない（`source_snapshot_unsupported`）。
 
 固定した投稿の符号は `core.room_post`、版は投稿の改訂番号である。固定と再検証のたびに、部屋の結びつきと閲覧範囲も確かめる。
 
-- 読んだ後に編集された投稿は固定できない（`evidence_corrected`）。固定した後の編集も、再検証で同じ符号になる。削除された投稿は `evidence_missing`。
+- 読んだ後に編集された投稿と、添付が増減・差し替えになった投稿は固定できない（`evidence_corrected`）。固定した後の編集も、再検証で同じ符号になる。削除された投稿は `evidence_missing`。
 - 本文が未取得のもの、照合値の無い旧い投稿は固定できない（`evidence_not_acquired`）。
 - 共有の部屋の投稿は `evidence_patient_unconfirmed`、結びつきの無い部屋と保留中の部屋の投稿は `evidence_room_unavailable`、閲覧範囲の外の部屋の投稿は `project_not_allowed` で拒む。
 
@@ -65,11 +68,13 @@
 - **corrected（訂正済み）**: 版か確認状態が変わっている。
 - **missing**: 行が消えたか最初から無い。
 
+部屋の投稿は、結びつきや範囲が変わって読めなくなると、3つのどれでもなく上の符号で拒む。
+
 ## 生成セッションの束縛
 
 - セッションは `open_session` が用途の検証をすべて通してから開く。期限は生成から確定までの幅で、8時間（`SESSION_TTL`）を超える束縛は作らない（`invalid_context`）。
 - 確定の前の点検（`inspect_session`）は問題の符号の並びを返し、空なら束縛は保たれている。`verify_session` は問題があれば最初の符号で拒否し、`close_session` は検証を通ったセッションだけを出力 digest で閉じる。
-- 点検で区別するもの: 閉じ済み（`session_closed`）・期限切れ（`session_expired`）・結びつきの変更（`link_changed`）・範囲外（`project_not_allowed`）・actor の失効（`unknown_actor`）・提供先の結びつきの変化（`unlinked_recipient` 等、開くときと同じ検証の符号）・根拠の訂正（`evidence_corrected`）と消失（`evidence_missing`）。
+- 点検で区別するもの: 閉じ済み（`session_closed`）・期限切れ（`session_expired`）・結びつきの変更（`link_changed`）・範囲外（`project_not_allowed`）・actor の失効（`unknown_actor`）・提供先の結びつきの変化（`unlinked_recipient` 等、開くときと同じ検証の符号）・根拠の訂正（`evidence_corrected`）と消失（`evidence_missing`）・根拠の持ち主の変化（`evidence_other_patient`）。部屋の投稿では、共有の部屋（`evidence_patient_unconfirmed`）・使えない部屋（`evidence_room_unavailable`）・未取得（`evidence_not_acquired`）・古い写し（`source_snapshot_unsupported`）も区別する。
 - ピンに現れた符号の記述子が点検に渡されなければ `unknown_evidence_source` として明示する（黙って通さない）。
 - 出力の digest（`digest_output`）は、確定の経路が同じ計算をできるよう、文字列は utf-8 のまま、辞書・リストは正準な JSON にしてから求める。計算できない値は拒む（`invalid_output`）。
 

@@ -15,6 +15,7 @@ from homecare_document_contract import Contract, Field, Schema
 
 NOW = 1_780_000_000.0
 JUNE = ("2026-06-01", "2026-06-30")
+VERIFIED = 1_800_000_000  # 期間より後ろまで取得を確かめた部屋
 CONTRACT = Contract([
     Schema("pharmacy.care_plan", 1, "rule", (Field("policy", "text"),), subjects=("patient",)),
     Schema("pharmacy.monthly_report", 1, "rule", (Field("policy", "text"),), subjects=("patient", "period"))])
@@ -29,18 +30,19 @@ def world(tmp_path):
     other = homecare_testkit.patient(db, actor, name="合成 太郎", kana="ゴウセイ タロウ")["patient_id"]
     with store.db:
         store.db.executemany(
-            "INSERT INTO patients(project_id,project_type,patient_name,fetch_state,history_floor) "
-            "VALUES(?,?,?,'complete',-1)",
+            "INSERT INTO patients(project_id,project_type,patient_name,fetch_state,history_floor,coverage_ts) "
+            f"VALUES(?,?,?,'complete',-1,{VERIFIED})",
             [(11, "patient", "合成 花子"), (12, "patient", "合成 太郎"), (13, "group", "見本ホーム")])
         self_identity.record_station_staff(store.db, [{"staff_id": 51, "name": "合成 薬剤師", "is_self": True}])
     links.link(db, pid, 11, actor=actor, reason="合成")
     links.link(db, other, 12, actor=actor, reason="合成")
 
-    def post(mid, project=11, *, body="合成の報告", day="2026-06-10", state="full", sender=61, at="09:00:00", replies=0):
+    def post(mid, project=11, *, body="合成の報告", day="2026-06-10", state="full", sender=61, at="09:00:00", files=()):
         store.save_messages([mcs_contract.Message(
             message_id=mid, project_id=project, parent_id=None, sender_id=sender, sender_name="合成 投稿者",
             sender_type="staff", profession="看護師", organization="合成 訪問室", posted_at=f"{day}T{at}+09:00",
-            body_html=body, body_state=state, is_unread=False, reply_count=replies)], project_id=project)
+            body_html=body, body_state=state, is_unread=False, reply_count=0,
+            attachments=[mcs_contract.Attachment(file_id=name, name=name, url="") for name in files])], project_id=project)
 
     def session(kind="pharmacy.monthly_report", patient=pid, period=JUNE, allowed=None):
         return context.open_session(db, CONTRACT, ContextRequest(patient, kind, 1, period=period),
@@ -49,7 +51,7 @@ def world(tmp_path):
     def read(opened=None, *, allowed=None, **values):
         store.db.execute("BEGIN")
         try:
-            return rooms.read_posts(db, opened or session(), rooms.RoomPosts(store.db, allowed), **values)
+            return rooms.read_posts(db, opened or session(), rooms.RoomPosts(store.db), allowed=allowed, **values)
         finally:
             store.db.execute("ROLLBACK")
 
@@ -73,7 +75,7 @@ def test_only_this_patients_posts_inside_the_period_are_read_oldest_first(world)
     world.post(5, project=12)
     found = world.read()
     assert [post.message_id for post in found.posts] == [1, 2]
-    assert found.rooms == (rooms.RoomState(11, "read", True),) and found.complete
+    assert found.rooms == (rooms.RoomState(11, "read", False, VERIFIED),) and not found.has_gaps
 
 
 def test_the_same_text_from_two_reports_stays_two_pieces_of_evidence(world):
@@ -99,22 +101,24 @@ def test_without_a_roster_the_poster_is_unknown_rather_than_another_office(world
 def test_an_unfetched_body_is_shown_as_unfetched_and_cannot_be_pinned(world):
     world.post(1, body="合成の途中まで", state="snippet")
     found = world.read()
-    assert [(post.acquired, post.text) for post in found.posts] == [(False, "")] and not found.complete
+    assert [(post.acquired, post.text) for post in found.posts] == [(False, "")] and found.has_gaps
     refused("evidence_not_acquired", rooms.pin_post, world.db, world.session(), world.source, found.posts[0])
 
 
 @pytest.mark.parametrize("change", [
     "UPDATE patients SET fetch_state='incomplete',fetch_reason='http_error' WHERE project_id=11",
     "UPDATE patients SET history_floor=0 WHERE project_id=11",
+    "UPDATE patients SET coverage_ts=1780300000 WHERE project_id=11",  # 6月1日まで。保存済みの投稿は6月10日
+    "UPDATE patients SET coverage_ts=NULL WHERE project_id=11",
     "UPDATE messages SET reply_count=1 WHERE message_id=1",
     "UPDATE messages SET posted_at_ts=NULL WHERE message_id=2"])
-def test_a_gap_in_the_acquisition_is_never_reported_as_complete(world, change):
+def test_a_recorded_gap_in_the_acquisition_is_always_shown(world, change):
     world.post(1)
     world.post(2)
-    assert world.read().complete
+    assert not world.read().has_gaps
     with world.store.db:
         world.store.db.execute(change)
-    assert not world.read().complete
+    assert world.read().has_gaps
 
 
 def test_posts_without_a_time_are_counted_not_listed(world):
@@ -132,7 +136,7 @@ def test_a_shared_facility_room_never_becomes_evidence_about_one_resident(world)
     world.post(1, project=13, body="合成 次郎さんは変わりなし")
     opened = world.session(patient=resident)
     found = world.read(opened)
-    assert found.posts == () and found.rooms == (rooms.RoomState(13, "patient_unconfirmed"),) and not found.complete
+    assert found.posts == () and found.rooms == (rooms.RoomState(13, "patient_unconfirmed"),) and found.has_gaps
     refused("evidence_patient_unconfirmed", context.pin_evidence, world.db, opened, world.source, 1)
 
 
@@ -148,17 +152,18 @@ def test_a_restricted_launch_reads_nothing_outside_its_rooms(world):
     world.post(1)
     opened = world.session()
     refused("project_not_allowed", world.read, opened, allowed=frozenset({12}))
-    narrow = rooms.RoomPosts(world.store.db, frozenset({12}))
-    refused("project_not_allowed", context.pin_evidence, world.db, opened, narrow, 1)
+    refused("project_not_allowed", context.pin_evidence, world.db, opened, world.source, 1, allowed=frozenset({12}))
     pinned = context.pin_evidence(world.db, opened, world.source, 1, now=NOW)
-    assert "project_not_allowed" in context.inspect_session(world.db, pinned, [narrow], now=NOW, today="2026-06-15")
+    assert "project_not_allowed" in context.inspect_session(
+        world.db, pinned, [world.source], now=NOW, allowed=frozenset({12}))
 
 
 def test_a_hidden_room_of_the_same_patient_is_only_counted(world):
     with world.store.db:
         world.store.db.execute("INSERT INTO patients(project_id,karte_id,project_type,patient_name,fetch_state,"
-                               "history_floor,is_archived) VALUES(21,7,'medical','合成 花子','complete',-1,0),"
-                               "(22,7,'patient','合成 花子','complete',-1,0)")
+                               "history_floor,coverage_ts,is_archived) "
+                               f"VALUES(21,7,'medical','合成 花子','complete',-1,{VERIFIED},0),"
+                               f"(22,7,'patient','合成 花子','complete',-1,{VERIFIED},0)")
         world.store.db.execute("UPDATE patients SET is_archived=0")
     import homecare_mcs_import
     import patient_channels
@@ -169,10 +174,54 @@ def test_a_hidden_room_of_the_same_patient_is_only_counted(world):
     world.post(2, project=22)
     opened = world.session(patient=patient)
     whole = world.read(opened)
-    assert [post.message_id for post in whole.posts] == [1, 2] and whole.complete
+    assert [post.message_id for post in whole.posts] == [1, 2] and not whole.has_gaps
     part = world.read(opened, allowed=frozenset({21}))
-    assert [post.message_id for post in part.posts] == [1] and part.hidden_rooms == 1 and not part.complete
+    assert [post.message_id for post in part.posts] == [1] and part.hidden_rooms == 1 and part.has_gaps
     assert [room.project_id for room in part.rooms] == [21]
+    # 患者は範囲に届いていても、範囲の外の部屋の投稿は固定できない
+    refused("project_not_allowed", context.pin_evidence, world.db, opened, world.source, 2, allowed=frozenset({21}))
+    pinned = context.pin_evidence(world.db, opened, world.source, 2, now=NOW)
+    assert context.inspect_session(world.db, pinned, [world.source], now=NOW, allowed=frozenset({21})) == (
+        "project_not_allowed",)
+
+
+def test_the_other_room_of_the_chart_is_shown_until_it_is_linked(world):
+    with world.store.db:
+        world.store.db.execute("UPDATE patients SET karte_id=7,is_archived=0 WHERE project_id=11")
+        world.store.db.execute("INSERT INTO patients(project_id,karte_id,project_type,patient_name,is_archived) "
+                               "VALUES(14,7,'medical','合成 花子',0)")
+    world.post(1)
+    world.post(2, project=14, body="合成 医療側の報告")
+    found = world.read()
+    assert [post.message_id for post in found.posts] == [1] and found.has_gaps
+    assert found.rooms[1:] == (rooms.RoomState(14, "unlinked_pair"),)
+    narrow = world.read(allowed=frozenset({11}))
+    assert [room.project_id for room in narrow.rooms] == [11] and narrow.hidden_rooms == 1 and narrow.has_gaps
+
+
+def test_attachments_are_counted_and_a_replacement_is_noticed(world):
+    world.post(1, body="", files=("合成A.pdf",))
+    post, = world.read().posts
+    assert (post.text, post.attachments, post.attachments_missing) == ("", 1, 1) and world.read().has_gaps
+    pinned = rooms.pin_post(world.db, world.session(), world.source, post, now=NOW)
+    with world.store.db:
+        world.store.db.execute("UPDATE attachments SET state='downloaded'")
+    assert world.read().posts[0].attachments_missing == 0 and not world.read().has_gaps
+    assert context.inspect_session(world.db, pinned, [world.source], now=NOW) == ()  # 取得が進んだだけ
+    world.post(1, body="", files=("合成B.pdf",))
+    assert context.inspect_session(world.db, pinned, [world.source], now=NOW) == ("evidence_corrected",)
+    refused("evidence_corrected", rooms.pin_post, world.db, world.session(), world.source, post)
+
+
+@pytest.mark.parametrize("change", ["DROP TABLE message_revisions", "ALTER TABLE patients DROP COLUMN coverage_ts"])
+def test_an_old_snapshot_is_refused_with_a_fixed_code(world, change):
+    world.post(1)
+    pinned = context.pin_evidence(world.db, world.session(), world.source, 1, now=NOW)
+    for trigger, in world.store.db.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+        world.store.db.execute(f"DROP TRIGGER {trigger}")
+    world.store.db.execute(change)
+    refused("source_snapshot_unsupported", world.read)
+    assert context.inspect_session(world.db, pinned, [world.source], now=NOW) == ("source_snapshot_unsupported",)
 
 
 def test_a_room_that_can_no_longer_be_read_keeps_its_state_visible(world):
@@ -181,7 +230,7 @@ def test_a_room_that_can_no_longer_be_read_keeps_its_state_visible(world):
     with world.store.db:
         world.store.db.execute("UPDATE patients SET fetch_state='forbidden' WHERE project_id=11")
     found = world.read()
-    assert found.posts == () and found.rooms == (rooms.RoomState(11, "unavailable"),) and not found.complete
+    assert found.posts == () and found.rooms == (rooms.RoomState(11, "unavailable"),) and found.has_gaps
     assert context.inspect_session(world.db, pinned, [world.source], now=NOW) == ("evidence_room_unavailable",)
 
 
@@ -225,7 +274,7 @@ def test_a_cut_list_keeps_the_newest_and_says_so(world):
     for mid in (1, 2, 3):
         world.post(mid, at=f"0{mid}:00:00")
     found = world.read(limit=2)
-    assert [post.message_id for post in found.posts] == [2, 3] and found.truncated and not found.complete
+    assert [post.message_id for post in found.posts] == [2, 3] and found.truncated and found.has_gaps
     whole = world.read(limit=3)
     assert len(whole.posts) == 3 and not whole.truncated
     refused("invalid_context", world.read, limit=rooms.POST_LIMIT + 1)

@@ -81,9 +81,11 @@ class Observation:
 
 
 class EvidenceReader:
-    """根拠の読み手。code の符号で区別し、observe が現在の姿を返す（無ければ None）。"""
+    """根拠の読み手。code の符号で区別し、observe が現在の姿を返す（無ければ None）。
 
-    def observe(self, db, row_id):
+    allowed は起動の範囲。患者より細かい範囲（部屋）を持つ読み手は、ここで自分の範囲も確かめる。"""
+
+    def observe(self, db, row_id, *, allowed=None):
         raise NotImplementedError
 
 
@@ -103,7 +105,7 @@ class EvidenceSource(EvidenceReader):
     status: str = ""
     date: str = ""
 
-    def observe(self, db, row_id):
+    def observe(self, db, row_id, *, allowed=None):
         columns = ",".join(filter(None, (self.patient, self.version, self.status, self.date)))
         row = db.execute(f"SELECT {columns} FROM {self.table} WHERE {self.key}=?", (row_id,)).fetchone()
         if row is None:
@@ -304,7 +306,7 @@ def pin_evidence(db, session, source, row_id, *, allowed=None, now=None):
     if type(row_id) is not int or row_id < 1:
         raise ContextError("invalid_context", "row_id")
     now = time.time() if now is None else now
-    seen = source.observe(db, row_id)
+    seen = source.observe(db, row_id, allowed=allowed)
     if seen is None:
         raise ContextError("evidence_missing")
     if seen.patient_id != session.patient_id:
@@ -321,12 +323,13 @@ def pin_evidence(db, session, source, row_id, *, allowed=None, now=None):
     return replace(session, input_digest=input_digest(session))
 
 
-def revalidate_pin(db, source, pin):
-    """根拠ピンの再検証: 現在の行と見比べ、unchanged・corrected（訂正済み）・missing を返す。"""
+def revalidate_pin(db, source, pin, *, allowed=None):
+    """根拠ピンの再検証: 現在の行と見比べ、unchanged・corrected（訂正済み）・missing を返す。
+    部屋の結びつきや範囲が変わって読めなくなった根拠は、読み手の符号のまま拒む。"""
     _check_source(source)
     if not isinstance(pin, EvidencePin) or pin.source != source.code:
         raise ContextError("invalid_context", "pin")
-    return _pin_state(source.observe(db, pin.row_id), pin)
+    return _pin_state(source.observe(db, pin.row_id, allowed=allowed), pin)
 
 
 def _pin_state(seen, pin):
@@ -367,7 +370,7 @@ def inspect_session(db, session, sources, *, now=None, allowed=None, today=None)
             continue
         _check_source(source)
         try:
-            seen = source.observe(db, pin.row_id)
+            seen = source.observe(db, pin.row_id, allowed=allowed)
         except ContextError as problem:  # 部屋の結びつきや範囲が変わり、もう根拠として読めない
             problems.append(problem.code)
             continue
