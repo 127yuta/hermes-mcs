@@ -280,7 +280,7 @@ function modelProgressContents(data, open) {
     box.append(heading);
     const keys = [main, ...rows.map(([key]) => key)];
     if (!keys.every(key => count(values?.[key])) || keys.reduce((sum, key) => sum + values[key], 0) !== total) {
-      heading.append(chip("未取得", "warn"));
+      heading.append(chip(acquisitionLabel("not_fetched"), "warn"));
       return box;
     }
     const done = values[main], ratio = `${done} / ${total}人`;
