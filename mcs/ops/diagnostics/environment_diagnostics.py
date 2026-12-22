@@ -670,7 +670,8 @@ def _served_model_warning(model: str, models_raw: bytes) -> str | None:
 
 _STRATA_COMPARISON_WARNING = (
     "Strataの自動比較用に予約されているため、通常のAI処理は保留中です。"
-    "比較の終了を待ち、終了後も保留が続く場合は「元のモデルに復旧」を実行してください"
+    "比較の終了を待ち、終了後も保留が続く場合は「元のモデルに復旧」を実行してください。"
+    "端末では python3 mcs/llm/transport/llm_switch.py recover で復旧できます"
 )
 
 
@@ -710,7 +711,8 @@ def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
     else:
         available = status == 200 and len(models_raw) <= bounded_http.MAX_RESPONSE_BYTES
     if active and (not available or not _strata_model_matches(endpoint, model, models_raw)):
-        recovery = ("自動比較の終了を確認し、「元のモデルに復旧」を実行してください"
+        recovery = ("自動比較の終了を確認し、「元のモデルに復旧」か、端末で "
+                    "python3 mcs/llm/transport/llm_switch.py recover を実行してください"
                     if comparing or (llm_switch.ROOT / "restore.json").exists()
                     else "切替設定と稼働状態を確認し、python3 mcs/llm/transport/llm_switch.py qwen で再同期してください")
         return ["Strataの選択記録とサーバーのモデルIDが一致しないか、確認できません。" + recovery], []

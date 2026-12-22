@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,10 +18,12 @@ import extract_llm_provider
 import extract_llm_runner
 import llm_operation
 import llm_switch as sw
+import llm_transition
 import mcs_util
 import runtime_entry
 import update_journal
 from extract_testkit import _ledger, _message
+from fake_launchd import FakeMac
 from release_apply_checks import ReleaseApplyError, _verify_inherited_lock
 
 REPO = Path(__file__).resolve().parents[2]
@@ -377,7 +380,7 @@ def test_requests_wait_while_a_comparison_owns_the_model(host):
                 outcome.append(body)
         except sw.SwitchBusy as busy:
             outcome.append(str(busy))
-    token = sw.evaluation_owner.set(True)
+    token = sw.evaluation_owner.set(SimpleNamespace(model="Q", strata=False))
     try:
         with sw.wire(sw.ENDPOINT, {"model": "Q"}) as body:
             assert body == {"model": "Q"}
@@ -393,15 +396,13 @@ def test_requests_wait_while_a_comparison_owns_the_model(host):
     assert outcome[-1] == {"model": "Q"}
 
 
-def test_a_request_being_answered_keeps_a_comparison_from_switching(host, monkeypatch):
-    settings = {"web_switch": True, "web_benchmark": True, "qwen": "Q", "inkling": "I"}
-    (host / "profile.json").write_text(json.dumps(settings))
-    monkeypatch.setattr(sw, "preflight", lambda _settings: [])
-    monkeypatch.setattr(bench, "SWITCH_WAIT_S", 0.2)
-    monkeypatch.setattr(sw, "switch", lambda *_a: pytest.fail("the model must stay"))
-    with sw.wire(sw.ENDPOINT, {"model": "Q"}), pytest.raises(sw.SwitchBusy):
-        bench.supervised(sw, host, "auto")
-    assert not (host / "restore.json").exists()
+def test_a_request_being_answered_keeps_a_comparison_from_switching(tmp_path, monkeypatch):
+    mac = FakeMac(tmp_path / "mac", monkeypatch)
+    mac.run_original("q")
+    with sw.wire(sw.ENDPOINT, {"model": "Q"}), pytest.raises(llm_transition.TransitionRefused) as refused:
+        bench.supervised(sw, tmp_path, "auto")
+    assert refused.value.code == "llm_requests_active" and refused.value.untouched
+    assert mac.record() is None and mac.events == []
 
 
 def test_a_short_look_does_not_stop_a_waiting_comparison(host):

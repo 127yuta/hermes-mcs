@@ -127,8 +127,8 @@ def test_installer_template_prefix_uses_verified_private_helper(tmp_path, kind):
     text = ((REPO / 'install.sh').read_text()
               + (REPO / 'deployment/install/runtime.sh').read_text())
     if kind == 'llama':
-        start = text.index('        sed -e "s|__LLAMA_BIN__|')
-        end = text.index('        _changed=0', start)
+        start = text.index('    sed -e "s|__LLAMA_BIN__|')
+        end = text.index('    _changed=0', start)
     else:
         start = text.index('        sed -e "s|__RECOVERY__|')
         end = text.index('        if publish ', start)

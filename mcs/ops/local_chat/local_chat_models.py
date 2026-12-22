@@ -18,8 +18,10 @@ import llm_switch as sw
 _MUTEX = threading.Lock()
 _JOB = {"state": "idle"}
 _TARGETS = ("qwen", "inkling")
+_REASONS = error_codes.LLM_OPERATION_CODES | error_codes.LLM_TRANSITION_CODES
 _RUN = None
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts/evaluation/compare_local_backends.py"
+_RECOVER = Path(__file__).resolve().parents[3] / "mcs/llm/transport/llm_switch.py"
 
 
 def permitted(server):
@@ -234,12 +236,19 @@ def paired_job(target, preset):
             if _JOB.get("stopping"):
                 (_RUN / "cancel").touch()
         try:
-            args = [sys.executable, str(_SCRIPT), target, directory]
             if target == "auto":
-                args.append("--expected-preset=" + (preset or "inkling"))
-            result = subprocess.run(args,
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, check=False, start_new_session=True)
+                args = [sys.executable, str(_SCRIPT), target, directory, "--expected-preset=" + (preset or "inkling")]
+            else:
+                # The same way back as in the terminal, without the evaluation code in between.
+                args = [sys.executable, str(_RECOVER), "recover"]
+            result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE if target == "recover" else subprocess.DEVNULL,
+                                    check=False, start_new_session=True)
+            if target == "recover" and result.returncode:
+                code = result.stderr.partition(b":")[0].decode(errors="replace")
+                if code in _REASONS:
+                    with _MUTEX:
+                        _JOB["reason"] = code
             if result.returncode == 22:
                 with _MUTEX:
                     _JOB["reason"] = refusal_code(Path(directory) / "refused.json")
@@ -263,7 +272,7 @@ def refusal_code(path):
         code = json.loads(path.read_text()).get("code")
     except (OSError, ValueError, AttributeError):
         code = None
-    return code if code in error_codes.LLM_OPERATION_CODES else "llm_operation_unverifiable"
+    return code if code in _REASONS else "llm_operation_unverifiable"
 
 
 def worker(target, actor, preset=None):

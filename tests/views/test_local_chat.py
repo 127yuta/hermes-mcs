@@ -14,6 +14,7 @@ import subprocess
 
 import pytest
 
+import error_codes
 import ledger
 import local_chat_view
 import local_chat_vocabulary
@@ -1055,8 +1056,10 @@ def test_panel_refresh_preserves_latest_state(script):
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; panel refresh checks require it")
+    reasons = sorted(error_codes.LLM_OPERATION_CODES | error_codes.LLM_TRANSITION_CODES)
     run = subprocess.run([node, str(Path(__file__).with_name(script))],
-                         cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
+                         cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
+                         env={**os.environ, "MCS_LLM_REASONS": json.dumps(reasons)})
     assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
 
 

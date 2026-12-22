@@ -192,6 +192,19 @@ LLM_OPERATION_CODES = frozenset({
     "llm_ocr_running", "llm_operation_busy", "llm_operation_unverifiable", "llm_recovery_required",
     "llm_switch_incomplete", "llm_update_pending",
 })
-KNOWN_ERROR_CODES = SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | LLM_OPERATION_CODES
+# Why a comparison plan could not be made (llm_candidates.PlanRefused).
+LLM_PLAN_CODES = frozenset({
+    "baseline_changed", "baseline_missing", "baseline_recheck", "baseline_unsupported", "baseline_unverified",
+    "candidate_changed", "no_comparison", "plan_changed", "profile_unreadable", "selection_invalid", "volume_space",
+})
+# Why moving from one local model to the next, or back to the original one, stopped.
+LLM_TRANSITION_CODES = frozenset({
+    "llm_entity_changed", "llm_entity_unverified", "llm_memory_unobservable", "llm_origin_changed",
+    "llm_record_invalid", "llm_release_timeout", "llm_release_unverified", "llm_reload_pending",
+    "llm_requests_active", "llm_service_unmanaged", "llm_start_failed",
+})
+KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | LLM_OPERATION_CODES | LLM_PLAN_CODES
+                     | LLM_TRANSITION_CODES)
 
-__all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "LLM_OPERATION_CODES"]
+__all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "LLM_OPERATION_CODES",
+           "LLM_PLAN_CODES", "LLM_TRANSITION_CODES"]

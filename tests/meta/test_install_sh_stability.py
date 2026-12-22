@@ -127,3 +127,81 @@ def test_an_install_holds_the_model_lock(installed_world, handed):
                          "MCS_LLM_OPERATION_FD": str(fds[1])}, hermes_home, "--no-services", pass_fds=fds)
     assert done.returncode == 0, done.stdout + done.stderr
     assert lock.stat().st_mode & 0o777 == 0o600
+
+
+def _interrupted_comparison(home, *records):
+    root = home / ".mcs-llm-switch"
+    root.mkdir(mode=0o700)
+    for name in records:
+        (root / name).write_text('{"label": "ai.mcs.llamaserver"}')
+    return root
+
+
+def _files(home):
+    """Every file under the synthetic home except the model lock, which each run takes."""
+    return {str(path.relative_to(home)): path.read_bytes() for path in home.rglob("*")
+            if path.is_file() and path.name != "operation"}
+
+
+@pytest.mark.parametrize("damage", ["both", "plist", "model"])
+def test_repair_llm_restores_only_qwens_files(installed_world, damage):
+    """Another model answers on the port meanwhile, so the repair may neither trust nor touch the server."""
+    home, hermes_home, stub_root, env = installed_world
+    root = _interrupted_comparison(home, "restore.json", "pending")
+    plist = home / "Library/LaunchAgents/ai.mcs.llamaserver.plist"
+    weights = next((hermes_home / "models").glob("*.gguf"))
+    before = _files(home)
+    if damage == "both":
+        plist.unlink()
+        (stub_root / "state/loaded/ai.mcs.llamaserver").unlink()        # port in use, no job of ours
+    elif damage == "plist":
+        plist.write_text(plist.read_text().replace("49152", "1"))       # still loaded and serving
+    if damage != "plist":
+        weights.unlink()
+    done = len(_calls(stub_root))
+    repaired = _run(env, hermes_home, "--repair-llm")
+    assert repaired.returncode == 0, repaired.stdout + repaired.stderr
+    assert _files(home) == before           # options, stage journal, reload marker and record included
+    assert "recover --use-qwen --confirm-human --reason" in repaired.stdout
+    assert (root / "operation").stat().st_mode & 0o777 == 0o600
+    calls = _calls(stub_root)[done:]
+    assert not [call for call in calls if call.startswith(("brew install", "uv ", "git "))
+                or call.startswith("launchctl ") and not call.startswith("launchctl print ")
+                or "mcs_setup.py" in call]
+
+
+@pytest.mark.parametrize("case", ["no folder", "no record", "switch only", "busy", "update", "with option", "hermes"])
+def test_repair_llm_is_refused_without_changes(installed_world, case):
+    home, hermes_home, stub_root, env = installed_world
+    root = home / ".mcs-llm-switch"
+    if case != "no folder":
+        _interrupted_comparison(home, *{"no record": (), "switch only": ("pending",)}.get(case, ("restore.json",)))
+        (root / "operation").touch(mode=0o600)
+    if case == "hermes":
+        (root / "restore.json").write_text('{"label": "ai.hermes.llamacpp"}')
+    (home / "Library/LaunchAgents/ai.mcs.llamaserver.plist").unlink()
+    before, done = _files(home), len(_calls(stub_root))
+    if case == "update":
+        refused = _run_reinstall(env, hermes_home, "--repair-llm")
+    elif case == "busy":
+        with (root / "operation").open("ab") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            refused = _run(env, hermes_home, "--repair-llm")
+    else:
+        refused = _run(env, hermes_home, "--repair-llm", *(["--no-services"] if case == "with option" else []))
+    assert refused.returncode == (2 if case == "with option" else 1), refused.stdout + refused.stderr
+    assert {"busy": "進行中", "update": "更新からは使えません", "with option": "同時に指定できません",
+            "hermes": "Hermes 管理の AI"}.get(case, "記録がないため") in refused.stderr
+    assert _files(home) == before
+    assert not [call for call in _calls(stub_root)[done:] if call.startswith("launchctl boot")]
+
+
+def test_repair_llm_keeps_a_model_it_cannot_verify(installed_world):
+    home, hermes_home, _stub_root, env = installed_world
+    _interrupted_comparison(home, "restore.json")
+    weights = next((hermes_home / "models").glob("*.gguf"))
+    weights.write_bytes(b"synthetic other bytes")
+    before = _files(home)
+    refused = _run(env, hermes_home, "--repair-llm")
+    assert refused.returncode == 1 and "--repair-llm を再実行" in refused.stderr, refused.stdout + refused.stderr
+    assert _files(home) == before

@@ -77,6 +77,19 @@ async function check() {
     assert.match(recovery, text);
     assert.doesNotMatch(recovery, /llm_/);
   }
+  const unknown = await noted("llm_not_known_here", {});
+  assert.doesNotMatch(unknown, /処理中|llm_/);
+  // Every reason the server can hand over. The two unfinished records are told by data.recovery and data.pending.
+  const codes = JSON.parse(process.env.MCS_LLM_REASONS)
+    .filter(code => !["llm_recovery_required", "llm_switch_incomplete"].includes(code));
+  assert.ok(codes.length > Object.keys(reasons).length);
+  const texts = await Promise.all(codes.map(code => noted(code, {})));
+  assert.equal(new Set([...texts, unknown]).size, codes.length + 1);
+  for (const [index, code] of codes.entries()) {
+    assert.doesNotMatch(texts[index], /llm_/);
+    assert.ok((await noted(code, {recovery: true}, "recover")).endsWith(texts[index]));
+  }
+  assert.match(await noted("llm_reload_pending", {}), /install\.sh/);
   assert.equal(await noted(undefined, {}, "inkling"), "処理中のため切替を見送りました。");
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import secrets
 import sys
 import tempfile
 import time
@@ -15,9 +16,6 @@ REPO = Path(__file__).resolve().parents[2]
 CORPORA = ("extract_cases.json", "extract_cases_safety_history.json")
 MATCH = ("corpus_sha256", "prompt_sha256", "generations", "chunk_plan_version",
          "requested_chunk_size", "patient_state_mode", "n_cases")
-# A comparison waits this long for requests that only look in and leave. A request being answered
-# is never interrupted: the comparison then does not start.
-SWITCH_WAIT_S = 5
 REFUSED = 22                # exit status: another operation excludes this one (the code is in refused.json)
 
 
@@ -171,60 +169,34 @@ def atomic_record(path, data):
     os.replace(file.name, path)
 
 
-def restore(sw, settings):
-    journal = sw.ROOT / "restore.json"
-    recorded = json.loads(journal.read_text())
-    original = recorded["original"]
-    if original not in ("inkling", "qwen") or settings[original] != recorded["model"]:
-        raise sw.Refused("restore profile changed")
-    with sw.guard(sw.ROOT / "lock", wait_s=SWITCH_WAIT_S):
-        # A cancelled or timed-out request can still be decoding.
-        service = sw.current()
-        stopped = service is not None and service[2] is None
-        if stopped:
-            sw.switch("qwen", settings, stopped=service)
-        elif service and not (sw.ROOT / "pending").exists():
-            # Login reloads the original LaunchAgent even if Strata's marker survived.
-            if ((sw.ROOT / "active").exists()
-                    and service[1] == Path.home() / "Library/LaunchAgents" / (settings["label"] + ".plist")
-                    and sw.selected_model(sw.ENDPOINT, settings["qwen"]) == settings["inkling"]):
-                sw.switch("qwen", settings)
-            sw.wait(lambda: sw.verified_backend() in (settings["inkling"], settings["qwen"]), 90)
-            if sw.verified_backend() == settings[original]:
-                journal.unlink()
-                return
-        if original == "inkling" and ((sw.ROOT / "pending").exists() or not sw.current()):
-            sw.switch("qwen", settings)
-        if not stopped or original == "inkling":
-            sw.switch(original, settings)
-        if sw.verified_backend() != settings[original]:
-            raise sw.Refused("restore not verified")
-        journal.unlink()
-
-
 def supervised(sw, directory, action, *, expected_preset=None):
     """Run in an isolated process holding operation lock, with a durable recovery record."""
+    import llm_transition
+    if action == "recover":
+        print(llm_transition.recover())
+        return
     settings = sw.read_profile()
     if settings.get("web_switch") is not True:
         raise sw.Refused("disabled")
-    journal = sw.ROOT / "restore.json"
-    if action == "recover":
-        restore(sw, settings)
-        return
-    if expected_preset is not None and expected_preset != settings.get("preset", "inkling"):
+    preset = settings.get("preset", "inkling")
+    if expected_preset is not None and expected_preset != preset:
         raise ChangedPreset()
-    if settings.get("web_benchmark") is not True or journal.exists():
-        raise sw.Refused("disabled or recovery needed")
+    if settings.get("web_benchmark") is not True:
+        raise sw.Refused("disabled")
     sw.preflight(settings)
     models = ("qwen", "inkling")
     if settings["qwen"] == settings["inkling"]:
         raise sw.Refused("ambiguous models")
-    with sw.guard(sw.ROOT / "lock", wait_s=SWITCH_WAIT_S):
-        if (sw.ROOT / "pending").exists():
-            raise sw.Refused("pending")
-        active = sw.verified_backend()
-        original = next(key for key in models if settings[key] == active)
-        atomic_record(journal, {"original": original, "model": active})
+    # Only the marker is read here; reserve() checks it against the process that runs.
+    original = "inkling" if (sw.ROOT / "active").exists() else "qwen"
+    other = "inkling" if original == "qwen" else "qwen"
+    items = {"qwen": llm_transition.registered("qwen"), "inkling": llm_transition.registered(preset)}
+    if any(items[key].model not in ("", settings[key]) for key in models):
+        raise ChangedPreset()
+    if not all(value for item in items.values() for _role, _path, value in item.files):
+        print("モデルの識別情報が未計算です。比較中にモデルのファイルを置き直すと、元のモデルへの復旧で"
+              "照合できません。先に llm_candidates.py fingerprint を実行すると照合できます。", file=sys.stderr)
+    record = llm_transition.reserve(f"{int(time.time())}-{secrets.token_hex(4)}", items[original], [items[other]])
     deadline = time.monotonic() + 6 * 3600
 
     def update(stage, corpus="", done=0, total=0):
@@ -235,29 +207,29 @@ def supervised(sw, directory, action, *, expected_preset=None):
         if time.monotonic() > deadline or shutil.disk_usage(sw.ROOT).free < sw.RESERVE:
             raise sw.Refused("time or disk limit")
 
-    token = sw.evaluation_owner.set(True)
     try:
-        other = "inkling" if original == "qwen" else "qwen"
         for key in (original, other):
             update(key)
             if key != original:
-                with sw.guard(sw.ROOT / "lock", wait_s=SWITCH_WAIT_S):
-                    sw.switch(key, settings)
+                llm_transition.advance(record, 0)
 
             def progress(name, done, total, backend=key):
                 update(backend, name, done, total)
-            measure(directory, key, progress)
+            token = sw.evaluation_owner.set(llm_transition.loaded(record))
+            try:
+                measure(directory, key, progress)
+            finally:
+                sw.evaluation_owner.reset(token)
         update("compare")
         left, right = [json.loads((directory / (key + ".json")).read_text()) for key in models]
         results = {name: compare(left[name], right[name]) for name in CORPORA}
         if any(pair[key]["model"] != settings[key] for pair in results.values() for key in models):
             raise sw.Refused("model changed")
     finally:
-        sw.evaluation_owner.reset(token)
         try:
             atomic_record(directory / "progress.json", dict(stage="restore", original=original))
         finally:
-            restore(sw, settings)
+            llm_transition.restore(record)
     if (directory / "cancel").exists():
         raise Cancelled()
     current = sw.read_profile()
@@ -302,6 +274,7 @@ def main():
         import _mcs_path  # noqa: F401
         import llm_operation
         import llm_switch as sw
+        import llm_transition
     if args.action != "compare":
         try:
             with exclusive(sw, recovering=args.action == "recover"):
@@ -312,6 +285,11 @@ def main():
         except llm_operation.OperationRefused as refusal:
             if args.action in ("auto", "recover"):
                 atomic_record(args.directory / "refused.json", {"code": refusal.code})
+            refuse(refusal)
+        except llm_transition.TransitionRefused as refusal:
+            if not refusal.untouched:
+                sys.exit(str(refusal))
+            atomic_record(args.directory / "refused.json", {"code": refusal.code})
             refuse(refusal)
         except ChangedPreset:
             sys.exit(21)

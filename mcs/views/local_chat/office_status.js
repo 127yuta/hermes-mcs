@@ -295,12 +295,23 @@ async function loadModelPanel(panel, current) {
   const stages = {...names, compare: "集計中", restore: "開始時のモデルに復帰中"};
   const cohort = job.corpus === "extract_cases_safety_history.json" ? "安全履歴" : "通常";
   const progress = job.total ? "・" + cohort + " " + job.done + " / " + job.total + "件完了" : "";
-  // Why the last operation did not start. The two unfinished records have their own state in data.
+  // Why the last operation did not start, or why the way back did not finish. The two unfinished records have their own state in data.
   const reason = !running && {
     llm_operation_busy: "ローカルAIの比較・切替か、プログラムの更新・導入が進行中のため、始めませんでした。終わってからやり直してください。",
     llm_update_pending: "プログラムの更新か復元が終わっていないため、始めませんでした。Macの端末で mcs update status を実行して確認してください。",
     llm_ocr_running: "添付ファイルの読み取り中のため、始めませんでした。終わってからやり直してください。",
     llm_operation_unverifiable: "ほかの操作と重なっていないか確認できないため、始めませんでした。Macで ~/.mcs-llm-switch の所有者と更新の状態を確認してください。",
+    llm_requests_active: "AIサーバーが処理中です。終わってからやり直してください。",
+    llm_reload_pending: "AIサーバーの新しい起動設定がまだ反映されていません。Macの端末で ./install.sh を実行して反映してください。",
+    llm_memory_unobservable: "メモリの状態を読み取れないため、モデルを切り替えません。時間を置いてやり直してください。",
+    llm_entity_changed: "モデルのファイルか起動設定が、確認した時点から変わっています。元に戻すか、登録を確認してください。",
+    llm_entity_unverified: "モデルのファイルか起動設定を確認できません。保存先の接続とファイルを確認してください。",
+    llm_origin_changed: "元のモデルのファイルか起動設定が、開始時から変わっています。元に戻してから、もう一度復旧してください。",
+    llm_service_unmanaged: "管理していないAIサーバーか、ポート8080を使う別のプログラムがあります。確認して終了してください。",
+    llm_release_timeout: "前のモデルの終了かメモリの解放が、時間内に終わりませんでした。時間を置いて復旧してください。続くときは、Macを再起動してから復旧してください。",
+    llm_release_unverified: "前のモデルが終わったことを確認できません。時間を置いて、もう一度復旧してください。",
+    llm_start_failed: "モデルの起動を確認できません。時間を置いて、もう一度復旧してください。",
+    llm_record_invalid: "復旧の記録を読み書きできません。Macの空き容量と ~/.mcs-llm-switch の内容を確認してください。",
   }[job.reason] || "";
   const message = !running && data.recovery ? "元のモデルへの復帰を確認できません。通常のAI処理は保留中です。" + reason :
     !running && data.pending ? "切替中断。Qwenへの復旧を確認してください。" + reason :
@@ -317,6 +328,7 @@ async function loadModelPanel(panel, current) {
     running ? names[job.target] + " へ切替中" :
     job.state === "failed" ? "切替に失敗しました。起動状態と空き容量を確認してください。" :
     job.state === "stale" ? "切替先が変更されました。更新してモデルを確認し、もう一度操作してください。" :
+    job.state === "busy" && job.reason ? "操作を始めませんでした。「更新」を押して、状態を確認してからやり直してください。" :
     job.state === "busy" ? "処理中のため切替を見送りました。" : names[active] || "未確認・処理中";
   const note = el("p", message);
   note.setAttribute("role", "status");
