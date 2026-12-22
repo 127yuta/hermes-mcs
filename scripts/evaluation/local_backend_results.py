@@ -105,13 +105,14 @@ def _rates(records, name):
     return _spread(known, len(values) - len(known))["median"]
 
 
-def _counts(owed, records):
-    counts = {"planned": len(owed), "attempted": len(records)}
+def _counts(owed, records, lost):
+    """``lost``: attempts that ended and left no answer to judge. How they ended is unknown, so no rate has them."""
+    counts = {"planned": len(owed), "attempted": len(records) + len(lost), "lost": len(lost)}
     counts.update((status, sum(record["status"] == status for record in records))
                   for status in llm_runs.COUNTS if status != "not_run")
     counts["not_run"] = counts["planned"] - counts["attempted"]
-    return dict(counts, failure_rate=(counts["attempted"] - counts["completed"]) / counts["attempted"]
-                if records else missing("not_attempted"))
+    return dict(counts, failure_rate=(len(records) - counts["completed"]) / len(records)
+                if records else missing("no_answer" if lost else "not_attempted"))
 
 
 def _field_counts(case, attempt):
@@ -171,11 +172,12 @@ def _observed(row):
             "metrics_missing": [name for name in metrics.get("missing", ()) if token(name)]}
 
 
-def judge(suite, match, position, listed, row, parts):
+def judge(suite, match, position, listed, row, parts, lost=()):
     """One model's own part of the result, and what a comparison with another needs of each attempt.
 
     ``listed`` is its entry in the plan, ``row`` its ``candidate.json`` or None, ``parts`` its stored
-    conditions. The answers are not kept, so the caller can go through the models one at a time."""
+    conditions, ``lost`` the attempts (corpus, case, repetition) whose answers were never stored. The answers
+    are not kept, so the caller can go through the models one at a time."""
     recorded, problems, records, rows, scores = row or {}, [], {}, [], {}
     owed = {(item["corpus"], item["case_id"], item["repetition"]): item for item in absolute.plan(suite)}
     calls = conforming = 0
@@ -218,9 +220,10 @@ def judge(suite, match, position, listed, row, parts):
     formats = {token(record["measure"]["format"]) for record in found} - {None}
     public.update(
         status=status, status_reasons=[reason for reason in recorded.get("reasons", ()) if token(reason)],
-        formats=sorted(formats), counts=_counts(owed, found),
+        formats=sorted(formats), counts=_counts(owed, found, lost),
         corpora={corpus: dict(_counts([key for key in owed if key[0] == corpus],
-                                      [record for key, record in records.items() if key[0] == corpus]),
+                                      [record for key, record in records.items() if key[0] == corpus],
+                                      [key for key in lost if key[0] == corpus]),
                               fields=_fields(scores.get(corpus, [])))
                  for corpus in dict.fromkeys(key[0] for key in owed)},
         times={"all": _times(found),
@@ -229,7 +232,9 @@ def judge(suite, match, position, listed, row, parts):
         speed={name: _rates(found, name) for name in ("prompt", "generation")},
         json={"calls": calls, "conforming": conforming, "rate": ratio(conforming, calls)},
         critical=len(report["critical"]) if report else missing("not_judged"),
-        codes={code: count for code, count in report["counts"]["codes"].items() if token(code)} if report else {},
+        # The scorer takes a lost attempt for one that was not run; ``counts`` tells them apart.
+        codes={code: count for code, count in report["counts"]["codes"].items()
+               if token(code) and code != "not_run"} if report else {},
         reasons=list(dict.fromkeys(problems)), controls=[],
         tasks={name: _task(report, name) if report else {"state": "ineligible", "reasons": [], "difference": None}
                for name in absolute.TASKS},

@@ -300,13 +300,13 @@ def observed():
 # ---- the run ----
 
 def match():
-    """What the older comparison of two requires to be equal (``MATCH``), beyond the cases themselves. It is
-    stored with every condition, so that a later version does not judge it as its own."""
+    """What the older comparison of two requires to be equal (``MATCH``), beyond the cases themselves, and
+    the length an answer may have. It is stored with every condition, so that a later version does not judge it as its own."""
     return {"prompt_sha256": hashlib.sha256((extract_llm._PROMPT_HEAD + extract_llm._CTX_HEAD).encode()).hexdigest(),
             "generations": {"llm_extract": extract_llm.EXTRACT_VERSION,
                             "patient_context": extract_llm.PATIENT_CONTEXT_VERSION},
             "chunk_plan_version": clinical_chunking.PLAN_VERSION, "requested_chunk_size": extract_llm._CHUNK_SIZE,
-            "patient_state_mode": "off"}
+            "max_tokens": extract_llm.MAX_TOKENS, "patient_state_mode": "off"}
 
 
 class Series:

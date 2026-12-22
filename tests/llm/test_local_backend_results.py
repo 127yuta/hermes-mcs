@@ -18,7 +18,7 @@ import llm_switch as sw
 import llm_transition as moves
 import local_results_testkit as kit
 import local_run_testkit as runs
-from fake_launchd import FakeMac
+from fake_launchd import FakeMac, Killed
 from local_results_testkit import Model, at, conclude, results
 
 SPEC = importlib.util.spec_from_file_location(
@@ -233,7 +233,7 @@ def test_a_known_series_has_the_nearest_rank_and_its_denominators():
     report = conclude(Model("a", change=timed), Model("b"))
     row = report["models"][0]
     assert row["times"]["all"] == {"n": 70, "unmeasured": 0, "median": 35, "p95": 67}
-    assert row["counts"] == {"planned": 75, "attempted": 75, "completed": 70, "failed": 5, "truncated": 0,
+    assert row["counts"] == {"planned": 75, "attempted": 75, "lost": 0, "completed": 70, "failed": 5, "truncated": 0,
                              "unsupported": 0, "not_run": 0, "failure_rate": 5 / 75}
     values = [float(number) for number in range(1, 71)]
     assert extract_bench._duration_percentiles(values) == {"p50_s": 35, "p95_s": 67}
@@ -511,6 +511,25 @@ def test_the_history_has_a_run_once_and_the_older_files_stay_as_they_are(mac, co
     assert llm_monitor.comparisons()[0]["run"] == run
 
 
+@pytest.mark.parametrize("change, reason", [
+    (lambda mac, patch: None, None),
+    (lambda mac, patch: setattr(mac, "hardware", ["Mac99,2", "Imaginary M8", "8", "1024"]), llm_runs.OUTDATED["machine_changed"]),
+    (lambda mac, patch: (mac.models / "a.strata").write_text("other weights"), llm_runs.OUTDATED["model_changed"]),
+    (lambda mac, patch: patch.setitem(results.RULES, "equal_margin", .1), llm_runs.OUTDATED["scoring_changed"]),
+    (lambda mac, patch: mac.crash(), "現行のモデルを確認できません"),
+    (lambda mac, patch: (mac.root / "profile.json").write_text("{broken"), "いまのモデルの構成を確認できません")])
+def test_an_earlier_recommendation_is_not_shown_for_another_configuration(mac, command, monkeypatch, change, reason):
+    run = runs.planned(mac, "Q", "a")
+    assert command(run)[0] == 0
+    path = mac.root / "runs" / run / "result.json"
+    kept = path.read_bytes()
+    change(mac, monkeypatch)
+    code, shown = command("--publish", run)
+    assert code == 0 and path.read_bytes() == kept
+    assert ("情報抽出: " in shown, "要再評価: " in shown) == (reason is None, reason is not None)
+    assert reason is None or f"- {reason}\n" in shown
+
+
 def test_the_history_of_another_tenant_is_not_written(mac, command):
     monitored(mac, tenant_home=str(mac.home / "other"))
     run = runs.planned(mac, "Q", "a")
@@ -562,7 +581,7 @@ def test_a_full_disk_keeps_the_answers_for_another_try_and_the_last_result(mac, 
     assert not (mac.root / "runs" / second / ".atomic.cut.tmp").exists()
 
 
-@pytest.mark.parametrize("changed", ["prompt", "scorer"])
+@pytest.mark.parametrize("changed", ["prompt", "max_tokens", "scorer"])
 def test_answers_of_an_earlier_scoring_are_kept_and_not_published(mac, engine, command, monkeypatch, changed):
     monitored(mac)
     first = runs.planned(mac, "Q", "a")
@@ -573,6 +592,8 @@ def test_answers_of_an_earlier_scoring_are_kept_and_not_published(mac, engine, c
     with monkeypatch.context() as updated:
         if changed == "prompt":
             updated.setattr(runs.runner, "match", lambda: dict(match, prompt_sha256="another"))
+        elif changed == "max_tokens":
+            updated.setattr(runs.runner.extract_llm, "MAX_TOKENS", runs.runner.extract_llm.MAX_TOKENS + 1)
         else:
             other = replace(suite, fingerprint=dict(suite.fingerprint, scorer_sha256="another"))
             updated.setattr(kit.absolute, "load_suite", lambda: other)
@@ -628,6 +649,35 @@ def test_a_stopped_run_leaves_a_diagnosis_beside_the_last_result(mac, engine, co
     assert not (mac.root / "runs" / second / "results").exists()
     assert [row[1] for row in history(mac)] == [first]
     assert [report["kind"] for report in llm_runs.reports()] == ["diagnosis", "result"]
+
+
+def test_attempts_whose_answers_were_lost_are_not_told_as_not_run(mac, engine, command):
+    """Killed during the second case of the candidate, before its answers were stored."""
+    run = runs.planned(mac, "Q", "a")
+
+    def kill(*_args):
+        raise Killed
+
+    with pytest.MonkeyPatch.context() as dead:
+        def before(_count):
+            state = llm_runs.read_state(run)
+            if state["position"] == 1 and state["condition_done"] == 1:
+                dead.setattr(llm_runs, "_write", kill)          # nothing after this reaches the disk
+                kill()
+        engine.before = before
+        with pytest.raises(Killed):
+            runs.runner.run(run, suite=kit.absolute.load_suite())
+    assert llm_runs.status(run)["interrupted"] and llm_runs.read_result(run, 1, "short") is None
+    engine.before = lambda count: None
+    moves.recover()
+    assert command("--publish", run)[0] == 0
+    report = llm_runs.read_report(run)
+    first, second = report["models"]
+    assert (report["kind"], first["counts"]["completed"], first["counts"]["lost"]) == ("diagnosis", 3, 0)
+    for counts in (second["counts"], *second["corpora"].values()):
+        assert [counts[name] for name in ("planned", "attempted", "lost", "completed", "not_run")] == [3, 1, 1, 0, 2]
+        assert counts["failure_rate"] == {"missing": "no_answer"}
+    assert "not_run" not in second["codes"]
 
 
 def test_nothing_is_published_before_the_original_model_is_back(mac, engine, command):
