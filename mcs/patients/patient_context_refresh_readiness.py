@@ -200,8 +200,8 @@ def _summary_quality_hold(db, pid, cfg, progress, snapshot, scans):
 def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None):
     """The patient's analysis state on one snapshot.
 
-    ``sources`` puts every source in one bucket; one waiting on its audit is ``pending`` there
-    whatever the audit answered. ``quality`` names beside it the audits (``held``, ``failed``: source
+    ``sources`` puts every source in one bucket; one whose audit failed is ``pending`` there, for
+    the audit is still due (a held one is ``held``). ``quality`` names beside it the audits (``held``, ``failed``: source
     counts) and the overview check (``summary``) whose verdict holds the worker back now."""
     sources = snapshot["sources"]
     scans = patient_context_refresh_sources._scans_from_read(db, pid, sources, snapshot["route"], cfg, read_proof)

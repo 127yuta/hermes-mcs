@@ -188,7 +188,8 @@ def _record_lines(db, project_id, ev, upcoming, now) -> list[str]:
         lines.append("直近の作成より後に取り込んだ投稿があります")
     # Waiting: the limits allow an overview now, posts or analysis are not reflected yet, and nothing is
     # held or failed — a hold stays until its input, code or model changes or a person rechecks it, so
-    # the turn alone would not move it (the analysis lines already name the hold). A patient paused by
+    # the turn alone would not move it (the analysis lines name a hold or a failure, but count a source
+    # whose quality check failed as not analysed yet). A patient paused by
     # ``control pause`` is not selected until ``resume`` (``mcs_queries.paused``, which fails closed).
     if (upcoming is not None and upcoming["state"] == "open" and (newer or analysis_incomplete(ev))
             and not _held_or_failed(ev) and not _paused(db, project_id)):
