@@ -5,6 +5,7 @@ import ast
 import json
 import time
 from pathlib import Path
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -392,3 +393,31 @@ def test_production_has_one_open_epoch_caller():
                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                and node.func.attr == "open_epoch"]
     assert callers == ["mcs/llm/admission/llm_admission_opener.py"]
+
+
+def test_a_send_stalled_between_clock_and_marker_holds_the_reopening_check(server, monkeypatch):
+    """A time read before the check began must not land after the check read the marker."""
+    _open(server)
+    state_dir = local_llm.admission_state_dir()
+    clock, sampled, written = time.time_ns, Event(), Event()
+    stamps, seen = [], []
+
+    def stalled_clock():
+        stamps.append(clock())
+        sampled.set()
+        assert written.wait(10)
+        return stamps[0]
+
+    monkeypatch.setattr(adm.time, "time_ns", stalled_clock)
+    sender = Thread(target=adm.note_direct_send, args=(state_dir,))
+    watch = Thread(target=lambda: local_llm._broker(server.path).open_epoch(
+        lambda: seen.append(adm._direct_sent_at(state_dir)) or False))
+    sender.start()
+    assert sampled.wait(10)
+    watch.start()
+    watch.join(0.2)
+    assert watch.is_alive() and not seen          # the check waits for the write
+    written.set()
+    sender.join(10)
+    watch.join(10)
+    assert seen == [pytest.approx(stamps[0] / 1e9)]

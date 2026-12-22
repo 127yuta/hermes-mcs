@@ -233,15 +233,31 @@ DIRECT_SEND_MARKER = "llm_direct_send.marker"     # mtime = last send without a 
 ACTIVE_STORE_RECORD = "llm_admission_store.json"  # the one store in use, and since when
 
 
-def note_direct_send(state_dir: str) -> None:
-    """Record that a request without a permit is about to reach the backend."""
-    fd = os.open(os.path.join(state_dir, DIRECT_SEND_MARKER),
-                 os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+@contextmanager
+def _send_record_lock(state_dir: str, *, exclusive: bool):
+    """Order a sender's "read the clock, write the marker" against the start of a
+    reopening check: a write the check cannot see is then later than its start.
+    Yields the marker's descriptor, or None when a reader finds no marker."""
     try:
-        now = time.time_ns()
-        os.utime(fd, ns=(now, now))
+        fd = os.open(os.path.join(state_dir, DIRECT_SEND_MARKER),
+                     (os.O_CREAT | os.O_WRONLY if exclusive else os.O_RDONLY) | os.O_NOFOLLOW, 0o600)
+    except FileNotFoundError:
+        if exclusive:
+            raise
+        yield None
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield fd
     finally:
         os.close(fd)
+
+
+def note_direct_send(state_dir: str) -> None:
+    """Record that a request without a permit is about to reach the backend."""
+    with _send_record_lock(state_dir, exclusive=True) as fd:
+        now = time.time_ns()
+        os.utime(fd, ns=(now, now))
 
 
 def _place_marker(state_dir: str) -> None:
@@ -543,7 +559,11 @@ class Broker:
         with self._write_tx():
             epoch = self._meta()["epoch"]
         # A direct send during the verification is later than this.
-        opened_at = time.time()
+        if self.state_dir is None:
+            opened_at = time.time()
+        else:
+            with _send_record_lock(self.state_dir, exclusive=False):
+                opened_at = time.time()
         if not callable(verify_empty) or not verify_empty():
             return False
         with self._write_tx():
