@@ -122,6 +122,8 @@ python3 scripts/development/release_notes.py export --version X.Y.Z \
 
 `build`はCHANGELOGとREADMEの対象版とリンクを更新し、入力記録を`changes/archive/<version>/`へ移す。
 `update_readme.py`が更新するのはREADMEだけで、`docs/development/DEVELOPMENT.md`の生成表はmainへの合流後に`main-sync`が更新する。tagは、その更新commitが入ったmainに付ける。
+配布するソースの変更がすべて入ったら、最後に配布元の一覧（`deployment/sdc-release-owner.json`）を`python3 mcs/ops/release_owner_source.py --write`で作り直してcommitする。
+続けて`--check`が成功することを確かめる。作り直した後にソースを変えた場合や、mainを取り込んでソースが変わった場合は、もう一度作り直す。一致しないままtagを付けると、公開前の照合で止まる。
 既存versionの上書き、空の変更記録、手書きUnreleased、形式不正では停止する。
 生成後にソースと説明を照合する。CIは文章の事実性まで保証しない。
 毎回、README本文の機能・画面例・導入・安全・導線を見直し、確認内容と根拠を

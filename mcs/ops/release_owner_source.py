@@ -58,6 +58,16 @@ def canonical(value):
     return raw
 
 
+def rendered(value):
+    """Lay the manifest out one source per line so Git can merge changes to different sources.
+
+    Only the file layout differs: digest() always hashes canonical().
+    """
+    header = dict(value)
+    rows = [canonical(row).decode('ascii') for row in header.pop('files')]
+    return '{"files":[\n' + ',\n'.join(rows) + '\n],' + canonical(header).decode('ascii')[1:] + '\n'
+
+
 def validate_manifest(value):
     def pairs(items):
         out = {}
@@ -304,7 +314,7 @@ def main(arguments=None):
             sys.path.insert(0, str(repository / 'mcs'))
             import _mcs_path  # noqa: F401 - native flat import roots
             from safe_io import atomic_write
-            atomic_write(str(repository / MANIFEST_PATH), lambda stream: stream.write(canonical(value).decode('ascii') + '\n'), mode=0o644)
+            atomic_write(str(repository / MANIFEST_PATH), lambda stream: stream.write(rendered(value)), mode=0o644)
         else:
             raw, _ = _read(repository, MANIFEST_PATH, deadline)
             value = validate_manifest(raw)
