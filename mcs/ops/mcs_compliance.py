@@ -182,11 +182,11 @@ def verify_outputs(root, *, checkpoint=None):
         return nothing("no_homecare_ledger")
     db = homecare_store.connect_readonly(path)
     try:
+        db.execute("BEGIN")  # one snapshot for the schema and both tables while the resident keeps writing
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='output_event_chain'").fetchone():
             if db.execute("SELECT 1 FROM schema_migrations WHERE module='core' AND number=56").fetchone():
                 return {"ok": False, "records": 0, "problem": "chain_table_missing"}
             return nothing("not_migrated")
-        db.execute("BEGIN")  # one snapshot for both tables while the resident keeps writing
         return homecare_output_chain.verify(db, checkpoint=checkpoint)
     finally:
         db.close()

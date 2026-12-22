@@ -91,3 +91,14 @@ def test_command_reads_the_ledger_under_the_root(db, tmp_path, monkeypatch, caps
 def test_a_site_without_the_ledger_has_nothing_to_check(tmp_path):
     assert mcs_compliance.verify_outputs(tmp_path) == {"ok": True, "records": 0, "state": "no_homecare_ledger"}
     assert not mcs_compliance.verify_outputs(tmp_path, checkpoint=(1, "a" * 64))["ok"]
+
+
+def test_command_reports_a_removed_chain_and_a_binary_value_and_rejects_a_bad_checkpoint(db, tmp_path, monkeypatch, capsys):
+    _record(db)
+    monkeypatch.setattr(mcs_compliance.mcs_util, "HOME", str(tmp_path))
+    assert mcs_compliance.main(["output-log", "verify", "--checkpoint", "1:" + "z" * 64]) != 0
+    assert "checkpoint_invalid" in capsys.readouterr().out
+    _edit(db, "output_events", "UPDATE output_events SET scope_json=x'00ff'")
+    assert chain.verify(db)["problem"] == "record_changed"
+    db.execute("DROP TABLE output_event_chain")
+    assert mcs_compliance.verify_outputs(tmp_path)["problem"] == "chain_table_missing"
