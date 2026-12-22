@@ -9,7 +9,6 @@ The answers carry registered names, identifiers, codes and numbers: no path, com
 from contextlib import suppress
 import hashlib
 import os
-from pathlib import Path
 import re
 import sqlite3
 import subprocess
@@ -109,23 +108,18 @@ def _mine(run):
     """The plan of a run of this office, or None."""
     with suppress(sw.Refused):
         plan = llm_runs.read_plan(run)
-        home = plan.get("tenant_home")
-        if isinstance(home, str) and Path(home).resolve() == Path(mcs_util.HOME).resolve():
+        if llm_runs.belongs_here(plan):
             return plan
     return None
 
 
 def _runs():
     """The plans and states of this office's runs that began, or that were refused at the start."""
-    names = []
-    with suppress(OSError), os.scandir(sw.ROOT / "runs") as entries:
-        names = [entry.name for entry in entries if entry.is_dir(follow_symlinks=False)]
-    for name in names:
+    for plan in llm_runs.plans():
         with suppress(sw.Refused, OSError):
-            if (plan := _mine(name)) is not None:
-                state = llm_runs.status(name)
-                if state["phase"] != "planned" or state["code"] or state["alive"] or _CHILD.get("run") == name:
-                    yield plan, state
+            state = llm_runs.status(plan["run"])
+            if state["phase"] != "planned" or state["code"] or state["alive"] or _CHILD.get("run") == plan["run"]:
+                yield plan, state
 
 
 def _starting(run):

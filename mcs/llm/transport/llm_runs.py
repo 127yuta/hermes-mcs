@@ -128,7 +128,10 @@ class RunRefused(sw.Refused):
 def folder(run):
     if not isinstance(run, str) or not _RUN.fullmatch(run):
         raise RunRefused("llm_run_invalid")
-    return sw.ROOT / "runs" / run
+    place = sw.ROOT / "runs" / run
+    if place.parent.is_symlink() or place.is_symlink():
+        raise RunRefused("llm_run_invalid")
+    return place
 
 
 def _write(path, data):
@@ -143,7 +146,7 @@ def _read(path):
         data = mcs_util.strict_json(raw.decode()) if len(raw) <= LIMIT else None
     except (OSError, ValueError, RecursionError):
         raise RunRefused("llm_run_invalid") from None
-    if not isinstance(data, dict) or data.get("version") != VERSION:
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != VERSION:
         raise RunRefused("llm_run_invalid")
     return data
 
@@ -182,8 +185,13 @@ def create(plan, selection):
 
 def read_plan(run):
     data = _read(folder(run) / "plan.json")
+    plan = data.get("plan")
     if (data.get("run") != run or not isinstance(data.get("plan_id"), str)
-            or not isinstance(data.get("selection"), list)):
+            or not isinstance(data.get("selection"), list) or not all(isinstance(key, str) for key in data["selection"])
+            or not isinstance(plan, dict) or plan.get("plan") != data["plan_id"]
+            or not isinstance(plan.get("order"), list) or len(plan["order"]) < 2
+            or not all(isinstance(item, dict) and isinstance(item.get("candidate"), str) for item in plan["order"])
+            or not isinstance(plan.get("excluded"), list)):
         raise RunRefused("llm_run_invalid")
     return data
 
@@ -194,7 +202,12 @@ def write_state(run, state):
 
 def read_state(run):
     data = _read(folder(run) / "state.json")
-    if data.get("run") != run or data.get("phase") not in PHASES:
+    if (data.get("run") != run or data.get("phase") not in PHASES or type(data.get("updated")) is not int
+            or not {"code", "outcome", "restored", "position", "condition", "condition_done"} <= data.keys()
+            or data["outcome"] not in (None, *OUTCOMES) or data["condition"] not in (None, *CONDITIONS)
+            or data["code"] is not None and not isinstance(data["code"], str)
+            or data["restored"] is not None and type(data["restored"]) is not bool
+            or type(data["condition_done"]) is not int or data["condition_done"] < 0):
         raise RunRefused("llm_run_invalid")
     return data
 
@@ -246,7 +259,8 @@ def status(run):
     ``code`` and ``restored``, which are about the measurement and the way back."""
     running, state = alive(run), read_state(run)    # in this order: a run that ends in between has written its state
     record = _recovery(run)
-    return dict({"history": None, "publish_code": None}, **state, published=_published(folder(run)), alive=running, cancel_requested=cancelled(run), transition=record,
+    return dict({"history": None, "publish_code": None, **state}, published=_published(folder(run)), alive=running,
+                cancel_requested=cancelled(run), transition=record,
                 interrupted=not running and state["phase"] not in ("planned", "finished"),
                 recovery_required=not running and record is not None)
 
@@ -267,7 +281,10 @@ def _result_path(run, position, name):
     if (type(position) is not int or not 0 <= position <= llm_candidates.LIMIT + 2
             or not isinstance(name, str) or not _RESULT.fullmatch(name)):
         raise ValueError("llm_run_invalid")
-    return folder(run) / "results" / str(position) / (name + ".json")
+    place = folder(run) / "results" / str(position)
+    if place.parent.is_symlink() or place.is_symlink():
+        raise ValueError("llm_run_invalid")
+    return place / (name + ".json")
 
 
 def write_result(run, position, name, data):
@@ -335,9 +352,9 @@ def publish(run, report):
 def reports():
     """This tenant's reports, newest first. One that cannot be read is left out."""
     found = []
-    for run in _names():
+    for plan in plans():
         with suppress(RunRefused):
-            if _own(read_plan(run)) and (report := read_report(run)):
+            if report := read_report(plan["run"]):
                 found.append(report)
     return sorted(found, key=lambda report: (report["recorded"], report["run"]), reverse=True)
 
@@ -419,15 +436,29 @@ def outdated(report, inventory, scoring, here):
 
 def _names():
     """The runs on disk. A link is not one."""
+    if (sw.ROOT / "runs").is_symlink():
+        return []
     with suppress(OSError):
         return [entry.name for entry in os.scandir(sw.ROOT / "runs")
                 if _RUN.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False)]
     return []
 
 
-def _own(plan):
+def belongs_here(plan):
+    """Only a readable, absolute tenant path can identify this office."""
     home = plan.get("tenant_home")
-    return isinstance(home, str) and Path(home).resolve() == Path(mcs_util.HOME).resolve()
+    with suppress(OSError, RuntimeError, ValueError):
+        return isinstance(home, str) and Path(home).is_absolute() and Path(home).resolve() == Path(mcs_util.HOME).resolve()
+    return False
+
+
+def plans():
+    """Yield only the plans known to belong to this office."""
+    for run in _names():
+        with suppress(OSError, RunRefused):
+            plan = read_plan(run)
+            if belongs_here(plan):
+                yield plan
 
 
 def drop_answers(run):
@@ -450,13 +481,12 @@ def tidy(keep):
     if os.path.lexists(sw.ROOT / "restore.json"):
         return
     now, groups = time.time(), {True: [], False: []}
-    for run in _names():
-        place = folder(run)
+    for plan in plans():
         # An unrecognised folder or an unreadable plan proves no ownership. Neither counts against this
         # tenant's limit. A damaged report is not evidence that its answers can be discarded either.
         with suppress(OSError, RunRefused):
-            if not _own(read_plan(run)):
-                continue
+            run = plan["run"]
+            place = folder(run)
             report = read_report(run)
             kind = report["kind"] if report else None
             path = place / REPORTS[kind] if kind else place
@@ -464,7 +494,7 @@ def tidy(keep):
     kept = {keep, next((report["run"] for report in reports() if report["kind"] == "result"), None)}
     for published, days in ((True, KEEP_DAYS), (False, UNPUBLISHED_DAYS)):
         for index, (at, run) in enumerate(sorted(groups[published], reverse=True)):
-            with suppress(OSError, sw.SwitchBusy):
+            with suppress(OSError, sw.SwitchBusy, RunRefused):
                 if run in kept or index < KEEP and at >= now - days * DAY:
                     if published and run != keep and (folder(run) / "results").is_dir():
                         with sw.guard(folder(run) / "lock"):

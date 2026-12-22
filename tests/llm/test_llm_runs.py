@@ -68,6 +68,23 @@ def test_the_lock_tells_whether_it_runs(run):
     assert not llm_runs.alive(run)
 
 
+def test_a_link_cannot_relocate_the_run_or_its_answers(mac, run, tmp_path):
+    folder = llm_runs.folder(run)
+    other = tmp_path / "elsewhere"
+    (folder / "results").rename(other)
+    (folder / "results").symlink_to(other, target_is_directory=True)
+    with pytest.raises(ValueError):
+        llm_runs.write_result(run, 0, "short", {"attempts": []})
+    assert refused(llm_runs.read_result, run, 0, "short") == "llm_run_invalid"
+    assert not list(other.iterdir())
+    runs = mac.root / "runs"
+    runs.rename(tmp_path / "moved")
+    runs.symlink_to(tmp_path / "moved", target_is_directory=True)
+    assert refused(llm_runs.cancel, run) == "llm_run_invalid"
+    llm_runs.tidy(None)
+    assert (folder / "plan.json").exists() and not (folder / "cancel").exists()
+
+
 def test_a_stop_can_be_asked_for_twice_and_from_elsewhere(run):
     assert not llm_runs.cancelled(run)
     llm_runs.cancel(run)

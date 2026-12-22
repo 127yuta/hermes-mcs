@@ -324,6 +324,21 @@ def now_state(mac):
     return get(mac)[1]["state"]
 
 
+@pytest.mark.parametrize("filename, change", [
+    ("plan.json", {"tenant_home": "/synthetic/\0"}), ("plan.json", {"plan": {}}),
+    ("state.json", {"updated": None}), ("state.json", {"code": ["broken"]}),
+])
+def test_an_unreadable_run_does_not_hide_the_other_runs(mac, filename, change):
+    previous = publish(mac)
+    run = planned_beside(mac)
+    finish(run)
+    path = llm_runs.folder(run) / filename
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), **change)))
+    status, now = get(mac)
+    assert status == 200 and now["run"]["run"] == previous["run"] == now["result"]["run"]
+    assert [row["run"] for row in llm_runs.reports()] == [previous["run"]]
+
+
 @pytest.mark.parametrize(("code", "text", "shown"), [
     (22, "測らない候補: c-1 (same_entity)\nllm_ocr_running: 合成\n", "llm_ocr_running"),
     (22, "plan_changed\n", "plan_changed"),
