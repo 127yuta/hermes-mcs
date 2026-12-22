@@ -289,20 +289,39 @@ def _read(path=None):
         return None
 
 
+def _recorded_entity(row, label, strata_plist):
+    """The recorded launch method, slot and job path must describe the same job."""
+    item = row.item
+    if item.launch == llm_candidates.LAUNCH_STRATA:
+        slot, path = "inkling", strata_plist
+    elif item.launch == llm_candidates.LAUNCH_LLAMA:
+        slot, path = "qwen", _original(label)
+    else:
+        return False
+    return (row.label == label and item.slot == slot and row.plist == str(path)
+            and isinstance(item.files, list) and item.files
+            and all(isinstance(part, list) and len(part) == 3 and isinstance(part[1], str) for part in item.files)
+            and isinstance(item.stamps, list) and len(item.stamps) == len(item.files)
+            and all(isinstance(stamp, list) and len(stamp) == 4 for stamp in item.stamps))
+
+
 def _parse(text):
     """The checked record of this or an earlier version. It names files to load, so nothing is assumed."""
     try:
-        record = json.loads(text or "")
+        record = mcs_util.strict_json(text or "")
         if set(record) == {"original", "model"}:
             return _legacy(record)
         run, origin = record["run"], _entity(record, ORIGIN)
         entities = [_entity(record, index) for index in range(len(record["entities"]))]
         group, start = record["group"], record["unnoted"]
-        if (record["version"] != VERSION or not _RUN.fullmatch(run) or record["label"] not in sw.LABELS
-                or not isinstance(record["phase"], str)
-                or origin.plist not in (str(_original(record["label"])), str(sw.ROOT / "inkling.plist"))
-                or any(row.label != record["label"] for row in (origin, *entities))
-                or any(row.plist not in (str(_original(row.label)), str(sw.ROOT / "runs" / run / f"{index}.plist"))
+        phase, label = record["phase"], record["label"]
+        if (record["version"] != VERSION or not _RUN.fullmatch(run) or label not in sw.LABELS
+                or phase not in ("reserved", "measuring", "stopping", "releasing", "starting", "verifying", "restoring")
+                or phase == "reserved" and (record["current"] != ORIGIN or record["next"] is not None
+                                             or record["before_stop"] is not None or start is not None)
+                or record["origin"]["slot"] != origin.item.slot
+                or not _recorded_entity(origin, label, sw.ROOT / "inkling.plist")
+                or any(not _recorded_entity(row, label, sw.ROOT / "runs" / run / f"{index}.plist")
                        for index, row in enumerate(entities))
                 or group is not None and not (type(group["pgid"]) is int and group["pgid"] > 1
                                               and type(group["started"]) is int)

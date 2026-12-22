@@ -673,7 +673,9 @@ def test_recovery_needs_neither_the_profile_nor_the_permission(mac):
 
 # ---- the record ----
 
-@pytest.mark.parametrize("change", ["text", "version", "label", "plist", "group", "missing", "link"])
+@pytest.mark.parametrize("change", [
+    "text", "version", "label", "plist", "group", "missing", "link", "wrong_slot", "wrong_job", "files", "phase",
+])
 def test_a_damaged_record_loads_nothing(mac, change):
     begin(mac, "Q", "b")
     path, record = mac.root / "restore.json", mac.record()
@@ -687,6 +689,14 @@ def test_a_damaged_record_loads_nothing(mac, change):
         record["group"] = {"pgid": -1, "started": 1}
     elif change == "missing":
         del record["origin"]
+    elif change == "wrong_slot":
+        record["origin"]["slot"] = "inkling"
+    elif change == "wrong_job":
+        record["origin"]["entity"]["plist"] = str(mac.root / "inkling.plist")
+    elif change == "files":
+        record["origin"]["entity"]["item"]["files"][0] = []
+    elif change == "phase":
+        record["phase"] = "unknown"
     path.unlink()
     if change == "link":
         path.symlink_to(mac.home / "gone")
@@ -696,6 +706,15 @@ def test_a_damaged_record_loads_nothing(mac, change):
     assert mac.events == []
     moves.recover(**HUMAN)                      # the way out that does not need the record
     assert not os.path.lexists(path) and mac.loaded == sw.verified_backend() == "Q" and mac.events == []
+
+
+def test_a_record_that_says_no_stop_despite_a_switch_does_not_clear_the_hold(mac):
+    moves.advance(begin(mac, "a", "b"), 0)
+    record = mac.record()
+    record["phase"] = "reserved"
+    (mac.root / "restore.json").write_text(json.dumps(record))
+    assert reason(moves.recover) == "llm_record_invalid"
+    assert mac.loaded == "b" and held(mac)
 
 
 def test_an_earlier_version_cannot_act_on_the_record(mac):
