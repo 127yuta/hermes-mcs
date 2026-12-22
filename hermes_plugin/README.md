@@ -194,7 +194,10 @@ Discord利用時はこのCLIのactor自己申告ではなく、上記native plat
 `project_id` を持たず、`project_ids` による project 制限は**かからない**。承認できるのは、
 `allowed_user_ids` と `allowed_chat_ids` に含まれ、さらに Mac の端末で
 `mcs update developers add --chat <ID>` を使って登録した開発者だけ。未登録の人には
-`developer_not_registered` と、登録に使う本人のIDを返す。confirm は他の control と同じ preview → 同一 payload/origin/hash の手順。
+`developer_not_registered` と、登録に使う本人のIDを返す。
+設定を読めず登録を確認できないときは `developer_unverified` を返す。設定が読めるようになってから、もう一度操作する。
+confirm は他の control と同じ preview → 同一 payload/origin/hash の手順。
+送信済みの依頼を取り込むときに設定が読めなければ、受付票を作らず、次の取込みで登録を確認し直す。
 `restore_approve` は喪失レポート（`report_id`）とbackupの sha256/schema に束縛され、
 別の承認では代用できない。適用・巻戻し・DB置換の実行と結果は runner 側の receipt と
 運用通知で確認する。
