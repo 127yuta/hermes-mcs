@@ -277,12 +277,12 @@ def test_actual_times_sent_for_a_visit_that_is_not_done_are_refused(db):
 
 # 巡回の一括実施・取消と、一括変更の取消は従来どおり通る
 
-def _round(db, actor, count=2):
-    facility = _write(db, "facility.create", {"values": {"name": "見本ホーム"}}, actor)["record"]["facility_id"]
+def _round(db, actor, count=2, name="見本ホーム"):
+    facility = _write(db, "facility.create", {"values": {"name": name}}, actor)["record"]["facility_id"]
     unit = _write(db, "facility-unit.create", {"values": {"facility_id": facility, "name": "北棟"}},
                   actor)["record"]["unit_id"]
     for n in range(1, count + 1):
-        patient = _patient(db, actor, f"合成 入居{n}")
+        patient = _patient(db, actor, f"合成 {name}の入居{n}")
         _write(db, "residency.start", {"values": {"patient_id": patient, "facility_id": facility, "unit_id": unit,
                                                   "started_on": "2026-01-01", "round_order": n}}, actor)
     return _write(db, "round.create", {"values": {"facility_id": facility, "unit_id": unit, "round_date": DAY,
@@ -303,6 +303,119 @@ def test_completing_a_round_leaves_the_actual_times_for_each_visit_to_fill_in_la
     filled = visits.update(db, REGISTRY, first["visit_id"], {"actual_start_time": "10:02", "actual_end_time": "10:20"},
                            expected_version=first["version"], actor=actor)
     assert _actual(filled) == ("10:02", "10:20", 0) and filled["round_id"] == made["round_id"]
+
+
+def _children(db, made):
+    return [dict(row) for row in db.execute("SELECT * FROM visits WHERE round_id=? ORDER BY visit_id",
+                                            (made["round_id"],))]
+
+
+def _complete(db, made, actor, actuals, op="round.complete"):
+    return _write(db, op, {"id": made["round_id"], "expected_version": made["version"], "actuals": actuals}, actor)
+
+
+def _refused_untouched(db, made, actor, actuals, *, op="round.complete"):
+    """Send ``actuals``, expect a field refusal that leaves the round, its visits and the audit as they were."""
+    def state():
+        return (_children(db, made), tuple(db.execute("SELECT * FROM visit_rounds WHERE round_id=?",
+                                                      (made["round_id"],)).fetchone()),
+                db.execute("SELECT count(*) FROM audit_events").fetchone()[0])
+
+    before = state()
+    with pytest.raises(records.InvalidFields) as raised:
+        _complete(db, made, actor, actuals, op)
+    assert state() == before
+    return raised.value.fields
+
+
+def test_completing_a_round_records_the_actual_times_given_for_some_residents(db):
+    actor = _staff(db)
+    made = _round(db, actor, count=4)
+    ids = [row["visit_id"] for row in _children(db, made)]
+    done = _complete(db, made, actor, [
+        {"visit_id": ids[2], "actual_start_time": "23:40", "actual_end_time": "00:25", "actual_end_next_day": 1},
+        {"visit_id": ids[0], "actual_start_time": "10:02", "actual_end_time": "10:20", "actual_end_next_day": 0},
+        {"visit_id": ids[3], "actual_start_time": "10:40", "actual_end_time": None, "actual_end_next_day": None},
+    ])["record"]
+    assert done["status"] == "done"
+    children = _children(db, made)
+    assert [row["status"] for row in children] == ["done"] * 4
+    assert [_actual(row) for row in children] == [
+        ("10:02", "10:20", 0), (None, None, None), ("23:40", "00:25", 1), ("10:40", None, None)]
+    assert {(row["start_time"], row["visit_date"]) for row in children} == {("10:00", DAY)}  # the plan stays
+
+
+@pytest.mark.parametrize("actuals", [None, []])
+def test_a_round_completed_without_actual_times_records_none(db, actuals):
+    actor = _staff(db)
+    made = _round(db, actor)
+    assert _complete(db, made, actor, actuals)["record"]["status"] == "done"
+    assert [(row["status"], _actual(row)) for row in _children(db, made)] == [("done", (None, None, None))] * 2
+
+
+@pytest.mark.parametrize("wrong, field", [
+    ({"actual_end_time": "10:20"}, "actual_end_time"),  # an end without its start
+    ({"actual_start_time": "23:40", "actual_end_time": "00:25"}, "actual_end_time"),  # no next-day mark
+    ({"actual_start_time": "00:10", "actual_end_time": "00:25", "actual_end_next_day": 1}, "actual_end_time"),
+    ({"actual_start_time": "25:00"}, "actual_start_time"),
+    ({"actual_start_time": "10:00", "actual_end_next_day": 1}, "actual_end_next_day"),
+])
+def test_one_wrong_actual_time_refuses_the_whole_round_and_names_the_resident(db, wrong, field):
+    actor = _staff(db)
+    made = _round(db, actor)
+    first, second = _children(db, made)
+    fields = _refused_untouched(db, made, actor, [
+        {"visit_id": first["visit_id"], "actual_start_time": "10:02", "actual_end_time": "10:20"},
+        {"visit_id": second["visit_id"], **wrong}])
+    assert fields == [field, f"patient:{second['patient_id']}"]
+
+
+def test_every_resident_with_a_wrong_actual_time_is_named_at_once(db):
+    actor = _staff(db)
+    made = _round(db, actor)
+    children = _children(db, made)
+    fields = _refused_untouched(db, made, actor, [
+        {"visit_id": row["visit_id"], "actual_end_time": "10:20"} for row in children])
+    assert fields == sorted(["actual_end_time", *(f"patient:{row['patient_id']}" for row in children)])
+
+
+def test_actual_times_are_taken_only_for_the_planned_visits_of_the_round_once_each(db):
+    actor = _staff(db)
+    made = _round(db, actor)
+    other = _round(db, actor, name="見本ホーム別館")
+    first, second = _children(db, made)
+    outside = _children(db, other)[0]["visit_id"]
+    alone = _visit(db, actor, _patient(db, actor))["visit_id"]
+    visits.update(db, REGISTRY, second["visit_id"], {"status": "cancelled"}, expected_version=second["version"],
+                  actor=actor)
+    good = {"visit_id": first["visit_id"], "actual_start_time": "10:02"}
+    for actuals in ([good, {**good, "visit_id": outside}], [{**good, "visit_id": alone}], [{**good, "visit_id": 9999}],
+                    [good, good], [{**good, "visit_id": second["visit_id"]}], [{"actual_start_time": "10:02"}],
+                    [{**good, "visit_id": str(first["visit_id"])}], [{**good, "status": "planned"}], [None], good, "10:02"):
+        assert _refused_untouched(db, made, actor, actuals) == ["actuals"]
+    assert _complete(db, made, actor, [good])["record"]["status"] == "done"
+    assert [(row["status"], _actual(row)) for row in _children(db, made)] == [
+        ("done", ("10:02", None, None)), ("cancelled", (None, None, None))]
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_cancelling_a_round_takes_no_actual_times(db, filled):
+    actor = _staff(db)
+    made = _round(db, actor)
+    actuals = [{"visit_id": row["visit_id"], "actual_start_time": "10:02"} for row in _children(db, made)] if filled else []
+    assert _refused_untouched(db, made, actor, actuals, op="round.cancel") == ["actuals"]
+
+
+def test_actual_times_do_not_bypass_the_review_of_the_round(db):
+    actor = _staff(db)
+    made = _round(db, actor)
+    first = _children(db, made)[0]
+    actuals = [{"visit_id": first["visit_id"], "actual_start_time": "10:02"}]
+    for stale in ({"expected_version": made["version"] + 1}, {"expected_digest": "0" * 64}):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            _write(db, "round.complete", {"id": made["round_id"], "expected_version": made["version"],
+                                          "actuals": actuals, **stale}, actor)
+    assert [row["status"] for row in _children(db, made)] == ["planned", "planned"]
 
 
 def test_cancelling_a_round_and_reverting_a_batch_still_go_through(db):

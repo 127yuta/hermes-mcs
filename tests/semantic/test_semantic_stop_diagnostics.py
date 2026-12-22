@@ -550,3 +550,24 @@ def test_fact_audit_wait_preserves_outcome_and_no_additional_requests(
     assert early == {'outcome': expected_outcome, 'v2_doc': doc, 'diagnostic_reason': expected_reason}
     assert found is build is None
     assert records == ([('s2_fact_audit', 'unevaluated')] if available else [])
+
+
+@pytest.mark.parametrize('restarted_at,repairable', [(None, False), (3, False), (10, True)])
+def test_a_repair_spent_before_a_local_restart_does_not_use_up_the_restarted_documents_repair(
+        monkeypatch, restarted_at, repairable):
+    """Only a repair receipt newer than the restart counts; repair 5 was spent on the replaced cloud document."""
+    doc = {'synthetic': True}
+    audit = {'status': 'NEEDS_REVIEW', 'evaluated': True, 'findings': [{'fact': 'f1', 'code': 'synthetic'}]}
+    monkeypatch.setattr(facts.semantic_facts, 'doc_hash', lambda *_: 'synthetic-hash')
+    monkeypatch.setattr(facts, 'current_artifact', lambda *_: {'content': {}, 'meta': {}})
+    monkeypatch.setattr(facts.semantic_store, 'current_row_id', lambda *_: 5)
+    monkeypatch.setattr(facts.semantic_audit, 'cached_fact_audit', lambda *_: audit)
+    monkeypatch.setattr(facts.semantic_audit, 'canonical_audit_disposition', lambda *_: 'needs_review')
+    monkeypatch.setattr(facts.v4, 'record_stage', lambda *_a, **_k: None)
+    monkeypatch.setattr(facts, '_park_needs_review', lambda *_: 'parked')
+    monkeypatch.setattr(facts.time, 'monotonic', lambda: 100)     # no time left: a repair would stop here
+    early, _found, _build = facts._fact_canonical_audit(
+        SimpleNamespace(db=object()), {}, {}, 1, 1, 'fp', 'policy', 'canonical', doc, None,
+        SimpleNamespace(last_error=None), None, 100, restarted_at=restarted_at)
+    assert early == ({'outcome': 'incomplete', 'v2_doc': doc, 'diagnostic_reason': 'fact_repair_deadline'}
+                     if repairable else 'parked')

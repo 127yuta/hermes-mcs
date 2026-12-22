@@ -2549,11 +2549,16 @@
     "dayStaffStart",
     "dayTools",
     "eventCard",
+    "keepRoundActuals",
     "moveEditor",
     "moveFields",
     "moveValues",
     "moveWhen",
     "residentNamer",
+    "roundActualDrafts",
+    "roundActualEditor",
+    "roundActualEntry",
+    "roundActualKey",
     "roundAdder",
     "roundCard",
     "roundDecision",
@@ -2599,6 +2604,7 @@
      "trackEarlierPage"
     ],
     "record_forms.js": [
+     "VISIT_ACTUAL_SPEC",
      "directoryKey",
      "field",
      "formValues",
@@ -2607,6 +2613,11 @@
      "recordForm",
      "requiredField",
      "staffLabel",
+     "trackPageDraft",
+     "visitActualGroup",
+     "visitActualIssue",
+     "visitActualProblems",
+     "visitActualRead",
      "visitActualText"
     ],
     "clinical.js": [

@@ -1,5 +1,6 @@
-"""#1206 item 4: a write of the pharmacy module never reaches a patient outside the launch scope,
-while the whole office (allowed=None) keeps every existing behavior — fully synthetic."""
+"""#1206: a write of the pharmacy module never reaches a patient outside the launch scope, and a restricted
+launch cannot tell a missing record id from an out-of-scope one, while the whole office (allowed=None) keeps
+every existing behavior — fully synthetic."""
 from contextlib import closing
 import sqlite3
 
@@ -25,6 +26,8 @@ ROOMS = [{"project_id": 11, "patient_name": "合成 中", "project_type": "patie
          {"project_id": 12, "patient_name": "合成 外", "project_type": "patient"},
          {"project_id": 13, "patient_name": None, "project_type": "patient"}]
 
+MISSING = 999999  # どの表にもない id
+
 
 @pytest.fixture
 def world(tmp_path):
@@ -46,6 +49,10 @@ def world(tmp_path):
 def _write(db, op, body, allowed):
     return homecare_api.write(db, "pharmacy/" + op, body, registry=REGISTRY, allowed=allowed,
                               mcs_patients=lambda: ROOMS)
+
+
+def _read(db, route, params, allowed):
+    return homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: ROOMS)
 
 
 def _visit(db, actor, pid):
@@ -208,10 +215,193 @@ def test_nested_id_writes_are_refused_outside_the_scope(world, rows):
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):
             _write(db, op, body, {11})
-    # 間接 id の不在は従来どおり経路自身の応答（not_found か invalid_fields）。存在する範囲外 id とは応答が異なる
-    with pytest.raises(ValueError) as missing:
-        _write(db, "prescription.update", {"actor": actor, "id": 99999, "expected_version": 1, "values": {}}, {11})
-    assert "project_not_allowed" not in str(missing.value)
+    # 存在しない id も範囲外の id と同じ応答になる
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write(db, "prescription.update", {"actor": actor, "id": MISSING, "expected_version": 1, "values": {}}, {11})
+
+
+def _answer(call):
+    """What the caller can observe: the error's type and code, or the result."""
+    try:
+        return "ok", call()
+    except Exception as error:
+        return type(error).__name__, str(error)
+
+
+def _insert(db, table, **fixed):
+    """A bare synthetic row: the scope guard reads only its id and patient, so the other columns are filler."""
+    values = {column["name"]: 1 if column["type"].upper() in ("INTEGER", "REAL") else "x"
+              for column in db.execute(f"PRAGMA table_info({table})")
+              if column["notnull"] and column["dflt_value"] is None and not column["pk"]} | fixed
+    return db.execute(f"INSERT INTO {table}({','.join(values)}) VALUES({','.join('?' * len(values))})",
+                      tuple(values.values())).lastrowid
+
+
+@pytest.fixture
+def hidden(world):
+    """``find(table, column)``: the id of the out-of-scope patient's row that a reference resolves."""
+    db, actor, _inside, outside, _ = world
+    visit = _visit(db, actor, outside)["visit_id"]
+    db.execute("PRAGMA foreign_keys=OFF")
+    db.execute("PRAGMA ignore_check_constraints=ON")
+    db.execute("UPDATE visits SET round_id=77 WHERE visit_id=?", (visit,))
+    _insert(db, "visit_batch_items", batch_id=77, item_order=1, visit_id=visit)
+    episode = _insert(db, "pharmacy_visit_episodes", patient_id=outside, visit_id=visit)
+    made = {("patients", "patient_id"): outside, ("visits", "visit_id"): visit, ("visits", "round_id"): 77,
+            ("visit_batch_items JOIN visits USING(visit_id)", "visit_batch_items.batch_id"): 77,
+            ("pharmacy_visit_episodes", "episode_id"): episode}
+    links_to = {"visit_id": visit, "episode_id": episode}
+
+    def find(table, column):
+        if (table, column) not in made:
+            names = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+            made[table, column] = _insert(db, table, patient_id=outside,
+                                          **{name: value for name, value in links_to.items() if name in names})
+        return made[table, column]
+
+    return find
+
+
+REFUSED = ("ValueError", "project_not_allowed")
+
+
+def test_every_indirect_write_answers_a_missing_row_like_an_out_of_scope_one(world, hidden):
+    """#1206 item 5: a restricted launch cannot tell from the answer whether a record id exists."""
+    import pharmacy_api
+    db, actor, *_ = world
+
+    def answer(op, key, nested, value, allowed):
+        body = {"actor": actor, "values": {key: value}} if nested else {"actor": actor, key: value}
+        return _answer(lambda: homecare_api.write(db, op, body, registry=REGISTRY, allowed=allowed,
+                                                  mcs_patients=lambda: ROOMS))
+
+    tables = {"": homecare_api._WRITE_ROW_REFS, "pharmacy/": pharmacy_api._WRITE_ROW_REFS}
+    for prefix, refs in tables.items():
+        for op, keys in refs.items():
+            for key, table, column, nested in keys:
+                assert answer(prefix + op, key, nested, hidden(table, column), {11}) == REFUSED, (op, key)
+                assert answer(prefix + op, key, nested, MISSING, {11}) == REFUSED, (op, key)
+                # 事業所全体の起動では、経路自身の応答のまま
+                assert answer(prefix + op, key, nested, MISSING, None) != REFUSED, (op, key)
+
+
+def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(world, hidden):
+    db, *_ = world
+    probes = (
+        ("external-visit-occurrences", "id", "external_visits", "external_id"),
+        ("history/visit", "id", "visits", "visit_id"),
+        ("visit-move-preview", "id", "visits", "visit_id"),
+        ("visit-batches", "visit", "visits", "visit_id"),
+        ("visit-batches", "absence", "patient_absences", "absence_id"),
+        ("absence-visits", "absence", "patient_absences", "absence_id"),
+        ("pharmacy/visit-tasks", "visit", "visits", "visit_id"),
+        ("pharmacy/episodes", "visit", "visits", "visit_id"),
+        ("pharmacy/work-items", "episode", "pharmacy_visit_episodes", "episode_id"),
+        ("pharmacy/visit-candidates", "prescription_id", "pharmacy_prescriptions", "prescription_id"),
+        ("pharmacy/prescription-copy", "id", "pharmacy_prescriptions", "prescription_id"),
+        ("pharmacy/visit-record-revisions", "id", "pharmacy_visit_records", "record_id"),
+        ("pharmacy/report-document", "id", "pharmacy_reports", "report_id"),
+        ("pharmacy/care-plan-revisions", "id", "pharmacy_care_plans", "plan_id"),
+        ("pharmacy/care-plan-review", "id", "pharmacy_care_plans", "plan_id"),
+        ("pharmacy/cooperation/case", "id", "pharmacy_cooperation_cases", "case_id"),
+        ("pharmacy/cooperation/template", "case", "pharmacy_cooperation_cases", "case_id"),
+        ("pharmacy/cooperation/template", "contact", "pharmacy_cooperation_direct_contacts", "contact_id"),
+        ("pharmacy/cooperation/template", "incident", "pharmacy_cooperation_incidents", "incident_id"),
+    )
+
+    def answer(route, key, value, allowed):
+        params = {key: str(value), **({"kind": "incident_report"} if route.endswith("template") else {})}
+        return _answer(lambda: _read(db, route, params, allowed))
+
+    for route, key, table, column in probes:
+        assert answer(route, key, hidden(table, column), {11}) == REFUSED, (route, key)
+        assert answer(route, key, MISSING, {11}) == REFUSED, (route, key)
+        assert answer(route, key, MISSING, None) != REFUSED, (route, key)
+    assert answer("visit-move-preview", "id", MISSING, None) == ("ValueError", "not_found")
+
+
+def test_handover_reverse_and_notice_ack_do_not_reveal_which_rows_exist(world, hidden):
+    """These two resolve their row outside the shared guard and still give one answer."""
+    db, actor, inside, outside, _ = world
+    handover = _insert(db, "schedule_handovers", recipient_type="patient", recipient_id=outside, month="2026-01")
+
+    def answer(op, allowed, **body):
+        return _answer(lambda: homecare_api.write(db, op, {"actor": actor, **body}, registry=REGISTRY,
+                                                  allowed=allowed, mcs_patients=lambda: ROOMS))
+
+    for handover_id in (handover, MISSING):
+        assert answer("handover.reverse", {11}, id=handover_id) == REFUSED
+    assert answer("handover.reverse", None, id=MISSING) == ("ValueError", "not_found")
+
+    def ack(visit_id, allowed):
+        return answer("notice.ack", allowed, values={"notice_id": f"core:core.overdue_visit:visit:{visit_id}",
+                                                     "until": "2099-12-31"})
+
+    outside_visit = hidden("visits", "visit_id")
+    for visit_id in (outside_visit, MISSING):
+        assert ack(visit_id, {11}) == REFUSED
+    assert not db.execute("SELECT 1 FROM notice_acks").fetchone(), "拒否された確認は残らない"
+    assert ack(MISSING, None) == ("ValueError", "not_found")
+    # 範囲内のお知らせと、事業所全体の起動では従来どおり確認できる
+    assert ack(_visit(db, actor, inside)["visit_id"], {11})[0] == "ok"
+    assert ack(outside_visit, None)[0] == "ok"
+
+
+def test_incidents_without_a_patient_are_refused_by_id_in_a_restricted_launch(world):
+    db, actor, inside, *_ = world
+    incident = cooperation.save_incident(db, {"incident_kind": "near_miss", "scene": "other",
+                                              "summary": "合成の患者なし報告"}, actor=actor)
+    params = {"kind": "incident_report", "incident": str(incident["incident_id"])}
+    change = {"actor": actor, "id": incident["incident_id"], "expected_version": 1, "values": {"response": "合成の対応"}}
+    for extra in ({}, {"patient": str(inside)}):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _read(db, "pharmacy/cooperation/template", {**params, **extra}, {11})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write(db, "cooperation/incident.update", change, {11})
+    assert cooperation.incident(db, incident["incident_id"]) == incident
+    # 事業所全体の起動では従来どおり写せて、変えられる
+    assert "合成の患者なし報告" in _read(db, "pharmacy/cooperation/template", params, None)["text"]
+    assert _write(db, "cooperation/incident.update", change, None)["record"]["response"] == "合成の対応"
+
+
+def test_performance_counts_only_the_launch_scope_and_withholds_the_draft(world):
+    db, actor, inside, outside, _ = world
+    month = visits.site_today()[:7]
+
+    def add(patient_id, amount):
+        cooperation.save_enrollment(db, {"patient_id": patient_id, "status": "active"}, actor=actor)
+        cooperation.save_profile(db, {"patient_id": patient_id, "insurance_type": "medical"}, actor=actor)
+        cooperation.create_case(db, {"patient_id": patient_id, "status": "reported",
+                                     "requested_at": f"{month}-04T09:00:00+09:00",
+                                     "reported_at": f"{month}-04T11:00:00+09:00", "service_category": "emergency_1",
+                                     "time_band": "night", "physician_requested": True, "physician_name": "合成",
+                                     "base_amount": amount, "transport_amount": 300}, actor=actor)
+        cooperation.save_contact(db, {"patient_id": patient_id, "received_at": "合成の時刻", "caller_kind": "patient",
+                                      "subject": "合成相談", "response_kind": "advice"}, actor=actor)
+        cooperation.save_incident(db, {"patient_id": patient_id, "incident_kind": "near_miss", "scene": "mcs",
+                                       "summary": "合成の文面"}, actor=actor)
+
+    def report(allowed):
+        return _read(db, "pharmacy/cooperation/performance", {"month": month, "months": "1"}, allowed)
+
+    add(inside, 5000)
+    alone = report(None)["record"]
+    assert alone["request_count"] == alone["direct_contact_count"] == alone["medical_patients"] == 1
+    add(outside, 2000)
+    cooperation.save_incident(db, {"incident_kind": "near_miss", "scene": "other", "summary": "合成の患者なし報告"},
+                              actor=actor)
+    # 範囲外の患者と患者なしの事故報告を足しても、範囲内だけの件数・金額は変わらず、下書きの本文は返さない
+    assert report({11}) == {"record": alone, "text": None}
+    office = report(None)
+    assert office["record"]["request_count"] == office["record"]["active_patients"] == 2
+    assert office["record"]["transport_total"] == 600
+    assert office["record"]["settlement_total"] > alone["settlement_total"]
+    assert office["record"]["incident_counts"]["near_miss"] == 3
+    assert "代行依頼件数: 2" in office["text"]
+    empty = report({13})
+    assert empty["text"] is None
+    assert empty["record"]["active_patients"] == empty["record"]["request_count"] == 0
+    assert empty["record"]["settlement_total"] == empty["record"]["incident_counts"]["near_miss"] == 0
 
 
 def test_in_scope_writes_still_work(world, rows):

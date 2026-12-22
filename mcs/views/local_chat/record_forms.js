@@ -256,7 +256,8 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
 }
 
 // When a done visit actually started and ended (homecare_visits.ACTUAL_FIELDS). They belong to the visit itself:
-// the visit form and the pharmacy visit record both edit them through visit.update, never a copy of their own.
+// the visit form and the pharmacy visit record edit them through visit.update, and a round's completion sends them
+// with its visits (schedule.js roundActualEditor); none keeps a copy of its own.
 const VISIT_ACTUAL_SPEC = [["actual_start_time", "実際の開始", "time"], ["actual_end_time", "実際の終了", "time"],
   ["actual_end_next_day", "終了は翌日", "checkbox", false]];
 function visitActualGroup(fields) {

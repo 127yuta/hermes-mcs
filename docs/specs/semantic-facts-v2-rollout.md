@@ -249,6 +249,17 @@ The Jev incremental-value experiment is a separate synthetic comparison; its rep
   fall back to the local model unless a proven cloud chunk, or an
   unproven chunk of the configured local model, exists for it; an
   unproven chunk of another local model is reused by neither side.
+  Nor is a cloud chunk whose own request carries a `superseded_local`
+  receipt, so it does not forbid the fallback.
+- Local restart: when a member's facts request is proven ended,
+  `cloud_request_guard.supersede_local_tx` (`restart_member`) ends every
+  other facts request of the same member and source in one transaction,
+  or none. The fact stage then runs again from the first chunk on the
+  local model (`LLMNotSent.restart_local`), and every later selection of
+  the member is local before it reads a chunk. Facts documents older
+  than the newest of those receipts
+  (`semantic_transport.facts_restarted_at`) are not reused, so one
+  member's facts never mix cloud and local answers.
 - Input identity: `semantic_store.bundle_fingerprint` names no backend.
   The `local_model` key holds `_LEGACY_FINGERPRINT_LOCAL_MODEL`
   (`Qwen3.5-9B`) only so that existing fingerprints stay equal.
