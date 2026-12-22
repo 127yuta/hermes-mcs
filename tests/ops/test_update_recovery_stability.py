@@ -1,4 +1,5 @@
 """Recovery retains interrupted state until workers actually restart."""
+from ops_testkit import patch_updater
 from ops_testkit import patch_lifecycle_lookup
 import update_apply
 import update_cli
@@ -32,16 +33,7 @@ __all__ = ["updater"]
 def test_check_ignore_failure_is_reported_by_preflight(updater, tmp_path, monkeypatch, failure):
     from ops_testkit import _make_repo
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     real = updater.subprocess.run
 
     def fail_check(argv, **kwargs):
@@ -66,13 +58,7 @@ def test_corrupt_live_db_recovery_retains_restore_hold_without_empty_consent(
                          "command_id": "synthetic-unreadable"}
     state["stages"] = [{"stage": "rollback", "at": 1}]
     updater.journal_store.save_state(updater.STATE_PATH, state)
-    monkeypatch.setattr(updater, "_head_sha", lambda: before)
-    monkeypatch.setattr(update_apply, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_execution, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_recovery, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_repository, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_restore, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_runtime_migration, '_head_sha', updater._head_sha)
+    patch_updater(monkeypatch, "_head_sha", lambda: before)
     monkeypatch.setattr(updater, "_tree_clean", lambda: True)
     monkeypatch.setattr(update_apply, '_tree_clean', updater._tree_clean)
     monkeypatch.setattr(update_execution, '_tree_clean', updater._tree_clean)
@@ -137,13 +123,7 @@ def test_failed_restart_remains_retryable(updater, monkeypatch):
                          "prev_sha": "b" * 40, "command_id": "synthetic"}
     state["stages"] = [{"stage": "merge", "at": 1}]
     updater.journal_store.save_state(updater.STATE_PATH, state)
-    monkeypatch.setattr(updater, "_head_sha", lambda: "b" * 40)
-    monkeypatch.setattr(update_apply, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_execution, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_recovery, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_repository, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_restore, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_runtime_migration, '_head_sha', updater._head_sha)
+    patch_updater(monkeypatch, "_head_sha", lambda: "b" * 40)
     calls, notices = [], []
 
     def restart(bounce=True):
@@ -181,8 +161,7 @@ def test_approved_swap_failure_keeps_restore_hold(updater, tmp_path, monkeypatch
         before_replace()
         raise OSError("synthetic replace failure")
 
-    monkeypatch.setattr(updater, "_replace_database", fail_swap)
-    monkeypatch.setattr(update_restore, '_replace_database', updater._replace_database)
+    patch_updater(monkeypatch, "_replace_database", fail_swap)
     assert updater.rollback("synthetic") != 0
     assert restarts == [] and Path(updater.MARKER_PATH).exists()
     marker = json.loads(Path(updater.DATA, "restore_pending.json").read_text())
@@ -190,8 +169,7 @@ def test_approved_swap_failure_keeps_restore_hold(updater, tmp_path, monkeypatch
     state = updater.journal_store.load_state(updater.STATE_PATH)
     assert state["restore_consent"] and state["applying"]["rollback"]
     assert "synthetic" not in state["executed"]
-    monkeypatch.setattr(updater, "_replace_database", replace)
-    monkeypatch.setattr(update_restore, '_replace_database', updater._replace_database)
+    patch_updater(monkeypatch, "_replace_database", replace)
     assert updater.recover_interrupted() == 1
     _assert_old_schema_restore_held(updater, live, back, restarts, "synthetic")
 
@@ -227,9 +205,7 @@ def test_manual_rollback_restore_failure_keeps_mixed_tree_and_db_frozen(
     if failure == "marker_os_error":
         monkeypatch.setattr(notify_spool, "mark_restored", fail_restore)
     else:
-        monkeypatch.setattr(updater, "_restore_db", fail_restore)
-        monkeypatch.setattr(update_recovery, '_restore_db', updater._restore_db)
-        monkeypatch.setattr(update_restore, '_restore_db', updater._restore_db)
+        patch_updater(monkeypatch, "_restore_db", fail_restore)
 
     assert updater.rollback("synthetic-manual-rollback") != 0
     assert backup_checks == [None] and failures == [failure]
@@ -275,9 +251,7 @@ def test_manual_rollback_quiesce_failure_before_tree_change_does_not_freeze(
     state = updater.journal_store.load_state(updater.STATE_PATH)
     assert not (state.get("applying") or {}).get("restore_incomplete")
     # The next recovery must not freeze the unchanged applied version.
-    monkeypatch.setattr(updater, "_migrate_log_tail", lambda: None)
-    monkeypatch.setattr(update_execution, '_migrate_log_tail', updater._migrate_log_tail)
-    monkeypatch.setattr(update_recovery, '_migrate_log_tail', updater._migrate_log_tail)
+    patch_updater(monkeypatch, "_migrate_log_tail", lambda: None)
     assert updater.recover_interrupted() == 0
     state = updater.journal_store.load_state(updater.STATE_PATH)
     assert state["applying"] is None and state["stages"] == []
@@ -387,12 +361,8 @@ def test_apply_bail_persists_schema_hold_before_tree_change(
     monkeypatch.setattr(local_backup, "preupdate_backup", lambda p: back)
     monkeypatch.setattr(updater, "_baseline_check", lambda c: [])
     monkeypatch.setattr(update_apply, '_baseline_check', updater._baseline_check)
-    monkeypatch.setattr(updater, "_needs_migration", lambda v: False)
-    monkeypatch.setattr(update_preflight, '_needs_migration', updater._needs_migration)
-    monkeypatch.setattr(update_runtime_migration, '_needs_migration', updater._needs_migration)
-    monkeypatch.setattr(updater, "_standalone_target_supported", lambda ref: True)
-    monkeypatch.setattr(update_preflight, '_standalone_target_supported', updater._standalone_target_supported)
-    monkeypatch.setattr(update_restore, '_standalone_target_supported', updater._standalone_target_supported)
+    patch_updater(monkeypatch, "_needs_migration", lambda v: False)
+    patch_updater(monkeypatch, "_standalone_target_supported", lambda ref: True)
     remove_marker = updater._remove_marker
     live_bytes = Path(live).read_bytes()
     seen = []
@@ -457,12 +427,8 @@ def test_failed_schema_rollback_stays_frozen_until_restored(
     monkeypatch.setattr(local_backup, "preupdate_backup", lambda p: back)
     monkeypatch.setattr(updater, "_baseline_check", lambda c: [])
     monkeypatch.setattr(update_apply, '_baseline_check', updater._baseline_check)
-    monkeypatch.setattr(updater, "_needs_migration", lambda v: False)
-    monkeypatch.setattr(update_preflight, '_needs_migration', updater._needs_migration)
-    monkeypatch.setattr(update_runtime_migration, '_needs_migration', updater._needs_migration)
-    monkeypatch.setattr(updater, "_standalone_target_supported", lambda ref: True)
-    monkeypatch.setattr(update_preflight, '_standalone_target_supported', updater._standalone_target_supported)
-    monkeypatch.setattr(update_restore, '_standalone_target_supported', updater._standalone_target_supported)
+    patch_updater(monkeypatch, "_needs_migration", lambda v: False)
+    patch_updater(monkeypatch, "_standalone_target_supported", lambda ref: True)
     backup_broken = []
     real_valid = ledger.valid_mcs_db
     monkeypatch.setattr(ledger, "valid_mcs_db", lambda path, *a, **k: not (
@@ -531,13 +497,7 @@ def test_incomplete_restore_never_finishes_without_restoring_target(
         git_dir = Path(updater.REPO, ".git")
         git_dir.mkdir(parents=True)
         (git_dir / "MERGE_HEAD").write_text("c" * 40)
-    monkeypatch.setattr(updater, "_head_sha", lambda: "c" * 40 if shape == "unknown_head" else "b" * 40)
-    monkeypatch.setattr(update_apply, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_execution, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_recovery, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_repository, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_restore, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_runtime_migration, '_head_sha', updater._head_sha)
+    patch_updater(monkeypatch, "_head_sha", lambda: "c" * 40 if shape == "unknown_head" else "b" * 40)
     monkeypatch.setattr(updater, "_clean_stale_git_locks", lambda: [])
     monkeypatch.setattr(update_recovery, '_clean_stale_git_locks', updater._clean_stale_git_locks)
 
@@ -586,12 +546,8 @@ def test_apply_pre_reset_rollback_failure_survives_recovery(
     monkeypatch.setattr(local_backup, "preupdate_backup", lambda p: back)
     monkeypatch.setattr(updater, "_baseline_check", lambda c: [])
     monkeypatch.setattr(update_apply, '_baseline_check', updater._baseline_check)
-    monkeypatch.setattr(updater, "_needs_migration", lambda v: False)
-    monkeypatch.setattr(update_preflight, '_needs_migration', updater._needs_migration)
-    monkeypatch.setattr(update_runtime_migration, '_needs_migration', updater._needs_migration)
-    monkeypatch.setattr(updater, "_standalone_target_supported", lambda ref: True)
-    monkeypatch.setattr(update_preflight, '_standalone_target_supported', updater._standalone_target_supported)
-    monkeypatch.setattr(update_restore, '_standalone_target_supported', updater._standalone_target_supported)
+    patch_updater(monkeypatch, "_needs_migration", lambda v: False)
+    patch_updater(monkeypatch, "_standalone_target_supported", lambda ref: True)
 
     def runtime_failure(*args):
         raise updater.UpdateError("synthetic runtime restore failure")
@@ -599,14 +555,10 @@ def test_apply_pre_reset_rollback_failure_survives_recovery(
     def child_failed(sha, *, run_lock_fd):
         updater._remove_marker()
         if failure_stage == "layout_floor":
-            monkeypatch.setattr(updater, "_rollback_layout_error",
+            patch_updater(monkeypatch, "_rollback_layout_error",
                                 lambda entry: "rollback_blocked_layout_floor: synthetic")
-            monkeypatch.setattr(update_apply, '_rollback_layout_error', updater._rollback_layout_error)
-            monkeypatch.setattr(update_restore, '_rollback_layout_error', updater._rollback_layout_error)
         elif failure_stage == "standalone_target":
-            monkeypatch.setattr(updater, "_standalone_target_supported", lambda ref: False)
-            monkeypatch.setattr(update_preflight, '_standalone_target_supported', updater._standalone_target_supported)
-            monkeypatch.setattr(update_restore, '_standalone_target_supported', updater._standalone_target_supported)
+            patch_updater(monkeypatch, "_standalone_target_supported", lambda ref: False)
         else:
             monkeypatch.setattr(updater, "_restore_runtime", runtime_failure)
             monkeypatch.setattr(update_recovery, '_restore_runtime', updater._restore_runtime)
@@ -675,14 +627,9 @@ def test_python314_pin_refresh_crashes_restore_original_dependencies(
         def needs_consent(*args, **kwargs):
             raise updater.RestoreConsentPending({"report_id": "synthetic-pin-refresh"})
 
-        monkeypatch.setattr(updater, "_restore_db", needs_consent)
-        monkeypatch.setattr(update_recovery, '_restore_db', updater._restore_db)
-        monkeypatch.setattr(update_restore, '_restore_db', updater._restore_db)
-        monkeypatch.setattr(updater, "_consent_hold",
+        patch_updater(monkeypatch, "_restore_db", needs_consent)
+        patch_updater(monkeypatch, "_consent_hold",
                             lambda *args: held.append(True) or "synthetic-pin-refresh")
-        monkeypatch.setattr(update_apply, '_consent_hold', updater._consent_hold)
-        monkeypatch.setattr(update_recovery, '_consent_hold', updater._consent_hold)
-        monkeypatch.setattr(update_restore, '_consent_hold', updater._consent_hold)
     assert updater.recover_interrupted() == 0
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == prev
     assert _git(checkout, "rev-parse", "HEAD").stdout.strip() == old_head
@@ -873,9 +820,7 @@ def test_existing_standalone_migration_is_verified_without_replanning(updater, t
     def forbidden(*args, **kwargs):
         pytest.fail("a valid existing migration must be kept without re-planning")
 
-    monkeypatch.setattr(updater, "_runtime_venv", forbidden)
-    monkeypatch.setattr(update_preflight, '_runtime_venv', updater._runtime_venv)
-    monkeypatch.setattr(update_runtime_migration, '_runtime_venv', updater._runtime_venv)
+    patch_updater(monkeypatch, "_runtime_venv", forbidden)
     updater._plan_runtime_migration(state, held_fd=5)
     assert state["applying"]["runtime_migration"] == migration
     assert Path(updater.STATE_PATH).read_bytes() == journal
@@ -896,9 +841,7 @@ def _synthetic_flagless_rollback(updater, tmp_path, monkeypatch, engine):
     Path(updater.MARKER_PATH).write_text("synthetic writer hold")
     Path(updater.MARKER_PATH).chmod(0o600)
     if engine == "updater":
-        monkeypatch.setattr(updater, "_migrate_log_tail", lambda: None)
-        monkeypatch.setattr(update_execution, '_migrate_log_tail', updater._migrate_log_tail)
-        monkeypatch.setattr(update_recovery, '_migrate_log_tail', updater._migrate_log_tail)
+        patch_updater(monkeypatch, "_migrate_log_tail", lambda: None)
         return updater, updater.recover_interrupted, repo, live, back, before, restarts
     recovery = _load()
     for name in ("DATA", "REPO", "LEDGER", "STATE_PATH", "UPDATE_LOCK", "RUN_LOCK",
@@ -1014,10 +957,7 @@ def test_flagless_rollback_reaches_existing_restore_outcomes(
         monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
         monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
         monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-        monkeypatch.setattr(updater, "restart_services", lambda *a, **k: None)
-        monkeypatch.setattr(update_apply, 'restart_services', updater.restart_services)
-        monkeypatch.setattr(update_recovery, 'restart_services', updater.restart_services)
-        monkeypatch.setattr(update_services, 'restart_services', updater.restart_services)
+        patch_updater(monkeypatch, "restart_services", lambda *a, **k: None)
     else:
         patch_lifecycle_lookup(monkeypatch, tool, "_runtime_mode", lambda: "hermes")
         patch_lifecycle_lookup(monkeypatch, tool, "_reconcile_membership", lambda snapshot: [])
@@ -1057,10 +997,7 @@ def test_non_schema_rollback_resumes_without_pruned_backup(
         monkeypatch.setattr(updater, "_restore_runtime", lambda entry: None)
         monkeypatch.setattr(update_recovery, '_restore_runtime', updater._restore_runtime)
         monkeypatch.setattr(update_restore, '_restore_runtime', updater._restore_runtime)
-        monkeypatch.setattr(updater, "restart_services", lambda *a, **k: None)
-        monkeypatch.setattr(update_apply, 'restart_services', updater.restart_services)
-        monkeypatch.setattr(update_recovery, 'restart_services', updater.restart_services)
-        monkeypatch.setattr(update_services, 'restart_services', updater.restart_services)
+        patch_updater(monkeypatch, "restart_services", lambda *a, **k: None)
     else:
         patch_lifecycle_lookup(monkeypatch, tool, "_runtime_mode", lambda: "hermes")
         patch_lifecycle_lookup(monkeypatch, tool, "_reconcile_membership", lambda snapshot: [])
@@ -1177,13 +1114,7 @@ def test_schema_rollback_rejects_missing_or_invalid_backup_before_reset(
     def forbidden(*args, **kwargs):
         pytest.fail("invalid backup must not restore or restart")
 
-    monkeypatch.setattr(updater, "_git_out", git_out)
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
+    patch_updater(monkeypatch, "_git_out", git_out)
     for name in ("_restore_db", "restart_agents", "restart_services"):
         patch_lifecycle_lookup(monkeypatch, updater, name, forbidden)
     if entry_point == "manual":
@@ -1338,9 +1269,7 @@ def test_manual_rollback_preserves_changed_restore_journal(
     def forbidden(*args, **kwargs):
         pytest.fail("changed restore journal must not cancel notices, alter services, restart or clear marker")
 
-    monkeypatch.setattr(updater, "_restore_db", mutate_journal)
-    monkeypatch.setattr(update_recovery, '_restore_db', updater._restore_db)
-    monkeypatch.setattr(update_restore, '_restore_db', updater._restore_db)
+    patch_updater(monkeypatch, "_restore_db", mutate_journal)
     for name in ("_cancel_unsent_notices", "_services_reconcile", "restart_agents", "restart_services",
                  "_enqueue_notice", "_remove_marker"):
         patch_lifecycle_lookup(monkeypatch, updater, name, forbidden)
@@ -1410,13 +1339,7 @@ def test_manual_rollback_checks_frozen_journal_before_reset(updater, tmp_path, m
     monkeypatch.setattr(updater, "_freeze_schema_rollback", mutate_after_freeze)
     monkeypatch.setattr(update_apply, '_freeze_schema_rollback', updater._freeze_schema_rollback)
     monkeypatch.setattr(update_recovery, '_freeze_schema_rollback', updater._freeze_schema_rollback)
-    monkeypatch.setattr(updater, "_git_out", forbid_reset)
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
+    patch_updater(monkeypatch, "_git_out", forbid_reset)
     for name in ("_restore_db", "_cancel_unsent_notices", "_services_reconcile", "restart_agents",
                  "restart_services", "_enqueue_notice", "_remove_marker"):
         patch_lifecycle_lookup(monkeypatch, updater, name, forbidden)
@@ -1532,16 +1455,12 @@ def test_post_merge_bail_keeps_adopted_backup_without_freezing(updater, tmp_path
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "_services_reconcile", lambda: None)
-    monkeypatch.setattr(update_recovery, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', updater._services_reconcile)
+    patch_updater(monkeypatch, "_services_reconcile", lambda: None)
     monkeypatch.setattr(service_management, 'retire_to_snapshot', lambda m, **_kwargs: [])
     for module in (updater, update_apply, update_cli, update_recovery, update_runtime_migration,
                    update_services):
         monkeypatch.setattr(module, "_enqueue_notice", lambda *a, **k: True)
-    monkeypatch.setattr(updater, "restart_gateway", lambda c, **_: None)
-    monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
+    patch_updater(monkeypatch, "restart_gateway", lambda c, **_: None)
     adopted = []
 
     def post_merge(_s, *, run_lock_fd):

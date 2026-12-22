@@ -1,6 +1,5 @@
 """Timed-out update children are reaped before journal outcome is resolved."""
 import update_apply
-import update_lifecycle_context
 import update_runtime_migration
 import mcs_util
 import os
@@ -8,13 +7,12 @@ import subprocess
 
 import mcs_update
 import pytest
+from ops_testkit import patch_updater
 
 
 @pytest.fixture
 def held_update_lock(tmp_path, monkeypatch):
-    monkeypatch.setattr(mcs_update, "UPDATE_LOCK", str(tmp_path / "update.lock"))
-    monkeypatch.setattr(update_lifecycle_context, 'UPDATE_LOCK', mcs_update.UPDATE_LOCK)
-    monkeypatch.setattr(update_runtime_migration, 'UPDATE_LOCK', mcs_update.UPDATE_LOCK)
+    patch_updater(monkeypatch, "UPDATE_LOCK", str(tmp_path / "update.lock"))
     fd = mcs_update.acquire_update_lock()
     assert fd is not None
     try:

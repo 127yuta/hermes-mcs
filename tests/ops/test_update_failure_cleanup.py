@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import mcs_update
+from ops_testkit import patch_updater
 
 
 def test_unreapable_child_closes_its_parent_side_pipes(monkeypatch):
@@ -46,8 +47,7 @@ def test_restore_staging_metadata_failure_closes_descriptor_before_any_copy(tmp_
     monkeypatch.setattr(update_planning, 'LEDGER', mcs_update.LEDGER)
     monkeypatch.setattr(update_preflight, 'LEDGER', mcs_update.LEDGER)
     monkeypatch.setattr(update_restore, 'LEDGER', mcs_update.LEDGER)
-    monkeypatch.setattr(mcs_update, "_settle_staging", lambda _directory: None)
-    monkeypatch.setattr(update_restore, '_settle_staging', mcs_update._settle_staging)
+    patch_updater(monkeypatch, "_settle_staging", lambda _directory: None)
     created = []
     real_mkstemp, real_fstat = mcs_update.tempfile.mkstemp, os.fstat
 

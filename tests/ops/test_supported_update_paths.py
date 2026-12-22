@@ -1,15 +1,10 @@
 """Versioned update contracts with synthetic Git objects, no Git history/process."""
 import update_apply
-import update_cli
-import update_execution
 import update_lifecycle_context
 import update_planning
 import update_preflight
 import update_recovery
-import update_repository
-import update_restore
 import update_runtime_migration
-import update_services
 import mcs_util
 import lifecycle_io
 import service_contract
@@ -33,6 +28,7 @@ import local_backup
 import notify_spool
 import notify_transport
 import mcs_setup
+from ops_testkit import patch_updater
 from ops_testkit import _seed_consent, in_process_post_merge
 from test_mcs_upgrade import _launcher
 from test_supported_schema_upgrade import (
@@ -172,33 +168,16 @@ def _world(tmp_path, monkeypatch, updater, path, *, install=False, schema=None):
     objects = _Objects(root, origin, install,
                        path.get("target", MANIFEST["target"]["version"]),
                        ledger.SCHEMA_VERSION if schema is None else schema)
-    monkeypatch.setattr(updater, "HOME", str(root))
-    monkeypatch.setattr(update_apply, 'HOME', updater.HOME)
-    monkeypatch.setattr(update_cli, 'HOME', updater.HOME)
-    monkeypatch.setattr(update_execution, 'HOME', updater.HOME)
-    monkeypatch.setattr(update_lifecycle_context, 'HOME', updater.HOME)
-    monkeypatch.setattr(update_preflight, 'HOME', updater.HOME)
-    monkeypatch.setattr(update_recovery, 'HOME', updater.HOME)
-    monkeypatch.setattr(update_runtime_migration, 'HOME', updater.HOME)
+    patch_updater(monkeypatch, "HOME", str(root))
     monkeypatch.setattr(mcs_util, 'load_config', lambda: cfg)
-    monkeypatch.setattr(updater, "_git", objects.run)
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
+    patch_updater(monkeypatch, "_git", objects.run)
     monkeypatch.setattr(update_discovery, "git", objects.run)
     monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda tag, **_lif05_paths: objects.after)
     monkeypatch.setattr(local_backup, "BACKUP_DIR", updater.BACKUP_DIR)
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda *a: "synthetic-hermes")
     monkeypatch.setattr(runtime_inspection, "executable_available", lambda *a: True)
     monkeypatch.setattr(runtime_inspection, "python_problem", lambda exe: None)
-    monkeypatch.setattr(updater, "_standalone_drainer_problems", lambda: [])
-    monkeypatch.setattr(update_execution, '_standalone_drainer_problems', updater._standalone_drainer_problems)
-    monkeypatch.setattr(update_services, '_standalone_drainer_problems', updater._standalone_drainer_problems)
+    patch_updater(monkeypatch, "_standalone_drainer_problems", lambda: [])
     monkeypatch.setattr(updater, "_baseline_check", lambda cfg: [])
     monkeypatch.setattr(update_apply, '_baseline_check', updater._baseline_check)
     calls = []
@@ -209,12 +188,8 @@ def _world(tmp_path, monkeypatch, updater, path, *, install=False, schema=None):
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "restart_gateway", lambda cfg, *, notice_handoff=False: None)
-    monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
-    monkeypatch.setattr(updater, "_services_reconcile", lambda: calls.append("services"))
-    monkeypatch.setattr(update_recovery, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', updater._services_reconcile)
+    patch_updater(monkeypatch, "restart_gateway", lambda cfg, *, notice_handoff=False: None)
+    patch_updater(monkeypatch, "_services_reconcile", lambda: calls.append("services"))
     monkeypatch.setattr(updater, "_run_post_merge", in_process_post_merge(updater, monkeypatch))
     monkeypatch.setattr(update_apply, '_run_post_merge', updater._run_post_merge)
     # These synthetic trees exercise historical DB rollback without changing the provider layout.
@@ -346,9 +321,8 @@ def test_apply_reapply_and_bound_rollback_preserve_released_records(
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "restart_gateway",
+    patch_updater(monkeypatch, "restart_gateway",
                         lambda cfg, *, notice_handoff=False: restarts.append(("gateway", None)))
-    monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
     assert updater.apply(objects.target, objects.after, None, reinstall=install,
                          install_args=("--no-llm",) if install else ()) == 0
     applied = updater.journal_store.load_state(updater.STATE_PATH)["applied"][-1]
@@ -477,15 +451,7 @@ def test_update_and_rollback_preserve_settings_and_follow_release_defaults(
             guarded_operations.append(args[0])
         return real_git(args, *extra, **kwargs)
 
-    monkeypatch.setattr(updater, "_git", guarded_git)
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
+    patch_updater(monkeypatch, "_git", guarded_git)
 
     def assert_settings(code, expected):
         current = objects.root / relative
@@ -550,9 +516,8 @@ def test_legacy_manual_reinstall_migration_and_restore(
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "restart_gateway",
+    patch_updater(monkeypatch, "restart_gateway",
                         lambda cfg, *, notice_handoff=False: restarts.append(("gateway", None)))
-    monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
     backup = local_backup.preupdate_backup(updater.LEDGER)
     backup_hash = _sha(Path(backup))
     # The documented operator route has no automatic apply/rollback promise.
@@ -679,13 +644,7 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
     from dataclasses import replace
     service_paths = replace(updater._service_paths(), recovery_dir=str(recovery),
                             checkout=str(mcs_setup.REPO_ROOT))
-    monkeypatch.setattr(updater, "_service_paths", lambda: service_paths)
-    monkeypatch.setattr(update_execution, '_service_paths', updater._service_paths)
-    monkeypatch.setattr(update_lifecycle_context, '_service_paths', updater._service_paths)
-    monkeypatch.setattr(update_planning, '_service_paths', updater._service_paths)
-    monkeypatch.setattr(update_preflight, '_service_paths', updater._service_paths)
-    monkeypatch.setattr(update_recovery, '_service_paths', updater._service_paths)
-    monkeypatch.setattr(update_restore, '_service_paths', updater._service_paths)
+    patch_updater(monkeypatch, "_service_paths", lambda: service_paths)
     assert service_runtime_gate.recovery_owned(paths=updater._service_paths())
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe:
                         _facts("3.9.6", "3.51.0") if exe == old else _facts())
@@ -702,10 +661,7 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
         if service_runtime_gate.sync_recovery(cfg, notes.append, False, paths=mcs_setup._service_paths()):
             raise updater.UpdateError("services_failed: " + notes[-1])
 
-    monkeypatch.setattr(updater, "_services_reconcile", services)
-    monkeypatch.setattr(update_recovery, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', updater._services_reconcile)
+    patch_updater(monkeypatch, "_services_reconcile", services)
 
     def merged():
         return [c for c in objects.calls if c[0] == "merge"]

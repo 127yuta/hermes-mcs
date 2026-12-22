@@ -1,12 +1,7 @@
 """Synthetic mcs update recovery contracts; shared helpers preserve isolated runtime state."""
 import update_apply
 import update_cli
-import update_execution
-import update_lifecycle_context
-import update_planning
-import update_preflight
 import update_recovery
-import update_repository
 import update_restore
 import update_runtime_migration
 import update_services
@@ -19,6 +14,7 @@ from pathlib import Path
 import pytest
 import mcs_update
 import mcs_util
+from ops_testkit import patch_updater
 from ops_testkit import _git, _make_repo, _seed_consent
 from mcs_update_testkit import _HANG_EXCS as _HANG_EXCS, _assert_old_schema_restore_held as _assert_old_schema_restore_held, _hang_git as _hang_git, _schema_bump_world as _schema_bump_world, prepared_run_log as prepared_run_log, updater as updater
 
@@ -176,16 +172,7 @@ def test_recover_pre_applying_remnant_is_cleaned(updater, tmp_path,
 @pytest.mark.parametrize('published', [False, True])
 def test_recover_interrupted_premerge_settings_migration_preserves_data(updater, tmp_path, monkeypatch, published):
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(updater, 'REPO', str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    patch_updater(monkeypatch, 'REPO', str(repo))
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS', ())
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS', ())
     monkeypatch.setattr(updater, '_enqueue_notice', lambda *_a, **_k: True)
@@ -294,13 +281,7 @@ def test_recover_mixed_tree_after_merge_stage_crash(updater, tmp_path,
     monkeypatch.setattr(update_apply, '_local_changes_outside', updater._local_changes_outside)
     monkeypatch.setattr(update_recovery, '_local_changes_outside', updater._local_changes_outside)
     monkeypatch.setattr(update_restore, '_local_changes_outside', updater._local_changes_outside)
-    monkeypatch.setattr(updater, "_git_out", observed_git_out)
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
+    patch_updater(monkeypatch, "_git_out", observed_git_out)
     assert updater.recover_interrupted() == 0
     assert trace == [("changes", target, prev), ("reset", prev)]
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == prev
@@ -437,16 +418,7 @@ def test_recover_escalates_when_services_reconcile_hangs(
 def test_recover_git_failure_escalates_outside_consent_hold(
         updater, tmp_path, monkeypatch):
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(mcs_update, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_services, 'REPO', mcs_update.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     restarts, notices = [], []
     monkeypatch.setattr(mcs_update, "restart_agents",
                         lambda: restarts.append(1) or [])
@@ -523,16 +495,7 @@ def test_recover_escalation_notifies_once_per_condition(
     journal: one notice per condition, again on change or after
     ESCALATE_REALERT_S; a failed enqueue is retried next pass."""
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(mcs_update, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_services, 'REPO', mcs_update.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     monkeypatch.setattr(mcs_update, "restart_agents", lambda **k: [])
     monkeypatch.setattr(update_apply, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', mcs_update.restart_agents)
@@ -576,16 +539,7 @@ def test_repeated_escalation_ensures_drainers_instead_of_bouncing(
     passes of the same journal + HEAD only ensure they run — the old code
     bounced healthy drainers on every pass. A changed journal bounces."""
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(mcs_update, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_services, 'REPO', mcs_update.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     calls = []
     monkeypatch.setattr(mcs_update, "restart_agents",
                         lambda **k: calls.append(k.get("bounce", True))
@@ -622,16 +576,7 @@ def test_resume_retry_bounces_once_then_only_ensures(
     only ensure; a pass that had to reset a dirty tree bounces again
     (the code the drainers run changed)."""
     repo, _ = _make_repo(tmp_path)
-    monkeypatch.setattr(mcs_update, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_services, 'REPO', mcs_update.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     calls = []
     monkeypatch.setattr(mcs_update, "restart_agents",
                         lambda **k: calls.append(k.get("bounce", True))
@@ -639,10 +584,7 @@ def test_resume_retry_bounces_once_then_only_ensures(
     monkeypatch.setattr(update_apply, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', mcs_update.restart_agents)
-    monkeypatch.setattr(mcs_update, "_services_reconcile", lambda: None)
-    monkeypatch.setattr(update_recovery, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', mcs_update._services_reconcile)
+    patch_updater(monkeypatch, "_services_reconcile", lambda: None)
     monkeypatch.setattr(mcs_update, "_postcheck",
                         lambda s, t: ["version_mismatch"])
     monkeypatch.setattr(update_recovery, '_postcheck', mcs_update._postcheck)

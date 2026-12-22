@@ -1,13 +1,4 @@
 """Synthetic release apply owner planning contracts; shared helpers preserve isolated runtime state."""
-import update_apply
-import update_cli
-import update_execution
-import update_lifecycle_context
-import update_preflight
-import update_recovery
-import update_repository
-import update_runtime_migration
-import update_services
 import copy
 import os
 import subprocess
@@ -21,6 +12,7 @@ from test_release_dependency_lock import product as product, runtime as runtime
 from test_sdc_release_state import native_child as native_child, store as store
 from test_sdc_provision import world as world
 from test_sdc_provision_profiles import registered as registered
+from ops_testkit import patch_updater
 
 
 @pytest.mark.parametrize('failure', [None, 'tampered', 'expired'])
@@ -67,16 +59,7 @@ def test_started_artifact_imports_fixed_bundle_without_selecting_its_advertised_
     release_apply_owner._EFFECT_RUNNING.add(entry)
     release_apply_owner._EFFECT_PARENTS[entry.owner] = entry
     monkeypatch.setattr(release_apply_owner, '_EFFECT_IMPORTED', set())
-    monkeypatch.setattr(mcs_update, 'REPO', entry.repository)
-    monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_services, 'REPO', mcs_update.REPO)
+    patch_updater(monkeypatch, 'REPO', entry.repository)
     if failure == 'tampered':
         bundle.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
     descriptor = os.open(bundle, os.O_RDONLY)

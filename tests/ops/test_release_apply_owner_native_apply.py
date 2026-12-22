@@ -1,13 +1,8 @@
 """Synthetic release apply owner native apply contracts; shared helpers preserve isolated runtime state."""
 import update_apply
 import update_cli
-import update_execution
-import update_lifecycle_context
 import update_planning
-import update_preflight
 import update_recovery
-import update_repository
-import update_restore
 import update_runtime_migration
 import update_services
 from pathlib import Path
@@ -23,6 +18,7 @@ from test_release_dependency_lock import product as product, runtime as runtime
 from test_sdc_release_state import native_child as native_child, store as store
 from test_sdc_provision import world as world
 from test_sdc_provision_profiles import registered as registered
+from ops_testkit import patch_updater
 
 
 def test_native_preflight_in_a_fresh_synthetic_product_process(native_product, tmp_path):
@@ -106,53 +102,17 @@ def test_release_owned_migration_needed_holds_before_merge(registered_effect, mo
     original = config.read_bytes(), legacy.read_bytes()
     monkeypatch.setattr(mcs_util, 'CONF_PATH', str(config))
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {})
-    monkeypatch.setattr(mcs_update, 'HOME', entry.runtime_home)
-    monkeypatch.setattr(update_apply, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_cli, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_execution, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_lifecycle_context, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_preflight, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_recovery, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(update_runtime_migration, 'HOME', mcs_update.HOME)
-    monkeypatch.setattr(mcs_update, 'REPO', entry.repository)
-    monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_services, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(mcs_update, 'DATA', str(legacy.parent))
-    monkeypatch.setattr(update_apply, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_lifecycle_context, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_planning, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_preflight, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_recovery, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_restore, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_services, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(mcs_update, 'STATE_PATH', str(parameters['journal_path']))
-    monkeypatch.setattr(update_apply, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_cli, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_execution, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_lifecycle_context, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_planning, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_preflight, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_recovery, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_restore, 'STATE_PATH', mcs_update.STATE_PATH)
-    monkeypatch.setattr(update_runtime_migration, 'STATE_PATH', mcs_update.STATE_PATH)
+    patch_updater(monkeypatch, 'HOME', entry.runtime_home)
+    patch_updater(monkeypatch, 'REPO', entry.repository)
+    patch_updater(monkeypatch, 'DATA', str(legacy.parent))
+    patch_updater(monkeypatch, 'STATE_PATH', str(parameters['journal_path']))
     monkeypatch.setattr(release_apply_owner, '_effect_artifact', lambda *_a: None)
     monkeypatch.setattr(release_apply_owner, '_import_started_artifact', lambda *_a: None)
     monkeypatch.setattr(mcs_update, 'precheck_local', lambda *_a, **_k: [])
     monkeypatch.setattr(update_apply, 'precheck_local', mcs_update.precheck_local)
     monkeypatch.setattr(update_planning, 'precheck_local', mcs_update.precheck_local)
-    monkeypatch.setattr(mcs_update, '_precheck_target_tree', lambda *_a, **_k: ([], []))
-    monkeypatch.setattr(update_apply, '_precheck_target_tree', mcs_update._precheck_target_tree)
-    monkeypatch.setattr(update_preflight, '_precheck_target_tree', mcs_update._precheck_target_tree)
-    monkeypatch.setattr(mcs_update, '_precheck_target_runtime_files', lambda *_a, **_k: [])
-    monkeypatch.setattr(update_apply, '_precheck_target_runtime_files', mcs_update._precheck_target_runtime_files)
-    monkeypatch.setattr(update_preflight, '_precheck_target_runtime_files', mcs_update._precheck_target_runtime_files)
+    patch_updater(monkeypatch, '_precheck_target_tree', lambda *_a, **_k: ([], []))
+    patch_updater(monkeypatch, '_precheck_target_runtime_files', lambda *_a, **_k: [])
     monkeypatch.setattr(mcs_update, '_enqueue_notice', lambda *_a, **_k: True)
     monkeypatch.setattr(update_apply, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_cli, '_enqueue_notice', mcs_update._enqueue_notice)
@@ -162,15 +122,7 @@ def test_release_owned_migration_needed_holds_before_merge(registered_effect, mo
     monkeypatch.setattr(mcs_update, 'quiesce', lambda: pytest.fail('quiesce before migration hold'))
     monkeypatch.setattr(update_apply, 'quiesce', mcs_update.quiesce)
     monkeypatch.setattr(update_recovery, 'quiesce', mcs_update.quiesce)
-    monkeypatch.setattr(mcs_update, '_git', lambda *_a, **_k: pytest.fail('merge before migration hold'))
-    monkeypatch.setattr(update_apply, '_git', mcs_update._git)
-    monkeypatch.setattr(update_cli, '_git', mcs_update._git)
-    monkeypatch.setattr(update_planning, '_git', mcs_update._git)
-    monkeypatch.setattr(update_preflight, '_git', mcs_update._git)
-    monkeypatch.setattr(update_recovery, '_git', mcs_update._git)
-    monkeypatch.setattr(update_repository, '_git', mcs_update._git)
-    monkeypatch.setattr(update_restore, '_git', mcs_update._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', mcs_update._git)
+    patch_updater(monkeypatch, '_git', lambda *_a, **_k: pytest.fail('merge before migration hold'))
     arguments = parameters['arguments']
     assert mcs_update._apply_pipeline(*arguments[:6], candidate_sha=arguments[6],
                                       confirm_human=arguments[7], reason=arguments[8], _release_cap=cap) == 1

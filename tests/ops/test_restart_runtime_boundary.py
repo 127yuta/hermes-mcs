@@ -1,12 +1,8 @@
 """Unreadable runtime selection cannot start or stop either service family."""
+from ops_testkit import patch_updater
 from ops_testkit import patch_lifecycle_lookup
 import update_apply
-import update_execution
-import update_lifecycle_context
-import update_planning
-import update_preflight
 import update_recovery
-import update_restore
 import update_services
 import service_contract
 import json
@@ -22,14 +18,7 @@ from ops_testkit import _load, bounded_python
 def runtime(tmp_path, monkeypatch):
     data = tmp_path / "data"
     data.mkdir()
-    monkeypatch.setattr(updater, "DATA", str(data))
-    monkeypatch.setattr(update_apply, 'DATA', updater.DATA)
-    monkeypatch.setattr(update_lifecycle_context, 'DATA', updater.DATA)
-    monkeypatch.setattr(update_planning, 'DATA', updater.DATA)
-    monkeypatch.setattr(update_preflight, 'DATA', updater.DATA)
-    monkeypatch.setattr(update_recovery, 'DATA', updater.DATA)
-    monkeypatch.setattr(update_restore, 'DATA', updater.DATA)
-    monkeypatch.setattr(update_services, 'DATA', updater.DATA)
+    patch_updater(monkeypatch, "DATA", str(data))
     for name in ("_run", "_bootstrap_agent", "_agent_pid", "_remove_marker",
                  "_standalone_drainer_problems"):
         patch_lifecycle_lookup(monkeypatch, updater, name, lambda *a, **k: pytest.fail("runtime mutation or probe"))
@@ -97,8 +86,6 @@ def test_valid_and_absent_config_preserve_runtime_contract(
     monkeypatch.setattr(service_contract, 'LEGACY_LABELS', ())
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS', ())
     if expected == "standalone":
-        monkeypatch.setattr(updater, "_standalone_drainer_problems", lambda: [])
-        monkeypatch.setattr(update_execution, '_standalone_drainer_problems', updater._standalone_drainer_problems)
-        monkeypatch.setattr(update_services, '_standalone_drainer_problems', updater._standalone_drainer_problems)
+        patch_updater(monkeypatch, "_standalone_drainer_problems", lambda: [])
     assert updater.restart_agents() == []
     assert removed == [True]

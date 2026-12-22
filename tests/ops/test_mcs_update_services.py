@@ -1,13 +1,6 @@
 """Synthetic mcs update services contracts; shared helpers preserve isolated runtime state."""
 import update_apply
-import update_cli
-import update_execution
-import update_lifecycle_context
-import update_preflight
 import update_recovery
-import update_repository
-import update_restore
-import update_runtime_migration
 import update_services
 import service_contract
 import service_management
@@ -23,6 +16,7 @@ from pathlib import Path
 import pytest
 import mcs_update
 import mcs_util
+from ops_testkit import patch_updater
 from ops_testkit import _FakeLaunchd
 from mcs_update_testkit import _EnsureLaunchd as _EnsureLaunchd, _HANG_EXCS as _HANG_EXCS, _HungLaunchd as _HungLaunchd, _standalone_heartbeat as _standalone_heartbeat, prepared_run_log as prepared_run_log, updater as updater
 
@@ -31,8 +25,7 @@ def test_standalone_quiesce_and_restart_keep_the_host_alive(updater, monkeypatch
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {"runtime_mode": "standalone"})
     (Path(updater.DATA).parent / "config.json").write_text('{"runtime_mode":"standalone"}')
     _standalone_heartbeat(updater, update_in_progress=True, children={"update": {"pid": os.getpid(), "kind": "core"}})
-    monkeypatch.setattr(updater, "_run", lambda *a, **k: pytest.fail("native service must not be stopped"))
-    monkeypatch.setattr(update_services, '_run', updater._run)
+    patch_updater(monkeypatch, "_run", lambda *a, **k: pytest.fail("native service must not be stopped"))
     assert updater.quiesce() == ["extract-0", "extract-2", "extract-night"]
     assert Path(updater.MARKER_PATH).exists()
     _standalone_heartbeat(updater)
@@ -100,16 +93,11 @@ def test_restart_agents_retries_transient_bootstrap(
     monkeypatch.setattr(mcs_update.subprocess, "run", fake)
     monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=sleeps.append))
-    monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
-    monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_services, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
+    patch_updater(monkeypatch, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS', ("ai.mcs.x",))
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS', ())
-    monkeypatch.setattr(mcs_update, "_agent_pid",
+    patch_updater(monkeypatch, "_agent_pid",
                         lambda label, unknown=None: 4242 if fake.loaded else None)
-    monkeypatch.setattr(update_execution, '_agent_pid', mcs_update._agent_pid)
-    monkeypatch.setattr(update_services, '_agent_pid', mcs_update._agent_pid)
     monkeypatch.setattr(mcs_update, "_remove_marker", lambda: None)
     monkeypatch.setattr(update_apply, '_remove_marker', mcs_update._remove_marker)
     monkeypatch.setattr(update_recovery, '_remove_marker', mcs_update._remove_marker)
@@ -135,10 +123,7 @@ def test_restart_agents_watcher_uses_verified_bootstrap(
     monkeypatch.setattr(mcs_update.subprocess, "run", fake)
     monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=lambda s: None))
-    monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
-    monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_services, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
+    patch_updater(monkeypatch, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS', ())
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS', ("ai.mcs.w",))
     monkeypatch.setattr(mcs_update, "_remove_marker", lambda: None)
@@ -169,10 +154,7 @@ def test_restart_agents_survives_hung_launchctl(
     monkeypatch.setattr(update_services, "time", SimpleNamespace(
         time=lambda: clock[0], monotonic=lambda: clock[0],
         sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
-    monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
-    monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_services, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
+    patch_updater(monkeypatch, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS',
                         ("ai.mcs.a", "ai.mcs.b"))
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS', ("local.mcs-w",))
@@ -225,32 +207,18 @@ def test_launchd_waits_ignore_wall_clock_jump(updater, monkeypatch):
     def sleep(s):
         mono[0] += s
         wall[0] += 3600                # system clock jumps an hour per poll
-    monkeypatch.setattr(mcs_update, "time", SimpleNamespace(
+    patch_updater(monkeypatch, "time", SimpleNamespace(
         time=lambda: wall[0], monotonic=lambda: mono[0], sleep=sleep))
-    monkeypatch.setattr(update_apply, 'time', mcs_update.time)
-    monkeypatch.setattr(update_cli, 'time', mcs_update.time)
-    monkeypatch.setattr(update_execution, 'time', mcs_update.time)
-    monkeypatch.setattr(update_lifecycle_context, 'time', mcs_update.time)
-    monkeypatch.setattr(update_recovery, 'time', mcs_update.time)
-    monkeypatch.setattr(update_repository, 'time', mcs_update.time)
-    monkeypatch.setattr(update_restore, 'time', mcs_update.time)
-    monkeypatch.setattr(update_runtime_migration, 'time', mcs_update.time)
-    monkeypatch.setattr(update_services, 'time', mcs_update.time)
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {})
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS', ("ai.mcs.a",))
     monkeypatch.setattr(service_contract, 'LEGACY_LABELS', ())
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS', ())
-    monkeypatch.setattr(mcs_update, "_run", lambda argv:
+    patch_updater(monkeypatch, "_run", lambda argv:
                         subprocess.CompletedProcess(argv, 0, "", ""))
-    monkeypatch.setattr(update_services, '_run', mcs_update._run)
-    monkeypatch.setattr(mcs_update, "_bootstrap_agent", lambda label, plist: True)
-    monkeypatch.setattr(update_services, '_bootstrap_agent', mcs_update._bootstrap_agent)
-    monkeypatch.setattr(mcs_update, "_stray_drainer_pids", lambda: [])
-    monkeypatch.setattr(update_services, '_stray_drainer_pids', mcs_update._stray_drainer_pids)
+    patch_updater(monkeypatch, "_bootstrap_agent", lambda label, plist: True)
+    patch_updater(monkeypatch, "_stray_drainer_pids", lambda: [])
     pids = iter([4242, 4242, None, None])
-    monkeypatch.setattr(mcs_update, "_agent_pid", lambda label, unknown=None: next(pids))
-    monkeypatch.setattr(update_execution, '_agent_pid', mcs_update._agent_pid)
-    monkeypatch.setattr(update_services, '_agent_pid', mcs_update._agent_pid)
+    patch_updater(monkeypatch, "_agent_pid", lambda label, unknown=None: next(pids))
     assert mcs_update.quiesce() == ["ai.mcs.a"]
     pids = iter([None, None, 4343])
     assert mcs_update.restart_agents() == []
@@ -264,22 +232,12 @@ def test_quiesce_never_takes_unverifiable_stop_as_stopped(
     a hung `bootout` alone is fine once `print` confirms the stop."""
     from types import SimpleNamespace
     clock = [1000.0]
-    monkeypatch.setattr(mcs_update, "time", SimpleNamespace(
+    patch_updater(monkeypatch, "time", SimpleNamespace(
         time=lambda: clock[0], monotonic=lambda: clock[0],
         sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
-    monkeypatch.setattr(update_apply, 'time', mcs_update.time)
-    monkeypatch.setattr(update_cli, 'time', mcs_update.time)
-    monkeypatch.setattr(update_execution, 'time', mcs_update.time)
-    monkeypatch.setattr(update_lifecycle_context, 'time', mcs_update.time)
-    monkeypatch.setattr(update_recovery, 'time', mcs_update.time)
-    monkeypatch.setattr(update_repository, 'time', mcs_update.time)
-    monkeypatch.setattr(update_restore, 'time', mcs_update.time)
-    monkeypatch.setattr(update_runtime_migration, 'time', mcs_update.time)
-    monkeypatch.setattr(update_services, 'time', mcs_update.time)
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS',
                         ("ai.mcs.a", "ai.mcs.b"))
-    monkeypatch.setattr(mcs_update, "_stray_drainer_pids", lambda: [])
-    monkeypatch.setattr(update_services, '_stray_drainer_pids', mcs_update._stray_drainer_pids)
+    patch_updater(monkeypatch, "_stray_drainer_pids", lambda: [])
     monkeypatch.setattr(mcs_update.subprocess, "run",
                         _HungLaunchd("ai.mcs.a", "bootout", exc))
     assert mcs_update.quiesce() == ["ai.mcs.a", "ai.mcs.b"]
@@ -338,21 +296,9 @@ def test_restart_agents_all_hung_stays_within_budget(
     fake_time = SimpleNamespace(time=lambda: clock[0],
                                 monotonic=lambda: clock[0], sleep=advance)
     monkeypatch.setattr(mcs_update.subprocess, "run", run)
-    monkeypatch.setattr(mcs_update, "time", fake_time)
-    monkeypatch.setattr(update_apply, 'time', mcs_update.time)
-    monkeypatch.setattr(update_cli, 'time', mcs_update.time)
-    monkeypatch.setattr(update_execution, 'time', mcs_update.time)
-    monkeypatch.setattr(update_lifecycle_context, 'time', mcs_update.time)
-    monkeypatch.setattr(update_recovery, 'time', mcs_update.time)
-    monkeypatch.setattr(update_repository, 'time', mcs_update.time)
-    monkeypatch.setattr(update_restore, 'time', mcs_update.time)
-    monkeypatch.setattr(update_runtime_migration, 'time', mcs_update.time)
-    monkeypatch.setattr(update_services, 'time', mcs_update.time)
+    patch_updater(monkeypatch, "time", fake_time)
     monkeypatch.setattr(service_launchd, "time", fake_time)
-    monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
-    monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_services, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
+    patch_updater(monkeypatch, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS',
                         ("ai.mcs.a", "ai.mcs.b"))
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS',
@@ -374,10 +320,7 @@ def test_restart_agents_ensure_mode_never_bounces_a_running_drainer(
     monkeypatch.setattr(mcs_update.subprocess, "run", fake)
     monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=lambda s: None))
-    monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
-    monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_services, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
+    patch_updater(monkeypatch, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS',
                         ("ai.mcs.run", "ai.mcs.stopped", "ai.mcs.gone",
                          "ai.mcs.hung"))
@@ -404,23 +347,11 @@ def test_restart_agents_slow_drainer_does_not_starve_the_next(
     fake = _EnsureLaunchd(inert={"ai.mcs.a"})
     clock = iter(range(0, 10 ** 6))
     monkeypatch.setattr(mcs_update.subprocess, "run", fake)
-    monkeypatch.setattr(mcs_update, "time", SimpleNamespace(
+    patch_updater(monkeypatch, "time", SimpleNamespace(
         time=time.time, monotonic=lambda: next(clock), sleep=lambda s: None))
-    monkeypatch.setattr(update_apply, 'time', mcs_update.time)
-    monkeypatch.setattr(update_cli, 'time', mcs_update.time)
-    monkeypatch.setattr(update_execution, 'time', mcs_update.time)
-    monkeypatch.setattr(update_lifecycle_context, 'time', mcs_update.time)
-    monkeypatch.setattr(update_recovery, 'time', mcs_update.time)
-    monkeypatch.setattr(update_repository, 'time', mcs_update.time)
-    monkeypatch.setattr(update_restore, 'time', mcs_update.time)
-    monkeypatch.setattr(update_runtime_migration, 'time', mcs_update.time)
-    monkeypatch.setattr(update_services, 'time', mcs_update.time)
     monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=lambda s: None))
-    monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
-    monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_services, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
+    patch_updater(monkeypatch, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS',
                         ("ai.mcs.a", "ai.mcs.b"))
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS', ())
@@ -435,16 +366,11 @@ def test_quiesce_for_verified_mode_does_not_read_pending_config(updater, monkeyp
     calls = []
     monkeypatch.setattr(service_contract, "LEGACY_LABELS", ())
     monkeypatch.setattr(service_contract, "RESIDENT_LABELS", ("synthetic.a", "synthetic.b"))
-    monkeypatch.setattr(updater, "_run", lambda argv: calls.append(argv) or subprocess.CompletedProcess(argv, 0))
-    monkeypatch.setattr(update_services, '_run', updater._run)
-    monkeypatch.setattr(updater, "_agent_pid", lambda *_a, **_k: None)
-    monkeypatch.setattr(update_execution, '_agent_pid', updater._agent_pid)
-    monkeypatch.setattr(update_services, '_agent_pid', updater._agent_pid)
-    monkeypatch.setattr(updater, "_stray_drainer_pids", lambda: [])
-    monkeypatch.setattr(update_services, '_stray_drainer_pids', updater._stray_drainer_pids)
-    monkeypatch.setattr(updater, "_standalone_status", lambda: {
+    patch_updater(monkeypatch, "_run", lambda argv: calls.append(argv) or subprocess.CompletedProcess(argv, 0))
+    patch_updater(monkeypatch, "_agent_pid", lambda *_a, **_k: None)
+    patch_updater(monkeypatch, "_stray_drainer_pids", lambda: [])
+    patch_updater(monkeypatch, "_standalone_status", lambda: {
         "update_in_progress": True, "children": {"update": {"pid": 123}}})
-    monkeypatch.setattr(update_services, '_standalone_status', updater._standalone_status)
     stopped = updater._quiesce_for_mode(mode)
     assert Path(updater.MARKER_PATH).exists()
     if mode == "standalone":
@@ -462,10 +388,7 @@ def test_membership_removes_an_agent_plist_only_after_launchd_says_gone(
     agents.mkdir()
     plist = agents / "ai.mcs.extract-retired.plist"
     plist.write_text("<plist/>")
-    monkeypatch.setattr(updater, "AGENTS_DIR", str(agents))
-    monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', updater.AGENTS_DIR)
-    monkeypatch.setattr(update_preflight, 'AGENTS_DIR', updater.AGENTS_DIR)
-    monkeypatch.setattr(update_services, 'AGENTS_DIR', updater.AGENTS_DIR)
+    patch_updater(monkeypatch, "AGENTS_DIR", str(agents))
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {})
     monkeypatch.setattr(runtime_inspection, "executable_available", lambda path: False)
     monkeypatch.setattr(updater.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(

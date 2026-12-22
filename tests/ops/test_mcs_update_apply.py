@@ -10,6 +10,7 @@ import update_repository
 import update_restore
 import update_runtime_migration
 import update_services
+from ops_testkit import patch_updater
 from ops_testkit import in_process_post_merge
 import restore_evidence
 import service_management
@@ -58,8 +59,7 @@ def test_apply_persists_adapter_restart_decision_before_restarting_gateway(
         assert saved["executed"]["cid-adapter"]["result"] == "applied"
         restarts.append(True)
 
-    monkeypatch.setattr(updater, "restart_gateway", restart)
-    monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
+    patch_updater(monkeypatch, "restart_gateway", restart)
     assert updater.apply("v1.2.0", sha, "cid-adapter") == 0
     saved = updater.journal_store.load_state(updater.STATE_PATH)
     assert saved["applied"][-1]["plugin_changed"] is needs_restart
@@ -242,10 +242,7 @@ def test_apply_never_bails_a_foreign_journal_when_recover_raises(
 
     def recover():
         raise OSError("disk full")
-    monkeypatch.setattr(mcs_update, "recover_interrupted", recover)
-    monkeypatch.setattr(update_apply, 'recover_interrupted', mcs_update.recover_interrupted)
-    monkeypatch.setattr(update_cli, 'recover_interrupted', mcs_update.recover_interrupted)
-    monkeypatch.setattr(update_recovery, 'recover_interrupted', mcs_update.recover_interrupted)
+    patch_updater(monkeypatch, "recover_interrupted", recover)
     with pytest.raises(OSError, match="disk full"):
         updater.apply("v1.2.0", None, "mine")
     assert rolled == [] and notices == []
@@ -268,16 +265,7 @@ def test_failed_bail_rollback_is_not_finished_as_pre_merge(
     notices = []
     repo, _ = _make_repo(tmp_path)
     _git(repo, "reset", "-q", "--hard", "v1.0.0")
-    monkeypatch.setattr(mcs_update, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', mcs_update.REPO)
-    monkeypatch.setattr(update_services, 'REPO', mcs_update.REPO)
+    patch_updater(monkeypatch, "REPO", str(repo))
     before = _git(repo, "rev-parse", "HEAD").stdout.strip()
     sha = _git(repo, "rev-list", "-n1", "v1.1.0").stdout.strip()
     live = str(tmp_path / "data" / "ledger.db")
@@ -314,10 +302,7 @@ def test_failed_bail_rollback_is_not_finished_as_pre_merge(
     monkeypatch.setattr(update_apply, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', mcs_update.restart_agents)
-    monkeypatch.setattr(mcs_update, "_services_reconcile", lambda: None)
-    monkeypatch.setattr(update_recovery, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', mcs_update._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', mcs_update._services_reconcile)
+    patch_updater(monkeypatch, "_services_reconcile", lambda: None)
     monkeypatch.setattr(service_management, 'retire_to_snapshot', lambda m, **_service_kwargs: [])
     monkeypatch.setattr(mcs_update, "_postcheck", lambda s, e: [])
     monkeypatch.setattr(update_recovery, '_postcheck', mcs_update._postcheck)
@@ -329,8 +314,7 @@ def test_failed_bail_rollback_is_not_finished_as_pre_merge(
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c, **_: None)
-    monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
+    patch_updater(monkeypatch, "restart_gateway", lambda c, **_: None)
 
     def post_merge(_sha, *, run_lock_fd):
         back.write_bytes(b"garbage")          # restore will fail
@@ -437,9 +421,7 @@ def test_post_merge_preflight_hold_reestablishes_verified_stop(updater, monkeypa
     _git(repo, "reset", "-q", "--hard", "v1.0.0")
     target = _git(repo, "rev-parse", "v1.1.0^{commit}").stdout.strip()
     monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda tag, **_kwargs: target)
-    monkeypatch.setattr(updater, "_plan_runtime_migration", lambda *_args: None)
-    monkeypatch.setattr(update_apply, '_plan_runtime_migration', updater._plan_runtime_migration)
-    monkeypatch.setattr(update_runtime_migration, '_plan_runtime_migration', updater._plan_runtime_migration)
+    patch_updater(monkeypatch, "_plan_runtime_migration", lambda *_args: None)
     events, saved = [], {}
     restarted = [False]
 
@@ -501,18 +483,11 @@ def test_post_merge_preflight_hold_reestablishes_verified_stop(updater, monkeypa
     monkeypatch.setattr(update_apply, '_provider_rollback_preflight', updater._provider_rollback_preflight)
     monkeypatch.setattr(update_recovery, '_provider_rollback_preflight', updater._provider_rollback_preflight)
     monkeypatch.setattr(update_restore, '_provider_rollback_preflight', updater._provider_rollback_preflight)
-    monkeypatch.setattr(updater, "_check_runtime_restore", runtime)
-    monkeypatch.setattr(update_apply, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_recovery, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_runtime_migration, '_check_runtime_restore', updater._check_runtime_restore)
+    patch_updater(monkeypatch, "_check_runtime_restore", runtime)
     monkeypatch.setattr(updater, "_ensure_recovery_marker", marker)
     monkeypatch.setattr(update_apply, '_ensure_recovery_marker', updater._ensure_recovery_marker)
     monkeypatch.setattr(update_recovery, '_ensure_recovery_marker', updater._ensure_recovery_marker)
-    monkeypatch.setattr(updater, "_quiesce_for_mode", stop)
-    monkeypatch.setattr(update_apply, '_quiesce_for_mode', updater._quiesce_for_mode)
-    monkeypatch.setattr(update_recovery, '_quiesce_for_mode', updater._quiesce_for_mode)
-    monkeypatch.setattr(update_runtime_migration, '_quiesce_for_mode', updater._quiesce_for_mode)
-    monkeypatch.setattr(update_services, '_quiesce_for_mode', updater._quiesce_for_mode)
+    patch_updater(monkeypatch, "_quiesce_for_mode", stop)
     monkeypatch.setattr(updater, "_rollback_tree", lambda *_a, **_k: pytest.fail("unexpected rollback"))
     monkeypatch.setattr(update_apply, '_rollback_tree', updater._rollback_tree)
     monkeypatch.setattr(update_recovery, '_rollback_tree', updater._rollback_tree)
@@ -584,10 +559,7 @@ def test_interrupted_update_recovery_precedes_changed_guided_options(updater, mo
     monkeypatch.setattr(updater, '_install_options_snapshot', lambda: pytest.fail('recovery must take priority'))
     monkeypatch.setattr(update_apply, '_install_options_snapshot', updater._install_options_snapshot)
     monkeypatch.setattr(update_runtime_migration, '_install_options_snapshot', updater._install_options_snapshot)
-    monkeypatch.setattr(updater, 'recover_interrupted', lambda: 7)
-    monkeypatch.setattr(update_apply, 'recover_interrupted', updater.recover_interrupted)
-    monkeypatch.setattr(update_cli, 'recover_interrupted', updater.recover_interrupted)
-    monkeypatch.setattr(update_recovery, 'recover_interrupted', updater.recover_interrupted)
+    patch_updater(monkeypatch, 'recover_interrupted', lambda: 7)
     assert updater._apply_pipeline('v1.0.23', None, None, reinstall=True) == 7
 
 

@@ -4,9 +4,7 @@ import update_execution
 import update_lifecycle_context
 import update_planning
 import update_preflight
-import update_recovery
 import update_restore
-import update_services
 from contextlib import closing
 import io
 import json
@@ -15,6 +13,7 @@ import sqlite3
 import pytest
 
 import restore_evidence
+from ops_testkit import patch_updater
 from ops_testkit import patch_lifecycle_lookup
 
 
@@ -331,14 +330,7 @@ def test_restore_entry_holds_on_report_read_error_with_existing_consent(
     live, backup = data / 'ledger.db', data / 'backup.db'
     _mk_schema(live, 8, messages=2)
     _mk_schema(backup, 7, messages=1)
-    monkeypatch.setattr(mcs_update, 'DATA', str(data))
-    monkeypatch.setattr(update_apply, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_lifecycle_context, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_planning, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_preflight, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_recovery, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_restore, 'DATA', mcs_update.DATA)
-    monkeypatch.setattr(update_services, 'DATA', mcs_update.DATA)
+    patch_updater(monkeypatch, 'DATA', str(data))
     monkeypatch.setattr(mcs_update, 'LEDGER', str(live))
     monkeypatch.setattr(update_apply, 'LEDGER', mcs_update.LEDGER)
     monkeypatch.setattr(update_execution, 'LEDGER', mcs_update.LEDGER)

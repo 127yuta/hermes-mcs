@@ -6,14 +6,9 @@ import io
 import update_apply
 import update_cli
 import update_execution
-import update_lifecycle_context
 import update_planning
-import update_preflight
 import update_recovery
-import update_repository
-import update_restore
 import update_runtime_migration
-import update_services
 import mcs_util
 import service_contract
 import service_management
@@ -37,6 +32,7 @@ import uuid
 import pytest
 
 import mcs_update
+from ops_testkit import patch_updater
 from ops_testkit import _git, _make_repo, in_process_post_merge
 import test_mcs_update
 from test_mcs_update import _apply_env
@@ -1026,11 +1022,8 @@ def test_reinstall_runs_install_before_services(updater, prepared_run_log, monke
     Path(mcs_util.CONF_PATH).write_text('{"install_args": ["--no-brew"]}')
     assert updater._install_options_snapshot()[1] == ["--no-brew"]
     calls = _fake_install(monkeypatch)
-    monkeypatch.setattr(updater, "_services_reconcile",
+    patch_updater(monkeypatch, "_services_reconcile",
                         lambda: calls.append("services"))
-    monkeypatch.setattr(update_recovery, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', updater._services_reconcile)
     rc = updater.apply("v1.2.0", None, None, reinstall=True,
                        install_args=("--no-llm",))
     assert rc == 0, updater.journal_store.load_state(updater.STATE_PATH)["attempts"]
@@ -1281,16 +1274,11 @@ def test_quiesce_stops_legacy_drainer_only_when_installed(updater, monkeypatch,
                                                           tmp_path):
     agents = tmp_path / "agents"
     agents.mkdir()
-    monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(agents))
-    monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
-    monkeypatch.setattr(update_services, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
+    patch_updater(monkeypatch, "AGENTS_DIR", str(agents))
     monkeypatch.setattr(service_contract, 'RESIDENT_LABELS', ())
-    monkeypatch.setattr(mcs_update, "_stray_drainer_pids", lambda: [])
-    monkeypatch.setattr(update_services, '_stray_drainer_pids', mcs_update._stray_drainer_pids)
+    patch_updater(monkeypatch, "_stray_drainer_pids", lambda: [])
     ran = []
-    monkeypatch.setattr(mcs_update, "_run", lambda argv, **k: ran.append(argv))
-    monkeypatch.setattr(update_services, '_run', mcs_update._run)
+    patch_updater(monkeypatch, "_run", lambda argv, **k: ran.append(argv))
     mcs_update.quiesce()
     assert ran == []
     (agents / "ai.mcs.extract-drainer-rt.plist").write_text("")
@@ -1339,13 +1327,7 @@ def test_reinstall_done_clears_a_promoted_unfinished_reinstall(
     """Regression: nothing could clear reinstall_incomplete after the
     operator finished install.sh by hand."""
     _plan_env(updater, monkeypatch, tmp_path, [])
-    monkeypatch.setattr(updater, "_head_sha", lambda: "a" * 40)
-    monkeypatch.setattr(update_apply, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_execution, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_recovery, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_repository, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_restore, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_runtime_migration, '_head_sha', updater._head_sha)
+    patch_updater(monkeypatch, "_head_sha", lambda: "a" * 40)
     state = updater.journal_store.default_state()
     state["applied"] = [{"tag": "v1.1.0", "sha": "b" * 40, "reinstall": True}]
     updater.journal_store.save_state(updater.STATE_PATH, state)
@@ -1358,13 +1340,7 @@ def test_reinstall_done_clears_a_promoted_unfinished_reinstall(
 
 
 def test_reinstall_done_lets_recover_finish_the_journal(updater, monkeypatch):
-    monkeypatch.setattr(updater, "_head_sha", lambda: "a" * 40)
-    monkeypatch.setattr(update_apply, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_execution, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_recovery, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_repository, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_restore, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_runtime_migration, '_head_sha', updater._head_sha)
+    patch_updater(monkeypatch, "_head_sha", lambda: "a" * 40)
     calls = []
 
     def recover(*, _resume_provider_migration):
@@ -1372,10 +1348,7 @@ def test_reinstall_done_lets_recover_finish_the_journal(updater, monkeypatch):
         calls.append(updater.journal_store.load_state(updater.STATE_PATH))
         return 0
 
-    monkeypatch.setattr(updater, "recover_interrupted", recover)
-    monkeypatch.setattr(update_apply, 'recover_interrupted', updater.recover_interrupted)
-    monkeypatch.setattr(update_cli, 'recover_interrupted', updater.recover_interrupted)
-    monkeypatch.setattr(update_recovery, 'recover_interrupted', updater.recover_interrupted)
+    patch_updater(monkeypatch, "recover_interrupted", recover)
     state = updater.journal_store.default_state()
     state["applying"] = {"tag": "v1.1.0", "sha": "a" * 40, "reinstall": True}
     updater.journal_store.save_state(updater.STATE_PATH, state)

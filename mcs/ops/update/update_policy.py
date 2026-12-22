@@ -1,9 +1,7 @@
-"""Compute update ordering, upgrade impact and preflight decisions from observed facts."""
+"""Compute update ordering, upgrade notes and preflight decisions from observed facts."""
 from __future__ import annotations
 
 import re
-
-import mcs_runtime
 
 # Exact non-Python files read by candidate validation; no directory expansion.
 CANDIDATE_RUNTIME_ASSETS = (
@@ -45,35 +43,6 @@ def defuse_mentions(text: str) -> str:
     return _MENTION_RE.sub(
         lambda m: m.group(0).replace("@", "＠")
                   .replace("<", "＜").replace(">", "＞"), text)
-
-
-def environment_impact(names: list[str], cfg: dict) -> list[str]:
-    """Explain changes from a repository fileset and the selected runtime."""
-    notes = []
-    if any(n in ("mcs/ops/mcs_setup.py", "mcs/ops/service_contract.py",
-                 "mcs/ops/service_management.py", "mcs/ops/services/service_contract.py",
-                 "mcs/ops/services/service_management.py", "mcs/ops/services/service_launchd.py",
-                 "mcs/ops/services/service_runtime_gate.py", "mcs/ops/services/service_standalone.py",
-                 "mcs/core/mcs_config.py", "config.json") or
-           n.endswith("/config.json") for n in names):
-        notes.append("新しい必須設定の可能性があります")
-    if any(n.startswith("deployment/") for n in names):
-        notes.append("定期実行の設定し直し（services）が必要な変更を含みます")
-    if "install.sh" in names:
-        notes.append("導入手順（install.sh）が変わっています。必要なソフトが増える可能性があるため、"
-                     "自動更新（auto）では適用を中止します")
-    # mcs_standalone/ is loaded only by the standalone connector
-    connector = ("mcs_standalone/",) if mcs_runtime.standalone(cfg) else ()
-    if any(n.startswith(tuple(path + "/" for path in mcs_runtime.GATEWAY_SOURCE_DIRS)
-                        + connector) for n in names):
-        notes.append("通知機能が変わっています。適用後に通知接続（gateway）の再起動が必要です。独立動作では ai.mcs.standalone を再起動してください")
-    # same condition as plan()'s lineworks_adapter restart
-    interactive = (cfg.get("notify") or {}).get("interactive") \
-        if isinstance(cfg.get("notify"), dict) else None
-    if interactive == "lineworks" and any(n.startswith((
-            "mcs/", "adapters/common/", "adapters/lineworks/", "adapters/sdc/", "lineworks_adapter/")) for n in names):
-        notes.append("LINE WORKSの接続機能が変わっています。適用後に接続診断（check）と独立アダプターの再起動が必要です")
-    return notes
 
 
 _CHANGELOG_VER_RE = re.compile(r"^## \[?v?([0-9]+\.[0-9]+\.[0-9]+[^\]\s]*)\]?")

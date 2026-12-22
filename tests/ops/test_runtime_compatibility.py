@@ -1,13 +1,12 @@
 """Selected runtime metadata and SQLite checks using only synthetic resources."""
+from ops_testkit import patch_updater
 from ops_testkit import patch_lifecycle_lookup
 import update_apply
 import update_execution
-import update_lifecycle_context
 import update_preflight
 import update_recovery
 import update_restore
 import update_runtime_migration
-import update_services
 import mcs_util
 import service_contract
 import service_management
@@ -605,10 +604,7 @@ def test_doctor_and_updater_do_not_mask_deployed_drift(
         updater, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(mcs_setup.sys, "platform", "darwin")  # launchd watchdog scenario
     path, old = _owned_recovery(monkeypatch, tmp_path)
-    monkeypatch.setattr(updater, "AGENTS_DIR", str(path.parent))
-    monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', updater.AGENTS_DIR)
-    monkeypatch.setattr(update_preflight, 'AGENTS_DIR', updater.AGENTS_DIR)
-    monkeypatch.setattr(update_services, 'AGENTS_DIR', updater.AGENTS_DIR)
+    patch_updater(monkeypatch, "AGENTS_DIR", str(path.parent))
     desired = str(tmp_path / "independent-python")
     cfg = {"recovery_python": desired, "mcs_login_id": "synthetic", "notify_target": "local"}
     monkeypatch.setattr(mcs_util, 'load_config', lambda: cfg)

@@ -37,6 +37,20 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
 from mcs_contract import Attachment, Message
 
 
+_UPDATER_MODULES = (
+    mcs_update, update_apply, update_cli, update_execution, update_lifecycle_context,
+    update_planning, update_preflight, update_recovery, update_repository, update_restore,
+    update_runtime_migration, update_services)
+
+
+def patch_updater(monkeypatch, name, value):
+    """Replace one updater name in the entry module and in every module that imported it."""
+    holders = [module for module in _UPDATER_MODULES if hasattr(module, name)]
+    assert holders, name
+    for module in holders:
+        monkeypatch.setattr(module, name, value)
+
+
 def _source(tmp_path):
     db = ledger.Ledger(str(tmp_path / "source.db"))
     for pid in (1, 2, 3):

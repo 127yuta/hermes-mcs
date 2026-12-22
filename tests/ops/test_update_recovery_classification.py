@@ -2,11 +2,8 @@
 import update_apply
 import update_cli
 import update_execution
-import update_lifecycle_context
-import update_planning
 import update_preflight
 import update_recovery
-import update_repository
 import update_restore
 import update_runtime_migration
 import update_services
@@ -17,6 +14,7 @@ import pytest
 import update_policy
 import service_management
 from test_mcs_update import updater as updater
+from ops_testkit import patch_updater
 
 
 @pytest.mark.parametrize("applying,done,expected", [
@@ -120,29 +118,15 @@ def _trace_world(updater, monkeypatch, *, applying=None, markers=(None,),
     def forbidden(*args, **kwargs):
         pytest.fail("unexpected machine operation in synthetic recovery trace")
 
-    monkeypatch.setattr(updater, "_check_runtime_restore", lambda entry: trace.append("runtime_gate"))
-    monkeypatch.setattr(update_apply, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_recovery, '_check_runtime_restore', updater._check_runtime_restore)
-    monkeypatch.setattr(update_runtime_migration, '_check_runtime_restore', updater._check_runtime_restore)
+    patch_updater(monkeypatch, "_check_runtime_restore", lambda entry: trace.append("runtime_gate"))
     monkeypatch.setattr(updater, "_clean_stale_git_locks", lambda: trace.append("cleanup") or [])
     monkeypatch.setattr(update_recovery, '_clean_stale_git_locks', updater._clean_stale_git_locks)
-    monkeypatch.setattr(updater, "_journal_consent_from_marker", lambda *a: trace.append("adopt_marker"))
-    monkeypatch.setattr(update_recovery, '_journal_consent_from_marker', updater._journal_consent_from_marker)
-    monkeypatch.setattr(updater, "_last_report", lambda: {})
-    monkeypatch.setattr(update_lifecycle_context, '_last_report', updater._last_report)
-    monkeypatch.setattr(update_recovery, '_last_report', updater._last_report)
+    patch_updater(monkeypatch, "_journal_consent_from_marker", lambda *a: trace.append("adopt_marker"))
+    patch_updater(monkeypatch, "_last_report", lambda: {})
     # Recovery now reads the shared writer gate, which includes unfinished
     # restore journals as well as narrow awaiting-consent marker phases.
-    monkeypatch.setattr(updater, "_restore_writer_hold_marker", marker)
-    monkeypatch.setattr(update_lifecycle_context, '_restore_writer_hold_marker', updater._restore_writer_hold_marker)
-    monkeypatch.setattr(update_recovery, '_restore_writer_hold_marker', updater._restore_writer_hold_marker)
-    monkeypatch.setattr(updater, "_head_sha", head)
-    monkeypatch.setattr(update_apply, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_execution, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_recovery, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_repository, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_restore, '_head_sha', updater._head_sha)
-    monkeypatch.setattr(update_runtime_migration, '_head_sha', updater._head_sha)
+    patch_updater(monkeypatch, "_restore_writer_hold_marker", marker)
+    patch_updater(monkeypatch, "_head_sha", head)
     monkeypatch.setattr(updater, "_tree_clean", tree_clean)
     monkeypatch.setattr(update_apply, '_tree_clean', updater._tree_clean)
     monkeypatch.setattr(update_execution, '_tree_clean', updater._tree_clean)
@@ -154,22 +138,8 @@ def _trace_world(updater, monkeypatch, *, applying=None, markers=(None,),
     monkeypatch.setattr(update_apply, '_local_changes_outside', updater._local_changes_outside)
     monkeypatch.setattr(update_recovery, '_local_changes_outside', updater._local_changes_outside)
     monkeypatch.setattr(update_restore, '_local_changes_outside', updater._local_changes_outside)
-    monkeypatch.setattr(updater, "_git", forbidden)
-    monkeypatch.setattr(update_apply, '_git', updater._git)
-    monkeypatch.setattr(update_cli, '_git', updater._git)
-    monkeypatch.setattr(update_planning, '_git', updater._git)
-    monkeypatch.setattr(update_preflight, '_git', updater._git)
-    monkeypatch.setattr(update_recovery, '_git', updater._git)
-    monkeypatch.setattr(update_repository, '_git', updater._git)
-    monkeypatch.setattr(update_restore, '_git', updater._git)
-    monkeypatch.setattr(update_runtime_migration, '_git', updater._git)
-    monkeypatch.setattr(updater, "_git_out", lambda args: trace.append(tuple(args)))
-    monkeypatch.setattr(update_apply, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_planning, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_preflight, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_recovery, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_repository, '_git_out', updater._git_out)
-    monkeypatch.setattr(update_restore, '_git_out', updater._git_out)
+    patch_updater(monkeypatch, "_git", forbidden)
+    patch_updater(monkeypatch, "_git_out", lambda args: trace.append(tuple(args)))
     monkeypatch.setattr(updater, "_report", report)
     monkeypatch.setattr(update_apply, '_report', updater._report)
     monkeypatch.setattr(update_recovery, '_report', updater._report)
@@ -190,15 +160,10 @@ def _trace_world(updater, monkeypatch, *, applying=None, markers=(None,),
     monkeypatch.setattr(update_recovery, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', updater._enqueue_notice)
-    monkeypatch.setattr(updater, "_finish_recovery", lambda state, result, removed: trace.append(("finish", result)) or 0)
-    monkeypatch.setattr(update_recovery, '_finish_recovery', updater._finish_recovery)
-    monkeypatch.setattr(updater, "_complete_done_bookkeeping", lambda state: trace.append("done") or 0)
-    monkeypatch.setattr(update_recovery, '_complete_done_bookkeeping', updater._complete_done_bookkeeping)
-    monkeypatch.setattr(updater, "_undo_interrupted_migration", lambda *a: trace.append("undo_migration") or 0)
-    monkeypatch.setattr(update_recovery, '_undo_interrupted_migration', updater._undo_interrupted_migration)
-    monkeypatch.setattr(updater, "_restore_db", forbidden)
-    monkeypatch.setattr(update_recovery, '_restore_db', updater._restore_db)
-    monkeypatch.setattr(update_restore, '_restore_db', updater._restore_db)
+    patch_updater(monkeypatch, "_finish_recovery", lambda state, result, removed: trace.append(("finish", result)) or 0)
+    patch_updater(monkeypatch, "_complete_done_bookkeeping", lambda state: trace.append("done") or 0)
+    patch_updater(monkeypatch, "_undo_interrupted_migration", lambda *a: trace.append("undo_migration") or 0)
+    patch_updater(monkeypatch, "_restore_db", forbidden)
     monkeypatch.setattr(updater, "quiesce", lambda: trace.append("quiesce"))
     monkeypatch.setattr(update_apply, 'quiesce', updater.quiesce)
     monkeypatch.setattr(update_recovery, 'quiesce', updater.quiesce)
@@ -207,18 +172,12 @@ def _trace_world(updater, monkeypatch, *, applying=None, markers=(None,),
     monkeypatch.setattr(update_restore, '_restore_runtime', updater._restore_runtime)
     monkeypatch.setattr(service_management, "retire_to_snapshot",
                         lambda snapshot, *, cfg, paths: trace.append("membership") or [])
-    monkeypatch.setattr(updater, "_use_migrated_runtime", lambda migration: trace.append("use_runtime"))
-    monkeypatch.setattr(update_recovery, '_use_migrated_runtime', updater._use_migrated_runtime)
-    monkeypatch.setattr(update_runtime_migration, '_use_migrated_runtime', updater._use_migrated_runtime)
-    monkeypatch.setattr(updater, "_services_reconcile", lambda: trace.append("services"))
-    monkeypatch.setattr(update_recovery, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_restore, '_services_reconcile', updater._services_reconcile)
-    monkeypatch.setattr(update_runtime_migration, '_services_reconcile', updater._services_reconcile)
+    patch_updater(monkeypatch, "_use_migrated_runtime", lambda migration: trace.append("use_runtime"))
+    patch_updater(monkeypatch, "_services_reconcile", lambda: trace.append("services"))
     monkeypatch.setattr(updater, "_postcheck", lambda *a: trace.append("postcheck") or [])
     monkeypatch.setattr(update_recovery, '_postcheck', updater._postcheck)
     monkeypatch.setattr(update_runtime_migration, '_postcheck', updater._postcheck)
-    monkeypatch.setattr(updater, "_finish_resumed", lambda *a: trace.append("finish_resumed") or 0)
-    monkeypatch.setattr(update_recovery, '_finish_resumed', updater._finish_resumed)
+    patch_updater(monkeypatch, "_finish_resumed", lambda *a: trace.append("finish_resumed") or 0)
     return trace, reports
 
 
@@ -355,16 +314,11 @@ def test_target_database_hold_only_clears_after_successful_restore(updater, monk
         assert "restore_incomplete" not in saved["applying"]
         trace.append("restore_runtime")
 
-    monkeypatch.setattr(updater, "_restore_db", restore)
-    monkeypatch.setattr(update_recovery, '_restore_db', updater._restore_db)
-    monkeypatch.setattr(update_restore, '_restore_db', updater._restore_db)
+    patch_updater(monkeypatch, "_restore_db", restore)
     monkeypatch.setattr(updater, "_restore_runtime", runtime)
     monkeypatch.setattr(update_recovery, '_restore_runtime', updater._restore_runtime)
     monkeypatch.setattr(update_restore, '_restore_runtime', updater._restore_runtime)
-    monkeypatch.setattr(updater, "_consent_hold", lambda *a: trace.append("hold"))
-    monkeypatch.setattr(update_apply, '_consent_hold', updater._consent_hold)
-    monkeypatch.setattr(update_recovery, '_consent_hold', updater._consent_hold)
-    monkeypatch.setattr(update_restore, '_consent_hold', updater._consent_hold)
+    patch_updater(monkeypatch, "_consent_hold", lambda *a: trace.append("hold"))
     assert updater.recover_interrupted() == 0
     prefix = ["runtime_gate", "cleanup", "head", "clean", "restore_db"]
     if pending:
