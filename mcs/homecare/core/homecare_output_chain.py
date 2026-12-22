@@ -13,7 +13,7 @@ _COLUMNS = "output_id, at, actor_staff_id, report, scope_json, format, fieldset,
 
 
 def _digest(previous, row):
-    text = json.dumps([previous, *row], ensure_ascii=False, separators=(",", ":"))
+    text = json.dumps([previous, *row], ensure_ascii=False, separators=(",", ":"), default=repr)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 

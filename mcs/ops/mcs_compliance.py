@@ -165,20 +165,27 @@ def _checkpoint(value):
     if not value:
         return None
     records, _, head = value.partition(":")
-    if not records.isdigit() or len(head) != 64:
+    if not records.isdigit() or len(head) != 64 or set(head) - set("0123456789abcdef"):
         raise ValueError("checkpoint_invalid")
     return int(records), head
 
 
 def verify_outputs(root, *, checkpoint=None):
     """The home-care output records, read only. A site without the ledger or the chain yet has nothing to check."""
+    def nothing(state):
+        if checkpoint is None or checkpoint[0] == 0:
+            return {"ok": True, "records": 0, "state": state}
+        return {"ok": False, "records": 0, "state": state, "problem": "records_missing"}
+
     path = homecare_store.default_path(root)
     if not path.exists():
-        return {"ok": checkpoint is None or checkpoint[0] == 0, "records": 0, "state": "no_homecare_ledger"}
+        return nothing("no_homecare_ledger")
     db = homecare_store.connect_readonly(path)
     try:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='output_event_chain'").fetchone():
-            return {"ok": checkpoint is None or checkpoint[0] == 0, "records": 0, "state": "not_migrated"}
+            if db.execute("SELECT 1 FROM schema_migrations WHERE module='core' AND number=56").fetchone():
+                return {"ok": False, "records": 0, "problem": "chain_table_missing"}
+            return nothing("not_migrated")
         db.execute("BEGIN")  # one snapshot for both tables while the resident keeps writing
         return homecare_output_chain.verify(db, checkpoint=checkpoint)
     finally:
