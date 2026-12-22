@@ -83,7 +83,8 @@ const checks = {
   async "only an answer of the older version itself ends an undo"() {
     // To these reads v1.5.1 and older ask for a staff login in a sentence, or answer a signed-in staff member that
     // the route is unknown. The refusals of the version still running carry a code instead.
-    for (const end of [[404], [403, "職員認証が必要です。"], [400, {error: "bad_request"}]]) {
+    for (const end of [[404], [403, "職員認証が必要です。"], [403, "このTailscaleのアカウントは職員として登録されていません。"],
+        [400, {error: "bad_request"}]]) {
       const page = await leave();
       for (const down of [[502], [504], [503, {error: "storage_unavailable"}], null, [403, {error: "developer_not_registered"}]]) {
         await page.answer(down);
@@ -136,6 +137,31 @@ const checks = {
     await page.answer([502]);
     await page.answer([200, state({reservation: {command_id: "r", status: "rollback_failed", tag: "v1.5.2", undo: true}})]);
     assert.match(page.situation(), /元に戻せませんでした/);
+  },
+  async "a refused or interrupted undo never turns into a successful return on a later 404"() {
+    for (const status of ["developer_not_registered", "interrupted_recovered"]) {
+      const page = await leave();
+      await page.answer([200, state({reservation: {command_id: "r", status, tag: "v1.5.2", undo: true}})]);
+      assert.match(page.situation(), /元に戻せませんでした/);
+      await page.answer([404], 60);
+      assert.doesNotMatch(page.said(), /戻りました/);
+      assert.match(page.failed(), /確認できませんでした/);
+    }
+  },
+  async "a truncated status during a restart is tried again"() {
+    const page = await open({update: [200, running()]});
+    await page.answer([200, '{"offer":']);
+    assert.match(page.said(), /接続を待っています/);
+    await page.answer([200, state({reservation: {command_id: "r", status: "applied", tag: "v1.6.0"}})]);
+    assert.match(page.situation(), /v1\.6\.0 に更新しました/);
+    assert.equal(page.said(), "");
+  },
+  async "a relay refusal is not a staff login request from an older version"() {
+    const page = await leave();
+    page.answers[SESSION] = [502];
+    await page.answer([403, "Forbidden"]);
+    assert.doesNotMatch(page.said(), /戻りました/);
+    assert.equal(page.timers.size, 1);
   },
   async "a passing 503 leaves the reader's cursor alone and clears itself"() {
     const page = await open();

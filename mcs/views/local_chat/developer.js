@@ -98,11 +98,13 @@ async function call(path, body) {
   const response = await fetch(path, options);
   const text = await response.text().catch(() => "");
   if (started !== sessionTurn) throw Error("session ended");
-  let data = {};
+  let data;
   try {
     data = JSON.parse(text);
   } catch { /* an empty answer or a plain sentence */ }
-  if (!response.ok) throw Object.assign(Error("refused"), {code: data.error, status: response.status, sentence: Boolean(text) && !data.error});
+  if (!response.ok) throw Object.assign(Error("refused"), {code: data?.error, status: response.status,
+    staffLogin: /^(職員認証が必要です。|このTailscaleのアカウントは職員として登録されていません。)/.test(text)});
+  if (!data || typeof data !== "object") throw Error("incomplete response");
   return data;
 }
 
@@ -275,7 +277,7 @@ const waiting = error => !error.status || [502, 503, 504].includes(error.status)
 // How a version without this page answers its reads: it asks for a staff login in a sentence, or, to a signed-in
 // staff member, does not know the route. This page's own server refuses with a code or with nothing at all.
 const olderVersion = error => error.status === 404 || error.status === 400 && error.code === "bad_request"
-  || error.status === 403 && error.sentence;
+  || error.status === 403 && error.staffLogin;
 
 function reached() {
   if (lost) $("notice").hidden = true;
@@ -344,7 +346,7 @@ async function refresh() {
   const shown = JSON.stringify([data.offer, data.reservation, data.blocked, data.undo, Boolean(pending)]);
   if (shown !== situation?.shown) render(data);
   situation = {...data, shown};
-  if (!pending && data.reservation?.undo && ["rollback_failed", "failed", "expired", "cancelled"].includes(data.reservation.status)) leaving = null;
+  if (!pending && data.reservation?.undo && !["waiting", "starting", "running"].includes(data.reservation.status)) leaving = null;
   const active = pending || data.blocked === "in_progress" || ["starting", "running"].includes(data.reservation?.status);
   timer = setTimeout(refresh, active ? 4000 : 60000);
 }
