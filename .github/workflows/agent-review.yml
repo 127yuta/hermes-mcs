@@ -43,6 +43,11 @@ jobs:
     outputs:
       targets: ${{ steps.plan.outputs.targets }}
     steps:
+      - name: GitHub API usage at the start
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api rate_limit --jq '.resources.core | "used \(.used) of \(.limit), resets at \(.reset | todate)"'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: refs/heads/${{ github.event.repository.default_branch }}
@@ -104,6 +109,12 @@ jobs:
           touch "$work/targets.jsonl"
           jq -s . "$work/targets.jsonl" > "$work/targets.json"
           echo "targets=$(jq -c . "$work/targets.json")" >> "$GITHUB_OUTPUT"
+      - name: GitHub API usage at the end
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api rate_limit --jq '.resources.core | "used \(.used) of \(.limit), resets at \(.reset | todate)"'
 
   review:
     needs: plan
