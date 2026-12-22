@@ -291,10 +291,13 @@ def _recovery_explanation(detail):
         "live_db_unreadable": "現在のデータベースを読み取れません。復旧結果の記録とデータベースの状態を確認してください。",
         "restore_marker_failed:": "復元の保留記録を保存できません。保存先の権限と空き容量を確認してください。",
         "restore_report_failed:": "復元で失われるデータを確認できません。確認できるまで復元を進めないでください。",
-        "restore_consent_pending:": "データベースの復元は人の承認待ちです。損失報告を確認してください。"
-                                    "登録した開発者がチャットの /mcs で承認するか、Macの端末から "
-                                    "mcs_update.py restore-approve で承認してください。"
-                                    "職員と結び付けた登録は mcs_update.py recover で確認してください。" + mcs_recovery_database.RESTORE_LOSS_NOTICE,
+        "restore_consent_pending:": "データベースの復元を保留しています。損失報告を確認してください。"
+                                    "未承認ならMacの端末で mcs_update.py restore-approve を実行してください。"
+                                    "チャットと承認の取込みが動いていれば、登録した開発者は /mcs でも承認できます。"
+                                    "単独運用で保留中にホストが再起動すると、/mcs も承認の取込みも動きません。"
+                                    "職員と結び付けた登録の確認や、提供元設定が確定済みの分割形式（v2）または"
+                                    "単一形式（v3）の巻戻しには更新ツールが必要です。起動できないときは修復してから "
+                                    "mcs_update.py recover を実行してください。" + mcs_recovery_database.RESTORE_LOSS_NOTICE,
         "restore_failed:": "データベースを復元できません。保留を維持して復旧結果の記録を確認してください。",
         "restore_verify_failed": "復元後のデータベースを確認できません。復旧結果の記録を確認してください。",
         "restore_marker_adopted": "バックアップを採用した導入先では、更新の巻戻しでデータベースを戻しません。保留を維持し、戻すかどうかを担当者が判断してください。",
@@ -1319,7 +1322,7 @@ def _recover_legacy(if_stale=False):
                     # markers stay up, 'applying' stays — each watchdog
                     # pass re-checks the consent receipt until a bound
                     # approval arrives.
-                    mcs_recovery_core._report("restore_consent_pending", err + " — " + mcs_recovery_database.RESTORE_LOSS_NOTICE)
+                    mcs_recovery_core._report("restore_consent_pending", err + " — " + _recovery_explanation(err))
                     return 0
                 if err == "restore_reconcile_pending":
                     mcs_recovery_core._report("restore_reconcile_pending", "restored DB awaits compatible notification reconciliation")
@@ -1521,7 +1524,10 @@ def interactive_recovery():
     if mcs_recovery_core._unreconciled_restore() is not None and not mcs_recovery_database._restored_writer_compatible():
         print(_recovery_explanation("restore_reconcile_pending"))
         return 1
-    if state.get("restore_consent") or mcs_recovery_core._awaiting_consent():
+    if state.get("restore_consent"):
+        print(_recovery_explanation("restore_consent_pending:"))
+        return 1
+    if mcs_recovery_core._awaiting_consent():
         print("データを戻す前の確認で保留しています。未承認なら既存の承認手順を使ってください。承認済みなら自動監視の再確認を待ち、進まなければ担当者に確認を依頼してください。")
         return 1
     if result or state.get("_corrupt"):
