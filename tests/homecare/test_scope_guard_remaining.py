@@ -343,6 +343,23 @@ def test_handover_reverse_and_notice_ack_do_not_reveal_which_rows_exist(world, h
     assert ack(outside_visit, None)[0] == "ok"
 
 
+def test_incidents_without_a_patient_are_refused_by_id_in_a_restricted_launch(world):
+    db, actor, inside, *_ = world
+    incident = cooperation.save_incident(db, {"incident_kind": "near_miss", "scene": "other",
+                                              "summary": "合成の患者なし報告"}, actor=actor)
+    params = {"kind": "incident_report", "incident": str(incident["incident_id"])}
+    change = {"actor": actor, "id": incident["incident_id"], "expected_version": 1, "values": {"response": "合成の対応"}}
+    for extra in ({}, {"patient": str(inside)}):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _read(db, "pharmacy/cooperation/template", {**params, **extra}, {11})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write(db, "cooperation/incident.update", change, {11})
+    assert cooperation.incident(db, incident["incident_id"]) == incident
+    # 事業所全体の起動では従来どおり写せて、変えられる
+    assert "合成の患者なし報告" in _read(db, "pharmacy/cooperation/template", params, None)["text"]
+    assert _write(db, "cooperation/incident.update", change, None)["record"]["response"] == "合成の対応"
+
+
 def test_in_scope_writes_still_work(world, rows):
     db, actor, inside, outside, _ = world
     created = _write(db, "prescription.create",

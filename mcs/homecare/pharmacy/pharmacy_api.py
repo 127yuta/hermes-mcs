@@ -537,6 +537,12 @@ def _read_cooperation_performance(db, params, ctx):
     return {"record": report, "text": cooperation.performance_text(report)}
 
 
+def _require_incident_patient(db, incident_id, allowed):
+    """Refuse an incident without a patient in a restricted launch, as its list already leaves it out (#1206)."""
+    if allowed is not None and incident_id is not None and cooperation.incident(db, incident_id)["patient_id"] is None:
+        raise ValueError("project_not_allowed")
+
+
 def _read_cooperation_template(db, params, ctx):
     kind = params.get("kind") or ""
     if kind not in templates.KINDS:
@@ -549,6 +555,7 @@ def _read_cooperation_template(db, params, ctx):
                               ("pharmacy_cooperation_direct_contacts", "contact_id", "contact"),
                               ("pharmacy_cooperation_incidents", "incident_id", "incident")):
         homecare_links.require_row_patient_scope(db, table, key, _optional_id(params.get(param)), ctx.allowed)
+    _require_incident_patient(db, _optional_id(params.get("incident")), ctx.allowed)
     if kind == "incident_report" and ("patient" in params or "version" in params):
         patient = _id(params.get("patient"))
         incident = _id(params.get("incident"))
@@ -1217,6 +1224,7 @@ def _write_cooperation_incident_create(db, body, op, ctx):
 
 
 def _write_cooperation_incident_update(db, body, op, ctx):
+    _require_incident_patient(db, _id(body.get("id")), ctx.allowed)
     return {"record": cooperation.save_incident(db, body.get("values"), actor=ctx.actor,
                                                 expected_version=body.get("expected_version"),
                                                 incident_id=_id(body.get("id")))}
