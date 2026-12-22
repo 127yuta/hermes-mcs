@@ -33,7 +33,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   visit_settled: "請求や入金の記録があります。日付や種類の変更・中止の前に「用件・集金」で記録を確認してください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
   mention_target: "メンション先を特定できません。@ に続けて氏名を入力し、職員IDを確認して候補を選び直してください。",
-  actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
+  actor_required: "操作者を選んでください。", actor_mismatch: "ログイン中の職員が画面の操作者と違います。画面を読み込み直してください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
   bad_format: "このファイルは JPEG・PNG・PDF として読めません。形式を確かめてください。",
   file_too_large: "ファイルが大きすぎます。10MBまでにしてください。",
   pdf_document_only: "PDFは埋め込みの情報を落とせないため、区分「書類」だけで登録できます。",
