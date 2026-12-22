@@ -215,6 +215,18 @@ def test_the_other_room_of_the_chart_is_shown_until_it_is_linked(world):
     assert [room.project_id for room in narrow.rooms] == [11] and narrow.hidden_rooms == 1 and narrow.has_gaps
 
 
+@pytest.mark.parametrize("archived,fetch_state", [(1, "complete"), (0, "forbidden")])
+def test_a_closed_room_of_the_chart_is_unavailable_rather_than_waiting_for_a_link(world, archived, fetch_state):
+    with world.store.db:
+        world.store.db.execute("UPDATE patients SET karte_id=7,is_archived=0 WHERE project_id=11")
+        world.store.db.execute("INSERT INTO patients(project_id,karte_id,project_type,patient_name,is_archived,fetch_state) "
+                               "VALUES(14,7,'medical','合成 花子',?,?)", (archived, fetch_state))
+    world.post(1)
+    found = world.read()
+    assert found.rooms[1:] == (rooms.RoomState(14, "unavailable"),) and found.has_gaps
+    assert world.read(allowed=frozenset({11})).hidden_rooms == 1
+
+
 def test_a_room_of_the_same_chart_linked_to_another_patient_is_not_offered_for_linking(world):
     with world.store.db:
         world.store.db.execute("UPDATE patients SET karte_id=7,is_archived=0 WHERE project_id=11")

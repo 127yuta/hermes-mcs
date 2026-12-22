@@ -27,7 +27,7 @@ POST_LIMIT = 200
 ROOM_READ = "read"                       # 投稿を読んだ
 ROOM_SHARED = "patient_unconfirmed"      # 施設の共有の部屋。投稿だけでは誰の話か決まらない
 ROOM_UNAVAILABLE = "unavailable"         # 結びつきの確認待ち・保管済み・閲覧できない・ほかの患者の部屋
-ROOM_UNLINKED_PAIR = "unlinked_pair"     # 同じカルテのもう一方の部屋で、まだ患者に結びついていない
+ROOM_UNLINKED_PAIR = "unlinked_pair"     # 同じカルテのもう一方の部屋で、まだどの患者にも結びついていない
 
 ORIGIN_OWN = "own"
 ORIGIN_OTHER = "other"
@@ -191,9 +191,9 @@ def _room_states(db, source, patient_id, end, allowed):
         if allowed is not None and project not in allowed:
             hidden += 1
             continue
-        chart = {room["project_id"] for room in patient_channels.rooms(source.mcs_db, None, project=project)}
+        chart = {room["project_id"]: room for room in patient_channels.rooms(source.mcs_db, None, project=project)}
         if kind == "patient_room":
-            pairs.update(dict.fromkeys(sorted(chart - set(reserved))))
+            pairs.update((pid, room) for pid, room in chart.items() if pid not in reserved)
         if project not in usable or project not in chart:
             states.append(RoomState(project, ROOM_UNAVAILABLE))
         elif kind != "patient_room" or len(links.patients_of(db, project)) != 1:
@@ -202,12 +202,12 @@ def _room_states(db, source, patient_id, end, allowed):
             verified = source.mcs_db.execute("SELECT COALESCE(coverage_ts,0) FROM patients WHERE project_id=?",
                                              (project,)).fetchone()[0]
             states.append(RoomState(project, ROOM_READ, _has_gap(source.mcs_db, project, verified, end), verified))
-    for project in pairs:
+    for project, room in pairs.items():
         if allowed is not None and project not in allowed:
             hidden += 1
         else:
-            taken = links.reserved_rows(db, project=project)
-            states.append(RoomState(project, ROOM_UNAVAILABLE if taken else ROOM_UNLINKED_PAIR))
+            closed = patient_channels.inactive(room) or links.reserved_rows(db, project=project)
+            states.append(RoomState(project, ROOM_UNAVAILABLE if closed else ROOM_UNLINKED_PAIR))
     return tuple(states), hidden
 
 
