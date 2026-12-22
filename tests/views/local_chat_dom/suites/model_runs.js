@@ -8,6 +8,7 @@ const {collected} = require("../registry");
 const MARKUP = "<img src=x onerror=alert(1)>";
 const TEXTS = {
   codes: {plan_changed: "モデルか設定が変わりました。選び直してください", llm_run_cancelled: "比較を中止しました",
+    llm_run_publish_failed: "結果をまとめて保存できませんでした。空き容量を確かめてください。測定記録が壊れているときは、新しい計画で測り直してください",
     llm_run_scoring_changed: "判定できません。測り直してください", llm_run_history_failed: "履歴に追加できませんでした", candidate_changed: "候補が変わりました。"},
   decisions: {keep: "現行維持", recommend: "推薦", review: "要確認", none: "推薦なし", equal: "同等"},
   decision_reasons: {faster_with_quality: "基準を満たし、処理時間が短いためです", candidate_review_pending: "人が確認する項目が残っています"},
@@ -359,12 +360,15 @@ const checkAnotherProcessBegins = () => screen(async ({server, page, text}) => {
 
 const checkResultKeptApartFromHistory = () => screen(async ({server, text, open}) => {
   assert.match(text(), /履歴に追加できませんでした。/);
+  assert.doesNotMatch(text(), /測り直してください/);
   assert.match(text(), /series --publish 1-run/);
   assert.match(text(), /通常のAI処理は再開しています/);
   assert.match(text(), /推薦: 抽出は/);
   server.state = idle({run: run({...DONE, run: "2-run", published: null}), result: RESULT});
   await open();
   assert.match(text(), /結果をまとめて保存できませんでした/);
+  assert.match(text(), /測定記録が壊れているときは、新しい計画で測り直してください。/);
+  assert.match(text(), /空き容量/);
   assert.match(text(), /series --publish 2-run/);
   assert.match(text(), /それより前に最後まで測ったもの/);
   server.state = idle({run: run({...DONE, run: "3-run", published: null, publish_code: "llm_run_scoring_changed"}), result: RESULT});

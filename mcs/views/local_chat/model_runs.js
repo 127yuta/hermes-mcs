@@ -199,7 +199,8 @@ function modelRunEnding(view, data) {
   if (run.phase !== "planned") {
     if (run.published === "result") {if (run.history === "failed") lines.push(modelRunReason(view, "llm_run_history_failed"));}
     else if (run.publish_code === "llm_run_scoring_changed") lines.push(modelRunReason(view, run.publish_code));
-    else if (run.outcome === "completed") lines.push("測定は終わりましたが、結果をまとめて保存できませんでした。空き容量を確認し、Macの端末で次を実行してください。", kept);
+    else if (run.outcome === "completed") lines.push(modelRunReason(view, "llm_run_publish_failed"), kept,
+      "保存し直すには、Macの端末で次を実行してください。");
     else lines.push(`前回の比較は最後まで測れませんでした。${reason || (run.interrupted ? "処理が途中で終わりました。" : "")}`,
       `終わった測定 ${run.done}件${run.planned ? ` / 予定 ${run.planned}件` : ""}。`, kept);
   }

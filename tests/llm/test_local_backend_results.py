@@ -693,7 +693,9 @@ def test_a_damaged_measurement_keeps_the_previous_result_and_the_remaining_answe
         else:
             data["candidate"] = llm_runs.read_result(run, 0, "candidate")["candidate"]
         path.write_text(json.dumps(data))
-    assert command("--publish", run)[0] == str(llm_runs.RunRefused("llm_run_publish_failed"))
+    code, _shown = command("--publish", run)
+    assert code == str(llm_runs.RunRefused("llm_run_publish_failed"))
+    assert "空き容量" in code and "測定記録" in code and "計画" in code and "測り直してください" in code
     assert [report["run"] for report in llm_runs.reports()] == [first]
     assert llm_runs.read_result(run, 0, "short") and llm_runs.status(run)["published"] is None
     path.write_bytes(kept)
