@@ -58,3 +58,19 @@ TABLES = {
     "pharmacy_episode_events": Table(APPEND_ONLY),
     "pharmacy_work_items": Table(MUTABLE_ROOT, audit="audited as pharmacy.work_item.*"),
 }
+
+# The module's part of the backup inventory: table -> the pharmacy migration that introduced it.
+# homecare_backup_tables explains what listing a table here means.
+BACKUP_TABLES = {
+    "pharmacy_prescriptions": 1,
+    "pharmacy_prescription_lines": 1,
+    "pharmacy_prescription_prep_groups": 20,
+    "pharmacy_prescription_prep_members": 20,
+    "pharmacy_prescription_mixes": 20,
+    "pharmacy_adopted_drugs": 21,
+    "pharmacy_supply_adjustments": 22,
+    "pharmacy_visit_episodes": 24,
+    "pharmacy_episode_events": 24,
+    "pharmacy_work_items": 24,
+    "pharmacy_usage_presets": 25,
+}

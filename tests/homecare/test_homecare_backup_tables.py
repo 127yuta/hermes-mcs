@@ -1,0 +1,44 @@
+"""The backup inventory's table list is declared by each module and composed without changing the saved format."""
+from __future__ import annotations
+
+import re
+
+import pytest
+
+import backup_evidence
+import homecare_backup_tables
+import homecare_catalog
+import homecare_store
+import local_backup
+from homecare_modules import CORE
+from homecare_schema_contract import META_TABLES
+
+MODULES = {module.name: module for module in (CORE, *homecare_catalog.AVAILABLE.values())}
+
+
+def test_every_shipped_module_takes_part():
+    assert list(homecare_backup_tables.DECLARED) == list(MODULES)
+    assert local_backup.HOMECARE_TABLE_MIGRATIONS is homecare_backup_tables.TABLES
+
+
+@pytest.mark.parametrize("table", homecare_backup_tables.TABLES)
+def test_a_listed_table_belongs_to_its_module_and_names_the_migration_that_creates_it(table):
+    owner, introduced = homecare_backup_tables.TABLES[table]
+    if table in META_TABLES:
+        assert (owner, introduced) == ("core", 1)
+        return
+    assert table in MODULES[owner].tables
+    creates = re.compile(rf"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{table}\b", re.IGNORECASE)
+    created = [number for number, _name, sql in homecare_store.migrations(MODULES[owner].migrations)
+               if creates.search(sql)]
+    assert created and created[0] == introduced
+
+
+def test_a_table_declared_twice_is_refused():
+    with pytest.raises(ValueError, match="staff is declared by both core and nursing"):
+        homecare_backup_tables.compose({"core": {"staff": 1}, "nursing": {"staff": 1}})
+
+
+def test_the_saved_format_keeps_its_first_tables_required():
+    required = set(backup_evidence.HOMECARE_COUNT_TABLES) - backup_evidence.HOMECARE_COUNT_TABLES_ADDED
+    assert required == backup_evidence._HOMECARE_FIRST_TABLES

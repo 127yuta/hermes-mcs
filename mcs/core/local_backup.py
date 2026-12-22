@@ -26,6 +26,7 @@ from pathlib import Path
 from time import monotonic
 
 from backup_names import BACKUP_CLASSES, backup_class
+import homecare_backup_tables
 import homecare_content
 from homecare_store import default_path as homecare_default_path, verified_backup_versions
 from ledger import valid_mcs_db
@@ -141,31 +142,8 @@ def _valid(path: str, deadline: float | None) -> bool:
 
 
 # A null count is valid only before the migration that introduced the table.
-# Keep the inventory's fixed allowlist independent of the tables found in a supplied file.
-HOMECARE_TABLE_MIGRATIONS = {
-    "schema_migrations": ("core", 1),
-    "staff": ("core", 1),
-    "staff_qualifications": ("core", 1),
-    "patients": ("core", 1),
-    "care_team": ("core", 1),
-    "patient_mcs_links": ("core", 1),
-    "audit_events": ("core", 1),
-    "visits": ("core", 2),
-    "patient_absences": ("core", 8),
-    "patient_locations": ("core", 3),
-    "facilities": ("core", 5),
-    "pharmacy_prescriptions": ("pharmacy", 1),
-    "pharmacy_prescription_lines": ("pharmacy", 1),
-    "pharmacy_prescription_prep_groups": ("pharmacy", 20),
-    "pharmacy_prescription_prep_members": ("pharmacy", 20),
-    "pharmacy_prescription_mixes": ("pharmacy", 20),
-    "pharmacy_adopted_drugs": ("pharmacy", 21),
-    "pharmacy_supply_adjustments": ("pharmacy", 22),
-    "pharmacy_visit_episodes": ("pharmacy", 24),
-    "pharmacy_episode_events": ("pharmacy", 24),
-    "pharmacy_work_items": ("pharmacy", 24),
-    "pharmacy_usage_presets": ("pharmacy", 25),
-}
+# Each home-care module declares its own tables; the list never depends on the tables found in a supplied file.
+HOMECARE_TABLE_MIGRATIONS = homecare_backup_tables.TABLES
 
 
 # File references are part of the ledger schema, not an additional manifest count.

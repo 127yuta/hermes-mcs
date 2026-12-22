@@ -54,19 +54,21 @@ class HomecareInventory(TypedDict):
 
 
 HOMECARE_COUNT_TABLES = tuple(local_backup.HOMECARE_TABLE_MIGRATIONS)
-# Older inventories (#1123) normally omit only tables absent from the database.
-HOMECARE_COUNT_TABLES_ADDED = frozenset(
-    table for table, (module, number) in local_backup.HOMECARE_TABLE_MIGRATIONS.items()
-    if module == "pharmacy" and number >= 20)
-# The original 0024 and 0025 writers omitted the three episode counts. Freeze both
-# shapes so adding other tables later cannot widen this read-only exception.
-_HOMECARE_0024_ORIGINAL_TABLES = frozenset({
+# The tables every saved inventory holds. A table declared later, by any module, is an addition
+# that older inventories may omit, so this set never grows.
+_HOMECARE_FIRST_TABLES = frozenset({
     "schema_migrations", "staff", "staff_qualifications", "patients", "care_team", "patient_mcs_links",
     "audit_events", "visits", "patient_absences", "patient_locations", "facilities",
-    "pharmacy_prescriptions", "pharmacy_prescription_lines", "pharmacy_prescription_prep_groups",
-    "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes", "pharmacy_adopted_drugs",
-    "pharmacy_supply_adjustments",
+    "pharmacy_prescriptions", "pharmacy_prescription_lines",
 })
+# Older inventories (#1123) normally omit only tables absent from the database.
+HOMECARE_COUNT_TABLES_ADDED = frozenset(HOMECARE_COUNT_TABLES) - _HOMECARE_FIRST_TABLES
+# The original 0024 and 0025 writers omitted the three episode counts. Freeze both
+# shapes so adding other tables later cannot widen this read-only exception.
+_HOMECARE_0024_ORIGINAL_TABLES = _HOMECARE_FIRST_TABLES | {
+    "pharmacy_prescription_prep_groups", "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes",
+    "pharmacy_adopted_drugs", "pharmacy_supply_adjustments",
+}
 _HOMECARE_ORIGINAL_TABLES = {
     24: _HOMECARE_0024_ORIGINAL_TABLES,
     25: _HOMECARE_0024_ORIGINAL_TABLES | {"pharmacy_usage_presets"},

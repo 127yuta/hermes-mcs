@@ -115,3 +115,19 @@ TABLES = {
     # Answered create requests kept for a day so a resent form returns the same answer.
     "write_requests": Table(PROJECTION),
 }
+
+# The core's part of the backup inventory: table -> the core migration that introduced it.
+# homecare_backup_tables explains what listing a table here means.
+BACKUP_TABLES = {
+    "schema_migrations": 1,
+    "staff": 1,
+    "staff_qualifications": 1,
+    "patients": 1,
+    "care_team": 1,
+    "patient_mcs_links": 1,
+    "audit_events": 1,
+    "visits": 2,
+    "patient_absences": 8,
+    "patient_locations": 3,
+    "facilities": 5,
+}
