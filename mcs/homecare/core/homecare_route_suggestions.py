@@ -125,11 +125,12 @@ def _prepare(db, body, ctx, now):
             raise store.Conflict("version_conflict")
     needs = rules["needs"](db, ids)
     existing = candidates.upcoming(db, ids, now.date().isoformat(), "9999-12-31") if ids else {}
+    done = candidates.visited(db, ids, day, day) if ids else set()
     for pid in ids:
         need = needs.get(pid)
         if (not need or need["partial"] or need["runout"] <= day or
                 (date.fromisoformat(need["runout"]) - date.fromisoformat(day)).days > candidates.HORIZON - 1 + gap
-                or pid in existing and existing[pid] <= need["runout"]):
+                or (pid, day) in done or pid in existing and existing[pid] <= need["runout"]):
             raise store.Conflict("version_conflict")
         additions.append(_provisional(db, pid, rules["regular"], minutes, day))
     urgent = _urgent(db, body, rules, visible, additions)

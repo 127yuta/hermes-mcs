@@ -1330,10 +1330,10 @@ async function withRoutePanel(date, answers, check) {
 
 async function checkRouteKeepsInputsWhileAway() {
   const choices = [21, 22].map(id => ({id, patient_id: id, patient_name: "合成候補" + id, service_seconds: 1200}));
-  let answerPlan = null, answerSave = null;
+  let answerPlan = null, answerSave = null, refusePlan = null;
   const plan = {stops: [], mode: "manual", choices, version: "v1", unscheduled: [], unlocated: []};
   await withRoutePanel("2099-04-01", {
-    "route.plan": () => answerPlan ? new Promise(resolve => answerPlan.push(resolve)) : plan,
+    "route.plan": () => refusePlan ? Promise.reject(Object.assign(new Error("合成の失敗"), {code: refusePlan})) : answerPlan ? new Promise(resolve => answerPlan.push(resolve)) : plan,
     "route.location.save": () => new Promise(resolve => {answerSave = resolve;}),
   }, async ({home, panel, requests, turn, pens, body, notice}) => {
     const form = panel.querySelector(".route-form"), result = panel.querySelector(".route-result");
@@ -1427,6 +1427,28 @@ async function checkRouteKeepsInputsWhileAway() {
     answerPlan = null;
     await form.onsubmit({preventDefault() {}});
     assert.ok(panel.querySelector(".route-order-box"));
+
+    // A trial changes nothing, so a lost or failed answer keeps the typed minutes and the map for another try.
+    const typed = times();
+    typed.forEach(input => {input.valueAsNumber = 7;});
+    reads = maps();
+    for (const code of ["outcome_unknown", "synthetic_failure"]) {
+      refusePlan = code;
+      await submit();
+      assert.ok(times().length && times().every((input, i) => input === typed[i] && input.valueAsNumber === 7));
+      assert.equal(pens.open, 1);
+      assert.equal(form.querySelector(".button-primary").disabled, false);
+      assert.match(content(result), code === "outcome_unknown" ? /計算結果を受け取れませんでした。もう一度計算してください/ : /合成の失敗/);
+    }
+    assert.equal(maps(), reads);
+    refusePlan = "version_conflict";
+    await submit();
+    assert.equal(panel.querySelector(".route-order-box"), null, "places that changed are never recalculated from old inputs");
+    assert.equal(pens.open, 0);
+    refusePlan = null;
+    await panel.ontoggle();
+    await form.onsubmit({preventDefault() {}});
+    assert.ok(panel.querySelector(".route-order-box"));
     await turn(true);
     home.actor = 99;
     await turn(false);
@@ -1502,6 +1524,11 @@ async function checkSuggestionKeepsInputsWhileAway() {
       decide(approved);
       await sent;
       assert.equal(requests.some(([op]) => op === "route.apply"), approved);
+      if (approved) {
+        const [asked, applied] = ["route.suggest", "route.apply"].map(name => requests.findLast(([op]) => op === name)[1]);
+        assert.deepEqual({...applied.options}, {...asked.options, depart_time: plan.departure},
+          "the proposal is confirmed with the departure it showed");
+      }
       if (!approved) assert.equal(panel.querySelector(".suggest-confirm"), null);
     }
     assert.equal(moved, 1);
@@ -1601,6 +1628,97 @@ function checkClaimHint() {
     editor("planned", "none", false, "pharmacy.task.collection")]) assert.doesNotMatch(content(form), hint);
 }
 
+// The first operator is often chosen after the server asked for one: what was typed until then is that operator's.
+async function checkFirstOperatorKeepsInput() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), Input = document.createElement("input").constructor;
+  const saved = {api: sandbox.api, fetch: sandbox.fetch, readPatientRows: sandbox.readPatientRows, reviewAction: sandbox.reviewAction,
+    startNotificationCenter: sandbox.startNotificationCenter};
+  const before = Object.fromEntries(["enabled", "resident", "readOnly", "actor", "mode", "officeSection", "staff", "meta", "day", "csrf",
+    "page", "visitMap", "routes", "user", "scope"].map(key => [key, home[key]]));
+  const select = document.getElementById("hc-actor"), chosen = select.value, own = Object.getOwnPropertyDescriptor(Input.prototype, "validity");
+  let asked = 0;
+  const posts = [];
+  const choose = async id => {select.value = id; await select.onchange(); await settle();};
+  try {
+    Input.prototype.reportValidity = () => true;
+    Object.defineProperty(Input.prototype, "validity", {configurable: true, get: () => ({valid: true})});
+    Object.assign(home, {enabled: true, resident: false, readOnly: false, actor: null, mode: "visits", day: "2026-06-16", csrf: "synthetic",
+      visitMap: true, routes: true, user: null, scope: "all",
+      staff: [1, 2].map(id => ({staff_id: id, name: `合成 職員${id}`, active: true, version: 1})),
+      meta: {qualifications: {}, roles: {}, visit_kinds: {synthetic: "合成の訪問"}, staff_event_kinds: {training: "研修"}, meeting_kinds: {}}});
+    sandbox.startNotificationCenter = () => {};
+    sandbox.reviewAction = async () => {asked++; return false;};
+    sandbox.api = async kind => kind === "hc/schedule" ? {visits: [], events: []} : kind === "hc/urgent-staffing" ? {proposals: []} : {items: [], days: []};
+    sandbox.fetch = async (route, options) => {
+      const body = JSON.parse(options.body), op = route.replace("api/hc/", "");
+      posts.push([op, body]);
+      if (!body.actor) return reply({error: "actor_required"}, false);
+      return reply(op === "route.map" ? {state: "ready", origin: null, items: []} : {});
+    };
+    await run('showDay("2026-06-16")');
+    const page = home.page, map = page.querySelector(".visit-map-panel");
+    map.open = true; await map.ontoggle();
+    assert.match(content(map), /操作者を選んでください/);
+    const form = page.querySelector(".event-add").querySelectorAll("form").at(-1), title = form.querySelector('[name="title"]');
+    form.querySelector('[name="staff_id"]').value = "1"; title.value = "合成の研修";
+    form.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.match(content(form), /操作者を選んでください/);
+    await choose("1");
+    assert.deepEqual([home.actor, asked], [1, 0], "nothing typed so far belongs to another operator");
+    assert.ok(home.page === page && page.contains(form), "the day is not rebuilt around the form");
+    assert.equal(title.value, "合成の研修");
+    assert.equal(posts.at(-1)[0], "route.map", "the open map is read for the new operator");
+    await form.onsubmit({preventDefault() {}}); await settle();
+    const sent = posts.filter(([op]) => op === "staff-event.create").at(-1)[1];
+    assert.deepEqual([sent.actor, sent.values.title], [1, "合成の研修"]);
+    run("trackEditor")(form, false);
+
+    // One operator to another still asks first, and a refusal keeps the first one.
+    await run('showDay("2026-06-16")');
+    const other = home.page.querySelector(".event-add").querySelectorAll("form").at(-1);
+    other.querySelector('[name="title"]').value = "合成の休み";
+    other.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    await choose("2");
+    assert.deepEqual([home.actor, asked], [1, 1]);
+    run("trackEditor")(other, false);
+
+    Object.assign(home, {actor: null, mode: "office", officeSection: "urgent"}); select.value = "";
+    sandbox.readPatientRows = async () => [{patient_id: 7, name: "合成 患者", kana: "", version: 1}];
+    await run("showOffice()"); await settle();
+    const urgent = home.page.querySelector(".urgent-form"), planner = urgent.querySelector(".urgent-plan");
+    const minutes = urgent.querySelectorAll("input").find(input => input.type === "number");
+    minutes.value = "25";
+    await choose("1");
+    assert.ok(home.page.contains(urgent), "the conditions alone are kept too");
+    assert.equal(minutes.value, "25");
+    await choose(""); // Dropping the operator rebuilds the page, as before.
+    const fresh = home.page.querySelector(".urgent-form"), plan = fresh.querySelector(".urgent-plan");
+    assert.notEqual(fresh, urgent);
+    plan.open = true; plan.ontoggle(); await settle();
+    const [staff, add] = plan.querySelectorAll("select");
+    staff.value = "1"; fresh.querySelector(".urgent-fields").querySelector("select").value = "synthetic";
+    add.value = "7"; add.onchange();
+    assert.ok(run("hasEditors")(home.page), "patients picked before an operator are protected from leaving");
+    const button = plan.querySelector(".button-primary");
+    assert.equal(button.disabled, true);
+    asked = 0;
+    await choose("1");
+    assert.equal(asked, 0);
+    assert.equal(home.page.contains(fresh) && plan.querySelector(".urgent-chosen").children.length, 1);
+    assert.equal(button.disabled, false);
+    assert.doesNotMatch(content(plan.querySelector(".urgent-status")), /操作者|条件を変更/);
+    await button.onclick();
+    const asks = posts.filter(([op]) => op === "visit-proposal.preview");
+    assert.deepEqual([asks.length, asks[0][1].actor, asks[0][1].patient_ids], [1, 1, [7]]);
+    run("trackEditor")(fresh, false);
+  } finally {
+    delete Input.prototype.reportValidity;
+    if (own) Object.defineProperty(Input.prototype, "validity", own); else delete Input.prototype.validity;
+    Object.assign(sandbox, saved); Object.assign(home, before); select.value = chosen;
+  }
+}
+
 module.exports = [
   direct(checkBulkLinkReview),
   direct(checkRouteStaffRace),
@@ -1617,4 +1735,5 @@ module.exports = [
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),
   collected("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow),
+  collected("checkFirstOperatorKeepsInput", checkFirstOperatorKeepsInput),
 ];

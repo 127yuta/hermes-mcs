@@ -6,11 +6,15 @@ import re
 import sqlite3
 from contextlib import closing
 
+from mcs_util import UnreadableConfig
+
 SETTING = "update.developers"
 MAX_DEVELOPERS = 20
 GATED_COMMANDS = frozenset({"ops.update_apply", "ops.update_schedule", "ops.update_cancel", "ops.update_undo",
                             "ops.update_rollback", "ops.restore_approve"})
 NOT_REGISTERED = "developer_not_registered"
+# Who is registered could not be read: a stored approval neither runs nor ends on that.
+UNVERIFIED = "developer_unverified"
 # A restore approval typed on this Mac. Chat and browser payloads always carry a transport actor.
 TERMINAL = "terminal"
 # The exact actors the approval paths record: adapters.common.access.actor and the care board's login.
@@ -53,17 +57,21 @@ def entries(cfg) -> list[dict]:
     return [] if problems(value) else value
 
 
-def staff_login(staff_id, path=None) -> str | None:
-    """The Tailscale login an active staff member has now, or None (also when the ledger is unreadable)."""
+def _read_login(staff_id, path=None) -> str | None:
+    """The Tailscale login an active staff member has now, or None. Raises when the ledger is unreadable."""
     import homecare_store
     import local_backup
+    with closing(homecare_store.connect_readonly(path or local_backup.HOMECARE_DB)) as db:
+        row = db.execute("SELECT tailscale_login FROM staff WHERE staff_id=? AND active=1", (staff_id,)).fetchone()
+    return row[0] if row else None
+
+
+def staff_login(staff_id, path=None) -> str | None:
+    """``_read_login``, with an unreadable ledger answered like nobody: a new approval is refused."""
     try:
-        with closing(homecare_store.connect_readonly(path or local_backup.HOMECARE_DB)) as db:
-            row = db.execute("SELECT tailscale_login FROM staff WHERE staff_id=? AND active=1",
-                             (staff_id,)).fetchone()
+        return _read_login(staff_id, path)
     except (OSError, sqlite3.Error, ValueError):
         return None
-    return row[0] if row else None
 
 
 def registration(cfg, actor, *, login_of=staff_login) -> dict | None:
@@ -81,8 +89,14 @@ def registration(cfg, actor, *, login_of=staff_login) -> dict | None:
 def approval_refusal(receipt, cfg, approved_at) -> str | None:
     """Why this stored approval may not run any more, or None.
 
-    Registering somebody again never revives what they approved before: the removal ended it for good."""
-    refused = refusal(receipt, cfg)
+    Registering somebody again never revives what they approved before: the removal ended it for good.
+    ``UNVERIFIED`` is no removal: the settings or the staff ledger could not be read."""
+    if receipt.get("cmd") in GATED_COMMANDS and isinstance(cfg, UnreadableConfig):
+        return UNVERIFIED
+    try:
+        refused = refusal(receipt, cfg, login_of=_read_login)
+    except (OSError, sqlite3.Error, ValueError):
+        return UNVERIFIED
     if refused or receipt.get("cmd") not in GATED_COMMANDS:
         return refused
     since = next((entry.get("registered_at") for entry in entries(cfg) if entry["actor"] == receipt.get("actor")), None)
@@ -91,7 +105,7 @@ def approval_refusal(receipt, cfg, approved_at) -> str | None:
     return None if type(approved_at) in (int, float) and approved_at >= since else NOT_REGISTERED
 
 
-def refusal(req, cfg) -> str | None:
+def refusal(req, cfg, **reading) -> str | None:
     """Why this lifecycle command may not be approved now, or None.
 
     The terminal stays usable with nobody registered: it is the recovery entry of the install."""
@@ -101,8 +115,8 @@ def refusal(req, cfg) -> str | None:
     if req["cmd"] == "ops.restore_approve" and req.get("origin") == TERMINAL \
             and isinstance(actor, str) and not actor.startswith(_TRANSPORTS):
         return None
-    return None if registration(cfg, actor) else NOT_REGISTERED
+    return None if registration(cfg, actor, **reading) else NOT_REGISTERED
 
 
-__all__ = ["GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "approval_refusal", "entries", "problems",
+__all__ = ["GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "UNVERIFIED", "approval_refusal", "entries", "problems",
            "refusal", "registration", "staff_login", "valid_actor"]

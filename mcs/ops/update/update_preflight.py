@@ -308,11 +308,7 @@ def precheck_local(cfg: dict, *, deadline=None) -> list[str]:
         errors.append(f"validate_config_failed: {type(e).__name__}")
     with suppress(OSError):
         import local_backup
-        # Preserve the updater's reserve as well as the backup's own guard.
-        free = shutil.disk_usage(DATA).free
-        legacy_need = os.path.getsize(LEDGER) * 2 + 64 * 1024 * 1024
-        backup_need_mb = local_backup.backup_need_mb(LEDGER)
-        if free < legacy_need or free / (1024 * 1024) < backup_need_mb:
+        if shutil.disk_usage(DATA).free < local_backup.update_need_bytes(LEDGER):
             errors.append("insufficient_disk")
     # an owned idle watchdog whose explicit selection drifted is repaired by
     # the post-merge `services`; anything else still blocks before merge

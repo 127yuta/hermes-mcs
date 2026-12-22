@@ -423,6 +423,8 @@ function focusOperator() {
   actor.focus();
   return actor;
 }
+// Choosing the first operator keeps the page and its reads; a change between operators does not.
+const sameReader = actor => actor == null || actor === hc.actor;
 function chooseOperator() {
   const actor = focusOperator();
   try {actor?.showPicker?.();} catch {} // Some browsers only allow opening the focused select directly.
@@ -895,7 +897,7 @@ function invalidatePatient() {
   open.type = "button"; open.onclick = () => shell.openList(true, open);
   hcMain(readProblem("表示範囲を確認し、一覧から患者を選び直してください。"), open);
 }
-function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onShown = null) {
+function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onShown = null, answer = null) {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown));
   const current = hcScreen();
   if (patientId == null || patientId !== hc.patient || tab === "profile" && hc.notice?.tone === "done") hc.notice = null;
@@ -917,7 +919,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
-  return drawPatient(patientId, tab, current, section, listed).catch(error => {
+  return drawPatient(patientId, tab, current, section, listed, Boolean(answer), answer).catch(error => {
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
     if (!hc.patientIdentity) shell.heading(listed?.name || "患者", "患者情報", [], [patientTabs(patientId, tab)], `患者ID ${patientId}`);
@@ -1066,12 +1068,13 @@ function showPatientTimeline(patientId, room, current, first) {
   return loadTimeline({room, patient: patientId, current, readPage, readPost});
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
-async function drawPatient(patientId, tab, current, section = "", listed = null, fullSheet = false) {
+// `answer` is the whole sheet when the caller has read it already.
+async function drawPatient(patientId, tab, current, section = "", listed = null, fullSheet = false, answer = null) {
   const params = {patient: patientId};
   if (["profile", "edit", "visits"].includes(tab)) params[tab === "edit" ? "register" : tab] = "1";
-  const primary = tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
+  const primary = answer || (tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
     : tab === "sheet" ? patientApi("hc/sheet", scopeParams(fullSheet ? params : {...params, part: "overview"}))
-    : patientApi("hc/patient", params);
+    : patientApi("hc/patient", params));
   // Only the selected patient's known room. A long MCS history must never block the basic sheet.
   const pending = tab === "sheet" && listed?.project_id && scopeAllowsProject(listed.project_id)
     ? {project: listed.project_id, result: readSheetBrief(patientId, listed.project_id)} : null;
@@ -1436,6 +1439,7 @@ async function drawSheet(data, current, pending, full) {
 
 // When the shown sheet was read. Coming back to a sheet left open past SHEET_STALE_MS reads it again in place,
 // so a sheet open since the morning never passes for current; an open editor or dialog keeps what is on screen.
+// The shown sheet stays until the new one has arrived: without a connection it is all the reader has.
 const SHEET_STALE_MS = 5 * 60 * 1000;
 // A section the reader opened or closed is named by its class and summary, so the re-read sheet shows it the same way.
 const sheetDetailsKey = node => `${node.className}|${node.querySelector("summary")?.textContent.trim() || ""}`;
@@ -1450,27 +1454,48 @@ function restoreSheetDetails(root, state) {
 }
 function sheetStamp(patientId, current) {
   const readAt = Date.now();
-  const stamp = el("p", null, "hc-quiet sheet-stamp");
-  stamp.reread = () => {
-    if (!current() || !stamp.isConnected || hc.patient !== patientId) return;
+  const stamp = el("p", null, "hc-quiet sheet-stamp"), failed = el("span", null, "", {role: "status"});
+  let reading = false;
+  stamp.reread = async ({automatic = false} = {}) => {
+    const live = () => current() && stamp.isConnected && hc.patient === patientId && !(automatic && sheetInUse());
+    if (reading || !live()) return;
+    // The reconnect reads the screen again by itself once the server answers.
+    if (automatic && connection.lost) {connection.missedRead = true; return;}
+    reading = true;
+    failed.textContent = "";
+    let answer = null;
+    try {answer = await patientApi("hc/sheet", scopeParams({patient: patientId}));}
+    catch (error) {
+      if (!live()) return;
+      if (error?.code === "connection_failed" || error?.name === "TimeoutError" || error?.status >= 500) {
+        failed.textContent = "読み直せませんでした。前に読み込んだ内容を表示しています。";
+        return;
+      }
+      // Any other answer is a refusal: the ordinary read below takes the sheet away and says why.
+    } finally {reading = false;}
+    if (!live()) return;
     const top = scroller().scrollTop, sections = sheetDetailsState(stamp.closest(".hc-sheet") || stamp);
     showHcPatient(patientId, "sheet", "", () => {
       const sheet = hc.page?.querySelector(".hc-sheet");
       if (sheet) restoreSheetDetails(sheet, sections);
       scroller().scrollTop = top;
-    });
+    }, answer);
   };
+  const again = el("button", "読み直す", "text-button");
+  bindReadButton(again, () => stamp.reread());
   stamp.stale = () => Date.now() - readAt >= SHEET_STALE_MS;
-  stamp.append(el("span", `${fmt(readAt / 1000, {hour: "2-digit", minute: "2-digit"})} 時点の内容`),
-    el("button", "読み直す", "text-button", {type: "button", onclick: stamp.reread}));
+  stamp.append(el("span", `${fmt(readAt / 1000, {hour: "2-digit", minute: "2-digit"})} 時点の内容`), again, failed);
   return stamp;
 }
+// The same guard as a reconnect re-read, plus an open review: redrawing under it would drop its decision.
+// A later page of the MCS records counts too, as in chatReadingHistory: the redraw would return it to the first.
+const sheetInUse = () => Boolean(hasEditors(document.body) || pageDrafts.size ||
+  document.querySelector('dialog[open], [aria-modal="true"]') ||
+  [...(hc.page?.querySelectorAll(".brief-item") || [])].some(item => item.dataset.page > 0));
 document.addEventListener?.("visibilitychange", () => {
   if (document.hidden) return;
   const stamp = hc.page?.querySelector(".sheet-stamp");
-  // The same guard as a reconnect re-read, plus an open review: redrawing under it would drop its decision.
-  if (!stamp?.stale() || hasEditors(document.body) || pageDrafts.size || document.querySelector('dialog[open], [aria-modal="true"]')) return;
-  stamp.reread();
+  if (stamp?.stale()) stamp.reread({automatic: true});
 });
 function sheetOverview(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
@@ -1616,11 +1641,13 @@ async function sheetBrief(box, link, current, patientId, pending) {
   for (const section of data.sections) {
     // Later pages come from the same snapshot route, counted from the same last visit.
     const show = (target, view) => target.replaceChildren(renderPanel(unlinked(view), async page => {
+      target.dataset.page = page;
       const next = await readSheetBrief(patientId, link.project_id, section.key, page);
       if (!current() || !target.isConnected) return;
       if (!matches(next) || next.data?.section !== section.key ||
           !data.snapshot?.generation_id || next.data.snapshot?.generation_id !== data.snapshot.generation_id ||
           next.data.panel?.page !== page || !validPanel(next.data.panel)) {
+        delete target.dataset.page;
         target.replaceChildren(readProblem("MCS の記録の続きを確認できませんでした。", null,
           () => current() && openPatientTab(patientId, "sheet")));
         return;
@@ -3222,6 +3249,9 @@ async function initHomecare() {
       // The patient sheet includes operator-specific messages even when no form is dirty.
       const reloadPatient = hc.page?.isConnected && hc.page.reloadForActor &&
         (hc.page.querySelector(".hc-sheet") || hc.actor && hasEditors(hc.page)) ? hc.page.reloadForActor : null;
+      // Input made before anyone was chosen belongs to whoever is chosen now: refresh around it, never rebuild it.
+      const keepInput = !hc.actor && ["visits", "office"].includes(hc.mode) &&
+        (hasEditors(hc.page) || [...hc.page?.querySelectorAll("form") || []].some(form => form.refreshActor));
       const change = () => {
         $("hc-actor").value = next;
         hc.actor = next ? Number(next) : null;
@@ -3231,12 +3261,12 @@ async function initHomecare() {
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
         if (reloadPatient) return reloadPatient();
-        if (hc.mode === "visits") return showDay(hc.day || siteToday());
-        if (hc.mode === "office") showOffice();
+        if (!keepInput && hc.mode === "visits") return showDay(hc.day || siteToday());
+        if (!keepInput && hc.mode === "office") showOffice();
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});
         else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
-      if (reloadPatient || (hc.mode === "office" || hc.mode === "visits") && hasEditors(hc.page)) {
+      if (reloadPatient || !keepInput && (hc.mode === "office" || hc.mode === "visits") && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
         return leaveEditors(hc.page, change);
       }

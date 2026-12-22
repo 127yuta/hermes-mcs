@@ -1,5 +1,5 @@
 """担当・服薬期間・希望・時間指定を守る訪問提案。一時台帳と完全合成の道路・処方を使う。"""
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import homecare_absences as absences
@@ -202,7 +202,7 @@ class SuggestionTest(VisitMapCase):
         self.now = self.now.replace(hour=9, minute=20)
         self.assertEqual(self.request()["previous"]["visit_id"], old)
         plan = self.preview(from_visit=old, urgent_patient_id=self.b, urgent_minutes=15)
-        self.assertEqual(plan["stops"][0]["arrival"], "09:27")
+        self.assertEqual(plan["stops"][0]["arrival"], "09:32")
         overnight = self.visit(self.a)
         visits.update(self.db, self.registry, overnight, {"status": "done", "actual_start_time": "23:40",
                       "actual_end_time": "09:40", "actual_end_next_day": True}, actor=self.actor, expected_version=1)
@@ -277,6 +277,24 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(visits.for_patient(self.db, self.b)[0]["status"], "cancelled")
         self.assertEqual(self.request()["history"][0]["status"], "reverted")
 
+    def test_a_communicated_time_outside_the_usual_wishes_stays_in_the_route(self):
+        vid = self.visit(self.a, "10:00", minutes=30)
+        visits.update(self.db, self.registry, vid, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        args = {"urgent_patient_id": self.b, "urgent_minutes": 15}
+        for version, wish in enumerate((("", "", "2"), ("13:00", "", ""), ("", "10:20", ""))):
+            with self.subTest(wish=wish):
+                self.prefer(self.a, *wish, version=version)
+                result = self.preview(**args)
+                self.assertEqual((result["placed"], result["excluded"], result["can_apply"]), (2, [], True))
+                self.assertIn((vid, "10:00"), [(s["id"], s["arrival"]) for s in result["stops"]])
+                plan = self.call("route.plan", staff=self.actor, options={})
+                self.assertEqual([(s["id"], s["arrival"]) for s in plan["stops"]], [(vid, "10:00")])
+        # A time nobody was told yet still follows the wish.
+        visits.update(self.db, self.registry, vid, {"time_confirmed": False}, actor=self.actor, expected_version=2)
+        self.assertEqual(self.preview(**args)["excluded"][0]["visit_id"], vid)
+
     def test_emergency_refits_future_only_and_can_depart_from_last_completed_visit(self):
         old = self.visit(self.a, "08:00", minutes=20)
         visits.update(self.db, self.registry, old, {"status": "done", "actual_start_time": "08:05",
@@ -289,8 +307,8 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(self.request()["previous"]["visit_id"], old)
         args = {"urgent_patient_id": self.b, "urgent_minutes": 10, "from_visit": old}
         result = self.preview(**args)
-        self.assertEqual(result["departure"], "10:05")
-        self.assertEqual(result["stops"][0]["arrival"], "10:12")
+        self.assertEqual(result["departure"], "10:10")
+        self.assertEqual(result["stops"][0]["arrival"], "10:17")
         self.assertEqual(result["stops"][0]["travel_seconds"], 420)
         self.assertEqual(result["excluded"][0]["reason"], "started")
         self.assertTrue(result["stops"][0]["urgent"])
@@ -302,6 +320,39 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(visits.visit(self.db, old)["status"], "done")
         self.assertEqual(visits.visit(self.db, later)["start_time"], result["changes"][1]["after"])
         self.assertEqual(visits.for_patient(self.db, self.b)[0]["kind"], "pharmacy.emergency_visit")
+
+    def test_same_day_proposal_can_be_confirmed_until_its_departure_passes(self):
+        self.save(self.a, EAST)
+        args = {"urgent_patient_id": self.a, "urgent_minutes": 10}
+
+        def at(clock):
+            self.now = datetime.fromisoformat(f"{DAY}T{clock}+09:00")
+
+        for options in ({}, {"depart_time": "09:00"}):
+            with self.subTest(options=options):
+                at("10:04:40")
+                result = self.preview(**args, options=options)
+                self.assertEqual(result["departure"], "10:10")
+                confirmed = {**options, "depart_time": result["departure"]}
+                at("10:10:01")
+                with self.assertRaises(store.Conflict):
+                    self.apply(result, **args, options=confirmed)
+                self.assertFalse(visits.for_patient(self.db, self.a))
+        at("10:09:50")
+        self.assertEqual(self.apply(result, **args, options=confirmed)["count"], 1)
+        self.assertEqual(visits.for_patient(self.db, self.a)[0]["start_time"], result["changes"][0]["after"])
+
+    def test_later_departure_is_kept_and_a_late_one_stays_inside_work_hours(self):
+        self.save(self.a, EAST)
+        args = {"urgent_patient_id": self.a, "urgent_minutes": 10}
+        self.now = datetime.fromisoformat(DAY + "T10:04:40+09:00")
+        self.assertEqual(self.preview(**args, options={"depart_time": "10:06"})["departure"], "10:06")
+        end = datetime.fromisoformat(f"{DAY}T{availability.of_staff(self.db, self.actor)['end_time']}:00+09:00")
+        self.now = end - timedelta(minutes=3)
+        self.assertEqual(self.preview(**args)["departure"], (end - timedelta(minutes=1)).strftime("%H:%M"))
+        self.now = end
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            self.preview(**args)
 
     def urgent_patient(self):
         pid = records.create(self.db, "patient", {"name": "合成 臨時", "address": "合成住所3", "phone": "000"},
@@ -451,6 +502,29 @@ class SuggestionTest(VisitMapCase):
         result = self.request()
         self.assertEqual(result["items"][1]["reason"], "scheduled")
         self.assertEqual([r["patient_id"] for r in result["unassigned"]], [self.b])
+
+    def test_a_visit_completed_today_does_not_hide_the_next_one_but_rules_out_a_second_today(self):
+        self.save(self.a, EAST)
+        self.assign(self.a)
+        rx = self.rx(self.a, days=7)
+        done = self.visit(self.a, "09:00", minutes=20)
+        self.assertEqual(self.request()["items"][0]["reason"], "scheduled")
+        visits.update(self.db, self.registry, done, {"status": "done"}, expected_version=1, actor=self.actor)
+        item = self.request()["items"][0]
+        self.assertIsNone(item["reason"])
+        self.assertGreater(item["day"], DAY)
+        self.assertEqual(self.preview(date=item["day"], patient_ids=[self.a])["placed"], 1)
+        # The preferred lead points at today, which already has its visit.
+        supply.adjust(self.db, {"patient_id": self.a, "kind": "runout", "adjusted_on": "2026-12-23",
+                                "reason": "合成補正", "basis_prescription_id": rx["prescription_id"]},
+                      actor=self.actor, registry=self.registry)
+        self.assertEqual(self.request()["items"][0]["day"], "2026-12-22")
+        with self.assertRaises(store.Conflict):
+            self.preview(patient_ids=[self.a])
+        self.assertEqual(self.preview(date="2026-12-22", patient_ids=[self.a])["placed"], 1)
+        visits.create(self.db, self.registry, {"visit_date": "2026-12-22", "kind": "pharmacy.home_visit",
+                                               "patient_id": self.a}, actor=self.actor)
+        self.assertEqual(self.request()["items"][0]["reason"], "scheduled")
 
     def test_missing_temporary_cancelled_and_past_supply_never_create_any_visit(self):
         self.assertFalse(self.request()["items"])

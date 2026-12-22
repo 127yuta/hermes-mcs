@@ -674,6 +674,7 @@ async function checkLedgerTimeline() {
   assert.match(content(timeline), /合成投稿 4/);
   await checkSheetPost(patient);
   await checkSheetProgress(patient);
+  await checkSheetReread(patient);
   await checkChartTabSwitch(patient);
 }
 async function checkSheetProgress(base) {
@@ -795,6 +796,95 @@ async function checkSheetProgress(base) {
     sandbox.AbortController = previousController;
     sandbox.api = prev;
     Object.assign(home, old);
+  }
+}
+// A re-read of an open sheet keeps it until the new one has arrived: offline it is all the reader has.
+async function checkSheetReread(base) {
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  const prev = sandbox.api, home = run("hc"), connection = run("connection");
+  const old = {scope: home.scope, scopeResolved: home.scopeResolved, readOnly: home.readOnly, enabled: home.enabled};
+  const network = {lost: connection.lost, missedRead: connection.missedRead};
+  const sheet = note => ({patient: {...base, caution_note: note, version: 2, conditions: [], keypersons: []},
+    mcs: {project_id: null, kind: null, since: null}, profile_sections: [], sheet_revision: "61:2026-12-20", team: [],
+    next_visits: [], recent_visits: [], professionals: [], files: [], modules: {}});
+  const query = document.querySelector;
+  let answer = sheet("合成の注意"), finish = null, reads = 0;
+  const failWith = fields => () => Promise.reject(Object.assign(new Error("合成の失敗"), fields));
+  try {
+    Object.assign(home, {scope: "mine", scopeResolved: {patients: [1], projects: []}, enabled: true, readOnly: true});
+    connection.lost = false;
+    document.querySelector = () => null;
+    sandbox.api = async kind => {
+      assert.equal(kind, "hc/sheet");
+      ++reads;
+      return typeof answer === "function" ? answer() : answer;
+    };
+    const stamp = () => panel.querySelector(".sheet-stamp"), automatic = () => stamp().reread({automatic: true});
+    await run('showHcPatient(1, "sheet")'); await settle();
+    assert.equal(run("sheetInUse()"), false);
+    for (const failure of [{code: "connection_failed"}, {name: "TimeoutError"}, {status: 502}]) {
+      answer = failWith(failure);
+      await automatic(); await settle();
+      assert.match(content(panel), /合成の注意/, "a failed re-read leaves the sheet");
+      assert.match(content(stamp()), /時点の内容[\s\S]*読み直せませんでした/);
+    }
+    await button(stamp(), "読み直す").onclick(); await settle();
+    assert.match(content(panel), /合成の注意/, "so does the reader's own re-read");
+    connection.lost = true; reads = 0;
+    await automatic();
+    assert.equal(reads, 0, "nothing is asked while the connection is lost");
+    assert.equal(connection.missedRead, true, "the reconnect reads the screen instead");
+    connection.lost = false;
+    answer = () => new Promise(resolve => {finish = resolve;});
+    const waiting = automatic(); await tick();
+    assert.match(content(panel), /合成の注意/);
+    finish(sheet("新しい注意")); await waiting; await settle();
+    assert.match(content(panel), /新しい注意/);
+    assert.doesNotMatch(content(panel), /合成の注意|読み直せませんでした/);
+    // Reading on past the first page of the MCS records holds the automatic re-read, not the reader's own.
+    const link = {project_id: 11, since: 123, kind: "patient_room"}, brief = run('el("div")');
+    const paged = {title: "変化", key: "changes", items: [{text: "合成の変化"}], page: 0, pages: 2};
+    const rendered = {since: 123, snapshot: {generation_id: "a"}};
+    let known = true;
+    home.scopeResolved = {patients: [1], projects: [11]};
+    const sheetApi = sandbox.api;
+    sandbox.api = async (kind, params) => kind !== "hc/sheet-brief" ? sheetApi(kind) : known &&
+      {patient_id: 1, mcs: link, data: {...rendered, section: params.section, panel: {...paged, page: params.page}}};
+    home.page.append(brief);
+    await run("sheetBrief")(brief, link, () => true, 1, {project: 11, result: Promise.resolve(
+      {patient_id: 1, mcs: link, data: {...rendered, sections: [paged]}})});
+    assert.equal(run("sheetInUse()"), false, "the first page does not hold it");
+    reads = 0;
+    answer = sheet("手動で読み直した注意");
+    await button(brief, "次のページ").onclick();
+    assert.match(content(brief), /2 \/ 2/);
+    await automatic(); await settle();
+    assert.equal(reads, 0, "the page being read stays");
+    assert.match(content(panel), /2 \/ 2/);
+    await button(brief, "前のページ").onclick();
+    assert.equal(run("sheetInUse()"), false);
+    known = false;
+    await button(brief, "次のページ").onclick();
+    assert.match(content(brief), /続きを確認できません/);
+    assert.equal(run("sheetInUse()"), false, "a page that could not be read holds nothing");
+    known = true;
+    await run("sheetBrief")(brief, link, () => true, 1, {project: 11, result: Promise.resolve(
+      {patient_id: 1, mcs: link, data: {...rendered, sections: [paged]}})});
+    await button(brief, "次のページ").onclick();
+    await button(stamp(), "読み直す").onclick(); await settle();
+    assert.equal(reads, 1);
+    assert.match(content(panel), /手動で読み直した注意/);
+    answer = failWith({code: "project_not_allowed", status: 403});
+    await automatic(); await settle();
+    assert.equal(home.patient, null);
+    assert.doesNotMatch(content(panel), /手動で読み直した注意/, "a refusal still takes the sheet away");
+  } finally {
+    run("stopPatientReads()");
+    sandbox.api = prev;
+    Object.assign(home, old);
+    Object.assign(connection, network);
+    if (query) document.querySelector = query;
+    else delete document.querySelector;
   }
 }
 async function checkChartTabSwitch(patient) {
