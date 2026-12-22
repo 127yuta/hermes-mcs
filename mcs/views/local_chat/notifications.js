@@ -12,6 +12,7 @@ const NOTIF_CATEGORIES = {
   task_updated: {label: "タスク更新", tone: "muted"},
   task_completed: {label: "タスク完了", tone: "done"},
   system_alert: {label: "システム通知", tone: "warn"},
+  system_notice: {label: "システムのお知らせ", tone: "info"},
 };
 
 const MESSAGE_TEMPLATES = [
@@ -1115,6 +1116,8 @@ async function openNotificationTarget(item) {
       const section = item.entity_type === "tenant_message" ? "messages" : "tasks";
       await setScreen("collab", {section, id: item.entity_id,
         onOpened: id => { opened = id === item.entity_id; }});
+    } else if (item.category === "system_notice") {
+      opened = await openSystemNews();
     } else if (item.patient_id) {
       await openPatient(item.patient_id);
       opened = hc.mode === "patients" && hc.patientView === "unified" && hc.patientIdentity?.patient_id === item.patient_id;

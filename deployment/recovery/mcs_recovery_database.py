@@ -2,6 +2,7 @@
 import ast
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -9,7 +10,8 @@ import sqlite3
 import stat
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import closing, suppress
+from functools import lru_cache
 from pathlib import Path
 from . import mcs_recovery_core
 from . import mcs_recovery_gateway
@@ -338,6 +340,43 @@ def _approval_receipt(raw, command_id):
     return receipt
 
 
+_read_developers = None
+
+
+def configure(read_developers):
+    """Bind the entry point's verified settings reader to this pinned generation."""
+    global _read_developers
+    _read_developers = read_developers
+
+
+# = update_developers.problems. A single invalid entry invalidates the list.
+_ACTOR = re.compile(
+    r"slack:[A-Za-z0-9]{1,40}:[A-Za-z0-9]{1,40}"
+    r"|discord:[0-9]{1,30}"
+    r"|lineworks:[^\s:]{1,60}:[^\s:]{1,60}"
+    r"|tailscale:[^\s:A-Z]{1,100}")
+
+
+def _registrations():
+    entries = _read_developers() if _read_developers else []
+    if not isinstance(entries, list) or len(entries) > 20:
+        return {}
+    found = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not {"actor"} <= entry.keys() <= {"actor", "registered_at", "staff_id"}:
+            return {}
+        actor, since = entry["actor"], entry.get("registered_at", 0)
+        if (not isinstance(actor, str) or len(actor) > 120 or not _ACTOR.fullmatch(actor) or actor in found
+                or type(since) not in (float, int) or not 0 <= since < math.inf):
+            return {}
+        if "staff_id" in entry and (type(entry["staff_id"]) is not int or entry["staff_id"] < 1
+                                    or not actor.startswith("tailscale:")):
+            return {}
+        # The frozen watchdog cannot authenticate a staff binding against the home-care ledger.
+        found[actor] = None if "staff_id" in entry else since
+    return found
+
+
 def _consent_for(report):
     """The newest ops.restore_approve receipt bound to this exact loss
     report, or None — an earlier update/rollback approval never counts."""
@@ -347,13 +386,14 @@ def _consent_for(report):
     except sqlite3.Error:
         return None
     found = None
+    registrations = lru_cache(maxsize=1)(_registrations)  # one verified snapshot per scan, never across scans
     try:
         rows = con.execute(
-            "SELECT command_id, receipt_json FROM command_receipts"
+            "SELECT command_id, receipt_json, processed_at FROM command_receipts"
             " WHERE outcome='applied'"
             " ORDER BY processed_at DESC, rowid DESC")
-        for cid, rj in rows:
-            if found is None and _bound_consent(rj, cid, report):
+        for cid, rj, approved_at in rows:
+            if found is None and _bound_consent(rj, cid, report, approved_at=approved_at, registrations=registrations):
                 found = cid   # newest bound receipt; keep reading (unparsed)
         # so an unreadable later row still fails closed, as fetchall() did
     except sqlite3.Error:
@@ -363,14 +403,24 @@ def _consent_for(report):
     return found
 
 
-def _bound_consent(raw, command_id, report):
-    """= restore_evidence.bound_restore_consent."""
+def _bound_consent(raw, command_id, report, *, approved_at=None, registrations=_registrations):
+    """= restore_evidence.bound_restore_consent, except a staff binding is left to the updater."""
     rec = _approval_receipt(raw, command_id)
-    return (rec is not None and rec.get("cmd") == "ops.restore_approve"
-            and type(rec.get("backup_schema")) is int
-            and rec.get("report_id") == report["report_id"]
-            and rec.get("backup_sha256") == report["backup_sha256"]
-            and rec.get("backup_schema") == report["backup_schema"])
+    actor = rec.get("actor") if rec else None
+    if (rec is None or rec.get("cmd") != "ops.restore_approve"
+            or not isinstance(actor, str) or len(actor) > 120 or not actor.strip() or "\x00" in actor
+            or type(rec.get("backup_schema")) is not int
+            or rec.get("report_id") != report["report_id"]
+            or rec.get("backup_sha256") != report["backup_sha256"]
+            or rec.get("backup_schema") != report["backup_schema"]):
+        return False
+    # Old receipts have no origin, but their transport actors already had a prefix.
+    if not actor.startswith(("slack:", "discord:", "lineworks:", "tailscale:", "staff:")):
+        return rec.get("origin", "terminal") == "terminal"
+    if rec.get("origin", "developer") != "developer" or type(approved_at) not in (float, int) or not 0 <= approved_at < 1e12:
+        return False
+    since = registrations().get(actor)
+    return since is not None and approved_at >= since
 
 
 _STAGING_NAME = re.compile(r"\.restore\.[A-Za-z0-9_]{8}\.db")
@@ -450,11 +500,13 @@ def _release_staging(directory, record, journaled=True):
         mcs_recovery_core._save_state(state)
 
 
-def _replace_database(backup_path, expected_sha, before_replace):
+def _replace_database(backup_path, expected_sha, before_replace, database=None):
     """Stage and verify the backup before checkpointing and replacing the live DB.
     The staging copy is journaled (applying.restore_staging) before any byte
-    of the backup is copied; there is no unjournaled fallback."""
-    directory = os.path.dirname(mcs_recovery_core.LEDGER)
+    of the backup is copied; there is no unjournaled fallback. ``database``
+    is the file to replace: the home-care ledger, or LEDGER when None."""
+    database = mcs_recovery_core.LEDGER if database is None else database
+    directory = os.path.dirname(database)
     _settle_staging(directory)
     fd, temporary = tempfile.mkstemp(dir=directory, prefix=".restore.", suffix=".db")
     try:
@@ -487,7 +539,7 @@ def _replace_database(backup_path, expected_sha, before_replace):
             candidate.close()
         # Preserve committed WAL contents even if the subsequent replace fails.
         # SQLite owns journal removal; never unlink a live WAL by hand.
-        live = sqlite3.connect(Path(mcs_recovery_core.LEDGER).resolve().as_uri() + "?mode=rw",
+        live = sqlite3.connect(Path(database).resolve().as_uri() + "?mode=rw",
                                uri=True, timeout=5)
         try:
             if live.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0:
@@ -498,11 +550,11 @@ def _replace_database(backup_path, expected_sha, before_replace):
             live.close()
         # = mcs_update._replace_database: same lexists sidecar rule, kept as an
         # independent copy (recovery must run without the repo's modules)
-        if any(os.path.lexists(mcs_recovery_core.LEDGER + suffix)
+        if any(os.path.lexists(database + suffix)
                for suffix in ("-wal", "-shm", "-journal")):
             raise OSError("live_sidecars_remaining")
         before_replace()
-        os.replace(temporary, mcs_recovery_core.LEDGER)
+        os.replace(temporary, database)
         dfd = os.open(directory, os.O_RDONLY)
         try:
             os.fsync(dfd)
@@ -513,6 +565,35 @@ def _replace_database(backup_path, expected_sha, before_replace):
     finally:
         with suppress(OSError):          # never mask the restore's own failure
             _release_staging(directory, own, journaled)
+
+
+def _put_back_homecare(applying):
+    """= update_homecare.put_back, self-contained: a rollback put the older home-care copy in place and
+    died before the program returned. Only a copy nobody has entered anything into is replaced (a migration
+    is no entry), also when the kept ledger has no newer operation; any other stays, and the returned sentence
+    says where the records before it are kept."""
+    record = applying.get("homecare_set_aside")
+    path = os.path.join(mcs_recovery_core.DATA, "homecare.db")
+    _settle_staging(mcs_recovery_core.DATA)
+    if not isinstance(record, dict) or not all(
+            isinstance(record.get(key), str) for key in ("path", "sha256")) or "restored_last" not in record:
+        raise OSError("homecare_set_aside_invalid")
+    try:
+        with closing(sqlite3.connect(Path(record["path"]).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            last = db.execute("SELECT event_id,at,kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()
+        with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            held = last is None or db.execute(
+                "SELECT 1 FROM audit_events WHERE event_id=? AND at=? AND kind=?", last).fetchone() is not None
+            newest = db.execute("SELECT event_id,at,kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()
+    except sqlite3.Error as exc:
+        raise OSError("homecare_put_back_unverifiable") from exc
+    last, newest = (None if row is None else list(row) for row in (last, newest))
+    if newest == record["restored_last"]:
+        _replace_database(record["path"], record["sha256"], lambda: None, path)
+        return ""
+    if held and last != record["restored_last"]:
+        return ""
+    return "中断した巻戻しの直前の在宅の記録は data/backups/" + os.path.basename(record["path"]) + " に残っています"
 
 
 def _record_hold(state, report, backup_path):
@@ -527,6 +608,10 @@ def _record_hold(state, report, backup_path):
         "external_effect_rows": report["external_effect_rows"],
         "at": time.time()}
     mcs_recovery_core._save_state(state)
+
+
+class _ConsentPending(Exception):
+    """The approval was withdrawn or could no longer be verified while staging."""
 
 
 def _restore_db(backup_path, on_hold=None):
@@ -608,10 +693,16 @@ def _restore_db(backup_path, on_hold=None):
         on_hold(report)
     if _consent_for(report) is None:
         return "restore_consent_pending:" + report["report_id"]
+
+    def before_replace():
+        if _consent_for(report) is None:
+            raise _ConsentPending
+        _mark_restored(backup_path, report_id=report["report_id"])
+
     try:
-        _replace_database(backup_path, report["backup_sha256"],
-                          lambda: _mark_restored(
-                              backup_path, report_id=report["report_id"]))
+        _replace_database(backup_path, report["backup_sha256"], before_replace)
+    except _ConsentPending:
+        return "restore_consent_pending:" + report["report_id"]
     except OSError as e:
         with suppress(OSError):
             _mark_restored(backup_path, phase="awaiting_consent",

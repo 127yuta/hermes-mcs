@@ -46,6 +46,7 @@
 | 職種横断の文書の種別・項目・版の契約を確認する | [在宅文書の種別・項目の共通契約](specs/homecare-document-contract.md) |
 | 文書生成の用途の検証と根拠の固定・生成セッションの束縛を確認する | [在宅文書の用途別コンテキストと根拠参照の契約](specs/homecare-document-context.md) |
 | リリースやREADMEを更新する | [変更記録の書き方](../changes/README.md) · [リリースノート規則](development/RELEASE_NOTES.md) · [README運用](development/README_MAINTENANCE.md) |
+| ローカルモデルの比較を実機で受け入れる | [Strata の比較の受入（検証表・手順・記入欄）](development/STRATA_ACCEPTANCE.md) · [比較の使い方](guides/INKLING_SWITCH.md) |
 | 受入記録を報告する | [受入記録の報告様式](development/ACCEPTANCE_REPORT.md) |
 | 実機へ配置する資産を調べる | [配備資産](../deployment/README.md) · [接続アダプター](../adapters/README.md) |
 | 計画を調べる | 現在の計画の入口は [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926) とラベル `roadmap` の issue（版の割当の正本は各 issue の版ラベル）。記録は [ロードマップ](ROADMAP.md) と [roadmap/](roadmap/) |

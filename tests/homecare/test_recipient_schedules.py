@@ -167,3 +167,33 @@ def test_organization_schedule_excludes_ended(world):
     with homecare_store.transaction(db):
         organizations.end_link_tx(db, link["link_id"], "2020-06-01", expected_version=link["version"], actor=actor)
     assert recipient_schedules.rows(db, REGISTRY, "organization", org["organization_id"], month) == []
+
+
+def test_facility_and_organization_schedules_leave_out_errands(world):
+    import homecare_facilities as facilities
+    import homecare_organizations as organizations
+
+    db, actor, pid = world
+    day = homecare_visits.site_today()
+    fid = facilities.create_facility(db, {"name": "合成 施設"}, actor=actor)["facility_id"]
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(?,?,?)", (pid, fid, "2020-01-01"))
+    org = organizations.create(db, {"name": "合成 医院", "kind": "medical"}, actor=actor)["organization_id"]
+    with homecare_store.transaction(db):
+        organizations.link_tx(db, {"patient_id": pid, "organization_id": org, "relation": "physician",
+                                   "started_on": "2020-01-01"}, actor=actor)
+
+    def book(kind, start_time):
+        return homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": kind, "visit_date": day,
+                                                     "start_time": start_time, "status": "planned"}, actor=actor)["visit_id"]
+
+    listed = [book("pharmacy.home_visit", "09:00"), book("pharmacy.delivery", "10:00")]
+    targets = (("facility", fid), ("organization", org))
+    for target in targets:
+        recipient_schedules.issue(db, REGISTRY, *target, day[:7], actor=actor)
+    errands = [kind for kind in REGISTRY.visit_kinds if homecare_visits.is_errand(kind)]
+    assert "pharmacy.task.collection" in errands and "pharmacy.task.correction" in errands
+    for kind in errands:
+        book(kind, "15:00")
+    for target in targets:
+        assert [row["visit_id"] for row in recipient_schedules.rows(db, REGISTRY, *target, day[:7])] == listed
+    assert recipient_schedules.stale(db, REGISTRY, day[:7]) == []

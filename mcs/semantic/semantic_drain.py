@@ -553,7 +553,7 @@ class _ExecutionRepair:
             self.result['errors'].append(f'semantic_reprocess_job: {type(error).__name__}')
         status = repair.get('status')
         generation = repair.get('generation', runtime.execution_generation(scfg))
-        if status in ('repaired', 'targets_current', 'not_stale'):
+        if status in ('repaired', 'not_stale'):
             # The repair transaction may have observed a new config or row.
             job = _reload_job(self.ledger, job['job_id'])
             if job is None:
@@ -1075,12 +1075,10 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 status = "deferred"
             except Exception as e:
                 _why(diagnostics, f"exception_{type(e).__name__}")
-                runtime.transition(ledger, token, "retry", retry_in=300,
-                                   max_attempts=limit,
-                                   reason_code=runtime.failure_reason_code(diagnostics["code"]))
+                _apply_job_status(ledger, token, limit, "error", False, out,
+                                  reason_code=runtime.failure_reason_code(diagnostics["code"]))
                 result["errors"].append(
                     f"semantic {job['message_id']}: {type(e).__name__}")
-                out["failed"] += 1
                 status = None
             run_lock.job_deadline = None
             job_progressed = accounting.stop(status)

@@ -122,10 +122,13 @@ _HEALTH_SQL = (
 
 
 # クラウドの要求は終わったが、ローカルLLMへ引き継げずに1時間ずつ待つ未処理ジョブ
-# （reason_code=cloud_handover_refused）。メンバーにクラウドで作った途中のチャンク
-# （または出所を確かめられないローカルモデルのチャンク）が残る、または別の要求が
-# まだそのメンバーを持つ場合で、ローカルの結果をクラウドの途中結果に継ぎ足さない
-# ための拒否（semantic_job_processor.local_fallback_allowed）。自動では解けない。
+# （reason_code=cloud_handover_refused）。事実の抽出では、同じメンバーの残りの要求も
+# すべて終えたと証明できれば、次のパスが先頭のチャンクからローカルで作り直して解ける
+# （cloud_request_guard.supersede_local_tx の restart_member）。残るのは、まだ回答が
+# 届き得る要求や別ジョブの要求がある場合、作り直す前の世代に同じ本文の成功がある場合、出所を確かめられないローカルモデルの
+# チャンクがある場合、事実はクラウドで完成し要約の要求だけが終わった場合。どれも
+# ローカルの結果をクラウドの途中結果に継ぎ足さないための拒否
+# （semantic_job_processor.local_fallback_allowed）。
 _HANDOVER_SQL = ("SELECT COUNT(*) FROM fetch_jobs WHERE kind='semantic' AND state='pending' "
                  "AND reason_code=?")
 

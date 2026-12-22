@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from ci.auto_merge import POST_MERGE_WORKFLOWS
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -56,7 +58,9 @@ def test_ci_completion_is_head_bound_and_retry_is_not_review_triggered():
     assert '"source_run_id=$SOURCE_RUN_ID"' in ci
     assert "github.ref_type" in ci and "inputs.pr_number" in ci
     assert "github.event_name == 'pull_request' && github.run_attempt > 1" in ci
-    assert "actions/workflows/main-sync.yml/dispatches" in controller
+    # A dispatch needs the trigger in the workflow itself, on the default branch.
+    for name in POST_MERGE_WORKFLOWS:
+        assert "\n  workflow_dispatch:" in (ROOT / f".github/workflows/{name}.yml").read_text(), name
     assert "for listed in pulls:" in controller
 
 

@@ -295,3 +295,52 @@ def revoke_on_staff_change(db, staff_id: int, *, active: bool, login_changed: bo
     count = revoke_staff(db, staff_id, now)
     if count:
         audit(db, actor, "session.revoke_staff", staff_id, None, {"revoked": count})
+
+
+_ENDED = (("staff_sessions", "session_hash", False), ("staff_passkeys", "credential_hash", False),
+          ("staff_enrollments", "token_hash", True), ("developer_sessions", "session_hash", False),
+          ("developer_links", "token_hash", True))
+
+
+def _carry_staff(db, newer) -> None:
+    """Give every staff member of ``db`` the activity, administration and login ``newer`` has for them.
+
+    One registered since stays as somebody who left, without role or login: SQLite would give the number to the
+    next person, and with it what is allowed to that number outside the ledger. A copy without any staff stays
+    empty, because only an empty register accepts its first administrator: there the numbers start over, and
+    what config.json allows to them has to be taken back by hand.
+    No audit event is written: put_back tells a used ledger from an untouched copy by its last one."""
+    fields = "active,admin,tailscale_login"
+    earlier = {row[0]: tuple(row)[1:] for row in db.execute(f"SELECT staff_id,{fields} FROM staff")}
+    changed = [tuple(row) for row in newer.execute(f"SELECT staff_id,{fields} FROM staff")
+               if row[0] in earlier and tuple(row)[1:] != earlier[row[0]]]
+    # Logins are unique, and two people may have swapped theirs.
+    db.executemany("UPDATE staff SET tailscale_login=NULL WHERE staff_id=?", [(row[0],) for row in changed])
+    db.executemany("UPDATE staff SET active=?,admin=?,tailscale_login=?,version=version+1 WHERE staff_id=?",
+                   [(*row[1:], row[0]) for row in changed])
+    if earlier:
+        db.executemany("INSERT INTO staff(staff_id,name,active,admin,created_at,updated_at) VALUES(?,?,0,0,?,?)",
+                       [tuple(row) for row in newer.execute("SELECT staff_id,name,created_at,updated_at FROM staff")
+                        if row[0] not in earlier])
+    if any(active and admin for active, admin, _login in earlier.values()) \
+            and not db.execute("SELECT 1 FROM staff WHERE active=1 AND admin=1").fetchone():
+        raise RuntimeError("homecare_no_administrator_left")    # only somebody registered since is one
+
+
+def carry_access_ends(db, newer) -> None:
+    """End in ``db``, an older copy of this ledger, every access that ``newer`` had ended since.
+
+    Going back to a copy must never hand a removed device, a revoked passkey or session, a spent link or a
+    staff member who left or lost a role the access back, nor a number in use since to somebody else. Entries are
+    not carried, and ``db`` may be of an older form without some of the tables."""
+    present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    with transaction(db):
+        for table, key, single_use in _ENDED:
+            if table not in present:
+                continue
+            for column in ("revoked_at", "used_at") if single_use else ("revoked_at",):
+                db.executemany(f"UPDATE {table} SET {column}=? WHERE {key}=? AND {column} IS NULL", newer.execute(
+                    f"SELECT {column},{key} FROM {table} WHERE {column} IS NOT NULL").fetchall())
+        _carry_staff(db, newer)
+        if "staff_devices" in present:
+            devices.carry_changes(db, newer)

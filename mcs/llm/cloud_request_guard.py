@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import InvalidOperation
+from types import SimpleNamespace
 from typing import NamedTuple
 import json
 import math
@@ -15,7 +16,7 @@ import provider_registry
 from anthropic_client import AnthropicError
 from cloud_usage_accounting import (
     KINDS, PROFILE_MAX_TOKENS, PROVIDERS, model_provider, _accounting_snapshot,
-    _bound_rows_by_kind, _confirmed_account_rejection, _price_definition,
+    _bound_rows_by_kind, _confirmed_account_rejection, _matching_bound_rows, _price_definition,
     _receipt_meta, _reserve_valid, _settled, profile_contract_valid, reservation_evidence_batch)
 import cloud_usage_record
 from cloud_usage_record import (SUPERSEDE_ROUTES, SUPERSEDED_LOCAL, _ENDED_DISPOSITIONS, _INLINE_DISPOSITIONS,
@@ -23,7 +24,7 @@ from cloud_usage_record import (SUPERSEDE_ROUTES, SUPERSEDED_LOCAL, _ENDED_DISPO
 import cloud_usage_tally
 from ledger_cloud_usage_guard import CLOUD_USAGE_UNIT_KEY_SQL
 from llm_retry import CLOUD_MAX_ATTEMPTS, http_error
-from mcs_util import payload_hash, strict_json, valid_hash
+from mcs_util import loads_dict, payload_hash, strict_json, valid_hash
 
 
 # LP4's shared three-way ending for a cloud-owned unit. ``defer`` waits for a
@@ -200,9 +201,16 @@ def owns_member_request(db, *, route, project_id, target_id, identity=None):
             and re.fullmatch(r'[0-9a-f]{64}', identity[1]) is not None
             and identity[2] in ('facts', 'summary')):
         return True
+    return any(_owns_member_row(db, row, identity)
+               for row in _member_reservation_rows(db, route=route, project_id=project_id, target_id=target_id))
+
+
+def _member_reservation_rows(db, *, route, project_id, target_id):
+    """Every reservation naming the member somewhere on `route`, or unable to prove another route."""
     # model and project_id ride along so a member-bound row can run the full
     # _reserve_valid row checks before a verified different unit is skipped.
-    rows = db.execute("SELECT message_id, project_id, model, meta FROM artifacts WHERE kind=? AND project_id=? AND ("
+    return db.execute("SELECT artifact_id, message_id, project_id, model, meta, created_at "
+        "FROM artifacts WHERE kind=? AND project_id=? AND ("
         "(message_id=? AND NOT json_valid(meta)) OR "
         "(json_valid(meta) AND (json_extract(meta,'$.route')=? OR json_extract(meta,'$.route') IS NULL) "
         "AND (message_id=? OR json_extract(meta,'$.message_id')=? "
@@ -210,7 +218,47 @@ def owns_member_request(db, *, route, project_id, target_id, identity=None):
         "OR json_extract(meta,'$.owner.semantic_target_id')=?)))",
         (KINDS[0], project_id, target_id, route,
          target_id, target_id, target_id, target_id)).fetchall()
-    return any(_owns_member_row(db, row, identity) for row in rows)
+
+
+def facts_ended_at(db, *, route, project_id, target_id, source):
+    """Artifact id of the newest local-replacement receipt of a member's facts, or None.
+
+    Set only when every paid facts request of this member and source is proven ended by
+    local replacement: from then on the member's facts are local work only, and a facts
+    document stored before this id may hold a cloud answer. One request still owning the
+    member, or any row that cannot be judged, is None."""
+    identity = (target_id, source, 'facts')
+    with _accounting_snapshot(db):
+        rows = _member_reservation_rows(db, route=route, project_id=project_id, target_id=target_id)
+        if any(_owns_member_row(db, row, identity) for row in rows):
+            return None
+        ended = []
+        for row in rows:
+            try:
+                meta = _receipt_meta(row['meta'])
+                if _semantic_financial_identity(meta) == identity:
+                    receipt, = _matching_bound_rows(SimpleNamespace(db=db), 'cloud_usage_disposition',
+                                                    meta['reservation_id'])
+                    ended.append(receipt['artifact_id'])
+            except (AnthropicError, ValueError, TypeError, KeyError):
+                return None
+        return max(ended, default=None)
+
+
+def ended_facts_reservation(db, artifact_id):
+    """The verified member facts reservation at ``artifact_id`` once local work replaced it, or None."""
+    row = db.execute("SELECT artifact_id,project_id,message_id,model,meta,created_at FROM artifacts "
+                     "WHERE artifact_id=? AND kind=?", (artifact_id, KINDS[0])).fetchone()
+    if row is None:
+        return None
+    try:
+        meta = _receipt_meta(row['meta'])
+        _reserve_valid(meta, row)
+        identity = _semantic_financial_identity(meta)
+    except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
+        return None
+    return (meta if identity is not None and identity[2] == 'facts'
+            and _superseded_local_ended(db, meta, row) else None)
 
 
 def _owns_member_row(db, row, identity):
@@ -574,6 +622,7 @@ class _RequestMatch(NamedTuple):
     own_unit: bool
     same_provider: bool
     cloud_loss_unit_input: bool
+    reseeded: bool   # the same prompt of the same job, sent before the job was re-seeded
 
     @property
     def prompt_verified(self):
@@ -584,7 +633,24 @@ class _RequestMatch(NamedTuple):
         return self.own_unit and (self.prompt_verified or self.cloud_loss_unit_input)
 
 
-def _request_match(previous, row, candidate, current_body, *, local_fallback, cloud_lost):
+def _current_job_prefix(db, unit_key):
+    """``semantic:<job id>:`` when ``unit_key`` names the generation its job holds now, else None.
+
+    Every other unit key under that prefix is then an earlier generation of the job, whose
+    worker is fenced; a superseded worker gets None and never judges its successor's requests."""
+    found = re.fullmatch(r'(semantic:([0-9]+):)([0-9a-f]+)', unit_key) if isinstance(unit_key, str) else None
+    row = found and db.execute("SELECT payload FROM fetch_jobs WHERE job_id=? AND kind='semantic'",
+                               (int(found[2]),)).fetchone()
+    payload = loads_dict(row['payload']) if row else None
+    return found[1] if payload and payload.get('generation') == found[3] else None
+
+
+def _in_job(meta, job_prefix):
+    """Whether a reservation's unit key belongs to the job of :func:`_current_job_prefix`."""
+    return job_prefix is not None and isinstance(meta.get('unit_key'), str) and meta['unit_key'].startswith(job_prefix)
+
+
+def _request_match(previous, row, candidate, current_body, *, local_fallback, cloud_lost, job_prefix=None):
     """Return None only when verified differences exclude a previous request."""
     if candidate['route'] == 'semantic_backlog' and _different_semantic_input(previous, row, candidate):
         return None
@@ -609,7 +675,10 @@ def _request_match(previous, row, candidate, current_body, *, local_fallback, cl
     else:
         # Legacy envelopes cannot prove that a model or token change meant a new prompt.
         kind = 'legacy_unproven'
-    return _RequestMatch(kind, own_unit, same_provider, cloud_loss_unit_input)
+    reseeded = bool(kind == 'logical_equal' and not own_unit and _in_job(previous, job_prefix)
+                    and _semantic_generation_identity(previous) is not None
+                    and _semantic_generation_identity(previous) == _semantic_generation_identity(candidate))
+    return _RequestMatch(kind, own_unit, same_provider, cloud_loss_unit_input, reseeded)
 
 
 def _repeat_outcomes(ledger, candidate):
@@ -653,7 +722,10 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     and a result without settlement younger than the threshold refuse as before.
     ``supersede_reasons`` (a dict) then maps each appended reservation id to its
     :data:`SUPERSEDE_REASONS` code, and ``already_ended`` (a list, optional) collects the ids of
-    this unit's same-prompt requests a ``superseded_local`` row already ended. On the
+    this unit's same-prompt requests a ``superseded_local`` row already ended. Semantic also
+    ends the same prompt its job sent before it was re-seeded (:func:`_current_job_prefix`),
+    but only a result missing past the threshold or a failure never sent again: an answer
+    paid then refuses, also under an account stop or cloud loss. On the
     send path (``local_fallback`` false) a proven same request whose verified results
     are retryable cloud failures may be sent again as a separate billed attempt, at most
     :data:`FAILED_SEND_BILLED_LIMIT` billed attempts in total; a provider-proven
@@ -679,6 +751,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     if strict and type(supersede_reasons) is not dict or already_ended is not None and (
             not strict or type(already_ended) is not list):
         raise ValueError('cloud_supersede_scope_invalid')
+    job_prefix = (_current_job_prefix(ledger.db, candidate['unit_key'])
+                  if strict and candidate['route'] == 'semantic_backlog' else None)
     ended_rows, retryable_rows, free_rows = [], [], []
     rows = _verified_reservations(ledger, route=candidate['route'],
         project_id=candidate['project_id'], message_id=candidate['message_id'],
@@ -694,7 +768,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
         superseded = stale = None
         try:
             match = _request_match(previous, row, candidate, current_body,
-                                   local_fallback=local_fallback, cloud_lost=cloud_lost)
+                                   local_fallback=local_fallback, cloud_lost=cloud_lost,
+                                   job_prefix=job_prefix)
             if match is None:
                 continue
             if (candidate['route'] == 'reextract' and candidate.get('message_id') is None
@@ -715,7 +790,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 if local_fallback and candidate['route'] in SUPERSEDE_ROUTES:
                     # Local work already replaced this request; it is never sent again.
                     if ended == {SUPERSEDED_LOCAL}:
-                        if already_ended is not None and match.in_replacement_scope:
+                        if already_ended is not None and (match.in_replacement_scope or match.reseeded):
                             already_ended.append(previous['reservation_id'])
                         continue
                     # First disposition wins: an ended request needs no new row.
@@ -730,8 +805,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 # Staleness is the missing result's own age diagnostic; the prompt
                 # and unit proofs gate only what that age may decide below.
                 stale = local_fallback and _result_stale(row, previous, now)
-                if supersede is not None and match.own_unit and stale and (
-                        match.prompt_verified or match.cloud_loss_unit_input and match.same_provider):
+                if supersede is not None and stale and (match.reseeded or match.own_unit and (
+                        match.prompt_verified or match.cloud_loss_unit_input and match.same_provider)):
                     if strict:
                         ended_rows.append((previous, 'result_missing_stale'))
                     else:
@@ -777,6 +852,11 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 else:
                     ended_rows.append((previous, 'resend_refused'))
                 refusal = None
+                continue
+            if (match.reseeded and not successful and (settled or _result_stale(row, previous, now))
+                    and not cloud_usage_record._confirmed_rejection(result, settled, previous['model'])
+                    and not _resendable_failure(previous, candidate, result, settled, validation_rows)):
+                ended_rows.append((previous, 'resend_refused'))
                 continue
             if (local_fallback and isinstance(http_class, str)
                     and re.fullmatch(r'http_[45][0-9]{2}', http_class)
@@ -957,8 +1037,59 @@ def _account_stopped(ledger, candidate):
     return account_stop(ledger, model_provider(candidate['model'])) is not None
 
 
+def _end_member_facts_tx(ledger, candidate, *, terminal, now):
+    """End every remaining paid facts request of the candidate's member and source, or none.
+
+    Called only after the candidate's own request is proven ended, so that local work can
+    redo the whole member instead of joining its answers to a paid prefix. A settled answer
+    is given up (its receipt and cost stay); a request without one only past the stale
+    threshold. Returns ``(reservation ids, artifact ids)``, or None, with nothing written,
+    when one row is still live, unverifiable, or belongs to another job. The same job's
+    requests of an earlier runtime generation, or from before the job was re-seeded (another
+    unit key), end too: local work redoes the whole member, and nothing joins them to it later.
+    A re-seeded job's request ends only once settled or stale, and only for the generation the
+    job holds now (:func:`_current_job_prefix`): a superseded worker never gives up the
+    answers of the generation that replaced it."""
+    identity = _semantic_financial_identity(candidate)
+    if identity is None or identity[2] != 'facts':
+        return None
+    job_prefix = _current_job_prefix(ledger.db, candidate['unit_key'])
+    remaining = []
+    for row in _member_reservation_rows(ledger.db, route=candidate['route'],
+                                        project_id=candidate['project_id'], target_id=identity[0]):
+        if not _owns_member_row(ledger.db, row, identity):
+            continue
+        try:
+            reservation = _receipt_meta(row['meta'])
+            maximum = _reserve_valid(reservation, row)
+            bound = _bound_rows_by_kind(ledger, (*KINDS[:2], 'cloud_usage_disposition'),
+                                        reservation['reservation_id'])
+            results = [(_receipt_meta(item['meta']), item) for item in bound[KINDS[1]]]
+            own_unit = reservation['unit_key'] == candidate['unit_key']
+            if (_semantic_financial_identity(reservation) != identity
+                    or reservation.get('route') != candidate['route']
+                    or not (own_unit or _in_job(reservation, job_prefix))
+                    or len(bound[KINDS[0]]) != 1 or bound['cloud_usage_disposition']
+                    or any(result.get('disposition') for result, _ in results)):
+                return None
+            stale = _result_stale(row, reservation, now)
+            if results:
+                _, settled = _settled(reservation, maximum, results)
+                if not (settled or stale
+                        or terminal and own_unit and _answerless_rejection(results[0][0])):
+                    return None
+            elif not stale:
+                return None
+        except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
+            return None
+        remaining.append((reservation, None if results else 'result_missing_stale'))
+    return ([reservation['reservation_id'] for reservation, _ in remaining],
+            [cloud_usage_record.record_disposition_tx(ledger, reservation, SUPERSEDED_LOCAL, reason=reason)
+             for reservation, reason in remaining])
+
+
 def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, request_factory, now=None,
-                       ended=None, local_admits=None, cloud_lost=False):
+                       ended=None, local_admits=None, cloud_lost=False, restart_member=False):
     """Record this unit key's verified paid requests as replaced by local work, in the caller's transaction.
 
     Appends one ``superseded_local`` disposition per replaced reservation and returns their
@@ -967,8 +1098,8 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
     passes with a replacement: on patient context same-prompt requests whose stored
     ``unit_key`` is this one, at any age; on semantic and reextract (including a messageless attachment unit) such
     a request only once the send path will never send it again, each row with its
-    ``supersede_reason``. Any refusal, by the guard or by a write, raises with none of this
-    call's rows left in the transaction. The caller commits them together with the local
+    ``supersede_reason``; semantic includes one sent before its job was re-seeded. Any
+    refusal, by the guard or by a write, raises with none of this call's rows left in the transaction. The caller commits them together with the local
     result, or ahead of the local work that replaces them: no paid send follows either way.
     ``ended`` (a list; semantic and reextract only) receives the reservation ids of every
     same-prompt request of this unit that is now ended by local replacement, including ones an
@@ -979,12 +1110,20 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
     such a request the send path would send again after a resume, but only when
     ``local_admits`` (a callable read on this connection after those rows are written) says
     local work takes the member over: otherwise those rows are rolled back and the request
-    is judged as without the stop, so it stays held for the cloud once a person resumes it."""
+    is judged as without the stop, so it stays held for the cloud once a person resumes it.
+
+    ``restart_member`` (semantic only, with ``ended`` and ``local_admits``): the caller redoes a
+    member's facts from the first chunk. Once the request itself is proven ended, the member's
+    other facts requests of the same source are ended with it (:func:`_end_member_facts_tx`),
+    all of them or none, and only when ``local_admits`` then says local work takes the member
+    over. Otherwise the request is judged alone, as without the option."""
     if not ledger.db.in_transaction:
         raise RuntimeError('cloud_disposition_transaction_required')
     if (route not in SUPERSEDE_ROUTES
             or route not in ('patient_context', 'reextract') and message_id is None):
         raise ValueError('cloud_supersede_route_invalid')
+    if restart_member and (route != 'semantic_backlog' or ended is None or local_admits is None):
+        raise ValueError('cloud_supersede_scope_invalid')
     with _accounting_snapshot(ledger.db):
         if not _has_verified_history(ledger, route=route, project_id=project_id,
                                      message_id=message_id, unit_key=unit_key):
@@ -1000,29 +1139,36 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
                                     supersede=targets, supersede_reasons=reasons, now=now,
                                     account_stopped=account_stopped, cloud_lost=terminal_loss,
                                     **({'already_ended': earlier} if earlier is not None else {}))
-            written, seen = [], set()
-            ledger.db.execute('SAVEPOINT cloud_supersede_local')
-            try:
-                for reservation in targets:
-                    if reservation['reservation_id'] not in seen:
-                        seen.add(reservation['reservation_id'])
-                        written.append(cloud_usage_record.record_disposition_tx(
-                            ledger, reservation, SUPERSEDED_LOCAL,
-                            reason=reasons.get(reservation['reservation_id'])))
-                terminal = account_stopped or terminal_loss
-                admitted = (not terminal or local_admits is None or local_admits() is True)
-            except BaseException:
-                ledger.db.execute('ROLLBACK TO cloud_supersede_local')
+            terminal = account_stopped or terminal_loss
+            # The whole member first; a member that cannot be ended whole leaves no row, and
+            # its request is then judged alone.
+            for whole_member in ((True, False) if restart_member and (targets or earlier) else (False,)):
+                written, seen, siblings = [], set(), ([], [])
+                ledger.db.execute('SAVEPOINT cloud_supersede_local')
+                try:
+                    for reservation in targets:
+                        if reservation['reservation_id'] not in seen:
+                            seen.add(reservation['reservation_id'])
+                            written.append(cloud_usage_record.record_disposition_tx(
+                                ledger, reservation, SUPERSEDED_LOCAL,
+                                reason=reasons.get(reservation['reservation_id'])))
+                    if whole_member:
+                        siblings = _end_member_facts_tx(ledger, candidate, terminal=terminal, now=now)
+                    admitted = siblings is not None and (
+                        not (terminal or siblings[0]) or local_admits is None or local_admits() is True)
+                except BaseException:
+                    ledger.db.execute('ROLLBACK TO cloud_supersede_local')
+                    ledger.db.execute('RELEASE cloud_supersede_local')
+                    raise
+                if not admitted:
+                    ledger.db.execute('ROLLBACK TO cloud_supersede_local')
+                    ledger.db.execute('RELEASE cloud_supersede_local')
+                    continue
                 ledger.db.execute('RELEASE cloud_supersede_local')
-                raise
-            if not admitted:
-                ledger.db.execute('ROLLBACK TO cloud_supersede_local')
-                ledger.db.execute('RELEASE cloud_supersede_local')
-                continue
-            ledger.db.execute('RELEASE cloud_supersede_local')
-            if ended is not None:
-                ended.extend(dict.fromkeys([*earlier, *(item['reservation_id'] for item in targets)]))
-            return written
+                if ended is not None:
+                    ended.extend(dict.fromkeys([*earlier, *(item['reservation_id'] for item in targets),
+                                                *siblings[0]]))
+                return written + siblings[1]
 
 
 def _settled_result_proof(ledger, row):

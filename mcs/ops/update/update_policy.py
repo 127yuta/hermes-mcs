@@ -24,6 +24,17 @@ def release_tag(value):
         and RELEASE_TAG_RE.fullmatch(value) is not None
 
 
+def update_mode(cfg) -> str:
+    """What this install does about new versions: ``notify`` unless it says ``off`` (#1312).
+
+    A stored "auto" only notifies: a person approves every update (#1306). Any other value, or an
+    ``update`` that is not a block, says nothing trustworthy, so it is off. An unreadable file is the
+    caller's to ask about (mcs_util.config_unreadable): here it looks like an empty one."""
+    update = cfg.get("update", {})
+    mode = update.get("mode", "notify") if isinstance(update, dict) else "off"
+    return "notify" if mode in ("notify", "auto") else "off"
+
+
 def version_key(name: str) -> tuple | None:
     """Semver ordering key: (major, minor, patch, release-flag, pre).
     A prerelease sorts BELOW the same release; None when not semver."""
@@ -48,39 +59,60 @@ def defuse_mentions(text: str) -> str:
 _CHANGELOG_VER_RE = re.compile(r"^## \[?v?([0-9]+\.[0-9]+\.[0-9]+[^\]\s]*)\]?")
 
 
-def parse_upgrade_notes(text: str, tag: str, cur_tag: str | None) -> list[dict]:
-    """[{version, notes}] — the target's CHANGELOG '### 更新時の注意'
-    sections for versions in (cur_tag, tag], oldest first."""
+# Release-note sections shown before an update: key -> (heading, longest text kept).
+# Text cut at the limit is named in ``cut`` so a reader can point at the full notes.
+RELEASE_SECTIONS = {
+    "features": ("新機能", 6000),
+    "fixes": ("不具合修正", 6000),
+    "notes": ("更新時の注意", 20000),
+}
+_BEFORE_HEADING = "> **更新前にご確認ください**"
+_SUMMARY_LIMIT, _BEFORE_LIMIT = 300, 20000
+_SUMMARY_RE = re.compile(r"^\*\*(.+)\*\*$")
+
+
+def parse_release_notes(text: str, tag: str, cur_tag: str | None) -> list[dict]:
+    """[{version, summary, before, features, fixes, notes, cut}] for every CHANGELOG
+    version in (cur_tag, tag], oldest first. A missing heading leaves "" there."""
     lo, hi = version_key(cur_tag or "v0.0.0"), version_key(tag)
-    out, ver, section, buf = [], None, None, []
-
-    def flush():
-        if ver and buf and "".join(buf).strip():
-            out.append({"version": ver, "notes": "".join(buf).strip()})
-
-    for line in text.splitlines(keepends=True):
-        m = _CHANGELOG_VER_RE.match(line)
-        if m or line.startswith("## "):
-            if section == "notes":
-                flush()
-            key = version_key(m.group(1)) if m else None
-            ver = m.group(1) if key and lo and hi and lo < key <= hi else None
-            section, buf = None, []
+    headings = {heading: key for key, (heading, _limit) in RELEASE_SECTIONS.items()}
+    limits = {"summary": _SUMMARY_LIMIT, "before": _BEFORE_LIMIT,
+              **{key: limit for key, (_heading, limit) in RELEASE_SECTIONS.items()}}
+    found, version, section = [], None, None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            match = _CHANGELOG_VER_RE.match(line)
+            key = version_key(match.group(1)) if match else None
+            version = None
+            if key and lo and hi and lo < key <= hi:
+                version = {"version": match.group(1), **{name: [] for name in limits}}
+                found.append(version)
+            section = "intro"
+        elif version is None:
+            continue
         elif line.startswith("### "):
-            if section == "notes":
-                flush()
-            section = "notes" if line.strip() == "### 更新時の注意" else None
-            buf = []
-        elif section == "notes":
-            buf.append(line)
-    if section == "notes":
-        flush()
-    return sorted(out, key=lambda n: version_key(n["version"]))
+            section = headings.get(line[4:].strip())
+        elif section in ("intro", "before"):
+            summary = _SUMMARY_RE.match(line.strip())
+            if line.strip() == _BEFORE_HEADING:
+                section = "before"
+            elif section == "before" and line.startswith(">"):
+                version["before"].append(line[1:].removeprefix(" "))
+            elif summary and not version["summary"]:
+                version["summary"].append(summary.group(1))
+        elif section:
+            version[section].append(line)
+    out = []
+    for item in found:
+        full = {name: "\n".join(item[name]).strip() for name in limits}
+        out.append({"version": item["version"], **{name: full[name][:limit] for name, limit in limits.items()},
+                    "cut": [name for name, limit in limits.items() if len(full[name]) > limit]})
+    return sorted(out, key=lambda item: version_key(item["version"]))
 
 
 def preflight_decision(local_errors: list[str], tag_errors: list[str], state: dict,
                        *, restore_pending: bool, legacy_source: bool,
-                       standalone: bool, automatic: bool, noop: bool,
+                       standalone: bool, noop: bool,
                        entry_context: str = "external") -> dict:
     """Classify already-observed gates without reading files, git or services."""
     reinstall = [error for error in tag_errors if error in REINSTALL_ERRORS]
@@ -100,8 +132,6 @@ def preflight_decision(local_errors: list[str], tag_errors: list[str], state: di
         blockers.append("legacy_source_manual")
     if standalone and entry_context not in ("installed_standalone", "target_standalone"):
         blockers.append("standalone_external_apply")
-    if bump and automatic:
-        blockers.append("schema_bump_auto_blocked")
     return {"route": ("noop" if noop else "blocked" if blockers
                       else "reinstall" if reinstall else "apply"),
             "blockers": sorted(set(blockers)), "reinstall": reinstall,

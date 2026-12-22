@@ -162,7 +162,8 @@ def validate(req):
         return "bad_actor"
     if req.get("cmd") in ("ops.cloud_stop", "ops.cloud_resume", "ops.cloud_local_rebuild_approve",
                           "ops.patient_context_reset",
-                          "ops.update_apply", "ops.update_rollback",
+                          "ops.update_apply", "ops.update_schedule", "ops.update_cancel", "ops.update_undo",
+                          "ops.update_rollback",
                           "ops.restore_approve", "ops.drug_alias_apply", "ops.drug_alias_rollback",
                           "ops.external_transfer_acknowledge", "ops.slack_setup_discard",
                           "ops.provider_pending_finalize", "ops.jev_model_set",

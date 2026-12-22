@@ -308,11 +308,7 @@ def precheck_local(cfg: dict, *, deadline=None) -> list[str]:
         errors.append(f"validate_config_failed: {type(e).__name__}")
     with suppress(OSError):
         import local_backup
-        # Preserve the updater's reserve as well as the backup's own guard.
-        free = shutil.disk_usage(DATA).free
-        legacy_need = os.path.getsize(LEDGER) * 2 + 64 * 1024 * 1024
-        backup_need_mb = local_backup.backup_need_mb(LEDGER)
-        if free < legacy_need or free / (1024 * 1024) < backup_need_mb:
+        if shutil.disk_usage(DATA).free < local_backup.update_need_bytes(LEDGER):
             errors.append("insufficient_disk")
     # an owned idle watchdog whose explicit selection drifted is repaired by
     # the post-merge `services`; anything else still blocks before merge
@@ -409,9 +405,10 @@ def _provider_migration_needed() -> bool:
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
     first = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.default_model())
     second = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.default_model())
-    if (first["mode"] not in ("legacy_unverified", "split")
-            or second["mode"] != first["mode"] or second["snapshot"] != first["snapshot"]):
+    if first["mode"] not in ("legacy_unverified", "split") or second["mode"] != first["mode"]:
         raise ValueError("provider_settings_unverified")
+    if second["snapshot"] != first["snapshot"]:
+        raise ValueError("provider_snapshot_changed")
     if first.get("layout") != "single":
         return True
     # A hard stop can leave the one-file settings commit complete while the
@@ -447,7 +444,7 @@ def _provider_rollback_preflight(target: str | object) -> bool | None:
         if state["state"] in ("root_missing", "uninitialized_or_legacy_unverified", "legacy_unverified"):
             return
         if state["state"] != "requires_checked_read":
-            raise ProviderRollbackUnverified("provider_rollback_settings_unverified")
+            raise ProviderRollbackUnverified("provider_rollback_settings_unverified", changing=state["state"] == "pending")
         owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
         first = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.default_model())
         if (first["mode"] != "split" or target is not _PROVIDER_SETTINGS_ONLY
@@ -462,14 +459,15 @@ def _provider_rollback_preflight(target: str | object) -> bool | None:
                 ": untracked " + ",".join(extras)[:160] if extras else ""))
         second = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.default_model())
         if second["mode"] != "split" or second["snapshot"] != first["snapshot"]:
-            raise ProviderRollbackUnverified("provider_rollback_settings_changed")
+            raise ProviderRollbackUnverified("provider_rollback_settings_changed", changing=second["mode"] == "split")
         return True
     except ProviderRollbackUnverified:
         raise
     except UpdateError as error:
         raise ProviderRollbackUnverified("provider_rollback_target_unverified") from error
     except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError) as error:
-        raise ProviderRollbackUnverified("provider_rollback_settings_unverified") from error
+        raise ProviderRollbackUnverified("provider_rollback_settings_unverified",
+                                         changing=mcs_util.provider_read_interrupted(error)) from error
 
 
 def _precheck_target_tree(tag: str, standalone: bool, *, deadline=None, installed_schema=None, expected_target_schema=None) -> tuple[list[str], list]:

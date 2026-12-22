@@ -26,7 +26,7 @@ def test_recommended_values_that_follow_the_release_match_the_runtime_defaults()
     import notify_cards
     import patient_context_refresh_state
     from health_recovery import _options
-    from update_lifecycle_context import _update_mode
+    from update_policy import update_mode
     defaults = {item[0]: item[2] for _, item in _items()}
     runtime = {
         # the test harness turns reply cards off, so the shipped default is read from the source
@@ -34,7 +34,7 @@ def test_recommended_values_that_follow_the_release_match_the_runtime_defaults()
                                         Path(notify_cards.__file__).read_text(), re.M)[1] == "True",
         "extract.patient_context.enabled": patient_context_refresh_state.options({})["enabled"],
         "extract.patient_context.publication": patient_context_refresh_state.options({})["publication"],
-        "update.mode": _update_mode({}),
+        "update.mode": update_mode({}),
         "auto_recovery.enabled": _options({})[0],
         "drug_info_watch": True, "stamps.enabled": True,
         "daily_digest.enabled": False, "signals.notify": False, "signals.self_reaction_response": False,
@@ -74,7 +74,7 @@ def test_detailed_course_explains_each_feature_by_section_and_keeps_release_defa
     cfg = {"runtime_mode": "standalone", "mcs_login_id": "synthetic", "notify_target": "local",
            "semantic": {"mode": "off"}, "daily_digest": {"enabled": True},
            "periodic_summary": {"enabled": True}}
-    asked = _run(monkeypatch, cfg, {"setup_detail": "2", "drug_info_watch": "2", "update.mode": "2"})
+    asked = _run(monkeypatch, cfg, {"setup_detail": "2", "drug_info_watch": "2", "update.mode": "1"})
     out = capsys.readouterr().out
     for title in ("添付資料と患者のまとめ", "更新と保守"):
         assert f"】{title}" in out
@@ -82,7 +82,7 @@ def test_detailed_course_explains_each_feature_by_section_and_keeps_release_defa
     assert out.index("【手順") < out.index("［添付の文字読取り（OCR）］") < out.index("［新しい版の扱い］")
     # Card-only features stay hidden while notifications are text only.
     assert "stamps.enabled" not in asked and "signals.notify" not in asked
-    assert cfg["drug_info_watch"] is False and cfg["update"] == {"mode": "notify"}
+    assert cfg["drug_info_watch"] is False and cfg["update"] == {"mode": "off"}      # "do not check" is kept
     for key in ("extract.patient_context.enabled", "auto_recovery.enabled", "attachment_ocr.enabled",
                 "periodic_summary.morning_brief", "periodic_summary.morning_brief_suppress_digest",
                 "daily_digest.compact_with_periodic", "daily_digest.skip_when_quiet"):
@@ -99,10 +99,10 @@ def test_a_set_value_is_shown_next_to_the_recommended_one(monkeypatch):
 
 def test_a_set_choice_marks_the_recommended_option(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt: "")
-    assert setup_wizard.ask("update.mode", "choice:off,notify,auto", "off", "扱い", "auto") == "auto"
+    assert setup_wizard.ask("update.mode", "choice:off,notify", "notify", "扱い", "off") == "off"
     out = capsys.readouterr().out
-    assert "1. 新しい版を確認しない（推奨）" in out
-    assert "3. 新しい版を自動で適用する（提供元を信頼できる場合だけ）（現在の設定・Enter で保持）" in out
+    assert "1. 新しい版を確認しない（現在の設定・Enter で保持）" in out
+    assert "2. 新しい版が出たら知らせる（適用は手動）（推奨）" in out
 
 
 def test_summary_before_saving_lists_features_by_section_with_the_recommended_value():
@@ -116,6 +116,12 @@ def test_summary_before_saving_lists_features_by_section_with_the_recommended_va
     assert "緊急投稿の再確認通知: 記録だけ（通知は送らない）（推奨: 使わない）" in by_section["確認が必要な内容の通知"]
     assert "既読の返信も通知: 未設定（その版の既定）" in by_section["通知のまとめ方と対象期間"]
     assert "返信ごとのカード（Discord）" not in "".join(lines)  # Slack always uses reply cards
+
+
+def test_a_saved_automatic_update_setting_is_described_as_a_notice_only():
+    line = next(line for line in setup_wizard.feature_summary({"update": {"mode": "auto"}}) if "新しい版の扱い" in line)
+    current = line.split("（推奨")[0]
+    assert "知らせる" in current and "自動では適用しません" in current and "追加解析" not in line
 
 
 def test_recheck_notice_is_refused_where_it_could_not_be_delivered():
@@ -229,30 +235,6 @@ def test_going_back_keeps_a_block_that_was_empty_before_the_answer(monkeypatch):
     assert seen == ["extract.patient_context.enabled", "back", "extract.patient_context.enabled"]
     assert held is cfg and cfg["extract"] == before["extract"]
     assert patient_context_refresh_state.options(cfg)["enabled"] is True
-
-
-def test_automatic_update_is_not_chosen_here_once_updates_use_their_own_consent(monkeypatch):
-    monkeypatch.setattr(setup_wizard, "_update_consent_managed", lambda: True)
-    assert "mcs update" in setup_wizard.item_problem({}, "update.mode", "auto")
-    assert setup_wizard.item_problem({}, "update.mode", "notify") is None
-    monkeypatch.setattr(setup_wizard, "_update_consent_managed", lambda: False)
-    assert setup_wizard.item_problem({}, "update.mode", "auto") is None
-    assert "auto-disable" in setup_wizard.FEATURES["update.mode"][1]
-
-
-def test_update_choice_uses_the_update_command_check(monkeypatch, tmp_path):
-    import runtime_entry
-    from adapters.sdc import release_auto_state
-    from adapters.sdc.storage import Store
-    root = tmp_path / "control"
-    monkeypatch.setattr(runtime_entry, "control_root", lambda *a: root)
-    assert setup_wizard._update_consent_managed() is False     # never updated
-    with Store(root, create=True):
-        pass
-    assert setup_wizard._update_consent_managed() is False     # a manual update left the folder only
-    with Store(root) as store:
-        store.write(release_auto_state.OWNER_NAME, {"broken": True})
-    assert setup_wizard._update_consent_managed() is True      # an owner state, even unreadable, governs
 
 
 def test_summary_says_when_stamp_sending_waits_for_the_account():

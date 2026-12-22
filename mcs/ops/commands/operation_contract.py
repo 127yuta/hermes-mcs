@@ -8,6 +8,7 @@ import sqlite3
 from datetime import date
 
 from mcs_util import canonical, positive, valid_hash, valid_text, valid_uuid
+from update_developers import TERMINAL
 from update_policy import release_tag
 
 REFSTAT_APPROVAL_KIND = "refstat_approval_v1"
@@ -597,8 +598,8 @@ def _v_restore_approve(req: dict, base: set) -> str | None:
     if req.get("project_id") is not None:
         return "bad_project_id"
     allowed = base | {"report_id", "backup_sha256", "backup_schema",
-                      "reason"}
-    if req.keys() - allowed:
+                      "reason", "origin"}
+    if req.keys() - allowed or req.get("origin", TERMINAL) != TERMINAL:
         return "unknown_field"
     if not valid_hash(req.get("report_id")):
         return "bad_report_id"
@@ -610,6 +611,19 @@ def _v_restore_approve(req: dict, base: set) -> str | None:
     if not valid_text(req.get("reason"), 2000):
         return "bad_reason"
     return None
+
+
+def _v_update_reservation(req: dict, base: set) -> str | None:
+    """A care-board update or undo with its start window, or its cancellation: every field is pinned at the preview."""
+    if req.get("project_id") is not None:
+        return "bad_project_id"
+    import update_reservation
+    fields = ({"reservation_id"} if req["cmd"] == update_reservation.CANCEL
+              else {"tag", "target_sha", "base_sha", "start", "not_before", "not_after"}
+              | ({"homecare_loss"} if req["cmd"] == update_reservation.UNDO else set()))
+    if req.keys() - base - fields - {"reason"}:
+        return "unknown_field"
+    return update_reservation.error(req) or (None if valid_text(req.get("reason"), 2000) else "bad_reason")
 
 
 def _v_update(req: dict, base: set) -> str | None:
@@ -769,6 +783,9 @@ _OPS_VALIDATORS = {
     "ops.refstat_approve": _v_refstat_approve,
     "ops.restore_approve": _v_restore_approve,
     "ops.update_apply": _v_update,
+    "ops.update_schedule": _v_update_reservation,
+    "ops.update_cancel": _v_update_reservation,
+    "ops.update_undo": _v_update_reservation,
     "ops.update_rollback": _v_update,
     "ops.previsit_assignment_set": _v_previsit,
     "ops.previsit_assignment_revoke": _v_previsit,

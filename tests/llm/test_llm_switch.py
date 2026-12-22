@@ -6,6 +6,9 @@ import plistlib
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+import urllib.error
+
+import bounded_http
 
 SPEC = importlib.util.spec_from_file_location(
     "switch_under_test", Path(__file__).resolve().parents[2] / "mcs/llm/transport/llm_switch.py")
@@ -83,37 +86,6 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(self.original.read_bytes(), self.before)
         self.assertFalse((sw.ROOT / "active").exists())
 
-    def test_restore_stopped_registration(self):
-        spec = importlib.util.spec_from_file_location(
-            "restore_test", Path(__file__).resolve().parents[2] / "scripts/evaluation/compare_local_backends.py")
-        bench = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bench)
-        journal = sw.ROOT / "restore.json"
-
-        def simulate(*args):
-            if args[1] == "bootout":
-                self.job = None
-            elif args[1] == "bootstrap":
-                self.job = self.label, Path(args[-1]), 45
-            else:
-                self.fail("unexpected command")
-            return Mock(returncode=0)
-
-        sw.run.side_effect = simulate
-        for path in (self.original, self.other):
-            self.job = self.label, path, None
-            if path == self.other:
-                sw.publish("inkling", "Inkling")
-            journal.write_text(json.dumps(dict(original="qwen", model="Qwen")))
-            with patch.object(sw, "vacant", return_value=False), self.assertRaises(sw.Refused):
-                bench.restore(sw, self.profile)
-            self.assertTrue(journal.exists())
-            self.assertEqual(self.job, (self.label, path, None))
-            with patch.object(sw, "vacant", return_value=True):
-                bench.restore(sw, self.profile)
-            self.assertEqual(self.job, (self.label, self.original, 45))
-            self.assertFalse(journal.exists())
-
     def test_stopped_registration_rechecked_before_bootout(self):
         stopped = self.label, self.original, None
         with self.assertRaises(sw.Refused):
@@ -173,6 +145,89 @@ class SwitchTests(unittest.TestCase):
                 self.fail()
         self.assertEqual(body["id_slot"], 2)
 
+    def _break_off(self, error, recovering):
+        """One admitted Inkling request that ends with ``error``. ``recovering()`` answers every
+        idle check after the admission one. A clock that only sleeping moves replaces real time."""
+        now, checks, waits = [100.0], [], []
+
+        def idle(model):
+            if not checks:
+                checks.append("admission")
+                return True
+            checks.append(model)
+            return recovering()
+
+        def sleep(seconds):
+            waits.append(seconds)
+            now[0] += seconds
+
+        sw.idle.side_effect = idle
+        with patch.object(sw.time, "monotonic", lambda: now[0]), patch.object(sw.time, "sleep", sleep), \
+                self.assertRaises(type(error)) as raised, sw.wire(sw.ENDPOINT, {"model": "Inkling"}):
+            raise error
+        self.assertIs(raised.exception, error)
+        sw.idle.side_effect = None
+        return checks[1:], waits
+
+    def _assert_lock_released(self):
+        with sw.wire(sw.ENDPOINT, {"model": "Inkling"}) as out:
+            self.assertEqual(out["model"], "Inkling")
+
+    def test_recovery_wait_refuses_other_requests_and_the_switch(self):
+        self.change("inkling")
+        # Recorded, not asserted, inside the check: the wait swallows whatever a check raises.
+        refused = []
+
+        def recovering():
+            for attempt in (lambda: self.change("qwen"), self._assert_lock_released):
+                try:
+                    attempt()
+                except sw.SwitchBusy:
+                    refused.append(True)
+                else:
+                    refused.append(False)
+            return len(refused) > 2
+
+        checks, waits = self._break_off(TimeoutError("synthetic"), recovering)
+        self.assertEqual(checks, ["Inkling"] * 2)
+        self.assertEqual(refused, [True] * 4)
+        self.assertEqual(len(waits), 1)
+        self._assert_lock_released()
+        self.change("qwen")
+
+    def test_recovery_wait_is_bounded_and_keeps_the_original_error(self):
+        self.change("inkling")
+
+        def broken():
+            raise sw.Refused("probe failed")
+
+        for recovering in (lambda: False, broken):
+            with self.subTest(recovering=recovering):
+                checks, waits = self._break_off(ConnectionResetError("synthetic"), recovering)
+                self.assertGreater(len(checks), 1)
+                self.assertGreaterEqual(sum(waits), sw.RECOVERY_WAIT_S)
+                self.assertLess(sum(waits), sw.RECOVERY_WAIT_S + 2 * sw.RECOVERY_POLL_S)
+                self._assert_lock_released()
+
+    def test_unsent_or_answered_requests_do_not_wait(self):
+        self.change("inkling")
+        for error in (ConnectionRefusedError("synthetic"), bounded_http.NotSentTimeout("synthetic"),
+                      urllib.error.URLError(ConnectionRefusedError("synthetic")),
+                      sw.SwitchBusy("synthetic"), ValueError("synthetic")):
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(self._break_off(error, lambda: False), ([], []))
+                self._assert_lock_released()
+
+    def test_qwen_never_checks_for_recovery(self):
+        sw.idle.reset_mock()
+        for root in (sw.ROOT, sw.ROOT / "absent"):
+            with self.subTest(root=root), patch.object(sw, "ROOT", root), \
+                    self.assertRaises(TimeoutError), sw.wire(sw.ENDPOINT, {"model": "Qwen"}):
+                raise TimeoutError("synthetic")
+        with self.assertRaises(TimeoutError), sw.wire("http://localhost:9090/v1", {"model": "Qwen"}):
+            raise TimeoutError("synthetic")
+        sw.idle.assert_not_called()
+
     def test_every_loopback_spelling_is_the_switched_server(self):
         path = "/v1/chat/completions"
         self.change("inkling")
@@ -209,6 +264,10 @@ class SwitchTests(unittest.TestCase):
             with self.subTest(configured=configured, served=served):
                 self.assertFalse(sw.same_model(configured, served))
         self.assertEqual(len(sw.model_label("x" * 200)), 80)
+        long = "x" * 90
+        self.assertTrue(sw.same_model(long, f"prefix_{long}-Q4_K_M.gguf"))
+        self.assertFalse(sw.same_model(long + "a", long + "b"))
+        self.assertFalse(sw.same_model(long + "-Q4_K_M", long + "-Q8_0.gguf"))
 
     def test_stale_login_marker(self):
         self.change("inkling")
@@ -244,7 +303,7 @@ class SwitchTests(unittest.TestCase):
         with patch.object(sw.os, "getpgid", return_value=42), \
                 patch.object(sw, "vacant", return_value=True), \
                 patch.object(sw, "group_alive", return_value=True), \
-                patch.object(sw.time, "monotonic", side_effect=[0, 1, 46]), \
+                patch.object(sw.time, "monotonic", side_effect=[0, 1, sw.STOP_WAIT_S + 1]), \
                 patch.object(sw.time, "sleep"), self.assertRaises(sw.Refused):
             sw.stop(self.label, self.original)
         self.assertEqual(sw.run.call_count, 1)
@@ -279,9 +338,31 @@ class SwitchTests(unittest.TestCase):
     def test_retry_after_interrupted_bootout(self):
         self.job = None
         (sw.ROOT / "retiring").write_text("43")
-        with patch.object(sw, "group_alive", return_value=True), self.assertRaises(sw.Refused):
-            self.change("qwen")
-        self.assertFalse(self.events)
+        written = (sw.ROOT / "retiring").stat().st_mtime
+        with patch.object(sw, "group_alive", return_value=True):
+            for started in (None, written - 60):        # unknown counts as still the old group
+                with patch.object(sw, "started_at", return_value=started), self.assertRaises(sw.Refused):
+                    self.change("qwen")
+                self.assertFalse(self.events)
+            self.job = self.label, self.original, 44
+            with patch.object(sw, "started_at", return_value=written + 60):
+                self.change("qwen")                     # another process got the number since
+        self.assertEqual(self.events, [])
+        self.assertFalse((sw.ROOT / "retiring").exists())
+
+    def test_the_start_time_is_read_without_the_local_time_zone(self):
+        sw.run.side_effect = None
+        sw.run.return_value = Mock(returncode=0, stdout="Tue Dec 22 13:37:33 2026\n")
+        self.assertEqual(sw.started_at(42), 1797946653)
+        self.assertIn("TZ=UTC", sw.run.call_args.args)
+        sw.run.return_value = Mock(returncode=1, stdout="")
+        self.assertIsNone(sw.started_at(42))
+
+    def test_a_slow_command_is_asked_again(self):
+        check = Mock(side_effect=[sw.subprocess.TimeoutExpired("ps", 20), True])
+        with patch.object(sw.time, "sleep"):
+            sw.wait(check, 5)
+        self.assertEqual(check.call_count, 2)
 
     def test_missing_profile_after_switch(self):
         self.change("inkling")

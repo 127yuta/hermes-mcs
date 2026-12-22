@@ -322,7 +322,7 @@ def _apply_job_status(ledger, token, limit: int, status: str,
     or retry ends the run. ``execution`` (the pass's effective execution
     generation) keys the run too, so a model or policy change starts anew."""
     counted_payload = None
-    if status in ("deferred", "deferred_short", "deferred_backoff", "retry"):
+    if status in ("deferred", "deferred_short", "deferred_backoff", "retry", "failed", "error"):
         counted_payload, unsent_count = semantic_unsent_defers.next_payload(
             token.payload_raw, unsent_hold and status in ("deferred", "deferred_backoff"),
             execution)
@@ -368,9 +368,9 @@ def _apply_job_status(ledger, token, limit: int, status: str,
                     # one transaction: a crash midway must neither lose the
                     # count (a retry spent free twice) nor write it without
                     # the defer it pays for
-                    _record_congestion_exemption(ledger, token, count)
-                    runtime.transition_tx(ledger, token, "defer", retry_in=CONGESTION_RETRY_S,
-                                          **payload_update)
+                    if runtime.transition_tx(ledger, token, "defer", retry_in=CONGESTION_RETRY_S,
+                                             **payload_update):
+                        _record_congestion_exemption(ledger, token, count)
                 exempt = True
         if not exempt:
             runtime.transition(ledger, token, "retry", retry_in=300,
@@ -378,10 +378,12 @@ def _apply_job_status(ledger, token, limit: int, status: str,
         out["deferred"] += 1
         if budget_short:
             return True  # same reason as deferred_short: no call fits
-    elif status == "failed":
-        failed = runtime.transition(ledger, token, "retry", max_attempts=1,
-                                    reason_code=reason_code)
-        out["failed" if failed else "deferred"] += 1
+    elif status in ("failed", "error"):
+        # An exception fails this pass, but still has the usual retry budget.
+        # Like a normal retry it breaks a run of settled unsent refusals.
+        applied = runtime.transition(ledger, token, "retry", max_attempts=1 if status == "failed" else limit,
+                                     reason_code=reason_code, **payload_update)
+        out["failed" if applied else "deferred"] += 1
     elif status == "stale":
         # A changed row belongs to its replacement generation: never
         # defer/retry/done it by ID alone. An off refusal holds the same

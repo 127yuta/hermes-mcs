@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>更新の管理 | ケアボード</title>
+<link rel="stylesheet" href="developer.css">
+<script src="developer-ui.js" defer></script>
+<script src="developer-news.js" defer></script>
+<script src="developer.js" defer></script>
+</head>
+<body>
+<header>
+  <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="white" d="M3 4h7v9h5v6h-5v9H3zM29 4h-7v9h-5v6h5v9h7z"/><path fill="#65e3be" d="M13 8h6v5h5v6h-5v5h-6v-5H8v-6h5z"/></svg>
+  <span>ケアボード 更新の管理</span>
+</header>
+<main>
+  <p id="notice" role="status">登録を確認しています…</p>
+  <p id="problem" class="problem" role="alert" tabindex="-1" hidden></p>
+  <section id="enroll" hidden>
+    <h1>このブラウザを登録</h1>
+    <p>更新だけを行う開発者用の画面です。患者の情報は表示しません。</p>
+    <form id="form" autocomplete="off">
+      <label for="token">登録コード</label>
+      <p id="ttl">Macの端末で発行してから30分以内に1回使えます。</p>
+      <input id="token" required type="password" aria-describedby="ttl problem" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <button id="submit">登録して開く</button>
+    </form>
+  </section>
+  <section id="work" hidden>
+    <h1>現在の版</h1>
+    <p id="version" class="version"></p>
+    <p id="who"></p>
+    <div id="situation" tabindex="-1"></div>
+    <div id="release"></div>
+    <form id="plan" autocomplete="off" hidden>
+      <h2>この版に更新する</h2>
+      <fieldset>
+        <legend>更新する時刻</legend>
+        <label class="choice"><input type="radio" name="start" value="morning" checked> <span>次の朝5時10分ごろ<small>7時までに始められなければ、更新しません。</small></span></label>
+        <label class="choice"><input type="radio" name="start" value="now"> <span>今すぐ<small>ケアボードが数分間使えなくなります。</small></span></label>
+      </fieldset>
+      <label for="agreed-with">了承した方（導入先の担当者）</label>
+      <input id="agreed-with" required maxlength="60" autocomplete="off">
+      <label for="agreed-on">了承した日</label>
+      <input id="agreed-on" required type="date">
+      <p class="hint">この2つは更新の記録に残ります。患者さんの情報は書かないでください。</p>
+      <button id="review">内容を確認する</button>
+    </form>
+    <details id="undo" hidden>
+      <summary>直前の更新を元に戻す</summary>
+      <p id="undo-lead"></p>
+      <form id="undo-form" autocomplete="off">
+        <ul>
+          <li>戻すあいだ、ケアボードと収集が数分間止まります。<span id="undo-kept">入力済みの記録は消えません。</span></li>
+          <li id="undo-loss">在宅台帳を更新前のコピーに戻すため、更新後に入力した記録は失われます。対象は、<strong id="undo-loss-count"></strong>です。始まるまでに入力した分も含みます。戻す直前の台帳はMacに残るので、必要な記録は後から確かめて入力し直せます。</li>
+          <li>MCSへ送った投稿・スタンプと、送信済みの通知は取り消せません。</li>
+          <li id="undo-gate">戻した先の版には、この画面と開発者の登録がありません。その後の更新は、Macの端末で行ってください。</li>
+        </ul>
+        <label for="undo-reason">元に戻す理由</label>
+        <input id="undo-reason" required maxlength="200" autocomplete="off" aria-describedby="undo-hint">
+        <p id="undo-hint" class="hint">更新の記録に残ります。患者さんの情報は書かないでください。</p>
+        <label class="choice"><input id="undo-understood" type="checkbox" required> <span>取り消せないものがあることを確かめました</span></label>
+        <label class="choice" id="undo-loss-choice"><input id="undo-loss-understood" type="checkbox"> <span>更新後の記録が失われることを確かめました</span></label>
+        <button id="undo-review" class="secondary">内容を確認する</button>
+      </form>
+    </details>
+    <section id="confirm" tabindex="-1" aria-labelledby="confirm-title" hidden>
+      <h2 id="confirm-title">この内容で更新しますか</h2>
+      <dl id="confirm-rows"></dl>
+      <div class="actions">
+        <button id="accept" type="button"></button>
+        <button id="back" type="button" class="secondary">戻って直す</button>
+      </div>
+    </section>
+    <button id="signout" type="button" class="secondary">この端末からログアウト</button>
+  </section>
+</main>
+</body>
+</html>

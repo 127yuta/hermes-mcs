@@ -114,6 +114,14 @@ def test_services_install_and_retire_the_resident_agent_beside_either_runtime(mo
     route.write_text('{"depart_time": "10:00"}')
     assert service_management.sync_remote_access(subs, routed, manifest, lambda _m: None, False, paths=paths) == 0
     assert converged == ["ai.mcs.local-chat"] * 4
+    # An update that is not recorded yet only writes the file; its updater starts the agent afterwards.
+    with monkeypatch.context() as held:
+        held.setenv(service_contract.CARE_BOARD_HOLD_ENV, "1")
+        manifest["agents"].clear()
+        before = (agents / "ai.mcs.local-chat.plist").read_bytes()
+        assert service_management.sync_remote_access(subs, moved, manifest, lambda _m: None, False, paths=paths) == 0
+    assert converged == ["ai.mcs.local-chat"] * 4 and manifest["agents"][0]["loaded"] is False
+    assert (agents / "ai.mcs.local-chat.plist").read_bytes() != before
     assert service_management.sync_remote_access(subs, {"runtime_mode": mode, "remote_access": {}}, manifest,
                                                  lambda _m: None, False, paths=paths) == 0
     assert retired == [{"ai.mcs.local-chat"}]
@@ -775,9 +783,32 @@ def test_the_workspace_starts_before_the_port_is_published(tailnet, monkeypatch)
     assert order == ["status", "inspect", "services"]
 
 
-def test_a_kept_route_file_is_checked_before_the_workspace_restarts(tailnet, tmp_path):
-    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770, "route_settings": str(tmp_path / "moved.json")}}
-    assert tailnet.run() == 1 and tailnet.saved == [] and tailnet.services == 0
+LEGACY_ROUTE = {"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1"}
+
+
+@pytest.mark.parametrize("content, dropped", [
+    (LEGACY_ROUTE, True), (None, False), ({}, False), ({"mode": "local", "region_sha256": "0" * 64}, False)])
+def test_an_unusable_saved_route_file_does_not_stop_the_setup(tailnet, tmp_path, capsys, content, dropped):
+    # The resident workspace starts without routes on the same file. Only the outdated form is let go.
+    route = tmp_path / "route.json"
+    if content is not None:
+        route.write_text(json.dumps(content))
+        route.chmod(0o600)
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770, "route_settings": str(route)}}
+    assert tailnet.run() == 0 and tailnet.services == 1
+    saved = {"remote_access.tailnet_host": HOST, "remote_access.port": None}
+    assert tailnet.saved == [saved | ({"remote_access.route_settings": None} if dropped else {})]
+    assert route.exists() is (content is not None)
+    out = capsys.readouterr().out
+    assert ("指定を外しました" in out) is dropped and ("指定を残して" in out) is not dropped
+
+
+def test_a_newly_given_unusable_route_file_is_refused_over_a_saved_one(tailnet, tmp_path):
+    route = tmp_path / "route.json"
+    route.write_text(json.dumps(LEGACY_ROUTE))
+    route.chmod(0o600)
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "route_settings": str(route)}}
+    assert tailnet.run(route_settings=str(route)) == 1 and tailnet.saved == [] and tailnet.services == 0
 
 
 def test_sandboxed_app_suggests_opt_in_instead_of_a_privileged_retry(tailnet, monkeypatch, capsys):

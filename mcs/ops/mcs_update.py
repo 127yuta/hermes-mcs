@@ -3,8 +3,8 @@
 Drives the update lifecycle documented in docs/specs/lifecycle-spec.md:
 
   check     (also with no subcommand) daily cron driver: detect latest
-            tag, notify once, scan the command_receipts approval queue,
-            auto-apply when mode=auto
+            tag, notify once, scan the command_receipts approval queue
+            and run what a registered developer approved
   status    print update_state.json + current/latest tag summary
   plan      read-only JSON of the route and blockers for a tag or candidate
   apply     run the staged apply pipeline for a pending approval (or
@@ -196,7 +196,6 @@ from update_repository import (
     _head_sha as _head_sha,
     _tree_clean as _tree_clean,
     _local_changes_outside as _local_changes_outside,
-    fetch_notes as fetch_notes,
     _tag_is_newer as _tag_is_newer,
     _ls_tree_paths as _ls_tree_paths,
     _split_source_tree as _split_source_tree,
@@ -257,13 +256,15 @@ from update_execution import (
     _apply_tag_gate as _apply_tag_gate,
     _read_manifest_snapshot as _read_manifest_snapshot,
 )
+from update_homecare import (
+    _rollback_homecare_error as _rollback_homecare_error,
+)
 from update_restore import (
     _consent_hold as _consent_hold,
     _rollback_applying as _rollback_applying,
     _rollback_backup_error as _rollback_backup_error,
     _target_card_layout as _target_card_layout,
     _rollback_layout_error as _rollback_layout_error,
-    _rollback_homecare_error as _rollback_homecare_error,
     _rollback_tree as _rollback_tree,
     _cancel_unsent_notices as _cancel_unsent_notices,
     _reconcile_restored as _reconcile_restored,

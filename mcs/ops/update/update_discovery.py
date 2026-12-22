@@ -1,7 +1,11 @@
-"""Observe checkout and origin tags through bounded, owned Git commands."""
+"""Observe checkout, origin tags and published releases through bounded, owned reads."""
+import json
 import re
 import subprocess
+import urllib.error
+import urllib.request
 
+import mcs_util
 import owned_process
 import update_policy
 
@@ -22,6 +26,12 @@ GIT_ENV = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000",
 REMOTE_TIMEOUT_S = 15
 LOCAL_TIMEOUT_S = 30
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# scripts/mcs_upgrade.py keeps a self-contained copy of the release check (a test pins equality).
+GITHUB_REMOTE_RE = re.compile(
+    r"^(?:https://(?:[^/@]+@)?|(?:ssh://)?git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+RELEASE_TIMEOUT_S = 15
+RELEASE_LIMIT = 1024 * 1024
+RELEASE_CHECKS = 10    # newest tags asked about before giving up for the day
 
 
 class DiscoveryError(Exception):
@@ -81,9 +91,47 @@ def remote_tag_sha(tag: str, *, checkout, environment) -> str | None:
     return sha if sha and COMMIT_SHA_RE.fullmatch(sha) else None
 
 
+def github_repository(*, checkout, environment) -> str:
+    """The origin's ``owner/name`` on github.com; any other origin cannot confirm a release."""
+    remote = git_output(["remote", "get-url", "origin"], checkout=checkout, environment=environment)
+    match = GITHUB_REMOTE_RE.fullmatch(remote.strip())
+    if match is None:
+        raise DiscoveryError("release_unconfirmed: origin")
+    return "/".join(match.groups())
+
+
+def release_published(repository: str, tag: str, include_prerelease: bool = False) -> bool:
+    """Whether GitHub publicly serves a Release for <tag>. A draft or a bare tag
+    answers 404 without credentials; any other failure is unconfirmed and raises."""
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repository}/releases/tags/{tag}",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "mcs-update"})
+    try:
+        with mcs_util.no_proxy_opener(mcs_util.NoRedirect).open(request, timeout=RELEASE_TIMEOUT_S) as response:
+            raw = response.read(RELEASE_LIMIT + 1)
+        if len(raw) > RELEASE_LIMIT:
+            raise ValueError("too large")
+        release = json.loads(raw)
+        if release["tag_name"] != tag:
+            raise ValueError("another tag")
+        return release["draft"] is False and (include_prerelease or release["prerelease"] is False)
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code == 404:
+            return False
+        raise DiscoveryError(f"release_unconfirmed: http {error.code}") from None
+    except Exception as error:  # noqa: BLE001 -- network, TLS and malformed answers all mean "ask again later"
+        raise DiscoveryError("release_unconfirmed: " + type(error).__name__) from None
+
+
+def still_published(tag, include_prerelease=False, *, checkout, environment) -> bool:
+    """``release_published`` for the repository this checkout updates from."""
+    return release_published(github_repository(checkout=checkout, environment=environment), tag, include_prerelease)
+
+
 def detect_latest(include_prerelease: bool = False, *, checkout,
                   environment) -> tuple[str | None, str | None]:
-    """(tag, peeled commit sha) of the semver-max tag at origin.
+    """(tag, peeled commit sha) of the semver-max tag at origin that has a published Release.
     Peeled ^{} lines win over the direct tag-object line (B2); a
     lightweight tag only has the direct line, which IS the commit."""
     r = git(["ls-remote", "--tags", "origin"], timeout=REMOTE_TIMEOUT_S, checkout=checkout, environment=environment)
@@ -101,21 +149,19 @@ def detect_latest(include_prerelease: bool = False, *, checkout,
             peeled[name[:-3]] = sha
         else:
             direct[name] = sha
-    best: tuple[tuple, str] | None = None
-    for name in direct:
-        key = update_policy.version_key(name)
-        if key is None:
-            continue
-        if not include_prerelease and key[3] == 0:
-            continue
-        # deterministic tie-break on the name so v1.2.3 vs 1.2.3
-        # duplicates never pick randomly
-        if best is None or key > best[0] \
-                or (key == best[0] and name > best[1]):
-            best = (key, name)
-    if best is None:
+    keys = {name: update_policy.version_key(name) for name in direct}
+    # the name breaks ties, so v1.2.3 and 1.2.3 never pick randomly
+    newest = sorted((name for name, key in keys.items() if key and (include_prerelease or key[3])),
+                    key=lambda name: (keys[name], name), reverse=True)
+    if not newest:
         return None, None
-    return best[1], peeled.get(best[1]) or direct[best[1]]
+    repository = github_repository(checkout=checkout, environment=environment)
+    for name in newest[:RELEASE_CHECKS]:
+        if release_published(repository, name, include_prerelease):
+            return name, peeled.get(name) or direct[name]
+    if len(newest) > RELEASE_CHECKS:
+        raise DiscoveryError("release_unconfirmed: too many unpublished tags")
+    return None, None
 
 
 def current_version(*, checkout, environment) -> tuple[str | None, str | None]:

@@ -2,7 +2,7 @@
 // The chat screen in use: change kinds, brief, filters, arrangement, visit flow, reviewed marks and reconnects.
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {Element, listeners, document, sandbox, content, tick} = require("../runtime");
-const {a1Day, a1Post, a1Run, a1Flush, a1Col, a1Open, a1Close, a1Saved} = require("../chat_support");
+const {a1Day, a1Post, a1Run, a1Flush, a1Col, a1Open, a1Close, a1Saved, a2bPanel, a2bVisitApi} = require("../chat_support");
 const {direct} = require("../registry");
 
 async function checkChatPreviousWindow() {
@@ -78,6 +78,12 @@ async function checkPublishedChat() {
     await poll();
     assert.equal(reads, 1, "reading history defers replacement");
     feed.postsEl.scrollTop = 0;
+    a1Run("shell.openList(true)");
+    document.activeElement = document.body;
+    await poll();
+    assert.equal(reads, 1, "an open patient list keeps its rows and position");
+    a1Run("shell.openList(false)");
+    document.activeElement = document.body;
     a1Run('pageDrafts.set("arrival-demo", true)');
     await poll();
     assert.equal(reads, 1, "a draft stays intact");
@@ -98,6 +104,64 @@ async function checkPublishedChat() {
     assert.match(content(feed.postsEl), /合成の要約/);
   } finally {
     a1Run('pageDrafts.delete("arrival-demo"); pendingSnapshot(null)');
+    await a1Close(saved);
+    Object.assign(a1Run("state"), previous);
+    document.activeElement = active;
+  }
+}
+
+// Visit changes read past their first page, or scrolled, are not read again from the start under the reader.
+async function checkPublishedChatVisitChanges() {
+  const saved = a1Saved(), active = document.activeElement;
+  const previous = a1Run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
+  const reads = [];
+  let generation = "g-a2b";
+  try {
+    a1Run('pendingSnapshot(null); state.generation = "g-a2b"');
+    const visits = a2bVisitApi(reads, ({project, page}) => {
+      const answer = a2bPanel(project, {page, pages: 3});
+      answer.snapshot.generation_id = generation;
+      // The ledger's default period reads the brief, the room's own periods the panel.
+      return {...answer, data: answer, mcs: {project_id: project, since: a1Day}};
+    });
+    await a1Open(async (kind, values) => kind === "generation" ? {generation_id: generation, generated_at: a1Day} : visits(kind, values),
+      {cols: [101]});
+    const cs = a1Run('chatColumnState.get("p101")'), panel = () => cs.el.querySelector(".chat-visit-panel");
+    const poll = async () => {document.activeElement = document.body; await a1Run("pollSnapshotGeneration()"); await a1Flush();};
+    const turn = async label => {
+      cs.el.querySelector(".chat-visit-pager").querySelectorAll("button").find(node => content(node) === label).onclick();
+      await a1Flush();
+    };
+    const pages = () => reads.map(([, values]) => values.page).join(",");
+    cs.el.querySelector(".chat-visit-toggle").onclick();
+    await a1Flush();
+    await turn("次のページ");
+    assert.equal(pages(), "0,1");
+    generation = "g-next";
+    await poll();
+    assert.equal(pages(), "0,1", "the second page stays under the reader");
+    assert.match(content(panel()), /合成の変化 101-1/);
+    assert.equal(a1Run("state.generation"), "g-a2b");
+    assert.equal(a1Run("pendingSnapshotGeneration?.generation_id"), "g-next", "and the update is offered");
+
+    generation = "g-a2b";
+    await turn("前のページ");
+    generation = "g-next";
+    panel().scrollTop = 40;
+    await poll();
+    assert.equal(pages(), "0,1,0", "nor is a scrolled first page read again");
+    panel().scrollTop = 0;
+    await poll();
+    assert.equal(pages(), "0,1,0,0", "the start of the changes follows the new generation");
+    assert.equal(a1Run("state.generation"), "g-next");
+
+    await turn("次のページ");
+    panel().querySelector(".chat-visit-toggle").onclick();
+    generation = "g-last";
+    await poll();
+    assert.equal(a1Run("state.generation"), "g-last", "closed changes hold nothing back");
+  } finally {
+    a1Run("pendingSnapshot(null)");
     await a1Close(saved);
     Object.assign(a1Run("state"), previous);
     document.activeElement = active;
@@ -1313,6 +1377,7 @@ module.exports = [
   direct(checkChatReviewedMarker),
   direct(checkChatRefreshPatientList),
   direct(checkPublishedChat),
+  direct(checkPublishedChatVisitChanges),
   direct(checkFoldedChatReconnect),
   direct(checkChatPreviousWindow),
 ];

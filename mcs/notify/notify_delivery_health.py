@@ -6,7 +6,7 @@ import time
 from health_policy import HUMAN_WAIT_S
 from notify_card_state import PARTS_IN_FLIGHT_SQL
 from notify_values import age_seconds, finite_time
-from mcs_util import valid_hash
+from mcs_util import sql_trim_whitespace, valid_hash
 from notify_scope import SUPPORTED_TRANSPORTS, retired_transports, scope_fields, stored_scope
 from notify_body_coverage import _LENGTH_ERRORS, _body_delivery_coverage, _discord_group_covered
 
@@ -158,15 +158,12 @@ def _incomplete_part_rows(db, cfg=None, *, delivery_ids=None, proof_state=None):
             if retired else "")
     # Match delivery_scope's nonblank string fields, including str.strip's
     # Unicode whitespace. Unused guild/team columns may still be NULL.
-    whitespace = (' \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680'
-                  '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
-                  '\u2028\u2029\u202f\u205f\u3000')
     proof_scope = ' OR '.join(
         f"(r.transport='{transport}' AND " + ' AND '.join(
             f"(typeof(r.{field})='text' AND length(trim(r.{field},?))>0)"
             for field in scope_fields(transport)) + ')'
         for transport in SUPPORTED_TRANSPORTS)
-    proof_params = tuple(whitespace for transport in SUPPORTED_TRANSPORTS
+    proof_params = tuple(sql_trim_whitespace() for transport in SUPPORTED_TRANSPORTS
                          for _ in scope_fields(transport))
     selected = (f" AND r.delivery_id IN ({','.join('?' * len(delivery_ids))})"
                 if delivery_ids is not None else "")

@@ -67,7 +67,7 @@ CONTROL_FIELDS = {
         "level", "reason", "review_after_days"},
 }
 # Lifecycle ops are system-wide — they carry no project_id and get the
-# user/chat allowlist only (project check would always deny them).
+# user/chat allowlist and developer check (project check would always deny them).
 _PROJECTLESS_OPS = frozenset({"ops.update_apply", "ops.update_rollback",
                               "ops.restore_approve"})
 # Project ops whose payload names a stored record (signal, extraction,
@@ -374,6 +374,16 @@ def _preview(identity: dict[str, str | None], operation: str,
                origin=origin, queued=False, confirmation_required=True, **extra)
 
 
+def _developer_refusal(command: str, identity: dict[str, str | None]) -> str | None:
+    """Only a confirmed non-member needs their ID for registration on the Mac.
+    If the list is unreadable, refuse without suggesting another registration."""
+    import update_developers
+    error = update_developers.refusal({"cmd": command, "actor": actor(identity)}, update_developers.approval_config())
+    if error == update_developers.UNVERIFIED:
+        return deny(error)
+    return encode_reply({"ok": False, "error": error, "actor": actor(identity)}) if error else None
+
+
 def build_control_preview(data: dict, settings: dict[str, Any],
                            identity: dict[str, str | None]) -> str:
     retry_budget = None
@@ -396,15 +406,18 @@ def build_control_preview(data: dict, settings: dict[str, Any],
             return deny(error or "invalid_command")
         return _preview(identity, "control", payload)
     if f"ops.{action}" in _PROJECTLESS_OPS:
-        # Projectless lifecycle ops — user/chat allowlist only; no view
+        # Projectless lifecycle ops — user/chat allowlist and developer check; no view
         # needed (there is no project scope to resolve against).
         error = authorize_system(settings, identity)
         if error:
             return deny(error)
+        requests, _ = modules()
+        refused = _developer_refusal(f"ops.{action}", identity)
+        if refused:
+            return refused
         reason_error = _reason_error(data)
         if reason_error:
             return deny(reason_error)
-        requests, _ = modules()
         try:
             payload = _new_control(requests, identity, data, None,
                                    f"ops.{action}")
@@ -554,6 +567,10 @@ def confirm(data: dict, settings: dict[str, Any],
             settings, identity, payload.get("project_id"))
     if error:
         return deny(error)
+    if command in _PROJECTLESS_OPS:
+        refused = _developer_refusal(command, identity)
+        if refused:
+            return refused
     if not is_control:
         reason_error = _reason_error(payload)
         if reason_error:
