@@ -235,11 +235,6 @@ def personal_channels(rows, *, allowed=None):
     return channels
 
 
-def link_of(db, patient_id):
-    """The patient's preferred active link row, or None."""
-    return next(iter(current_rows(db, patient_id=patient_id)), None)
-
-
 def projects_of(db, patient_id):
     """All source rooms currently linked to a patient, medical first."""
     return [row["project_id"] for row in current_rows(db, patient_id=patient_id)]
