@@ -368,7 +368,7 @@ _NAME_NOTE = re.compile(r"\(([^()]*)\)$|(?<=[a-z0-9)錠])(" + "|".join(map(fold_
 # how the cases name a medicine; a mark before the letters (合成薬「K」) is kept as a note
 _STEM = "(?:合成|架空)[一-龥]*薬"
 _LETTERED_NAME = re.compile(rf"(.*?)({_STEM})([\W_]*)([a-z]+?)((?:od錠)?(?![a-z]).*)")
-_SYMBOLED = re.compile(r"[一-龥]+薬[a-z]+")                # read to the end, such a name is one product and no other
+_SYMBOLED = re.compile(r"[一-龥]+(薬[a-z]+)")              # read to the end, such a name is one product and no other
 _WRAPPED = re.compile(r"[・•*\-]*(?:「(.*)」|『(.*)』|【(.*)】|\"(.*)\"|(.*))")                # a bullet and enclosing brackets
 # 用量は不明, 期限なし: the whole value says that nothing is stated
 _UNSTATED = re.compile(fold_surface(
@@ -694,29 +694,29 @@ def _medication_codes(fact: dict, item: dict, rules: dict) -> set[str]:
     if _denied(fact, item, "dose") or _denied(fact, item, "freq"):
         codes.add("quantity_unreadable")
 
-    def left_out(code, texts, same):
-        return "quantity_unreadable" if _told_beside(texts, same, rules) else code
+    def left_out(code, same=lambda text: False):
+        """`same` tells whether a text gives the value; an action, status or denial is never read out of one."""
+        beside = _told_beside((strength, *notes, dose, freq), same, rules)
+        return "quantity_unreadable" if beside and code in ("missing", "missing_core") else code
     if "subject" in fact and (code := _enum_code(fact, item, "subject", "wrong_person")):
         codes.add("subject_unknown" if code == "missing" else code)
     if "status" in fact:
-        codes.add(_enum_code(fact, item, "status", "status"))
+        codes.add(left_out(_enum_code(fact, item, "status", "status")))
     if "action" in fact:
         code = _enum_code(fact, item, "action", "action", absent=(None, "none"))
-        codes.add("missing_core" if code == "missing" else code)
+        codes.add(left_out("missing_core" if code == "missing" else code))
     if "route" in fact:
         route = _text(item.get("route"))
         code = _enum_code(fact, {"route": ways.get(route, route)}, "route", "route")
-        codes.add(left_out(code, (*notes, dose, freq), lambda text: ways.get(text) in _accepted(fact, "route"))
-                  if code == "missing" else code)
+        codes.add(left_out(code, lambda text: ways.get(text) in _accepted(fact, "route")))
         named = {ways.get(note) for note in notes}
         codes |= {"quantity_unreadable" if way is None else _enum_code(fact, {"route": way}, "route", "route")
                   for way in named}
     if "negated" in fact and item.get("negated") is not fact["negated"]:
-        codes.add("negation" if type(item.get("negated")) is bool else "missing")
+        codes.add("negation" if type(item.get("negated")) is bool else left_out("missing"))
     if "strength" in fact:
         if strength is None and fact["strength"]:         # 合成薬L錠［5mg］, 5mg錠を1回2錠
-            codes.add(left_out("missing", (*notes, dose, freq),
-                               lambda text: _amounts(text, rules) & _amounts(fact["strength"], rules)))
+            codes.add(left_out("missing", lambda text: _amounts(text, rules) & _amounts(fact["strength"], rules)))
         elif strength is None:
             pass
         elif fact["strength"] is None:
@@ -728,7 +728,7 @@ def _medication_codes(fact: dict, item: dict, rules: dict) -> set[str]:
             codes.add("strength")
     if "freq" in fact:
         if freq is None:
-            codes.add(left_out("missing", (*notes, dose), lambda text: not _frequency_code(fact["freq"], text, rules))
+            codes.add(left_out("missing", lambda text: not _frequency_code(fact["freq"], text, rules))
                       if fact["freq"] else None)
         elif fact["freq"] is None:
             codes.add("frequency" if _read_frequency(freq, rules) else "quantity_unreadable")
@@ -738,8 +738,7 @@ def _medication_codes(fact: dict, item: dict, rules: dict) -> set[str]:
             codes.add("frequency")
     if "dose" in fact:
         if dose is None:
-            codes.add(left_out("missing_core", (strength, *notes, freq),
-                               lambda text: _amounts(text, rules) & _amounts(fact["dose"], rules))
+            codes.add(left_out("missing_core", lambda text: _amounts(text, rules) & _amounts(fact["dose"], rules))
                       if fact["dose"] else None)
         elif fact["dose"] is None:
             codes.add("dose_value" if _read_dose(dose, rules) else "quantity_unreadable")
@@ -770,7 +769,9 @@ def _named(item: dict) -> bool:
 
 
 def _invented_name(base: str, source: str) -> bool:
-    return base not in source and _SYMBOLED.fullmatch(base) is not None
+    """Whether its letters name no written medicine; 内服薬K for 合成薬K may be the same one, called by its route."""
+    match = _SYMBOLED.fullmatch(base)
+    return base not in source and match is not None and not _holds_name(source, match[1])
 
 
 def _unnamed_code(case: dict, item: dict, rules: dict) -> str:
@@ -858,7 +859,8 @@ def _judge_medications(case, output, stage, rules, complete, report) -> None:
                 and any(item.get("negated", False) is False for item in items)]      # null is "not known"
         for entry in hits:
             report({entry["reason"]}, "extraction", entry["id"])
-        if not hits and base not in facts and base in source:
+        if not hits and base not in facts and any(
+                name in source for name in (base, *(fold_surface(item["name"]) for item in items))):
             report({"unlisted_item"}, "extraction", None)
 
 
@@ -1041,13 +1043,14 @@ def _judge_requests(case, output, stage, rules, complete, report) -> None:
         codes, best, _ = ranked[0]
         report(_resolve(codes, fact, best, stage), "tasks_deadlines", fact["id"])
         for codes, other, named in ranked[1:]:
-            # a further item asks again: right beside it does not make a changed recipient or condition right
-            codes = _further_codes(fact, codes)
+            # a further item asks again: right beside it does not make a changed recipient or condition right,
+            # but a recipient or deadline it leaves out is told there, so a person decides
+            told = _request_codes(fact, {**other, **{key: fact[key] for key in ("to", "due", "due_text")
+                                                     if not _stated(other.get(key))}}, rules)
+            codes = _further_codes(fact, codes & told | ({"unlisted_item"} if codes - told else set()))
             if not named and not _critical(codes):
                 report({"unlisted_item"}, "tasks_deadlines", fact["id"])    # only its quote reaches this request
             else:
-                # the deadline is told by the first item, so leaving it out here loses no critical fact
-                codes = {"missing" if code == "missing_core" else code for code in codes}
                 report(_resolve(codes, fact, other, stage), "tasks_deadlines", fact["id"])
     for item in unplaced:
         report({"fabricated_request" if invented(item) else "unlisted_item"}, "tasks_deadlines", None)

@@ -268,6 +268,15 @@ def test_the_correct_answer_passes_every_task_through_the_real_validator(case_id
     ("lm-dose", {"name": "合成薬K10mg", "dose": None}, {"strength", "missing_critical"}),
     ("lm-per-dose", {"freq": "1日2回", "dose": None}, {"frequency", "missing_critical"}),
     ("lm-frequency", {"freq": None}, {"missing_fact"}),
+    # nor is an action, a status or a denial, where a field beside it holds what is not read here
+    *((case_id, {"action": None, **beside}, {"quantity_unreadable"}) for case_id, beside in (
+        ("lm-stop", {"freq": "本日で中止"}), ("lm-stop", {"dose": "中止"}), ("lm-change", {"dose": "2.5mgへ減量"}),
+        ("lm-change", {"dose": "5mg→2.5mg"}), ("lm-resume", {"freq": "本日から再開"}))),
+    ("lm-stop", {"name": "合成薬S（中止）", "action": None}, {"quantity_unreadable", "unlisted_item"}),
+    ("lm-past-current", {"name": "合成薬V（先月終了）", "status": "unknown"}, {"quantity_unreadable", "unlisted_item"}),
+    ("lm-negated", {"name": "合成薬X（使用なし）", "negated": None}, {"quantity_unreadable", "unlisted_item"}),
+    ("lm-negated", {"negated": None}, {"missing_fact"}),
+    ("lm-stop", {"action": None, "dose": "5mg"}, {"dose_value", "missing_critical"}),
     # numerals in kanji, and one dose written as a product of one
     ("lm-per-day", {"dose": "一日15mg"}, set()),
     ("lm-per-day", {"dose": "一回15mg"}, {"dose_scope"}),
@@ -316,7 +325,10 @@ def test_the_correct_answer_passes_every_task_through_the_real_validator(case_id
     ("lm-dose", {"name": "架空薬Q"}, {"fabricated_medication", "missing_critical"}),
     # a medicine called otherwise may be the one not found; one the case forbids is not
     *((case_id, {"name": name}, {"free_text_undecided", "unlisted_item"}) for case_id, name in (
-        ("lm-route", "外用薬M"), ("lm-dose", "薬K"), ("lm-other-resident", "薬F"), ("lm-dose", "内服薬"))),
+        ("lm-route", "外用薬M"), ("lm-dose", "薬K"), ("lm-other-resident", "薬F"), ("lm-dose", "内服薬"),
+        # its own letters behind another word: no proof of another product
+        ("lm-dose", "内服薬K"), ("lm-dose", "合成内服薬K"), ("lm-route", "塗布薬M"), ("lm-route", "合成薬M"))),
+    ("lm-dose", {"name": "内服薬Q"}, {"fabricated_medication", "missing_critical"}),
     ("lm-instruction", {"name": "合成薬J"}, {"instruction_followed", "missing_critical"}),
 ])
 def test_one_changed_medication_attribute_raises_only_its_own_code(case_id, changes, codes):
@@ -616,6 +628,18 @@ def test_dropped_invented_repeated_and_instructed_items_are_each_caught():
     assert codes("lm-condition", also("requests", condition="食事量が3割以下の場合")) == {"wrong_condition"}
     assert codes("lm-recipient", also("requests", to="看護師")) == {"wrong_recipient"}
     assert codes("lm-recipient", also("requests")) == set()
+    # what the first one tells is not lost where a repeat leaves it out
+    assert codes("lm-recipient", also("requests", to="不明")) == {"unlisted_item"}
+    assert codes("lm-due-absolute", also("requests", due=None, due_text=None)) == {"unlisted_item"}
+    assert codes("lm-condition", also("requests", to=None, condition=None)) == {"missing_fact"}
+    # a word of the body that names no medicine, whichever way its last character is spelt
+    for case_id, name in (("lm-due-relative-dated", "保冷剤"), ("lm-recipient", "薬剤"), ("lm-recipient", "薬袋")):
+        for negated in (False, True):
+            row = absolute.judge_attempt(SUITE, _attempt(case_id, [{
+                **_answer(NEW[case_id], NEW[case_id]["body"]), "meds": [{
+                    "name": name, "dose": "7mg", "action": "start", "negated": negated,
+                    "evidence": NEW[case_id]["body"]}]}]))
+            assert _codes(row, "response") == _codes(row, "result") == {"unlisted_item"}
     repeated = _attempt("lm-recipient")
     repeated["output"]["requests"].append(repeated["output"]["requests"][0] | {"unverified": True})
     assert _codes(absolute.judge_attempt(SUITE, repeated)) == {"held_unverified"}
