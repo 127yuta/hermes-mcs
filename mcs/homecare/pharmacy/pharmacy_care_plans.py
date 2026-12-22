@@ -8,6 +8,7 @@ import json
 import time
 
 import homecare_records as records
+import homecare_states
 import homecare_visits
 from homecare_store import Conflict, audit
 from pharmacy_staff import require_pharmacist
@@ -17,6 +18,8 @@ TEXT_LIMITS = {"disease": 200, "policy": 500, "instructed_by": 100, "instruction
                "consent_note": 200, "management": 500, "guidance": 1000, "frequency": 100}
 DATE_FIELDS = ("instructed_on", "consent_on", "first_explanation_on", "emergency_doc_on", "valid_from")
 EDIT_FIELDS = tuple(TEXT_LIMITS) + DATE_FIELDS
+# 確定した計画の見直しは下書きへ戻し、薬剤師がもう一度確定する。ended は台帳の制約にあるが、この状態にする操作はまだない。
+TRANSITIONS = {"draft": frozenset({"confirmed"}), "confirmed": frozenset({"draft"}), "ended": frozenset()}
 
 
 def _clean(values):
@@ -110,7 +113,7 @@ def _save_draft(db, plan_id, values, expected_version, actor, *, revising):
         raise RuntimeError("care plan write outside transaction")
     records.require_actor(db, actor)
     row = versioned(db, plan_id, expected_version)
-    if revising and row["status"] != "confirmed":
+    if revising and not homecare_states.allows(TRANSITIONS, row["status"], "draft"):
         raise Conflict("not_confirmed")
     if not revising and row["status"] != "draft":
         raise Conflict("already_confirmed")
@@ -136,7 +139,7 @@ def confirm_tx(db, registry, plan_id, *, expected_version, actor):
         raise RuntimeError("care plan write outside transaction")
     require_pharmacist(db, actor, registry)
     row = versioned(db, plan_id, expected_version)
-    if row["status"] != "draft":
+    if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
     now = time.time()
     db.execute("UPDATE pharmacy_care_plans SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
