@@ -181,19 +181,32 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
             db.rollback()
 
 
-def _summary_quality_hold(db, pid, cfg, progress, snapshot, scans):
+def _summary_quality_hold(db, pid, cfg, progress, whole, scans, *, read=None):
     """``failed`` or ``held`` while the stored overview check keeps lane A from running now, else None.
 
-    The answer is the worker's own (``_summary_quality_wait``, ``_ready``): a changed input, an
-    elapsed wait or a person's recheck leaves the verdict stored but no longer holds the overview.
-    An unknown verdict waits like a hold and counts as one."""
+    ``whole`` is the patient's whole snapshot. The check may have run on part of it, so its wait is
+    judged on the sources it recorded, by the worker's own rule (``_summary_quality_wait``,
+    ``_ready``): a changed input, an elapsed wait or a person's recheck leaves the verdict stored but
+    no longer holds the overview. Nor does it while the worker can serve a source outside that part:
+    that source is scanned next and gives the overview another input. An unknown verdict waits like
+    a hold and counts as one."""
     verdict = progress.get("quality_state")
     if not patient_context_refresh_state.quality_unsettled(verdict):
         return None
+    scope = patient_context_refresh_sources._source_scope(progress.get("source_scope"))
+    checked = whole if scope is None else patient_context_refresh_sources._snapshot(
+        db, pid, cfg, hydrate=False, route=whole["route"], source_keys=scope, read=read)
+    if not _bound_signature_matches(db, pid, cfg, progress, checked, {scope: checked}, read=read):
+        return None
     now = patient_context_refresh_state.time.time()
     overview = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
-    if _ready(_summary_quality_wait(progress, cfg, snapshot, scans, overview, now), now, cfg):
+    if _ready(_summary_quality_wait(progress, cfg, checked, scans, overview, now), now, cfg):
         return None
+    if len(checked["sources"]) < len(whole["sources"]):
+        from types import SimpleNamespace
+        # No deadline: an unread source would count as one the worker cannot serve.
+        if not set(_eligible_source_keys(SimpleNamespace(db=db), pid, cfg, whole, deadline=math.inf)) <= set(scope):
+            return None
     return "failed" if verdict == "failed" else "held"
 
 
@@ -201,8 +214,9 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     """The patient's analysis state on one snapshot.
 
     ``sources`` puts every source in one bucket; one whose audit failed is ``pending`` there, for
-    the audit is still due (a held one is ``held``). ``quality`` names beside it the audits (``held``, ``failed``: source
-    counts) and the overview check (``summary``) whose verdict holds the worker back now."""
+    the audit is still due (a held one is ``held``). ``quality`` names beside it the audits
+    (``held``, ``failed``: source counts) and, for the whole patient, the overview check
+    (``summary``) whose verdict holds the worker back now."""
     sources = snapshot["sources"]
     scans = patient_context_refresh_sources._scans_from_read(db, pid, sources, snapshot["route"], cfg, read_proof)
     cloud_scanned = (not snapshot["route"]["provider"] or all(
@@ -265,10 +279,9 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         except (ValueError, TypeError):
             pass
     progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read)
-    if progress_current:
-        # The wait is bound to the source signature of the scope the check ran on.
-        checked = snapshots.get(patient_context_refresh_sources._source_scope(progress.get('source_scope')), snapshot)
-        quality["summary"] = _summary_quality_hold(db, pid, cfg, progress, checked, scans)
+    if source_keys is None and "publication_cutoff" not in snapshot:
+        # Not ``progress_current``: a check of part of the sources holds the overview as well.
+        quality["summary"] = _summary_quality_hold(db, pid, cfg, progress, snapshot, scans, read=read)
     # A display reader that pinned this snapshot to the overview's own earlier scan generation
     # judges that overview on its route; the runtime route never accepts it as current.
     prior = (snapshot["contract"] != patient_context_refresh_state._contract()

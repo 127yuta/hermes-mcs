@@ -108,3 +108,52 @@ def test_a_failed_overview_check_shows_no_place_until_its_input_changes(runtime,
     seed(led, mid=2, body='本人の生活環境: 完全合成の二件目の記録。')
     inference, waiting = _status(runtime)
     assert waiting and inference['quality']['summary'] is None
+
+
+@pytest.mark.parametrize('second', [{'proof': False}, {'state': 'partial'}])
+def test_a_failed_overview_check_of_part_of_the_posts_shows_no_place(runtime, cloud, monkeypatch, second):
+    """A post still waiting for its extraction or its full body stays out of the overview's scope."""
+    led, clock, _ = runtime
+    clock.wall = stamp('2026-10-18T01:00:00')
+    seed(led, body='本人の生活環境: 完全合成の居住記録。')
+    seed(led, mid=2, body='本人の生活環境: 完全合成の二件目の記録。', **second)
+    _answer(monkeypatch, 'failed', source=False)
+    _step_until(runtime, 'summary_quality_failed')
+    stored = document(led, state.PROGRESS)
+    assert stored['quality_state'] == 'failed' and stored['source_scope'] == [1]
+    clock.wall += quota.INTERVAL
+    clock.mono += quota.INTERVAL
+    inference, waiting = _status(runtime)
+    assert not waiting and inference['quality'] == {'held': 0, 'failed': 0, 'summary': 'failed'}
+
+    seed(led, mid=3, body='本人の生活環境: 完全合成の三件目の記録。')   # one the worker can scan now
+    inference, waiting = _status(runtime)
+    assert waiting and inference['quality']['summary'] is None
+
+
+@pytest.mark.parametrize('verdict', ['held', 'unknown'])
+def test_a_held_or_unknown_overview_check_shows_no_place_while_it_waits(runtime, cloud, monkeypatch, verdict):
+    led, clock, _ = runtime
+    clock.wall = started = stamp('2026-10-18T01:00:00')
+    seed(led, body='本人の生活環境: 完全合成の居住記録。')
+    _answer(monkeypatch, verdict, source=False)
+    _step_until(runtime, 'summary_quality_' + verdict)
+
+    def past_wait():
+        seconds = document(led, state.PROGRESS)['quality_wait_until'] - clock.wall + 1
+        clock.wall += seconds
+        clock.mono += seconds
+
+    # The same verdict repeats and its wait doubles, until the wait outlasts the generation interval.
+    while clock.wall < started + quota.INTERVAL + 60:
+        past_wait()
+        _step_until(runtime, 'summary_quality_' + verdict)
+    assert document(led, state.PROGRESS)['quality_wait_until'] > clock.wall
+    inference, waiting = _status(runtime)
+    assert not waiting and inference['quality'] == {'held': 0, 'failed': 0, 'summary': 'held'}
+
+    past_wait()
+    inference, waiting = _status(runtime)
+    assert inference['quality']['summary'] is None
+    # The status of a stored hold stays until the next check, and keeps the place hidden by itself.
+    assert waiting is (verdict == 'unknown') and (inference['status'] == 'quality_held') is (verdict == 'held')
