@@ -267,6 +267,19 @@ def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkey
     assert len(notices) == 1 and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
 
 
+@pytest.mark.parametrize("withdrawn", [True, False])
+def test_only_a_withdrawn_version_leaves_the_care_board(world, updater, monkeypatch, withdrawn):
+    def published(*_a, **_k):
+        if withdrawn:
+            return False
+        raise update_discovery.DiscoveryError("release_unconfirmed: URLError")
+    monkeypatch.setattr(update_discovery, "still_published", published)
+    offer = Path(updater.STATE_PATH).parent / "update_offer.json"
+    offer.write_text("{}")
+    assert mcs_update.cmd_check() != 0
+    assert offer.exists() is not withdrawn
+
+
 def test_a_cancellation_taken_in_while_the_updater_prepared_stops_it_quietly(world, monkeypatch):
     repo, picked, notices, journal = world
     monkeypatch.setattr(update_apply.update_reservation, "cancelled", lambda _path, cid: cid == "reserved")

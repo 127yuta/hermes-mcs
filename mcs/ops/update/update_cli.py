@@ -168,10 +168,13 @@ def _settle_unstarted(picked, reason="開始前の確認で止まりました。
 
 def _unpublished(tag, include_prerelease) -> str | None:
     """Why the version approved on the care board is no longer one to install, or None. It may have been
-    withdrawn since the approval, and nothing after this asks whether its Release is still public."""
+    withdrawn since the approval, and nothing after this asks whether its Release is still public. A withdrawn
+    version also leaves the care board, so nobody reserves it again."""
     try:
         if update_discovery.still_published(tag, include_prerelease, checkout=REPO, environment=os.environ):
             return None
+        with suppress(OSError):
+            update_offer.clear(os.path.dirname(STATE_PATH))
         return "この版の公開が取り下げられています"
     except update_discovery.DiscoveryError:
         return "この版が公開中か確認できませんでした。通信を確かめて、もう一度予約してください"
@@ -305,6 +308,8 @@ def cmd_check() -> int:
         withdrawn = None if picked["tag"] == tag else _unpublished(picked["tag"], bool(upd.get("include_prerelease")))
         if withdrawn:
             _settle_unstarted(picked, withdrawn)
+            if tag and cur_sha:                 # what is public now takes its place
+                _publish_offer(tag, sha, cur_tag, cur_sha, newer, state)
             return 1
         rc = apply(picked["tag"], picked["target_sha"], picked["command_id"], picked["base_sha"],
                    not_after=picked["not_after"])
