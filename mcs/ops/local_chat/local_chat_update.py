@@ -17,6 +17,7 @@ import mcs_util
 import request_build
 import update_journal
 import update_offer
+import update_policy
 import update_reservation
 from postinstall_watch import REPOSITORY_URL
 
@@ -48,7 +49,7 @@ def _storage(server, data_dir) -> dict:
 
 def _closed(handler, state, reservation) -> str | None:
     """Why neither an update nor its undo can be approved here now, or None."""
-    inbox, update = handler.server.command_inbox, mcs_util.load_config().get("update")
+    inbox = handler.server.command_inbox
     if inbox is None or not inbox.is_dir():
         return "commands_unavailable"
     if state.get("_corrupt"):
@@ -57,7 +58,7 @@ def _closed(handler, state, reservation) -> str | None:
         return "reserved"
     if state.get("applying") or state.get("stages"):
         return "in_progress"
-    if not isinstance(update, dict) or update.get("mode", "off") == "off":
+    if update_policy.update_mode(mcs_util.load_config()) == "off":
         return "update_off"
     return None
 

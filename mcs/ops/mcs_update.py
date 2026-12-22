@@ -3,8 +3,8 @@
 Drives the update lifecycle documented in docs/specs/lifecycle-spec.md:
 
   check     (also with no subcommand) daily cron driver: detect latest
-            tag, notify once, scan the command_receipts approval queue,
-            auto-apply when mode=auto
+            tag, notify once, scan the command_receipts approval queue
+            and run what a registered developer approved
   status    print update_state.json + current/latest tag summary
   plan      read-only JSON of the route and blockers for a tag or candidate
   apply     run the staged apply pipeline for a pending approval (or

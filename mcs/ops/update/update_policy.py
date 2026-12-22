@@ -24,6 +24,16 @@ def release_tag(value):
         and RELEASE_TAG_RE.fullmatch(value) is not None
 
 
+def update_mode(cfg) -> str:
+    """What this install does about new versions: ``notify`` unless it says ``off`` (#1312).
+
+    A stored "auto" only notifies: a person approves every update (#1306). An ``update`` value
+    that is not a block says nothing trustworthy, so it is off."""
+    update = cfg.get("update", {})
+    mode = update.get("mode", "notify") if isinstance(update, dict) else "off"
+    return "notify" if mode == "auto" else mode
+
+
 def version_key(name: str) -> tuple | None:
     """Semver ordering key: (major, minor, patch, release-flag, pre).
     A prerelease sorts BELOW the same release; None when not semver."""

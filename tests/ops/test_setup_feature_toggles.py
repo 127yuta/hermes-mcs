@@ -26,7 +26,7 @@ def test_recommended_values_that_follow_the_release_match_the_runtime_defaults()
     import notify_cards
     import patient_context_refresh_state
     from health_recovery import _options
-    from update_lifecycle_context import _update_mode
+    from update_policy import update_mode
     defaults = {item[0]: item[2] for _, item in _items()}
     runtime = {
         # the test harness turns reply cards off, so the shipped default is read from the source
@@ -34,7 +34,7 @@ def test_recommended_values_that_follow_the_release_match_the_runtime_defaults()
                                         Path(notify_cards.__file__).read_text(), re.M)[1] == "True",
         "extract.patient_context.enabled": patient_context_refresh_state.options({})["enabled"],
         "extract.patient_context.publication": patient_context_refresh_state.options({})["publication"],
-        "update.mode": _update_mode({}),
+        "update.mode": update_mode({}),
         "auto_recovery.enabled": _options({})[0],
         "drug_info_watch": True, "stamps.enabled": True,
         "daily_digest.enabled": False, "signals.notify": False, "signals.self_reaction_response": False,
@@ -74,7 +74,7 @@ def test_detailed_course_explains_each_feature_by_section_and_keeps_release_defa
     cfg = {"runtime_mode": "standalone", "mcs_login_id": "synthetic", "notify_target": "local",
            "semantic": {"mode": "off"}, "daily_digest": {"enabled": True},
            "periodic_summary": {"enabled": True}}
-    asked = _run(monkeypatch, cfg, {"setup_detail": "2", "drug_info_watch": "2", "update.mode": "2"})
+    asked = _run(monkeypatch, cfg, {"setup_detail": "2", "drug_info_watch": "2", "update.mode": "1"})
     out = capsys.readouterr().out
     for title in ("添付資料と患者のまとめ", "更新と保守"):
         assert f"】{title}" in out
@@ -82,7 +82,7 @@ def test_detailed_course_explains_each_feature_by_section_and_keeps_release_defa
     assert out.index("【手順") < out.index("［添付の文字読取り（OCR）］") < out.index("［新しい版の扱い］")
     # Card-only features stay hidden while notifications are text only.
     assert "stamps.enabled" not in asked and "signals.notify" not in asked
-    assert cfg["drug_info_watch"] is False and cfg["update"] == {"mode": "notify"}
+    assert cfg["drug_info_watch"] is False and cfg["update"] == {"mode": "off"}      # "do not check" is kept
     for key in ("extract.patient_context.enabled", "auto_recovery.enabled", "attachment_ocr.enabled",
                 "periodic_summary.morning_brief", "periodic_summary.morning_brief_suppress_digest",
                 "daily_digest.compact_with_periodic", "daily_digest.skip_when_quiet"):
@@ -99,10 +99,10 @@ def test_a_set_value_is_shown_next_to_the_recommended_one(monkeypatch):
 
 def test_a_set_choice_marks_the_recommended_option(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt: "")
-    assert setup_wizard.ask("update.mode", "choice:off,notify", "off", "扱い", "notify") == "notify"
+    assert setup_wizard.ask("update.mode", "choice:off,notify", "notify", "扱い", "off") == "off"
     out = capsys.readouterr().out
-    assert "1. 新しい版を確認しない（推奨）" in out
-    assert "2. 新しい版が出たら知らせる（適用は手動）（現在の設定・Enter で保持）" in out
+    assert "1. 新しい版を確認しない（現在の設定・Enter で保持）" in out
+    assert "2. 新しい版が出たら知らせる（適用は手動）（推奨）" in out
 
 
 def test_summary_before_saving_lists_features_by_section_with_the_recommended_value():

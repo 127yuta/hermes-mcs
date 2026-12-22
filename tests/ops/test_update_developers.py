@@ -197,8 +197,9 @@ def test_registering_a_staff_login_pins_the_staff_id(terminal, monkeypatch, caps
 
 
 def test_a_stored_auto_mode_only_notifies():
-    from update_lifecycle_context import _update_mode
-    assert _update_mode({"update": {"mode": "auto"}}) == "notify"
-    assert _update_mode({"update": {"mode": "off"}}) == _update_mode({}) == "off"
+    from update_policy import update_mode
+    assert update_mode({"update": {"mode": "auto"}}) == "notify"
+    assert update_mode({}) == update_mode({"update": {"include_prerelease": True}}) == "notify"
+    assert update_mode({"update": {"mode": "off"}}) == update_mode({"update": "broken"}) == "off"
     assert not [e for e in validate_config({"runtime_mode": "standalone", "update": {"mode": "auto", "auto_delay_h": 24}})[0]
                 if "update." in e]

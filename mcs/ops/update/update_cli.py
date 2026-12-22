@@ -53,7 +53,6 @@ from update_lifecycle_context import (
     _record_executed,
     _release_legacy_hold,
     _restore_hold_active,
-    _update_mode,
     acquire_update_lock,
 )
 from update_planning import (
@@ -182,7 +181,7 @@ def cmd_check() -> int:
         return 2
     cfg = mcs_util.load_config()
     upd = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
-    mode = _update_mode(cfg)
+    mode = update_policy.update_mode(cfg)
     # --- lock-free detection -----------------------------------------
     tag = sha = None
     if mode != "off":

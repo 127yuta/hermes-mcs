@@ -695,7 +695,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `semantic.job_budget_seconds` | num | 既定 | 意味解析の1ジョブの時間予算・秒（5〜1260）。バックログでは1220以上で、通信後に実行ロックを取り直す余裕540秒を全量確保 |
 | `semantic.reprocess_daily_job_limit` | int | 1000 | 過去投稿の再処理が日本時間の1日に再採用する投稿の上限（0〜10000）。再採用の理由がある投稿1件を1と数える。新着投稿と1件の明示的な再実行は対象外。上限後は翌日0時（日本時間）まで待ち、同じ位置から再開。0は上限なし |
 | `semantic.reprocess_patient_daily_limit` | int | 50 | 同じ再処理が日本時間の1日に1患者で再採用する投稿の上限（0〜1000）。超えた投稿は飛ばしたことにせず、翌日にその投稿から再開。0は上限なし |
-| `update.mode` | choice | `off`（版の既定に従う） | `off`/`notify` — 新しい版の通知。適用には人の承認が要る。以前の `auto` は `notify` と同じ動きになる |
+| `update.mode` | choice | `notify`（版の既定に従う） | `off`/`notify` — 新しい版の通知。`notify` では毎朝 GitHub へ接続して公開済みの版を確かめる。確認を止めるには `off` と明記する。適用には人の承認が要る。以前の `auto` は `notify` と同じ動きになる |
 | `update.auto_delay_h` | num | — | 現在は使わない（以前の `auto` の適用遅延。値が残っていても動作に影響しない） |
 | `update.developers` | 登録一覧 | なし | 画面とチャットから更新・ロールバック・DB復元を承認できる人。Macの端末の `mcs update developers` だけで変更する |
 | `update.include_prerelease` | bool | `false` | プレリリースを更新対象に含める |

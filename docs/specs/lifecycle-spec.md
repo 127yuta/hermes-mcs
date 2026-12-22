@@ -172,7 +172,7 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   subprocess で実行**（services reconcile・drainer 再起動+稼働版確認・
   事後チェック・`applied` 記録・通知）→ gateway restart は
   fire-and-forget（自己待機回避）
-- **モード**: `update.mode` = `off|notify`（保存済みの `auto` は notify と同じ）。承認できるのは
+- **モード**: `update.mode` = `off|notify`（未設定と保存済みの `auto` は notify、`update` がブロックでなければ off。#1312）。承認できるのは
   `update.developers` の登録者だけで、受付時と実行直前に照合する（#1306）。承認は
   `ops.update_apply` — **receipt commit が承認確定の境界**（receipt
   駆動キュー、`command_id` 単位の実行管理、`{tag,target_sha,base_sha}`

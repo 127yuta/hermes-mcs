@@ -21,7 +21,7 @@ import mcs_util
 import update_developers
 from mcs_util import valid_text
 from mcs_util import canonical, payload_hash
-from update_policy import RELEASE_TAG_RE
+from update_policy import RELEASE_TAG_RE, update_mode
 from operation_contract import (bounded_integer, bounded_retry_update, parse_retry_object, read_retry_payload,
                                 retire_fresh_input_sql, retire_progress_sql, retry_error, retry_job_row,
                                 valid_semantic_targets)
@@ -950,7 +950,7 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
         refused = update_reservation.refusal(db, req, update_journal.load_state(state_path))
         return refused, {} if refused else {"cmd": req["cmd"], "scheduled": True, "reason": req["reason"],
                                             "reservation_id": req["reservation_id"]}
-    if upd.get("mode", "off") == "off":
+    if update_mode({"update": upd}) == "off":
         # fail fast: accepting a receipt under mode=off would leave it
         # silently dormant while telling the user it was scheduled
         return "update_disabled", {}

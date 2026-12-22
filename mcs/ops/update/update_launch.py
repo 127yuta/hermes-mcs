@@ -45,11 +45,11 @@ def inspect_launch(*, root, hermes_wrapper: str) -> tuple[bool, dict]:
         wrapper = hermes_wrapper
     if not os.path.isfile(wrapper):
         return False, {}
-    update = {}
+    update = {"mode": "off"}
     try:
-        cfg = load_config()
-        if isinstance(cfg.get("update"), dict):
-            update = cfg["update"]
+        configured = load_config().get("update", {})
+        if isinstance(configured, dict):
+            update = configured
     except Exception:
         pass
     return True, update
