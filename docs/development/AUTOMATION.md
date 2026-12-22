@@ -324,7 +324,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
 - 失敗すると Issue を1件作ります。直るまでは失敗が続いても増やさず、次に合格した検査が自動で閉じます。main により新しい検査の結果があれば、古い検査を再実行しても Issue は変わりません。Issue を書く権限は、main のコードを取り出さない別の job だけに持たせています。
 - 失敗したら、その push で入った PR の担当が直します。同じ修正の PR がすでにないかを、開いている PR で確かめてから作ります。
 - 実行の途中で次の push が来ても、始まった検査は最後まで続けます。待っている検査は新しい push の検査に置き換わるので、続けてマージしたときも最後の main は検査されます。
-- 自動マージ（既定で無効）は `GITHUB_TOKEN` で main を更新するため、この検査を起動しません。自動マージを有効にする前に、`main-sync` と同じように `main-check` もマージ後に起動するよう直します（#1294）。
+- コントローラーの自動マージ（既定で無効）は `GITHUB_TOKEN` で main を更新するため、push ではこの検査が始まりません。代わりに、コントローラーがマージの後に起動します（下の「自動マージ」）。
 
 止めるときは `gh workflow disable main-check.yml --repo yusuketakuma/hermes-mcs` を実行します。
 
@@ -413,7 +413,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 - 必須の CI ジョブと `merge-gate` が、現在の head で成功していること。
 - GitHub の判定が clean であること（main の最新を取り込み済みで、branch protection を満たしている）。
 
-マージは merge commit で、現在の head を指定して行います（head が変わっていればしません）。マージ後は `main-sync` を起動します。
+マージは merge commit で、現在の head を指定して行います（head が変わっていればしません）。マージ後は `main-sync` と `main-check` を起動します。片方の起動に失敗しても、もう片方は起動し、失敗は PR のコメントで知らせます。`.github/labels.json` を変えた PR が自動マージされたときは、`labels-sync` は始まらないので手動で実行します。
 この直接マージは、パスや PR の種類では絞りません（`merge-ready` の判定とは別の経路です）。
 
 有効にする前に、次の8項目を完全合成の Issue・PR で確かめます。実データ・実機は使いません。

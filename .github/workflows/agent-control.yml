@@ -56,7 +56,7 @@ jobs:
       statuses: write
       pull-requests: write
       issues: write
-      actions: write   # CI retry and main-sync workflow_dispatch
+      actions: write   # CI retry, and main-sync / main-check workflow_dispatch after a merge
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

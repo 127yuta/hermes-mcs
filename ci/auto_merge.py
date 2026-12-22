@@ -22,6 +22,7 @@ API_VERSION = "2022-11-28"
 API_ROOT = "https://api.github.com"
 BOT_LOGIN = "github-actions[bot]"
 CI_WORKFLOW = "ci.yml"
+POST_MERGE_WORKFLOWS = ("main-sync", "main-check")
 OWNER_APPROVAL_LABEL = "オーナー承認"
 RUNNER_INFRA_MESSAGES = frozenset({
     "The runner has received a shutdown signal. This can happen when the runner is shut down or a new version of the runner is available.",
@@ -475,21 +476,27 @@ def merge_pr(api, repo: str, default_branch: str, number: int, target_head: str 
         return {"pr": number, "action": "error", "reason": str(exc)}
     if not isinstance(response, dict) or response.get("merged") is not True:
         return {"pr": number, "action": "skip", "reason": "GitHub did not confirm the merge"}
-    try:
-        api.post(
-            _repo_path(repo, "actions/workflows/main-sync.yml/dispatches"),
-            {"ref": default_branch},
-        )
-    except Exception as exc:
-        _actionable_notification(
-            api, repo, number, head_sha, "main-sync-dispatch",
-            f"PR #{number} は merge 済みですが、main-sync の起動に失敗しました: {exc}",
-        )
-        return {
-            "pr": number, "action": "merged", "sha": head_sha,
-            "main_sync_dispatched": False, "reason": str(exc),
-        }
-    return {"pr": number, "action": "merged", "sha": head_sha, "main_sync_dispatched": True}
+    # A merge made with GITHUB_TOKEN raises no push event, so these push workflows are started here.
+    # Both are tried before anything is reported: one that fails must not keep the other from starting.
+    errors = {}
+    for workflow in POST_MERGE_WORKFLOWS:
+        try:
+            api.post(_repo_path(repo, f"actions/workflows/{workflow}.yml/dispatches"), {"ref": default_branch})
+        except Exception as exc:
+            errors[workflow] = str(exc)
+    for workflow, error in errors.items():
+        try:
+            _actionable_notification(
+                api, repo, number, head_sha, f"{workflow}-dispatch",
+                f"PR #{number} は merge 済みですが、{workflow} の起動に失敗しました: {error}",
+            )
+        except Exception as exc:  # the log still has to say that the PR was merged and what did not start
+            errors[workflow] = f"{error} (comment failed: {exc})"
+    result = {"pr": number, "action": "merged", "sha": head_sha,
+              "dispatched": [workflow for workflow in POST_MERGE_WORKFLOWS if workflow not in errors]}
+    if errors:
+        result["reason"] = "; ".join(f"{workflow}: {error}" for workflow, error in errors.items())
+    return result
 
 
 def _slice_name(name: str) -> str | None:
