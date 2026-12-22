@@ -49,6 +49,8 @@ jobs:
       - name: Check bundled public medicine master
         run: python3 scripts/development/check_drug_master_bundle.py
       - name: Check all versions and pending change records
+        # The PR step below runs the same checks with --base.
+        if: github.event_name != 'pull_request' && inputs.action != 'pr_check'
         run: python3 scripts/development/release_notes.py check
       - name: Check README release overview, review record and links
         run: python3 scripts/development/readme_release.py --check

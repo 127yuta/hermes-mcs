@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Local counterpart of every .github/workflows/ci.yml job, run serially on an
+# Local counterpart of the .github/workflows/ci.yml jobs, run serially on an
 # isolated clean clone of one exact SHA. Only for releases whose hosted CI
 # could not start (billing, runner outage) or failed for infrastructure-only
 # reasons (artifact storage quota, upload/download errors). Never a
 # substitute for a CI run that failed on product code or tests — local
 # re-verification may prove the fix, but unresolved failures still block
 # release. A local pass is recorded as local evidence, not as hosted CI
-# success.
+# success. The GitHub-only merge-gate request is recorded as not run.
 # The run lines below are copied verbatim from ci.yml and
 # tests/meta/test_ci_local_runner.py fails when the two drift. A local run is
 # always ci.yml's full mode (perf tests included); the pytest matrix slices
@@ -23,7 +23,7 @@
 #   MCS_CI_PYTHON             Python of ci.yml python-version with the ci.yml pytest
 #   MCS_CI_STANDALONE_PYTHON  same, plus deployment/requirements-standalone.txt
 #   MCS_CI_HERMES_AGENT       hermes-agent checkout at the ci.yml ref, with .venv
-# Exit: 0 only when every ci.yml job passes on a clean clone; 1 otherwise; 2 usage.
+# Exit: 0 only when every local job passes on a clean clone; 1 otherwise; 2 usage.
 set -u
 
 JOBS="publication-request scope lint pytest-linux lint-test hygiene standalone-sdk incident-gates pytest-macos macos hermes-integration merge-gate-request"
@@ -69,6 +69,12 @@ if [ "${_MCS_CI_LOCAL_SRC:-}" != "$repo" ]; then
     src=$out/checkout
     git clone --quiet --no-checkout "$repo" "$src" && git -C "$src" checkout --quiet --detach "$sha" || exit 2
     [ "$(git -C "$src" rev-parse HEAD)" = "$sha" ] || { echo "clone is not at $sha" >&2; exit 2; }
+    # Cloning a worktree makes its local main the clone's origin/main.
+    # Preserve the caller's tracked base for the three hygiene comparisons.
+    # The source is a local path even in offline mode.
+    if git -C "$repo" show-ref --verify --quiet refs/remotes/origin/main; then
+        git -C "$src" fetch --quiet --no-tags "$repo" refs/remotes/origin/main:refs/remotes/origin/main || exit 2
+    fi
     # Stage 2 is the clone's own copy of this runner: jobs, pins and run lines
     # all come from the recorded SHA, never from the caller's files
     fetch_flag=""; [ "$fetch" = 0 ] || fetch_flag=--fetch
@@ -213,12 +219,10 @@ job_scope() {
 job_lint() {
     make lint
     python3 scripts/development/check_drug_master_bundle.py
-    # the PR-only step also compares DEVELOPMENT.md's tables with the merge base
-    python3 scripts/development/update_readme.py --check
 }
 job_pytest_linux() {
     # ci.yml runs each slice as its own matrix job; here they run one after
-    # another (2 shard processes at a time) and keep their reports for lint-test
+    # another (4 shard processes at a time) and keep their reports for lint-test
     export RUNNER_TEMP="$out/pytest-linux"
     mkdir -p "$RUNNER_TEMP"
     MCS_CI_SLICES=9 MCS_CI_PER_SLICE=4 failed=0
@@ -268,6 +272,8 @@ job_hygiene() {
     grep -q "register" hermes_plugin/__init__.py
     BASE_REF=main
     base=$(git merge-base HEAD "origin/$BASE_REF")
+    python3 scripts/development/update_readme.py --check --base "$base"
+    python3 scripts/development/release_notes.py check --base "$base"
     python3 ci/meaning_contract_gate.py "$base"
 }
 job_standalone_sdk() {
