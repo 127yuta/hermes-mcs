@@ -3,13 +3,15 @@
 A route is one entry in a plain dict: reads map their route name to a ``read`` entry, writes map
 their op name to a ``write`` entry. Adding a route means adding one entry and its handler; the
 dispatcher in ``homecare_api`` / the module api never grows a branch. The metadata mirrors the
-current actor requirement and transaction shape of each route — it does not introduce a permission
-model (that is v1.12.0's #940).
+current actor requirement and transaction shape of each route, plus what each write asks of a launch
+without a sign-in (#452, #457). Roles and audit of reads are not modelled here (v1.12.0's #940).
 """
 from __future__ import annotations
 
 import sqlite3
 from types import SimpleNamespace
+
+import homecare_auth
 
 
 SUBJECTS = frozenset({"patient", "office", "reference", "self"})
@@ -33,7 +35,7 @@ def read(handler, *, actor="none", subject):
             "subject": subject}
 
 
-def write(handler, *, actor="required", transactional=True, idempotent=False, level="nonclinical_write"):
+def write(handler, *, actor="required", transactional=True, idempotent=False, level):
     """One write op's entry: the handler takes ``(db, body, op, ctx)``.
 
     ``transactional`` records that the op's writes happen inside one transaction (the handler or its
@@ -41,9 +43,12 @@ def write(handler, *, actor="required", transactional=True, idempotent=False, le
     and the write atomic). An op that does file or network work outside its transaction is marked False,
     so the dispatcher never holds the write lock across that work. ``idempotent`` records that repeating
     the same request cannot double-apply. ``level`` is what a launch without a sign-in must be allowed to run
-    the op (#452). A qualified confirmation is checked where it happens; a change to a confirmed record that asks
-    for no qualification declares ``clinical_confirm`` here.
+    the op (#452); it is required so a new write cannot register without the decision (#457). An op that always
+    confirms, or rewrites confirmed clinical content without asking for a qualification, declares
+    ``clinical_confirm``; one that confirms only for some input declares its floor and the check sits where it confirms.
     """
+    if level not in homecare_auth.LEVELS:
+        raise ValueError(f"unknown write level: {level!r}")
     return {"handler": handler, "actor": actor, "transactional": transactional,
             "idempotent": idempotent, "kind": "write", "level": level}
 
