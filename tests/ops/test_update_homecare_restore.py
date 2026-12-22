@@ -278,6 +278,38 @@ def test_opening_the_older_copy_is_no_entry_and_the_care_board_waits_for_the_ret
     assert interrupted.recover() == "" and _count(interrupted.ledger) == 3
 
 
+def test_a_care_board_started_by_hand_waits_for_the_return_but_a_copy_elsewhere_opens(
+        interrupted, updater, monkeypatch, tmp_path):
+    import mcs_local_chat
+    opened = []
+
+    def server(*_args, homecare=None, **_options):
+        opened.append(homecare)
+        raise ValueError("synthetic stop")
+    monkeypatch.setattr(mcs_local_chat, "View", lambda _path: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(mcs_local_chat, "ChatServer", server)
+    kept = tmp_path / "restored.db"
+    shutil.copy(_set_aside(interrupted)[0], kept)
+    alias = tmp_path / "alias.db"
+    alias.symlink_to(interrupted.ledger)
+
+    def start(ledger):
+        with pytest.raises(SystemExit) as stopped:
+            mcs_local_chat.main(["--snapshot", str(tmp_path / "snapshot.db"), "--all-patients",
+                                 "--homecare-db", str(ledger), "--homecare-module", "pharmacy"])
+        return str(stopped.value)
+    for ledger in (interrupted.ledger, alias):
+        assert "ケアボードを起動していません" in start(ledger)
+    assert opened == [] and _core(interrupted.ledger) < NEWEST          # neither opened nor migrated
+    start(kept)
+    assert opened == [kept]
+    state = interrupted.state()                                         # recovery is done
+    state["applying"] = None
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    start(interrupted.ledger)
+    assert opened == [kept, interrupted.ledger]
+
+
 def test_recovery_never_replaces_a_ledger_somebody_has_used_since(interrupted):
     _enter(interrupted.ledger, 400.0)
     before = hashlib.sha256(interrupted.ledger.read_bytes()).hexdigest()

@@ -262,7 +262,7 @@ async function showOfficeSystem() {
     if (current()) {
       const panel = el("div"), news = el("section", null, "card system-news", {id: "system-news", tabindex: "-1"});
       hcMain(officePage("system", news, ...systemDetails(data), panel));
-      loadSystemNews(news, current);
+      news.newsShown = loadSystemNews(news, current);
       if (localAIAllowed()) loadModelPanel(panel, current);
     }
   } catch {if (current()) officeReadProblem("system");}

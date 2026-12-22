@@ -204,11 +204,21 @@ def newer_program_runs(applying) -> bool:
         return False
 
 
-def return_unfinished() -> bool:
+def _is_ledger(path) -> bool:
+    try:
+        return os.path.samefile(path, _ledger())
+    except OSError:
+        return os.path.realpath(path) == os.path.realpath(_ledger())
+
+
+def return_unfinished(ledger=None) -> bool:
     """Whether the older ledger is in place without the older program that belongs to it.
 
     A care board started now would migrate that copy and take entries into it, so it stays down
-    until recovery has put the records back. An unreadable or unknown checkout counts as unfinished."""
+    until recovery has put the records back. An unreadable or unknown checkout counts as unfinished.
+    ``ledger`` is the file about to be opened: one kept elsewhere, such as a restored copy, is never held."""
+    if ledger is not None and not _is_ledger(ledger):
+        return False
     applying = journal_store.load_state(STATE_PATH).get("applying") or {}
     if not applying.get("homecare_set_aside"):
         return False

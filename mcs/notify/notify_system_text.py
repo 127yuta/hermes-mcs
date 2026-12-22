@@ -109,8 +109,9 @@ def _release_summary(payload):
     summary = payload.get('summary')
     if not isinstance(summary, str):
         return ''
-    line = ' '.join(re.sub(r'https?://\S+', '', summary).split())
-    line = ''.join(ch for ch in line if ch.isprintable()).translate(str.maketrans('@<>`*_~|[]', '＠＜＞｀＊＿～｜［］'))
+    # Invisible characters go first: removed later, they would join a split link again.
+    line = ''.join(ch for ch in ' '.join(summary.split()) if ch.isprintable())
+    line = ' '.join(re.sub(r'https?://\S+', '', line, flags=re.IGNORECASE).split()).translate(str.maketrans('@<>`*_~|[]', '＠＜＞｀＊＿～｜［］'))
     return line if len(line) <= _SUMMARY_LIMIT else line[:_SUMMARY_LIMIT - 1] + '…'
 
 

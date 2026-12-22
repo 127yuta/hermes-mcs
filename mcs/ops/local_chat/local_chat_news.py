@@ -90,8 +90,8 @@ def _planned(data_dir, state, now) -> list[dict]:
     return []
 
 
-def items(data_dir, *, now=None) -> dict:
-    """{"offer": state, "checked_at", "readable", "items"} from the saved check and update journal."""
+def _announcements(data_dir, now) -> dict:
+    """``items`` for every reader and before the list is cut to its length."""
     checkout = os.path.dirname(os.path.abspath(data_dir))
     offer = update_offer.read(data_dir, checkout, now=now)
     state = update_journal.load_state(os.path.join(data_dir, "update_state.json"))
@@ -115,7 +115,21 @@ def items(data_dir, *, now=None) -> dict:
                 found.append(_item(kind, tag, attempt["at"]))
     # What can be done next stays first; the rest is history.
     found.sort(key=lambda item: (item["kind"] not in ("scheduled", "returning", "available"), item["kind"] == "available", -item["at"]))
-    return {"offer": offer["state"], "checked_at": offer.get("checked_at"), "readable": readable, "items": found[:HISTORY]}
+    return {"offer": offer["state"], "checked_at": offer.get("checked_at"), "readable": readable, "items": found}
+
+
+def _listed(found, everyone) -> list[dict]:
+    """The announcements one page lists. A run of failures only managers see takes no place from an update
+    everybody is told about: the managers' page keeps those as well."""
+    shared = [item for item in found if item["everyone"]][:HISTORY]
+    return shared if everyone else [item for place, item in enumerate(found) if place < HISTORY or item in shared]
+
+
+def items(data_dir, *, now=None, everyone=False) -> dict:
+    """{"offer": state, "checked_at", "readable", "items"} from the saved check and update journal.
+    ``everyone`` keeps what all staff may see; otherwise the list is the one for those who decide."""
+    answer = _announcements(data_dir, now)
+    return {**answer, "items": _listed(answer["items"], everyone)}
 
 
 @lru_cache(maxsize=16)
@@ -178,14 +192,14 @@ def read(handler, query):
     try:
         developer = user is not None and user["staff_id"] in developer_staff(mcs_util.config_read_state()[0], server.homecare)
         manager = user is None or bool(user.get("admin")) or developer
-        answer = items(data_dir)
+        answer = items(data_dir, everyone=not manager)
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "status_unavailable")
         return
     shown = [{**{key: item[key] for key in ("key", "kind", "label", "tone", "tag", "at", "title", "summary", "url")},
               "versions": _versions(item, data_dir), "rolled_back": item.get("offer", {}).get("rolled_back", False),
               "manage": developer and item["kind"] in ("available", "scheduled", "returning", "undo_failed")}
-             for item in answer["items"] if manager or item["everyone"]]
+             for item in answer["items"]]
     answer = {**answer, "items": shown}
     if not manager:                     # what is on offer is for the people who decide
         answer.update(offer=None, checked_at=None)

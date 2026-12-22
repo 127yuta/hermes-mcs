@@ -945,6 +945,35 @@ async function checkRoundActualTimes() {
     assert.deepEqual(shown(review.first), ["", "", false]);
     review.submit(); await review.answered;
     assert.equal(Object.hasOwn(sent.at(-1).body, "actuals"), false);
+    // A half-typed time reads as "" and no script can set it: going back keeps the control itself, still refused.
+    const half = run("roundCard")(round), blanks = sent.length;
+    review = open(half);
+    const typed = review.first.end;
+    let partial = true;
+    Object.defineProperty(typed, "validity", {configurable: true, set() {},
+      get() {return {badInput: partial, customError: Boolean(typed.validationMessage)};}});
+    type(review.first.start, "10:02");
+    typed.dispatchEvent(new StubEvent("focusout", {bubbles: true}));
+    review.submit();
+    assert.equal(typed.getAttribute("aria-invalid"), "true");
+    button(review.dialog, "戻る").onclick(); await review.answered;
+    assert.equal(kept(half), true);
+    review = open(half);
+    assert.ok(review.first.end === typed, "the half-typed control is shown again");
+    assert.deepEqual(shown(review.first), ["10:02", "", false]);
+    assert.deepEqual([typed.getAttribute("aria-invalid"), typed.closest(".hc-field").querySelector(".field-problem")], [null, null]);
+    assert.match(content(review.first.node), /実際の時刻を確かめてください/);
+    review.submit();
+    assert.equal(review.dialog.open, true);
+    assert.equal(sent.length, blanks, "a start alone is not sent in its place");
+    // Alone it is a draft as well, and once completed it is an ordinary time.
+    type(review.first.start, "");
+    assert.equal(run("roundActualDrafts.size"), 1);
+    partial = false;
+    type(review.first.start, "10:02"); type(typed, "10:20");
+    review.submit(); await review.answered;
+    assert.deepEqual(sent.at(-1).body.actuals, [{visit_id: 1, actual_start_time: "10:02", actual_end_time: "10:20", actual_end_next_day: 0}]);
+    assert.equal(run("roundActualDrafts.size"), 0);
     // A round someone else completed meanwhile drops the entries that can no longer be sent.
     review = open(run("roundCard")(round));
     type(review.first.start, "10:02");

@@ -55,6 +55,13 @@ def test_notice_payload_survives_live_ledger_boundary(monkeypatch, tmp_path, lau
     assert text.endswith('MCS-UPD-' + (outcome or 'unknown').upper().replace('_', '-'))
 
 
+@pytest.mark.parametrize('link', [
+    'https://example.invalid/a', 'HTTPS://example.invalid', 'h\u200bttps://example.invalid', 'http\u2060s:/\u200b/example.invalid'])
+def test_a_release_summary_carries_no_link_however_it_is_written(link):
+    text = notify_system_text._release_summary({'summary': f'合成の要約。\n{link} @everyone\t続き'})
+    assert text == '合成の要約。 ＠everyone 続き'
+
+
 def test_notice_after_a_tree_move_never_migrates_with_the_loaded_ledger(monkeypatch, tmp_path):
     """Regression: recovery reset the live tree to the old version, then its
     already-loaded newer Ledger opened the old DB and migrated it."""

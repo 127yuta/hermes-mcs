@@ -20,6 +20,9 @@ _REF_RE = re.compile(r"refs/heads/[A-Za-z0-9_./-]+")
 # Only what the existing plan decided; nothing here is judged a second time.
 _IMPACT = ("route", "blockers", "reinstall", "schema_bump", "restarts", "recovery_tool_changed",
            "settings_migration", "provider_settings_migration", "reinstall_requires_recovery_repair", "rollback")
+# A plan that could not finish carries only its blockers. The page still has to show them, and what the plan never
+# found out is said to be unknown; an unknown reinstall is no list of reasons, and the blockers refuse the update.
+_UNPLANNED = {"reinstall": [], "restarts": ["未確認"], "rollback": "unverified"}
 ROLLBACKS = ("program", "homecare", "none", "unverified")
 _IMPACT_LISTS = ("blockers", "reinstall", "restarts")
 _TEXTS = ("version", "summary", "before", *update_policy.RELEASE_SECTIONS)
@@ -45,7 +48,7 @@ def build(current, *, target=None, plan=None, versions=(), rolled_back=False, no
     """The document for one finished check; ``target`` None means nothing newer is published."""
     return {"v": 1, "checked_at": time.time() if now is None else now, "current": current, "target": target,
             "rolled_back": rolled_back, "versions": list(versions),
-            "impact": {key: plan.get(key) for key in _IMPACT} if plan else None}
+            "impact": {key: plan.get(key, _UNPLANNED.get(key)) for key in _IMPACT} if plan else None}
 
 
 def write(directory, offer) -> None:

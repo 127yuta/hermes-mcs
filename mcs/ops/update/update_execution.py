@@ -113,13 +113,13 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
         return
     if cmd == update_reservation.CANCEL:
         # Honored whoever sent it: the intake checked the sender, and stopping is the safe side.
-        if update_reservation.error(rec) is None:
+        if update_reservation.receipt_error(rec, at) is None:
             for pending in (applies, rollbacks):
                 _spend(pending, consumed, "cancelled", lambda p: p["command_id"] == rec["reservation_id"])
             consumed.append((cid, "cancelled"))
         return
     if cmd == update_reservation.UNDO:
-        if update_reservation.error(rec) is not None:
+        if update_reservation.receipt_error(rec, at) is not None:
             return
         if now > rec["not_after"]:
             consumed.append((cid, "expired"))
@@ -129,7 +129,7 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
                           **{key: rec[key] for key in ("tag", "target_sha", "base_sha", "not_after")},
                           "homecare_loss": rec.get("homecare_loss") is True})
     elif cmd == update_reservation.SCHEDULE:
-        if update_reservation.error(rec) is None:
+        if update_reservation.receipt_error(rec, at) is None:
             _spend(applies, consumed, "superseded", lambda p: p.get("not_before", 0) > now)
             applies.append({"command_id": cid, "at": at, "rowid": rowid,
                             **{key: rec[key] for key in ("tag", "target_sha", "base_sha", "not_before", "not_after")}})

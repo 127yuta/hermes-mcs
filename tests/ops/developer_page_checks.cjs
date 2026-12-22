@@ -20,16 +20,14 @@ async function open({session = SIGNED_IN, update = [200, state()]} = {}) {
     replaceChildren(...items) { this.children = items; }});
   const $ = id => page.nodes[id] ||= node();
   const el = (tag, text, cls, ...rest) => Object.assign(node(), {tag, text, children: rest.flat(9)});
-  // An answer is [status, body], null for no connection, or a promise of one.
+  // An answer is [status, body], null for no connection, or a promise of one. A string body is sent as it is.
   const fetch = async path => {
     const route = path.split("?")[0];
     page.reads.push(route);
     const answer = await page.answers[route];
     if (!answer) throw new TypeError("no connection");
-    return {ok: answer[0] === 200, status: answer[0], json: async () => {
-      if (answer[1] === undefined) throw new SyntaxError("empty");
-      return answer[1];
-    }};
+    const [status, body = ""] = answer, text = typeof body === "string" ? body : JSON.stringify(body);
+    return {ok: status === 200, status, text: async () => text, json: async () => JSON.parse(text)};
   };
   let last = 0;
   vm.runInNewContext(source, {$, el, fetch, AbortSignal, fmt: String, newsSection: () => null, location: {hash: ""},
@@ -83,9 +81,11 @@ const checks = {
     assert.equal(page.said(), "");
   },
   async "only an answer of the older version itself ends an undo"() {
-    for (const end of [[404], [403], [403, {error: "developer_not_registered"}]]) {
+    // To these reads v1.5.1 and older ask for a staff login in a sentence, or answer a signed-in staff member that
+    // the route is unknown. The refusals of the version still running carry a code instead.
+    for (const end of [[404], [403, "職員認証が必要です。"], [400, {error: "bad_request"}]]) {
       const page = await leave();
-      for (const down of [[502], [504], [503, {error: "storage_unavailable"}], null]) {
+      for (const down of [[502], [504], [503, {error: "storage_unavailable"}], null, [403, {error: "developer_not_registered"}]]) {
         await page.answer(down);
         assert.doesNotMatch(page.said(), /戻りました/);
         assert.equal(page.timers.size, 1);
@@ -96,6 +96,40 @@ const checks = {
       assert.equal(page.timers.size, 0);
       assert.equal(page.count(SESSION), 1);
     }
+  },
+  async "a registration removed during an undo is explained and the end still watched for"() {
+    const page = await leave();
+    await page.answer([403, {error: "developer_not_registered"}]);
+    assert.match(page.said(), /開発者として登録されていません/);
+    await page.answer([200, {...running({undo: true})}]);
+    assert.equal(page.said(), "");
+    await page.answer([403, "職員認証が必要です。"]);
+    assert.match(page.said(), /元の版（v1\.5\.1）に戻りました/);
+  },
+  async "a session that ends during an undo is not taken for its end"() {
+    const page = await leave();
+    page.answers[SESSION] = [200, SIGNED_OUT];
+    await page.answer([403]);
+    assert.doesNotMatch(page.said(), /戻りました/);
+    assert.equal(page.$("enroll").hidden, false);
+    // The older version may be the one that answers the question about the session.
+    const other = await leave();
+    other.answers[SESSION] = [403, "職員認証が必要です。"];
+    await other.answer([403]);
+    assert.match(other.said(), /元の版（v1\.5\.1）に戻りました/);
+  },
+  async "the confirmation shows how to return from the version it was asked for"() {
+    const page = await open();
+    let reply;
+    page.answers[`${UPDATE}/preview`] = new Promise(done => { reply = done; });
+    await page.press("plan", "submit");
+    await page.answer([200, state({offer: {state: "available", tag: "v1.7.0", versions: [], impact: {rollback: "none"}}})], 60);
+    reply([200, {payload: {cmd: "ops.update", tag: "v1.6.0", start: "now", not_after: 1, reason: "導入先の了承: 合成"}, payload_hash: "h"}]);
+    await flush();
+    const words = node => [node.text, ...(node.children || []).flatMap(words)].filter(Boolean);
+    const shown = words(page.$("confirm-rows")).join("|");
+    assert.match(shown, /v1\.6\.0/);
+    assert.match(shown, /プログラムだけを戻せます/);
   },
   async "a failed undo is still reported after the relay's 502"() {
     const page = await leave();

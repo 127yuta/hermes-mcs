@@ -92,6 +92,29 @@ def intake(tmp_path, monkeypatch):
     return apply
 
 
+@pytest.mark.parametrize("cmd, start", [(reservation.SCHEDULE, "morning"), (reservation.SCHEDULE, "now"), (reservation.UNDO, "now")])
+def test_a_window_beyond_the_next_start_is_neither_taken_in_nor_run(intake, monkeypatch, cmd, start):
+    """It would outlive the days the care board looks back, where nobody could see or cancel it."""
+    far = _schedule(start, now=time.time() + 10 * 86400, cmd=cmd)
+    if cmd == reservation.SCHEDULE:             # an undo is refused earlier here: there is no update to undo
+        assert intake(far)["error"] == "bad_window"
+    assert intake(_schedule("morning", tag="v1.2.2"))["outcome"] == "applied"
+    with sqlite3.connect(intake.path) as db:    # a receipt that got in another way
+        db.execute("DELETE FROM command_receipts")
+        db.execute("INSERT INTO command_receipts(command_id,payload_hash,receipt_json,outcome,processed_at)"
+                   " VALUES(?,?,?,'applied',?)", (far["command_id"], "0" * 64, json.dumps({**far, "scheduled": True}), time.time()))
+    db.close()
+    assert reservation.read(intake.path, {}) is None
+    assert _scan(monkeypatch, far["not_before"]) == ([], [])
+
+
+@pytest.mark.parametrize("taken_in", [_at(4, 59), _at(5), _at(23)])
+def test_the_next_morning_always_fits_the_time_it_was_taken_in(taken_in):
+    assert reservation.receipt_error(_schedule("morning", now=taken_in), taken_in) is None
+    assert reservation.receipt_error(_schedule("morning", now=taken_in + 86400), taken_in) == "bad_window"
+    assert reservation.receipt_error(_schedule("morning", now=taken_in), None) == "bad_window"
+
+
 def _executed(consumed):
     return {"executed": {cid: {"result": result} for cid, result in consumed}}
 

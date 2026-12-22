@@ -3,8 +3,8 @@ name: main check
 # Pull requests are tested against the main of their last run, and main does not have to
 # be merged in again before merging. Two green pull requests can therefore break main
 # together. This runs the static checks on the merged result after every push to main.
-# It is a report, not a required check: a failure shows on the main commit and stops
-# nothing. The test suite stays in ci.yml.
+# It is a report, not a required check: a failure shows on the main commit, opens one
+# issue and stops nothing. The test suite stays in ci.yml.
 on:
   push:
     branches: [main]
@@ -41,3 +41,54 @@ jobs:
       - name: ruff
         if: ${{ !cancelled() }}   # report both, whichever fails first
         run: make lint
+
+  report:
+    # One open issue while main fails, closed by the next run that passes. This job can write issues,
+    # so it never checks out or runs the code of main.
+    needs: static
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["success","failure"]'), needs.static.result)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.static.result }}
+          SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Running an old check again reports its old commit. A newer run
+          # speaks for main once it has a result: one that waits may still be cancelled and report nothing.
+          newer=$(gh api "repos/$GH_REPO/actions/workflows/main-check.yml/runs?branch=main&per_page=100" \
+            --jq '.workflow_runs[] | "\(.id) \(.conclusion)"' |
+            awk -v run="$RUN_ID" '$1 > run && ($2 == "success" || $2 == "failure") { id = $1 } END { print id }')
+          if [[ -n "$newer" ]]; then
+            echo "main has a newer result (run $newer)."
+            exit 0
+          fi
+          marker='<!-- main-check -->'
+          # Listed, not searched: the search index lags behind an issue that was just opened.
+          open=$(gh api --paginate "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq ".[] | select(.pull_request == null and ((.body // \"\") | startswith(\"$marker\"))) | .number")
+          if [[ "$RESULT" == success ]]; then
+            for number in $open; do
+              gh issue close "$number" --reason completed --comment "$SHA の検査に合格したため閉じます。[実行結果]($RUN_URL)"
+            done
+          elif [[ -z "$open" ]]; then
+            gh issue create --title "ci: 統合後の main の静的検査が失敗している" --label "CI・開発" --label bug --body "$marker
+          main の静的検査（\`make gates\`・\`make lint\`）が失敗しました。マージは止まりません。
+
+          - 最初に失敗を見つけた commit: $SHA
+          - [実行結果]($RUN_URL)
+
+          この commit で入った PR の担当が直します。同じ修正の PR がすでにないかを、先に確かめてください。
+          直るまで Issue は増えません。main の検査に合格すると自動で閉じます。"
+          fi

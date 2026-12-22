@@ -129,9 +129,11 @@ def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
         elif _tag_fetched(tag, sha):
             attempt = (state.get("attempts") or {}).get(tag)
             planned = plan(tag)
+            if "reinstall" in planned:          # a plan that could not finish knows nothing about going back
+                planned["rollback"] = _rollback_reach(sha, planned.get("schema_bump"))
             offer = update_offer.build(
                 current, target={"tag": tag, "sha": sha},
-                plan={**planned, "rollback": _rollback_reach(sha, planned.get("schema_bump"))}, versions=release_notes(tag, cur_tag),
+                plan=planned, versions=release_notes(tag, cur_tag),
                 rolled_back=update_reservation.returned_at(attempt) is not None)
         else:
             return                      # nothing verified to describe yet
