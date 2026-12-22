@@ -29136,8 +29136,9 @@ async function checkUnreadPatientSuggestion() {
     sandbox.openQuickTaskDialog({projectId: 101, mcsMessageId: 9, suggestedPatientId: 7, dueDate: "2027-01-05", defaultTitle: "合成の依頼"});
     dialog = document.body.querySelector(".compose-dialog");
     const form = dialog.querySelector("form"), sent = form.onsubmit({preventDefault() {}});
+    const again = form.onsubmit({preventDefault() {}});
     settle(new Error("合成の読取り失敗"));
-    await sent;
+    await Promise.all([sent, again]);
     assert.equal(writes.length, 0, "the reader sees that the patient was taken out before anything is stored");
     assert.match(content(dialog), /候補を確認できなかったため、外しました/);
     assert.match(content(dialog.querySelector(".compose-patient")), /患者を選ぶ/);

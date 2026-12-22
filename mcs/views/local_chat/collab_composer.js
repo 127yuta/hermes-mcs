@@ -544,13 +544,16 @@ function buildComposer(kind, {onCreated, preset = null}) {
     return observe(draft.pending);
   };
 
+  // A second press while the suggestion is being checked would otherwise send before its notice is read.
+  let checkingPatient = false;
   form.onsubmit = async event => {
     event.preventDefault();
-    if (!active() || draft.pending || submit.disabled || !notifEnabled()) return;
+    if (!active() || draft.pending || submit.disabled || !notifEnabled() || checkingPatient) return;
     if (patient?.suggested) {
       if (!patient.ready) {
         status.textContent = "関連患者を確認しています…";
-        await patient.restore();
+        checkingPatient = true;
+        try {await patient.restore();} finally {checkingPatient = false;}
         if (!active()) return;
       }
       if (patient.unannounced()) {
