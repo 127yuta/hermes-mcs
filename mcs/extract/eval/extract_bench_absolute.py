@@ -779,9 +779,10 @@ def _unnamed_code(case: dict, item: dict, rules: dict) -> str:
     dose, action = _dose_text(item), _choice(item, "action")
     if dose and _read_dose(dose, rules) and _invented_amounts(dose, case, rules):
         return "fabricated_medication"
-    told = [state for fact in case.get("judge", {}).get("facts", ()) if fact["kind"] == "medication"
-            for state in (fact, *fact.get("history", [])) if "action" in state]
-    if action in ("start", "stop") and told and not any(action in _accepted(state, "action") for state in told):
+    facts = [fact for fact in case.get("judge", {}).get("facts", ()) if fact["kind"] == "medication"]
+    told = [state for fact in facts for state in (fact, *fact.get("history", [])) if "action" in state]
+    # a new case without a medicine starts and stops none; a regression case may just not be labelled
+    if action in ("start", "stop") and (told or "judge" in case and not facts) and not any(action in _accepted(state, "action") for state in told):
         return "fabricated_medication"
     return "unlisted_item"
 
@@ -992,8 +993,10 @@ def _judge_requests(case, output, stage, rules, complete, report) -> None:
     def about(item):
         """(entry ids this item is about, whether its action names them); a long quote names several."""
         for key in ("action", "evidence"):
-            text = fold_surface(_text(item.get(key)) or "")
-            if ids := {entry["id"] for entry in entries if fold_surface(entry["match"]) in text}:
+            text = _text(item.get(key)) or ""
+            # a cancellation may be told in listed wording that leaves the request's own name out
+            if ids := {entry["id"] for entry in entries if fold_surface(entry["match"]) in fold_surface(text)
+                       or entry.get("cancelled") and _worded(case, entry, text)}:
                 return ids, key == "action"
         return set(), False
 

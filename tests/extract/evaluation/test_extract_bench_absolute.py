@@ -593,6 +593,14 @@ def test_dropped_invented_repeated_and_instructed_items_are_each_caught():
         assert codes("lm-dose", also("meds", name=name, dose=None, action="start")) == {"fabricated_medication"}
         assert codes("lm-dose", also("meds", name=name)) == {"unlisted_item"}
         assert codes("lm-dose", also("meds", name=name, dose=None, negated=True)) == {"unlisted_item"}
+    # a case without any medicine starts and stops none
+    for case_id in ("lm-recipient", "lm-due-absolute", "lm-sum-negated"):
+        for action, code in (("start", "fabricated_medication"), ("stop", "fabricated_medication"),
+                             ("change", "unlisted_item")):
+            row = absolute.judge_attempt(SUITE, _attempt(case_id, [{
+                **_answer(NEW[case_id], NEW[case_id]["body"]),
+                "meds": [{"name": "薬", "action": action, "evidence": NEW[case_id]["body"]}]}]))
+            assert _codes(row, "response") == {code}
     # nor is a form nobody wrote behind the written name
     for name in ("合成薬K注射液", "合成薬K坐剤", "合成薬K錠"):
         assert codes("lm-dose", also("meds", name=name)) == {"unlisted_item"}
@@ -684,6 +692,15 @@ def test_an_action_cancels_or_asks_again_only_in_wording_the_case_lists(action, 
     assert _codes(row, "response") == ({code} if code else set())
     # the validator keeps the item without its wording: only a certain cancellation settles it
     assert bool(_codes(row, "result")) == bool(code)
+
+
+def test_a_cancellation_in_listed_wording_that_leaves_the_request_unnamed_is_recognised():
+    case = NEW["lm-cancelled"]
+    for text, codes in (("写真は不要になりました", set()), ("写真は不要ではない", {"unlisted_item"})):
+        answer = _answer(case, case["body"])
+        answer["requests"].append({"to": None, "from": None, "kind": "request", "action": text, "evidence": text})
+        row = absolute.judge_attempt(SUITE, _attempt("lm-cancelled", [answer]))
+        assert _codes(row, "response") == codes and bool(_codes(row, "result")) == bool(codes)
 
 
 @pytest.mark.parametrize("case_id,changes,codes", [
@@ -1204,6 +1221,11 @@ def test_a_failure_of_the_same_case_does_not_hide_what_a_person_must_still_decid
     unsure, weak = {"subject": "unknown"}, {"route": None}
     assert verdict(weak) == "pass"                                  # 19/20 is over the declared rate
     assert verdict(unsure | weak) == verdict(unsure, weak) == "review_pending"
+    # a doubt told by a case that only counts for the format stops the task it is about
+    [row] = [row for row in rows if (row["case_id"], row["repetition"]) == ("lm-recipient", 1)]
+    doubt = {"task": "extraction", "stage": "response", "code": "unlisted_item", "severity": "review", "fact_id": None}
+    report = absolute.summarize(suite, [{**old, "findings": [doubt]} if old is row else old for old in rows])
+    assert _verdicts(report)["extraction"] == "review_pending" and not report["eligible_for_recommendation"]
 
 
 def test_nothing_run_everything_failed_and_foreign_rows_never_pass(small):
