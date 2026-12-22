@@ -97,7 +97,10 @@ def _announcements(data_dir, now) -> dict:
     state = update_journal.load_state(os.path.join(data_dir, "update_state.json"))
     found = []
     if offer["state"] == "available":
-        found.append(_item("available", offer["target"]["tag"], offer["checked_at"], offer=offer))
+        tag = offer["target"]["tag"]
+        # The saved check does not know of a rollback made after it.
+        offer = {**offer, "rolled_back": offer["rolled_back"] or update_reservation.went_back(state, tag)}
+        found.append(_item("available", tag, offer["checked_at"], offer=offer))
     readable = not state.get("_corrupt")
     if readable:
         found += _planned(data_dir, state, now)

@@ -276,6 +276,45 @@ def test_legacy_quiet_jobs_the_drain_never_selects_do_not_fill_the_backlog(store
     assert 'cap_backlog' not in resumed and resumed['processed'] > 0
 
 
+@pytest.mark.parametrize('body_state', ['full', 'deleted'])
+def test_returning_to_an_earlier_model_finishes_the_waiting_jobs(store, monkeypatch, body_state):
+    """Model A -> B -> A: the jobs seeded for B were held due for good, and a
+    backlog's worth of them stopped the bulk walk."""
+    import semantic_transport
+    from semantic_testkit import _FakeJev, _llm
+    model, calls, judge = ['synthetic-a'], [], _FakeJev()
+    monkeypatch.setattr(semantic_transport, 'llm_conf',
+                        lambda cfg=None: ('http://127.0.0.1:9/v1/chat/completions', model[0]))
+
+    def llm(prompt, *args, **kwargs):
+        calls.append(prompt)
+        return _llm(prompt)
+
+    def drained():
+        result = {'errors': []}
+        drain.run_due(store, UNCAPPED, result, time.monotonic() + 900, jev_client=judge, llm_fn=llm)
+        assert result['errors'] == []
+        return {_job(store, mid)['state'] for mid in range(1, 5)}
+
+    store.save_messages([_message(mid) for mid in range(1, 5)], project_id=1)  # _llm quotes this body
+    drain.reprocess_step(store, UNCAPPED, limit=8)
+    assert drained() == {'done'} and calls
+    used = len(calls), len(judge.calls)
+    model[0] = 'synthetic-b'
+    for _ in range(3):
+        drain.reprocess_step(store, UNCAPPED, limit=8)
+    assert {_job(store, mid)['state'] for mid in range(1, 5)} == {'pending'}
+    model[0] = 'synthetic-a'
+    with store.db:
+        store.db.execute('UPDATE messages SET body_state=?', (body_state,))
+    monkeypatch.setattr(semantic_reprocess_limits, 'REPROCESS_BACKLOG_MAX', 2)
+    assert drained() == {'done'}
+    # model A's stored results are reused, not generated again
+    assert (len(calls), len(judge.calls)) == used
+    assert semantic_reprocess._reprocess_backlog(store.db, time.time() + 1) == 0
+    assert 'cap_backlog' not in drain.reprocess_step(store, UNCAPPED, limit=2)
+
+
 def test_only_a_real_legacy_arrival_remains_selectable_before_its_upgrade(store):
     from inference_version import LEGACY_VERSION, VERSION_KEY
     from semantic_due_selection import selectable_version_sql

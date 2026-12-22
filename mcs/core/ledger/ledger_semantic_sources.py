@@ -85,8 +85,8 @@ class _SeedIntent:
         """Keep reasons across slices of one input, never across a reset.
 
         ``restrict``: the caller verified this replay re-binds a finished job
-        for a newer generation only (or extends one that already does); the
-        summaries it redoes are listed in summary_redo_targets, and the
+        for another generation only (or extends or re-binds one that already
+        does); the summaries it redoes are listed in summary_redo_targets, and the
         executor reuses the other targets' audited earlier-generation pairs.
         Without it the field is dropped, so every target is redone."""
         payload.pop("summary_redo_targets", None)
@@ -536,13 +536,13 @@ class LedgerSemanticSourcesMixin:
         payload[VERSION_KEY] = CURRENT_VERSION
         # A redo list narrows a replay only when nothing but the generation
         # moved: a finished job re-bound on the same input, or a later slice
-        # of a replay that is already narrowed. Any other seed (an arrival, a
+        # or re-bind of a replay that is already narrowed. Any other seed (an arrival, a
         # source or target change, a widened replay) redoes every target.
         prior_redo = old.get("summary_redo_targets")
-        restrict = (existing["state"] == "done" and not preserve_live and not change.reset_auto_retry
+        narrowed = isinstance(prior_redo, list) and all(type(mid) is int for mid in prior_redo)
+        restrict = ((existing["state"] == "done" or narrowed) and not preserve_live and not change.reset_auto_retry
                     and not change.target_growth and len(payload["targets"]) == len(targets)
-                    if change.input_changed else
-                    isinstance(prior_redo, list) and all(type(mid) is int for mid in prior_redo))
+                    if change.input_changed else narrowed)
         intent.apply_replay(payload, previous=None if change.input_changed else old,
                             preserve_live=preserve_live, restrict=restrict)
 

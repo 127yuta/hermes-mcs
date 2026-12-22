@@ -332,6 +332,17 @@ def test_a_window_that_passed_unused_is_recorded_and_announced(world, monkeypatc
     assert len(notices) == 1 and "v1.1.0" in notices[0]
 
 
+def test_a_window_that_passed_after_the_version_was_applied_is_no_failure(world, monkeypatch):
+    repo, _picked, notices, journal = world
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    patch_updater(monkeypatch, "scan_pending_approvals", lambda _state: ([], [("reserved", "expired")]))
+    monkeypatch.setattr(update_cli.update_reservation, "approved", lambda *_a: {"tag": "v1.1.0", "target_sha": head})
+    assert mcs_update.cmd_check() == 0
+    state = journal()
+    assert state["executed"]["reserved"]["result"] == "already_applied"
+    assert not state["attempts"] and notices == []
+
+
 def _undo(**fields):
     return {**_schedule(), "cmd": reservation.UNDO, "reason": "合成の理由", **fields}
 
@@ -361,6 +372,22 @@ def test_an_undo_is_accepted_once_for_the_update_that_is_installed(intake):
     current = reservation.read(intake.path, {})
     assert current["undo"] is True and current["status"] == "starting"
     assert intake(_cancel(held["command_id"]))["outcome"] == "applied"
+
+
+def test_a_rollback_without_a_receipt_ends_what_was_approved_before_it(intake, monkeypatch):
+    """The terminal's apply and rollback leave no receipt, and the installed version is again the approved base."""
+    req = _schedule("morning")
+    assert intake(req)["outcome"] == "applied"
+    approved = reservation.read(intake.path, {})["at"]
+    back = {"attempts": {"v1.2.3": {"result": "rolled_back", "at": approved + 60}}, "executed": {}}
+    assert _scan(monkeypatch, req["not_before"], back) == ([], [(req["command_id"], "vetoed")])
+    assert reservation.read(intake.path, back)["status"] == "vetoed"
+    # A later failed try keeps the rollback known, and one from before the approval ends nothing.
+    back["attempts"]["v1.2.3"] = {"result": "failed", "at": approved + 90, "returned_at": approved + 60}
+    assert _scan(monkeypatch, req["not_before"], back) == ([], [(req["command_id"], "vetoed")])
+    back["attempts"]["v1.2.3"]["returned_at"] = approved - 60
+    [due], consumed = _scan(monkeypatch, req["not_before"], back)
+    assert (due["command_id"], consumed) == (req["command_id"], [])
 
 
 @pytest.mark.parametrize("loss, error", [(True, None), (False, "bad_homecare_loss"), (1, "bad_homecare_loss")])
@@ -476,6 +503,19 @@ def test_an_undo_that_cannot_start_stops_nothing_and_ends_there(installed, updat
     assert state["executed"]["reserved"]["result"] == "rollback_failed" and state["applying"] is None
     assert state["attempts"] == {} and [row["tag"] for row in state["applied"]] == ["v1.1.0"]
     assert len(notices) == 1 and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_a_chat_approval_waits_while_its_approver_cannot_be_verified(world, updater, monkeypatch, request, rollback):
+    repo, picked, notices, journal = request.getfixturevalue("installed") if rollback else world
+    for key in ("not_before", "not_after"):
+        picked.pop(key, None)
+    monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
+    monkeypatch.setattr(update_apply, "approval_refused", lambda cid: cid == "reserved" and "developer_unverified")
+    assert mcs_update.cmd_check() == 2
+    state = journal()
+    assert state["executed"] == {} and state["attempts"] == {} and not state["applying"] and not state["stages"]
+    assert notices == [] and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
 
 
 def test_a_cancelled_undo_ends_quietly(installed, monkeypatch):
