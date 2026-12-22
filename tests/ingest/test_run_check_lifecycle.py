@@ -28,6 +28,7 @@ import notify_flush
 import run_check
 from run_check_stage_testkit import _point_run_check_at, _patch_run_check
 from run_check_stage_testkit import _no_disk_guard as _no_disk_guard
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 
 def test_tick_real_storage_snapshot_and_replay(tmp_path, monkeypatch, capsys):
@@ -266,7 +267,7 @@ def test_consent_hold_tick_freezes_all_but_approve(tmp_path, monkeypatch,
     rid = "a" * 64
     mcs_requests.enqueue(
         {"version": 1, "cmd": "ops.restore_approve",
-         "command_id": str(uuid.uuid4()), "actor": "t",
+         "command_id": str(uuid.uuid4()), "actor": "discord:42",
          "human_confirmed": True, "project_id": None,
          "report_id": rid, "backup_sha256": "b" * 64,
          "backup_schema": 7, "reason": "synthetic"}, str(cmd))

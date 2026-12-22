@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import service_contract  # noqa: E402
 import ledger  # noqa: E402
 import mcs_util  # noqa: E402
@@ -140,7 +140,54 @@ def quiesce() -> list[str]:
     catchup) must see it before any process is stopped (S8)."""
     _write_marker()
     mode = "standalone" if mcs_util.load_config().get("runtime_mode") == "standalone" else "hermes"
-    return _quiesce_for_mode(mode)
+    stopped = _quiesce_for_mode(mode)
+    stop_care_board()                   # last: it is what people are using
+    return stopped
+
+
+# The care board finishes the requests it is answering before it exits.
+CARE_BOARD_STOP_S = 30
+
+
+def _care_board_plist() -> str | None:
+    path = os.path.join(AGENTS_DIR, service_contract.REMOTE_ACCESS_LABEL + ".plist")
+    return path if os.path.exists(path) else None
+
+
+def stop_care_board() -> None:
+    """Stop the resident care board, the only process beside the held jobs that writes the home-care
+    ledger. One a person started from a terminal is theirs to stop."""
+    if _care_board_plist() is None:
+        return
+    label = service_contract.REMOTE_ACCESS_LABEL
+    _run(["launchctl", "bootout", f"gui/{_uid()}/{label}"])
+    if not _wait_stopped(label, time.monotonic() + CARE_BOARD_STOP_S):
+        raise UpdateError(f"care_board_stop_failed: {label}")
+
+
+def start_care_board() -> list[str]:
+    """Start the resident care board unless it is loaded already or an unfinished update holds it."""
+    plist = _care_board_plist()
+    if plist is None or os.environ.get(service_contract.CARE_BOARD_HOLD_ENV):
+        return []
+    label = service_contract.REMOTE_ACCESS_LABEL
+    if _run(["launchctl", "print", f"gui/{_uid()}/{label}"]).returncode == 0 or _bootstrap_agent(label, plist):
+        return []
+    return [f"bootstrap_failed:{label}"]
+
+
+@contextmanager
+def care_board_held():
+    """Keep every start of the care board, here and in the ``services`` child, for after this block."""
+    previous = os.environ.get(service_contract.CARE_BOARD_HOLD_ENV)
+    os.environ[service_contract.CARE_BOARD_HOLD_ENV] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(service_contract.CARE_BOARD_HOLD_ENV, None)
+        else:
+            os.environ[service_contract.CARE_BOARD_HOLD_ENV] = previous
 
 
 def _drain_standalone() -> list[str]:
@@ -253,7 +300,27 @@ def restart_agents(bounce: bool = True) -> list[str]:
     without an update marker, a running drainer is never touched; one not running,
     not loaded or unverifiable (hung print — fail closed) is started:
     bootstrap unless loaded, then `kickstart` without -k, which starts
-    a stopped job and never kills a running one."""
+    a stopped job and never kills a running one. The care board quiesce()
+    stopped comes back in the same call, also when a drainer did not."""
+    return _restart_drainers(bounce) + start_care_board()
+
+
+CARE_BOARD_DOWN = "\nケアボードを起動できませんでした。Macの端末で mcs setup services を実行してください。"
+
+
+def take_care_board_failure(problems: list[str]) -> str:
+    """Remove a care board that did not start from ``problems``; what to add to the notice, or "".
+
+    The program and its records are where they should be, so people are told and nothing is failed for it:
+    an unfinished journal would refuse every later update and rollback."""
+    failure = f"bootstrap_failed:{service_contract.REMOTE_ACCESS_LABEL}"
+    if failure not in problems:
+        return ""
+    problems.remove(failure)
+    return CARE_BOARD_DOWN
+
+
+def _restart_drainers(bounce: bool) -> list[str]:
     mode = _restart_runtime_mode()
     if mode is None:
         return ["runtime_mode_unverifiable"]

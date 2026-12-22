@@ -1,5 +1,5 @@
 {
- "release": "v1.5.0",
+ "release": "v1.5.1",
  "modules": {
   "core": {
    "0001_foundation.sql": "44f0f6e8d655f6d3413490b16e7fbcd900a2af3e17965cd137b1988adf5fff2a",
@@ -51,7 +51,12 @@
    "0047_notification_system_alert.sql": "e088cd1ce2b5b1a3cb15d3425fe59d127d9e9d31c445455d481c5a3fbffbba19",
    "0048_notification_repeat_scan.sql": "acf96d68b8001c25ba4d690c6e6b3846a229fe73285f6da649f7935f2c201572",
    "0049_visit_actual_times.sql": "3469c97aa4c768370ef64c4c0259d088853a7d71e3797c5ef3fff444eab5b998",
-   "0050_mcs_chart_reviews.sql": "589a4be4ea016764f10f7634cf2e6bb33b96b979954abc8e6a5ec50d33b736ab"
+   "0050_mcs_chart_reviews.sql": "589a4be4ea016764f10f7634cf2e6bb33b96b979954abc8e6a5ec50d33b736ab",
+   "0051_visit_points.sql": "6eb4739973abf6a4486248bb08fd13770827527bda789e3ba2895ff2eea04a1e",
+   "0052_planned_visit_minutes.sql": "647ef89b722523cc9a83fcf645f55a682b8f6d35c95ed2e33d1d48ed8778fa94",
+   "0053_visit_map_updates.sql": "f0fca5c10d5db3f2001db129d3290acedb497ddac3a16713c0ff29ef00bbc6ee",
+   "0054_visit_time_confirmed.sql": "04e4fc91dc11084c7d709c5bc65179c594c9c9facbc9bb5378796f5ea2f6903c",
+   "0055_meeting_travel.sql": "eee9429a589c83f919b56f27a2a3c80d5ee727254363f30d6dd33300ec196deb"
   },
   "pharmacy": {
    "0001_prescriptions.sql": "5c6baa75b06a808053abfed09ab14ee0cc2607b34ad6867caea79c453e8668e9",
@@ -80,7 +85,10 @@
    "0024_episodes_work_items.sql": "047b1b1dea0d67e9f2edce67b8cd593da4ef53174fc87dda405576a89d2d9d7c",
    "0025_usage_presets.sql": "cf8f58011ce3260a4b29a600bb66a7bdb2e26734d6e192eacdbb5690634ec634",
    "0026_cooperation_shared_source.sql": "c117c6b4bddb32adc4ff1c4d1c9485438a3456282f8e67cf66cffadaffd08152",
-   "0027_rx_directions.sql": "9603b0f7e405c061981dfa0588b51457beedd4236ac05ea9a5d2ad30e5a271e2"
+   "0027_rx_directions.sql": "9603b0f7e405c061981dfa0588b51457beedd4236ac05ea9a5d2ad30e5a271e2",
+   "0028_care_reviews.sql": "5687722b9dbf9298f35de95ecbceda5da46be54c02e43cca144adb87dcb65d07",
+   "0029_visit_tasks.sql": "fadcb297f5b8601730aa409f85360d3443a365afaa29599fcdaf68d3a1242fbd",
+   "0030_usage_presets_more.sql": "d285977e66a600aab1c8b3f524efcc3ba64fff2cd9d03b8c7798dbdf533c78cf"
   }
  }
 }

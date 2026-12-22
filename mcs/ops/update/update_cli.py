@@ -2,17 +2,20 @@
 from __future__ import annotations
 import argparse
 import json
-import math
 import os
 import secrets
 import time
 import uuid
 from contextlib import suppress
 from cli_args import JapaneseArgumentParser as _JapaneseParser  # noqa: E402
+import mcs_config  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
+import update_developers  # noqa: E402
 import update_policy  # noqa: E402
 import owned_process  # noqa: E402
+import update_offer  # noqa: E402
+import update_reservation  # noqa: E402
 import update_discovery  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
 import notify_digest  # noqa: E402,F401 - restored digest card reissue
@@ -33,10 +36,12 @@ from update_apply import (
     rollback,
 )
 from update_execution import (
+    _record_attempt,
     scan_pending_approvals,
 )
 from update_lifecycle_context import (
     INSTALL_ARGS,
+    LEDGER,
     STATE_PATH,
     T_FETCH,
     UpdateError,
@@ -44,14 +49,15 @@ from update_lifecycle_context import (
     _call_legacy,
     _enqueue_notice,
     _legacy_entry,
+    _notify_or_defer,
     _record_executed,
     _release_legacy_hold,
     _restore_hold_active,
-    _update_mode,
     acquire_update_lock,
 )
 from update_planning import (
     plan,
+    release_notes,
 )
 from update_preflight import (
     _candidate_args_valid,
@@ -65,7 +71,10 @@ from update_repository import (
     _git,
     _release_git_scope,
     _tag_is_newer,
-    fetch_notes,
+)
+from update_restore import (
+    _rollback_reach,
+    rollback_outlook,
 )
 from update_runtime_migration import (
     _post_merge,
@@ -88,9 +97,95 @@ def _drug_info_notices(cfg: dict) -> None:
         return
 
 
+def _tag_fetched(tag, sha) -> bool:
+    """Whether the local tag already names the commit origin publishes."""
+    with suppress(UpdateError):
+        found = _git(["rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"])
+        return found.returncode == 0 and found.stdout.strip() == sha
+    return False
+
+
+def _publish_undo(state) -> None:
+    """Write whether the last update can be undone from the care board. Best effort: its reader
+    compares both commits with the journal, and rollback() repeats every check."""
+    pair = update_reservation.undone_from(state)
+    directory = os.path.dirname(STATE_PATH)
+    with suppress(UpdateError, OSError, ValueError):
+        if pair is None:
+            update_offer.clear(directory, update_offer.UNDO_FILENAME)
+        else:
+            update_offer.write_undo(directory, {
+                "v": 1, "tag": state["applied"][-1].get("tag"), "from": pair[0], "to": pair[1],
+                **rollback_outlook(state["applied"][-1])})
+
+
+def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
+    """Write what the care board shows about this check. Best effort: a failure
+    leaves the previous offer, which its reader rejects once it is old or moved."""
+    current = {"tag": cur_tag, "sha": cur_sha}
+    with suppress(UpdateError, OSError, ValueError):
+        if not newer:
+            offer = update_offer.build(current)
+        elif _tag_fetched(tag, sha):
+            planned = plan(tag)
+            if "reinstall" in planned:          # a plan that could not finish knows nothing about going back
+                planned["rollback"] = _rollback_reach(sha, planned.get("schema_bump"))
+            offer = update_offer.build(
+                current, target={"tag": tag, "sha": sha},
+                plan=planned, versions=release_notes(tag, cur_tag),
+                rolled_back=update_reservation.went_back(state, tag))
+        else:
+            return                      # nothing verified to describe yet
+        update_offer.write(os.path.dirname(STATE_PATH), offer)
+
+
+def _give_up(state, tag, reason, *, undo=False) -> None:
+    """Record and announce a care-board approval that never started. The caller holds update.lock and saves."""
+    if undo:                            # the update itself stands: it has no failed attempt
+        text, code = f"[MCS] 更新 {tag} を元に戻す操作を開始しませんでした: {reason}", "rollback_failed"
+    else:
+        _record_attempt(state, tag, "failed", reason)
+        text, code = f"[MCS] 更新 {tag} を開始しませんでした: {reason}", "aborted"
+    _notify_or_defer(_enqueue_notice, state, text, notice_code=code, tag=tag, use_run_lock=True)
+
+
+def _settle_unstarted(picked, reason="開始前の確認で止まりました。mcs update status で確認してください") -> None:
+    """End a care-board approval whose apply or rollback was refused before its own journal existed."""
+    upd_fd = acquire_update_lock()
+    if upd_fd is None:
+        return                          # another updater runs; the approval still ends with its window
+    try:
+        state = journal_store.load_state(STATE_PATH)
+        if (state.get("_corrupt") or state.get("applying") or state.get("stages")
+                or picked["command_id"] in state.get("executed", {}) or _restore_hold_active()):
+            return
+        undo = bool(picked.get("rollback"))
+        _record_executed(state, picked["command_id"], "rollback_failed" if undo else "failed", "not_started")
+        _give_up(state, picked["tag"], reason, undo=undo)
+        journal_store.save_state(STATE_PATH, state)
+    finally:
+        os.close(upd_fd)
+
+
+def _unpublished(tag, include_prerelease) -> str | None:
+    """Why the version approved on the care board is no longer one to install, or None. It may have been
+    withdrawn since the approval, and nothing after this asks whether its Release is still public. A withdrawn
+    version also leaves the care board, so nobody reserves it again."""
+    try:
+        if update_discovery.still_published(tag, include_prerelease, checkout=REPO, environment=os.environ):
+            return None
+        directory = os.path.dirname(STATE_PATH)
+        if (update_offer.read(directory, REPO).get("target") or {}).get("tag") == tag:
+            with suppress(OSError):
+                update_offer.clear(directory)
+        return "この版の公開が取り下げられています"
+    except update_discovery.DiscoveryError:
+        return "この版が公開中か確認できませんでした。通信を確かめて、もう一度予約してください"
+
+
 @_legacy_entry
 def cmd_check() -> int:
-    """Daily driver: detect -> notify -> pending approvals -> auto.
+    """Daily driver: detect -> notify -> pending approvals. Nothing applies without a person.
 
     Two phases: (1) lock-free network detection, (2) ALL state
     mutations inside update.lock after a fresh reload — a stale dict
@@ -101,9 +196,16 @@ def cmd_check() -> int:
     if state.get("_corrupt"):
         print("更新履歴を読み取れないため停止しました。update_state.jsonを削除せず、管理者に確認してください")
         return 2
-    cfg = mcs_util.load_config()
+    try:
+        cfg = mcs_util.load_config()
+        mode = "off" if mcs_util.config_unreadable() else update_policy.update_mode(cfg)
+    except mcs_util.ProviderSettingsUnreadable:
+        if state.get("applying") or state.get("stages"):
+            return recover_interrupted()    # recovery verifies the settings under the locks
+        print("提供元の設定を確認できないため、更新の確認を保留しました。設定を確認してから、もう一度実行してください。")
+        return 2
     upd = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
-    mode = _update_mode(cfg)
+    board = mcs_config.board_writable(cfg)
     # --- lock-free detection -----------------------------------------
     tag = sha = None
     if mode != "off":
@@ -112,10 +214,9 @@ def cmd_check() -> int:
         except update_discovery.DiscoveryError:
             tag = sha = None            # receipts still get processed
     cur_tag, cur_sha = _current_version()
-    notes = None
     newer = _tag_is_newer(tag, sha, cur_sha)
     # --- serialized state update + decision --------------------------
-    picked = auto = None
+    picked = None
     held = restore_held = False
     upd_fd = acquire_update_lock()
     if upd_fd is None:
@@ -126,14 +227,11 @@ def cmd_check() -> int:
             return 2
         if state.get("_corrupt"):
             return 2
-        # refetch for a deferred notice only while one is still owed — a
-        # checkout ahead of the latest tag never gets it and must not refetch
-        if tag and (tag != state.get("latest_tag")
-                    or (newer and state.get("notified_at") != tag)):
+        # Once the tag is here nothing is fetched again.
+        if tag and not _tag_fetched(tag, sha):
             with suppress(UpdateError):
-                # fetch objects first: the ancestry test below needs them
+                # fetch objects first: the ancestry test and the notes need them
                 _git(["fetch", "--tags", "origin"], timeout=T_FETCH)
-            notes = fetch_notes(tag)
             newer = _tag_is_newer(tag, sha, cur_sha)   # objects present now
         if state.get("applying") or state.get("stages"):
             # an interrupted/held update owns the journal — check must
@@ -152,17 +250,14 @@ def cmd_check() -> int:
                               "current_sha": cur_sha,
                               "first_seen": time.time()})
             need_notify = cur_sha and newer \
-                and state.get("notified_at") != tag
+                and state.get("notified_at") != tag \
+                and (not board or _tag_fetched(tag, sha))   # the board has nothing to show before that: wait a day
             if need_notify:
-                lines = [f"[MCS] 新しいバージョン {tag} を検出しました"
-                         f"（現在 {cur_tag or cur_sha[:12]}）",
-                         "", (notes or "(release notes 取得不可)")[:1500],
-                         ""]
-                lines += ["", "適用: /mcs "
-                          '{"op":"control","phase":"preview",'
-                          f'"action":"update_apply","tag":"{tag}",'
-                          '"reason":"<理由>"}']
-                if _enqueue_notice("\n".join(lines), use_run_lock=True, notice_code="available", tag=tag):
+                notes = release_notes(tag, cur_tag)
+                if _enqueue_notice(f"[MCS] 新しいバージョン {tag} を検出しました（現在 {cur_tag or cur_sha[:12]}）",
+                                   use_run_lock=True, notice_code="available", tag=tag,
+                                   summary=notes[-1]["summary"] if notes else "",
+                                   care_board=board):
                     state["notified_at"] = tag
         if not (held or restore_held):
             if state.get("pending_notices"):
@@ -186,17 +281,14 @@ def cmd_check() -> int:
                     state.pop("pending_notices")
             pendings, consumed = scan_pending_approvals(state)
             for cid, result in consumed:
+                approval = update_reservation.approved(LEDGER, cid) if result == "expired" else {}
+                undo = approval.get("cmd") == update_reservation.UNDO
+                if approval and not undo and approval.get("target_sha") == cur_sha:
+                    result = "already_applied"      # somebody applied this very version since the approval
                 _record_executed(state, cid, result)
+                if result == "expired":
+                    _give_up(state, approval.get("tag"), "受け付けた時間内に開始できませんでした", undo=undo)
             picked = pendings[0] if pendings else None
-            if not picked and mode == "auto" and newer:
-                delay = upd.get("auto_delay_h", 24)
-                first_seen = state.get("first_seen") or 0
-                if type(delay) not in (int, float) or not math.isfinite(delay) or delay < 0:
-                    # A hand-edited value must not crash before the state save.
-                    print("update.auto_delay_h が0以上の数値ではないため、自動更新を行いません。設定を確認してください。")
-                elif time.time() - first_seen >= delay * 3600 \
-                        and not state.get("attempts", {}).get(tag):
-                    auto = (tag, sha)
             journal_store.save_state(STATE_PATH, state)
     finally:
         if upd_fd is not None:
@@ -204,24 +296,42 @@ def cmd_check() -> int:
     # public look-ups take minutes; never delay a recovery or an approved apply/rollback
     if restore_held:
         return 0
-    if not (held or (mode != "off" and (picked or auto))):
+    if not (held or (mode != "off" and picked)):
         _drug_info_notices(cfg)
+        if mode == "off":
+            with suppress(OSError):
+                update_offer.clear(os.path.dirname(STATE_PATH))
+        else:
+            _publish_undo(state)
+            if tag and cur_sha:
+                _publish_offer(tag, sha, cur_tag, cur_sha, newer, state)
     if held:
         return recover_interrupted()
     # --- execution (apply/rollback re-acquire their own locks) --------
     if mode == "off":
         return 0                        # receipts stay dormant (Q17)
     if picked and picked.get("rollback"):
-        return rollback(command_id=picked.get("command_id"))
+        if "not_after" not in picked:
+            return rollback(command_id=picked.get("command_id"))
+        rc = rollback(command_id=picked["command_id"], undo=picked)
+        if rc:
+            _settle_unstarted(picked)
+        return rc
+    if picked and "not_after" in picked:
+        withdrawn = None if picked["tag"] == tag else _unpublished(picked["tag"], bool(upd.get("include_prerelease")))
+        if withdrawn:
+            _settle_unstarted(picked, withdrawn)
+            if tag and cur_sha:                 # what is public now takes its place
+                _publish_offer(tag, sha, cur_tag, cur_sha, newer, state)
+            return 1
+        rc = apply(picked["tag"], picked["target_sha"], picked["command_id"], picked["base_sha"],
+                   not_after=picked["not_after"])
+        if rc:
+            _settle_unstarted(picked)
+        return rc
     if picked:
         return apply(picked["tag"], picked["target_sha"],
                      picked["command_id"], picked.get("base_sha"))
-    if auto:
-        # v3 owner stateが存在する(または読めない)限りlegacy auto適用を抑止。
-        # 人間承認済みpicked経路は従来どおり(auto無人経路のみが対象)。
-        if _v3_auto_blocked():
-            return 0
-        return apply(auto[0], auto[1], None)
     return 0
 
 
@@ -248,16 +358,6 @@ def _v3_migrated_root():
                          ensure_ascii=False))
         return None
     return root
-
-
-def _v3_auto_blocked() -> bool:
-    """v3 owner state存在/読取不能でlegacy auto適用を抑止する(fail-closed)。
-
-    control root未作成=未移行のみFalse。dirがあるのにStoreが開けない・
-    owner stateが読めない場合はTrue — 状態不明でlegacy経路を開かない。
-    """
-    import release_auto_status as v3_status
-    return v3_status.legacy_auto_blocked_at(_v3_state_root())
 
 
 def _v3_status_dto():
@@ -359,7 +459,8 @@ def cmd_restore_approve(args) -> int:
     req = {"version": 1, "cmd": "ops.restore_approve", "command_id": args.command_id or str(uuid.uuid4()),
            "actor": args.actor, "human_confirmed": True, "project_id": None,
            "report_id": args.report_id, "backup_sha256": args.backup_sha256,
-           "backup_schema": args.backup_schema, "reason": args.reason}
+           "backup_schema": args.backup_schema, "reason": args.reason,
+           "origin": update_developers.TERMINAL}
     error = mcs_requests.validate(req)
     if error:
         print("復元の承認: 指定を確認してください（" + error + "）")
@@ -580,7 +681,10 @@ def cmd_post_merge() -> int:
             return 2
         with owned_process.lifetime_fds(tuple(locks)), _release_git_scope():
             return _post_merge(state, native_provider_migration=True)
-    return _call_legacy(_legacy_post_merge, state)
+    rc = _call_legacy(_legacy_post_merge, state)
+    if rc == 0:                         # the new version writes it: the parent may predate the file
+        _publish_undo(journal_store.load_state(STATE_PATH))
+    return rc
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -645,7 +749,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ra_p.add_argument("--actor", required=True, help="承認した人（監査用）")
     ra_p.add_argument("--command-id", help="同じ承認を再送する場合の承認記録UUID")
     ra_p.set_defaults(fn=lambda args: cmd_restore_approve(args))
-    sub.add_parser("rollback", help="直近の更新前の版に戻す（データ復元には承認が必要な場合があります）").set_defaults(fn=lambda args: rollback())
+    back = sub.add_parser("rollback", help="直近の更新前の版に戻す（データ復元には承認が必要な場合があります）")
+    back.add_argument("--accept-homecare-loss", action="store_true",
+                      help="在宅台帳を更新前のコピーに戻し、更新後の操作が失われることを了承する")
+    back.set_defaults(fn=lambda args: rollback(accept_homecare_loss=args.accept_homecare_loss))
     sub.add_parser("recover", help="更新履歴を確認し、中断した更新を安全に復旧する").set_defaults(
         fn=lambda args: recover_interrupted(_resume_provider_migration=True))
     sub.add_parser("reinstall-done",

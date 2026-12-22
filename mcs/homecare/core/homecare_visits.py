@@ -21,6 +21,13 @@ STATUSES = tuple(homecare_states.VISIT)
 # A <module>.task.* appointment uses the same scheduling, scope, history and undo as a visit.
 # Keep these errands out of care follow-up and clinical counts, including when a module is disabled.
 CARE_VISITS = "(SELECT * FROM visits WHERE kind NOT GLOB '*.task.*')"
+
+
+def is_errand(kind):
+    """Whether a kind is an errand: the rule ``CARE_VISITS`` applies in SQL, for rows already read."""
+    return ".task." in kind
+
+
 # Visit dates and times are wall-clock times at the site, which is in Japan.
 SITE_TIME = JST
 # Soonest first within a day: timed visits in time order, then untimed ones.

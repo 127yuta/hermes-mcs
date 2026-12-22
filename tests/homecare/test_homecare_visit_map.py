@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -90,6 +91,18 @@ class VisitMapCase(unittest.TestCase):
         before = self.call("route.location", target=target, population="patients")
         return self.call("route.location.save", target=target, population="patients", position=point,
                          purpose=purpose, walk_minutes=walk, confirmed=True, expected_version=before["version"])
+
+    def facility(self, *patients):
+        fid = facilities.create_facility(self.db, {"name": "合成施設", "address": "合成施設住所"},
+                                         actor=self.actor)["facility_id"]
+        for pid in patients:
+            facilities.start_residency(self.db, {"patient_id": pid, "facility_id": fid, "started_on": DAY},
+                                       actor=self.actor)
+        target = f"f-{fid}"
+        detail = self.call("route.location", target=target, population="patients")
+        self.call("route.location.save", target=target, population="patients", purpose="entrance", position=EAST,
+                  confirmed=True, expected_version=detail["version"])
+        return fid
 
 
 class VisitMapTest(VisitMapCase):
@@ -463,6 +476,157 @@ class VisitMapTest(VisitMapCase):
         self.assertEqual(limited["stops"][0]["patient_id"], self.a)
         self.assertEqual(limited["return_at"], "09:37")
 
+    def shared_stops(self, *conditions):
+        """A round and separate visits for the same two residents, each condition on its own day."""
+        fid = self.facility(self.a, self.b)
+        day = 21
+        for rounded in (True, False):
+            for condition in conditions:
+                date = f"2026-12-{day}"
+                day += 1
+                common = {"staff_id": self.actor, "start_time": "10:00", "kind": "pharmacy.home_visit"}
+                if rounded:
+                    rows = self.call("round.create", values={**common, "facility_id": fid, "round_date": date,
+                                     "patient_ids": [self.a, self.b]})["record"]["visits"]
+                else:
+                    rows = [visits.create(self.db, self.registry, {**common, "patient_id": pid, "visit_date": date},
+                                          actor=self.actor) for pid in (self.a, self.b)]
+                yield condition, date, *(row["visit_id"] for row in rows)
+
+    def test_rest_of_a_shared_stop_stays_when_a_resident_is_absent_or_out_of_scope(self):
+        self.db.execute("INSERT INTO patient_preferences(patient_id,preferred_end) VALUES(?,?)", (self.b, "11:00"))
+        for condition, date, a, b in self.shared_stops("scope", "absent"):
+            with self.subTest(date=date):
+                if condition == "scope":
+                    # The other booking lengthens the stop without identifying its patient.
+                    plan = self.call("route.plan", staff=self.actor, date=date, allowed={11})
+                    self.assertEqual((plan["targets"], plan["excluded"]), (1, []))
+                    self.assertNotIn("合成 <患者> 2", str(plan))
+                    stay = a
+                else:
+                    homecare_absences.create(self.db, {"patient_id": self.a, "started_on": date, "ended_on": date,
+                                                       "kind": "hospital"}, actor=self.actor)
+                    plan = self.call("route.plan", staff=self.actor, date=date)
+                    self.assertEqual([(r["visit_id"], r["reason"]) for r in plan["excluded"]], [(a, "absent")])
+                    stay = b
+                stop, = plan["stops"]
+                self.assertEqual((stop["visit_ids"], stop["visits"]), ([stay], 1))
+                self.assertEqual((stop["arrival"], stop["finish"]), ("09:45", "11:45"))
+                self.assertEqual(stop["service_seconds"], 2 * 3600)
+                self.assertEqual(plan["totals"]["blocked_seconds"], 0)
+
+    def test_shared_stop_is_an_estimate_when_a_hidden_booking_has_no_duration(self):
+        self.facility(self.a, self.b)
+        self.visit(self.a, "10:00", minutes=15)
+        hidden = self.visit(self.b, "10:00")
+        for minutes, seconds in ((None, 75 * 60), (30, 45 * 60)):
+            if minutes:
+                visits.update(self.db, self.registry, hidden, {"planned_minutes": minutes}, actor=self.actor,
+                              expected_version=1)
+            stop, = self.call("route.plan", staff=self.actor, allowed={11})["stops"]
+            self.assertEqual((stop["service_seconds"], stop["estimated"]), (seconds, minutes is None))
+
+    def test_completed_resident_joins_the_stop_only_near_its_booked_time(self):
+        for start, date, a, b in self.shared_stops("10:15", "09:00"):
+            with self.subTest(date=date):
+                end = start[:-2] + str(int(start[-2:]) + 10)
+                visits.update(self.db, self.registry, a, {"status": "done", "actual_start_time": start,
+                                                          "actual_end_time": end}, actor=self.actor, expected_version=1)
+                plan = self.call("route.plan", staff=self.actor, date=date)
+                stop, = plan["stops"]
+                self.assertEqual(stop["visit_ids"], [b])
+                near = start == "10:15"
+                self.assertEqual(stop["service_seconds"], 4200 if near else 3600)
+                self.assertEqual(plan["totals"]["blocked_seconds"], 0 if near else 600)
+
+    def test_residents_completed_together_take_their_shared_time_once(self):
+        c = records.create(self.db, "patient", {"name": "合成 <患者> 3", "phone": "000"}, actor=self.actor,
+                           registry=self.registry)["patient_id"]
+        self.facility(self.a, self.b, c)
+        for pid, start, end in ((self.a, "10:00", "10:30"), (self.b, "10:10", "10:40")):
+            visits.update(self.db, self.registry, self.visit(pid, "10:00", minutes=30), {
+                "status": "done", "actual_start_time": start, "actual_end_time": end}, actor=self.actor, expected_version=1)
+        waiting = self.visit(c, "10:00", minutes=30)
+        stop, = self.plan()["stops"]
+        self.assertEqual((stop["visit_ids"], stop["service_seconds"]), ([waiting], 70 * 60))
+
+    def test_completed_resident_without_an_end_adds_its_whole_assumed_time(self):
+        c = records.create(self.db, "patient", {"name": "合成 <患者> 3", "phone": "000"}, actor=self.actor,
+                           registry=self.registry)["patient_id"]
+        self.facility(self.a, self.b, c)
+        for pid, start, end in ((self.a, "10:00", "10:30"), (self.b, "10:10", None)):
+            visits.update(self.db, self.registry, self.visit(pid, "10:00", minutes=30), {
+                "status": "done", "actual_start_time": start, "actual_end_time": end}, actor=self.actor, expected_version=1)
+        self.visit(c, "10:00", minutes=30)
+        stop, = self.plan()["stops"]
+        self.assertEqual(stop["service_seconds"], 90 * 60)
+
+    def test_shared_stop_is_not_left_before_the_completed_resident_was_finished(self):
+        self.facility(self.a, self.b)
+        done, waiting = self.visit(self.a, "10:00", minutes=30), self.visit(self.b, "10:00", minutes=5)
+        visits.update(self.db, self.registry, done, {"status": "done", "actual_start_time": "10:15",
+                                                     "actual_end_time": "10:45"}, actor=self.actor, expected_version=1)
+        plan = self.plan()
+        stop, = plan["stops"]
+        self.assertEqual((stop["visit_ids"], stop["arrival"], stop["finish"]), ([waiting], "09:45", "10:45"))
+        self.assertEqual((stop["service_seconds"], plan["totals"]["service_seconds"]), (35 * 60, 35 * 60))
+        self.assertEqual(plan["totals"]["wait_seconds"], stop["wait_seconds"])
+        self.assertNotIn("worked", stop)
+
+    def test_work_recorded_at_one_stop_blocks_the_visits_elsewhere(self):
+        job = {"walk_seconds": 0, "lower": 0, "upper": 86400, "service_seconds": 900, "worked": []}
+        span = (10 * 3600 + 900, 10 * 3600 + 2700)
+        self.assertEqual(homecare_local_route._fit(10 * 3600, job, 300, [span])[0], span[1])
+        self.assertEqual(homecare_local_route._fit(10 * 3600, {**job, "worked": [span]}, 300, [])[3], span[1])
+
+    def test_errand_elsewhere_at_the_same_time_is_not_part_of_the_facility_stop(self):
+        self.facility(self.a, self.b)
+        vid = self.visit(self.a, "10:00")
+        visits.create(self.db, self.registry, {"patient_id": self.b, "kind": "pharmacy.task.bereavement",
+                      "visit_date": DAY, "start_time": "10:00", "staff_id": self.actor}, actor=self.actor)
+        self.assertEqual([(r["visit_id"], r["reason"]) for r in self.plan()["excluded"]], [(vid, "window")])
+
+    def test_two_calculations_run_in_turn_and_a_long_wait_is_refused(self):
+        self.visit(self.a)
+        self.save(self.a, EAST)
+        real = homecare_local_route._calculate
+        entered, resume = threading.Event(), threading.Event()
+        self.addCleanup(resume.set)
+        started, answers = [], []
+
+        def slow(*args):
+            started.append(1)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return real(*args)
+
+        def request():
+            db = homecare_store.connect(self.root / "test.db", self.registry.modules)
+            try:
+                answers.append(homecare_api.write(db, "route.plan", {"actor": self.actor, "date": DAY, "staff": self.actor},
+                                                  registry=self.registry, allowed=None, route_settings=self.settings))
+            finally:
+                db.close()
+
+        with patch.object(homecare_local_route, "_calculate", slow):
+            workers = [threading.Thread(target=request) for _ in range(2)]
+            workers[0].start()
+            self.assertTrue(entered.wait(5))
+            with patch.object(homecare_local_route, "_WAIT_SECONDS", .01), \
+                    self.assertRaisesRegex(ValueError, "route_failed"):
+                self.plan()
+            workers[1].start()
+            workers[1].join(.2)
+            self.assertEqual(len(started), 1)
+            resume.set()
+            for worker in workers:
+                worker.join(10)
+        self.assertEqual([a["ready"] for a in answers], [True, True])
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            self.plan(mode="unknown")
+        with patch.object(homecare_local_route, "_WAIT_SECONDS", .01):
+            self.assertTrue(self.plan()["ready"])
+
     def test_change_while_computing_rejected_and_audit_failure_does_not_return_route(self):
         self.visit(self.a)
         self.save(self.a, NORTH)
@@ -653,6 +817,37 @@ class VisitMapTest(VisitMapCase):
         other.chmod(0o600)
         self.region_file.symlink_to(other)
         self.assertEqual(self.configure({"mode": "local", "region_sha256": self.digest}).state, "invalid_region")
+
+    def test_a_place_between_close_points_of_one_road_is_connected(self):
+        def region(*extra, edges=()):
+            nodes = [[135 + i / 10000, 34] for i in range(21)]
+            return roads.Region(dict(synthetic_region(), nodes=nodes + list(extra), addresses=[],
+                                     edges=[[i, i + 1, 2, 10] for i in range(20)] + list(edges)), "synthetic")
+
+        near, far = (135.00104, 34.0002), (135.00104, 34.0006)
+        for place in (near, far):  # about 22 m and 67 m from points 9 m apart
+            self.assertEqual(region().snap(place), 10)
+        parallel = [135.00104, 34.0004]
+        self.assertIsNone(region(parallel).snap(near))
+        # Joined to the same road, the same point is no longer ambiguous.
+        self.assertIsNotNone(region(parallel, edges=[[10, 21, 10, 50]]).snap(near))
+        # Two adjacent points are closest, a third one within two metres is not connected.
+        self.assertIsNone(region([135.00104, 34.00041]).snap(near))
+
+    def test_search_from_the_start_drops_unreachable_stops_and_keeps_every_other_cost(self):
+        nodes = [[135 + i / 1000, 34] for i in range(40)] + [BRANCH]
+        edges = [[a, b, 10, 100] for i in range(39) for a, b in ((i, i + 1), (i + 1, i))]
+        region = roads.Region(dict(synthetic_region(), nodes=nodes, edges=edges), "synthetic")
+        points = [tuple(nodes[i]) for i in (0, 1, 2, 3)]
+
+        def matrix(places, **options):
+            return roads.Matrix(region, places, deadline=float("inf"), **options)
+
+        plain, started = matrix(points), matrix(points, start=points[1])
+        self.assertEqual((started.costs, started.previous), (plain.costs, plain.previous))
+        partial = matrix([*points, tuple(BRANCH)], start=points[1])
+        self.assertEqual((partial.costs, partial.previous), (plain.costs, plain.previous))
+        self.assertIsNone(partial.cost(points[1], tuple(BRANCH)))
 
     def test_legacy_settings_and_mixed_settings_never_send(self):
         old = {"openrouteservice_key": "synthetic-0000", "origin_address": "合成住所"}

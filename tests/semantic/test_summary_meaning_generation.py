@@ -150,6 +150,43 @@ def test_an_earlier_generation_stub_is_replayed_first_and_only_once(store, monke
     assert semantic_reprocess._stub_reprocess_sql(store.db, 10, generation) == []
 
 
+def _add_summary(store, mid, **meta):
+    with store.db:
+        store.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                         "VALUES('semantic_summary',1,?,'{}',?,0)", (mid, json.dumps(meta)))
+
+
+def _stub_candidates(store, limit):
+    import semantic_reprocess
+    generation = semantic_runtime.execution_generation(semantic_policy.runtime_config(_cfg())[0])
+    return [row["message_id"] for row in semantic_reprocess._stub_reprocess_sql(store.db, limit, generation)]
+
+
+def test_a_stub_followed_by_a_later_summary_never_holds_a_replay_slot(store):
+    """Only the latest summary is what readers see: a post whose stub was already followed by a
+    full one has nothing to fix, however many such posts are newer than the fixable stubs."""
+    from semantic_testkit import _message
+    store.save_messages([_message(mid) for mid in range(1, 8)], project_id=1, semantic=True)
+    for mid in range(1, 8):
+        _add_summary(store, mid, output_overlong=1)
+    for mid in range(4, 8):
+        _add_summary(store, mid)
+    assert _stub_candidates(store, 2) == [3, 2]
+    assert _stub_candidates(store, 32) == [3, 2, 1]
+    # a stub written after the full summary is the latest again
+    _add_summary(store, 7, input_oversize=1)
+    assert _stub_candidates(store, 2) == [7, 3]
+
+
+def test_a_fixable_stub_is_selected_beside_a_settled_post_of_the_same_thread(store):
+    from semantic_testkit import _message
+    store.save_messages([_message(1), _message(2, parent=1)], project_id=1, semantic=True)
+    for mid in (1, 2):
+        _add_summary(store, mid, output_overlong=1)
+    _add_summary(store, 2)
+    assert _stub_candidates(store, 1) == [1]
+
+
 def test_unrelated_held_needs_review_job_is_not_requeued_on_generation_bump(store, monkeypatch):
     cfg = _cfg(loop_mode="off")
     monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
@@ -366,6 +403,46 @@ def test_a_generation_only_replay_redoes_the_recent_replies_and_keeps_the_older_
     # the kept parent is not queued again
     _settle(store, cfg)
     assert _job(store)["state"] == "done"
+
+
+@pytest.mark.parametrize("redone_before", [True, False])
+def test_returning_to_an_earlier_model_keeps_the_older_parents_summary(store, monkeypatch, redone_before):
+    """Model A -> B -> A: re-binding the waiting job redoes what the bulk pass would, not the older parent."""
+    import semantic_transport
+    from semantic_testkit import _FakeJev, _llm
+    model, calls = ["synthetic-a"], []
+    monkeypatch.setattr(semantic_transport, "llm_conf",
+                        lambda cfg=None: ("http://127.0.0.1:9/v1/chat/completions", model[0]))
+
+    def llm(prompt, *args, **kwargs):
+        calls.append(prompt)
+        return _llm(prompt)
+
+    def drained():
+        import time
+        for _ in range(3):
+            drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300, jev_client=_FakeJev(), llm_fn=llm)
+        assert _job(store)["state"] == "done"
+
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _thread_with_an_older_parent(store, cfg)
+    parent_pair = _pair_rows(store, 1)
+    _bump_with_a_two_hour_window(monkeypatch)
+    _settle(store, cfg)
+    if redone_before:
+        drained()
+        calls.clear()
+    model[0] = "synthetic-b"
+    _settle(store, cfg)
+    assert _job(store)["state"] == "pending" and json.loads(_job(store)["payload"])["summary_redo_targets"] == [1, 2, 3]
+    model[0] = "synthetic-a"
+    if not redone_before:
+        _settle(store, cfg)     # the bulk pass meets the waiting job first
+    drained()
+    assert json.loads(_job(store)["payload"])["summary_redo_targets"] == [2, 3]
+    assert _pair_rows(store, 1) == parent_pair
+    assert bool(calls) is not redone_before
 
 
 def test_a_skipped_parent_whose_receipt_no_longer_verifies_is_regenerated(store, monkeypatch):

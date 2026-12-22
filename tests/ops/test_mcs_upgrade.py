@@ -40,6 +40,7 @@ from ledger import Ledger
 import mcs_cli
 import mcs_requests
 import update_policy
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 updater = test_mcs_update.updater   # shared fixture
 prepared_run_log = test_mcs_update.prepared_run_log
@@ -59,6 +60,8 @@ def _launcher():
         "mcs_upgrade_launcher", ROOT / "scripts" / "mcs_upgrade.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    mod._github_repository = lambda repo: "synthetic/repo"
+    mod._release_published = lambda repository, tag: True
     return mod
 
 
@@ -1641,11 +1644,14 @@ def test_launcher_passes_only_a_full_confirmed_hermes_commit(tmp_path, capfd, mo
 PRERELEASE = "v1.3.0-rc.1"
 
 
-def _grammar_launcher():
+def _grammar_launcher(*, stub_releases=True):
     spec = importlib.util.spec_from_file_location(
         "mcs_upgrade_grammar", ROOT / "scripts" / "mcs_upgrade.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    if stub_releases:
+        mod._github_repository = lambda repo: "synthetic/repo"
+        mod._release_published = lambda repository, tag: True
     return mod
 
 
@@ -1663,6 +1669,7 @@ def _approve(tmp_path, monkeypatch, update_cfg, tag):
     wrapper.write_text("#!/bin/sh\n")
     monkeypatch.setattr(update_launch, 'HERMES_WRAPPER', str(wrapper))
     monkeypatch.setattr(mcs_util, "load_config", lambda: {"update": update_cfg})
+    monkeypatch.setattr(mcs_util, "load_config_marked", mcs_util.load_config)
     monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda t, **_lif05_paths: "b" * 40)
     monkeypatch.setattr(update_discovery, 'current_version',
                         lambda**_lif05_paths: ("v1.2.0", "c" * 40))

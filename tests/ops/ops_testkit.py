@@ -6,10 +6,12 @@ repo-external recovery tool.  Not a test module (no ``test_`` prefix);
 sibling files import it via the tests/ sys.path bootstrap."""
 import update_apply
 import update_cli
+import update_discovery
 import update_repository
 import update_runtime_migration
 import update_services
 import update_execution
+import update_homecare
 import update_lifecycle_context
 import update_planning
 import update_preflight
@@ -38,7 +40,7 @@ from mcs_contract import Attachment, Message
 
 
 _UPDATER_MODULES = (
-    mcs_update, update_apply, update_cli, update_execution, update_lifecycle_context,
+    mcs_update, update_apply, update_cli, update_execution, update_homecare, update_lifecycle_context,
     update_planning, update_preflight, update_recovery, update_repository, update_restore,
     update_runtime_migration, update_services)
 
@@ -49,6 +51,13 @@ def patch_updater(monkeypatch, name, value):
     assert holders, name
     for module in holders:
         monkeypatch.setattr(module, name, value)
+
+
+def publish_releases(monkeypatch, *tags):
+    """GitHub answers that exactly these tags have a published Release."""
+    monkeypatch.setattr(update_discovery, "github_repository", lambda **_paths: "synthetic/repo")
+    monkeypatch.setattr(update_discovery, "release_published",
+                        lambda repository, tag, include_prerelease=False: tag in tags)
 
 
 def _source(tmp_path):
@@ -176,7 +185,7 @@ def _seed_consent(ledger_path, backup_path, cid="cid-consent",
         "INSERT OR REPLACE INTO command_receipts VALUES(?,?,NULL,NULL,"
         "'applied',?,?)",
         (cid, "h" * 64, json.dumps({
-            "cmd": "ops.restore_approve", "scheduled": True,
+            "cmd": "ops.restore_approve", "scheduled": True, "actor": "synthetic-operator", "origin": "terminal",
             "command_id": cid, "report_id": report["report_id"],
             "backup_sha256": report["backup_sha256"],
             "backup_schema": report["backup_schema"]}), time.time()))
@@ -260,7 +269,7 @@ def lifecycle_lookup_owners(tool, name):
     if vars(tool).get("UpdateError") is update_lifecycle_context.UpdateError:
         namespaces = (update_lifecycle_context, update_repository, update_preflight,
                       update_planning, update_services, update_runtime_migration,
-                      update_execution, update_apply, update_restore, update_recovery, update_cli)
+                      update_execution, update_apply, update_homecare, update_restore, update_recovery, update_cli)
     else:
         # Recovery imports use unique packages: never patch a different loaded generation.
         support = vars(tool).get("_support")

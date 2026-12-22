@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 import environment_diagnostics  # noqa: E402
 import mcs_runtime  # noqa: E402
@@ -12,7 +13,9 @@ import service_management  # noqa: E402
 import service_contract  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
+import update_developers  # noqa: E402
 import update_policy  # noqa: E402
+import update_reservation  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
 import update_launch  # noqa: E402
@@ -26,6 +29,7 @@ import extraction_progress  # noqa: E402,F401 - restored card presentation
 import present_discord  # noqa: E402,F401 - restored card presentation
 import present_slack  # noqa: E402,F401 - restored card presentation
 import present_lineworks  # noqa: E402,F401 - restored card presentation
+import llm_operation  # noqa: E402
 import local_llm  # noqa: E402,F401 - postcheck model/admission diagnostics
 import llm_admission  # noqa: E402,F401 - postcheck admission diagnostics
 import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
@@ -44,12 +48,12 @@ from update_lifecycle_context import (
     T_POST_MERGE,
     UPDATE_LOCK_FD_ENV,
     UpdateError,
+    _POST_MERGE_LLM_FD,
     _POST_MERGE_UPDATE_FD,
     _UPDATE_PM_ENV,
     _bounded_timeout,
     _service_paths,
     _stop_update_child,
-    _update_mode,
 )
 from update_preflight import (
     _candidate_args_valid,
@@ -70,7 +74,45 @@ def _commit_order(op: dict) -> tuple:
     return op["at"] is not None, op["rowid"]
 
 
-def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid) -> None:
+def approval_refused(command_id) -> str | None:
+    """Whether an update or rollback lost its permission since the receipt was read, or None.
+
+    Asked again right before anything stops: waiting for the locks and the backup takes minutes."""
+    if not command_id or not os.path.isfile(LEDGER):
+        return None
+    try:
+        with closing(sqlite3.connect(Path(LEDGER).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='command_receipts'").fetchone() is None:
+                return None
+            row = db.execute("SELECT receipt_json,processed_at FROM command_receipts WHERE command_id=? AND outcome='applied'",
+                             (command_id,)).fetchone()
+    except sqlite3.Error:                       # not known is no removal
+        return update_developers.UNVERIFIED
+    if not row:
+        return None
+    receipt = read_scheduled_receipt(row[0], command_id)
+    if receipt is None:
+        return update_developers.UNVERIFIED
+    cfg = update_developers.approval_config()
+    refused = update_developers.approval_refusal(receipt, cfg, row[1])
+    if not refused and receipt.get("cmd") in ("ops.update_apply", update_reservation.SCHEDULE,
+                                             "ops.update_rollback", update_reservation.UNDO) \
+            and update_policy.update_mode(cfg) == "off":
+        return "update_disabled"
+    return refused
+
+
+class _ApproverUnverified(Exception):
+    """Nobody can say now whether the person behind an approval is still registered."""
+
+
+def _spend(applies, consumed, result, matches) -> None:
+    """Move the matching pending applies to ``consumed`` with ``result``."""
+    consumed.extend((p["command_id"], result) for p in applies if matches(p))
+    applies[:] = [p for p in applies if not matches(p)]
+
+
+def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cfg, now) -> None:
     """One receipt row of scan_pending_approvals, in _commit_order."""
     if cid in executed:
         return
@@ -80,7 +122,38 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid) ->
     if rec is None:
         return
     cmd = rec.get("cmd")
-    if cmd == "ops.update_apply":
+    refused = update_developers.approval_refusal(rec, cfg, at) if cmd in (
+        "ops.update_apply", update_reservation.SCHEDULE, update_reservation.UNDO, "ops.update_rollback") else None
+    if refused == update_developers.UNVERIFIED:
+        raise _ApproverUnverified
+    if refused:
+        # approved by someone who is not (or no longer) a developer: spent, so a later
+        # registration or an older version cannot start it
+        consumed.append((cid, refused))
+        return
+    if cmd == update_reservation.CANCEL:
+        # Honored whoever sent it: the intake checked the sender, and stopping is the safe side.
+        if update_reservation.receipt_error(rec, at) is None:
+            for pending in (applies, rollbacks):
+                _spend(pending, consumed, "cancelled", lambda p: p["command_id"] == rec["reservation_id"])
+            consumed.append((cid, "cancelled"))
+        return
+    if cmd == update_reservation.UNDO:
+        if update_reservation.receipt_error(rec, at) is not None:
+            return
+        if now > rec["not_after"]:
+            consumed.append((cid, "expired"))
+            return
+        _spend(applies, consumed, "vetoed", lambda _p: True)
+        rollbacks.append({"command_id": cid, "rollback": True, "at": at, "rowid": rowid,
+                          **{key: rec[key] for key in ("tag", "target_sha", "base_sha", "not_after")},
+                          "homecare_loss": rec.get("homecare_loss") is True})
+    elif cmd == update_reservation.SCHEDULE:
+        if update_reservation.receipt_error(rec, at) is None:
+            _spend(applies, consumed, "superseded", lambda p: p.get("not_before", 0) > now)
+            applies.append({"command_id": cid, "at": at, "rowid": rowid,
+                            **{key: rec[key] for key in ("tag", "target_sha", "base_sha", "not_before", "not_after")}})
+    elif cmd == "ops.update_apply":
         base = rec.get("base_sha")
         if update_policy.version_key(rec.get("tag")) is None \
                 or not isinstance(rec.get("target_sha"), str) \
@@ -88,14 +161,14 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid) ->
                 or (base is not None and (not isinstance(base, str)
                                           or not update_discovery.COMMIT_SHA_RE.fullmatch(base))):
             return
+        # A later approval replaces one still waiting for its morning.
+        _spend(applies, consumed, "superseded", lambda p: p.get("not_before", 0) > now)
         applies.append({"command_id": cid, "tag": rec.get("tag"),
                         "target_sha": rec.get("target_sha"),
                         "base_sha": base,
                         "at": at, "rowid": rowid})
     elif cmd == "ops.update_rollback":
-        consumed.extend((p["command_id"], "vetoed")
-                        for p in applies)
-        applies.clear()
+        _spend(applies, consumed, "vetoed", lambda _p: True)
         rollbacks.append({"command_id": cid, "rollback": True,
                           "at": at, "rowid": rowid})
 
@@ -108,24 +181,32 @@ def scan_pending_approvals(state: dict
       candidates — unexecuted ops in receipt commit order: among pending
         applies only the newest tag is eligible (older ones are
         superseded); each ops.update_rollback is its own op AND vetoes
-        every apply receipt that arrived before it.
+        every apply receipt that arrived before it, as does a finished
+        rollback the journal knows without a receipt (the terminal's). A care-board approval
+        is eligible only inside its window; before it the receipt stays
+        pending and unrecorded.
       "Before" and "newest" are _commit_order, the rowid of
       command_receipts (the code only appends to it, never deletes or
       replaces a row, and writers are serialized), not processed_at: a
       clock that moved backward must not let an earlier apply escape a
       later rollback's veto.
       consumed — (command_id, result) pairs to record as executed
-        without running (superseded / vetoed applies)."""
+        without running (superseded / vetoed / cancelled / expired applies,
+        or an approver who is no longer a registered developer).
+    While an approver cannot be verified the whole scan stays dormant: another
+    approval must not run past a rollback or a cancellation still unread."""
     try:
         con = sqlite3.connect(
             Path(LEDGER).resolve().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error:
         return [], []
     executed = state.get("executed", {})
+    now = time.time()
     applies: list[dict] = []
     rollbacks: list[dict] = []
     consumed: list[tuple[str, str]] = []
     try:
+        cfg = update_developers.approval_config()
         # streamed in the same order; any unreadable row still fails the
         # whole scan closed, exactly like the former fetchall()
         rows = con.execute(
@@ -134,11 +215,14 @@ def scan_pending_approvals(state: dict
             " ORDER BY processed_at IS NOT NULL, rowid")
         for cid, rj, at, rowid in rows:
             _scan_receipt(executed, applies, rollbacks, consumed,
-                          cid, rj, at, rowid)
-    except sqlite3.Error:
+                          cid, rj, at, rowid, cfg, now)
+    except (sqlite3.Error, _ApproverUnverified):
         return [], []
     finally:
         con.close()
+    _spend(applies, consumed, "vetoed", lambda p: update_reservation.returned_since(state, p["at"]))
+    _spend(applies, consumed, "expired", lambda p: now > p.get("not_after", now))
+    applies = [p for p in applies if p.get("not_before", now) <= now]
     # same-tag duplicates: the NEWEST receipt wins (it carries the
     # freshest sha pin / review context) — older ones are superseded
     by_tag: dict[str, dict] = {}
@@ -165,8 +249,10 @@ def scan_pending_approvals(state: dict
 def _record_attempt(state: dict, tag: str | None, result: str,
                     detail: str = "") -> None:
     if tag:
-        state.setdefault("attempts", {})[tag] = {
-            "result": result, "at": time.time(), "detail": detail}
+        attempts = state.setdefault("attempts", {})
+        returned = update_reservation.returned_at(attempts.get(tag))
+        attempts[tag] = {"result": result, "at": time.time(), "detail": detail,
+                         **({"returned_at": returned} if returned is not None else {})}
 
 
 def _migrate_log_tail() -> None:
@@ -260,8 +346,10 @@ def _postcheck_core(state: dict, expect_sha: str, open_ledger) -> list[str]:
                     for e in (state.get("baseline_check") or [])}
         # Stopping workers mid-request closes the admission epoch; the health watch
         # reopens it later, so a held epoch never rolls an update back.
+        # The care board is held stopped until this very check has passed.
+        held = service_contract.REMOTE_ACCESS_LABEL if os.environ.get(service_contract.CARE_BOARD_HOLD_ENV) else None
         new = [e for e in errs if update_policy.environment_error_identity(e) not in baseline
-               and e not in environment_diagnostics.ADMISSION_HELD_ERRORS]
+               and e not in environment_diagnostics.ADMISSION_HELD_ERRORS and not (held and held in e)]
         errors.extend("new_env_error: " + e for e in new)
     except Exception:
         errors.append("postcheck_unverifiable")
@@ -291,15 +379,19 @@ def _run_post_merge(sha: str, *, run_lock_fd: int | None, _release_entry=None) -
     env[_UPDATE_PM_ENV] = sha       # child handshake token (L17)
     env.pop(RUN_LOCK_FD_ENV, None)
     env.pop(UPDATE_LOCK_FD_ENV, None)
+    env.pop(llm_operation.FD_ENV, None)
     run_fd = run_lock_fd
     update_fd = _POST_MERGE_UPDATE_FD.get()
+    llm_fd = _POST_MERGE_LLM_FD.get()
     # the merged checkout's updater, not __file__: scripts/mcs_upgrade.py
     # runs this module from a temp copy of the target tag
-    with owned_process._inherited_fds(tuple(fd for fd in (run_fd, update_fd) if fd is not None)) as inherited:
+    with owned_process._inherited_fds(tuple(fd for fd in (run_fd, update_fd, llm_fd) if fd is not None)) as inherited:
         if run_fd is not None:
             env[RUN_LOCK_FD_ENV] = str(inherited[run_fd])
         if update_fd is not None:
             env[UPDATE_LOCK_FD_ENV] = str(inherited[update_fd])
+        if llm_fd is not None:
+            env[llm_operation.FD_ENV] = str(inherited[llm_fd])
         child = subprocess.Popen(
             [sys.executable, os.path.join(REPO, "mcs", "ops", "mcs_update.py"),
              "--post-merge"],
@@ -395,11 +487,6 @@ def _apply_tag_gate(tag: str, cfg: dict, command_id: str | None,
               and not (reinstall and e in REINSTALL_ERRORS)]
     if errors:
         return "tag_checks: " + ",".join(errors), bump
-    if bump and command_id is None \
-            and _update_mode(cfg) == "auto":
-        # schema-bumping updates NEVER auto-apply (R2); a human
-        # receipt is the only way past this gate
-        return "schema_bump_auto_blocked: " + bump[0], bump
     return None, bump
 
 

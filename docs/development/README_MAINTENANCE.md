@@ -73,9 +73,13 @@ Slackの画面を変更した場合はSVG・PNGの両方を更新し、`generate
 すべての画像とハッシュ記録が一致することを検査する。LINE WORKSの画像も対応する更新手順に従い、
 SVG・PNGと現行実装の表示・人承認条件を照合する。枚数を固定値で前提にしない。
 
-PR・main・リリースのCIは生成部分の一致、最新CHANGELOG版との一致、5項目の記録、
-ソースの存在、READMEのファイルリンク・主要アンカーを検査する。
-タグからRelease下書きを作るときはtag・CHANGELOG・READMEの版も照合する。
+PR と `ci.yml` の手動実行では、必須の `hygiene` が README の生成部分の一致と、
+DEVELOPMENT.md の生成表を比較元から変更していないことを検査する。
+`release-notes.yml` は PR ではマージ予定の内容を、手動の `pr_check` では指定ブランチを、タグや Release のイベントでは main を検査する。
+README の生成部分、最新 CHANGELOG 版との一致、5項目の記録、ソースの存在、ファイルリンク、主要アンカーが対象になる。
+タグから Release 下書きを作るときは、タグの内容を取得してタグ・CHANGELOG・README の版も照合する。
+main への通常の push では `release-notes.yml` は起動しない。`main-check.yml` が `make gates` と `make lint` を実行し、
+`main-sync.yml` は書き込み用の鍵が設定されていれば DEVELOPMENT.md の生成表を更新する。
 見直し記録の版が古ければ失敗する。CIは文章の事実性や医療的妥当性を自動保証しない。
 
 候補版の先行レビューは`readme-review-<version>.json`へ同じschemaで記録し、

@@ -213,8 +213,11 @@ def listing(db, registry, today, *, include_acked=False, patients=None):
     return result
 
 
-def ack_tx(db, values, *, actor):
-    """The checked acknowledgement inside a caller's transaction; it names the exact notice it covers."""
+def ack_tx(db, values, *, actor, patients=None):
+    """The checked acknowledgement inside a caller's transaction; it names the exact notice it covers.
+
+    ``patients`` limits the notices as in ``listing``: outside it, a live notice and a missing one get the
+    same refusal (#1206)."""
     if not db.in_transaction:
         raise RuntimeError("notice write outside transaction")
     if not isinstance(values, dict):
@@ -240,9 +243,10 @@ def ack_tx(db, values, *, actor):
     # The notice must exist right now; acknowledging a phantom hides nothing but writes a lie.
     today = values.get("today") or site_today()
     registry = values.get("_registry")
-    current = {row["notice_id"]: row for row in compute(db, registry, today)}
+    current = {row["notice_id"]: row for row in compute(db, registry, today)
+               if patients is None or row["patient_id"] in patients}
     if key not in current:
-        raise ValueError("not_found")
+        raise ValueError("not_found" if patients is None else "project_not_allowed")
     patient_id = current[key]["patient_id"]
     now = time.time()
     ack_id = db.execute(
@@ -252,10 +256,10 @@ def ack_tx(db, values, *, actor):
     return {"ack_id": ack_id, "notice_key": key, "until": until}
 
 
-def ack(db, values, *, actor):
+def ack(db, values, *, actor, patients=None):
     """Acknowledge one notice with its end date or a reason; it comes back when the date passes or the state changes."""
     with transaction(db):
-        return ack_tx(db, values, actor=actor)
+        return ack_tx(db, values, actor=actor, patients=patients)
 
 
 def unack_tx(db, ack_id, *, actor):

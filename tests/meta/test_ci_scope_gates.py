@@ -61,7 +61,7 @@ def _field(block, key, indent=4):
     ("README.md", True), ("CHANGELOG.md", True), ("SECURITY.md", True), ("CLAUDE.md", True),
     ("AGENTS.md", True), ("LICENSE", True), ("LICENSE.txt", True),
     ("docs/guides/SETUP.md", True), ("docs/screenshots/slack-gallery/card.png", True),
-    ("docs/screenshots/slack-gallery/card.svg", True), ("docs/a/photo.jpg", True),
+    ("docs/screenshots/slack-gallery/card.svg", True), ("docs/a/photo.jpg", True), ("docs/a/photo.jpeg", True),
     ("changes/fix.json", True), ("changes/archive/1.0.0/x.json", True),
     (".github/ISSUE_TEMPLATE/bug.md", True),
     # data that code, gates or tests read
@@ -206,6 +206,9 @@ def test_scope_script_fails_closed_on_unreadable_event_data(env):
 def test_document_tests_come_from_text_conftests_and_imported_helpers(tmp_path):
     files = {
         "tests/meta/test_anything.py": "x = 1\n",
+        "tests/meta/test_install_plain.py": "x = 1\n",
+        "tests/meta/test_install_guide.py": "import chain_testkit\n",
+        "tests/meta/test_install_readme.py": "name = 'README.md'\n",
         "tests/core/test_plain.py": "x = 1\n",
         "tests/core/test_reads_readme.py": "PATH = 'README.md'\n",
         "tests/core/test_changes.py": "ROOT / 'changes/'\n",
@@ -229,14 +232,18 @@ def test_document_tests_come_from_text_conftests_and_imported_helpers(tmp_path):
         "integration/test_suffix_md.py",
         "tests/core/test_changes.py", "tests/core/test_reads_readme.py",
         "tests/core/test_via_chain.py", "tests/core/test_via_helper.py",
-        "tests/meta/test_anything.py",
+        "tests/meta/test_anything.py", "tests/meta/test_install_guide.py", "tests/meta/test_install_readme.py",
         "tests/release/sub/test_deeper.py", "tests/release/test_under_conftest.py"]
 
 
-def test_the_document_test_selection_of_this_repository_is_small_and_includes_meta():
+def test_docs_keep_meta_and_installation_guides_without_running_the_installer_matrix():
     files = scope.doc_test_files(ROOT, groups.LANES["linux"])
     meta = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "tests/meta").rglob("test_*.py"))
-    assert set(meta) <= set(files)
+    assert {name for name in meta if not name.startswith("tests/meta/test_install_")} <= set(files)
+    assert "tests/meta/test_installation_docs.py" in files
+    assert "tests/meta/test_install_local.py" in files  # names a guide
+    assert "tests/meta/test_install_config_matrix.py" not in files
+    assert not any(name.startswith("tests/meta/test_install_sh") for name in files)
     # a docs-only run must stay far smaller than the suite
     everything = [path for path in (ROOT / "tests").rglob("test_*.py")]
     assert len(files) < len(everything) / 4
@@ -387,6 +394,14 @@ def test_label_events_never_start_ci_and_full_ci_is_dispatched():
 
 # ---------- the fixed matrix ----------
 
+
+def test_only_ordinary_prs_leave_portable_macos_checks_to_linux():
+    jobs = _jobs()
+    assert _field(jobs["pytest-linux"], "MCS_CI_TEST_SCOPE", indent=6) == "${{ needs.scope.outputs.mode }}"
+    assert _field(jobs["pytest-macos"], "MCS_CI_TEST_SCOPE", indent=6) == (
+        "${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, "
+        "'full-ci') && 'macos-pr' || 'full' }}")
+
 def _ci_local_body(job):
     return RUNNER.read_text().split(f"job_{job.replace('-', '_')}() {{\n", 1)[1].split("\n}\n", 1)[0]
 
@@ -465,6 +480,10 @@ def test_perf_tests_are_collected_in_a_full_run_and_deselected_on_request():
     everything, perf, rest = collect(), collect("-m", "perf"), collect("-m", "not perf")
     assert perf and rest and perf | rest == everything and not perf & rest
     assert all("test_perf_" in nodeid for nodeid in perf)
+    cross = "tests/views/test_perf_cross_patient.py::"
+    assert cross + "test_patient_list_bounds_query_count_and_vm_work" in rest
+    assert cross + "test_followups_first_page_read_scales_with_the_page_not_the_patient_count" in rest
+    assert cross + "test_patient_list_read_scales_without_superlinear_growth" in perf
 
 
 def test_perf_is_deselected_from_the_shard_pool_on_every_event():

@@ -5,6 +5,7 @@ import access_log
 import pytest
 from adapters.common import dispatch as command_dispatch
 from adapters.common.mcs_api import deny, ok
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 IDENTITY = {"transport": "slack", "user_id": "U1", "chat_id": "C1", "scope_id": "T1",
             "profile": None, "message_id": None}

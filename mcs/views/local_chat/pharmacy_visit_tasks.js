@@ -128,7 +128,7 @@ function visitTaskEditor(visit, read, reload) {
   for (const option of collection.querySelectorAll("option")) {
     if (hold && ["collected", "waiting"].includes(option.value) && option.value !== data.collection) option.disabled = true;
   }
-  const paid = select("claim")?.querySelector('option[value="submitted"]');
+  const claim = select("claim"), paid = claim?.querySelector('option[value="submitted"]');
   if (paid && data.claim !== "submitted") paid.disabled = hold || visit.status !== "done";
   collection.onchange = () => payment.show(collection.value !== "none", separate);
   collection.onchange();
@@ -136,7 +136,12 @@ function visitTaskEditor(visit, read, reload) {
   if (hold) actions.controls.append(el("p", careHoldReason(data.billing) +
     "のため、保険請求と自己負担金の回収を保留しています。" +
     (separate ? "対象日を変更する場合は、先に日付を保存してください。" : ""), "visit-caution"));
-  actions.controls.append(grid, payment.box, el("p", "実際の入金や請求を確認してから記録してください。ここで決済や請求の送信は行いません。", "hc-quiet"),
+  let claimHint = null;
+  if (claim && data.claim !== "submitted" && !hold && visit.status !== "done") {
+    claimHint = el("p", "請求済みにするには、先に訪問を実施済みにしてください。", "hc-quiet", {id: claim.id + "-hint"});
+    claim.setAttribute("aria-describedby", claimHint.id);
+  }
+  actions.controls.append(grid, ...(claimHint ? [claimHint] : []), payment.box, el("p", "実際の入金や請求を確認してから記録してください。ここで決済や請求の送信は行いません。", "hc-quiet"),
     el("button", "変更を確認", "button button-primary", {type: "submit"}));
   form.append(actions.box);
   const reset = guardForm(form, "訪問時の用件・集金");
@@ -172,7 +177,7 @@ function visitTaskControl(visit, reload) {
   let loaded = false;
   box.ontoggle = async () => {
     if (!box.open || loaded) return;
-    const actor = hc.actor, view = hc.view, current = () => box.isConnected && actor === hc.actor && view === hc.view && !closingSession;
+    const actor = hc.actor, view = hc.view, current = () => box.isConnected && sameReader(actor) && view === hc.view && !closingSession;
     loaded = true;
     content.replaceChildren(el("p", "用件を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
@@ -269,7 +274,7 @@ function outstandingVisitTasks(date) {
   const load = async () => {
     const generation = ++turn, actor = hc.actor, view = hc.view, scope = hc.scope;
     const current = () => generation === turn && box.isConnected && box.open && !closingSession &&
-      scope === hc.scope && view === hc.view && actor === hc.actor;
+      scope === hc.scope && view === hc.view && sameReader(actor);
     results.replaceChildren();
     if (!current()) return;
     const params = scopeParams({through: date, staff, task: task.value, method: task.value === "collection" ? method.value : ""});

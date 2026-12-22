@@ -143,9 +143,18 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
 
 更新時は[更新ガイド](../guides/UPGRADE_AGENT.md)に従う。以前の復旧監視が構成されている環境では、設定を移す前に同ガイドの §3-A で監視を停止する。
 
-- **検出**: 日次 `mcs_update` cron が `git ls-remote --tags` で semver
-  最大 tag を検出 → release notes を GitHub API で取得 → sanitize して
-  `update_notice` outbox → `notify_system_target` へ（tag 単位 dedup）
+- **検出**: 日次 `mcs_update` cron が `git ls-remote --tags` の tag を新しい順に
+  GitHub API へ問い合わせ、公開済みの Release がある最初の版を選ぶ。tag だけの版と
+  下書きは除き、先行版は `update.include_prerelease` のときだけ含める。GitHub に
+  確認できない日は知らせず、次の確認で調べ直す。origin が github.com 以外の
+  導入先では公開を確認できないため、知らせない。端末の `mcs update` も同じ判定で
+  最新版を選び、確認できなければ `--to` の指定を求める
+  → 更新先 commit の `CHANGELOG.md` から、飛ばす版を含む版ごとの要約・更新前の確認・
+  新機能・不具合修正・更新時の注意を取り出す
+  → `update_notice` outbox → `notify_system_target` へ（tag 単位 dedup）
+- **画面向けの書出し**: 検出の結果と `plan()` の判定を `data/update_offer.json` に
+  書く。読む側は git も通信も使わず、3日より古い・形式が違う・現在の commit と
+  合わない内容を使わない。`update.mode=off` では削除する
 - **適用**（stages ジャーナル駆動 — local_checks→remote_verify→
   fetch→tag_checks→backup→lock→applying→quiesce→merge→
   post_merge(services→restart→postcheck→applied)→gateway_restart→done
@@ -159,11 +168,19 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   `preupdate-*` backup+manifest 退避 → update.lock→run.lock（両保持・
   lock 下で clean+state+base_sha 再検証）→ `applying` 記録 →
   **quiesce**（`update_in_progress.marker`→drainer bootout+停止検証+
-  stray sweep）→ `merge --ff-only` → **post-merge は新コードの
+  stray sweep→ケアボード停止）→ 在宅台帳のコピー → `merge --ff-only` → **post-merge は新コードの
   subprocess で実行**（services reconcile・drainer 再起動+稼働版確認・
   事後チェック・`applied` 記録・通知）→ gateway restart は
   fire-and-forget（自己待機回避）
-- **モード**: `update.mode` = `off|notify|auto`。notify の承認は
+- **モード**: `update.mode` = `off|notify`（未設定と保存済みの `auto` は notify、`update` がブロックでなければ off。#1312）。承認できるのは
+  画面とチャットでは `update.developers` の登録者だけで、受付時と実行直前（run.lock の取得後）に照合する（#1306）。
+  `ops.restore_approve` の受付票には承認元（`origin`）を記録する。旧版の受付票でこの項目がない場合は、
+  `actor` の接頭辞で画面・チャットと端末を区別する。承認元と承認者が矛盾する受付票は使わない。
+  本体と独立復旧ツールは、コピーの前と DB の置換直前に開発者（`developer`）の登録を照合する。
+  登録日時（`registered_at`）が受付時刻（`processed_at`）より後なら承認を使わない。
+  登録を解除する前に受付が済んだ承認は、再登録後も使えない。職員と結び付けた登録は本体だけが照合する。
+  設定や在宅台帳が読めず登録を確認できないときは、承認を残し、置換を保留する。端末の承認（`terminal`）には登録を求めない。
+  DB を置き換えた後の照合を再開するときは再承認を求めない。更新の承認は
   `ops.update_apply` — **receipt commit が承認確定の境界**（receipt
   駆動キュー、`command_id` 単位の実行管理、`{tag,target_sha,base_sha}`
   ピン・`human_confirmed`/`actor`/`reason` 必須・projectless）。
@@ -171,10 +188,54 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   `mcs_requests.validate()` は `update_apply`/`update_rollback` の
   preview/confirm・検証済みコマンドに対応済み。任意の `cmd` や
   人承認情報のない要求を受理するものではない。
-  auto は猶予付き（検出→翌日 check で apply）を既定案とする
+- **ケアボードからの承認**（#1309）: `ops.update_schedule` と `ops.update_cancel`。`ops.update_apply` に
+  時刻を足さないのは、旧版が未知の項目を無視し、ロールバック後に予約をすぐ実行するため。
+  未知の命令なら旧版は何もしない。承認は `{tag,target_sha,base_sha,start,not_before,not_after}` を
+  確認画面を作るときに固定する。`start=now` はその時点から1時間、`start=morning` は次の5:00〜7:00（JST）だけ実行対象になる。
+  morning は毎朝5:10の確認が拾う。取消しの受付は run.lock 下で行われ、更新は run.lock を取った後に
+  取消しと期限をもう一度読むため、その後に取消しが成立することはない。期限切れ・取消し・開始前の拒否は
+  `executed` に記録し、`run_lock_timeout` や origin への接続失敗でも承認を持ち越さない。
+  未完了の承認があるときは次の予約を受け付けない。
+  ロールバックが完了すると、それより前に受け付けた更新の承認は、どの経路で戻しても `vetoed` で終わる
+  （端末の `rollback()` は承認記録を残さないため、`attempts` の `rolled_back`・`returned_at` の時刻で判定する）。
+  依頼を取り込むときに設定を読めなければ、受付票は作らない。依頼を残して後続を処理し、次の取込みで開発者の登録を確かめ直す。
+  職員と結び付けた登録は、在宅台帳を読めない間、新たな承認には使えない。
+  受付済みの承認の一覧を読むときに、`config.json` や提供元の設定、職員の台帳を読めず承認者の登録を確かめられなければ、承認は保留する。
+  実行直前に登録を確かめられない場合は `developer_unverified`、`update.mode` が `off` なら `update_disabled` で止める。
+  どちらの場合もケアボードの承認はそこで終わり、チャットの承認は次の確認まで残る。`off` でも取消しは受け付ける。
+  更新・ロールバックの開始前に、提供元設定の保存が終わっていない、または読取り中に設定が変わったと分かった場合も、
+  チャットの承認を残す。設定ファイルの欠損だけでは保存中と判断しない。設定の移行を始めた後の失敗や、
+  巻戻し先が現在の設定に対応していない場合は、この扱いの対象外とする。
+- **ケアボードからのロールバック**（#1310）: `ops.update_undo`。`ops.update_rollback` と分けるのは、
+  残った承認を旧版が実行して2つ前の版へ戻るのを防ぐため。項目は `ops.update_schedule` と同じで、
+  `base_sha` は使用中の版、`target_sha` は `applied` の最後の `prev_sha`、`start` は `now` だけ。
+  受付時と run.lock 取得後の両方で固定値を照合し、最後に完了した操作がロールバックなら受け付けない。
+  更新もロールバックも、update.lock を取り直した後に `executed` を読み直し、処理済みの承認を再実行しない。
+  原本DBの復元で書き込みを止めている間は、端末を含むどの経路でも、新しい更新やロールバックを始めない。
+  `schema_bump` のある更新は対象外（損失報告と `ops.restore_approve` が要るため）。戻せるかどうかは
+  `rollback()` と同じ検査で調べ、更新完了時と毎朝の確認で `data/update_undo.json` に書く。復旧ツールの一致だけは、入れ直した結果がすぐ反映されるよう画面を読むたびに調べる。画面は
+  ジャーナルと HEAD が一致するときだけ使う。どの経路の `rollback()` でも、停止を始める前に
+  保存済みの `update.mode=auto` を `notify` に書き換える。書き換えられなければ戻さない
+- **在宅台帳の退避と復元**（#1311）: quiesce は最後に `ai.mcs.local-chat` を止める。その後、merge の前に
+  `homecare-preupdate-*.db` を作って `applying.homecare_backup` に path・SHA-256・移行番号を記録し、`applied` に
+  引き継ぐ。ケアボードの起動は `applied` の記録後で、それまで `MCS_UPDATE_HOLDS_CARE_BOARD` が services 段階の
+  起動も止める。原本DBの復元承認待ちなどで収集を保留する場合も、ケアボードは起動する。
+  コピーの記録を持たない旧版の更新処理から移るときは、post-merge が停止とコピーを行う。
+  `rollback()` は戻り先が今の台帳を開けないときだけコピーを使い、失われる操作の件数を示して了承
+  （`--accept-homecare-loss` か `ops.update_undo` の `homecare_loss=true`）を求める。了承がない・コピーが使えないときは
+  停止の前に拒否する。復元は `reset --hard` の直前に行い、置き換える台帳は `homecare-rollback-*.db` に残して
+  `applying.homecare_set_aside` に記録する。旧版が checkout されている間は、台帳も必ず旧版の形式になる。
+  HEAD が新版のまま終わったときは、その場の処理か次の復旧（独立復旧ツールを含む）が別名の台帳を戻す。
+  使用済みかどうかは、台帳の最後の操作記録（`audit_events`）が復元したコピーと同じかで決める（起動時の移行だけなら未使用）。
+  未使用なら、更新後の操作が0件でも別名の台帳を戻す（端末の承認や開発者のセッションは操作記録に残らないため）。
+  使用済みなら置き換えずに場所を知らせる。戻しが済むまで、ケアボードは起動時に自分で止まり、launchd が30秒ごとに起動し直す。
+  端末から標準の台帳を指定した起動も拒否する。別の場所へ復元したコピーは開ける。
+  了承は、戻し始めるまでに入力した分をすべて含む。台帳を戻すのは、失われる操作が、ケアボードを止めた直後に数え直した件数（`homecare_loss`。人の了承がなければ0）以下のときだけ。
+  台帳を戻すロールバックは、導入済みの独立復旧ツールが配布版と違うと `recovery_tool_outdated` で停止前に拒否する。
+  自動巻戻しと中断復旧では、台帳を戻せないことを理由にプログラムの復旧を止めない
 - **スキーマ互換**: 候補の `SCHEMA_VERSION` > 現行 DB の
-  `user_version` なら auto は中止（旧コードが migrated DB を拒否する
-  ため code-only rollback 不能）。notify は DB 復元の消失を明示して承認待ち
+  `user_version` なら、旧コードが migrated DB を拒否するため
+  code-only rollback はできない。DB 復元で失われる内容を明示し、人の承認を待つ（保存済みの `auto` も通知だけ）
 - **ロールバック**: 失敗/不合格/`unverifiable`（検証不能）→
   `reset --hard prev_sha`（両ロック・処理停止下で追跡済みファイルを復旧し、未追跡ファイルは追加削除しない）→
   （schema_bump 時のみ）損失報告と対象backupに束縛した `ops.restore_approve` の人承認後に `preupdate-*` DB 復元 → manifest スナップ
@@ -197,6 +258,8 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
 |---|---|---|---|
 | ledger.db（日次） | `daily_backup`: sqlite `.backup`→tmp→`valid_mcs_db` 検証→atomic rename | 3件（`BACKUP_KEEP`） | ✅ |
 | homecare.db（日次、ファイルがあれば） | 専用DBを検証して `homecare-YYYYMMDD.db` を保存 | 3件 | ✅ |
+| homecare.db（更新前） | 常駐のケアボードと抽出処理を止めてから `homecare-preupdate-<ts>.db` に保存。path・SHA-256・移行番号を `applying`→`applied` に記録 | 新しい3件＋直前の更新が参照する1件 | ✅ |
+| homecare.db（巻戻しで置き換える直前） | `homecare-rollback-<ts>.db` に検証して保存 | 自動削除なし | ✅ |
 | ledger.db（暗号化 offsite） | `mcs_backup.py offsite`: 静的日次 DB→gzip→固定 OS OpenSSL→encrypt-then-MAC→復号検証→公開・SHA照合 | 承認済み `max_snapshots` の容量上限。自動 prune なし | 有効化には保存先と定期実行の明示指定が必要（[ガイド](../guides/BACKUP.md#9-定期登録の実装と実機での確認)） |
 | ledger.db（更新前） | `preupdate-<ts>.db` 同パターン・別 prefix で日次ローテーションと分離 | **参照ベース**（actionable rollback 点が参照する限り保持） | ✅ |
 | snapshot | `publish_snapshot`: backup→tmp→DELETE journal→verify→atomic rename。plugin/CCO の読取専用コピー | 単一 latest | ✅ |
@@ -236,7 +299,7 @@ grace をこの仕様から補わない。`status` は私有ローカル記録�
 | 提供元設定を `config.json` に集約した後の巻戻し | 巻戻し先が集約形式を読めると確認できない（`provider_rollback_target_unverified`） | コードの切替前に停止する。設定と更新記録を保持し、集約形式に対応した版の `mcs_update.py recover` で状態を確認する。[更新ガイド §3-A](../guides/UPGRADE_AGENT.md#3-a-提供元設定の保存形式が変わるときの復旧監視)に従う | 人手 |
 | DB 破損 | `valid_mcs_db` 失敗 | backups/ から人が復元（原本上書き禁止・別配置で検証後） | 人手のみ |
 | 端末喪失・暗号化 offsite からの回復 | 独立 SHA receipt・MAC・schema/件数・鮮度の検証 | 外部 escrow 鍵を明示 FD で入力→`drill`→`restore`。新規私有配置限定、DBより先に `awaiting_consent` を保持 | 人手。配置後も稼働再開しない |
-| schema_bump 更新 | 事前互換判定 | auto 中止。notify 承認時のみ適用し、rollback は DB 復元（消失を明示） | 人手 |
+| schema_bump 更新 | 事前互換判定 | 人の承認後だけ適用する（保存済みの `auto` も通知だけ）。rollback は DB 復元（消失を明示し、別の承認が要る） | 人手 |
 | updater 自身の破損 | watchdog 定期検出（launchd `org.mcs.recovery`）/ repo import probe 失敗 | `~/.mcs-recovery/mcs_recover.py` が git 復旧+manifest snapshot reconcile+旧コード services を実行 | ✅ |
 | quiesce 中 crash | `applying` 残存（停止操作前に記録済み） | recover が判定表で復帰 — drainer 恒久停止を防ぐ | ✅ |
 
@@ -285,6 +348,7 @@ grace をこの仕様から補わない。`status` は私有ローカル記録�
 | `data/mcs.log` | 共通ログhelperが実行ログの記録とローテーションを管理。`run.log`・`extract_drain*.log`・`semantic_drain.log`等の旧名は移行元として扱う |
 | `health.json` | 機械可読な健全状態（外部監視・警報判定の正本） |
 | `update_state.json` | 更新機構の状態・試行履歴・rollback 情報 |
+| `update_offer.json` | 毎朝の確認で見つけた新しい版の変更点と、この導入先への影響（画面表示用） |
 
 患者情報の本文・有効な通知カードにSlackを使う場合、運用通知は各送り先との分離を確認できる
 明示先だけへ送る。いずれかの送り先との分離を確認できなければ運用通知を保留する。
@@ -305,7 +369,7 @@ manifest reconcile・中断復旧の git 復旧部分（`mcs_recover.py`）。
 **人承認が必須**: MCS への一切の書込み（既読化は snapshot 検証を
 通る定期経路のみ）、要求の作成/更新（`--confirm-human`+receipt）、
 ops コマンド経由の apply/rollback 指示、破壊的 DB 復元
-（schema_bump 更新の rollback 含む）、`update.mode` の auto 化、
+（schema_bump 更新の rollback 含む）、
 分類不能な repo 状態への介入。
 
 **自動化しない**: GitHub への push/tag・リリース作成、hermes-agent

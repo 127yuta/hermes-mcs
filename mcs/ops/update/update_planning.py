@@ -37,7 +37,6 @@ from update_lifecycle_context import (
     _awaiting_consent_marker,
     _bounded_timeout,
     _service_paths,
-    _update_mode,
 )
 from update_preflight import (
     _candidate_args_valid,
@@ -99,13 +98,20 @@ def planned_restarts(tag: str, cfg: dict) -> list[str]:
     return restarts
 
 
-def upgrade_notes(tag: str, cur_tag: str | None) -> list[dict]:
-    """Read the target changelog and return upgrade notes for skipped versions."""
+def release_notes(tag: str, cur_tag: str | None) -> list[dict]:
+    """Read the target changelog and return what changed in every skipped version."""
     try:
         text = _git_out(["show", f"{tag}:CHANGELOG.md"])
     except UpdateError:
         return []
-    return update_policy.parse_upgrade_notes(text, tag, cur_tag)
+    return update_policy.parse_release_notes(text, tag, cur_tag)
+
+
+def upgrade_notes(tag: str, cur_tag: str | None) -> list[dict]:
+    """The skipped versions' operator steps alone, for the terminal plan."""
+    return [{"version": item["version"],
+             "notes": item["notes"] + ("\n…（続きは変更履歴の全文で確認してください）" if "notes" in item["cut"] else "")}
+            for item in release_notes(tag, cur_tag) if item["notes"]]
 
 
 def _candidate_commit(sha: str) -> str:
@@ -165,7 +171,7 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
         restore_pending=bool(_awaiting_consent_marker()),
         legacy_source=_git(["cat-file", "-e", "HEAD:mcs/ops/mcs_update.py"]).returncode != 0,
         standalone=mcs_runtime.standalone(cfg),
-        automatic=_update_mode(cfg) == "auto", noop=cur_sha == target_sha,
+        noop=cur_sha == target_sha,
         entry_context=("installed_standalone" if installed else
                        "target_standalone" if os.environ.get("MCS_UPDATE_TARGET_STANDALONE") == "1"
                        else "external"))

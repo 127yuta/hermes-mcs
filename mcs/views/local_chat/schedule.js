@@ -312,7 +312,8 @@ function roundFailure(error, names) {
   if (error.code === "invalid_fields" && error.fields.includes("staff_id")) return "担当を決めてから実施済みにしてください。「巡回を編集」で担当を選べます。";
   const who = (error.fields || []).filter(name => name.startsWith("patient:")).map(name => names.get(Number(name.slice(8))) || "台帳にない患者");
   const issue = Object.keys(ROUND_ISSUES).find(key => error.fields?.includes(key));
-  const message = ROUND_ISSUES[issue] || (error.code === "invalid_fields" && error.fields.includes("round_id") ? ROUND_MISMATCH : error.message);
+  const mistimed = error.code === "invalid_fields" && error.fields.some(name => name.startsWith("actual_"));
+  const message = ROUND_ISSUES[issue] || (mistimed ? "実際の時刻を確かめてください。どの訪問も実施済みにしていません。" : "") || (error.code === "invalid_fields" && error.fields.includes("round_id") ? ROUND_MISMATCH : error.message);
   return who.length ? `${message}（${who.join("、")}）` : message;
 }
 // What a round write left for a person to check: absent residents left out or included, other visits that day, staff events.
@@ -330,6 +331,64 @@ function roundNotes(data) {
   if (events.length) notes.push(`担当には${events.map(row => `「${row.title}」（${row.label}）`).join("・")}があるため、時間を確かめてください。`);
   return notes.join("");
 }
+// Actual times typed for a round's completion, per operator. The review closes before the write is answered and a
+// refusal can redraw the whole day, so they are kept here until the round is saved or no longer planned.
+const roundActualDrafts = new Map();
+const roundActualKey = round => `${hc.actor}:${round.round_id}`;
+function keepRoundActuals(round, times, key = roundActualKey(round)) {
+  const draft = roundActualDrafts.get(key) || new Map();
+  draft.clear();
+  for (const [visitId, held] of times) draft.set(visitId, held);
+  if (draft.size) roundActualDrafts.set(key, draft);
+  else roundActualDrafts.delete(key);
+  trackPageDraft(draft, draft.size > 0, `${roundPlace(round)}の巡回の実際の時刻`);
+}
+// One resident's optional actual times, folded so that a long round stays a short list on a phone.
+function roundActualEntry(visit, name, held) {
+  const group = visitActualGroup(VISIT_ACTUAL_SPEC.map(item => {
+    const wrap = field(item, held?.values[item[0]], "round-actual"), partial = held?.partial.find(input => input.name === item[0]);
+    if (partial) {
+      // No script can read or set a half-typed time: only the control itself carries it into the next review.
+      const fresh = wrap.querySelector(`[name="${item[0]}"]`);
+      partial.id = fresh.id; partial.setAttribute("aria-labelledby", fresh.getAttribute("aria-labelledby"));
+      for (const mark of ["aria-invalid", "aria-describedby"]) partial.removeAttribute(mark);
+      fresh.before(partial); fresh.remove();
+    }
+    return wrap;
+  }));
+  group.setAttribute("aria-label", `${name}の実際の時刻`);
+  const summary = el("summary"), node = el("details", null, "round-actual", summary, group);
+  const read = () => {
+    const values = visitActualRead(group), problems = visitActualProblems(values, group), partial = [];
+    for (const [key] of VISIT_ACTUAL_SPEC) {
+      const input = group.querySelector(`[name="${key}"]`);
+      if (input.validity?.badInput) partial.push(input);
+      input.setCustomValidity?.(problems.includes(key) ? `${name}：${visitActualIssue(key, values, input)}` : "");
+    }
+    summary.textContent = problems.length ? "実際の時刻を確かめてください" : visitActualText(values) || "実際の時刻を入れる（任意）";
+    return {visit_id: visit.visit_id, values, partial, problems};
+  };
+  read();
+  return {node, group, read};
+}
+function roundActualEditor(round, planned, named) {
+  const held = roundActualDrafts.get(roundActualKey(round));
+  const entries = new Map(planned.map(visit => [visit.visit_id, roundActualEntry(visit, named(visit), held?.get(visit.visit_id))]));
+  const read = () => [...entries.values()].map(entry => entry.read());
+  const keep = () => keepRoundActuals(round, read()
+    .filter(({values, partial}) => partial.length || Object.values(values).some(Boolean))
+    .map(({visit_id, values, partial}) => [visit_id, {values, partial}]));
+  // A half-typed time may raise no input event, so leaving the field checks it as well.
+  for (const {group} of entries.values()) for (const type of ["input", "change", "focusout"]) group.addEventListener(type, keep);
+  return {
+    node: visit => entries.get(visit.visit_id).node,
+    collect: () => {
+      const rows = read();
+      if (rows.some(({problems}) => problems.length)) return null;
+      return rows.filter(({values}) => values.actual_start_time).map(({visit_id, values}) => ({visit_id, ...values}));
+    },
+  };
+}
 const roundPlace = round => [round.facility_name, round.unit_name].filter(Boolean).join(" / ");
 function roundDecision(round, op, values, candidate) {
   const planned = round.visits.filter(v => v.status === "planned");
@@ -346,16 +405,19 @@ function roundDecision(round, op, values, candidate) {
   details.push(["予定の訪問", `${planned.length}件`]);
   if (untouched) details.push(["変更対象外", `実施済み・中止 ${untouched}件`]);
   const controls = [];
+  let actuals = null;
   const absent = planned.filter(visit => visit.absence_kind).length;
   if (absent) controls.push(el("p", `対象のうち${absent}名に不在の記録があります。一覧で状況を確認してください。`, "round-alert"));
   if (planned.length) {
     const list = el("ol", null, "round-confirm"), named = sameNameLabels(round.visits, visit => visit.patient_name);
+    if (complete) actuals = roundActualEditor(round, planned, named);
     for (const visit of planned) {
       const entry = el("li", null, null, el("strong", named(visit)),
         el("span", roundMemberLabel(visit)));
       const difference = roundVisitDifferences(round, visit);
       if (difference) entry.append(el("span", difference, "visit-caution"));
       if (visit.absence_kind) entry.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
+      if (actuals) entry.append(actuals.node(visit));
       list.append(entry);
     }
     controls.push(list);
@@ -363,8 +425,8 @@ function roundDecision(round, op, values, candidate) {
   const title = edit ? "巡回の変更を保存しますか" : complete ? "巡回を実施済みにしますか" : "巡回を取り消しますか";
   const accept = edit ? "変更を保存" : complete ? "実施済みにする" : "巡回を取り消す";
   const description = edit ? "予定のままの訪問も、変更後の時刻と担当にそろえます。" :
-    complete ? "実施した訪問だけが対象になっていることを確認してください。" : "巡回と、予定のままの訪問を中止にします。";
-  return {title, fields: details, description, accept, controls};
+    complete ? "実施した訪問だけが対象になっていることを確認してください。実際の時刻は、空欄のままでも実施済みにできます。" : "巡回と、予定のままの訪問を中止にします。";
+  return {title, fields: details, description, accept, controls, collect: actuals?.collect};
 }
 function roundCard(round) {
   const box = el("article", null, `visit-card visit-${round.status} round-card`);
@@ -398,7 +460,7 @@ function roundCard(round) {
     rows.append(item);
   }
   box.append(el("span", round.start_time || "時刻未定", round.start_time ? "visit-time" : "visit-time visit-time-none"), head, rows);
-  if (round.status !== "planned") return box;
+  if (round.status !== "planned") {keepRoundActuals(round, []); return box;}
   // A partially visible round is read-only: batch operations confirm every visit, including the hidden ones.
   if (round.partial) {
     box.append(el("p", "閲覧範囲外の訪問を含むため、この巡回の一括操作はできません。操作には事業所全体の起動が必要です。", "hc-quiet"));
@@ -412,11 +474,19 @@ function roundCard(round) {
     if (op === "round.add") body.expected_candidates = candidates;
     const saved = {"round.complete": "巡回を実施済みにしました。", "round.cancel": "巡回を取り消しました。",
       "round.update": "巡回を変更しました。", "round.add": "巡回に追加しました。"}[op];
-    return actions.submit({op, body, review: roundDecision(round, op, values, candidate), saved,
+    // The operator can change before the answer; only the sender's times are cleared.
+    const completing = op === "round.complete", sentKey = roundActualKey(round);
+    return actions.submit({op, review: roundDecision(round, op, values, candidate), saved,
+      body: completing ? times => times.length ? {...body, actuals: times} : body : body,
+      clearPageDraft: completing ? () => keepRoundActuals(round, [], sentKey) : null,
       warning: roundNotes, failure: error => roundFailure(error, names)});
   };
   const complete = el("button", "巡回を実施済みにする", "button", {type: "button", "aria-haspopup": "dialog"});
-  complete.onclick = () => send("round.complete");
+  const kept = el("p", "入力した実際の時刻が残っています。「巡回を実施済みにする」を押すと、続きから入力できます。", "hc-quiet actor-restricted");
+  const showKept = () => {kept.hidden = !roundActualDrafts.has(roundActualKey(round));};
+  showKept();
+  kept.refreshActor = showKept;
+  complete.onclick = async () => {await send("round.complete"); showKept();};
   for (const [issue, message] of Object.entries(ROUND_ISSUES)) {
     if (round.visits.some(v => v[issue] && (issue === "duplicate_patient" || v.status === "planned"))) {
       complete.disabled = true;
@@ -452,7 +522,7 @@ function roundCard(round) {
     return result;
   };
   edit.append(el("summary", "巡回を編集（担当・時刻・メモ）"), form, el("p", "予定のままの入居者の訪問も、同じ担当と時刻に変わります。", "hc-quiet"));
-  actions.controls.append(el("div", null, "schedule-buttons", complete, cancel), edit, roundAdder(round, send));
+  actions.controls.append(el("div", null, "schedule-buttons", complete, cancel), kept, edit, roundAdder(round, send));
   box.append(actions.box);
   return box;
 }

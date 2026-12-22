@@ -64,44 +64,39 @@ def test_v3_control_root_resolution(control_root):
     assert update_cli._v3_state_root() == str(control_root)
 
 
-def test_v3_missing_dir_is_unmigrated_not_blocked(control_root):
+def test_v3_missing_dir_is_unmigrated(control_root):
     assert not control_root.exists()
-    assert update_cli._v3_auto_blocked() is False
     dto = update_cli._v3_status_dto()
     assert dto['state'] == 'uninitialized'
 
 
-def test_v3_empty_store_does_not_block_legacy_auto(control_root):
+def test_v3_empty_store_is_uninitialized(control_root):
     with Store(control_root, create=True):
         pass
-    # release-owner.json不在=未移行 → legacy autoは従来どおり
-    assert update_cli._v3_auto_blocked() is False
+    # release-owner.json不在=未移行
     assert update_cli._v3_status_dto()['state'] == 'uninitialized'
 
 
-def test_v3_owner_state_blocks_legacy_auto(control_root):
+def test_v3_owner_state_is_reported(control_root):
     with Store(control_root, create=True) as store:
         store.write(state.OWNER_NAME, _owner_value(store))
-    assert update_cli._v3_auto_blocked() is True
     dto = update_cli._v3_status_dto()
     assert dto['state'] == 'idle'
     assert dto['phase'] is None
 
 
-def test_v3_unreadable_owner_blocks_legacy_auto(control_root):
+def test_v3_unreadable_owner_is_reported(control_root):
     with Store(control_root, create=True) as store:
         store.write(state.OWNER_NAME, {'bogus': True})
-    # parse不能=読取不能 → fail-closedで抑止、DTOはunreadable
-    assert update_cli._v3_auto_blocked() is True
+    # parse不能=読取不能 → DTOはunreadable
     assert update_cli._v3_status_dto()['state'] == 'unreadable'
 
 
-def test_v3_store_open_failure_blocks_legacy_auto(control_root):
+def test_v3_store_open_failure_is_unreadable(control_root):
     control_root.mkdir(mode=0o700)
-    # dirはあるがStoreのprivate-root検査(0700以外等)で開けない → 抑止
+    # dirはあるがStoreのprivate-root検査(0700以外等)で開けない
     import os
     os.chmod(control_root, 0o755)
-    assert update_cli._v3_auto_blocked() is True
     assert update_cli._v3_status_dto()['state'] == 'unreadable'
 
 
@@ -113,7 +108,6 @@ def test_v3_ignores_sdc_state_root(control_root, tmp_path, monkeypatch):
     monkeypatch.setattr(update_cli.mcs_util, 'load_config',
                         lambda: {'sdc': {'state_root': str(decoy)}})
     # control root未作成 → decoyがあっても未移行扱い(fail-closed方向でない)
-    assert update_cli._v3_auto_blocked() is False
     assert update_cli._v3_status_dto()['state'] == 'uninitialized'
 
 

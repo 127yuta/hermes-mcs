@@ -15,9 +15,16 @@ _PROOF = (*DATES, "care_level")
 _FILE_FIELDS = ("certificate_id", "share_card_id")
 
 
+class _History(list):
+    """One patient's reviews, newest first, with the registered medical insurance periods the day check needs."""
+    def __init__(self):
+        super().__init__()
+        self.medical = []
+
+
 def histories(db, patients):
     """Read only the supplied patients in one snapshot. Do not return file metadata on day cards."""
-    result = defaultdict(list)
+    result = defaultdict(_History)
     if not patients:
         return result
     marks, args = store.in_values(patients)
@@ -32,6 +39,9 @@ def histories(db, patients):
         f"WHERE r.patient_id IN ({marks}) ORDER BY r.review_id DESC", args)
     for row in rows:
         result[row["patient_id"]].append(dict(row))
+    for row in db.execute("SELECT patient_id,started_on,ended_on FROM pharmacy_patient_coverages "
+                          f"WHERE kind='medical' AND patient_id IN ({marks})", args):
+        result[row["patient_id"]].medical.append((row["started_on"], row["ended_on"]))
     return result
 
 
@@ -39,14 +49,23 @@ def _decision(rows):
     return next((r for r in rows if r["state"] != "archive"), None)
 
 
-def _proof_problem(row, history, day):
-    # Backfilled applications can be out of date order. The proof must have been
+def _over(row, day):
+    return any(row[key] and row[key] < day for key in ("ended_on", "current_end", "cert_valid_until"))
+
+
+def _open_hold(history, day, proofs):
+    # Backfilled applications can be out of date order. A proof must have been
     # recorded after, and checked on or after, every hold applicable to this day.
+    # A card that was over before the application says nothing about its result.
     for hold in history:
-        if hold["state"] not in PENDING or hold["reviewed_on"] > day:
-            continue
-        if hold["review_id"] > row["review_id"] or hold["reviewed_on"] > row["reviewed_on"]:
+        if hold["state"] in PENDING and hold["reviewed_on"] <= day and not any(
+                proof["review_id"] > hold["review_id"] and proof["reviewed_on"] >= hold["reviewed_on"]
+                and not _over(proof, hold["reviewed_on"]) for proof in proofs):
             return hold["state"]
+    return None
+
+
+def _proof_change(row):
     if row["certificate_withdrawn"] is not None or row["share_withdrawn"] is not None:
         return "document_withdrawn"
     if (row["current_kind"] != "care" or row["current_start"] != row["started_on"]
@@ -60,19 +79,24 @@ def _day_problem(rows, day):
 
     Closing an open period can shorten a proof. An edit to its certified facts or a
     withdrawal requires rechecking that period, never falling back to a superseded card.
+    A day now registered under medical insurance needs no care card, whatever a card said before
+    its period was corrected. An application or change dated on or before it stays open until a
+    later check answers it.
     """
-    seen = set()
-    reason = "outside_period"
+    latest = {}
     for row in rows:
-        if row["state"] != "verified" or row["coverage_id"] in seen:
-            continue
-        seen.add(row["coverage_id"])
-        if row["started_on"] > day or any(row[k] and row[k] < day for k in ("ended_on", "current_end", "cert_valid_until")):
+        if row["state"] == "verified":
+            latest.setdefault(row["coverage_id"], row)
+    if any(start <= day and (not end or end >= day) for start, end in rows.medical):
+        return _open_hold(rows, day, [row for row in latest.values() if not _proof_change(row)])
+    reason = "outside_period"
+    for row in latest.values():
+        if row["started_on"] > day or _over(row, day):
             continue
         if not row["current_start"] or day < row["current_start"]:
             reason = "coverage_changed"
             continue
-        return _proof_problem(row, rows, day)
+        return _open_hold(rows, day, [row]) or _proof_change(row)
     return reason
 
 

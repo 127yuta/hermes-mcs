@@ -98,7 +98,7 @@ def test_update_ops_find_the_standalone_wrapper(monkeypatch, tmp_path):
     monkeypatch.setattr(update_launch, 'HERMES_WRAPPER', str(tmp_path / "hermes" / "mcs_update.sh"))
     cfg = {"runtime_mode": "standalone", "update": {"mode": "notify"}}
     monkeypatch.setattr(mcs_util, 'load_config', lambda *a: cfg)
-    monkeypatch.setattr("mcs_util.load_config", lambda *a: cfg)
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *a: cfg)
     wrapper = tmp_path / "scripts" / "mcs_update.sh"
     assert update_launch.wrapper_path(cfg, root=tmp_path,
                                       hermes_wrapper=update_launch.HERMES_WRAPPER) == str(wrapper)

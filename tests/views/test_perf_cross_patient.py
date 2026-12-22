@@ -14,8 +14,9 @@ def measure_patient_list(view):
     return measure_read(view.db, lambda: local_chat_view.patients(view, None))
 
 
-@pytest.mark.perf
-def test_patient_list_read_scales_without_superlinear_growth(tmp_path):
+@pytest.fixture(scope="module")
+def patient_list_reads(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("patient-list-reads")
     measured = []
     for patients in (120, 240):
         snapshot = build_cross_patient_snapshot(tmp_path / f"case-{patients}", patients=patients)
@@ -28,16 +29,23 @@ def test_patient_list_read_scales_without_superlinear_growth(tmp_path):
         measured.append((patients, stats))
         print(f"cross_patient_patient_list patients={patients} {json.dumps(stats, sort_keys=True)}")
 
-    small, large = measured[0][1], measured[1][1]
-    # The page size is fixed at 60, so the read should not scan proportionally
-    # more work when the number of rooms doubles.  Wall time gets more slack
-    # than VM work because CI machines are shared even when perf tests run serially.
+    return measured[0][1], measured[1][1]
+
+
+def test_patient_list_bounds_query_count_and_vm_work(patient_list_reads):
+    # These budgets are independent of competing processes on PR runners.
+    small, large = patient_list_reads
     assert large["query_count"] <= small["query_count"] * 2.2
     assert large["sqlite_steps"] <= small["sqlite_steps"] * 2.5
-    assert large["elapsed_s"] <= small["elapsed_s"] * 3.0
 
 
 @pytest.mark.perf
+def test_patient_list_read_scales_without_superlinear_growth(patient_list_reads):
+    # Only the wall-clock budget needs a quiet runner.
+    small, large = patient_list_reads
+    assert large["elapsed_s"] <= small["elapsed_s"] * 3.0
+
+
 def test_followups_first_page_read_scales_with_the_page_not_the_patient_count(tmp_path):
     measured = []
     for patients in (120, 240):

@@ -22,11 +22,15 @@ API_VERSION = "2022-11-28"
 API_ROOT = "https://api.github.com"
 BOT_LOGIN = "github-actions[bot]"
 CI_WORKFLOW = "ci.yml"
+POST_MERGE_WORKFLOWS = ("main-sync", "main-check")
 OWNER_APPROVAL_LABEL = "オーナー承認"
 RUNNER_INFRA_MESSAGES = frozenset({
     "The runner has received a shutdown signal. This can happen when the runner is shut down or a new version of the runner is available.",
     "The hosted runner lost communication with the server. Please check if the runner is running and has network connectivity.",
 })
+# GitHub cancels a job no hosted runner ever picked up: it has no steps, and only this annotation tells it
+# from a job cancelled by a person or by a newer push.
+RUNNER_NOT_ACQUIRED_MESSAGE = "The job was not acquired by Runner of type hosted even after multiple attempts"
 SLICE_NAME = re.compile(r"^pytest-(linux|macos) \([^)]+\)$")
 HEAD_SHA = re.compile(r"^[0-9a-f]{40}$")
 REVIEW_STATES = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
@@ -472,26 +476,43 @@ def merge_pr(api, repo: str, default_branch: str, number: int, target_head: str 
         return {"pr": number, "action": "error", "reason": str(exc)}
     if not isinstance(response, dict) or response.get("merged") is not True:
         return {"pr": number, "action": "skip", "reason": "GitHub did not confirm the merge"}
-    try:
-        api.post(
-            _repo_path(repo, "actions/workflows/main-sync.yml/dispatches"),
-            {"ref": default_branch},
-        )
-    except Exception as exc:
-        _actionable_notification(
-            api, repo, number, head_sha, "main-sync-dispatch",
-            f"PR #{number} は merge 済みですが、main-sync の起動に失敗しました: {exc}",
-        )
-        return {
-            "pr": number, "action": "merged", "sha": head_sha,
-            "main_sync_dispatched": False, "reason": str(exc),
-        }
-    return {"pr": number, "action": "merged", "sha": head_sha, "main_sync_dispatched": True}
+    # A merge made with GITHUB_TOKEN raises no push event, so these push workflows are started here.
+    # Both are tried before anything is reported: one that fails must not keep the other from starting.
+    errors = {}
+    for workflow in POST_MERGE_WORKFLOWS:
+        try:
+            api.post(_repo_path(repo, f"actions/workflows/{workflow}.yml/dispatches"), {"ref": default_branch})
+        except Exception as exc:
+            errors[workflow] = str(exc)
+    for workflow, error in errors.items():
+        try:
+            _actionable_notification(
+                api, repo, number, head_sha, f"{workflow}-dispatch",
+                f"PR #{number} は merge 済みですが、{workflow} の起動に失敗しました: {error}",
+            )
+        except Exception as exc:  # the log still has to say that the PR was merged and what did not start
+            errors[workflow] = f"{error} (comment failed: {exc})"
+    result = {"pr": number, "action": "merged", "sha": head_sha,
+              "dispatched": [workflow for workflow in POST_MERGE_WORKFLOWS if workflow not in errors]}
+    if errors:
+        result["reason"] = "; ".join(f"{workflow}: {error}" for workflow, error in errors.items())
+    return result
 
 
 def _slice_name(name: str) -> str | None:
     match = SLICE_NAME.fullmatch(name or "")
     return f"pytest-{match.group(1)}" if match else None
+
+
+def _check_run_id(job: dict) -> int | None:
+    check_id = job.get("check_run_id")
+    if check_id is None:
+        match = re.search(r"/check-runs/(\d+)$", job.get("check_run_url", ""))
+        check_id = match.group(1) if match else None
+    try:
+        return int(check_id) if check_id is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _confirmed_infra_failure(job: dict, annotations: list[dict]) -> bool:
@@ -501,6 +522,12 @@ def _confirmed_infra_failure(job: dict, annotations: list[dict]) -> bool:
     steps = job.get("steps")
     if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
         return False
+    if job.get("conclusion") == "cancelled":
+        failures = [annotation for annotation in annotations
+                    if not isinstance(annotation, dict) or annotation.get("annotation_level") == "failure"]
+        return not steps and bool(failures) and all(
+            isinstance(annotation, dict) and annotation.get("path") == ".github"
+            and annotation.get("message") == RUNNER_NOT_ACQUIRED_MESSAGE for annotation in failures)
     failed_steps = [step for step in steps if step.get("conclusion") not in {None, "success", "skipped"}]
     if len(failed_steps) != 1 or failed_steps[0].get("name") != "Set up job":
         return False
@@ -524,7 +551,7 @@ def retry_classification(jobs: list[dict], annotations: dict[int, list[dict]]) -
             return False, [], "unknown CI job conclusion"
         if conclusion in {"success", "skipped", "neutral"}:
             continue
-        if conclusion != "failure" or job.get("status") != "completed":
+        if conclusion not in {"failure", "cancelled"} or job.get("status") != "completed":
             return False, [], "non-failure or incomplete job outcome"
         failed.append(job)
     if not failed:
@@ -534,15 +561,7 @@ def retry_classification(jobs: list[dict], annotations: dict[int, list[dict]]) -
     for job in failed:
         name = job.get("name", "")
         slice_name = _slice_name(name)
-        check_id = job.get("check_run_id")
-        if check_id is None:
-            url = job.get("check_run_url", "")
-            match = re.search(r"/check-runs/(\d+)$", url)
-            check_id = int(match.group(1)) if match else None
-        try:
-            check_id = int(check_id) if check_id is not None else None
-        except (TypeError, ValueError):
-            check_id = None
+        check_id = _check_run_id(job)
         if (slice_name and check_id is not None
                 and _confirmed_infra_failure(job, annotations.get(check_id, []))):
             infra_slices.add(slice_name)
@@ -557,7 +576,7 @@ def retry_classification(jobs: list[dict], annotations: dict[int, list[dict]]) -
         name = job.get("name", "")
         if name in infra_job_names:
             continue
-        if name in allowed_dependents:
+        if name in allowed_dependents and job["conclusion"] == "failure":
             continue
         return False, failed, f"independent test or unknown failure: {name}"
     return True, failed, "only confirmed runner-infrastructure failures and dependent gates failed"
@@ -688,16 +707,13 @@ def _run_jobs(api, repo: str, run_id: int):
 def _job_annotations(api, repo: str, jobs: list[dict]) -> dict[int, list[dict]]:
     result = {}
     for job in jobs:
-        if (job.get("conclusion") != "failure"
+        if (job.get("conclusion") not in {"failure", "cancelled"}
                 or (job.get("name") not in REQUIRED_JOBS and _slice_name(job.get("name", "")) is None)):
             continue
-        check_id = job.get("check_run_id")
-        if check_id is None:
-            match = re.search(r"/check-runs/(\d+)$", job.get("check_run_url", ""))
-            check_id = int(match.group(1)) if match else None
+        check_id = _check_run_id(job)
         if check_id is None:
             continue
-        result[int(check_id)] = _api_list(api, _repo_path(repo, f"check-runs/{check_id}/annotations"))
+        result[check_id] = _api_list(api, _repo_path(repo, f"check-runs/{check_id}/annotations"))
     return result
 
 

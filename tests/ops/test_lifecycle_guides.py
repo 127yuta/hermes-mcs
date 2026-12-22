@@ -95,7 +95,7 @@ def test_recovery_zero_exit_with_pending_record_is_not_success(monkeypatch, tmp_
     assert "まだ更新記録" in capsys.readouterr().out
 
 
-def test_recovery_checks_consent_after_execution(monkeypatch, tmp_path):
+def test_recovery_checks_consent_after_execution(monkeypatch, tmp_path, capsys):
     state = {"applying": {"tag": "v1.2.0"}}
     mod = _recovery(monkeypatch, tmp_path, state)
     _terminal(monkeypatch, ["2"])
@@ -106,6 +106,9 @@ def test_recovery_checks_consent_after_execution(monkeypatch, tmp_path):
 
     monkeypatch.setattr(mod, "recover", recover)
     assert mod.interactive_recovery() == 1
+    message = capsys.readouterr().out
+    assert "mcs_update.py restore-approve" in message and "mcs_update.py recover" in message
+    assert "ホストが再起動" in message and "職員" in message
 
 
 def test_unified_update_without_arguments_routes_to_guide(monkeypatch):

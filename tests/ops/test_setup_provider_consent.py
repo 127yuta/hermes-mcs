@@ -52,6 +52,56 @@ def test_consent_matches_selected_provider_and_send_mode(monkeypatch, capsys, bl
     assert cfg == before
 
 
+@pytest.mark.parametrize("choice", [{"provider": "anthropic"}, {"provider_order": ["anthropic"]}])
+def test_existing_context_may_keep_its_original_approved_destination(monkeypatch, capsys, choice):
+    import external_transfer
+    monkeypatch.setattr(setup_wizard, "ask", lambda *a, **kw: False)
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda *a: pytest.fail("credential read"))
+    approved = ["anthropic", "openai"]
+    monkeypatch.setattr(external_transfer, "status", lambda: {
+        "state": "acknowledged", "acknowledged": {"services": list(approved)}})
+    cfg = {"cloud_llm": choice}
+    def preview(**kwargs):
+        setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={"anthropic": True, "openai": True}, **kwargs)
+        return capsys.readouterr().out
+    output = preview()
+    assert "選択したAnthropicのAPIへ送信します" in output and "開始時の提供元がOpenAI" in output
+    # An existing review survives a first save after the previous config was lost.
+    assert "開始時の提供元がOpenAI" in preview(new_installation=True)
+    approved.remove("openai")
+    assert "開始時の提供元" not in preview()
+
+
+@pytest.mark.parametrize("settings,reason", [
+    ({"provider_budgets": {"openai": {"daily_cost_limit_usd": 1, "monthly_cost_limit_usd": 5}}}, "API別の費用上限"),
+    ({"provider_budgets": {"anthropic": {"daily_cost_limit_usd": 0, "monthly_cost_limit_usd": 5}}}, "API別の費用上限"),
+    ({"daily_cost_limit_usd": 0}, "上限が0です"),
+    ({"until": "2020-01-01T00:00:00+09:00"}, "送信期間が終了"),
+    ({"routes": ["reextract"]}, "送信対象がありません"),
+    ({"project_ids": [1], "exclude_project_ids": [1]}, "送信対象がありません"),
+])
+def test_context_preview_does_not_claim_send_without_an_eligible_destination(monkeypatch, capsys, settings, reason):
+    monkeypatch.setattr(setup_wizard, "ask", lambda *a, **kw: False)
+    cfg = {"cloud_llm": {"mode": "on", "provider": "anthropic", "project_ids": [1], **settings}}
+    setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={"anthropic": True})
+    output = capsys.readouterr().out
+    assert reason in output and "患者コンテキストの新規処理では送信しません" in output
+    assert "選択したAnthropicのAPIへ送信" not in output and "開始時の提供元" not in output
+
+
+def test_backlog_alone_names_only_its_destination_and_discloses_post_transfer(monkeypatch, capsys):
+    monkeypatch.setattr(setup_wizard, "ask", lambda *a, **kw: False)
+    cfg = {"cloud_llm": {"routes": ["reextract"], "provider": "anthropic", "project_ids": [1, 2],
+                         "exclude_project_ids": [2], "window_start": "2999-01-01T00:00:00+09:00",
+                         "window_budget_usd": 1}}
+    setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={"anthropic": True, "openai": True})
+    output = capsys.readouterr().out
+    assert "患者コンテキストの新規処理では送信しません" in output
+    assert "送信期間は 2999-01-01" in output and "除外 [2]" in output
+    assert "Anthropicへの個別の投稿・意味解析の送信期間: 保存済み投稿の再抽出" in output
+    assert "患者名を含む投稿本文を匿名化せず送ります" in output and "開始時の提供元" not in output
+
+
 def test_openai_preview_uses_only_patient_context_profiles(monkeypatch, capsys):
     calls = []
 

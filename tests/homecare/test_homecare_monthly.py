@@ -165,3 +165,78 @@ def test_monthly_preserves_schedule_and_overnight_actual_times(world, planned):
     visit, = monthly.review(db, REGISTRY, day[:7])["patients"][0]["visits"]
     assert visit["start_time"] == planned
     assert {key: visit[key] for key in actual} == actual
+
+
+def _book(db, actor, pid, kind, day, **values):
+    return homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": kind, "visit_date": day,
+                                                 "start_time": "10:00", "status": "done", **values}, actor=actor)
+
+
+def test_counts_cover_care_visits_while_checks_and_lists_keep_errands(world):
+    db, actor, pid = world
+    _book(db, actor, pid, "pharmacy.home_visit", "2026-03-10")
+    errands = [kind for kind in REGISTRY.visit_kinds if homecare_visits.is_errand(kind)]
+    assert "pharmacy.task.collection" in errands
+    for kind in errands:
+        _book(db, actor, pid, kind, "2026-03-10")
+    late = _book(db, actor, pid, "pharmacy.task.contract", "2026-03-11", status="planned", staff_id=None)
+    _book(db, actor, pid, "pharmacy.task.shortage", "2026-03-12", status="cancelled")
+
+    result = monthly.review(db, REGISTRY, "2026-03")
+    entry, = result["patients"]
+    assert (entry["done"], entry["planned"], entry["cancelled"]) == (1, 0, 0)
+    assert result["tallies"] == {
+        "by_staff": {"合成 職員": 1}, "by_staff_detail": [{"staff_id": actor, "name": "合成 職員", "count": 1}],
+        "by_week": {"2026-03-09": 1}, "by_kind": {REGISTRY.visit_kinds["pharmacy.home_visit"]: 1}}
+    assert (result["ledger_split"]["home"], result["ledger_split"]["facility"]) == (1, 0)
+    # An overdue or unassigned errand still needs attention, and its row is there to name it.
+    assert [(item["code"], item["visit_id"]) for item in result["anomalies"]] == [
+        ("still_planned", late["visit_id"]), ("unassigned", late["visit_id"])]
+    assert len(entry["visits"]) == len(errands) + 3
+
+
+def _collect(db, actor, visit_id, **values):
+    import pharmacy_visit_tasks
+
+    pharmacy_visit_tasks.save(db, visit_id, values, actor=actor,
+                              expected_version=homecare_visits.visit(db, visit_id)["version"], expected_review=0)
+
+
+@pytest.mark.parametrize("change", [{"actual_start_time": "10:05"}, {"status": "cancelled"}, {"staff_id": "other"},
+                                    {"note": "合成の追記"}])
+def test_payment_keeps_the_month_confirmed_and_a_visit_change_does_not(world, change):
+    db, actor, pid = world
+    other = homecare_records.create(db, "staff", {"name": "別の 職員", "qualifications": ["pharmacy.pharmacist"]},
+                                    actor=actor, registry=REGISTRY)["staff_id"]
+    visit_id = _book(db, actor, pid, "pharmacy.home_visit", "2026-03-10")["visit_id"]
+    monthly.mark_reviewed(db, "2026-03", monthly.review(db, REGISTRY, "2026-03")["hash"], actor=actor)
+    before = homecare_visits.visit(db, visit_id)["version"]
+    _collect(db, actor, visit_id, collection="collected", method="cash")
+    version = homecare_visits.visit(db, visit_id)["version"]
+    assert version == before + 1
+    result = monthly.review(db, REGISTRY, "2026-03")
+    assert result["reviewed"] and not result["changed_since_review"]
+
+    if "staff_id" in change:
+        change = {"staff_id": other}
+    elif "status" in change:
+        _collect(db, actor, visit_id, collection="none", method="")  # A settled visit cannot be cancelled.
+        version += 1
+    homecare_visits.update(db, REGISTRY, visit_id, change, expected_version=version, actor=actor)
+    result = monthly.review(db, REGISTRY, "2026-03")
+    assert not result["reviewed"] and result["changed_since_review"]
+
+
+def test_a_mark_saved_in_the_version_based_form_still_confirms_the_month(world):
+    import hashlib
+
+    db, actor, pid = world
+    rows = [_book(db, actor, pid, "pharmacy.home_visit", "2026-03-10"),
+            _book(db, actor, pid, "pharmacy.task.collection", "2026-03-11")]
+    old = hashlib.sha256(";;".join(f"{row['visit_id']}|done|{row['version']}" for row in rows).encode()).hexdigest()[:24]
+    monthly.mark_reviewed(db, "2026-03", old, actor=actor)
+    result = monthly.review(db, REGISTRY, "2026-03")
+    assert result["reviewed"] and not result["changed_since_review"] and result["hash"] != old
+    homecare_visits.update(db, REGISTRY, rows[0]["visit_id"], {"start_time": "11:00"},
+                           expected_version=rows[0]["version"], actor=actor)
+    assert monthly.review(db, REGISTRY, "2026-03")["changed_since_review"]

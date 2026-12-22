@@ -10,16 +10,23 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     # install.sh・mcs setup・常駐サービスが実行するコードと、導入されるプラグイン・接続部。
-    # _mcs_path が mcs/ 配下のすべてを import 先に登録するため、mcs/ は全体を対象にする
+    # _mcs_path が登録する Python は追加・削除を含めてすべて拾う。
     paths:
       - install.sh
       - deployment/**
       - scripts/**
+      - '!scripts/development/**'
+      - '!scripts/diagnostics/**'
+      - '!scripts/evaluation/**'
       - mcs/**
+      - '!mcs/views/local_chat/**/*.js'
+      - '!mcs/views/local_chat/**/*.css'
+      - '!mcs/views/local_chat/**/*.html'
       - mcs_standalone/**
       - lineworks_adapter/**
       - hermes_plugin/**
       - adapters/**
+      - pyproject.toml
       - .github/workflows/fresh-install.yml
   schedule:
     - cron: "41 4 * * 1"
@@ -42,6 +49,8 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # PRでは必須のmacOSテスト2台と競合しにくいよう、導入2モードは1台ずつ検証する。
+      max-parallel: ${{ github.event_name == 'pull_request' && 1 || 2 }}
       matrix:
         mode: [standalone, hermes]
     env:

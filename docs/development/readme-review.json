@@ -1,65 +1,53 @@
 {
-  "version": "1.5.1",
+  "version": "1.5.2",
   "sections": {
     "features": {
-      "notes": "v1.5.1の変更記録を機能表と照合しました。訪問順の試算と地図を機能表に加え、予定が自動では変わらないことと、道路での試算に地図データの取得か独自の地域ファイルが要ることを書きました。臨床の確定に職員のログインが必要になったため、訪問の節に条件を加えました。通知の範囲と既定値の説明は変更不要と判断しました。",
+      "notes": "v1.5.2の変更記録を機能表と照合しました。ケアボードからの更新と取り消し、直前の更新の戻し、システムのお知らせを機能表に加えました。巡回の実施で入居者ごとの時刻を入れる操作は、訪問の節の説明と矛盾しないため本文は変えていません。通知の範囲の説明は変更不要と判断しました。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
         "docs/guides/LOCAL_CHAT.md",
-        "docs/guides/USER_GUIDE.md",
-        "mcs/homecare/core/homecare_auth.py",
-        "mcs/homecare/core/homecare_api.py",
-        "mcs/views/local_chat/visit_route.js",
-        "changes/archive/1.5.1/452-clinical-confirm-session.json",
-        "docs/releases/v1.5.1/changes-1.5.1.md"
+        "mcs/views/local_chat/developer.js"
       ]
     },
     "demos": {
-      "notes": "READMEで引用した画面の文言が現行のソースにあることを検索で確認しました。依頼文の例を除き、すべて残っていました。ケアボードの画面例は1.5.0で撮影したもので、今回は撮り直していません。Slackの合成図14点とLINE WORKSの合成図3点は、生成スクリプトの検査で一致しました。訪問マップの画面は合成データで操作し、リリースノートに載せました。",
+      "notes": "ケアボードの画面例は1.5.0で撮影したもので、今回は撮り直していません。更新の管理とシステムのお知らせは、架空のデータで表示した画面をリリースノートに載せました。Slack・Discord・LINE WORKSの画面例に、更新の通知は含まれていません。",
       "sources": [
         "README.md",
         "docs/screenshots/careboard/README.md",
         "docs/screenshots/slack-gallery/README.md",
         "docs/screenshots/lineworks-gallery/README.md",
-        "scripts/development/generate_slack_gallery.py",
-        "scripts/development/generate_lineworks_gallery.py",
-        "docs/releases/v1.5.1/visual-source.json"
+        "docs/releases/v1.5.2/visual-source.json"
       ]
     },
     "quickstart": {
-      "notes": "v1.5.0からの差分を、初期設定、更新処理、導入ガイドで確認しました。必要環境、導入コマンド、固定URLの手順に変更はありません。導入ガイドで変わったのは、既定で無効の受付制御とAIサーバーの枠の説明だけで、READMEは変更不要と判断しました。",
+      "notes": "v1.5.1からの差分を導入スクリプトと更新の手引きで確認しました。install.shは同一で、必要環境、導入コマンド、固定URLの手順に変更はありません。復旧ツールの再導入と開発者の登録は更新時の作業なので、リリースノートと更新の手引きに書きました。",
       "sources": [
         "README.md",
         "docs/guides/INSTALLATION.md",
         "docs/guides/EASY_SETUP.md",
-        "docs/guides/AGENT_START.md",
-        "mcs/ops/setup/setup_wizard.py",
-        "mcs/ops/update/update_execution.py",
+        "docs/guides/UPGRADE_AGENT.md",
         "scripts/mcs"
       ]
     },
     "safety": {
-      "notes": "地図の取得で接続する相手と、送らない情報を表に加えました。外部AIへ送る範囲、費用上限、既読化の条件、人の承認の説明をSECURITY.mdとクラウドLLM設定の差分と照合し、変更不要と判断しました。部屋を指定した起動の制限は、SECURITY.mdとケアボードの手引きに記載しています。",
+      "notes": "設定がない導入先でも毎朝GitHubへ接続して新しい版を確かめるため、接続先と止め方を表に加えました。更新・復旧を承認できる人が登録した開発者に限られたことを、人の承認の行に加えました。外部AIへ送る範囲、費用上限、既読化の条件は変更不要と判断しました。",
       "sources": [
         "README.md",
         "SECURITY.md",
         "docs/guides/CLOUD_LLM.md",
-        "docs/guides/LOCAL_CHAT.md",
-        "mcs/llm/providers/anthropic_client.py",
-        "changes/archive/1.5.1/anthropic-sonnet-56-default.json"
+        "docs/specs/lifecycle-spec.md"
       ]
     },
     "docs": {
-      "notes": "リリース欄を変更履歴から生成し、1.5.1の変更ごとの説明へ進めることを確認しました。追加した訪問マップと常駐モードのリンク先を、ケアボードの手引きの見出しと照合しました。",
+      "notes": "リリース欄を変更履歴から生成し、リリース記録の表に1.5.2を加えました。追加した説明のリンク先がケアボードの手引きであることを確認しました。",
       "sources": [
         "README.md",
         "docs/README.md",
         "docs/releases/README.md",
         "docs/guides/LOCAL_CHAT.md",
-        "scripts/development/readme_release.py",
-        "docs/releases/v1.5.1/changelog-1.5.1.md",
-        "docs/releases/v1.5.1/release-notes-1.5.1.md"
+        "docs/releases/v1.5.2/changelog-1.5.2.md",
+        "docs/releases/v1.5.2/release-notes-1.5.2.md"
       ]
     }
   }

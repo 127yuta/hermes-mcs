@@ -3,6 +3,267 @@
 : "${_fresh_authorized?}" "${_legacy_uninitialized?}" "${_fresh_data_info?}"
 : "${RECOVERY_DIR:?}" "${SETUP:?}" "${CONFIG_CONFIGURED?}" "${_runtime_switched?}"
 
+# Stage 4's files: the pinned Qwen weights and the MCS launch definition. Sets _changed when the
+# definition was rewritten. Needs MCS_PY and RUN_LOG_HELPER; never starts or stops the AI server.
+prepare_llama_files() {
+    LLAMA_BIN="$(command -v llama-server || true)"
+    if [ -z "$LLAMA_BIN" ] && command -v brew >/dev/null 2>&1; then
+        LLAMA_BIN="$(brew --prefix)/bin/llama-server"
+    fi
+    if [ -z "$LLAMA_BIN" ] || [ ! -x "$LLAMA_BIN" ]; then
+        die "llama-server が見つかりません。brew install llama.cpp で導入して再実行してください（別サーバーをポート8080で動かす場合は --no-llm）"
+    fi
+    if model_profile_is_qwen4 "$MODEL_PROFILE" && ! llama_qwen4_ready "$LLAMA_BIN"; then
+        die "Qwen4 には llama.cpp 1.1.1 以降が必要です（版を確認できない独自ビルドも含む）。brew upgrade llama.cpp で更新するか、MCS_LOCAL_MODEL=qwen3.5-9b で軽量モデルを選んで install.sh を再実行してください。モデルの取得は開始していません"
+    fi
+    fetch_model_file() {
+        _fm_name="$1"
+        _fm_url="$2"
+        _fm_sha="$3"
+        _fm_size="$4"
+        if [ -n "$MODEL_SHA256_OVERRIDE" ]; then _fm_sha="$MODEL_SHA256_OVERRIDE"; fi
+        _fm_path="$MODEL_DIR/$_fm_name"
+        if [ -f "$_fm_path" ]; then
+            _got="$(shasum -a 256 < "$_fm_path" | awk '{print $1}')"
+            if [ "$_got" != "$_fm_sha" ]; then
+                die "既存モデルの整合性が確認できません（SHA256: ${_got}）。ファイルは保持しました。出典と内容を確認し、固定版のモデルを別途準備して再実行してください（別サーバーを使う場合は --no-llm）: $_fm_path"
+            fi
+            skip "AI モデルは取得済みで、整合性を確認しました"
+            return 0
+        fi
+        printf '  AI モデルを取得中（%s・全体で%s、中断後に再開できます）: %s\n' \
+            "$MODEL_NAME" "$MODEL_SIZE_TEXT" "$_fm_path"
+        mkdir -p "$MODEL_DIR"
+        # .part is kept on failure so the next run resumes (-C -).
+        # A .part that already holds every byte (interrupted between
+        # the transfer and the rename) is not re-requested: a range
+        # past the end answers 416 and would fail every re-run.
+        _have=0; _want=""
+        if [ -f "$_fm_path.part" ] && [ ! -L "$_fm_path.part" ]; then
+            _have="$(wc -c < "$_fm_path.part" | tr -d ' ')"
+            case "$_have" in ''|*[!0-9]*) _have=0 ;; esac
+            _want="$(curl -fsIL -m 60 --retry 3 "$_fm_url" 2>/dev/null \
+                | tr -d '\r' | awk '
+                    toupper($1) ~ /^HTTP\// { code=$2; v=""; bad=0; next }
+                    tolower($1) == "content-length:" {
+                        if (NF != 2 || (v != "" && v != $2)) bad=1
+                        v=$2
+                    }
+                    END { if (code == "200" && !bad) print v }
+                ')"
+            case "$_want" in ''|*[!0-9]*) _want="" ;; esac
+        fi
+        _complete_part=0
+        if [ -n "$MODEL_SHA256_OVERRIDE" ]; then
+            # Hash overrides exist for synthetic and verification runs, whose
+            # bytes need not have the production GGUF's exact size. Keep the
+            # old HEAD-length completion rule only on that explicitly opted-in path.
+            if [ "$_have" -gt 0 ] && [ -n "$_want" ] && [ "$_have" = "$_want" ]; then
+                _complete_part=1
+            fi
+        else
+            if [ "$_have" -gt "$_fm_size" ]; then
+                die "取得途中のファイルが固定版の容量を超えています: $_fm_path.part。内容を確認して削除し、install.sh を再実行してください"
+            fi
+            if [ "$_have" -gt 0 ] && [ "$_have" = "$_fm_size" ]; then
+                _complete_part=1
+            fi
+        fi
+        if [ "$_complete_part" -eq 1 ]; then
+            printf '  取得途中のファイルは全容量を取得済みです（%s バイト）\n' "$_have"
+        else
+            # Keep about 1 GB free beside the remaining bytes. The exact
+            # pinned size bounds production downloads even when HEAD is unavailable.
+            if [ -n "$MODEL_SHA256_OVERRIDE" ]; then
+                if [ -n "$_want" ] && [ "$_want" -ge "$_have" ]; then
+                    _rem_bytes=$((_want - _have))
+                else
+                    _rem_bytes=6442450944
+                fi
+            else
+                _rem_bytes=$((_fm_size - _have))
+            fi
+            _need_kb=$(( _rem_bytes / 1024 + 1048576 ))
+            _free_kb="$(df -Pk "$MODEL_DIR" 2>/dev/null | awk 'NR==2 {print $4}')"
+            case "$_free_kb" in ''|*[!0-9]*)
+                die "$MODEL_DIR の空き容量を確認できません。モデルの取得は開始していません" ;;
+            esac
+            [ "$_free_kb" -ge "$_need_kb" ] \
+                || die "$MODEL_DIR の空き容量が不足しています（空き約 $((_free_kb / 1048576)) GB、必要約 $(((_need_kb + 1048575) / 1048576)) GB）。空き容量を増やして install.sh を再実行してください。取得途中のファイルは保持しています"
+            # A stalled transfer stops (and resumes on re-run) instead of waiting forever.
+            curl -fL --retry 5 --retry-delay 5 -C - --speed-limit 1024 --speed-time 300 --progress-bar \
+                    -o "$_fm_path.part" "$_fm_url" \
+                || die "モデル取得に失敗しました。install.sh を再実行すると再開します（途中のファイル: $_fm_path.part）"
+        fi
+        _got="$(shasum -a 256 < "$_fm_path.part" | awk '{print $1}')"
+        if [ "$_got" != "$_fm_sha" ]; then
+            rm -f "$_fm_path.part"
+            die "モデルの整合性が確認できません（SHA256: ${_got}）。取得途中のファイルを削除しました。install.sh を再実行してください"
+        fi
+        mv -f "$_fm_path.part" "$_fm_path"
+        ok "AI モデルを取得しました"
+    }
+    # The model directory follows the runtime mode, so a switch — or the
+    # later removal of the other runtime — orphans pinned files already
+    # fetched for it. Reaching this branch means the hermes-managed
+    # server's registration is gone rather than merely unloaded (a plist
+    # file left behind loads again at every login and keeps this branch
+    # out of reach), so no consumer can come back for the files: they
+    # move over instead of downloading again — but only after the same
+    # integrity pin passes: a partial or foreign file stays behind for
+    # the normal fetch. Whatever is missing or unreadable falls through
+    # to the download path as before.
+    if [ "$SKIP_LLM" -eq 0 ]; then
+        _prev_model_dir="$(model_prev_dir)"
+        # The same directory reached through a symlink is no other mode's
+        # copy: comparing the resolved paths keeps its files untouched.
+        _prev_real="$(cd "$_prev_model_dir" 2>/dev/null && pwd -P || :)"
+        _model_real="$(cd "$MODEL_DIR" 2>/dev/null && pwd -P || :)"
+        if [ "$_prev_model_dir" != "$MODEL_DIR" ] && [ -d "$_prev_model_dir" ] && [ ! -L "$_prev_model_dir" ] \
+                && [ "$_prev_real" != "$_model_real" ]; then
+            _moved_any=0
+            # The MCS-managed server of the previous mode keeps its loaded
+            # launch definition — and its KeepAlive relaunch path — until a
+            # reload this run may defer while it serves. A repair only
+            # restores the current files. Never retire the other mode's
+            # path, even if its server is down during a comparison.
+            _mig_keep_old="$REPAIR_LLM"
+            if loaded ai.mcs.llamaserver \
+                    && launchctl print "gui/$(id -u)/ai.mcs.llamaserver" 2>/dev/null \
+                       | grep -F -q -- "$_prev_model_dir/"; then
+                _mig_keep_old=1
+            fi
+            while IFS='|' read -r _mig_file _mig_url _mig_sha _mig_size; do
+                [ -n "$_mig_file" ] || continue
+                if [ -n "$MODEL_SHA256_OVERRIDE" ]; then _mig_sha="$MODEL_SHA256_OVERRIDE"; fi
+                _mig_src="$_prev_model_dir/$_mig_file"
+                _mig_dst="$MODEL_DIR/$_mig_file"
+                # Only a real second hard link — never a symlink that -ef
+                # follows to the same bytes — may let the old path go.
+                if [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] && [ ! -L "$_mig_dst" ] \
+                        && [ "$_mig_src" -ef "$_mig_dst" ] \
+                        && [ -n "$(find "$_mig_src" -prune -links +1 2>/dev/null)" ]; then
+                    # A link kept for a server that still named the old
+                    # path; it is released once that server no longer runs.
+                    if [ "$_mig_keep_old" -eq 0 ]; then rm -f "$_mig_src"; fi
+                elif [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] \
+                        && [ ! -e "$_mig_dst" ] && [ ! -L "$_mig_dst" ]; then
+                    _mig_got="$(shasum -a 256 < "$_mig_src" 2>/dev/null | awk '{print $1}')"
+                    if [ -n "$_mig_got" ] && [ "$_mig_got" = "$_mig_sha" ]; then
+                        mkdir -p "$MODEL_DIR"
+                        if [ "$_mig_keep_old" -eq 1 ]; then
+                            # A hard link shares the verified bytes without
+                            # taking the old path from a loaded server whose
+                            # KeepAlive relaunch still names it; across
+                            # volumes nothing moves and the file downloads.
+                            if ln "$_mig_src" "$_mig_dst" 2>/dev/null; then
+                                _moved_any=1
+                                ok "前の保存先の AI モデルを共有しました（元の場所にも残します）: $_mig_file"
+                            fi
+                        elif mv "$_mig_src" "$_mig_dst"; then
+                            _moved_any=1
+                            ok "前の保存先から AI モデルを移動しました: $_mig_file"
+                        else
+                            warn "AI モデルを移動できませんでした: ${_mig_file}。改めて取得します"
+                        fi
+                    fi
+                fi
+            done <<EOF_MIGRATE_SPECS
+$MODEL_SPECS
+EOF_MIGRATE_SPECS
+            if [ "$_moved_any" -eq 1 ]; then
+                sum "4/6 ローカルAI:      前の保存先のモデルを再利用"
+            fi
+        fi
+    fi
+    # Budget the whole set before the first byte of a split model: failing
+    # the last shard after tens of GB is worse than failing before the first.
+    # The directory is created first: on a clean Mac df cannot report a path
+    # that does not exist yet.
+    if [ -z "$MODEL_SHA256_OVERRIDE" ]; then
+        mkdir -p "$MODEL_DIR"
+        _missing_total="$(model_missing_bytes)"
+        if [ "$_missing_total" -gt 0 ]; then
+            _need_kb=$(( _missing_total / 1024 + 1048576 ))
+            _free_kb="$(df -Pk "$MODEL_DIR" 2>/dev/null | awk 'NR==2 {print $4}')"
+            case "$_free_kb" in ''|*[!0-9]*)
+                die "$MODEL_DIR の空き容量を確認できません。モデルの取得は開始していません" ;;
+            esac
+            [ "$_free_kb" -ge "$_need_kb" ] \
+                || die "$MODEL_DIR の空き容量が不足しています（空き約 $((_free_kb / 1048576)) GB、モデル全体で必要約 $(((_need_kb + 1048575) / 1048576)) GB）。空き容量を増やして install.sh を再実行してください。モデルの取得は開始していません"
+        fi
+    fi
+    while IFS='|' read -r _model_file _model_url _model_sha _model_size; do
+        [ -n "$_model_file" ] || continue
+        fetch_model_file "$_model_file" "$_model_url" "$_model_sha" "$_model_size"
+    done <<EOF_MODEL_SPECS
+$MODEL_SPECS
+EOF_MODEL_SPECS
+    mkdir -p "$AGENTS_DIR" "$RUNTIME_HOME/logs"
+    MODEL_EXTRA_ARGS_XML=""
+    if model_profile_is_qwen4 "$MODEL_PROFILE"; then
+        # Qwen4 keeps its large engram on SSD and uses the embedded MTP
+        # head; MCS requests are structured/non-thinking work.
+        MODEL_EXTRA_ARGS_XML="$(printf '%s\n' \
+            '    <string>--load-mode</string><string>mmap</string>' \
+            '    <string>--lazy-mode</string><string>on</string>' \
+            '    <string>-ot</string><string>per_layer_token_embd=CPU</string>' \
+            '    <string>--spec-type</string><string>draft-mtp</string>' \
+            '    <string>--spec-draft-n-max</string><string>2</string>' \
+            '    <string>--reasoning</string><string>off</string>' \
+            '    <string>--temp</string><string>0.7</string>' \
+            '    <string>--top-p</string><string>0.8</string>' \
+            '    <string>--top-k</string><string>20</string>' \
+            '    <string>--min-p</string><string>0.0</string>' \
+            '    <string>--presence-penalty</string><string>1.5</string>')"
+    fi
+    # Qwen4 sets its own --spec-type above; any other model keeps ngram-simple
+    # at its original place so its rendered plist stays byte-identical.
+    SPEC_TYPE_ARGS_XML='    <string>--spec-type</string><string>ngram-simple</string>'
+    if model_profile_is_qwen4 "$MODEL_PROFILE"; then SPEC_TYPE_ARGS_XML=""; fi
+    export MODEL_EXTRA_ARGS_XML SPEC_TYPE_ARGS_XML
+    sed -e "s|__LLAMA_BIN__|$(xml_sed "$LLAMA_BIN")|g" \
+        -e "s|__PYTHON__|$(xml_sed "$MCS_PY")|g" \
+        -e "s|__RUN_LOG_HELPER__|$(xml_sed "$RUN_LOG_HELPER")|g" \
+        -e "s|__DATA__|$(xml_sed "$MCS_DATA")|g" \
+        -e "s|__MODEL__|$(xml_sed "$MODEL_FILE")|g" \
+        -e "s|__MODEL_NAME__|$(xml_sed "$MODEL_NAME")|g" \
+        -e "s|__HERMES_HOME__|$(xml_sed "$RUNTIME_HOME")|g" \
+        "$REPO/deployment/launchagents/ai.mcs.llamaserver.plist" \
+        | perl -ne 'BEGIN { $x = $ENV{MODEL_EXTRA_ARGS_XML} // ""; $t = $ENV{SPEC_TYPE_ARGS_XML} // "" }
+            next if /^__SPEC_TYPE_ARGS__$/ && $t eq ""; s/^__SPEC_TYPE_ARGS__$/$t/; s/^__MODEL_EXTRA_ARGS__$/$x/; print' \
+        > "$LLAMA_PLIST.tmp"
+    _changed=0
+    if publish "$LLAMA_PLIST.tmp" "$LLAMA_PLIST"; then _changed=1; fi
+}
+
+# --repair-llm: a way out of an interrupted model comparison whose Qwen files are damaged as well.
+# It writes nothing but those files; the record stays for llm_switch.py recover, which starts Qwen.
+if [ "$REPAIR_LLM" -eq 1 ]; then
+    say "Qwen のモデルと起動設定の修復（AI サーバーの起動・停止はしません）"
+    [ "$OS" = Darwin ] || die "--repair-llm は macOS 専用です"
+    _repair_record="$HOME/.mcs-llm-switch/restore.json"
+    [ -f "$_repair_record" ] && [ ! -L "$_repair_record" ] && [ -r "$_repair_record" ] \
+        || die "復旧の記録を読み取れる通常のファイルとして確認できません。記録を残して担当者に確認してください"
+    if [ -f "$HERMES_LLAMA_PLIST" ] || grep -qF ai.hermes.llamacpp "$_repair_record" 2>/dev/null; then
+        die "Hermes 管理の AI（ai.hermes.llamacpp）は、このコマンドでは直せません。Hermes 側で $HERMES_LLAMA_PLIST とモデルを直してください"
+    elif [ "$?" -ne 1 ]; then
+        die "復旧の記録を読み取れません。記録を残して担当者に確認してください"
+    fi
+    py_ok "$VENV_PY" 14 15 || die "MCS の実行環境の Python を使えないため、起動設定を作れません。$(venv_unusable_hint)"
+    MCS_PY="$VENV_PY"
+    RUN_LOG_HELPER="$("$MCS_PY" -I "$REPO/mcs/ops/run_log_install.py" --helper-path \
+        "$MCS_ROOT" "$REPO" "$RECOVERY_DIR" --require-installed)" \
+        || die "ログ処理の配置を確認できないため、起動設定を作れません。担当者に確認してください"
+    printf '  対象: %s（別のモデルを直す場合は MCS_LOCAL_MODEL で指定）\n' "$MODEL_NAME"
+    prepare_llama_files
+    if [ "$_changed" -eq 1 ]; then ok "起動設定を直しました: $LLAMA_PLIST"
+    else skip "起動設定に変更はありません: $LLAMA_PLIST"; fi
+    printf '\n復旧の記録は残しています。続けて次を実行し、Qwen で再開してください（理由は書き換えてください）:\n  %s %s recover --use-qwen --confirm-human --reason %s\n' \
+        "$(shell_quote "$MCS_PY")" "$(shell_quote "$REPO/mcs/llm/transport/llm_switch.py")" "$(shell_quote "理由")"
+    exit 0
+fi
+
 # Best-effort stage journal for interruption reporting; never stops the install.
 # All values are fixed literals or validated modes — nothing user-supplied is
 # interpolated, so the JSON stays well-formed without an escaper.
@@ -862,233 +1123,7 @@ else
         skip "ポート8080の OpenAI 互換サーバーは応答しているため保持します"
         sum "4/6 ローカルAI:      ポート8080の既存サーバーを保持"
     else
-        LLAMA_BIN="$(command -v llama-server || true)"
-        if [ -z "$LLAMA_BIN" ] && command -v brew >/dev/null 2>&1; then
-            LLAMA_BIN="$(brew --prefix)/bin/llama-server"
-        fi
-        if [ -z "$LLAMA_BIN" ] || [ ! -x "$LLAMA_BIN" ]; then
-            die "llama-server が見つかりません。brew install llama.cpp で導入して再実行してください（別サーバーをポート8080で動かす場合は --no-llm）"
-        fi
-        if model_profile_is_qwen4 "$MODEL_PROFILE" && ! llama_qwen4_ready "$LLAMA_BIN"; then
-            die "Qwen4 には llama.cpp 1.1.1 以降が必要です（版を確認できない独自ビルドも含む）。brew upgrade llama.cpp で更新するか、MCS_LOCAL_MODEL=qwen3.5-9b で軽量モデルを選んで install.sh を再実行してください。モデルの取得は開始していません"
-        fi
-        fetch_model_file() {
-            _fm_name="$1"
-            _fm_url="$2"
-            _fm_sha="$3"
-            _fm_size="$4"
-            if [ -n "$MODEL_SHA256_OVERRIDE" ]; then _fm_sha="$MODEL_SHA256_OVERRIDE"; fi
-            _fm_path="$MODEL_DIR/$_fm_name"
-            if [ -f "$_fm_path" ]; then
-                _got="$(shasum -a 256 < "$_fm_path" | awk '{print $1}')"
-                if [ "$_got" != "$_fm_sha" ]; then
-                    die "既存モデルの整合性が確認できません（SHA256: ${_got}）。ファイルは保持しました。出典と内容を確認し、固定版のモデルを別途準備して再実行してください（別サーバーを使う場合は --no-llm）: $_fm_path"
-                fi
-                skip "AI モデルは取得済みで、整合性を確認しました"
-                return 0
-            fi
-            printf '  AI モデルを取得中（%s・全体で%s、中断後に再開できます）: %s\n' \
-                "$MODEL_NAME" "$MODEL_SIZE_TEXT" "$_fm_path"
-            mkdir -p "$MODEL_DIR"
-            # .part is kept on failure so the next run resumes (-C -).
-            # A .part that already holds every byte (interrupted between
-            # the transfer and the rename) is not re-requested: a range
-            # past the end answers 416 and would fail every re-run.
-            _have=0; _want=""
-            if [ -f "$_fm_path.part" ] && [ ! -L "$_fm_path.part" ]; then
-                _have="$(wc -c < "$_fm_path.part" | tr -d ' ')"
-                case "$_have" in ''|*[!0-9]*) _have=0 ;; esac
-                _want="$(curl -fsIL -m 60 --retry 3 "$_fm_url" 2>/dev/null \
-                    | tr -d '\r' | awk '
-                        toupper($1) ~ /^HTTP\// { code=$2; v=""; bad=0; next }
-                        tolower($1) == "content-length:" {
-                            if (NF != 2 || (v != "" && v != $2)) bad=1
-                            v=$2
-                        }
-                        END { if (code == "200" && !bad) print v }
-                    ')"
-                case "$_want" in ''|*[!0-9]*) _want="" ;; esac
-            fi
-            _complete_part=0
-            if [ -n "$MODEL_SHA256_OVERRIDE" ]; then
-                # Hash overrides exist for synthetic and verification runs, whose
-                # bytes need not have the production GGUF's exact size. Keep the
-                # old HEAD-length completion rule only on that explicitly opted-in path.
-                if [ "$_have" -gt 0 ] && [ -n "$_want" ] && [ "$_have" = "$_want" ]; then
-                    _complete_part=1
-                fi
-            else
-                if [ "$_have" -gt "$_fm_size" ]; then
-                    die "取得途中のファイルが固定版の容量を超えています: $_fm_path.part。内容を確認して削除し、install.sh を再実行してください"
-                fi
-                if [ "$_have" -gt 0 ] && [ "$_have" = "$_fm_size" ]; then
-                    _complete_part=1
-                fi
-            fi
-            if [ "$_complete_part" -eq 1 ]; then
-                printf '  取得途中のファイルは全容量を取得済みです（%s バイト）\n' "$_have"
-            else
-                # Keep about 1 GB free beside the remaining bytes. The exact
-                # pinned size bounds production downloads even when HEAD is unavailable.
-                if [ -n "$MODEL_SHA256_OVERRIDE" ]; then
-                    if [ -n "$_want" ] && [ "$_want" -ge "$_have" ]; then
-                        _rem_bytes=$((_want - _have))
-                    else
-                        _rem_bytes=6442450944
-                    fi
-                else
-                    _rem_bytes=$((_fm_size - _have))
-                fi
-                _need_kb=$(( _rem_bytes / 1024 + 1048576 ))
-                _free_kb="$(df -Pk "$MODEL_DIR" 2>/dev/null | awk 'NR==2 {print $4}')"
-                case "$_free_kb" in ''|*[!0-9]*)
-                    die "$MODEL_DIR の空き容量を確認できません。モデルの取得は開始していません" ;;
-                esac
-                [ "$_free_kb" -ge "$_need_kb" ] \
-                    || die "$MODEL_DIR の空き容量が不足しています（空き約 $((_free_kb / 1048576)) GB、必要約 $(((_need_kb + 1048575) / 1048576)) GB）。空き容量を増やして install.sh を再実行してください。取得途中のファイルは保持しています"
-                # A stalled transfer stops (and resumes on re-run) instead of waiting forever.
-                curl -fL --retry 5 --retry-delay 5 -C - --speed-limit 1024 --speed-time 300 --progress-bar \
-                        -o "$_fm_path.part" "$_fm_url" \
-                    || die "モデル取得に失敗しました。install.sh を再実行すると再開します（途中のファイル: $_fm_path.part）"
-            fi
-            _got="$(shasum -a 256 < "$_fm_path.part" | awk '{print $1}')"
-            if [ "$_got" != "$_fm_sha" ]; then
-                rm -f "$_fm_path.part"
-                die "モデルの整合性が確認できません（SHA256: ${_got}）。取得途中のファイルを削除しました。install.sh を再実行してください"
-            fi
-            mv -f "$_fm_path.part" "$_fm_path"
-            ok "AI モデルを取得しました"
-        }
-        # The model directory follows the runtime mode, so a switch — or the
-        # later removal of the other runtime — orphans pinned files already
-        # fetched for it. Reaching this branch means the hermes-managed
-        # server's registration is gone rather than merely unloaded (a plist
-        # file left behind loads again at every login and keeps this branch
-        # out of reach), so no consumer can come back for the files: they
-        # move over instead of downloading again — but only after the same
-        # integrity pin passes: a partial or foreign file stays behind for
-        # the normal fetch. Whatever is missing or unreadable falls through
-        # to the download path as before.
-        if [ "$SKIP_LLM" -eq 0 ]; then
-            _prev_model_dir="$(model_prev_dir)"
-            # The same directory reached through a symlink is no other mode's
-            # copy: comparing the resolved paths keeps its files untouched.
-            _prev_real="$(cd "$_prev_model_dir" 2>/dev/null && pwd -P || :)"
-            _model_real="$(cd "$MODEL_DIR" 2>/dev/null && pwd -P || :)"
-            if [ "$_prev_model_dir" != "$MODEL_DIR" ] && [ -d "$_prev_model_dir" ] && [ ! -L "$_prev_model_dir" ] \
-                    && [ "$_prev_real" != "$_model_real" ]; then
-                _moved_any=0
-                # The MCS-managed server of the previous mode keeps its loaded
-                # launch definition — and its KeepAlive relaunch path — until a
-                # reload this run may defer while it serves.
-                _mig_keep_old=0
-                if loaded ai.mcs.llamaserver \
-                        && launchctl print "gui/$(id -u)/ai.mcs.llamaserver" 2>/dev/null \
-                           | grep -F -q -- "$_prev_model_dir/"; then
-                    _mig_keep_old=1
-                fi
-                while IFS='|' read -r _mig_file _mig_url _mig_sha _mig_size; do
-                    [ -n "$_mig_file" ] || continue
-                    if [ -n "$MODEL_SHA256_OVERRIDE" ]; then _mig_sha="$MODEL_SHA256_OVERRIDE"; fi
-                    _mig_src="$_prev_model_dir/$_mig_file"
-                    _mig_dst="$MODEL_DIR/$_mig_file"
-                    # Only a real second hard link — never a symlink that -ef
-                    # follows to the same bytes — may let the old path go.
-                    if [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] && [ ! -L "$_mig_dst" ] \
-                            && [ "$_mig_src" -ef "$_mig_dst" ] \
-                            && [ -n "$(find "$_mig_src" -prune -links +1 2>/dev/null)" ]; then
-                        # A link kept for a server that still named the old
-                        # path; it is released once that server no longer runs.
-                        if [ "$_mig_keep_old" -eq 0 ]; then rm -f "$_mig_src"; fi
-                    elif [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] \
-                            && [ ! -e "$_mig_dst" ] && [ ! -L "$_mig_dst" ]; then
-                        _mig_got="$(shasum -a 256 < "$_mig_src" 2>/dev/null | awk '{print $1}')"
-                        if [ -n "$_mig_got" ] && [ "$_mig_got" = "$_mig_sha" ]; then
-                            mkdir -p "$MODEL_DIR"
-                            if [ "$_mig_keep_old" -eq 1 ]; then
-                                # A hard link shares the verified bytes without
-                                # taking the old path from a loaded server whose
-                                # KeepAlive relaunch still names it; across
-                                # volumes nothing moves and the file downloads.
-                                if ln "$_mig_src" "$_mig_dst" 2>/dev/null; then
-                                    _moved_any=1
-                                    ok "前の保存先の AI モデルを共有しました（稼働中のサーバーのため元の場所も残します）: $_mig_file"
-                                fi
-                            elif mv "$_mig_src" "$_mig_dst"; then
-                                _moved_any=1
-                                ok "前の保存先から AI モデルを移動しました: $_mig_file"
-                            else
-                                warn "AI モデルを移動できませんでした: ${_mig_file}。改めて取得します"
-                            fi
-                        fi
-                    fi
-                done <<EOF_MIGRATE_SPECS
-$MODEL_SPECS
-EOF_MIGRATE_SPECS
-                if [ "$_moved_any" -eq 1 ]; then
-                    sum "4/6 ローカルAI:      前の保存先のモデルを移動"
-                fi
-            fi
-        fi
-        # Budget the whole set before the first byte of a split model: failing
-        # the last shard after tens of GB is worse than failing before the first.
-        # The directory is created first: on a clean Mac df cannot report a path
-        # that does not exist yet.
-        if [ -z "$MODEL_SHA256_OVERRIDE" ]; then
-            mkdir -p "$MODEL_DIR"
-            _missing_total="$(model_missing_bytes)"
-            if [ "$_missing_total" -gt 0 ]; then
-                _need_kb=$(( _missing_total / 1024 + 1048576 ))
-                _free_kb="$(df -Pk "$MODEL_DIR" 2>/dev/null | awk 'NR==2 {print $4}')"
-                case "$_free_kb" in ''|*[!0-9]*)
-                    die "$MODEL_DIR の空き容量を確認できません。モデルの取得は開始していません" ;;
-                esac
-                [ "$_free_kb" -ge "$_need_kb" ] \
-                    || die "$MODEL_DIR の空き容量が不足しています（空き約 $((_free_kb / 1048576)) GB、モデル全体で必要約 $(((_need_kb + 1048575) / 1048576)) GB）。空き容量を増やして install.sh を再実行してください。モデルの取得は開始していません"
-            fi
-        fi
-        while IFS='|' read -r _model_file _model_url _model_sha _model_size; do
-            [ -n "$_model_file" ] || continue
-            fetch_model_file "$_model_file" "$_model_url" "$_model_sha" "$_model_size"
-        done <<EOF_MODEL_SPECS
-$MODEL_SPECS
-EOF_MODEL_SPECS
-        mkdir -p "$AGENTS_DIR" "$RUNTIME_HOME/logs"
-        MODEL_EXTRA_ARGS_XML=""
-        if model_profile_is_qwen4 "$MODEL_PROFILE"; then
-            # Qwen4 keeps its large engram on SSD and uses the embedded MTP
-            # head; MCS requests are structured/non-thinking work.
-            MODEL_EXTRA_ARGS_XML="$(printf '%s\n' \
-                '    <string>--load-mode</string><string>mmap</string>' \
-                '    <string>--lazy-mode</string><string>on</string>' \
-                '    <string>-ot</string><string>per_layer_token_embd=CPU</string>' \
-                '    <string>--spec-type</string><string>draft-mtp</string>' \
-                '    <string>--spec-draft-n-max</string><string>2</string>' \
-                '    <string>--reasoning</string><string>off</string>' \
-                '    <string>--temp</string><string>0.7</string>' \
-                '    <string>--top-p</string><string>0.8</string>' \
-                '    <string>--top-k</string><string>20</string>' \
-                '    <string>--min-p</string><string>0.0</string>' \
-                '    <string>--presence-penalty</string><string>1.5</string>')"
-        fi
-        # Qwen4 sets its own --spec-type above; any other model keeps ngram-simple
-        # at its original place so its rendered plist stays byte-identical.
-        SPEC_TYPE_ARGS_XML='    <string>--spec-type</string><string>ngram-simple</string>'
-        if model_profile_is_qwen4 "$MODEL_PROFILE"; then SPEC_TYPE_ARGS_XML=""; fi
-        export MODEL_EXTRA_ARGS_XML SPEC_TYPE_ARGS_XML
-        sed -e "s|__LLAMA_BIN__|$(xml_sed "$LLAMA_BIN")|g" \
-            -e "s|__PYTHON__|$(xml_sed "$MCS_PY")|g" \
-            -e "s|__RUN_LOG_HELPER__|$(xml_sed "$RUN_LOG_HELPER")|g" \
-            -e "s|__DATA__|$(xml_sed "$MCS_DATA")|g" \
-            -e "s|__MODEL__|$(xml_sed "$MODEL_FILE")|g" \
-            -e "s|__MODEL_NAME__|$(xml_sed "$MODEL_NAME")|g" \
-            -e "s|__HERMES_HOME__|$(xml_sed "$RUNTIME_HOME")|g" \
-            "$REPO/deployment/launchagents/ai.mcs.llamaserver.plist" \
-            | perl -ne 'BEGIN { $x = $ENV{MODEL_EXTRA_ARGS_XML} // ""; $t = $ENV{SPEC_TYPE_ARGS_XML} // "" }
-                next if /^__SPEC_TYPE_ARGS__$/ && $t eq ""; s/^__SPEC_TYPE_ARGS__$/$t/; s/^__MODEL_EXTRA_ARGS__$/$x/; print' \
-            > "$LLAMA_PLIST.tmp"
-        _changed=0
-        if publish "$LLAMA_PLIST.tmp" "$LLAMA_PLIST"; then _changed=1; fi
+        prepare_llama_files
         # A loaded job keeps its old definition until bootout/bootstrap, so a
         # reload deferred by an earlier run stays pending until it happens.
         _reload_pending="$MCS_DATA/.llama-reload-pending"

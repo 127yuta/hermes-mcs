@@ -7,20 +7,18 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+import pytest
+
+import llm_switch as sw
+import local_chat_models as panel
+from fake_launchd import FakeMac
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def module(path):
-    spec = importlib.util.spec_from_file_location("under_test", ROOT / path)
-    result = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(result)
-    return result
-
-
-sw = module("mcs/llm/transport/llm_switch.py")
-with patch.dict(sys.modules, llm_switch=sw):
-    panel = module("mcs/ops/local_chat/local_chat_models.py")
-bench = module("scripts/evaluation/compare_local_backends.py")
+SPEC = importlib.util.spec_from_file_location("under_test", ROOT / "scripts/evaluation/compare_local_backends.py")
+bench = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(bench)
 
 
 class PanelTests(unittest.TestCase):
@@ -91,6 +89,30 @@ class PanelTests(unittest.TestCase):
         (self.root / "profile.json").write_text('{}')
         panel.change(self.h, self.body)
         self.h._send.assert_called_once_with(403)
+
+    def test_the_way_back_needs_no_permission_to_switch(self):
+        record = self.root / "restore.json"
+        for settings in ('{"web_switch":false}', '{'):
+            (self.root / "profile.json").write_text(settings)
+            record.write_text("{}")
+            with self.subTest(settings=settings), patch.object(panel, "_JOB", {"state": "idle"}), \
+                    patch.object(panel.threading, "Thread") as thread:
+                self.h._json.reset_mock()
+                panel.change(self.h, {"target": "recover", "confirm": True})
+                self.h._json.assert_called_once_with(202, {"ok": True})
+                thread.assert_called_once()
+                record.unlink()
+                panel.change(self.h, dict(self.body, target="qwen"))       # nothing else gets through
+                self.h._send.assert_called_with(403)
+                thread.assert_called_once()
+
+    def test_the_way_back_belongs_to_the_office_in_the_record(self):
+        (self.root / "restore.json").write_text(json.dumps({"tenant_home": "/synthetic/other"}))
+        with patch.object(panel, "tenant", side_effect=lambda _server, settings: "tenant_home" not in settings), \
+                patch.object(panel.threading, "Thread") as thread:
+            panel.change(self.h, {"target": "recover", "confirm": True})
+        self.h._send.assert_called_once_with(403)
+        thread.assert_not_called()
 
     def test_unconfirmed_or_unknown(self):
         for body in ({"target": "qwen"}, dict(self.body, target="unknown"), dict(self.body, confirm=1)):
@@ -174,23 +196,23 @@ class RoundTripTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.settings = dict(web_switch=True, web_benchmark=True, qwen="Q", inkling="I")
-        (self.root / "profile.json").write_text(json.dumps(self.settings))
-        self.active = "qwen"
+        patches = pytest.MonkeyPatch()
+        self.addCleanup(patches.undo)
+        self.mac = FakeMac(Path(tmp.name).resolve() / "mac", patches)
+        self.mac.run_original("q")
+        self.root, self.settings = self.mac.root, self.mac.profile
+        self.directory = Path(tmp.name) / "run"
+        self.directory.mkdir()
+        self.names = {"qwen": "Q", "inkling": "a"}
+        self.models = {"qwen": "Q", "inkling": "Model-A"}
         self.calls = []
         self.failure = None
-        self.fail_restore = False
         self.published = []
 
-        def switch(target, settings):
-            if self.fail_restore and target == "qwen":
-                raise sw.Refused("failed restoration")
-            self.active = target
-
-        def measure(directory, key, progress):
-            self.assertEqual(self.active, key)
-            self.assertTrue(sw.evaluation_owner.get())
+        def measure(directory, key, progress, profile):
+            self.assertEqual({name: profile[name] for name in self.models}, self.models)
+            self.assertEqual(self.mac.loaded, self.names[key])
+            self.assertEqual(sw.evaluation_owner.get().model, self.models[key])
             self.calls.append(key)
             if self.failure == "cancel":
                 (directory / "cancel").touch()
@@ -198,70 +220,91 @@ class RoundTripTests(unittest.TestCase):
             if self.failure == key:
                 raise ValueError("failed measure")
             row = dict.fromkeys(bench.MATCH, 1)
-            row.update(actual_model=self.settings[key], errors=[], e2e_success_rate=1,
+            row.update(actual_model=self.models[key], errors=[], e2e_success_rate=1,
                        elapsed_s=2, performance={}, fields={}, false_assertion={"total": 0},
                        cases=[{"id": "fixture", "fields": {}}])
             (directory / (key + ".json")).write_text(json.dumps(dict.fromkeys(bench.CORPORA, row)))
 
-        for ctx in (patch.object(sw, "ROOT", self.root), patch.object(sw, "preflight"),
-                    patch.object(sw, "switch", side_effect=switch),
-                    patch.object(sw, "current", return_value=("managed", self.root, 42)),
-                    patch.object(sw, "verified_backend", side_effect=lambda: self.settings[self.active]),
+        for ctx in (patch.object(sw, "preflight"), patch.object(sw, "switch"),
                     patch.object(bench, "measure", side_effect=measure),
-                    patch.object(bench.shutil, "disk_usage", return_value=Mock(free=10**11)),
-                    patch.object(bench, "publish_summary", side_effect=lambda *_: self.published.append(self.active))):
+                    patch.object(bench, "publish_summary",
+                                 side_effect=lambda *_: self.published.append(self.mac.loaded))):
             ctx.start()
             self.addCleanup(ctx.stop)
 
     def test_auto_rechecks_confirmed_profile_before_touching_backend(self):
         with self.assertRaises(bench.ChangedPreset):
-            bench.supervised(sw, self.root, "auto", expected_preset="strata")
+            bench.supervised(sw, self.directory, "auto", expected_preset="strata")
         self.assertEqual(self.calls, [])
         self.assertFalse((self.root / "restore.json").exists())
 
     def test_either_origin(self):
         for original in ("qwen", "inkling"):
-            self.active = original
+            self.mac.job, self.mac.groups = None, {}
+            self.mac.run_original(self.names[original].lower())
             self.calls.clear()
-            bench.supervised(sw, self.root, "auto")
+            bench.supervised(sw, self.directory, "auto")
             self.assertEqual(self.calls[0], original)
             self.assertEqual(set(self.calls), {"qwen", "inkling"})
-            self.assertEqual(self.published[-1], original)
+            self.assertEqual(self.published[-1], self.names[original])
             self.assertFalse((self.root / "restore.json").exists())
+            self.assertFalse(sw.evaluation_owner.get())
 
     def test_second_failure(self):
         self.failure = "inkling"
         with self.assertRaises(ValueError):
-            bench.supervised(sw, self.root, "auto")
-        self.assertEqual(self.active, "qwen")
+            bench.supervised(sw, self.directory, "auto")
+        self.assertEqual(self.mac.loaded, "Q")
         self.assertFalse(self.published)
 
     def test_cancel(self):
         self.failure = "cancel"
         with self.assertRaises(bench.Cancelled):
-            bench.supervised(sw, self.root, "auto")
+            bench.supervised(sw, self.directory, "auto")
         self.assertEqual(self.calls, ["qwen"])
         self.assertFalse(self.published)
         self.assertFalse((self.root / "restore.json").exists())
 
     def test_recover(self):
-        self.fail_restore = True
+        self.mac.on_sleep = lambda: self.mac.loaded == "a" and self.mac.never_ready.add("Q")
         with self.assertRaises(sw.Refused):
-            bench.supervised(sw, self.root, "auto")
+            bench.supervised(sw, self.directory, "auto")
         self.assertTrue((self.root / "restore.json").exists())
         self.assertFalse(self.published)
         with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {"model": "Q"}):
             self.fail()
-        self.fail_restore = False
-        bench.supervised(sw, self.root, "recover")
-        self.assertEqual(self.active, "qwen")
+        self.mac.on_sleep = lambda: None
+        self.mac.never_ready.clear()
+        self.settings["web_switch"] = False         # taking the permission away must not close the way back
+        self.mac.save()
+        bench.supervised(sw, self.directory, "recover")
+        self.assertEqual(self.mac.loaded, "Q")
         self.assertFalse((self.root / "restore.json").exists())
+
+    def test_the_screen_recovers_with_the_terminal_command_and_keeps_its_reason(self):
+        record = self.root / "restore.json"
+        for stderr, left, state, reason in (
+                (b"", False, "ready", None),
+                ("llm_start_failed: 合成".encode(), True, "recovery", "llm_start_failed"),
+                (b"llm_operation_busy: x", True, "recovery", "llm_operation_busy"),
+                (b"Traceback /private/path: x", True, "recovery", None)):
+            record.write_text("{}")
+
+            def run(args, *, left=left, **_kwargs):
+                self.assertEqual(args[1:], [str(ROOT / "mcs/llm/transport/llm_switch.py"), "recover"])
+                left or record.unlink()
+                return Mock(returncode=int(left), stderr=self.message)
+            self.message = stderr
+            with self.subTest(stderr=stderr), patch.object(panel, "_JOB", {"target": "recover"}) as job, \
+                    patch.object(panel.subprocess, "run", side_effect=run):
+                panel.worker("recover", "test")
+                self.assertEqual((job["state"], job.get("reason")), (state, reason))
 
     def test_no_admission_when_disabled(self):
         self.settings["web_benchmark"] = False
-        (self.root / "profile.json").write_text(json.dumps(self.settings))
+        self.mac.save()
         with self.assertRaises(sw.Refused):
-            bench.supervised(sw, self.root, "auto")
+            bench.supervised(sw, self.directory, "auto")
         self.assertFalse(self.calls)
 
     def test_cancel_requires_same_running_id(self):
@@ -295,14 +338,46 @@ class RoundTripTests(unittest.TestCase):
             sw.preflight.assert_called_once()
             sw.switch.assert_not_called()
 
+    def test_a_refused_operation_is_put_off_with_its_reason(self):
+        for target in ("qwen", "inkling", "check", "profile"):
+            with self.subTest(target=target), patch.object(panel, "_JOB", {"target": target}) as job:
+                fd = panel.llm_operation.hold(self.root)
+                try:
+                    panel.worker(target, "test", "inkling")
+                finally:
+                    panel.os.close(fd)
+                self.assertEqual((job["state"], job["reason"]), ("busy", "llm_operation_busy"))
+        sw.switch.assert_not_called()
+
+    def test_an_unfinished_update_stops_leaving_qwen_but_not_returning(self):
+        refused = panel.llm_operation.OperationRefused("llm_update_pending")
+        with patch.object(panel.llm_operation, "require_no_update", side_effect=refused):
+            for target, state in (("inkling", "busy"), ("qwen", "ready")):
+                with self.subTest(target=target), patch.object(panel, "_JOB", {"target": target}) as job:
+                    panel.worker(target, "test", "a")
+                    self.assertEqual(job["state"], state)
+        sw.switch.assert_called_once()
+        self.assertEqual(sw.switch.call_args.args[0], "qwen")
+
+    def test_a_comparison_that_did_not_start_tells_its_reason(self):
+        def refuse(args, **_kwargs):
+            (Path(args[3]) / "refused.json").write_text(json.dumps({"code": self.code}))
+            return Mock(returncode=22)
+        for self.code, shown in (("llm_ocr_running", "llm_ocr_running"),
+                                 ("llm_requests_active", "llm_requests_active"),
+                                 ("/private/path", "llm_operation_unverifiable")):
+            with self.subTest(code=self.code), patch.object(panel, "_JOB", {"target": "auto"}) as job, \
+                    patch.object(panel.subprocess, "run", side_effect=refuse):
+                panel.worker("auto", "test")
+                self.assertEqual((job["state"], job["reason"]), ("busy", shown))
+
     def test_unconfigured_diagnostics_accept_string_paths(self):
         with patch("os.path.exists", lambda path: not path.endswith(".plist")):
             self.assertEqual(sw.selected_model(sw.ENDPOINT, "Q"), "Q")
 
     def test_storage_limit_restores_without_publishing(self):
-        bench.shutil.disk_usage.return_value = Mock(free=1)
-        with self.assertRaises(sw.Refused):
-            bench.supervised(sw, self.root, "auto")
-        self.assertEqual(self.active, "qwen")
+        with patch.object(bench.shutil, "disk_usage", return_value=Mock(free=1)), self.assertRaises(sw.Refused):
+            bench.supervised(sw, self.directory, "auto")
+        self.assertEqual(self.mac.loaded, "Q")
         self.assertFalse((self.root / "restore.json").exists())
         self.assertFalse(self.published)

@@ -19,7 +19,7 @@ async function checkStampOperatorSettings() {
   ];
   const reads = [], posts = [], checks = [], reviews = [];
   const view = {operators: people, version: "revision-1", enabled: true, account_configured: true};
-  let answer = null, hold, fail = false;
+  let answer = null, hold, fail = false, whileSaving = null;
   const panel = () => run("stampOperatorSettings")(() => true);
   const open = async box => {box.open = true; box.ontoggle(); await tick();};
   try {
@@ -41,7 +41,7 @@ async function checkStampOperatorSettings() {
       view.version = "revision-2";
       return reply(200, {outcome: "applied", command_id: data.command_id});
     };
-    sandbox.checkResidentSession = async opts => {checks.push(opts.fresh); return true;};
+    sandbox.checkResidentSession = async opts => {checks.push(opts.fresh); whileSaving?.(); return true;};
     sandbox.newRequestKey = () => "request-key";
     sandbox.reviewAction = async review => {reviews.push(review); return answer;};
     const box = panel();
@@ -59,6 +59,7 @@ async function checkStampOperatorSettings() {
     await enroll.onclick();
     assert.equal(posts.length, 0, "neither cancel nor whitespace approves a change");
     answer = "  担当者変更  ";
+    enroll.focus();
     const pending = enroll.onclick();
     await tick();
     await enroll.onclick();
@@ -71,9 +72,17 @@ async function checkStampOperatorSettings() {
     await pending;
     await tick();
     assert.deepEqual(checks, [true]);
+    const removal = box.querySelector("button");
+    assert.equal(removal.textContent, "解除");
+    assert.equal(document.activeElement, removal, "the same person's new button takes the focus");
     assert.equal(again.querySelector("button").textContent, "解除");
     fail = true;
-    await again.querySelectorAll("button")[1].onclick();
+    const elsewhere = document.createElement("input"), second = again.querySelectorAll("button")[1];
+    second.focus();
+    whileSaving = () => elsewhere.focus();
+    await second.onclick();
+    whileSaving = null;
+    assert.equal(document.activeElement, elsewhere, "a reader who moved on keeps their place");
     assert.equal(posts[1][1].staff_id, 2);
     assert.equal(posts[1][1].allowed, false);
     assert.equal(posts[1][1].version, "revision-2");
@@ -93,6 +102,17 @@ async function checkStampOperatorSettings() {
     hc.user = {...hc.user, staff_id: 4};
     await stale.onclick();
     assert.equal(posts.length, 2, "a different login cannot act on the old list");
+    fail = false;
+    const last = panel();
+    await open(last);
+    const leaving = last.querySelectorAll("button")[1];
+    leaving.focus();
+    const leave = leaving.onclick();
+    await tick();
+    hold();
+    await leave;
+    assert.equal(last.querySelectorAll(".stamp-operator-row").length, 1);
+    assert.equal(document.activeElement, last.querySelector(".state-note"), "a person who left the list hands the focus to the result");
     view.account_configured = false;
     const unbound = panel();
     await open(unbound);

@@ -293,12 +293,21 @@ def _primary_assessment(run, mid, rows):
 
 def _target_facts(run, member, mid):
     """Run the fact stage of one target; returns (control, facts)."""
-    skip_state = {"reason": run.jev_skip}
+    def fact_stage():
+        return _fact_stage(run.ledger, run.scfg, member, run.pid, mid, run.fp, run.policy,
+                           run.jev_client, run.llm_fn, run.deadline, shadow_stats=run.shadow_stats,
+                           jev_skip=run.jev_skip,
+                           activate_skip=run.activate_skip, skip_state={"reason": run.jev_skip})
     try:
-        stage = _fact_stage(run.ledger, run.scfg, member, run.pid, mid, run.fp, run.policy,
-                            run.jev_client, run.llm_fn, run.deadline, shadow_stats=run.shadow_stats,
-                            jev_skip=run.jev_skip,
-                            activate_skip=run.activate_skip, skip_state=skip_state)
+        try:
+            stage = fact_stage()
+        except runtime.LLMNotSent as error:
+            if getattr(error, "restart_local", False) is not True:
+                raise
+            # Local work replaced the member's paid facts requests mid-stage: select the
+            # local model before any chunk is read and run the whole stage once more.
+            semantic_transport.set_inference_target(mid)
+            stage = fact_stage()
     except runtime.LLMNotSent as error:
         if error.stage not in semantic_transport.MEMBER_HOLD_STAGES:
             raise

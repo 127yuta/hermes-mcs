@@ -50,6 +50,21 @@ def _metres(a, b):
     return distance_km((a[1], a[0]), (b[1], b[0])) * 1000
 
 
+def nearest(candidates, connected):
+    """The closest road point. Refuse it if any equally close point is not joined to it by the same roads."""
+    if not candidates:
+        return None
+    (closest, chosen), *others = sorted(candidates)
+    apart = {node for metres, node in others if metres - closest < 2}
+    joined = [chosen]
+    while joined and apart:
+        node = joined.pop()
+        found = {other for other in apart if connected(node, other)}
+        apart -= found
+        joined.extend(found)
+    return None if apart else chosen
+
+
 class Region:
     """A bounded road graph. Each ordered edge is a real segment, never an inferred reverse leg."""
 
@@ -146,16 +161,18 @@ class Region:
                     metres = _metres(self.nodes[node], location)
                     if metres <= MAX_SNAP_METRES:
                         closest.append((metres, node))
-        closest.sort()
-        if not closest or len(closest) > 1 and closest[1][0] - closest[0][0] < 2:
-            return None
-        return closest[0][1]
+        # One direction is enough to be neighbours on a road. The route still obeys the direction.
+        return nearest(closest, lambda a, b: any(edge[0] == b for edge in self.outgoing[a])
+                       or any(edge[0] == a for edge in self.outgoing[b]))
 
-    def paths(self, origin, targets, deadline):
-        """One directed Dijkstra traversal. Unreachable stops do not get a guessed speed."""
+    def paths(self, origin, targets, deadline, *, goals=None):
+        """One directed Dijkstra traversal. Unreachable stops do not get a guessed speed.
+
+        ``goals`` are the targets still worth waiting for. The search ends when they are all found."""
+        goals = targets if goals is None else goals
         costs = {origin: (0, 0)}
         previous = {}
-        remaining = set(targets)
+        remaining = set(goals)
         heap = [(0, 0, origin)]
         while heap and remaining:
             seconds, metres, node = heappop(heap)
@@ -170,13 +187,14 @@ class Region:
                     costs[neighbour] = cost
                     previous[neighbour] = node
                     heappush(heap, (*cost, neighbour))
-        return {node: costs[node] for node in targets if node in costs}, previous
+        return {node: costs[node] for node in goals if node in costs}, previous
 
 
 class Matrix:
     """Request-local shortest paths and geometry. No patient identity is needed for the calculation."""
 
-    def __init__(self, region, points, *, deadline):
+    def __init__(self, region, points, *, deadline, start=None):
+        """A stop that cannot be reached from ``start`` is never routed, so no other search looks for it."""
         self.region = region
         self.snaps = {p: region.snap(p) for p in set(points)}
         self.costs = {}
@@ -184,16 +202,24 @@ class Matrix:
         nodes = {node for node in self.snaps.values() if node is not None}
         if len(nodes) > 42:  # 40 stops, office, and a separate starting point after a completed visit.
             raise ValueError("too_many_stops")
-        for node in nodes:
-            costs, previous = region.paths(node, nodes, deadline)
-            self.costs[node] = costs
-            # Keep only predecessors on paths to requested destinations.
-            used = {}
-            for target in costs:
-                while target != node and target not in used:
-                    used[target] = previous[target]
-                    target = previous[target]
-            self.previous[node] = used
+        goals = nodes
+        first = self.snaps[start] if start is not None else None
+        if first is not None:
+            self._search(first, nodes, goals, deadline)
+            goals = nodes & self.costs[first].keys()
+        for node in goals - {first}:
+            self._search(node, nodes, goals, deadline)
+
+    def _search(self, node, nodes, goals, deadline):
+        costs, previous = self.region.paths(node, nodes, deadline, goals=goals)
+        self.costs[node] = costs
+        # Keep only predecessors on paths to requested destinations.
+        used = {}
+        for target in costs:
+            while target != node and target not in used:
+                used[target] = previous[target]
+                target = previous[target]
+        self.previous[node] = used
 
     def cost(self, start, end):
         return self.costs.get(self.snaps[start], {}).get(self.snaps[end])

@@ -7,6 +7,7 @@ import os
 import pytest
 
 import anthropic_client
+import cloud_circuit
 import cloud_policy as policy
 import cloud_request_guard
 import cloud_usage_record
@@ -1056,3 +1057,324 @@ def test_ended_is_refused_on_patient_context(ledger):
     with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):
         _supersede_ended(ledger, "patient_context")
     assert _dispositions(ledger) == []
+
+
+# ---------- a member's facts redone locally: every remaining request ends with it, or none ----------
+
+SOURCE = "a" * 64
+
+
+def _facts_request(ledger, prompt, *, answered=True, unit="synthetic-unit", mid=1, **owner):
+    reservation = policy.usage_reserver(ledger, CFG, route="semantic_backlog", project_id=1, message_id=mid,
+        unit_key=unit, input_binding=BINDING, owner={**_member_owner(), "semantic_target_id": mid, **owner})(_body(prompt), 2)
+    if answered:
+        _settle(ledger, reservation, "http_200", None, USAGE)
+    return reservation
+
+
+def _expire(ledger, reservation):
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET created_at=created_at-? WHERE kind='cloud_usage_reserve' "
+                          "AND json_extract(meta,'$.reservation_id')=?", (STALE + 60, reservation["reservation_id"]))
+
+
+def _paid_prefix(ledger, unit="synthetic-unit"):
+    """Two answered facts requests of the member and a third whose result is missing for good."""
+    paid = [_facts_request(ledger, f"synthetic chunk {n}", unit=unit) for n in ("one", "two")]
+    missing = _facts_request(ledger, "synthetic chunk three", answered=False, unit=unit)
+    _expire(ledger, missing)
+    return paid, missing
+
+
+def _restart(ledger, prompt="synthetic chunk three", *, admits=lambda: True, unit="synthetic-unit", **owner):
+    body, ended = _body(prompt), []
+    ledger.db.execute("BEGIN IMMEDIATE")
+    try:
+        written = cloud_request_guard.supersede_local_tx(
+            ledger, route="semantic_backlog", project_id=1, message_id=1, unit_key=unit,
+            request_factory=lambda: (cloud_request_guard._request_identity(
+                policy._cfg(CFG), body, route="semantic_backlog", project_id=1, unit_key=unit,
+                message_id=1, owner={**_member_owner(), **owner}, selection=None, input_binding=None), body),
+            ended=ended, local_admits=admits, restart_member=True)
+    finally:
+        # a caller that commits after a failure must keep no partial replacement either
+        ledger.db.commit()
+    return written, ended
+
+
+def _ended_at(ledger, source=SOURCE, mid=1):
+    return cloud_request_guard.facts_ended_at(ledger.db, route="semantic_backlog", project_id=1,
+                                              target_id=mid, source=source)
+
+
+def _ended_ids(ledger):
+    return {row["reservation_id"] for row in _dispositions(ledger) if row["disposition"] == "superseded_local"}
+
+
+def test_a_restarted_member_ends_all_its_facts_requests_and_keeps_every_cost(ledger, strict):
+    paid, missing = _paid_prefix(ledger)
+    before = _financial(ledger)
+    assert _ended_at(ledger) is None
+    written, ended = _restart(ledger)
+    every = {row["reservation_id"] for row in (*paid, missing)}
+    assert len(written) == 3 and set(ended) == every == _ended_ids(ledger)
+    assert {row["reservation_id"]: row.get("supersede_reason") for row in _dispositions(ledger)} == {
+        paid[0]["reservation_id"]: None, paid[1]["reservation_id"]: None,
+        missing["reservation_id"]: "result_missing_stale"}
+    assert _financial(ledger) == before
+    assert _ended_at(ledger) == max(written)
+    # ended once: a later call writes nothing and still proves it
+    written, ended = _restart(ledger)
+    assert written == [] and ended == [missing["reservation_id"]]
+    # a late answer is settled for accounting and changes no ownership
+    _settle(ledger, missing, "http_200", None, USAGE)
+    assert len(_financial(ledger)) == len(before) + 1 and _ended_ids(ledger) == every
+    assert _ended_at(ledger) is not None
+
+
+def test_a_restart_also_ends_the_same_jobs_answers_of_an_earlier_generation(ledger, strict):
+    older = _facts_request(ledger, "synthetic earlier generation", semantic_generation="synthetic-earlier")
+    paid, missing = _paid_prefix(ledger)
+    before = _financial(ledger)
+    _written, ended = _restart(ledger)
+    assert set(ended) == {row["reservation_id"] for row in (older, *paid, missing)} == _ended_ids(ledger)
+    assert _financial(ledger) == before
+
+
+# the unit keys of one job before and after it was re-seeded
+OLD_UNIT, NEW_UNIT = "semantic:7:" + "a" * 32, "semantic:7:" + "b" * 32
+
+
+def _hold_job(ledger, unit=NEW_UNIT):
+    """The job's row, holding the generation of ``unit``."""
+    _kind, job_id, generation = unit.split(":")
+    with ledger.db:
+        ledger.db.execute("INSERT INTO fetch_jobs(job_id,kind,project_id,message_id,state,attempts,payload) "
+                          "VALUES(?,'semantic',1,1,'running',0,?)", (int(job_id), json.dumps({"generation": generation})))
+
+
+def test_a_restart_also_ends_the_requests_from_before_its_job_was_reseeded(ledger, strict):
+    _hold_job(ledger)
+    older = _facts_request(ledger, "synthetic earlier chunk", unit=OLD_UNIT)
+    lost = _facts_request(ledger, "synthetic earlier lost chunk", unit=OLD_UNIT, answered=False)
+    _expire(ledger, lost)
+    paid, missing = _paid_prefix(ledger, NEW_UNIT)
+    before = _financial(ledger)
+    written, ended = _restart(ledger, unit=NEW_UNIT)
+    every = {row["reservation_id"] for row in (older, lost, *paid, missing)}
+    assert len(written) == 5 and set(ended) == every == _ended_ids(ledger)
+    assert _financial(ledger) == before and _ended_at(ledger) == max(written)
+    # a late answer of the earlier generation is settled for accounting and never adopted
+    _settle(ledger, lost, "http_200", None, USAGE)
+    assert _ended_ids(ledger) == every and _ended_at(ledger) == max(written)
+    with pytest.raises(ValueError, match="^cloud_result_superseded$"):
+        cloud_usage_record.recover_response(
+            ledger, route="semantic_backlog", project_id=1, message_id=1, unit_key=OLD_UNIT,
+            input_binding=BINDING, request_fp=lost["request_fp"])
+
+
+@pytest.mark.parametrize("blocker", ["young_missing", "discarded", "other_job", "replaced_worker"])
+def test_a_reseeded_jobs_request_that_may_not_end_keeps_the_whole_prefix(ledger, strict, blocker):
+    # a replaced worker still runs with a generation its job no longer holds
+    _hold_job(ledger, "semantic:7:" + "c" * 32 if blocker == "replaced_worker" else NEW_UNIT)
+    older = _facts_request(ledger, "synthetic earlier chunk", answered=blocker != "young_missing",
+                           unit="semantic:70:" + "a" * 32 if blocker == "other_job" else OLD_UNIT)
+    if blocker == "discarded":
+        ledger.db.execute("BEGIN IMMEDIATE")
+        cloud_usage_record.record_disposition_tx(ledger, older, "discarded_scope")
+        ledger.db.commit()
+    _paid, missing = _paid_prefix(ledger, NEW_UNIT)
+    before = _financial(ledger)
+    written, ended = _restart(ledger, unit=NEW_UNIT,
+                              admits=lambda: pytest.fail("the whole member was judged admissible"))
+    assert len(written) == 1 and ended == [missing["reservation_id"]]
+    assert _ended_ids(ledger) == {missing["reservation_id"]}
+    assert _financial(ledger) == before and _ended_at(ledger) is None
+
+
+@pytest.mark.parametrize("unit,whole", [(NEW_UNIT, True), (OLD_UNIT, False)])
+def test_an_account_stop_ends_an_unanswered_young_request_only_of_the_current_generation(
+        ledger, strict, unit, whole):
+    _hold_job(ledger)
+    refused = _facts_request(ledger, "synthetic refused chunk", unit=unit, answered=False)
+    _settle(ledger, refused, "http_400", "contract_error")       # charged at its maximum, not settled
+    paid, missing = _paid_prefix(ledger, NEW_UNIT)
+    cloud_circuit.record_circuit_result(ledger, anthropic_client.AnthropicError("payment_required"),
+                                        kind="cloud_circuit")
+    assert cloud_circuit.account_stop(ledger, "anthropic") == "payment_required"
+    _restart(ledger, unit=NEW_UNIT)
+    every = {row["reservation_id"] for row in (refused, *paid, missing)}
+    assert _ended_ids(ledger) == (every if whole else {missing["reservation_id"]})
+
+
+def _refused_before_the_reseed(ledger, failure, prompt="synthetic chunk three"):
+    lost = _facts_request(ledger, prompt, unit=OLD_UNIT, answered=False)
+    if failure == "missing":
+        _expire(ledger, lost)
+    elif failure == "http_400":
+        _settle(ledger, lost, "http_400", "contract_error")
+        _expire(ledger, lost)
+    elif failure == "length_stop":
+        _settle(ledger, lost, "http_200", None, USAGE)
+        with ledger.db:
+            ledger.db.execute("BEGIN IMMEDIATE")
+            cloud_usage_record.record_validation_failure_tx(ledger, lost, failure_reason="length_stop")
+    return lost
+
+
+@pytest.mark.parametrize("failure", ["missing", "http_400", "length_stop"])
+def test_the_same_prompt_that_failed_for_good_before_the_reseed_ends_with_its_member(ledger, strict, failure):
+    """The re-seeded job is refused by the earlier request, so its own unit never reserved anything."""
+    _hold_job(ledger)
+    paid = _facts_request(ledger, "synthetic chunk one", unit=OLD_UNIT)
+    lost = _refused_before_the_reseed(ledger, failure)
+    before = _financial(ledger)
+    # without room for the whole member the request alone ends, and a later pass finishes it
+    assert _restart(ledger, unit=NEW_UNIT, admits=lambda: False)[1] == [lost["reservation_id"]]
+    assert _ended_at(ledger) is None
+    _written, ended = _restart(ledger, unit=NEW_UNIT)
+    assert set(ended) == {paid["reservation_id"], lost["reservation_id"]} == _ended_ids(ledger)
+    assert _financial(ledger) == before and _ended_at(ledger) is not None
+    refused = _refusal(lambda: policy.request_send_block_reason(
+        ledger, CFG, _body("synthetic chunk three"), route="semantic_backlog", project_id=1, unit_key=NEW_UNIT,
+        message_id=1, owner=_member_owner()))
+    assert refused.history_refusal == "disposition"
+    if failure == "missing":
+        _settle(ledger, lost, "http_200", None, USAGE)      # a late answer is accounted and never adopted
+        ask = dict(route="semantic_backlog", project_id=1, message_id=1, input_binding=BINDING,
+                   request_fp=lost["request_fp"])
+        with pytest.raises(ValueError, match="^cloud_result_superseded$"):
+            cloud_usage_record.recover_response(ledger, unit_key=OLD_UNIT, **ask)
+        assert cloud_usage_record.recover_response(ledger, unit_key=NEW_UNIT, **ask) is None
+
+
+@pytest.mark.parametrize("case", ["young", "retryable", "replaced_worker", "other_job", "no_job"])
+def test_the_same_prompt_of_another_unit_that_may_still_matter_keeps_its_hold(ledger, strict, case):
+    unit = NEW_UNIT
+    if case == "other_job":
+        unit = "semantic:70:" + "b" * 32
+    if case != "no_job":
+        _hold_job(ledger, "semantic:7:" + "c" * 32 if case == "replaced_worker" else unit)
+    lost = _refused_before_the_reseed(ledger, "missing" if case not in ("young", "retryable") else case)
+    if case == "retryable":
+        _settle(ledger, lost, "http_200", "contract_error", USAGE)
+    with pytest.raises(anthropic_client.AnthropicError):
+        _restart(ledger, unit=unit)
+    assert _dispositions(ledger) == [] and _ended_at(ledger) is None
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_an_answer_paid_before_the_reseed_is_never_ended_as_the_refused_request(ledger, strict, stopped):
+    """The same prompt already answered in the earlier generation keeps its hold."""
+    _hold_job(ledger)
+    _facts_request(ledger, "synthetic chunk one", unit=OLD_UNIT)
+    if stopped:
+        cloud_circuit.record_circuit_result(ledger, anthropic_client.AnthropicError("payment_required"),
+                                            kind="cloud_circuit")
+    with pytest.raises(anthropic_client.AnthropicError):
+        _restart(ledger, "synthetic chunk one", unit=NEW_UNIT)
+    assert _dispositions(ledger) == [] and _ended_at(ledger) is None
+
+
+def test_a_request_ended_earlier_still_ends_the_rest_of_its_member(ledger, strict):
+    """The hold recorded before this rule existed: only the failed request carries a receipt."""
+    paid, missing = _paid_prefix(ledger)
+    assert len(_member_supersede(ledger, "synthetic chunk three", None)) == 1
+    assert _ended_at(ledger) is None          # one receipt alone never makes the member local
+    written, ended = _restart(ledger)
+    assert len(written) == 2
+    assert set(ended) == {row["reservation_id"] for row in (*paid, missing)} == _ended_ids(ledger)
+
+
+@pytest.mark.parametrize("blocker", ["young_missing", "other_job", "discarded"])
+def test_one_request_that_may_not_end_keeps_the_whole_prefix(ledger, strict, blocker):
+    paid, missing = _paid_prefix(ledger)
+    if blocker == "young_missing":
+        _facts_request(ledger, "synthetic chunk four", answered=False)
+    elif blocker == "other_job":
+        _facts_request(ledger, "synthetic chunk four", unit="synthetic-other-unit")
+    else:
+        ledger.db.execute("BEGIN IMMEDIATE")
+        cloud_usage_record.record_disposition_tx(ledger, paid[0], "discarded_scope")
+        ledger.db.commit()
+    before = _financial(ledger)
+    written, ended = _restart(ledger, admits=lambda: pytest.fail("the whole member was judged admissible"))
+    # the failed request alone is ended, exactly as without the option
+    assert len(written) == 1 and ended == [missing["reservation_id"]]
+    assert _ended_ids(ledger) == {missing["reservation_id"]}
+    assert _financial(ledger) == before and _ended_at(ledger) is None
+
+
+def test_an_unreadable_member_reservation_ends_nothing(ledger, strict):
+    _paid_prefix(ledger)
+    with ledger.db:
+        ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+                          "VALUES('cloud_usage_reserve',1,1,'{}','synthetic','{broken',1)")
+    with pytest.raises(anthropic_client.AnthropicError):
+        _restart(ledger)
+    assert _dispositions(ledger) == [] and _ended_at(ledger) is None
+
+
+def test_local_admission_is_judged_after_the_whole_member_ended(ledger, strict):
+    _paid, missing = _paid_prefix(ledger)
+    seen = []
+
+    def refuse():
+        seen.append(len(_dispositions(ledger)))
+        return False
+
+    written, ended = _restart(ledger, admits=refuse)
+    assert seen == [3]
+    assert len(written) == 1 and ended == [missing["reservation_id"]]
+    assert _ended_ids(ledger) == {missing["reservation_id"]}
+
+
+def test_a_failed_write_of_a_restart_leaves_no_receipt(ledger, strict, monkeypatch):
+    _paid_prefix(ledger)
+    record, count = cloud_usage_record.record_disposition_tx, []
+
+    def failing(*args, **kwargs):
+        count.append(1)
+        if len(count) == 3:
+            raise RuntimeError("synthetic write failure")
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(cloud_usage_record, "record_disposition_tx", failing)
+    with pytest.raises(RuntimeError, match="synthetic write failure"):
+        _restart(ledger)
+    assert len(count) == 3 and _dispositions(ledger) == []
+
+
+def test_a_restart_never_touches_another_member_source_or_phase(ledger, strict):
+    ledger.save_messages([_message(2)])
+    _paid, missing = _paid_prefix(ledger)
+    others = [_facts_request(ledger, "synthetic other member", mid=2),
+              _facts_request(ledger, "synthetic other source", semantic_source="c" * 64),
+              _facts_request(ledger, "synthetic summary", semantic_phase="summary")]
+    written, ended = _restart(ledger)
+    assert len(written) == 3 and missing["reservation_id"] in ended
+    assert not _ended_ids(ledger) & {row["reservation_id"] for row in others}
+    assert _ended_at(ledger) is not None
+    assert _ended_at(ledger, source="c" * 64) is None and _ended_at(ledger, mid=2) is None
+
+
+def test_an_ended_summary_request_never_ends_paid_facts(ledger, strict):
+    _facts_request(ledger, "synthetic chunk one")
+    summary = _facts_request(ledger, "synthetic summary", answered=False, semantic_phase="summary")
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET created_at=created_at-? WHERE kind='cloud_usage_reserve' "
+                          "AND json_extract(meta,'$.reservation_id')=?", (STALE + 60, summary["reservation_id"]))
+    written, ended = _restart(ledger, "synthetic summary", semantic_phase="summary")
+    assert len(written) == 1 and ended == [summary["reservation_id"]] and _ended_at(ledger) is None
+
+
+def test_a_restart_needs_the_semantic_route_and_a_local_verdict(ledger, strict):
+    ledger.db.execute("BEGIN IMMEDIATE")
+    for options in ({"route": "reextract", "ended": [], "local_admits": lambda: True},
+                    {"route": "semantic_backlog", "ended": []},
+                    {"route": "semantic_backlog", "local_admits": lambda: True}):
+        with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):
+            cloud_request_guard.supersede_local_tx(
+                ledger, project_id=1, message_id=1, unit_key="synthetic-unit",
+                request_factory=lambda: pytest.fail("judged"), restart_member=True, **options)
+    ledger.db.rollback()

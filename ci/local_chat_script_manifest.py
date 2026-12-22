@@ -17,6 +17,10 @@ const, let or class; and a free name that neither a script nor "environment" has
 Entries that merely became unnecessary, and new globals no other script uses, are
 printed as notices: --write brings the manifest up to date.
 
+A page in PAGE_SCRIPTS of the asset server is a separate global scope and is not
+in the manifest. Its own script, the last one, may use only the scripts that page
+loads, may not redefine their globals, and must match the page's script tags.
+
 "environment" is the allowlist of browser names. --write keeps it as it is and
 refuses to record a script with any other undefined name: add one by hand.
 
@@ -449,7 +453,8 @@ def _load_order(root: Path, files: set[str], errors: list[str]) -> list[str]:
     for name in order:
         if listed.count(name) > 1:
             errors.append(f"{name}: listed twice in _SCRIPTS of {ASSETS}")
-    for name in sorted(files - set(order)):
+    own = {scripts[-1][1] for scripts in server["PAGE_SCRIPTS"].values()}
+    for name in sorted(files - set(order) - own):
         errors.append(f"{name}: not in _SCRIPTS of {ASSETS}")
     for name in sorted(set(order) - files):
         errors.append(f"{name}: in _SCRIPTS but the file is gone")
@@ -519,6 +524,26 @@ def inventory(root: Path):
     return {"environment": sorted(environment), "scripts": rows}, errors, scripts
 
 
+def separate_pages(root: Path, environment) -> list[str]:
+    """Violations of the pages that load their scripts outside the resident bundle."""
+    errors = []
+    for page, listed in runpy.run_path(str(root / ASSETS))["PAGE_SCRIPTS"].items():
+        if _PageScripts((root / VIEWS / page).read_text(encoding="utf-8")).sources != [name for name, _ in listed]:
+            errors.append(f"{page} and PAGE_SCRIPTS of {ASSETS} load different scripts or orders")
+        owner, own = {}, listed[-1][1]
+        for _, name in listed:
+            script = scan((root / VIEWS / name).read_text(encoding="utf-8"))
+            errors += [f"{name}: global {symbol} is declared twice" for symbol in sorted(script.duplicates)]
+            for symbol, line in script.provides.items():
+                if symbol in owner:
+                    errors.append(f"{name}:{line}: global {symbol} is already defined by {owner[symbol]} on {page}")
+                owner.setdefault(symbol, name)
+        errors += [f"{own}:{line}: {symbol} is defined by no script of {page} and is not a declared browser name"
+                   for (symbol, _), line in script.references.items()
+                   if symbol not in owner and symbol not in environment]
+    return errors
+
+
 def _ordered(needs, position):
     return {name: sorted(needs[name]) for name in sorted(needs, key=position.get)}
 
@@ -575,6 +600,7 @@ def main(argv=None, root: Path = ROOT) -> int:
         recorded = json.loads(path.read_text(encoding="utf-8"))
         current, errors, scripts = inventory(root)
         errors += undefined_names(recorded["environment"], current, scripts)
+        errors += separate_pages(root, recorded["environment"])
         found, notices = [], []
         if args.write and not errors:
             current["environment"] = sorted(set(recorded["environment"]))

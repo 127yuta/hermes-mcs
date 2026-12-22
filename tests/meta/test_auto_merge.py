@@ -41,6 +41,7 @@ class StubAPI:
         self.calls = []
         self.next_comment_id = 900
         self.graphql_queries = {}
+        self.refused_dispatches = set()
 
     def get(self, path):
         self.calls.append(("GET", path, None))
@@ -79,7 +80,10 @@ class StubAPI:
             return comment
         if path.endswith("/rerun-failed-jobs"):
             return {}
-        if path.endswith("/actions/workflows/main-sync.yml/dispatches"):
+        if path.endswith("/dispatches") and "/actions/workflows/" in path:
+            workflow = path.split("/")[-2]
+            if workflow in self.refused_dispatches:
+                raise GitHubAPIError(f"{workflow} refused")
             return {}
         if "/statuses/" in path:
             sha = path.rsplit("/", 1)[-1]
@@ -210,7 +214,7 @@ def test_path_type_does_not_remove_pr_from_direct_merge_eligibility(path):
     add_merge_evidence(api, pr, files=[{"filename": path, "status": "modified", "patch": "@@\n+line"}])
     result = merge_pr(api, REPO, DEFAULT_BRANCH, pr["number"])
     assert result["action"] == "merged"
-    assert result["main_sync_dispatched"]
+    assert result["dispatched"] == ["main-sync", "main-check"]
 
 
 def test_fresh_human_approval_is_required_and_owner_comments_are_not_consulted():
@@ -315,6 +319,11 @@ def test_pending_or_failed_gate_evidence_blocks_merge():
         assert not any(call[0] == "PUT" for call in api.calls)
 
 
+def _dispatches(api):
+    return [(path.split("/")[-2], body) for method, path, body in api.calls
+            if method == "POST" and path.endswith("/dispatches")]
+
+
 def test_merge_is_bound_to_the_fresh_head_and_uses_merge_commit():
     api = StubAPI()
     pr = make_pr()
@@ -325,8 +334,38 @@ def test_merge_is_bound_to_the_fresh_head_and_uses_merge_commit():
     merge_calls = [call for call in api.calls if call[0] == "PUT"]
     assert result["action"] == "merged"
     assert merge_calls[0][2] == {"sha": HEAD, "merge_method": "merge"}
-    assert any(call[0] == "POST" and call[1].endswith("/actions/workflows/main-sync.yml/dispatches")
-               and call[2] == {"ref": DEFAULT_BRANCH} for call in api.calls)
+    assert _dispatches(api) == [("main-sync.yml", {"ref": DEFAULT_BRANCH}), ("main-check.yml", {"ref": DEFAULT_BRANCH})]
+
+
+@pytest.mark.parametrize("refused, started", [
+    (["main-sync"], ["main-check"]), (["main-check"], ["main-sync"]), (["main-sync", "main-check"], [])])
+def test_a_refused_dispatch_is_reported_and_does_not_keep_the_other_from_starting(refused, started):
+    api = StubAPI()
+    add_merge_evidence(api, make_pr())
+    api.refused_dispatches = {f"{name}.yml" for name in refused}
+    result = merge_pr(api, REPO, DEFAULT_BRANCH, 1)
+    assert (result["action"], result["dispatched"]) == ("merged", started)
+    assert [name for name, _ in _dispatches(api)] == ["main-sync.yml", "main-check.yml"]
+    comments = [comment["body"] for comment in api.list_data[_repo_path(REPO, "issues/1/comments")]]
+    assert len(comments) == len(refused)
+    for name, comment in zip(refused, comments):
+        assert f"{name} の起動に失敗しました" in comment and f"{name}: {name}.yml refused" in result["reason"]
+
+
+def test_failing_comments_keep_the_merge_and_every_refusal_in_the_result(monkeypatch):
+    api = StubAPI()
+    add_merge_evidence(api, make_pr())
+    api.refused_dispatches = {"main-sync.yml", "main-check.yml"}
+
+    def down(*_args):
+        raise GitHubAPIError("comments down")
+
+    monkeypatch.setattr("ci.auto_merge._actionable_notification", down)
+    result = merge_pr(api, REPO, DEFAULT_BRANCH, 1)
+    assert (result["action"], result["dispatched"]) == ("merged", [])
+    assert result["reason"] == (
+        "main-sync: main-sync.yml refused (comment failed: comments down); "
+        "main-check: main-check.yml refused (comment failed: comments down)")
 
 
 def test_inherited_auto_merge_reservation_is_withdrawn_before_direct_merge():
@@ -516,6 +555,58 @@ def test_missing_annotation_test_unknown_and_arbitrary_text_never_retry(change):
                              "message": INFRA_MESSAGE + " Additional arbitrary text"}]
     allowed, _, _ = retry_classification(jobs, annotations)
     assert not allowed
+
+
+UNACQUIRED = {"annotation_level": "failure", "path": ".github",
+              "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+QUEUE_NOTICE = {"annotation_level": "notice", "path": ".github",
+                "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."}
+
+
+def unacquired_runner_fixture():
+    """The shape GitHub returned on 2026-12-22: the slice is cancelled without a step, its gate fails."""
+    return [
+        {"id": 1, "check_run_url": "https://api.github.com/repos/owner/repo/check-runs/301", "name": "pytest-macos (1)",
+         "status": "completed", "conclusion": "cancelled", "steps": []},
+        {"id": 2, "check_run_id": 302, "name": "pytest-macos (2)", "status": "completed", "conclusion": "success"},
+        {"id": 3, "check_run_id": 303, "name": "macos", "status": "completed", "conclusion": "failure",
+         "steps": [{"name": "gate", "conclusion": "failure"}]},
+        {"id": 4, "check_run_id": 304, "name": "lint-test", "status": "completed", "conclusion": "success"},
+    ], {301: [UNACQUIRED, QUEUE_NOTICE], 303: []}
+
+
+def test_a_job_no_runner_picked_up_is_retried_once():
+    jobs, annotations = unacquired_runner_fixture()
+    api, _, _ = run_fixture(jobs=jobs, annotations=annotations)
+    result = run_controller(api, REPO, DEFAULT_BRANCH, automation_enabled=True, auto_merge_enabled=False,
+                            allow_retry=True, source_run_id=RUN_ID, source_head=HEAD)
+    assert result["results"][0]["action"] == "retried"
+    assert len(retry_mutations(api)) == 1
+
+
+@pytest.mark.parametrize("change", [
+    "superseded", "both_reasons", "other_path", "no_annotation", "had_started", "gate_cancelled", "test_failure", "unknown_job",
+])
+def test_any_other_cancellation_is_not_retried(change):
+    jobs, annotations = unacquired_runner_fixture()
+    superseded = {**UNACQUIRED, "message": "Canceling since a higher priority waiting request for ci-refs/pull/1/merge exists"}
+    if change == "superseded":
+        annotations[301] = [superseded, QUEUE_NOTICE]
+    elif change == "both_reasons":
+        annotations[301] = [UNACQUIRED, superseded]
+    elif change == "other_path":
+        annotations[301] = [{**UNACQUIRED, "path": "tests/x.py"}]
+    elif change == "no_annotation":
+        annotations[301] = []
+    elif change == "had_started":
+        jobs[0]["steps"] = [{"name": "Set up job", "conclusion": "success"}]
+    elif change == "gate_cancelled":
+        jobs[2].update(conclusion="cancelled", steps=[])
+    elif change == "test_failure":
+        jobs[1].update(conclusion="failure", steps=[{"name": "Run pytest", "conclusion": "failure"}])
+    else:
+        jobs[0]["name"] = "unlisted"
+    assert not retry_classification(jobs, annotations)[0]
 
 
 def run_fixture(*, pr=None, run_attempt=1, conclusion="failure", jobs=None, annotations=None):

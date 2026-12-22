@@ -360,6 +360,59 @@ def test_grouping_keeps_local_cumulative_text_bound(led, monkeypatch):
     assert snapshot(led)["reason"] == "observation_size_exceeded"
 
 
+def test_unfinished_only_count_matches_the_full_count_without_reading_finished_payloads(led):
+    for mid in range(1, 4):
+        led.save_messages([_message(mid)], project_id=1)
+    led.db.execute("UPDATE messages SET first_seen=?", (NOW - 500,))
+    job(led, 1, state="pending", eligible=True)
+    replay = job(led, 2, state="pending")
+    led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?", (json.dumps(
+        {"generation": "g", "reprocess_only": True, "notification_free": True, "targets": [2]}),
+        replay["job_id"]))
+    led.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                   "VALUES('semantic_summary',1,2,'{}','{}',?)", (NOW - 400,))
+    job(led, 3, state="failed")
+    job(led, 4, state=None)
+    job(led, 5, state="unknown-state")
+    finished = [job(led, mid)["job_id"] for mid in range(6, 9)]
+    led.db.execute("UPDATE fetch_jobs SET payload='finished-row' WHERE job_id IN (?,?,?)", finished)
+
+    full = snapshot(led)
+    seen = []
+    unfinished = progress.pipeline_progress(led.db, _cfg(), now=NOW, payload_checkpoint=seen.append,
+                                            count_done=False)
+
+    assert len(set(seen)) == 5 and "finished-row" not in seen
+    assert full["queues"]["unclassified"]["done"] == 3
+    # never a measured-looking zero for rows that were not counted
+    assert {slot["done"] for slot in unfinished["queues"].values()} == {None}
+    backfill = unfinished["queues"]["backfill"]
+    assert (backfill["pending"], backfill["reprocess"], backfill["failed"], backfill["unknown"]) == (1, 1, 1, 2)
+    assert unfinished["queues"]["arrival"]["oldest_new_acquired_age_s"] == 500
+    for report in (full, unfinished):
+        for slot in report["queues"].values():
+            del slot["done"]
+    assert unfinished == full
+
+
+@pytest.mark.parametrize("bound", ["_MAX_JOB_PAYLOAD", "_MAX_JOB_TEXT"])
+def test_unfinished_only_count_applies_the_size_bounds_to_the_rows_it_counts(led, monkeypatch, bound):
+    finished = job(led, 1)
+    waiting = job(led, 2, state="pending")
+    led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                   (json.dumps({"unused": "x" * 600}), finished["job_id"]))
+    monkeypatch.setattr(progress, bound, 300)
+
+    def unfinished():
+        return progress.pipeline_progress(led.db, _cfg(), now=NOW, count_done=False)
+
+    assert snapshot(led)["reason"] == "observation_size_exceeded"
+    assert unfinished()["queues"]["backfill"]["pending"] == 1
+    led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                   (json.dumps({"unused": "x" * 600}), waiting["job_id"]))
+    assert unfinished()["reason"] == "observation_size_exceeded"
+
+
 def test_shared_snapshot_text_budget_also_counts_udf_payloads(led, tmp_path, monkeypatch):
     import semantic_observe
 
