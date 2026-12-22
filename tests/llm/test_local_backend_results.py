@@ -564,6 +564,21 @@ def test_the_history_of_another_tenant_is_not_written(mac, command):
     assert llm_runs.status(run)["history"] == "off"
 
 
+def test_the_first_display_also_checks_for_changes_during_a_run(mac, command, monkeypatch):
+    run = runs.planned(mac, "Q", "a")
+    publish = bench.publish_run
+
+    def changed(name):
+        kept = publish(name)
+        replaced(mac)
+        return kept
+
+    monkeypatch.setattr(bench, "publish_run", changed)
+    code, shown = command(run)
+    assert code == 0 and CHANGED in shown and "情報抽出: " not in shown
+    assert llm_runs.read_report(run)["kind"] == "result"
+
+
 def test_the_mac_is_the_one_that_measured_and_not_the_one_that_publishes(mac, engine, command):
     monitored(mac)
     run = runs.planned(mac, "Q", "a")

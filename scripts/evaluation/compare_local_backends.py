@@ -360,21 +360,13 @@ def outdated(report):
         return []
     try:
         found = llm_candidates.inventory()
-        scoring, here = scoring_key(), llm_runs.machine()
-        first, *others = report["models"]
-        reasons = llm_runs.outdated(dict(report, models=[first]), found, scoring, here)
-        moved = [model["key"] for model in others if "model_changed" in llm_runs.outdated(
-            dict(report, models=[first, model]), found, scoring, here)]
+        changed, unchecked = llm_runs.recheck(report, found, scoring_key(), llm_runs.machine())
     except Exception:                               # its text could quote a path
         return ["いまのモデルの構成を確認できません"]
-    unknown = {} if found.baseline else {"baseline_changed": "現行のモデルを確認できません"}
-    listed = {item.key: item.identity for item in found.candidates}
-    unread = found.definitions_broken or "" in listed       # a registration without a readable id
-    unclear = [key for key in moved if not listed.get(key, "" if unread else "gone")]
-    told_so = [unknown.get(reason, llm_runs.OUTDATED[reason]) for reason in reasons]
-    if len(unclear) < len(moved):
-        told_so.append(llm_runs.OUTDATED["model_changed"])
-    return [*told_so, UNCLEAR] if unclear else told_so
+    unknown = {"baseline_changed": "現行のモデルを確認できません", "model_changed": UNCLEAR,
+               "machine_changed": llm_runs.OUTDATED["machine_changed"],
+               "scoring_changed": "いまの採点の版と測定条件を確認できません"}
+    return [llm_runs.OUTDATED[reason] for reason in changed] + [unknown[reason] for reason in unchecked]
 
 
 def told(report, stale=()):
@@ -453,7 +445,8 @@ def series(arguments):
                         publish_run(run)
                 raise
             print("測定が終わり、元のモデルに戻りました")
-            told(publish_run(run))
+            report = publish_run(run)
+            told(report, outdated(report))
     except sw.Refused as refusal:
         left_out(getattr(refusal, "excluded", ()))
         if getattr(refusal, "code", None) == "llm_run_cancelled":

@@ -549,6 +549,19 @@ def test_the_scoring_is_asked_from_the_evaluation_once(mac, monkeypatch):
     assert run.call_args.args[0][2:] == ["series", "--scoring"]
 
 
+def test_an_unreadable_candidate_is_not_reported_as_changed(mac):
+    publish(mac, Model("a", key="qwen"), Model("b", key="b"))
+    (mac.models / "b.strata").unlink()
+    found = post(mac, action="inspect")[1]
+    assert found["outdated"] == ["baseline_changed"] and found["unchecked"] == ["model_changed"]
+    mac.rows.clear()
+    mac.save()
+    found = post(mac, action="inspect")[1]
+    assert found["outdated"] == ["baseline_changed", "model_changed"] and found["unchecked"] == []
+    mac.hardware = ["?", "?", "?", "?"]
+    assert post(mac, action="inspect")[1]["unchecked"] == ["machine_changed"]
+
+
 def test_no_answer_carries_a_path_a_command_or_a_response(mac):
     publish(mac)
     answers = [post(mac, action="inspect")[1], planned(mac), get(mac)[1]]

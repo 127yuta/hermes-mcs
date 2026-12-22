@@ -368,17 +368,44 @@ def standing(item, known, scoring, here):
             "run": None, "recorded": None}
 
 
-def outdated(report, inventory, scoring, here):
-    """Why the decisions of a result no longer hold for the models registered now on this Mac (``here``, from
-    ``machine()``): keys of ``OUTDATED``."""
+def recheck(report, inventory, scoring, here):
+    """Reasons a result no longer applies, separate from checks that could not be made.
+
+    A candidate may match under a new id. Only the ones that no longer match by contents need a look at
+    the registration: a missing id in an unreadable list is not evidence of a removal."""
     now = [_registered(item) for item in inventory.candidates if item.identity]
     current = inventory.baseline
     first, *others = report["models"]
-    return [reason for reason, changed in (
-        ("machine_changed", not _same_machine(report, here)),
-        ("scoring_changed", report["scoring"]["key"] != scoring),
-        ("baseline_changed", not (current and current.identity) or _measured(first) != _registered(current)),
-        ("model_changed", any(_measured(model) not in now for model in others))) if changed]
+    changed, unchecked = [], set()
+    if here is None or report.get("machine") is None:
+        unchecked.add("machine_changed")
+    elif not _same_machine(report, here):
+        changed.append("machine_changed")
+    if scoring is None:
+        unchecked.add("scoring_changed")
+    elif report["scoring"]["key"] != scoring:
+        changed.append("scoring_changed")
+    if not (current and current.identity):
+        unchecked.add("baseline_changed")
+    elif _measured(first) != _registered(current):
+        changed.append("baseline_changed")
+    readable = {item.key for item in inventory.candidates if item.identity}
+    unread = {item.key for item in inventory.candidates if not item.identity}
+    incomplete = getattr(inventory, "definitions_broken", False) or "" in unread
+    for model in others:
+        if _measured(model) in now:
+            continue
+        if model["key"] not in readable and (model["key"] in unread or incomplete):
+            unchecked.add("model_changed")
+        elif "model_changed" not in changed:
+            changed.append("model_changed")
+    return changed, sorted(unchecked)
+
+
+def outdated(report, inventory, scoring, here):
+    """All reasons not to rely on this result now, including checks that could not be made."""
+    changed, unchecked = recheck(report, inventory, scoring, here)
+    return [code for code in OUTDATED if code in changed or code in unchecked]
 
 
 # ---- cleaning up ----

@@ -257,12 +257,10 @@ def inspect():
                  # Without the key of the scoring every result would look outdated.
                  standing=llm_runs.standing(item, reports, key, here) if key else None) for item in found.candidates]
     latest = next((report for report in reports if report["kind"] == "result"), None)
-    stale = llm_runs.outdated(latest, found, key, here) if latest else []
-    unknown = {name for name, value in (("scoring_changed", key), ("baseline_changed", baseline)) if value is None}
+    stale, unknown = llm_runs.recheck(latest, found, key, here) if latest else ([], [])
     return {"candidates": rows, "baseline_reason": found.baseline_reason or None,
             "definitions_broken": found.definitions_broken,
-            "result": latest and latest["run"], "outdated": [name for name in stale if name not in unknown],
-            "unchecked": sorted(unknown) if latest else []}
+            "result": latest and latest["run"], "outdated": stale, "unchecked": unknown}
 
 
 def _memory():
