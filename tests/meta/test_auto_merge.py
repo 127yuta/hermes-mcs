@@ -41,6 +41,7 @@ class StubAPI:
         self.calls = []
         self.next_comment_id = 900
         self.graphql_queries = {}
+        self.refused_dispatches = set()
 
     def get(self, path):
         self.calls.append(("GET", path, None))
@@ -79,7 +80,10 @@ class StubAPI:
             return comment
         if path.endswith("/rerun-failed-jobs"):
             return {}
-        if path.endswith("/actions/workflows/main-sync.yml/dispatches"):
+        if path.endswith("/dispatches") and "/actions/workflows/" in path:
+            workflow = path.split("/")[-2]
+            if workflow in self.refused_dispatches:
+                raise GitHubAPIError(f"{workflow} refused")
             return {}
         if "/statuses/" in path:
             sha = path.rsplit("/", 1)[-1]
@@ -210,7 +214,7 @@ def test_path_type_does_not_remove_pr_from_direct_merge_eligibility(path):
     add_merge_evidence(api, pr, files=[{"filename": path, "status": "modified", "patch": "@@\n+line"}])
     result = merge_pr(api, REPO, DEFAULT_BRANCH, pr["number"])
     assert result["action"] == "merged"
-    assert result["main_sync_dispatched"]
+    assert result["dispatched"] == ["main-sync", "main-check"]
 
 
 def test_fresh_human_approval_is_required_and_owner_comments_are_not_consulted():
@@ -315,6 +319,11 @@ def test_pending_or_failed_gate_evidence_blocks_merge():
         assert not any(call[0] == "PUT" for call in api.calls)
 
 
+def _dispatches(api):
+    return [(path.split("/")[-2], body) for method, path, body in api.calls
+            if method == "POST" and path.endswith("/dispatches")]
+
+
 def test_merge_is_bound_to_the_fresh_head_and_uses_merge_commit():
     api = StubAPI()
     pr = make_pr()
@@ -325,8 +334,32 @@ def test_merge_is_bound_to_the_fresh_head_and_uses_merge_commit():
     merge_calls = [call for call in api.calls if call[0] == "PUT"]
     assert result["action"] == "merged"
     assert merge_calls[0][2] == {"sha": HEAD, "merge_method": "merge"}
-    assert any(call[0] == "POST" and call[1].endswith("/actions/workflows/main-sync.yml/dispatches")
-               and call[2] == {"ref": DEFAULT_BRANCH} for call in api.calls)
+    assert _dispatches(api) == [("main-sync.yml", {"ref": DEFAULT_BRANCH}), ("main-check.yml", {"ref": DEFAULT_BRANCH})]
+
+
+@pytest.mark.parametrize("refused, started", [
+    (["main-sync"], ["main-check"]), (["main-check"], ["main-sync"]), (["main-sync", "main-check"], [])])
+def test_a_refused_dispatch_is_reported_and_does_not_keep_the_other_from_starting(refused, started):
+    api = StubAPI()
+    add_merge_evidence(api, make_pr())
+    api.refused_dispatches = {f"{name}.yml" for name in refused}
+    result = merge_pr(api, REPO, DEFAULT_BRANCH, 1)
+    assert (result["action"], result["dispatched"]) == ("merged", started)
+    assert [name for name, _ in _dispatches(api)] == ["main-sync.yml", "main-check.yml"]
+    comments = [comment["body"] for comment in api.list_data[_repo_path(REPO, "issues/1/comments")]]
+    assert len(comments) == len(refused)
+    for name, comment in zip(refused, comments):
+        assert f"{name} の起動に失敗しました" in comment and f"{name}: {name}.yml refused" in result["reason"]
+
+
+def test_a_failing_comment_does_not_keep_main_check_from_starting(monkeypatch):
+    api = StubAPI()
+    add_merge_evidence(api, make_pr())
+    api.refused_dispatches = {"main-sync.yml"}
+    monkeypatch.setattr("ci.auto_merge._actionable_notification", lambda *_: (_ for _ in ()).throw(GitHubAPIError("down")))
+    with pytest.raises(GitHubAPIError):
+        merge_pr(api, REPO, DEFAULT_BRANCH, 1)
+    assert [name for name, _ in _dispatches(api)] == ["main-sync.yml", "main-check.yml"]
 
 
 def test_inherited_auto_merge_reservation_is_withdrawn_before_direct_merge():
