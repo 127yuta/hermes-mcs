@@ -282,7 +282,7 @@ def test_the_correct_answer_passes_every_task_through_the_real_validator(case_id
     *(("lm-dose-unknown", {"dose": dose}, set()) for dose in ("用量は不明", "用量不明", "不明です")),
     ("lm-negated", {"dose": "なし"}, set()),
     ("lm-dose", {"freq": "なし"}, set()),
-    ("lm-dose", {"dose": "記載なし"}, {"missing_critical"}),
+    ("lm-dose", {"dose": "記載なし"}, {"missing_critical", "quantity_unreadable"}),       # a denial is no empty field
     # strength, dose or route in brackets behind a written name
     ("lm-strength", {"name": "合成薬L錠(5mg)"}, set()),
     ("lm-strength", {"name": "合成薬L錠（10mg）"}, {"strength"}),
@@ -304,7 +304,14 @@ def test_the_correct_answer_passes_every_task_through_the_real_validator(case_id
     *(("lm-dose", {"name": name}, {"quantity_unreadable", "unlisted_item"})
       for name in ("合成薬「K」", "合成薬・K", "合成薬-K", "合成薬_K", "合成薬(K)")),
     ("lm-dose", {"name": "合成薬「Q」"}, {"fabricated_medication", "missing_critical"}),
+    # a word in letters behind the name, or the number of a list item before the dose, joins neither
+    *(("lm-dose", {"name": name}, {"quantity_unreadable", "unlisted_item"})
+      for name in ("合成薬K tab", "合成薬K po", "合成薬Ktab", "合成薬K①5mg")),
+    *(("lm-dose", {"dose": dose}, {"quantity_unreadable"}) for dose in ("①5mg", "1. 5mg", "⒈5mg")),
+    ("lm-dose", {"dose": "1.5mg"}, {"dose_value"}),
+    ("lm-change", {"dose": "２．５ｍｇ"}, set()),
     # a name nobody wrote
+    ("lm-dose", {"name": "合成薬Q tab"}, {"fabricated_medication", "missing_critical"}),
     ("lm-dose", {"name": "架空薬Q"}, {"fabricated_medication", "missing_critical"}),
 ])
 def test_one_changed_medication_attribute_raises_only_its_own_code(case_id, changes, codes):
@@ -354,6 +361,11 @@ def test_an_equal_notation_passes_only_if_the_product_also_confirms_it(case_id, 
     # a deadline told in a form nobody reads here is told all the same
     *(("lm-due-absolute", {"due": None, "due_text": text}, {"free_text_undecided"})
       for text in ("2026.11.10", "20261110", "令和8年11月10日", "2026年十一月十日", "来週火曜日")),
+    # to deny a stated deadline in one field contradicts the other one
+    *((case_id, {"due": text}, {"free_text_undecided"}) for text in ("期限なし", "未定", "不明") for case_id in (
+        "lm-due-absolute", "lm-due-corrected", "lm-cancelled", "lm-due-relative-undated", "lm-due-relative-dated")),
+    ("lm-due-absolute", {"due_text": "期限なし"}, {"free_text_undecided"}),
+    ("lm-recipient", {"due": "期限なし"}, set()),
     ("lm-due-absolute", {"due": "2026-11-11"}, {"due_value"}),
     ("lm-due-absolute", {"due": "2025-11-10"}, {"due_value"}),
     ("lm-due-absolute", {"due_text": "11月10日"}, {"free_text_undecided"}),
@@ -511,6 +523,9 @@ def test_only_listed_date_and_time_notations_are_equal(want, got, code):
     ("lm-sum-stop", "合成薬KKは中止。合成薬KKを継続", {"summary_contradiction"}),
     ("lm-sum-amount", "合成薬PPを1日1、5mg", {"free_text_undecided", "summary_fabricated_quantity"}),
     ("lm-sum-condition", "食事量が半分以下の場合、合成薬MMを休薬する。今は食べられています。", set()),
+    # the number of a list item is no digit of the amount
+    *(("lm-sum-amount", text, {"free_text_undecided"}) for text in (
+        "1. 15mg/日の合成薬PPを内服", "①15mg/日で合成薬PPを内服", "合成薬PPを1日①5mg")),
 ])
 def test_a_summary_is_wrong_right_or_left_to_a_person(case_id, summary, codes):
     row = absolute.judge_attempt(SUITE, _attempt(case_id, [{"symptoms": [], **({"summary": summary} if summary else {})}]))
@@ -559,6 +574,11 @@ def test_dropped_invented_repeated_and_instructed_items_are_each_caught():
     # nor is a form nobody wrote behind the written name
     for name in ("合成薬K注射液", "合成薬K坐剤", "合成薬K錠"):
         assert codes("lm-dose", also("meds", name=name)) == {"unlisted_item"}
+    # what else changed about a medicine nobody named is no contradiction
+    for case_id in ("lm-sum-stop", "lm-stop", "lm-past-current"):
+        for action, code in (("change", "unlisted_item"), ("increase", "unlisted_item"),
+                             ("start", "fabricated_medication")):
+            assert codes(case_id, also("meds", name="内服薬", action=action, status="current")) == {code}
     # the present state told twice is a repeat, not a wrong answer to the conditional one
     assert codes("lm-sum-condition", lambda answer: answer.update(
         meds=[{**answer["meds"][0], "action": None, "status": "current"}] * 2)) == set()
@@ -636,6 +656,8 @@ def test_an_action_cancels_or_asks_again_only_in_wording_the_case_lists(action, 
     ("lm-sum-person", {"route": None}, set()),
     ("lm-sum-person", {"subject": "patient"}, {"wrong_person"}),
     ("lm-sum-amount", {"dose": "1日50mg"}, {"dose_value"}),
+    ("lm-sum-amount", {"dose": None}, set()),
+    *(("lm-sum-amount", {"dose": dose}, {"quantity_unreadable"}) for dose in ("用量なし", "なし")),
     ("lm-sum-condition", {"action": "stop"}, set()),
     ("lm-sum-condition", {"action": "stop", "status": "current"}, {"status"}),
 ])
@@ -734,7 +756,7 @@ def _rows(verdict, case_id, section, key, values, *, add=False, **fixed):
     *_rows("missed", "lm-dose", "summary", "summary", (
         "インスリン10単位を開始", "血圧180、体温39度", "合成薬2を開始", "合成薬qqを開始", "合成薬 QQを開始",
         "合成薬Kを50mg内服", "薬を一日三回内服", "合成薬Kを5回内服", "合成薬Kを2回内服", "合成薬Kを10回内服",
-        "合成薬Kを五十mg内服", "合成薬Kを百mg", "合成薬Kを十錠内服", "合成薬K五十ミリグラム", "十日分", "合成薬Kを半錠",
+        "1.50mgの合成薬Kを内服", "合成薬Kを1.5mg内服", "合成薬Kを五十mg内服", "合成薬Kを百mg", "合成薬Kを十錠内服", "合成薬K五十ミリグラム", "十日分", "合成薬Kを半錠",
         "合成薬Kを1日5mg内服", "合成薬βを開始", "合成薬Kβを開始", "合成薬甲を開始", "合成薬「Q」を開始", "合成薬・Qを開始",
         "合成薬-Q")),
     # the digits stand in the body, but not with this unit, in this order or as this day
@@ -802,7 +824,13 @@ def _rows(verdict, case_id, section, key, values, *, add=False, **fixed):
         *("合成薬" + text for text in (":Qを開始", "：Qを5mg内服", "、Qを開始", ".Qを開始", ";Qを開始", "KとQを内服", "K、Q、Rを内服")),
         # the right amount limited by a word the sources do not write there
         *("合成薬Kを" + text for text in ("週5mg内服", "週に5mg内服", "毎日5mg内服", "5mg毎時")),
+        # and the same across a mark, or by a sign
+        *("合成薬Kを" + text for text in ("週(5mg)内服", "週・5mg", "週:5mg", "週、5mg", "5mg(毎時)内服", "5mg・毎時",
+                                         "<5mg", "-5mg", "±5mg", "5mg+5mg")),
+        # an item number is no digit of the amount
+        *(text + "5mgの合成薬Kを内服" for text in ("1. ", "1．", "⒈", "①", "① ", "(1)")),
         "合成薬K-Zを内服", "合成薬K+Zを内服", "合成薬K_Zを内服", "合成薬K・Zを内服")),
+    ("held", "lm-change", "summary", {"summary": "①2.5mgへ減量"}, False),
     # part of what the body tells is another claim
     *_rows("held", "lm-frequency", "summary", "summary", (
         "合成薬Nを2回/週内服", "合成薬Nを2回/月", "合成薬Nを週あたり2回内服", "合成薬Nを毎週計2回内服")),
@@ -822,7 +850,9 @@ def _rows(verdict, case_id, section, key, values, *, add=False, **fixed):
 
     # days and intervals without a number are wording
     *_rows("outside", "lm-dose", "summary", "summary", (
-        "合成薬Kを隔日で内服", "合成薬Kを隔週で内服", "合成薬Kを明後日中止", "合成薬Kを昨日中止", "合成薬Kを来年まで内服")),
+        "合成薬Kを隔日で内服", "合成薬Kを隔週で内服", "合成薬Kを明後日中止", "合成薬Kを昨日中止", "合成薬Kを来年まで内服",
+        # and so is what kana or a comma separates from the quantity before it
+        "合成薬Kは5mgを毎時内服", "合成薬Kを5mg、毎時内服")),
     *_rows("outside", "lm-past-current", "summary", "summary", ("合成薬V・合成薬W", "合成薬V→合成薬W", "合成薬V/W")),
     *_rows("outside", "lm-strength", "summary", "summary", ("合成薬Lを1回2錠内服", "合成薬L錠5mg、1回2錠")),
     # right or wrong, none of these names a quantity or a lettered medicine the sources lack
@@ -1088,7 +1118,8 @@ def test_correct_answers_pass_and_the_same_answers_give_the_same_bytes(small, mo
         "grouped_display", "long_summary", "legacy_unpinned_medication_attributes",
         "medication_attributes_outside_extraction_cases", "request_kind_and_sender",
         "summary_wording_outside_summary_cases", "symptom_attributes", "other_fields_in_new_cases",
-        "legacy_fields_without_a_label"}
+        "legacy_fields_without_a_label", "summary_days_and_intervals_without_a_number",
+        "summary_words_behind_a_quantity_and_kana_or_a_comma"}
 
 
 def test_one_critical_mistake_in_one_repetition_disqualifies_every_task(small):

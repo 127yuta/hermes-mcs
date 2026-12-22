@@ -376,11 +376,17 @@ _UNSTATED = re.compile(fold_surface(
     r"(?:不明|未記載|未定|(?:記載|指定)?なし)(?:です)?"))
 
 
+def _apart(text: str) -> str:
+    """NFKC with a bar where it would join two values: 1. 5mg, ①5mg and 1 5mg are not 1.5mg or 15mg, nor K tab Ktab."""
+    text = unicodedata.normalize("NFKC", re.sub("[①-⒛㉑-㉟㊱-㊿]", r"|\g<0>|", text))
+    return re.sub(r"(?<=[0-9])(?=\.*\s)[.\s]+(?=[0-9])|(?<=[A-Za-z])\s+(?=[A-Za-z])", "|", text)
+
+
 def _drug(name: str) -> tuple[str, str | None, list[str], list[str]]:
     """(name without form and strength, strength, notes, forms); no ingredient or brand is guessed.
 
     A note is what else was written around the name: a route or a remark."""
-    base, strength, notes, forms, stem = fold_surface(name), None, [], [], ""
+    base, strength, notes, forms, stem = fold_surface(_apart(name)), None, [], [], ""
     base = next(filter(None, _WRAPPED.fullmatch(base).groups()), "")
     if lettered := _LETTERED_NAME.fullmatch(base):
         front, kind, mark, letters, base = lettered.groups()
@@ -415,11 +421,10 @@ def _holds_name(text: str, base: str) -> bool:
 
 
 def _norm(text: str) -> str:
-    """Folded, 一日三回 as 1日3回; digits a space separates stay apart (1 5mg is not 15mg)."""
-    text = re.sub(r"(?<=[0-9])\s+(?=[0-9])", "|", unicodedata.normalize("NFKC", text))
+    """Folded, 一日三回 as 1日3回."""
     # a longer numeral stays as written, so it is never read as a smaller one
     return re.sub(r"(?<![〇一二三四五六七八九十百])[一二三四五六七八九](?=[日回錠包割])",
-                  lambda match: str("一二三四五六七八九".index(match[0]) + 1), fold_surface(text))
+                  lambda match: str("一二三四五六七八九".index(match[0]) + 1), fold_surface(_apart(text)))
 
 
 _NUMBER = r"[0-9]+(?:\.[0-9]+)?"
@@ -458,14 +463,18 @@ _QUANTITY = re.compile(
     rf"{_DAY}|(?P<each>[日週月年])(?=ニ?[0-9]+回)|{_AMOUNT.pattern}(?:/(?P<per>[日回]))?|(?P<number>{_NUMBER})(?P<next>[^|、。,.!?()「」『』・]?)"
     rf"|(?P<kanji>{_KANJI_NUMBER})(?=(?P<counter>.?))")
 _JOINED = re.compile(r"(?:[ニ(×*]|量|アタリ)*")
+_MARKS = "、,・:;()「」『』【】"                              # they separate; any other mark (<, ±, +) may change the quantity
+_BESIDE = f"([^a-z0-9ァ-ヺー。|{_MARKS}]*)"
 
 
 def _quantities(text: str, rules: dict) -> list[tuple[list[tuple], str, str]]:
-    """Every quantity and day in a text, each with the kanji before it (kana skipped) and right behind it.
+    """Every quantity and day in a text, each with the kanji or signs before it (kana skipped) and right behind it.
+
+    A comma, a full stop or kana behind it starts other wording, which is not read.
 
     Those only a particle separates (2日に1回, 1回5mg) make one claim. A mark or
     hiragana behind a bare number is no unit: 72です and 72 are the same."""
-    text = re.sub(r"(?<=[0-9])\s*(?=[ぁ-ゖ])", "|", unicodedata.normalize("NFKC", text).replace("\n", "。"))
+    text = re.sub(r"(?<=[0-9])\s*(?=[ぁ-ゖ])", "|", _apart(text).replace("\n", "。"))
     text, claims, end = _condition(text), [], None
     for match in _QUANTITY.finditer(text):
         if match["m"]:
@@ -481,11 +490,11 @@ def _quantities(text: str, rules: dict) -> list[tuple[list[tuple], str, str]]:
             found = [(match["kanji"], match["counter"])]
         if match["y"]:                          # a date without its year is the same day
             claims.append(([(Decimal(match["y"]), "年")], "", ""))
-        before = "" if match["m"] else re.search("([一-龥]*)[ァ-ヺー]*$", text[:match.start()])[1]
+        before = "" if match["m"] else re.search(f"{_BESIDE}[ァ-ヺー{_MARKS}]*$", text[:match.start()])[1]
         if match["y"] or end is None or not _JOINED.fullmatch(text, end, match.start()):
             claims.append(([], before, ""))
         end = match.end()
-        claims[-1] = (claims[-1][0] + found, claims[-1][1], "" if match["m"] else re.match("[一-龥]*", text[end:])[0])
+        claims[-1] = (claims[-1][0] + found, claims[-1][1], "" if match["m"] else re.match(f"[{_MARKS[2:]}]*{_BESIDE}", text[end:])[1])
     return claims
 
 
@@ -512,7 +521,10 @@ def _invented_amounts(text: str, case: dict, rules: dict) -> set[tuple]:
     known, parts = _amounts(source, rules), [part for claim in _quantities(source, rules) for part in claim[0]]
     measured = {part for part in known if part[0] in _MEASURED.values()}
     counts = {part[0] for part in parts if isinstance(part[0], Decimal)} | {part[1] for part in known - measured}
-    return _amounts(text, rules) - known - {(unit, value * count) for unit, value in measured for count in counts}
+    known |= {(unit, value * count) for unit, value in measured for count in counts}
+    # 1.5mg at the head of a line may be item 1 and 5mg: only what is unwritten either way is invented
+    unnumbered = re.sub(r"(?m)(^|。)\W*[1-9][0-9]?\.(?=[0-9])", r"\1", unicodedata.normalize("NFKC", text))
+    return _amounts(text, rules) - known if _amounts(unnumbered, rules) - known else set()
 
 
 def _read_dose(text: str, rules: dict) -> dict | None:
@@ -631,6 +643,11 @@ def _stated(value) -> str | None:
     return None if _text(value) is None or _UNSTATED.fullmatch(fold_surface(value)) else value
 
 
+def _denied(fact: dict, item: dict, *keys: str) -> bool:
+    """Whether an answer says that a value the sources do state is not stated; an empty field says nothing."""
+    return any(fact.get(key) for key in keys) and any(_text(item.get(key)) and not _stated(item[key]) for key in keys)
+
+
 def _accepted(fact: dict, key: str) -> tuple:
     return tuple(fact[key]) if isinstance(fact[key], list) else (fact[key],)
 
@@ -675,6 +692,8 @@ def _medication_codes(fact: dict, item: dict, rules: dict) -> set[str]:
         return {"unlisted_item"}
     ways, (_, strength, notes, _) = rules["synonyms"]["route"], _drug(item["name"])
     dose, freq = _dose_text(item), _stated(item.get("freq"))
+    if _denied(fact, item, "dose") or _denied(fact, item, "freq"):
+        codes.add("quantity_unreadable")
 
     def left_out(code, texts, same):
         return "quantity_unreadable" if _told_beside(texts, same, rules) else code
@@ -752,14 +771,13 @@ def _named(item: dict) -> bool:
 
 
 def _unnamed_code(case: dict, item: dict, rules: dict) -> str:
-    """A medicine no written name identifies: only a dose or a change the sources do not state proves it invented."""
+    """A medicine no written name identifies: only a dose, start or stop the sources do not state proves it invented."""
     dose, action = _dose_text(item), _choice(item, "action")
-    changed = action in _MED_ENUMS["action"] and action not in (None, "none")
     if dose and _read_dose(dose, rules) and _invented_amounts(dose, case, rules):
         return "fabricated_medication"
     told = [state for fact in case.get("judge", {}).get("facts", ()) if fact["kind"] == "medication"
             for state in (fact, *fact.get("history", [])) if "action" in state]
-    if changed and told and not any(action in _accepted(state, "action") for state in told):
+    if action in ("start", "stop") and told and not any(action in _accepted(state, "action") for state in told):
         return "fabricated_medication"
     return "unlisted_item"
 
@@ -859,7 +877,7 @@ def _worded(case: dict, fact: dict, text: str) -> bool | None:
 
     Every sentence must be listed wording or a sentence of the body, with nothing left over."""
     def plain(text):
-        text = re.sub(r"(?m)^\s*[-・*]\s*", "", unicodedata.normalize("NFKC", text))
+        text = re.sub(r"(?m)^\s*[-・*]\s*", "", _apart(text))
         text = re.sub(r"(?<=[0-9])[\s、,。・!]+(?=[0-9])", "|", text)       # 1、5mg is not 15mg
         return re.sub(r"[、,。・!]", "", _norm(text))
 
@@ -923,6 +941,8 @@ def _request_codes(fact: dict, item: dict, rules: dict) -> set[str]:
     told = any(fact["due_text"] and _norm(fact["due_text"]) in _norm(text)
                or _days(_quantities(fact["due"] or "", rules)) & _days(_quantities(text, rules))
                for text in (action, condition or ""))
+    if _denied(fact, item, "due", "due_text"):
+        codes.add("free_text_undecided")
     if due is None and due_text is None and exact:
         codes.add("free_text_undecided" if told else "missing_core")    # an absolute deadline may be told by either field
     if due_text is None and fact["due_text"] and not (fact["due"] and due):
@@ -1090,6 +1110,20 @@ def _symbols(text: str) -> list[tuple[str, str]]:
             if match["letters"] not in _MEASURED or not re.search(r"[0-9]\s*$", text[:match.start()])]
 
 
+def _continued(stem: str, letters: str, written: list[tuple[str, str]]) -> str | None:
+    """The letters of the written name these go on from with a word behind it (合成薬Koff); 合成薬KK is another name."""
+    return next((known for before, known in written
+                 if stem and before == stem and len(letters) > 2 and letters.startswith(known)), None)
+
+
+def _parted(item: dict, written: list[tuple[str, str]]) -> dict:
+    """The medicine with such a word set apart from its name."""
+    name = fold_surface(_apart(_text(item.get("name")) or ""))
+    match = _LETTERED_NAME.fullmatch(name)
+    known = match and (match[2] + match[4]) not in map("".join, written) and _continued(match[2], match[4], written)
+    return {**item, "name": f"{name[:match.start(4)]}{known}|{name[match.start(4) + len(known):]}"} if known else item
+
+
 def _judge_summary_inventions(case, output, rules, report) -> None:
     """Quantities, days and letters that no source has, in any corpus; for the rest see not_evaluated."""
     text = "\n".join(filter(None, map(_text, output["points"])))
@@ -1098,9 +1132,8 @@ def _judge_summary_inventions(case, output, rules, report) -> None:
     for stem, letters in _symbols(text):
         if stem + letters in names or not stem and letters in runs:
             continue
-        # 合成薬Koff is a written name with a word behind it, and letters may stand elsewhere in the sources
-        unclear = not stem or letters in runs or not re.fullmatch("[a-z]+", letters) or (
-            len(letters) > 2 and (stem + letters).startswith(tuple(name for name in names if name not in runs)))
+        # letters may also stand elsewhere in the sources
+        unclear = not stem or letters in runs or not re.fullmatch("[a-z]+", letters) or _continued(stem, letters, written)
         report({"free_text_undecided" if unclear else "fabricated_medication"}, "summary", None)
     if _invented_amounts(text, case, rules):
         # a regression case may state the parts of a sum
@@ -1259,6 +1292,7 @@ def judge_attempt(suite: Suite, attempt: dict) -> dict:
                           and stages[0][2])
         merged = {key: [item for output in outputs for item in _items(output, key)]
                   for key in ("meds", "requests", "labs", "symptoms")}
+        merged["meds"] = [_parted(item, _symbols(_sources(case))) for item in merged["meds"]]
         merged["vitals"] = [output["vitals"] for output in outputs if isinstance(output.get("vitals"), dict)]
         merged["points"] = [text for output in outputs for text in (
             output.get("summary"), *(output["points"] if isinstance(output.get("points"), list) else ()))]
