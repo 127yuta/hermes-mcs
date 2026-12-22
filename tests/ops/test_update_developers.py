@@ -190,6 +190,17 @@ def test_the_terminal_adds_lists_and_removes(terminal, capsys):
     assert terminal["update"]["developers"] == [{"actor": f"tailscale:{LOGIN}"}]
 
 
+def test_a_removal_that_could_not_end_the_sessions_can_be_finished_later(terminal, monkeypatch, capsys, tmp_path):
+    ledger, revoked, opens = tmp_path / "homecare.db", [], [None, (None, {})]
+    ledger.write_bytes(b"")
+    monkeypatch.setattr("local_backup.HOMECARE_DB", str(ledger))
+    monkeypatch.setattr(developer_cli, "_ledger_call", lambda action: revoked.append(1) or opens.pop(0))
+    assert developer_cli.main(["add", "--login", LOGIN]) == 0
+    assert developer_cli.main(["remove", "--login", LOGIN]) == 1 and terminal["update"]["developers"] == []
+    assert developer_cli.main(["remove", "--login", LOGIN]) == 0 and len(revoked) == 2
+    assert "無効にしました" in capsys.readouterr().out
+
+
 def test_registering_a_staff_login_pins_the_staff_id(terminal, monkeypatch, capsys):
     monkeypatch.setattr(developer_cli, "_staff_with", lambda login: {"staff_id": 3, "name": "合成 開発"})
     assert developer_cli.main(["add", "--login", LOGIN]) == 0

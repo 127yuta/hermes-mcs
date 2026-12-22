@@ -1298,7 +1298,12 @@ def preupdate_homecare_backup(*, deadline: float | None = None) -> str | None:
     attempt discards its own copy when it fails and rotates when it succeeds."""
     if not os.path.isfile(HOMECARE_DB):
         return None
-    path = _stamped_copy(HOMECARE_DB, "homecare-preupdate", _valid_homecare, deadline)
+    return _homecare_copy_with_files(HOMECARE_DB, "homecare-preupdate", deadline)
+
+
+def _homecare_copy_with_files(db_path, prefix, deadline):
+    """Verified copy of a home-care ledger together with the content its live rows name, or no copy at all."""
+    path = _stamped_copy(db_path, prefix, _valid_homecare, deadline)
     try:
         missing = set()
         counts = _backup_homecare_files([path], deadline, prune=False, missing=missing)
@@ -1310,7 +1315,7 @@ def preupdate_homecare_backup(*, deadline: float | None = None) -> str | None:
         if missing and any(sha in missing for sha, _ in homecare_file_rows(Path(path), deadline, active_only=True)):
             raise MaintenanceError("backup_files_failed")
     except BaseException as error:
-        discard_homecare_preupdate(path)
+        _remove_homecare_copy(path)
         if isinstance(error, (OSError, sqlite3.Error)):
             _check_backup_deadline(deadline)
             raise MaintenanceError("backup_files_failed") from error
@@ -1331,10 +1336,10 @@ def discard_homecare_preupdate(path: str | None) -> None:
     """Remove the copy a failed apply attempt made, so it never takes the
     place of a copy that predates a successful update."""
     if path and os.path.abspath(path) in map(os.path.abspath, _homecare_preupdate_backups()):
-        _remove_homecare_preupdate(path)
+        _remove_homecare_copy(path)
 
 
-def _remove_homecare_preupdate(path):
+def _remove_homecare_copy(path):
     with suppress(OSError):
         os.unlink(path)
         os.unlink(path + ".files")
@@ -1355,7 +1360,7 @@ def rotate_homecare_preupdate() -> None:
         return
     for old in _homecare_preupdate_backups()[:-BACKUP_KEEP]:
         if os.path.abspath(old) not in needed:
-            _remove_homecare_preupdate(old)
+            _remove_homecare_copy(old)
 
 
 def valid_homecare_copy(path: str) -> bool:
@@ -1394,9 +1399,7 @@ def holds_homecare_entries(ledger: str, copy: str) -> bool:
 
 def set_aside_homecare(db_path: str) -> str:
     """Verified copy of the home-care ledger a rollback is about to replace, with its content files; never rotated."""
-    path = _stamped_copy(db_path, "homecare-rollback", _valid_homecare, None)
-    _backup_homecare_files([path], None, prune=False)
-    return path
+    return _homecare_copy_with_files(db_path, "homecare-rollback", None)
 
 
 def restore_homecare_files(copy: str) -> int:

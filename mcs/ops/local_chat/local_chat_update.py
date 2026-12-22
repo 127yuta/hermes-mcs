@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -27,6 +28,7 @@ _JST = timezone(timedelta(hours=9))
 _SPACE_MARGIN = 64 * 1024 * 1024
 _CLOSED = ("commands_unavailable", "state_unreadable", "reserved", "in_progress", "update_off")
 _IMPACT = ("schema_bump", "restarts", "rollback", "recovery_tool_changed", "blockers", "reinstall")
+_AGREED = re.compile(r"導入先の了承: (.+)（(\d{4}-\d{2}-\d{2})）")
 _UNDOABLE = ("program", "homecare")         # what this page can undo; the rest needs a person at the Mac
 
 
@@ -155,6 +157,15 @@ def _agreement(body, now) -> str:
     return f"導入先の了承: {who.strip()}（{agreed.isoformat()}）"
 
 
+def _agreed(reason, now) -> bool:
+    """Whether an update's reason is one the preview would have written."""
+    found = _AGREED.fullmatch(reason) if isinstance(reason, str) else None
+    try:
+        return found is not None and _agreement({"agreed_with": found[1], "agreed_on": found[2]}, now) == reason
+    except ValueError:
+        return False
+
+
 def _payload(handler, command, fields) -> dict:
     payload = {**request_build.command_base(_actor(handler), {}, None, command), **fields}
     error = mcs_requests.validate(payload)
@@ -267,6 +278,9 @@ def confirm(handler, body):
         handler, body, (update_reservation.SCHEDULE, update_reservation.UNDO), actor=_actor(handler))
     if error is None and mcs_requests.validate(body["payload"]):
         error = "invalid_command"
+    if error is None and body["payload"]["cmd"] == update_reservation.SCHEDULE \
+            and not _agreed(body["payload"]["reason"], time.time()):
+        error = "agreed_with_required"
     if error is not None:
         handler._error(400, error)
         return

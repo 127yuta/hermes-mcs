@@ -908,7 +908,7 @@ mcs update developers                                  # 一覧
 mcs update developers add --login dev@example.com      # ケアボードの画面から使う人
 mcs update developers add --chat slack:T0123:U0123     # チャットの /mcs から使う人
 mcs update developers link --login dev@example.com     # 更新だけできる人の登録リンク
-mcs update developers remove --login dev@example.com   # 解除
+mcs update developers remove --login dev@example.com   # 解除（ログインの記録を無効にできなかったときは、もう一度実行）
 ```
 
 - 在籍中の職員と同じTailscaleのログイン名を登録すると、その職員に結び付きます。ふだんのログインのまま使えます。その職員の在籍かログイン名が変わると、登録は無効になります。

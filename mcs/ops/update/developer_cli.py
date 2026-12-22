@@ -101,20 +101,25 @@ def _remove(cfg, actor) -> int:
     import local_backup
     entries = update_developers.entries(cfg)
     kept = [item for item in entries if item["actor"] != actor]
-    if len(kept) == len(entries):
-        print(f"登録されていません: {actor}")
-        return 1
     # The registration goes first: every check reads it, so a leftover session opens nothing.
-    if not _save(cfg, kept):
-        return 1
-    print(f"開発者の登録を解除しました: {actor}")
-    print("承認済みで未実行の更新とロールバックも実行されません。")
+    # Sessions are revoked even when it is gone already: an earlier removal may have stopped there.
+    registered = len(kept) != len(entries)
+    if registered:
+        if not _save(cfg, kept):
+            return 1
+        print(f"開発者の登録を解除しました: {actor}")
+        print("承認済みで未実行の更新とロールバックも実行されません。")
+    else:
+        print(f"登録されていません: {actor}")
     if actor.startswith("tailscale:") and os.path.exists(local_backup.HOMECARE_DB):
         import homecare_developers
         if _ledger_call(lambda db: homecare_developers.revoke(db, actor.partition(":")[2])) is None:
             print("登録は解除済みですが、ログインの記録を無効にできませんでした。再登録する前にもう一度解除を実行してください。")
             return 1
-    return 0
+        if not registered:
+            print("残っていたログインの記録と登録リンクは無効にしました。")
+            return 0
+    return 0 if registered else 1
 
 
 def _link(cfg, actor) -> int:

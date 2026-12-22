@@ -148,7 +148,7 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
 ```
 
 `homecare-YYYYMMDD.db`・`homecare-YYYYMMDD.db.xz`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db`・`homecare-rollback-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
-確認のあと、`NEW_DIR/homecare.db` を置きます。台帳が参照する添付ファイルは、バックアップから取得できたものを `NEW_DIR/homecare_files/` に復元します。復元数は `files_restored`、不足数は `files_missing` で確認してください。添付ファイルの一覧を読み取れないときは、復元先を作る前に停止します。配送とは関係しないので同意待ちのマーカーは置かず、
+確認のあと、`NEW_DIR/homecare.db` を置きます。台帳が参照する添付ファイルは、バックアップか稼働中の `data/homecare_files/` から取得できたものを `NEW_DIR/homecare_files/` に復元します。復元数は `files_restored`、不足数は `files_missing` で確認してください。添付ファイルの一覧を読み取れないときは、復元先を作る前に停止します。配送とは関係しないので同意待ちのマーカーは置かず、
 `mcs_restore.py` の承認も使いません。稼働中の `data/homecare.db` は置換・削除しません。
 
 1. `--homecare-db` 付きのチャット表示を人が止める。

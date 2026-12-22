@@ -11,6 +11,7 @@ import pytest
 import homecare_store
 import local_chat_update
 import mcs_requests
+import mcs_util
 import update_journal
 import update_offer
 import update_reservation as reservation
@@ -102,6 +103,13 @@ def test_a_changed_or_stale_confirmation_is_refused(screen):
     (screen.data.parent / ".git/HEAD").write_text("d" * 40)
     assert screen.ask(CONFIRM, shown) == (409, {"error": "offer_moved"})
     assert not list(screen.inbox.iterdir())
+
+
+@pytest.mark.parametrize("reason", ["急ぎ", "導入先の了承:  （2026-12-22）", "導入先の了承: 合成 薬局長（2999-01-01）"])
+def test_a_confirmation_that_skipped_the_sites_agreement_is_refused(screen, reason):
+    payload = {**screen.ask(PREVIEW, _plan())[1]["payload"], "reason": reason}
+    body = {"payload": payload, "payload_hash": mcs_util.payload_hash(payload)}
+    assert screen.ask(CONFIRM, body) == (400, {"error": "agreed_with_required"}) and not list(screen.inbox.iterdir())
 
 
 @pytest.mark.parametrize("changes, error", [

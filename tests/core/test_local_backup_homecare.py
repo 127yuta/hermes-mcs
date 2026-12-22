@@ -800,3 +800,20 @@ def test_unstored_files_precede_full_hash_rechecks(world, monkeypatch):
     counts = local_backup.daily_homecare_files_backup()
     assert counts["copied"] == 1 and counts["present"] == 2
     assert (store / broken).read_bytes() == (live / broken).read_bytes()
+
+
+def test_a_ledger_set_aside_keeps_its_files_or_is_not_made(world):
+    homecare, backups, parent = world
+    _records(homecare, "合成").close()
+    live = homecare.parent / "homecare_files"
+    sha, size = _content(live, "x")
+    _file_row(homecare, sha, size)
+    aside = local_backup.set_aside_homecare(str(homecare))
+    os.unlink(os.path.join(local_backup.FILES_BACKUP_DIR, sha))       # an older version's daily cleanup
+    result = mcs_local_backup.restore(os.path.basename(aside), destination=str(parent / "restored"))
+    assert result["files_restored"] == 1 and result["files_missing"] == 0
+    os.unlink(aside)
+    (live / sha).unlink()
+    with pytest.raises(local_backup.MaintenanceError, match="backup_files_failed"):
+        local_backup.set_aside_homecare(str(homecare))
+    assert not list(backups.glob("homecare-rollback-*.db"))
