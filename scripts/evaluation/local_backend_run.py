@@ -47,6 +47,8 @@ STARTING = ("starting", "verifying")    # phases of the recovery record: a start
 FORMATS = {"json_schema": "schema", "json_object": "object"}
 STRICTEST = ("schema", "object", "plain")
 ENOUGH = {"native": ("schema",), "post_validated": ("schema", "object")}
+# The server's two counts of the same tokens: in ``usage``, and the parts of it in ``timings``.
+COUNTED = {"prompt_n": ("prompt_tokens", ("prompt_n", "cache_n")), "predicted_n": ("completion_tokens", ("predicted_n",))}
 
 
 class Stopped(llm_runs.RunRefused):
@@ -189,6 +191,19 @@ def answer(call):
             "max_tokens": body.get("max_tokens"), "temperature": body.get("temperature"), "seed": body.get("seed")}
 
 
+def unenforced(call):
+    """Whether a complete answer shows that the server did not hold the model to the requested format. An
+    empty or cut answer shows nothing, and neither does JSON with the wrong content: that is for the judge."""
+    if call["format"] == "plain" or local_llm.acceptance_error(call) is not None:
+        return False
+    try:
+        return not isinstance(json.loads(call["text"], strict=False), dict)
+    except RecursionError:
+        return False
+    except ValueError:
+        return True
+
+
 def total(calls, read):
     """The sum over all answered requests, or why there is none. One unknown part leaves the sum unknown."""
     values = [read(call) for call in calls]
@@ -206,16 +221,14 @@ def rate(tokens, milliseconds):
     return tokens / milliseconds * 1000 if milliseconds else missing("zero_interval")
 
 
-def _agreed(calls):
-    """Whether the server's two ways of counting tokens agree, where it reports both."""
-    for call in calls:
-        usage, timings = call["usage"], call["timings"]
-        if ({"completion_tokens"} <= set(usage) and {"predicted_n"} <= set(timings)
-                and usage["completion_tokens"] != timings["predicted_n"]
-                or {"prompt_tokens"} <= set(usage) and {"prompt_n", "cache_n"} <= set(timings)
-                and usage["prompt_tokens"] != timings["prompt_n"] + timings["cache_n"]):
-            return False
-    return True
+def _confirmed(call, name):
+    """The tokens of one interval, if the server's other count of them is there and agrees."""
+    counted, parts = COUNTED[name]
+    values = [*(_count(call, "timings", part, "not_reported") for part in parts),
+              _count(call, "usage", counted, "usage_absent")]
+    if unknown := [value for value in values if isinstance(value, dict)]:
+        return unknown[0]
+    return call["timings"][name] if sum(values[:-1]) == values[-1] else missing("token_count_mismatch")
 
 
 def covered(body, texts):
@@ -249,13 +262,12 @@ def measured(given, calls, seconds, *, condition, order, repetition, phase, bega
     """The numbers of one attempt (contract item 7), each with a value or the reason it has none."""
     answered = [call for call in calls if call["status"] == 200]
     first = [call for call in calls if call["kind"] == "first"]
-    agreed = _agreed(answered)
 
     def timing(name):
         return total(answered, lambda call: _count(call, "timings", name, "not_reported"))
 
     def tokens_per_second(tokens, spent):
-        return rate(timing(tokens), timing(spent)) if agreed else missing("token_count_mismatch")
+        return rate(total(answered, lambda call: _confirmed(call, tokens)), timing(spent))
     sent = [message["content"] for call in first for message in call["messages"] if message["role"] == "user"]
     finishes = [call["finish_reason"] for call in answered]
     spent = {name: timing(name) for name in ("prompt_ms", "predicted_ms")}
@@ -300,13 +312,13 @@ def observed():
 # ---- the run ----
 
 def match():
-    """What the older comparison of two requires to be equal (``MATCH``), beyond the cases themselves. It is
-    stored with every condition, so that a later version does not judge it as its own."""
+    """What the older comparison of two requires to be equal (``MATCH``), beyond the cases themselves, and
+    the length an answer may have. It is stored with every condition, so that a later version does not judge it as its own."""
     return {"prompt_sha256": hashlib.sha256((extract_llm._PROMPT_HEAD + extract_llm._CTX_HEAD).encode()).hexdigest(),
             "generations": {"llm_extract": extract_llm.EXTRACT_VERSION,
                             "patient_context": extract_llm.PATIENT_CONTEXT_VERSION},
             "chunk_plan_version": clinical_chunking.PLAN_VERSION, "requested_chunk_size": extract_llm._CHUNK_SIZE,
-            "patient_state_mode": "off"}
+            "max_tokens": extract_llm.MAX_TOKENS, "patient_state_mode": "off"}
 
 
 class Series:
@@ -448,7 +460,7 @@ class Series:
 
     def format_seen(self, position, formats):
         """The least strict format in use counts. A server may accept the small schema of the first check and
-        still refuse the real one."""
+        still refuse the real one, or accept it and not enforce it."""
         row, declared = self.rows[position], self.order[position].structured_output
         seen = row["structured_output"]
         before = [] if isinstance(seen["observed"], dict) else [seen["observed"]]
@@ -503,10 +515,15 @@ class Series:
             output, meta, seconds = extract_bench.run_case(
                 target, given["body"], context=given["context"], posted_at=given["posted_at"], deadline=self.deadline)
         self.metrics_seen(row, calls)
-        self.format_seen(position, [call["format"] for call in calls if call["status"] == 200])
+        # Only ``native`` promises that the server enforces the format, so there one such answer disproves it.
+        # Anywhere else it is a mistake of the model, which the judge finds in the stored answer.
+        native = self.order[position].structured_output == "native"
+        self.format_seen(position, ["plain" if native and unenforced(call) else call["format"]
+                                    for call in calls if call["status"] == 200])
         held = extract_llm_call_context._CALL_NOTES.defer_reason
         deferred = (held or "deferred") if output is extract_llm._DEFERRED else None
-        unanswered = any(call["error"] and not call["late"] for call in calls)
+        # 503: the model is not there. The extraction keeps the first answer when this happens to a repair.
+        unanswered = any((call["error"] or call["status"] == 503) and not call["late"] for call in calls)
         unfit = any(call["rejection"] == "context_overflow" for call in calls)
         # The time limit cut a request off, or held back a later piece or a repair. The model did not fail.
         limited = not unanswered and (held == "deadline" or any(call["late"] for call in calls)
@@ -522,6 +539,8 @@ class Series:
         elif output is None:
             status = "failed"
             reason = deferred or meta.get("failure_reason") or "no_result"
+        elif unanswered:                                # what the first answers gave is kept beside it
+            status, reason = "failed", "repair_unanswered"
         else:
             status, reason = "completed", None
         measure = measured(given, calls, seconds, condition=item["condition"], order=order,
