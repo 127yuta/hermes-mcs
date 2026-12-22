@@ -206,8 +206,11 @@ def _left_unnoted(start):
     if result.returncode or not found:
         raise TransitionRefused(RELEASE_UNVERIFIED)
     alive, age = {row[0] for row in found}, time.time() - start["at"] + 2       # etime counts whole seconds
-    return any(group not in alive and f" {start['server']} " in f" {args} "
-               and llm_candidates._seconds(elapsed) <= age for _pid, group, elapsed, args in found)
+    try:
+        return any(group not in alive and f" {start['server']} " in f" {args} "
+                   and llm_candidates._seconds(elapsed) <= age for _pid, group, elapsed, args in found)
+    except llm_candidates._Unfit:
+        raise TransitionRefused(RELEASE_UNVERIFIED) from None
 
 
 # ---- the recovery record ----
