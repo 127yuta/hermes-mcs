@@ -150,6 +150,43 @@ def test_an_earlier_generation_stub_is_replayed_first_and_only_once(store, monke
     assert semantic_reprocess._stub_reprocess_sql(store.db, 10, generation) == []
 
 
+def _add_summary(store, mid, **meta):
+    with store.db:
+        store.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                         "VALUES('semantic_summary',1,?,'{}',?,0)", (mid, json.dumps(meta)))
+
+
+def _stub_candidates(store, limit):
+    import semantic_reprocess
+    generation = semantic_runtime.execution_generation(semantic_policy.runtime_config(_cfg())[0])
+    return [row["message_id"] for row in semantic_reprocess._stub_reprocess_sql(store.db, limit, generation)]
+
+
+def test_a_stub_followed_by_a_later_summary_never_holds_a_replay_slot(store):
+    """Only the latest summary is what readers see: a post whose stub was already followed by a
+    full one has nothing to fix, however many such posts are newer than the fixable stubs."""
+    from semantic_testkit import _message
+    store.save_messages([_message(mid) for mid in range(1, 8)], project_id=1, semantic=True)
+    for mid in range(1, 8):
+        _add_summary(store, mid, output_overlong=1)
+    for mid in range(4, 8):
+        _add_summary(store, mid)
+    assert _stub_candidates(store, 2) == [3, 2]
+    assert _stub_candidates(store, 32) == [3, 2, 1]
+    # a stub written after the full summary is the latest again
+    _add_summary(store, 7, input_oversize=1)
+    assert _stub_candidates(store, 2) == [7, 3]
+
+
+def test_a_fixable_stub_is_selected_beside_a_settled_post_of_the_same_thread(store):
+    from semantic_testkit import _message
+    store.save_messages([_message(1), _message(2, parent=1)], project_id=1, semantic=True)
+    for mid in (1, 2):
+        _add_summary(store, mid, output_overlong=1)
+    _add_summary(store, 2)
+    assert _stub_candidates(store, 1) == [1]
+
+
 def test_unrelated_held_needs_review_job_is_not_requeued_on_generation_bump(store, monkeypatch):
     cfg = _cfg(loop_mode="off")
     monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)

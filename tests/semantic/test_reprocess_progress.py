@@ -57,6 +57,24 @@ def test_stub_scan_reads_only_its_partial_index(store, analyzed):
                    for plan in plans), plans
 
 
+@pytest.mark.parametrize('analyzed', [False, True])
+def test_stub_scan_checks_for_a_later_summary_through_the_lookup_index(store, analyzed):
+    """The later-summary check reads index keys only, never the row's content pages."""
+    for mid in range(1, 21):
+        _save(store, mid)
+    with store.db:
+        store.db.executemany(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+            "VALUES('semantic_summary',1,?,'{}',?,0)",
+            [(mid, '{"output_overlong":1}' if mid % 10 == 0 else '{}') for mid in range(1, 21)])
+    if analyzed:
+        store.db.execute('ANALYZE')
+        store.db.commit()
+    plans = _stub_plan(store)
+    assert any(plan.startswith('SEARCH later ') and 'COVERING INDEX idx_artifacts_lookup' in plan
+               for plan in plans), plans
+
+
 class _Clock:
     def __init__(self):
         self.now = time.monotonic()
