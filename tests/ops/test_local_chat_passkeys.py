@@ -392,7 +392,10 @@ class PasskeyTests(unittest.TestCase):
         action = "/api/hc/session.revoke_staff"
         payload = {"actor": 1, "staff_id": 2, "expected_version": 1}
         # A client-supplied administrator ID must have no effect on authorization.
-        rejected = self.shared.request(action, payload, csrf=state["csrf"], expect=400)
+        refused = self.shared.request(action, payload, csrf=state["csrf"], expect=403)
+        self.assertEqual(refused["error"], "actor_mismatch")
+        own = {key: value for key, value in payload.items() if key != "actor"}
+        rejected = self.shared.request(action, own, csrf=state["csrf"], expect=400)
         self.assertEqual(rejected["error"], "admin_required")
         self.assertEqual(self.shared.request("/api/session")["user"]["staff_id"], 2)
         with patch.object(chat.access_log, "record") as record:
