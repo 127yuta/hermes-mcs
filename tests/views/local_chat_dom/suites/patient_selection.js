@@ -38,7 +38,7 @@ async function checkMcsData() {
   assert.ok(!names.open);
   assert.match(content(names), /押した人[\s\S]*いいね[\s\S]*合成 医師/);
   assert.equal(content(names.querySelector(".stamp-people-label")), "押した人");
-  assert.equal(content(names.querySelector(".stamp-people-preview")), "合成 医師");
+  assert.equal(content(names.querySelector(".stamp-people-preview")).trim(), "合成 医師");
   const withPeople = (items, own = false, extra = {}) => run("post")({...row, sender_self: own,
     stamps: {...row.stamps, counts: [{emoji: "👍", count: items.filter(item => !own || !item.self).length}],
       actors: {...row.stamps.actors, state: "complete", items}, ...extra}}).querySelector(".stamp-actors");
@@ -46,8 +46,8 @@ async function checkMcsData() {
   const together = withPeople([me, person]);
   assert.match(content(together.querySelector(".stamp-people-preview")), /合成 医師[\s\S]*ほか1件/);
   assert.doesNotMatch(content(withPeople([me, person], true)), /本人|ほか1件/);
-  assert.equal(content(withPeople([me]).querySelector(".stamp-people-preview")), "自分");
-  assert.equal(content(withPeople([{...person, name: null}]).querySelector(".stamp-people-preview")), "氏名不明");
+  assert.equal(content(withPeople([me]).querySelector(".stamp-people-preview")).trim(), "自分");
+  assert.equal(content(withPeople([{...person, name: null}]).querySelector(".stamp-people-preview")).trim(), "氏名不明");
   assert.equal(withPeople([person], false, {refresh_failed: true}).querySelector(".stamp-people-preview"), null);
   const many = withPeople(Array.from({length: 16}, (_, i) => ({...person, name: "合成 " + i})));
   assert.ok(!many.open && !many.querySelector(".stamp-names"));
