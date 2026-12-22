@@ -207,16 +207,19 @@ def _contract_config(cfg, provider, root=None, *, wait=True):
 
 
 def _pinned_view(cfg, view, provider):
-    """The split settings ``view`` with ``provider`` named in place of another explicit one.
+    """The split settings ``view`` under the provider of an existing contract.
 
     A split view carries the pinned provider's own model and profiles beside the provider the
-    common settings name, and the two contradict each other once that is another one. The
+    common settings name. The two contradict each other once that is another one, or
+    auto's order no longer includes the provider of the model. The
     contract is read under its own provider; whether the configuration still offers it is
     judged on ``view`` itself. A single config.json (``view is cfg``) keeps the contradiction
     as the error it is."""
     block = view.get("cloud_llm")
-    if (view is cfg or not isinstance(block, dict) or block.get("provider", "auto") in ("auto", provider)
-            or not block.keys() & {"model", "profiles"}):
+    if view is cfg or not isinstance(block, dict) or not block.keys() & {"model", "profiles"}:
+        return view
+    named = block.get("provider", "auto")
+    if named == provider or (named == "auto" and provider in block.get("provider_order", PROVIDERS)):
         return view
     return {**view, "cloud_llm": {**block, "provider": provider}}
 
