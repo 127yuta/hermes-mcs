@@ -335,13 +335,13 @@ def main():
             if held is not None and not skipped:
                 if not loaded(label):
                     skipped = "the AI server changed meanwhile"
-                elif busy_slots(deadline) != 0:
-                    again = True
                 elif reload and same_model_after_reload(deadline) != model:
                     if published_model_name() == model:   # no usable answer this time: ask again
                         again = True
                     else:
                         skipped = "the published AI server definition changed meanwhile"
+                elif busy_slots(deadline) != 0:     # asked last: a request may start during the checks above
+                    again = True
             if skipped:
                 log(f"{skipped} — restart skipped")
                 return 0
