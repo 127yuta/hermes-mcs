@@ -122,7 +122,8 @@ def test_the_comparison_command_runs_to_the_end_under_its_own_locks(mac, tmp_pat
     out.mkdir()
     measured = []
 
-    def measure(directory, key, progress):
+    def measure(directory, key, progress, profile):
+        assert (profile["qwen"], profile["inkling"], profile["preset"]) == ("Q", "Model-A", "a")
         assert llm_operation.update_refusal() == "llm_operation_busy"
         model = mac.job[2].model
         with sw.guard(sw.ROOT / "lock", False), sw.wire(sw.ENDPOINT, {"model": model}):
@@ -201,6 +202,7 @@ def test_a_step_that_cannot_be_finished_does_not_begin(mac, trouble, code):
         mac.unreadable.add(trouble)
     assert reason(moves.advance, record, 0) == code
     assert mac.events == [] and mac.loaded == "Q" and held(mac)
+    assert record["phase"] == "measuring" and record["next"] is None
 
 
 def test_a_request_being_answered_is_not_interrupted(mac):

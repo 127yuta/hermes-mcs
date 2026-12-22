@@ -585,6 +585,31 @@ def _synthetic_cases() -> list:
             for case in _load_cases(str(Path(DEFAULT_CASES).with_name(name)))]
 
 
+def require_synthetic(cases: list) -> None:
+    """A claimed synthetic marker cannot authorize arbitrary text for a model.
+    Copies/subsets remain usable; every field must match an approved case."""
+    allowed = _synthetic_cases()
+    if (not cases or len(cases) > len(allowed)
+            or any(case not in allowed for case in cases)
+            or len({case["id"] for case in cases}) != len(cases)):
+        raise ValueError("synthetic_corpus_required")
+
+
+def run_case(target, body, *, context=None, posted_at=None, references=None, chunk_size=None, deadline=None):
+    """One extraction by the pinned model: (its output, the call metadata, seconds)."""
+    import extract_llm
+    meta = {}
+    started = time.monotonic()
+    with extract_llm.pin_target(target):
+        out = extract_llm.llm_extract(
+            body, meta_out=meta, context=context,
+            **({"references": references} if references else {}),
+            posted_at=posted_at,
+            **({"chunk_size": chunk_size} if chunk_size is not None else {}),
+            **({"deadline": deadline} if deadline is not None else {}))
+    return out, meta, time.monotonic() - started
+
+
 def _case_context(case, mode):
     """Use the worker's source-grounding and formatter on approved fictional history."""
     base = case.get("context")
@@ -769,14 +794,8 @@ def cmd_run(args) -> int:
         for r in bad:
             print("  INVALID EXPECTATION:", r["id"])
         return 1 if bad else 0
-    # A claimed synthetic marker cannot authorize arbitrary text for a model.
-    # Copies/subsets remain usable; every field must match an approved case.
     try:
-        allowed = _synthetic_cases()
-        if (not cases or len(cases) > len(allowed)
-                or any(case not in allowed for case in cases)
-                or len({case["id"] for case in cases}) != len(cases)):
-            raise ValueError("synthetic_corpus_required")
+        require_synthetic(cases)
     except (OSError, TypeError, ValueError):
         print("synthetic_corpus_required", file=sys.stderr)
         return 2
@@ -793,16 +812,9 @@ def cmd_run(args) -> int:
         if progress:
             progress(len(scores), len(cases))
         context, references = _case_context(c, mode)
-        meta = {}
-        started = time.monotonic()
-        with extract_llm.pin_target(target):
-            out = extract_llm.llm_extract(
-                c["body"], meta_out=meta, context=context,
-                **({"references": references} if references else {}),
-                posted_at=c.get("posted_at"),
-                **({"chunk_size": chunk_size} if chunk_size is not None else {}))
+        out, meta, elapsed = run_case(target, c["body"], context=context, posted_at=c.get("posted_at"),
+                                      references=references, chunk_size=chunk_size)
         metas.append(meta)
-        elapsed = time.monotonic() - started
         durations.append(elapsed)
         if out is extract_llm._DEFERRED:
             out = None

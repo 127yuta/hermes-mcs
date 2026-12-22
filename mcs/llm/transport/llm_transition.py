@@ -498,10 +498,12 @@ def _reserve(run, origin, targets):
     return record
 
 
-def advance(record, index):
+def advance(record, index, *, stop=lambda _release_seconds: False):
     """Stop the loaded model and load ``entities[index]``. Returns what was observed on the way.
 
-    Before the stop a refusal changes nothing; after it nothing is loaded. Either way ``restore`` is next."""
+    Before the stop a refusal changes nothing; after it nothing is loaded. Either way ``restore`` is next.
+    So it is after None: ``stop`` said, once the memory was free, that the next model is not wanted any more.
+    It is given the seconds from the stop until then, which are known even when the next model fails."""
     with _coded(record), sw.guard(sw.ROOT / "lock", wait_s=LOCK_WAIT_S):
         now, target = loaded(record), _entity(record, index)
         stamps = _unchanged(target)
@@ -511,17 +513,39 @@ def advance(record, index):
         if service is None or service[:2] != now.place or not service[2]:
             raise TransitionRefused(UNMANAGED)
         record.update(phase="stopping", next=index, group=_group(service[2]), before_stop=observe())
-        _save(record)
-        if not sw.idle(now.model):
-            raise TransitionRefused(REQUESTS_ACTIVE)
+        try:
+            _save(record)
+            if not sw.idle(now.model):
+                raise TransitionRefused(REQUESTS_ACTIVE)
+        except BaseException:
+            record.update(phase="measuring", next=None)     # nothing was stopped
+            raise
+        stopped = time.monotonic()
         _unload(service, record["group"])
         record["phase"] = "releasing"
         _save(record)
         seen = _release(record, relative=True)
-        notes = _confirm(target, _load(record, target, _save), stamps)
+        started = time.monotonic()
+        seen["release_seconds"] = round(started - stopped, 1)       # from the stop itself
+        if stop(seen["release_seconds"]):
+            return None
+        pid = _load(record, target, _save)
+        seen["start_seconds"] = round(time.monotonic() - started, 1)
+        notes = _confirm(target, pid, stamps)
         record.update(phase="measuring", current=index, next=None)
         _save(record)
         return dict(seen, notes=notes)
+
+
+def still_loaded(record):
+    """Refuse unless the process that was confirmed still serves the same entity. Reads only.
+
+    A server that launchd started again meanwhile is refused too: what it had kept in memory is gone."""
+    with _coded(record):
+        now, service = loaded(record), sw.current()
+        if service is None or service[:2] != now.place or not service[2] or _group(service[2]) != record["group"]:
+            raise TransitionRefused(UNMANAGED)
+        return _confirm(now, service[2], _unchanged(now))
 
 
 def restore(record):
@@ -545,11 +569,15 @@ def restore(record):
             if llm_candidates.running_matches(origin.item, pid)[0] == ENTITY_CHANGED:
                 pid = None                          # the same contents were put back; it still holds the old files
         if pid is None:
+            stopped = time.monotonic()
             if service := sw.current():
                 _clear(record, service)
             _note(record, phase="restoring", next=ORIGIN)
             seen = _release(record)
+            started = time.monotonic()
+            seen["release_seconds"] = round(started - stopped, 1)
             pid = _load(record, origin, _note)
+            seen["start_seconds"] = round(time.monotonic() - started, 1)
         seen["notes"] = _confirm(origin, pid, stamps)
         _settle(record["origin"]["slot"], origin.model)
         _forget(record)

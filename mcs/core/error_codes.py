@@ -203,8 +203,14 @@ LLM_TRANSITION_CODES = frozenset({
     "llm_record_invalid", "llm_release_timeout", "llm_release_unverified", "llm_reload_pending",
     "llm_requests_active", "llm_service_unmanaged", "llm_start_failed",
 })
+# Why a comparison of several local models did not start, or ended early (llm_runs.MESSAGES).
+LLM_RUN_CODES = frozenset({
+    "llm_run_cancelled", "llm_run_deadline", "llm_run_disabled", "llm_run_disk_low", "llm_run_failed",
+    "llm_run_finished", "llm_run_invalid", "llm_run_memory_pressure", "llm_run_no_response",
+    "llm_run_not_ready", "llm_run_plan_failed", "llm_run_write_failed",
+})
 KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | LLM_OPERATION_CODES | LLM_PLAN_CODES
-                     | LLM_TRANSITION_CODES)
+                     | LLM_TRANSITION_CODES | LLM_RUN_CODES)
 
 __all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "LLM_OPERATION_CODES",
-           "LLM_PLAN_CODES", "LLM_TRANSITION_CODES"]
+           "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES"]

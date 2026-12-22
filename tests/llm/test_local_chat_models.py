@@ -185,7 +185,8 @@ class RoundTripTests(unittest.TestCase):
         self.failure = None
         self.published = []
 
-        def measure(directory, key, progress):
+        def measure(directory, key, progress, profile):
+            self.assertEqual({name: profile[name] for name in self.models}, self.models)
             self.assertEqual(self.mac.loaded, self.names[key])
             self.assertEqual(sw.evaluation_owner.get().model, self.models[key])
             self.calls.append(key)

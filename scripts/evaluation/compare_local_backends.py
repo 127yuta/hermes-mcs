@@ -64,7 +64,8 @@ def rss(sw):
     return sum(sizes) if sizes and not result.returncode else None
 
 
-def measure(directory, backend, progress=None):
+def measure(directory, backend, progress=None, profile=None):
+    """``profile``: the settings fixed when the round trip was confirmed. The saved ones may change meanwhile."""
     sys.path.insert(0, str(REPO / "mcs"))
     import _mcs_path  # noqa: F401
     import extract_bench
@@ -72,7 +73,7 @@ def measure(directory, backend, progress=None):
     import llm_switch as sw
 
     os.environ["MCS_SYNTHETIC_EVALUATION"] = "1"
-    profile = sw.read_profile()
+    profile = profile or sw.read_profile()
     model = profile[backend]
     with sw.guard(sw.ROOT / "lock", False), sw.guard(sw.ROOT / "benchmark"):
         resolved = extract_llm._resolved_llm()
@@ -217,7 +218,7 @@ def supervised(sw, directory, action, *, expected_preset=None):
                 update(backend, name, done, total)
             token = sw.evaluation_owner.set(llm_transition.loaded(record))
             try:
-                measure(directory, key, progress)
+                measure(directory, key, progress, profile=settings)
             finally:
                 sw.evaluation_owner.reset(token)
         update("compare")
@@ -262,8 +263,51 @@ def refuse(refusal):
     sys.exit(REFUSED)
 
 
+def left_out(rows):
+    for row in rows:
+        print(f"測らない候補: {row['candidate']} ({row['reason']})", file=sys.stderr)
+
+
+def series(arguments):
+    """Measure the original model and any number of registered candidates in turn."""
+    parser = argparse.ArgumentParser(prog="compare_local_backends.py series", description=series.__doc__)
+    chosen = parser.add_mutually_exclusive_group(required=True)
+    chosen.add_argument("run", nargs="?", help="作成済みの計画の実行名")
+    chosen.add_argument("--select", nargs="+", metavar="CANDIDATE",
+                        help="llm_candidates.py list が表示した candidate の値。計画を作って続けて実行する")
+    args = parser.parse_args(arguments)
+    sys.path[:0] = [str(REPO / "mcs"), str(Path(__file__).resolve().parent)]
+    import _mcs_path  # noqa: F401
+    import llm_candidates
+    import llm_runs
+    import llm_switch as sw
+    import local_backend_run
+    run = args.run
+    try:
+        with exclusive(sw):
+            if run is None:
+                run = llm_runs.create(llm_candidates.plan(args.select), args.select)
+            print("run:", run)
+            left_out(row for row in llm_runs.read_plan(run)["plan"]["excluded"] if row["reason"] == "same_entity")
+            local_backend_run.run(run)
+    except sw.Refused as refusal:
+        left_out(getattr(refusal, "excluded", ()))
+        if getattr(refusal, "code", None) == "llm_run_cancelled":
+            print(refusal, file=sys.stderr)
+            sys.exit(20)
+        if getattr(refusal, "untouched", True):
+            refuse(refusal)
+        sys.exit(str(refusal))
+    except Exception as error:                      # its text could quote a case or a path
+        sys.exit(f"{llm_runs.RunRefused('llm_run_failed')} ({type(error).__name__})")
+    print("測定が終わり、元のモデルに戻りました。結果の判定はまだ行っていません")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["series"]:
+        series(sys.argv[2:])
+        return
+    parser = argparse.ArgumentParser(description=__doc__, epilog="series --help: 登録した複数の候補を順に測定")
     parser.add_argument("action", choices=("qwen", "inkling", "compare", "auto", "recover"))
     parser.add_argument("directory", type=Path)
     parser.add_argument("--expected-preset", help="画面で確認した比較対象")

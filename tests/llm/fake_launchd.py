@@ -47,6 +47,7 @@ class FakeMac:
         self.exit_delay, self.start_delay, self.never_ready = 3, 5, set()
         self.busy, self.pid = False, 100
         self.events, self.points, self.kill_at, self.fail_save = [], 0, None, None
+        self.rss = {}                           # model -> resident KiB of its process group
         self.full = False                       # nothing more can be written below the switch folder
         self._patch(monkeypatch)
         self._install(hashed)
@@ -200,6 +201,11 @@ class FakeMac:
             if "sysctl" in self.unreadable:
                 return SimpleNamespace(returncode=1, stdout="", stderr="")
             text = f"{self.pressure}\nvfs total = 9999.00M  used = {self.swap / 1024**2:.2f}M  free = 1.00M\n"
+        elif command[0] == "/bin/ps" and "pgid=,rss=" in command:
+            if "rss" in self.unreadable:
+                raise subprocess.TimeoutExpired("ps", 20)
+            text = "".join(f"{pid} {self.rss.get(row.model, 1000)}\n" for pid, row in list(self.groups.items())
+                           if self.alive(pid))
         elif command[0] == "/bin/ps":
             if "ps" in self.unreadable:
                 raise subprocess.TimeoutExpired("ps", 20)

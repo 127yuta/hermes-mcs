@@ -145,7 +145,9 @@ PINNED = {
     ('local_llm', 'chat'): '0ccee5acc1e6864bcbf3b06f5d0378f073260b35a8e189f51ae8cd6ec3f6df9f',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
     ('extract_llm_provider', '_llm_call'): '43bfd8ec8694ccac22b284362420498c3a5f1583db3737d253daaaa690e6571e',
-    ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',
+    # The synthetic evaluation can wait longer for the first answer. Every production caller keeps the
+    # 10 s default, so the chosen format and the stored results are unchanged.
+    ('extract_llm_provider', '_probe_format'): '91096a896d52dbfa471bd02c1c0d0be88d26b78f0e1e99e0023fd22f8554e76d',
     ('mcs_util', 'json_object'): '4adb5c167830fc880e6258eee24718160cfad87c9f9177148ac3765a15700a0e',
     ('mcs_util', '_model_object'): 'ee49abb5ac0f9c3ed58bbbee3e068b503c3a77b93861744a8bf35c2dd2719c81',
     ('mcs_util', 'strict_json'): '0caf97dafd2e1de42ab1ce14ac35edd2872a6fa5570d7f70b5f8a5a9eee4efd0',
