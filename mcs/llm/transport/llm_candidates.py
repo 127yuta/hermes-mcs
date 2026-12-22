@@ -123,7 +123,7 @@ class Candidate:
     @property
     def opaque(self):
         """画面用の不透明ID。登録名と実体に結び付くので、差し替えの後は別のIDになる。"""
-        return "c-" + _hash([self.key, self.slot, self.identity or self.status])[:20]
+        return candidate_id(self.key, self.slot, self.identity or self.status)
 
     def public(self):
         return {"candidate": self.opaque, "key": self.key, "slot": self.slot, "launch": self.launch,
@@ -168,6 +168,11 @@ class Plan:
 
 def _hash(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=True, sort_keys=True).encode()).hexdigest()
+
+
+def candidate_id(key, slot, identity):
+    """登録と測定時の識別情報を、計画に記録した不透明IDと照合するための値。"""
+    return "c-" + _hash([key, slot, identity])[:20]
 
 
 def _unique(pairs):

@@ -23,6 +23,7 @@ import _mcs_path  # noqa: E402,F401
 import extract_bench  # noqa: E402
 import extract_bench_absolute as absolute  # noqa: E402
 import extract_schema  # noqa: E402
+import llm_candidates  # noqa: E402
 import llm_runs  # noqa: E402
 import llm_switch as sw  # noqa: E402
 from stats_math import finite_number  # noqa: E402
@@ -273,6 +274,22 @@ def judge(suite, match, position, listed, row, parts, lost=(), ended=None):
         if problems:
             task.update(state="ineligible", reasons=[*public["reasons"], *task["reasons"]])
     return {"public": public, "records": records, "judged": report is not None}
+
+
+def complete(listed, row, parts, model):
+    """A finished run must account for every file the candidate recorded, including early capability failures."""
+    public = model["public"]
+    if (not row or not model["judged"] or not public["identity"] or public["status"] not in ("measured", "failed")
+            or public["candidate"] != listed["candidate"] or public["key"] != listed["key"]
+            or llm_candidates.candidate_id(public["key"], public["slot"], public["identity"]) != listed["candidate"]):
+        return False
+    for name, part in parts.items():
+        expected = row["conditions"][name]["attempted"]
+        if expected != (len(part["attempts"]) if part else 0) or part and part.get("condition") != name:
+            return False
+    counts = public["counts"]
+    return (counts["planned"] == row["planned"] and (not counts["not_run"] or public["status"] == "failed")
+            and not counts["lost"] and all(counts[key] == row["counts"][key] for key in llm_runs.COUNTS))
 
 
 # ---- models against the current one ----

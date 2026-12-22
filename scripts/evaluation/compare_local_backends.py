@@ -290,7 +290,7 @@ def publish_run(run):
             if report is None:
                 formal = (state["phase"], state["outcome"], state["restored"]) == ("finished", "completed", True)
                 suite, match = extract_bench_absolute.load_suite(), local_backend_run.match()
-                models, restored = [], None
+                models, restored, complete = [], None, True
                 for position, listed in enumerate(plan["plan"]["order"]):
                     row = llm_runs.read_result(run, position, "candidate")
                     restored = row and row.get("restore_seconds")
@@ -299,8 +299,12 @@ def publish_run(run):
                     ended = results.remaining_counts(state.get("counts"), [model["public"]["counts"] for model in models])
                     models.append(results.judge(suite, match, position, listed, row, parts,
                                                 unsaved(suite, state, position, parts), ended))
+                    if formal and not results.complete(listed, row, parts, models[-1]):
+                        complete = False
                 if any("scoring_differs" in model["public"]["reasons"] for model in models):
                     raise llm_runs.RunRefused("llm_run_scoring_changed")
+                if not complete:
+                    raise llm_runs.RunRefused("llm_run_publish_failed")
                 report = llm_runs.publish(run, results.report(
                     "result" if formal else "diagnosis", suite, match, plan, dict(state, updated=state["measured"]),
                     models, restored))

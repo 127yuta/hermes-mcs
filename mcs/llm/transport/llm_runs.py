@@ -263,26 +263,33 @@ def _recovery(run):
 
 # ---- results ----
 
+def _result_path(run, position, name):
+    if (type(position) is not int or not 0 <= position <= llm_candidates.LIMIT + 2
+            or not isinstance(name, str) or not _RESULT.fullmatch(name)):
+        raise ValueError("llm_run_invalid")
+    return folder(run) / "results" / str(position) / (name + ".json")
+
+
 def write_result(run, position, name, data):
     """``results/<position>/<name>.json``: position 0 is the original model, then the order of the plan."""
-    if type(position) is not int or not 0 <= position <= llm_candidates.LIMIT + 2 or not _RESULT.fullmatch(name):
-        raise ValueError("llm_run_invalid")
-    place = folder(run) / "results" / str(position)
-    place.mkdir(mode=0o700, exist_ok=True)
-    _write(place / (name + ".json"), dict(data, version=VERSION, run=run, position=position))
+    path = _result_path(run, position, name)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    _write(path, dict(data, version=VERSION, run=run, position=position))
 
 
 def read_result(run, position, name):
     """One result, or None when that part was not measured."""
-    path = folder(run) / "results" / str(int(position)) / (name + ".json")
     try:
+        path = _result_path(run, position, name)
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-            data = json.loads(stream.read())
+            data = mcs_util.strict_json(stream.read())
     except FileNotFoundError:
         return None
     except (OSError, ValueError, RecursionError):
         raise RunRefused("llm_run_invalid") from None
-    if not isinstance(data, dict) or data.get("version") != VERSION or data.get("run") != run:
+    if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != VERSION
+            or data.get("run") != run or type(data.get("position")) is not int or data["position"] != position
+            or name in CONDITIONS and data.get("condition", name) != name):
         raise RunRefused("llm_run_invalid")
     return data
 

@@ -623,6 +623,44 @@ def test_a_full_disk_keeps_the_answers_for_another_try_and_the_last_result(mac, 
     assert not (mac.root / "runs" / second / ".atomic.cut.tmp").exists()
 
 
+def test_a_declared_capability_failure_is_still_accounted_for(mac, engine, command):
+    mac.rows[0].update(context=32768)
+    mac.save()
+    engine.contexts["Imaginary-B"] = 20000
+    run = runs.planned(mac, "Q", "b")
+    assert command(run)[0] == 0
+    report = llm_runs.read_report(run)
+    assert report["kind"] == "result" and report["models"][1]["status"] == "failed"
+    assert report["models"][1]["counts"]["not_run"] == 3
+
+
+@pytest.mark.parametrize("damage", ["answers_gone", "summary_gone", "incomplete", "other_model", "unexpected_identity"])
+def test_a_damaged_measurement_keeps_the_previous_result_and_the_remaining_answers(mac, engine, command, damage):
+    first = runs.planned(mac, "Q", "a")
+    assert command(first)[0] == 0
+    run = again(mac)
+    runs.runner.run(run, suite=kit.absolute.load_suite())
+    folder = llm_runs.folder(run) / "results/1"
+    path = folder / ("short.json" if damage in ("answers_gone", "incomplete") else "candidate.json")
+    kept = path.read_bytes()
+    if damage.endswith("_gone"):
+        path.unlink()
+    else:
+        data = json.loads(kept)
+        if damage == "incomplete":
+            data["attempts"].pop()
+        elif damage == "unexpected_identity":
+            data["identity"] = "a" * 64
+        else:
+            data["candidate"] = llm_runs.read_result(run, 0, "candidate")["candidate"]
+        path.write_text(json.dumps(data))
+    assert command("--publish", run)[0] == str(llm_runs.RunRefused("llm_run_publish_failed"))
+    assert [report["run"] for report in llm_runs.reports()] == [first]
+    assert llm_runs.read_result(run, 0, "short") and llm_runs.status(run)["published"] is None
+    path.write_bytes(kept)
+    assert command("--publish", run)[0] == 0 and llm_runs.read_report(run)["kind"] == "result"
+
+
 @pytest.mark.parametrize("changed", ["prompt", "max_tokens", "scorer"])
 def test_answers_of_an_earlier_scoring_are_kept_and_not_published(mac, engine, command, monkeypatch, changed):
     monitored(mac)

@@ -104,9 +104,25 @@ def test_results_are_kept_by_position(mac, run):
     for position, name in ((-1, "short"), (True, "short"), (99, "short"), (0, "../x"), (0, "")):
         with pytest.raises(ValueError):
             llm_runs.write_result(run, position, name, {})
+        assert refused(llm_runs.read_result, run, position, name) == "llm_run_invalid"
     path = mac.root / "runs" / run / "results/0/short.json"
     path.unlink()
     os.symlink(mac.root / "profile.json", path)
+    assert refused(llm_runs.read_result, run, 0, "short") == "llm_run_invalid"
+
+
+@pytest.mark.parametrize("damage", [{"position": 1}, {"position": False}, {"condition": "long"}, {"version": True}])
+def test_a_result_must_belong_to_the_requested_model_and_condition(run, damage):
+    llm_runs.write_result(run, 0, "short", {"condition": "short", "attempts": []})
+    path = llm_runs.folder(run) / "results/0/short.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), **damage)))
+    assert refused(llm_runs.read_result, run, 0, "short") == "llm_run_invalid"
+
+
+def test_duplicate_result_keys_are_refused(run):
+    llm_runs.write_result(run, 0, "short", {"attempts": []})
+    path = llm_runs.folder(run) / "results/0/short.json"
+    path.write_text('{"position":1,' + path.read_text()[1:])
     assert refused(llm_runs.read_result, run, 0, "short") == "llm_run_invalid"
 
 
