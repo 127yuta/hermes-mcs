@@ -287,7 +287,7 @@ class PartsMixin:
         remotes records that blocked end, so resume stops rescanning it
         every tick; the group itself is never attempted. An attachment is
         final once it carries a journal phase (no settled or started part
-        is ever resent) — except that any deferred result row keeps it
+        is ever resent) — except that a deferred latest result row keeps it
         non-final while the thread is still retriable — and an
         unattempted one is final too when it waits for a thread whose own
         part is final without a thread id."""

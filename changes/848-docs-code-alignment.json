@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "通知・復旧・収集まわりの文書とコード内コメントを実態に合わせる",
+  "summary": "動作は従来どおりです。通知カードの layout の列挙・部品の配送判定・Discord のエスケープ・復旧の事後検証・OCR 受付の対象・固定オフセットを持つモジュール・スナップショットの窓について、文書とコード内コメントが実態とずれていたのを現行のコードに合わせて直しました。",
+  "upgrade": "設定変更は不要です。動作は変わりません。",
+  "details": [
+    "コメントと docstring と markdown だけの変更で、コードと定数は変えていません。",
+    "対象ファイルは意味解析の候補指紋の対象モジュール（semantic_candidate._MODULES）と extract_llm_source_contract._LOADED_SOURCE_PATHS に含まれず、MEANING_CONTRACT_VERSION と抽出の世代番号は変わりません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/notify/notify_card_identity.py",
+    "mcs/notify/presentation/discord_escape.py",
+    "mcs/core/site_time.py",
+    "mcs/ingest/run_derive.py",
+    "adapters/common/worker_parts.py"
+  ]
+}

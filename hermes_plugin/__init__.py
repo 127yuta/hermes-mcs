@@ -46,6 +46,7 @@ def register(ctx) -> None:
     import _mcs_path  # noqa: E402,F401  (flat module roots before runtime_entry)
     import runtime_entry  # noqa: E402
     runtime_entry.acquire()  # Q SH for the gateway process lifetime (v3 devices; legacy no-op)
+    import cloud_profile_contract  # noqa: E402,F401  held from the start: an update on disk must not reach a running gateway
     ctx.register_command(
         "mcs", handler=_make_handler(ctx),
         description="Read the configured MCS snapshot or preview/confirm a request.",

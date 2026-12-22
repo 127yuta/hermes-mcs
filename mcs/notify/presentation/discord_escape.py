@@ -13,6 +13,11 @@ _MD_LEAD = str.maketrans("#>+-", "＃＞＋－")
 
 
 def escape_md(text: str) -> str:
+    """User-authored text as literal Discord text with the same length:
+    inline markup (``* _ ~ | ` [ ] < \\`` — no masked link, no tag)
+    and the block markers at a line start (``#``/``-#`` headings, ``>``
+    quote, ``-``/``+``/``1.`` lists) become fullwidth look-alikes.
+    Mentions (``<@…>``) and URLs keep their original characters."""
     text = "".join(part if i % 2 else part.translate(_MD_INLINE)
                    for i, part in enumerate(_MD_KEEP.split(text)))
     return _MD_LINE.sub(

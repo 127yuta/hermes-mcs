@@ -831,6 +831,10 @@ def test_the_audit_names_of_the_prescription_series():
     ("lines", "started_on", False), ("lines", "ended_on", 0), ("lines", "line_kind", []),
     ("lines", "usage_read", False), ("lines", "drug_code", 0),
     ("prep_groups", "timings", [{}]), ("prep_groups", "kind", ["one_pack"]), ("prep_groups", "positions", [[1]]),
+    # #1131: unhashable members and an integer too large for a float stay field errors, never an exception.
+    ("lines", "timings", [[1]]), ("prep_groups", "timings", [[1]]), ("prep_groups", "kind", [1]),
+    ("prep_groups", "positions", [1.0]), ("lines", "line_kind", [1]), ("lines", "daily_quantity", [1]),
+    ("lines", "total_quantity", {}), ("lines", "daily_quantity", 10 ** 400), ("lines", "total_quantity", 10 ** 400),
 ])
 def test_invalid_nested_input_reports_the_field(ledger, section, field, value):
     db, actor, pid = ledger

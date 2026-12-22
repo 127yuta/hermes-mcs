@@ -64,7 +64,7 @@ def _scan_tree(monkeypatch, tmp_path, files):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     monkeypatch.setattr(scanner, "ROOT", tmp_path)
-    monkeypatch.setattr(scanner, "_tracked", lambda: [tmp_path / rel for rel in files])
+    monkeypatch.setattr(scanner, "working_tree_files", lambda *roots: [tmp_path / rel for rel in files])
     return {(item["name"], item["kind"]) for item in scanner.scan()}
 
 
