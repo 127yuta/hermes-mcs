@@ -979,7 +979,7 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
             # reviewed-HEAD pin would let apply() skip its base check
             return "update_base_unresolvable", {}
         extra["base_sha"] = base
-    elif req["cmd"] == update_reservation.SCHEDULE:
+    elif req["cmd"] in (update_reservation.SCHEDULE, update_reservation.UNDO):
         refused = update_reservation.refusal(db, req, update_journal.load_state(state_path))
         if refused:
             return refused, {}
@@ -1091,7 +1091,8 @@ def apply_tx(db, req: dict, now: float | None = None, *,
         return _apply_refstat_approve_tx(db, req, current, filesystem_changes)
     if req["cmd"] == "ops.restore_approve":
         return _apply_restore_op_tx(db, req, current)
-    if req["cmd"] in ("ops.update_apply", "ops.update_schedule", "ops.update_cancel", "ops.update_rollback"):
+    if req["cmd"] in ("ops.update_apply", "ops.update_schedule", "ops.update_cancel", "ops.update_undo",
+                      "ops.update_rollback"):
         return _apply_update_op_tx(db, req, current)
     return "unknown_ops_cmd", {}
 

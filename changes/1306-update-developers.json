@@ -2,7 +2,7 @@
   "category": "security",
   "title": "更新・ロールバック・DB復元を画面とチャットから実行できる人を、登録した開発者だけに限定",
   "summary": "更新・ロールバック・DB復元の承認は、Macの端末で登録した開発者だけができるようになりました。これまではチャットの操作を許可された人なら誰でも承認できました。登録が0人の間は、画面とチャットからは誰も実行できません。新しい版の自動適用（update.mode=auto）はなくなり、設定が残っていても知らせるだけになります。",
-  "upgrade": "チャットから更新を承認している導入先は、更新後にMacの端末で mcs update developers add --chat <ID> を実行して登録してください。IDは、未登録の人が /mcs で更新を承認しようとしたときの返信に表示されます。update.mode=auto の導入先では自動で更新されなくなります。設定の変更は不要です。Macの端末からの更新と復旧はこれまでどおり使えます。承認済みで未実行の更新は、承認した人が登録されていなければ実行されません。",
+  "upgrade": "チャットから更新を承認している導入先は、更新後にMacの端末で mcs update developers add --chat に続けてIDを付けて実行し、登録してください。IDは、未登録の人が /mcs で更新を承認しようとしたときの返信に表示されます。update.mode=auto の導入先では自動で更新されなくなります。設定の変更は不要です。Macの端末からの更新と復旧はこれまでどおり使えます。承認済みで未実行の更新は、承認した人が登録されていなければ実行されません。",
   "details": [
     "開発者の一覧・登録・解除・登録リンクの発行に mcs update developers を追加した。mcs settings やチャットの設定変更では update.developers を変えられない。",
     "登録は承認の受付時と実行の直前の両方で確かめる。職員と結び付けた登録は、職員の在籍かTailscaleのログイン名が変わると無効になる。",
@@ -15,5 +15,6 @@
     "mcs/core/update_developers.py",
     "mcs/ops/update/developer_cli.py",
     "mcs/ops/local_chat/local_chat_developer.py"
-  ]
+  ],
+  "meaning_contract": "unchanged"
 }

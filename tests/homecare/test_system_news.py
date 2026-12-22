@@ -88,10 +88,10 @@ def test_old_events_stay_history_without_a_bell(db, data):
     assert [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]] == ["updated"]
 
 
-def _approve(data, status, monkeypatch, start="morning"):
+def _approve(data, status, monkeypatch, start="morning", undo=False):
     begin, end = update_reservation.window(start, NOW)
     monkeypatch.setattr(update_reservation, "read", lambda *_a, **_k: {
-        "tag": "v1.6.0", "status": status, "start": start, "at": NOW - 5, "not_before": begin, "not_after": end})
+        "tag": "v1.6.0", "status": status, "start": start, "at": NOW - 5, "undo": undo, "not_before": begin, "not_after": end})
 
 
 @pytest.mark.parametrize("start, when", [("morning", "日の朝5時から7時の間"), ("now", "まもなく")])
@@ -106,6 +106,18 @@ def test_everyone_learns_of_a_planned_update_and_of_its_withdrawal(db, data, mon
     _approve(data, "cancelled", monkeypatch, start)
     kinds = [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]]
     assert kinds == (["cancelled"] if start == "morning" else [])
+
+
+def test_an_undo_is_announced_and_its_failure_reaches_the_developers(db, data, monkeypatch):
+    _admin, member, _other, _patient = _setup_tenant(db)
+    _journal(data)
+    _approve(data, "starting", monkeypatch, "now", undo=True)
+    local_chat_news.sync(db, _server(data), now=NOW)
+    assert _titles(db, member) == ["v1.6.0 を元の版へ戻します"]
+    for status, expected in (("rollback_failed", ["undo_failed"]), ("expired", ["undo_failed"]), ("rolled_back", [])):
+        _approve(data, status, monkeypatch, "now", undo=True)
+        found = local_chat_news.items(data, now=NOW)["items"]
+        assert [item["kind"] for item in found] == expected and not any(item["everyone"] for item in found)
 
 
 def test_a_later_success_replaces_the_failure_of_the_same_version(data):

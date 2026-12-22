@@ -692,8 +692,8 @@ def test_standalone_rollback_across_sdk_pins_is_refused_before_changes(
     updater.journal_store.save_state(updater.STATE_PATH, state)
     monkeypatch.setattr(mcs_util, "load_config", lambda: {"runtime_mode": "standalone"})
     monkeypatch.setattr(update_apply, "_provider_rollback_preflight", lambda _target: None)
-    monkeypatch.setattr(update_apply, "_rollback_backup_error", lambda _entry: None)
-    monkeypatch.setattr(update_apply, "_rollback_layout_error", lambda _entry: None)
+    monkeypatch.setattr(update_restore, "_rollback_backup_error", lambda _entry: None)
+    monkeypatch.setattr(update_restore, "_rollback_layout_error", lambda _entry: None)
     monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("no quiesce"))
     monkeypatch.setattr(update_apply, "_enqueue_notice", lambda *a, **k: True)
     assert updater.rollback("synthetic-rollback") == 1
@@ -859,8 +859,8 @@ def test_runtime_restore_hold_keeps_the_receipt_and_notifies_once(updater, tmp_p
     updater.journal_store.save_state(updater.STATE_PATH, state)
     monkeypatch.setattr(mcs_util, "load_config", lambda: {"runtime_mode": "hermes"})
     monkeypatch.setattr(update_apply, "_provider_rollback_preflight", lambda _target: None)
-    monkeypatch.setattr(update_apply, "_rollback_backup_error", lambda _entry: None)
-    monkeypatch.setattr(update_apply, "_rollback_layout_error", lambda _entry: None)
+    monkeypatch.setattr(update_restore, "_rollback_backup_error", lambda _entry: None)
+    monkeypatch.setattr(update_restore, "_rollback_layout_error", lambda _entry: None)
 
     def blocked(_entry):
         raise update_lifecycle_context.UpdateError("runtime_restore_checkout_changed")

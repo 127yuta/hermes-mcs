@@ -75,6 +75,7 @@ from update_repository import (
 )
 from update_restore import (
     _rollback_reach,
+    rollback_outlook,
 )
 from update_runtime_migration import (
     _post_merge,
@@ -105,6 +106,20 @@ def _tag_fetched(tag, sha) -> bool:
     return False
 
 
+def _publish_undo(state) -> None:
+    """Write whether the last update can be undone from the care board. Best effort: its reader
+    compares both commits with the journal, and rollback() repeats every check."""
+    pair = update_reservation.undone_from(state)
+    directory = os.path.dirname(STATE_PATH)
+    with suppress(UpdateError, OSError, ValueError):
+        if pair is None:
+            update_offer.clear(directory, update_offer.UNDO_FILENAME)
+        else:
+            update_offer.write_undo(directory, {
+                "v": 1, "tag": state["applied"][-1].get("tag"), "from": pair[0], "to": pair[1],
+                **rollback_outlook(state["applied"][-1])})
+
+
 def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
     """Write what the care board shows about this check. Best effort: a failure
     leaves the previous offer, which its reader rejects once it is old or moved."""
@@ -125,15 +140,18 @@ def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
 
 
 @_legacy_entry
-def _give_up(state, tag, reason) -> None:
+def _give_up(state, tag, reason, *, undo=False) -> None:
     """Record and announce a care-board approval that never started. The caller holds update.lock and saves."""
-    _record_attempt(state, tag, "failed", reason)
-    _notify_or_defer(_enqueue_notice, state, f"[MCS] 更新 {tag} を開始しませんでした: {reason}",
-                     notice_code="aborted", tag=tag, use_run_lock=True)
+    if undo:                            # the update itself stands: it has no failed attempt
+        text, code = f"[MCS] 更新 {tag} を元に戻す操作を開始しませんでした: {reason}", "rollback_failed"
+    else:
+        _record_attempt(state, tag, "failed", reason)
+        text, code = f"[MCS] 更新 {tag} を開始しませんでした: {reason}", "aborted"
+    _notify_or_defer(_enqueue_notice, state, text, notice_code=code, tag=tag, use_run_lock=True)
 
 
 def _settle_unstarted(picked) -> None:
-    """End a care-board approval whose apply was refused before its own journal existed."""
+    """End a care-board approval whose apply or rollback was refused before its own journal existed."""
     upd_fd = acquire_update_lock()
     if upd_fd is None:
         return                          # another updater runs; the approval still ends with its window
@@ -142,8 +160,9 @@ def _settle_unstarted(picked) -> None:
         if (state.get("_corrupt") or state.get("applying") or state.get("stages")
                 or picked["command_id"] in state.get("executed", {})):
             return
-        _record_executed(state, picked["command_id"], "failed", "not_started")
-        _give_up(state, picked["tag"], "開始前の確認で止まりました。mcs update status で確認してください")
+        undo = bool(picked.get("rollback"))
+        _record_executed(state, picked["command_id"], "rollback_failed" if undo else "failed", "not_started")
+        _give_up(state, picked["tag"], "開始前の確認で止まりました。mcs update status で確認してください", undo=undo)
         journal_store.save_state(STATE_PATH, state)
     finally:
         os.close(upd_fd)
@@ -240,8 +259,9 @@ def cmd_check() -> int:
             for cid, result in consumed:
                 _record_executed(state, cid, result)
                 if result == "expired":
-                    _give_up(state, update_reservation.approved_tag(LEDGER, cid),
-                             "予約の時間内に開始できませんでした")
+                    approval = update_reservation.approved(LEDGER, cid)
+                    _give_up(state, approval.get("tag"), "受け付けた時間内に開始できませんでした",
+                             undo=approval.get("cmd") == update_reservation.UNDO)
             picked = pendings[0] if pendings else None
             journal_store.save_state(STATE_PATH, state)
     finally:
@@ -255,15 +275,22 @@ def cmd_check() -> int:
         if mode == "off":
             with suppress(OSError):
                 update_offer.clear(os.path.dirname(STATE_PATH))
-        elif tag and cur_sha:
-            _publish_offer(tag, sha, cur_tag, cur_sha, newer, state)
+        else:
+            _publish_undo(state)
+            if tag and cur_sha:
+                _publish_offer(tag, sha, cur_tag, cur_sha, newer, state)
     if held:
         return recover_interrupted()
     # --- execution (apply/rollback re-acquire their own locks) --------
     if mode == "off":
         return 0                        # receipts stay dormant (Q17)
     if picked and picked.get("rollback"):
-        return rollback(command_id=picked.get("command_id"))
+        if "not_after" not in picked:
+            return rollback(command_id=picked.get("command_id"))
+        rc = rollback(command_id=picked["command_id"], undo=picked)
+        if rc:
+            _settle_unstarted(picked)
+        return rc
     if picked and "not_after" in picked:
         rc = apply(picked["tag"], picked["target_sha"], picked["command_id"], picked["base_sha"],
                    not_after=picked["not_after"])
@@ -622,7 +649,10 @@ def cmd_post_merge() -> int:
             return 2
         with owned_process.lifetime_fds(tuple(locks)), _release_git_scope():
             return _post_merge(state, native_provider_migration=True)
-    return _call_legacy(_legacy_post_merge, state)
+    rc = _call_legacy(_legacy_post_merge, state)
+    if rc == 0:                         # the new version writes it: the parent may predate the file
+        _publish_undo(journal_store.load_state(STATE_PATH))
+    return rc
 
 
 def _build_parser() -> argparse.ArgumentParser:

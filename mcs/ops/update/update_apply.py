@@ -113,9 +113,8 @@ from update_restore import (
     _consent_hold,
     _hold_rollback_for_consent,
     _rollback_applying,
-    _rollback_backup_error,
     _rollback_homecare_error,
-    _rollback_layout_error,
+    _rollback_refusal,
     _rollback_tree,
 )
 from update_runtime_migration import (
@@ -1058,9 +1057,26 @@ class _ApplyRun:
         return 1
 
 
+def _retire_auto_mode() -> None:
+    """A stored ``auto`` only notifies here, but an older version would install the next release by itself."""
+    cfg = mcs_util.load_config()
+    if not isinstance(cfg.get("update"), dict) or cfg["update"].get("mode") != "auto":
+        return
+    import config_edit
+    try:
+        _cfg, errors = config_edit.apply({"update.mode": "notify"}, expected=cfg, origin="settings")
+    except (OSError, ValueError, RuntimeError, mcs_util.ProviderSettingsUnreadable) as error:
+        raise UpdateError("auto_mode_not_retired") from error
+    if errors:
+        raise UpdateError("auto_mode_not_retired")
+
+
 @_legacy_entry
-def rollback(command_id: str | None = None) -> int:
+def rollback(command_id: str | None = None, *, undo: dict | None = None) -> int:
     """Restore the latest applied entry's prev_sha (⑤).
+
+    ``undo`` is a care-board approval of one exact update: anything else as the
+    latest entry, or a passed window, refuses before anything stops.
 
     Journaled exactly like apply(): a crash after quiesce must still be
     recoverable, so a rollback-shaped `applying` record is written
@@ -1105,19 +1121,32 @@ def rollback(command_id: str | None = None) -> int:
             print("実行ロックを取得できないため、巻戻しは開始していません。承認は保留のまま、次の確認で再試行します。")
             return 2                    # transient — receipt stays
         prev = entry["prev_sha"]
+        if undo is not None and update_reservation.cancelled(LEDGER, command_id):
+            _record_executed(state, command_id, "cancelled")
+            journal_store.save_state(STATE_PATH, state)
+            print("取り消されたため、元の版へ戻す操作は開始していません。")
+            return 0
         try:
+            if undo is not None:
+                if (undo["base_sha"], undo["target_sha"]) != update_reservation.undone_from(state) \
+                        or _head_sha() != undo["base_sha"]:
+                    raise UpdateError("undo_target_changed")
+                if time.time() > undo["not_after"]:
+                    raise UpdateError("reservation_expired")
+                if entry.get("schema_bump"):    # restoring the ledger needs its own approval
+                    raise UpdateError("undo_needs_terminal")
             if not _tree_clean():
                 raise UpdateError("tree_dirty_before_rollback")
             _provider_rollback_preflight(prev)
             # an unusable backup aborts before the journal: nothing runs
-            err = (_rollback_backup_error(entry) or _rollback_layout_error(entry)
-                   or _rollback_homecare_error(entry)
-                   or _standalone_sdk_rollback_error(entry, mcs_util.load_config()))
+            err = _rollback_refusal(entry) or _rollback_homecare_error(entry)
             if err:
                 raise UpdateError(err)
             try:
                 _check_runtime_restore(entry)
             except UpdateError as e:
+                if undo is not None:            # one approval, one attempt: it ends here with its reason
+                    raise
                 # The receipt stays so the rollback can run once the checkout is
                 # fixed; the approver hears about the hold once per condition (IA-090).
                 key = _alert_key({"applying": {"rollback_of": entry.get("sha"), "command_id": command_id}},
@@ -1135,6 +1164,7 @@ def rollback(command_id: str | None = None) -> int:
             if foreign:
                 raise UpdateError("local changes outside update: "
                                   + ",".join(foreign)[:160])
+            _retire_auto_mode()
             # crash-visible journal BEFORE quiesce (H4): recover can
             # converge the tree toward prev even if we die mid-reset
             state["applying"] = _rollback_applying(

@@ -51,6 +51,7 @@ from update_lifecycle_context import (
 from update_preflight import (
     _fresh_rollback_state,
     _provider_rollback_preflight,
+    _standalone_sdk_rollback_error,
     _standalone_target_supported,
 )
 from update_repository import (
@@ -61,6 +62,7 @@ from update_repository import (
     _tree_clean,
 )
 from update_runtime_migration import (
+    _check_runtime_restore,
     _restore_runtime,
     _services_reconcile,
 )
@@ -256,18 +258,43 @@ def _target_homecare_migrations(ref: str) -> dict:
     return homecare_store.shipped_migrations(files)
 
 
-def _rollback_reach(ref: str, schema_bump) -> str:
-    """What returning from ``ref`` to the version in use would need: ``program`` alone, also the
+def _rollback_reach(ref: str, schema_bump, back_to: str = "HEAD") -> str:
+    """What returning from ``ref`` to ``back_to`` would need: ``program`` alone, also the
     ``homecare`` ledger, ``none`` (another ledger changes its form), or ``unverified``."""
     if schema_bump:
         return "none"
     try:
         if not os.path.lexists(homecare_store.default_path(Path(DATA).parent)):
             return "program"
-        now, then = _target_homecare_migrations("HEAD"), _target_homecare_migrations(ref)
+        now, then = _target_homecare_migrations(back_to), _target_homecare_migrations(ref)
     except (UpdateError, OSError, ValueError):
         return "unverified"
     return "homecare" if any(len(steps) > len(now.get(module, ())) for module, steps in then.items()) else "program"
+
+
+def _rollback_refusal(entry: dict) -> str | None:
+    """Why the rollback of ``entry`` may not start, from the checks that need no home-care ledger."""
+    return (_rollback_backup_error(entry) or _rollback_layout_error(entry)
+            or _standalone_sdk_rollback_error(entry, mcs_util.load_config()))
+
+
+def rollback_outlook(entry: dict) -> dict:
+    """What undoing ``entry`` needs, judged by rollback()'s own checks before anything stops."""
+    prev = entry["prev_sha"]
+    outlook = {"to_name": prev[:12], "gate": False, "reason": None}
+    try:
+        outlook["to_name"] = next(iter(_git_out(["tag", "--points-at", prev]).split()), prev[:12])
+        outlook["gate"] = bool(_git_out(["ls-tree", prev, "--", "mcs/core/update_developers.py"]))
+        if entry.get("schema_bump"):
+            return {**outlook, "reach": "none", "reason": "ledger_schema"}
+        _provider_rollback_preflight(prev)
+        _check_runtime_restore(entry)
+        refused = _rollback_refusal(entry)
+        if refused:
+            raise UpdateError(refused)
+    except (UpdateError, OSError, ValueError) as error:
+        return {**outlook, "reach": "none", "reason": str(error).split(":")[0][:80]}
+    return {**outlook, "reach": _rollback_reach(entry["sha"], None, prev)}
 
 
 def _rollback_homecare_error(entry: dict) -> str | None:

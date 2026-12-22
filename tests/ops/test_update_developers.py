@@ -33,7 +33,7 @@ def _req(cmd="ops.update_apply", actor=DEV, **fields):
            "project_id": None, "reason": "synthetic"}
     if cmd == "ops.update_apply":
         req.update(tag="v1.2.3", target_sha="a" * 40, base_sha="b" * 40)
-    elif cmd == "ops.update_schedule":
+    elif cmd in ("ops.update_schedule", "ops.update_undo"):
         begin, end = update_reservation.window("now", time.time())
         req.update(tag="v1.2.3", target_sha="a" * 40, base_sha="b" * 40, start="now", not_before=begin, not_after=end)
     elif cmd == "ops.update_cancel":

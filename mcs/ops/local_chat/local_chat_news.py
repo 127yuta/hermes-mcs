@@ -43,6 +43,11 @@ KINDS = {
                       everyone=True),
     "cancelled": Kind("取り消し", "", "{tag} への更新の予定を取り消しました",
                       "いまの版をそのまま使えます。", everyone=True),
+    "returning": Kind("予定", "planned", "{tag} を元の版へ戻します",
+                      "{when}、ケアボードが数分間使えなくなります。", everyone=True),
+    "undo_failed": Kind("戻せず", "warn", "{tag} を元の版へ戻せませんでした",
+                        "ケアボードを動かしているMacの端末で mcs update status を実行し、状況を確認してください。",
+                        everyone=False, severity="important"),
     "updated": Kind("更新済み", "done", "{tag} に更新しました",
                     "変わったことを「システムのお知らせ」で確認できます。", everyone=True),
     "failed": Kind("更新できず", "warn", "{tag} への更新を行えませんでした",
@@ -62,10 +67,14 @@ def _item(kind, tag, at, *, when="", **extra):
 
 
 def _planned(data_dir, state, now) -> list[dict]:
-    """The approved update that has not started, or the withdrawn morning one. An unreadable ledger names none:
+    """The approved update or undo that has not started, the withdrawn morning one, or the undo that failed. An unreadable ledger names none:
     the developer's page says so, and this list still shows the rest."""
     with suppress(OSError, ValueError, sqlite3.Error):
         row = update_reservation.read(os.path.join(data_dir, "ledger.db"), state, now=now)
+        if row and row["undo"]:
+            if row["status"] in update_reservation.UNFINISHED:
+                return [_item("returning", row["tag"], row["at"], when="まもなく")]
+            return [_item("undo_failed", row["tag"], row["at"])] if row["status"] in ("rollback_failed", "expired") else []
         if row and row["status"] in update_reservation.UNFINISHED:
             begin = datetime.fromtimestamp(row["not_before"], timezone(timedelta(hours=9)))
             when = "まもなく" if row["start"] == update_reservation.NOW else f"{begin.month}月{begin.day}日の朝5時から7時の間"
@@ -97,7 +106,7 @@ def items(data_dir, *, now=None) -> dict:
                     and type(attempt.get("at")) in (int, float) and attempt["at"] > done.get(tag, 0)):
                 found.append(_item(attempt["result"], tag, attempt["at"]))
     # What can be done next stays first; the rest is history.
-    found.sort(key=lambda item: (item["kind"] not in ("scheduled", "available"), item["kind"] == "available", -item["at"]))
+    found.sort(key=lambda item: (item["kind"] not in ("scheduled", "returning", "available"), item["kind"] == "available", -item["at"]))
     return {"offer": offer["state"], "checked_at": offer.get("checked_at"), "readable": readable, "items": found[:HISTORY]}
 
 
@@ -165,7 +174,7 @@ def read(handler, query):
         return
     shown = [{**{key: item[key] for key in ("key", "kind", "label", "tone", "tag", "at", "title", "summary", "url")},
               "versions": _versions(item, data_dir), "rolled_back": item.get("offer", {}).get("rolled_back", False),
-              "manage": developer and item["kind"] in ("available", "scheduled")}
+              "manage": developer and item["kind"] in ("available", "scheduled", "returning", "undo_failed")}
              for item in answer["items"] if manager or item["everyone"]]
     answer = {**answer, "items": shown}
     if not manager:                     # what is on offer is for the people who decide

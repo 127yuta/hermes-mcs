@@ -15,15 +15,13 @@ import local_chat_homecare as hc
 import mcs_util
 import update_developers
 import update_discovery
-from local_chat_assets import ASSETS
+from local_chat_assets import ASSETS, PAGE_SCRIPTS
 
 COOKIE = "__Host-mcs_developer_session"
 PAGE = "developer"
 # The two shared scripts get names of their own: under the staff page's names they would need its session.
 FILES = {PAGE: ("developer.html", "text/html; charset=utf-8"),
-         "developer-ui.js": ("ui_kit.js", "text/javascript; charset=utf-8"),
-         "developer-news.js": ("system_news.js", "text/javascript; charset=utf-8"),
-         "developer.js": ("developer.js", "text/javascript; charset=utf-8"),
+         **{name: (source, "text/javascript; charset=utf-8") for name, source in PAGE_SCRIPTS["developer.html"]},
          "developer.css": ("developer.css", "text/css; charset=utf-8")}
 
 

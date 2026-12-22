@@ -22,6 +22,12 @@ _SCRIPTS = (
     "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js",
     "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js",
 )
+# A page outside the resident bundle has a global scope of its own: (served name, file) in load order. Only its
+# last script is its own; the shared ones run there without the scripts they use on the resident page.
+PAGE_SCRIPTS = {
+    "developer.html": (("developer-ui.js", "ui_kit.js"), ("developer-news.js", "system_news.js"),
+                       ("developer.js", "developer.js")),
+}
 _STYLES = ("style.css", "mcs.css", "homecare.css", "patient_profile.css", "visit_map.css")
 FILES = {"": ("index.html", _HTML),
          "mcs-reactions.png": ("mcs-reactions.png", "image/png"),

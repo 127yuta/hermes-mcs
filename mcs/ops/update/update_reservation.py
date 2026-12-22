@@ -1,7 +1,8 @@
 """ケアボードからの更新の承認（今すぐ・翌朝）と取消し: 実行できる時間帯と、承認が今どの状態かを決める。
 
 ``ops.update_apply`` ではなく別の命令にする。旧版は知らない項目を無視するため、同じ命令に時刻を足すと、
-ロールバックした後の旧版が時刻の来ていない予約をすぐに実行する。知らない命令なら旧版は何もしない。"""
+ロールバックした後の旧版が時刻の来ていない予約をすぐに実行する。知らない命令なら旧版は何もしない。
+``ops.update_undo``（直前の更新を戻す）も同じ理由で ``ops.update_rollback`` と分ける。残った承認を旧版が実行すると、2つ前の版まで戻るため。"""
 from __future__ import annotations
 
 from contextlib import closing
@@ -17,6 +18,7 @@ from mcs_util import valid_uuid
 
 SCHEDULE = "ops.update_schedule"
 CANCEL = "ops.update_cancel"
+UNDO = "ops.update_undo"
 NOW, MORNING = "now", "morning"
 NOW_WINDOW_S = 3600                 # "now" must have started within the hour, or it is not "now"
 MORNING_HOURS = (5, 7)              # JST; the daily check at 05:10 starts it
@@ -37,7 +39,10 @@ def window(start, now) -> tuple[int, int]:
 
 
 def error(req) -> str | None:
-    """The fixed reason a schedule or cancel command (or its receipt) is unusable, or None."""
+    """The fixed reason one of these commands (or its receipt) is unusable, or None.
+
+    An undo has a schedule's fields: ``base_sha`` is the version to leave, ``target_sha`` the one to return to
+    and ``tag`` names the update being undone."""
     if req.get("cmd") == CANCEL:
         return None if valid_uuid(req.get("reservation_id")) else "bad_reservation_id"
     if not update_policy.release_tag(req.get("tag")):
@@ -50,7 +55,7 @@ def error(req) -> str | None:
     # Both starts have one exact shape, so a command can never carry a window nobody was shown.
     if req.get("start") == NOW:
         usable = end - begin == NOW_WINDOW_S
-    elif req.get("start") == MORNING:
+    elif req.get("start") == MORNING and req.get("cmd") == SCHEDULE:
         usable = window(MORNING, begin - 1) == (begin, end)
     else:
         return "bad_start"
@@ -60,19 +65,19 @@ def error(req) -> str | None:
 def launches_updater(receipt) -> bool:
     """Whether a committed receipt starts the updater at once; a morning start waits for the daily check."""
     return receipt.get("cmd") in ("ops.update_apply", "ops.update_rollback", "ops.restore_approve", CANCEL) \
-        or receipt.get("cmd") == SCHEDULE and receipt.get("start") == NOW
+        or receipt.get("cmd") in (SCHEDULE, UNDO) and receipt.get("start") == NOW
 
 
 def _recent(db, now):
-    """(command_id, receipt, committed_at) of recent schedule and cancel receipts, newest first."""
+    """(command_id, receipt, committed_at) of recent care-board receipts, newest first."""
     for cid, raw, at in db.execute("SELECT command_id,receipt_json,processed_at FROM command_receipts"
                                    " WHERE outcome='applied' ORDER BY rowid DESC"):
         if type(at) in (int, float) and at < now - LOOKBACK_S:
             return
-        if not isinstance(raw, str) or SCHEDULE not in raw and CANCEL not in raw:
+        if not isinstance(raw, str) or not any(command in raw for command in (SCHEDULE, CANCEL, UNDO)):
             continue
         receipt = read_scheduled_receipt(raw, cid)
-        if receipt is not None and receipt.get("cmd") in (SCHEDULE, CANCEL) and error(receipt) is None:
+        if receipt is not None and receipt.get("cmd") in (SCHEDULE, CANCEL, UNDO) and error(receipt) is None:
             yield cid, receipt, at
 
 
@@ -90,7 +95,7 @@ def _status(cid, receipt, cancelled, state, now) -> tuple[str, str | None]:
 
 
 def latest(db, state, *, now=None) -> dict | None:
-    """The newest approval given from the care board, with its ``status`` against the update journal.
+    """The newest update or undo approved from the care board, with its ``status`` against the update journal.
 
     ``UNFINISHED`` statuses still hold the place; the others are the journal's result, or
     ``cancelled``/``expired`` before the updater recorded it."""
@@ -102,6 +107,7 @@ def latest(db, state, *, now=None) -> dict | None:
             continue
         status, detail = _status(cid, receipt, cancelled, state, now)
         return {"command_id": cid, "status": status, "detail": detail, "at": at,
+                "undo": receipt["cmd"] == UNDO,
                 **{key: receipt.get(key) for key in ("tag", "target_sha", "base_sha", "start", "not_before",
                                                      "not_after", "actor", "reason")}}
     return None
@@ -113,8 +119,23 @@ def read(path, state, *, now=None) -> dict | None:
         return latest(db, state, now=now)
 
 
+def undone_from(state) -> tuple | None:
+    """(installed, previous) commits when the last thing the updater finished is an update, so it can be
+    undone once. After any rollback there is nothing here: a second one would reach the version before."""
+    applied = state.get("applied") or []
+    last = applied[-1] if applied and isinstance(applied[-1], dict) else {}
+    at = last.get("at")
+    if type(at) not in (int, float) or not last.get("sha") or not last.get("prev_sha"):
+        return None
+    returned = [attempt.get("at") for attempt in (state.get("attempts") or {}).values()
+                if isinstance(attempt, dict) and attempt.get("result") == "rolled_back"]
+    if any(type(when) not in (int, float) or when >= at for when in returned):
+        return None
+    return last["sha"], last["prev_sha"]
+
+
 def refusal(db, req, state, *, now=None) -> str | None:
-    """Why this schedule or cancel command cannot be accepted now, or None. Runs in the receipt transaction."""
+    """Why this command cannot be accepted now, or None. Runs in the receipt transaction."""
     now = time.time() if now is None else now
     if state.get("_corrupt"):
         return "update_state_unreadable"
@@ -128,6 +149,8 @@ def refusal(db, req, state, *, now=None) -> str | None:
         return "update_in_progress"
     if held:
         return "update_already_reserved"
+    if req["cmd"] == UNDO and undone_from(state) != (req["base_sha"], req["target_sha"]):
+        return "undo_not_available"
     return "reservation_window_passed" if now > req["not_after"] else None
 
 
@@ -139,13 +162,12 @@ def cancelled(path, command_id, *, now=None) -> bool:
                    for _cid, receipt, _at in _recent(db, now))
 
 
-def approved_tag(path, command_id) -> str | None:
-    """The version an approval named, however old it is. Raises sqlite3.Error when the ledger is unreadable."""
+def approved(path, command_id) -> dict:
+    """The receipt an expired approval came from, however old it is. Raises sqlite3.Error when the ledger is unreadable."""
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as db:
         row = db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=?", (command_id,)).fetchone()
-    receipt = read_scheduled_receipt(row[0], command_id) if row else None
-    return receipt.get("tag") if receipt else None
+    return (read_scheduled_receipt(row[0], command_id) if row else None) or {}
 
 
-__all__ = ["CANCEL", "MORNING", "NOW", "SCHEDULE", "UNFINISHED", "approved_tag", "cancelled", "error", "latest",
-           "launches_updater", "read", "refusal", "window"]
+__all__ = ["CANCEL", "MORNING", "NOW", "SCHEDULE", "UNDO", "UNFINISHED", "approved", "cancelled", "error", "latest",
+           "launches_updater", "read", "refusal", "undone_from", "window"]

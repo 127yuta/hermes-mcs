@@ -2042,6 +2042,9 @@
     "today.js": [
      "closingFields"
     ],
+    "system_news.js": [
+     "loadSystemNews"
+    ],
     "homecare.js": [
      "dayLabel",
      "hc",
@@ -2054,6 +2057,34 @@
      "officeReadProblem",
      "shiftDay",
      "siteToday"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "system_news.js",
+   "provides": [
+    "NEWS_OFFER_NOTES",
+    "loadSystemNews",
+    "newsBody",
+    "newsEntry",
+    "newsSection",
+    "newsText",
+    "openSystemNews"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "$",
+     "chip",
+     "el",
+     "postTime",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "homecare.js": [
+     "setScreen"
     ]
    },
    "needs_at_load": {}
@@ -4682,6 +4713,9 @@
      "guardForm",
      "hasEditors",
      "leaveEditors"
+    ],
+    "system_news.js": [
+     "openSystemNews"
     ],
     "resident_session.js": [
      "closingSession"

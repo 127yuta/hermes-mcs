@@ -614,7 +614,7 @@ def _v_restore_approve(req: dict, base: set) -> str | None:
 
 
 def _v_update_reservation(req: dict, base: set) -> str | None:
-    """A care-board approval with its start window, or its cancellation: every field is pinned at the preview."""
+    """A care-board update or undo with its start window, or its cancellation: every field is pinned at the preview."""
     if req.get("project_id") is not None:
         return "bad_project_id"
     import update_reservation
@@ -784,6 +784,7 @@ _OPS_VALIDATORS = {
     "ops.update_apply": _v_update,
     "ops.update_schedule": _v_update_reservation,
     "ops.update_cancel": _v_update_reservation,
+    "ops.update_undo": _v_update_reservation,
     "ops.update_rollback": _v_update,
     "ops.previsit_assignment_set": _v_previsit,
     "ops.previsit_assignment_revoke": _v_previsit,

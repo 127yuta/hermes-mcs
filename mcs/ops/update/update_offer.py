@@ -11,6 +11,7 @@ import safe_io
 import update_policy
 
 FILENAME = "update_offer.json"
+UNDO_FILENAME = "update_undo.json"
 LIMIT = 4 * 1024 * 1024
 STALE_S = 3 * 86400          # the check runs daily; three missed days mean "unknown", not "up to date"
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -40,10 +41,29 @@ def write(directory, offer) -> None:
     safe_io.atomic_write(os.path.join(directory, FILENAME), lambda stream: stream.write(body), mode=0o600)
 
 
-def clear(directory) -> None:
-    """Forget the offer when checking is turned off."""
+def clear(directory, name=FILENAME) -> None:
+    """Forget the offer when checking is turned off, or the undo once nothing can be undone."""
     with suppress(FileNotFoundError):
-        os.unlink(os.path.join(directory, FILENAME))
+        os.unlink(os.path.join(directory, name))
+
+
+def write_undo(directory, undo) -> None:
+    """Publish what undoing the last update needs (update_restore.rollback_outlook)."""
+    body = json.dumps(undo, ensure_ascii=False)
+    safe_io.atomic_write(os.path.join(directory, UNDO_FILENAME), lambda stream: stream.write(body), mode=0o600)
+
+
+def read_undo(directory, checkout, pair) -> dict | None:
+    """The written outlook when it is about ``pair`` (installed, previous) and that commit is checked out."""
+    try:
+        undo = safe_io.read_json_nofollow(os.path.join(directory, UNDO_FILENAME), LIMIT)
+    except (OSError, ValueError, RecursionError):
+        return None
+    usable = (isinstance(undo, dict) and undo.get("v") == 1 and (undo.get("from"), undo.get("to")) == pair
+              and update_policy.release_tag(undo.get("tag")) and undo.get("reach") in ROLLBACKS
+              and isinstance(undo.get("to_name"), str) and type(undo.get("gate")) is bool
+              and (undo.get("reason") is None or isinstance(undo["reason"], str)))
+    return undo if usable and head_sha(checkout) == pair[0] else None
 
 
 def _line(*parts) -> str:

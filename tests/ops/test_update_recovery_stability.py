@@ -191,7 +191,7 @@ def test_manual_rollback_restore_failure_keeps_mixed_tree_and_db_frozen(
         return result
 
     monkeypatch.setattr(updater, "_rollback_backup_error", checked_backup)
-    monkeypatch.setattr(update_apply, '_rollback_backup_error', updater._rollback_backup_error)
+    monkeypatch.setattr(update_restore, '_rollback_backup_error', updater._rollback_backup_error)
     failures = []
 
     def fail_restore(*args, **kwargs):

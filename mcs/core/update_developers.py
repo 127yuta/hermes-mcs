@@ -7,8 +7,8 @@ from contextlib import closing
 
 SETTING = "update.developers"
 MAX_DEVELOPERS = 20
-GATED_COMMANDS = frozenset({"ops.update_apply", "ops.update_schedule", "ops.update_cancel", "ops.update_rollback",
-                            "ops.restore_approve"})
+GATED_COMMANDS = frozenset({"ops.update_apply", "ops.update_schedule", "ops.update_cancel", "ops.update_undo",
+                            "ops.update_rollback", "ops.restore_approve"})
 NOT_REGISTERED = "developer_not_registered"
 # A restore approval typed on this Mac. Chat and browser payloads always carry a transport actor.
 TERMINAL = "terminal"

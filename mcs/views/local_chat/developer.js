@@ -16,6 +16,10 @@ const PROBLEMS = {
   enqueue_failed: "受付に登録できませんでした。もう一度押してください。",
   access_log_unavailable: "操作の記録を残せないため、中止しました。Macの空き容量を確認してください。",
   update_disabled: "更新機能が止められています。",
+  undo_reason_required: "元に戻す理由を200文字以内で入力してください。",
+  undo_not_understood: "取り消せないものがあることを確かめて、チェックを付けてください。",
+  undo_not_available: "元に戻せる更新がありません。画面の状態を確かめてください。",
+  undo_needs_terminal: "この更新は画面からは戻せません。Macの端末で mcs update rollback を実行し、表示される内容を確かめてください。",
 };
 // 更新のボタンを出さない理由と、代わりにすること。
 const BLOCKED = {
@@ -42,6 +46,18 @@ const RESULTS = {
   developer_not_registered: tag => [`${tag} への更新は行いませんでした`, "承認した方の開発者登録が解除されています。"],
   failed: tag => [`${tag} への更新を行えませんでした`, "Macの端末で mcs update status を実行し、状況を確認してください。"],
 };
+const UNDO_RESULTS = {
+  rolled_back: tag => [`${tag} から元の版へ戻しました`, "画面を読み直すと、元の版の画面になります。"],
+  cancelled: tag => [`${tag} を元に戻す操作を取り消しました`, "いまの版をそのまま使えます。"],
+  expired: tag => [`${tag} を元に戻せませんでした`, "時間内に始められなかったため、いまの版のままです。必要なら、もう一度選んでください。"],
+  rollback_failed: tag => [`${tag} を元に戻せませんでした`, "Macの端末で mcs update status を実行し、状況を確認してください。"],
+};
+// 画面から戻せない理由。
+const UNDO_BLOCKED = {
+  homecare: "この更新では在宅台帳の形式が変わったため、画面からは戻せません。",
+  none: "この更新は、プログラムだけでは元に戻せません。",
+  unverified: "元に戻せるかどうかを確認できませんでした。",
+};
 const ROLLBACK = {
   program: "プログラムだけを戻せます。",
   homecare: "この版では在宅台帳の形式も変わります。画面からは戻せません。",
@@ -49,7 +65,7 @@ const ROLLBACK = {
   unverified: "戻せるかどうかを確認できませんでした。戻せないものとして判断してください。",
 };
 const RESTARTS = {gateway: "チャットの窓口", lineworks_adapter: "LINE WORKS の接続", local_chat: "ケアボード"};
-let csrf = "", situation = null, draft = null, pending = null, timer = null, lost = false;
+let csrf = "", situation = null, draft = null, pending = null, timer = null, lost = false, leaving = null;
 
 function problem(text) {
   $("problem").textContent = text;
@@ -115,27 +131,29 @@ function stateBox(title, text, {warn = false, extra = []} = {}) {
 // 予約と実行の状態。終わった結果は、次の版が公開されるまで残す。
 function reservationBox(row) {
   if (["waiting", "starting"].includes(row.status)) {
-    const undo = el("button", "この更新を取り消す", "secondary", {type: "button"});
-    undo.addEventListener("click", () => act(undo, async () => {
+    const stop = el("button", row.undo ? "元に戻すのをやめる" : "この更新を取り消す", "secondary", {type: "button"});
+    stop.addEventListener("click", () => act(stop, async () => {
       await send("api/developer/update/cancel", {reservation_id: row.command_id});
     }));
+    const extra = [el("p", `${row.reason}　受付: ${by(row.actor)}`, "hc-quiet"), stop];
+    if (row.undo) return stateBox(`${row.tag} を元の版へ戻します`, "準備をしています。ケアボードが数分間使えなくなります。", {extra});
     return stateBox(row.status === "waiting" ? `${row.tag} への更新を予定しています` : `${row.tag} への更新を始めます`,
       row.status === "waiting" ? `${clock(row.not_before)}以降、7時までに始めます。始まるまでは取り消せます。`
         : "更新の準備をしています。ケアボードが数分間使えなくなります。",
-      {extra: [el("p", `${row.reason}　受付: ${by(row.actor)}`, "hc-quiet"), undo]});
+      {extra});
   }
   if (row.status === "running") {
-    return stateBox(`${row.tag} に更新しています`, "終わるまで数分かかります。この画面は開いたままでかまいません。");
+    return stateBox(row.undo ? `${row.tag} を元の版へ戻しています` : `${row.tag} に更新しています`, "終わるまで数分かかります。この画面は開いたままでかまいません。");
   }
-  const [title, text] = (RESULTS[row.status] || RESULTS.failed)(row.tag);
+  const [title, text] = (row.undo ? UNDO_RESULTS[row.status] || UNDO_RESULTS.rollback_failed : RESULTS[row.status] || RESULTS.failed)(row.tag);
   const extra = [];
-  if (row.status === "applied") {
+  if (["applied", "rolled_back"].includes(row.status)) {
     const reload = el("button", "画面を読み直す", null, {type: "button"});
     reload.addEventListener("click", () => location.reload());
     extra.push(reload);
   }
-  if (row.status === "failed" && row.detail) extra.push(el("p", "記録された理由: ", "hc-quiet", el("code", row.detail)));
-  return stateBox(title, text, {warn: ["failed", "expired"].includes(row.status), extra});
+  if (["failed", "rollback_failed"].includes(row.status) && row.detail) extra.push(el("p", "記録された理由: ", "hc-quiet", el("code", row.detail)));
+  return stateBox(title, text, {warn: ["failed", "rollback_failed", "expired"].includes(row.status), extra});
 }
 
 function rows(target, pairs) {
@@ -171,19 +189,28 @@ function render(data) {
   const known = data.offer.state === "available";
   const nodes = [];
   // An outcome belongs to its version: once another one is on offer it is history.
-  if (row && (held || !known || row.tag === data.offer.tag)) nodes.push(reservationBox(row));
+  if (row && (held || !known || row.undo || row.tag === data.offer.tag)) nodes.push(reservationBox(row));
   if (pending) nodes.push(stateBox("受け付けています", "登録されると、この表示が変わります。"));
-  if (data.blocked && !held && !(row && data.blocked === "offer_moved" && row.status === "applied")) {
+  if (data.blocked && !held && !(row && data.blocked === "offer_moved" && ["applied", "rolled_back"].includes(row.status))) {
     const [title, text] = BLOCKED[data.blocked] || BLOCKED.blockers;
     nodes.push(stateBox(title, text, {warn: !["offer_current", "offer_none", "offer_moved"].includes(data.blocked),
       extra: data.blocked === "blockers" ? [el("p", "止めている検査: ", "hc-quiet", el("code", data.offer.impact.blockers.join(", ")))] : []}));
   }
   $("situation").replaceChildren(...nodes);
   $("release").replaceChildren(...(known ? releaseNodes(data) : []));
-  const open = !data.blocked && !pending;
-  if (!open) draft = null;
+  const open = !data.blocked && !pending, undo = pending ? null : data.undo;
+  const undoing = draft?.payload.cmd === "ops.update_undo";
+  if (undoing ? undo?.reach !== "program" : !open) draft = null;
   $("plan").hidden = !open || Boolean(draft);
-  $("confirm").hidden = !open || !draft;
+  $("confirm").hidden = !draft;
+  $("undo").hidden = !undo || Boolean(draft);
+  if (undo) {
+    const possible = undo.reach === "program";
+    $("undo-lead").textContent = possible ? `使用中の ${undo.tag} を、更新前の ${undo.to_name} に戻します。`
+      : `更新前の版は ${undo.to_name} です。${UNDO_BLOCKED[undo.reach]}Macの端末で mcs update rollback を実行し、表示される内容を確かめてください。`;
+    $("undo-form").hidden = !possible;
+    $("undo-gate").hidden = undo.gate;
+  }
 }
 
 // 登録した操作の結果が出るまで、同じ操作の番号で確かめ続ける。
@@ -194,6 +221,13 @@ async function refresh() {
   try {
     data = await call(`api/developer/update${query}`);
   } catch (error) {
+    // The version before this page existed answers something else here: that is the expected end.
+    if (error.status && error.status !== 503 && leaving && !leaving.gate) {
+      $("notice").textContent = `元の版（${leaving.to_name}）に戻りました。この版には更新の画面がありません。ケアボードはこれまでどおり使えます。`;
+      $("notice").hidden = false;
+      for (const id of ["situation", "release", "undo", "signout"]) $(id).hidden = true;
+      return;
+    }
     if (error.code || error.status) {
       problem(explain(error));
       if (error.status !== 503) return;
@@ -212,7 +246,7 @@ async function refresh() {
     pending = null;
   }
   // The same answer again must not rebuild the page under the reader's cursor.
-  const shown = JSON.stringify([data.offer, data.reservation, data.blocked, Boolean(pending)]);
+  const shown = JSON.stringify([data.offer, data.reservation, data.blocked, data.undo, Boolean(pending)]);
   if (shown !== situation?.shown) render(data);
   situation = {...data, shown};
   const active = pending || data.blocked === "in_progress" || ["starting", "running"].includes(data.reservation?.status);
@@ -227,29 +261,49 @@ async function send(path, body) {
   $("situation").focus();
 }
 
+function askConfirmation(title, pairs, accept) {
+  $("confirm-title").textContent = title;
+  rows($("confirm-rows"), pairs);
+  $("accept").textContent = accept;
+  for (const id of ["plan", "undo"]) $(id).hidden = true;
+  $("confirm").hidden = false;
+  $("confirm").focus();
+}
+
 $("plan").addEventListener("submit", event => {
   event.preventDefault();
   act($("review"), async () => {
     draft = await call("api/developer/update/preview", {tag: situation.offer.tag,
-      start: new FormData($("plan")).get("start"), agreed_with: $("agreed-with").value, agreed_on: $("agreed-on").value});
+      start: $("plan").elements.start.value, agreed_with: $("agreed-with").value, agreed_on: $("agreed-on").value});
     const now = draft.payload.start === "now";
-    rows($("confirm-rows"), [["更新する版", `${$("version").textContent} → ${draft.payload.tag}`],
+    askConfirmation("この内容で更新しますか", [["更新する版", `${$("version").textContent} → ${draft.payload.tag}`],
       ["始める時刻", now ? `今すぐ（${clock(draft.payload.not_after)}までに始められなければ、更新しません）`
         : `${clock(draft.payload.not_before)}以降、7時まで`],
-      ["了承", draft.payload.reason.replace(/^導入先の了承: /, "")], ["戻すとき", ROLLBACK[situation.offer.impact.rollback]]]);
-    $("accept").textContent = now ? "今すぐ更新する" : "この時刻に更新する";
-    $("plan").hidden = true;
-    $("confirm").hidden = false;
-    $("confirm").focus();
+      ["了承", draft.payload.reason.replace(/^導入先の了承: /, "")], ["戻すとき", ROLLBACK[situation.offer.impact.rollback]]],
+    now ? "今すぐ更新する" : "この時刻に更新する");
   });
 });
-$("accept").addEventListener("click", () => act($("accept"), () => send("api/developer/update/confirm", draft)));
+$("undo-form").addEventListener("submit", event => {
+  event.preventDefault();
+  act($("undo-review"), async () => {
+    const undo = situation.undo;
+    draft = await call("api/developer/update/undo", {tag: undo.tag, reason: $("undo-reason").value,
+      understood: $("undo-understood").checked});
+    askConfirmation("この内容で元に戻しますか", [["戻す版", `${undo.tag} → ${undo.to_name}`],
+      ["始める時刻", `今すぐ（${clock(draft.payload.not_after)}までに始められなければ、戻しません）`],
+      ["理由", draft.payload.reason]], "今すぐ元に戻す");
+  });
+});
+$("accept").addEventListener("click", () => act($("accept"), async () => {
+  leaving = draft.payload.cmd === "ops.update_undo" ? situation.undo : null;
+  await send("api/developer/update/confirm", draft);
+}));
 $("back").addEventListener("click", () => {
+  const from = draft?.payload.cmd === "ops.update_undo" ? "undo-review" : "review";
   draft = null;
   problem("");
-  $("confirm").hidden = true;
-  $("plan").hidden = false;
-  $("review").focus();
+  render(situation);
+  $(from).focus();
 });
 
 $("form").addEventListener("submit", event => {

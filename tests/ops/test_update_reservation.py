@@ -1,6 +1,7 @@
 """Care-board approvals start inside their window or never, and an older version never starts them (#1309)."""
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 import sqlite3
 import time
 import uuid
@@ -267,8 +268,132 @@ def test_a_cancellation_taken_in_while_the_updater_prepared_stops_it_quietly(wor
 def test_a_window_that_passed_unused_is_recorded_and_announced(world, monkeypatch):
     _repo, _picked, notices, journal = world
     patch_updater(monkeypatch, "scan_pending_approvals", lambda _state: ([], [("reserved", "expired")]))
-    monkeypatch.setattr(update_cli.update_reservation, "approved_tag", lambda *_a: "v1.1.0")
+    monkeypatch.setattr(update_cli.update_reservation, "approved", lambda *_a: {"tag": "v1.1.0"})
     assert mcs_update.cmd_check() == 0
     state = journal()
     assert state["executed"]["reserved"]["result"] == "expired" and state["attempts"]["v1.1.0"]["result"] == "failed"
     assert len(notices) == 1 and "v1.1.0" in notices[0]
+
+
+def _undo(**fields):
+    return {**_schedule(), "cmd": reservation.UNDO, "reason": "合成の理由", **fields}
+
+
+def _applied(at=100.0, **state):
+    return {**update_journal.default_state(), "applied": [
+        {"tag": "v1.2.3", "sha": "b" * 40, "prev_sha": "a" * 40, "at": at}], **state}
+
+
+def test_an_undo_is_accepted_once_for_the_update_that_is_installed(intake):
+    def journal(state):
+        update_journal.save_state(str(intake.state), state)
+    assert mcs_requests.validate(_undo()) is None and mcs_requests.validate(_undo(start="morning")) == "bad_start"
+    assert intake(_undo())["error"] == "undo_not_available"             # nothing was applied
+    journal(_applied())
+    assert intake(_undo(target_sha="c" * 40))["error"] == "undo_not_available"
+    journal(_applied(attempts={"v1.2.4": {"result": "rolled_back", "at": 200.0}}))
+    assert intake(_undo())["error"] == "undo_not_available"             # a second step back
+    journal(_applied(at=300.0, attempts={"v1.2.3": {"result": "rolled_back", "at": 200.0}}))
+    held = _undo()
+    assert intake(held)["outcome"] == "applied" and intake(_schedule())["error"] == "update_already_reserved"
+    current = reservation.read(intake.path, {})
+    assert current["undo"] is True and current["status"] == "starting"
+    assert intake(_cancel(held["command_id"]))["outcome"] == "applied"
+
+
+def test_an_undo_runs_only_in_its_hour_and_no_older_version_runs_it(intake, monkeypatch):
+    update_journal.save_state(str(intake.state), _applied())
+    req = _undo()
+    intake(req)
+    [picked], consumed = _scan(monkeypatch, req["not_before"])
+    assert (picked["rollback"], picked["base_sha"], picked["target_sha"], consumed) == (True, "b" * 40, "a" * 40, [])
+    assert _scan(monkeypatch, req["not_after"] + 1) == ([], [(req["command_id"], "expired")])
+    assert _v151_starts(intake.path, set()) == []
+
+
+@pytest.fixture
+def installed(world, updater, monkeypatch):
+    """v1.1.0 is installed over v1.0.0 and its undo is approved."""
+    repo, picked, notices, journal = world
+    before = _git(repo, "rev-list", "-n1", "v1.0.0").stdout.strip()
+    after = picked["target_sha"]
+    _git(repo, "reset", "--hard", after)
+    state = updater.journal_store.default_state()
+    state["applied"] = [{"tag": "v1.1.0", "sha": after, "prev_sha": before, "schema_bump": False, "at": 100.0}]
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    picked.update(rollback=True, base_sha=after, target_sha=before)
+    monkeypatch.setattr(update_apply, "_rollback_refusal", lambda _entry: None)
+    monkeypatch.setattr(update_apply, "_rollback_homecare_error", lambda _entry: None)
+    monkeypatch.setattr(update_apply, "_provider_rollback_preflight", lambda _target: None)
+    monkeypatch.setattr(update_apply, "_freeze_schema_rollback", lambda *_a: None)
+    monkeypatch.setattr(update_apply, "_rollback_tree",
+                        lambda entry, *_a, **_k: _git(repo, "reset", "--hard", entry["prev_sha"]))
+    monkeypatch.setattr(update_apply, "restart_services", lambda *_a, **_k: None)
+    return repo, picked, notices, journal
+
+
+def test_an_approved_undo_returns_to_the_version_before(installed, monkeypatch):
+    repo, picked, notices, journal = installed
+    changed = []
+    import config_edit
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {"update": {"mode": "auto"}})
+    monkeypatch.setattr(config_edit, "apply", lambda changes, **_k: changed.append(changes) or ({}, []))
+    assert mcs_update.cmd_check() == 0
+    state = journal()
+    assert state["executed"]["reserved"]["result"] == "rolled_back" and state["applied"] == []
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["target_sha"]
+    assert changed == [{"update.mode": "notify"}] and len(notices) == 1
+
+
+@pytest.mark.parametrize("trouble", ["lock", "moved", "expired", "schema", "refused", "runtime", "auto_mode"])
+def test_an_undo_that_cannot_start_stops_nothing_and_ends_there(installed, updater, monkeypatch, trouble):
+    repo, picked, notices, journal = installed
+    monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
+    if trouble == "lock":
+        patch_updater(monkeypatch, "_acquire_run_lock_wait", lambda **_k: None)
+    elif trouble == "moved":
+        picked["target_sha"] = "c" * 40
+    elif trouble == "expired":
+        picked["not_after"] = int(time.time()) - 1
+    elif trouble == "schema":
+        state = journal()
+        state["applied"][-1].update(schema_bump=True, backup_path="synthetic")
+        updater.journal_store.save_state(updater.STATE_PATH, state)
+    elif trouble == "refused":
+        monkeypatch.setattr(update_apply, "_rollback_homecare_error", lambda _entry: "rollback_blocked_homecare_schema")
+    elif trouble == "runtime":
+        def changed(_entry):
+            raise update_apply.UpdateError("runtime_restore_checkout_changed")
+        monkeypatch.setattr(update_apply, "_check_runtime_restore", changed)
+    else:
+        import config_edit
+        monkeypatch.setattr(mcs_util, "load_config", lambda: {"update": {"mode": "auto"}})
+        monkeypatch.setattr(config_edit, "apply", lambda *_a, **_k: (None, ["synthetic"]))
+    assert mcs_update.cmd_check() != 0
+    state = journal()
+    assert state["executed"]["reserved"]["result"] == "rollback_failed" and state["applying"] is None
+    assert state["attempts"] == {} and [row["tag"] for row in state["applied"]] == ["v1.1.0"]
+    assert len(notices) == 1 and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
+
+def test_a_cancelled_undo_ends_quietly(installed, monkeypatch):
+    repo, picked, notices, journal = installed
+    monkeypatch.setattr(update_apply.update_reservation, "cancelled", lambda _path, cid: cid == "reserved")
+    assert mcs_update.cmd_check() == 0
+    assert journal()["executed"]["reserved"]["result"] == "cancelled" and notices == []
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
+
+def test_the_outlook_is_written_only_while_the_last_update_can_be_undone(installed, updater, monkeypatch):
+    _repo, picked, _notices, journal = installed
+    monkeypatch.setattr(update_cli, "rollback_outlook",
+                        lambda _entry: {"to_name": "v1.0.0", "gate": False, "reason": None, "reach": "program"})
+    import update_offer
+    data = Path(updater.STATE_PATH).parent
+    pair = (picked["base_sha"], picked["target_sha"])
+    monkeypatch.setattr(update_offer, "head_sha", lambda _checkout: picked["base_sha"])
+    update_cli._publish_undo(journal())
+    assert update_offer.read_undo(data, data.parent, pair)["to_name"] == "v1.0.0"
+    assert update_offer.read_undo(data, data.parent, pair[::-1]) is None
+    update_cli._publish_undo({**journal(), "attempts": {"v1.1.0": {"result": "rolled_back", "at": 200.0}}})
+    assert not (data / update_offer.UNDO_FILENAME).exists()

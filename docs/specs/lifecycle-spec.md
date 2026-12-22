@@ -189,6 +189,14 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   取消しと期限をもう一度読むため、その後に取消しが成立することはない。期限切れ・取消し・開始前の拒否は
   `executed` に記録し、`run_lock_timeout` や origin への接続失敗でも承認を持ち越さない。
   未完了の承認があるときは次の予約を受け付けない
+- **ケアボードからのロールバック**（#1310）: `ops.update_undo`。`ops.update_rollback` と分けるのは、
+  残った承認を旧版が実行して2つ前の版へ戻るのを防ぐため。項目は `ops.update_schedule` と同じで、
+  `base_sha` は使用中の版、`target_sha` は `applied` の最後の `prev_sha`、`start` は `now` だけ。
+  受付時と run.lock 取得後の両方で固定値を照合し、最後に完了した操作がロールバックなら受け付けない。
+  `schema_bump` のある更新は対象外（損失報告と `ops.restore_approve` が要るため）。戻せるかどうかは
+  `rollback()` と同じ検査で調べ、更新完了時と毎朝の確認で `data/update_undo.json` に書く。画面は
+  ジャーナルと HEAD が一致するときだけ使う。どの経路の `rollback()` でも、停止を始める前に
+  保存済みの `update.mode=auto` を `notify` に書き換える。書き換えられなければ戻さない
 - **スキーマ互換**: 候補の `SCHEMA_VERSION` > 現行 DB の
   `user_version` なら auto は中止（旧コードが migrated DB を拒否する
   ため code-only rollback 不能）。notify は DB 復元の消失を明示して承認待ち

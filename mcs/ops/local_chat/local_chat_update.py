@@ -1,4 +1,4 @@
-"""開発者の画面（/developer）からの更新: 影響の表示・今すぐ/翌朝の承認・取消し。承認は既存の受付へ登録するだけで、ここでは更新しない。"""
+"""開発者の画面（/developer）からの更新: 影響の表示・今すぐ/翌朝の承認・取消し・直前の更新を元に戻す承認。承認は既存の受付へ登録するだけで、ここでは更新しない。"""
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 import os
@@ -8,6 +8,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
+import homecare_store
 import local_chat_notifications
 import local_chat_requests
 import mcs_requests
@@ -22,6 +23,7 @@ READ = "api/developer/update"
 _JST = timezone(timedelta(hours=9))
 # The daily check's own floor (update_preflight.precheck_local): twice the ledger and 64 MiB.
 _SPACE_MARGIN = 64 * 1024 * 1024
+_CLOSED = ("commands_unavailable", "state_unreadable", "reserved", "in_progress", "update_off")
 _IMPACT = ("schema_bump", "restarts", "rollback", "recovery_tool_changed", "blockers", "reinstall")
 
 
@@ -42,8 +44,8 @@ def _storage(server, data_dir) -> dict:
             "need_bytes": ledger * 2 + _size(server.homecare) + _SPACE_MARGIN}
 
 
-def _blocked(handler, offer, state, reservation, storage) -> str | None:
-    """Why no update can be approved here now, or None. The updater repeats every check itself."""
+def _closed(handler, state, reservation) -> str | None:
+    """Why neither an update nor its undo can be approved here now, or None."""
     inbox, update = handler.server.command_inbox, mcs_util.load_config().get("update")
     if inbox is None or not inbox.is_dir():
         return "commands_unavailable"
@@ -55,6 +57,11 @@ def _blocked(handler, offer, state, reservation, storage) -> str | None:
         return "in_progress"
     if not isinstance(update, dict) or update.get("mode", "off") == "off":
         return "update_off"
+    return None
+
+
+def _blocked(offer, storage) -> str | None:
+    """Why the offered update cannot be approved, or None. The updater repeats every check itself."""
     if offer["state"] != "available":
         return "offer_" + offer["state"]
     if offer["impact"]["reinstall"]:
@@ -73,9 +80,20 @@ def _situation(handler) -> dict:
     offer = update_offer.read(data_dir, os.path.dirname(os.path.abspath(data_dir)))
     state = update_journal.load_state(os.path.join(data_dir, "update_state.json"))
     reservation = update_reservation.read(server.live_ledger, state)
-    storage = _storage(server, data_dir)
+    storage, closed = _storage(server, data_dir), _closed(handler, state, reservation)
+    pair = None if closed else update_reservation.undone_from(state)
     return {"offer": offer, "reservation": reservation, "storage": storage,
-            "blocked": _blocked(handler, offer, state, reservation, storage)}
+            "blocked": closed or _blocked(offer, storage), "undo": pair and _undo(server, data_dir, pair)}
+
+
+def _undo(server, data_dir, pair) -> dict | None:
+    """The last update when it may be undone, with what that needs; None when nothing current was written."""
+    checkout = os.path.dirname(os.path.abspath(data_dir))
+    undo = update_offer.read_undo(data_dir, checkout, pair)
+    if undo and undo["reach"] == "program" and server.homecare and os.path.realpath(server.homecare) != \
+            os.path.realpath(homecare_store.default_path(checkout)):
+        return {**undo, "reach": "unverified"}  # the checks read only the standard home-care ledger
+    return undo
 
 
 def _public(situation) -> dict:
@@ -86,9 +104,11 @@ def _public(situation) -> dict:
         answer["offer"].update(tag=tag, versions=offer["versions"], rolled_back=offer["rolled_back"],
                                url=f"{REPOSITORY_URL}/releases/tag/{tag}",
                                impact={key: offer["impact"].get(key) for key in _IMPACT})
+    if situation["undo"]:
+        answer["undo"] = {key: situation["undo"][key] for key in ("tag", "to_name", "reach", "reason", "gate")}
     if reservation is not None:
         answer["reservation"] = {key: reservation[key] for key in (
-            "command_id", "status", "detail", "at", "tag", "start", "not_before", "not_after", "reason", "actor")}
+            "command_id", "status", "detail", "at", "tag", "undo", "start", "not_before", "not_after", "reason", "actor")}
     return answer
 
 
@@ -133,15 +153,20 @@ def _payload(handler, command, fields) -> dict:
     return payload
 
 
-def _refused(handler) -> dict | None:
-    """The situation when an update can be approved; otherwise None after answering why not."""
+def _refused(handler, *, undo=False) -> dict | None:
+    """The situation when the update (or its undo) can be approved; otherwise None after answering why not."""
     try:
         situation = _situation(handler)
     except (OSError, ValueError, sqlite3.Error):
         handler._error(503, "status_unavailable")
         return None
-    if situation["blocked"]:
-        handler._error(409, situation["blocked"])
+    why = situation["blocked"]
+    if undo and situation["undo"]:
+        why = None if situation["undo"]["reach"] == "program" else "undo_needs_terminal"
+    elif undo:
+        why = why if why in _CLOSED else "undo_not_available"
+    if why:
+        handler._error(409, why)
         return None
     return situation
 
@@ -167,10 +192,44 @@ def preview(handler, body):
     except ValueError as error:
         handler._error(400, local_chat_requests.fixed_code(error))
         return
+    _shown(handler, payload)
+
+
+def _shown(handler, payload):
     if not handler._audit("view", "update_preview", outcome="ok"):
         handler._error(503, "access_log_unavailable")
         return
     handler._json(200, {"payload": payload, "payload_hash": mcs_util.payload_hash(payload)})
+
+
+def undo_preview(handler, body):
+    """Fix one undo: the installed version, the one before it and why. It starts at once or not at all."""
+    if not isinstance(body, dict) or set(body) != {"tag", "reason", "understood"} or not isinstance(body["reason"], str):
+        handler._error(400, "bad_request")
+        return
+    reason = body["reason"].strip()
+    if not reason or len(reason) > 200 or not reason.isprintable():
+        handler._error(400, "undo_reason_required")
+        return
+    if body["understood"] is not True:
+        handler._error(400, "undo_not_understood")
+        return
+    situation = _refused(handler, undo=True)
+    if situation is None:
+        return
+    undo = situation["undo"]
+    if body["tag"] != undo["tag"]:
+        handler._error(409, "undo_not_available")
+        return
+    begin, end = update_reservation.window(update_reservation.NOW, time.time())
+    try:
+        payload = _payload(handler, update_reservation.UNDO, {
+            "tag": undo["tag"], "target_sha": undo["to"], "base_sha": undo["from"],
+            "start": update_reservation.NOW, "not_before": begin, "not_after": end, "reason": reason})
+    except ValueError as error:
+        handler._error(400, local_chat_requests.fixed_code(error))
+        return
+    _shown(handler, payload)
 
 
 def _enqueue(handler, payload):
@@ -190,7 +249,7 @@ def _enqueue(handler, payload):
 def confirm(handler, body):
     """Queue the unchanged preview once. The same command sent twice is one receipt."""
     error = local_chat_requests.signed_command_error(
-        handler, body, (update_reservation.SCHEDULE,), actor=_actor(handler))
+        handler, body, (update_reservation.SCHEDULE, update_reservation.UNDO), actor=_actor(handler))
     if error is None and mcs_requests.validate(body["payload"]):
         error = "invalid_command"
     if error is not None:
@@ -209,13 +268,15 @@ def confirm(handler, body):
         handler._json(200, {"receipt": {"command_id": payload["command_id"],
                                         "payload_hash": body["payload_hash"], "outcome": "queued"}})
         return
-    situation = _refused(handler)
+    undoing = payload["cmd"] == update_reservation.UNDO
+    situation = _refused(handler, undo=undoing)
     if situation is None:
         return
-    offer, now = situation["offer"], time.time()
-    if (payload["tag"], payload["target_sha"], payload["base_sha"]) != (
-            offer["target"]["tag"], offer["target"]["sha"], offer["current"]["sha"]):
-        handler._error(409, "offer_changed")
+    offer, undo, now = situation["offer"], situation["undo"], time.time()
+    shown = (undo["tag"], undo["to"], undo["from"]) if undoing else (
+        offer["target"]["tag"], offer["target"]["sha"], offer["current"]["sha"])
+    if (payload["tag"], payload["target_sha"], payload["base_sha"]) != shown:
+        handler._error(409, "undo_not_available" if undoing else "offer_changed")
     elif now > (payload["not_after"] if payload["start"] == update_reservation.NOW else payload["not_before"]):
         handler._error(409, "reservation_window_passed")
     else:
@@ -242,10 +303,10 @@ def cancel(handler, body):
         handler._error(409, "update_already_started")
     else:
         payload = _payload(handler, update_reservation.CANCEL, {
-            "reservation_id": held["command_id"], "reason": "ケアボードで更新を取り消し"})
+            "reservation_id": held["command_id"], "reason": "ケアボードで取り消し"})
         payload["command_id"] = str(uuid.uuid5(uuid.UUID(held["command_id"]), _actor(handler)))
         _enqueue(handler, payload)
 
 
 WRITES = {"api/developer/update/preview": preview, "api/developer/update/confirm": confirm,
-          "api/developer/update/cancel": cancel}
+          "api/developer/update/cancel": cancel, "api/developer/update/undo": undo_preview}

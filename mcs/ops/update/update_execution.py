@@ -87,7 +87,8 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
     if rec is None:
         return
     cmd = rec.get("cmd")
-    if cmd in ("ops.update_apply", update_reservation.SCHEDULE, "ops.update_rollback") and update_developers.refusal(rec, cfg):
+    if cmd in ("ops.update_apply", update_reservation.SCHEDULE, update_reservation.UNDO,
+               "ops.update_rollback") and update_developers.refusal(rec, cfg):
         # approved by someone who is not (or no longer) a developer: spent, so a later
         # registration or an older version cannot start it
         consumed.append((cid, update_developers.NOT_REGISTERED))
@@ -95,10 +96,20 @@ def _scan_receipt(executed, applies, rollbacks, consumed, cid, rj, at, rowid, cf
     if cmd == update_reservation.CANCEL:
         # Honored whoever sent it: the intake checked the sender, and stopping is the safe side.
         if update_reservation.error(rec) is None:
-            _spend(applies, consumed, "cancelled", lambda p: p["command_id"] == rec["reservation_id"])
+            for pending in (applies, rollbacks):
+                _spend(pending, consumed, "cancelled", lambda p: p["command_id"] == rec["reservation_id"])
             consumed.append((cid, "cancelled"))
         return
-    if cmd == update_reservation.SCHEDULE:
+    if cmd == update_reservation.UNDO:
+        if update_reservation.error(rec) is not None:
+            return
+        if now > rec["not_after"]:
+            consumed.append((cid, "expired"))
+            return
+        _spend(applies, consumed, "vetoed", lambda _p: True)
+        rollbacks.append({"command_id": cid, "rollback": True, "at": at, "rowid": rowid,
+                          **{key: rec[key] for key in ("tag", "target_sha", "base_sha", "not_after")}})
+    elif cmd == update_reservation.SCHEDULE:
         if update_reservation.error(rec) is None:
             _spend(applies, consumed, "superseded", lambda p: p.get("not_before", 0) > now)
             applies.append({"command_id": cid, "at": at, "rowid": rowid,

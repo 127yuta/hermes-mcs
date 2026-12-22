@@ -8,6 +8,7 @@ import uuid
 
 import pytest
 
+import homecare_store
 import local_chat_update
 import mcs_requests
 import update_journal
@@ -170,3 +171,63 @@ def test_an_unrecorded_operation_is_not_queued_and_every_write_needs_the_session
     monkeypatch.setattr("mcs_local_chat.ChatHandler._audit", lambda *_a, **_k: False)
     assert screen.ask(CONFIRM, shown) == (503, {"error": "access_log_unavailable"})
     assert not list(screen.inbox.iterdir())
+
+
+UNDO = "api/developer/update/undo"
+
+
+@pytest.fixture
+def updated(screen, monkeypatch):
+    """v1.5.2 was applied over v1.5.1 and nothing newer is on offer."""
+    update_offer.write(screen.data, update_offer.build({"tag": "v1.5.2", "sha": HEAD}))
+
+    def undo(reach="program", **journal):
+        update_journal.save_state(str(screen.data / "update_state.json"), {
+            **update_journal.default_state(),
+            "applied": [{"tag": "v1.5.2", "sha": HEAD, "prev_sha": NEXT, "at": 100.0}], **journal})
+        update_offer.write_undo(screen.data, {"v": 1, "tag": "v1.5.2", "from": HEAD, "to": NEXT, "to_name": "v1.5.1",
+                                              "gate": False, "reason": None, "reach": reach})
+    monkeypatch.setattr(homecare_store, "default_path", lambda _root: screen.path)
+    undo()
+    screen.undo = undo
+    return screen
+
+
+def _why(**changes):
+    return {"tag": "v1.5.2", "reason": "合成の理由", "understood": True, **changes}
+
+
+def test_the_last_update_can_be_undone_from_the_page(updated):
+    page = updated.ask("api/developer/update")[1]
+    assert page["blocked"] == "offer_current" and page["undo"] == {
+        "tag": "v1.5.2", "to_name": "v1.5.1", "reach": "program", "reason": None, "gate": False}
+    status, shown = updated.ask(UNDO, _why())
+    assert status == 200 and not list(updated.inbox.iterdir())
+    assert (shown["payload"]["cmd"], shown["payload"]["base_sha"], shown["payload"]["target_sha"]) == (
+        reservation.UNDO, HEAD, NEXT)
+    assert updated.ask(CONFIRM, shown)[0] == 200
+    [queued] = [json.loads(path.read_text()) for path in updated.inbox.glob("*.json")]
+    assert queued == shown["payload"] and mcs_requests.validate(queued) is None
+    updated.undo(attempts={"v1.5.2": {"result": "rolled_back", "at": 200.0}})
+    assert updated.ask(CONFIRM, shown) == (409, {"error": "undo_not_available"})
+
+
+@pytest.mark.parametrize("changes, error", [
+    ({"reason": " "}, "undo_reason_required"), ({"reason": "合成\n改行"}, "undo_reason_required"),
+    ({"understood": False}, "undo_not_understood"), ({"tag": 1}, "undo_not_available"), ({"extra": 1}, "bad_request")])
+def test_an_undo_needs_its_reason_and_the_acknowledgement(updated, changes, error):
+    assert updated.ask(UNDO, _why(**changes))[1] == {"error": error}
+
+
+@pytest.mark.parametrize("why", ["homecare", "none", "moved", "other_ledger", "update_off"])
+def test_an_undo_the_page_cannot_do_is_refused(updated, monkeypatch, why):
+    if why in ("homecare", "none"):
+        updated.undo(why)
+    elif why == "moved":
+        (updated.data.parent / ".git/HEAD").write_text("d" * 40)
+    elif why == "update_off":
+        updated.cfg["update"]["mode"] = "off"
+    else:
+        monkeypatch.setattr(homecare_store, "default_path", lambda _root: updated.data / "elsewhere.db")
+    expected = {"moved": "undo_not_available", "update_off": "update_off"}.get(why, "undo_needs_terminal")
+    assert updated.ask(UNDO, _why()) == (409, {"error": expected})
