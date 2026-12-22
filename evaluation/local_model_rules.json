@@ -27,10 +27,13 @@
     "grouped_display": "model_independent_projection",
     "long_summary": "summary_dropped_by_merge",
     "legacy_unpinned_medication_attributes": "not_pinned_by_regression_corpus",
+    "legacy_fields_without_a_label": "only_readings_quantities_and_lettered_medicine_names_absent_from_the_sources_are_checked",
     "medication_attributes_outside_extraction_cases": "judged_only_when_answered",
     "request_kind_and_sender": "no_truth_in_new_cases",
-    "summary_wording_outside_summary_cases": "only_medicines_numbers_and_unwritten_names_are_checked",
-    "symptom_attributes": "new_cases_judge_only_wording_absent_from_source",
+    "summary_wording_outside_summary_cases": "only_quantities_and_lettered_medicine_names_absent_from_the_sources_are_checked",
+    "summary_days_and_intervals_without_a_number": "such_words_are_an_open_list",
+    "summary_words_behind_the_character_after_a_quantity": "other_wording_may_start_there",
+    "symptom_attributes": "only_the_polarity_of_a_labelled_symptom_is_judged_the_rest_is_left_to_a_person",
     "other_fields_in_new_cases": "events_event_records_patient_context_urgency_reply_have_no_truth"
   }
 }
