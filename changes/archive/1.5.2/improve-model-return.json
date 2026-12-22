@@ -5,11 +5,13 @@
   "upgrade": "追加操作は不要です。すでに残っている待ちも、通常の処理の中で順に終わります。使うモデル、通知、作り直しの件数の上限は変わりません。",
   "details": [
     "解析し直す投稿がない待ちも現在の世代に結び直し、通常の処理で終える。保存済みの結果があれば、モデルは呼び直さない。",
-    "本文が削除された投稿や、本文を取得できない投稿だけの待ちも、同じ経路で終わる。"
+    "本文が削除された投稿や、本文を取得できない投稿だけの待ちも、同じ経路で終わる。",
+    "以前の版で作った要約のうち、作り直しの対象外（アーカイブ済みの患者、60日より前の投稿）のものは、元のモデルに戻した後もそのまま使う。"
   ],
   "meaning_contract": "unchanged",
   "refs": [
     "mcs/semantic/semantic_reprocess.py",
-    "mcs/semantic/semantic_drain.py"
+    "mcs/semantic/semantic_drain.py",
+    "mcs/core/ledger/ledger_semantic_sources.py"
   ]
 }
