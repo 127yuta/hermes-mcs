@@ -48,7 +48,7 @@ def back(mac, original):
 def held(mac):
     with pytest.raises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {"model": "Q"}):
         pytest.fail("an ordinary request must wait")
-    return mac.record() is not None
+    return (mac.root / "restore.json").exists()     # it may be damaged
 
 
 @pytest.mark.parametrize("original, targets", [
@@ -201,6 +201,37 @@ def test_a_step_that_cannot_be_finished_does_not_begin(mac, trouble, code):
         mac.unreadable.add(trouble)
     assert reason(moves.advance, record, 0) == code
     assert mac.events == [] and mac.loaded == "Q" and held(mac)
+
+
+@pytest.mark.parametrize("step", ["_save", "_confirm", "_group"])
+def test_an_interrupt_before_the_first_stop_leaves_no_record(mac, monkeypatch, step):
+    mac.run_original("q")
+    items = [moves.registered("qwen"), moves.registered("b")]
+    real, seen = getattr(moves, step), []
+
+    def interrupted(*args):
+        real(*args)
+        seen.append(mac.record() is not None)
+        raise KeyboardInterrupt
+    with monkeypatch.context() as patch:
+        patch.setattr(moves, step, interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            moves.reserve("run-1", items[0], items[1:])
+    assert seen == [True] and mac.events == []
+    back(mac, "Q")
+    moves.reserve("run-2", items[0], items[1:])     # the next comparison can begin
+
+
+def test_an_interrupt_after_a_stop_keeps_the_record(mac, monkeypatch):
+    record = begin(mac, "Q", "b")
+    with monkeypatch.context() as patch:
+        patch.setattr(moves, "_release", lambda *_args, **_options: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            moves.advance(record, 0)
+    assert mac.loaded is None and held(mac)
+    moves.recover()
+    assert mac.starts() == ["Q"]
+    back(mac, "Q")
 
 
 def test_a_request_being_answered_is_not_interrupted(mac):
@@ -361,6 +392,31 @@ def test_children_that_outlive_the_server_count_as_loaded(mac):
     back(mac, "Q")
 
 
+@pytest.mark.parametrize("options, returns", [({}, "a"), (HUMAN, "Q")])
+def test_children_of_a_server_that_ends_right_after_it_answered_count_as_loaded(mac, monkeypatch, options, returns):
+    record, serving = begin(mac, "a", "b"), sw.serving
+    left = []
+
+    def ends_after_the_answer(*args):
+        answered = serving(*args)
+        if answered:
+            left.append(mac.job[2])
+            mac.crash(children=True)
+        return answered
+    with monkeypatch.context() as patch:
+        patch.setattr(sw, "serving", ends_after_the_answer)
+        assert reason(moves.advance, record, 0) == "llm_start_failed"
+    process, = left
+    assert mac.record()["group"] == {"pgid": process.pid, "started": process.started}
+    for _ in range(2):
+        assert reason(moves.recover, **options) == "llm_release_timeout"
+    assert mac.starts() == ["b"] and held(mac)
+    process.ends = mac.now
+    moves.recover(**options)
+    assert mac.starts() == ["b", returns]
+    back(mac, returns)
+
+
 def _killed_right_after_the_start(record, monkeypatch):
     """The run ends as soon as launchd started the next model, so the record has no group to wait for."""
     load = sw.load
@@ -424,6 +480,8 @@ def test_children_of_a_qwen_whose_resuming_was_interrupted_count_as_loaded(
     left.ends = mac.now
     moves.recover(**options)
     assert mac.starts() == ["b", "Q", returns] and not (mac.root / "restore.started.json").exists()
+    if damaged:
+        (mac.root / "runs/run-1/0.plist").unlink()  # only the record named the run, so this stays
     back(mac, returns)
 
 
