@@ -79,23 +79,24 @@ def _day_problem(rows, day):
 
     Closing an open period can shorten a proof. An edit to its certified facts or a
     withdrawal requires rechecking that period, never falling back to a superseded card.
-    A day registered under medical insurance needs no care card. An application or change
-    dated on or before it stays open until a later check answers it.
+    A day now registered under medical insurance needs no care card, whatever a card said before
+    its period was corrected. An application or change dated on or before it stays open until a
+    later check answers it.
     """
-    seen = set()
-    reason = "outside_period"
+    latest = {}
     for row in rows:
-        if row["state"] != "verified" or row["coverage_id"] in seen:
-            continue
-        seen.add(row["coverage_id"])
+        if row["state"] == "verified":
+            latest.setdefault(row["coverage_id"], row)
+    if any(start <= day and (not end or end >= day) for start, end in rows.medical):
+        return _open_hold(rows, day, [row for row in latest.values() if not _proof_change(row)])
+    reason = "outside_period"
+    for row in latest.values():
         if row["started_on"] > day or _over(row, day):
             continue
         if not row["current_start"] or day < row["current_start"]:
             reason = "coverage_changed"
             continue
         return _open_hold(rows, day, [row]) or _proof_change(row)
-    if reason == "outside_period" and any(start <= day and (not end or end >= day) for start, end in rows.medical):
-        return _open_hold(rows, day, [row for row in rows if row["state"] == "verified" and not _proof_change(row)])
     return reason
 
 
