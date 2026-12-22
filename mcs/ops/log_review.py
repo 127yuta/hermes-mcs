@@ -86,7 +86,8 @@ def validate_operation(req, common) -> str | None:
 def _access(data_dir, checkpoint):
     found = access_log.verify(data_dir, checkpoint=checkpoint)
     if found["ok"]:
-        return found
+        # A board started with another --access-log-dir leaves nothing here: say so, never a plain zero.
+        return found if found["files"] else {**found, "state": "no_access_log"}
     problem = found.get("checkpoint")
     return {**found, "problem": "chain_broken" if problem is None else
             "checkpoint_changed" if problem == "changed" else problem}

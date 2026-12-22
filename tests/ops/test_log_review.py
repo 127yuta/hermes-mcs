@@ -174,6 +174,17 @@ def test_a_log_that_cannot_be_read_is_recorded_as_failed(site):
     assert entry["baseline"] is None
 
 
+def test_a_site_without_any_access_log_is_not_shown_as_a_plain_zero(site):
+    assert "state" not in _apply(site)["logs"]["access_log"]
+    shutil.rmtree(site / "data" / access_log.DIR_NAME)
+    gone = _apply(site)["logs"]["access_log"]
+    assert (gone["ok"], gone["problem"]) == (False, "records_missing")
+    entry = _apply(site, restart=["access_log"])["logs"]["access_log"]
+    assert (entry["ok"], entry["records"], entry["state"]) == (True, 0, "no_access_log")
+    again = _apply(site)["logs"]["access_log"]
+    assert again["ok"] and again["compared"] and again["state"] == "no_access_log"
+
+
 def test_the_named_ledger_is_the_one_checked(site):
     named = site / "other" / "homecare.db"
     named.parent.mkdir()
