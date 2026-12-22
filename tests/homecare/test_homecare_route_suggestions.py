@@ -503,6 +503,29 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(result["items"][1]["reason"], "scheduled")
         self.assertEqual([r["patient_id"] for r in result["unassigned"]], [self.b])
 
+    def test_a_visit_completed_today_does_not_hide_the_next_one_but_rules_out_a_second_today(self):
+        self.save(self.a, EAST)
+        self.assign(self.a)
+        rx = self.rx(self.a, days=7)
+        done = self.visit(self.a, "09:00", minutes=20)
+        self.assertEqual(self.request()["items"][0]["reason"], "scheduled")
+        visits.update(self.db, self.registry, done, {"status": "done"}, expected_version=1, actor=self.actor)
+        item = self.request()["items"][0]
+        self.assertIsNone(item["reason"])
+        self.assertGreater(item["day"], DAY)
+        self.assertEqual(self.preview(date=item["day"], patient_ids=[self.a])["placed"], 1)
+        # The preferred lead points at today, which already has its visit.
+        supply.adjust(self.db, {"patient_id": self.a, "kind": "runout", "adjusted_on": "2026-12-23",
+                                "reason": "合成補正", "basis_prescription_id": rx["prescription_id"]},
+                      actor=self.actor, registry=self.registry)
+        self.assertEqual(self.request()["items"][0]["day"], "2026-12-22")
+        with self.assertRaises(store.Conflict):
+            self.preview(patient_ids=[self.a])
+        self.assertEqual(self.preview(date="2026-12-22", patient_ids=[self.a])["placed"], 1)
+        visits.create(self.db, self.registry, {"visit_date": "2026-12-22", "kind": "pharmacy.home_visit",
+                                               "patient_id": self.a}, actor=self.actor)
+        self.assertEqual(self.request()["items"][0]["reason"], "scheduled")
+
     def test_missing_temporary_cancelled_and_past_supply_never_create_any_visit(self):
         self.assertFalse(self.request()["items"])
         self.assign(self.a)
