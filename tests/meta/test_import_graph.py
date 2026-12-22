@@ -85,19 +85,15 @@ def test_duplicate_module_names_are_an_error(tmp_path):
         graph.find_modules(_write(tmp_path, {"core/base.py": "", "views/base.py": ""}))
 
 
-@pytest.mark.parametrize("cycle,code", [
-    (("alpha", "beta"), 1),
-    (("cloud_policy", "cloud_profile_contract"), 0),
-    (("homecare_absences", "homecare_visits"), 0),            # a known cycle that shrank
-    (("cloud_policy", "cloud_profile_contract", "beta"), 1),  # a known cycle that grew
-])
-def test_check_cycles_fails_only_outside_the_known_cycles(tmp_path, capsys, cycle, code):
-    _write(tmp_path, {f"core/{name}.py": f"import {target}\n"
-                      for name, target in zip(cycle, cycle[1:] + cycle[:1])})
+def test_check_cycles_fails_on_any_top_level_cycle(tmp_path, capsys):
     argv = ["--root", str(tmp_path)]
-    assert graph.main([*argv, "--check-cycles"]) == code
+    package = _write(tmp_path, {"core/alpha.py": "import beta\n", "core/beta.py": "def late():\n    import alpha\n"})
+    assert graph.main([*argv, "--check-cycles"]) == 0  # a deferred import closes no start-up cycle
+    capsys.readouterr()
+    (package / "core/beta.py").write_text("import alpha\n")
+    assert graph.main([*argv, "--check-cycles"]) == 1
     checked = capsys.readouterr()
-    assert ("unexpected top-level import cycle" in checked.err) == bool(code)
+    assert checked.err == "top-level import cycle: alpha, beta\n"
     assert graph.main(argv) == 0
     assert capsys.readouterr().out == checked.out
-    assert json.loads(checked.out)["top_level_cycles"] == [{"size": len(cycle), "members": sorted(cycle)}]
+    assert json.loads(checked.out)["top_level_cycles"] == [{"size": 2, "members": ["alpha", "beta"]}]

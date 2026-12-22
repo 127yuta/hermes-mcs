@@ -153,6 +153,7 @@ def _synthetic_repo(tmp_path, gates_exit, workflow=SYNTHETIC_WORKFLOW):
     (repo / "ci/gates.py").write_text(f"raise SystemExit({gates_exit})\n")
     (repo / "ci/mine_gates.py").write_text("")
     (repo / "ci/local_chat_script_manifest.py").write_text("")
+    (repo / "ci/import_graph.py").write_text("")
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "synthetic")

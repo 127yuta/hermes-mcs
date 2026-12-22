@@ -515,6 +515,21 @@ def test_read_all_stops_at_the_limit_without_materializing_the_scope(tmp_path):
         store.close()
 
 
+def test_read_all_records_the_filters_it_applied_not_the_query_text(tmp_path):
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        obj, _sent, jsoned, errors = _requests_handler(store.db)
+        ranges = []
+        obj._audit = lambda *args, **kw: ranges.append(kw["channel"]) or True
+        for query in ("status=&status=done", "mine=&mine=1", "assignee=%20", "mine=1&assignee=sato",
+                      "status=active&assignee=sato"):
+            local_chat_requests.read_all(obj, query)
+        assert not errors and len(jsoned) == 5
+        assert ranges == ["scope=all", "scope=all", "scope=all", "scope=all;mine", "scope=all;status=active;assignee"]
+    finally:
+        store.close()
+
+
 # ---------- fix 8: only a downloaded attachment is served ----------
 
 

@@ -297,13 +297,17 @@ class PatientChannelsTest(unittest.TestCase):
         rest = read(cursor=page["next_cursor"])
         self.assertEqual([row["project_id"] for row in rest["items"]], [5, 3, 1])
         answer = read(focus=2)
-        _, logged, searched = server.read_subject("patients", "focus=2", answer)
+        named, logged, searched = server.read_subject("patients", "focus=2", answer)
+        self.assertEqual(named, 2)
         self.assertEqual(logged, [pid for row in page["items"] for pid in row["project_ids"]] + [1, 2])
         self.assertFalse(searched)
         self.assertEqual(answer.pop("focused"), rest["items"][-1])
         self.assertEqual(answer, page)
         for target in (125, 126, 999):
             self.assertEqual(read(focus=target), {**page, "focused": None})
+            # 125 and 126 are on the first page already; 999 was never shown and must not be named.
+            self.assertEqual(server.read_subject("patients", f"focus={target}", read(focus=target))[0],
+                             None if target == 999 else target)
         restricted = read(set(range(2, 127)), focus=2)
         self.assertEqual(restricted["focused"]["project_id"], 2)
         self.assertNotIn("project_ids", restricted["focused"])

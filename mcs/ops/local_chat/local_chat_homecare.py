@@ -28,6 +28,7 @@ import homecare_write_requests
 from homecare_visits import SITE_TIME
 import followup_items
 import followup_queue
+import local_chat_access
 import local_chat_view
 
 # The __Host- prefix makes browsers refuse this name from any other host of the tailnet (ts.net names are
@@ -1277,7 +1278,7 @@ def enroll(handler, body):
     handler._send(200, payload, "application/json", (("Set-Cookie", cookie),))
 
 
-def _record(handler, method, route, subject, outcome):
+def _record(handler, method, route, subject, outcome, query=None):
     """Whether the MCS rooms of ``subject`` were recorded (always true outside resident mode)."""
     if subject is None or not handler.server.tailnet_host:
         return True
@@ -1285,8 +1286,8 @@ def _record(handler, method, route, subject, outcome):
     # The access log keeps only [a-z0-9_.] kinds, so a route like pharmacy/cooperation/events/unlinked
     # or mcs-context is spelled with dots and underscores instead of turning into "invalid".
     kind = "homecare." + route.replace("/", ".").replace("-", "_")
-    return handler._audit("view" if method == "GET" else "command", kind,
-                          project_id=project, patients=patients, outcome=outcome)
+    return handler._audit("view" if method == "GET" else "command", kind, outcome=outcome,
+                          **local_chat_access.fields(kind, query, project, patients))
 
 
 def _failed(handler, method, route, subject, outcome):
@@ -1363,7 +1364,8 @@ def handle(handler, method, route, query=None, body=None):
         _failed(handler, method, route, subject, "storage_unavailable")
         handler._error(503, "storage_unavailable")
     else:
-        if pre_recorded or _record(handler, method, route, mcs_subject(method, route, query, body, result), "ok"):
+        if pre_recorded or _record(handler, method, route, mcs_subject(method, route, query, body, result), "ok",
+                                    query):
             if isinstance(result, homecare_outputs.OutputPayload):
                 handler._send(200, result.data, result.mime, result.headers)
             elif method == "GET" and route == "notifications.poll" and not result.get("new_items"):

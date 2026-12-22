@@ -77,7 +77,7 @@
 | `mcs/ops/diagnostics/` | 添付・クラウド・環境・実行状態の読取り診断 |
 | `mcs/ops/commands/` | 操作・依頼・失敗ジョブのCLIと共通契約 |
 | `mcs/ops/services/` | 常駐処理の構成と照合・適用 |
-| `mcs/ops/local_chat/` | ケアボードの機能別処理（`local_chat_homecare`の在宅記録APIと職員セッション、`local_chat_files`の患者ファイル、`local_chat_requests`の依頼操作、`local_chat_stamps`のスタンプ操作、`local_chat_rounds`の巡回確認、`local_chat_closing`の1日の締め、`local_chat_notifications`の通知取り下げと却下・誤り報告、`local_chat_system`のシステム状態、`local_chat_passkeys`・`local_chat_webauthn`のパスキー認証、`tailnet_client`・`tailnet_https`のTailscale専用HTTPS、`local_chat_assets`の静的ファイル配信）。入口・通信・認証・振り分けは直下の`mcs_local_chat`が持つ |
+| `mcs/ops/local_chat/` | ケアボードの機能別処理（`local_chat_homecare`の在宅記録APIと職員セッション、`local_chat_access`の閲覧記録に残す項目、`local_chat_files`の患者ファイル、`local_chat_requests`の依頼操作、`local_chat_stamps`のスタンプ操作、`local_chat_rounds`の巡回確認、`local_chat_closing`の1日の締め、`local_chat_notifications`の通知取り下げと却下・誤り報告、`local_chat_system`のシステム状態、`local_chat_passkeys`・`local_chat_webauthn`のパスキー認証、`tailnet_client`・`tailnet_https`のTailscale専用HTTPS、`local_chat_assets`の静的ファイル配信）。入口・通信・認証・振り分けは直下の`mcs_local_chat`が持つ |
 | `mcs/ops/sdc/` | 状態監視（CSDC）の操作CLI・診断・在庫・テレメトリ・初期設定の取り込み。launchd・子プロセスがパスで起動する`sdc_tick`・`sdc_keychain`・`sdc_restart_credential`・`sdc_restart_transport`と、更新の所有者ファイル一覧にある`sdc_support_signatures`は直下に残す |
 | `mcs/medications/drug_info.py` | 公開医薬品情報の照会 |
 
@@ -119,7 +119,7 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 
 `python3 ci/import_graph.py`は`mcs/`のimportをASTだけで読み、module数・edge数・循環・相互import・`core`から他領域への依存・領域間の集計をJSONで出力します。importは、読み込み時に実行される`top_level`、関数内の`deferred`、`TYPE_CHECKING`内の`type_checking`に分けます。起動時の循環は`top_level_cycles`で確認します。`scc_sizes_with_deferred`は関数内のimportも含む結合の大きさで、起動時の循環を示すものではありません。`importlib`による動的なimportは計測しません。
 
-`--check-cycles`を付けると、スクリプト内の`KNOWN_CYCLES`にない`top_level`の循環が見つかったときに終了コード1を返します。CIではまだ実行していません。
+`--check-cycles`を付けると、`top_level`の循環が1つでも見つかったときに終了コード1を返します。CIの`incident-gates`と`make gates`で実行します。
 
 ## 統括に残す状態と互換入口
 

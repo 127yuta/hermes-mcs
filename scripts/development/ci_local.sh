@@ -278,6 +278,7 @@ job_incident_gates() {
     python3 ci/gates.py
     python3 ci/mine_gates.py --check
     python3 ci/local_chat_script_manifest.py
+    python3 ci/import_graph.py --check-cycles >/dev/null
 }
 job_pytest_macos() {
     export RUNNER_TEMP="$out/pytest-macos"   # see job_pytest_linux

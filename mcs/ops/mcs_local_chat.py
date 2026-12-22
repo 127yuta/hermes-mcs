@@ -30,6 +30,7 @@ from mcs_view import View
 import cloud_profile_contract  # noqa: F401  held from the start: an update on disk must not reach a running service
 import access_log
 import safe_io
+import local_chat_access
 import local_chat_homecare as hc
 import local_chat_assets
 import local_chat_passkeys as passkeys
@@ -590,7 +591,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
 
 def read_subject(route, query, result=None):
     """``(project_id, patient ids, searched)`` of an MCS read, for its access record: the room the request
-    names or, for the patient list, every room the answer showed, and whether it carried a search term."""
+    names (or the patient list jumped to) and every room the answer showed, and whether it carried a search term."""
     params = parse_qs(query, max_num_fields=10)
     searched = bool(params.get("q"))
     if route == "summaries":
@@ -608,7 +609,10 @@ def read_subject(route, query, result=None):
         if route == "patients" and result.get("focused"):
             rows.append(result["focused"])
         projects = [pid for row in rows for pid in row.get("project_ids", [row["project_id"]]) if pid is not None]
-        return None, list(dict.fromkeys(projects)), searched
+        focus = params.get("focus", [""])[0]   # digits, as response() already required
+        target = int(focus) if focus else None
+        # A room the answer does not hold was not shown, so the record must not name it.
+        return target if target in projects else None, list(dict.fromkeys(projects)), searched
     if route == "item":
         project = (result or {}).get("project_id") or (result or {}).get("item", {}).get("project_id")
         return project, [] if project is None else [project], searched
@@ -1401,7 +1405,7 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def _recorded(self, route, query, result=None, outcome="ok"):
         """Log the verified actor of a resident read (staff ID on a shared PC, Tailscale login elsewhere) after
-        it was computed and before it is answered, since a list is attributed to the patients its answer shows.
+        it was computed and before it is answered, since the record says which or how many patients it shows.
         Withhold any read that cannot be recorded. No names, query text or bodies are logged."""
         if not self.server.tailnet_host:
             return True
@@ -1409,7 +1413,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             project, patients, searched = read_subject(route, query, result)
         except ValueError:
             return False
-        return self._audit("view", route, project_id=project, patients=patients, outcome=outcome, query=searched)
+        return self._audit("view", route, outcome=outcome, query=searched,
+                           **local_chat_access.fields(route, query, project, patients))
 
     def _read_scope(self, route, query, allowed):
         """Resolve both room IDs and ledger patients. One shared room can span multiple units."""

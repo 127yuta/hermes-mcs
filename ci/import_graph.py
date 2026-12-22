@@ -14,7 +14,7 @@ deferred edges describes coupling, not an import-time cycle. Dynamic imports
 (importlib.import_module) are not measured.
 
 Run: ``python3 ci/import_graph.py [--check-cycles]``. With --check-cycles,
-exit 1 on a top-level cycle outside KNOWN_CYCLES. Stdlib only, offline.
+exit 1 on any top-level cycle. Stdlib only, offline.
 """
 from __future__ import annotations
 
@@ -27,13 +27,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KINDS = ("top_level", "deferred", "type_checking")
-
-# Cycles that already exist. A cycle that shrinks or disappears stays
-# accepted; one that gains a member or appears elsewhere does not.
-KNOWN_CYCLES = (
-    frozenset({"homecare_absences", "homecare_visit_batches", "homecare_visits"}),
-    frozenset({"cloud_policy", "cloud_profile_contract"}),
-)
 
 
 def find_modules(package: Path) -> dict[str, Path]:
@@ -156,11 +149,6 @@ def find_cycles(edges: set[tuple[str, str]]) -> list[list[str]]:
     return sorted(cycles, key=lambda members: (-len(members), members))
 
 
-def unexpected_cycles(cycles: list[list[str]]) -> list[list[str]]:
-    """Return the cycles not contained in a known one."""
-    return [members for members in cycles if not any(known.issuperset(members) for known in KNOWN_CYCLES)]
-
-
 def _ranking(names, top: int) -> list[dict]:
     ranked = sorted(Counter(names).items(), key=lambda item: (-item[1], item[0]))
     return [{"module": name, "count": count} for name, count in ranked[:top]]
@@ -211,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT, help="checkout whose mcs/ is measured")
     parser.add_argument("--top", type=int, default=20, help="entries in the fan-in/fan-out rankings")
     parser.add_argument("--check-cycles", action="store_true",
-                        help="exit 1 on a top-level cycle outside KNOWN_CYCLES")
+                        help="exit 1 on any top-level cycle")
     args = parser.parse_args(argv)
     package = args.root / "mcs"
     if not package.is_dir():
@@ -220,10 +208,9 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if not args.check_cycles:
         return 0
-    unexpected = unexpected_cycles([cycle["members"] for cycle in report["top_level_cycles"]])
-    for members in unexpected:
-        print("unexpected top-level import cycle: " + ", ".join(members), file=sys.stderr)
-    return 1 if unexpected else 0
+    for cycle in report["top_level_cycles"]:
+        print("top-level import cycle: " + ", ".join(cycle["members"]), file=sys.stderr)
+    return 1 if report["top_level_cycles"] else 0
 
 
 if __name__ == "__main__":
