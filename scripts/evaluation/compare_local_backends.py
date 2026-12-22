@@ -296,8 +296,7 @@ def publish_run(run):
                     restored = row and row.get("restore_seconds")
                     parts = {name: llm_runs.read_result(run, position, name) for name in llm_runs.CONDITIONS}
                     # The progress adds up all models; the later ones were not measured when answers are lost.
-                    ended = {name: count - sum(model["public"]["counts"][name] for model in models)
-                             for name, count in state["counts"].items()} if "counts" in state else None
+                    ended = results.remaining_counts(state.get("counts"), [model["public"]["counts"] for model in models])
                     models.append(results.judge(suite, match, position, listed, row, parts,
                                                 unsaved(suite, state, position, parts), ended))
                 if any("scoring_differs" in model["public"]["reasons"] for model in models):

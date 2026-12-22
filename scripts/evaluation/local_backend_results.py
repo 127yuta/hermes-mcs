@@ -110,13 +110,22 @@ def _statuses(records):
             for status in llm_runs.COUNTS if status != "not_run"}
 
 
+def remaining_counts(total, accounted):
+    """Subtract known outcomes only when the progress gives a usable count for every outcome."""
+    names = [name for name in llm_runs.COUNTS if name != "not_run"]
+    if not isinstance(total, dict) or any(type(total.get(name)) is not int or total[name] < 0 for name in names):
+        return None
+    remaining = {name: total[name] - sum(row[name] for row in accounted) for name in names}
+    return remaining if min(remaining.values()) >= 0 else None
+
+
 def _lost_statuses(records, lost, ended):
     """How the attempts without an answer ended, or None. ``ended``: how all attempts of the model did, by the
     progress. It holds numbers only, so they count when they explain exactly the lost ones."""
     if not lost or ended is None:
         return None
-    left = {status: ended[status] - count for status, count in _statuses(records).items()}
-    return left if min(left.values()) >= 0 and sum(left.values()) == len(lost) else None
+    left = remaining_counts(ended, [_statuses(records)])
+    return left if left and sum(left.values()) == len(lost) else None
 
 
 def _counts(owed, records, lost, among=None):

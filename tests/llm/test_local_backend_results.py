@@ -690,7 +690,8 @@ def test_a_stopped_run_leaves_a_diagnosis_beside_the_last_result(mac, engine, co
     assert [report["kind"] for report in llm_runs.reports()] == ["diagnosis", "result"]
 
 
-def test_attempts_whose_answers_were_lost_are_not_told_as_not_run(mac, engine, command):
+@pytest.mark.parametrize("damaged", [False, True])
+def test_attempts_whose_answers_were_lost_are_not_told_as_not_run(mac, engine, command, damaged):
     """Killed during the second case of the candidate, before its answers were stored."""
     run = runs.planned(mac, "Q", "a")
 
@@ -709,13 +710,18 @@ def test_attempts_whose_answers_were_lost_are_not_told_as_not_run(mac, engine, c
     assert llm_runs.status(run)["interrupted"] and llm_runs.read_result(run, 1, "short") is None
     engine.before = lambda count: None
     moves.recover()
+    if damaged:
+        state = llm_runs.read_state(run)
+        state["counts"]["completed"] = "4"
+        llm_runs.write_state(run, state)
     assert command("--publish", run)[0] == 0
     report = llm_runs.read_report(run)
     first, second = report["models"]
     assert (report["kind"], first["counts"]["completed"], first["counts"]["lost"]) == ("diagnosis", 3, 0)
     for counts in (second["counts"], *second["corpora"].values()):
-        assert [counts[name] for name in ("planned", "attempted", "lost", "completed", "not_run")] == [3, 1, 1, 1, 2]
-        assert counts["failure_rate"] == 0             # the progress tells that it was completed
+        assert [counts[name] for name in ("planned", "attempted", "lost", "not_run")] == [3, 1, 1, 2]
+        assert counts["completed"] == (0 if damaged else 1)
+        assert counts["failure_rate"] == ({"missing": "no_answer"} if damaged else 0)
     assert "not_run" not in second["codes"]
 
 
@@ -752,7 +758,10 @@ def test_lost_attempts_that_failed_are_in_the_failure_rate(mac, engine, command,
     assert llm_runs.read_state(run)["counts"]["failed"] == counts["failed"]
 
 
-@pytest.mark.parametrize("ended", [None, {"completed": 40, "failed": 0, "truncated": 0, "unsupported": 0}])
+@pytest.mark.parametrize("ended", [
+    None, {}, {"completed": 40, "failed": 0, "truncated": 0, "unsupported": 0},
+    {"completed": kit.ATTEMPTS - 1, "failed": True, "truncated": 0, "unsupported": 0},
+])
 def test_lost_attempts_of_unknown_outcome_leave_no_failure_rate(ended):
     """Without the progress, or with one that does not add up, the stored attempts alone give no rate."""
     model = Model("b")
