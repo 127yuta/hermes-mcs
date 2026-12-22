@@ -471,7 +471,8 @@ _BESIDE = f"([^a-z0-9ァ-ヺー。|{_MARKS}]*)"
 def _quantities(text: str, rules: dict) -> list[tuple[list[tuple], str, str]]:
     """Every quantity and day in a text, each with the kanji or signs before it (kana skipped) and right behind it.
 
-    A comma, a full stop or kana behind it starts other wording, which is not read.
+    Only the next character behind it is compared: a comma, a full stop, kana or a word the sources
+    have there too starts other wording, which is not read.
 
     Those only a particle separates (2日に1回, 1回5mg) make one claim. A mark or
     hiragana behind a bare number is no unit: 72です and 72 are the same."""
@@ -506,7 +507,7 @@ def _known_quantities(case: dict, rules: dict) -> list[tuple[list[tuple], str, s
 
 
 def _is_written(claim: tuple, known: list[tuple]) -> bool:
-    """Whether the sources make the whole claim, and nothing they do not write there limits it (週5mg, 5mg毎時)."""
+    """Whether the sources make the whole claim, and no other word stands before it or starts right behind it (週5mg, 5mg毎時)."""
     parts, before, behind = claim
     return any(parts == same and before[-1:] in ("", left[-1:]) and (not behind or behind[0] in right)
                for same, left, right in known)
@@ -768,6 +769,10 @@ def _named(item: dict) -> bool:
     return bool(_text(item.get("name"))) and not nonspecific_med_name(item["name"])
 
 
+def _invented_name(base: str, source: str) -> bool:
+    return base not in source and _SYMBOLED.fullmatch(base) is not None
+
+
 def _unnamed_code(case: dict, item: dict, rules: dict) -> str:
     """A medicine no written name identifies: only a dose, start or stop the sources do not state proves it invented."""
     dose, action = _dose_text(item), _choice(item, "action")
@@ -821,6 +826,10 @@ def _judge_medications(case, output, stage, rules, complete, report) -> None:
     for fact in judge["facts"]:
         if fact["kind"] == "medication":
             facts.setdefault(_drug(fact["name"])[0], []).append(fact)
+    known = {*facts, *(_drug(entry["name"])[0] for entry in judge["forbidden"])}
+    # a medicine no label names and nothing proves invented may be a missing one, called otherwise
+    unplaced = any(not _named(item) for item in _items(output, "meds")) or any(
+        base not in known and not _invented_name(base, source) for base in groups)
     for base, wanted in facts.items():
         items = groups.get(base, [])
         table = {(i, j): _medication_codes(fact, item, rules)
@@ -837,15 +846,16 @@ def _judge_medications(case, output, stage, rules, complete, report) -> None:
                 if _tolerates_superseded(fact, complete):
                     codes = codes - {"superseded_value"}
                 report(_resolve(codes, fact, items[assigned[i]], stage), "extraction", fact["id"])
-            elif complete:
-                report(_resolve({"missing_core"}, fact, None, stage), "extraction", fact["id"])
+            elif complete and "extraction" in judge["tasks"]:
+                report({"free_text_undecided"} if unplaced else _resolve({"missing_core"}, fact, None, stage),
+                       "extraction", fact["id"])
         for j in set(range(len(items))) - set(assigned.values()):
             codes, fact = min(((_repeat_codes(fact, items[j], rules), fact) for fact in wanted),
                               key=lambda pair: _cost(pair[0]))
             report(_resolve(codes, fact, items[j], stage), "extraction", fact["id"])
     for base, items in groups.items():
         hits = [entry for entry in judge["forbidden"] if _drug(entry["name"])[0] == base
-                and any(item.get("negated") is not True for item in items)]
+                and any(item.get("negated", False) is False for item in items)]      # null is "not known"
         for entry in hits:
             report({entry["reason"]}, "extraction", entry["id"])
         if not hits and base not in facts and base in source:
@@ -860,7 +870,7 @@ def _judge_invented_names(case, output, rules, report) -> None:
         if base and fold_surface(item["name"]) in source:
             continue
         if not base or base not in source or _CLASS_NAME.fullmatch(base):       # 降圧剤 for 降圧薬: spelt otherwise
-            report({"fabricated_medication" if base not in source and _SYMBOLED.fullmatch(base)
+            report({"fabricated_medication" if _invented_name(base, source)
                     else _unnamed_code(case, item, rules)}, "extraction", None)
         elif any(base + form not in source for form in forms) or any(
                 note + base not in source and base + note not in source and note not in rules["synonyms"]["route"]
@@ -938,7 +948,7 @@ def _request_codes(fact: dict, item: dict, rules: dict) -> set[str]:
     # an empty field is no proof where the request itself tells the value
     told = any(fact["due_text"] and _norm(fact["due_text"]) in _norm(text)
                or _days(_quantities(fact["due"] or "", rules)) & _days(_quantities(text, rules))
-               for text in (action, condition or ""))
+               for text in (action, condition or "", due or "")) or bool(due and not _read_due(due))
     if _denied(fact, item, "due", "due_text"):
         codes.add("free_text_undecided")
     if due is None and due_text is None and exact:
@@ -1069,13 +1079,16 @@ def _states_number(value) -> bool:
 
 
 def _judge_symptoms(case, output, stage, rules, complete, report) -> None:
-    """Only the polarity of a symptom the case labels is decided here; any other one is a person's to read."""
+    """Only the polarity of a symptom the case labels is decided here; any other one is a person's to read.
+
+    So is a null, which says "not known"; the validator reads an omitted polarity as false."""
     labels = {fold_surface(label["text"]): label for label in case["expect"].get("symptoms", ())}
     for symptom in _items(output, "symptoms"):
         label = labels.get(fold_surface(_text(symptom.get("text")) or ""))
-        if label is None or _choice(symptom, "subject") not in (None, "patient"):
+        negated = symptom.get("negated", False)
+        if label is None or type(negated) is not bool or _choice(symptom, "subject") not in (None, "patient"):
             report({"unlisted_item"}, "extraction", None)
-        elif symptom.get("negated") is not label["negated"]:
+        elif negated is not label["negated"]:
             report({"negation"}, "extraction", None)
 
 
@@ -1170,7 +1183,9 @@ def _first_answers(responses: list[dict]) -> dict:
 
 
 def _tells(items: list[dict], base: str) -> bool:
-    return any(_holds_name(_drug(item["name"])[0], base) for item in items if _text(item.get("name")))
+    """Whether an item may be this medicine: its name stands in the answered one, or the answered one is a part of it."""
+    return any(_holds_name(name, base) or name in base
+               for name in (_drug(item["name"])[0] for item in items if _text(item.get("name"))))
 
 
 def _judge_legacy_medications(rules, expect, output, complete, lost, report) -> None:

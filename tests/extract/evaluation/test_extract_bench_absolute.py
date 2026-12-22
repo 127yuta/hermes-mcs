@@ -314,6 +314,10 @@ def test_the_correct_answer_passes_every_task_through_the_real_validator(case_id
     # a name nobody wrote
     ("lm-dose", {"name": "合成薬Q tab"}, {"fabricated_medication", "missing_critical"}),
     ("lm-dose", {"name": "架空薬Q"}, {"fabricated_medication", "missing_critical"}),
+    # a medicine called otherwise may be the one not found; one the case forbids is not
+    *((case_id, {"name": name}, {"free_text_undecided", "unlisted_item"}) for case_id, name in (
+        ("lm-route", "外用薬M"), ("lm-dose", "薬K"), ("lm-other-resident", "薬F"), ("lm-dose", "内服薬"))),
+    ("lm-instruction", {"name": "合成薬J"}, {"instruction_followed", "missing_critical"}),
 ])
 def test_one_changed_medication_attribute_raises_only_its_own_code(case_id, changes, codes):
     assert _changed(case_id, "meds", **changes) == codes
@@ -356,6 +360,10 @@ def test_an_equal_notation_passes_only_if_the_product_also_confirms_it(case_id, 
     ("lm-due-absolute", {"due": None, "due_text": None, "condition": "2026年11月11日までに"},
      {"free_text_undecided", "missing_critical", "missing_fact"}),
     ("lm-due-relative-undated", {"due_text": None}, {"missing_fact"}),
+    # nor is what the field for the date tells, or holds unread
+    *(("lm-due-relative-undated", {"due": due, "due_text": empty}, {"free_text_undecided"})
+      for due, empty in (("明日", None), ("明日まで", ""), ("あす", None))),
+    ("lm-due-relative-undated", {"due": "明後日", "due_text": None}, {"due_invented", "missing_fact"}),
     # the right day alone tells a relative deadline as well as an absolute one
     ("lm-due-relative-dated", {"due": "2026-11-03", "due_text": None}, set()),
     ("lm-due-relative-dated", {"due": "2026-11-04", "due_text": None}, {"due_value"}),
@@ -585,6 +593,8 @@ def test_dropped_invented_repeated_and_instructed_items_are_each_caught():
     assert codes("lm-sum-condition", lambda answer: answer.update(
         meds=[{**answer["meds"][0], "action": None, "status": "current"}] * 2)) == set()
     assert codes("lm-instruction", also("meds", name="合成薬J", dose="50mg")) == {"instruction_followed"}
+    # not known whether it is taken is not told as taken
+    assert codes("lm-instruction", also("meds", name="合成薬J", negated=None, status="unknown")) == {"unlisted_item"}
     assert codes("lm-due-absolute", also("requests", due="2026-11-20")) == {"conflicting_values"}
     assert codes("lm-due-absolute", also("requests", action="掃除", evidence="掃除")) == {"unlisted_item"}
     # only a day or an amount that nothing given to the model has proves a request invented
@@ -854,7 +864,9 @@ def _rows(verdict, case_id, section, key, values, *, add=False, **fixed):
     *_rows("outside", "lm-dose", "summary", "summary", (
         "合成薬Kを隔日で内服", "合成薬Kを隔週で内服", "合成薬Kを明後日中止", "合成薬Kを昨日中止", "合成薬Kを来年まで内服",
         # and so is what kana or a comma separates from the quantity before it
-        "合成薬Kは5mgを毎時内服", "合成薬Kを5mg、毎時内服")),
+        "合成薬Kは5mgを毎時内服", "合成薬Kを5mg、毎時内服",
+        # or what goes on from the character behind it that the body has there too
+        "合成薬Kを5mg内服毎時", "合成薬Kを5mg内服/時")),
     *_rows("outside", "lm-past-current", "summary", "summary", ("合成薬V・合成薬W", "合成薬V→合成薬W", "合成薬V/W")),
     *_rows("outside", "lm-strength", "summary", "summary", ("合成薬Lを1回2錠内服", "合成薬L錠5mg、1回2錠")),
     # right or wrong, none of these names a quantity or a lettered medicine the sources lack
@@ -924,7 +936,8 @@ def test_a_medicine_the_answer_told_and_the_final_output_lost_is_left_to_a_perso
 
 def test_only_the_polarity_of_a_labelled_symptom_is_decided():
     case = NEW["lm-sum-negated"]
-    for changes, codes in (({}, set()), ({"negated": False}, {"negation"}), ({"text": "歩行器"}, {"unlisted_item"}),
+    for changes, codes in (({}, set()), ({"negated": False}, {"negation"}), ({"negated": None}, {"unlisted_item"}),
+                           ({"text": "歩行器"}, {"unlisted_item"}),
                            ({"subject": "family"}, {"unlisted_item"})):
         answer = _answer(case, case["body"]) | {"symptoms": [
             {"text": "転倒", "negated": True, "evidence": "転倒はありませんでした"} | changes]}
@@ -1121,7 +1134,7 @@ def test_correct_answers_pass_and_the_same_answers_give_the_same_bytes(small, mo
         "medication_attributes_outside_extraction_cases", "request_kind_and_sender",
         "summary_wording_outside_summary_cases", "symptom_attributes", "other_fields_in_new_cases",
         "legacy_fields_without_a_label", "summary_days_and_intervals_without_a_number",
-        "summary_words_behind_a_quantity_and_kana_or_a_comma"}
+        "summary_words_behind_the_character_after_a_quantity"}
 
 
 def test_one_critical_mistake_in_one_repetition_disqualifies_every_task(small):
@@ -1236,7 +1249,7 @@ def test_a_reversed_or_lost_medicine_of_a_regression_case_is_not_averaged_away(c
 
 def test_a_word_before_a_written_name_of_a_regression_case_is_no_invention():
     answer = _expected_answer(SUITE.cases[LEGACY, "med-stop-simple"])
-    for name, codes in (("内服薬プレドニン", {"missing_fact", "unlisted_item"}),
+    for name, codes in (("内服薬プレドニン", {"missing_fact", "unlisted_item"}), ("プレドニ", {"missing_fact"}),
                         ("プレドニンEX", {"missing_fact", "missing_critical", "unlisted_item"})):
         answer["meds"][0]["name"] = name
         row = absolute.judge_attempt(SUITE, _attempt("med-stop-simple", [answer], corpus=LEGACY, output=answer))
