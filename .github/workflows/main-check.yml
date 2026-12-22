@@ -14,8 +14,9 @@ permissions: {}
 
 concurrency:
   # A newer push may replace a waiting run, never one that has started: with cancellation
-  # a series of merges would keep main unchecked until it ends.
-  group: main-check
+  # a series of merges would keep main unchecked until it ends. The ref keeps a manual run
+  # on another branch from replacing the waiting run of main.
+  group: main-check-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
