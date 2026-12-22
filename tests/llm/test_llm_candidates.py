@@ -671,3 +671,26 @@ def test_the_default_model_must_not_read_other_weights(host):
     host.save()
     lc.fingerprint()
     assert outcome("inkling") == ("ready",) and item("inkling").notes == ("config_binding_unverified",)
+
+
+def test_a_changed_adapter_scale_is_a_different_entity(host):
+    adapter, seen = host.file("a.adapter"), set()
+    base = list(host.command)
+    for scale in ("0.5", "1"):
+        host.launch_agent([*base, "--lora-scaled", f"{adapter}:{scale}"])
+        lc.fingerprint()
+        assert item("qwen").status == "ready"
+        seen.add(item("qwen").identity)
+    assert len(seen) == 2
+
+
+def test_the_order_of_registered_parts_does_not_make_another_entity(host):
+    shards = [host.file(f"m-0000{n}-of-00003.strata") for n in (1, 2, 3)]
+    aux = [{"role": role, "path": host.file(f"m.{role}"), "required": True} for role in ("ple", "vision")]
+    config = host.config("m-run.json", shards[0], *(part["path"] for part in aux))
+    host.register("first", shards, aux=aux, config=config)
+    host.register("second", [shards[0], shards[2], shards[1]], aux=aux[::-1], config=config)
+    lc.fingerprint()
+    plan = lc.plan(pick("first", "second"))
+    assert [row.key for row in plan.order] == ["qwen", "first"]
+    assert [row["reason"] for row in plan.excluded] == ["same_entity"]

@@ -441,15 +441,18 @@ def _parts(paths):
 
 
 def _shards(paths):
-    """分割した重みが全部そろっているか。名前はリンク先ではなく登録に書かれたもので見る。"""
+    """分割した重みが全部そろっているかを確かめ、番号の順に並べる添字を返す。
+
+    名前はリンク先ではなく登録に書かれたもので見る。登録の並びが違うだけの同じ構成を、同じ実体にするため。"""
     parts = _parts(paths)
     if not any(parts):
         parts = _parts([os.path.realpath(path) for path in paths])
     if not any(parts):
-        return
+        return range(len(paths))
     if (not all(parts) or len({(part[1], part[3], part[4]) for part in parts}) != 1
             or sorted(int(part[2]) for part in parts) != list(range(1, int(parts[0][3]) + 1))):
         raise _Unfit(MISSING, "shards_incomplete")
+    return sorted(range(len(paths)), key=lambda index: parts[index][2])
 
 
 def _siblings(value):
@@ -480,7 +483,8 @@ def _bind(item, store, *, engine, settings, used, files):
         raise _Unfit(RECHECK, "fingerprint_needed")
     values = {path: value for _role, path, value in rows}
     build = _build([(path, value) for role, path, value in rows if role == "engine"])
-    weights = _hash([[role, value] for role, _path, value in rows if role != "engine"])
+    weights = _hash([[value for role, _path, value in rows if role == "weights"],
+                     sorted([role, value] for role, _path, value in rows if role not in ("engine", "weights"))])
     config = _hash(_replaced(settings, {text: values[path] for text, path in used.items()}))
     item.update(engine_build=build, weights_identity=weights,
                 identity=_hash([item["launch"], build, config, weights]))
@@ -547,11 +551,13 @@ def _llama(settings, store):
                     value = option
                 found = 0
                 for part in value.split(","):
-                    path = os.path.join(folder, re.sub(r":-?[0-9.]+$", "", part) if adapter else part)
+                    name = re.sub(r":-?[0-9.]+$", "", part) if adapter else part
+                    path = os.path.join(folder, name)
                     if part and os.path.isfile(path):
                         files.append(("extra", _file(item, path, "extra_missing")))
                         found += 1
-                        used[part] = files[-1][1]
+                        if name == part:  # 倍率の付いた値は、倍率ごと識別に残す
+                            used[part] = files[-1][1]
                 if adapter and found != len(value.split(",")):
                     raise _Unfit(UNSUPPORTED, "launch_agent_unsupported")
             index += 1
@@ -591,7 +597,8 @@ def _strata(item, store, *, engine, config, weights, aux, default=False, adopt=F
     engine = _engine(item, engine)
     config = item["config"] = _file(item, config, "config_missing")
     paths = [_file(item, value, "weights_missing") for value in weights]
-    _shards(weights)
+    entry = paths[0]
+    paths = [paths[index] for index in _shards(weights)]
     files = [("weights", path) for path in paths]
     for role, value, required in aux:
         try:
@@ -613,13 +620,13 @@ def _strata(item, store, *, engine, config, weights, aux, default=False, adopt=F
                 raise _Unfit(MISSING, f"{role}_missing")
     files += [("extra", path) for path in extra]
     referenced = set(used.values())
-    if paths[0] not in referenced and (
+    if entry not in referenced and (
             referenced & declared or not default or any(path.lower().endswith(_MODEL_SUFFIX) for path in extra)):
         raise _Unfit(UNSUPPORTED, "config_weights_mismatch")
-    if paths[0] not in referenced:
+    if entry not in referenced:
         item.setdefault("notes", []).append("config_binding_unverified")
     item.setdefault("notes", []).extend(f"{role}_unreferenced" for role, path in files
-                                        if paths[0] in referenced and role != "weights" and path not in referenced)
+                                        if entry in referenced and role != "weights" and path not in referenced)
     _bind(item, store, engine=engine, settings=data, used=used, files=files)
     _space(files)
 
