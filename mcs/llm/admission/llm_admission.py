@@ -60,6 +60,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import fcntl
+import json
 import os
 import re
 import sqlite3
@@ -69,6 +70,8 @@ from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 from threading import RLock
+
+import safe_io
 
 CLASSES = ("RT", "BACKLOG")
 
@@ -223,21 +226,84 @@ def _connect(path: str) -> sqlite3.Connection:
     return conn
 
 
-def recorded_state(path: str) -> str | None:
+# Both files live in the fixed data directory, not beside the store: turning
+# admission off hides a custom store path, but never these.
+DIRECT_SEND_MARKER = "llm_direct_send.marker"     # mtime = last send without a permit
+ACTIVE_STORE_RECORD = "llm_admission_store.json"  # the store the opener last opened
+
+
+def _touch_marker(state_dir: str, stamp_ns: int, *, create_only: bool = False) -> None:
+    path = os.path.join(state_dir, DIRECT_SEND_MARKER)
+    flags = os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW
+    try:
+        fd = os.open(path, flags | os.O_EXCL if create_only else flags, 0o600)
+    except FileExistsError:
+        return
+    try:
+        os.utime(fd, ns=(stamp_ns, stamp_ns))
+    finally:
+        os.close(fd)
+
+
+def note_direct_send(state_dir: str) -> None:
+    """Record that a request without a permit is about to reach the backend."""
+    _touch_marker(state_dir, time.time_ns())
+
+
+def _direct_sent_at(state_dir: str) -> float | None:
+    """When a request last went out without a permit; None without a marker."""
+    try:
+        return os.stat(os.path.join(state_dir, DIRECT_SEND_MARKER)).st_mtime
+    except FileNotFoundError:
+        return None
+
+
+def claim_store(state_dir: str, path: str) -> None:
+    """Name ``path`` the one store whose open epoch may be continued."""
+    # The marker must exist from here on, so that a lost one is noticed.
+    _touch_marker(state_dir, 0, create_only=True)
+    safe_io.atomic_write(os.path.join(state_dir, ACTIVE_STORE_RECORD),
+                         lambda f: f.write(json.dumps(os.path.realpath(path))), 0o600)
+
+
+def _continuable(path: str, opened_at, state_dir: str | None) -> bool:
+    """False when requests this store never recorded may have been sent since it
+    opened: directly while admission was off, or through another store."""
+    if state_dir is None:
+        return True
+    try:
+        sent_at = _direct_sent_at(state_dir)
+        try:
+            with open(os.path.join(state_dir, ACTIVE_STORE_RECORD), encoding="utf-8") as f:
+                if json.load(f) != os.path.realpath(path) or sent_at is None:
+                    return False
+        except FileNotFoundError:
+            pass   # the opener has not opened any store yet
+    except (OSError, ValueError):
+        return False
+    return opened_at is not None and (sent_at is None or sent_at < opened_at)
+
+
+def recorded_state(path: str, state_dir: str | None = None) -> str | None:
     """The stored epoch state, read without joining or recovering the broker.
 
+    An open epoch that ``state_dir`` shows cannot be continued reads as closed.
     None when the store is absent, unreadable or holds no epoch yet."""
     try:
         conn = sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro",
                                uri=True, timeout=2)
         try:
-            row = conn.execute(
-                "SELECT state FROM admission_meta WHERE singleton=1").fetchone()
+            row = conn.execute("SELECT state,opened_at FROM admission_meta"
+                               " WHERE singleton=1").fetchone()
         finally:
             conn.close()
     except (OSError, ValueError, sqlite3.Error):
         return None
-    return row[0] if row else None
+    if row is None:
+        return None
+    if row[0] == "open" and not _continuable(path, row[1], state_dir):
+        return "closed"
+    return row[0]
 
 
 def _serialized(method):
@@ -254,9 +320,12 @@ class Broker:
     """The admission broker. Owns its own SQLite store so a ledger
     restore cannot resurrect retired permits into a live epoch."""
 
-    def __init__(self, path: str, routes: dict | None = None, slots: int = 2):
+    def __init__(self, path: str, routes: dict | None = None, slots: int = 2,
+                 state_dir: str | None = None):
         self._mutex = RLock()
         self.path = path
+        # Where sends outside this store are recorded; None skips that check.
+        self.state_dir = state_dir
         self.routes = dict(routes or DEFAULT_ROUTES)
         # T19: same-class concurrency is bounded by the measured slot
         # count — beyond it a permit defers ('class_full'), never
@@ -306,9 +375,14 @@ class Broker:
                 state TEXT NOT NULL,
                 rt_waiting INTEGER NOT NULL DEFAULT 0,
                 rotated_at REAL,
-                direct_until REAL)""")
-            if "direct_until" not in {r[1] for r in self.db.execute(
-                    "PRAGMA table_info(admission_meta)")}:
+                direct_until REAL,
+                opened_at REAL)""")
+            meta_cols = {r[1] for r in self.db.execute(
+                "PRAGMA table_info(admission_meta)")}
+            if "opened_at" not in meta_cols:
+                self.db.execute(
+                    "ALTER TABLE admission_meta ADD COLUMN opened_at REAL")
+            if "direct_until" not in meta_cols:
                 # An older store never recorded whether admission was off since.
                 self.db.execute(
                     "ALTER TABLE admission_meta ADD COLUMN direct_until REAL")
@@ -361,7 +435,7 @@ class Broker:
 
     def _meta(self) -> sqlite3.Row:
         return self.db.execute(
-            "SELECT epoch,state,rt_waiting FROM admission_meta "
+            "SELECT epoch,state,rt_waiting,opened_at FROM admission_meta "
             "WHERE singleton=1").fetchone()
 
     @contextmanager
@@ -382,22 +456,29 @@ class Broker:
             self.db.rollback()
             raise
 
-    def _rotate_epoch(self, epoch: int) -> None:
-        """Fence live permits and close the next epoch inside the caller's tx."""
+    def _rotate_epoch(self, epoch: int, *, untracked: bool = False) -> None:
+        """Fence live permits and close the next epoch inside the caller's tx.
+        ``untracked`` senders without a permit here get a full job budget."""
+        now = time.time()
         self.db.execute(
             "UPDATE permits SET state='fenced',"
             " outcome='epoch_fence' WHERE epoch=? AND state IN"
             f" {_LIVE_IN}", (epoch, *LIVE))
         self.db.execute(
             "UPDATE admission_meta SET epoch=?,"
-            " direct_until=CASE WHEN state='dirty' THEN ? ELSE direct_until END,"
+            " direct_until=COALESCE(?,direct_until),"
             " state='closed', rt_waiting=0, rotated_at=?"
-            " WHERE singleton=1", (epoch + 1, time.time() + LEASE_S, time.time()))
+            " WHERE singleton=1", (epoch + 1, now + LEASE_S if untracked else None, now))
 
     def _fence_unsafe_epoch(self) -> None:
-        """Close hidden owner-death work before dispatch or pruning in this tx."""
+        """Close hidden owner-death or unrecorded work before dispatch or
+        pruning in this tx."""
         row = self._meta()
         if row is None:
+            return
+        if row["state"] == "open" and not _continuable(
+                self.path, row["opened_at"], self.state_dir):
+            self._rotate_epoch(row["epoch"], untracked=True)
             return
         # Unsent provenance cannot contradict either persisted send marker.
         unsafe = self.db.execute(
@@ -427,8 +508,9 @@ class Broker:
                 "SELECT COUNT(*) FROM permits WHERE epoch=? AND state "
                 f"IN {_LIVE_IN}",
                 (row["epoch"], *LIVE)).fetchone()[0]
-            if live or row["state"] == "dirty":
-                self._rotate_epoch(row["epoch"])
+            dirty = row["state"] == "dirty"
+            if live or dirty:
+                self._rotate_epoch(row["epoch"], untracked=dirty)
 
     @_serialized
     def open_epoch(self, verify_empty) -> bool:
@@ -442,31 +524,17 @@ class Broker:
         """
         with self._write_tx():
             epoch = self._meta()["epoch"]
+        # A direct send during the verification is later than this.
+        opened_at = time.time()
         if not callable(verify_empty) or not verify_empty():
             return False
         with self._write_tx():
             if self._meta()["epoch"] != epoch:
                 return False
             self.db.execute(
-                "UPDATE admission_meta SET state='open'"
-                " WHERE singleton=1")
+                "UPDATE admission_meta SET state='open', opened_at=?"
+                " WHERE singleton=1", (opened_at,))
         return True
-
-    @_serialized
-    def suspend(self) -> None:
-        """Mark the epoch dirty while admission is off: direct sends then
-        reach the backend without a permit, so it cannot simply continue."""
-        with self._write_tx():
-            self.db.execute(
-                "UPDATE admission_meta SET state='dirty' WHERE singleton=1")
-
-    @_serialized
-    def resume(self) -> None:
-        """Replace a dirty epoch with a new closed one once admission is on."""
-        with self._write_tx():
-            meta = self._meta()
-            if meta["state"] == "dirty":
-                self._rotate_epoch(meta["epoch"])
 
     @_serialized
     def fenced_until(self) -> float | None:
@@ -475,8 +543,8 @@ class Broker:
 
         That is the closure itself once every fenced owner is gone. A fenced
         owner that may still run can post until its job budget ends (LEASE_S).
-        ``direct_until`` gives the same budget to unrecorded direct callers from
-        before admission was turned on."""
+        ``direct_until`` and the direct-send marker give the same budget to
+        callers that sent without a permit in this store."""
         epoch, closed_at, direct_until = self.db.execute(
             "SELECT epoch,rotated_at,direct_until FROM admission_meta"
             " WHERE singleton=1").fetchone()
@@ -491,8 +559,10 @@ class Broker:
         may_post = any(
             _pid_alive(pid) and not self._replaced(pid, started, probes, budget)
             for pid, started in owners)
+        sent_at = _direct_sent_at(self.state_dir) if self.state_dir else None
         return max(closed_at + LEASE_S if may_post else closed_at,
-                   direct_until if direct_until is not None else closed_at)
+                   direct_until if direct_until is not None else closed_at,
+                   sent_at + LEASE_S if sent_at is not None else closed_at)
 
     @_serialized
     def epoch(self) -> int:
@@ -500,7 +570,9 @@ class Broker:
 
     @_serialized
     def is_open(self) -> bool:
-        return self._meta()["state"] == "open"
+        row = self._meta()
+        return row["state"] == "open" and _continuable(
+            self.path, row["opened_at"], self.state_dir)
 
     # ---------- admission ----------
 

@@ -66,41 +66,23 @@ def _unproven(broker, endpoint: str) -> str | None:
     return None
 
 
-def _suspend() -> None:
-    """While admission is off, stop an existing epoch from being continued later."""
-    import local_llm
-    import mcs_util
-    path = os.environ.get("MCS_LLM_ADMISSION") or ""
-    if path in ("", "0", "1"):
-        path = os.path.join(mcs_util.HOME, "data", "llm_admission.db")
-    if llm_admission.recorded_state(path) in (None, "dirty"):
-        return
-    broker = llm_admission.Broker(path, slots=local_llm.SLOT_COUNT)
-    try:
-        broker.suspend()
-    finally:
-        broker.close()
-
-
 def run(cfg: dict) -> dict | None:
     """Reopen a closed epoch once the backend is proven empty.
 
-    Returns None while admission is off (an existing epoch is then marked as
-    not continuable), otherwise the epoch state and, unless
+    Returns None while admission is off, otherwise the epoch state and, unless
     it was already open, a fixed reason code."""
     import local_llm
     if not local_llm.admission_setting(cfg)[0]:
-        _suspend()
         return None
     path = local_llm._admission_db_path()
     if not path:
         return {"state": "unknown", "reason": "path_unset"}
-    if llm_admission.recorded_state(path) == "open":
+    state_dir = local_llm.admission_state_dir()
+    if llm_admission.recorded_state(path, state_dir) == "open":
         return {"state": "open"}
     endpoint, _model = local_llm.resolve(cfg)
-    broker = llm_admission.Broker(path, slots=local_llm.SLOT_COUNT)
+    broker = llm_admission.Broker(path, slots=local_llm.SLOT_COUNT, state_dir=state_dir)
     try:
-        broker.resume()
         if broker.is_open():
             return {"state": "open"}
         reason = None
@@ -108,6 +90,9 @@ def run(cfg: dict) -> dict | None:
         def verify_empty() -> bool:
             nonlocal reason
             reason = _unproven(broker, endpoint)
+            if reason is None:
+                # Before the epoch opens: a crash in between leaves every store closed.
+                llm_admission.claim_store(state_dir, path)
             return reason is None
 
         if broker.open_epoch(verify_empty):

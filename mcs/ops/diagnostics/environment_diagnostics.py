@@ -623,7 +623,8 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
     import llm_admission
     import local_llm
     if local_llm.admission_enabled():   # config local_llm.admission first, then the env
-        state = llm_admission.recorded_state(local_llm._admission_db_path())
+        state = llm_admission.recorded_state(local_llm._admission_db_path(),
+                                             local_llm.admission_state_dir())
         if state != "open":
             errors.append(ADMISSION_UNRECORDED if state is None else ADMISSION_CLOSED)
     return errors, warnings
