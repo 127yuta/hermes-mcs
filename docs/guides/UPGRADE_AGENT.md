@@ -185,7 +185,7 @@ release owner を使わない通常更新で、提供元別設定に未移行の
 | `config: …` / `new_config: …` | 現在 / 移行先の設定検証エラー。キーと理由を示し、承認後に `"$PY" "$REPO/mcs/ops/mcs_setup.py" init --set KEY=JSON` で直す（秘密値は扱わない） |
 | `update_in_progress_or_interrupted` | 前回の更新が途中。`"$PY" "$REPO/mcs/ops/mcs_update.py" status` を確認し、§7の移行先版の更新ツールで復旧してから再計画 |
 | `runtime_migration_pending`（復旧レポート） | Pythonや接続用ライブラリの移行が途中。定期の復旧ツールは環境・更新記録を保持して停止する。通常の復旧を繰り返さず、§7の移行先版の更新ツールを確認する |
-| `restore_consent_pending` | DB 復元の人承認待ち。[バックアップ・復元ガイド §8](BACKUP.md#consent) の損失報告・バックアップhashに束縛された復元承認手順をユーザーが行う |
+| `restore_consent_pending` | DB復元の承認待ち、または承認した人の登録の確認待ち。[バックアップ・復元ガイド §8](BACKUP.md#consent) に従い、未承認ならユーザーが損失報告とバックアップのハッシュを確かめて承認する。登録を確認できない場合は、設定と在宅台帳を読める状態に戻してから更新ツールの `recover` で再確認する |
 | `hermes_not_resolvable` / `standalone_interpreter_unavailable` | 実行基盤が無い。`./install.sh --preflight` の `対処:` を確認しユーザーと対処 |
 | `insufficient_disk` | DBの2倍に、64MiBと設定された空き容量下限の大きい方を加えた空きが必要。下限の既定値は512MiB。原本と必要なバックアップを保護して容量を確保 |
 | `reinstall_model_budget_unverified` | `MCS_LOCAL_MODEL` に install.sh が受け付けないモデル名が指定されているため、再導入で必要な空き容量を見積もれない。指定を auto・qwen3.5-9b・qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b-iq3xxs・qwen4-35b-a3b-iq4xs・qwen4-35b-a3b-q4kxl・qwen4-35b-a3b-q6k・qwen4-35b-a3b-q8kxl・qwen3.5-122b-a10b・qwen3.5-397b-a17b のどれかに直してから再計画する |
