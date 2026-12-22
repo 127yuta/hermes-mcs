@@ -1,5 +1,6 @@
 """職員1人の当日の訪問を、端末内の道路または手入力の移動時間だけで試算する。"""
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import date
 import threading
 import time
@@ -16,10 +17,22 @@ import homecare_visit_map as visit_map
 from homecare_route import MAX_STOPS, WINDOW_SECONDS, _clock, _seconds
 from mcs_util import positive
 
-_CALCULATIONS = threading.BoundedSemaphore(2)
+_CALCULATIONS = threading.BoundedSemaphore(1)
+_WAIT_SECONDS = 5
 _FIELDS = {"mode", "order", "version", "travel_minutes", "depart_time", "return_by", "break_start", "break_end",
            "lunch_return", "hold", "map_version"}
 _LOCATION_REASONS = {"missing_address", "missing", "stale", "unconnected"}
+
+
+@contextmanager
+def calculating():
+    """One calculation at a time: threads only slow each other past the deadline, which starts after this wait."""
+    if not _CALCULATIONS.acquire(timeout=_WAIT_SECONDS):
+        raise ValueError("route_failed")
+    try:
+        yield
+    finally:
+        _CALCULATIONS.release()
 
 
 def _timing(text, fallback):
@@ -95,18 +108,28 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
         raise ValueError("too_many_stops")
     # Exclusion from a route does not cancel a booking, including a visit with no confirmed point.
     selected = {r["visit_id"] for group in groups.values() for r, _ in group}
+    companions = schedule.stop_companions(db, registry, staff_id, day, groups, selected=selected,
+                                          tolerance=WINDOW_SECONDS // 60,
+                                          since=draft["cutoff"] // 60 if draft else 0)
     busy.extend((a * 60, b * 60) for a, b in schedule.booked_minutes(
-        db, staff_id, day, excluding=selected, include_done=True))
+        db, staff_id, day, excluding=selected | companions.keys(), include_done=True))
+    shared_seconds, guessed = defaultdict(int), set()
+    for key, minutes, estimated in companions.values():
+        shared_seconds[key] += minutes * 60
+        if estimated:
+            guessed.add(key)
     jobs = []
-    for group in groups.values():
+    for key, group in groups.items():
         first, item = group[0]
         ids = [r["visit_id"] for r, _ in group]
         if any(i["key"] != item["key"] or r["start_time"] != first["start_time"] for r, i in group):
             raise ValueError("route_failed")
         lower, upper = 0, 86400
         confirmed = any(r["time_confirmed"] for r, _ in group)
+        # Moving a shared stop would leave its other bookings behind at the original time.
         locked = bool(first["start_time"] and (confirmed or draft and (
-            not draft["flexible"] or first["round_id"] or len(group) > 1 or ids[0] < 0 or first["kind"] == draft["joint"])))
+            not draft["flexible"] or first["round_id"] or len(group) > 1 or key in shared_seconds
+            or ids[0] < 0 or first["kind"] == draft["joint"])))
         if first["start_time"] and (not draft or locked):
             booked = _seconds(first["start_time"])
             tolerance = 0 if locked else WINDOW_SECONDS
@@ -132,7 +155,8 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
                      "patient_name": item["name"] if shared else first["patient_name"],
                      "start_time": first["start_time"], "time_confirmed": confirmed, "lower": lower, "upper": upper,
                      "kinds": list(dict.fromkeys(r["kind"] for r, _ in group)),
-                     "service_seconds": service, "estimated": any(r["planned_minutes"] is None for r, _ in group),
+                     "service_seconds": service + shared_seconds[key],
+                     "estimated": key in guessed or any(r["planned_minutes"] is None for r, _ in group),
                      "walk_seconds": item["walk_minutes"] * 60, "position": item["position"]})
         if draft:
             jobs[-1].update(locked=locked, urgent=draft["urgent"] in ids, new=ids[0] < 0,
@@ -262,7 +286,7 @@ def _calculate(data, settings, controls, deadline):
     if mode == "roads" and jobs:
         if not region or not region.segments or not base:
             raise ValueError("route_unavailable")
-        matrix = roads.Matrix(region, points, deadline=deadline)
+        matrix = roads.Matrix(region, points, deadline=deadline, start=start_point)
         if matrix.snaps[base] is None or matrix.snaps[start_point] is None or not matrix.cost(start_point, base):
             raise ValueError("route_unavailable")
         for job in jobs[:]:
@@ -468,9 +492,7 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations, *
 
 def plan(db, registry, settings, day, *, actor, staff_id, patient_scope, allowed, options):
     """Compute outside the ledger transaction. Revalidate the input in the audit transaction before answering."""
-    if not _CALCULATIONS.acquire(blocking=False):
-        raise ValueError("route_failed")
-    try:
+    with calculating():
         deadline = time.monotonic() + 5
         with store.read_snapshot(db):
             data = _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowed)
@@ -483,5 +505,3 @@ def plan(db, registry, settings, day, *, actor, staff_id, patient_scope, allowed
             store.audit(db, actor, "route.plan", staff_id, None,
                         {"date": day, "visits": data["total"], "placed": result["placed"], "mode": controls["mode"]})
         return result
-    finally:
-        _CALCULATIONS.release()

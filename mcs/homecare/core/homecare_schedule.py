@@ -229,7 +229,7 @@ def timed_stops(rows):
 def _timed_bookings(db, staff_id, day, *, include_done=False, at=None):
     """Read staff bookings without patient names for the calendar, routing and conflict checks."""
     rows = db.execute(
-        "SELECT v.visit_id,v.start_time,v.planned_minutes,v.round_id,r.facility_id,"
+        "SELECT v.visit_id,v.kind,v.start_time,v.planned_minutes,v.round_id,r.facility_id,"
         "v.actual_start_time,v.actual_end_time,v.actual_end_next_day FROM visits v "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT +
         " WHERE v.staff_id=? AND v.visit_date=? AND ((v.status='planned' AND v.start_time IS NOT NULL)"
@@ -256,6 +256,36 @@ def _stop_duration(db, visit):
                          and stop_key(row, row["facility_id"]) == key)
 
 
+def _actual_span(row):
+    start = _minutes_of(row["actual_start_time"])
+    end = _minutes_of(row["actual_end_time"]) if row["actual_end_time"] else start + duration(row)
+    return start, 1440 if row["actual_end_next_day"] else end
+
+
+def stop_companions(db, registry, staff_id, day, stops, *, selected, tolerance, since=0):
+    """Bookings outside the selection sharing a selected timed stop: {visit_id: (stop key, minutes, estimated)}.
+
+    They lengthen that stop instead of blocking its start. Completed work belongs to it only when it began
+    within ``tolerance`` minutes of the booking and ends after ``since``, the minute a draft starts from.
+    Work past midnight or at another destination stays separate."""
+    companions = {}
+    for row in _timed_bookings(db, staff_id, day, include_done=True):
+        key = stop_key(row, row["facility_id"])
+        if (not row["start_time"] or row["visit_id"] in selected or key not in stops
+                or row["kind"] in registry.manual_destinations):
+            continue
+        minutes = duration(row)
+        estimated = row["planned_minutes"] is None and not row["actual_end_time"]
+        if row["actual_start_time"]:
+            start, end = _actual_span(row)
+            if (row["actual_end_next_day"] or end <= since
+                    or abs(start - _minutes_of(row["start_time"])) > tolerance):
+                continue
+            minutes = end - start
+        companions[row["visit_id"]] = key, minutes, estimated
+    return companions
+
+
 def booked_minutes(db, staff_id, day, *, excluding=(), include_done=False):
     """Return occupied times only, even for staff bookings outside the current patient's scope."""
     booked, actual = [], []
@@ -263,9 +293,7 @@ def booked_minutes(db, staff_id, day, *, excluding=(), include_done=False):
         if row["visit_id"] in excluding:
             continue
         if row["actual_start_time"]:
-            start = _minutes_of(row["actual_start_time"])
-            end = _minutes_of(row["actual_end_time"]) if row["actual_end_time"] else start + duration(row)
-            actual.append((start, 1440 if row["actual_end_next_day"] else end))
+            actual.append(_actual_span(row))
         else:
             booked.append(row)
     if include_done:
