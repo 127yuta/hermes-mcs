@@ -1686,6 +1686,9 @@ def _refuse_unfinished_return(ledger=None):
     """Exit while an interrupted rollback has the older home-care copy in place (``ledger`` None: the resident's)."""
     import update_homecare
     if update_homecare.return_unfinished(ledger):       # launchd asks the resident again until recovery is done
+        if update_homecare.journal_unreadable():
+            sys.exit("更新記録（data/update_state.json）を読めず、在宅の記録を戻す処理が終わったか確かめられないため、"
+                     "ケアボードを起動していません。自動では復旧しません。data/ の中は変えずに、管理担当者に確認してください。")
         sys.exit("元の版へ戻す処理が途中で止まっているため、ケアボードを起動していません。"
                  "自動の復旧が終わると、常駐のケアボードは起動します。端末で開いたものは、もう一度起動してください。")
 
