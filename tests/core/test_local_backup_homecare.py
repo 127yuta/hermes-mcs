@@ -744,9 +744,18 @@ def test_restore_rejects_same_size_damage_and_link(world, monkeypatch):
     (store / linked).unlink()
     (store / linked).symlink_to(live / linked)
     target = parent / "restored"
-    result = mcs_local_backup.restore("homecare-20261101.db", destination=str(target))
+    with monkeypatch.context() as gone:         # the live store no longer holds them either
+        gone.setattr(local_backup, "HOMECARE_FILES_DIR", str(parent / "no-live-files"))
+        result = mcs_local_backup.restore("homecare-20261101.db", destination=str(target))
     assert result["files_restored"] == 1 and result["files_missing"] == 2
     assert list((target / "homecare_files").iterdir()) == [target / "homecare_files" / good]
+    # the live store fills in what the backup store cannot prove, and is itself proven the same way
+    (live / linked).write_bytes(b"bad")
+    target = parent / "restored-with-live"
+    result = mcs_local_backup.restore("homecare-20261101.db", destination=str(target))
+    assert result["files_restored"] == 2 and result["files_missing"] == 1
+    assert {path.name: path.read_bytes() for path in (target / "homecare_files").iterdir()} == {
+        damaged: b"one", good: b"three"}
 
 
 def test_damaged_source_is_reported_and_retried(world, monkeypatch):
