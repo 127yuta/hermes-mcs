@@ -730,9 +730,11 @@ _WRITE_ROW_REFS = {
     "supply.clear": (("id", "pharmacy_supply_adjustments", "adjustment_id", False),),
     "episode.create": (("visit_id", "visits", "visit_id", True),),
     "episode.update": (("id", "pharmacy_visit_episodes", "episode_id", False),),
+    "episode.transition": (("episode_id", "pharmacy_visit_episodes", "episode_id", False),),
     "work_item.create": (("episode_id", "pharmacy_visit_episodes", "episode_id", True),),
     "work_item.update": (("id", "pharmacy_work_items", "work_item_id", False),),
     "work_item.assign": (("id", "pharmacy_work_items", "work_item_id", False),),
+    "work_item.transition": (("id", "pharmacy_work_items", "work_item_id", False),),
 }
 
 # Writes that rewrite rows across the whole office whatever patient they started from: a source merge
@@ -774,6 +776,13 @@ def _write_episode_update(db, body, op, ctx):
                                               expected_version=body.get("expected_version"), actor=ctx.actor)}
 
 
+def _write_episode_transition(db, body, op, ctx):
+    _check_episode_body(body, "episode_id", "expected_version", "to_phase", "reason")
+    return {"record": episodes.transition_episode(db, ctx.registry, _id(body.get("episode_id")), body.get("to_phase"),
+                                                  reason=body.get("reason"),
+                                                  expected_version=body.get("expected_version"), actor=ctx.actor)}
+
+
 def _write_work_item_create(db, body, op, ctx):
     _check_episode_body(body, "values")
     return {"record": episodes.create_work_item(db, body.get("values"), actor=ctx.actor)}
@@ -789,6 +798,13 @@ def _write_work_item_assign(db, body, op, ctx):
     _check_episode_body(body, "id", "expected_version", "staff_id")
     return {"record": episodes.assign_work_item(db, _id(body.get("id")), body.get("staff_id"),
                                                 expected_version=body.get("expected_version"), actor=ctx.actor)}
+
+
+def _write_work_item_transition(db, body, op, ctx):
+    _check_episode_body(body, "id", "expected_version", "to_status", "reason")
+    return {"record": episodes.transition_work_item(db, ctx.registry, _id(body.get("id")), body.get("to_status"),
+                                                    reason=body.get("reason"),
+                                                    expected_version=body.get("expected_version"), actor=ctx.actor)}
 
 
 # ---- write op handlers: one function per op, gathered in WRITES below (#933) ----
@@ -1291,9 +1307,12 @@ WRITES = {
     "usage-preset.import": homecare_registry.write(_write_usage_preset_import, level="nonclinical_write"),
     "episode.create": homecare_registry.write(_write_episode_create, level="nonclinical_write"),
     "episode.update": homecare_registry.write(_write_episode_update, level="nonclinical_write"),
+    # Finishing the visit, and completing an audit, a drug history or a report, ask for clinical_confirm themselves.
+    "episode.transition": homecare_registry.write(_write_episode_transition, level="nonclinical_write"),
     "work_item.create": homecare_registry.write(_write_work_item_create, level="nonclinical_write"),
     "work_item.update": homecare_registry.write(_write_work_item_update, level="nonclinical_write"),
     "work_item.assign": homecare_registry.write(_write_work_item_assign, level="nonclinical_write"),
+    "work_item.transition": homecare_registry.write(_write_work_item_transition, level="nonclinical_write"),
 }
 
 
