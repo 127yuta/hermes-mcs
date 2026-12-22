@@ -567,6 +567,8 @@ def test_a_targetless_refusal_takes_precedence_over_an_unreadable_model(runtime,
     receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
     assert (receipt["outcome"], receipt["error"]) == ("rejected", "patient_out_of_scope"), receipt
     assert _rows(led) == before
+
+
 def test_a_real_empty_marker_refuses_the_recheck_through_the_real_resolution(runtime, monkeypatch, tmp_path):
     """Not a stubbed ``resolve``: the real ``selected_model`` reads a real empty marker file and the
     recheck answers ``model_unreadable`` with a stored receipt instead of raising."""
@@ -593,13 +595,27 @@ def test_a_failure_of_a_source_nobody_reads_never_reads_the_active_model(runtime
     _hold_scan(runtime, monkeypatch)
     row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 "
                          "ORDER BY artifact_id DESC LIMIT 1", (state.SCAN,)).fetchone()
-    meta = {**json.loads(row[1]), "source_key": "synthetic-gone-source"}
+    meta = {**json.loads(row[1]), "source_key": "karte:999999"}   # well-formed, but no such source
     with led.db:
         led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
     calls = _broken_resolve(monkeypatch, Refused("empty model marker"))
     before = _rows(led)
     found = recheck.preview(led.db, 1, cfg=CFG, now=time.time())
-    assert found["refusal"] == "nothing_to_release" and calls == []
+    assert found["refusal"] == "nothing_to_release" and found["unreadable_rows"] == 0 and calls == []
     receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
     assert (receipt["outcome"], receipt["error"]) == ("rejected", "nothing_to_release"), receipt
     assert _rows(led) == before
+def test_a_row_holding_nothing_never_reaches_the_source_lookup(runtime, monkeypatch):
+    """Rows with nothing to release are excluded before the original-source check, as the status
+    aggregator does it: even a malformed source key is not counted as unreadable, and the preview
+    does not pay the lookup for them."""
+    led, _, _ = runtime
+    seed(led)
+    _prepare_summary(runtime)   # scans complete: nothing held, nothing failed
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 "
+                         "ORDER BY artifact_id DESC LIMIT 1", (state.SCAN,)).fetchone()
+    meta = {**json.loads(row[1]), "source_key": "synthetic-malformed-key"}
+    with led.db:
+        led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
+    found = recheck.preview(led.db, 1, cfg=CFG, now=time.time())
+    assert found["refusal"] == "nothing_to_release" and found["unreadable_rows"] == 0, found

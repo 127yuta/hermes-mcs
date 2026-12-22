@@ -128,6 +128,14 @@ def _targets(db, pid, resolve):
         if doc is None or meta is None:
             unreadable += 1
             continue
+        # model-free narrowing first, as ``patient_context_status`` does it: rows holding nothing
+        # never reach the source lookup, and a failure already due for the worker's retry is excluded
+        # without the marker. Only a current-signal failure or a quality wait can remain.
+        if doc.get("failure"):
+            if readiness._retry_signal_changed(doc):
+                continue
+        elif not _category(doc, resolve):
+            continue
         key = meta.get("source_key", mid)
         try:
             live = type(key) in (int, str) and patient_context_status._source_current(
@@ -135,8 +143,8 @@ def _targets(db, pid, resolve):
         except (ValueError, TypeError, KeyError):
             unreadable += 1
             continue
-        # liveness first: a row nobody reads any more is skipped without the model comparison,
-        # so a stale failure cannot make an unrelated recheck read the marker
+        # liveness before the comparison: a row nobody reads any more is skipped without reading
+        # the marker, so a stale failure cannot make an unrelated recheck depend on it
         if live and _category(doc, resolve):
             found.append(("scan", artifact_id, content, doc, meta))
     return found, unreadable
