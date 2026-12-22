@@ -288,3 +288,28 @@ def test_exception_and_hospital_cancellation_are_not_pending(db, world, monkeypa
     for day in (first, excluded):
         result = homecare_checks.run(db, REGISTRY, day, day)
         assert any(f["rule"] == "no_visits_in_period" for f in result["findings"])
+
+
+def test_errands_do_not_stand_in_for_a_planned_visit_but_still_occupy_the_staff(db, world, monkeypatch):
+    actor, errand_only = world
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2027-01-01")
+    errand_series, visited = (homecare_records.create(db, "patient", {"name": name, "phone": "0"}, actor=actor,
+                                                      registry=REGISTRY)["patient_id"] for name in ("合成 乙", "合成 丙"))
+    day = "2027-01-04"
+    errand = homecare_visits.create(db, REGISTRY, {
+        "patient_id": errand_only, "staff_id": actor, "kind": "pharmacy.task.collection", "visit_date": day,
+        "start_time": "10:00", "status": "planned"}, actor=actor)
+    visit = _visit(db, actor, visited, day, "10:15")
+    homecare_series.create(db, REGISTRY, {"patient_id": errand_series, "kind": "pharmacy.task.collection", "staff_id": actor,
+                                          "rule": "weekly", "weekday": 0, "start_date": day}, actor=actor)
+
+    def missing(start, end):
+        findings = homecare_checks.run(db, REGISTRY, start, end)["findings"]
+        return findings, {f["detail"]["patient_id"] for f in findings if f["rule"] == "no_visits_in_period"}
+
+    findings, patients = missing(day, day)
+    assert patients == {errand_only, errand_series}
+    overlap = next(f for f in findings if f["rule"] == "staff_time_overlap")
+    assert {errand["visit_id"], visit["visit_id"]} <= set(overlap["visits"])
+    # Beyond the generated appointments only the series itself remains, and it is an errand too.
+    assert errand_series in missing("2032-02-02", "2032-02-02")[1]

@@ -16,6 +16,7 @@ import homecare_records as records
 import homecare_series as series
 import homecare_schedule as schedule
 import homecare_store
+import homecare_visits
 
 _RULE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _TARGET = re.compile(r"[a-z][a-z_-]{0,31}(:[A-Za-z0-9_.-]{1,32}){1,3}")
@@ -123,14 +124,16 @@ def _visit_findings(db, row, findings):
 def _without_plans(db, start, end, visits, findings, patient_ids):
     # Do not suggest a missing visit if an active series already covers this exact period.
     horizon = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days
-    have_visit = {row["patient_id"] for row in visits}
+    # An errand such as a collection is not a planned visit, whether booked once or as a series.
+    have_visit = {row["patient_id"] for row in visits if not homecare_visits.is_errand(row["kind"])}
     for patient in db.execute("SELECT patient_id,name,version FROM patients WHERE status='active' ORDER BY patient_id"):
         pid = patient["patient_id"]
         if pid in have_visit or patient_ids is not None and pid not in patient_ids:
             continue
         blocked = []
         for row in series.of_patient(db, pid):
-            if row.get("stopped_at") or row["start_date"] > end or row["end_date"] and row["end_date"] < start:
+            if homecare_visits.is_errand(row["kind"]) or row.get("stopped_at") \
+                    or row["start_date"] > end or row["end_date"] and row["end_date"] < start:
                 continue
             days = series.pending_dates(db, row, start, horizon_days=horizon, series_id=row["series_id"])
             pending = [day for day in days if day <= end]

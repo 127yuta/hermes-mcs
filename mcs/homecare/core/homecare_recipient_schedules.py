@@ -54,6 +54,7 @@ def _rows_for_patient(db, registry, patient_id, year_month):
     return rows
 
 
+# Facilities and other organizations see care visits only: collections, claim corrections and other errands are internal.
 def _rows_for_facility(db, registry, facility_id, year_month, *, patients=None):
     start, end = records.month_bounds(year_month)
     rows = []
@@ -61,7 +62,7 @@ def _rows_for_facility(db, registry, facility_id, year_month, *, patients=None):
     # 訪問の日にその施設に入居している入居者だけ（#562 の入居の読取り）。他の施設の入居者は載らない。
     for row in db.execute(
             "SELECT DISTINCT v.visit_id,v.visit_date,v.start_time,v.kind,v.status,p.name AS resident_name,p.patient_id "
-            "FROM visits v JOIN patients p USING(patient_id) "
+            f"FROM {visits.CARE_VISITS} v JOIN patients p USING(patient_id) "
             "JOIN patient_residencies r ON r.patient_id=v.patient_id AND r.facility_id=? "
             f"AND {RESIDENT_ON_VISIT} "
             "WHERE v.visit_date>=? AND v.visit_date<=?" + clause + " "
@@ -87,7 +88,7 @@ def _rows_for_organization(db, registry, organization_id, year_month, *, patient
     clause, scope_values = links.patients_clause(patients, "v.patient_id")
     for row in db.execute(
             "SELECT v.visit_id,v.visit_date,v.start_time,v.kind,v.status,p.name AS patient_name "
-            "FROM visits v JOIN patients p USING(patient_id) "
+            f"FROM {visits.CARE_VISITS} v JOIN patients p USING(patient_id) "
             "WHERE v.visit_date>=? AND v.visit_date<=? AND EXISTS ("
             "SELECT 1 FROM patient_organizations l JOIN organizations o USING(organization_id) "
             "WHERE l.patient_id=v.patient_id AND l.organization_id=? AND o.active=1 AND l.ended_on IS NULL "
