@@ -9,6 +9,7 @@
   ],
   "refs": [
     "mcs/homecare/homecare_backup_tables.py",
+    "mcs/homecare/core/homecare_store.py",
     "mcs/core/local_backup.py",
     "mcs/ops/backup/backup_evidence.py"
   ]

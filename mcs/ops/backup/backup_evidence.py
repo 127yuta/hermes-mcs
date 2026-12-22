@@ -22,6 +22,7 @@ import stat
 import time
 from typing import TypedDict
 
+import homecare_backup_tables
 from ledger import SCHEMA_VERSION, valid_mcs_db
 import local_backup
 from ledger_static_contract import static_contract_ok
@@ -53,7 +54,8 @@ class HomecareInventory(TypedDict):
     counts: dict[str, int | None]
 
 
-HOMECARE_COUNT_TABLES = tuple(local_backup.HOMECARE_TABLE_MIGRATIONS)
+# A null count is valid only before the migration that introduced the table.
+HOMECARE_COUNT_TABLES = tuple(homecare_backup_tables.TABLES)
 # The tables every saved inventory holds. A table declared later, by any module, is an addition
 # that older inventories may omit, so this set never grows.
 _HOMECARE_FIRST_TABLES = frozenset({

@@ -26,7 +26,6 @@ from pathlib import Path
 from time import monotonic
 
 from backup_names import BACKUP_CLASSES, backup_class
-import homecare_backup_tables
 import homecare_content
 from homecare_store import default_path as homecare_default_path, verified_backup_versions
 from ledger import valid_mcs_db
@@ -141,11 +140,6 @@ def _valid(path: str, deadline: float | None) -> bool:
     return valid_mcs_db(path, deadline=deadline)
 
 
-# A null count is valid only before the migration that introduced the table.
-# Each home-care module declares its own tables; the list never depends on the tables found in a supplied file.
-HOMECARE_TABLE_MIGRATIONS = homecare_backup_tables.TABLES
-
-
 # File references are part of the ledger schema, not an additional manifest count.
 PATIENT_FILES_VERSION = 20
 
@@ -158,9 +152,6 @@ def homecare_migrations(db: sqlite3.Connection) -> dict[str, int] | None:
     versions = verified_backup_versions(db)
     if versions is None:
         return None
-    for table, (module, introduced) in HOMECARE_TABLE_MIGRATIONS.items():
-        if (table in tables) != (versions.get(module, 0) >= introduced):
-            return None
     if ("patient_files" in tables) != (versions["core"] >= PATIENT_FILES_VERSION):
         return None
     if "patient_files" in tables:

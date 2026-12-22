@@ -7,7 +7,7 @@ migration of that owner that introduced it); a new occupation module adds its li
 Every shipped module counts, enabled or not, because a backup may hold a module that is switched off now.
 The list comes from the shipped code only, never from the file under inspection. This reads the table
 declarations directly instead of ``homecare_catalog``, whose modules bring in every screen and API: the
-updater and the health check load this through ``local_backup``.
+updater and the health check load this through ``backup_evidence``.
 """
 from __future__ import annotations
 

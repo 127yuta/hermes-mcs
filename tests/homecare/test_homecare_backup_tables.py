@@ -1,6 +1,7 @@
 """The backup inventory's table list is declared by each module and composed without changing the saved format."""
 from __future__ import annotations
 
+import contextlib
 import re
 
 import pytest
@@ -10,7 +11,6 @@ import homecare_backup_tables
 import homecare_catalog
 import homecare_store
 import homecare_tables
-import local_backup
 import pharmacy_tables
 from homecare_modules import CORE
 from homecare_schema_contract import META_TABLES
@@ -20,7 +20,7 @@ MODULES = {module.name: module for module in (CORE, *homecare_catalog.AVAILABLE.
 
 def test_every_shipped_module_takes_part():
     assert list(homecare_backup_tables.DECLARED) == list(MODULES)
-    assert local_backup.HOMECARE_TABLE_MIGRATIONS is homecare_backup_tables.TABLES
+    assert backup_evidence.HOMECARE_COUNT_TABLES == tuple(homecare_backup_tables.TABLES)
 
 
 @pytest.mark.parametrize("table", homecare_backup_tables.TABLES)
@@ -41,6 +41,15 @@ def test_every_table_is_either_counted_or_named_as_uncounted(owner):
     counted = set(owner.BACKUP_TABLES) - META_TABLES
     assert not counted & owner.BACKUP_UNCOUNTED
     assert counted | owner.BACKUP_UNCOUNTED == set(owner.TABLES)
+
+
+@pytest.mark.parametrize("table", ["patient_absences", "pharmacy_usage_presets"])
+def test_a_backup_without_a_table_its_migrations_created_is_refused(tmp_path, table):
+    with contextlib.closing(homecare_store.connect(tmp_path / "homecare.db", tuple(MODULES.values()))) as db:
+        assert set(homecare_store.verified_backup_versions(db)) == set(MODULES)
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.execute(f"DROP TABLE {table}")
+        assert homecare_store.verified_backup_versions(db) is None
 
 
 def test_a_table_declared_twice_is_refused():
