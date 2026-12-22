@@ -105,7 +105,7 @@ TYPESAFE_API_KEY・LINE WORKS の Client Secret / Bot Secret / Private Key**。
   `semantic.judge=local` を明示すると、同じ設問形の確認をローカルLLMで行いTypeSafeへは送りません（実モデルでの同等性は未確認の opt-in）。新規導入では施設の確認記録（Phase 7 の
   7-2）を済ませるまで、キーがあっても Jev・Anthropic・OpenAI へは送信しません。
 
-OpenAI・Anthropicへの新規クラウド送信は、患者コンテキストの作成・更新と同じコンテキストの品質修復、およびownerが開いた`semantic_backlog` window内の意味解析backlog送信に限ります。意味解析ではrealtime laneと、対象threadのいずれかのmemberが新着・通知・編集から10分以内のものはcloudへ送らず、facts抽出は専用backlog worker、summary生成はwindow内のbacklog処理が送ります。添付OCRへの新規送信は行わず、過去の課金済み回答と送信結果不明の回復・保留は維持します。保存前に対象・モデル・予算と送る情報を確認します。AnthropicとOpenAIを合わせた費用上限の既定値は1日40ドル・1か月360ドルです。
+患者コンテキストの作成・更新、投稿の抽出、意味解析は、外部AIを使わない設定でもこのMacのローカルLLMで動きます。OpenAI・Anthropicへ新規に送る対象は、患者コンテキストの作成・更新、同じコンテキストの品質修復、保存済み投稿の再抽出、意味解析の未処理分です。後の2つは費用上限がある間は既定で送り、`cloud_llm.reextract_backlog_until`・`cloud_llm.semantic_backlog_until` に終了日時か `null`（送信しない）を指定すると止められます。`semantic.judge=local` の間は意味解析の未処理分を送りません。意味解析ではrealtime laneと、対象threadのいずれかのmemberが新着・通知・編集から10分以内のものはcloudへ送らず、facts抽出は専用backlog worker、summary生成はwindow内のbacklog処理が送ります。添付OCRへの新規送信は行わず、過去の課金済み回答と送信結果不明の回復・保留は維持します。保存前に対象・モデル・予算と送る情報を確認します。AnthropicとOpenAIを合わせた費用上限の既定値は1日40ドル・1か月360ドルです。
 
 質問を省略する既存の `--yes`・`--set` は引き続き使用できます。
 コマンド名、オプション名、設定キー、機械処理用JSONの形式は変更していません。
