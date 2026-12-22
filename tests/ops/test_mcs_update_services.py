@@ -48,6 +48,43 @@ def test_standalone_quiesce_fails_closed_on_missing_host(updater, monkeypatch):
         updater.quiesce()
 
 
+def _drain_world(monkeypatch, status_at):
+    """A fake clock and the host status it shows at each moment."""
+    clock = [0.0]
+    monkeypatch.setattr(update_services.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(update_services.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 1)))
+    monkeypatch.setattr(update_services, "_standalone_status", lambda: status_at(clock[0]))
+    return clock
+
+
+def _host(*jobs, updating=True):
+    return {"update_in_progress": updating, "children": {job: {"pid": 1, "kind": "core"} for job in jobs}}
+
+
+def test_standalone_drain_waits_for_a_running_attachment_job(monkeypatch, capsys):
+    from mcs_standalone import runtime
+    assert update_services.STANDALONE_DRAIN_S == runtime.DRAIN_CAP_S
+    clock = _drain_world(monkeypatch, lambda now: _host("mcs_ocr", "update") if now < 300 else _host("update"))
+    assert update_services._quiesce_for_mode("standalone") == ["extract-0", "extract-2", "extract-night"]
+    assert 300 <= clock[0] < 310
+    assert capsys.readouterr().out.count("mcs_ocr") == 1
+
+
+def test_standalone_drain_is_bounded_and_names_the_job_that_stays(monkeypatch):
+    clock = _drain_world(monkeypatch, lambda now: _host("mcs_ocr"))
+    with pytest.raises(update_services.UpdateError, match="standalone_drain_timeout: mcs_ocr"):
+        update_services._quiesce_for_mode("standalone")
+    assert 600 <= clock[0] < 610
+
+
+@pytest.mark.parametrize("later", [None, _host("mcs_ocr", updating=False)])
+def test_standalone_drain_fails_soon_after_the_host_stops_confirming(monkeypatch, later):
+    clock = _drain_world(monkeypatch, lambda now: _host("mcs_ocr") if now < 100 else later)
+    with pytest.raises(update_services.UpdateError, match="standalone_quiesce_unverifiable"):
+        update_services._quiesce_for_mode("standalone")
+    assert 100 < clock[0] < 130
+
+
 @pytest.mark.parametrize("outcomes,late,problems,boots,loads", [
     ([5, 0], False, [], 2, True),
     ([5, 5, 5], True, [], 3, True),

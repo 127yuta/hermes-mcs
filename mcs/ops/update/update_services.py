@@ -101,6 +101,12 @@ def _stray_drainer_pids() -> list[int] | None:
             if p.isdigit() and int(p) != os.getpid()]
 
 
+# How long the standalone host may take to confirm the update marker, and how long its
+# running jobs may then take to end (the restart drain, mcs_standalone.runtime.DRAIN_CAP_S).
+STANDALONE_ACK_S = 20
+STANDALONE_DRAIN_S = 600
+
+
 def _standalone_status():
     """Fresh private heartbeat plus a live host PID; stale files prove nothing."""
     try:
@@ -137,19 +143,39 @@ def quiesce() -> list[str]:
     return _quiesce_for_mode(mode)
 
 
+def _drain_standalone() -> list[str]:
+    """Wait for the host's jobs to end; it starts none and stops the drainers under the marker.
+
+    A core job in flight (an attachment page can take minutes) finishes its item and
+    leaves by itself, so it gets the drain a host restart gives it. A host that does
+    not confirm the marker, or stops confirming it, fails within STANDALONE_ACK_S."""
+    start = time.monotonic()
+    confirm_by, told = start + STANDALONE_ACK_S, False
+    while True:
+        status = _standalone_status()
+        now = time.monotonic()
+        if status is not None and status.get("update_in_progress") is True:
+            running = sorted(job for job in status["children"] if job != "update")
+            if not running:
+                return ["extract-0", "extract-2", "extract-night"]
+            if now >= start + STANDALONE_DRAIN_S:
+                raise UpdateError("standalone_drain_timeout: " + ",".join(running))
+            confirm_by = now + STANDALONE_ACK_S
+            if not told and now >= start + STANDALONE_ACK_S:
+                told = True
+                with suppress(OSError, ValueError):
+                    print("実行中の処理が終わるのを待っています（最大10分）: " + ", ".join(running), flush=True)
+        elif now >= confirm_by:
+            raise UpdateError("standalone_quiesce_unverifiable")
+        time.sleep(0.2)
+
+
 def _quiesce_for_mode(mode: str) -> list[str]:
     """Stop the proven runtime after the launcher hold has been established."""
     if mode not in ("hermes", "standalone"):
         raise UpdateError("runtime_mode_unverifiable")
     if mode == "standalone":
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            status = _standalone_status()
-            if status is not None and status.get("update_in_progress") is True \
-                    and not any(job != "update" for job in status["children"]):
-                return ["extract-0", "extract-2", "extract-night"]
-            time.sleep(0.2)
-        raise UpdateError("standalone_quiesce_unverifiable")
+        return _drain_standalone()
     for label in service_contract.LEGACY_LABELS:
         if os.path.exists(os.path.join(AGENTS_DIR, label + ".plist")):
             _run(["launchctl", "bootout", f"gui/{_uid()}/{label}"])
