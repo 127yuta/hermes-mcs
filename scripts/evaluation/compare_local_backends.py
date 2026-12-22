@@ -378,8 +378,6 @@ def told(report, stale=()):
     if report["kind"] == "diagnosis":
         print("測定が最後まで終わっていないため、診断用の集計だけを保存しました。前回の結果は変わりません")
         return
-    labels = {"extraction": "情報抽出", "tasks_deadlines": "対応タスク・期限", "summary": "要約",
-              "structured_output": "JSON形式"}
 
     def named(positions):
         return "、".join(f"{model['name']}（{model['short']}）" for model in report["models"]
@@ -391,7 +389,7 @@ def told(report, stale=()):
     for task, row in () if stale else report["decisions"].items():
         names = named(row["positions"])
         waiting = f"。人の確認が残る候補: {named(row['pending'])}" if row["pending"] else ""
-        print(f"{labels.get(task, task)}: {llm_runs.DECISIONS[row['decision']]}{' ' + names if names else ''}"
+        print(f"{llm_runs.TASKS.get(task, task)}: {llm_runs.DECISIONS[row['decision']]}{' ' + names if names else ''}"
               f" - {llm_runs.DECISION_REASONS[row['reason']]}{waiting}")
     print("結果は参考です。使うモデルは変わりません")
     if report["history"] == "failed":

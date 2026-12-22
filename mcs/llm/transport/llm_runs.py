@@ -66,6 +66,8 @@ MESSAGES = {
 }
 
 # What a result says about one task, and why.
+TASKS = {"extraction": "情報抽出", "tasks_deadlines": "対応タスク・期限", "summary": "要約",
+         "structured_output": "JSON形式"}
 DECISIONS = {
     "keep": "現行維持",
     "equal": "同等",
@@ -259,7 +261,8 @@ def status(run):
     ``code`` and ``restored``, which are about the measurement and the way back."""
     running, state = alive(run), read_state(run)    # in this order: a run that ends in between has written its state
     record = _recovery(run)
-    return dict({"history": None, "publish_code": None, **state}, published=_published(folder(run)), alive=running,
+    report = read_report(run)
+    return dict({"history": None, "publish_code": None, **state}, published=report and report["kind"], alive=running,
                 cancel_requested=cancelled(run), transition=record,
                 interrupted=not running and state["phase"] not in ("planned", "finished"),
                 recovery_required=not running and record is not None)
@@ -314,7 +317,64 @@ def read_result(run, position, name):
 # ---- reports ----
 
 def _published(place):
-    return next((kind for kind, name in REPORTS.items() if (place / name).is_file()), None)
+    kinds = [kind for kind, name in REPORTS.items() if os.path.lexists(place / name)]
+    if len(kinds) > 1:
+        raise RunRefused("llm_run_invalid")
+    return kinds[0] if kinds else None
+
+
+def _valid_decision(row, count, *, history=False):
+    if not isinstance(row, dict) or row.get("decision") not in DECISIONS or row.get("reason") not in DECISION_REASONS:
+        return False
+    for name in (("positions",) if history else ("positions", "pending")):
+        positions = row.get(name)
+        if not isinstance(positions, list) or not all(type(pos) is int and 0 < pos < count for pos in positions):
+            return False
+    return bool(row["positions"]) == (row["decision"] in ("recommend", "equal"))
+
+
+def valid_history(row):
+    """An older entry has no measurements or pending decisions. It still needs identifiable models."""
+    try:
+        return (isinstance(row["run"], str) and _RUN.fullmatch(row["run"]) is not None
+                and type(row["recorded"]) is int and isinstance(row["models"], list) and bool(row["models"])
+                and all(model["position"] == i and isinstance(model["name"], str)
+                        for i, model in enumerate(row["models"]))
+                and isinstance(row["decisions"], dict) and bool(row["decisions"])
+                and all(_valid_decision(decision, len(row["models"]), history=True) for decision in row["decisions"].values()))
+    except (KeyError, TypeError, IndexError):
+        return False
+
+
+def _valid_model(row, position):
+    if (type(row["position"]) is not int or row["position"] != position
+            or not all(isinstance(row[key], str) for key in ("name", "key", "status", "identity", "short", "quantization"))
+            or not all(isinstance(row[key], dict) for key in ("times", "counts", "seconds", "speed", "process", "host", "tasks"))
+            or "critical" not in row or not all(isinstance(row[name], dict) and "declared" in row[name]
+                                                for name in ("context", "structured_output"))):
+        return False
+    return (type(row["counts"]["planned"]) is int and "failure_rate" in row["counts"]
+            and isinstance(row["times"]["all"], dict) and {"median", "p95"} <= row["times"]["all"].keys()
+            and row["tasks"].keys() == TASKS.keys()
+            and all(isinstance(task["reasons"], list) and task["state"] in ("eligible", "ineligible", "unranked", "review")
+                    for task in row["tasks"].values()))
+
+
+def _valid_report(data, run, kind):
+    """Check the fields used by the history, the screen and the command before trusting or retiring a run."""
+    try:
+        if (data["run"] != run or data["kind"] != kind or type(data["recorded"]) is not int
+                or not isinstance(data["scoring"]["key"], str) or not data["scoring"]["key"]
+                or not isinstance(data["models"], list) or len(data["models"]) < 2
+                or not all(_valid_model(row, pos) for pos, row in enumerate(data["models"]))):
+            return False
+        if kind == "diagnosis":
+            return data["decisions"] is None
+        return (kind == "result" and data["outcome"] == "completed" and data["restored"] is True
+                and isinstance(data["decisions"], dict) and data["decisions"].keys() == TASKS.keys()
+                and all(_valid_decision(row, len(data["models"])) for row in data["decisions"].values()))
+    except (KeyError, TypeError, IndexError):
+        return False
 
 
 def read_report(run):
@@ -323,8 +383,7 @@ def read_report(run):
     if kind is None:
         return None
     data = _read(folder(run) / REPORTS[kind])
-    if (data.get("run") != run or data.get("kind") != kind or type(data.get("recorded")) is not int
-            or not isinstance(data.get("models"), list)):
+    if not _valid_report(data, run, kind):
         raise RunRefused("llm_run_invalid")
     return data
 
@@ -337,11 +396,11 @@ def publish(run, report):
         return kept
     if os.path.lexists(sw.ROOT / "restore.json"):
         raise llm_operation.OperationRefused("llm_recovery_required")
-    if report["kind"] == "result" and not (report["outcome"] == "completed" and report["restored"] is True):
-        raise ValueError("llm_run_invalid")
     data = dict(report, version=VERSION, run=run)
     if len(json.dumps(data, ensure_ascii=False).encode()) > LIMIT:
         raise RunRefused("llm_run_publish_failed")
+    if not _valid_report(data, run, report.get("kind")):
+        raise ValueError("llm_run_invalid")
     try:
         _write(folder(run) / REPORTS[report["kind"]], data)
     except OSError:
@@ -464,7 +523,7 @@ def plans():
 def drop_answers(run):
     """Remove the answers and what an interrupted write left. Only for a run with a report, by its holder."""
     place = folder(run)
-    if _published(place) is None:
+    if read_report(run) is None:
         return
     with suppress(OSError):
         shutil.rmtree(place / "results")

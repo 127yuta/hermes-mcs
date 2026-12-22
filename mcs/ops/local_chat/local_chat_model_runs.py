@@ -41,8 +41,7 @@ _ACTIONS = {"inspect": set(), "plan": {"candidates"}, "start": {"run", "plan"}, 
 _FINGERPRINT = ("Macの端末で python3 mcs/llm/transport/llm_candidates.py fingerprint を実行してから、"
                 "「登録モデルを再検査」を押してください。")
 _DEFINITION = "登録の内容をこの版で使えません。登録のファイル（candidates.json か profile.json）を直してください。"
-TASKS = {"extraction": "情報抽出", "tasks_deadlines": "対応タスク・期限", "summary": "要約",
-         "structured_output": "JSON形式"}
+TASKS = llm_runs.TASKS
 PLAN_TEXTS = {
     "baseline_changed": "動いているモデルが、登録の内容か起動したときのファイルと違います。元のモデルを起動し直してから、再検査してください。",
     "baseline_missing": "動いているモデルのファイルか空き容量が足りません。保存先の接続と空き容量を確認してください。",
@@ -194,8 +193,8 @@ def results():
     never replaces a result."""
     reports = [report for report in llm_runs.reports() if report["kind"] == "result"]
     briefs = {}
-    with suppress(OSError, ValueError, KeyError, TypeError, IndexError):
-        briefs = {row["run"]: _brief(row) for row in llm_monitor.comparisons()}
+    with suppress(OSError, ValueError, KeyError, TypeError, IndexError, RecursionError):
+        briefs = {row["run"]: _brief(row) for row in llm_monitor.comparisons() if llm_runs.valid_history(row)}
     briefs.update((report["run"], _brief(report)) for report in reports)
     latest = None
     if reports:

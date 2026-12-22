@@ -12,6 +12,7 @@ import llm_runs
 import llm_switch as sw
 import llm_transition as moves
 from fake_launchd import FakeMac
+from local_results_testkit import Model, conclude
 
 
 @pytest.fixture
@@ -160,8 +161,7 @@ def test_a_mac_that_cannot_be_read_is_none(mac):
 # ---- reports ----
 
 def report(kind="result", recorded=1, **changes):
-    return {"kind": kind, "outcome": "completed", "restored": True, "recorded": recorded, "models": [],
-            "scoring": {"key": "k"}} | changes
+    return conclude(Model("a"), Model("b"), kind=kind) | {"recorded": recorded, **changes}
 
 
 def test_the_first_report_of_a_run_stands(mac, run):
@@ -247,7 +247,13 @@ def test_the_number_of_runs_is_limited(mac, run, monkeypatch):
     assert left(mac) == {run, result, *diagnoses[:2]}
 
 
-def test_cleanup_leaves_unknown_folders_unreadable_plans_and_damaged_reports_alone(mac, run, monkeypatch):
+@pytest.mark.parametrize("damage", [
+    lambda row: row.update(recorded=None), lambda row: row.update(models=[]),
+    lambda row: row["models"][0].pop("identity"), lambda row: row["models"][1].update(tasks={}),
+    lambda row: row.update(decisions=None), lambda row: row["decisions"]["extraction"].update(positions=[7]),
+    lambda row: row.update(restored=False), lambda row: row.update(scoring={"key": None}),
+])
+def test_cleanup_leaves_unknown_folders_unreadable_plans_and_damaged_reports_alone(mac, run, monkeypatch, damage):
     unknown = mac.root / "runs" / "other"
     unknown.mkdir()
     (unknown / "keep").write_text("synthetic")
@@ -257,8 +263,11 @@ def test_cleanup_leaves_unknown_folders_unreadable_plans_and_damaged_reports_alo
     damaged = another(mac, kind="result", recorded=3)
     folder = llm_runs.folder(damaged)
     path = folder / "result.json"
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), recorded=None)))
+    data = json.loads(path.read_text())
+    damage(data)
+    path.write_text(json.dumps(data))
     assert refused(llm_runs.read_report, damaged) == "llm_run_invalid"
+    assert refused(llm_runs.drop_answers, damaged) == "llm_run_invalid"
     assert [row["run"] for row in llm_runs.reports()] == [saved]
     llm_runs.tidy(run)
     assert (folder / "results").is_dir()

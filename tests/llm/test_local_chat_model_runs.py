@@ -536,7 +536,9 @@ def test_older_results_stay_readable_after_the_run_is_gone(mac, monkeypatch):
     report = publish(mac)
     old = {"run": "1-old", "recorded": 5, "models": [{"position": 0, "name": "架空", "short": "abc", "key": "a"}],
            "decisions": {"summary": {"decision": "keep", "reason": "current_fastest", "positions": []}}}
-    monkeypatch.setattr(llm_monitor, "comparisons", lambda: [dict(old, run=report["run"]), old])
+    broken = [dict(old, run="bad", recorded=None), dict(old, run="missing", decisions=None),
+              dict(old, run="bad-model", models=[None]), {"run": "incomplete"}]
+    monkeypatch.setattr(llm_monitor, "comparisons", lambda: [dict(old, run=report["run"]), *broken, old])
     older = get(mac)[1]["older"]
     assert [row["run"] for row in older] == ["1-old"] and older[0]["models"] == [{"position": 0, "name": "架空", "short": "abc"}]
 
