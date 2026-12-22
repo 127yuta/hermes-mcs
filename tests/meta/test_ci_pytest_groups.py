@@ -1,10 +1,10 @@
 """CI shards select every test once, complete failures, and own their children."""
+import ast
 import importlib.util
 import json
 import os
 from pathlib import Path
 import random
-import re
 import shlex
 import shutil
 import signal
@@ -78,14 +78,63 @@ def test_lanes_run_the_ci_targets():
     )}
 
 
+def _platform_sensitive(source):
+    """Conservative check for OS branches and conditional skips in Linux-only PR tests."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(alias.name == "platform" for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom):
+            if node.module == "platform" or any(alias.name in {"platform", "uname", "skip", "skipif", "importorskip"}
+                                                for alias in node.names):
+                return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.casefold() == "darwin":
+            return True
+        if isinstance(node, ast.Attribute):
+            if (node.attr in {"platform", "uname", "skipif", "importorskip"}
+                    or isinstance(node.value, ast.Name) and node.value.id == "platform"
+                    or isinstance(node.value, ast.Name) and node.value.id == "os" and node.attr == "name"
+                    or node.attr == "skip" and getattr(node.value, "attr", "") == "mark"):
+                return True
+        if isinstance(node, ast.Call):
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if name in {"skip", "skipif", "importorskip"}:
+                return True
+    return False
+
+
+def _platform_sensitive_files(root, names):
+    paths = {Path(name) for name in names}
+    configs = {parent / "conftest.py" for path in paths for parent in path.parents}
+    return {str(path) for path in paths | configs if (root / path).is_file()
+            and _platform_sensitive((root / path).read_text())}
+
+
 def test_pr_exclusions_are_portable_meta_checks_covered_by_linux():
     linux = set(_test_files(groups.LANES["linux"]))
     macos = set(_test_files(groups.LANES["macos"]))
     assert groups.LINUX_ONLY_ON_PR and set(groups.LINUX_ONLY_ON_PR) <= linux & macos
-    for name in groups.LINUX_ONLY_ON_PR:
-        assert name.startswith("tests/meta/")
-        assert not re.search(r"sys\.platform|platform\.system|os\.uname|pytest\.skip\(|^\s*@pytest\.mark\.skip",
-                             (ROOT / name).read_text(), re.M), name
+    assert all(name.startswith("tests/meta/") for name in groups.LINUX_ONLY_ON_PR)
+    assert not _platform_sensitive_files(ROOT, groups.LINUX_ONLY_ON_PR)
+
+
+@pytest.mark.parametrize("source", [
+    "sys.platform", "platform.machine()", "os.uname()", "os.name", "system() == 'Darwin'",
+    "from platform import system as current", "from pytest import importorskip as optional",
+    "pytest.mark.skip", "pytest.skip('unavailable')", "skipif(condition)", "pytest.importorskip('module')",
+])
+def test_platform_guard_detects_os_checks_and_skips(source):
+    assert _platform_sensitive(source)
+
+
+def test_platform_guard_includes_ancestor_conftests_but_not_marker_names_or_comments(tmp_path):
+    name = "tests/meta/test_repo.py"
+    (tmp_path / name).parent.mkdir(parents=True)
+    (tmp_path / name).write_text("markers = {'skipif', 'skip'}  # pytest.skip()\nexc = pytest.skip.Exception\n")
+    assert not _platform_sensitive_files(tmp_path, [name])
+    configs = {"conftest.py", "tests/conftest.py", "tests/meta/conftest.py"}
+    for path in configs:
+        (tmp_path / path).write_text("if sys.platform == 'darwin': pass\n")
+    assert _platform_sensitive_files(tmp_path, [name]) == configs
 
 
 @pytest.mark.parametrize("lane", ["linux", "macos"])
