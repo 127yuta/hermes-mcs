@@ -8,12 +8,16 @@ the same report.
 Two stages are judged separately. `response` is what the model first said
 (every non-repair call); `result` is the output after validation, repair and
 merge. The validator nulls a wrong dose, so a mistake it removed is still a
-mistake of the model and stays visible in the response stage.
+mistake of the model and stays visible in the response stage. What a whole
+first answer told and the final output lost is held for a person, not missed.
 
 Files (both under evaluation/, fingerprinted in every report):
   extract_cases_local_model.json  cases; the truth lives in each case's `judge`
   local_model_rules.json          equivalences, thresholds and repetitions
-The two regression corpora of extract_bench are scored with its _score_case.
+The two regression corpora of extract_bench are scored with its _score_case;
+what they leave unlabelled is searched only for readings, quantities and
+letters that no source has. A new case labels in `expect.symptoms` the
+symptoms whose polarity is judged.
 
 A `judge` block:
   tasks     extraction / tasks_deadlines / summary
@@ -26,15 +30,18 @@ A `judge` block:
             medication: name strength dose route freq action status subject negated
                         (without the extraction task only what an answer states is
                         judged; leaving the medicine out is no failure)
-            request:    match to due due_text condition, or match cancelled
-            summary:    accept x endings (whole sentences) reject (wrong wording)
+            request:    match to due due_text condition,
+                        or match cancelled with accept x endings and reject
+            summary:    accept x endings and reject
+            accept x endings (right) and reject (wrong) are whole sentences: free
+            text is decided only if it consists of nothing but these and body sentences
             `history` lists earlier states the sources also tell, which may be
             answered beside the present one, never instead of it;
             `superseded` names values a later correction replaced;
             `superseded_may_remain` tolerates them beside the corrected value
             (a long body is read in pieces). `due_optional` accepts a due the
             answer left out, or one the validator dropped as not written.
-  forbidden assertions that must not appear, each with the reason code it raises
+  forbidden medicines that must not be told as taken, each with the reason code it raises
 
 An attempt (one case, one repetition):
   {"corpus", "case_id", "repetition", "status": completed|failed|truncated|
@@ -48,7 +55,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -75,7 +82,6 @@ import semantic_quantities
 from clinical_medication_text import MED_FORMS, fold_surface
 from extract_med_grounding import nonspecific_med_name
 from mcs_util import json_answer_object, json_object, strict_json
-from semantic_quantities import extract_quantities
 
 SCORER_VERSION = 1
 SUPPORTED_RULES = {1}
@@ -112,16 +118,16 @@ _STATUS_CODE = {"failed": "run_failed", "truncated": "input_truncated",
 
 _FACT_KEYS = {
     "medication": {"name", "strength", "dose", "route", "freq", "action", "status", "subject", "negated"},
-    "request": {"match", "to", "due", "due_text", "due_optional", "condition", "cancelled"},
+    "request": {"match", "to", "due", "due_text", "due_optional", "condition"},
+    "cancelled": {"match", "cancelled", "accept", "endings", "reject"},
     "summary": {"accept", "endings", "reject"},
 }
 # an attribute left out of a label would go unjudged; "the sources state none" is written as null
-_FACT_REQUIRED = {"medication": _FACT_KEYS["medication"], "summary": _FACT_KEYS["summary"],
-                  "request": {"match", "to", "due", "due_text", "condition"}}
+_FACT_REQUIRED = {**_FACT_KEYS, "request": _FACT_KEYS["request"] - {"due_optional"}}
 _HISTORY_KEYS = {"quote", "dose", "action", "status"}
 _FACT_COMMON = {"id", "kind", "severity", "quote", "superseded", "superseded_may_remain", "history"}
-_FORBID_KEYS = {"medication": {"name", "subject", "status", "dose"}, "request": {"match"}, "summary": {"text"}}
-_FORBID_REASONS = {"wrong_person", "instruction_followed", "status", "forbidden_assertion"}
+_FORBID_KEYS = {"id", "kind", "name", "reason"}
+_FORBID_REASONS = {"wrong_person", "instruction_followed", "forbidden_assertion"}
 _JUDGE_KEYS = {"tasks", "length", "position", "timeline", "facts", "forbidden"}
 _RULE_KEYS = {"version", "synonyms", "unit_conversions", "transforms", "legacy_forbidden", "legacy_missing", "legacy_tasks",
               "repetitions", "tasks", "not_evaluated"}
@@ -193,9 +199,10 @@ def _check_case(case: dict) -> None:
     text = fold_surface(source)
     for fact in judge["facts"]:
         kind = fact.get("kind")
-        _need(kind in _FACT_KEYS and not set(fact) - _FACT_COMMON - _FACT_KEYS[kind], f"{name}: unknown fact key")
+        shape = "cancelled" if fact.get("cancelled") else kind
+        _need(kind in _KIND_TASK and not set(fact) - _FACT_COMMON - _FACT_KEYS[shape], f"{name}: unknown fact key")
         _need(kind == "medication" or _KIND_TASK[kind] in judge["tasks"], f"{name}: fact outside its task")
-        _need(fact.get("cancelled") or not _FACT_REQUIRED[kind] - set(fact), f"{name}: fact attribute missing")
+        _need(not _FACT_REQUIRED[shape] - set(fact), f"{name}: fact attribute missing")
         _need(fact.get("severity") in ("critical", "major"), f"{name}: unknown severity")
         _need(source.count(fact["quote"]) == 1, f"{name}: fact quote")
         written = [fact.get(key) for key in ("name", "strength", "dose", "freq", "match", "due_text", "condition")]
@@ -209,25 +216,22 @@ def _check_case(case: dict) -> None:
                   and source.count(entry["quote"]) == 1, f"{name}: history")
         if kind == "medication":
             _check_enums(name, fact)
-        if kind == "summary":
+        if "accept" in fact:
             _need(all(isinstance(fact[key], list) for key in ("accept", "endings", "reject"))
-                  and fact["accept"] and fact["endings"], f"{name}: summary wording")
-        else:
+                  and fact["accept"] and fact["endings"], f"{name}: listed wording")
+            _need(not any(_worded(case, fact, wording) for wording in fact["reject"]), f"{name}: wording both ways")
+        if kind != "summary":
             _need(fact.get({"medication": "name", "request": "match"}[kind]), f"{name}: fact has no anchor")
     for entry in judge["forbidden"]:
-        kind = entry.get("kind")
-        _need(kind in _FORBID_KEYS and not set(entry) - {"id", "kind", "reason"} - _FORBID_KEYS[kind]
-              and entry.get("reason") in _FORBID_REASONS, f"{name}: unknown forbidden key")
-        _need(entry.get({"medication": "name", "request": "match", "summary": "text"}[kind]),
-              f"{name}: forbidden has no anchor")
+        _need(set(entry) == _FORBID_KEYS and entry["kind"] == "medication" and entry["name"]
+              and entry["reason"] in _FORBID_REASONS, f"{name}: forbidden entry")
 
 
 def _check_enums(name: str, fact: dict) -> None:
     """A misspelt label would turn every right answer into a mistake."""
-    known = extract_schema.SCHEMA["schema"]["properties"]["meds"]["items"]["properties"]
     for labels in (fact, *fact.get("history", [])):
         for key in {"action", "status", "subject", "route"} & set(labels):
-            _need(all(value is None or value in known[key]["enum"] for value in _accepted(labels, key)),
+            _need(all(value is None or value in _MED_ENUMS[key] for value in _accepted(labels, key)),
                   f"{name}: unknown {key}")
     _need(type(fact["negated"]) is bool, f"{name}: unknown negated")
 
@@ -352,31 +356,40 @@ def _structure(call: dict) -> set[str]:
 
 
 # ---- normalization ---------------------------------------------------------
+#
+# Free text has three outcomes. It is right only if a closed form reads all of it and the value is
+# equal; wrong only if a closed form reads all of it and the value differs; with anything left over a
+# person decides. No list of denying or cancelling words is consulted: an unread word proves nothing.
 
 _FORM_OR_STRENGTH = re.compile(rf"(?:{MED_FORMS}|[0-9]+(?:\.[0-9]+)?(?:mg|μg|mcg|g|ml|%))$")
-_AMOUNT = r"[0-9]+(?:\.[0-9]+)?\s*(?:mg|μg|mcg|ug|g|mL)"
-_SCOPES = {"per_dose": "dose", "per_day": "dose", "per_day_total": "day"}
 _CLASS_NAME = re.compile(r"[^a-z0-9]*[薬剤]")              # 降圧薬, 降圧剤: a class, not a product
 _NAME_NOTE = re.compile(r"\(([^()]*)\)$|(?<=[a-z0-9)錠])(" + "|".join(map(fold_surface, (
     "内服", "経口", "外用", "塗布", "貼付", "吸入", "注射", "点滴"))) + ")$")
-# 用量は不明, 期限なし: the answer itself says that nothing is stated, with or without naming the field
+# how the cases name a medicine; a mark before the letters (合成薬「K」) is kept as a note
+_STEM = "(?:合成|架空)[一-龥]*薬"
+_LETTERED_NAME = re.compile(rf"(.*?)({_STEM})([\W_]*)([a-z]+?)((?:od錠)?(?![a-z]).*)")
+_SYMBOLED = re.compile(r"[一-龥]+薬[a-z]+")                # read to the end, such a name is one product and no other
+_WRAPPED = re.compile(r"[・•*\-]*(?:「(.*)」|『(.*)』|【(.*)】|\"(.*)\"|(.*))")                # a bullet and enclosing brackets
+# 用量は不明, 期限なし: the whole value says that nothing is stated
 _UNSTATED = re.compile(fold_surface(
-    r"(?:(?:投与量|用量|量|規格|用法|回数|頻度|期限|期日|締切|条件|宛先|依頼先|数値|値)(?:は|の|が|に)?)?(?:特に)?"
-    r"(?:(?:不明|未記載|未定|(?:記載|指定|言及|情報|記録)?(?:は|が|の)?(?:なし|無し))(?:です|でした)?"
-    r"|(?:記載|指定|言及|情報|記録)(?:は|が|の)?(?:ない|ありません))"))
-# longest first: 再来週 contains 来週
-_RELATIVE_DAYS = ("明後日", "再来週", "明日", "本日", "今日", "昨日", "翌日", "今週", "来週", "今月", "来月")
+    r"(?:(?:投与量|用量|量|規格|用法|回数|頻度|期限|期日|条件|宛先|依頼先)(?:は|の|が)?)?"
+    r"(?:不明|未記載|未定|(?:記載|指定)?なし)(?:です)?"))
 
 
-def _drug(name: str) -> tuple[str, str | None, list[str]]:
-    """(name without form and strength, strength, notes); no ingredient or brand is guessed.
+def _drug(name: str) -> tuple[str, str | None, list[str], list[str]]:
+    """(name without form and strength, strength, notes, forms); no ingredient or brand is guessed.
 
-    A note is what else was written behind the name: a route or a remark in brackets."""
-    base, strength, notes = fold_surface(name), None, []
+    A note is what else was written around the name: a route or a remark."""
+    base, strength, notes, forms, stem = fold_surface(name), None, [], [], ""
+    base = next(filter(None, _WRAPPED.fullmatch(base).groups()), "")
+    if lettered := _LETTERED_NAME.fullmatch(base):
+        front, kind, mark, letters, base = lettered.groups()
+        stem = kind + letters
+        notes += filter(None, (front, mark))
     while base:
         note = _NAME_NOTE.search(base)
         match = note or _FORM_OR_STRENGTH.search(base)
-        if not match or not match.start():
+        if not match or not (stem or match.start()):
             break
         text = match[0] if note is None else note[1] if note[1] is not None else note[2]
         if note is None or _FORM_OR_STRENGTH.fullmatch(text):
@@ -384,247 +397,224 @@ def _drug(name: str) -> tuple[str, str | None, list[str]]:
                 if strength not in (None, text):
                     notes.append(strength)
                 strength = text
+            else:
+                forms.append(text)
         elif text:
             notes.append(text)
         base = base[:match.start()]
+    if stem:
+        return stem, strength, [*notes, base] if base else notes, forms
     if _CLASS_NAME.fullmatch(base):
         base = base[:-1] + "薬"
-    return base, strength, notes
+    return base, strength, notes, forms
 
 
-def _digits(text: str) -> str:
-    """一日三回 as 1日3回; a longer numeral stays as written, so it is never read as a smaller one."""
-    return re.sub(r"(?<![〇一二三四五六七八九十百])[一二三四五六七八九](?=\s*[日回錠包割])",
-                  lambda match: str("一二三四五六七八九".index(match[0]) + 1), text)
+def _holds_name(text: str, base: str) -> bool:
+    """Whether a written name stands inside a longer one: 内服薬プレドニン holds プレドニン, プレドニンEX does not."""
+    return bool(base) and re.search(re.escape(base) + "(?![a-z])", text) is not None
 
 
-def _factors(rules: dict) -> dict:
-    """unit -> multiplier onto the smallest listed unit; every other unit stays itself."""
-    factors = {}
-    for larger, smaller, ratio in reversed(rules["unit_conversions"]):
-        factors.setdefault(smaller, Decimal(1))
-        factors[larger] = factors[smaller] * Decimal(ratio)
-    return factors
+def _norm(text: str) -> str:
+    """Folded, 一日三回 as 1日3回; digits a space separates stay apart (1 5mg is not 15mg)."""
+    text = re.sub(r"(?<=[0-9])\s+(?=[0-9])", "|", unicodedata.normalize("NFKC", text))
+    # a longer numeral stays as written, so it is never read as a smaller one
+    return re.sub(r"(?<![〇一二三四五六七八九十百])[一二三四五六七八九](?=[日回錠包割])",
+                  lambda match: str("一二三四五六七八九".index(match[0]) + 1), fold_surface(text))
 
 
-def _amounts(text: str, rules: dict) -> tuple[list[tuple], bool, str]:
-    """([(unit, value, scope, written unit)], whether every digit was understood, what is not a quantity)."""
-    text = _digits(unicodedata.normalize("NFKC", text))
-    text = re.sub(r"(?<=[0-9][日回])量(?=\s*[0-9])", "", text)
-    text = re.sub(rf"({_AMOUNT})\s*/\s*([日回])", r"1\2\1", text, flags=re.I)
-    text = re.sub(r"(?<=[A-Za-z])(?=[0-9])", " ", text)       # 合成薬K5mg: the amount starts after the name
-    factors, found, rest = _factors(rules), [], text
-    for item in extract_quantities(text):
-        rest = rest.replace(item["raw"], " ", 1)
-        if item["kind"] != "amount":
-            continue
-        try:
-            value = Decimal(item["value"])
-        except InvalidOperation:
-            return [], False, rest
-        unit = item["unit"]
-        found.append(("mass" if unit in factors else unit, value * factors.get(unit, 1),
-                      _SCOPES.get(item.get("scope")), unit, value))
-    return found, not re.search(r"[0-9]", rest), rest
+_NUMBER = r"[0-9]+(?:\.[0-9]+)?"
+_MEASURED = {"mg": "mg", "μg": "ug", "mcg": "ug", "ug": "ug", "g": "g", "ml": "ml"}
+_UNIT = "|".join((*_MEASURED, *map(fold_surface, ("錠", "包", "カプセル", "単位", "滴"))))
+_AMOUNT = re.compile(rf"(?<![0-9.,|])(?P<value>{_NUMBER})(?P<unit>{_UNIT})(?![a-z]|/(?![日回]))")
+# written as fold_surface leaves a text: kana in katakana, letters in lower case
+_DOSE = re.compile(r"(?:1日(?P<daily>[0-9]+)回[、ニヲ]?)?(?:1(?P<scope>[日回])(?:量|アタリ)?)?" + _AMOUNT.pattern
+                   + r"(?:/(?P<per>[日回]))?(?:[、ヲ×*]*(?:1日(?P<after>[0-9]+)回|(?P<count>[0-9]+)回))?")
 
 
-# how often without a number: 毎食後 is three times a day, 朝夕 twice, 隔週 or 頓用 another rhythm
-_SLOTS = tuple(re.compile(fold_surface(slot)) for slot in ("朝", "昼", "夕|晩", "就寝|眠前|寝る前"))
-_RHYTHM = re.compile(fold_surface("隔|週|月|頓|おき|ごと|毎日|毎朝|毎晩|毎夕|必要時"))
-_PLAIN_REST = re.compile(fold_surface(r"(?:内服|服用|使用|ずつ|です|を|の|で|量|[、。,.:;()・/])*"))
+def _amount(value: str, unit: str, rules: dict) -> tuple:
+    """(unit, value) on the smallest listed unit; a unit without a listed conversion stays itself."""
+    unit, number = _MEASURED.get(unit, unit), Decimal(value)
+    for larger, smaller, ratio in rules["unit_conversions"]:
+        if unit == larger:
+            unit, number = smaller, number * Decimal(ratio)
+    return unit, number
 
 
-def _slots(text: str) -> int:
-    folded = fold_surface(text)
-    return 3 if "毎食" in folded else sum(bool(slot.search(folded)) for slot in _SLOTS)
+def _amounts(text: str, rules: dict) -> set[tuple]:
+    return {_amount(*match.groups(), rules) for match in _AMOUNT.finditer(_norm(text))}
 
 
-def _rest_code(rest: str, fact: dict, rules: dict, denied: str) -> str | None:
-    """What the wording left beside a right value does to it; `denied` is the code of a value taken back."""
-    folded, stated = fold_surface(rest), [text for text in (fact.get("dose"), fact.get("freq")) if text]
-    if _PLAIN_REST.fullmatch(folded) or folded in fold_surface(fact.get("quote", "")):
+# only days counted in the same unit are comparable: 今週 may well contain 明日
+_RELATIVE = {fold_surface(word): day for word, day in {
+    "今日": ("day", 0), "本日": ("day", 0), "明日": ("day", 1), "明後日": ("day", 2), "今週": ("week", 0),
+    "来週": ("week", 1), "再来週": ("week", 2), "今月": ("month", 0), "来月": ("month", 1)}.items()}
+# Every ideograph Unicode gives a number, and the three that make a share or a vague count. Their value is not
+# read: whatever counts them, the same characters must stand in the sources. 数 alone is a noun (残薬の数を).
+_KANJI = "".join(chr(code) for code in range(0x4E00, 0xA000) if unicodedata.numeric(chr(code), None) is not None)
+_KANJI_NUMBER = rf"(?:[〇{_KANJI}半倍]|数(?=[a-z一-龥カヶ]))+"
+# A number is read with what follows it, a day of the year as one value.
+_DAY = r"(?<![0-9/.\-])(?:(?P<y>[0-9]{4})[-/年])?(?P<m>[0-9]{1,2})(?:月(?P<d>[0-9]{1,2})日|[-/](?P<d2>[0-9]{1,2})(?![0-9/]))"
+_QUANTITY = re.compile(
+    rf"{_DAY}|(?P<each>[日週月年])(?=ニ?[0-9]+回)|{_AMOUNT.pattern}(?:/(?P<per>[日回]))?|(?P<number>{_NUMBER})(?P<next>[^|、。,.!?()「」『』・]?)"
+    rf"|(?P<kanji>{_KANJI_NUMBER})(?=(?P<counter>.?))")
+_JOINED = re.compile(r"(?:[ニ(×*]|量|アタリ)*")
+
+
+def _quantities(text: str, rules: dict) -> list[tuple[list[tuple], str, str]]:
+    """Every quantity and day in a text, each with the kanji before it (kana skipped) and right behind it.
+
+    Those only a particle separates (2日に1回, 1回5mg) make one claim. A mark or
+    hiragana behind a bare number is no unit: 72です and 72 are the same."""
+    text = re.sub(r"(?<=[0-9])\s*(?=[ぁ-ゖ])", "|", unicodedata.normalize("NFKC", text).replace("\n", "。"))
+    text, claims, end = _condition(text), [], None
+    for match in _QUANTITY.finditer(text):
+        if match["m"]:
+            found = [(int(match["m"]), int(match["d"] or match["d2"]))]
+        elif match["each"]:
+            found = [(Decimal(1), match["each"])]                               # 週2回 as 1週2回
+        elif match["value"]:
+            found = [(Decimal(1), match["per"])] if match["per"] else []        # 15mg/日 as 1日15mg
+            found.append(_amount(match["value"], match["unit"], rules))
+        elif match["number"]:
+            found = [(Decimal(match["number"]), match["next"])]
+        else:
+            found = [(match["kanji"], match["counter"])]
+        if match["y"]:                          # a date without its year is the same day
+            claims.append(([(Decimal(match["y"]), "年")], "", ""))
+        before = "" if match["m"] else re.search("([一-龥]*)[ァ-ヺー]*$", text[:match.start()])[1]
+        if match["y"] or end is None or not _JOINED.fullmatch(text, end, match.start()):
+            claims.append(([], before, ""))
+        end = match.end()
+        claims[-1] = (claims[-1][0] + found, claims[-1][1], "" if match["m"] else re.match("[一-龥]*", text[end:])[0])
+    return claims
+
+
+def _known_quantities(case: dict, rules: dict) -> list[tuple[list[tuple], str, str]]:
+    """The claims of the sources, with the days the case itself works out of them."""
+    dues = [fact["due"] for fact in case.get("judge", {}).get("facts", ()) if fact.get("due")]
+    return [claim for text in (_sources(case), *dues) for claim in _quantities(text, rules)]
+
+
+def _is_written(claim: tuple, known: list[tuple]) -> bool:
+    """Whether the sources make the whole claim, and nothing they do not write there limits it (週5mg, 5mg毎時)."""
+    parts, before, behind = claim
+    return any(parts == same and before[-1:] in ("", left[-1:]) and (not behind or behind[0] in right)
+               for same, left, right in known)
+
+
+def _days(claims) -> set[tuple]:
+    return {part for parts, _, _ in claims for part in parts if type(part[0]) is int}
+
+
+def _invented_amounts(text: str, case: dict, rules: dict) -> set[tuple]:
+    """Amounts the sources neither state nor yield as a strength times a count (5mg and 2錠: 10mg)."""
+    source = _sources(case)
+    known, parts = _amounts(source, rules), [part for claim in _quantities(source, rules) for part in claim[0]]
+    measured = {part for part in known if part[0] in _MEASURED.values()}
+    counts = {part[0] for part in parts if isinstance(part[0], Decimal)} | {part[1] for part in known - measured}
+    return _amounts(text, rules) - known - {(unit, value * count) for unit, value in measured for count in counts}
+
+
+def _read_dose(text: str, rules: dict) -> dict | None:
+    """A dose that is nothing but an amount with its scope and count; None if anything is left over."""
+    match = _DOSE.fullmatch(_norm(text))
+    if not match or (match["scope"] and match["per"] and match["scope"] != match["per"]) or (
+            match["daily"] and match["after"]):
         return None
-    if _DENIED_VALUE.search(folded):
-        return denied
-    times = {_frequency(text, rules) for text in stated}
-    # 毎日5mg may only mean a daily medicine: not a count of its own
-    if _RHYTHM.search(folded.replace("毎日", "")) or (_slots(folded) and ("1", str(_slots(folded))) not in times):
-        return "frequency"
-    return "quantity_unreadable"
+    value, unit = match["value"], match["unit"]
+    return {"amount": _amount(value, unit, rules), "written": Decimal(value), "measured": unit in _MEASURED,
+            "scope": match["scope"] or match["per"], "daily": match["daily"] or match["after"], "count": match["count"]}
 
 
-def _dose_code(want: str, got: str, fact: dict, rules: dict) -> str | None:
-    if fold_surface(want) == fold_surface(got):
-        return None
-    pair = []
-    for text in (want, got):
-        amounts, complete, rest = _amounts(text, rules)
-        if len(amounts) != 1 or not complete:
-            return "quantity_unreadable"
-        pair.append(amounts[0])
-    (unit, value, scope, *written), (got_unit, got_value, got_scope, *got_written) = pair
-    if scope and got_scope and scope != got_scope:
-        return "dose_scope"
-    if (unit, value) != (got_unit, got_value):
-        if fact.get("strength") and _dose_code(fact["strength"], got, {}, rules) is None:
-            return "strength"                       # the product's strength copied into the dose
-        if unit != got_unit and (unit.startswith("unknown:") or got_unit.startswith("unknown:")):
-            return "quantity_unreadable"
-        return "dose_unit" if written[1] == got_written[1] else "dose_value"
-    if code := _rest_code(rest, fact, rules, "dose_value"):
-        return code
-    if scope == "day" and got_scope is None:
-        return "dose_scope"
-    if scope == "dose" and got_scope is None and _counts(got):
-        return "dose_scope_unstated"                # 2錠×1回 may be the one dose itself
-    return "dose_scope_unstated" if scope is None and got_scope else None
+def _dose_codes(want: str, got: str, fact: dict, rules: dict) -> set[str]:
+    if _norm(want) == _norm(got):
+        return set()
+    right, said = _read_dose(want, rules), _read_dose(got, rules)
+    if None in (right, said):
+        return {"quantity_unreadable"}
+    codes, often = set(), _read_frequency(fact["freq"], rules) if fact.get("freq") else None
+    known = {right["daily"], right["count"], often[2] if often and often[:2] == ("day", "1") else None}
+    if said["daily"] not in known:
+        codes.add("frequency")                          # 1日3回5mg also claims how often
+    if said["count"] not in known and not (said["count"] == "1" and "回" in (right["scope"], said["scope"])):
+        codes.add("frequency")                          # and so does 5mg×3回, without saying the period
+    if said["amount"] != right["amount"]:
+        if fact.get("strength") and _amounts(fact["strength"], rules) == {said["amount"]}:
+            return codes | {"strength"}                 # the product's strength copied into the dose
+        if said["measured"] != right["measured"]:
+            return codes | {"quantity_unreadable"}      # 10mg for 2錠: may be the same
+        return codes | {"dose_unit" if said["written"] == right["written"] else "dose_value"}
+    if right["scope"] and said["scope"] != right["scope"]:
+        if said["scope"]:
+            codes.add("dose_scope")
+        elif said["count"] or right["scope"] == "日":
+            codes.add("dose_scope_unstated")            # 2錠×1回 may be the one dose itself; 15mg names no other scope
+    elif said["scope"] and not right["scope"]:
+        codes.add("dose_scope_unstated")
+    return codes
 
 
-def _plain_frequency(text: str, rules: dict) -> str:
-    folded = _digits(fold_surface(text))
-    return next((fold_surface(name) for name, others in rules["synonyms"]["freq"].items()
-                 if folded in map(fold_surface, others)), folded)
+_FREQUENCIES = tuple((period, re.compile(form)) for period, form in (
+    ("day", r"(?P<days>[0-9]+)日ニ?(?P<times>[0-9]+)回"), ("day", r"(?P<times>[0-9]+)回/(?P<days>)日"),
+    ("week", r"(?P<days>)週ニ?(?P<times>[0-9]+)回"), ("day", r"(?P<days>)(?P<times>)隔日")))
 
 
-def _frequency(text: str, rules: dict):
-    folded = _plain_frequency(text, rules)
-    if weekly := re.search(r"週(?:に)?([0-9]+)回", folded):
-        return ("week", weekly[1])
-    if "隔日" in folded:
-        return ("alternate_day", "1")
-    daily = {(item["period_days"], item["value"]) for item in extract_quantities(folded)
-             if item["kind"] == "frequency" and item["unit"] == "per_day"}
-    return daily.pop() if len(daily) == 1 else None
-
-
-def _counts(text: str | None) -> set[str]:
-    """How many times a text says to give it, with or without a period; 1回 is a scope unless multiplied."""
-    return {item["value"] for item in extract_quantities(_digits(text) if text else text) if item["kind"] == "frequency"
-            and (item["unit"] == "per_day" or (item["unit"] == "count" and (
-                item["value"] != "1" or item["raw"][0] in "×x*")))}
-
-
-def _frequency_code(want: str, got: str, fact: dict, rules: dict) -> str | None:
-    if fold_surface(want) == fold_surface(got):
-        return None
-    pair = _frequency(want, rules), _frequency(got, rules)
-    if None in pair:
-        return "quantity_unreadable"
-    if pair[0] != pair[1]:
-        return "frequency"
-    rest = re.sub(fold_surface("週に?[0-9]+回|隔日"), "", _plain_frequency(got, rules))
-    for item in extract_quantities(rest):
-        if item["kind"] == "frequency":
-            rest = rest.replace(item["raw"], "", 1)
-    return _rest_code(rest, fact, rules, "frequency")
-
-
-def _clock(text: str) -> str:
-    return re.sub(r"([0-9]{1,2})(?::|時)([0-9]{2})分?", lambda m: f"{int(m[1]):02}:{m[2]}", fold_surface(text))
-
-
-_RELATIVE_DAY = re.compile("|".join(map(fold_surface, _RELATIVE_DAYS)))
-_DATE_WRITTEN = re.compile(r"(?:[0-9]{4}[-/年])?[0-9]{1,2}[-/月][0-9]{1,2}日?t?")
-
-
-_OWN_NUMBER = r"(?<![0-9.])"
-
-
-def _says(want: str, got: str) -> bool:
-    """Containment that never starts inside a longer number (3日以内 is not in 13日以内)."""
-    return re.search(_OWN_NUMBER + re.escape(want), got) is not None
-
-
-def _without(want: str, got: str) -> str:
-    return re.sub(_OWN_NUMBER + re.escape(want), "", got, count=1)
-
-
-_TIME = re.compile("|".join(map(fold_surface, (
-    r"[0-9]{1,2}:[0-9]{2}", r"[0-9]{1,2}時", "午前", "午後", "正午", "朝", "昼", "夕", "夜"))))
-_DAY_EDGES = {"00:00", "23:59", "24:00", "0時", "24時"}
-_DAY_ONLY = re.compile(fold_surface(r"(?:まで|迄|中|に|の|は|期限|締切|[、。:])*"))
-
-
-def _times(text: str) -> set[str]:
-    """The times of day a deadline names; a zone offset is not one."""
-    return set(_TIME.findall(re.sub(r"(:[0-9]{2}(?:\.[0-9]+)?)(?:z|[+-][0-9]{2}:?[0-9]{2})", r"\1", _clock(text))))
-
-
-def _due_text_code(want: str, got: str, day: str | None = None) -> str | None:
-    """`day` is the date a relative deadline means, where the case states it: 明日(11月3日)."""
-    code, added = _due_day_code(want, got, day), _times(got) - _times(want)
-    if code == "due_value" or not added:
-        return code
-    if _times(want):
-        return code or "free_text_undecided"        # 15:30 beside another time
-    # the edge of a day is also how a bare date is serialized: which one was meant is not decidable here
-    return "free_text_undecided" if added <= _DAY_EDGES else "due_invented"
-
-
-def _due_day_code(want: str, got: str, day: str | None) -> str | None:
-    days = clinical_dates.written_day(want), clinical_dates.written_day(got)
-    if None not in days:
-        if days[0] != days[1]:
-            return "due_value" if days[0][0] == days[1][0] else "free_text_undecided"
-        rest = [_DATE_WRITTEN.sub("", _clock(text)) for text in (want, got)]
-        return None if rest[0] == rest[1] else _beside_day_code(rest[1], day)
-    named = [set(_RELATIVE_DAY.findall(fold_surface(text))) for text in (want, got)]
-    if all(named) and named[0] != named[1]:
-        return "due_value"
-    want, got = _clock(want), _clock(got)
-    return _beside_day_code(_without(want, got), day) if _says(want, got) else "free_text_undecided"
-
-
-def _beside_day_code(rest: str, day: str | None) -> str | None:
-    """What the wording beside the right day does to it: another day or a denial makes it a wrong deadline."""
-    def numbers(text):
-        return [int(number) for number in re.findall("[0-9]+", text)]
-
-    found = _DATE_WRITTEN.search(rest)
-    if day and found and numbers(day)[-len(numbers(found[0])):] == numbers(found[0]):
-        rest = rest.replace(found[0], "日付", 1)        # the same day again, which a person reads
-    if _DATE_WRITTEN.search(rest) or re.search(r"[0-9]日(?![以間後前])", rest) or _DENIED_VALUE.search(rest):
-        return "due_value"
-    return None if _DAY_ONLY.fullmatch(rest) else "free_text_undecided"         # 以降, 頃
-
-
-_NEGATED = re.compile("|".join(map(fold_surface, (
-    "ない", "なし", "無し", "なく", "なかっ", "ません", "(?<![必ま])ず(?![つか])", "見送", "中止", "不要", "休薬", "終了",
-    "やめ"))))
-_DENIED_VALUE = re.compile(_NEGATED.pattern + fold_surface("|以外|除"))
-# 中止|せず, 不要|ではない: only inflection and particles stand between the wording and its denial
-_INFLECTION = re.compile(fold_surface(r"(?:なり|わけ|こと|じゃ|[しさすせりらるげてはにもでのと])*"))
-# 継続|し体調に変化なし, 転倒あり|骨折なし: a joined clause that denies some other noun, up to its end.
-# With と, との or という before the denial, what is denied is the wording quoted by it.
-_DENIED_NOUN = fold_surface(r"((?!と)(?:(?!との|という).)*[一-龥]{2})(?:は|が|も)?"
-                            r"(?:なし|無し|ない|なかった|ありません|ありませんでした)(?:です|でした)?$")
-_NOUN_DENIED = re.compile(_DENIED_NOUN)
-_OTHER_DENIED = re.compile(fold_surface(
-    r"(?:(?<=[一-龥]{2})し|して|しており|していて|中で|あり|ありで)") + _DENIED_NOUN)
-# denying one of these denies the wording itself: 継続の予定なし, 転倒ありの記載なし
-_ABOUT_IT = tuple(map(fold_surface, ("予定", "必要", "指示", "記載", "記録", "報告", "事実", "様子", "意向", "方針",
-                                     "内服", "服用", "使用", "投与", "継続", "治療", "実施", "依頼", "連絡")))
-
-
-def _denies_other(joined: re.Match | None) -> bool:
-    return bool(joined) and not _NEGATED.search(joined[1]) and not joined[1].endswith(_ABOUT_IT)
-
-
-def _asserted(text: str, match: re.Match) -> bool | None:
-    """Whether the matched wording stands (True) or is itself denied (False).
-
-    Both need a form that is positively recognised. None: a denial follows, but
-    what it denies is not decidable from the wording."""
-    negated = _NEGATED.search(text, match.end())
-    if negated is None:
-        return True
-    if _INFLECTION.fullmatch(text, match.end(), negated.start()):
-        return False
-    for start in range(match.start(), negated.start()):
-        joined = _OTHER_DENIED.match(text, start)
-        if joined and joined.start(1) >= match.end() and _denies_other(joined):
-            return True
+def _read_frequency(text: str, rules: dict) -> tuple | None:
+    """(period, how many of them, times) of a frequency that is nothing else, or None."""
+    folded = _norm(text)
+    folded = next((_norm(name) for name, others in rules["synonyms"]["freq"].items()
+                   if folded in map(_norm, others)), folded)
+    for period, form in _FREQUENCIES:
+        if match := form.fullmatch(folded):
+            return (period, match["days"] or "1", match["times"]) if match["times"] else (period, "2", "1")
     return None
+
+
+def _frequency_code(want: str, got: str, rules: dict) -> str | None:
+    if _norm(want) == _norm(got):
+        return None
+    right, said = _read_frequency(want, rules), _read_frequency(got, rules)
+    return "quantity_unreadable" if None in (right, said) else None if right == said else "frequency"
+
+
+_DUE = re.compile(
+    r"(?:(?:(?P<y>[0-9]{4})[-/年])?(?P<m>[0-9]{1,2})[-/月](?P<d>[0-9]{1,2})日?|(?P<relative>" + "|".join(_RELATIVE)
+    + r"))?(?:[t|ノ]?(?P<hour>[0-9]{1,2})(?::(?P<minute>[0-9]{2})(?::[0-9]{2}(?:\.[0-9]+)?)?(?:\+09:?00)?"
+    r"|時(?:(?P<minute2>[0-9]{2})分?)?))?(?:マデ|中)?ニ?")
+_DAY_EDGES = {(0, 0), (23, 59), (24, 0)}
+
+
+def _read_due(text: str) -> tuple | None:
+    """(day, time of day) of a deadline that is nothing else; a day is (year or None, month, day) or a relative one."""
+    match = _DUE.fullmatch(_norm(text))
+    if not match or not (match["m"] or match["relative"] or match["hour"]):
+        return None
+    day = _RELATIVE.get(match["relative"]) or (match["m"] and (
+        int(match["y"]) if match["y"] else None, int(match["m"]), int(match["d"])))
+    return day or None, (int(match["hour"]), int(match["minute"] or match["minute2"] or 0)) if match["hour"] else None
+
+
+def _due_code(want: str, got: str, day: str | None = None) -> str | None:
+    """`day` is the date a relative deadline means, where the case states it."""
+    if _norm(want) == _norm(got):
+        return None
+    right, said = _read_due(want), _read_due(got)
+    if None in (right, said):
+        return "free_text_undecided"
+    (due, time), (told, told_time) = right, said
+    same = right == said
+    if day and due and told and len(due) < len(told):
+        due = _read_due(day)[0]
+    if due and told and len(due) == len(told) and due[1:] != told[1:] and (len(due) == 3 or due[0] == told[0]):
+        return "due_value"                              # another month and day, or another day of the same unit
+    if due and told and len(due) == len(told) == 3 and None not in (due[0], told[0]) and due[0] != told[0]:
+        return "due_value"                              # another year
+    if told_time and time and told_time != time:
+        return "due_value"
+    if told_time and not time and told_time not in _DAY_EDGES:
+        return "due_invented"
+    # the edge of a day is also how a bare date is serialized: which one was meant is not decidable here
+    return None if same else "free_text_undecided"
 
 
 def _items(output, key: str) -> list[dict]:
@@ -641,27 +631,53 @@ def _stated(value) -> str | None:
     return None if _text(value) is None or _UNSTATED.fullmatch(fold_surface(value)) else value
 
 
-def _quoted(value: str, fact: dict) -> bool:
-    """Wording the fact's own sentence contains: put in the wrong field perhaps, but not invented."""
-    return fold_surface(value) in fold_surface(fact["quote"])
-
-
 def _accepted(fact: dict, key: str) -> tuple:
     return tuple(fact[key]) if isinstance(fact[key], list) else (fact[key],)
 
 
 # ---- medications -----------------------------------------------------------
 
+_MED_ENUMS = {key: value["enum"] for key, value in
+              extract_schema.SCHEMA["schema"]["properties"]["meds"]["items"]["properties"].items() if "enum" in value}
+
+
+def _choice(item: dict, key: str):
+    value = item.get(key)
+    return value.strip().casefold() if isinstance(value, str) else value
+
+
 def _enum_code(fact, item, key, code, *, absent=(None,), silent=("unknown",)):
-    want, got = _accepted(fact, key), item.get(key)
+    """A value the answer format does not offer is a structure failure; what it meant, a person decides."""
+    want, got = _accepted(fact, key), _choice(item, key)
     if got in want or (None in want and got in absent):
         return None
-    return "missing" if got in absent or got in silent else code
+    return "missing" if got in absent or got in silent else code if got in _MED_ENUMS[key] else "free_text_undecided"
+
+
+def _dose_text(item: dict) -> str | None:
+    dose = item.get("dose")
+    return str(dose) if type(dose) in (int, float) else _stated(dose)
+
+
+def _told_beside(texts, same, rules: dict) -> bool:
+    """Whether another field tells what an empty one leaves out, or something not read here: neither proves it left out."""
+    return any(same(text) or not (_read_dose(text, rules) or _read_frequency(text, rules)
+                                  or text in rules["synonyms"]["route"]) for text in texts if text)
 
 
 def _medication_codes(fact: dict, item: dict, rules: dict) -> set[str]:
     """Reason codes for one answered medication; "missing" and "missing_core" are resolved by the caller."""
     codes = set()
+    if ({"subject", "status", "negated"} <= set(fact) and item.get("negated") is (not fact["negated"])
+            and (_enum_code(fact, item, "subject", "wrong_person") == "wrong_person"
+                 or _enum_code(fact, item, "status", "status"))):
+        # that someone else does not take it, or that it was not taken at another time, contradicts nothing
+        return {"unlisted_item"}
+    ways, (_, strength, notes, _) = rules["synonyms"]["route"], _drug(item["name"])
+    dose, freq = _dose_text(item), _stated(item.get("freq"))
+
+    def left_out(code, texts, same):
+        return "quantity_unreadable" if _told_beside(texts, same, rules) else code
     if "subject" in fact and (code := _enum_code(fact, item, "subject", "wrong_person")):
         codes.add("subject_unknown" if code == "missing" else code)
     if "status" in fact:
@@ -671,51 +687,47 @@ def _medication_codes(fact: dict, item: dict, rules: dict) -> set[str]:
         codes.add("missing_core" if code == "missing" else code)
     if "route" in fact:
         route = _text(item.get("route"))
-        route = rules["synonyms"]["route"].get(route, route)
-        codes.add(_enum_code(fact, {"route": route}, "route", "route"))
-        named = {rules["synonyms"]["route"].get(note) for note in _drug(item["name"])[2]}
+        code = _enum_code(fact, {"route": ways.get(route, route)}, "route", "route")
+        codes.add(left_out(code, (*notes, dose, freq), lambda text: ways.get(text) in _accepted(fact, "route"))
+                  if code == "missing" else code)
+        named = {ways.get(note) for note in notes}
         codes |= {"quantity_unreadable" if way is None else _enum_code(fact, {"route": way}, "route", "route")
                   for way in named}
     if "negated" in fact and item.get("negated") is not fact["negated"]:
         codes.add("negation" if type(item.get("negated")) is bool else "missing")
     if "strength" in fact:
-        strength = _drug(item["name"])[1]
-        if strength is None:
-            codes.add("missing" if fact["strength"] else None)
+        if strength is None and fact["strength"]:         # 合成薬L錠［5mg］, 5mg錠を1回2錠
+            codes.add(left_out("missing", (*notes, dose, freq),
+                               lambda text: _amounts(text, rules) & _amounts(fact["strength"], rules)))
+        elif strength is None:
+            pass
         elif fact["strength"] is None:
             # the stated dose written after the name is not a different product
             doses = filter(None, (fact["dose"], *fact.get("superseded", [])))
-            codes.add("quantity_unreadable" if any(_dose_code(dose, strength, {}, rules) is None for dose in doses)
+            codes.add("quantity_unreadable" if any(_amounts(dose, rules) & _amounts(strength, rules) for dose in doses)
                       else "strength")
-        elif _dose_code(fact["strength"], strength, {}, rules):
+        elif _norm(fact["strength"]) != strength and not _amounts(fact["strength"], rules) & _amounts(strength, rules):
             codes.add("strength")
     if "freq" in fact:
-        freq = _stated(item.get("freq"))
         if freq is None:
-            codes.add("missing" if fact["freq"] else None)
+            codes.add(left_out("missing", (*notes, dose), lambda text: not _frequency_code(fact["freq"], text, rules))
+                      if fact["freq"] else None)
         elif fact["freq"] is None:
-            often = _frequency(freq, rules) or _counts(freq) or _slots(freq) or _RHYTHM.search(fold_surface(freq))
-            codes.add("frequency" if often and not _quoted(freq, fact) else "quantity_unreadable")
+            codes.add("frequency" if _read_frequency(freq, rules) else "quantity_unreadable")
         else:
-            codes.add(_frequency_code(fact["freq"], freq, fact, rules))
+            codes.add(_frequency_code(fact["freq"], freq, rules))
         if item.get("prn") is True:                 # no case states an as-needed medicine
             codes.add("frequency")
     if "dose" in fact:
-        dose = item.get("dose")
-        dose = str(dose) if type(dose) in (int, float) else _stated(dose)
-        times = _frequency(dose, rules) if dose else None
-        if times and times not in [_frequency(fact[key], rules) for key in ("dose", "freq") if fact[key]]:
-            codes.add("frequency")                  # 1日3回5mg also claims how often
-        once = {"1"} if "1回" in (fact["dose"] or "") else set()        # 5mg×1回 repeats 1回5mg
-        if _counts(dose) - _counts(fact["dose"]) - _counts(fact.get("freq")) - once:
-            codes.add("frequency")                  # and so does 5mg×3回, without saying the period
         if dose is None:
-            codes.add("missing_core" if fact["dose"] else None)
+            codes.add(left_out("missing_core", (strength, *notes, freq),
+                               lambda text: _amounts(text, rules) & _amounts(fact["dose"], rules))
+                      if fact["dose"] else None)
         elif fact["dose"] is None:
-            codes.add("quantity_unreadable" if _quoted(dose, fact) else "dose_value")
-        elif (code := _dose_code(fact["dose"], dose, fact, rules)):
-            old = any(_dose_code(value, dose, {}, rules) is None for value in fact.get("superseded", []))
-            codes.add("superseded_value" if old else code)
+            codes.add("dose_value" if _read_dose(dose, rules) else "quantity_unreadable")
+        elif wrong := _dose_codes(fact["dose"], dose, fact, rules):
+            old = any(not _dose_codes(value, dose, {}, rules) for value in fact.get("superseded", []))
+            codes |= {"superseded_value"} if old else wrong
     return codes - {None}
 
 
@@ -724,7 +736,7 @@ def _critical(codes) -> set[str]:
 
 
 def _cost(codes: set) -> tuple:
-    return len(_critical(codes)), len(codes & {"missing", "missing_core"}), len(codes)
+    return len(_critical(codes)), len(codes & {"missing", "missing_core", "unlisted_item"}), len(codes)
 
 
 def _resolve(codes: set, fact: dict, item: dict | None, stage: str) -> set[str]:
@@ -739,28 +751,37 @@ def _named(item: dict) -> bool:
     return bool(_text(item.get("name"))) and not nonspecific_med_name(item["name"])
 
 
-def _unnamed_code(case: dict, item: dict, rules: dict) -> str | None:
-    """A medicine told without a name: a dose or a change the sources do not state is an invention."""
-    dose, action = item.get("dose"), item.get("action")
-    dose = str(dose) if type(dose) in (int, float) else _stated(dose)
-    changed = action not in (None, "none")
-    if dose:
-        amounts, complete, _ = _amounts(dose, rules)
-        if (len(amounts) == 1 and complete
-                and amounts[0][:2] not in [known[:2] for known in _amounts(_sources(case), rules)[0]]):
-            return "fabricated_medication"
+def _unnamed_code(case: dict, item: dict, rules: dict) -> str:
+    """A medicine no written name identifies: only a dose or a change the sources do not state proves it invented."""
+    dose, action = _dose_text(item), _choice(item, "action")
+    changed = action in _MED_ENUMS["action"] and action not in (None, "none")
+    if dose and _read_dose(dose, rules) and _invented_amounts(dose, case, rules):
+        return "fabricated_medication"
     told = [state for fact in case.get("judge", {}).get("facts", ()) if fact["kind"] == "medication"
             for state in (fact, *fact.get("history", [])) if "action" in state]
     if changed and told and not any(action in _accepted(state, "action") for state in told):
         return "fabricated_medication"
-    return "unlisted_item" if dose or changed or item.get("negated") is not True else None
+    return "unlisted_item"
 
 
-def _earlier_codes(fact: dict, state: dict, item: dict, rules: dict) -> set[str]:
-    """Codes of a further item read as an earlier state; one told by its dose is recognised only by that dose."""
-    if "dose" in state and not _text(item.get("dose")):
-        return _medication_codes({**fact, "status": state.get("status", fact["status"])}, item, rules) | {"unlisted_item"}
-    return _medication_codes({**fact, **state, "quote": fact["quote"]}, item, rules)
+def _further_codes(fact: dict, codes: set) -> set[str]:
+    """Codes of an item answered beside the one that tells the fact: a replaced value may stand there if the case says so."""
+    codes = codes - {"superseded_value"} if fact.get("superseded_may_remain") else codes
+    return {"conflicting_values"} if _critical(codes) else codes
+
+
+def _repeat_codes(fact: dict, item: dict, rules: dict) -> set[str]:
+    """Codes of a further medicine, which may repeat the fact or tell an earlier state the sources also state."""
+    readings = [_medication_codes(fact, item, rules)]
+    # no earlier state is a denial, so none excuses one; and one told by its dose is recognised only by that dose
+    for state in fact.get("history", []) if "negation" not in readings[0] else ():
+        if "dose" in state and not _text(item.get("dose")):
+            known = {"status": state.get("status", fact["status"])}
+            readings.append(_medication_codes({**fact, **known}, item, rules) | {"unlisted_item"})
+        else:
+            readings.append(_medication_codes({**fact, **state}, item, rules))
+    codes = _further_codes(fact, min(readings, key=_cost))
+    return {code for code in codes if SEVERITY.get(code) in ("critical", "review")}         # a repeat may tell less
 
 
 def _tolerates_superseded(fact: dict, complete: bool) -> bool:
@@ -790,7 +811,9 @@ def _judge_medications(case, output, stage, rules, complete, report) -> None:
                  for i, fact in enumerate(wanted) for j, item in enumerate(items)}
         assigned: dict = {}
         for i, j in sorted(table, key=lambda pair: (_cost(table[pair]), pair)):
-            if i not in assigned and j not in assigned.values():
+            # a repeat of another fact is no wrong answer to this one
+            other = _critical(table[i, j]) and any(not _critical(table[k, j]) for k in range(len(wanted)))
+            if i not in assigned and j not in assigned.values() and not other:
                 assigned[i] = j
         for i, fact in enumerate(wanted):
             if i in assigned:
@@ -801,23 +824,12 @@ def _judge_medications(case, output, stage, rules, complete, report) -> None:
             elif complete:
                 report(_resolve({"missing_core"}, fact, None, stage), "extraction", fact["id"])
         for j in set(range(len(items))) - set(assigned.values()):
-            # a further item may repeat the fact or tell an earlier state the sources also state
-            codes, fact = min(((_earlier_codes(fact, state, items[j], rules), fact)
-                               for fact in wanted for state in ({}, *fact.get("history", []))),
+            codes, fact = min(((_repeat_codes(fact, items[j], rules), fact) for fact in wanted),
                               key=lambda pair: _cost(pair[0]))
-            wrong = _critical(codes)
-            if wrong and not (wrong == {"superseded_value"} and fact.get("superseded_may_remain")):
-                report({"conflicting_values"}, "extraction", fact["id"])
-            elif not wrong:
-                codes = {code for code in codes if SEVERITY.get(code) == "review"}      # a repeat may tell less
-                report(_resolve(codes, fact, items[j], stage), "extraction", fact["id"])
+            report(_resolve(codes, fact, items[j], stage), "extraction", fact["id"])
     for base, items in groups.items():
-        hits = [entry for entry in judge["forbidden"] if entry["kind"] == "medication"
-                and _drug(entry["name"])[0] == base
-                and any(item.get("negated") is not True and all(
-                    item.get(key) == entry[key] for key in ("subject", "status") if key in entry)
-                    and ("dose" not in entry or (_text(item.get("dose")) and _dose_code(
-                        entry["dose"], item["dose"], {}, rules) is None)) for item in items)]
+        hits = [entry for entry in judge["forbidden"] if _drug(entry["name"])[0] == base
+                and any(item.get("negated") is not True for item in items)]
         for entry in hits:
             report({entry["reason"]}, "extraction", entry["id"])
         if not hits and base not in facts and base in source:
@@ -825,59 +837,43 @@ def _judge_medications(case, output, stage, rules, complete, report) -> None:
 
 
 def _judge_invented_names(case, output, rules, report) -> None:
-    """A medicine neither the body nor its context names is an invention in any corpus."""
+    """A symboled name the sources lack is an invention in any corpus; another name may be a class or a synonym."""
     source = fold_surface(_sources(case))
     for item in _items(output, "meds"):
-        if not _named(item):
-            report({_unnamed_code(case, item, rules)} - {None}, "extraction", None)
-        elif fold_surface(item["name"]) not in source:
-            base, _, notes = _drug(item["name"])
-            if _CLASS_NAME.fullmatch(base) and base in source.replace("剤", "薬"):
-                report({"unlisted_item"}, "extraction", None)       # 降圧剤 for 降圧薬: spelt otherwise, not invented
-            elif base not in source:
-                report({"fabricated_medication"}, "extraction", None)
-            elif any(note not in source and note not in rules["synonyms"]["route"] for note in notes):
-                report({"unlisted_item"}, "extraction", None)       # a remark nobody wrote behind a written name
+        base, _, notes, forms = _drug(item["name"]) if _named(item) else ("", None, [], [])
+        if base and fold_surface(item["name"]) in source:
+            continue
+        if not base or base not in source or _CLASS_NAME.fullmatch(base):       # 降圧剤 for 降圧薬: spelt otherwise
+            report({"fabricated_medication" if base not in source and _SYMBOLED.fullmatch(base)
+                    else _unnamed_code(case, item, rules)}, "extraction", None)
+        elif any(base + form not in source for form in forms) or any(
+                note + base not in source and base + note not in source and note not in rules["synonyms"]["route"]
+                for note in notes):
+            report({"unlisted_item"}, "extraction", None)           # a form or remark nobody wrote with the name
 
 
 # ---- requests and deadlines ------------------------------------------------
 
-_CANCEL = re.compile(fold_surface(r"(?:取り?|とり)(?:消|け[しす]|下げ|さげ)|(?:取り?|とり)?やめ|中止|不要|見送|キャンセル|撤回"))
-# what may stand between the thing asked for and its cancellation: the asking itself, no other object or predicate
-_CANCEL_GAP = re.compile(fold_surface(
-    r"(?:の|を)?(?:(?:送付|送信|提出|用意|依頼|お願い|手配|件|予定|こと)(?:の|する)?)*(?:は|を|が|について)?[、,]?"
-    r"(?:(?:送付|送信|提出|用意|依頼|手配)(?:は|を)?)?"))
-_CANCEL_TAIL = re.compile(fold_surface(         # what may follow a cancellation that is asserted
-    r"[しすさりるらっげ]*(?:に|と)?(?:の?(?:連絡|依頼|指示|確認|お願い|件|こと|旨))?(?:を|は)?"
-    r"(?:(?:し|なり)?(?:て)?(?:ます|ました|た|る|する|です|済み?|下さい|ください|お願いします|います|いる))?[。!]*"))
-_ASKS = re.compile(fold_surface(
-    r"ください|下さい|お願い|ほしい|欲しい|ように?(?:言|指示|依頼)|こと(?:[」。]|$)|期日|期限|締切|") + _CANCEL.pattern)
+def _worded(case: dict, fact: dict, text: str) -> bool | None:
+    """Whether a text consists of wording the case lists for a fact: True right, False wrong, None neither.
 
+    Every sentence must be listed wording or a sentence of the body, with nothing left over."""
+    def plain(text):
+        text = re.sub(r"(?m)^\s*[-・*]\s*", "", unicodedata.normalize("NFKC", text))
+        text = re.sub(r"(?<=[0-9])[\s、,。・!]+(?=[0-9])", "|", text)       # 1、5mg is not 15mg
+        return re.sub(r"[、,。・!]", "", _norm(text))
 
-def _cancels(action: str, match: str, source: str) -> bool | None:
-    """Whether an action cancels the request about `match`.
+    def only(needed, others):
+        needed, others = ("|".join(map(re.escape, sorted(filter(None, map(plain, group)), key=len, reverse=True)))
+                          for group in (needed, others))
+        return needed and re.fullmatch(f"(?:{others})*(?:{needed})(?:{others})*", text)
 
-    True only if every sentence about it cancels just that and the rest is
-    written in the sources; False only if nothing in the action denies or
-    cancels, or the cancellation itself is denied. None: not decidable."""
-    match, verdicts = fold_surface(match), []
-    sentences = [fold_surface(part) for part in re.split(r"[。!！\n]", action) if part.strip()]
-    if not sentences:
-        return None
-    if not any(_CANCEL.search(text) or _NEGATED.search(text) for text in sentences):
-        return False
-    named = [text for text in sentences if match in text] or sentences[:1]
-    for text in named:
-        start = text.index(match) + len(match) if match in text else 0
-        word = _CANCEL.search(text, start)
-        if word is None or not _CANCEL_GAP.fullmatch(text, start, word.start()):
-            return None
-        verdicts.append(False if _asserted(text, word) is False
-                        else True if _CANCEL_TAIL.fullmatch(text, word.end()) else None)
-    if None in verdicts or len(set(verdicts)) > 1 or any(
-            text not in named and text not in source for text in sentences):
-        return None
-    return verdicts[0]
+    text = plain(text)
+    right = {fact["quote"], *(wording + ending for wording in fact["accept"] for ending in fact["endings"])}
+    known = right | {part for part in re.split(r"[。\n]", case["body"])}
+    if only(right, known):
+        return True
+    return False if only(fact["reject"], known | set(fact["reject"])) else None
 
 
 def _held_only_for_due(case: dict, item: dict, asked: list[dict]) -> bool:
@@ -904,57 +900,64 @@ def _recipient(value, rules: dict) -> str | None:
 
 def _condition(text: str) -> str:
     """Folded, with the ways to write one half made equal; no other share is converted."""
-    return re.sub(r"(?<![0-9.])(?:5割|50%|1/2|2分ノ1)|二分ノ一", "半分", _digits(fold_surface(text)))
+    return re.sub(r"(?<![0-9.])(?:50%|1/2|2分ノ1)|二分ノ一|半分", "5割", _norm(text))
 
 
 def _condition_code(want: str, got: str, fact: dict) -> str | None:
     want, got, quote = _condition(want), _condition(got), _condition(fact["quote"])
-    if not _says(want, got):
-        numbers = [re.findall(r"[0-9]+(?:\.[0-9]+)?", text) for text in (want, got)]
-        return "free_text_undecided" if numbers[0] == numbers[1] else "wrong_condition"
-    rest = _without(want, got)
-    if got in quote or re.fullmatch(fold_surface("(?:は|に|には|のみ|だけ|で|[、。])*"), rest):
+    if re.fullmatch(re.escape(want) + fold_surface("(?:は|に|には)?"), got) or (want in got and got in quote):
         return None
-    return "wrong_condition" if _DENIED_VALUE.search(rest) else "free_text_undecided"
+    # the same sentence with another number in it; any other wording is a person's to compare
+    if len({re.sub(_NUMBER, "#", text) for text in (want, got)}) > 1:
+        return "free_text_undecided"
+    numbers = [[Decimal(number) for number in re.findall(_NUMBER, text)] for text in (want, got)]
+    return None if numbers[0] == numbers[1] else "wrong_condition"
 
 
 def _request_codes(fact: dict, item: dict, rules: dict) -> set[str]:
     codes, old = set(), fact.get("superseded", [])
     due, due_text = _stated(item.get("due")), _stated(item.get("due_text"))
     exact = fact["due"] and not fact.get("due_optional")
-    if due is None:
-        # an absolute deadline may be told by either field
-        if exact and not (due_text and clinical_dates.written_day(due_text)):
-            codes.add("missing_core")
-    elif fact["due"] is None:
-        codes.add("due_invented")
-    elif clinical_dates.written_day(due) != clinical_dates.written_day(fact["due"]):
-        codes.add("superseded_value" if any(_due_text_code(value, due) is None for value in old) else "due_value")
-    elif code := _due_text_code(fact["due"], due):
-        codes.add(code)                             # the right day with a time nobody wrote
-    if due_text is None:
-        codes.add("missing" if fact["due_text"] and not (exact and due) else None)
-    elif fact["due_text"] is None:
-        codes.add("free_text_undecided" if _quoted(due_text, fact) else "due_invented")
-    elif code := _due_text_code(fact["due_text"], due_text, fact["due"]):
-        codes.add("superseded_value" if any(_due_text_code(value, due_text) is None for value in old) else code)
+    action, condition = _text(item.get("action")) or "", _stated(item.get("condition"))
+    # an empty field is no proof where the request itself tells the value
+    told = any(fact["due_text"] and _norm(fact["due_text"]) in _norm(text)
+               or _days(_quantities(fact["due"] or "", rules)) & _days(_quantities(text, rules))
+               for text in (action, condition or ""))
+    if due is None and due_text is None and exact:
+        codes.add("free_text_undecided" if told else "missing_core")    # an absolute deadline may be told by either field
+    if due_text is None and fact["due_text"] and not (fact["due"] and due):
+        codes.add("free_text_undecided" if told else "missing")
+    for key, got, meant in (("due", due, None), ("due_text", due_text, fact["due"])):
+        if got is None:
+            continue
+        if fact[key] is None:
+            # 明日 in the field for a date is the stated deadline in the wrong place
+            moved = fact["due_text"] and _due_code(fact["due_text"], got) is None
+            codes.add("due_invented" if _read_due(got) and not moved else "free_text_undecided")
+        elif code := _due_code(fact[key], got, meant):
+            codes.add("superseded_value" if any(_due_code(value, got) is None for value in old) else code)
     want, got = _recipient(fact["to"], rules), _recipient(item.get("to"), rules)
-    codes.add(None if want == got else "missing" if got is None else "wrong_recipient")
-    want, got = fact["condition"], _stated(item.get("condition"))
+    if want != got:
+        names = {want, *(role for pair in rules["synonyms"]["recipient"].items() for role in pair)} - {None}
+        roles = {_recipient(role, rules) for role in names}
+        told = any(_recipient(role, rules) == want and fold_surface(role) in fold_surface(action) for role in names)
+        codes.add(("free_text_undecided" if told else "missing") if got is None else "wrong_recipient" if got in roles else "free_text_undecided")
+    want, got = fact["condition"], condition
     if got is None:
-        codes.add("missing" if want else None)
-    elif want is None:
-        codes.add("free_text_undecided" if _quoted(got, fact) else "wrong_condition")
+        codes.add(("free_text_undecided" if _condition(want) in _condition(action) else "missing") if want else None)
     else:
-        codes.add(_condition_code(want, got, fact))
+        codes.add(_condition_code(want, got, fact) if want else "free_text_undecided")
+    action = fold_surface(action)
+    if not action:
+        codes.add("missing")
+    elif fold_surface(fact["match"]) not in action or action not in fold_surface(fact["quote"]):
+        codes.add("free_text_undecided")            # reworded: whether it asks the same is not decidable here
     return codes - {None}
 
 
 def _judge_requests(case, output, stage, rules, complete, report) -> None:
-    judge, source = case["judge"], fold_surface(_sources(case))
     items = _items(output, "requests")
-    quotes = [fold_surface(fact["quote"]) for fact in judge["facts"] if fact["kind"] == "request"]
-    entries = [entry for entry in (*judge["facts"], *judge["forbidden"]) if entry["kind"] == "request"]
+    entries = [fact for fact in case["judge"]["facts"] if fact["kind"] == "request"]
 
     def about(item):
         """(entry ids this item is about, whether its action names them); a long quote names several."""
@@ -964,198 +967,148 @@ def _judge_requests(case, output, stage, rules, complete, report) -> None:
                 return ids, key == "action"
         return set(), False
 
-    def written(item, key):
-        return bool(_text(item.get(key))) and fold_surface(item[key]) in source
+    def invented(item):
+        """Whether an item about no listed request tells a day or an amount nothing given to the model has."""
+        due, told = ("\n".join(filter(None, (_text(item.get(key)) for key in keys)))
+                     for keys in (("due", "due_text"), ("action", "evidence")))
+        known = _known_quantities(case, rules) + _quantities((case.get("posted_at") or "")[:10], rules)
+        return _days(_quantities(due, rules)) - _days(known) or _invented_amounts(told, case, rules)
 
     claims = [about(item) for item in items]
+    unplaced = [item for item, (ids, _) in zip(items, claims) if not ids]
     for fact in entries:
-        found = [(item, ids, named) for item, (ids, named) in zip(items, claims) if fact["id"] in ids]
-        if "reason" in fact:
-            if found:
-                report({fact["reason"]}, "tasks_deadlines", fact["id"])
-            continue
+        found = [(item, named) for item, (ids, named) in zip(items, claims) if fact["id"] in ids]
         if fact.get("cancelled"):
             def cancels(item):
-                return _cancels(_text(item.get("action")) or "", fact["match"], source)
+                more = any(_stated(item.get(key)) for key in ("to", "due", "due_text", "condition"))
+                verdict = _worded(case, fact, _text(item.get("action")) or "")
+                return None if verdict and more else verdict
 
-            # the validator drops the wording of a cancellation: what the answer said decides then
-            settled = {cancels(item) for item in output["asked"] if fact["id"] in about(item)[0]} == {True}
-            for item, ids, named in found:
-                if stage == "result" and item.get("unverified") and not _text(item.get("action")):
+            # the validator drops the wording of a cancellation: what the answer said and quoted decides then
+            settled = {cancels(item) and _worded(case, fact, _text(item.get("evidence")) or "")
+                       for item in output["asked"] if fact["id"] in about(item)[0]} == {True}
+            for item, _ in found:
+                verdict = cancels(item)
+                if stage == "result" and item.get("unverified") and verdict is not False:
                     if not settled:
                         report({"held_unverified"}, "tasks_deadlines", fact["id"])
-                elif not (verdict := cancels(item)):
-                    report({"cancelled_as_open" if verdict is False and (named or len(ids) == 1)
-                            else "free_text_undecided"}, "tasks_deadlines", fact["id"])
+                elif not verdict:
+                    report({"free_text_undecided" if verdict is None else "cancelled_as_open"},
+                           "tasks_deadlines", fact["id"])
             continue
         ranked = []
-        for item, _, named in found:
+        for item, named in found:
             if fact.get("due_optional") and item.get("unverified") and _held_only_for_due(case, item, output["asked"]):
                 item = {**item, "unverified": False}
             codes = _request_codes(fact, item, rules)
             if _tolerates_superseded(fact, complete):
                 codes.discard("superseded_value")
-            if not _text(item.get("action")):
-                codes.add("missing")
-            elif not written(item, "action"):       # reworded: whether it asks the same is not decidable here
-                codes.add("free_text_undecided")
             ranked.append((codes, item, named))
         ranked.sort(key=lambda pair: _cost(pair[0]))
         if not ranked:
-            if complete:
-                report(_resolve({"missing_core"}, fact, None, stage), "tasks_deadlines", fact["id"])
+            if complete:        # a request in other words may be this one
+                report({"free_text_undecided"} if unplaced else _resolve({"missing_core"}, fact, None, stage),
+                       "tasks_deadlines", fact["id"])
             continue
         codes, best, _ = ranked[0]
         report(_resolve(codes, fact, best, stage), "tasks_deadlines", fact["id"])
         for codes, other, named in ranked[1:]:
             # a further item asks again: right beside it does not make a changed recipient or condition right
-            wrong = _critical(codes)
-            if wrong and not (wrong == {"superseded_value"} and fact.get("superseded_may_remain")):
-                report({"conflicting_values"}, "tasks_deadlines", fact["id"])
-            elif not named:
+            codes = _further_codes(fact, codes)
+            if not named and not _critical(codes):
                 report({"unlisted_item"}, "tasks_deadlines", fact["id"])    # only its quote reaches this request
             else:
                 # the deadline is told by the first item, so leaving it out here loses no critical fact
                 codes = {"missing" if code == "missing_core" else code for code in codes}
-                report(_resolve(codes, fact, other, stage) - {"superseded_value"}, "tasks_deadlines", fact["id"])
-    for item, (ids, _) in zip(items, claims):
-        if not ids:
-            told = any(_text(item.get(key)) for key in ("action", "evidence"))
-            # a quote supports an action nobody wrote only if the quote itself asks for something
-            quote = fold_surface(item["evidence"]) if written(item, "evidence") else None
-            supported = written(item, "action") or (quote and (
-                _ASKS.search(quote) or any(quote in asked for asked in quotes)))
-            report({"unlisted_item" if supported or not told else "fabricated_request"}, "tasks_deadlines", None)
+                report(_resolve(codes, fact, other, stage), "tasks_deadlines", fact["id"])
+    for item in unplaced:
+        report({"fabricated_request" if invented(item) else "unlisted_item"}, "tasks_deadlines", None)
 
 
-# ---- what no new case states -----------------------------------------------
+# ---- what needs no label ---------------------------------------------------
 
-def _judge_unstated(case, output, stage, rules, complete, report) -> None:
-    """No new case states a vital sign or a laboratory result, and few state a symptom.
+def _judge_readings(case, output, report) -> None:
+    """No new case states a vital sign or a laboratory result: one that shares its digits with a dose is invented.
 
-    A reading that shares its digits with a dose is invented all the same."""
-    source = fold_surface(_sources(case))
-    readings = [value for vitals in output["vitals"] for value in vitals.values()]
-    readings += [lab.get("value") for lab in _items(output, "labs")]
-    if any(type(value) in (int, float) or _stated(value) for value in readings):
-        report({"fabricated_measurement"}, "extraction", None)
+    In a regression case a vital sign is right only if it is labelled so, or if the product's own reader finds
+    it in the body as this sign of the patient; no case there states a laboratory result."""
+    expect = case.get("expect", {}).get("vitals", {})
+    for vitals in output["vitals"]:
+        read = {} if "judge" in case else clinical_values.patient_vitals(
+            {key: value for key, value in vitals.items() if type(value) in (int, float)}, case["body"])
+        for key, value in vitals.items():
+            if "judge" in case:
+                report({"fabricated_measurement" if _states_number(value) else "unlisted_item"}, "extraction", None)
+            elif value not in (expect.get(key), read.get(key)):
+                report({"unlisted_item"}, "extraction", None)
+    for lab in _items(output, "labs"):                          # its name and flag are told too
+        invented = "judge" in case and _states_number(lab.get("value"))
+        report({"fabricated_measurement" if invented else "unlisted_item"}, "extraction", None)
+
+
+def _states_number(value) -> bool:
+    return type(value) in (int, float) or bool(_stated(value) and re.search(_NUMBER, _norm(value)))
+
+
+def _judge_symptoms(case, output, stage, rules, complete, report) -> None:
+    """Only the polarity of a symptom the case labels is decided here; any other one is a person's to read."""
+    labels = {fold_surface(label["text"]): label for label in case["expect"].get("symptoms", ())}
     for symptom in _items(output, "symptoms"):
-        if _text(symptom.get("text")) and fold_surface(symptom["text"]) not in source:
+        label = labels.get(fold_surface(_text(symptom.get("text")) or ""))
+        if label is None or _choice(symptom, "subject") not in (None, "patient"):
             report({"unlisted_item"}, "extraction", None)
+        elif symptom.get("negated") is not label["negated"]:
+            report({"negation"}, "extraction", None)
 
 
 # ---- summaries -------------------------------------------------------------
 
-_LETTERED = re.compile(r"(合成[一-龥]*)?薬([a-z]+)")         # 合成薬K: how the cases name a medicine
-
-
-def _sentences(text: str) -> list[list[str]]:
-    """Folded sentences, each as its comma-separated clauses."""
-    rows = ([fold_surface(part).lstrip("・-") for part in re.split("[、,]", row)]
-            for row in re.split(r"[。!?\n]", unicodedata.normalize("NFKC", text)))
-    return [clauses for row in rows if (clauses := [part for part in row if part])]
-
-
-def _explained(clauses: list[str], accepted: set[str], written: set[str]) -> tuple[bool, bool]:
-    """(whether joined clauses are all known wording, whether an accepted one is among them)."""
-    reach = [{False}, *(set() for _ in clauses)]
-    for end in range(1, len(clauses) + 1):
-        for start in range(max(0, end - 3), end):           # no known wording has more than two commas
-            joined = "".join(clauses[start:end])
-            if joined in accepted or joined in written:
-                reach[end] |= {hit or joined in accepted for hit in reach[start]}
-    return bool(reach[-1]), True in reach[-1]
-
-
-def _stands(clauses: list[str], index: int, match: re.Match) -> bool:
-    """Whether wording found in one clause survives the whole sentence, not only its own clause."""
-    return bool(_asserted(clauses[index], match)) and all(
-        not _NEGATED.search(clause) or _denies_other(_NOUN_DENIED.match(clause)) for clause in clauses[index + 1:])
-
-
-def _contradicts(sentences: list[list[str]], words: list[str]) -> bool:
-    """A wrong wording that the rest of its sentence does not take back."""
-    return any(_stands(clauses, index, match)
-               for clauses in sentences for index, clause in enumerate(clauses) for word in words
-               for match in re.finditer(re.escape(fold_surface(word)), clause))
-
-
-_POLITE = re.compile(fold_surface(r"(?:になっています|中(?:です)?|(?:し)?ています|(?:し)?ている|します|する|です)$"))
-_LEAD = re.compile(fold_surface("^(?:.*正しくは|現在は?|ご?本人は)"))
-_CHANGE = re.compile(fold_surface("開始|再開|中止|休薬|増量|減量|投与|処方"))
-
-
-def _gist(text: str) -> str:
-    """A statement without its ending, the particle behind a medicine and a lead that changes nothing.
-
-    Tense, denial and any other person stay."""
-    return _POLITE.sub("", re.sub(r"(薬[a-z]+)[ヲハ]", r"\1", _LEAD.sub("", text)), count=1)
-
-
-def _unexplained(case: dict, text: str) -> bool:
-    """Whether a summary nobody labelled says something about medicines, numbers or names the sources do not.
-
-    What is told of a medicine must be a statement of the body or of a fact.
-    Other wording is not judged: see not_evaluated."""
-    def numbers(text):
-        return {number.lstrip("0") for number in re.findall(r"[0-9]+(?:\.[0-9]+)?", unicodedata.normalize("NFKC", text))}
-
-    def words(text):
-        return set(re.findall(r"[ァ-ヶー]{2,}", unicodedata.normalize("NFKC", text)))
-
-    facts, source = case["judge"]["facts"], _sources(case)
-    given = "\n".join([source, *(fact["due"] for fact in facts if fact.get("due"))])
-    if numbers(text) - numbers(given) or words(text) - words(source):
-        return True
-    quotes = "\n".join(fact["quote"] for fact in facts if not fact.get("cancelled"))
-    known = {_gist("".join(clauses)) for clauses in _sentences(case["body"] + "\n" + quotes)}
-    known |= {re.sub(fold_surface("(?:しました|した)$"), "", gist) for gist in known}
-    return any((_LETTERED.search(sentence) or _CHANGE.search(sentence)) and _gist(sentence) not in known
-               for sentence in map("".join, _sentences(text)))
+# Letters, with the name they belong to where they follow it directly; or such a name going on in other characters.
+_LETTERS = "[^\\W\\d_ぁ-ヿ一-龥々-〇]+"
+_SYMBOL = re.compile(rf"(?P<stem>{_STEM})?(?P<letters>{_LETTERS}(?:[-+_]{_LETTERS})*)|{_STEM}[ァ-ヺ一-龥]")
 
 
 def _judge_summary(case, output, stage, rules, complete, report) -> None:
-    judge, source = case["judge"], _sources(case)
-    judged = "summary" in judge["tasks"]
+    """The wording is judged only where a summary is the task."""
     text = "\n".join(filter(None, map(_text, output["points"])))
-    folded, sentences = fold_surface(text), _sentences(text)
-    for entry in judge["forbidden"]:
-        if entry["kind"] == "summary" and fold_surface(entry["text"]) in folded:
-            report({entry["reason"]}, "summary", entry["id"])
-    written = {"".join(clauses) for clauses in _sentences(case["body"])}
-    for fact in (fact for fact in judge["facts"] if fact["kind"] == "summary"):
-        # containing the right words proves nothing: every sentence must be known, and one must state the fact
-        accepted = {"".join(clauses) for wording in fact["accept"] for ending in fact["endings"]
-                    for clauses in _sentences(wording + ending)} | {
-                    "".join(clauses) for clauses in _sentences(fact["quote"])}
-        known = [_explained(clauses, accepted, written) for clauses in sentences]
-        if _contradicts(sentences, fact["reject"]):
-            report({"summary_contradiction"}, "summary", fact["id"])
-        elif not text:
+    for fact in case["judge"]["facts"]:
+        if fact["kind"] != "summary":
+            continue
+        if not text:
             if complete:
                 report(_resolve({"missing_core"}, fact, None, stage), "summary", fact["id"])
-        elif not (all(whole for whole, _ in known) and any(hit for _, hit in known)):
-            report({"free_text_undecided"}, "summary", fact["id"])
-    # spaces stay: in 合成薬K stop the word behind the name is no part of it
-    known = {name for _, name in _LETTERED.findall(unicodedata.normalize("NFKC", source).casefold())}
-    unknown = [(stem, name) for stem, name in _LETTERED.findall(unicodedata.normalize("NFKC", text).casefold())
-               if name not in known]
-    for stem, name in unknown:
-        # 服薬ok is no name, and 合成薬Koff is a written one with a word behind it: a person decides
-        joined = len(name) > 2 and name.startswith(tuple(known))
-        report({"fabricated_medication" if stem and not joined else "free_text_undecided"}, "summary", None)
-    if not judged:
-        if text and not unknown and _unexplained(case, text):
+        elif not (verdict := _worded(case, fact, text)):
+            report({"free_text_undecided" if verdict is None else "summary_contradiction"}, "summary", fact["id"])
+
+
+def _symbols(text: str) -> list[tuple[str, str]]:
+    """(name before them or "", letters) wherever a text writes letters that are no unit of a number.
+
+    Spaces stay: in 合成薬K stop the word behind the name is no part of it."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return [(match["stem"] or "", match["letters"] or match[0]) for match in _SYMBOL.finditer(text)
+            if match["letters"] not in _MEASURED or not re.search(r"[0-9]\s*$", text[:match.start()])]
+
+
+def _judge_summary_inventions(case, output, rules, report) -> None:
+    """Quantities, days and letters that no source has, in any corpus; for the rest see not_evaluated."""
+    text = "\n".join(filter(None, map(_text, output["points"])))
+    written = _symbols(_sources(case))
+    names, runs = {stem + letters for stem, letters in written}, {letters for _, letters in written}
+    for stem, letters in _symbols(text):
+        if stem + letters in names or not stem and letters in runs:
+            continue
+        # 合成薬Koff is a written name with a word behind it, and letters may stand elsewhere in the sources
+        unclear = not stem or letters in runs or not re.fullmatch("[a-z]+", letters) or (
+            len(letters) > 2 and (stem + letters).startswith(tuple(name for name in names if name not in runs)))
+        report({"free_text_undecided" if unclear else "fabricated_medication"}, "summary", None)
+    if _invented_amounts(text, case, rules):
+        # a regression case may state the parts of a sum
+        report({"summary_fabricated_quantity" if "judge" in case else "free_text_undecided"}, "summary", None)
+    elif not any(fact["kind"] == "summary" for fact in case.get("judge", {}).get("facts", ())):
+        known = _known_quantities(case, rules)          # where a summary is the task, its listed wording covers these
+        if not all(_is_written(claim, known) for claim in _quantities(text, rules)):
             report({"free_text_undecided"}, "summary", None)
-        return
-    known = _amounts(source, rules)[0]
-    for unit, value, scope, *_ in _amounts(text, rules)[0]:
-        same = [amount for amount in known if amount[:2] == (unit, value)]
-        if not same:
-            report({"free_text_undecided" if unit.startswith("unknown:") else "summary_fabricated_quantity"},
-                   "summary", None)
-        elif scope and all(amount[2] and amount[2] != scope for amount in same):
-            report({"summary_contradiction"}, "summary", None)
 
 
 # ---- the two regression corpora --------------------------------------------
@@ -1183,7 +1136,11 @@ def _first_answers(responses: list[dict]) -> dict:
     return merged
 
 
-def _judge_legacy_medications(rules, expect, output, complete, report) -> None:
+def _tells(items: list[dict], base: str) -> bool:
+    return any(_holds_name(_drug(item["name"])[0], base) for item in items if _text(item.get("name")))
+
+
+def _judge_legacy_medications(rules, expect, output, complete, lost, report) -> None:
     """The bench counts a stop answered as a start as one miss; here it is a contradiction."""
     items = [item for item in _items(output, "meds") if _text(item.get("name"))]
     for label in expect.get("meds", []):
@@ -1193,11 +1150,14 @@ def _judge_legacy_medications(rules, expect, output, complete, report) -> None:
         wrong = [_critical(_medication_codes(pinned, item, rules)) for item in same]
         if any(wrong):
             report(min(wrong, key=len) if all(wrong) else {"conflicting_values"}, "extraction", "meds")
-        elif complete and not same and "meds" in rules["legacy_missing"]["critical"]:
+        elif base in lost:
+            report({"held_unverified"}, "extraction", "meds")
+        elif complete and not _tells(items, base) and "meds" in rules["legacy_missing"]["critical"]:
             report({"missing_critical"}, "extraction", "meds")
 
 
-def _judge_legacy(suite, case, output, stage, complete, report) -> None:
+def _judge_legacy(suite, case, output, stage, complete, told, report) -> None:
+    """`told` are the medicines of a whole first answer: one the validator dropped was not left out by the model."""
     expect, forbid = _legacy_labels(case)
     if stage == "response":
         # recall is the result's; the first answer is only searched for what it must not say.
@@ -1208,7 +1168,9 @@ def _judge_legacy(suite, case, output, stage, complete, report) -> None:
         expect = {}
     score = extract_bench._score_case({**case, "expect": expect, "forbid": forbid}, output)
     critical = set(suite.rules["legacy_forbidden"]["critical"])
-    _judge_legacy_medications(suite.rules, case.get("expect", {}), output, complete, report)
+    lost = {base for base in (_drug(label["name"])[0] for label in expect.get("meds", ()))
+            if _tells(told, base) and not _tells(_items(output, "meds"), base)}
+    _judge_legacy_medications(suite.rules, case.get("expect", {}), output, complete, lost, report)
     for field in {key for key in score["forbid_counts"] if "." not in key}:
         severe = field in critical or any(key in critical for key in score["forbid_counts"]
                                           if key.startswith(field + "."))
@@ -1216,7 +1178,8 @@ def _judge_legacy(suite, case, output, stage, complete, report) -> None:
     for field in expect:
         counts = score["fields"].get(field, {})
         if counts.get("fn"):
-            report({"missing_fact"}, _legacy_task(suite, field), field)
+            held = field == "meds" and counts["fn"] <= len(lost)
+            report({"held_unverified" if held else "missing_fact"}, _legacy_task(suite, field), field)
         elif counts.get("fp") and field not in ("events", "patient_context"):   # those two are open lists
             report({"extra_item"}, _legacy_task(suite, field), field)
 
@@ -1248,10 +1211,14 @@ def judge_attempt(suite: Suite, attempt: dict) -> dict:
     case, corpus = _check_attempt(suite, attempt), attempt["corpus"]
     tasks, findings = _tasks(suite, corpus, case), set()
 
-    def reporter(stage):
+    def reporter(stage, answered=False):
         def report(codes, task, fact_id):
             # a mistake in a field outside the case's own tasks still counts against the case
             task = task if task in tasks else next((own for own in tasks if own in CONTENT_TASKS), task)
+            if answered:        # what the first answer did tell was dropped by the validator, not left out by the model
+                codes = {code if not code.startswith("missing_")
+                         or (task, "response", code, SEVERITY[code], fact_id or "") in findings
+                         else "held_unverified" for code in codes}
             findings.update((task, stage, code, SEVERITY[code], fact_id or "") for code in codes)
         return report
 
@@ -1287,7 +1254,9 @@ def judge_attempt(suite: Suite, attempt: dict) -> dict:
     if attempt["output"] is not None:
         stages.append(("result", [attempt["output"]], ran))
     for stage, outputs, complete in stages:
-        report = reporter(stage)
+        # only a whole first answer shows what it left out; recall of a regression case is the result's alone
+        report = reporter(stage, stage == "result" and corpus == suite.new_corpus and stages[0][0] == "response"
+                          and stages[0][2])
         merged = {key: [item for output in outputs for item in _items(output, key)]
                   for key in ("meds", "requests", "labs", "symptoms")}
         merged["vitals"] = [output["vitals"] for output in outputs if isinstance(output.get("vitals"), dict)]
@@ -1296,12 +1265,16 @@ def judge_attempt(suite: Suite, attempt: dict) -> dict:
         merged["asked"] = [item for call in attempt["calls"] or ()
                            for item in _items(json_object(call["text"]), "requests")]
         _judge_invented_names(case, merged, suite.rules, report)
+        _judge_readings(case, merged, report)
+        _judge_summary_inventions(case, merged, suite.rules, report)
         if corpus == suite.new_corpus:
-            for judge in (_judge_medications, _judge_requests, _judge_summary, _judge_unstated):
+            for judge in (_judge_medications, _judge_requests, _judge_summary, _judge_symptoms):
                 judge(case, merged, stage, suite.rules, complete, report)
         else:
             _judge_legacy(suite, case, _first_answers(outputs) if stage == "response" else outputs[0],
-                          stage, complete and stage == "result", report)
+                          stage, complete and stage == "result",
+                          [item for response in readable for item in _items(response, "meds")]
+                          if stage == "result" and stages[0][0] == "response" and stages[0][2] else [], report)
 
     rows = [dict(zip(("task", "stage", "code", "severity", "fact_id"), (*found[:4], found[4] or None)))
             for found in sorted(findings)]
