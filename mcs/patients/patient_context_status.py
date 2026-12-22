@@ -125,9 +125,12 @@ def _source_current(db, pid, key, binding):
 
     A malformed original-source key raises ValueError, which the caller counts as an unreadable row."""
     import inference_dependency_loss as dependency_loss
+    from mcs_util import positive
     if isinstance(key, str):
         actual = dependency_loss.source_binding(db, pid, 0, source_key=key)
     else:
+        if not positive(key):
+            raise ValueError("original_source_key_invalid")
         row = db.execute("SELECT body_state, body_text FROM messages WHERE project_id=? AND message_id=?",
                          (pid, key)).fetchone()
         if (row is None or row[0] not in (None, "full")

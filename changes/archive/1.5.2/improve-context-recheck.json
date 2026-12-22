@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストの再確認で、確認した資料と解除する保留を照合",
+  "summary": "再確認の承認後に資料が差し替わった場合は、保留の内容が同じでも操作を止めます。記録を読み取れない行は件数を示して対象から外します。ほかの操作は引き続き処理できます。",
+  "upgrade": "更新前に再確認を依頼して preview_changed と表示された場合は、対象をもう一度確認し、新しい preview_hash と command_id で依頼してください。すでに受領記録がある操作をやり直す必要はありません。",
+  "details": [
+    "再確認する記録の番号と内容に加え、資料の出所を含む情報も受付時に照合する。資料の番号が範囲外の場合や、内容を一意に読めない行は変更しない。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/patients/patient_context_recheck.py",
+    "mcs/patients/patient_context_status.py",
+    "tests/patients/test_patient_context_recheck.py"
+  ]
+}

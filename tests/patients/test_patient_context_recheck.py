@@ -299,6 +299,56 @@ def test_every_refusal_changes_no_row_of_any_patient(runtime, monkeypatch, case,
     assert _rows(led) == before
 
 
+@pytest.mark.parametrize("broken", ["source_id", "blob", "progress_blob", "duplicate", "surrogate"])
+def test_an_unreadable_target_is_counted_without_stopping_the_receipt_writer(runtime, broken):
+    led, clock, _ = runtime
+    seed(led)
+    kind = state.PROGRESS if broken == "progress_blob" else state.SCAN
+    meta = {state.VERSION_KEY: state.CURRENT_VERSION, "source_key": 2**63 if broken == "source_id" else 1}
+    content = '{"quality_state":"held","quality_hold_key":"synthetic"}'
+    if broken in ("blob", "progress_blob"):
+        content = content.encode()
+    elif broken == "duplicate":
+        content = '{"quality_state":"complete",' + content[1:]
+    elif broken == "surrogate":
+        content = r'{"other":"\ud800",' + content[1:]
+    with led.db:
+        led.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                       "VALUES(?,1,?,?,?,?)", (kind, None if kind == state.PROGRESS else 1,
+                                               content, json.dumps(meta), clock.wall))
+    before = _rows(led)
+    preview = recheck.preview(led.db, 1, cfg=CFG, now=clock.wall)
+    assert preview["unreadable_rows"] == 1 and preview["rows"] == 0
+    req = _request(led)
+    receipt = mcs_requests.apply_command(led, req, cfg=CFG)
+    assert (receipt["outcome"], receipt["error"]) == ("rejected", "nothing_to_release")
+    assert mcs_requests.apply_command(led, req, cfg=CFG) == receipt
+    assert _rows(led) == before
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_approval_never_follows_a_reassigned_scan_with_the_same_failure(runtime, monkeypatch, legacy):
+    led, _, _ = runtime
+    seed(led)
+    _hold_scan(runtime, monkeypatch)
+    if legacy:
+        with led.db:
+            led.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.source_binding','$.source_key') "
+                           "WHERE kind=? AND project_id=1", (state.SCAN,))
+    req = _request(led)
+    seed(led, mid=2)
+    # Rebind the same artifact in place to another live source, leaving its retry state intact.
+    with led.db:
+        led.db.execute("UPDATE artifacts SET message_id=2, meta=CASE WHEN ? THEN meta "
+                       "ELSE json_set(json_remove(meta,'$.source_binding'),'$.source_key',2) END "
+                       "WHERE kind=? AND project_id=1", (legacy, state.SCAN))
+    before = _rows(led)
+    assert recheck.preview(led.db, 1, cfg=CFG, now=time.time())["released"]["scan"]["held"] == 1
+    receipt = mcs_requests.apply_command(led, req, cfg=CFG)
+    assert (receipt["outcome"], receipt["error"]) == ("rejected", "preview_changed")
+    assert _rows(led) == before
+
+
 def test_a_busy_patient_lock_refuses_through_the_real_lock(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led)

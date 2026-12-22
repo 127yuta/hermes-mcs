@@ -13,7 +13,7 @@ markers of a judgement (``quality_state``, ``quality_refused_sig``) stay, so a r
 still stands until a new audit verifies it. It promises no time; the patient waits for its turn.
 
 The preview names counts by kind only, never identifiers or text; its hash binds the patient and
-each target row's id and content, so any change of a target in between is refused. Every refusal
+each target row's id, content and metadata, so any change of a target in between is refused. Every refusal
 changes nothing, and no other patient's row is ever written.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ import patient_context_refresh_state as state
 import patient_context_status
 from inference_version import CURRENT_VERSION, current_meta_pred
 from llm_switch import Refused
-from mcs_util import load_config_checked, loads_dict, payload_hash, valid_hash, valid_text
+from mcs_util import canonical, load_config_checked, payload_hash, strict_json, valid_hash, valid_text
 
 COMMAND = "ops.patient_context_recheck"
 # The retry state ``patient_context_refresh_readiness._reopened`` clears for a changed retry signal;
@@ -104,6 +104,19 @@ def _released(doc):
     return {key: value for key, value in doc.items() if key not in RETRY_KEYS and key != HOLD_KEY}
 
 
+def _stored_object(raw):
+    """Only unambiguous JSON text that the receipt writer can write back as UTF-8."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        value = strict_json(raw)
+        if "\\u" in raw:
+            canonical(value)  # reject unpaired surrogates in JSON escapes
+        return value if isinstance(value, dict) else None
+    except (ValueError, RecursionError):
+        return None
+
+
 def _targets(db, pid, resolve):
     """The patient's current progress row and current source scan rows that hold something, read once.
 
@@ -115,16 +128,16 @@ def _targets(db, pid, resolve):
                      "AND message_id IS NULL AND " + current + " ORDER BY artifact_id DESC LIMIT 1",
                      (state.PROGRESS, pid)).fetchone()
     if row is not None:
-        doc = loads_dict(row[1])
-        if doc is None:
+        doc, meta = _stored_object(row[1]), _stored_object(row[2])
+        if doc is None or meta is None:
             unreadable += 1
         elif _category(doc, resolve):
-            found.append(("progress", row[0], row[1], doc, loads_dict(row[2]) or {}))
+            found.append(("progress", row[0], row[1], doc, meta, None))
     for artifact_id, mid, content, raw_meta in db.execute(
             "SELECT artifact_id,message_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
             + current + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
             "ORDER BY artifact_id", (state.SCAN, pid)):
-        doc, meta = loads_dict(content), loads_dict(raw_meta)
+        doc, meta = _stored_object(content), _stored_object(raw_meta)
         if doc is None or meta is None:
             unreadable += 1
             continue
@@ -138,15 +151,14 @@ def _targets(db, pid, resolve):
             continue
         key = meta.get("source_key", mid)
         try:
-            live = type(key) in (int, str) and patient_context_status._source_current(
-                db, pid, key, meta.get("source_binding"))
-        except (ValueError, TypeError, KeyError):
+            live = patient_context_status._source_current(db, pid, key, meta.get("source_binding"))
+        except (ValueError, TypeError, KeyError, OverflowError):
             unreadable += 1
             continue
         # liveness before the comparison: a row nobody reads any more is skipped without reading
         # the marker, so a stale failure cannot make an unrelated recheck depend on it
         if live and _category(doc, resolve):
-            found.append(("scan", artifact_id, content, doc, meta))
+            found.append(("scan", artifact_id, content, doc, meta, mid))
     return found, unreadable
 
 
@@ -201,13 +213,14 @@ def _plan(db, pid, cfg, now):
                 "unreadable_rows": 0, "kept": kept, "other_patients": 0,
                 "preview_hash": payload_hash([pid, []])}, []
     codes = {}
-    for kind, _, _, doc, _ in targets:
+    for kind, _, _, doc, _, _ in targets:
         released[kind][_category(doc, resolve)] += 1
         if doc.get("failure"):
             code = patient_context_status.reason_code(doc["failure"])
             codes[code] = codes.get(code, 0) + 1
-    binding = [pid, [[kind, artifact_id, hashlib.sha256(content.encode()).hexdigest()]
-                     for kind, artifact_id, content, _, _ in targets]]
+    # Bind the source in meta, and the message ID used by legacy rows without a source key.
+    binding = [pid, [[kind, artifact_id, hashlib.sha256(content.encode()).hexdigest(), payload_hash(meta), mid]
+                     for kind, artifact_id, content, _, meta, mid in targets]]
     return {"project_id": pid, "refusal": _refusal(db, pid, cfg, now, targets), "released": released,
             "rows": len(targets), "codes": {code: codes[code] for code in sorted(codes)},
             "unreadable_rows": unreadable, "kept": kept, "other_patients": 0,
@@ -263,7 +276,7 @@ def apply_tx(ledger, req, now, *, cfg=None, filesystem_changes=None):
         if found["preview_hash"] != req["preview_hash"]:
             return "preview_changed", {}
         db.execute("SAVEPOINT patient_context_recheck")
-        for kind, artifact_id, content, doc, meta in targets:
+        for kind, artifact_id, content, doc, meta, _ in targets:
             if kind == "progress":
                 state._replace(ledger, state.PROGRESS, pid, _released(doc), meta)
                 continue
