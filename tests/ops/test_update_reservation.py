@@ -262,7 +262,7 @@ def world(updater, monkeypatch):
     return repo, picked, notices, journal
 
 
-@pytest.mark.parametrize("trouble", ["lock", "unreachable", "expired", "refused", "ledger", "unregistered",
+@pytest.mark.parametrize("trouble", ["lock", "unreachable", "expired", "refused", "ledger", "unregistered", "disabled",
                                      "withdrawn", "unconfirmed"])
 def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkeypatch, trouble):
     repo, picked, notices, journal = world
@@ -282,6 +282,8 @@ def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkey
         picked["not_after"] = int(time.time()) - 1
     elif trouble == "refused":
         monkeypatch.setattr(update_apply, "_apply_runtime_gate_errors", lambda *_a: ["synthetic"])
+    elif trouble == "disabled":
+        monkeypatch.setattr(update_apply, "approval_refused", lambda cid: cid == "reserved" and "update_disabled")
     elif trouble == "unregistered":
         monkeypatch.setattr(update_apply, "approval_refused", lambda cid: cid == "reserved" and "developer_not_registered")
     else:
@@ -291,6 +293,8 @@ def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkey
     assert mcs_update.cmd_check() != 0
     state = journal()
     assert state["executed"]["reserved"]["result"] == "failed" and state["attempts"]["v1.1.0"]["result"] == "failed"
+    if trouble == "disabled":
+        assert state["executed"]["reserved"]["detail"] == "update_disabled"
     assert len(notices) == 1 and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
 
 
@@ -489,12 +493,14 @@ def test_an_approved_undo_returns_to_the_version_before(installed, monkeypatch):
 
 
 @pytest.mark.parametrize("trouble", ["lock", "moved", "expired", "schema", "refused", "loss", "runtime", "auto_mode",
-                                     "unregistered"])
+                                     "unregistered", "disabled"])
 def test_an_undo_that_cannot_start_stops_nothing_and_ends_there(installed, updater, monkeypatch, trouble):
     repo, picked, notices, journal = installed
     monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
     if trouble == "lock":
         patch_updater(monkeypatch, "_acquire_run_lock_wait", lambda **_k: None)
+    elif trouble == "disabled":
+        monkeypatch.setattr(update_apply, "approval_refused", lambda cid: cid == "reserved" and "update_disabled")
     elif trouble == "unregistered":
         monkeypatch.setattr(update_apply, "approval_refused", lambda cid: cid == "reserved" and "developer_not_registered")
     elif trouble == "moved":
@@ -522,17 +528,20 @@ def test_an_undo_that_cannot_start_stops_nothing_and_ends_there(installed, updat
     assert mcs_update.cmd_check() != 0
     state = journal()
     assert state["executed"]["reserved"]["result"] == "rollback_failed" and state["applying"] is None
+    if trouble == "disabled":
+        assert state["executed"]["reserved"]["detail"] == "update_disabled"
     assert state["attempts"] == {} and [row["tag"] for row in state["applied"]] == ["v1.1.0"]
     assert len(notices) == 1 and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
 
 
+@pytest.mark.parametrize("refused", ["developer_unverified", "update_disabled"])
 @pytest.mark.parametrize("rollback", [False, True])
-def test_a_chat_approval_waits_while_its_approver_cannot_be_verified(world, updater, monkeypatch, request, rollback):
+def test_a_chat_approval_waits_while_it_cannot_run(world, updater, monkeypatch, request, rollback, refused):
     repo, picked, notices, journal = request.getfixturevalue("installed") if rollback else world
     for key in ("not_before", "not_after"):
         picked.pop(key, None)
     monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
-    monkeypatch.setattr(update_apply, "approval_refused", lambda cid: cid == "reserved" and "developer_unverified")
+    monkeypatch.setattr(update_apply, "approval_refused", lambda cid: cid == "reserved" and refused)
     assert mcs_update.cmd_check() == 2
     state = journal()
     assert state["executed"] == {} and state["attempts"] == {} and not state["applying"] and not state["stages"]

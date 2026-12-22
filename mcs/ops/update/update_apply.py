@@ -17,7 +17,6 @@ import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
-import update_developers  # noqa: E402
 import update_reservation  # noqa: E402
 import update_homecare  # noqa: E402
 import local_backup  # noqa: E402
@@ -614,18 +613,16 @@ class _ApplyRun:
         """Last look at a care-board approval. Commands are taken in under run.lock, which this
         run holds from here on, so no cancellation can arrive between this answer and the change.
         Every approval, also one from a chat, needs its approver to be registered still."""
-        refused = approval_refused(self.command_id)
-        if refused:
-            return self.bail(refused)
-        if self.not_after is None:
-            return None
-        if update_reservation.cancelled(LEDGER, self.command_id):
+        if self.not_after is not None and update_reservation.cancelled(LEDGER, self.command_id):
             self.state["stages"] = []
             _record_executed(self.state, self.command_id, "cancelled")
             journal_store.save_state(STATE_PATH, self.state)
             print("予約が取り消されたため、この更新は開始していません。")
             return 0
-        if time.time() > self.not_after:
+        refused = approval_refused(self.command_id)
+        if refused:
+            return self.bail(refused)
+        if self.not_after is not None and time.time() > self.not_after:
             return self.bail("reservation_expired")
         return None
 
@@ -1067,11 +1064,8 @@ class _ApplyRun:
             state["stages"] = []
             journal_store.save_state(STATE_PATH, state)
             self.terminal = True
-            print("origin に接続できないため、この更新は開始していません。承認は保留のまま、次の確認で再試行します。"
-                  if unreachable else
-                  "承認した人の開発者登録を確認できないため、この更新は開始していません。承認は保留のまま、次の確認で再試行します。"
-                  if abort.reason.startswith(update_developers.UNVERIFIED) else
-                  "実行ロックを取得できないため、この更新は開始していません。承認は保留のまま、次の確認で再試行します。")
+            why = "origin に接続できないため" if unreachable else _TRANSIENT_BAIL[abort.reason.split(":")[0]]
+            print(f"{why}、この更新は開始していません。承認は保留のまま、次の確認で再試行します。")
             return 2
         if self.command_id:
             _record_executed(state, self.command_id, "failed", abort.reason)
@@ -1205,8 +1199,8 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                 raise UpdateError("tree_dirty_before_rollback")
             _provider_rollback_preflight(prev)
             refused = approval_refused(command_id)
-            if refused == update_developers.UNVERIFIED and undo is None:
-                print("承認した人の開発者登録を確認できないため、巻戻しは開始していません。承認は保留のまま、次の確認で再試行します。")
+            if refused in _TRANSIENT_BAIL and undo is None:
+                print(f"{_TRANSIENT_BAIL[refused]}、巻戻しは開始していません。承認は保留のまま、次の確認で再試行します。")
                 return 2                # transient — receipt stays
             if refused:
                 raise UpdateError(refused)

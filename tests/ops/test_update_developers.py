@@ -128,6 +128,27 @@ def test_a_removed_developers_approvals_are_spent_and_affect_nobody_elses(tmp_pa
     assert update_execution.approval_refused("mine") is None
 
 
+@pytest.mark.parametrize("cmd", ["ops.update_apply", "ops.update_rollback", "ops.update_schedule", "ops.update_undo"])
+def test_the_last_approval_check_notices_that_updates_were_disabled(tmp_path, monkeypatch, cmd):
+    path = tmp_path / "ledger.db"
+    req = _req(cmd)
+    cid = req["command_id"]
+    _receipts(path, (cid, req))
+    monkeypatch.setattr(update_execution, "LEDGER", str(path))
+    cfg = _cfg({"actor": DEV})
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda: cfg)
+    assert update_execution.approval_refused(cid) is None
+    cfg["update"]["mode"] = "off"
+    assert update_execution.approval_refused(cid) == "update_disabled"
+    assert update_execution.approval_refused(None) is None    # terminal
+    cfg["update"]["mode"] = "notify"
+    assert update_execution.approval_refused(cid) is None
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE command_receipts SET receipt_json='{'")
+    db.close()
+    assert update_execution.approval_refused(cid) == "developer_unverified"
+
+
 def test_settings_that_cannot_be_read_end_no_approval(tmp_path, monkeypatch):
     path, config = tmp_path / "ledger.db", tmp_path / "config.json"
     begin, end = update_reservation.window("morning", 1)

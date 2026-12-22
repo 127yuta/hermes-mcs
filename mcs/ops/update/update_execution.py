@@ -75,8 +75,7 @@ def _commit_order(op: dict) -> tuple:
 
 
 def approval_refused(command_id) -> str | None:
-    """Whether the person behind a stored approval lost the registration since it was read (or whether that
-    cannot be read now), or None.
+    """Whether an update or rollback lost its permission since the receipt was read, or None.
 
     Asked again right before anything stops: waiting for the locks and the backup takes minutes."""
     if not command_id or not os.path.isfile(LEDGER):
@@ -89,8 +88,18 @@ def approval_refused(command_id) -> str | None:
                              (command_id,)).fetchone()
     except sqlite3.Error:                       # not known is no removal
         return update_developers.UNVERIFIED
-    receipt = read_scheduled_receipt(row[0], command_id) if row else None
-    return update_developers.approval_refusal(receipt, update_developers.approval_config(), row[1]) if receipt else None
+    if not row:
+        return None
+    receipt = read_scheduled_receipt(row[0], command_id)
+    if receipt is None:
+        return update_developers.UNVERIFIED
+    cfg = update_developers.approval_config()
+    refused = update_developers.approval_refusal(receipt, cfg, row[1])
+    if not refused and receipt.get("cmd") in ("ops.update_apply", update_reservation.SCHEDULE,
+                                             "ops.update_rollback", update_reservation.UNDO) \
+            and update_policy.update_mode(cfg) == "off":
+        return "update_disabled"
+    return refused
 
 
 class _ApproverUnverified(Exception):
