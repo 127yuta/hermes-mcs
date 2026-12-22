@@ -181,6 +181,26 @@ def test_an_unreadable_bookmark_or_ledger_says_unknown(db, monkeypatch):
     assert "直近の記録: 不明" in lines(db, 4)
 
 
+def test_only_timestamps_are_read_back_for_record_lines_even_with_large_posts(db):
+    post(db, 1, 1, NOW - 3 * HOUR, body="合成" * 100_000, body_state=None)
+    post(db, 1, 2, NOW - 2 * HOUR, body="\t\u00a0\u1680\u2002\u2028\u202f\u205f\u3000\n")
+    post(db, 1, 3, NOW - HOUR, body=b"synthetic")
+    seen = []
+    original = db.row_factory
+
+    def capture(cursor, row):
+        seen.extend(row)
+        return row
+
+    try:
+        db.row_factory = capture
+        times = patient_context_status.recorded_times(db, 1)
+    finally:
+        db.row_factory = original
+    assert times["ingested"] == NOW - HOUR and times["analysis_ingested"] == NOW - 3 * HOUR
+    assert not any(isinstance(field, (str, bytes)) for field in seen)
+
+
 def test_posts_an_overview_cannot_read_neither_count_as_new_nor_put_the_patient_in_line(db):
     bookmarks(db, patient_scan=fair(1, 5), patient_scan_local=fair(1, 5))
     post(db, 4, 40, NOW - 6 * HOUR)

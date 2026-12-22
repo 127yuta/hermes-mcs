@@ -5,13 +5,16 @@
   "upgrade": "更新前に再確認を依頼して preview_changed と表示された場合は、対象をもう一度確認し、新しい preview_hash と command_id で依頼してください。すでに受領記録がある操作をやり直す必要はありません。",
   "details": [
     "再確認する記録の番号と内容に加え、資料の出所を含む情報も受付時に照合する。資料の番号が範囲外の場合や、内容を一意に読めない行は変更しない。",
-    "ケアボードでは、巡回の位置を読めないときや、直近の作成時刻や公開の記録を確かめられないときに「不明」と表示する。以前の公開時刻から新着の有無を推定しない。"
+    "ケアボードでは、巡回の位置を読めないときや、直近の作成時刻や公開の記録を確かめられないときに「不明」と表示する。以前の公開時刻から新着の有無を推定しない。",
+    "最終取込時刻を表示するときに投稿の全文を並べ替えず、時刻だけを集計する。空白だけの投稿や本文を取得できていない投稿は、引き続き解析対象の新着に数えない。"
   ],
   "meaning_contract": "unchanged",
   "refs": [
     "mcs/patients/patient_context_recheck.py",
     "mcs/patients/patient_context_status.py",
     "mcs/patients/patient_context_refresh_state.py",
+    "mcs/core/mcs_util.py",
+    "mcs/notify/notify_delivery_health.py",
     "mcs/notify/notify_views.py",
     "tests/patients/test_patient_context_recheck.py",
     "tests/patients/test_context_record_lines.py"

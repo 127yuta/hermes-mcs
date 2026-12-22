@@ -426,15 +426,15 @@ def recorded_times(db, pid):
     stored after the newest overview, since an empty or incomplete post never changes one. Any SQL
     error propagates."""
     import patient_context_refresh_state as state
-    row = db.execute("SELECT MAX(first_seen) FROM messages WHERE project_id=?", (pid,)).fetchone()
-    times = {"ingested": _stored_time(row[0] if row else None), "analysis_ingested": None,
+    from mcs_util import SQL_TRIM_WHITESPACE
+    # Only timestamps leave SQLite. Ordering first_seen with body_text in the
+    # result used to sort every post's full text just to find one timestamp.
+    row = db.execute(
+        "SELECT MAX(first_seen),MAX(CASE WHEN (body_state IS NULL OR body_state='full') "
+        "AND typeof(body_text)='text' AND trim(body_text,?)<>'' THEN first_seen END) "
+        "FROM messages WHERE project_id=?", (SQL_TRIM_WHITESPACE, pid)).fetchone()
+    times = {"ingested": _stored_time(row[0]), "analysis_ingested": _stored_time(row[1]),
              "generated": None, "published": None}
-    for first_seen, body in db.execute(
-            "SELECT first_seen, body_text FROM messages WHERE project_id=? AND (body_state IS NULL OR body_state='full') "
-            "AND length(body_text)>0 AND first_seen IS NOT NULL ORDER BY first_seen DESC", (pid,)):
-        if isinstance(body, str) and body.strip():  # the same blank test as source_usable
-            times["analysis_ingested"] = _stored_time(first_seen)
-            break
     for created_at, published in db.execute(
             "SELECT created_at, " + _field("meta", "published", "json_type") + " FROM artifacts WHERE kind IN (?,?) "
             "AND project_id=? AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION)
