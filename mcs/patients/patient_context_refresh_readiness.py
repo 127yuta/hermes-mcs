@@ -210,6 +210,28 @@ def _summary_quality_hold(db, pid, cfg, progress, whole, scans, *, read=None):
     return "failed" if verdict == "failed" else "held"
 
 
+def _jev_share_left(scfg, purpose, used):
+    """Whether today's Jev share of one patient-context check still allows a request.
+
+    The local judge has no external-request budget, so ``used`` is not read for it."""
+    import semantic_policy
+    return bool(semantic_policy.local_judge(scfg)
+                or semantic_policy.patient_context_jev_cap(scfg["daily_request_budget"], purpose) > used)
+
+
+def _source_share_spent(db, cfg):
+    """Whether no source check can be asked today. Reads no key, so a status reader can ask."""
+    from types import SimpleNamespace
+    import semantic_policy
+    from semantic_store import jev_usage_today
+    try:
+        scfg = semantic_policy.jev_scope_policy(cfg)[0]
+        used = None if semantic_policy.local_judge(scfg) else jev_usage_today(SimpleNamespace(db=db))
+        return not _jev_share_left(scfg, "source", used)
+    except (ValueError, TypeError, KeyError, sqlite3.Error):
+        return False
+
+
 def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None):
     """The patient's analysis state on one snapshot.
 
@@ -225,6 +247,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     counts = dict.fromkeys(("total", "eligible", "scanned", "audited", "skipped", "pending", "held", "failed",
                            "incomplete", "excluded", "observed_empty"), 0)
     quality = {"held": 0, "failed": 0, "summary": None}
+    share_spent = None
     usable = 0
     publishable = 0
     gaps = 0
@@ -252,7 +275,13 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                 counts["held" if scan.get("held") or scan.get("quality_state") == "held"
                        else "failed" if scan.get("failure") else "pending"] += 1
                 # ``_quality_held``, not the stored verdict: a released one only waits for its turn.
-                if scan.get("_quality_held"):
+                waits = scan.get("_quality_held")
+                # A question due to be asked again still waits while today's source share is spent.
+                if not waits and patient_context_refresh_sources._reask_due(scan):
+                    if share_spent is None:
+                        share_spent = _source_share_spent(db, cfg)
+                    waits = share_spent
+                if waits:
                     quality["failed" if scan.get("quality_state") == "failed" else "held"] += 1
     # The overview the display reads (``_shown_row``): a newer one that waits for its quality check is not it.
     doc, meta = patient_context_refresh_state._shown(db, pid)
@@ -921,8 +950,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             used = jev_usage_today(view) if available and not local else None
             # Each external check is retried against its own share of the day; the local
             # judge has no external-request budget to compare.
-            recheck = {purpose: bool(available and (local or semantic_policy.patient_context_jev_cap(
-                scfg["daily_request_budget"], purpose) > used)) for purpose in recheck}
+            recheck = {purpose: bool(available and _jev_share_left(scfg, purpose, used)) for purpose in recheck}
         except (ValueError, TypeError, sqlite3.Error, semantic_jev.JevError):
             recheck = {"summary": False, "source": False}
     snapshot["source_failures"] = sum(bool(scan.get("failure")) for scan in scans)
