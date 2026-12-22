@@ -1001,10 +1001,13 @@ def _apply_restore_op_tx(db, req, current) -> tuple[str | None, dict]:
     and the independent watchdog when they reach the DB-replace step;
     nothing executes inside this transaction. scheduled=True also makes
     job_ops spawn the updater so a held rollback converges at once."""
-    refused = update_developers.refusal(req, mcs_util.load_config())
-    if refused:
-        return refused, {}
+    terminal = update_developers.terminal_restore(req)
+    if not terminal:
+        refused = update_developers.refusal(req, mcs_util.load_config())
+        if refused:
+            return refused, {}
     extra = {"cmd": req["cmd"], "scheduled": True,
+             "origin": update_developers.TERMINAL if terminal else update_developers.DEVELOPER,
              "report_id": req["report_id"],
              "backup_sha256": req["backup_sha256"],
              "backup_schema": req["backup_schema"]}

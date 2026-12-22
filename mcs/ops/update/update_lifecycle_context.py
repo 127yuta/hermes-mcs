@@ -218,9 +218,10 @@ class RestoreConsentPending(UpdateError):
     a failure, so callers must NOT consume the receipt or restart
     drainers."""
 
-    def __init__(self, report: dict):
+    def __init__(self, report: dict, *, unverified=False):
         super().__init__("restore_consent_pending:" + report["report_id"])
         self.report = report
+        self.unverified = unverified
 
 
 def journal(state: dict, stage: str) -> None:

@@ -12,6 +12,8 @@ from pathlib import Path
 import sqlite3
 import time
 
+import mcs_util
+import update_developers
 from mcs_requests import read_scheduled_receipt
 from mcs_util import file_sha256
 from safe_io import atomic_write
@@ -26,6 +28,10 @@ RESTORE_LOSS_NOTICE = (
 
 class RestoreEvidenceError(Exception):
     """A restore evidence observation or mandatory report publication failed."""
+
+
+class RestoreApproverUnverified(RestoreEvidenceError):
+    """A matching receipt may still be valid. Keep the hold and retry the check."""
 
 
 _STORED_TABLES = ("messages", "attachments")
@@ -234,26 +240,45 @@ def find_restore_consent(report: dict, *, live_path: str) -> str | None:
     except sqlite3.Error:
         return None
     found = None
+    unverified = False
     try:
         rows = con.execute(
-            "SELECT command_id, receipt_json FROM command_receipts"
+            "SELECT command_id, receipt_json, processed_at FROM command_receipts"
             " WHERE outcome='applied' ORDER BY processed_at DESC,"
             " rowid DESC")
-        for cid, rj in rows:
-            if found is None and bound_restore_consent(rj, cid, report):
-                found = cid   # newest bound receipt; keep reading (unparsed)
-        # so an unreadable later row still fails closed, as fetchall() did
+        for cid, rj, approved_at in rows:
+            if found is None:
+                try:
+                    if bound_restore_consent(rj, cid, report, approved_at=approved_at):
+                        found = cid
+                except RestoreApproverUnverified:
+                    unverified = True  # A separately valid terminal approval still counts.
+        # Read to the end so an unreadable later row still fails closed.
     except sqlite3.Error:
         return None
     finally:
         con.close()
+    if found is None and unverified:
+        raise RestoreApproverUnverified(update_developers.UNVERIFIED)
     return found
 
 
-def bound_restore_consent(raw, command_id, report: dict) -> bool:
+def bound_restore_consent(raw, command_id, report: dict, *, approved_at=None) -> bool:
     rec = read_scheduled_receipt(raw, command_id)
-    return (rec is not None and rec.get("cmd") == "ops.restore_approve"
-            and type(rec.get("backup_schema")) is int
-            and rec.get("report_id") == report["report_id"]
-            and rec.get("backup_sha256") == report["backup_sha256"]
-            and rec.get("backup_schema") == report["backup_schema"])
+    if (rec is None or rec.get("cmd") != "ops.restore_approve"
+            or type(rec.get("backup_schema")) is not int
+            or rec.get("report_id") != report["report_id"]
+            or rec.get("backup_sha256") != report["backup_sha256"]
+            or rec.get("backup_schema") != report["backup_schema"]):
+        return False
+    # Older receipts do not prove that the operator used this Mac's terminal.
+    if rec.get("origin") != update_developers.DEVELOPER:
+        return update_developers.terminal_restore(rec)
+    try:
+        cfg = mcs_util.load_config_marked()
+    except mcs_util.ProviderSettingsUnreadable:
+        cfg = mcs_util.UnreadableConfig()
+    refused = update_developers.approval_refusal(rec, cfg, approved_at)
+    if refused == update_developers.UNVERIFIED:
+        raise RestoreApproverUnverified(refused)
+    return refused is None

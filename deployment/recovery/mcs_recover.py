@@ -50,7 +50,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': 'c3c78b074e7ffd41009d07ec5c40dadf7df17f9cfbe4e06c3f1cf9c051761e00', 'mcs_recovery_database.py': '531fbbae83e8fbbc3a25b55842b6bcad9d0bea9031b75c10e6f18715ffde7383'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': 'c3c78b074e7ffd41009d07ec5c40dadf7df17f9cfbe4e06c3f1cf9c051761e00', 'mcs_recovery_database.py': 'c055871e1229d4e1da4029c3438e705a4677a7fa5939286844ac1ba895791cbe'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -291,7 +291,9 @@ def _recovery_explanation(detail):
         "live_db_unreadable": "現在のデータベースを読み取れません。復旧結果の記録とデータベースの状態を確認してください。",
         "restore_marker_failed:": "復元の保留記録を保存できません。保存先の権限と空き容量を確認してください。",
         "restore_report_failed:": "復元で失われるデータを確認できません。確認できるまで復元を進めないでください。",
-        "restore_consent_pending:": "データベースの復元は人の承認待ちです。損失報告を確認してください。" + mcs_recovery_database.RESTORE_LOSS_NOTICE,
+        "restore_consent_pending:": "データベースの復元は人の承認待ちです。損失報告を確認してください。"
+                                    "独立復旧ではMacの端末からの承認だけを使います。承認元が不明なときは "
+                                    "mcs_update.py restore-approve で承認し直してください。" + mcs_recovery_database.RESTORE_LOSS_NOTICE,
         "restore_failed:": "データベースを復元できません。保留を維持して復旧結果の記録を確認してください。",
         "restore_verify_failed": "復元後のデータベースを確認できません。復旧結果の記録を確認してください。",
         "restore_marker_adopted": "バックアップを採用した導入先では、更新の巻戻しでデータベースを戻しません。保留を維持し、戻すかどうかを担当者が判断してください。",

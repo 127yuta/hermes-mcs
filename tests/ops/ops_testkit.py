@@ -185,7 +185,7 @@ def _seed_consent(ledger_path, backup_path, cid="cid-consent",
         "INSERT OR REPLACE INTO command_receipts VALUES(?,?,NULL,NULL,"
         "'applied',?,?)",
         (cid, "h" * 64, json.dumps({
-            "cmd": "ops.restore_approve", "scheduled": True,
+            "cmd": "ops.restore_approve", "scheduled": True, "actor": "synthetic-operator", "origin": "terminal",
             "command_id": cid, "report_id": report["report_id"],
             "backup_sha256": report["backup_sha256"],
             "backup_schema": report["backup_schema"]}), time.time()))

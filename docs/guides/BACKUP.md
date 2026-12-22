@@ -640,19 +640,37 @@ run_check の同意待ち経路も通常の収集・derive・送信を凍結す�
 マーカーを手で消したり、phase を書き換えたりして迂回しない。
 `--no-notify` だけでは outbox への登録防止や復元承認にはならない。
 
-現行の [ops.restore_approve](../../mcs/ops/commands/mcs_operations.py) と
-[updater の承認照合](../../mcs/ops/mcs_update.py) は、更新・rollback の
-損失報告 `report_id`、`backup_sha256`、`backup_schema` に束縛された receipt。
-人の確認・actor・reason と receipt commit が必要で、過去の更新承認で代用しない。
-この経路はDB全体をbackup時点へ戻すため、タスクの状態・改訂・操作履歴も巻き戻る。
-損失報告の件数・内容hashは投稿と添付の2表、配送履歴の7表が対象で、
-タスクや操作履歴を含む全DBの差分ではない。
+更新の巻戻しでDBを復元するときは、[ops.restore_approve](../../mcs/ops/commands/mcs_operations.py) で
+人の確認、承認者（actor）、理由（reason）を受け付け、受付票（receipt）をDBに保存します。
+[更新ツール](../../mcs/ops/mcs_update.py)は損失報告の `report_id`、`backup_sha256`、`backup_schema` が
+すべて一致する受付票だけを使います。過去の更新承認では代用できません。
+
+チャットからの承認は受付時とDBを置き換える直前に開発者の登録を確認します。
+登録を解除すると、同じ人を登録し直しても前の承認は使えません。
+設定や在宅台帳を読めない間は承認を残し、復元を保留します。DBを置き換えた後の照合には再承認は不要です。
+
+独立復旧ツールは登録を確認できないため、Macの端末からの承認だけを使います。
+旧版の受付票に承認元の記録がないときも、端末で承認したかどうかを確かめられません。
+復元を続けるには `data/restore_report.json` で損失を確認し、次のコマンドで改めて承認してください。
+報告の3つの値を順に `REPORT_ID`、`BACKUP_SHA256`、`BACKUP_SCHEMA` に設定します。
+`ACTOR` には端末で承認する人を識別できる値を、`REASON` には理由を指定します。チャットのIDや以前の `--command-id` は使わないでください。
+
+```bash
+"$PY" mcs/ops/mcs_update.py restore-approve \
+  --report-id "$REPORT_ID" --backup-sha256 "$BACKUP_SHA256" \
+  --backup-schema "$BACKUP_SCHEMA" --confirm-human --actor "$ACTOR" --reason "$REASON"
+```
+
+この操作でDB全体がバックアップ時点に戻るため、タスクの状態・改訂・操作履歴も巻き戻ります。
+損失報告の件数は投稿と添付の2表、配送履歴の7表が対象です。内容のハッシュには `artifacts` の履歴も含みます。
+意味解析の保留・未保存の記録があるときは、同じ内容がバックアップにない件数も別に示します。
+タスクや操作履歴を含む全DBの差分は分かりません。
 損失報告の件数は対象表の行数差です。同数の追加と削除は相殺されます。
 本文の訂正、配送状態の変更、対象外の表は件数に現れません。
 表示件数が0でも損失がないとは判断できません。
-承認前にbackup時点と、その後のタスク・操作を含むDB全体への影響を確認する。
-backup CLI の `restore.json` はその損失報告ではなく、offsite 配置後の hold を
-解除する汎用 CLI もこのモジュールにはない。
+承認前にバックアップ時点とその後のタスク・操作を含め、DB全体への影響を確認してください。
+backup CLI の `restore.json` はこの損失報告には使えません。このモジュールには offsite 配置後の hold を
+解除する汎用 CLI もありません。
 
 専用の[mcs_restore.py](../../mcs/ops/mcs_restore.py)で、復元DB・bundle・報告・
 マーカー・配置先identityを束縛した`plan → approve → resume`を行う。

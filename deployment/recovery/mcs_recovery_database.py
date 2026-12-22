@@ -364,9 +364,17 @@ def _consent_for(report):
 
 
 def _bound_consent(raw, command_id, report):
-    """= restore_evidence.bound_restore_consent."""
+    """Only an explicit terminal approval is independent of the checkout.
+
+    The watchdog cannot authenticate split provider settings or consult
+    the application's staff registry. Leave developer approvals to the updater.
+    """
     rec = _approval_receipt(raw, command_id)
+    actor = rec.get("actor") if rec else None
     return (rec is not None and rec.get("cmd") == "ops.restore_approve"
+            and rec.get("origin") == "terminal"
+            and isinstance(actor, str) and 0 < len(actor) <= 120 and bool(actor.strip()) and "\x00" not in actor
+            and not actor.startswith(("slack:", "discord:", "lineworks:", "tailscale:", "staff:"))
             and type(rec.get("backup_schema")) is int
             and rec.get("report_id") == report["report_id"]
             and rec.get("backup_sha256") == report["backup_sha256"]

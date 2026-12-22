@@ -173,8 +173,11 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   事後チェック・`applied` 記録・通知）→ gateway restart は
   fire-and-forget（自己待機回避）
 - **モード**: `update.mode` = `off|notify`（未設定と保存済みの `auto` は notify、`update` がブロックでなければ off。#1312）。承認できるのは
-  `update.developers` の登録者だけで、受付時と実行直前（run.lock の取得後）に照合する（#1306）。`ops.restore_approve` は
-  受付時に照合する。承認は
+  画面とチャットでは `update.developers` の登録者だけで、受付時と実行直前（run.lock の取得後）に照合する（#1306）。
+  `ops.restore_approve` の受付票には承認元（`origin`）を記録する。本体は開発者の承認（`developer`）を使う前と
+  DB の置換直前に登録と登録日時を確かめる。登録解除前の承認は再登録後も使えない。設定や在宅台帳が読めないときは
+  承認を残し、置換を保留する。端末の承認（`terminal`）には登録を求めない。独立復旧ツールは端末の承認だけを使う。
+  承認元の記録がない場合は再承認が必要。DB を置き換えた後の照合を再開するときは再承認を求めない。更新の承認は
   `ops.update_apply` — **receipt commit が承認確定の境界**（receipt
   駆動キュー、`command_id` 単位の実行管理、`{tag,target_sha,base_sha}`
   ピン・`human_confirmed`/`actor`/`reason` 必須・projectless）。

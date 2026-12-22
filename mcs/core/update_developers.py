@@ -6,7 +6,7 @@ import re
 import sqlite3
 from contextlib import closing
 
-from mcs_util import UnreadableConfig
+from mcs_util import UnreadableConfig, valid_text
 
 SETTING = "update.developers"
 MAX_DEVELOPERS = 20
@@ -17,6 +17,7 @@ NOT_REGISTERED = "developer_not_registered"
 UNVERIFIED = "developer_unverified"
 # A restore approval typed on this Mac. Chat and browser payloads always carry a transport actor.
 TERMINAL = "terminal"
+DEVELOPER = "developer"  # Receipt only. Never accepted as a request field.
 # The exact actors the approval paths record: adapters.common.access.actor and the care board's login.
 _ACTOR = re.compile(
     r"slack:[A-Za-z0-9]{1,40}:[A-Za-z0-9]{1,40}"
@@ -86,11 +87,23 @@ def registration(cfg, actor, *, login_of=staff_login) -> dict | None:
     return None
 
 
+def terminal_restore(req) -> bool:
+    """Only the local restore command can act without a developer registration."""
+    actor = req.get("actor")
+    return (req.get("cmd") == "ops.restore_approve" and req.get("origin") == TERMINAL
+            and valid_text(actor, 120) and not actor.startswith(_TRANSPORTS))
+
+
 def approval_refusal(receipt, cfg, approved_at) -> str | None:
     """Why this stored approval may not run any more, or None.
 
     Registering somebody again never revives what they approved before: the removal ended it for good.
     ``UNVERIFIED`` is no removal: the settings or the staff ledger could not be read."""
+    if receipt.get("cmd") == "ops.restore_approve":
+        if terminal_restore(receipt):
+            return None
+        if receipt.get("origin") != DEVELOPER or type(approved_at) not in (int, float) or not 0 <= approved_at < 1e12:
+            return NOT_REGISTERED
     if receipt.get("cmd") in GATED_COMMANDS and isinstance(cfg, UnreadableConfig):
         return UNVERIFIED
     try:
@@ -112,11 +125,10 @@ def refusal(req, cfg, **reading) -> str | None:
     if req.get("cmd") not in GATED_COMMANDS:
         return None
     actor = req.get("actor")
-    if req["cmd"] == "ops.restore_approve" and req.get("origin") == TERMINAL \
-            and isinstance(actor, str) and not actor.startswith(_TRANSPORTS):
+    if terminal_restore(req):
         return None
     return None if registration(cfg, actor, **reading) else NOT_REGISTERED
 
 
-__all__ = ["GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "UNVERIFIED", "approval_refusal", "entries", "problems",
-           "refusal", "registration", "staff_login", "valid_actor"]
+__all__ = ["DEVELOPER", "GATED_COMMANDS", "NOT_REGISTERED", "SETTING", "TERMINAL", "UNVERIFIED", "approval_refusal",
+           "entries", "problems", "refusal", "registration", "staff_login", "terminal_restore", "valid_actor"]

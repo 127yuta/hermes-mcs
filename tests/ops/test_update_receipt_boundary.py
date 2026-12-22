@@ -79,7 +79,7 @@ def test_ambiguous_rollback_cannot_veto_valid_approval(tmp_path, monkeypatch, ki
 def test_ambiguous_restore_receipt_never_grants_consent(tmp_path, monkeypatch, kind):
     path = tmp_path / 'synthetic.db'
     report = {'report_id': 'a' * 64, 'backup_sha256': 'b' * 64, 'backup_schema': 1}
-    receipt = {'cmd': 'ops.restore_approve', 'scheduled': True, **report}
+    receipt = {'cmd': 'ops.restore_approve', 'scheduled': True, "actor": "synthetic-operator", "origin": "terminal", **report}
     if kind == 'identity':
         receipt['command_id'] = 'different'
     elif kind == 'outcome':

@@ -88,10 +88,12 @@ def _consent_hold(state, e, backup_path) -> str:
     rid = e.report["report_id"]
     state["restore_consent"] = _consent_hold_record(e, backup_path)
     journal_store.save_state(STATE_PATH, state)
-    _report("restore_consent_pending",
-            rid + " — restore_report.json を確認し "
-            "登録した開発者がチャットの /mcs で、または端末の "
-            "mcs_update.py restore-approve で承認（ops.restore_approve）。" + restore_evidence.RESTORE_LOSS_NOTICE)
+    guidance = ("承認した人の登録を確認できません。承認を残し、設定と在宅台帳が読めるようになってから再確認します。"
+                if e.unverified else
+                "restore_report.json を確認し、登録した開発者がチャットの /mcs で、または端末の "
+                "mcs_update.py restore-approve で承認してください（ops.restore_approve）。"
+                "承認元が記録されていない旧版の承認は使えません。新しい操作として承認し直してください。")
+    _report("restore_consent_pending", rid + " — " + guidance + restore_evidence.RESTORE_LOSS_NOTICE)
     return rid
 
 
@@ -668,17 +670,27 @@ def _restore_db(backup_path: str, on_hold=None) -> None:
         raise UpdateError(f"restore_marker_failed: {e}") from e
     if on_hold is not None:
         on_hold(report)  # Persist the freeze before even an approved swap can fail.
-    if restore_evidence.find_restore_consent(report, live_path=LEDGER) is None:
-        raise RestoreConsentPending(report)
+
+    def require_consent():
+        try:
+            if restore_evidence.find_restore_consent(report, live_path=LEDGER) is None:
+                raise RestoreConsentPending(report)
+        except restore_evidence.RestoreApproverUnverified:
+            raise RestoreConsentPending(report, unverified=True) from None
+
+    def before_replace():
+        # Staging a large backup takes time. Nothing has been replaced yet.
+        require_consent()
+        notify_spool.mark_restored(DATA, backup_path=backup_path, by="mcs_update",
+                                   report_id=report["report_id"])
+
+    require_consent()
     # Mark BEFORE the file swap: a crash after the replace but before
     # the marker write must not leave senders running against a rewound
     # DB. A stale marker is harmless — the next tick's reconcile finds
     # nothing to hold and clears it.
     try:
-        _replace_database(backup_path, report["backup_sha256"],
-                          lambda: notify_spool.mark_restored(
-                              DATA, backup_path=backup_path, by="mcs_update",
-                              report_id=report["report_id"]))
+        _replace_database(backup_path, report["backup_sha256"], before_replace)
     except OSError as e:
         # A failed swap after the restored marker was written must still
         # hold writers on the live newer schema. Callers honor this marker.
