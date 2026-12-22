@@ -9,23 +9,21 @@ function openComposerPatients(host, currentId, choose) {
   const list = el("div", null, "lookup-list", {role: "group", "aria-label": "患者の候補"});
   const status = el("p", "", "state-note", {role: "status"});
   dialog.append(el("div", null, "lookup-head", el("h2", "関連患者を選ぶ"), close), search, status, list);
-  let lookup = "", controller, request = 0, offset = 0;
+  const reads = sectionRuntime({turn: 0}, "turn");
+  let lookup = "", offset = 0;
   const ids = new Set();
   const active = () => dialog.open && host.isConnected && actor === hc.actor && scope === hc.scope;
   async function load(more = null) {
     if (!active()) return;
-    const number = ++request;
-    controller?.abort();
-    controller = globalThis.AbortController ? new AbortController() : null;
+    const {signal, current: fresh} = reads.begin(() => active() && lookup === search.value.trim());
     if (more) more.disabled = true;
     else {
       lookup = search.value.trim();
       offset = 0; ids.clear(); list.replaceChildren(); list.scrollTop = 0;
     }
     status.textContent = "検索中…";
-    const fresh = () => active() && number === request && lookup === search.value.trim();
     try {
-      const page = await api("hc/patients", scopeParams({choices: 1, q: lookup, offset}), {signal: controller?.signal});
+      const page = await api("hc/patients", scopeParams({choices: 1, q: lookup, offset}), {signal});
       if (!fresh()) return;
       if (!Array.isArray(page?.items) || typeof page.more !== "boolean" || page.more && !page.items.length
           || !page.items.every(validComposerPatient)) throw new Error("invalid_choice");
@@ -62,7 +60,7 @@ function openComposerPatients(host, currentId, choose) {
   }
   search.addEventListener("input", () => {
     if (search.value.trim() === lookup) return;
-    ++request; controller?.abort();
+    reads.cancel();
     lookup = null;
     list.replaceChildren();
     status.textContent = "検索中…";
@@ -84,7 +82,7 @@ function openComposerPatients(host, currentId, choose) {
     const next = index + (event.key === "ArrowDown" ? 1 : -1);
     (next < 0 ? search : list.children[next])?.focus();
   };
-  dialog.onclose = () => {controller?.abort(); dialog.remove();};
+  dialog.onclose = () => {reads.cancel(); dialog.remove();};
   host.append(dialog);
   dialog.showModal(); search.focus(); load();
 }

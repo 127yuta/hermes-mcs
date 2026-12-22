@@ -227,29 +227,24 @@ function summarySearchSection(current, {title, className, placeholder, help, emp
   const form = el("form", null, "summary-tool-bar", input, submit);
   const note = text => el("p", text, "hc-quiet", {role: "status"});
   const body = el("div", null, "summary-tool-body", note(help));
-  let seq = 0, composing = false, controller;
-  function invalidate() {
-    ++seq;
-    controller?.abort();
-    controller = null;
-  }
+  const reads = sectionRuntime({turn: 0}, "turn");
+  let composing = false;
   input.addEventListener("compositionstart", () => {composing = true;});
   input.addEventListener("compositionend", () => {composing = false;});
   input.oninput = () => {
-    invalidate();
+    reads.cancel();
     body.replaceChildren(note(input.value.trim() ? "「検索」を押すと結果を表示します。" : help));
   };
   async function runSearch() {
     if (composing || !current()) return;
-    invalidate();
-    const turn = seq, q = input.value.trim();
+    reads.cancel();
+    const q = input.value.trim();
     if (!q) {body.replaceChildren(note(empty)); return;}
     if (Array.from(q).length > 500) {body.replaceChildren(note("検索語は500文字以内で入力してください。")); return;}
-    const valid = () => current() && seq === turn && input.value.trim() === q;
-    controller = globalThis.AbortController ? new AbortController() : null;
+    const {signal, current: valid} = reads.begin(() => current() && input.value.trim() === q);
     body.replaceChildren(note("検索しています…"));
     let data;
-    try {data = await api(route, params(q), {signal: controller?.signal});} catch (error) {
+    try {data = await api(route, params(q), {signal});} catch (error) {
       if (valid()) body.replaceChildren(readProblem(title + "に失敗しました。", error, runSearch));
       return;
     }

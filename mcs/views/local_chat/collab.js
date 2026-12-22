@@ -74,32 +74,21 @@ const collabState = {
   handoverHours: 24,
   taskDraftsByActor: new Map(),
   request: 0,
-  listAbort: null,
   reloadList: null,
 };
-
-function invalidateCollabList() {
-  collabState.request++;
-  try {collabState.listAbort?.abort();} catch {}
-  collabState.listAbort = null;
-}
+// Every tab of this screen draws into one list, so they share one generation.
+const collabListReads = sectionRuntime(collabState, "request");
 
 // Searches, filters and selected records must not follow an operator change.
 // Drafts remain keyed by operator so the original author can resume editing.
 function resetCollabActor() {
-  invalidateCollabList();
+  collabListReads.cancel();
   collabState.focusId = null;
   collabState.reloadList = null;
   Object.assign(collabState, COLLAB_NOTIF_DEFAULTS);
   resetMessageFilters();
   resetTaskFilters();
   getActorMessageDraft();
-}
-
-function beginCollabListFetch() {
-  invalidateCollabList();
-  collabState.listAbort = globalThis.AbortController ? new AbortController() : null;
-  return {req: collabState.request, signal: collabState.listAbort?.signal || null};
 }
 
 function updateCollabNavBadge() {
@@ -431,7 +420,7 @@ function mountNotificationsTab(container) {
     syncToolbarState();
     waitingForQuery = search.input.value.trim() !== collabState.notifQuery;
     if (!waitingForQuery) return loadList();
-    invalidateCollabList();
+    collabListReads.cancel();
     readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
   }
   search.input.addEventListener("input", () => {
@@ -443,8 +432,8 @@ function mountNotificationsTab(container) {
     if (append && (!collabState.notifNextBefore || !listBox.contains(moreBtn))) return;
     const revision = listBox.notificationRevision;
     if (deferNotificationRefresh(listBox, loadList, revision)) return;
-    const {req, signal} = beginCollabListFetch();
     const actor = hc.actor;
+    const {signal, current} = collabListReads.begin(() => actor === hc.actor && listBox.isConnected);
     let progressBar = null;
     if (!append) {
       readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
@@ -469,7 +458,7 @@ function mountNotificationsTab(container) {
       if (collabState.notifSort && collabState.notifSort !== "newest") params.sort = collabState.notifSort;
       if (append && collabState.notifNextBefore) params.before = collabState.notifNextBefore;
       const data = await api("hc/notifications", params, {signal});
-      if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
+      if (!current()) return;
       progressBar?.remove();
 
       if (deferNotificationRefresh(listBox, loadList, revision)) return;
@@ -587,7 +576,7 @@ function mountNotificationsTab(container) {
     } catch (err) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;
-      if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
+      if (!current()) return;
       if (deferNotificationRefresh(listBox, loadList, revision)) return;
       if (append) {
         setButtonBusy(moreBtn, false);
@@ -1892,8 +1881,7 @@ function mountHandoverTab(container) {
 
   async function loadHandover(action) {
     if (!content.isConnected || actor !== hc.actor) return;
-    const {req, signal} = beginCollabListFetch();
-    const current = () => req === collabState.request && content.isConnected && hc.actor === actor;
+    const {signal, current} = collabListReads.begin(() => content.isConnected && hc.actor === actor);
     const duration = collabState.handoverHours;
     const keep = content.dataset.hours === String(duration) && content.querySelector(".brief-section");
     const progress = keep ? buildRevalidateBar("シフト申し送りを更新しています…") : null;
