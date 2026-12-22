@@ -3,6 +3,7 @@ import json
 import time
 from datetime import datetime, timedelta
 
+import homecare_visits
 import patient_channels
 from local_chat_vocabulary import ITEM_KINDS
 from site_time import JST
@@ -113,11 +114,9 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
     next_visits, upcoming = {}, {}
     if homecare_db is not None:
         # An unlinked resident can have a scheduled visit even when there are no MCS rooms.
-        for patient_id, visit_date in homecare_db.execute(
-                """SELECT patient_id,MIN(visit_date) FROM visits
-                   WHERE visit_date>=? AND status='planned' GROUP BY patient_id""", (days[-1],)):
+        for patient_id, visit in homecare_visits.next_planned(homecare_db, days[-1]).items():
             if patient_ids is None or patient_id in patient_ids:
-                upcoming[patient_id] = visit_date
+                upcoming[patient_id] = visit["visit_date"]
     if homecare_db is not None and patients:
         links = {}
         for row in current:
@@ -125,7 +124,7 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
                 continue
             links.setdefault(row["patient_id"], set()).add(primary(row["project_id"]))
         rows = homecare_db.execute(
-            """SELECT patient_id,visit_date,visit_id FROM visits
+            f"""SELECT patient_id,visit_date,visit_id FROM {homecare_visits.CARE_VISITS}
                WHERE visit_date BETWEEN ? AND ? AND status='planned'""", (days[0], days[-1])).fetchall()
         project_ids = {patient["project_id"] for patient in patients}
         for row in rows:
