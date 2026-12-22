@@ -574,10 +574,30 @@ def test_an_agent_branch_keeps_one_retry_because_each_failure_uses_an_issue_atte
         assert retry_unacquired(api).get("reason") == reason
 
 
-@pytest.mark.parametrize("change", ["setup_failure", "test_failure"])
+def test_a_gate_no_runner_picked_up_gets_the_same_retries_as_a_slice():
+    jobs, annotations = unacquired_runner_fixture()
+    jobs[0].update(conclusion="success")
+    jobs[2].update(conclusion="cancelled", steps=[])
+    annotations[303] = [UNACQUIRED]
+    api, _, _ = run_fixture(run_attempt=2, jobs=jobs, annotations=annotations)
+    assert retry_unacquired(api)["action"] == "retried"
+
+
+def test_an_unknown_run_attempt_stops_with_a_comment():
+    jobs, annotations = unacquired_runner_fixture()
+    api, _, _ = run_fixture(run_attempt=None, jobs=jobs, annotations=annotations)
+    assert retry_unacquired(api)["reason"] == "run attempt is unavailable"
+    assert not retry_mutations(api)
+    assert len(api.list_data[_repo_path(REPO, "issues/1/comments")]) == 1
+
+
+@pytest.mark.parametrize("change", ["setup_failure", "gate_setup_failure", "test_failure"])
 def test_a_later_attempt_with_any_other_failure_is_not_retried(change):
     jobs, annotations = unacquired_runner_fixture()
-    if change == "setup_failure":
+    if change == "gate_setup_failure":
+        jobs[2]["steps"] = [{"name": "Set up job", "conclusion": "failure"}]
+        annotations[303] = [{"annotation_level": "failure", "path": "", "message": INFRA_MESSAGE}]
+    elif change == "setup_failure":
         jobs[1].update(conclusion="failure", steps=[{"name": "Set up job", "conclusion": "failure"}])
         annotations[302] = [{"annotation_level": "failure", "path": "", "message": INFRA_MESSAGE}]
     else:

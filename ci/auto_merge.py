@@ -584,10 +584,10 @@ def retry_limit(failed: list[dict], branch: str) -> int:
     # Every failed CI run of an agent branch uses up one of its issue's attempts and may start a repair.
     if is_agent_branch(branch):
         return DEFAULT_RETRIES
-    causes = [job for job in failed if job.get("name") not in DEPENDENT_GATES.values()]
-    if causes and all(job.get("conclusion") == "cancelled" for job in causes):
-        return RUNNER_NOT_ACQUIRED_RETRIES
-    return DEFAULT_RETRIES
+    setup_failed = any(step.get("name") == "Set up job" and step.get("conclusion") not in {None, "success", "skipped"}
+                       for job in failed for step in job.get("steps") or [])
+    unacquired = any(job.get("conclusion") == "cancelled" for job in failed)
+    return RUNNER_NOT_ACQUIRED_RETRIES if unacquired and not setup_failed else DEFAULT_RETRIES
 
 
 def _run_link(repo: str, run_id: int) -> str:
