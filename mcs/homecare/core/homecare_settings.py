@@ -46,9 +46,9 @@ CORE_SCHEMA = {
     "core.security.normal_mode_write_level": {
         "label": "通常起動で許す操作の範囲", "type": "enum", "default": "nonclinical_write",
         "enum": ("read_only", "nonclinical_write", "clinical_draft"),
-        "description": "「臨床の下書きまで」を選んでも、薬学的な確定は許しません",
+        "description": "ログインしない通常起動で保存できる範囲です。「臨床の下書きまで」を選んでも、臨床訪問の実施と薬学的な確定は許しません",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
+        "implemented": True,
     },
     "core.security.output_retention_days": {
         "label": "出力ファイルの保持日数", "type": "int", "default": 30, "min": 1, "max": 3650,

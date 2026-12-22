@@ -90,6 +90,7 @@
     "headingDay",
     "helpSequence",
     "hideConnectionBand",
+    "holdFocus",
     "icon",
     "itemDetail",
     "itemRow",
@@ -121,6 +122,7 @@
     "scheduleReconnect",
     "screenChanged",
     "screenReadSucceeded",
+    "sectionRuntime",
     "setBoardToolsActive",
     "setModal",
     "shortDate",
@@ -168,7 +170,6 @@
     "STALE_BAND_S",
     "ZONE_NAME",
     "ZONE_TONE",
-    "abortRead",
     "acquisitionFallback",
     "acquisitionLabel",
     "actorStates",
@@ -266,7 +267,6 @@
     "patientTitle",
     "patientUnavailable",
     "pendingPage",
-    "pendingReads",
     "pendingSnapshot",
     "pendingSnapshotGeneration",
     "physicianChip",
@@ -295,7 +295,6 @@
     "rememberedId",
     "rememberedPatient",
     "replacePatientInfo",
-    "replaceRead",
     "replyBadge",
     "replyBreakdown",
     "replySection",
@@ -311,6 +310,7 @@
     "scroller",
     "searchMark",
     "section",
+    "sectionReads",
     "selectPatient",
     "selectPatientRow",
     "selectionPause",
@@ -359,6 +359,7 @@
      "fail",
      "fileSize",
      "fmt",
+     "holdFocus",
      "icon",
      "noteServerBuild",
      "postDay",
@@ -367,6 +368,7 @@
      "readProblem",
      "refreshDayHeadings",
      "screenReadSucceeded",
+     "sectionRuntime",
      "setModal",
      "shortDate",
      "watchVisibleArea",
@@ -426,7 +428,8 @@
    },
    "needs_at_load": {
     "ui_kit.js": [
-     "$"
+     "$",
+     "sectionRuntime"
     ]
    }
   },
@@ -494,6 +497,7 @@
      "clearPageError",
      "el",
      "fail",
+     "holdFocus",
      "icon",
      "plainRow",
      "postTime",
@@ -518,9 +522,9 @@
      "post",
      "preserveFollowing",
      "readEvidence",
-     "replaceRead",
      "roomSource",
      "scroller",
+     "sectionReads",
      "shell",
      "state"
     ],
@@ -2968,7 +2972,6 @@
      "tabs"
     ],
     "app.js": [
-     "abortRead",
      "api",
      "channelIds",
      "clearPatientSearch",
@@ -2999,6 +3002,7 @@
      "sameChannel",
      "scopeParams",
      "scroller",
+     "sectionReads",
      "selectPatient",
      "shell",
      "startPatientReads",
@@ -5359,7 +5363,6 @@
      "setModal"
     ],
     "app.js": [
-     "abortRead",
      "api",
      "attachmentChip",
      "channelIds",
@@ -5385,6 +5388,7 @@
      "readEvidence",
      "replySection",
      "scopeParams",
+     "sectionReads",
      "shell",
      "snapshotEditing",
      "state",

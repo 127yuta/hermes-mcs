@@ -1108,7 +1108,9 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             due_snoozes = None
             if route == "notifications.poll" and params.get("bg") != "1":
                 actor_id = _homecare_id(params.get("actor"))
-                if actor_id is not None:
+                signed_in = None if getattr(server, "tailnet_host", None) else {"auth_method": "none"}
+                # Releasing a snooze writes; a read-only launch without a sign-in leaves it (#452).
+                if actor_id is not None and homecare_api.launch_level(db, registry, signed_in) != "read_only":
                     try:
                         due_snoozes = homecare_notifications.release_due_snoozes(
                             db, actor=actor_id, allowed_projects=server.allowed)
