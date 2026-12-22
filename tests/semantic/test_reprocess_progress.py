@@ -346,6 +346,27 @@ def _stale_done(store, mid):
                          (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
 
 
+@pytest.mark.parametrize('more', [False, True])
+def test_priority_adoption_using_the_last_slot_is_not_deferred_a_second_time(store, more):
+    _save(store, 1)
+    drain.reprocess_step(store, UNCAPPED, limit=8)
+    _stale_done(store, 1)
+    if more:
+        _save(store, 2)
+    with drain._sched_update(store) as sched:
+        sched.pop('inference_reprocess')
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
+    report = drain.reprocess_step(store, cfg, limit=8)
+    assert report['priority_processed'] == report['cap_total'] == 1
+    assert _job(store, 1)['state'] == 'pending'
+    if more:
+        assert report['cap_resume_filter'] == {'1': 2} and report['status'] == 'cap_waiting'
+        assert _job(store, 2) is None
+    else:
+        assert 'cap_resume_filter' not in report and report['cap_wait_until'] is None
+        assert report['phase'] == report['status'] == 'verify'
+
+
 def test_a_full_backlog_holds_only_the_bulk_walk(store, monkeypatch):
     """Archived patients' replays filling the drain must not hold back the
     active patients' recent posts; the caps still apply to them."""

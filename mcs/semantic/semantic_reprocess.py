@@ -988,6 +988,7 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
         if adopt and priority_limit else ([], None))
     priority_rows = [*stub_rows, *priority_rows]
     priority_planned, priority_sources, priority_seen = [], {}, set()
+    priority_states = {}
     priority_review_keys = []
     if priority_rows:
         for row in priority_rows:
@@ -1027,10 +1028,10 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
             if patient_limit and patient_count >= patient_limit:
                 continue
             priority_planned.append((row, replay))
+            priority_states[row['message_id']] = _state
             cap_state['cap_total'] += 1
             cap_state['cap_patients'][row['project_id']] = patient_count + 1
     bulk_limit = 0 if backlog_full else limit - (priority_limit if priority_planned else 0)
-    priority_mids = {row['message_id'] for row, _plan in priority_planned}
 
     resume_filter = cap_state.get('cap_resume_filter')
     rows = [] if backlog_full else ledger.db.execute(
@@ -1052,14 +1053,17 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
             if planned or not live:
                 break
             row_deadline = time.monotonic() + _limits.REPROCESS_FLOOR_ROW_S
+        # Priority may just have spent the patient's last slot on this very
+        # post. Advance the cursor with that observation, never defer it again.
+        if row['message_id'] in priority_states:
+            planned.append((row, priority_states[row['message_id']], None))
+            continue
         if (progress['phase'] == 'seed' and patient_limit
                 and cap_state['cap_patients'].get(row['project_id'], 0) >= patient_limit):
             planned.append((row, 'cap_deferred', None))
             continue
         state, replay, reasons = _reprocess_row_plan(
             ledger, row, scfg, cfg, generation, sources, adopt, row_deadline, recent_since)
-        if row['message_id'] in priority_mids:
-            replay, reasons = None, []
         if reasons:
             daily_limit = scfg.get('reprocess_daily_job_limit', 0)
             patient_count = cap_state['cap_patients'].get(row['project_id'], 0)
