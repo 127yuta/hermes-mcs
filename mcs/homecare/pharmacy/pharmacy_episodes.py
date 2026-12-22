@@ -246,9 +246,10 @@ def transition_episode_tx(db, registry, episode_id, to_phase, *, reason, expecte
     if not homecare_states.allows(EPISODE_TRANSITIONS, before["phase"], to_phase):
         raise ValueError("bad_transition")
     reason = _reason(reason, to_phase)
-    if to_phase != "cancelled":  # an episode whose visit was cancelled can still be closed
+    # An episode whose visit was cancelled can still be closed; from onsite that goes through blocked.
+    if to_phase not in ("blocked", "cancelled"):
         _episode_visit_for_write(db, episode_id)
-    elif before["visit_status"] == "done":
+    elif to_phase == "cancelled" and before["visit_status"] == "done":
         # Cancelling is final and drops the audit, drug history and report a visit that happened still needs.
         raise ValueError("bad_transition")
     now = time.time()
