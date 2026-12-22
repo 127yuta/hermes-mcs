@@ -434,6 +434,18 @@ class VisitTasksTest(VisitMapCase):
         vid = self.appointment(tasks={"service_on": "2026-07-15", "method": "cash"})["visit_id"]
         self.task(vid, collection="collected")
 
+    def test_a_checked_period_corrected_to_medical_insurance_needs_no_care_card(self):
+        def held(day):
+            return self.read("pharmacy/coverage-on", patient=self.a, date=day)["billing"]["reason"]
+        period = self.proof("2026-06-01")
+        self.review("verified", coverage_id=period["coverage_id"], coverage_version=1, confirmed=True)
+        periods.update(self.db, period["coverage_id"], {"kind": "medical", "care_level": ""}, expected_version=1,
+                       actor=self.clerk)
+        self.assertEqual([held(day) for day in ("2026-06-01", "2026-07-15")], [None, None])
+        self.task(self.appointment(tasks={"service_on": "2026-07-15", "method": "cash"})["visit_id"], collection="collected")
+        self.review("changing", reviewed_on="2026-08-01")
+        self.assertEqual(held("2026-08-01"), "changing")
+
     def test_appointment_and_marks_are_atomic_and_do_not_bypass_scope_or_clinical_status(self):
         with self.assertRaises(records.InvalidFields):
             self.appointment(tasks={"method": "bad"})
