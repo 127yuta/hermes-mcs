@@ -10,15 +10,13 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / "scripts/development/ci_local.sh"
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
 
-# setup lines replaced by prerequisite checks, the PR-only generated-docs step
-# (it needs the PR's merge base) replaced by update_readme.py --check, and the
-# CI-only decisions: ci_scope.py classifies pull requests (a local run is always
+# Setup lines replaced by prerequisite checks and CI-only decisions:
+# ci_scope.py classifies pull requests (a local run is always
 # full) and ci_gate.py judges the needed jobs' results, for which the local
 # runner's own pass/fail per job is the verdict, and the merge-gate request
 # (GitHub-only: it dispatches agent-control.yml for the head under test)
 SETUP = re.compile(
     r"^(pip install|python3? -m pip install|python -m pip install|uv |cd hermes-agent$|#"
-    r"|base=\$\(git merge-base |python3 scripts/development/update_readme\.py --check --base "
     r"|python3 ci/ci_scope\.py$|python3 ci/ci_gate\.py (lint-test|macos)$"
     r"|gh workflow run agent-control\.yml )")
 
@@ -196,6 +194,21 @@ def test_uv_pin_comes_from_setup_uv_instead_of_another_actions_version(tmp_path)
     out = tmp_path / "out"
     _run(repo, stub, out, "incident-gates")
     assert "uv=0.13.1 " in (out / "meta.txt").read_text()
+
+
+def test_isolated_clone_uses_the_tracked_main_for_hygiene_even_if_local_main_is_stale(tmp_path):
+    repo, stub = _synthetic_repo(tmp_path, 0)
+    _git(repo, "branch", "-M", "main")
+    _git(repo, "checkout", "-qb", "feature")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "feature")
+    out = tmp_path / "out"
+    _run(repo, stub, out, "scope")
+    clone = out / "checkout"
+    base = subprocess.check_output(["git", "-C", str(clone), "merge-base", "HEAD", "origin/main"])
+    assert base == subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD^"])
+    assert base != subprocess.check_output(["git", "-C", str(repo), "rev-parse", "main"])
 
 
 @pytest.mark.parametrize("path", ["scripts/development/ci_local.sh",
