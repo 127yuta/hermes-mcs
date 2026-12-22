@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "synonyms": {
+    "route": {"内服": "oral", "経口": "oral", "外用": "topical", "塗布": "topical", "貼付": "topical", "吸入": "inhalation", "注射": "injection", "点滴": "infusion"},
+    "freq": {
+      "1日1回": ["1回/日", "分1", "毎日1回"],
+      "1日2回": ["2回/日", "分2", "毎日2回"],
+      "1日3回": ["3回/日", "分3", "毎日3回"]
+    },
+    "recipient": {"訪問看護師": "看護師", "主治医": "医師", "ケアマネジャー": "ケアマネ", "介護職": "介護士"}
+  },
+  "unit_conversions": [["g", "mg", "1000"], ["mg", "ug", "1000"]],
+  "transforms": ["none"],
+  "legacy_forbidden": {
+    "critical": ["meds", "allergies", "labs", "vitals", "patient_context.allergies", "patient_context.adverse_events"]
+  },
+  "legacy_missing": {"critical": ["meds"]},
+  "legacy_tasks": {"requests": "tasks_deadlines", "reply": "tasks_deadlines", "*": "extraction"},
+  "repetitions": {"new": 3, "legacy": 1},
+  "tasks": {
+    "extraction": {"min_cases": 20, "min_pass_rate": 0.9},
+    "tasks_deadlines": {"min_cases": 8, "min_pass_rate": 0.9},
+    "summary": {"min_cases": 5, "min_pass_rate": 0.9},
+    "structured_output": {"min_cases": 33, "min_pass_rate": 0.95}
+  },
+  "not_evaluated": {
+    "grouped_display": "model_independent_projection",
+    "long_summary": "summary_dropped_by_merge",
+    "legacy_unpinned_medication_attributes": "not_pinned_by_regression_corpus",
+    "medication_attributes_outside_extraction_cases": "only_invented_names_are_judged",
+    "request_kind_and_sender": "no_truth_in_new_cases",
+    "summary_wording_outside_summary_cases": "only_unwritten_amounts_and_names_are_judged",
+    "symptom_attributes": "new_cases_judge_only_wording_absent_from_source",
+    "other_fields_in_new_cases": "events_event_records_patient_context_urgency_reply_have_no_truth"
+  }
+}
