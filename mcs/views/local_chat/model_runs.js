@@ -211,6 +211,7 @@ function modelRunEnding(view, data) {
 function showModelRunIdle(view, data, focus) {
   const nodes = modelRunEnding(view, data);
   // Until the registrations are read, nothing tells whether the result still holds.
+  view.resultRun = data.result?.run ?? null;
   view.outdated = el("p", "この結果がいまのモデルに当てはまるかは、確認していません。", "stale-band", {role: "status"});
   if (data.result) nodes.push(...modelRunResult(view, data.result));
   if (data.older?.length) nodes.push(modelRunHistory(view, data.older));
@@ -224,11 +225,12 @@ function showModelRunIdle(view, data, focus) {
 
 async function modelRunPost(view, body) {
   const chooser = view.chooser, reply = await csrfPost("api/ops/model.runs", body, hc.csrf);
-  return view.current() && view.chooser === chooser ? reply : null;
+  return view.current() && view.chooser === chooser && view.runs.contains(chooser) ? reply : null;
 }
 async function inspectModelRuns(view, again = false) {
   const chooser = view.chooser;
   chooser.setAttribute("aria-busy", "true");
+  view.outdated.hidden = false;
   if (!again) chooser.replaceChildren(el("p", "登録したモデルを確認しています…", "state-note", {role: "status"}));
   const reply = await modelRunPost(view, {action: "inspect"});
   if (!reply) return;
@@ -237,8 +239,10 @@ async function inspectModelRuns(view, again = false) {
     chooser.replaceChildren(readProblem("登録したモデルを確認できません。", {message: modelRunReason(view, reply.data.error)}, () => inspectModelRuns(view)));
     return;
   }
-  const stale = reply.data.outdated.map(code => view.texts.outdated?.[code]).filter(Boolean);
-  view.outdated.hidden = !stale.length && !reply.data.unchecked.length;
+  // A comparison in another tab may have replaced the latest report since the last status read.
+  const matches = reply.data.result === view.resultRun;
+  const stale = matches ? reply.data.outdated.map(code => view.texts.outdated?.[code]).filter(Boolean) : [];
+  view.outdated.hidden = matches && !reply.data.outdated.length && !reply.data.unchecked.length;
   view.outdated.textContent = stale.length ? `測定したときの結果です。いまの推薦としては使えません。${stale.join("。")}。もう一度比べてください。` :
     "この結果がいまのモデルに当てはまるかを確認できませんでした。時間を置いて「登録モデルを再検査」を押してください。";
   view.found = reply.data;
@@ -351,8 +355,8 @@ function modelRunRecommendation(view, result) {
   const parts = [];
   if (of("recommend").length) parts.push(`推薦: ${named(of("recommend"))}。`);
   else if (of("review").length) parts.push("推薦できる候補はまだありません。");
-  else if (of("equal").length) parts.push("現行のモデルより5%を超えて速い候補はありません。");
-  else if (of("keep").length) parts.push("現行のモデルより速い候補はありません。");
+  else if (of("equal").length) parts.push("基準を満たした候補のうち、現行のモデルより5%を超えて速い候補はありません。");
+  else if (of("keep").length) parts.push("基準を満たした候補のうち、現行のモデルより速い候補はありません。");
   else parts.push("推薦できる候補はありません。");
   // Not every open decision waits for a person: some only lack a measurement that can be compared.
   const waits = ([, row]) => row.pending?.length || ["baseline_review_pending", "candidate_review_pending"].includes(row.reason);

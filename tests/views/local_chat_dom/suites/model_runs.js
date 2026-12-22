@@ -40,7 +40,7 @@ const DONE = {phase: "finished", outcome: "completed", restored: true, published
 // One open screen. ``server`` is what the next requests are answered with; every sent body is kept.
 async function screen(check, state = idle()) {
   const prior = {api: sandbox.api, fetch: sandbox.fetch, panel: sandbox.loadModelPanel}, active = document.activeElement;
-  const server = {state, found: {candidates: [ORIGIN, B], baseline_reason: null, definitions_broken: false, result: null, outdated: [], unchecked: []},
+  const server = {state, found: {candidates: [ORIGIN, B], baseline_reason: null, definitions_broken: false, outdated: [], unchecked: []},
     plan, answer: () => reply({ok: true}, true, 202), posted: [], panels: 0};
   residentSession();
   sandbox.api = async path => {
@@ -52,7 +52,10 @@ async function screen(check, state = idle()) {
     const body = JSON.parse(options.body);
     server.posted.push([url, body]);
     if (server.wait) await server.wait;
-    if (body.action === "inspect") return reply({ok: true, ...server.found});
+    if (body.action === "inspect") {
+      if (server.found instanceof Error) throw server.found;
+      return reply({ok: true, result: server.state.result?.run ?? null, ...server.found});
+    }
     return body.action === "plan" ? (server.plan.error ? reply(server.plan, false, 409) : reply(server.plan)) : server.answer(body);
   };
   sandbox.loadModelPanel = async () => {server.panels++;};
@@ -165,6 +168,21 @@ const checkUncheckedResult = () => screen(async ({server, page, text, press}) =>
   assert.match(band().textContent, /候補が変更されました/);
 }, idle({run: run(DONE), result: RESULT}));
 
+const checkResultDuringInspection = () => screen(async ({server, page, press, text}) => {
+  const band = () => page.host.querySelector(".stale-band");
+  assert.equal(band().hidden, true);
+  server.found = {...server.found, result: "2-run"};
+  await press("登録モデルを再検査");
+  assert.equal(band().hidden, false, "inspecting another report cannot validate the one on screen");
+  server.state = idle({run: run({...DONE, run: "2-run"}), result: {...RESULT, run: "2-run"}});
+  await runTimers();
+  assert.equal(band().hidden, true, "a matching inspection can validate the replacement");
+  server.found = new Error("synthetic");
+  await press("登録モデルを再検査");
+  assert.equal(band().hidden, false, "a failed inspection does not leave the old all-clear in effect");
+  assert.match(text(), /登録したモデルを確認できません/);
+}, idle({run: run(DONE), result: RESULT}));
+
 const checkSwitchedModel = () => screen(async ({server, page, text, choose, press, sent}) => {
   const band = () => page.host.querySelector(".stale-band");
   assert.equal(band().hidden, true);
@@ -225,6 +243,8 @@ const checkWhatADecisionSays = () => {
   const keep = {decision: "keep", reason: "current_fastest"}, equal = {decision: "equal", reason: "within_margin", positions: [1]};
   const unranked = {decision: "review", reason: "candidate_unranked"};
   assert.match(said(keep, keep), /現行のモデルより速い候補はありません。/);
+  assert.match(said(keep, keep), /基準を満たした候補/);
+  assert.match(said(equal, keep), /基準を満たした候補/);
   assert.match(said(equal, keep), /5%を超えて速い候補はありません。/);
   assert.doesNotMatch(said(equal, keep), /モデルより速い候補はありません/);
   assert.match(said(unranked, keep), /抽出は、まだ判定できていません。/);
@@ -363,6 +383,7 @@ module.exports = [
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
   collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),
   collected("ローカルAI: 確認できなかった結果", checkUncheckedResult),
+  collected("ローカルAI: 再検査中の結果の入れ替わりと通信失敗", checkResultDuringInspection),
   collected("ローカルAI: 切替後の結果の再照合", checkSwitchedModel),
   collected("ローカルAI: 再検査と計画を重ねない", checkOneRequestAtATime),
   collected("ローカルAI: 推薦の一文", checkWhatADecisionSays),
