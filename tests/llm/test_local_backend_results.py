@@ -186,6 +186,8 @@ def test_a_repeated_or_damaged_record_is_not_ranked():
         edit(model.parts["short"]["attempts"])
         return conclude(Model("a"), model)
     for edit in (lambda rows: rows.append(rows[0]), lambda rows: rows[0].pop("measure"),
+                 lambda rows: rows[0]["attempt"].update(repetition=True),
+                 lambda rows: rows[0]["attempt"].update(repetition=1.0),
                  lambda rows: rows[0]["measure"].pop("seed"), lambda rows: rows[0]["attempt"].update(case_id="other"),
                  lambda rows: rows[0]["measure"].update(seconds=None), lambda rows: rows.append(None)):
         report = broken(edit)

@@ -296,13 +296,16 @@ def _legacy_task(suite: Suite, field: str) -> str:
     return suite.rules["legacy_tasks"].get(field, suite.rules["legacy_tasks"]["*"])
 
 
+def _repetitions(suite: Suite, corpus: str) -> range:
+    return range(1, 1 + suite.rules["repetitions"]["new" if corpus == suite.new_corpus else "legacy"])
+
+
 def plan(suite: Suite) -> list[dict]:
     """Every attempt a configuration owes; this list, not what ran, is the denominator."""
     return [{"corpus": corpus, "case_id": case_id, "repetition": repetition,
              "tasks": _tasks(suite, corpus, case), "input_sha256": model_input(case)["sha256"]}
             for (corpus, case_id), case in suite.cases.items()
-            for repetition in range(1, 1 + suite.rules["repetitions"][
-                "new" if corpus == suite.new_corpus else "legacy"])]
+            for repetition in _repetitions(suite, corpus)]
 
 
 # ---- JSON structure --------------------------------------------------------
@@ -1240,12 +1243,20 @@ def _judge_legacy(suite, case, output, stage, complete, told, report) -> None:
 
 # ---- one attempt -----------------------------------------------------------
 
+def _attempt_key(suite: Suite, row: dict) -> tuple[str, str, int]:
+    """Check before comparing keys: True and 1.0 would both match the first repetition."""
+    _need(isinstance(row, dict), "attempt_keys_invalid")
+    corpus, case_id, repetition = row.get("corpus"), row.get("case_id"), row.get("repetition")
+    _need(isinstance(corpus, str) and isinstance(case_id, str) and (corpus, case_id) in suite.cases
+          and type(repetition) is int and repetition in _repetitions(suite, corpus), "attempt_unplanned")
+    return corpus, case_id, repetition
+
+
 def _check_attempt(suite: Suite, attempt: dict) -> dict:
     _need(isinstance(attempt, dict) and set(attempt) == {
         "corpus", "case_id", "repetition", "status", "status_reason", "input_sha256", "calls", "output"},
         "attempt_keys_invalid")
-    case = suite.cases.get((attempt["corpus"], attempt["case_id"]))
-    _need(case is not None, "attempt_unplanned")
+    case = suite.cases[_attempt_key(suite, attempt)[:2]]
     _need(attempt["status"] in STATUSES, "attempt_status_unknown")
     reason = attempt["status_reason"]
     _need(reason is None or (isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,64}", reason)),
@@ -1362,10 +1373,12 @@ def summarize(suite: Suite, rows: list[dict]) -> dict:
     owed = {(item["corpus"], item["case_id"], item["repetition"]): item for item in plan(suite)}
     fingerprint, given = _sha(_canonical(suite.fingerprint)), {}
     for row in rows:
-        key = row["corpus"], row["case_id"], row["repetition"]
-        _need(key in owed, "attempt_unplanned")
+        key = _attempt_key(suite, row)
         _need(key not in given, "attempt_duplicate")
-        _need(row["suite_sha256"] == fingerprint, "attempt_other_suite")
+        _need(row.get("suite_sha256") == fingerprint, "attempt_other_suite")
+        tasks = row.get("tasks")
+        _need(isinstance(tasks, dict) and tasks.keys() == set(owed[key]["tasks"])
+              and all(value in _OUTCOMES for value in tasks.values()), "attempt_tasks_invalid")
         given[key] = row
     ordered = [given.get(key) or judge_attempt(suite, {
         "corpus": key[0], "case_id": key[1], "repetition": key[2], "status": "not_run", "status_reason": None,

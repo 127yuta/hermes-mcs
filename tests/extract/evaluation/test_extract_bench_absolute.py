@@ -1131,6 +1131,13 @@ def test_what_a_broken_run_never_reached_is_not_a_missed_fact():
 
 @pytest.mark.parametrize("changes,reason", [
     ({"case_id": "unknown"}, "attempt_unplanned"),
+    ({"corpus": []}, "attempt_unplanned"),
+    ({"case_id": {}}, "attempt_unplanned"),
+    ({"repetition": True}, "attempt_unplanned"),
+    ({"repetition": 1.0}, "attempt_unplanned"),
+    ({"repetition": 0}, "attempt_unplanned"),
+    ({"repetition": 4}, "attempt_unplanned"),
+    ({"corpus": LEGACY, "case_id": "med-stop-simple", "repetition": 2}, "attempt_unplanned"),
     ({"status": "ok"}, "attempt_status_unknown"),
     ({"status_reason": "合成の本文"}, "attempt_reason_invalid"),
     ({"calls": [_call("{}", transform="rewrite")]}, "transform_not_allowed"),
@@ -1239,9 +1246,20 @@ def test_nothing_run_everything_failed_and_foreign_rows_never_pass(small):
     assert all(result["passed"] == 0 for result in report["tasks"].values())
     for bad, reason in ((rows + rows[:1], "attempt_duplicate"),
                         ([rows[0] | {"repetition": 9}], "attempt_unplanned"),
+                        ([rows[0] | {"repetition": True}], "attempt_unplanned"),
+                        ([rows[0] | {"repetition": 1.0}], "attempt_unplanned"),
                         ([rows[0] | {"suite_sha256": "0"}], "attempt_other_suite")):
         with pytest.raises(ValueError, match=reason):
             absolute.summarize(suite, bad)
+
+
+def test_each_repetition_must_account_for_every_planned_task(small):
+    suite, rows = small
+    tasks = rows[0]["tasks"]
+    for bad in (None, {}, {key: value for key, value in tasks.items() if key != "structured_output"},
+                tasks | {"other": "passed"}, tasks | {"structured_output": "unknown"}):
+        with pytest.raises(ValueError, match="attempt_tasks_invalid"):
+            absolute.summarize(suite, [rows[0] | {"tasks": bad}, *rows[1:]])
 
 
 def test_rows_and_reports_carry_no_source_or_answer_text(small):
