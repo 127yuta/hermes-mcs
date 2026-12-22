@@ -1,0 +1,437 @@
+"""登録済みモデルの識別と比較計画（#1323）。完全合成。実サーバー・launchctl・実モデルには触れない。"""
+import json
+import os
+import plistlib
+from types import SimpleNamespace
+
+import pytest
+
+import llm_candidates as lc
+import llm_switch as sw
+
+GIB = 1024**3
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    """現行が元の LaunchAgent で動き、SQ-10 と任意の登録を持つ架空の端末。"""
+    root, home, models = tmp_path / "switch", tmp_path / "home", tmp_path / "models"
+    for folder in (root, home / "Library/LaunchAgents", models):
+        folder.mkdir(parents=True)
+    state = SimpleNamespace(root=root, models=models, model="Qwen", elapsed="00:00", args=None,
+                            free=100 * GIB, calls=[], profile={}, rows=[])
+
+    def file(name, body=None):
+        path = models / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body or f"synthetic {name}")
+        return str(path)
+
+    def config(name, *paths, **values):
+        return file(name, json.dumps({"runtime": {"files": list(paths)}, **values}))
+
+    engine = file("bin/strata")
+    os.chmod(engine, 0o755)
+    llama = file("bin/llama-server")
+    os.chmod(llama, 0o755)
+    state.command = [llama, "-m", file("qwen.gguf"), "--alias", "Qwen", "--host", "127.0.0.1", "--port", "8080"]
+    plist = home / "Library/LaunchAgents" / (sw.LABELS[0] + ".plist")
+
+    def launch_agent(command, prefix=("/usr/bin/python3", "-I", "/x/run_log.py", "exec", "--data-dir", "/x", "--")):
+        plist.write_bytes(plistlib.dumps({"Label": sw.LABELS[0], "ProgramArguments": [*prefix, *command]}))
+
+    def save():
+        (root / "profile.json").write_text(json.dumps(state.profile))
+        if state.rows is not None:
+            path = root / lc.DEFINITIONS
+            path.write_text(json.dumps({"version": 1, "candidates": state.rows}))
+            path.chmod(0o600)
+
+    def register(key, weights=None, **values):
+        weights = weights or [file(f"{key}.strata")]
+        row = {"id": key, "name": f"架空 {key}", "model": f"Imaginary-{key}", "launch": lc.LAUNCH_STRATA,
+               "engine_builds": [lc._digest(engine)[-1]], "config": config(f"{key}.json", weights[0]),
+               "weights": weights, "context": 16384, **values}
+        state.rows.append(row)
+        save()
+        return row
+
+    def preset(key, **values):
+        weights, draft = file(f"{key}.strata"), file(f"{key}-draft.strata")
+        entry = {"model": f"Preset-{key}", "config": config(f"{key}.json", weights, draft),
+                 "weights": weights, "draft": draft, **values}
+        state.profile.setdefault("profiles", {})[key] = entry
+        save()
+        return entry
+
+    def run(*args):
+        state.calls.append(args)
+        assert args[0] == "/bin/ps", "停止・起動のコマンドを呼ばない"
+        return SimpleNamespace(returncode=0, stdout=f" {state.elapsed} {state.args or ' '.join(state.command)}\n")
+
+    launch_agent(state.command)
+    weights, draft = file("sq10.strata"), file("sq10-draft.strata")
+    state.profile = {"label": sw.LABELS[0], "qwen": "Qwen", "inkling": "Inkling", "strata": engine,
+                     "config": config("sq10.json", weights, draft, family="inkling-2-mini", model="SQ-10"),
+                     "weights": weights, "draft": draft}
+    save()
+    monkeypatch.setattr(sw, "ROOT", root)
+    monkeypatch.setattr(lc.Path, "home", lambda: home)
+    monkeypatch.setattr(lc, "SQ10_MINIMUM", {"weights": 1, "draft": 1})
+    monkeypatch.setattr(sw, "verified_backend", lambda *, require_idle=True: state.model)
+    monkeypatch.setattr(sw, "current", lambda: (sw.LABELS[0], plist, 42))
+    monkeypatch.setattr(sw, "run", run)
+    monkeypatch.setattr(sw, "probe", lambda path: pytest.fail("サーバーへ接続しない"))
+    monkeypatch.setattr(lc.shutil, "disk_usage", lambda path: SimpleNamespace(free=state.free))
+    for name in ("stop", "start", "switch", "publish", "choose_profile", "preflight"):
+        monkeypatch.setattr(sw, name, lambda *a, **k: pytest.fail("切替の操作を呼ばない"))
+    state.file, state.config, state.save, state.engine = file, config, save, engine
+    state.register, state.preset, state.launch_agent, state.plist = register, preset, launch_agent, plist
+    return state
+
+
+def item(key, **values):
+    return next(row for row in lc.inventory(**{"baseline": False, **values}).candidates if row.key == key)
+
+
+def pick(*keys):
+    found = lc.inventory(baseline=False).candidates
+    return [next(row.opaque for row in found if row.key == key) for key in keys]
+
+
+def outcome(key):
+    row = item(key)
+    return row.status, *row.reasons
+
+
+def refused(code, call, *args, **values):
+    with pytest.raises(lc.PlanRefused) as error:
+        call(*args, **values)
+    assert error.value.code == code
+    return error.value
+
+
+def test_the_running_model_comes_first_and_the_chosen_order_is_kept(host):
+    host.register("beta")
+    host.register("alpha")
+    lc.fingerprint()
+    plan = lc.plan(pick("beta", "qwen", "alpha", "beta"), memory={"pressure": 1, "swap": 5})
+    assert [row.key for row in plan.order] == ["qwen", "beta", "alpha"] and not plan.excluded
+    assert plan.memory == {"pressure": 1, "swap": 5, "ram_fit": "unverified"}
+    assert lc.plan(pick("beta", "alpha")).plan_id == plan.plan_id
+    assert lc.plan(pick("alpha", "beta")).plan_id != plan.plan_id
+    assert lc.confirm(plan.plan_id, pick("beta", "alpha")).plan_id == plan.plan_id
+
+
+def test_planning_changes_nothing_and_returns_no_paths_or_commands(host):
+    host.register("alpha")
+    host.preset("old")
+    lc.fingerprint()
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in host.root.iterdir()}
+    plist = host.plist.read_bytes()
+    text = json.dumps([lc.plan(pick("alpha", "old", "inkling")).public(), lc.inventory().public()])
+    assert str(host.models) not in text and str(host.root) not in text and "--profile" not in text
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in host.root.iterdir()} == before
+    assert host.plist.read_bytes() == plist and {call[0] for call in host.calls} == {"/bin/ps"}
+
+
+def test_without_fingerprints_a_candidate_waits_and_nothing_is_hashed(host, monkeypatch):
+    host.register("alpha")
+    monkeypatch.setattr(lc, "_digest", lambda path: pytest.fail("計画の作成では大きなファイルを読まない"))
+    assert outcome("alpha") == ("recheck", "fingerprint_needed")
+    refused("baseline_recheck", lc.plan, pick("alpha"))
+
+
+def test_fingerprints_are_reused_and_expire_when_a_file_is_replaced(host):
+    row = host.register("alpha")
+    assert lc.fingerprint(["alpha"]) == 2 and lc.fingerprint(["alpha"]) == 0
+    assert (host.root / lc.DIGESTS).stat().st_mode & 0o077 == 0
+    lc.fingerprint()
+    chosen, old = pick("alpha"), item("alpha")
+    plan = lc.plan(chosen)
+    host.file("alpha.strata", "synthetic replaced")
+    assert outcome("alpha") == ("recheck", "fingerprint_needed")
+    refused("candidate_changed", lc.confirm, plan.plan_id, chosen)
+    lc.fingerprint()
+    assert item("alpha").identity != old.identity and row["model"] == item("alpha").model
+    refused("candidate_changed", lc.plan, chosen)
+    assert lc.plan(pick("alpha")).plan_id != plan.plan_id
+
+
+def test_a_swapped_link_is_a_different_entity(host):
+    first, second = host.file("a/one.strata"), host.file("b/one.strata", "other bytes")
+    link = host.models / "current.strata"
+    link.symlink_to(first)
+    host.register("alpha", [str(link)])
+    lc.fingerprint()
+    old = item("alpha")
+    link.unlink()
+    link.symlink_to(second)
+    lc.fingerprint()
+    assert old.status == item("alpha").status == "ready" and old.identity != item("alpha").identity
+
+
+def test_an_unknown_model_is_added_by_registration_alone(host):
+    shards = [host.file(f"big-0000{n}-of-00003.strata") for n in (1, 2, 3)]
+    ple = host.file("big.ple")
+    host.register("sharded", shards, aux=[{"role": "ple", "path": ple, "required": True}],
+                  quantization="SQ-6", structured_output="native", metrics=["server_timings"],
+                  config=host.config("sharded-run.json", shards[0], ple))
+    host.register("nodraft")
+    lc.fingerprint()
+    plan = lc.plan(pick("sharded", "nodraft"))
+    row = plan.public()["order"][1]
+    assert (row["quantization"], row["structured_output"], row["metrics"]) == ("SQ-6", "native", ["server_timings"])
+    assert not row["notes"] and plan.public()["order"][2]["structured_output"] is None
+    assert [role for role, _path, _sha in plan.order[1].files] == ["engine", "weights", "weights", "weights", "ple"]
+    os.unlink(ple)
+    assert outcome("sharded") == ("missing", "ple_missing")
+
+
+def test_the_same_model_name_with_another_quantization_needs_its_own_configuration(host):
+    host.register("small", model="Same", quantization="SQ-4")
+    host.register("large", model="Same", quantization="SQ-8")
+    lc.fingerprint()
+    assert [row.key for row in lc.plan(pick("small", "large")).order] == ["qwen", "small", "large"]
+    weights = [host.rows[0]["weights"][0], host.rows[1]["weights"][0]]
+    shared = host.config("shared.json", weights[0], host.file("vision.strata"))
+    host.rows = [dict(host.rows[0], config=shared, aux=[
+        {"role": "vision", "path": host.file("vision.strata"), "required": True}])]
+    host.rows.append(dict(host.rows[0], id="large", aux=[
+        {"role": "other", "path": host.file("vision.strata"), "required": True}]))
+    host.save()
+    lc.fingerprint()
+    assert outcome("small") == ("ready",) and outcome("large") == ("unsupported", "entity_indistinct")
+
+
+def test_another_name_for_the_same_entity_is_measured_once(host):
+    row = host.register("alpha")
+    host.rows.append(dict(row, id="alias"))
+    host.save()
+    lc.fingerprint()
+    plan = lc.plan(pick("alpha", "alias"))
+    assert [row.key for row in plan.order] == ["qwen", "alpha"]
+    assert [(row["key"], row["reason"]) for row in plan.excluded] == [("alias", "same_entity")]
+
+
+def test_a_configuration_only_difference_is_told_apart_from_a_duplicate(host):
+    row = host.register("alpha")
+    host.rows.append(dict(row, id="tuned", config=host.config("tuned.json", row["weights"][0], temperature=0)))
+    host.save()
+    lc.fingerprint()
+    assert item("alpha").weights_identity == item("tuned").weights_identity
+    assert [row.key for row in lc.plan(pick("alpha", "tuned")).order] == ["qwen", "alpha", "tuned"]
+
+
+def test_existing_presets_and_the_default_model_need_no_migration(host):
+    host.rows = None
+    (host.root / lc.DEFINITIONS).unlink()
+    host.preset("old")
+    lc.fingerprint()
+    before = (host.root / "profile.json").read_bytes()
+    assert [row.key for row in lc.plan(pick("inkling", "old")).order] == ["qwen", "inkling", "old"]
+    assert (host.root / "profile.json").read_bytes() == before
+    host.profile["config"] = host.config("other.json", host.profile["weights"], family="something else")
+    host.save()
+    assert outcome("inkling") == ("unsupported", "expected_sq10")
+
+
+def test_a_comparison_can_start_from_a_registered_preset(host):
+    entry = host.preset("old")
+    lc.fingerprint()
+    (host.root / "active").write_text(entry["model"])
+    (host.root / "preset").write_text("old")
+    host.args = f"{host.engine} serve --profile {entry['config']} --port 8080"
+    assert [row.key for row in lc.plan(pick("qwen")).order] == ["old", "qwen"]
+    host.args = host.args.replace("old.json", "alpha.json")
+    refused("baseline_unverified", lc.plan, pick("qwen"))
+
+
+@pytest.mark.parametrize("change,code", [
+    (lambda h: setattr(h, "args", "/other/llama-server -m x"), "baseline_unverified"),
+    (lambda h: (os.utime(h.command[2]), setattr(h, "elapsed", "05:00")), "baseline_changed"),
+    (lambda h: h.launch_agent(["/bin/sh", "start.sh"]), "baseline_unsupported"),
+    (lambda h: h.file("qwen.gguf", "replaced"), "baseline_recheck")])
+def test_an_unproven_running_model_stops_the_plan(host, change, code):
+    host.register("alpha")
+    lc.fingerprint()
+    chosen = pick("alpha")
+    change(host)
+    if code == "baseline_changed":
+        lc.fingerprint()  # 差し替えた後に識別し直しても、動いているのは差し替える前の実体
+    refused(code, lc.plan, chosen)
+
+
+def test_a_backend_that_cannot_be_verified_stops_the_plan(host, monkeypatch):
+    host.register("alpha")
+    lc.fingerprint()
+
+    def broken(*, require_idle=True):
+        raise sw.Refused("/secret/path")
+    monkeypatch.setattr(sw, "verified_backend", broken)
+    found = lc.inventory()
+    assert found.baseline is None and found.baseline_reason == "baseline_unverified"
+    refused("baseline_unverified", lc.plan, pick("alpha"))
+
+
+def _config(**values):
+    return lambda h, row: row.update(config=h.config("changed.json", row["weights"][0], **values))
+
+
+@pytest.mark.parametrize("change,expected", [
+    (_config(api_monitor=True), ("unsupported", "config_unsafe")),
+    (_config(server={"open_browser": 1}), ("unsupported", "config_unsafe")),
+    (_config(server=[{"lazy_load": "yes"}]), ("unsupported", "config_unsafe")),
+    (_config(lazy_load=False, host="127.0.0.1:8080"), ("ready",)),
+    (_config(host="0.0.0.0"), ("unsupported", "remote_endpoint")),
+    (_config(upstream="https://example.invalid/v1"), ("unsupported", "remote_endpoint")),
+    (_config(upstream="http://127.0.0.1.example.invalid/"), ("unsupported", "remote_endpoint")),
+    (_config(upstream="http://[bad"), ("unsupported", "remote_endpoint")),
+    (_config(upstream="http://127.0.0.1:8080/v1"), ("ready",)),
+    (_config(extra="hidden.gguf"), ("unsupported", "config_undeclared_file")),
+    (lambda h, row: row.update(config=h.config("c.json", h.file("elsewhere/alpha.strata"))),
+     ("unsupported", "config_undeclared_file")),  # 同じ名前の別の場所の重み
+    (lambda h, row: row.update(config=h.config("c.json", note="uses alpha.strata by name")),
+     ("unsupported", "config_weights_mismatch")),  # 文の中の名前は参照とみなさない
+    (lambda h, row: row.update(config=h.config("c.json", note="no file")), ("unsupported", "config_weights_mismatch")),
+    (lambda h, row: row.update(config=h.file("c.json", "not json")), ("unsupported", "config_invalid")),
+    (lambda h, row: row.update(config=h.file("c.json", '{"a":1,"a":2}')), ("unsupported", "config_invalid")),
+    (lambda h, row: row.update(config="relative.json"), ("unsupported", "path_invalid")),
+    (lambda h, row: row.update(launch="shell"), ("unsupported", "launch_unsupported")),
+    (lambda h, row: row.update(launch=lc.LAUNCH_LLAMA), ("unsupported", "launch_unsupported")),
+    (lambda h, row: row.update(command=["/bin/sh"]), ("unsupported", "definition_fields")),
+    (lambda h, row: row.update(env={"A": "b"}), ("unsupported", "definition_fields")),
+    (lambda h, row: row.pop("context"), ("unsupported", "definition_fields")),
+    (lambda h, row: row.update(context=16383), ("unsupported", "context_too_small")),
+    (lambda h, row: row.update(context=True), ("unsupported", "definition_invalid")),
+    (lambda h, row: row.update(engine_builds=["0" * 64]), ("unsupported", "engine_unverified")),
+    (lambda h, row: row.update(metrics=["telepathy"]), ("unsupported", "capability_unknown")),
+    (lambda h, row: row.update(structured_output="maybe"), ("unsupported", "capability_unknown")),
+    (lambda h, row: row.update(id="qwen"), None),
+    (lambda h, row: row.update(id="Bad ID"), None),
+    (lambda h, row: row.update(weights=[h.file("x-00001-of-00002.strata")]), ("missing", "shards_incomplete")),
+    (lambda h, row: row.update(weights=[str(h.models / "absent.strata")]), ("missing", "weights_missing")),
+    (lambda h, row: h.file("alpha.strata", " ") and open(h.models / "alpha.strata", "w").close(),
+     ("missing", "weights_missing")),
+    (lambda h, row: row.update(aux=[{"role": "draft", "path": str(h.models / "no"), "required": True}]),
+     ("missing", "draft_missing")),
+    (lambda h, row: row.update(aux=[{"role": "draft", "path": str(h.models / "no"), "required": False}]), ("ready",)),
+    (lambda h, row: row.update(aux=[{"role": "draft", "path": row["weights"][0], "required": True}]),
+     ("unsupported", "file_role_conflict"))])
+def test_a_broken_registration_is_explained_and_leaves_the_others_usable(host, change, expected):
+    row = host.register("alpha")
+    host.register("good")
+    change(host, row)
+    host.save()
+    lc.fingerprint()
+    if expected:
+        assert outcome("alpha") == expected
+    else:
+        bad = lc.inventory(baseline=False).candidates[2]
+        assert bad.status == "unsupported" and bad.reasons[0] in ("id_conflict", "id_invalid")
+    assert outcome("good") == ("ready",) and outcome("inkling") == ("ready",)
+    assert [row.key for row in lc.plan(pick("good")).order] == ["qwen", "good"]
+
+
+def test_an_unused_draft_is_noted_rather_than_required(host):
+    row = host.register("alpha", aux=[{"role": "draft", "path": host.file("d.strata"), "required": True}])
+    lc.fingerprint()
+    assert item("alpha").notes == ("draft_unreferenced",)
+    row["aux"][0].update(path=str(host.models / "gone"), required=False)
+    host.save()
+    assert item("alpha").notes == ("draft_absent",)
+
+
+def test_the_limit_counts_both_formats_and_keeps_the_existing_ones(host):
+    for number in range(10):
+        host.preset(f"old{number}")
+    for number in range(7):
+        host.register(f"new{number}")
+    lc.fingerprint()
+    rows = {row.key: row for row in lc.inventory(baseline=False).candidates}
+    assert all(rows[f"old{n}"].status == "ready" for n in range(10))
+    assert [rows[f"new{n}"].status for n in range(7)] == ["ready"] * 6 + ["unsupported"]
+    assert rows["new6"].reasons == ("catalog_limit",)
+
+
+def test_a_new_registration_never_takes_over_an_existing_name(host):
+    host.preset("shared")
+    host.register("shared", weights=[host.file("other.strata")])
+    host.register("twice")
+    host.rows.append(dict(host.rows[-1]))
+    host.save()
+    lc.fingerprint()
+    rows = [(row.key, row.status, row.reasons) for row in lc.inventory(baseline=False).candidates]
+    assert [row[2] for row in rows if row[0] in ("shared", "twice")][1:] == [("id_conflict",)] * 3
+
+
+@pytest.mark.parametrize("damage", ["text", "version", "permission", "link"])
+def test_an_unreadable_registration_file_keeps_old_candidates_but_not_old_plans(host, damage):
+    host.preset("old")
+    host.register("alpha")
+    lc.fingerprint()
+    chosen = pick("old")
+    plan, path = lc.plan(chosen), host.root / lc.DEFINITIONS
+    if damage == "text":
+        path.write_text("{")
+    elif damage == "version":
+        path.write_text(json.dumps({"version": 2, "candidates": []}))
+    elif damage == "permission":
+        path.chmod(0o666)
+    else:
+        path.rename(host.root / "real.json")
+        path.symlink_to(host.root / "real.json")
+    found = lc.inventory()
+    assert found.definitions_broken and "alpha" not in [row.key for row in found.candidates]
+    refused("plan_changed", lc.confirm, plan.plan_id, chosen)
+    assert [row.key for row in lc.plan(chosen).order] == ["qwen", "old"]
+
+
+def test_a_broken_existing_catalog_does_not_hide_new_candidates(host):
+    host.preset("old", extra="x")
+    host.register("alpha")
+    lc.fingerprint()
+    assert outcome("old") == ("unsupported", "catalog_invalid")
+    assert [row.key for row in lc.plan(pick("alpha")).order] == ["qwen", "alpha"]
+
+
+def test_nothing_to_compare_is_refused_with_the_reasons(host):
+    host.register("alpha", context=1)
+    lc.fingerprint()
+    error = refused("no_comparison", lc.plan, pick("alpha", "qwen"))
+    assert [(row["key"], row["reason"]) for row in error.excluded] == [("alpha", "context_too_small")]
+    refused("no_comparison", lc.plan, [])
+    refused("candidate_changed", lc.plan, ["c-unknown"])
+    refused("selection_invalid", lc.plan, "alpha")
+
+
+@pytest.mark.parametrize("free,ready", [(sw.RESERVE, True), (sw.RESERVE - 1, False)])
+def test_the_free_space_boundary(host, free, ready):
+    host.register("alpha")
+    lc.fingerprint()
+    chosen = pick("alpha")
+    host.free = free
+    assert (item("alpha").status == "ready") is ready
+    if ready:
+        volumes = lc.plan(chosen).public()["volumes"]
+        assert sum(row["existing"] for row in volumes) == sum(
+            row.size for row in lc.inventory().candidates if row.key in ("qwen", "alpha"))
+        assert all(row["required_free"] == sw.RESERVE and row["free"] == free for row in volumes)
+
+
+def test_an_unplugged_disk_is_missing_and_comes_back_without_hashing_again(host):
+    host.register("alpha", [host.file("usb/alpha.strata")])
+    lc.fingerprint()
+    old = item("alpha")
+    (host.models / "usb").rename(host.models / "away")
+    assert outcome("alpha") == ("missing", "weights_missing") and lc.fingerprint() == 0
+    (host.models / "away").rename(host.models / "usb")
+    assert item("alpha").identity == old.identity
+
+
+def test_a_file_that_changes_while_it_is_read_gets_no_fingerprint(host, monkeypatch):
+    path, real = host.file("moving.strata"), os.stat
+    monkeypatch.setattr(lc.os, "stat", lambda *a, **k: SimpleNamespace(
+        st_ino=1, st_size=2, st_mtime_ns=3, st_ctime_ns=4) if a[0] == path else real(*a, **k))
+    with pytest.raises(lc._Unfit):
+        lc._digest(path)
