@@ -23,6 +23,7 @@ import extraction_progress  # noqa: E402,F401 - restored card presentation
 import present_discord  # noqa: E402,F401 - restored card presentation
 import present_slack  # noqa: E402,F401 - restored card presentation
 import present_lineworks  # noqa: E402,F401 - restored card presentation
+import llm_operation  # noqa: E402
 import local_llm  # noqa: E402,F401 - postcheck model/admission diagnostics
 import llm_admission  # noqa: E402,F401 - postcheck admission diagnostics
 import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
@@ -142,6 +143,31 @@ def _verify_install_options_base(applying):
     return expected_base
 
 
+@contextmanager
+def _model_operation(raw):
+    """The model-operation lock the updating parent handed over in ``raw``, or this process's own when an
+    earlier updater handed over none. None on a host without the model switch."""
+    own = None
+    try:
+        if raw is None:
+            fd = own = llm_operation.hold_for_update()
+        else:
+            from release_apply_owner import _verify_inherited_lock
+            if not raw.isascii() or not raw.isdecimal() or int(raw) < 3:
+                raise ValueError("model_lock_missing")
+            fd = int(raw)
+            _verify_inherited_lock(fd, llm_operation.ROOT / "operation")
+    except llm_operation.OperationRefused as refusal:
+        raise UpdateError(f"install_failed: {refusal}") from None
+    except (OSError, ValueError, OverflowError):
+        raise UpdateError("install_failed: ローカルAIの排他制御を確認できません") from None
+    try:
+        yield fd
+    finally:
+        if own is not None:
+            os.close(own)
+
+
 def _reinstall(applying: dict) -> None:
     """Operator-requested install.sh re-run (scripts/mcs_upgrade.py
     --reinstall) on the merged tree, before services. Its own session so
@@ -167,7 +193,13 @@ def _reinstall(applying: dict) -> None:
         _verify_inherited_lock(update_fd, UPDATE_LOCK)
     except (OSError, ValueError, OverflowError):
         raise UpdateError('install_failed: 更新の排他制御を確認できません') from None
-    fds = [update_fd]
+    with _model_operation(env.pop(llm_operation.FD_ENV, None)) as llm_fd:
+        _run_reinstall(applying, args, env, expected_base, update_fd, llm_fd)
+
+
+def _run_reinstall(applying, args, env, expected_base, update_fd, llm_fd) -> None:
+    """Run install.sh with the held locks. It keeps them even when the updater above it is killed."""
+    fds = [update_fd] if llm_fd is None else [update_fd, llm_fd]
     # migration/repair args are forced, not the operator's opt-outs: keep the record
     env[REINSTALL_ENV] = "1"
     env["MCS_UPDATE_OPTIONS_BASE"] = expected_base
@@ -181,6 +213,8 @@ def _reinstall(applying: dict) -> None:
     try:
         with owned_process._inherited_fds(fds) as inherited:
             env[UPDATE_LOCK_FD_ENV] = str(inherited[update_fd])
+            if llm_fd is not None:
+                env[llm_operation.FD_ENV] = str(inherited[llm_fd])
             if migration:
                 env[RUN_LOCK_FD_ENV] = str(inherited[run_fd])
             child = subprocess.Popen(

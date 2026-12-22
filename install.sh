@@ -636,6 +636,87 @@ EOF
     export MCS_INSTALL_UPDATE_LOCK_FD
     _install_lock_held=1
     }
+    # The model-operation lock (mcs/llm/transport/llm_operation.py) keeps a model comparison or switch
+    # from meeting this run's start and stop of the AI server. It is held until the end; the updater
+    # hands over its own. Hosts without the model switch have no folder and skip this. --no-llm never
+    # reaches the server. An unfinished comparison refuses the run; an unfinished switch alone does not.
+    acquire_model_operation() {
+        _model_dir="$HOME/.mcs-llm-switch"
+        if [ "$SKIP_LLM" -eq 1 ]; then return 0; fi
+        if [ ! -e "$_model_dir" ] && [ ! -L "$_model_dir" ]; then return 0; fi
+        _model_lock="$_model_dir/operation"
+        _model_fd="${MCS_LLM_OPERATION_FD:-}"
+        _model_borrowed=1
+        case "$_model_fd" in *[!0-9]*) die "ローカルAIの排他制御を確認できません。更新ツールから再導入してください" ;; esac
+        if [ -n "$_model_fd" ] && [ -z "${MCS_UPDATE_REINSTALL:-}" ]; then
+            die "ローカルAIの排他制御が不明です。担当者に確認してください"
+        fi
+        _model_py="$(runnable_py "$MCS_ROOT/venv/bin/python3")" \
+            || die "ローカルAIの排他制御を確認する Python を実行できません（venv の Python と python3 のどちらも起動しません）。変更は行っていません"
+        if [ -z "$_model_fd" ]; then
+            _model_borrowed=0
+            if [ ! -d "$_model_dir" ] || [ -L "$_model_lock" ] || { [ -e "$_model_lock" ] && [ ! -f "$_model_lock" ]; }; then
+                die "ローカルAIの排他制御ファイルを確認できません。変更は行っていません"
+            fi
+            # A descriptor that no inherited lock uses, as for the locks above.
+            case " ${MCS_UPDATE_RUN_LOCK_FD:-} ${MCS_UPDATE_LOCK_FD:-} " in
+                *" 5 "*)
+                    case " ${MCS_UPDATE_RUN_LOCK_FD:-} ${MCS_UPDATE_LOCK_FD:-} " in
+                        *" 4 "*) exec 3>>"$_model_lock" || die "ローカルAIの排他制御ファイルを開けません"; _model_fd=3 ;;
+                        *) exec 4>>"$_model_lock" || die "ローカルAIの排他制御ファイルを開けません"; _model_fd=4 ;;
+                    esac ;;
+                *) exec 5>>"$_model_lock" || die "ローカルAIの排他制御ファイルを開けません"; _model_fd=5 ;;
+            esac
+        fi
+        _model_status=0
+        "$_model_py" -I -c '
+# mcs-installer-model-operation
+import fcntl, os, stat, sys, time
+def mine(fd, path):
+    held, named = os.fstat(fd), os.stat(path, follow_symlinks=False)
+    if (not stat.S_ISREG(held.st_mode) or held.st_uid != os.getuid() or held.st_nlink != 1
+            or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino)):
+        raise ValueError
+    return stat.S_IMODE(held.st_mode)
+try:
+    fd = int(sys.argv[1]); path = sys.argv[2]; borrowed = sys.argv[3] == "1"
+    if fd < 3: raise ValueError
+    mode = mine(fd, path)
+    if borrowed:
+        if mode != 0o600: raise ValueError
+        probe = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try: fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError: pass
+        else: raise ValueError
+        finally: os.close(probe)
+    deadline = time.monotonic() + (0 if borrowed else 5)
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if borrowed: raise
+            if time.monotonic() >= deadline: raise SystemExit(75) from None
+            time.sleep(0.1)
+    if not borrowed: os.fchmod(fd, 0o600)
+    mine(fd, path)
+except (OSError, ValueError, OverflowError): raise SystemExit(1) from None
+root = os.path.dirname(path)
+if os.path.lexists(os.path.join(root, "restore.json")): raise SystemExit(76)
+if os.path.lexists(os.path.join(root, "pending")): raise SystemExit(77)
+' "$_model_fd" "$_model_lock" "$_model_borrowed" || _model_status=$?
+        case "$_model_status" in
+            0) ;;
+            75) die "ローカルAIの比較・切替が進行中です。終わってから再実行してください" ;;
+            76) die "ローカルAIの比較が途中で止まった記録があります。ケアボードの「ローカルAI」で元のモデルに復旧してから再実行してください。復旧できない場合は、記録とモデルのファイルを消さずに担当者へ連絡してください" ;;
+            77)
+                # Repairing Qwen's launch definition is the way out when returning to Qwen itself fails.
+                # The lock is held and the record stays until llm_switch.py confirms Qwen.
+                [ "$_model_borrowed" -eq 0 ] || die "ローカルAIの切替が途中で止まっているため、更新からの再導入を中止しました"
+                warn "ローカルAIの切替が途中で止まっています。Qwen の起動設定を確認し、必要なら直します。導入後に python3 $(shell_quote "$REPO/mcs/llm/transport/llm_switch.py") qwen を実行して、切替の記録を解消してください" ;;
+            *) die "ローカルAIの排他制御を確認できません。$_model_dir の所有者を確認してください" ;;
+        esac
+    }
     # The view the read-only checks start from; acquire_install_lock writes
     # only while the live claim record and data/ still match it.
     _seen_claim=0
@@ -1926,6 +2007,7 @@ _refuse_prior_fresh_state() {
 # settings change; creating the lock alone is not an existing opt-out record.
 _prechecks_locked="$_install_lock_held"
 acquire_install_lock
+acquire_model_operation
 if [ "$_prechecks_locked" -eq 0 ]; then
     if [ "$CONFIG_ABSENT" -eq 1 ]; then
         if [ -e "$MCS_ROOT/config.json" ] || [ -L "$MCS_ROOT/config.json" ]; then

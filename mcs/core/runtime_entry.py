@@ -161,6 +161,8 @@ def _legacy():
 # record bound to the same operation (02_DEVICE_PROTOCOL §2/§7).
 _INTENT_REQUIRED_PHASES = ('START_INTENT', 'STARTED', 'APPLIED', 'CANDIDATE_READY',
                            'ACTIVATING')
+# Phases in which a managed release may change what runs here, or cannot rule it out.
+RELEASE_EFFECT_PHASES = frozenset({*_INTENT_REQUIRED_PHASES, 'UNKNOWN'})
 
 
 def _fence_consistent(store, owner, intent):
@@ -286,6 +288,27 @@ def acquire(runtime_home=None, *, shared=True, wait_s=Q_WAIT_S):
     except BaseException:
         store.close()
         raise
+
+
+def active_release_phase(runtime_home=None):
+    """The phase of the release in progress, or None: a read that takes no lock and changes nothing.
+
+    None also covers a device v3 never managed. A root that proves neither case raises, as in acquire()."""
+    root = control_root(runtime_home)
+    if not os.path.lexists(root):
+        return None
+    from adapters.sdc.storage import Store
+    from adapters.sdc import release_auto_state
+    try:
+        with Store(root) as store:
+            if not _q_present(store):
+                if _v3_state_present(store) or not _legacy_root(store):
+                    raise RuntimeEntryError('RUNTIME_HOLD')
+                return None
+            active = release_auto_state.load(store).get('active')
+    except (OSError, ValueError) as error:
+        raise RuntimeEntryError('RUNTIME_HOLD') from error
+    return active.get('phase') if isinstance(active, dict) else None
 
 
 def adopt(runtime_home=None, env=None):

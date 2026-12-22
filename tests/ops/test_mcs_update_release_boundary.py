@@ -14,6 +14,7 @@ import update_services
 import owned_process
 import update_discovery
 import release_apply_owner
+import llm_operation
 import os
 import subprocess
 import time
@@ -38,6 +39,35 @@ def test_private_release_capability_refusal_precedes_all_legacy_effects(updater,
     monkeypatch.setattr(updater.mcs_util, 'load_config', forbidden)
     with pytest.raises(release_apply_owner.ReleaseApplyError, match='EFFECT_HOLD'):
         updater._apply_pipeline(None, '1' * 40, None, _release_cap=authority)
+
+
+@pytest.mark.parametrize('trouble', ['held', 'restore.json', 'pending'])
+def test_release_capability_is_not_used_up_by_a_model_operation(updater, tmp_path, monkeypatch, trouble):
+    root = tmp_path / '.mcs-llm-switch'
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(llm_operation, 'ROOT', root)
+    claimed = []
+
+    def claim(*_args, **_kwargs):
+        claimed.append(llm_operation.update_refusal())
+        raise release_apply_owner.ReleaseApplyError('synthetic')
+    monkeypatch.setattr(release_apply_owner, '_claim_effect_entry', claim)
+    held = llm_operation.hold() if trouble == 'held' else None
+    if held is None:
+        (root / trouble).write_text('{}')
+    try:
+        with pytest.raises(release_apply_owner.ReleaseApplyError, match='EFFECT_HOLD'):
+            updater._apply_pipeline(None, '1' * 40, None, _release_cap=object())
+        assert claimed == []
+    finally:
+        if held is not None:
+            os.close(held)
+        else:
+            (root / trouble).unlink()
+    # The same capability can be claimed afterwards, with the model lock held, and a failure lets it go.
+    with pytest.raises(release_apply_owner.ReleaseApplyError, match='synthetic'):
+        updater._apply_pipeline(None, '1' * 40, None, _release_cap=object())
+    assert claimed == ['llm_operation_busy'] and llm_operation.update_refusal() is None
 
 
 @pytest.mark.parametrize('native', [False, True])

@@ -66,5 +66,17 @@ async function check() {
   assert.deepEqual(await labels({models: {qwen: "Qwen3.6-35B-A3B", inkling: "Inkling-2-Mini"}}),
     ["Qwen3.6 35B A3B", "Qwen3.6 35B A3B に切替", "Inkling 2 Mini に切替"]);
   assert.deepEqual(await labels({}), ["Qwen", "Qwen に切替", "Inkling に切替"]);
+  const noted = async (reason, extra, target = "auto") =>
+    (await labels({job: {state: "busy", target, reason}, ...extra}))[0];
+  const reasons = {llm_operation_busy: /進行中.*終わってから/, llm_update_pending: /mcs update status/,
+    llm_ocr_running: /添付ファイルの読み取り中/, llm_operation_unverifiable: /所有者と更新の状態/};
+  for (const [reason, text] of Object.entries(reasons)) {
+    for (const target of ["auto", "inkling", "check"]) assert.match(await noted(reason, {}, target), text);
+    const recovery = await noted(reason, {recovery: true}, "recover");
+    assert.match(recovery, /復帰を確認できません/);
+    assert.match(recovery, text);
+    assert.doesNotMatch(recovery, /llm_/);
+  }
+  assert.equal(await noted(undefined, {}, "inkling"), "処理中のため切替を見送りました。");
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

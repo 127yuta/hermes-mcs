@@ -29,6 +29,7 @@ import extraction_progress  # noqa: E402,F401 - restored card presentation
 import present_discord  # noqa: E402,F401 - restored card presentation
 import present_slack  # noqa: E402,F401 - restored card presentation
 import present_lineworks  # noqa: E402,F401 - restored card presentation
+import llm_operation  # noqa: E402
 import local_llm  # noqa: E402,F401 - postcheck model/admission diagnostics
 import llm_admission  # noqa: E402,F401 - postcheck admission diagnostics
 import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
@@ -47,6 +48,7 @@ from update_lifecycle_context import (
     T_POST_MERGE,
     UPDATE_LOCK_FD_ENV,
     UpdateError,
+    _POST_MERGE_LLM_FD,
     _POST_MERGE_UPDATE_FD,
     _UPDATE_PM_ENV,
     _bounded_timeout,
@@ -353,15 +355,19 @@ def _run_post_merge(sha: str, *, run_lock_fd: int | None, _release_entry=None) -
     env[_UPDATE_PM_ENV] = sha       # child handshake token (L17)
     env.pop(RUN_LOCK_FD_ENV, None)
     env.pop(UPDATE_LOCK_FD_ENV, None)
+    env.pop(llm_operation.FD_ENV, None)
     run_fd = run_lock_fd
     update_fd = _POST_MERGE_UPDATE_FD.get()
+    llm_fd = _POST_MERGE_LLM_FD.get()
     # the merged checkout's updater, not __file__: scripts/mcs_upgrade.py
     # runs this module from a temp copy of the target tag
-    with owned_process._inherited_fds(tuple(fd for fd in (run_fd, update_fd) if fd is not None)) as inherited:
+    with owned_process._inherited_fds(tuple(fd for fd in (run_fd, update_fd, llm_fd) if fd is not None)) as inherited:
         if run_fd is not None:
             env[RUN_LOCK_FD_ENV] = str(inherited[run_fd])
         if update_fd is not None:
             env[UPDATE_LOCK_FD_ENV] = str(inherited[update_fd])
+        if llm_fd is not None:
+            env[llm_operation.FD_ENV] = str(inherited[llm_fd])
         child = subprocess.Popen(
             [sys.executable, os.path.join(REPO, "mcs", "ops", "mcs_update.py"),
              "--post-merge"],

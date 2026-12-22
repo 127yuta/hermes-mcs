@@ -19,7 +19,8 @@ import sys
 import time
 import urllib.parse
 
-ROOT = Path.home() / ".mcs-llm-switch"
+from llm_operation import ROOT, Refused, operation
+
 LABELS = ("ai.mcs.llamaserver", "ai.hermes.llamacpp")
 DOMAIN = f"gui/{os.getuid()}"
 RESERVE = 5 * 1024**3
@@ -36,18 +37,21 @@ class SwitchBusy(BlockingIOError):
     """No HTTP request has been sent."""
 
 
-class Refused(RuntimeError):
-    """Safe operator-facing reason, never contains model responses."""
-
-
 @contextmanager
-def guard(path, exclusive=True):
-    with path.open("a+b") as handle:
+def guard(path, exclusive=True, wait_s=0):
+    """One of the locks taken below ``operation``. ``wait_s`` lets a comparison pass a request that
+    only looks in and leaves again; everything else answers at once."""
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+b") as handle:
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-        try:
-            fcntl.flock(handle, mode | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise SwitchBusy("backend busy") from exc
+        deadline = time.monotonic() + wait_s if wait_s else None
+        while True:
+            try:
+                fcntl.flock(handle, mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if deadline is None or time.monotonic() >= deadline:
+                    raise SwitchBusy("backend busy") from exc
+                time.sleep(RECOVERY_POLL_S)
         yield
 
 
@@ -169,9 +173,9 @@ def wire(endpoint, body):
         yield body
         return
     with guard(ROOT / "lock", False):
-        if (ROOT / "restore.json").exists() and not evaluation_owner.get():
+        if os.path.lexists(ROOT / "restore.json") and not evaluation_owner.get():
             raise SwitchBusy("synthetic evaluation reserved")
-        if (ROOT / "pending").exists():
+        if os.path.lexists(ROOT / "pending"):
             raise SwitchBusy("switch incomplete")
         if not (ROOT / "profile.json").exists():
             if (ROOT / "active").exists():
@@ -495,8 +499,21 @@ def main():
         preflight(read_profile())
         print("local files ready")
         return
-    with guard(ROOT / "operation"), guard(ROOT / "lock"):
-        if (ROOT / "restore.json").exists():
+    with operation(ROOT):
+        change_model(action)
+
+
+def change_model(action):
+    """The command line's switch, with the operation lock held. Returning to Qwen stays possible
+    while an update is unfinished; leaving it does not."""
+    if action == "inkling":
+        # The update state lives outside this folder. Only this branch needs the other import roots.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        import _mcs_path  # noqa: F401
+        from llm_operation import require_no_update
+        require_no_update()
+    with guard(ROOT / "lock"):
+        if os.path.lexists(ROOT / "restore.json"):
             raise Refused("recover the benchmark first")
         switch(action, read_profile())
         print("ready:", action)

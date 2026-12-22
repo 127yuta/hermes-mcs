@@ -11,6 +11,8 @@ import tempfile
 import secrets
 import time
 
+import error_codes
+import llm_operation
 import llm_switch as sw
 
 _MUTEX = threading.Lock()
@@ -238,8 +240,13 @@ def paired_job(target, preset):
             result = subprocess.run(args,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, check=False, start_new_session=True)
-            if (sw.ROOT / "restore.json").exists():
+            if result.returncode == 22:
+                with _MUTEX:
+                    _JOB["reason"] = refusal_code(Path(directory) / "refused.json")
+            if os.path.lexists(sw.ROOT / "restore.json"):
                 return "recovery"
+            if result.returncode == 22:
+                return "busy"
             if result.returncode == 21:
                 return "stale"
             if result.returncode == 20:
@@ -250,14 +257,23 @@ def paired_job(target, preset):
                 _RUN = None
 
 
+def refusal_code(path):
+    """The fixed code the comparison left; anything else is reported as unverifiable."""
+    try:
+        code = json.loads(path.read_text()).get("code")
+    except (OSError, ValueError, AttributeError):
+        code = None
+    return code if code in error_codes.LLM_OPERATION_CODES else "llm_operation_unverifiable"
+
+
 def worker(target, actor, preset=None):
     state = "failed"
     try:
         if target in ("auto", "recover"):
             state = paired_job(target, preset)
             return
-        with sw.guard(sw.ROOT / "operation"), sw.guard(sw.ROOT / "lock"):
-            if (sw.ROOT / "restore.json").exists():
+        with llm_operation.operation(sw.ROOT), sw.guard(sw.ROOT / "lock"):
+            if os.path.lexists(sw.ROOT / "restore.json"):
                 raise sw.SwitchBusy("recovery needed")
             settings = profile()
             if settings.get("web_switch") is not True:
@@ -271,8 +287,14 @@ def worker(target, actor, preset=None):
                 sw.preflight(settings)
                 sw.verified_backend()
             else:
+                if target == "inkling":
+                    llm_operation.require_no_update()
                 sw.switch(target, settings)
             state = "ready"
+    except llm_operation.OperationRefused as refusal:
+        state = "busy"
+        with _MUTEX:
+            _JOB["reason"] = refusal.code
     except sw.SwitchBusy:
         state = "busy"
     except Exception:
@@ -321,7 +343,7 @@ def change(handler, body):
     target = body["target"]
     if target == "auto" and profile().get("web_benchmark") is not True:
         return handler._send(403)
-    if (target == "recover") != (sw.ROOT / "restore.json").exists():
+    if (target == "recover") != os.path.lexists(sw.ROOT / "restore.json"):
         return handler._json(409, {"error": "recovery_state"})
     actor = handler.user["staff_id"] if handler.server.tailnet_host else "local"
     with _MUTEX:

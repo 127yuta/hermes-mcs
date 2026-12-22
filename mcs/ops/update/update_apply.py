@@ -29,6 +29,7 @@ import extraction_progress  # noqa: E402,F401 - restored card presentation
 import present_discord  # noqa: E402,F401 - restored card presentation
 import present_slack  # noqa: E402,F401 - restored card presentation
 import present_lineworks  # noqa: E402,F401 - restored card presentation
+import llm_operation  # noqa: E402
 import local_llm  # noqa: E402,F401 - postcheck model/admission diagnostics
 import llm_admission  # noqa: E402,F401 - postcheck admission diagnostics
 import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
@@ -55,6 +56,7 @@ from update_lifecycle_context import (
     T_FETCH,
     T_MERGE,
     UpdateError,
+    _POST_MERGE_LLM_FD,
     _POST_MERGE_UPDATE_FD,
     _PROVIDER_SETTINGS_ONLY,
     _TRANSIENT_BAIL,
@@ -275,7 +277,9 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
     update_state.json is serialized and 'journal exists + lock free'
     reliably means the writer died. run.lock is taken second (after
     the long pre-checks) — run.lock holders (drainer ticks) never
-    block on update.lock, so no lock-order inversion exists. A verified
+    block on update.lock, so no lock-order inversion exists. The
+    model-operation lock sits between them, before the first journal
+    write: a comparison that holds it reads a settled journal. A verified
     release entry instead borrows its already-held gate/update/run locks."""
     run = _ApplyRun(tag, sha, command_id, base_sha, reinstall, install_args,
                     candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason, not_after=not_after)
@@ -283,20 +287,28 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
     if settings_migration_receipt.pending(DATA):
         print('導入設定の移行結果を確認できません。保留記録と設定を保持し、担当者に確認してください。')
         return 2
-    if _release_cap is not None:
-        import release_apply_owner
-        run.release_owner = release_apply_owner
-        run.borrowed = release_apply_owner._claim_effect_entry(_release_cap,
-            arguments=(tag, sha, command_id, base_sha, reinstall, install_args, candidate_sha, confirm_human, reason),
-            runtime_home=HOME, repository=REPO, journal_path=STATE_PATH)
     try:
+        if _release_cap is not None:
+            import release_apply_owner
+            try:        # before the capability is claimed: a refusal must not use it up
+                run.llm_fd = llm_operation.hold_for_update()
+            except llm_operation.OperationRefused:
+                raise release_apply_owner.ReleaseApplyError('EFFECT_HOLD') from None
+            run.release_owner = release_apply_owner
+            run.borrowed = release_apply_owner._claim_effect_entry(_release_cap,
+                arguments=(tag, sha, command_id, base_sha, reinstall, install_args, candidate_sha, confirm_human, reason),
+                runtime_home=HOME, repository=REPO, journal_path=STATE_PATH)
         return run.execute(lifetime)
     finally:
         try:
             lifetime.close()
         finally:
-            if run.borrowed is not None:
-                run.release_owner._finish_effect_entry(run.borrowed)
+            try:
+                if run.borrowed is not None:
+                    run.release_owner._finish_effect_entry(run.borrowed)
+            finally:
+                if run.llm_fd is not None:
+                    os.close(run.llm_fd)
 
 
 @dataclass
@@ -336,6 +348,7 @@ class _ApplyRun:
         self.state = None
         self.run_fd = None
         self.upd_fd = None
+        self.llm_fd = None      # keeps model comparisons and switches out until this run is over
         self.before_args = {}
         self.quiesced = False
         self.rollback_failed = False
@@ -464,6 +477,13 @@ class _ApplyRun:
             # Same restore gate as plan and recover: writes now would join its loss report.
             print("DBの復元が承認待ちまたは未完了のため、更新を開始しません（変更はありません）。"
                   "復元を完了してから再実行してください。")
+            return 2
+        try:
+            self.llm_fd = llm_operation.hold_for_update()
+        except llm_operation.OperationRefused as refusal:
+            if self.command_id:
+                return self.bail(str(refusal))      # one approval, one attempt: it must not start another day
+            print("この更新は開始していません（変更はありません）。", refusal)
             return 2
         return None
 
@@ -731,9 +751,11 @@ class _ApplyRun:
         journal(self.state, "post_merge")
         if self.borrowed is None:
             token = _POST_MERGE_UPDATE_FD.set(self.upd_fd)
+            llm_token = _POST_MERGE_LLM_FD.set(self.llm_fd)
             try:
                 _run_post_merge(self.sha, run_lock_fd=self.run_fd)
             finally:
+                _POST_MERGE_LLM_FD.reset(llm_token)
                 _POST_MERGE_UPDATE_FD.reset(token)
             if self.provider_migration_needed:
                 if _provider_migration_needed():
@@ -1090,6 +1112,18 @@ def _retire_auto_mode() -> None:
         raise UpdateError("auto_mode_not_retired")
 
 
+def _refuse_rollback(state, tag, command_id, refusal) -> int:
+    """Nothing was stopped. An approval ends here, so the way back never starts on another day."""
+    if command_id:
+        _record_executed(state, command_id, "rollback_failed", str(refusal))
+        journal_store.save_state(STATE_PATH, state)
+        text = f"[MCS] 更新 {tag or ''} を元に戻す操作を開始しませんでした: {refusal}"
+        if _notify_or_defer(_enqueue_notice, state, text, notice_code="rollback_failed", tag=tag, use_run_lock=True):
+            journal_store.save_state(STATE_PATH, state)
+    print("元の版へ戻す操作は開始していません（変更はありません）。", refusal)
+    return 2
+
+
 @_legacy_entry
 def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_homecare_loss: bool = False) -> int:
     """Restore the latest applied entry's prev_sha (⑤).
@@ -1114,7 +1148,7 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
     if upd_fd is None:
         print("別の更新処理が動いています。完了するまで待ってから再実行してください")
         return 2
-    run_fd = None
+    run_fd = llm_fd = None
     quiesced = False
     consent_hold = False
     interrupted = False   # as in apply(): an interrupted rollback journal keeps its marker
@@ -1137,6 +1171,10 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                 journal_store.save_state(STATE_PATH, state)
             print("元に戻す更新はありません（nothing_to_rollback）")
             return 0
+        try:
+            llm_fd = llm_operation.hold_for_update()
+        except llm_operation.OperationRefused as refusal:
+            return _refuse_rollback(state, entry.get("tag"), command_id, refusal)
         run_fd = _acquire_run_lock_wait()
         if run_fd is None:
             print("実行ロックを取得できないため、巻戻しは開始していません。承認は保留のまま、次の確認で再試行します。")
@@ -1334,6 +1372,6 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             _remove_marker()
         if quiesced and not interrupted:
             start_care_board()          # a hold keeps the collection stopped, never the people's records
-        for fd in (run_fd, upd_fd):
+        for fd in (run_fd, llm_fd, upd_fd):
             if fd is not None:
                 os.close(fd)

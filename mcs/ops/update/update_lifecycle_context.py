@@ -169,6 +169,7 @@ UPDATE_LOCK_FD_ENV = "MCS_UPDATE_LOCK_FD"
 
 
 _POST_MERGE_UPDATE_FD = ContextVar('mcs_post_merge_update_fd', default=None)
+_POST_MERGE_LLM_FD = ContextVar('mcs_post_merge_llm_fd', default=None)      # llm_operation.hold_for_update()
 
 
 RUNTIME_BACKUP_ENV = "MCS_UPDATE_RUNTIME_BACKUP"

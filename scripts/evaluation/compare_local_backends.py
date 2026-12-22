@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,10 @@ REPO = Path(__file__).resolve().parents[2]
 CORPORA = ("extract_cases.json", "extract_cases_safety_history.json")
 MATCH = ("corpus_sha256", "prompt_sha256", "generations", "chunk_plan_version",
          "requested_chunk_size", "patient_state_mode", "n_cases")
+# A comparison waits this long for requests that only look in and leave. A request being answered
+# is never interrupted: the comparison then does not start.
+SWITCH_WAIT_S = 5
+REFUSED = 22                # exit status: another operation excludes this one (the code is in refused.json)
 
 
 def compare(left, right):
@@ -172,7 +177,7 @@ def restore(sw, settings):
     original = recorded["original"]
     if original not in ("inkling", "qwen") or settings[original] != recorded["model"]:
         raise sw.Refused("restore profile changed")
-    with sw.guard(sw.ROOT / "lock"):
+    with sw.guard(sw.ROOT / "lock", wait_s=SWITCH_WAIT_S):
         # A cancelled or timed-out request can still be decoding.
         service = sw.current()
         stopped = service is not None and service[2] is None
@@ -214,7 +219,7 @@ def supervised(sw, directory, action, *, expected_preset=None):
     models = ("qwen", "inkling")
     if settings["qwen"] == settings["inkling"]:
         raise sw.Refused("ambiguous models")
-    with sw.guard(sw.ROOT / "lock"):
+    with sw.guard(sw.ROOT / "lock", wait_s=SWITCH_WAIT_S):
         if (sw.ROOT / "pending").exists():
             raise sw.Refused("pending")
         active = sw.verified_backend()
@@ -236,7 +241,7 @@ def supervised(sw, directory, action, *, expected_preset=None):
         for key in (original, other):
             update(key)
             if key != original:
-                with sw.guard(sw.ROOT / "lock"):
+                with sw.guard(sw.ROOT / "lock", wait_s=SWITCH_WAIT_S):
                     sw.switch(key, settings)
 
             def progress(name, done, total, backend=key):
@@ -261,6 +266,30 @@ def supervised(sw, directory, action, *, expected_preset=None):
         record_quality(current, summary)
 
 
+@contextmanager
+def exclusive(sw, *, recovering=False):
+    """Everything that must hold from the first check until the original model is back.
+
+    Read the profile and the plan only inside this block: what was shown before it may have changed.
+    Recovery passes an unfinished update, because the update side waits for it in turn, and a running
+    OCR turn: that job starts every minute for up to 15, and recovery is the only way out of the record."""
+    import llm_operation
+    with llm_operation.operation(sw.ROOT):
+        if not recovering:
+            code = llm_operation.leftover(sw.ROOT)
+            if code is not None:
+                raise llm_operation.OperationRefused(code)
+            llm_operation.require_no_update()
+        with llm_operation.ocr_paused(required=not recovering):
+            yield
+
+
+def refuse(refusal):
+    """Nothing was changed: tell the reason alone and end with the status that stands for it."""
+    print(refusal, file=sys.stderr)
+    sys.exit(REFUSED)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("qwen", "inkling", "compare", "auto", "recover"))
@@ -271,28 +300,33 @@ def main():
     if args.action != "compare" or args.publish:
         sys.path.insert(0, str(REPO / "mcs"))
         import _mcs_path  # noqa: F401
+        import llm_operation
         import llm_switch as sw
-    if args.action in ("auto", "recover"):
-        with sw.guard(sw.ROOT / "operation"):
-            try:
-                supervised(sw, args.directory, args.action, expected_preset=args.expected_preset)
-            except ChangedPreset:
-                sys.exit(21)
-            except Cancelled:
-                sys.exit(20)
-        return
     if args.action != "compare":
-        with sw.guard(sw.ROOT / "operation"):
-            if (sw.ROOT / "restore.json").exists():
-                raise sw.Refused("recover before measuring")
-            measure(args.directory, args.action)
+        try:
+            with exclusive(sw, recovering=args.action == "recover"):
+                if args.action in ("auto", "recover"):
+                    supervised(sw, args.directory, args.action, expected_preset=args.expected_preset)
+                else:
+                    measure(args.directory, args.action)
+        except llm_operation.OperationRefused as refusal:
+            if args.action in ("auto", "recover"):
+                atomic_record(args.directory / "refused.json", {"code": refusal.code})
+            refuse(refusal)
+        except ChangedPreset:
+            sys.exit(21)
+        except Cancelled:
+            sys.exit(20)
         return
     left, right = [json.loads((args.directory / (key + ".json")).read_text())
                    for key in ("qwen", "inkling")]
     results = {name: compare(left[name], right[name]) for name in CORPORA}
     if args.publish:
-        with sw.guard(sw.ROOT / "operation"):
-            publish_summary(results, sw.ROOT, sw.read_profile())
+        try:
+            with llm_operation.operation(sw.ROOT):
+                publish_summary(results, sw.ROOT, sw.read_profile())
+        except llm_operation.OperationRefused as refusal:
+            refuse(refusal)
     print(json.dumps(results, ensure_ascii=False, indent=2))
     if any(r["regressions"] or r["inkling"]["errors"] or r["inkling"]["forbidden"]
            or r["qwen"]["errors"] for r in results.values()):

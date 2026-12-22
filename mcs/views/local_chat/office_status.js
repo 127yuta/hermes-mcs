@@ -295,8 +295,16 @@ async function loadModelPanel(panel, current) {
   const stages = {...names, compare: "集計中", restore: "開始時のモデルに復帰中"};
   const cohort = job.corpus === "extract_cases_safety_history.json" ? "安全履歴" : "通常";
   const progress = job.total ? "・" + cohort + " " + job.done + " / " + job.total + "件完了" : "";
-  const message = !running && data.recovery ? "元のモデルへの復帰を確認できません。通常のAI処理は保留中です。" :
-    !running && data.pending ? "切替中断。Qwenへの復旧を確認してください。" :
+  // Why the last operation did not start. The two unfinished records have their own state in data.
+  const reason = !running && {
+    llm_operation_busy: "ローカルAIの比較・切替か、プログラムの更新・導入が進行中のため、始めませんでした。終わってからやり直してください。",
+    llm_update_pending: "プログラムの更新か復元が終わっていないため、始めませんでした。Macの端末で mcs update status を実行して確認してください。",
+    llm_ocr_running: "添付ファイルの読み取り中のため、始めませんでした。終わってからやり直してください。",
+    llm_operation_unverifiable: "ほかの操作と重なっていないか確認できないため、始めませんでした。Macで ~/.mcs-llm-switch の所有者と更新の状態を確認してください。",
+  }[job.reason] || "";
+  const message = !running && data.recovery ? "元のモデルへの復帰を確認できません。通常のAI処理は保留中です。" + reason :
+    !running && data.pending ? "切替中断。Qwenへの復旧を確認してください。" + reason :
+    reason ? reason :
     job.target === "check" ?
     (running ? "起動設定・容量・応答を確認中" : job.state === "ready" ? "事前確認に合格しました。" :
       "事前確認未完了。モデルファイル、空き容量、サーバーの応答を確認してください。") :

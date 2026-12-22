@@ -986,6 +986,12 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
         extra.update({key: req[key] for key in ("target_sha", "base_sha", "start", "not_before", "not_after")})
         if "homecare_loss" in req:          # the agreement the rollback reads back from the receipt
             extra["homecare_loss"] = req["homecare_loss"]
+    if update_reservation.launches_updater(extra):
+        # The updater starts right after this commit and asks again; a morning start only asks then.
+        import llm_operation
+        refused = llm_operation.update_refusal()
+        if refused:
+            return refused, {}
     return None, extra
 
 

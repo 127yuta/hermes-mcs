@@ -295,6 +295,38 @@ class RoundTripTests(unittest.TestCase):
             sw.preflight.assert_called_once()
             sw.switch.assert_not_called()
 
+    def test_a_refused_operation_is_put_off_with_its_reason(self):
+        for target in ("qwen", "inkling", "check", "profile"):
+            with self.subTest(target=target), patch.object(panel, "_JOB", {"target": target}) as job:
+                fd = panel.llm_operation.hold(self.root)
+                try:
+                    panel.worker(target, "test", "inkling")
+                finally:
+                    panel.os.close(fd)
+                self.assertEqual((job["state"], job["reason"]), ("busy", "llm_operation_busy"))
+        sw.switch.assert_not_called()
+
+    def test_an_unfinished_update_stops_leaving_qwen_but_not_returning(self):
+        refused = panel.llm_operation.OperationRefused("llm_update_pending")
+        with patch.object(panel.llm_operation, "require_no_update", side_effect=refused):
+            for target, state in (("inkling", "busy"), ("qwen", "ready")):
+                with self.subTest(target=target), patch.object(panel, "_JOB", {"target": target}) as job:
+                    panel.worker(target, "test", "inkling")
+                    self.assertEqual(job["state"], state)
+        sw.switch.assert_called_once()
+        self.assertEqual(sw.switch.call_args.args[0], "qwen")
+
+    def test_a_comparison_that_did_not_start_tells_its_reason(self):
+        def refuse(args, **_kwargs):
+            (Path(args[3]) / "refused.json").write_text(json.dumps({"code": self.code}))
+            return Mock(returncode=22)
+        for self.code, shown in (("llm_ocr_running", "llm_ocr_running"),
+                                 ("/private/path", "llm_operation_unverifiable")):
+            with self.subTest(code=self.code), patch.object(panel, "_JOB", {"target": "auto"}) as job, \
+                    patch.object(panel.subprocess, "run", side_effect=refuse):
+                panel.worker("auto", "test")
+                self.assertEqual((job["state"], job["reason"]), ("busy", shown))
+
     def test_unconfigured_diagnostics_accept_string_paths(self):
         with patch("os.path.exists", lambda path: not path.endswith(".plist")):
             self.assertEqual(sw.selected_model(sw.ENDPOINT, "Q"), "Q")

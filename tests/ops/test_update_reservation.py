@@ -1,14 +1,17 @@
 """Care-board approvals start inside their window or never, and an older version never starts them (#1309)."""
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
+import threading
 import time
 import uuid
 
 import pytest
 
 import command_drain
+import llm_operation
 import mcs_requests
 import mcs_update
 import mcs_util
@@ -472,3 +475,124 @@ def test_the_outlook_is_written_only_while_the_last_update_can_be_undone(install
     assert update_offer.read_undo(data, data.parent, pair[::-1]) is None
     update_cli._publish_undo({**journal(), "attempts": {"v1.1.0": {"result": "rolled_back", "at": 200.0}}})
     assert not (data / update_offer.UNDO_FILENAME).exists()
+
+
+@pytest.fixture
+def model_dir(tmp_path, monkeypatch):
+    """This host uses the local model switch."""
+    root = tmp_path / ".mcs-llm-switch"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(llm_operation, "ROOT", root)
+    return root
+
+
+def _occupy(root, trouble):
+    """A running comparison, or the record of one that stopped. Returns what the test releases."""
+    if trouble == "llm_operation_busy":
+        return llm_operation.hold(root)
+    (root / {"llm_recovery_required": "restore.json", "llm_switch_incomplete": "pending"}[trouble]).write_text("{}")
+    return None
+
+
+_MODEL_TROUBLES = ["llm_operation_busy", "llm_recovery_required", "llm_switch_incomplete"]
+
+
+@pytest.mark.parametrize("trouble", _MODEL_TROUBLES)
+def test_an_approval_that_meets_a_model_operation_ends_there(world, updater, model_dir, monkeypatch, trouble):
+    repo, picked, notices, journal = world
+    monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
+    held = _occupy(model_dir, trouble)
+    try:
+        assert mcs_update.cmd_check() != 0
+    finally:
+        if held is not None:
+            os.close(held)
+    state = journal()
+    assert state["executed"]["reserved"]["result"] == "failed" and state["applying"] is None and not state["stages"]
+    assert len(notices) == 1 and trouble in state["attempts"]["v1.1.0"]["detail"]
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+    os.close(updater.acquire_update_lock())                 # both locks are free again
+    os.close(llm_operation.hold())
+
+
+@pytest.mark.parametrize("trouble", _MODEL_TROUBLES)
+def test_an_undo_that_meets_a_model_operation_stops_nothing_and_ends_there(installed, updater, model_dir, monkeypatch,
+                                                                           trouble):
+    repo, picked, notices, journal = installed
+    monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
+    held = _occupy(model_dir, trouble)
+    try:
+        assert mcs_update.cmd_check() != 0
+    finally:
+        if held is not None:
+            os.close(held)
+    state = journal()
+    assert state["executed"]["reserved"]["result"] == "rollback_failed" and state["applying"] is None
+    assert [row["tag"] for row in state["applied"]] == ["v1.1.0"] and len(notices) == 1
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+    os.close(updater.acquire_update_lock())
+    os.close(llm_operation.hold())
+
+
+def test_a_terminal_update_or_undo_during_a_comparison_records_nothing(installed, updater, model_dir, capsys):
+    repo, picked, notices, _journal = installed
+    before = Path(updater.STATE_PATH).read_bytes()
+    held = llm_operation.hold()
+    try:
+        assert updater.apply("v1.1.0", picked["target_sha"], None) == 2
+        assert mcs_update.rollback() == 2
+    finally:
+        os.close(held)
+    assert capsys.readouterr().out.count("llm_operation_busy") == 2
+    assert Path(updater.STATE_PATH).read_bytes() == before and notices == []
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
+
+def test_an_update_waits_out_the_look_an_approval_takes(installed, model_dir):
+    _repo, _picked, _notices, journal = installed
+    held = llm_operation.hold()
+    release = threading.Timer(0.3, os.close, (held,))
+    release.start()
+    assert mcs_update.cmd_check() == 0
+    release.join()
+    assert journal()["executed"]["reserved"]["result"] == "rolled_back"
+
+
+def test_an_undo_keeps_comparisons_out_until_it_ends(installed, model_dir, monkeypatch):
+    seen = []
+    monkeypatch.setattr(update_apply, "quiesce", lambda: seen.append(llm_operation.update_refusal()) or [])
+    monkeypatch.setattr(update_apply, "restart_services", lambda *_a, **_k: seen.append(llm_operation.update_refusal()))
+    assert mcs_update.cmd_check() == 0
+    assert seen and set(seen) == {"llm_operation_busy"} and llm_operation.update_refusal() is None
+
+
+def test_the_post_merge_child_is_handed_the_model_lock(world, model_dir, monkeypatch):
+    handed = []
+
+    def post_merge(_sha, **_kwargs):
+        fd = update_apply._POST_MERGE_LLM_FD.get()
+        handed.append(os.fstat(fd).st_ino == (model_dir / "operation").stat().st_ino)
+        raise update_apply.UpdateError("synthetic")
+    monkeypatch.setattr(update_apply, "_run_post_merge", post_merge)
+    assert mcs_update.cmd_check() != 0
+    assert handed == [True] and llm_operation.update_refusal() is None
+    assert update_apply._POST_MERGE_LLM_FD.get() is None
+
+
+@pytest.mark.parametrize("trouble", _MODEL_TROUBLES)
+def test_only_an_immediate_approval_is_refused_during_a_model_operation(intake, model_dir, trouble):
+    morning = _schedule("morning")
+    held = _occupy(model_dir, trouble)
+    try:
+        assert intake(_schedule())["error"] == trouble
+        # Nothing was reserved, so tomorrow's start is free and can still be taken back.
+        assert intake(morning)["outcome"] == "applied"
+        assert intake(_cancel(morning["command_id"]))["outcome"] == "applied"
+        update_journal.save_state(str(intake.state), _applied())
+        assert intake(_undo())["error"] == trouble
+    finally:
+        if held is not None:
+            os.close(held)
+    assert (model_dir / "restore.json").exists() is (trouble == "llm_recovery_required")
+    if held is not None:
+        assert intake(_undo())["outcome"] == "applied"

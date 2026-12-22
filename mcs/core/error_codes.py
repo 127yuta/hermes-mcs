@@ -187,6 +187,11 @@ SHARED_ERROR_CODES = frozenset({
 
 
 HOMECARE_ERROR_CODES = frozenset({"bad_route_data", "billing_on_hold", "visit_settled"})
-KNOWN_ERROR_CODES = SHARED_ERROR_CODES | HOMECARE_ERROR_CODES
+# Why a model comparison, a model switch or an update did not start (llm_operation.MESSAGES).
+LLM_OPERATION_CODES = frozenset({
+    "llm_ocr_running", "llm_operation_busy", "llm_operation_unverifiable", "llm_recovery_required",
+    "llm_switch_incomplete", "llm_update_pending",
+})
+KNOWN_ERROR_CODES = SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | LLM_OPERATION_CODES
 
-__all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES"]
+__all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "LLM_OPERATION_CODES"]

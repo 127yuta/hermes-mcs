@@ -80,6 +80,30 @@ def _touch(root, name, raw=b''):
         os.close(fd)
 
 
+def test_active_release_phase_reads_without_a_lock(runtime_home):
+    """None without v3 or on a v1-only root; a root that proves neither raises, and nothing is written."""
+    assert runtime_entry.active_release_phase(runtime_home) is None
+    root = managed_root(runtime_home)
+    with pytest.raises(runtime_entry.RuntimeEntryError):
+        runtime_entry.active_release_phase(runtime_home)
+    _touch(root, 'release-entry.lock')
+    assert runtime_entry.active_release_phase(runtime_home) is None
+    assert [p.name for p in root.iterdir()] == ['release-entry.lock']
+
+
+def test_active_release_phase_of_a_managed_device(runtime_home, monkeypatch):
+    seed_v3(runtime_home)
+    assert runtime_entry.active_release_phase(runtime_home) is None
+    monkeypatch.setattr(auto_state, 'load', lambda _store: {'active': {'phase': 'UNKNOWN'}})
+    assert runtime_entry.active_release_phase(runtime_home) in runtime_entry.RELEASE_EFFECT_PHASES
+
+    def broken(_store):
+        raise auto_state.OwnerStateError('INVALID')
+    monkeypatch.setattr(auto_state, 'load', broken)
+    with pytest.raises(runtime_entry.RuntimeEntryError):
+        runtime_entry.active_release_phase(runtime_home)
+
+
 def test_legacy_root_with_v1_locks_is_unmanaged(runtime_home):
     """v1 release locks alone prove no v3 migration ran — legacy no-op."""
     root = managed_root(runtime_home)
